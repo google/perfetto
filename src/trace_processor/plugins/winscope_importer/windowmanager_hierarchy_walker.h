@@ -25,6 +25,7 @@
 #include "protos/third_party/android/frameworks/base/proto/tracing/winscope/server/windowmanagerservice.pbzero.h"
 #include "protos/third_party/android/frameworks/base/proto/tracing/winscope/windowmanager.pbzero.h"
 #include "src/trace_processor/containers/string_pool.h"
+#include "src/trace_processor/plugins/winscope_importer/windowmanager_walk_strategy.h"
 
 namespace perfetto::trace_processor::winscope {
 
@@ -65,6 +66,7 @@ class WindowManagerHierarchyWalker {
   explicit WindowManagerHierarchyWalker(StringPool* pool);
 
   ExtractResult ExtractWindowContainers(
+      WalkStrategy& strategy,
       const com::android::internal::pbzero::WindowManagerTraceEntry::Decoder&
           entry);
 
@@ -77,12 +79,6 @@ class WindowManagerHierarchyWalker {
   base::Status ParseRootWindowContainer(
       const com::android::internal::pbzero::RootWindowContainerProto::Decoder&
           root,
-      std::vector<ExtractedWindowContainer>* result);
-
-  base::Status ParseWindowContainerChildren(
-      const com::android::internal::pbzero::WindowContainerProto::Decoder&
-          window_container,
-      int32_t parent_token,
       std::vector<ExtractedWindowContainer>* result);
 
   base::Status ParseWindowContainerChildProto(

@@ -5868,6 +5868,8 @@ perfetto_filegroup(
         "src/trace_processor/plugins/winscope_importer/windowmanager_parser.h",
         "src/trace_processor/plugins/winscope_importer/windowmanager_proto_clone.cc",
         "src/trace_processor/plugins/winscope_importer/windowmanager_proto_clone.h",
+        "src/trace_processor/plugins/winscope_importer/windowmanager_walk_strategy.cc",
+        "src/trace_processor/plugins/winscope_importer/windowmanager_walk_strategy.h",
         "src/trace_processor/plugins/winscope_importer/winscope_context.h",
         "src/trace_processor/plugins/winscope_importer/winscope_geometry.cc",
         "src/trace_processor/plugins/winscope_importer/winscope_geometry.h",
