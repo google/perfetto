@@ -30,8 +30,13 @@ import {CodeSnippet} from '../../widgets/code_snippet';
 import {errResult, okResult, type Result} from '../../base/result';
 import type {Macro} from '../../core/command_manager';
 import type {SqlPackage} from '../../public/extra_sql_packages';
+import {
+  type SkillIndex,
+  skillIndexSchema,
+  type SkillSource,
+} from '../../core/skill_manager';
 import {base64Encode, utf8Encode} from '../../base/string_utils';
-import {joinPath} from './url_utils';
+import {joinPath, makeDisplayUrl} from './url_utils';
 
 // =============================================================================
 // Helpers
@@ -172,11 +177,12 @@ async function fetchWithCache(
   }
 }
 
-async function fetchJson<T extends z.ZodTypeAny>(
+// Fetches one resource with the server's auth. For SSO auth a 403 may mean
+// the cookie expired: refresh it via an iframe and retry exactly once.
+async function fetchResource(
   server: UserInput,
   path: string,
-  schema: T,
-): Promise<Result<z.infer<T>>> {
+): Promise<Result<{url: string; response: Response}>> {
   const req = buildFetchRequest(server, path);
   let response: Response;
   try {
@@ -209,17 +215,26 @@ async function fetchJson<T extends z.ZodTypeAny>(
   if (!response.ok) {
     return errResult(`Fetch failed: ${req.url} returned ${response.status}`);
   }
+  return okResult({url: req.url, response});
+}
+
+async function fetchJson<T extends z.ZodTypeAny>(
+  server: UserInput,
+  path: string,
+  schema: T,
+): Promise<Result<z.infer<T>>> {
+  const fetched = await fetchResource(server, path);
+  if (!fetched.ok) return errResult(fetched.error);
+  const {url, response} = fetched.value;
   let json: unknown;
   try {
     json = await response.json();
   } catch (e) {
-    return errResult(`Failed to parse JSON from ${req.url}: ${e}`);
+    return errResult(`Failed to parse JSON from ${url}: ${e}`);
   }
   const result = schema.safeParse(json);
   if (!result.success) {
-    return errResult(
-      `Invalid response from ${req.url}: ${result.error.message}`,
-    );
+    return errResult(`Invalid response from ${url}: ${result.error.message}`);
   }
   return okResult(result.data);
 }
@@ -286,6 +301,68 @@ async function loadMacros(
     }
   }
   return okResult(wrapper.value.macros);
+}
+
+async function loadSkillIndex(
+  manifestResult: Result<Manifest>,
+  server: UserInput,
+  module: string,
+): Promise<Result<SkillIndex['skills']>> {
+  if (!manifestResult.ok) {
+    return errResult(manifestResult.error);
+  }
+  const manifest = manifestResult.value;
+  const modPath = modulePath(module, manifest);
+  if (modPath === undefined) {
+    return errResult(`Module '${module}' not found on server`);
+  }
+  if (!manifest.features.find((f) => f.name === 'skills')) {
+    return okResult([]);
+  }
+  const index = await fetchJson(server, `${modPath}/skills`, skillIndexSchema);
+  if (!index.ok) {
+    return errResult(index.error);
+  }
+  return okResult(index.value.skills);
+}
+
+// The skills of one server's enabled modules, as one skill source. Each file
+// is fetched from modules/{id}/skill_files/{skill}/{path} when an agent reads
+// it.
+function createServerSkillSource(
+  server: ExtensionServer,
+  namespace: string,
+  indexes: ReadonlyArray<{module: string; skills: SkillIndex['skills']}>,
+): SkillSource {
+  const moduleOfSkill = new Map<string, string>();
+  const skills: SkillIndex['skills'] = [];
+  for (const index of indexes) {
+    for (const skill of index.skills) {
+      if (moduleOfSkill.has(skill.name)) {
+        console.warn(
+          `Skills: ${makeDisplayUrl(server)} module ${index.module}: ` +
+            `"${skill.name}" is a duplicate`,
+        );
+        continue;
+      }
+      moduleOfSkill.set(skill.name, index.module);
+      skills.push(skill);
+    }
+  }
+  return {
+    id: makeDisplayUrl(server),
+    loadIndex: async () => ({namespace, skills}),
+    async fetchFile(skill: string, path: string) {
+      const mod = moduleOfSkill.get(skill);
+      if (mod === undefined) throw new Error(`Unknown skill "${skill}"`);
+      const fetched = await fetchResource(
+        server,
+        `modules/${mod}/skill_files/${skill}/${path}`,
+      );
+      if (!fetched.ok) throw new Error(fetched.error);
+      return fetched.value.response.text();
+    },
+  };
 }
 
 async function loadSqlPackage(
@@ -367,6 +444,7 @@ export interface ExtensionContent {
   readonly macros: ReadonlyArray<Macro & {source?: string}>;
   readonly sqlPackages: ReadonlyArray<SqlPackage>;
   readonly protoDescriptors: ReadonlyArray<string>;
+  readonly skillSources: ReadonlyArray<SkillSource>;
   // Per-module load results, used to report errors.
   readonly results: ReadonlyArray<Result<unknown>>;
 }
@@ -375,6 +453,7 @@ export const EMPTY_EXTENSION_CONTENT: ExtensionContent = {
   macros: [],
   sqlPackages: [],
   protoDescriptors: [],
+  skillSources: [],
   results: [],
 };
 
@@ -385,6 +464,7 @@ export function mergeExtensionContent(
     macros: contents.flatMap((c) => c.macros),
     sqlPackages: contents.flatMap((c) => c.sqlPackages),
     protoDescriptors: contents.flatMap((c) => c.protoDescriptors),
+    skillSources: contents.flatMap((c) => c.skillSources),
     results: contents.flatMap((c) => c.results),
   };
 }
@@ -399,10 +479,11 @@ export async function loadServerFromManifest(
 ): Promise<ExtensionContent> {
   const manifest = await manifestPromise;
   const mods = server.enabledModules;
-  const [macroRs, sqlRs, descRs] = await Promise.all([
+  const [macroRs, sqlRs, descRs, skillRs] = await Promise.all([
     Promise.all(mods.map((mod) => loadMacros(manifest, server, mod))),
     Promise.all(mods.map((mod) => loadSqlPackage(manifest, server, mod))),
     Promise.all(mods.map((mod) => loadProtoDescriptors(manifest, server, mod))),
+    Promise.all(mods.map((mod) => loadSkillIndex(manifest, server, mod))),
   ]);
 
   const macros = macroRs.flatMap((r, i) => {
@@ -418,12 +499,19 @@ export async function loadServerFromManifest(
       ? [{name: manifest.value.namespace, modules: sqlModules}]
       : [];
   const protoDescriptors = descRs.flatMap((r) => (r.ok ? r.value : []));
+  const skillIndexes = skillRs.flatMap((r, i) =>
+    r.ok ? [{module: mods[i]!, skills: r.value}] : [],
+  );
+  const skillSources = manifest.ok
+    ? [createServerSkillSource(server, manifest.value.namespace, skillIndexes)]
+    : [];
 
   return {
     macros,
     sqlPackages,
     protoDescriptors,
-    results: [...macroRs, ...sqlRs, ...descRs],
+    skillSources,
+    results: [...macroRs, ...sqlRs, ...descRs, ...skillRs],
   };
 }
 

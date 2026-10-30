@@ -30,7 +30,8 @@ const SKILL_FILE = 'SKILL.md';
 const NAME_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const PATH_SEGMENT_RE = /^[A-Za-z0-9_.-]+$/;
 
-// The index format written by tools/gen_skill_bundle.py.
+// The index format written by tools/gen_skill_bundle.py: the builtin
+// ai_skills/index.json and the extension-server modules/{id}/skills file.
 export const skillIndexSchema = z.object({
   skills: z.array(
     z.object({
@@ -44,9 +45,22 @@ export const skillIndexSchema = z.object({
 });
 export type SkillIndex = z.infer<typeof skillIndexSchema>;
 
+/** An index as loaded by a source. */
+export interface LoadedSkillIndex extends SkillIndex {
+  /**
+   * The source's namespace (e.g. an extension server's 'com.acme'). Skills of
+   * a namespaced source are listed as '<namespace>/<name>'. Builtin skills
+   * have no namespace and keep their bare name.
+   */
+  readonly namespace?: string;
+}
+
 /** A place skills come from: one index plus a way to fetch each file. */
 export interface SkillSource {
-  loadIndex(): Promise<SkillIndex>;
+  /** Names the source in warnings. Unique among the sources. */
+  readonly id: string;
+  loadIndex(): Promise<LoadedSkillIndex>;
+  /** `skill` is the name in the source's own index, not the listed id. */
   fetchFile(skill: string, path: string): Promise<string>;
 }
 
@@ -78,12 +92,15 @@ export function stripFrontmatter(text: string): string {
 
 // Drops index entries that break the format rules, so one bad entry cannot
 // take out the others.
-function validEntries(index: SkillIndex): SkillIndex['skills'] {
+function validEntries(
+  index: SkillIndex,
+  sourceId: string,
+): SkillIndex['skills'] {
   const out: SkillIndex['skills'] = [];
   for (const e of index.skills) {
     const problem = entryProblem(e);
     if (problem !== undefined) {
-      console.warn(`Skills: dropping "${e.name}": ${problem}`);
+      console.warn(`Skills: dropping "${e.name}" from ${sourceId}: ${problem}`);
       continue;
     }
     out.push(e);
@@ -104,16 +121,43 @@ function entryProblem(e: SkillIndex['skills'][number]): string | undefined {
   return undefined;
 }
 
+// A listed skill.
 interface Entry {
   readonly info: SkillInfo;
   readonly paths: ReadonlySet<string>;
+  // Reads one file of the skill from its source.
+  readonly read: (path: string) => Promise<string>;
 }
 
 export class SkillManagerImpl implements SkillManager {
-  private index?: Promise<SkillIndex>;
+  private readonly sources: SkillSource[];
+  private readonly indexes = new Map<SkillSource, Promise<LoadedSkillIndex>>();
   private readonly fileCache = new Map<string, Promise<string>>();
+  // Settles when the sources passed to addSources() are added, or when they
+  // run out of time.
+  private sourcesAdded: Promise<void> = Promise.resolve();
 
-  constructor(private readonly source: SkillSource) {}
+  constructor(sources: ReadonlyArray<SkillSource>) {
+    this.sources = [...sources];
+  }
+
+  /**
+   * Adds the sources when `sources` resolves. list() and readFile() wait for
+   * them, also in a call made before, but for at most SKILL_INDEX_TIMEOUT_MS
+   * after this call.
+   */
+  addSources(sources: Promise<ReadonlyArray<SkillSource>>): void {
+    const added = sources.then(
+      (s) => {
+        this.sources.push(...s);
+      },
+      (e) => console.warn(`Skills: cannot add the skill sources: ${e}`),
+    );
+    const done = withTimeout(added, 'the skill sources', undefined);
+    this.sourcesAdded = Promise.all([this.sourcesAdded, done]).then(
+      () => undefined,
+    );
+  }
 
   async list(): Promise<ReadonlyArray<SkillInfo>> {
     const entries = await this.entries();
@@ -127,69 +171,91 @@ export class SkillManagerImpl implements SkillManager {
     if (rel === undefined || !entry.paths.has(rel)) {
       throw new Error(`"${path}" is not a file of skill "${skill}"`);
     }
-    const key = `${skill}\0${rel}`;
+    return entry.read(rel);
+  }
+
+  // Each file is fetched once; a failed fetch is retried on the next call.
+  private fetchFile(
+    source: SkillSource,
+    skill: string,
+    path: string,
+  ): Promise<string> {
+    const key = `${source.id}\0${skill}\0${path}`;
     let text = this.fileCache.get(key);
     if (text === undefined) {
-      text = this.source.fetchFile(skill, rel).then((t) => {
+      text = source.fetchFile(skill, path).then((t) => {
         if (new TextEncoder().encode(t).byteLength > MAX_SKILL_FILE_BYTES) {
-          throw new Error(`${skill}/${rel} is too large`);
+          throw new Error(`${skill}/${path} is too large`);
         }
-        return rel === SKILL_FILE ? stripFrontmatter(t) : t;
+        return path === SKILL_FILE ? stripFrontmatter(t) : t;
       });
-      // A failed fetch can be retried on the next call.
       text.catch(() => this.fileCache.delete(key));
       this.fileCache.set(key, text);
     }
     return text;
   }
 
-  // The index is fetched once, on first use.
-  private loadIndex(): Promise<SkillIndex> {
-    if (this.index === undefined) {
-      this.index = this.source.loadIndex().catch((e) => {
-        console.warn(`Skills: cannot load the skill index: ${e}`);
+  // Each source's index is fetched once, on first use.
+  private loadIndex(source: SkillSource): Promise<LoadedSkillIndex> {
+    let index = this.indexes.get(source);
+    if (index === undefined) {
+      index = source.loadIndex().catch((e) => {
+        console.warn(`Skills: cannot load the index of ${source.id}: ${e}`);
         return {skills: []};
       });
+      this.indexes.set(source, index);
     }
-    return withTimeout(this.index, 'the skill index');
+    return withTimeout(index, `the index of ${source.id}`, {skills: []});
   }
 
   private async entries(): Promise<Map<string, Entry>> {
-    const index = await this.loadIndex();
+    await this.sourcesAdded;
+    // A source added while the indexes load is used from the next call.
+    const sources = [...this.sources];
+    const indexes = await Promise.all(sources.map((s) => this.loadIndex(s)));
     const byName = new Map<string, Entry>();
-    for (const e of validEntries(index)) {
-      if (byName.has(e.name)) {
-        console.warn(`Skills: "${e.name}" is a duplicate`);
-        continue;
+    sources.forEach((source, i) => {
+      const index = indexes[i]!;
+      const prefix = index.namespace === undefined ? '' : `${index.namespace}/`;
+      for (const e of validEntries(index, source.id)) {
+        const name = prefix + e.name;
+        // The first source to list a name keeps it.
+        if (byName.has(name)) {
+          console.warn(`Skills: "${name}" from ${source.id} is a duplicate`);
+          continue;
+        }
+        const files: SkillFile[] = e.files.map((f) => ({...f}));
+        byName.set(name, {
+          info: {name, description: e.description, files},
+          paths: new Set(files.map((f) => f.path)),
+          read: (path) => this.fetchFile(source, e.name, path),
+        });
       }
-      const files: SkillFile[] = e.files.map((f) => ({...f}));
-      byName.set(e.name, {
-        info: {name: e.name, description: e.description, files},
-        paths: new Set(files.map((f) => f.path)),
-      });
-    }
-    const sorted = Array.from(byName.keys()).sort();
-    const limited = sorted.slice(0, MAX_SKILLS);
-    if (sorted.length > MAX_SKILLS) {
+    });
+    // The cap keeps the earlier sources, so the builtin skills stay.
+    const names = Array.from(byName.keys());
+    if (names.length > MAX_SKILLS) {
       console.warn(`Skills: only the first ${MAX_SKILLS} skills are used`);
     }
+    const limited = names.slice(0, MAX_SKILLS).sort();
     return new Map(limited.map((n) => [n, byName.get(n)!]));
   }
 }
 
-async function withTimeout(
-  index: Promise<SkillIndex>,
+async function withTimeout<T>(
+  value: Promise<T>,
   what: string,
-): Promise<SkillIndex> {
+  fallback: T,
+): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<SkillIndex>((resolve) => {
+  const timeout = new Promise<T>((resolve) => {
     timer = setTimeout(() => {
       console.warn(`Skills: ${what} is not ready yet`);
-      resolve({skills: []});
+      resolve(fallback);
     }, SKILL_INDEX_TIMEOUT_MS);
   });
   try {
-    return await Promise.race([index, timeout]);
+    return await Promise.race([value, timeout]);
   } finally {
     clearTimeout(timer);
   }
@@ -207,6 +273,7 @@ async function fetchOk(url: string): Promise<Response> {
  */
 export function createBuiltinSkillSource(): SkillSource {
   return {
+    id: 'builtin',
     async loadIndex() {
       const resp = await fetch(assetSrc('ai_skills/index.json'));
       // A build without skills (e.g. some test setups) has no index.
