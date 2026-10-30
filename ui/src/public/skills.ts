@@ -32,7 +32,10 @@ export interface SkillInfo {
   readonly files: ReadonlyArray<SkillFile>;
 }
 
-/** The skills available to in-UI agents: the skills built into the UI. */
+/**
+ * The skills available to in-UI agents. Skills built into the UI are always
+ * present; other sources can add more.
+ */
 export interface SkillManager {
   /** The index of every available skill, sorted by name. */
   list(): Promise<ReadonlyArray<SkillInfo>>;
