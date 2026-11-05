@@ -1260,6 +1260,9 @@ namespace perfetto::trace_processor::stats {
       "A ProtoVM instance aborted the execution while applying the patch. "    \
       "This might be due to inconsistencies between VM program logic and "     \
       "actual patch format."),                                                 \
+  F(protovm_creation_error, kSingle,  kError, kAnalysis, Scope::kMachineAndTrace,                       \
+    "Failed to create a ProtoVM instance. This might be due to an invalid or " \
+    "malformed VM program."),                                                  \
   F(protovm_registration_error, kSingle,  kError, kAnalysis, Scope::kMachineAndTrace,                   \
     "Failed to find the sequence IDs corresponding to a ProtoVM's producer "   \
     "ID. Such mapping should be provided by the TraceProvenance packet."),     \

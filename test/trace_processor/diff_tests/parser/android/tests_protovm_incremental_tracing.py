@@ -17,6 +17,7 @@ from python.generators.diff_tests.testing import Path
 from python.generators.diff_tests.testing import Csv
 from python.generators.diff_tests.testing import DiffTestBlueprint
 from python.generators.diff_tests.testing import TestSuite
+from python.generators.diff_tests.testing import TextProto
 
 
 # Tests a simple ProtoVM program that consumes surfaceflinger_transaction packets
@@ -71,4 +72,31 @@ class ProtoVmIncrementalTracing(TestSuite):
         "display_value"
         "value set in initial state and never touched by the ProtoVM"
         "value set in initial state and never touched by the ProtoVM"
+        """))
+
+  def test_creation_error(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          protovms {
+            instance {
+              program {
+                instructions {}
+              }
+              memory_limit_kb: 1
+              producer_id: 10
+            }
+          }
+        }
+        """),
+        query="""
+        SELECT name, severity, value
+        FROM stats
+        WHERE name IN ('protovm_creation_error', 'protovm_registration_error')
+        ORDER BY name;
+        """,
+        out=Csv("""
+        "name","severity","value"
+        "protovm_creation_error","error",1
+        "protovm_registration_error","error",0
         """))
