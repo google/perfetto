@@ -368,10 +368,10 @@ export class TrackTreeView implements m.ClassComponent<TrackTreeViewAttrs> {
   }
 
   private renderPopup(trackNode: TrackNode) {
-    const track = trackNode.uri
-      ? this.trace.tracks.getTrack(trackNode.uri)
+    const track = trackNode.hasContent
+      ? this.trace.tracks.getWrappedTrackForNode(trackNode)
       : undefined;
-    const tooltipNodes = track?.renderer.renderTooltip?.();
+    const tooltipNodes = track?.track.renderTooltip?.();
     if (!Boolean(tooltipNodes)) {
       return;
     }
@@ -379,7 +379,7 @@ export class TrackTreeView implements m.ClassComponent<TrackTreeViewAttrs> {
     return m(
       CursorTooltip,
       {className: 'pf-track__tooltip'},
-      withOwner(track?.pluginId, tooltipNodes, track?.feature),
+      withOwner(track?.desc.pluginId, tooltipNodes, track?.desc.feature),
     );
   }
 
@@ -797,8 +797,8 @@ export class TrackTreeView implements m.ClassComponent<TrackTreeViewAttrs> {
               this.areaDrag.rect(timescale),
               true,
             )
-              .map((t) => t.uri)
-              .filter((uri) => uri !== undefined);
+              .filter((t) => t.hasContent)
+              .map((t) => t.key);
 
             const timeSpan = this.areaDrag
               .timeSpan()
@@ -833,11 +833,11 @@ export class TrackTreeView implements m.ClassComponent<TrackTreeViewAttrs> {
     }
 
     const trackView = findTrackAtY(renderedTracks, y);
-    if (!trackView?.renderer?.track.getSnapPoint) {
+    if (!trackView?.renderer) {
       return targetTime;
     }
 
-    const snapPoint = trackView.renderer.track.getSnapPoint(
+    const snapPoint = trackView.renderer.getSnapPoint(
       targetTime.toTime(),
       SNAP_THRESHOLD_PX,
       timescale,

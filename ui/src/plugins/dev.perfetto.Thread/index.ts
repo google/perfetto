@@ -14,6 +14,7 @@
 
 import type {Trace} from '../../public/trace';
 import type {PerfettoPlugin} from '../../public/plugin';
+import {PROCESS_FACET, THREAD_FACET} from '../../public/track';
 import type {
   ProcessDesc,
   ThreadDesc,
@@ -120,10 +121,15 @@ export default class implements PerfettoPlugin {
         };
       }),
       predicate: (node, filterTerm) => {
+        const targetUpid = Number(filterTerm);
+        const facet = node.getFacet(PROCESS_FACET);
+        if (facet !== undefined) {
+          return facet.upid === targetUpid;
+        }
         if (node.uri === undefined) return false;
         const track = trace.tracks.getTrack(node.uri);
         if (!track) return false;
-        return track.tags?.upid === Number(filterTerm);
+        return track.tags?.upid === targetUpid;
       },
     });
 
@@ -138,10 +144,15 @@ export default class implements PerfettoPlugin {
         };
       }),
       predicate: (node, filterTerm) => {
+        const targetUtid = Number(filterTerm);
+        const facet = node.getFacet(THREAD_FACET);
+        if (facet !== undefined) {
+          return facet.utid === targetUtid;
+        }
         if (node.uri === undefined) return false;
         const track = trace.tracks.getTrack(node.uri);
         if (!track) return false;
-        return track.tags?.utid === Number(filterTerm);
+        return track.tags?.utid === targetUtid;
       },
     });
   }

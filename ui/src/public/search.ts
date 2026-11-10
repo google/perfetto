@@ -13,8 +13,10 @@
 // limitations under the License.
 
 import type {time} from '../base/time';
+import type {Engine} from '../trace_processor/engine';
 import type {SpecValue} from '../trace_processor/query_result';
 import type {Track} from './track';
+import type {TrackNode} from './workspace';
 
 export type SearchSource = 'cpu' | 'log' | 'slice' | 'track' | 'event';
 
@@ -76,8 +78,28 @@ export interface SearchProvider {
   getSearchFilter(searchTerm: string): Promise<FilterExpression | undefined>;
 }
 
+export interface TrackNodeSearchMatch {
+  readonly eventId: number;
+  readonly ts: time;
+  readonly trackKey: string;
+}
+
+/**
+ * Facet-aware search provider that operates directly on TrackNode entities
+ * without requiring tracks to expose a Dataset.
+ */
+export interface TrackNodeSearchProvider {
+  readonly name: string;
+  search(
+    nodes: ReadonlyArray<TrackNode>,
+    searchTerm: string,
+    engine: Engine,
+  ): Promise<ReadonlyArray<TrackNodeSearchMatch>>;
+}
+
 export interface SearchManager {
   registerSearchProvider(provider: SearchProvider): void;
+  registerNodeSearchProvider(provider: TrackNodeSearchProvider): void;
   search(text: string): void;
   reset(): void;
   stepForward(): void;

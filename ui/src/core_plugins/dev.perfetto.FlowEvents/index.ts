@@ -53,6 +53,7 @@ export default class FlowEventsPlugin implements PerfettoPlugin {
       trace.selection,
       trace.raf,
       FlowEventsPlugin.directFlowsOnlySetting,
+      trace.workspaces,
     );
 
     trace.tracks.registerOverlay({

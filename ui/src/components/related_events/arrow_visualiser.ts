@@ -26,6 +26,7 @@ export interface ArrowPoint {
   trackUri: string;
   ts: time;
   depth?: number;
+  eventId?: number;
 }
 
 export interface ArrowConnection {
@@ -50,8 +51,11 @@ export class ArrowVisualiser {
 
     const trackBoundsMap = new Map<string, TrackBounds>();
     for (const track of renderedTracks) {
-      if (track.node.uri) {
-        trackBoundsMap.set(track.node.uri, track);
+      if (track.node.hasContent) {
+        trackBoundsMap.set(track.node.key, track);
+        if (track.node.uri !== undefined) {
+          trackBoundsMap.set(track.node.uri, track);
+        }
       }
     }
 
@@ -73,11 +77,13 @@ export class ArrowVisualiser {
           leftTrackBounds,
           connection.start.trackUri,
           connection.start.depth,
+          connection.start.eventId,
         );
         const arrowEndY = this.getYCoordinate(
           rightTrackBounds,
           connection.end.trackUri,
           connection.end.depth,
+          connection.end.eventId,
         );
 
         drawBezierArrow(
@@ -92,20 +98,21 @@ export class ArrowVisualiser {
 
   /**
    * Calculates the Y coordinate.
-   * If a depth is provided and the track supports slice layouts, it calculates
-   * the slice center. Otherwise, returns the vertical center of the track.
+   * Uses rendered TrackGeometry when available (by eventId or depth), falling
+   * back to getSliceVerticalBounds(depth) or the vertical center of the track.
    */
   private getYCoordinate(
     trackBounds: TrackBounds,
     trackUri: string,
     depth?: number,
+    eventId?: number,
   ): number {
     const trackRect = trackBounds.verticalBounds;
-    const trackInstance = this.trace.tracks.getTrack(trackUri);
-
-    if (trackInstance && depth !== undefined) {
-      const sliceRectRaw =
-        trackInstance.renderer.getSliceVerticalBounds?.(depth);
+    if (eventId !== undefined || depth !== undefined) {
+      const sliceRectRaw = this.trace.tracks.getEventVerticalBounds(trackUri, {
+        eventId,
+        depth,
+      });
       if (sliceRectRaw) {
         return (
           trackRect.top +

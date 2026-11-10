@@ -18,6 +18,7 @@ import type {
   ResultStepEventHandler,
   SearchManager,
   SearchProvider,
+  TrackNodeSearchProvider,
 } from '../public/search';
 import type {Workspace} from '../public/workspace';
 import type {Engine} from '../trace_processor/engine';
@@ -62,6 +63,7 @@ export class SearchManagerImpl implements SearchManager {
   private _onResultStep?: ResultStepEventHandler;
 
   private readonly _providers: SearchProvider[] = [];
+  private readonly _nodeProviders: TrackNodeSearchProvider[] = [];
 
   constructor(args?: {
     timeline: TimelineImpl;
@@ -79,6 +81,10 @@ export class SearchManagerImpl implements SearchManager {
 
   registerSearchProvider(provider: SearchProvider): void {
     this._providers.push(provider);
+  }
+
+  registerNodeSearchProvider(provider: TrackNodeSearchProvider): void {
+    this._nodeProviders.push(provider);
   }
 
   search(text: string) {
@@ -147,11 +153,44 @@ export class SearchManagerImpl implements SearchManager {
     trackManager: TrackManagerImpl,
     searchTerm: string,
   ) {
-    const allResults = await searchTrackEvents(
+    const datasetResults = await searchTrackEvents(
       engine,
       trackManager.getAllTracks(),
       this._providers,
       searchTerm,
+    );
+
+    const merged = new Map<
+      string,
+      {id: number; ts: bigint; trackUri: string}
+    >();
+    for (const r of datasetResults) {
+      merged.set(`${r.id}-${r.track.uri}`, {
+        id: r.id,
+        ts: r.ts,
+        trackUri: r.track.uri,
+      });
+    }
+
+    if (this._nodeProviders.length > 0) {
+      const wsNodes = trackManager.getCurrentWorkspaceNodes();
+      for (const provider of this._nodeProviders) {
+        const matches = await provider.search(wsNodes, searchTerm, engine);
+        for (const m of matches) {
+          const key = `${m.eventId}-${m.trackKey}`;
+          if (!merged.has(key)) {
+            merged.set(key, {
+              id: m.eventId,
+              ts: m.ts,
+              trackUri: m.trackKey,
+            });
+          }
+        }
+      }
+    }
+
+    const allResults = Array.from(merged.values()).sort((a, b) =>
+      Number(a.ts - b.ts),
     );
 
     const numRows = allResults.length;
@@ -165,11 +204,12 @@ export class SearchManagerImpl implements SearchManager {
     };
 
     for (let i = 0; i < numRows; i++) {
-      const {id, ts, track} = allResults[i]!;
-      searchResults.eventIds[i] = id;
-      searchResults.tses[i] = ts;
-      searchResults.trackUris.push(track.uri);
-      // Assuming all results from datasets correspond to 'event' type search
+      const entry = allResults[i];
+      if (entry === undefined) continue;
+      searchResults.eventIds[i] = entry.id;
+      searchResults.tses[i] = entry.ts;
+      searchResults.trackUris.push(entry.trackUri);
+      // Assuming all results from datasets/node providers correspond to 'event'
       searchResults.sources.push('event');
     }
 

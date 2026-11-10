@@ -12,6 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import {z} from 'zod';
+import {ensureExists} from '../base/assert';
+import {
+  defineTrackFacet,
+  defineTrackRendererId,
+  PROCESS_FACET,
+  THREAD_FACET,
+} from './track_entity';
 import {TrackNode, Workspace} from './workspace';
 
 describe('workspace', () => {
@@ -375,4 +383,169 @@ test('TrackNode::clone(deep)', () => {
 
   expect(cloned.children[1]!.name).toBe(childB.name);
   expect(cloned.children[1]!.uri).toBe(childB.uri);
+});
+
+describe('TrackNode ECS facets, renderer slot, and URI-less pinning', () => {
+  const TEST_RENDERER = defineTrackRendererId(
+    'test.renderer',
+    z.object({
+      sql: z.string(),
+      options: z.object({scale: z.number()}),
+    }),
+  );
+
+  const CUSTOM_FACET = defineTrackFacet(
+    'test.customFacet',
+    z.object({tags: z.array(z.string())}),
+  );
+
+  test('validates, mutates, and removes facets', () => {
+    const node = new TrackNode({
+      name: 'Thread Slice',
+      facets: [
+        PROCESS_FACET.bind({upid: 42}),
+        THREAD_FACET.of({utid: 7, isMainThread: true}),
+      ],
+    });
+
+    expect(node.hasFacet(PROCESS_FACET)).toBe(true);
+    expect(node.getFacet(PROCESS_FACET)).toEqual({upid: 42});
+    expect(node.getFacet(THREAD_FACET)).toEqual({
+      utid: 7,
+      isMainThread: true,
+    });
+    expect(node.hasFacet(CUSTOM_FACET)).toBe(false);
+    expect(node.getFacet(CUSTOM_FACET)).toBeUndefined();
+
+    node.setFacet(CUSTOM_FACET, {tags: ['gpu', 'render']});
+    expect(node.hasFacet(CUSTOM_FACET)).toBe(true);
+    expect(node.getFacet(CUSTOM_FACET)).toEqual({tags: ['gpu', 'render']});
+
+    node.removeFacet(PROCESS_FACET);
+    expect(node.hasFacet(PROCESS_FACET)).toBe(false);
+    expect(node.getFacet(PROCESS_FACET)).toBeUndefined();
+  });
+
+  test('returns undefined when raw facet fails Zod validation', () => {
+    const node = new TrackNode({
+      name: 'Corrupted Facet Track',
+      facets: {
+        [PROCESS_FACET.id]: {upid: 'not-a-number'},
+      },
+    });
+
+    expect(node.hasFacet(PROCESS_FACET)).toBe(false);
+    expect(node.getFacet(PROCESS_FACET)).toBeUndefined();
+  });
+
+  test('manages renderer binding, updates params, and isolates clone()', () => {
+    const node = new TrackNode({
+      name: 'Query Track',
+      renderer: TEST_RENDERER.bind({
+        sql: 'SELECT * FROM slice',
+        options: {scale: 1},
+      }),
+      facets: [CUSTOM_FACET.bind({tags: ['a']})],
+    });
+
+    expect(node.hasContent).toBe(true);
+    expect(node.uri).toBeUndefined();
+    expect(node.key).toBe(node.id);
+    expect(node.getRendererParams(TEST_RENDERER)).toEqual({
+      sql: 'SELECT * FROM slice',
+      options: {scale: 1},
+    });
+
+    node.updateRendererParams(TEST_RENDERER, (prev) => ({
+      ...prev,
+      options: {scale: prev.options.scale * 2},
+    }));
+    expect(node.getRendererParams(TEST_RENDERER)).toEqual({
+      sql: 'SELECT * FROM slice',
+      options: {scale: 2},
+    });
+
+    const cloned = node.clone();
+    expect(cloned.id).not.toBe(node.id);
+    expect(cloned.getRendererParams(TEST_RENDERER)).toEqual({
+      sql: 'SELECT * FROM slice',
+      options: {scale: 2},
+    });
+
+    // Mutating nested objects in the original must not mutate the clone
+    const rawParams = ensureExists(node.renderer).params as {
+      options: {scale: number};
+    };
+    rawParams.options.scale = 999;
+    expect(cloned.getRendererParams(TEST_RENDERER)?.options.scale).toBe(2);
+  });
+
+  test('pins, unpins, looks up, and syncs URI-less ECS TrackNodes', () => {
+    const ws = new Workspace();
+    const node = new TrackNode({
+      name: 'Dynamic ECS Track',
+      renderer: TEST_RENDERER.bind({
+        sql: 'SELECT 1',
+        options: {scale: 1},
+      }),
+      facets: [PROCESS_FACET.bind({upid: 10})],
+    });
+    ws.addChildLast(node);
+
+    expect(ws.getTrackByUri(node.key)).toBe(node);
+    expect(node.isPinned).toBe(false);
+
+    node.pin();
+    expect(node.isPinned).toBe(true);
+    expect(ws.pinnedTracks).toHaveLength(1);
+
+    const pinnedTwin = ensureExists(ws.pinnedTracks[0]);
+    expect(pinnedTwin.id).not.toBe(node.id);
+    expect(pinnedTwin.pinnedSourceId).toBe(node.id);
+    expect(pinnedTwin.key).toBe(node.key);
+    expect(pinnedTwin.isPinned).toBe(true);
+
+    // Updating params or facets on the tree node syncs the pinned twin
+    node.updateRendererParams(TEST_RENDERER, {
+      sql: 'SELECT 2',
+      options: {scale: 5},
+    });
+    node.setFacet(PROCESS_FACET, {upid: 99});
+
+    expect(pinnedTwin.getRendererParams(TEST_RENDERER)).toEqual({
+      sql: 'SELECT 2',
+      options: {scale: 5},
+    });
+    expect(pinnedTwin.getFacet(PROCESS_FACET)).toEqual({upid: 99});
+
+    // Updating via the pinned twin also syncs back to the tree node
+    pinnedTwin.updateRendererParams(TEST_RENDERER, {
+      sql: 'SELECT 3',
+      options: {scale: 8},
+    });
+    expect(node.getRendererParams(TEST_RENDERER)).toEqual({
+      sql: 'SELECT 3',
+      options: {scale: 8},
+    });
+
+    pinnedTwin.unpin();
+    expect(node.isPinned).toBe(false);
+    expect(ws.pinnedTracks).toHaveLength(0);
+  });
+
+  test('looks up standalone pinned URI-less tracks via getTrackByUri(node.key)', () => {
+    const ws = new Workspace();
+    const debugNode = new TrackNode({
+      name: 'Debug Slice',
+      removable: true,
+      renderer: TEST_RENDERER.bind({
+        sql: 'SELECT ts, dur, name FROM slice',
+        options: {scale: 1},
+      }),
+    });
+    ws.pinnedTracksNode.addChildLast(debugNode);
+
+    expect(ws.getTrackByUri(debugNode.key)).toBe(debugNode);
+    expect(debugNode.isPinned).toBe(true);
+  });
 });

@@ -13,9 +13,22 @@
 // limitations under the License.
 
 import {z} from 'zod';
+import {ensureExists} from '../base/assert';
 import {Time} from '../base/time';
+import {
+  DEBUG_COUNTER_TRACK_RENDERER,
+  DEBUG_SLICE_TRACK_RENDERER,
+  deserializeSqlValue,
+  serializeSqlValue,
+} from '../components/tracks/debug_tracks';
 import type {TrackEventDetailsPanel} from '../public/details_panel';
-import type {Track} from '../public/track';
+import {
+  defineTrackComponent,
+  defineTrackRendererId,
+  PROCESS_FACET,
+  THREAD_FACET,
+  type Track,
+} from '../public/track';
 import {TrackNode} from '../public/workspace';
 import {createFakeTraceImpl} from './fake_trace_impl';
 import {
@@ -395,5 +408,161 @@ describe('state serialization', () => {
       (w) => w !== targetTrace.defaultWorkspace,
     );
     expect(nonDefaultWorkspaces).toHaveLength(0);
+  });
+
+  test('round-trips standalone pinned Debug Slice and Counter tracks in defaultWorkspace', () => {
+    const trace1 = createFakeTraceImpl();
+
+    const bigPivot = 9007199254740995n;
+    const debugSlice = new TrackNode({
+      name: 'Debug Slice: 9007199254740995',
+      removable: true,
+      renderer: DEBUG_SLICE_TRACK_RENDERER.bind({
+        sqlSource: 'SELECT ts, dur, name, utid FROM slice',
+        pivotColumn: 'utid',
+        pivotValue: serializeSqlValue(bigPivot),
+        argSetIdColumn: 'arg_set_id',
+      }),
+    });
+    const debugCounter = new TrackNode({
+      name: 'Debug Counter',
+      removable: true,
+      renderer: DEBUG_COUNTER_TRACK_RENDERER.bind({
+        sqlSource: 'SELECT ts, value FROM counter',
+        yMode: 'rate',
+        yDisplay: 'minmax',
+        chartHeightSize: 4,
+      }),
+    });
+
+    trace1.defaultWorkspace.pinnedTracksNode.addChildLast(debugSlice);
+    trace1.defaultWorkspace.pinnedTracksNode.addChildLast(debugCounter);
+
+    const serialized = serializeAppState(trace1);
+    const json = JsonSerialize(serialized);
+    const parseRes = parseAppState(JSON.parse(json));
+    expect(parseRes.ok).toBe(true);
+    if (!parseRes.ok) return;
+
+    const trace2 = createFakeTraceImpl();
+    deserializeAppStatePhase1(parseRes.value, trace2);
+    deserializeAppStatePhase2(parseRes.value, trace2);
+
+    expect(trace2.defaultWorkspace.pinnedTracks).toHaveLength(2);
+
+    const restoredSlice = ensureExists(trace2.defaultWorkspace.pinnedTracks[0]);
+    expect(restoredSlice.id).toBe(debugSlice.id);
+    expect(restoredSlice.key).toBe(debugSlice.key);
+    expect(restoredSlice.removable).toBe(true);
+    const sliceParams = ensureExists(
+      restoredSlice.getRendererParams(DEBUG_SLICE_TRACK_RENDERER),
+    );
+    expect(sliceParams.sqlSource).toBe('SELECT ts, dur, name, utid FROM slice');
+    expect(sliceParams.pivotColumn).toBe('utid');
+    expect(deserializeSqlValue(ensureExists(sliceParams.pivotValue))).toBe(
+      bigPivot,
+    );
+
+    const restoredCounter = ensureExists(
+      trace2.defaultWorkspace.pinnedTracks[1],
+    );
+    expect(restoredCounter.id).toBe(debugCounter.id);
+    const counterParams = ensureExists(
+      restoredCounter.getRendererParams(DEBUG_COUNTER_TRACK_RENDERER),
+    );
+    expect(counterParams).toEqual({
+      sqlSource: 'SELECT ts, value FROM counter',
+      yMode: 'rate',
+      yDisplay: 'minmax',
+      chartHeightSize: 4,
+    });
+  });
+
+  test('round-trips URI-less ECS TrackNodes, facets, pinned twins, and track event selection across workspaces', async () => {
+    const CUSTOM_RENDERER = defineTrackRendererId(
+      'test.custom.slice',
+      z.object({trackId: z.number()}),
+    );
+
+    const registerComponent = (trace: ReturnType<typeof createFakeTraceImpl>) =>
+      trace.tracks.registerTrackRenderer(
+        defineTrackComponent({
+          id: CUSTOM_RENDERER.id,
+          schema: CUSTOM_RENDERER.schema,
+          createInstance: () => ({render: () => {}}),
+          resolveEventBounds: async (eventId, params) => {
+            if (eventId === 77 && params.trackId === 5) {
+              return {ts: Time.fromRaw(2000n), dur: 300n};
+            }
+            return undefined;
+          },
+        }),
+      );
+
+    const trace1 = createFakeTraceImpl({allowQueries: true});
+    registerComponent(trace1);
+
+    const ws1 = trace1.workspaces.createEmptyWorkspace('ECS Workspace');
+    trace1.workspaces.switchWorkspace(ws1);
+
+    const ecsNode = new TrackNode({
+      name: 'ECS Slice Track',
+      renderer: CUSTOM_RENDERER.bind({trackId: 5}),
+      facets: [
+        PROCESS_FACET.bind({upid: 12}),
+        THREAD_FACET.bind({utid: 34, isMainThread: true}),
+      ],
+    });
+    ws1.tracks.addChildLast(ecsNode);
+    ecsNode.pin();
+
+    await trace1.selection.selectTrackEvent(ecsNode.key, 77);
+    expect(trace1.selection.selection).toEqual({
+      kind: 'track_event',
+      trackUri: ecsNode.key,
+      eventId: 77,
+      ts: Time.fromRaw(2000n),
+      dur: 300n,
+    });
+
+    const json = JsonSerialize(serializeAppState(trace1));
+    const parseRes = parseAppState(JSON.parse(json));
+    expect(parseRes.ok).toBe(true);
+    if (!parseRes.ok) return;
+
+    const trace2 = createFakeTraceImpl({allowQueries: true});
+    registerComponent(trace2);
+
+    deserializeAppStatePhase1(parseRes.value, trace2);
+    deserializeAppStatePhase2(parseRes.value, trace2);
+
+    const restoredWs = trace2.workspaces.currentWorkspace;
+    expect(restoredWs.title).toBe('ECS Workspace');
+    const restoredTreeNode = ensureExists(restoredWs.tracks.children[0]);
+    expect(restoredTreeNode.id).toBe(ecsNode.id);
+    expect(restoredTreeNode.key).toBe(ecsNode.key);
+    expect(restoredTreeNode.getRendererParams(CUSTOM_RENDERER)).toEqual({
+      trackId: 5,
+    });
+    expect(restoredTreeNode.getFacet(PROCESS_FACET)).toEqual({upid: 12});
+    expect(restoredTreeNode.getFacet(THREAD_FACET)).toEqual({
+      utid: 34,
+      isMainThread: true,
+    });
+    expect(restoredTreeNode.isPinned).toBe(true);
+
+    const restoredPinnedTwin = ensureExists(restoredWs.pinnedTracks[0]);
+    expect(restoredPinnedTwin.pinnedSourceId).toBe(ecsNode.id);
+    expect(restoredPinnedTwin.key).toBe(ecsNode.key);
+
+    await vi.waitFor(() => {
+      expect(trace2.selection.selection).toEqual({
+        kind: 'track_event',
+        trackUri: ecsNode.key,
+        eventId: 77,
+        ts: Time.fromRaw(2000n),
+        dur: 300n,
+      });
+    });
   });
 });

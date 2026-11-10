@@ -27,9 +27,14 @@ import {errResult, okResult, type Result} from '../base/result';
 import {HighPrecisionTimeSpan} from '../base/high_precision_time_span';
 
 export function serializeTrackNode(node: TrackNode): SerializedTrackNode {
-  const res: SerializedTrackNode = {};
+  const res: SerializedTrackNode = {
+    id: node.id,
+  };
   if (node.name !== undefined) res.name = node.name;
   if (node.uri !== undefined) res.uri = node.uri;
+  if (node.pinnedSourceId !== undefined) {
+    res.pinnedSourceId = node.pinnedSourceId;
+  }
   if (node.headless) res.headless = node.headless;
   if (node.sortOrder !== undefined) res.sortOrder = node.sortOrder;
   if (node.collapsed !== undefined) res.collapsed = node.collapsed;
@@ -37,6 +42,15 @@ export function serializeTrackNode(node: TrackNode): SerializedTrackNode {
   if (node.removable) res.removable = node.removable;
   if (node.subtitle !== undefined) res.subtitle = node.subtitle;
   if (node.chips && node.chips.length > 0) res.chips = Array.from(node.chips);
+  if (node.renderer !== undefined) {
+    res.renderer = {
+      id: node.renderer.id,
+      params: node.renderer.params,
+    };
+  }
+  if (node.hasFacets) {
+    res.facets = node.rawFacets;
+  }
   if (node.children.length > 0) {
     res.children = serializeTrackNodes(node.children);
   }
@@ -51,8 +65,10 @@ export function serializeTrackNodes(
 
 export function deserializeTrackNode(sNode: SerializedTrackNode): TrackNode {
   const node = new TrackNode({
+    id: sNode.id,
     name: sNode.name,
     uri: sNode.uri,
+    pinnedSourceId: sNode.pinnedSourceId,
     headless: sNode.headless,
     sortOrder: sNode.sortOrder,
     collapsed: sNode.collapsed,
@@ -60,6 +76,10 @@ export function deserializeTrackNode(sNode: SerializedTrackNode): TrackNode {
     removable: sNode.removable,
     subtitle: sNode.subtitle,
     chips: sNode.chips,
+    renderer: sNode.renderer
+      ? {id: sNode.renderer.id, params: sNode.renderer.params}
+      : undefined,
+    facets: sNode.facets,
   });
   if (sNode.children) {
     for (const sChild of sNode.children) {
@@ -79,28 +99,6 @@ export function deserializeTrackNodes(
     parent.addChildLast(node);
   }
 }
-
-// When it comes to serialization & permalinks there are two different use cases
-// 1. Uploading the current trace in a Cloud Storage (GCS) file AND serializing
-//    the app state into a different GCS JSON file. This is what happens when
-//    clicking on "share trace" on a local file manually opened.
-// 2. [future use case] Uploading the current state in a GCS JSON file, but
-//    letting the trace file come from a deep-link via postMessage().
-//    This is the case when traces are opened via Dashboards (e.g. APC) and we
-//    want to persist only the state itself, not the trace file.
-//
-// In order to do so, we have two layers of serialization
-// 1. Serialization of the app state (This file):
-//    This is a JSON object that represents the visual app state (pinned tracks,
-//    visible viewport bounds, etc) BUT not the trace source.
-// 2. An outer layer that contains the app state AND a link to the trace file.
-//    (permalink.ts)
-//
-// In a nutshell:
-//   AppState:  {viewport: {...}, pinnedTracks: {...}, notes: {...}}
-//   Permalink: {appState: {see above}, traceUrl: 'https://gcs/trace/file'}
-//
-// This file deals with the app state. permalink.ts deals with the outer layer.
 
 /**
  * Serializes the current app state into a JSON-friendly POJO that can be stored
@@ -168,12 +166,26 @@ export function serializeAppState(trace: TraceImpl): SerializedAppState {
       tracks: serializeTrackNodes(w.tracks.children),
     }));
 
+  // Separate default-workspace pins of existing tree tracks (stored as keys in
+  // `pinnedTracks`) from standalone dynamic pinned nodes like Debug Tracks
+  // (stored as full SerializedTrackNodes in `defaultWorkspacePinnedNodes`).
+  const pinnedTrackKeys: string[] = [];
+  const standalonePinnedNodes: TrackNode[] = [];
+  for (const pinned of trace.defaultWorkspace.pinnedTracks) {
+    if (trace.defaultWorkspace.tracks.getTrackByUri(pinned.key) !== undefined) {
+      pinnedTrackKeys.push(pinned.key);
+    } else if (pinned.renderer !== undefined || pinned.uri !== undefined) {
+      standalonePinnedNodes.push(pinned);
+    }
+  }
+
   return {
     version: SERIALIZED_STATE_VERSION,
-    // Only store pinned tracks from the default workspace
-    pinnedTracks: trace.defaultWorkspace.pinnedTracks
-      .map((t) => t.uri)
-      .filter((uri) => uri !== undefined),
+    pinnedTracks: pinnedTrackKeys,
+    defaultWorkspacePinnedNodes:
+      standalonePinnedNodes.length > 0
+        ? serializeTrackNodes(standalonePinnedNodes)
+        : undefined,
     viewport: {
       start: vizWindow.start,
       end: vizWindow.end,
@@ -243,10 +255,19 @@ export function deserializeAppStatePhase2(
 
   // Restore the pinned tracks for the default workspace, if they exist.
   for (const uri of appState.pinnedTracks) {
-    const track = trace.defaultWorkspace.getTrackByUri(uri);
+    const track = trace.defaultWorkspace.tracks.getTrackByUri(uri);
     if (track) {
       track.pin();
     }
+  }
+
+  // Restore standalone dynamic pinned tracks in the default workspace (e.g.
+  // Debug Tracks).
+  if (appState.defaultWorkspacePinnedNodes !== undefined) {
+    deserializeTrackNodes(
+      appState.defaultWorkspacePinnedNodes,
+      trace.defaultWorkspace.pinnedTracksNode,
+    );
   }
 
   // Restore non-default workspaces. The serialized state is the source of
@@ -311,7 +332,7 @@ export function deserializeAppStatePhase2(
 
 /**
  * Performs JSON serialization, taking care of also serializing BigInt->string.
- * For the matching deserializer see zType in state_serialization_schema.ts.
+ * For the matching deserializer see zTime in state_serialization_schema.ts.
  * @param obj A POJO, typically a SerializedAppState or PermalinkState.
  * @returns JSON-encoded string.
  */

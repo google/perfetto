@@ -24,6 +24,32 @@ import type {SourceDataset} from '../trace_processor/dataset';
 import type {TrackNode} from './workspace';
 import type {CanvasColors} from './canvas_colors';
 import type {Renderer} from '../base/renderer';
+import type {TrackComponent, TrackGeometry} from './track_entity';
+
+export {
+  CPU_FACET,
+  defineTrackComponent,
+  defineTrackFacet,
+  defineTrackParamSetting,
+  defineTrackRendererId,
+  PROCESS_FACET,
+  THREAD_FACET,
+  TP_COUNTER_FACET,
+  TP_SLICE_FACET,
+  type MarkerGeometry,
+  type SliceGeometry,
+  type StepAreaGeometry,
+  type TrackComponent,
+  type TrackComponentInstance,
+  type TrackFacetDescriptor,
+  type TrackFacetValue,
+  type TrackGeometry,
+  type TrackGeometryPrimitive,
+  type TrackMountContext,
+  type TrackParamSetting,
+  type TrackRendererBinding,
+  type TrackRendererId,
+} from './track_entity';
 
 /**
  * Represents a snap point for the snap-to-boundaries feature.
@@ -55,9 +81,20 @@ export interface TrackFilterState {
 
 export interface TrackManager {
   /**
-   * Register a new track against a unique key known as a URI. The track is not
-   * shown by default and callers need to either manually add it to a
-   * Workspace or use registerTrackAndShowOnTraceLoad() below.
+   * Register a reusable, Zod-certified TrackComponent (Mithril-like track
+   * renderer) that can be referenced by any number of TrackNodes via its `id`.
+   */
+  registerTrackRenderer<P>(component: TrackComponent<P>): Disposable;
+
+  /**
+   * Look up a registered TrackComponent by ID.
+   */
+  getTrackRenderer(id: string): TrackComponent<unknown> | undefined;
+
+  /**
+   * Register a new track against a unique key known as a URI (legacy API).
+   * Prefer `registerTrackRenderer()` + data-only `TrackNode`s with `renderer`
+   * and `facets`.
    */
   registerTrack(track: Track): void;
 
@@ -68,6 +105,29 @@ export interface TrackManager {
   getAllTracks(): Track[];
 
   getTrack(uri: string): Track | undefined;
+
+  /**
+   * Finds the adjacent event ID on a track:
+   * - `'up'` / `'down'` uses declarative viewport `TrackGeometry` rendered by
+   *   the track.
+   * - `'next'` / `'prev'` uses `TrackComponent.findAdjacentEvent` when
+   *   provided, falling back to visible `TrackGeometry`.
+   */
+  findAdjacentEvent(
+    trackKey: string,
+    eventId: number,
+    direction: 'next' | 'prev' | 'up' | 'down',
+  ): Promise<number | undefined>;
+
+  /**
+   * Resolves track-local vertical bounds `[top, bottom)` for an event or depth
+   * using rendered `TrackGeometry` if available, falling back to
+   * `getSliceVerticalBounds(depth)`.
+   */
+  getEventVerticalBounds(
+    trackKey: string,
+    query: {readonly eventId?: number; readonly depth?: number},
+  ): VerticalBounds | undefined;
 
   /**
    * Register a track filter criteria, which can be used by end users to control
@@ -90,11 +150,11 @@ export interface TrackManager {
 }
 
 export interface TrackContext {
-  // This track's URI, used for making selections et al.
+  // This track's logical key (URI or node key), used for making selections.
   readonly trackUri: string;
 
   // The TrackNode associated with this track, providing access to the track
-  // hierarchy and children.
+  // hierarchy, facets, and children.
   readonly trackNode: TrackNode;
 }
 
@@ -159,7 +219,7 @@ export interface Track {
   readonly description?: string | (() => m.Children);
 
   // Optional: A list of tags which provide additional metadata about the track.
-  // Used mainly for legacy purposes that predate dataset.
+  // Used mainly for legacy purposes that predate facets/dataset.
   readonly tags?: TrackTags;
 
   // Filled in by the core.
@@ -195,9 +255,6 @@ export interface TrackMouseEvent {
  * itself because multiple tracks (which will need different TrackSetting
  * instances) can share the same descriptor, which would make them editable in
  * bulk.
- *
- * A lot of the fields in this interface are currently unused, but they will be
- * used in the future when track serialization is implemented.
  */
 export interface TrackSettingDescriptor<T = unknown> {
   // A human readable name for this setting. This is displayed in the settings
@@ -209,10 +266,9 @@ export interface TrackSettingDescriptor<T = unknown> {
   // used for.
   readonly description: string;
 
-  // An optional function used to render a control for this setting. This
-  // describes what the control looks like in the settings menu on the track and
-  // also the bulk settings menu when multiple tracks are selected. If omitted,
-  // a control will be automatically generated based on the schema and name.
+  // A function used to render a control for this setting. This describes what
+  // the control looks like in the settings menu on the track and also the bulk
+  // settings menu when multiple tracks are selected.
   render(setter: (value: T) => void, values: ReadonlyArray<T>): m.Children;
 }
 
@@ -243,22 +299,16 @@ export interface TrackRenderer {
    * These settings are user-editable and are shown in the track settings menu.
    * They can also be modified in bulk if multiple tracks share the same setting
    * descriptor.
-   *
-   * Note: The core does not yet provide a mechanism to persist these settings
-   * to permalinks.
    */
   readonly settings?: ReadonlyArray<TrackSetting<unknown>>;
 
   /**
    * Required method used to render the track's content to the canvas, called
-   * synchronously on every render cycle.
-   *
-   * Tracks can use ctx (Canvas 2D) for text and shapes, and canvasRenderer
-   * (WebGL) for high-performance rectangle rendering. Both are available
-   * in the same render call, and the WebGL content will appear behind
-   * Canvas 2D content.
+   * synchronously on every render cycle. May optionally return declarative
+   * viewport `TrackGeometry` for hit-testing, snapping, flow anchoring, and
+   * spatial event navigation.
    */
-  render(ctx: TrackRenderContext): void;
+  render(ctx: TrackRenderContext): TrackGeometry | void;
 
   /**
    * Return the vertical bounds (top & bottom) of a slice were it to be rendered
@@ -296,15 +346,6 @@ export interface TrackRenderer {
   /**
    * Optional: Find the nearest snap point to the given time.
    * Returns undefined if no snap point is within threshold.
-   *
-   * This method is used by the snap-to-boundaries feature to enable precise
-   * measurement of time intervals. When dragging selection boundaries, the
-   * cursor can snap to these points.
-   *
-   * @param targetTime - Target time to snap from
-   * @param thresholdPx - Maximum pixel distance to snap
-   * @param timescale - For converting between time and pixels
-   * @returns The nearest snap point, or undefined if none within threshold
    */
   getSnapPoint?(
     targetTime: time,
@@ -313,11 +354,7 @@ export interface TrackRenderer {
   ): SnapPoint | undefined;
 }
 
-// An set of key/value pairs describing a given track. These are used for
-// selecting tracks to pin/unpin, diplsaying "chips" in the track shell, and
-// (in future) the sorting and grouping of tracks.
-// We define a handful of well known fields, and the rest are arbitrary key-
-// value pairs.
+// A set of key/value pairs describing a given track.
 export type TrackTags = Partial<WellKnownTrackTags> & {
   // There may be arbitrary other key/value pairs.
   [key: string]:
@@ -330,32 +367,16 @@ export type TrackTags = Partial<WellKnownTrackTags> & {
 };
 
 interface WellKnownTrackTags {
-  // The track "kinds", are by various subsystems e.g. aggregation controllers
-  // in order to select tracks to operate on. A good analogy is how CSS
-  // selectors can match elements using their class list.
   kinds: ReadonlyArray<string>;
-
-  // Optional: list of track IDs represented by this trace.
-  // This list is used for participation in track indexing by track ID.
-  // This index is used by various subsystems to find links between tracks based
-  // on the track IDs used by trace processor.
   trackIds: ReadonlyArray<number>;
-
-  // Optional: The CPU number associated with this track.
   cpu: number;
-
-  // Optional: The UTID associated with this track.
   utid: number;
-
-  // Optional: The UPID associated with this track.
   upid: number;
-
-  // Track type, used for filtering
   type: string;
 }
 
 /**
- * Contains a track and it's top and bottom coordinates in the timeline.
+ * Contains a track and its top and bottom coordinates in the timeline.
  */
 export interface TrackBounds {
   readonly node: TrackNode;

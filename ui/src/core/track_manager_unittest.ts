@@ -13,15 +13,25 @@
 // limitations under the License.
 
 import type {Mock} from 'vitest';
+import {z} from 'zod';
 import {ensureExists} from '../base/assert';
-import {Duration} from '../base/time';
-import {TimeScale} from '../base/time_scale';
-import type {Track, TrackRenderContext} from '../public/track';
 import {HighPrecisionTime} from '../base/high_precision_time';
 import {HighPrecisionTimeSpan} from '../base/high_precision_time_span';
-import {TrackManagerImpl} from '../core/track_manager';
+import type {Renderer, RowLayout} from '../base/renderer';
+import {Duration, Time} from '../base/time';
+import {TimeScale} from '../base/time_scale';
+import {
+  defineTrackComponent,
+  defineTrackParamSetting,
+  defineTrackRendererId,
+  type Track,
+  type TrackGeometry,
+  type TrackRenderContext,
+  type TrackSettingDescriptor,
+} from '../public/track';
 import {TrackNode} from '../public/workspace';
-import type {Renderer} from '../base/renderer';
+import {TrackManagerImpl} from './track_manager';
+import {WorkspaceManagerImpl} from './workspace_manager';
 
 interface MockTrack {
   render: Mock;
@@ -158,5 +168,278 @@ describe('TrackManager', () => {
   it('exposes the track descriptor', () => {
     const entry = ensureExists(trackManager.getWrappedTrack(td.uri));
     expect(entry.desc).toBe(td);
+  });
+});
+
+describe('TrackManager ECS TrackComponent lifecycle and TrackGeometry', () => {
+  const PARAMS_SCHEMA = z.object({
+    query: z.string(),
+    height: z.number(),
+  });
+  type TestParams = z.infer<typeof PARAMS_SCHEMA>;
+
+  const TEST_RENDERER = defineTrackRendererId('test.ecs.track', PARAMS_SCHEMA);
+
+  const HEIGHT_SETTING_DESC: TrackSettingDescriptor<number> = {
+    name: 'Height',
+    description: 'Track height in pixels',
+    render: () => undefined,
+  };
+
+  it('mounts once, reuses instance across param updates and pinned twins, and disposes on removal', () => {
+    const workspaces = new WorkspaceManagerImpl();
+    const tm = new TrackManagerImpl(workspaces);
+
+    const renderSpy = vi.fn();
+    const disposeSpy = vi.fn();
+    const onNodesChangedSpy = vi.fn();
+    const createInstanceSpy = vi.fn(() => ({
+      render: (ctx: TrackRenderContext, params: TestParams) => {
+        renderSpy(ctx, params);
+      },
+      getHeight: (params: TestParams) => params.height,
+      [Symbol.dispose]: disposeSpy,
+    }));
+
+    tm.registerTrackRenderer(
+      defineTrackComponent({
+        id: TEST_RENDERER.id,
+        schema: PARAMS_SCHEMA,
+        createInstance: createInstanceSpy,
+        onNodesChanged: onNodesChangedSpy,
+      }),
+    );
+
+    const node = new TrackNode({
+      name: 'My ECS Track',
+      renderer: TEST_RENDERER.bind({query: 'SELECT 1', height: 40}),
+    });
+    workspaces.defaultWorkspace.addChildLast(node);
+
+    // Lazy: not mounted until getWrappedTrackForNode is called
+    expect(createInstanceSpy).not.toHaveBeenCalled();
+
+    const w1 = ensureExists(tm.getWrappedTrackForNode(node));
+    expect(createInstanceSpy).toHaveBeenCalledTimes(1);
+    expect(w1.track.getHeight?.()).toBe(40);
+    w1.render({...dummyCtx, trackUri: node.key, trackNode: node});
+    expect(renderSpy).toHaveBeenLastCalledWith(expect.anything(), {
+      query: 'SELECT 1',
+      height: 40,
+    });
+
+    // Mutating params must NOT recreate the instance
+    node.updateRendererParams(TEST_RENDERER, {query: 'SELECT 2', height: 80});
+    const w2 = ensureExists(tm.getWrappedTrackForNode(node));
+    expect(createInstanceSpy).toHaveBeenCalledTimes(1);
+    expect(disposeSpy).not.toHaveBeenCalled();
+    expect(w2.track.getHeight?.()).toBe(80);
+    w2.render({...dummyCtx, trackUri: node.key, trackNode: node});
+    expect(renderSpy).toHaveBeenLastCalledWith(expect.anything(), {
+      query: 'SELECT 2',
+      height: 80,
+    });
+
+    // Pinning creates a twin node with the same logical key; shares the mounted instance
+    node.pin();
+    const pinnedTwin = ensureExists(
+      workspaces.defaultWorkspace.pinnedTracks[0],
+    );
+    const wPinned = ensureExists(tm.getWrappedTrackForNode(pinnedTwin));
+    expect(createInstanceSpy).toHaveBeenCalledTimes(1);
+    expect(wPinned.track.getHeight?.()).toBe(80);
+
+    // Unpinning while the tree node still exists must NOT dispose the shared instance
+    pinnedTwin.unpin();
+    expect(disposeSpy).not.toHaveBeenCalled();
+    expect(onNodesChangedSpy).toHaveBeenCalledTimes(1);
+
+    // Removing the last remaining node disposes the mounted instance
+    node.remove();
+    expect(disposeSpy).toHaveBeenCalledTimes(1);
+    expect(tm.mountedInstanceCount).toBe(0);
+  });
+
+  it('disposes all remaining mounted instances when TrackManagerImpl is disposed', () => {
+    const workspaces = new WorkspaceManagerImpl();
+    const tm = new TrackManagerImpl(workspaces);
+    const disposeSpy = vi.fn();
+
+    tm.registerTrackRenderer(
+      defineTrackComponent({
+        id: TEST_RENDERER.id,
+        schema: PARAMS_SCHEMA,
+        createInstance: () => ({
+          render: () => {},
+          [Symbol.dispose]: disposeSpy,
+        }),
+      }),
+    );
+
+    const node = new TrackNode({
+      name: 'Track',
+      renderer: TEST_RENDERER.bind({query: 'SELECT 1', height: 30}),
+    });
+    workspaces.defaultWorkspace.addChildLast(node);
+    tm.getWrappedTrackForNode(node);
+    expect(tm.mountedInstanceCount).toBe(1);
+
+    tm[Symbol.dispose]();
+    expect(disposeSpy).toHaveBeenCalledTimes(1);
+    expect(tm.mountedInstanceCount).toBe(0);
+  });
+
+  it('contains Zod validation and unregistered-renderer errors without calling createInstance', () => {
+    const workspaces = new WorkspaceManagerImpl();
+    const tm = new TrackManagerImpl(workspaces);
+    const createInstanceSpy = vi.fn(() => ({render: () => {}}));
+
+    tm.registerTrackRenderer(
+      defineTrackComponent({
+        id: TEST_RENDERER.id,
+        schema: PARAMS_SCHEMA,
+        createInstance: createInstanceSpy,
+      }),
+    );
+
+    // Unregistered renderer ID
+    const unknownNode = new TrackNode({
+      name: 'Unknown',
+      renderer: {id: 'missing.plugin.renderer', params: {}},
+    });
+    const unknownWrapper = ensureExists(tm.getWrappedTrackForNode(unknownNode));
+    expect(unknownWrapper.getError()?.message).toContain(
+      'missing.plugin.renderer',
+    );
+    expect(createInstanceSpy).not.toHaveBeenCalled();
+
+    // Invalid params failing Zod schema
+    const invalidNode = new TrackNode({
+      name: 'Invalid Params',
+      renderer: {id: TEST_RENDERER.id, params: {query: 123, height: 'bad'}},
+    });
+    const invalidWrapper = ensureExists(tm.getWrappedTrackForNode(invalidNode));
+    expect(invalidWrapper.getError()?.message).toContain(
+      `Invalid params for track renderer '${TEST_RENDERER.id}'`,
+    );
+    expect(createInstanceSpy).not.toHaveBeenCalled();
+  });
+
+  it('bridges TrackParamSetting updates into node.renderer.params without remounting', () => {
+    const workspaces = new WorkspaceManagerImpl();
+    const tm = new TrackManagerImpl(workspaces);
+    const createInstanceSpy = vi.fn(() => ({render: () => {}}));
+
+    tm.registerTrackRenderer(
+      defineTrackComponent({
+        id: TEST_RENDERER.id,
+        schema: PARAMS_SCHEMA,
+        settings: [
+          defineTrackParamSetting({
+            descriptor: HEIGHT_SETTING_DESC,
+            getValue: (p: TestParams) => p.height,
+            setValue: (p: TestParams, height: number) => ({...p, height}),
+          }),
+        ],
+        createInstance: createInstanceSpy,
+      }),
+    );
+
+    const node = new TrackNode({
+      name: 'Configurable Track',
+      renderer: TEST_RENDERER.bind({query: 'SELECT 1', height: 24}),
+    });
+    workspaces.defaultWorkspace.addChildLast(node);
+
+    const w1 = ensureExists(tm.getWrappedTrackForNode(node));
+    const setting = ensureExists(w1.track.settings?.[0]);
+    expect(setting.value).toBe(24);
+
+    setting.update(64);
+    expect(node.getRendererParams(TEST_RENDERER)).toEqual({
+      query: 'SELECT 1',
+      height: 64,
+    });
+    expect(createInstanceSpy).toHaveBeenCalledTimes(1);
+
+    const w2 = ensureExists(tm.getWrappedTrackForNode(node));
+    expect(ensureExists(w2.track.settings?.[0]).value).toBe(64);
+  });
+
+  it('captures TrackGeometry from render() to power snapping, vertical bounds, hit testing, and 2D event navigation', async () => {
+    const workspaces = new WorkspaceManagerImpl();
+    const tm = new TrackManagerImpl(workspaces);
+    const rowLayout: RowLayout = {
+      paddingTop: 2,
+      firstRowHeight: 16,
+      rowHeight: 16,
+      rowGap: 2,
+    };
+    const geometry: TrackGeometry = {
+      rowLayout,
+      primitives: [
+        {
+          kind: 'slices',
+          baseTime: Time.fromRaw(0n),
+          rowLayout,
+          count: 3,
+          ids: new Float64Array([1, 2, 3]),
+          starts: new Float32Array([100, 300, 120]),
+          ends: new Float32Array([200, 400, 180]),
+          depths: new Uint16Array([0, 0, 1]),
+        },
+      ],
+    };
+
+    tm.registerTrackRenderer(
+      defineTrackComponent({
+        id: TEST_RENDERER.id,
+        schema: PARAMS_SCHEMA,
+        createInstance: () => ({
+          render: () => geometry,
+        }),
+      }),
+    );
+
+    const node = new TrackNode({
+      name: 'Geometry Track',
+      renderer: TEST_RENDERER.bind({query: 'SELECT 1', height: 40}),
+    });
+    workspaces.defaultWorkspace.addChildLast(node);
+
+    const wrapper = ensureExists(tm.getWrappedTrackForNode(node));
+    const windowSpan = new HighPrecisionTimeSpan(
+      new HighPrecisionTime(Time.fromRaw(0n)),
+      1000,
+    );
+    const timescale = new TimeScale(windowSpan, {left: 0, right: 1000});
+
+    wrapper.render({
+      ...dummyCtx,
+      trackUri: node.key,
+      trackNode: node,
+      visibleWindow: windowSpan,
+      timescale,
+    });
+
+    // Vertical bounds by eventId
+    expect(tm.getEventVerticalBounds(node.key, {eventId: 3})).toEqual({
+      top: 20,
+      bottom: 36,
+    });
+
+    // Snap point
+    expect(wrapper.getSnapPoint(Time.fromRaw(198n), 6, timescale)).toEqual({
+      time: Time.fromRaw(200n),
+    });
+
+    // Hit test
+    expect(wrapper.hitTestGeometry(150, 25, timescale)?.eventId).toBe(3);
+
+    // 2D & horizontal navigation without getDataset()
+    expect(await tm.findAdjacentEvent(node.key, 1, 'next')).toBe(2);
+    expect(await tm.findAdjacentEvent(node.key, 2, 'prev')).toBe(1);
+    expect(await tm.findAdjacentEvent(node.key, 1, 'down')).toBe(3);
+    expect(await tm.findAdjacentEvent(node.key, 3, 'up')).toBe(1);
   });
 });

@@ -75,13 +75,18 @@ export class DebugSliceTrackDetailsPanel implements TrackEventDetailsPanel {
   // in these well-known tables).
   private threadState?: ThreadState;
   private slice?: SliceDetails;
+  private resolvedTableName?: string;
 
   constructor(
     private readonly trace: Trace,
-    private readonly tableName: string,
+    private readonly tableNameOrResolver: string | (() => Promise<string>),
     private readonly eventId: number,
     private readonly argSetIdCol?: string,
-  ) {}
+  ) {
+    if (typeof tableNameOrResolver === 'string') {
+      this.resolvedTableName = tableNameOrResolver;
+    }
+  }
 
   // If we suspect the slice might be a projection of a row from the
   // thread_state table, we should show some information about the thread and
@@ -157,9 +162,13 @@ export class DebugSliceTrackDetailsPanel implements TrackEventDetailsPanel {
   }
 
   async load() {
+    const tableName =
+      this.resolvedTableName ??
+      (await (this.tableNameOrResolver as () => Promise<string>)());
+    this.resolvedTableName = tableName;
     const queryResult = await this.trace.engine.query(`
       SELECT *
-      FROM ${this.tableName}
+      FROM ${tableName}
       WHERE id = ${this.eventId}
     `);
 
@@ -242,7 +251,10 @@ export class DebugSliceTrackDetailsPanel implements TrackEventDetailsPanel {
         }),
         m(TreeNode, {
           left: 'SQL ID',
-          right: m(SqlRef, {table: this.tableName, id: this.eventId}),
+          right: m(SqlRef, {
+            table: this.resolvedTableName ?? '',
+            id: this.eventId,
+          }),
         }),
         this.threadState && this.renderThreadStateInfo(this.threadState),
         this.slice && this.renderSliceInfo(this.slice),

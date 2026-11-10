@@ -33,7 +33,6 @@ import {
 import type {HighPrecisionTimeSpan} from '../../base/high_precision_time_span';
 import {Icons} from '../../base/semantic_icons';
 import {TimeScale} from '../../base/time_scale';
-import type {RequiredField} from '../../base/utils';
 import {AppImpl} from '../../core/app_impl';
 import {PerfStats, runningStatStr} from '../../core/perf_stats';
 import {raf} from '../../core/raf_scheduler';
@@ -128,9 +127,9 @@ export class TrackView {
     this.trace = trace;
     this.node = node;
 
-    if (node.uri) {
-      this.descriptor = trace.tracks.getTrack(node.uri);
-      this.renderer = this.trace.tracks.getWrappedTrack(node.uri);
+    if (node.hasContent) {
+      this.renderer = this.trace.tracks.getWrappedTrackForNode(node);
+      this.descriptor = this.renderer?.desc;
     }
 
     const heightPx = getTrackHeight(node, this.renderer?.track, showHeadless);
@@ -237,12 +236,23 @@ export class TrackView {
         onTrackContentClick: (pos, bounds) => {
           const timescale = this.getTimescaleForBounds(bounds);
           raf.scheduleCanvasRedraw();
-          return (
-            renderer?.track.onMouseClick?.({
+          if (renderer?.track.onMouseClick !== undefined) {
+            return renderer.track.onMouseClick({
               ...pos,
               timescale,
-            }) ?? false
-          );
+            });
+          }
+          if (
+            renderer !== undefined &&
+            renderer.track.getSelectionDetails !== undefined
+          ) {
+            const hit = renderer.hitTestGeometry(pos.x, pos.y, timescale);
+            if (hit !== undefined) {
+              this.trace.selection.selectTrackEvent(node.key, hit.eventId);
+              return true;
+            }
+          }
+          return false;
         },
         onTrackContentDoubleClick: (pos, bounds) => {
           const timescale = this.getTimescaleForBounds(bounds);
@@ -350,9 +360,9 @@ export class TrackView {
     }
 
     const start = performance.now();
-    node.uri &&
-      trackRenderer?.render({
-        trackUri: node.uri,
+    if (node.hasContent && trackRenderer !== undefined) {
+      trackRenderer.render({
+        trackUri: node.key,
         trackNode: node,
         visibleWindow,
         size: trackRect,
@@ -362,6 +372,7 @@ export class TrackView {
         colors,
         renderer: renderer,
       });
+    }
 
     this.highlightIfTrackInAreaSelection(ctx, timescale, trackRect);
 
@@ -460,9 +471,14 @@ export class TrackView {
 
     if (searchIndex !== -1 && searchResults !== undefined) {
       // using _ = autoTimer();
-      const uri = searchResults.trackUris[searchIndex]!;
+      const uri = searchResults.trackUris[searchIndex];
       // Highlight if this or any children match the search results
-      if (uri === node.uri || node.getTrackByUri(uri)) {
+      if (
+        uri !== undefined &&
+        (uri === node.key ||
+          uri === node.uri ||
+          Boolean(node.getTrackByUri(uri)))
+      ) {
         return true;
       }
     }
@@ -470,7 +486,9 @@ export class TrackView {
     const curSelection = trace.selection;
     if (
       curSelection.selection.kind === 'track' &&
-      curSelection.selection.trackUri === node.uri
+      node.hasContent &&
+      (curSelection.selection.trackUri === node.key ||
+        curSelection.selection.trackUri === node.uri)
     ) {
       return true;
     }
@@ -488,15 +506,24 @@ export class TrackView {
     switch (selection.kind) {
       case 'area':
         if (node.isSummary) {
-          return selection.trackUris.some((uri) => node.getTrackByUri(uri));
+          return selection.trackUris.some((uri) =>
+            Boolean(node.getTrackByUri(uri)),
+          );
         }
-        return node.uri !== undefined && selection.trackUris.includes(node.uri);
+        return (
+          node.hasContent &&
+          (selection.trackUris.includes(node.key) ||
+            (node.uri !== undefined && selection.trackUris.includes(node.uri)))
+        );
       case 'track':
       case 'track_event':
         if (node.isSummary) {
           return Boolean(node.getTrackByUri(selection.trackUri));
         }
-        return node.uri === selection.trackUri;
+        return (
+          node.hasContent &&
+          (node.key === selection.trackUri || node.uri === selection.trackUri)
+        );
       default:
         return false;
     }
@@ -508,20 +535,20 @@ export class TrackView {
     const selection = selectionManager.selection;
     if (selection.kind === 'area') {
       if (node.isSummary) {
-        const tracksWithUris = node.flatTracks.filter(
-          (t) => t.uri !== undefined,
-        ) as ReadonlyArray<RequiredField<TrackNode, 'uri'>>;
+        const selectableTracks = node.flatTracks.filter((t) => t.hasContent);
 
         // Check if any nodes within are selected
-        const childTracksInSelection = tracksWithUris.map((t) =>
-          selection.trackUris.includes(t.uri),
+        const childTracksInSelection = selectableTracks.map(
+          (t) =>
+            selection.trackUris.includes(t.key) ||
+            (t.uri !== undefined && selection.trackUris.includes(t.uri)),
         );
 
         function renderButton(icon: string, title: string) {
           return m(Button, {
             onclick: () => {
-              const uris = tracksWithUris.map((t) => t.uri);
-              selectionManager.toggleGroupAreaSelection(uris);
+              const keys = selectableTracks.map((t) => t.key);
+              selectionManager.toggleGroupAreaSelection(keys);
             },
             compact: true,
             icon,
@@ -529,7 +556,10 @@ export class TrackView {
           });
         }
 
-        if (childTracksInSelection.every((b) => b)) {
+        if (
+          childTracksInSelection.length > 0 &&
+          childTracksInSelection.every((b) => b)
+        ) {
           return renderButton(
             Icons.Checkbox,
             'Remove child tracks from selection',
@@ -545,22 +575,20 @@ export class TrackView {
             'Add child tracks to selection',
           );
         }
-      } else {
-        const nodeUri = node.uri;
-        if (nodeUri) {
-          return (
-            selection.kind === 'area' &&
-            m(Button, {
-              onclick: () => {
-                selectionManager.toggleTrackAreaSelection(nodeUri);
-              },
-              compact: true,
-              ...(selection.trackUris.includes(nodeUri)
-                ? {icon: Icons.Checkbox, title: 'Remove track'}
-                : {icon: Icons.BlankCheckbox, title: 'Add track to selection'}),
-            })
-          );
-        }
+      } else if (node.hasContent) {
+        const nodeKey = node.key;
+        const inSelection =
+          selection.trackUris.includes(nodeKey) ||
+          (node.uri !== undefined && selection.trackUris.includes(node.uri));
+        return m(Button, {
+          onclick: () => {
+            selectionManager.toggleTrackAreaSelection(nodeKey);
+          },
+          compact: true,
+          ...(inSelection
+            ? {icon: Icons.Checkbox, title: 'Remove track'}
+            : {icon: Icons.BlankCheckbox, title: 'Add track to selection'}),
+        });
       }
     }
     return undefined;
@@ -584,14 +612,15 @@ export class TrackView {
       // area selecion, highlight this track as if it were in the area
       // selection too.
       selected = selection.trackUris.some((uri) =>
-        this.node.getTrackByUri(uri),
+        Boolean(this.node.getTrackByUri(uri)),
       );
-    } else {
+    } else if (this.node.hasContent) {
       // For non-summary tracks, simply highlight this track if it's in the area
       // selection.
-      if (this.node.uri !== undefined) {
-        selected = selection.trackUris.includes(this.node.uri);
-      }
+      selected =
+        selection.trackUris.includes(this.node.key) ||
+        (this.node.uri !== undefined &&
+          selection.trackUris.includes(this.node.uri));
     }
 
     if (selected) {
@@ -665,13 +694,13 @@ const TrackPopupMenu = {
       m(MenuItem, {
         label: 'Select track',
         icon: 'select',
-        disabled: !attrs.node.uri,
+        disabled: !attrs.node.hasContent,
         onclick: () => {
-          attrs.trace.selection.selectTrack(attrs.node.uri!);
+          attrs.trace.selection.selectTrack(attrs.node.key);
         },
-        title: attrs.node.uri
+        title: attrs.node.hasContent
           ? 'Select track'
-          : 'Track has no URI and cannot be selected',
+          : 'Track has no content and cannot be selected',
       }),
       m(
         MenuItem,
@@ -798,8 +827,24 @@ function renderTrackDetailsMenu(node: TrackNode, descriptor?: Track) {
     m(
       Tree,
       m(TreeNode, {left: 'Track Node ID', right: node.id}),
+      m(TreeNode, {left: 'Track Key', right: node.key}),
       m(TreeNode, {left: 'Collapsed', right: `${node.collapsed}`}),
-      m(TreeNode, {left: 'URI', right: node.uri}),
+      node.uri !== undefined && m(TreeNode, {left: 'URI', right: node.uri}),
+      node.renderer !== undefined &&
+        m(TreeNode, {left: 'Renderer ID', right: node.renderer.id}),
+      node.renderer !== undefined &&
+        m(TreeNode, {
+          left: 'Renderer Params',
+          right: JSON.stringify(node.renderer.params),
+        }),
+      node.hasFacets &&
+        m(
+          TreeNode,
+          {left: 'Facets'},
+          Object.entries(node.rawFacets).map(([facetId, value]) =>
+            m(TreeNode, {left: facetId, right: JSON.stringify(value)}),
+          ),
+        ),
       m(TreeNode, {
         left: 'Is Summary Track',
         right: `${node.isSummary}`,

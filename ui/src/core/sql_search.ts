@@ -14,6 +14,7 @@
 
 import {sqliteString} from '../base/string_utils';
 import {exists} from '../base/utils';
+import {CPU_FACET, TP_SLICE_FACET} from '../public/track';
 import {
   ANDROID_LOGS_TRACK_KIND,
   CPU_SLICE_TRACK_KIND,
@@ -59,6 +60,22 @@ export async function executeSqlSearch(
     const trackIds = td?.tags?.trackIds ?? [];
     trackIds.forEach((trackId) => trackUrisByTrackId.set(trackId, td.uri));
   });
+
+  // Also index TrackNode facets for pure ECS tracks.
+  for (const node of trackManager.getCurrentWorkspaceNodes()) {
+    const cpuFacet = node.getFacet(CPU_FACET);
+    if (cpuFacet !== undefined && !trackUrisByCpu.has(cpuFacet.cpu)) {
+      trackUrisByCpu.set(cpuFacet.cpu, node.key);
+    }
+    const sliceFacet = node.getFacet(TP_SLICE_FACET);
+    if (sliceFacet !== undefined) {
+      for (const trackId of sliceFacet.trackIds) {
+        if (!trackUrisByTrackId.has(trackId)) {
+          trackUrisByTrackId.set(trackId, node.key);
+        }
+      }
+    }
+  }
 
   const searchLiteral = escapeSearchQuery(searchText);
 

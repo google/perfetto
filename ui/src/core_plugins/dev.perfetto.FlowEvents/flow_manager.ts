@@ -17,7 +17,8 @@ import {featureFlags} from '../../core/feature_flags';
 import type {FlowDirection, Flow} from './flow_types';
 import {asSliceSqlId} from '../../components/sql_utils/core_types';
 import {LONG, NUM, STR_NULL} from '../../trace_processor/query_result';
-import type {Track, TrackManager} from '../../public/track';
+import {TP_SLICE_FACET, type TrackManager} from '../../public/track';
+import type {WorkspaceManager} from '../../public/workspace';
 import type {
   AreaSelection,
   Selection,
@@ -51,6 +52,7 @@ export class FlowManager {
     private selectionMgr: SelectionManager,
     private raf?: Raf,
     private directFlowsOnlySetting?: Setting<boolean>,
+    private workspaces?: WorkspaceManager,
   ) {}
 
   // TODO(primiano): the only reason why this is not done in the constructor is
@@ -214,14 +216,33 @@ export class FlowManager {
     const trackUriToInfo = new Map<string, null | Info>();
     const trackIdToInfo = new Map<number, null | Info>();
 
-    const trackIdToTrack = new Map<number, Track>();
-    this.trackMgr
-      .getAllTracks()
-      .forEach((track) =>
-        track.tags?.trackIds?.forEach((trackId) =>
-          trackIdToTrack.set(trackId, track),
-        ),
-      );
+    const trackIdToEntry = new Map<
+      number,
+      {readonly uri: string; readonly trackIds: ReadonlyArray<number>}
+    >();
+    this.trackMgr.getAllTracks().forEach((track) => {
+      const trackIds = track.tags?.trackIds;
+      if (trackIds !== undefined) {
+        trackIds.forEach((trackId) =>
+          trackIdToEntry.set(trackId, {uri: track.uri, trackIds}),
+        );
+      }
+    });
+    if (this.workspaces !== undefined) {
+      for (const node of this.workspaces.currentWorkspace.allNodes) {
+        const facet = node.getFacet(TP_SLICE_FACET);
+        if (facet !== undefined) {
+          for (const trackId of facet.trackIds) {
+            if (!trackIdToEntry.has(trackId)) {
+              trackIdToEntry.set(trackId, {
+                uri: node.key,
+                trackIds: facet.trackIds,
+              });
+            }
+          }
+        }
+      }
+    }
 
     const getInfo = (trackId: number): null | Info => {
       let info = trackIdToInfo.get(trackId);
@@ -229,13 +250,13 @@ export class FlowManager {
         return info;
       }
 
-      const track = trackIdToTrack.get(trackId);
-      if (track === undefined) {
+      const entry = trackIdToEntry.get(trackId);
+      if (entry === undefined) {
         trackIdToInfo.set(trackId, null);
         return null;
       }
 
-      info = trackUriToInfo.get(track.uri);
+      info = trackUriToInfo.get(entry.uri);
       if (info !== undefined) {
         return info;
       }
@@ -245,9 +266,9 @@ export class FlowManager {
       // anything if there is only one TP track in this async track. In
       // that case experimental_slice_layout is just an expensive way
       // to find out depth === layout_depth.
-      const trackIds = track?.tags?.trackIds;
-      if (trackIds === undefined || trackIds.length <= 1) {
-        trackUriToInfo.set(track.uri, null);
+      const trackIds = entry.trackIds;
+      if (trackIds.length <= 1) {
+        trackUriToInfo.set(entry.uri, null);
         trackIdToInfo.set(trackId, null);
         return null;
       }
@@ -258,7 +279,7 @@ export class FlowManager {
         nodes: [],
       };
 
-      trackUriToInfo.set(track.uri, newInfo);
+      trackUriToInfo.set(entry.uri, newInfo);
       trackIdToInfo.set(trackId, newInfo);
 
       return newInfo;
@@ -313,8 +334,8 @@ export class FlowManager {
 
     // Fill in the track uris if available
     flows.forEach((flow) => {
-      flow.begin.trackUri = trackIdToTrack.get(flow.begin.trackId)?.uri;
-      flow.end.trackUri = trackIdToTrack.get(flow.end.trackId)?.uri;
+      flow.begin.trackUri = trackIdToEntry.get(flow.begin.trackId)?.uri;
+      flow.end.trackUri = trackIdToEntry.get(flow.end.trackId)?.uri;
     });
 
     return flows;
@@ -417,25 +438,31 @@ export class FlowManager {
   }
 
   private areaSelected(area: AreaSelection) {
-    const trackIds: number[] = [];
+    const trackIds = new Set<number>();
 
     for (const trackInfo of area.tracks) {
-      // Flows are only applicable for tracks whose slices derive from the
-      // 'slice' root table.
-      //
-      // TODO(stevegolton): We can remove this check entirely once flows are
-      // made more generic.
       const rootTableName = trackInfo.renderer.rootTableName;
       if (rootTableName === 'slice') {
         if (trackInfo?.tags?.trackIds) {
           for (const trackId of trackInfo.tags.trackIds) {
-            trackIds.push(trackId);
+            trackIds.add(trackId);
           }
         }
       }
     }
 
-    const tracks = `(${trackIds.join(',')})`;
+    if (area.trackNodes !== undefined) {
+      for (const node of area.trackNodes) {
+        const facet = node.getFacet(TP_SLICE_FACET);
+        if (facet !== undefined && (facet.rootTable ?? 'slice') === 'slice') {
+          for (const trackId of facet.trackIds) {
+            trackIds.add(trackId);
+          }
+        }
+      }
+    }
+
+    const tracks = `(${Array.from(trackIds).join(',')})`;
 
     const startNs = area.start;
     const endNs = area.end;
@@ -518,12 +545,21 @@ export class FlowManager {
       return;
     }
 
-    if (
-      selection.kind === 'track_event' &&
-      this.trackMgr.getTrack(selection.trackUri)?.renderer.rootTableName ===
-        'slice'
-    ) {
-      this.sliceSelected(selection.eventId);
+    if (selection.kind === 'track_event') {
+      const isLegacySliceTrack =
+        this.trackMgr.getTrack(selection.trackUri)?.renderer.rootTableName ===
+        'slice';
+      const tpSliceFacet = this.workspaces?.currentWorkspace
+        .getTrackByUri(selection.trackUri)
+        ?.getFacet(TP_SLICE_FACET);
+      const isFacetSliceTrack =
+        tpSliceFacet !== undefined &&
+        (tpSliceFacet.rootTable ?? 'slice') === 'slice';
+      if (isLegacySliceTrack || isFacetSliceTrack) {
+        this.sliceSelected(selection.eventId);
+      } else {
+        this.setConnectedFlows([]);
+      }
     } else {
       this.setConnectedFlows([]);
     }

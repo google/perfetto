@@ -31,7 +31,7 @@ const zTime = z
 const SELECTION_SCHEMA = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('TRACK_EVENT'),
-    // This is actually the track URI but let's not rename for backwards compat
+    // This is actually the track URI/key but let's not rename for backwards compat
     trackKey: z.string(),
     eventId: z.string(),
     detailsPanel: z.unknown().optional(),
@@ -70,9 +70,16 @@ const STORE_SCHEMA = z.object({
 
 export type SerializedStoreState = z.infer<typeof STORE_SCHEMA>;
 
+const TRACK_RENDERER_BINDING_SCHEMA = z.object({
+  id: z.string(),
+  params: z.unknown(),
+});
+
 const TRACK_NODE_SCHEMA = z.object({
+  id: z.string().optional(),
   name: z.string().optional(),
   uri: z.string().optional(),
+  pinnedSourceId: z.string().optional(),
   headless: z.boolean().optional(),
   sortOrder: z.number().optional(),
   collapsed: z.boolean().optional(),
@@ -80,6 +87,8 @@ const TRACK_NODE_SCHEMA = z.object({
   removable: z.boolean().optional(),
   subtitle: z.string().optional(),
   chips: z.array(z.string()).optional(),
+  renderer: TRACK_RENDERER_BINDING_SCHEMA.optional(),
+  facets: z.record(z.string(), z.unknown()).optional(),
   get children() {
     return z.array(TRACK_NODE_SCHEMA).optional();
   },
@@ -100,6 +109,7 @@ export type SerializedWorkspace = z.infer<typeof WORKSPACE_SCHEMA>;
 export const APP_STATE_SCHEMA = z.object({
   version: z.number(),
   pinnedTracks: z.array(z.string()).default([]),
+  defaultWorkspacePinnedNodes: z.array(TRACK_NODE_SCHEMA).optional(),
   viewport: z
     .object({
       start: zTime,

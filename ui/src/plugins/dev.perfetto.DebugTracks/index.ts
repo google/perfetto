@@ -15,6 +15,7 @@
 import {
   addDebugCounterTrack,
   addDebugSliceTrack,
+  registerDebugTrackRenderers,
 } from '../../components/tracks/debug_tracks';
 import type {Trace} from '../../public/trace';
 import type {PerfettoPlugin} from '../../public/plugin';
@@ -24,6 +25,8 @@ import {stripTrailingSemicolons} from '../../trace_processor/sql_utils';
 export default class implements PerfettoPlugin {
   static readonly id = 'dev.perfetto.DebugTracks';
   async onTraceLoad(ctx: Trace): Promise<void> {
+    registerDebugTrackRenderers(ctx);
+
     ctx.commands.registerCommand({
       id: 'dev.perfetto.AddDebugSliceTrack',
       name: 'Add debug slice track',

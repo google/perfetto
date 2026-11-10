@@ -121,10 +121,16 @@ export function renderFlows(
 
     const start = getConnectionTarget(
       flow.begin.trackUri,
+      flow.begin.sliceId,
       flow.begin.depth,
       startX,
     );
-    const end = getConnectionTarget(flow.end.trackUri, flow.end.depth, endX);
+    const end = getConnectionTarget(
+      flow.end.trackUri,
+      flow.end.sliceId,
+      flow.end.depth,
+      endX,
+    );
 
     if (start && end) {
       drawArrow(ctx, start, end, intensity, hue, width);
@@ -133,6 +139,7 @@ export function renderFlows(
 
   const getConnectionTarget = (
     trackUri: string | undefined,
+    sliceId: number,
     depth: number,
     x: number,
   ): VerticalEdgeOrPoint | undefined => {
@@ -149,8 +156,8 @@ export function renderFlows(
     if (trackPanel) {
       const trackRect = trackPanel.verticalBounds;
       const sliceRectRaw = trace.tracks
-        .getTrack(trackUri)
-        ?.renderer.getSliceVerticalBounds?.(depth);
+        .getWrappedTrackForNode(track)
+        ?.getEventVerticalBounds({eventId: sliceId, depth});
       if (sliceRectRaw) {
         const sliceRect = {
           top: sliceRectRaw.top + trackRect.top,

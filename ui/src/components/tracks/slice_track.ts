@@ -43,6 +43,7 @@ import type {
 import type {Trace} from '../../public/trace';
 import type {
   SnapPoint,
+  TrackGeometry,
   TrackMouseEvent,
   TrackRenderContext,
   TrackRenderer,
@@ -95,6 +96,8 @@ interface Slice<T> {
 }
 
 interface SliceBuffers<T> {
+  readonly ids: Float64Array;
+  readonly counts: Uint32Array;
   readonly starts: Float32Array;
   readonly ends: Float32Array;
   readonly depths: Uint16Array;
@@ -113,6 +116,7 @@ interface Instant<T> {
 }
 
 interface InstantBuffers<T> {
+  readonly ids: Float64Array;
   readonly xs: Float32Array;
   readonly depths: Uint16Array;
   readonly instants: readonly Instant<T>[];
@@ -333,7 +337,9 @@ function getDataset<T extends DatasetSchema>(
   return typeof dataset === 'function' ? dataset() : dataset;
 }
 
-export class SliceTrack<T extends RowSchema> implements TrackRenderer {
+export class SliceTrack<T extends RowSchema>
+  implements TrackRenderer, Disposable
+{
   readonly rootTableName?: string;
   private readonly trace: Trace;
   private readonly uri: string;
@@ -416,7 +422,7 @@ export class SliceTrack<T extends RowSchema> implements TrackRenderer {
     };
   }
 
-  render(trackCtx: TrackRenderContext): void {
+  render(trackCtx: TrackRenderContext): TrackGeometry | void {
     const {ctx, size, timescale} = trackCtx;
 
     // Query for new data given the current state or reuse cache
@@ -475,6 +481,34 @@ export class SliceTrack<T extends RowSchema> implements TrackRenderer {
       frameStartPx,
       frameEndPx,
     );
+
+    const rowLayout = this.buildRowLayout();
+    return {
+      primitives: [
+        {
+          kind: 'slices',
+          baseTime: dataFrame.start,
+          starts: dataFrame.slices.starts,
+          ends: dataFrame.slices.ends,
+          depths: dataFrame.slices.depths,
+          ids: dataFrame.slices.ids,
+          counts: dataFrame.slices.counts,
+          count: dataFrame.slices.count,
+          rowLayout,
+        },
+        {
+          kind: 'markers',
+          baseTime: dataFrame.start,
+          xs: dataFrame.instants.xs,
+          depths: dataFrame.instants.depths,
+          ids: dataFrame.instants.ids,
+          count: dataFrame.instants.count,
+          markerWidthPx: this.instantWidthPx,
+          rowLayout,
+        },
+      ],
+      rowLayout,
+    };
   }
 
   private renderSlices(
@@ -942,6 +976,7 @@ export class SliceTrack<T extends RowSchema> implements TrackRenderer {
     const depthCol = cols.__depth;
     const schemaKeys = Object.keys(dataset.schema);
     const schemaCols = schemaKeys.map((k) => cols[k]!);
+    const ids = new Float64Array(idCol);
     const xs = new Float32Array(tsCol);
     const depths = new Uint16Array(depthCol);
 
@@ -972,6 +1007,7 @@ export class SliceTrack<T extends RowSchema> implements TrackRenderer {
     }
 
     return {
+      ids,
       xs,
       depths,
       instants,
@@ -1052,6 +1088,8 @@ export class SliceTrack<T extends RowSchema> implements TrackRenderer {
     const schemaKeys = Object.keys(dataset.schema);
     const schemaCols = schemaKeys.map((k) => cols[k]!);
 
+    const ids = new Float64Array(idCol);
+    const counts = new Uint32Array(countCol);
     const starts = new Float32Array(startCol);
     const ends = new Float32Array(count);
     const depths = new Uint16Array(depthCol);
@@ -1088,6 +1126,8 @@ export class SliceTrack<T extends RowSchema> implements TrackRenderer {
     }
 
     return {
+      ids,
+      counts,
       starts,
       ends,
       depths,
@@ -1505,6 +1545,11 @@ export class SliceTrack<T extends RowSchema> implements TrackRenderer {
           })
         : undefined;
     return [collapseButton, this.attrs.shellButtons?.()];
+  }
+
+  [Symbol.dispose](): void {
+    this.dataFrameSlot.dispose();
+    this.tablesSlot.dispose();
   }
 }
 

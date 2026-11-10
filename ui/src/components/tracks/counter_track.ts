@@ -30,6 +30,7 @@ import {type duration, type time, Time} from '../../base/time';
 import type {TimeScale} from '../../base/time_scale';
 import type {Trace} from '../../public/trace';
 import type {
+  TrackGeometry,
   TrackMouseEvent,
   TrackRenderContext,
   TrackRenderer,
@@ -93,7 +94,7 @@ const CHART_HEIGHT_LABELS: [string, ChartHeightSize][] = [
   ['XXLarge (16x)', 16],
   ['XXXLarge (32x)', 32],
 ];
-const yModeDescriptor: TrackSettingDescriptor<YMode> = {
+export const yModeDescriptor: TrackSettingDescriptor<YMode> = {
   name: 'Y Mode',
   description: 'value, delta, rate',
   render(setter, values) {
@@ -118,7 +119,7 @@ const yModeDescriptor: TrackSettingDescriptor<YMode> = {
   },
 };
 
-const yRangeSettingDescriptor: TrackSettingDescriptor<YRange> = {
+export const yRangeSettingDescriptor: TrackSettingDescriptor<YRange> = {
   name: 'Y-axis range',
   description: 'all, viewport',
   render(setter, values) {
@@ -153,7 +154,9 @@ const yRangeSettingDescriptor: TrackSettingDescriptor<YRange> = {
   },
 };
 
-const yDisplayDescriptor: TrackSettingDescriptor<'zero' | 'minmax' | 'log'> = {
+export const yDisplayDescriptor: TrackSettingDescriptor<
+  'zero' | 'minmax' | 'log'
+> = {
   name: 'Y-axis display',
   description: 'zero, minmax, log',
   render(setter, values) {
@@ -178,7 +181,7 @@ const yDisplayDescriptor: TrackSettingDescriptor<'zero' | 'minmax' | 'log'> = {
   },
 };
 
-const yRangeRoundingDescriptor: TrackSettingDescriptor<
+export const yRangeRoundingDescriptor: TrackSettingDescriptor<
   'strict' | 'human_readable'
 > = {
   name: 'Y-axis rounding',
@@ -234,7 +237,7 @@ const yRangeSharingDescriptor: TrackSettingDescriptor<boolean> = {
   },
 };
 
-const chartSizeDescriptor: TrackSettingDescriptor<ChartHeightSize> = {
+export const chartSizeDescriptor: TrackSettingDescriptor<ChartHeightSize> = {
   name: 'Chart height',
   description: '1, 2, 4, 8, 16, 32',
   render(setter, values) {
@@ -304,7 +307,7 @@ export interface CounterTrackAttrs {
   onInit?(): Promise<void>;
 }
 
-export class CounterTrack implements TrackRenderer {
+export class CounterTrack implements TrackRenderer, Disposable {
   // QuerySlot infrastructure
   private readonly queue = new AtomicTaskQueue();
   private readonly initSlot = new AsyncMemo<AsyncDisposable | void>(this.queue);
@@ -480,8 +483,30 @@ export class CounterTrack implements TrackRenderer {
     return TRACK_HEIGHT_PX * this.chartHeightSize;
   }
 
+  /**
+   * Updates display options in place without recreating the track instance or
+   * invalidating cached mipmaps unless `yMode` or `yDisplay` changed.
+   */
+  setDisplayOptions(opts: {
+    readonly yMode?: YMode;
+    readonly yRange?: YRange;
+    readonly yDisplay?: 'zero' | 'minmax' | 'log';
+    readonly yRangeRounding?: 'strict' | 'human_readable';
+    readonly chartHeightSize?: ChartHeightSize;
+  }): void {
+    if (opts.yMode !== undefined) this.yMode = opts.yMode;
+    if (opts.yRange !== undefined) this.yRange = opts.yRange;
+    if (opts.yDisplay !== undefined) this.yDisplay = opts.yDisplay;
+    if (opts.yRangeRounding !== undefined) {
+      this.yRangeRounding = opts.yRangeRounding;
+    }
+    if (opts.chartHeightSize !== undefined) {
+      this.chartHeightSize = opts.chartHeightSize;
+    }
+  }
+
   // Called every render cycle to draw the track to the timeline.
-  render(trackCtx: TrackRenderContext): void {
+  render(trackCtx: TrackRenderContext): TrackGeometry | void {
     const {ctx, size, timescale, colors, renderer} = trackCtx;
 
     // Fetch data declaratively — all state flows through QuerySlot caches
@@ -640,6 +665,23 @@ export class CounterTrack implements TrackRenderer {
       timescale.timeToPx(loadedBounds.start),
       timescale.timeToPx(loadedBounds.end),
     );
+
+    return {
+      primitives: [
+        {
+          kind: 'step_area',
+          baseTime: dataStart,
+          xs: timestampsRel,
+          xnext: timestampsRelNext,
+          ys: lastDisplayValues,
+          yTransform: {
+            scale: -drawHeight / yRange,
+            offset: zeroY,
+          },
+          count,
+        },
+      ],
+    };
   }
 
   onMouseMove({x, y, timescale}: TrackMouseEvent) {
@@ -1072,6 +1114,12 @@ export class CounterTrack implements TrackRenderer {
   // The current SQL source, re-evaluated on every access if it's a function.
   protected get sqlSource(): string {
     return this.getSqlSource();
+  }
+
+  [Symbol.dispose](): void {
+    this.dataSlot.dispose();
+    this.tableSlot.dispose();
+    this.initSlot.dispose();
   }
 }
 

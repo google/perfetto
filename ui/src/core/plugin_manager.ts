@@ -311,6 +311,12 @@ function createTraceProxy(trace: TraceImpl, pluginId: string): TraceImpl {
           );
           return registration;
         },
+        registerTrackRenderer(component) {
+          return trace.tracks.registerTrackRenderer({
+            ...component,
+            pluginId,
+          });
+        },
       });
     },
     get commands() {

@@ -17,6 +17,7 @@ import {arrayEquals} from '../base/array_utils';
 import type {FeatureName} from '../base/feature_name';
 import type {duration, time, TimeSpan} from '../base/time';
 import type {Track} from './track';
+import type {TrackNode} from './workspace';
 
 export interface ContentWithLoadingFlag {
   /**
@@ -251,6 +252,10 @@ export interface AreaSelection extends Area {
   // This array contains the resolved Tracks from Area.trackUris. The resolution
   // is done by SelectionManager whenever a kind='area' selection is performed.
   readonly tracks: ReadonlyArray<Track>;
+
+  // Resolved TrackNode entities for Area.trackUris, allowing area selection
+  // consumers to inspect typed facets and renderer params directly.
+  readonly trackNodes?: ReadonlyArray<TrackNode>;
 }
 
 export interface NoteSelection {

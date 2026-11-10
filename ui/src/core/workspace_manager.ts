@@ -30,16 +30,19 @@ export class WorkspaceManagerImpl implements WorkspaceManager {
   readonly defaultWorkspace = new Workspace(DEFAULT_WORKSPACE_ID);
   private _workspaces: Workspace[] = [];
   private _currentWorkspace: Workspace;
+  onNodesRemoved?: () => void;
 
   constructor() {
     this.defaultWorkspace.title = DEFAULT_WORKSPACE_NAME;
     this.defaultWorkspace.userEditable = DEFAULT_WORKSPACE_EDITABLE_FLAG.get();
+    this.defaultWorkspace._onNodesRemoved = () => this.onNodesRemoved?.();
     this._currentWorkspace = this.defaultWorkspace;
   }
 
   createEmptyWorkspace(title: string, id?: string): Workspace {
     const workspace = new Workspace(id);
     workspace.title = title;
+    workspace._onNodesRemoved = () => this.onNodesRemoved?.();
     this._workspaces.push(workspace);
     return workspace;
   }
@@ -49,6 +52,7 @@ export class WorkspaceManagerImpl implements WorkspaceManager {
       this._currentWorkspace = this.defaultWorkspace;
     }
     this._workspaces = this._workspaces.filter((w) => w !== ws);
+    this.onNodesRemoved?.();
   }
 
   switchWorkspace(workspace: Workspace): void {
@@ -66,5 +70,12 @@ export class WorkspaceManagerImpl implements WorkspaceManager {
 
   get currentWorkspace() {
     return this._currentWorkspace;
+  }
+
+  findTrackByKey(key: string) {
+    return (
+      this._currentWorkspace.getTrackByUri(key) ??
+      this.all.map((w) => w.getTrackByUri(key)).find((n) => n !== undefined)
+    );
   }
 }

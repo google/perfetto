@@ -32,6 +32,12 @@ import type {MinimapRow} from '../../public/minimap';
 import type {PerfettoPlugin} from '../../public/plugin';
 import {areaSelectionKey, type AreaSelection} from '../../public/selection';
 import type {Storage, Trace} from '../../public/trace';
+import {
+  PROCESS_FACET,
+  THREAD_FACET,
+  TP_COUNTER_FACET,
+  TP_SLICE_FACET,
+} from '../../public/track';
 import {COUNTER_TRACK_KIND, SLICE_TRACK_KIND} from '../../public/track_kinds';
 import {getMachineCount, getTrackName} from '../../public/utils';
 import {TrackNode} from '../../public/workspace';
@@ -287,6 +293,22 @@ export default class TraceProcessorTrackPlugin implements PerfettoPlugin {
             ]),
             ...getDimensionChips(dimensions, [trackId], topLevelGroup, upid),
           ],
+          facets: [
+            TP_COUNTER_FACET.bind({
+              trackId,
+              unit: schema.unit ?? unit ?? undefined,
+            }),
+            ...(upid !== null ? [PROCESS_FACET.bind({upid})] : []),
+            ...(utid !== null
+              ? [
+                  THREAD_FACET.bind({
+                    utid,
+                    isMainThread: isMainThread === 1,
+                    isKernelThread: isKernelThread === 1,
+                  }),
+                ]
+              : []),
+          ],
         }),
       );
     }
@@ -525,6 +547,19 @@ export default class TraceProcessorTrackPlugin implements PerfettoPlugin {
               isKernelThread === 0 && isMainThread === 1 && 'main thread',
             ]),
             ...getDimensionChips(dimensions, trackIds, topLevelGroup, upid),
+          ],
+          facets: [
+            TP_SLICE_FACET.bind({trackIds, rootTable: 'slice'}),
+            ...(upid !== null ? [PROCESS_FACET.bind({upid})] : []),
+            ...(utid !== null
+              ? [
+                  THREAD_FACET.bind({
+                    utid,
+                    isMainThread: isMainThread === 1,
+                    isKernelThread: isKernelThread === 1,
+                  }),
+                ]
+              : []),
           ],
         }),
       );
@@ -1055,6 +1090,63 @@ export default class TraceProcessorTrackPlugin implements PerfettoPlugin {
           `,
           columns: {arg_set_id: NUM_NULL},
         };
+      },
+    });
+
+    // Facet-based search provider for pure ECS TrackNodes tagged with
+    // TP_SLICE_FACET (without requiring getDataset()).
+    ctx.search.registerNodeSearchProvider({
+      name: 'TP slice facet tracks',
+      async search(nodes, searchTerm, engine) {
+        const trackKeyByTpTrackId = new Map<number, string>();
+        for (const node of nodes) {
+          if (node.uri !== undefined) continue;
+          const facet = node.getFacet(TP_SLICE_FACET);
+          if (facet !== undefined && (facet.rootTable ?? 'slice') === 'slice') {
+            for (const tid of facet.trackIds) {
+              trackKeyByTpTrackId.set(tid, node.key);
+            }
+          }
+        }
+        if (trackKeyByTpTrackId.size === 0) return [];
+
+        const trackIdList = Array.from(trackKeyByTpTrackId.keys()).join(',');
+        const searchLiteral = escapeSearchQuery(searchTerm);
+        const parsedId = Number(searchTerm);
+        const idClause = Number.isInteger(parsedId)
+          ? `OR slice.id = ${parsedId}`
+          : '';
+
+        const res = await engine.query(`
+          SELECT DISTINCT
+            slice.id AS id,
+            slice.ts AS ts,
+            slice.track_id AS trackId
+          FROM slice
+          LEFT JOIN args USING (arg_set_id)
+          WHERE slice.track_id IN (${trackIdList})
+            AND (
+              slice.name GLOB ${searchLiteral}
+              ${idClause}
+              OR args.string_value GLOB ${searchLiteral}
+              OR args.key GLOB ${searchLiteral}
+            )
+          ORDER BY slice.ts
+        `);
+
+        const matches = [];
+        const it = res.iter({id: NUM, ts: LONG, trackId: NUM});
+        for (; it.valid(); it.next()) {
+          const trackKey = trackKeyByTpTrackId.get(it.trackId);
+          if (trackKey !== undefined) {
+            matches.push({
+              eventId: it.id,
+              ts: Time.fromRaw(it.ts),
+              trackKey,
+            });
+          }
+        }
+        return matches;
       },
     });
   }

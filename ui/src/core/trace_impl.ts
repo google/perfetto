@@ -73,8 +73,8 @@ export class TraceImpl implements Trace, Disposable {
   readonly tabs = new TabManagerImpl();
   readonly timeline: TimelineImpl;
   readonly traceInfo: TraceInfoImpl;
-  readonly tracks = new TrackManagerImpl();
   readonly workspaces = new WorkspaceManagerImpl();
+  readonly tracks = new TrackManagerImpl(this.workspaces);
   readonly notes = new NoteManagerImpl();
   readonly scrollHelper: ScrollHelper;
   readonly trash = new DisposableStack();
@@ -102,6 +102,7 @@ export class TraceImpl implements Trace, Disposable {
     this.app = app;
     this.engine = engine;
     this.trash.use(engine);
+    this.trash.use(this.tracks);
     this.traceInfo = traceInfo;
 
     this.timeline = new TimelineImpl(

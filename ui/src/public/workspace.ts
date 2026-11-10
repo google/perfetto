@@ -15,6 +15,12 @@
 import {assertTrue} from '../base/assert';
 import {errResult, okResult, type Result} from '../base/result';
 import {uuidv4} from '../base/uuid';
+import type {
+  TrackFacetDescriptor,
+  TrackFacetValue,
+  TrackRendererBinding,
+  TrackRendererId,
+} from './track_entity';
 
 export interface WorkspaceManager {
   // This is the same of ctx.workspace, exposed for consistency also here.
@@ -44,30 +50,34 @@ function createSessionUniqueId(): string {
   return (sessionUniqueIdCounter++).toString();
 }
 
-/**
- * Describes generic parent track node functionality - i.e. any entity that can
- * contain child TrackNodes, providing methods to add, remove, and access child
- * nodes.
- *
- * This class is abstract because, while it can technically be instantiated on
- * its own (no abstract methods/properties), it can't and shouldn't be
- * instantiated anywhere in practice - all APIs require either a TrackNode or a
- * Workspace.
- *
- * Thus, it serves two purposes:
- * 1. Avoiding duplication between Workspace and TrackNode, which is an internal
- *    implementation detail of this module.
- * 2. Providing a typescript interface for a generic TrackNode container class,
- *    which otherwise you might have to achieve using `Workspace | TrackNode`
- *    which is uglier.
- *
- * If you find yourself using this as a Javascript class in external code, e.g.
- * `instance of TrackNodeContainer`, you're probably doing something wrong.
- */
+function reserveSessionIdIfNumeric(id: string): void {
+  if (/^\d+$/.test(id)) {
+    const parsed = Number(id);
+    if (Number.isSafeInteger(parsed) && parsed >= sessionUniqueIdCounter) {
+      sessionUniqueIdCounter = parsed + 1;
+    }
+  }
+}
+
+function clonePlainData<T>(value: T): T {
+  if (value === undefined || value === null || typeof value !== 'object') {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => clonePlainData(item)) as unknown as T;
+  }
+  const copy: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value)) {
+    copy[k] = clonePlainData(v);
+  }
+  return copy as T;
+}
 
 export interface TrackNodeArgs {
+  id: string;
   name: string;
   uri: string;
+  pinnedSourceId: string;
   headless: boolean;
   sortOrder: number;
   collapsed: boolean;
@@ -75,24 +85,33 @@ export interface TrackNodeArgs {
   removable: boolean;
   subtitle: string;
   chips: ReadonlyArray<string>;
+  renderer: TrackRendererBinding<unknown>;
+  facets:
+    ReadonlyArray<TrackFacetValue<unknown>> | Readonly<Record<string, unknown>>;
   onExpand?: () => void;
 }
 
 /**
- * A base class for any node with children (i.e. a group or a workspace).
+ * A pure-data entity node representing a track or track group in a workspace.
+ * Can optionally bind a `renderer` (`0..1` TrackComponent ID + params) and any
+ * number of typed `facets` (`0..N` Zod-validated property buckets).
  */
 export class TrackNode {
   // Immutable unique (within the workspace) ID of this track node. Used for
-  // efficiently retrieving this node object from a workspace. Note: This is
-  // different to |uri| which is used to reference a track to render on the
-  // track. If this means nothing to you, don't bother using it.
+  // efficiently retrieving this node object from a workspace.
   public readonly id: string;
 
   // A human readable name for this track - displayed in the track shell.
   public name: string;
 
-  // The URI of the track content to display here.
+  // Legacy URI of the track content to display here. Optional for ECS tracks
+  // that bind a `renderer` directly on the TrackNode.
   public uri?: string;
+
+  // When this node is a pinned projection created by Workspace.pinTrack(),
+  // holds the `id` of the originating TrackNode so both views share identity
+  // and TrackComponentInstance state.
+  public readonly pinnedSourceId?: string;
 
   // Optional sort order, which workspaces may or may not take advantage of for
   // sorting when displaying the workspace. Lower numbers appear first.
@@ -128,16 +147,52 @@ export class TrackNode {
   protected readonly tracksByUri = new Map<string, TrackNode>();
   private _parent?: TrackNode;
   private _onExpand?: () => void;
+  private _renderer?: TrackRendererBinding<unknown>;
+  private _parsedRendererCache?: {
+    readonly rawParams: unknown;
+    readonly schema: unknown;
+    readonly result:
+      | {readonly ok: true; readonly data: unknown}
+      | {readonly ok: false; readonly error: Error};
+  };
+  private readonly _facets = new Map<string, unknown>();
+  private readonly _parsedFacetCache = new Map<
+    string,
+    {
+      readonly schema: unknown;
+      readonly hasValue: boolean;
+      readonly value: unknown;
+    }
+  >();
   public _workspace?: Workspace;
 
   get parent(): TrackNode | undefined {
     return this._parent;
   }
 
+  /**
+   * Logical key identifying this track's content for selection, pinning, and
+   * mounted TrackComponentInstance sharing. Uses `uri` when present (for
+   * backwards compatibility), otherwise `pinnedSourceId ?? id`.
+   */
+  get key(): string {
+    return this.uri ?? this.pinnedSourceId ?? this.id;
+  }
+
+  /**
+   * True if this node has renderable track content (either a bound `renderer`
+   * component or a legacy `uri`).
+   */
+  get hasContent(): boolean {
+    return this._renderer !== undefined || this.uri !== undefined;
+  }
+
   constructor(args?: Partial<TrackNodeArgs>) {
     const {
+      id,
       name = '',
       uri,
+      pinnedSourceId,
       headless = false,
       sortOrder,
       collapsed = true,
@@ -145,11 +200,19 @@ export class TrackNode {
       removable = false,
       subtitle,
       chips,
+      renderer,
+      facets,
       onExpand,
     } = args ?? {};
 
-    this.id = createSessionUniqueId();
+    if (id !== undefined) {
+      reserveSessionIdIfNumeric(id);
+      this.id = id;
+    } else {
+      this.id = createSessionUniqueId();
+    }
     this.uri = uri;
+    this.pinnedSourceId = pinnedSourceId;
     this.headless = headless;
     this.name = name;
     this.sortOrder = sortOrder;
@@ -159,6 +222,211 @@ export class TrackNode {
     this.subtitle = subtitle;
     this.chips = chips;
     this._onExpand = onExpand;
+    this._renderer = renderer;
+
+    if (facets !== undefined) {
+      if (Array.isArray(facets)) {
+        for (const f of facets) {
+          this._facets.set(f.id, f.value);
+        }
+      } else {
+        const record = facets as Readonly<Record<string, unknown>>;
+        for (const [facetId, val] of Object.entries(record)) {
+          if (val !== undefined) {
+            this._facets.set(facetId, val);
+          }
+        }
+      }
+    }
+  }
+
+  // ===========================================================================
+  // Renderer slot (`0..1` per TrackNode)
+  // ===========================================================================
+
+  get renderer(): TrackRendererBinding<unknown> | undefined {
+    return this._renderer;
+  }
+
+  /**
+   * Binds or updates the renderer on this node without recreating any mounted
+   * TrackComponentInstance. Also syncs any pinned twin sharing `this.key` in
+   * the same workspace.
+   */
+  setRenderer(binding: TrackRendererBinding<unknown> | undefined): void {
+    this._setRendererInternal(binding);
+    const ws = this.workspace;
+    if (ws !== undefined) {
+      const targetKey = this.key;
+      for (const peer of ws.allNodes) {
+        if (peer !== this && peer.key === targetKey) {
+          peer._setRendererInternal(binding);
+        }
+      }
+    }
+  }
+
+  private _setRendererInternal(
+    binding: TrackRendererBinding<unknown> | undefined,
+  ): void {
+    this._renderer = binding;
+    this._parsedRendererCache = undefined;
+  }
+
+  /**
+   * Updates the typed params for `rendererId` in place without recreating the
+   * mounted TrackComponentInstance.
+   */
+  updateRendererParams<P>(
+    rendererId: TrackRendererId<P>,
+    updater: P | ((prev: P) => P),
+  ): void {
+    if (typeof updater === 'function') {
+      const current = this.getRendererParams(rendererId);
+      if (current === undefined) return;
+      const fn = updater as (prev: P) => P;
+      this.setRenderer(rendererId.bind(fn(current)));
+    } else {
+      this.setRenderer(rendererId.bind(updater));
+    }
+  }
+
+  /**
+   * Validates and returns the typed params if this node uses `rendererId`.
+   * Results are cached until `renderer` changes.
+   */
+  getRendererParams<P>(rendererId: TrackRendererId<P>): P | undefined {
+    if (this._renderer?.id !== rendererId.id) {
+      return undefined;
+    }
+    const parsed = this.parseRendererParams(rendererId.schema);
+    return parsed.ok ? parsed.data : undefined;
+  }
+
+  /**
+   * Internal helper used by TrackManager to validate `renderer.params` against
+   * a registered TrackComponent's Zod schema once per param mutation, returning
+   * either the validated data or a descriptive validation Error.
+   */
+  parseRendererParams<P>(schema: {
+    safeParse(
+      data: unknown,
+    ): {success: true; data: P} | {success: false; error: {message: string}};
+  }):
+    | {readonly ok: true; readonly data: P}
+    | {readonly ok: false; readonly error: Error} {
+    const rawParams = this._renderer?.params;
+    const cached = this._parsedRendererCache;
+    if (
+      cached !== undefined &&
+      cached.rawParams === rawParams &&
+      cached.schema === schema
+    ) {
+      return cached.result as
+        | {readonly ok: true; readonly data: P}
+        | {readonly ok: false; readonly error: Error};
+    }
+
+    const res = schema.safeParse(rawParams);
+    const outcome = res.success
+      ? ({ok: true, data: res.data} as const)
+      : ({
+          ok: false,
+          error: new Error(
+            `Invalid params for track renderer '${this._renderer?.id ?? '<unknown>'}': ${res.error.message}`,
+          ),
+        } as const);
+
+    this._parsedRendererCache = {
+      rawParams,
+      schema,
+      result: outcome,
+    };
+    return outcome;
+  }
+
+  // ===========================================================================
+  // Facets bag (`0..N` typed property buckets per TrackNode)
+  // ===========================================================================
+
+  /**
+   * Reads and Zod-validates a facet attached to this node. Cached until the
+   * facet is modified. Returns `undefined` if not present or invalid.
+   */
+  getFacet<T>(descriptor: TrackFacetDescriptor<T>): T | undefined {
+    if (!this._facets.has(descriptor.id)) {
+      return undefined;
+    }
+    const cached = this._parsedFacetCache.get(descriptor.id);
+    if (cached !== undefined && cached.schema === descriptor.schema) {
+      return cached.hasValue ? (cached.value as T) : undefined;
+    }
+    const raw = this._facets.get(descriptor.id);
+    const parsed = descriptor.schema.safeParse(raw);
+    if (parsed.success) {
+      this._parsedFacetCache.set(descriptor.id, {
+        schema: descriptor.schema,
+        hasValue: true,
+        value: parsed.data,
+      });
+      return parsed.data;
+    } else {
+      this._parsedFacetCache.set(descriptor.id, {
+        schema: descriptor.schema,
+        hasValue: false,
+        value: undefined,
+      });
+      return undefined;
+    }
+  }
+
+  hasFacet<T>(descriptor: TrackFacetDescriptor<T>): boolean {
+    return this.getFacet(descriptor) !== undefined;
+  }
+
+  setFacet<T>(descriptor: TrackFacetDescriptor<T>, value: T): void {
+    this._setFacetInternal(descriptor.id, value);
+    const ws = this.workspace;
+    if (ws !== undefined) {
+      const targetKey = this.key;
+      for (const peer of ws.allNodes) {
+        if (peer !== this && peer.key === targetKey) {
+          peer._setFacetInternal(descriptor.id, value);
+        }
+      }
+    }
+  }
+
+  private _setFacetInternal(facetId: string, value: unknown): void {
+    this._facets.set(facetId, value);
+    this._parsedFacetCache.delete(facetId);
+  }
+
+  removeFacet<T>(descriptor: TrackFacetDescriptor<T>): void {
+    this._facets.delete(descriptor.id);
+    this._parsedFacetCache.delete(descriptor.id);
+    const ws = this.workspace;
+    if (ws !== undefined) {
+      const targetKey = this.key;
+      for (const peer of ws.allNodes) {
+        if (peer !== this && peer.key === targetKey) {
+          peer._facets.delete(descriptor.id);
+          peer._parsedFacetCache.delete(descriptor.id);
+        }
+      }
+    }
+  }
+
+  get rawFacets(): Readonly<Record<string, unknown>> {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of this._facets) {
+      out[k] = v;
+    }
+    return out;
+  }
+
+  get hasFacets(): boolean {
+    return this._facets.size > 0;
   }
 
   /**
@@ -384,7 +652,7 @@ export class TrackNode {
   }
 
   /**
-   * Add a new child node at the start of the list of children.
+   * Add a new child node at the end of the list of children.
    *
    * @param child The new child node to add.
    */
@@ -396,7 +664,7 @@ export class TrackNode {
   }
 
   /**
-   * Add a new child node at the end of the list of children.
+   * Add a new child node at the start of the list of children.
    *
    * @param child The child node to add.
    */
@@ -457,16 +725,18 @@ export class TrackNode {
    * @param child The child node to remove.
    */
   removeChild(child: TrackNode): void {
+    const prevWorkspace = this.workspace;
     this._children = this.children.filter((x) => child !== x);
     child._parent = undefined;
     this.removeFromIndex(child);
     this.propagateRemoval(child);
+    prevWorkspace?._notifyNodesRemoved();
   }
 
   /**
    * The flattened list of all descendent nodes in depth first order.
    *
-   * Use flatTracksUnordered if you don't care about track order, as it's more
+   * Use flatTracks if you don't care about track order, as it's more
    * efficient.
    */
   get flatTracksOrdered(): ReadonlyArray<TrackNode> {
@@ -493,14 +763,20 @@ export class TrackNode {
    * Remove all children from this node.
    */
   clear(): void {
+    const prevWorkspace = this.workspace;
+    for (const child of this._children) {
+      child._parent = undefined;
+    }
     this._children = [];
     this.tracksById.clear();
+    this.tracksByUri.clear();
+    prevWorkspace?._notifyNodesRemoved();
   }
 
   /**
    * Get a track node by its id.
    *
-   * Node: This is an O(1) operation.
+   * Note: This is an O(1) operation.
    *
    * @param id The id of the node we want to find.
    * @returns The node or undefined if no such node exists.
@@ -510,25 +786,44 @@ export class TrackNode {
   }
 
   /**
-   * Get a track node via its URI.
+   * Get a track node via its URI or logical key (`key`).
    *
-   * Node: This is an O(1) operation.
+   * Note: This is an O(1) operation.
    *
-   * @param uri The uri of the track to find.
-   * @returns The node or undefined if no such node exists with this URI.
+   * @param uri The uri or key of the track to find.
+   * @returns The node or undefined if no such node exists with this URI/key.
    */
   getTrackByUri(uri: string): TrackNode | undefined {
-    return this.tracksByUri.get(uri);
+    return this.tracksByUri.get(uri) ?? this.tracksById.get(uri);
   }
 
   /**
-   * Creates a copy of this node with a new ID.
+   * Creates an independent copy of this node with a new ID (deep-cloning
+   * renderer params and facets so mutations on the copy do not affect the
+   * original).
    *
    * @param deep - If true, children are copied too.
    * @returns - A copy of this node.
    */
   clone(deep = false): TrackNode {
-    const cloned = new TrackNode({...this, id: undefined});
+    const cloned = new TrackNode({
+      name: this.name,
+      uri: this.uri,
+      headless: this.headless,
+      sortOrder: this.sortOrder,
+      collapsed: this._collapsed,
+      isSummary: this.isSummary,
+      removable: this.removable,
+      subtitle: this.subtitle,
+      chips: this.chips ? [...this.chips] : undefined,
+      renderer: this._renderer
+        ? {
+            id: this._renderer.id,
+            params: clonePlainData(this._renderer.params),
+          }
+        : undefined,
+      facets: this.hasFacets ? clonePlainData(this.rawFacets) : undefined,
+    });
     if (deep) {
       this.children.forEach((c) => {
         cloned.addChildLast(c.clone(deep));
@@ -560,7 +855,10 @@ export class TrackNode {
       this.tracksById.set(id, node);
     }
 
-    child.uri && this.tracksByUri.set(child.uri, child);
+    this.tracksByUri.set(child.key, child);
+    if (child.uri !== undefined) {
+      this.tracksByUri.set(child.uri, child);
+    }
     for (const [uri, node] of child.tracksByUri) {
       this.tracksByUri.set(uri, node);
     }
@@ -572,9 +870,16 @@ export class TrackNode {
       this.tracksById.delete(id);
     }
 
-    child.uri && this.tracksByUri.delete(child.uri);
-    for (const [uri] of child.tracksByUri) {
-      this.tracksByUri.delete(uri);
+    if (this.tracksByUri.get(child.key) === child) {
+      this.tracksByUri.delete(child.key);
+    }
+    if (child.uri !== undefined && this.tracksByUri.get(child.uri) === child) {
+      this.tracksByUri.delete(child.uri);
+    }
+    for (const [uri, node] of child.tracksByUri) {
+      if (this.tracksByUri.get(uri) === node) {
+        this.tracksByUri.delete(uri);
+      }
     }
   }
 
@@ -607,9 +912,17 @@ export class Workspace {
   // Dummy node to contain the pinned tracks
   public readonly pinnedTracksNode = new TrackNode();
   public readonly tracks = new TrackNode();
+  public _onNodesRemoved?: () => void;
 
   get pinnedTracks(): ReadonlyArray<TrackNode> {
     return this.pinnedTracksNode.children;
+  }
+
+  /**
+   * Returns all TrackNodes across both the main track tree and pinned area.
+   */
+  get allNodes(): ReadonlyArray<TrackNode> {
+    return [...this.tracks.flatTracks, ...this.pinnedTracksNode.flatTracks];
   }
 
   constructor(id?: string) {
@@ -622,6 +935,10 @@ export class Workspace {
     this.tracks.expand();
   }
 
+  _notifyNodesRemoved(): void {
+    this._onNodesRemoved?.();
+  }
+
   /**
    * Reset the entire workspace including the pinned tracks.
    */
@@ -631,16 +948,21 @@ export class Workspace {
   }
 
   /**
-   * Adds a track node to this workspace's pinned area.
+   * Adds a track node to this workspace's pinned area, preserving its logical
+   * `key`, `renderer`, and `facets` so it shares the same mounted
+   * TrackComponentInstance as the tree node.
    */
   pinTrack(track: TrackNode): void {
-    // Make a lightweight clone of this track - just the uri and the title.
+    if (this.hasPinnedTrack(track)) return;
     const cloned = new TrackNode({
       uri: track.uri,
+      pinnedSourceId: track.pinnedSourceId ?? track.id,
       name: track.name,
       subtitle: track.subtitle,
       removable: track.removable,
       chips: track.chips,
+      renderer: track.renderer,
+      facets: track.hasFacets ? track.rawFacets : undefined,
     });
     this.pinnedTracksNode.addChildLast(cloned);
   }
@@ -649,8 +971,9 @@ export class Workspace {
    * Removes a track node from this workspace's pinned area.
    */
   unpinTrack(track: TrackNode): void {
+    const targetKey = track.key;
     const foundNode = this.pinnedTracksNode.children.find(
-      (t) => t.uri === track.uri,
+      (t) => t.key === targetKey,
     );
     if (foundNode) {
       this.pinnedTracksNode.removeChild(foundNode);
@@ -658,28 +981,28 @@ export class Workspace {
   }
 
   /**
-   * Check if this workspace has a pinned track with the same URI as |track|.
+   * Check if this workspace has a pinned track with the same logical key as
+   * |track|.
    */
   hasPinnedTrack(track: TrackNode): boolean {
-    return this.pinnedTracksNode.flatTracks.some((p) => p.uri === track.uri);
+    const targetKey = track.key;
+    return this.pinnedTracksNode.flatTracks.some((p) => p.key === targetKey);
   }
 
   /**
-   * Get a track node via its URI.
-   *
-   * Node: This is an O(1) operation.
-   *
-   * @param uri The uri of the track to find.
-   * @returns The node or undefined if no such node exists with this URI.
+   * Get a track node via its URI or logical key (`key`). Checks the main track
+   * tree first, then falls back to standalone pinned tracks (e.g. debug tracks).
    */
   getTrackByUri(uri: string): TrackNode | undefined {
-    return this.tracks.flatTracks.find((t) => t.uri === uri);
+    return (
+      this.tracks.getTrackByUri(uri) ?? this.pinnedTracksNode.getTrackByUri(uri)
+    );
   }
 
   /**
    * Get a track node by its id.
    *
-   * Node: This is an O(1) operation.
+   * Note: This is an O(1) operation.
    *
    * @param id The id of the node we want to find.
    * @returns The node or undefined if no such node exists.
@@ -712,7 +1035,7 @@ export class Workspace {
   }
 
   /**
-   * Add a new child node at the start of the list of children.
+   * Add a new child node at the end of the list of children.
    *
    * @param child The new child node to add.
    */
@@ -721,7 +1044,7 @@ export class Workspace {
   }
 
   /**
-   * Add a new child node at the end of the list of children.
+   * Add a new child node at the start of the list of children.
    *
    * @param child The child node to add.
    */
@@ -763,7 +1086,7 @@ export class Workspace {
   /**
    * The flattened list of all descendent nodes in depth first order.
    *
-   * Use flatTracksUnordered if you don't care about track order, as it's more
+   * Use flatTracks if you don't care about track order, as it's more
    * efficient.
    */
   get flatTracksOrdered() {

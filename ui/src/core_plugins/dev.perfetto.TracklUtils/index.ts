@@ -18,8 +18,9 @@ import type {PerfettoPlugin} from '../../public/plugin';
 import {AppImpl} from '../../core/app_impl';
 import type {TraceImpl} from '../../core/trace_impl';
 import {getTimeSpanOfSelectionOrVisibleWindow} from '../../public/utils';
-import {exists, type RequiredField} from '../../base/utils';
+import {exists} from '../../base/utils';
 import {LONG, NUM, NUM_NULL} from '../../trace_processor/query_result';
+import {THREAD_FACET} from '../../public/track';
 import type {TrackNode, Workspace} from '../../public/workspace';
 import type {App} from '../../public/app';
 import type {Setting} from '../../public/settings';
@@ -68,15 +69,15 @@ export default class TrackUtilsPlugin implements PerfettoPlugin {
       id: 'dev.perfetto.FindTrackByName',
       name: 'Find track by name',
       callback: async () => {
-        const tracksWithUris = ctx.currentWorkspace.flatTracksOrdered.filter(
-          (track) => track.uri !== undefined,
-        ) as ReadonlyArray<RequiredField<TrackNode, 'uri'>>;
+        const selectableTracks = ctx.currentWorkspace.allNodes.filter(
+          (track) => track.hasContent && track.pinnedSourceId === undefined,
+        );
         const track = await ctx.omnibox.prompt('Choose a track...', {
-          values: tracksWithUris,
+          values: selectableTracks,
           getName: (track) => track.fullPath.join(' \u2023 '),
         });
         track &&
-          ctx.selection.selectTrack(track.uri, {
+          ctx.selection.selectTrack(track.key, {
             scrollToSelection: true,
           });
       },
@@ -102,15 +103,15 @@ export default class TrackUtilsPlugin implements PerfettoPlugin {
       id: 'dev.perfetto.FindTrackByUri',
       name: 'Find track by URI',
       callback: async () => {
-        const tracksWithUris = ctx.currentWorkspace.flatTracksOrdered.filter(
-          (track) => track.uri !== undefined,
-        ) as ReadonlyArray<RequiredField<TrackNode, 'uri'>>;
+        const selectableTracks = ctx.currentWorkspace.allNodes.filter(
+          (track) => track.hasContent && track.pinnedSourceId === undefined,
+        );
         const track = await ctx.omnibox.prompt('Choose a track...', {
-          values: tracksWithUris,
-          getName: (track) => track.uri,
+          values: selectableTracks,
+          getName: (track) => track.key,
         });
         track &&
-          ctx.selection.selectTrack(track.uri, {
+          ctx.selection.selectTrack(track.key, {
             scrollToSelection: true,
           });
       },
@@ -121,11 +122,11 @@ export default class TrackUtilsPlugin implements PerfettoPlugin {
       name: 'Pin track by name',
       defaultHotkey: 'Shift+T',
       callback: async () => {
-        const tracksWithUris = ctx.currentWorkspace.flatTracksOrdered.filter(
-          (track) => track.uri !== undefined,
-        ) as ReadonlyArray<RequiredField<TrackNode, 'uri'>>;
+        const selectableTracks = ctx.currentWorkspace.flatTracksOrdered.filter(
+          (track) => track.hasContent,
+        );
         const track = await ctx.omnibox.prompt('Choose a track...', {
-          values: tracksWithUris,
+          values: selectableTracks,
           getName: (track) => track.name,
         });
         track && track.pin();
@@ -479,19 +480,54 @@ export default class TrackUtilsPlugin implements PerfettoPlugin {
         await selectAdjacentTrackEvent(ctx, 'prev');
       },
     });
+
+    ctx.commands.registerCommand({
+      id: 'dev.perfetto.SelectTrackEventAbove',
+      name: 'Select track event above (parent depth)',
+      callback: async () => {
+        await selectAdjacentTrackEvent(ctx, 'up');
+      },
+    });
+
+    ctx.commands.registerCommand({
+      id: 'dev.perfetto.SelectTrackEventBelow',
+      name: 'Select track event below (child depth)',
+      callback: async () => {
+        await selectAdjacentTrackEvent(ctx, 'down');
+      },
+    });
   }
 }
 
 /**
- * If a track event is currently selected, select the next or previous event on
- * that same track chronologically ordered by `ts`.
+ * If a track event is currently selected, select the adjacent event on that
+ * same track using TrackComponent hooks / viewport TrackGeometry, falling back
+ * to Dataset SQL ordering when available.
  */
 async function selectAdjacentTrackEvent(
   ctx: Trace,
-  direction: 'next' | 'prev',
+  direction: 'next' | 'prev' | 'up' | 'down',
 ) {
   const selection = ctx.selection.selection;
   if (selection.kind !== 'track_event') return;
+
+  const viaGeometryOrComponent = await ctx.tracks.findAdjacentEvent(
+    selection.trackUri,
+    selection.eventId,
+    direction,
+  );
+  if (viaGeometryOrComponent !== undefined) {
+    await ctx.selection.selectTrackEvent(
+      selection.trackUri,
+      viaGeometryOrComponent,
+      {scrollToSelection: true},
+    );
+    return;
+  }
+
+  if (direction === 'up' || direction === 'down') {
+    return;
+  }
 
   const td = ctx.tracks.getTrack(selection.trackUri);
   const dataset = td?.renderer.getDataset?.();
@@ -690,11 +726,21 @@ function copyMainThreadTracksToWorkspace(
   ctx: Trace,
   workspaceName: string,
 ): void {
-  const tracks = ctx.tracks
-    .getAllTracks()
-    .filter((track) => track.tags?.isMainThread === true)
-    .map((track) => ctx.currentWorkspace.getTrackByUri(track.uri))
-    .filter(exists);
+  const matched = new Map<string, TrackNode>();
+  for (const track of ctx.tracks.getAllTracks()) {
+    if (track.tags?.isMainThread === true) {
+      const node = ctx.currentWorkspace.getTrackByUri(track.uri);
+      if (node !== undefined) {
+        matched.set(node.id, node);
+      }
+    }
+  }
+  for (const node of ctx.currentWorkspace.flatTracks) {
+    if (node.getFacet(THREAD_FACET)?.isMainThread === true) {
+      matched.set(node.id, node);
+    }
+  }
+  const tracks = Array.from(matched.values());
 
   const targetWorkspace =
     ctx.workspaces.all.find((ws) => ws.title === workspaceName) ??

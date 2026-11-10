@@ -38,7 +38,8 @@ import type {SerializedSelection} from './state_serialization_schema';
 import {showModal} from '../widgets/modal';
 import {NUM, type SqlValue, UNKNOWN} from '../trace_processor/query_result';
 import {UnionDataset, type SourceDataset} from '../trace_processor/dataset';
-import type {Track} from '../public/track';
+import {CPU_FACET, TP_SLICE_FACET, type Track} from '../public/track';
+import type {TrackNode} from '../public/workspace';
 
 interface SelectionDetailsPanel {
   isLoading: boolean;
@@ -106,8 +107,13 @@ export class SelectionManagerImpl implements SelectionManager {
     // However, all the consumers want to access the resolved Tracks. Rather
     // than delegating this to the various consumers, we resolve them now once
     // and for all and place them in the selection object.
-    const tracks = [];
+    const tracks: Track[] = [];
+    const trackNodes: TrackNode[] = [];
     for (const uri of area.trackUris) {
+      const node = this.trackManager.findTrackNodeByKey(uri);
+      if (node !== undefined) {
+        trackNodes.push(node);
+      }
       const trackDescr = this.trackManager.getTrack(uri);
       if (trackDescr === undefined) continue;
       tracks.push(trackDescr);
@@ -118,6 +124,7 @@ export class SelectionManagerImpl implements SelectionManager {
         ...area,
         kind: 'area',
         tracks,
+        trackNodes,
       },
       opts,
     );
@@ -313,6 +320,57 @@ export class SelectionManagerImpl implements SelectionManager {
         const trackUri = getTrackFromFilterValue(value);
         if (trackUri) {
           matches.push({eventId: row.id as number, trackUri});
+        }
+      }
+    }
+
+    // Also resolve pure ECS TrackNodes via TP_SLICE_FACET / CPU_FACET without
+    // requiring getDataset().
+    const matchedIds = new Set(matches.map((m) => m.eventId));
+    const unresolvedIds = ids.filter((id) => !matchedIds.has(id));
+    if (unresolvedIds.length > 0) {
+      const wsNodes = this.trackManager.getCurrentWorkspaceNodes();
+      if (sqlTableName === 'slice') {
+        const trackKeyByTpTrackId = new Map<number, string>();
+        for (const node of wsNodes) {
+          const facet = node.getFacet(TP_SLICE_FACET);
+          if (facet !== undefined && (facet.rootTable ?? 'slice') === 'slice') {
+            for (const tid of facet.trackIds) {
+              trackKeyByTpTrackId.set(tid, node.key);
+            }
+          }
+        }
+        if (trackKeyByTpTrackId.size > 0) {
+          const res = await this.engine.query(
+            `SELECT id, track_id AS trackId FROM slice WHERE id IN (${unresolvedIds.join(',')})`,
+          );
+          const it = res.iter({id: NUM, trackId: NUM});
+          for (; it.valid(); it.next()) {
+            const trackUri = trackKeyByTpTrackId.get(it.trackId);
+            if (trackUri !== undefined) {
+              matches.push({eventId: it.id, trackUri});
+            }
+          }
+        }
+      } else if (sqlTableName === 'sched_slice' || sqlTableName === 'sched') {
+        const trackKeyByCpu = new Map<number, string>();
+        for (const node of wsNodes) {
+          const facet = node.getFacet(CPU_FACET);
+          if (facet !== undefined) {
+            trackKeyByCpu.set(facet.cpu, node.key);
+          }
+        }
+        if (trackKeyByCpu.size > 0) {
+          const res = await this.engine.query(
+            `SELECT id, cpu FROM sched WHERE id IN (${unresolvedIds.join(',')})`,
+          );
+          const it = res.iter({id: NUM, cpu: NUM});
+          for (; it.valid(); it.next()) {
+            const trackUri = trackKeyByCpu.get(it.cpu);
+            if (trackUri !== undefined) {
+              matches.push({eventId: it.id, trackUri});
+            }
+          }
         }
       }
     }
