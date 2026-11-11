@@ -44,6 +44,8 @@ Unreleased:
      `device_memory` are now ignored instead of subtracting `memory_size` and
      making counters wrap negative (events with `0` handles still subtract,
      clamped at zero).
+   * `perfetto` exports are now zstd compressed using Arrow's per-buffer
+     compression, making them 5-12x smaller on large traces.
   UI:
    * Merged the Heap Dump Explorer into Memscope as a unified Memory Explorer
      page (`/memory`).
