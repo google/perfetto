@@ -131,14 +131,16 @@ void WinscopeModule::ParseField(const ParseFieldArgs& args) {
       ParseWinscopeExtensionsData(
           args.field
               .Cast<FrameworksNativeWinscopeTracePacket::kWinscopeExtensions>(),
-          args.ts, args.data);
+          args.ts, args.data, sequence_id);
       return;
   }
 }
 
-void WinscopeModule::ParseWinscopeExtensionsData(protozero::ConstBytes blob,
-                                                 int64_t timestamp,
-                                                 const TracePacketData& data) {
+void WinscopeModule::ParseWinscopeExtensionsData(
+    protozero::ConstBytes blob,
+    int64_t timestamp,
+    const TracePacketData& data,
+    std::optional<uint32_t> sequence_id) {
   // WinscopeExtensions is purely a carrier of extension fields: walk them
   // all in wire order and dispatch on the field id.
   protozero::ProtoDecoder decoder(blob);
@@ -179,7 +181,8 @@ void WinscopeModule::ParseWinscopeExtensionsData(protozero::ConstBytes blob,
       case FrameworksBaseWinscopeExtensions::kWindowmanagerFieldNumber:
         windowmanager_parser_.Parse(
             timestamp,
-            field.Cast<FrameworksBaseWinscopeExtensions::kWindowmanager>());
+            field.Cast<FrameworksBaseWinscopeExtensions::kWindowmanager>(),
+            sequence_id);
         return;
     }
   }
