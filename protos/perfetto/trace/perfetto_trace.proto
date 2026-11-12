@@ -49,9 +49,44 @@ message GpuCounterDescriptor {
     RAY_TRACING = 7;
   }
 
+  // Cross-vendor counter categories for portable tooling and SQL queries.
+  // Producers keep their native counter_id, name, and descriptions on the
+  // GpuCounterSpec and tag the matching spec with standard_counter.
+  // Scope: a standard counter describes the whole GPU when its descriptor has
+  // no GPU domain. It describes one GPU domain when its descriptor is an
+  // InternedGpuCounterDescriptor with gpu_domain_id set. At most one counter
+  // per GPU uses a given StandardCounter value, or at most one per GPU domain
+  // when a domain is set.
+  enum StandardCounter {
+    STANDARD_COUNTER_UNSPECIFIED = 0;
+    // Active cycles over the interval. For a whole-GPU counter, cycles on the
+    // primary GPU clock. For a GPU domain counter, cycles on the clock of
+    // that domain.
+    STANDARD_COUNTER_ACTIVE_CYCLES = 1;
+    // Input primitives submitted to geometry assembly before culling.
+    STANDARD_COUNTER_INPUT_PRIMITIVES = 2;
+    // Fragments dispatched to fragment shader execution after early
+    // depth/stencil tests.
+    STANDARD_COUNTER_SHADED_FRAGMENTS = 3;
+    // Percentage saturation of shader arithmetic capacity while shader cores
+    // are active.
+    STANDARD_COUNTER_SHADER_ALU_UTILIZATION = 4;
+    // Percentage of active shader-core cycles processing texture sampling or
+    // filtering requests.
+    STANDARD_COUNTER_TEXTURE_UTILIZATION = 5;
+    // Percentage of GPU L2 cache read lookups satisfied by L2 cache hits.
+    STANDARD_COUNTER_L2_CACHE_READ_HIT_RATIO = 6;
+    // External memory read throughput in bytes per second across GPU clients.
+    STANDARD_COUNTER_MEMORY_READ_BANDWIDTH = 7;
+    // External memory write throughput in bytes per second across GPU clients.
+    STANDARD_COUNTER_MEMORY_WRITE_BANDWIDTH = 8;
+  }
+
   message GpuCounterSpec {
     optional uint32 counter_id = 1;
     optional string name = 2;
+    // Full description of the counter. May use Markdown to explain hardware
+    // semantics, interpretation, and bottlenecks for users and AI agents.
     optional string description = 3;
     // MeasureUnit unit (deprecated)
     reserved 4;
@@ -92,6 +127,26 @@ message GpuCounterDescriptor {
       VALUE_DIRECTION_FORWARDS_LOOKING = 2;
     }
     optional ValueDirection value_direction = 11;
+
+    // Concise plain-text summary for counter selection dialogs and compact UI
+    // lists.
+    optional string short_description = 12;
+
+    // How to aggregate the samples of this counter.
+    enum ValueType {
+      VALUE_TYPE_UNSPECIFIED = 0;
+      // Count since the previous sample.
+      VALUE_TYPE_INCREMENTAL_SUM = 1;
+      // Rate per unit time over the interval.
+      VALUE_TYPE_PER_TIME_RATE = 2;
+      // Percentage (0 to 100) of the interval.
+      VALUE_TYPE_PERCENT = 3;
+    }
+    optional ValueType value_type = 13;
+
+    // Optional cross-vendor counter identity of this spec. At most one spec
+    // per scope uses a given value (see StandardCounter).
+    optional StandardCounter standard_counter = 14;
   }
   repeated GpuCounterSpec specs = 1;
 
@@ -151,7 +206,7 @@ message GpuCounterDescriptor {
   // GpuCounterConfig.counter_names for matching multiple counters by name.
   optional bool supports_counter_name_globs = 8;
 
-  // next id: 41
+  // next id: 42
   enum MeasureUnit {
     NONE = 0;
 
@@ -205,6 +260,8 @@ message GpuCounterDescriptor {
     PERCENT = 37;
 
     INSTRUCTION = 40;
+    // Clock cycles.
+    CYCLE = 41;
   }
 }
 
