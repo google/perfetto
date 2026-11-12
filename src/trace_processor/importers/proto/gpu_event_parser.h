@@ -165,6 +165,12 @@ class GpuEventParser {
   base::FlatHashMap<TrackId, std::optional<tables::CounterTable::Id>>
       gpu_counter_last_id_;
 
+  // For GpuCounterSpec
+  const StringId counter_id_id_;
+  const StringId short_description_id_;
+  const StringId value_type_id_;
+  const StringId standard_counter_id_;
+
   // For GpuRenderStageEvent
   struct HwQueueInfo {
     StringId name;
