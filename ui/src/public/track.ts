@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import type m from 'mithril';
+import type {z} from 'zod';
 import type {duration, time} from '../base/time';
 import type {Size2D, VerticalBounds} from '../base/geom';
 import type {TimeScale} from '../base/time_scale';
@@ -196,6 +197,15 @@ export interface TrackMouseEvent {
  * used in the future when track serialization is implemented.
  */
 export interface TrackSettingDescriptor<T = unknown> {
+  // A stable, unique identifier for this setting, used to refer to it from
+  // outside the UI (e.g. commands). Follows the command id convention, e.g.
+  // 'dev.perfetto.CounterTrack.ChartHeight'. Must not change once published.
+  readonly id: string;
+
+  // The Zod schema defining the setting's valid values. Used to validate values
+  // coming from outside the UI (e.g. commands).
+  readonly schema: z.ZodType<T>;
+
   // A human readable name for this setting. This is displayed in the settings
   // menu unless overridden.
   readonly name: string;
