@@ -36,4 +36,7 @@ export interface Policy {
   // Additional plugins enabled by default under this policy (on top of the
   // embedder's defaultPlugins).
   readonly defaultPlugins: ReadonlyArray<string>;
+
+  // Send the advanced analytics events. See AnalyticsInternal.logAdvancedEvent().
+  readonly useAdvancedAnalytics: boolean;
 }

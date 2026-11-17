@@ -25,6 +25,7 @@ function policyFor(isInternalUser: boolean): Policy {
       : 'https://github.com/google/perfetto/issues/new',
     googlerOnlyFeatures: isInternalUser,
     defaultPlugins: isInternalUser ? ['dev.perfetto.GoogleDrive'] : [],
+    useAdvancedAnalytics: isInternalUser,
   };
 }
 
