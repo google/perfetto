@@ -92,6 +92,8 @@ using SnapshotNodeId = tables::MemorySnapshotNodeTable_Id;
 
 using TrackEventCallstacksId = tables::TrackEventCallstacksTable_Id;
 
+using GpuRenderStageSliceId = tables::GpuRenderStageSliceTable_Id;
+
 static const TrackId kInvalidTrackId =
     TrackId(std::numeric_limits<uint32_t>::max());
 
@@ -281,6 +283,13 @@ class TraceStorage {
   }
   tables::TrackEventCallstacksTable* mutable_track_event_callstacks_table() {
     return mutable_table<tables::TrackEventCallstacksTable>();
+  }
+
+  const tables::GpuRenderStageSliceTable& gpu_render_stage_slice_table() const {
+    return table<tables::GpuRenderStageSliceTable>();
+  }
+  tables::GpuRenderStageSliceTable* mutable_gpu_render_stage_slice_table() {
+    return mutable_table<tables::GpuRenderStageSliceTable>();
   }
 
   const tables::SpuriousSchedWakeupTable& spurious_sched_wakeup_table() const {

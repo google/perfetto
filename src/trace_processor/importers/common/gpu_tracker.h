@@ -18,10 +18,13 @@
 #define SRC_TRACE_PROCESSOR_IMPORTERS_COMMON_GPU_TRACKER_H_
 
 #include <cstdint>
+#include <optional>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "perfetto/ext/base/flat_hash_map.h"
+#include "perfetto/ext/base/murmur_hash.h"
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/tables/metadata_tables_py.h"
 #include "src/trace_processor/types/trace_processor_context.h"
@@ -65,11 +68,49 @@ class GpuTracker {
   // Correlates the referenced event_id with this slice.
   void AddEventWait(uint64_t waited_event_id, SliceId slice_id);
 
+  // Binds the GPU hardware queue |hw_queue_iid| of |trace_id| and
+  // |packet_sequence_id| to the TrackDescriptor |uuid| whose
+  // GpuTrackDescriptor declares it. Returns false, keeping the existing
+  // binding, if the queue is already bound to another descriptor.
+  bool BindHwQueueToTrackDescriptor(uint32_t trace_id,
+                                    uint32_t packet_sequence_id,
+                                    uint64_t hw_queue_iid,
+                                    uint64_t uuid);
+
+  // Returns the uuid of the TrackDescriptor the GPU hardware queue is bound
+  // to, if any.
+  std::optional<uint64_t> GetHwQueueTrackDescriptor(
+      uint32_t trace_id,
+      uint32_t packet_sequence_id,
+      uint64_t hw_queue_iid) const;
+
  private:
+  struct HwQueueKey {
+    uint32_t trace_id;
+    uint32_t packet_sequence_id;
+    uint64_t hw_queue_iid;
+
+    bool operator==(const HwQueueKey& other) const {
+      return trace_id == other.trace_id &&
+             packet_sequence_id == other.packet_sequence_id &&
+             hw_queue_iid == other.hw_queue_iid;
+    }
+
+    template <typename H>
+    friend H PerfettoHashValue(H h, const HwQueueKey& key) {
+      return H::Combine(std::move(h), key.trace_id, key.packet_sequence_id,
+                        key.hw_queue_iid);
+    }
+  };
+
   TraceProcessorContext* const context_;
 
   // Maps gpu number to GpuTable::Id for the current machine.
   base::FlatHashMap<uint32_t, tables::GpuTable::Id> gpu_ids_;
+
+  // Maps (trace_id, packet sequence, hw_queue_iid) to the uuid of the
+  // TrackDescriptor the GPU hardware queue is bound to.
+  base::FlatHashMap<HwQueueKey, uint64_t> hw_queue_track_descriptors_;
 
   // Maps event_id to GPU render stage slice IDs.
   base::FlatHashMap<uint64_t, std::vector<SliceId>> event_id_to_gpu_slices_;

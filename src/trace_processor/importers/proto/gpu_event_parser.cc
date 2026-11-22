@@ -43,6 +43,7 @@
 #include "src/trace_processor/importers/common/tracks_common.h"
 #include "src/trace_processor/importers/proto/gpu_counter_sequence_state.h"
 #include "src/trace_processor/importers/proto/packet_sequence_state_generation.h"
+#include "src/trace_processor/importers/proto/track_event_tracker.h"
 #include "src/trace_processor/importers/proto/vulkan_memory_tracker.h"
 #include "src/trace_processor/storage/stats.h"
 #include "src/trace_processor/storage/trace_storage.h"
@@ -149,6 +150,8 @@ GpuEventParser::GpuEventParser(TraceProcessorContext* context)
       submission_id_id_(context->storage->InternString("submission_id")),
       hw_queue_id_id_(context->storage->InternString("hw_queue_id")),
       upid_id_(context->storage->InternString("upid")),
+      gpu_id_(context->storage->InternString("gpu")),
+      track_uuid_id_(context->storage->InternString("track_uuid")),
       pid_id_(context_->storage->InternString("pid")),
       tid_id_(context_->storage->InternString("tid")),
       category_id_(context->storage->InternString("render_stage_category")),
@@ -708,10 +711,71 @@ void GpuEventParser::ParseComputeKernelLaunch(
   }
 }
 
+std::optional<TrackId> GpuEventParser::GetBoundHwQueueTrackId(
+    TrackEventTracker* track_event_tracker,
+    uint32_t packet_sequence_id,
+    uint64_t hw_queue_iid,
+    uint32_t gpu_id,
+    StringId queue_name,
+    int64_t ts,
+    int64_t dur) {
+  std::optional<uint64_t> uuid =
+      context_->gpu_tracker->GetHwQueueTrackDescriptor(
+          context_->trace_id().value, packet_sequence_id, hw_queue_iid);
+  if (!uuid) {
+    return std::nullopt;
+  }
+  auto* cached_gpu = bound_hw_queue_gpus_.Find(*uuid);
+  if (cached_gpu) {
+    if (!*cached_gpu) {
+      return std::nullopt;
+    }
+    if (**cached_gpu != gpu_id) {
+      context_->stats_tracker->IncrementStats(
+          stats::gpu_render_stage_queue_gpu_mismatch);
+      return std::nullopt;
+    }
+    return track_event_tracker->InternDescriptorTrackScoped(
+        *uuid, queue_name, packet_sequence_id, ts, dur);
+  }
+  std::optional<int64_t> gpu =
+      track_event_tracker->GetDescriptorIntDimension(*uuid, gpu_id_);
+  if (!gpu) {
+    context_->import_logs_tracker->RecordAnalysisLog(
+        stats::track_descriptor_invalid_gpu_queue,
+        [this, uuid = *uuid](ArgsInserter& inserter) {
+          inserter.AddArg(track_uuid_id_, Variadic::UnsignedInteger(uuid));
+        });
+    bound_hw_queue_gpus_.Insert(*uuid, std::nullopt);
+    return std::nullopt;
+  }
+  uint32_t descriptor_gpu = static_cast<uint32_t>(*gpu);
+  if (descriptor_gpu != gpu_id) {
+    context_->stats_tracker->IncrementStats(
+        stats::gpu_render_stage_queue_gpu_mismatch);
+    return std::nullopt;
+  }
+  std::optional<TrackId> track_id =
+      track_event_tracker->InternDescriptorTrackScoped(
+          *uuid, queue_name, packet_sequence_id, ts, dur);
+  if (!track_id) {
+    context_->import_logs_tracker->RecordAnalysisLog(
+        stats::track_descriptor_invalid_gpu_queue,
+        [this, uuid = *uuid](ArgsInserter& inserter) {
+          inserter.AddArg(track_uuid_id_, Variadic::UnsignedInteger(uuid));
+        });
+    bound_hw_queue_gpus_.Insert(*uuid, std::nullopt);
+    return std::nullopt;
+  }
+  bound_hw_queue_gpus_.Insert(*uuid, descriptor_gpu);
+  return track_id;
+}
+
 void GpuEventParser::ParseGpuRenderStageEvent(
     int64_t ts,
     PacketSequenceStateGeneration* sequence_state,
-    ConstBytes blob) {
+    ConstBytes blob,
+    TrackEventTracker* track_event_tracker) {
   GpuRenderStageEvent::Decoder event(blob);
 
   int32_t pid = 0;
@@ -758,6 +822,8 @@ void GpuEventParser::ParseGpuRenderStageEvent(
     StringId dimension_name = kNullStringId;
     uint64_t hw_queue_id = 0;
     const char* source = nullptr;
+    // The track of the queue, if a GpuTrackDescriptor binds it.
+    std::optional<TrackId> bound_track_id;
 
     if (event.has_hw_queue_iid()) {
       source = "iid";
@@ -765,14 +831,23 @@ void GpuEventParser::ParseGpuRenderStageEvent(
       auto* decoder = sequence_state->LookupInternedMessage<
           protos::pbzero::InternedData::kGpuSpecificationsFieldNumber,
           protos::pbzero::InternedGpuRenderStageSpecification>(hw_queue_id);
-      if (!decoder) {
-        return;
+      if (decoder) {
+        track_name = context_->storage->InternString(decoder->name());
+        dimension_name = track_name;
+        if (decoder->description().size > 0) {
+          track_description =
+              context_->storage->InternString(decoder->description());
+        }
       }
-      track_name = context_->storage->InternString(decoder->name());
-      dimension_name = track_name;
-      if (decoder->description().size > 0) {
-        track_description =
-            context_->storage->InternString(decoder->description());
+      if (track_event_tracker) {
+        bound_track_id = GetBoundHwQueueTrackId(
+            track_event_tracker, sequence_state->trusted_packet_sequence_id(),
+            hw_queue_id, gpu_id, track_name, ts,
+            static_cast<int64_t>(event.duration()));
+      }
+      // The specification of a queue is only needed for its default track.
+      if (!decoder && !bound_track_id) {
+        return;
       }
     } else {
       source = "id";
@@ -795,18 +870,24 @@ void GpuEventParser::ParseGpuRenderStageEvent(
       }
     }
 
-    auto ugpu = context_->gpu_tracker->GetOrCreateGpu(gpu_id);
-    TrackId track_id = context_->track_compressor->InternScoped(
-        kRenderStageBlueprint,
-        tracks::Dimensions(ugpu.value, gpu_id, base::StringView(source),
-                           static_cast<uint32_t>(hw_queue_id), dimension_name),
-        ts, static_cast<int64_t>(event.duration()),
-        tracks::DynamicName(track_name), [&](ArgsInserter& inserter) {
-          if (track_description != kNullStringId) {
-            inserter.AddArg(description_id_,
-                            Variadic::String(track_description));
-          }
-        });
+    TrackId track_id;
+    if (bound_track_id) {
+      track_id = *bound_track_id;
+    } else {
+      auto ugpu = context_->gpu_tracker->GetOrCreateGpu(gpu_id);
+      track_id = context_->track_compressor->InternScoped(
+          kRenderStageBlueprint,
+          tracks::Dimensions(ugpu.value, gpu_id, base::StringView(source),
+                             static_cast<uint32_t>(hw_queue_id),
+                             dimension_name),
+          ts, static_cast<int64_t>(event.duration()),
+          tracks::DynamicName(track_name), [&](ArgsInserter& inserter) {
+            if (track_description != kNullStringId) {
+              inserter.AddArg(description_id_,
+                              Variadic::String(track_description));
+            }
+          });
+    }
 
     StringId name_id = kNullStringId;
     if (event.has_name_iid()) {
@@ -915,6 +996,13 @@ void GpuEventParser::ParseGpuRenderStageEvent(
 
     if (opt_slice_id) {
       SliceId slice_id = *opt_slice_id;
+
+      if (bound_track_id) {
+        tables::GpuRenderStageSliceTable::Row row;
+        row.slice_id = slice_id;
+        row.track_id = track_id;
+        context_->storage->mutable_gpu_render_stage_slice_table()->Insert(row);
+      }
 
       if (event.has_event_id()) {
         context_->gpu_tracker->AddGpuRenderStageSlice(event.event_id(),

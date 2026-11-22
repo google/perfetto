@@ -201,6 +201,16 @@ ANDROID_NETWORK_PACKETS_TABLE = Table(
     add_implicit_column=False,
 )
 
+GPU_RENDER_STAGE_SLICE_TABLE = Table(
+    python_module=__file__,
+    class_name='GpuRenderStageSliceTable',
+    sql_name='__intrinsic_gpu_render_stage_slice',
+    columns=[
+        C('slice_id', CppTableId(SLICE_TABLE)),
+        C('track_id', CppTableId(TRACK_TABLE)),
+    ],
+)
+
 TRACK_EVENT_CALLSTACKS = Table(
     python_module=__file__,
     class_name='TrackEventCallstacksTable',
@@ -225,6 +235,7 @@ TRACK_EVENT_CALLSTACKS = Table(
 # Keep this list sorted.
 ALL_TABLES = [
     ANDROID_NETWORK_PACKETS_TABLE,
+    GPU_RENDER_STAGE_SLICE_TABLE,
     SLICE_TABLE,
     TRACK_EVENT_CALLSTACKS,
 ]

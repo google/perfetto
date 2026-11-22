@@ -128,8 +128,7 @@ SELECT
   extract_arg(s.arg_set_id, 'acquire_to_latch_time') AS acquire_to_latch_time,
   extract_arg(s.arg_set_id, 'latch_to_present_time') AS latch_to_present_time
 FROM slice AS s
-JOIN track AS t
-  ON s.track_id = t.id
+JOIN track AS t ON s.track_id = t.id
 WHERE
   t.type = 'graphics_frame_event';
 
@@ -205,10 +204,10 @@ SELECT
   extract_arg(s.arg_set_id, 'render_subpasses') AS render_subpasses,
   extract_arg(s.arg_set_id, 'render_stage_category') AS render_stage_category
 FROM slice AS s
-JOIN track AS t
-  ON s.track_id = t.id
+JOIN track AS t ON s.track_id = t.id
 WHERE
-  t.type IN ('gpu_render_stage', 'vulkan_events', 'gpu_log');
+  t.type IN ('gpu_render_stage', 'vulkan_events', 'gpu_log')
+  OR s.id IN (SELECT slice_id FROM __intrinsic_gpu_render_stage_slice);
 
 -- This table contains information on the expected timeline of either a display
 -- frame or a surface frame.
@@ -256,8 +255,7 @@ SELECT
   t.upid,
   extract_arg(s.arg_set_id, 'Layer name') AS layer_name
 FROM slice AS s
-JOIN process_track AS t
-  ON s.track_id = t.id
+JOIN process_track AS t ON s.track_id = t.id
 WHERE
   t.type = 'android_expected_frame_timeline'
 ORDER BY
@@ -350,8 +348,7 @@ SELECT
   extract_arg(s.arg_set_id, 'Addressable unsignaled latch count') AS addressable_unsignaled_latch_count,
   extract_arg(s.arg_set_id, 'Latched fence state') AS latched_fence_state
 FROM slice AS s
-JOIN process_track AS t
-  ON s.track_id = t.id
+JOIN process_track AS t ON s.track_id = t.id
 WHERE
   t.type = 'android_actual_frame_timeline'
 ORDER BY

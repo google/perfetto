@@ -218,6 +218,7 @@ class StorageTablesPlugin : public Plugin<StorageTablesPlugin> {
     AddDataframe(out, s->mutable_slice_table(), {{"parent_id"}, {"track_id"}});
     AddDataframe(out, s->mutable_state_table());
     AddDataframe(out, s->mutable_track_event_callstacks_table());
+    AddDataframe(out, s->mutable_gpu_render_stage_slice_table());
     AddDataframe(out, s->mutable_flow_table(), {{"slice_in"}, {"slice_out"}});
     AddDataframe(out, s->mutable_stack_profile_frame_table());
     AddDataframe(out, s->mutable_stack_profile_callsite_table());
