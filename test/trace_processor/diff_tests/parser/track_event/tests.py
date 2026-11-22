@@ -3044,3 +3044,110 @@ class TrackEvent(TestSuite):
         "track_descriptor_shared_thread_custom_dimensions",1
         "track_dimension_conflicting_value",1
         """))
+
+  # A GpuTrackDescriptor's gpu_domain_id gives the track and its descendants
+  # the well-known gpu_domain dimension, next to the gpu one. A domain can be
+  # declared below the track which declares the gpu, or without a gpu.
+  def test_track_event_gpu_domain(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet { trusted_packet_sequence_id: 1 timestamp: 0 incremental_state_cleared: true
+          track_descriptor { uuid: 1 name: "GPU 0"
+            sibling_merge_behavior: SIBLING_MERGE_BEHAVIOR_NONE
+            [perfetto.protos.GpuTrackDescriptorExtension.gpu_track] { gpu_id: 0 } } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 2 parent_uuid: 1 name: "domain 3"
+            sibling_merge_behavior: SIBLING_MERGE_BEHAVIOR_NONE
+            [perfetto.protos.GpuTrackDescriptorExtension.gpu_track] { gpu_domain_id: 3 } } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 3 parent_uuid: 2 name: "domain 3 counter" counter {} } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 4 name: "GPU 1 domain 0"
+            sibling_merge_behavior: SIBLING_MERGE_BEHAVIOR_NONE
+            [perfetto.protos.GpuTrackDescriptorExtension.gpu_track] {
+              gpu_id: 1 gpu_domain_id: 0 } } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 100
+          track_event { track_uuid: 1 type: TYPE_INSTANT name: "a" } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 100
+          track_event { track_uuid: 2 type: TYPE_INSTANT name: "b" } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 100
+          track_event { track_uuid: 3 type: TYPE_COUNTER counter_value: 1 } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 100
+          track_event { track_uuid: 4 type: TYPE_INSTANT name: "c" } }
+        """),
+        query="""
+        SELECT
+          t.name,
+          extract_arg(t.dimension_arg_set_id, 'gpu') AS gpu,
+          extract_arg(t.dimension_arg_set_id, 'gpu_domain') AS gpu_domain
+        FROM track AS t
+        WHERE t.name IS NOT NULL
+        ORDER BY t.name;
+        """,
+        out=Csv("""
+        "name","gpu","gpu_domain"
+        "GPU 0",0,"[NULL]"
+        "GPU 1 domain 0",1,0
+        "domain 3",0,3
+        "domain 3 counter",0,3
+        """))
+
+  # A gpu_domain_id conflicting with the inherited one is ignored, and
+  # gpu_domain is a reserved dimension name. Each error is recorded once, even
+  # if the descriptor is re-emitted.
+  def test_track_event_gpu_domain_errors(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet { trusted_packet_sequence_id: 1 timestamp: 0 incremental_state_cleared: true
+          track_descriptor { uuid: 1 name: "parent"
+            sibling_merge_behavior: SIBLING_MERGE_BEHAVIOR_NONE
+            [perfetto.protos.GpuTrackDescriptorExtension.gpu_track] {
+              gpu_id: 0 gpu_domain_id: 1 } } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 2 parent_uuid: 1 name: "conflicting child"
+            sibling_merge_behavior: SIBLING_MERGE_BEHAVIOR_NONE
+            [perfetto.protos.GpuTrackDescriptorExtension.gpu_track] { gpu_domain_id: 2 } } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 3 name: "no gpu"
+            sibling_merge_behavior: SIBLING_MERGE_BEHAVIOR_NONE
+            [perfetto.protos.GpuTrackDescriptorExtension.gpu_track] { gpu_domain_id: 4 } } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 10
+          track_descriptor { uuid: 3 name: "no gpu"
+            sibling_merge_behavior: SIBLING_MERGE_BEHAVIOR_NONE
+            [perfetto.protos.GpuTrackDescriptorExtension.gpu_track] { gpu_domain_id: 4 } } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 4 name: "reserved"
+            sibling_merge_behavior: SIBLING_MERGE_BEHAVIOR_NONE
+            dimensions { name: "gpu_domain" int_value: 5 } } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 100
+          track_event { track_uuid: 1 type: TYPE_INSTANT name: "a" } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 100
+          track_event { track_uuid: 2 type: TYPE_INSTANT name: "b" } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 100
+          track_event { track_uuid: 3 type: TYPE_INSTANT name: "c" } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 100
+          track_event { track_uuid: 4 type: TYPE_INSTANT name: "d" } }
+        """),
+        query="""
+        SELECT
+          t.name AS name,
+          extract_arg(t.dimension_arg_set_id, 'gpu_domain') AS value
+        FROM track AS t
+        WHERE t.name IS NOT NULL
+        UNION ALL
+        SELECT name, value
+        FROM stats
+        WHERE name IN (
+          'track_descriptor_reserved_dimension_name',
+          'track_dimension_conflicting_value')
+        ORDER BY name;
+        """,
+        out=Csv("""
+        "name","value"
+        "conflicting child",1
+        "no gpu",4
+        "parent",1
+        "reserved","[NULL]"
+        "track_descriptor_reserved_dimension_name",1
+        "track_dimension_conflicting_value",1
+        """))
