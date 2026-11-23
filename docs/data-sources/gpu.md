@@ -21,8 +21,13 @@ GPU producers commonly register data sources with a hardware-specific suffix,
 e.g. `gpu.counters.adreno` or `gpu.renderstages.mali`. The tracing service uses
 exact name matching, so the trace config must use the same suffixed name. The
 trace processor parses GPU data based on proto field types, so all suffixed
-variants are handled identically. When targeting a specific GPU vendor's
-producer, use the suffixed name in your trace config:
+variants are handled identically. A producer can also register the unsuffixed
+names `gpu.counters` and `gpu.renderstages` next to its suffixed names. A trace
+config that uses an unsuffixed name then works on every GPU that registers it.
+`perfetto --query` lists the registered data sources. `perfetto --query-raw`
+returns the same state as a proto, which includes each counter descriptor.
+When targeting a specific GPU vendor's producer, use the suffixed name in your
+trace config:
 
 ```
 data_sources: {
@@ -60,12 +65,22 @@ data_sources: {
 }
 ```
 
+Each `power/gpu_frequency` event has a `gpu_id` and the new frequency in kHz.
+The kernel emits an event only when the frequency changes. The trace processor
+creates one frequency track for each `gpu_id`.
+
 ### GPU counters
 
 Android GPU producers must use counter descriptor mode 1: the
 `GpuCounterDescriptor` is embedded directly in the first `GpuCounterEvent`
 packet of the session, and counter IDs are global. This is required for
 CDD/CTS compliance.
+
+On a device with more than one GPU, mode 1 has a caveat: the trace processor
+takes each counter's `gpu_id` from the packet that carries its descriptor (not
+from sample-only packets), and counter IDs are global, so two GPUs using the
+same counter ID merge into one track. Give each GPU its own descriptor packet
+with its `gpu_id` and trace-unique counter IDs.
 
 GPU counters are sampled by specifying device-specific counter IDs. The
 available counter IDs are described in `GpuCounterSpec` in the data source
