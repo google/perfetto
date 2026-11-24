@@ -16,11 +16,11 @@
 
 #include "src/profiling/unwind/libunwindstack/libunwindstack_engine.h"
 
+#include <unistd.h>
+
 #include <cinttypes>
 
 #include <procinfo/process_map.h>
-#include <unistd.h>
-#include <unwindstack/Elf.h>
 #include <unwindstack/MachineArm.h>
 #include <unwindstack/MachineArm64.h>
 #include <unwindstack/MachineRiscv64.h>
@@ -37,7 +37,6 @@
 
 #include "perfetto/base/logging.h"
 #include "perfetto/ext/base/file_utils.h"
-#include "perfetto/ext/base/no_destructor.h"
 
 namespace perfetto {
 namespace profiling {
@@ -239,24 +238,7 @@ std::unique_ptr<ProcessUnwindState> ProcessUnwindState::Create(
                                                       std::move(mem_fd));
 }
 
-LibunwindstackEngine::LibunwindstackEngine() = default;
-LibunwindstackEngine::~LibunwindstackEngine() = default;
-
-UnwindEngine* UnwindEngine::Get() {
-  // NoDestructor: the engine has a virtual dtor, so a plain function-local
-  // static would require an exit-time destructor (-Wexit-time-destructors).
-  static base::NoDestructor<LibunwindstackEngine> engine;
-  return &engine.ref();
-}
-
 namespace {
-
-// |state| is always created by ProcessUnwindState::Create() in this
-// translation unit, so the downcast is a closed-world invariant.
-UnwindingMetadata& MetadataOf(ProcessUnwindState* state) {
-  PERFETTO_DCHECK(state != nullptr);
-  return static_cast<LibunwindstackProcessState*>(state)->metadata();
-}
 
 class LibunwindstackMapping : public UnwoundMapping {
  public:
@@ -321,108 +303,100 @@ inline UnwindErrorCode FromLibunwindStackErrorCode(unwindstack::ErrorCode e) {
 
 }  // namespace
 
-FrameData LibunwindstackEngine::BuildFrameFromPc(ProcessUnwindState* state,
-                                                 uint64_t pc,
-                                                 bool resolve_names) {
-  UnwindingMetadata& metadata = MetadataOf(state);
+FrameData LibunwindstackProcessState::BuildFrameFromPc(uint64_t pc,
+                                                       CpuArch arch,
+                                                       bool resolve_names) {
+  unwindstack::FrameData raw_frame =
+      unwindstack::Unwinder::BuildFrameFromPcOnly(
+          pc, ToLibUnwindstackArch(arch), &metadata_.fd_maps,
+          /*jit_debug=*/nullptr, metadata_.fd_mem, resolve_names);
+
   FrameData frame{};
-  frame.pc = pc;
-  frame.rel_pc = pc;
-
-  std::shared_ptr<unwindstack::MapInfo> map_info = metadata.fd_maps.Find(pc);
-  if (map_info == nullptr) {
-    return frame;
+  frame.pc = raw_frame.pc;
+  frame.rel_pc = raw_frame.rel_pc;
+  // TODO(b/590844145): Avoid per-frame string copy and mapping wrapper alloc.
+  if (!raw_frame.function_name.empty()) {
+    frame.function_name = std::string(raw_frame.function_name);
+    frame.symbol_status = SymbolStatus::kResolved;
+  } else if (resolve_names && raw_frame.map_info != nullptr) {
+    frame.symbol_status = SymbolStatus::kFailure;
   }
-
-  const auto arch = unwindstack::Regs::CurrentArch();
-
-  frame.symbol_status =
-      resolve_names ? SymbolStatus::kFailure : SymbolStatus::kNotAttempted;
-
-  unwindstack::Elf* elf = map_info->GetElf(metadata.fd_mem, arch);
-  if (elf != nullptr) {
-    uint64_t relative_pc = elf->GetRelPc(pc, map_info.get());
-    uint64_t pc_adjustment =
-        unwindstack::GetPcAdjustment(relative_pc, elf, arch);
-    frame.rel_pc = relative_pc - pc_adjustment;
-    frame.pc = pc - pc_adjustment;
-
-    unwindstack::SharedString func_name;
-    if (resolve_names && elf->GetFunctionName(frame.rel_pc, &func_name,
-                                              &frame.function_offset)) {
-      frame.function_name = std::string(func_name);
-      frame.symbol_status = SymbolStatus::kResolved;
-    } else {
-      frame.function_offset = 0;
-    }
+  if (raw_frame.map_info != nullptr) {
+    frame.map_info =
+        std::make_shared<LibunwindstackMapping>(std::move(raw_frame.map_info));
   }
-
-  frame.map_info = std::make_shared<LibunwindstackMapping>(std::move(map_info));
-
   return frame;
 }
 
-UnwindResult LibunwindstackEngine::Unwind(ProcessUnwindState* state,
-                                          const UnwindInputSample& sample,
-                                          const UnwindOptions& options) {
-  UnwindingMetadata& metadata = MetadataOf(state);
+UnwindResult LibunwindstackProcessState::Unwind(
+    const UnwindInputSample& sample,
+    const UnwindOptions& options,
+    std::vector<FrameData>* out_frames) {
+  PERFETTO_DCHECK(out_frames != nullptr);
+  // TODO(b/590844145): Overwrite entries in place instead of clearing so
+  // callers (e.g. heapprofd) reuse string buffers across samples.
+  out_frames->clear();
   std::unique_ptr<unwindstack::Regs> regs(ToLibUnwindstackRegs(*sample.regs));
   if (regs == nullptr) {
     PERFETTO_DLOG("Unable to construct unwindstack::Regs");
-    return {UnwindErrorCode::kInvalidParam, {}};
+    return {UnwindErrorCode::kInvalidParam, /*maps_stale=*/false};
   }
   std::shared_ptr<unwindstack::Memory> mems =
-      std::make_shared<StackOverlayMemory>(metadata.fd_mem, sample.regs->sp(),
+      std::make_shared<StackOverlayMemory>(metadata_.fd_mem, sample.stack_base,
                                            sample.stack_data,
                                            sample.stack_size);
 
-  unwindstack::Unwinder unwinder(options.max_frames, &metadata.fd_maps,
+  unwindstack::Unwinder unwinder(options.max_frames, &metadata_.fd_maps,
                                  regs.get(), mems);
   unwinder.SetResolveNames(options.resolve_names);
 #if PERFETTO_BUILDFLAG(PERFETTO_ANDROID_BUILD)
-  unwinder.SetJitDebug(metadata.GetJitDebug(regs->Arch()));
-  unwinder.SetDexFiles(metadata.GetDexFiles(regs->Arch()));
+  unwinder.SetJitDebug(metadata_.GetJitDebug(regs->Arch()));
+  unwinder.SetDexFiles(metadata_.GetDexFiles(regs->Arch()));
 #endif
+  // Reuse the scratch vector so unwindstack retains its allocated capacity
+  // across unwinds instead of growing geometrically on each sample.
+  raw_frames_scratch_.swap(unwinder.frames());
   unwinder.Unwind(options.skip_initial_maps,
                   /*map_suffixes_to_ignore=*/nullptr);
+  raw_frames_scratch_.swap(unwinder.frames());
   UnwindErrorCode error_code =
       FromLibunwindStackErrorCode(unwinder.LastErrorCode());
-  if (error_code == UnwindErrorCode::kNone &&
-      (unwinder.warnings() & unwindstack::WARNING_DEX_PC_NOT_IN_MAP) != 0) {
-    error_code = UnwindErrorCode::kDexPcNotInMap;
-  }
+  bool maps_stale =
+      ((error_code == UnwindErrorCode::kInvalidMap) ||
+       (unwinder.warnings() & unwindstack::WARNING_DEX_PC_NOT_IN_MAP) != 0);
 
-  std::vector<unwindstack::FrameData> raw_frames = unwinder.ConsumeFrames();
-  std::vector<FrameData> frames;
-  frames.reserve(raw_frames.size());
+  out_frames->reserve(raw_frames_scratch_.size());
   const unwindstack::MapInfo* prev_frame_map_info = nullptr;
   std::shared_ptr<const UnwoundMapping> prev_mapping;
-  for (unwindstack::FrameData& raw_frame : raw_frames) {
-    FrameData& frame = frames.emplace_back();
+  for (unwindstack::FrameData& raw_frame : raw_frames_scratch_) {
+    FrameData& frame = out_frames->emplace_back();
     frame.pc = raw_frame.pc;
     frame.rel_pc = raw_frame.rel_pc;
-    frame.sp = raw_frame.sp;
     if (!raw_frame.function_name.empty()) {
+      // TODO(b/590844145): Avoid copying unwindstack::SharedString per frame.
       frame.function_name = std::string(raw_frame.function_name);
       frame.symbol_status = SymbolStatus::kResolved;
     } else if (options.resolve_names) {
       frame.symbol_status = SymbolStatus::kFailure;
     }
-    frame.function_offset = raw_frame.function_offset;
     if (raw_frame.map_info != nullptr) {
       // Consecutive frames in a callstack usually belong to the same binary or
       // DSO. Reuse the wrapper when `MapInfo*` matches the previous frame to
       // avoid redundant `make_shared` heap allocations per frame.
       if (raw_frame.map_info.get() != prev_frame_map_info) {
         prev_frame_map_info = raw_frame.map_info.get();
+        // TODO(b/590844145): Cache wrappers per MapInfo* in
+        // LibunwindstackProcessState instead of allocating per sample.
         prev_mapping = std::make_shared<LibunwindstackMapping>(
             std::move(raw_frame.map_info));
       }
       frame.map_info = prev_mapping;
     }
   }
+  // Drop MapInfo/SharedString refs while keeping buffer capacity.
+  raw_frames_scratch_.clear();
 
-  return {error_code, std::move(frames)};
+  return {error_code, maps_stale};
 }
 
 }  // namespace profiling

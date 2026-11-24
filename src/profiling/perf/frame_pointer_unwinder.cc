@@ -69,8 +69,7 @@ void FramePointerUnwinder::TryUnwind() {
 
     // Looks up the mapping for |pc|, computes the ELF-relative PC and return
     // address adjustment, and optionally resolves the symbol name.
-    FrameData frame =
-        UnwindEngine::Get()->BuildFrameFromPc(state_, pc, resolve_names_);
+    FrameData frame = state_->BuildFrameFromPc(pc, arch_, resolve_names_);
     if (!frame.map_info) {
       last_error_ = UnwindErrorCode::kInvalidMap;
       return;

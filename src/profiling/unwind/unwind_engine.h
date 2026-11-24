@@ -17,6 +17,12 @@
 #ifndef SRC_PROFILING_UNWIND_UNWIND_ENGINE_H_
 #define SRC_PROFILING_UNWIND_UNWIND_ENGINE_H_
 
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
 #include "perfetto/ext/base/scoped_file.h"
 #include "src/profiling/unwind/cpu_registers.h"
 #include "src/profiling/unwind/unwind_types.h"
@@ -24,16 +30,20 @@
 namespace perfetto {
 namespace profiling {
 
-constexpr size_t kUnwindingMaxFrames = 1000;
+constexpr size_t kDefaultMaxFrames = 1000;
 
 struct UnwindInputSample {
   const CpuRegisters* regs = nullptr;
+  // Virtual address corresponding to the start of |stack_data|. Usually
+  // `regs->sp()`, except e.g. heapprofd on ARM64 which skips its own local
+  // stack frame and starts copying at FP (__builtin_frame_address(0)).
+  uint64_t stack_base = 0;
   const uint8_t* stack_data = nullptr;
   size_t stack_size = 0;
 };
 
 struct UnwindOptions {
-  size_t max_frames = kUnwindingMaxFrames;
+  size_t max_frames = kDefaultMaxFrames;
   // If true, will resolve function names online.
   // Can be set to false to do offline symbolization, which reduces
   // unwinding time.
@@ -49,36 +59,28 @@ class ProcessUnwindState {
   static std::unique_ptr<ProcessUnwindState> Create(base::ScopedFile maps_fd,
                                                     base::ScopedFile mem_fd);
 
+  // Constructs a single FrameData for a raw program counter |pc| without
+  // performing stack unwinding.
+  // - Looks up the containing memory mapping for |pc|.
+  // - Computes the ELF-relative PC and return-address adjustment for |arch|.
+  // - Optionally resolves the symbol name.
+  // If |pc| does not fall within any known mapping, returns a FrameData with
+  // an empty |map_info|.
+  virtual FrameData BuildFrameFromPc(uint64_t pc,
+                                     CpuArch arch,
+                                     bool resolve_names) = 0;
+
+  // Backend-specific DWARF unwinding for the process. Populates |out_frames|
+  // ordered leaf to root, clearing existing entries while retaining vector
+  // capacity so callers can reuse buffers across samples.
+  virtual UnwindResult Unwind(const UnwindInputSample& sample,
+                              const UnwindOptions& options,
+                              std::vector<FrameData>* out_frames) = 0;
+
   virtual ~ProcessUnwindState();
 
   virtual void ReparseMaps() = 0;
   virtual void ResetMaps() = 0;
-};
-
-// Stateless unwinding engine. All per-process mutable state lives in
-// ProcessUnwindState, so a single instance can be shared across threads.
-class UnwindEngine {
- public:
-  // Returns the process-wide engine for the active unwinder backend.
-  static UnwindEngine* Get();
-
-  virtual ~UnwindEngine();
-
-  // Constructs a single FrameData for a raw program counter |pc| without
-  // performing stack unwinding.
-  // - Looks up the containing memory mapping for |pc|.
-  // - Computes the ELF-relative PC and return-address adjustment.
-  // - Optionally resolves the symbol name.
-  // If |pc| does not fall within any known mapping, returns a FrameData with
-  // an empty |map_info|.
-  virtual FrameData BuildFrameFromPc(ProcessUnwindState* state,
-                                     uint64_t pc,
-                                     bool resolve_names = true) = 0;
-
-  // Backend-specific DWARF unwinding for the process described by |state|.
-  virtual UnwindResult Unwind(ProcessUnwindState* state,
-                              const UnwindInputSample& sample,
-                              const UnwindOptions& options = {}) = 0;
 };
 
 }  // namespace profiling

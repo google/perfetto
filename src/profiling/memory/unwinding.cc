@@ -26,7 +26,6 @@
 #include "perfetto/base/logging.h"
 #include "perfetto/ext/base/scoped_file.h"
 #include "perfetto/ext/base/thread_task_runner.h"
-
 #include "src/profiling/memory/unwound_messages.h"
 #include "src/profiling/memory/wire_protocol.h"
 #include "src/profiling/unwind/cpu_registers.h"
@@ -99,6 +98,8 @@ bool DoUnwind(WireMessage* msg,
               ProcessUnwindState* unwind_state,
               AllocRecord* out,
               base::TimeMillis* last_maps_reparse_time) {
+  out->error = false;
+  out->reparsed_map = false;
   AllocMetadata* alloc_metadata = msg->alloc_header;
   std::optional<CpuRegisters> cpu_regs = CreateRegsFromRawData(
       alloc_metadata->arch, alloc_metadata->register_data);
@@ -115,11 +116,9 @@ bool DoUnwind(WireMessage* msg,
     return false;
   }
 
-  // Overriding sp intentionally since where payload may be truncated up to fp
-  cpu_regs->set_sp(alloc_metadata->stack_pointer);
-
   UnwindInputSample sample;
   sample.regs = &(*cpu_regs);
+  sample.stack_base = alloc_metadata->stack_pointer;
   sample.stack_data = reinterpret_cast<const uint8_t*>(msg->payload);
   sample.stack_size = msg->payload_size;
 
@@ -145,14 +144,12 @@ bool DoUnwind(WireMessage* msg,
         *last_maps_reparse_time = base::GetWallTimeMs();
       out->reparsed_map = true;
     }
-    result = UnwindEngine::Get()->Unwind(unwind_state, sample, options);
-    if (result.error_code != UnwindErrorCode::kInvalidMap &&
-        result.error_code != UnwindErrorCode::kDexPcNotInMap) {
+    result = unwind_state->Unwind(sample, options, &out->frames);
+    if (!result.maps_stale) {
       break;
     }
   }
 
-  out->frames.swap(result.frames);
   out->build_ids.resize(out->frames.size());
   for (size_t i = 0; i < out->frames.size(); ++i) {
     out->build_ids[i] = out->frames[i].map_info != nullptr
@@ -160,13 +157,12 @@ bool DoUnwind(WireMessage* msg,
                             : "";
   }
 
-  if (result.error_code != UnwindErrorCode::kNone &&
-      result.error_code != UnwindErrorCode::kDexPcNotInMap) {
+  if (result.error_code != UnwindErrorCode::kNone) {
     PERFETTO_DLOG("Unwinding error %" PRIu8,
                   static_cast<uint8_t>(result.error_code));
     FrameData frame_data{};
     frame_data.function_name =
-        "ERROR " + StringifyUnwindError(result.error_code);
+        std::string("ERROR ") + StringifyUnwindError(result.error_code);
 
     out->frames.emplace_back(std::move(frame_data));
     out->build_ids.emplace_back("");
@@ -519,6 +515,8 @@ std::unique_ptr<AllocRecord> AllocRecordArena::BorrowAllocRecord() {
   if (!alloc_records_.empty()) {
     std::unique_ptr<AllocRecord> result = std::move(alloc_records_.back());
     alloc_records_.pop_back();
+    result->error = false;
+    result->reparsed_map = false;
     return result;
   }
   return std::unique_ptr<AllocRecord>(new AllocRecord());

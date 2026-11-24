@@ -16,11 +16,10 @@
 #ifndef SRC_PROFILING_PERF_FRAME_POINTER_UNWINDER_H_
 #define SRC_PROFILING_PERF_FRAME_POINTER_UNWINDER_H_
 
-#include <stdint.h>
 #include <cstddef>
 #include <cstdint>
-#include <utility>
 #include <vector>
+
 #include "src/profiling/unwind/cpu_registers.h"
 #include "src/profiling/unwind/unwind_engine.h"
 #include "src/profiling/unwind/unwind_types.h"

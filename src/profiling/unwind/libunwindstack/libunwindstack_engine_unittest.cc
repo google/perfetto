@@ -96,8 +96,8 @@ TEST(LibunwindstackEngineTest, BuildFrameFromPc) {
 
   uint64_t target_pc =
       reinterpret_cast<uint64_t>(&DummyTargetFunctionForUnwindTest) + 2;
-  FrameData frame = UnwindEngine::Get()->BuildFrameFromPc(
-      state.get(), target_pc, /*resolve_names=*/true);
+  FrameData frame = state->BuildFrameFromPc(target_pc, CurrentCpuArch(),
+                                            /*resolve_names=*/true);
   EXPECT_EQ(frame.function_name, "DummyTargetFunctionForUnwindTest");
   EXPECT_EQ(frame.symbol_status, SymbolStatus::kResolved);
   ASSERT_NE(frame.map_info, nullptr);

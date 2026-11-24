@@ -21,5 +21,43 @@ namespace profiling {
 
 UnwoundMapping::~UnwoundMapping() = default;
 
+const char* StringifyUnwindError(UnwindErrorCode error) {
+  switch (error) {
+    case UnwindErrorCode::kNone:
+      return "NONE";
+    case UnwindErrorCode::kMemoryInvalid:
+      return "MEMORY_INVALID";
+    case UnwindErrorCode::kInvalidUnwindInfo:
+      return "UNWIND_INFO";
+    case UnwindErrorCode::kUnsupported:
+      return "UNSUPPORTED";
+    case UnwindErrorCode::kInvalidMap:
+      return "INVALID_MAP";
+    case UnwindErrorCode::kMaxFramesExceeded:
+      return "MAX_FRAME_EXCEEDED";
+    case UnwindErrorCode::kRepeatedFrame:
+      return "REPEATED_FRAME";
+    case UnwindErrorCode::kInvalidElf:
+      return "INVALID_ELF";
+    case UnwindErrorCode::kSystemCall:
+      return "SYSTEM_CALL";
+    case UnwindErrorCode::kThreadDoesNotExist:
+      return "THREAD_DOES_NOT_EXIST";
+    case UnwindErrorCode::kThreadTimeout:
+      return "THREAD_TIMEOUT";
+    case UnwindErrorCode::kBadArch:
+      return "BAD_ARCH";
+    case UnwindErrorCode::kMapParseError:
+      return "MAPS_PARSE";
+    case UnwindErrorCode::kInvalidParam:
+      return "INVALID_PARAMETER";
+    case UnwindErrorCode::kPtraceCall:
+      return "PTRACE_CALL";
+    case UnwindErrorCode::kUnknownError:
+      return "UNKNOWN";
+  }
+  return "UNKNOWN";
+}
+
 }  // namespace profiling
 }  // namespace perfetto

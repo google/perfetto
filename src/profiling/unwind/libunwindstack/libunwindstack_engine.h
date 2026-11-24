@@ -20,10 +20,14 @@
 // defines PERFETTO_BUILDFLAG
 #include "perfetto/base/build_config.h"
 
+#include <cstddef>
+#include <cstdint>
 #include <memory>
+#include <vector>
 
 #include <unwindstack/Maps.h>
 #include <unwindstack/Memory.h>
+#include <unwindstack/Unwinder.h>
 #if PERFETTO_BUILDFLAG(PERFETTO_ANDROID_BUILD)
 #include <unwindstack/DexFiles.h>
 #include <unwindstack/JitDebug.h>
@@ -128,27 +132,22 @@ class LibunwindstackProcessState : public ProcessUnwindState {
   LibunwindstackProcessState(base::ScopedFile maps_fd, base::ScopedFile mem_fd);
   ~LibunwindstackProcessState() override;
 
+  FrameData BuildFrameFromPc(uint64_t pc,
+                             CpuArch arch,
+                             bool resolve_names) override;
+
+  UnwindResult Unwind(const UnwindInputSample& sample,
+                      const UnwindOptions& options,
+                      std::vector<FrameData>* out_frames) override;
+
   void ReparseMaps() override;
   void ResetMaps() override;
 
-  UnwindingMetadata& metadata() { return metadata_; }
-
  private:
   UnwindingMetadata metadata_;
-};
-
-class LibunwindstackEngine : public UnwindEngine {
- public:
-  LibunwindstackEngine();
-  ~LibunwindstackEngine() override;
-
-  FrameData BuildFrameFromPc(ProcessUnwindState* state,
-                             uint64_t pc,
-                             bool resolve_names = true) override;
-
-  UnwindResult Unwind(ProcessUnwindState* state,
-                      const UnwindInputSample& sample,
-                      const UnwindOptions& options = {}) override;
+  // Reusable scratch vector swapped into unwindstack::Unwinder to retain
+  // buffer capacity across unwinds without holding refs between calls.
+  std::vector<unwindstack::FrameData> raw_frames_scratch_;
 };
 
 }  // namespace profiling

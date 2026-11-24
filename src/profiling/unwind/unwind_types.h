@@ -20,8 +20,6 @@
 #include <cstdint>
 #include <memory>
 #include <string>
-#include <utility>
-#include <vector>
 
 namespace perfetto {
 namespace profiling {
@@ -35,7 +33,10 @@ enum class SymbolStatus : uint8_t {
 // Represents the additional ELF information associated with a PC.
 // Corresponds to Mapping in
 // protos/perfetto/trace/profiling/profile_common.proto
-struct UnwoundMapping {
+// TODO(b/590844145): Once mappings are cached per process (or exposed via
+// backend-owned views), replace these virtual accessors with a plain struct.
+class UnwoundMapping {
+ public:
   virtual ~UnwoundMapping();
 
   // `map_name`, `map_start`, `map_end`, `map_offset`: populated directly from
@@ -44,6 +45,10 @@ struct UnwoundMapping {
   //    [map_start]-[map_end]  [perm] [offset] [dev] [inode]  [map_name]
   //   7f7c18042000-7f7c1806a000 r--p 00000000 fd:01 37890545 <binary_file>
   //   7f7c1806a000-7f7c181d3000 r-xp 00028000 fd:01 37890545 <binary_file>
+  //
+  // Returns by value because libunwindstack's MapInfo::GetFullName()
+  // synthesizes a temporary string (e.g. "file.apk!libfoo.so") for ELFs
+  // embedded inside an APK.
   virtual std::string map_name() const = 0;
   virtual uint64_t map_start() const { return 0; }
   virtual uint64_t map_end() const { return 0; }
@@ -68,11 +73,11 @@ struct UnwoundMapping {
 struct FrameData {
   uint64_t pc = 0;
   uint64_t rel_pc = 0;
-  uint64_t sp = 0;
 
   // Symbol resolution
+  // TODO(b/590844145): Avoid per-frame std::string copies (e.g. share or view
+  // backend-owned symbol strings).
   std::string function_name;
-  uint64_t function_offset = 0;
   SymbolStatus symbol_status = SymbolStatus::kNotAttempted;
 
   std::shared_ptr<const UnwoundMapping> map_info;
@@ -80,8 +85,6 @@ struct FrameData {
 
 enum class UnwindErrorCode : uint8_t {
   kNone = 0,
-  // Represents libunwindstack Warning::kDexPcNotInMap
-  kDexPcNotInMap,
   kMemoryInvalid,
   kInvalidUnwindInfo,
   kUnsupported,
@@ -99,59 +102,14 @@ enum class UnwindErrorCode : uint8_t {
   kUnknownError,
 };
 
-inline std::string StringifyUnwindError(UnwindErrorCode error) {
-  switch (error) {
-    case UnwindErrorCode::kNone:
-      return "NONE";
-    case UnwindErrorCode::kDexPcNotInMap:
-      return "DEX_PC_NOT_IN_MAP";
-    case UnwindErrorCode::kMemoryInvalid:
-      return "MEMORY_INVALID";
-    case UnwindErrorCode::kInvalidUnwindInfo:
-      return "UNWIND_INFO";
-    case UnwindErrorCode::kUnsupported:
-      return "UNSUPPORTED";
-    case UnwindErrorCode::kInvalidMap:
-      return "INVALID_MAP";
-    case UnwindErrorCode::kMaxFramesExceeded:
-      return "MAX_FRAME_EXCEEDED";
-    case UnwindErrorCode::kRepeatedFrame:
-      return "REPEATED_FRAME";
-    case UnwindErrorCode::kInvalidElf:
-      return "INVALID_ELF";
-    case UnwindErrorCode::kSystemCall:
-      return "SYSTEM_CALL";
-    case UnwindErrorCode::kThreadDoesNotExist:
-      return "THREAD_DOES_NOT_EXIST";
-    case UnwindErrorCode::kThreadTimeout:
-      return "THREAD_TIMEOUT";
-    case UnwindErrorCode::kBadArch:
-      return "BAD_ARCH";
-    case UnwindErrorCode::kMapParseError:
-      return "MAPS_PARSE";
-    case UnwindErrorCode::kInvalidParam:
-      return "INVALID_PARAMETER";
-    case UnwindErrorCode::kPtraceCall:
-      return "PTRACE_CALL";
-    case UnwindErrorCode::kUnknownError:
-      return "UNKNOWN";
-  }
-  return "UNKNOWN";
-}
+const char* StringifyUnwindError(UnwindErrorCode error);
 
 struct UnwindResult {
   UnwindErrorCode error_code = UnwindErrorCode::kNone;
-  // callstack frames are ordered from the leaf to root.
-  std::vector<FrameData> frames;
-
-  UnwindResult() = default;
-  UnwindResult(UnwindErrorCode e, std::vector<FrameData> f)
-      : error_code(e), frames(std::move(f)) {}
-
-  UnwindResult(const UnwindResult&) = delete;
-  UnwindResult& operator=(const UnwindResult&) = delete;
-  UnwindResult(UnwindResult&&) = default;
-  UnwindResult& operator=(UnwindResult&&) = default;
+  // Set when maps appear stale (e.g. ERROR_INVALID_MAP or
+  // unwindstack::WARNING_DEX_PC_NOT_IN_MAP). Callers can reparse maps and
+  // retry unwinding when set.
+  bool maps_stale = false;
 };
 
 }  // namespace profiling

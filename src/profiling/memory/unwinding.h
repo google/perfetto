@@ -37,7 +37,7 @@ std::optional<CpuRegisters> CreateRegsFromRawData(CpuArch arch,
 bool DoUnwind(WireMessage*,
               ProcessUnwindState* unwind_state,
               AllocRecord* out,
-              base::TimeMillis* last_maps_reparse_time = nullptr);
+              base::TimeMillis* last_maps_reparse_time);
 
 // AllocRecords are expensive to construct and destruct. We have seen up to
 // 10 % of total CPU of heapprofd being used to destruct them. That is why

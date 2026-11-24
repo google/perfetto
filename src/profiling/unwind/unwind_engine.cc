@@ -20,7 +20,6 @@ namespace perfetto {
 namespace profiling {
 
 ProcessUnwindState::~ProcessUnwindState() = default;
-UnwindEngine::~UnwindEngine() = default;
 
 }  // namespace profiling
 }  // namespace perfetto

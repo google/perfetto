@@ -134,7 +134,8 @@ TEST(UnwindingTest, DoUnwind) {
   WireMessage msg;
   auto record = GetRecord(&msg);
   AllocRecord out;
-  ASSERT_TRUE(DoUnwind(&msg, unwind_state.get(), &out));
+  ASSERT_TRUE(DoUnwind(&msg, unwind_state.get(), &out,
+                       /*last_maps_reparse_time=*/nullptr));
   ASSERT_GT(out.frames.size(), 0u);
   int st;
   std::unique_ptr<char, base::FreeDeleter> demangled(abi::__cxa_demangle(
@@ -156,7 +157,9 @@ TEST(UnwindingTest, DoUnwindReparse) {
   WireMessage msg;
   auto record = GetRecord(&msg);
   AllocRecord out;
-  ASSERT_TRUE(DoUnwind(&msg, unwind_state.get(), &out));
+  ASSERT_TRUE(DoUnwind(&msg, unwind_state.get(), &out,
+                       /*last_maps_reparse_time=*/nullptr));
+  EXPECT_TRUE(out.reparsed_map);
   ASSERT_GT(out.frames.size(), 0u);
   int st;
   std::unique_ptr<char, base::FreeDeleter> demangled(abi::__cxa_demangle(
@@ -166,13 +169,28 @@ TEST(UnwindingTest, DoUnwindReparse) {
   ASSERT_STREQ(demangled.get(),
                "perfetto::profiling::(anonymous "
                "namespace)::GetRecord(perfetto::profiling::WireMessage*)");
+
+  // Reusing the same AllocRecord without another reparse must clear stale
+  // flags.
+  out.error = true;
+  ASSERT_TRUE(DoUnwind(&msg, unwind_state.get(), &out,
+                       /*last_maps_reparse_time=*/nullptr));
+  EXPECT_FALSE(out.reparsed_map);
+  EXPECT_FALSE(out.error);
 }
 
 TEST(AllocRecordArenaTest, Smoke) {
   AllocRecordArena a;
   auto borrowed = a.BorrowAllocRecord();
   EXPECT_NE(borrowed, nullptr);
+  borrowed->reparsed_map = true;
+  borrowed->error = true;
   a.ReturnAllocRecord(std::move(borrowed));
+  auto reused = a.BorrowAllocRecord();
+  EXPECT_NE(reused, nullptr);
+  EXPECT_FALSE(reused->reparsed_map);
+  EXPECT_FALSE(reused->error);
+  a.ReturnAllocRecord(std::move(reused));
 }
 
 }  // namespace

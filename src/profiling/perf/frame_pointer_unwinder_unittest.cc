@@ -31,7 +31,7 @@ namespace profiling {
 namespace {
 
 // Real functions in the test binary, used as PCs so that the real
-// UnwindEngine can resolve them against /proc/self/maps.
+// ProcessUnwindState can resolve them against /proc/self/maps.
 __attribute__((noinline)) int LeafFunctionForTest(int x) {
   asm volatile("" : "+r"(x));
   return x + 1;

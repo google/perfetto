@@ -17,13 +17,12 @@
 #ifndef SRC_PROFILING_PERF_COMMON_TYPES_H_
 #define SRC_PROFILING_PERF_COMMON_TYPES_H_
 
-#include <optional>
-#include <vector>
-
 #include <linux/perf_event.h>
 #include <stdint.h>
-
 #include <sys/types.h>
+
+#include <optional>
+#include <vector>
 
 #include "src/profiling/unwind/cpu_registers.h"
 #include "src/profiling/unwind/unwind_types.h"

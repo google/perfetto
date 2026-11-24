@@ -37,7 +37,6 @@
 
 #if PERFETTO_BUILDFLAG(PERFETTO_UNWINDER_LIBUNWINDSTACK)
 #include <unwindstack/Elf.h>
-#include <unwindstack/Unwinder.h>
 #endif
 
 namespace perfetto {
@@ -151,6 +150,7 @@ class UnwindBenchmarkFixture {
     // populated before timed iterations begin.
     UnwindInputSample sample;
     sample.regs = &sample_.regs;
+    sample.stack_base = sample_.sp;
     sample.stack_data = sample_.stack_bytes.data();
     sample.stack_size = sample_.stack_bytes.size();
 
@@ -158,9 +158,9 @@ class UnwindBenchmarkFixture {
     options.max_frames = kMaxFrames;
     options.resolve_names = true;
 
-    UnwindResult result =
-        UnwindEngine::Get()->Unwind(unwind_state_.get(), sample, options);
-    for (const auto& frame : result.frames) {
+    std::vector<FrameData> frames;
+    unwind_state_->Unwind(sample, options, &frames);
+    for (const auto& frame : frames) {
       if (frame.map_info != nullptr) {
         frame.map_info->build_id();
       }
@@ -205,6 +205,7 @@ void BM_Unwind_Dwarf(benchmark::State& state, const UnwindArgs& args) {
 
   UnwindInputSample sample;
   sample.regs = &fixture.sample().regs;
+  sample.stack_base = fixture.sample().sp;
   sample.stack_data = fixture.sample().stack_bytes.data();
   sample.stack_size = fixture.sample().stack_bytes.size();
 
@@ -215,19 +216,19 @@ void BM_Unwind_Dwarf(benchmark::State& state, const UnwindArgs& args) {
   size_t total_frames = 0;
   size_t error_count = 0;
   for (auto _ : state) {
-    UnwindResult result =
-        UnwindEngine::Get()->Unwind(fixture.unwind_state(), sample, options);
-    if (result.frames.empty()) {
+    std::vector<FrameData> frames;
+    fixture.unwind_state()->Unwind(sample, options, &frames);
+    if (frames.empty()) {
       error_count++;
     }
     std::vector<std::string> build_ids;
-    build_ids.reserve(result.frames.size());
-    for (const auto& frame : result.frames) {
+    build_ids.reserve(frames.size());
+    for (const auto& frame : frames) {
       build_ids.emplace_back(
           frame.map_info != nullptr ? frame.map_info->build_id() : "");
     }
 
-    total_frames += result.frames.size();
+    total_frames += frames.size();
     benchmark::DoNotOptimize(total_frames);
     benchmark::DoNotOptimize(build_ids);
   }
@@ -284,6 +285,7 @@ void BM_Unwind_Dwarf_ColdStart(benchmark::State& state, int depth) {
 
   UnwindInputSample sample;
   sample.regs = &fixture.sample().regs;
+  sample.stack_base = fixture.sample().sp;
   sample.stack_data = fixture.sample().stack_bytes.data();
   sample.stack_size = fixture.sample().stack_bytes.size();
 
@@ -305,12 +307,12 @@ void BM_Unwind_Dwarf_ColdStart(benchmark::State& state, int depth) {
 #endif
     state.ResumeTiming();
 
-    UnwindResult result =
-        UnwindEngine::Get()->Unwind(fixture.unwind_state(), sample, options);
-    if (result.frames.empty()) {
+    std::vector<FrameData> frames;
+    fixture.unwind_state()->Unwind(sample, options, &frames);
+    if (frames.empty()) {
       error_count++;
     }
-    total_frames += result.frames.size();
+    total_frames += frames.size();
     benchmark::DoNotOptimize(total_frames);
   }
 

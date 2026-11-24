@@ -16,16 +16,17 @@
 
 #include "src/profiling/perf/unwinding.h"
 
+#include "perfetto/base/build_config.h"
+
 #include <cinttypes>
 #include <cstdint>
 #include <mutex>
 
-#include "perfetto/base/build_config.h"
-#include "perfetto/base/logging.h"
-
 #if PERFETTO_BUILDFLAG(PERFETTO_UNWINDER_LIBUNWINDSTACK)
-#include <unwindstack/Unwinder.h>
+#include <unwindstack/Elf.h>
 #endif
+
+#include "perfetto/base/logging.h"
 #include "perfetto/ext/base/metatrace.h"
 #include "perfetto/ext/base/no_destructor.h"
 #include "perfetto/ext/base/thread_utils.h"
@@ -386,7 +387,8 @@ CompletedSample Unwinder::UnwindSample(const ParsedSample& sample,
 
   ProcessUnwindState* unwind_state = opt_user_state;
 
-  auto attempt_unwind = [&sample, unwind_state, pid_unwound_before,
+  std::vector<FrameData> frames;
+  auto attempt_unwind = [&sample, &frames, unwind_state, pid_unwound_before,
                          unwind_mode]() -> UnwindResult {
     metatrace::ScopedEvent m(metatrace::TAG_PRODUCER,
                              pid_unwound_before
@@ -399,19 +401,23 @@ CompletedSample Unwinder::UnwindSample(const ParsedSample& sample,
     switch (unwind_mode) {
       case UnwindMode::kFramePointer: {
         FramePointerUnwinder unwinder(
-            kUnwindingMaxFrames, unwind_state, &regs,
+            kDefaultMaxFrames, unwind_state, &regs,
             reinterpret_cast<const uint8_t*>(sample.stack.data()),
             sample.stack.size());
         unwinder.Unwind();
-        return {unwinder.LastErrorCode(), unwinder.ConsumeFrames()};
+        frames = unwinder.ConsumeFrames();
+        return {unwinder.LastErrorCode(),
+                /*maps_stale=*/unwinder.LastErrorCode() ==
+                    UnwindErrorCode::kInvalidMap};
       }
       case UnwindMode::kUnwindStack: {
         UnwindInputSample input_sample{
-            &regs, reinterpret_cast<const uint8_t*>(sample.stack.data()),
+            &regs, regs.sp(),
+            reinterpret_cast<const uint8_t*>(sample.stack.data()),
             sample.stack.size()};
-        UnwindOptions options{kUnwindingMaxFrames, /*resolve_names=*/true,
+        UnwindOptions options{kDefaultMaxFrames, /*resolve_names=*/true,
                               /*skip_initial_maps=*/nullptr};
-        return UnwindEngine::Get()->Unwind(unwind_state, input_sample, options);
+        return unwind_state->Unwind(input_sample, options, &frames);
       }
       case UnwindMode::kKernelFramePointer:
         // Handled above by short-circuiting prior to userspace unwinding.
@@ -423,8 +429,7 @@ CompletedSample Unwinder::UnwindSample(const ParsedSample& sample,
   // first unwind attempt
   UnwindResult unwind = attempt_unwind();
 
-  bool should_retry = unwind.error_code == UnwindErrorCode::kInvalidMap ||
-                      unwind.error_code == UnwindErrorCode::kDexPcNotInMap;
+  bool should_retry = unwind.maps_stale;
 
   // ERROR_INVALID_MAP means that unwinding reached a point in memory without a
   // corresponding mapping. This is possible if the parsed /proc/pid/maps is
@@ -449,9 +454,9 @@ CompletedSample Unwinder::UnwindSample(const ParsedSample& sample,
     unwind = attempt_unwind();
   }
 
-  ret.build_ids.reserve(ret.frames.size() + unwind.frames.size());
-  ret.frames.reserve(ret.frames.size() + unwind.frames.size());
-  for (FrameData& frame : unwind.frames) {
+  ret.build_ids.reserve(ret.frames.size() + frames.size());
+  ret.frames.reserve(ret.frames.size() + frames.size());
+  for (FrameData& frame : frames) {
     ret.build_ids.emplace_back(
         frame.map_info != nullptr ? frame.map_info->build_id() : "");
     ret.frames.emplace_back(std::move(frame));
@@ -460,14 +465,12 @@ CompletedSample Unwinder::UnwindSample(const ParsedSample& sample,
   // In case of an unwinding error, add a synthetic error frame (which will
   // appear as a caller of the partially-unwound fragment), for easier
   // visualization of errors.
-  if (unwind.error_code != UnwindErrorCode::kNone &&
-      // This is an libunwindstack internal warning, not a real error.
-      unwind.error_code != UnwindErrorCode::kDexPcNotInMap) {
+  if (unwind.error_code != UnwindErrorCode::kNone) {
     PERFETTO_DLOG("Unwinding error %" PRIu8,
                   static_cast<uint8_t>(unwind.error_code));
     FrameData frame_data{};
     frame_data.function_name =
-        "ERROR " + StringifyUnwindError(unwind.error_code);
+        std::string("ERROR ") + StringifyUnwindError(unwind.error_code);
     ret.frames.emplace_back(std::move(frame_data));
     ret.build_ids.emplace_back("");
     ret.unwind_error = unwind.error_code;
@@ -479,7 +482,8 @@ CompletedSample Unwinder::UnwindSample(const ParsedSample& sample,
 
 std::vector<FrameData> Unwinder::SymbolizeKernelCallchain(
     const ParsedSample& sample) {
-  struct KernelMapping : public UnwoundMapping {
+  class KernelMapping : public UnwoundMapping {
+   public:
     std::string map_name() const override { return "kernel"; }
   };
   static base::NoDestructor<std::shared_ptr<const UnwoundMapping>>
@@ -540,8 +544,8 @@ std::vector<FrameData> Unwinder::SymbolizeKernelSuppliedUserFrames(
   // by the IPs the kernel returned.
   // TODO(rsavitski): add vdso redirect and remove fd_mem.
   for (; it != sample.kernel_ips.end(); ++it) {
-    ret.emplace_back(UnwindEngine::Get()->BuildFrameFromPc(
-        user_state, *it, /*resolve_names=*/false));
+    ret.emplace_back(user_state->BuildFrameFromPc(*it, CurrentCpuArch(),
+                                                  /*resolve_names=*/false));
   }
   return ret;
 }
