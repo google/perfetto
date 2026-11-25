@@ -79,6 +79,11 @@ class TraceRedactorPass {
     return ptr;
   }
 
+  // Returns true if at least one primitive in this pass should execute for
+  // `context`. When false, TraceRedactor skips the pass without allocating or
+  // copying buffers.
+  bool ShouldExecute(const Context& context) const;
+
   // Executes the pass: Collect -> Validate -> Build -> Transform -> Augment.
   // Transformed and augmented packets are appended to `output_buffer`.
   base::Status Redact(std::string_view view,
@@ -164,6 +169,13 @@ class TraceRedactor {
   base::Status Redact(std::string_view source_filename,
                       std::string_view dest_filename,
                       Context* context) const;
+
+  // In-memory variant of Redact(). `input` is a serialized, uncompressed
+  // Trace and must stay valid for the duration of the call. `output` is
+  // cleared and receives the redacted serialized Trace.
+  base::Status RedactBuffer(std::string_view input,
+                            std::string* output,
+                            Context* context) const;
 
   // Convenience helper methods that forward to the current pass
   // (creates a pass if `passes_` is empty).

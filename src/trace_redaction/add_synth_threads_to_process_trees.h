@@ -24,6 +24,12 @@ namespace perfetto::trace_redaction {
 
 class AddSythThreadsToProcessTrees : public TransformPrimitive {
  public:
+  // Traces without ftrace events (e.g. stack-sample or Java heap dump traces)
+  // do not build a synthetic process during Build(), so skip this transform.
+  bool ShouldExecute(const Context& context) const override {
+    return context.synthetic_process != nullptr;
+  }
+
   base::Status Transform(const Context& context,
                          std::string* packet) const override;
 };
