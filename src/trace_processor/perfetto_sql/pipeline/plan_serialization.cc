@@ -103,7 +103,7 @@ void SerializeContents(PlanCodec& c) {
     c.Pod(&tag);
     c.Vec(&children);
     if (c.reading()) {
-      plan.AddNode(FindOperationByTag(tag)->encoding()->Make(),
+      plan.AddNode(FindOperationByTag(tag)->encoding()->Make(&plan.arena()),
                    std::move(children));
     }
     plan.nodes()[i].operation().Serialize(c);

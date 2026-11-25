@@ -481,7 +481,7 @@ base::StatusOr<LogicalPlan> Compile(SyntaqliteParser* p,
   RETURN_IF_ERROR(compiler.CompilePipeline(pipeline));
   LogicalPlan plan = compiler.Finish();
   PruneColumns(plan);
-  return plan;
+  return std::move(plan);
 }
 
 }  // namespace perfetto::trace_processor::pipeline

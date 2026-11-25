@@ -35,7 +35,7 @@ class PlanNode;
 // row per group of rows with equal keys. Each output row has the keys, in
 // order, then one column per aggregate. Without GROUP BY, the whole input is
 // one group, and it outputs a row even if the input is empty.
-class AggregateStage : public PlanOperation {
+class AggregateStage final : public PlanOperation {
  public:
   static const OperationRegistration kRegistration;
 
@@ -44,7 +44,6 @@ class AggregateStage : public PlanOperation {
   friend class LogicalPlanFormatter;
 
   // PlanOperation implementation. Dispatch goes through the base interface.
-  std::unique_ptr<PlanOperation> Clone() const override;
   std::optional<uint32_t> Prune(std::vector<bool>* needed) override;
   InputNeeds Needs(uint32_t input) const override;
   OutputProperties Derive(DeriveContext&) const override;
