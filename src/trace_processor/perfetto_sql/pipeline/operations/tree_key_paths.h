@@ -33,7 +33,7 @@ class PlanNode;
 
 // `|> TREE KEY PATHS BY col, ... AS (key, parent_key)`. Appends each node's
 // path key and its parent's.
-class TreeKeyPaths : public PlanOperation {
+class TreeKeyPaths final : public PlanOperation {
  public:
   static const OperationRegistration kRegistration;
 
@@ -42,7 +42,6 @@ class TreeKeyPaths : public PlanOperation {
   friend class LogicalPlanFormatter;
 
   // PlanOperation implementation. Dispatch goes through the base interface.
-  std::unique_ptr<PlanOperation> Clone() const override;
   std::optional<uint32_t> Prune(std::vector<bool>* needed) override;
   InputNeeds Needs(uint32_t input) const override;
   OutputProperties Derive(DeriveContext&) const override;
