@@ -51,16 +51,16 @@ base::Status OrderBy::BuildPlan(Compiler* c, uint32_t stage) {
   const auto* terms =
       Node<SyntaqlitePerfettoPipeOrderTermList>(c->parser(), n->terms);
 
-  OrderBy order;
+  std::vector<SortKey> keys;
   for (uint32_t i = 0; i < syntaqlite_list_count(terms); ++i) {
     uint32_t term_id = syntaqlite_list_child_id(terms, i);
     const auto* term =
         Node<SyntaqlitePerfettoPipeOrderTerm>(c->parser(), term_id);
     ASSIGN_OR_RETURN(ColumnId id, c->ResolveColumnExpr(term->expr));
-    order.keys_.push_back({id, term->sort_order == SYNTAQLITE_SORT_ORDER_DESC});
+    keys.push_back({id, term->sort_order == SYNTAQLITE_SORT_ORDER_DESC});
   }
-  PERFETTO_DCHECK(!order.keys_.empty());
-  c->AddNode(std::move(order), {c->plan().root()});
+  PERFETTO_DCHECK(!keys.empty());
+  c->SetRoot(c->builder().OrderBy(c->root(), std::move(keys)));
   return base::OkStatus();
 }
 
