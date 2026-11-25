@@ -19,16 +19,21 @@
 #include "perfetto/protozero/scattered_heap_buffer.h"
 
 #include "protos/perfetto/trace/android/packages_list.pbzero.h"
+#include "protos/perfetto/trace/profiling/art_process_metadata.pbzero.h"
+#include "protos/perfetto/trace/profiling/deobfuscation.pbzero.h"
 #include "protos/perfetto/trace/ps/process_stats.pbzero.h"
 #include "protos/perfetto/trace/ps/process_tree.pbzero.h"
 #include "protos/perfetto/trace/trace.pbzero.h"
 #include "protos/perfetto/trace/trace_packet.pbzero.h"
 #include "protos/perfetto/trace/trigger.pbzero.h"
+#include "protos/third_party/android/art/heap_graph.pbzero.h"
 
 namespace perfetto::trace_redaction {
 namespace test_utils {
 
 using TracePacket = protos::pbzero::TracePacket;
+using ArtHeapGraphTracePacket =
+    com::android::art::tracing::pbzero::ArtHeapGraphTracePacket;
 
 std::string BuildTrace(const std::vector<std::string>& packets) {
   protozero::HeapBuffered<protos::pbzero::Trace> trace;
@@ -107,6 +112,54 @@ std::string TriggerPacket(int32_t trusted_uid,
   trigger->set_trigger_name(trigger_name);
   trigger->set_producer_name(producer_name);
   trigger->set_trusted_producer_uid(producer_uid);
+  return packet.SerializeAsString();
+}
+
+std::string HeapGraphPacket(int32_t trusted_uid,
+                            uint32_t sequence_id,
+                            uint64_t timestamp,
+                            int32_t pid,
+                            bool continued) {
+  protozero::HeapBuffered<ArtHeapGraphTracePacket> packet;
+  packet->set_trusted_uid(trusted_uid);
+  packet->set_trusted_packet_sequence_id(sequence_id);
+  packet->set_timestamp(timestamp);
+  auto* graph = packet->set_heap_graph();
+  graph->set_pid(pid);
+  graph->add_objects()->set_id(1);
+  if (continued) {
+    graph->set_continued(true);
+  }
+  return packet.SerializeAsString();
+}
+
+std::string ArtMetadataPacket(int32_t trusted_uid,
+                              uint32_t sequence_id,
+                              uint64_t timestamp,
+                              int32_t pid,
+                              const std::string& package_name) {
+  protozero::HeapBuffered<TracePacket> packet;
+  packet->set_trusted_uid(trusted_uid);
+  packet->set_trusted_packet_sequence_id(sequence_id);
+  packet->set_timestamp(timestamp);
+  auto* metadata = packet->set_art_process_metadata();
+  metadata->set_pid(pid);
+  metadata->set_uid(trusted_uid);
+  metadata->set_package_name(package_name);
+  return packet.SerializeAsString();
+}
+
+std::string DeobfuscationMappingPacket(std::optional<int32_t> trusted_uid,
+                                       const std::string& package_name) {
+  protozero::HeapBuffered<TracePacket> packet;
+  if (trusted_uid.has_value()) {
+    packet->set_trusted_uid(*trusted_uid);
+  }
+  auto* mapping = packet->set_deobfuscation_mapping();
+  mapping->set_package_name(package_name);
+  auto* cls = mapping->add_obfuscated_classes();
+  cls->set_obfuscated_name("a");
+  cls->set_deobfuscated_name("com.example.Real");
   return packet.SerializeAsString();
 }
 
