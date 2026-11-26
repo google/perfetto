@@ -428,6 +428,7 @@ export class HeapDumpExplorerSession {
         displayLabel: `${label} (this instance)`,
       },
     });
-    this.navigate(upid, snap, 'flamegraph');
+    // A path hash names a node of the active dump only, so leave diff mode.
+    this.navigate(upid, {id: snap.id}, 'flamegraph');
   }
 }
