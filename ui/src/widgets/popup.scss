@@ -53,18 +53,18 @@
 }
 
 .pf-popup {
-  background: var(--pf-color-background);
+  background: var(--pf-color-background-elevated);
   border: solid 1px var(--pf-color-border);
-  border-radius: $border-radius;
-  box-shadow: 2px 2px 16px var(--pf-color-box-shadow);
+  border-radius: $border-radius-medium;
+  box-shadow: $box-shadow-2;
   max-width: 350px; // Sensible default width for most popups
   // Uses standalone `translate` (not `transform`) so the entrance/exit glide
   // composes cleanly with Popper.js's inline `transform: translate3d(...)`.
-  animation: pf-popup-enter 100ms cubic-bezier(0.16, 1, 0.3, 1);
+  animation: pf-popup-enter var(--pf-anim-fast) var(--pf-anim-easing-enter);
 
   &--closing {
     pointer-events: none;
-    animation: pf-popup-exit 80ms cubic-bezier(0.4, 0, 1, 1) forwards;
+    animation: pf-popup-exit 80ms var(--pf-anim-easing-exit) forwards;
   }
 
   @media (prefers-reduced-motion: reduce) {
@@ -99,7 +99,8 @@
     // Ensures all content is rendered above the arrow
     position: relative;
     // Default padding set to some sensible value that works for most content
-    padding: 4px;
+    padding: var(--pf-padding-container-s);
+    border-radius: inherit;
     overflow: hidden;
   }
 
