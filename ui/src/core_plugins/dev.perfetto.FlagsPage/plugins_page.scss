@@ -31,48 +31,171 @@
     align-items: center;
   }
 
-  &__deps {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    column-gap: 6px;
-    row-gap: 4px;
-    margin-top: 6px;
+  .pf-settings-card__description {
+    max-width: none;
   }
 
-  &__deps-icon {
-    font-size: 18px;
+  &__desc-text {
+    max-width: 68ch;
   }
 
-  &__deps-label {
-    font-weight: 600;
-    font-size: var(--pf-font-size-s);
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-    margin-right: 4px;
-  }
+  &__deps-grid {
+    display: grid;
+    grid-template-columns: minmax(116px, max-content) 1fr;
+    align-items: start;
+    column-gap: var(--pf-space-l);
+    row-gap: var(--pf-space-s);
+    margin-top: var(--pf-space-s);
 
-  &__deps--dependencies {
-    .pf-plugins-page__deps-icon,
-    .pf-plugins-page__deps-label {
-      color: var(--pf-color-primary-text);
+    .pf-plugins-page__desc-text + & {
+      margin-top: var(--pf-space-m);
+      padding-top: var(--pf-space-m);
+      border-top: 1px solid var(--pf-color-border-secondary);
     }
   }
 
-  &__deps--dependants {
-    .pf-plugins-page__deps-icon,
-    .pf-plugins-page__deps-label {
+  &__deps-heading {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    // Vertically align with the first row of dependency pills.
+    min-height: 24px;
+    color: var(--pf-color-text-muted);
+    user-select: none;
+
+    &--dependencies .pf-plugins-page__deps-icon {
+      color: var(--pf-color-primary-text);
+    }
+
+    &--dependants .pf-plugins-page__deps-icon {
       color: var(--pf-color-warning-text);
     }
   }
 
-  &__deps-link {
+  &__deps-icon {
+    font-size: 14px;
+    opacity: 0.9;
+  }
+
+  &__deps-label {
+    font-weight: 600;
+    font-size: var(--pf-font-size-xs);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+
+  &__deps-count {
+    font-family: var(--pf-font-monospace);
+    font-size: var(--pf-font-size-xs);
+    line-height: 1;
+    padding: 2px 5px;
+    border-radius: var(--pf-radius-pill);
+    background: var(--pf-color-background-sunken);
+    border: 1px solid var(--pf-color-border-secondary);
+    color: var(--pf-color-text-hint);
+  }
+
+  &__deps-list {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--pf-space-s);
+  }
+
+  &__dep-pill {
+    @include interactive-transition;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 7px 3px 8px;
+    border-radius: $border-radius;
+    background: var(--pf-color-button);
+    border: 1px solid var(--pf-color-border);
+    box-shadow: var(--pf-shadow-chip);
     text-decoration: none;
-    color: inherit;
+    color: var(--pf-color-text);
+    font-family: var(--pf-font-compact);
+    font-size: var(--pf-font-size-s);
+    line-height: 1.2;
+    cursor: pointer;
+
+    &:hover {
+      background: var(--pf-color-button-hover);
+      border-color: var(--pf-color-border-strong);
+
+      .pf-plugins-page__dep-name {
+        color: var(--pf-color-primary-text);
+      }
+
+      .pf-plugins-page__dep-arrow {
+        opacity: 1;
+        color: var(--pf-color-primary-text);
+        transform: translateX(2px);
+      }
+    }
+
+    &:active {
+      background: var(--pf-color-button-active);
+      box-shadow: var(--pf-shadow-control-active);
+    }
+
+    &:focus-visible {
+      @include focus;
+    }
+
+    &--inactive {
+      opacity: 0.72;
+
+      &:hover {
+        opacity: 1;
+      }
+    }
+  }
+
+  &__dep-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    flex-shrink: 0;
+
+    .pf-plugins-page__dep-pill--active & {
+      background: var(--pf-color-success-text);
+      box-shadow: 0 0 6px
+        color-mix(in srgb, var(--pf-color-success-text) 55%, transparent);
+    }
+
+    .pf-plugins-page__dep-pill--inactive & {
+      border: 1.5px solid var(--pf-color-text-hint);
+    }
+  }
+
+  &__dep-id {
+    display: inline-flex;
+    align-items: baseline;
+  }
+
+  &__dep-ns {
+    color: var(--pf-color-text-hint);
+  }
+
+  &__dep-name {
+    font-weight: 500;
+    color: var(--pf-color-text);
+    transition: color var(--pf-anim-fast) var(--pf-anim-easing);
+  }
+
+  &__dep-arrow {
+    font-size: 13px;
+    color: var(--pf-color-text-hint);
+    opacity: 0.45;
+    transition:
+      opacity var(--pf-anim-fast) var(--pf-anim-easing),
+      color var(--pf-anim-fast) var(--pf-anim-easing),
+      transform var(--pf-anim-fast) var(--pf-anim-easing);
   }
 
   &__warning {
-    margin-bottom: 8px;
+    margin-bottom: var(--pf-space-m);
     font-weight: 600;
   }
 }
