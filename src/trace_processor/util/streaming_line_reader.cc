@@ -58,7 +58,9 @@ size_t StreamingLineReader::Tokenize(base::StringView input) {
   for (const char* c = input.data(); c < input.end(); ++c) {
     if (*c != '\n')
       continue;
-    lines.emplace_back(line_start, static_cast<size_t>(c - line_start));
+    // Don't include the '\r' of CRLF line endings in the line.
+    const char* line_end = c > line_start && c[-1] == '\r' ? c - 1 : c;
+    lines.emplace_back(line_start, static_cast<size_t>(line_end - line_start));
     line_start = c + 1;
     chars_consumed = static_cast<size_t>(c + 1 - input.data());
   }  // for(c : input)

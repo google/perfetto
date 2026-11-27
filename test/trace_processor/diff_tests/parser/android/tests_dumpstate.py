@@ -37,6 +37,9 @@ EXAMPLE_CHECKIN = """9,0,i,vers,36,214,AP1A.240305.019.A1,AP2A.240805.005.S4
 9,h,10,-w=3
 """
 
+# Same as above but with CRLF line endings, as found in some bugreports.
+EXAMPLE_CHECKIN_CRLF = EXAMPLE_CHECKIN.replace("\n", "\r\n")
+
 
 class AndroidDumpstate(TestSuite):
 
@@ -125,4 +128,56 @@ class AndroidDumpstate(TestSuite):
         "ts","name","dur"
         1732816430354000000,"",10000000
         1732816430374000000,"+proc=-1:""\",0
+        """))
+
+  def test_standalone_battery_stats_crlf(self):
+    return DiffTestBlueprint(
+        trace=RawText(EXAMPLE_CHECKIN_CRLF),
+        query="""
+        SELECT
+          ts, slice.name, dur
+        FROM slice
+        JOIN track ON slice.track_id = track.id
+        WHERE
+          track.name = 'WakeLocks'
+        ORDER BY
+          ts, slice.name
+        """,
+        out=Csv("""
+        "ts","name","dur"
+        1732816430354000000,"*telephony-radio*",10000000
+        1732816430374000000,"*telephony-radio*",20000000
+        1732816430384000000,"*alarm*",20000000
+        1732816430414000000,"*telephony-radio*",20000000
+        1732816430424000000,"*telephony-radio*",20000000
+        """))
+
+  def test_dumpstate_battery_stats_crlf(self):
+    # A full dumpstate with CRLF line endings: the section markers must still
+    # be recognized so that the battery stats section ends and the following
+    # section is parsed normally.
+    return DiffTestBlueprint(
+        trace=RawText(
+            ("========================================================\n"
+             "== dumpstate: 2021-08-24 23:35:40\n"
+             "========================================================\n"
+             "------ CHECKIN BATTERYSTATS (/system/bin/dumpsys -T 30000 "
+             "batterystats -c) ------\n" + EXAMPLE_CHECKIN +
+             "------ 0.4s was the duration of 'CHECKIN BATTERYSTATS' ------\n"
+             "------ AFTER ------\n"
+             "after line\n").replace("\n", "\r\n")),
+        query="""
+        SELECT 'wakelocks' AS what, COUNT(*) AS n
+        FROM slice
+        JOIN track ON slice.track_id = track.id
+        WHERE track.name = 'WakeLocks'
+        UNION ALL
+        SELECT 'after_lines', COUNT(*)
+        FROM android_dumpstate
+        WHERE section = 'AFTER'
+        """,
+        out=Csv("""
+        "what","n"
+        "wakelocks",5
+        "after_lines",1
         """))
