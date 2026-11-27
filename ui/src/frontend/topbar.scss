@@ -25,6 +25,7 @@
   justify-content: center;
   align-items: center;
   border-bottom: 1px solid var(--pf-color-border);
+  box-shadow: 0 1px 0 var(--pf-color-seam-highlight);
 
   &--hide-sidebar {
     .pf-omnibox--query-mode {

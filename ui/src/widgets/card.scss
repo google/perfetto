@@ -64,12 +64,22 @@ $border-radius: $border-radius-medium;
       box-shadow: unset;
     }
 
+    > .pf-card + .pf-card,
+    > .pf-card + .pf-card.pf-interactive:hover {
+      box-shadow: inset 0 1px 0 var(--pf-color-seam-highlight);
+    }
+
     &--horizontal {
       flex-direction: row;
 
       > .pf-card:not(:last-child) {
         border-right: 1px solid var(--pf-color-border-secondary);
         border-bottom: unset;
+      }
+
+      > .pf-card + .pf-card,
+      > .pf-card + .pf-card.pf-interactive:hover {
+        box-shadow: inset 1px 0 0 var(--pf-color-seam-highlight);
       }
     }
   }

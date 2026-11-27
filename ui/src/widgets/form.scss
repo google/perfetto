@@ -43,6 +43,9 @@
 
   &__section {
     border: 1px solid var(--pf-color-border);
+    box-shadow:
+      inset 0 1px 0 var(--pf-color-seam-highlight),
+      0 1px 0 var(--pf-color-seam-highlight);
     display: flex;
     flex-direction: column;
     border-radius: $border-radius-medium;

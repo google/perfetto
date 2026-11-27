@@ -29,6 +29,7 @@
     padding: var(--pf-space-m) var(--pf-space-l);
     background-color: var(--pf-color-background-secondary);
     border-bottom: 1px solid var(--pf-color-border);
+    box-shadow: 0 1px 0 var(--pf-color-seam-highlight);
 
     .pf-header-title {
       font-size: var(--pf-font-size-l);

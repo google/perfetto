@@ -33,6 +33,7 @@
     gap: var(--pf-space-xxs);
     background-color: var(--pf-color-background-secondary);
     border-top: 1px solid var(--pf-color-border);
+    box-shadow: inset 0 1px 0 var(--pf-color-seam-highlight);
     cursor: row-resize;
     display: flex;
     padding-inline: var(--pf-space-xs);

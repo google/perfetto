@@ -58,6 +58,10 @@
   padding: 10px;
 }
 
+.pf-memscope-panel__header + .pf-memscope-panel__body {
+  box-shadow: inset 0 1px 0 var(--pf-color-seam-highlight);
+}
+
 // Content fades in when it mounts. The body keeps its DOM node across the
 // loading→loaded swap, but its single child is replaced, so this animation
 // fires once at that moment (and once for the initial placeholder). The

@@ -29,6 +29,7 @@
 
   .pf-menu-divider {
     border-bottom: solid 1px var(--pf-color-border-secondary);
+    box-shadow: 0 1px 0 var(--pf-color-seam-highlight);
     margin: var(--pf-space-xs) var(--pf-space-xs);
   }
 

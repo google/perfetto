@@ -85,7 +85,7 @@
 
     border-radius: $border-radius-medium;
     background: var(--pf-color-background);
-    border: dashed 1px var(--pf-color-border);
+    border: dashed 1px var(--pf-color-border-dashed);
     padding: var(--pf-space-xxl);
     overflow: hidden;
 
@@ -97,8 +97,11 @@
   }
 
   &__menu {
+    position: relative;
+    z-index: 1;
     width: 200px;
     border-right: 1px solid var(--pf-color-border);
+    box-shadow: 1px 0 0 var(--pf-color-seam-highlight);
     background: var(--pf-color-background-secondary);
     overflow-y: auto;
     padding: var(--pf-space-m);

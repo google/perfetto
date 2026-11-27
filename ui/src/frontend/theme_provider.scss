@@ -62,7 +62,9 @@
     --pf-color-border-secondary: #e2e7ed;
     --pf-color-border-strong: #aeb9c5;
     --pf-color-border-filled: rgba(15, 23, 42, 0.16);
+    --pf-color-border-dashed: #cbd3dc;
     --pf-color-control-border: #aeb9c5;
+    --pf-color-seam-highlight: transparent;
 
     // Elevation & chrome
     --pf-color-box-shadow: rgba(15, 23, 42, 0.12);
@@ -187,6 +189,7 @@
     --pf-sidebar-on-surface-muted: #939eab;
     --pf-sidebar-border: #151b24;
     --pf-sidebar-border-secondary: #1d2530;
+    --pf-sidebar-seam-highlight: rgba(255, 255, 255, 0.05);
     --pf-sidebar-scrollbar: #465366;
   }
 
@@ -221,12 +224,14 @@
     --pf-color-text-disabled: #606369;
 
     // Borders (darker than surfaces for crisp, machined recessed seams;
-    // translucent secondary seam adapts uniformly across elevated/base/alt rows)
+    // paired with a whisper-thin light catch-light on the far edge of seams)
     --pf-color-border: #070708;
     --pf-color-border-secondary: rgba(0, 0, 0, 0.36);
     --pf-color-border-strong: #020203;
     --pf-color-border-filled: rgba(0, 0, 0, 0.32);
+    --pf-color-border-dashed: #34363b;
     --pf-color-control-border: #3c3e43;
+    --pf-color-seam-highlight: rgba(255, 255, 255, 0.045);
 
     // Elevation & chrome (dark shadows paired with whisper-subtle top rims
     // for understated depth on raised controls and overlays)
@@ -356,6 +361,7 @@
     --pf-sidebar-on-surface-muted: var(--pf-color-text-muted);
     --pf-sidebar-border: var(--pf-color-border);
     --pf-sidebar-border-secondary: var(--pf-color-border-secondary);
+    --pf-sidebar-seam-highlight: var(--pf-color-seam-highlight);
     --pf-sidebar-scrollbar: var(--pf-color-scrollbar);
 
     // Some images are designed for light mode, so invert them for dark mode.
