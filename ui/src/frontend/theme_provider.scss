@@ -193,24 +193,24 @@
   &--dark {
     color-scheme: dark;
 
-    // Surfaces (deep neutral-graphite ladder with headroom above dark borders
-    // so recessed seams read crisply against primary and elevated surfaces).
-    --pf-color-void: #141516;
-    --pf-color-background: #1d1e20;
-    --pf-color-background-secondary: #252628;
-    --pf-color-background-tertiary: #303235;
-    --pf-color-background-elevated: #28292c;
-    --pf-color-background-sunken: #161719;
-    --pf-color-background-input: #151618;
-    --pf-color-background-input-hover: #191a1d;
-    --pf-color-background-alt: #191a1c;
-    --pf-color-button: #2e2f32;
-    --pf-color-button-hover: #36383b;
-    --pf-color-button-active: #252629;
+    // Surfaces (deep obsidian-graphite ladder inspired by Memscope, with
+    // headroom above dark borders so recessed seams read crisply).
+    --pf-color-void: #0d0e0f;
+    --pf-color-background: #141516;
+    --pf-color-background-secondary: #1b1c1e;
+    --pf-color-background-tertiary: #28292d;
+    --pf-color-background-elevated: #1f2022;
+    --pf-color-background-sunken: #0f1011;
+    --pf-color-background-input: #0e0f10;
+    --pf-color-background-input-hover: #121315;
+    --pf-color-background-alt: #111213;
+    --pf-color-button: #252629;
+    --pf-color-button-hover: #2d2e32;
+    --pf-color-button-active: #1c1d20;
     --pf-color-background-hover: rgba(255, 255, 255, 0.06);
     --pf-color-background-active: rgba(255, 255, 255, 0.11);
     --pf-color-background-selected: rgba(66, 114, 173, 0.22);
-    --pf-color-backdrop: rgba(8, 8, 10, 0.72);
+    --pf-color-backdrop: rgba(4, 4, 6, 0.74);
 
     // Text
     --pf-color-interactive-base: #ededee;
@@ -222,11 +222,11 @@
 
     // Borders (darker than surfaces for crisp, machined recessed seams;
     // translucent secondary seam adapts uniformly across elevated/base/alt rows)
-    --pf-color-border: #0a0b0c;
-    --pf-color-border-secondary: rgba(0, 0, 0, 0.28);
-    --pf-color-border-strong: #040405;
-    --pf-color-border-filled: rgba(0, 0, 0, 0.28);
-    --pf-color-control-border: #44464b;
+    --pf-color-border: #070708;
+    --pf-color-border-secondary: rgba(0, 0, 0, 0.36);
+    --pf-color-border-strong: #020203;
+    --pf-color-border-filled: rgba(0, 0, 0, 0.32);
+    --pf-color-control-border: #3c3e43;
 
     // Elevation & chrome (dark shadows paired with whisper-subtle top rims
     // for understated depth on raised controls and overlays)
@@ -256,8 +256,8 @@
       inset 0 1px 0 rgba(255, 255, 255, 0.65), 0 1px 2px rgba(0, 0, 0, 0.36);
     --pf-shadow-inset:
       inset 0 1px 2px rgba(0, 0, 0, 0.42), 0 1px 0 rgba(255, 255, 255, 0.03);
-    --pf-color-scrollbar: #43454a;
-    --pf-color-control-track: #131416;
+    --pf-color-scrollbar: #383a3e;
+    --pf-color-control-track: #0c0d0e;
     --pf-color-switch-thumb: #f0f1f3;
 
     // Neutral & interactive accents
@@ -343,8 +343,8 @@
     // Foreground color for text/icons drawn on top of any --pf-chart-color-*.
     --pf-chart-color-on: #1a1a1a;
 
-    --pf-color-track-summary-collapsed: #242528;
-    --pf-color-track-summary-expanded: #323438;
+    --pf-color-track-summary-collapsed: #1b1c1e;
+    --pf-color-track-summary-expanded: #282a2e;
     --pf-color-track-summary-expanded-text: #e8e9eb;
     --pf-color-timeline-overlay: #e8e9eb;
 
