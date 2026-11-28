@@ -151,8 +151,7 @@ base::Status Join::BuildPlan(Compiler* c, uint32_t stage) {
   RETURN_IF_ERROR(ResolveKeys(c, relation, match, using_name, &join.probe_key_,
                               &join.build_key_));
   const PlanType& type = c->plan().columns()[join.probe_key_].type;
-  if (type.storage() && !(type.Is<core::Uint32>() || type.Is<core::Int32>() ||
-                          type.Is<core::Int64>())) {
+  if (type.storage() && !type.storage()->IsAnyOf<core::IntegerType>()) {
     return c->Expected(match, "an integer key");
   }
   c->AddNode(std::move(join), {input, relation.node});
