@@ -3164,9 +3164,6 @@ bool TracingServiceImpl::WriteIntoFile(TracingSession* tracing_session,
 
 void TracingServiceImpl::MaybeCompactBuffers(TracingSession* tracing_session) {
   PERFETTO_DCHECK_THREAD(thread_checker_);
-  if (!tracing_session->config.experimental_trace_buffer_v2_compaction())
-    return;
-
   for (BufferID buf_id : tracing_session->buffers_index) {
     auto tbuf_iter = buffers_.find(buf_id);
     if (tbuf_iter != buffers_.end())
