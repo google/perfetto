@@ -51,10 +51,11 @@ constexpr uint32_t kPositions[16] = {
     0x00000302, 0x00030200, 0x00030201, 0x03020100};
 
 // Writes `first + i` to `out` for each bit i set in the 8-bit mask `bits`,
-// lowest first. This is the left-packing trick from Peter Cordes' Stack
-// Overflow answer, but with a lookup table instead of BMI2's pdep/pext, which
-// are slow on older AMD CPUs. Each half of the mask is looked up separately,
-// and the high half's positions are shifted to land after the low half's.
+// lowest first. This is the left-packing trick from Peter Cordes' answer at
+// https://stackoverflow.com/a/36951611, but with a lookup table instead of
+// BMI2's pdep/pext, which are slow on older AMD CPUs. Each half of the mask is
+// looked up separately, and the high half's positions are shifted to land
+// after the low half's.
 // Always writes eight entries; only the first popcount(bits) are meaningful.
 PERFETTO_ALWAYS_INLINE void WriteEight(uint32_t bits,
                                        uint32_t first,
