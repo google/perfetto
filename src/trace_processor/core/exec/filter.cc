@@ -75,6 +75,10 @@ PERFETTO_NO_INLINE Rows Materialize(Rows r) {
   return r;
 }
 
+PERFETTO_ALWAYS_INLINE inline Rows MaybeMaterialize(Rows r) {
+  return r.contiguous ? Materialize(r) : r;
+}
+
 // Keeps the rows which are null if `nulls`, or which are not otherwise.
 PERFETTO_NO_INLINE Rows KeepNulls(const ColumnView& column,
                                   bool nulls,
@@ -84,9 +88,7 @@ PERFETTO_NO_INLINE Rows KeepNulls(const ColumnView& column,
     r.count = nulls ? 0 : r.count;
     return r;
   }
-  if (r.contiguous) {
-    r = Materialize(r);
-  }
+  r = MaybeMaterialize(r);
   if (column.kind() == ColumnView::Kind::kVariant) {
     const auto* data = static_cast<const Variant*>(column.data());
     uint32_t start = column.start();
@@ -120,9 +122,7 @@ PERFETTO_NO_INLINE Rows KeepNulls(const ColumnView& column,
 // null. Inline, as every lookup on a nullable key column runs it.
 PERFETTO_ALWAYS_INLINE inline Rows KeepNonNullFlat(const ColumnView& column,
                                                    Rows r) {
-  if (r.contiguous) {
-    r = Materialize(r);
-  }
+  r = MaybeMaterialize(r);
   const BitVector* validity = column.validity();
   uint32_t start = column.start();
   uint32_t* rows = r.rows;
@@ -184,9 +184,7 @@ Rows Compare(const ColumnView& column,
       return r;
     }
   }
-  if (r.contiguous) {
-    r = Materialize(r);
-  }
+  r = MaybeMaterialize(r);
   uint32_t* begin = r.rows;
   uint32_t* end = r.rows + r.count;
   uint32_t* kept;
@@ -234,9 +232,7 @@ Rows KeepIn(const ColumnView& column,
   using M =
       StorageType::VariantTypeAtIndex<T, CastFilterValueListResult::Value>;
   const auto* data = static_cast<const M*>(column.data()) + column.start();
-  if (r.contiguous) {
-    r = Materialize(r);
-  }
+  r = MaybeMaterialize(r);
   base::Span<uint32_t> rows(r.rows, r.rows + r.count);
   base::Span<uint32_t> dest = rows;
   filter::NonIndexedFilterInScan<T>(*cast.list, data, column.start(), rows,
@@ -285,9 +281,7 @@ PERFETTO_NO_INLINE Rows KeepGlobMatches(const ColumnView& column,
                                         const StringPool& pool,
                                         Rows r) {
   const util::GlobMatcher& matcher = glob.matcher;
-  if (r.contiguous) {
-    r = Materialize(r);
-  }
+  r = MaybeMaterialize(r);
   const auto* data =
       static_cast<const StringPool::Id*>(column.data()) + column.start();
   uint32_t kept = 0;
@@ -338,9 +332,7 @@ PERFETTO_NO_INLINE Rows KeepGlobMatches(const ColumnView& column,
 template <uint32_t kWidth>
 PERFETTO_NO_INLINE std::pair<ColumnView, Rows>
 GatherSparse(const ColumnView& column, Rows r, uint8_t* values) {
-  if (r.contiguous) {
-    r = Materialize(r);
-  }
+  r = MaybeMaterialize(r);
   const auto* packed = static_cast<const uint8_t*>(column.sparse_data());
   // Locals: the bytes written could otherwise alias any of them.
   const uint32_t* rows = r.rows;
@@ -483,10 +475,9 @@ bool Filter::Process(RowBatch& batch, OperatorState& state) const {
     }
   }
   if (PERFETTO_UNLIKELY(r.contiguous)) {
-    if (r.count == selection.size()) {
-      return true;
-    }
-    r = Materialize(r);
+    // Still contiguous, the rows kept are the first r.count.
+    batch.mutable_selection().KeepRange(0, r.count);
+    return true;
   }
   batch.mutable_selection().KeepRows(
       base::Span<const uint32_t>(r.rows, r.rows + r.count));
