@@ -614,6 +614,16 @@ class PerfettoPipeline(TestSuite):
         """,
         out=ExpectedError('keys are a sequence'))
 
+  def test_join_on_a_string_right_side_key_is_an_error(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE r AS SELECT 'a' AS k;
+        FROM (SELECT 1 AS k) |> JOIN r USING (k);
+        """,
+        out=ExpectedError('an integer key'))
+
   def test_join_on_a_null_first_key_is_not_supported_yet(self):
     return DiffTestBlueprint(
         trace=TextProto(r''),
