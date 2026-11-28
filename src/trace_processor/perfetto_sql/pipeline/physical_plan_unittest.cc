@@ -285,6 +285,30 @@ TEST_F(PhysicalPlanTest, RowsAlreadyInOrderAreNotSortedAgain) {
             "HashAggregate(keys: #1; COUNT(*)) / Served | Sort(#0) / Served");
 }
 
+// An inner join keeps the order of the rows it keeps. A left join outputs a
+// batch's unmatched rows after its matched ones, so its rows are sorted again.
+TEST_F(PhysicalPlanTest, AnInnerJoinKeepsTheOrderOfItsInput) {
+  Exec("CREATE TABLE t(ts INTEGER, dur INTEGER, cpu INTEGER)");
+  Exec("INSERT INTO t VALUES (5, 10, 1), (0, 10, 0), (7, 1, 1), (2, 1, 0)");
+  Exec("CREATE TABLE u(id INTEGER, name STRING)");
+  Exec("INSERT INTO u VALUES (0, 'a'), (1, 'b')");
+  auto plan = [&](const std::string& sql) -> std::string {
+    auto lowered = Plan(sql);
+    EXPECT_TRUE(lowered.ok()) << lowered.status().message();
+    return lowered.ok() ? PhysicalPlanToString(**lowered) : "";
+  };
+  EXPECT_EQ(plan("FROM t |> ORDER BY cpu |> JOIN u ON u.id = cpu "
+                 "|> ORDER BY cpu"),
+            "side: DataframeScan | AssertType(#0 to Int64)\n"
+            "main: DataframeScan | Sort(#2) / Served | "
+            "Join(inner; #2 = build 0)");
+  EXPECT_EQ(plan("FROM t |> ORDER BY cpu |> LEFT JOIN u ON u.id = cpu "
+                 "|> ORDER BY cpu"),
+            "side: DataframeScan | AssertType(#0 to Int64)\n"
+            "main: DataframeScan | Sort(#2) / Served | "
+            "Join(left; #2 = build 0) | CombineBatches | Sort(#2) / Served");
+}
+
 // Rows a scan keeps sorted by a column are read backwards to sort them the
 // other way, with rows which tie in reverse. Only steps taking each row on its
 // own may come between, as reading backwards must just reverse their output.

@@ -177,14 +177,19 @@ InputNeeds Join::Needs(uint32_t input) const {
 }
 
 OutputProperties Join::Derive(DeriveContext& c) const {
-  // A left join outputs a batch's unmatched rows after its matched ones, so
-  // the output has no known order.
   OutputProperties out;
-  out.columns = c.input(0).columns;
+  if (left_) {
+    // A left join outputs a batch's unmatched rows after its matched ones, so
+    // the output has no known order.
+    out.columns = c.input(0).columns;
+    out.full_batches = false;
+  } else {
+    out = c.input(0);
+    out.DropRows();
+  }
   for (ColumnId column : outputs_) {
     out.columns.push_back(c.ColumnOf(column));
   }
-  out.full_batches = false;
   return out;
 }
 
