@@ -103,7 +103,8 @@ base::Status ResolveKeys(Compiler* c,
   }
   const auto* eq = Node<SyntaqliteBinaryExpr>(c->parser(), match);
   if (eq->tag != SYNTAQLITE_NODE_BINARY_EXPR ||
-      eq->op != SYNTAQLITE_BINARY_OP_EQ) {
+      (eq->op != SYNTAQLITE_BINARY_OP_EQ &&
+       eq->op != SYNTAQLITE_BINARY_OP_EQ_DOUBLE)) {
     return c->Unsupported(
         match, "a JOIN condition other than one column equal to another");
   }

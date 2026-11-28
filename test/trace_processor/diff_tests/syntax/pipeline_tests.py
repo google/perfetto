@@ -590,6 +590,20 @@ class PerfettoPipeline(TestSuite):
         2,2,"y"
         """))
 
+  def test_join_on_double_equals(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE r AS SELECT 1 AS id, 'x' AS b
+        UNION ALL SELECT 2, 'y';
+        FROM (SELECT 2 AS x) |> JOIN r AS t ON x == t.id |> SELECT x, b;
+        """,
+        out=Csv("""
+        "x","b"
+        2,"y"
+        """))
+
   def test_join_on_keys_not_a_sequence_is_not_supported_yet(self):
     return DiffTestBlueprint(
         trace=TextProto(r''),
