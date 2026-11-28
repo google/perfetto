@@ -21,6 +21,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <type_traits>
 #include <utility>
 
 #include "perfetto/base/compiler.h"
@@ -107,15 +108,17 @@ void CastParamFor(Fetcher& fetcher,
   out->value = filter::CastFilterValue<T>(index, fetcher, op);
 }
 
-// Casts a string compared by = (kEq) or != to its id in `pool`, leaving
+// Casts a string compared by O, = or !=, to its id in `pool`, leaving
 // `value.value` unset. Apart from the casts for ordering, GLOB and REGEXP,
 // which would give every lookup their stack frame.
-template <bool kEq, typename Fetcher>
+template <typename O, typename Fetcher>
 void CastStringEqParam(Fetcher& fetcher,
                        uint32_t index,
                        NonNullOp,
                        const StringPool& pool,
                        ParamValue* out) {
+  static_assert(std::is_same_v<O, Eq> || std::is_same_v<O, Ne>);
+  constexpr bool kEq = std::is_same_v<O, Eq>;
   auto type = fetcher.GetValueType(index);
   if (PERFETTO_LIKELY(type == Fetcher::kString)) {
     const char* text = fetcher.GetStringValue(index);
@@ -225,10 +228,10 @@ ParamCaster<Fetcher> GetParamCaster(StorageType type, const Op& op) {
       return {&internal::CastParamFor<Double, Fetcher>, non_null};
     case StorageType::GetTypeIndex<String>():
       if (non_null.Is<Eq>()) {
-        return {&internal::CastStringEqParam<true, Fetcher>, non_null};
+        return {&internal::CastStringEqParam<Eq, Fetcher>, non_null};
       }
       if (non_null.Is<Ne>()) {
-        return {&internal::CastStringEqParam<false, Fetcher>, non_null};
+        return {&internal::CastStringEqParam<Ne, Fetcher>, non_null};
       }
       return {&internal::CastStringOtherParam<Fetcher>, non_null};
     default:
