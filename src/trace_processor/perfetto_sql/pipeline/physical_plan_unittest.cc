@@ -938,6 +938,31 @@ TEST_F(PhysicalPlanTest, SortServingInPlaceKeepsSparseColumns) {
   }
 }
 
+// A join reads only its key, so it passes the other columns a scan lends
+// sparse through as they are, and they are expanded only after it.
+TEST_F(PhysicalPlanTest, JoinKeepsSparseColumns) {
+  catalog_.AddTable("t", {"id", "v"},
+                    {{0, 1}, {1, std::nullopt}, {2, 3}, {5, 4}});
+  Exec("CREATE TABLE u(id INTEGER, name STRING)");
+  Exec("INSERT INTO u VALUES (0, 'a'), (1, 'b'), (2, 'c')");
+  auto plan = Plan("FROM t |> JOIN u ON u.id = t.id |> SELECT t.id, v");
+  ASSERT_TRUE(plan.ok()) << plan.status().message();
+  EXPECT_EQ(PhysicalPlanToString(**plan),
+            "side: DataframeScan | AssertType(#0 to Int64)\n"
+            "main: DataframeScan | Join(inner; #0 = build 0) | Expand(#1)");
+  auto rows = Run(**plan, "v");
+  ASSERT_TRUE(rows.ok()) << rows.status().message();
+  EXPECT_THAT(*rows,
+              ElementsAre(Pair(0, 1), Pair(1, std::nullopt), Pair(2, 3)));
+
+  auto left = Plan("FROM t |> LEFT JOIN u ON u.id = t.id |> SELECT t.id, v");
+  ASSERT_TRUE(left.ok()) << left.status().message();
+  auto left_rows = Run(**left, "v");
+  ASSERT_TRUE(left_rows.ok()) << left_rows.status().message();
+  EXPECT_THAT(*left_rows, ElementsAre(Pair(0, 1), Pair(1, std::nullopt),
+                                      Pair(2, 3), Pair(5, 4)));
+}
+
 // Each operand is grouped by its PER keys and sorted by ts within each group,
 // unless it already is.
 TEST_F(PhysicalPlanTest, IntersectionOrdersItsOperands) {
