@@ -173,16 +173,18 @@ base::Status JoinBuild::ConsumeBatch(const RowBatch& in,
     const int64_t* keys = Values<int64_t>(key);
     const Selection& selection = in.selection();
     uint32_t count = b.rows.size();
-    if (!count) {
+    bool all = count || key.IsValid(selection[0]);
+    if (!count && all) {
       b.first = keys[selection[0]];
     }
-    auto expected = static_cast<uint64_t>(*b.first) + count;
-    bool all = true;
-    PERFETTO_NO_VECTORIZE_LOOP
-    for (uint32_t i = 0; i < in.size(); ++i) {
-      uint32_t row = selection[i];
-      all &=
-          key.IsValid(row) && static_cast<uint64_t>(keys[row]) == expected + i;
+    if (all) {
+      auto expected = static_cast<uint64_t>(*b.first) + count;
+      PERFETTO_NO_VECTORIZE_LOOP
+      for (uint32_t i = 0; i < in.size(); ++i) {
+        uint32_t row = selection[i];
+        all &= key.IsValid(row) &&
+               static_cast<uint64_t>(keys[row]) == expected + i;
+      }
     }
     b.sequence = all;
   }

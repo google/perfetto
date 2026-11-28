@@ -600,6 +600,16 @@ class PerfettoPipeline(TestSuite):
         """,
         out=ExpectedError('keys are a sequence'))
 
+  def test_join_on_a_null_first_key_is_not_supported_yet(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE r AS SELECT NULL AS k UNION ALL SELECT 1;
+        FROM (SELECT 1 AS k) |> JOIN r USING (k);
+        """,
+        out=ExpectedError('keys are a sequence'))
+
   def test_join_using_case_insensitive_and_sql_right_side(self):
     return DiffTestBlueprint(
         trace=TextProto(r''),
