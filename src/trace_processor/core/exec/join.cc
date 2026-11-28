@@ -269,7 +269,8 @@ void Join::OutputMatched(const RowBatch& in,
                          State& s) const {
   if (PairKey(in, spec_.probe_key, static_cast<uint64_t>(*b.first),
               b.rows.size(), s.paired)) {
-    out.mutable_selection().KeepMatching(s.paired, kNoBuildRow, false);
+    out.mutable_selection().KeepMatching(s.paired, kNoBuildRow,
+                                         /*equal=*/false);
   }
   if (out.size() && !spec_.outputs.empty()) {
     b.rows.Gather(&s.gathered, {s.paired, s.paired + in.row_count()},
@@ -288,7 +289,7 @@ void Join::OutputMissed(const JoinBuild::Built& b,
                         RowBatch& out,
                         State& s) const {
   s.unmatched = false;
-  out.mutable_selection().KeepMatching(s.paired, kNoBuildRow, true);
+  out.mutable_selection().KeepMatching(s.paired, kNoBuildRow, /*equal=*/true);
   AddNullColumns(spec_, b.rows, *s.context, out);
 }
 
