@@ -40,12 +40,6 @@ class Sink {
   Sink(const Sink&) = delete;
   Sink& operator=(const Sink&) = delete;
 
-  // How it uses its input's columns (see StepColumns).
-  virtual void DescribeColumns(StepColumns* out) const = 0;
-
-  // As Operator::SetUnreadColumns().
-  virtual void SetUnreadColumns(std::vector<bool>) {}
-
   virtual std::unique_ptr<OperatorState> MakeSinkState(Context&) const = 0;
   virtual base::Status ConsumeBatch(const RowBatch& in,
                                     OperatorState& state) const = 0;

@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "src/trace_processor/core/exec/pipeline.h"
 #include "src/trace_processor/core/exec/pipeline_formatter.h"
@@ -30,10 +31,21 @@ namespace perfetto::trace_processor::pipeline {
 std::string PhysicalPlanToString(const PhysicalPlan& plan) {
   using core::exec::PipelineFormatter;
   std::string out;
-  // A breaker's pipeline is shown where the next reads it.
   const core::exec::Pipelines& pipelines = plan.pipelines();
+  // A pipeline read through a Served source is shown where it is read.
+  std::vector<bool> served(pipelines.size());
+  auto mark_served = [&](const core::exec::Pipeline& p) {
+    if (p.input().Is<core::exec::Served>()) {
+      served[static_cast<const core::exec::Served&>(p.input()).id()] = true;
+    }
+  };
   for (uint32_t i = 0; i < pipelines.size(); ++i) {
-    if (pipelines[i].sink) {
+    mark_served(
+        static_cast<const core::exec::Pipeline&>(*pipelines[i].pipeline));
+  }
+  mark_served(plan.pipeline());
+  for (uint32_t i = 0; i < pipelines.size(); ++i) {
+    if (served[i]) {
       continue;
     }
     const auto& side =
