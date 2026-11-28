@@ -60,15 +60,15 @@ struct JoinSpec {
   // A build-side column to output. If the build side has no rows there is no
   // column to copy the type from, so its nulls get the type `fallback`.
   struct Output {
-    uint32_t column;
+    uint32_t column = 0;
     StorageType fallback{Int64{}};
   };
 
-  Kind kind;
+  Kind kind = Kind::kInner;
   // The input column holding the join key. It must be an integer.
-  uint32_t probe_key;
+  uint32_t probe_key = 0;
   // Which of the plan's pipelines ends in the JoinBuild.
-  uint32_t build;
+  uint32_t build = 0;
   std::vector<Output> outputs;
 };
 
