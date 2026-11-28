@@ -56,7 +56,6 @@ class Breaker : public Sink {
   }
 
   // Sink.
-  bool IsBreaker() const final { return true; }
   std::unique_ptr<OperatorState> MakeSinkState(Context&) const final;
   base::Status ConsumeBatch(const RowBatch& in,
                             OperatorState& state) const final;

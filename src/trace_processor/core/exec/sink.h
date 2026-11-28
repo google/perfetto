@@ -47,9 +47,6 @@ class Sink {
   // Called once, after the last batch.
   virtual base::Status FinalizeSink(OperatorState& state) const = 0;
 
-  // Whether this sink is a Breaker whose output is served by the next pipeline.
-  virtual bool IsBreaker() const { return false; }
-
   // Identifies the concrete class. Each class has a `static constexpr char
   // kType` and returns its address.
   virtual const void* type() const = 0;
