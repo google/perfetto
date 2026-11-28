@@ -119,10 +119,11 @@ PERFETTO_NO_INLINE Rows KeepNulls(const ColumnView& column,
 }
 
 // Keeps the rows of a flat `column` with a validity bitvector which are not
-// null. Inline, as every lookup on a nullable key column runs it.
+// null. It runs after a comparison, which leaves the rows written out.
+// Inline, as every lookup on a nullable key column runs it.
 PERFETTO_ALWAYS_INLINE inline Rows KeepNonNullFlat(const ColumnView& column,
                                                    Rows r) {
-  r = MaybeMaterialize(r);
+  PERFETTO_DCHECK(!r.contiguous);
   const BitVector* validity = column.validity();
   uint32_t start = column.start();
   uint32_t* rows = r.rows;
