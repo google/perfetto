@@ -252,7 +252,8 @@ OpResult Join::Execute(const RowBatch& in,
   }
   const ColumnView& key = in.column(spec_.probe_key);
   if (key.kind() != ColumnView::Kind::kSequence &&
-      !key.type().IsAnyOf<IntegerType>()) {
+      (key.kind() != ColumnView::Kind::kFlat ||
+       !key.type().IsAnyOf<IntegerType>())) {
     s.status = base::ErrStatus("JOIN: the key is not an integer");
     return OpResult::kError;
   }
