@@ -20,6 +20,8 @@
 
 #include "src/trace_processor/importers/common/event_tracker.h"
 #include "src/trace_processor/importers/common/global_stats_tracker.h"
+#include "src/trace_processor/importers/common/machine_tracker.h"
+#include "src/trace_processor/importers/common/process_tracker.h"
 #include "src/trace_processor/importers/common/track_tracker.h"
 #include "src/trace_processor/sorter/trace_sorter.h"
 #include "src/trace_processor/storage/trace_storage.h"
@@ -43,6 +45,9 @@ class SparseCounterTrackerTest : public ::testing::Test {
     context.track_tracker = std::make_unique<TrackTracker>(&context);
     context.sorter = std::make_unique<TraceSorter>(
         &context, TraceSorter::SortingMode::kFullSort);
+    context.machine_tracker =
+        std::make_unique<MachineTracker>(&context, kDefaultMachineId);
+    context.process_tracker = std::make_unique<ProcessTracker>(&context);
     tracker = std::make_unique<SparseCounterTracker>(&context);
   }
 

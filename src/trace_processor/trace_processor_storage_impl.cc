@@ -24,6 +24,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/status_macros.h"
@@ -36,6 +37,7 @@
 #include "src/trace_processor/importers/common/event_tracker.h"
 #include "src/trace_processor/importers/common/global_metadata_tracker.h"
 #include "src/trace_processor/importers/common/global_stats_tracker.h"
+#include "src/trace_processor/importers/common/metadata_tracker.h"
 #include "src/trace_processor/importers/common/packet_source.h"
 #include "src/trace_processor/importers/common/process_tracker.h"
 #include "src/trace_processor/importers/common/slice_tracker.h"
@@ -79,8 +81,11 @@ base::Status WrapParseError(const base::Status& status) {
 // The tokenize->parse boundary: every trace on a machine has been tokenized (a
 // second trace only joins a machine in full sort, before any event is
 // extracted; see TraceProcessorContext::ForkContextForTrace) and nothing on it
-// has been parsed yet. Decides, once per machine, whether more than one trace
-// on it tokenized events (TrackTracker::multi_trace(): claims are checked).
+// has been parsed yet. Decides, once per machine, the facts that depend on
+// every trace on it:
+// - multi_trace: more than one trace tokenized events, so claims are checked;
+// - the gap stretches, from each trace's tokenized span clamped to its
+//   tracing_started_ns / tracing_disabled_ns when known, empty spans left out.
 // Runs on every Flush() and at the end of the file, and recomputes each time
 // until the sorter first extracts events (e.g. a Flush() before any ZIP
 // member was complete decides nothing yet).
@@ -101,10 +106,34 @@ void DecideMachineTimelines(TraceProcessorContext* root) {
              ctx->machine_state.get() == machine->machine_state.get();
     };
     uint32_t traces = 0;
+    std::vector<std::pair<int64_t, int64_t>> spans;
     for (auto it = all.GetIterator(); it; ++it) {
       TraceProcessorContext* ctx = it.value().get();
-      if (on_machine(ctx) && ctx->track_tracker->TokenizedSpan()) {
-        ++traces;
+      if (!on_machine(ctx)) {
+        continue;
+      }
+      PERFETTO_DCHECK(ctx->process_tracker.get() ==
+                      machine->process_tracker.get());
+      auto span = ctx->track_tracker->TokenizedSpan();
+      if (!span) {
+        continue;
+      }
+      ++traces;
+      auto [start, end] = *span;
+      if (ctx->metadata_tracker && ctx->global_metadata_tracker) {
+        if (auto started = ctx->metadata_tracker->GetMetadata(
+                metadata::tracing_started_ns);
+            started && started->type == SqlValue::kLong) {
+          start = std::max(start, started->AsLong());
+        }
+        if (auto disabled = ctx->metadata_tracker->GetMetadata(
+                metadata::tracing_disabled_ns);
+            disabled && disabled->type == SqlValue::kLong) {
+          end = std::min(end, disabled->AsLong());
+        }
+      }
+      if (start <= end) {
+        spans.emplace_back(start, end);
       }
     }
     PERFETTO_DCHECK(traces < 2 || root->sorter->sorting_mode() ==
@@ -115,6 +144,7 @@ void DecideMachineTimelines(TraceProcessorContext* root) {
         ctx->track_tracker->SetMultiTrace(traces > 1);
       }
     }
+    machine->process_tracker->SetRecordingSpans(std::move(spans));
   }
 }
 

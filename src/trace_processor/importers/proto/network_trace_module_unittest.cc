@@ -38,6 +38,7 @@
 #include "src/trace_processor/importers/common/machine_tracker.h"
 #include "src/trace_processor/importers/common/metadata_tracker.h"
 #include "src/trace_processor/importers/common/process_track_translation_table.h"
+#include "src/trace_processor/importers/common/process_tracker.h"
 #include "src/trace_processor/importers/common/slice_tracker.h"
 #include "src/trace_processor/importers/common/slice_translation_table.h"
 #include "src/trace_processor/importers/common/stats_tracker.h"
@@ -110,6 +111,7 @@ class NetworkTraceModuleTest : public testing::Test {
     context_.track_group_idx_state =
         std::make_unique<TrackCompressorGroupIdxState>();
     context_.blob_packet_writer = std::make_unique<BlobPacketWriter>();
+    context_.process_tracker = std::make_unique<ProcessTracker>(&context_);
   }
 
   base::Status TokenizeAndParse() {
