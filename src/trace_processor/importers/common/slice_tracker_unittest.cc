@@ -18,18 +18,22 @@
 #include <memory>
 #include <optional>
 #include <ostream>
+#include <string>
 #include <tuple>
 #include <vector>
 
+#include "perfetto/trace_processor/basic_types.h"
 #include "src/trace_processor/importers/common/args_tracker.h"
 #include "src/trace_processor/importers/common/args_translation_table.h"
 #include "src/trace_processor/importers/common/global_stats_tracker.h"
 #include "src/trace_processor/importers/common/import_logs_tracker.h"
 #include "src/trace_processor/importers/common/machine_tracker.h"
+#include "src/trace_processor/importers/common/packet_source.h"
 #include "src/trace_processor/importers/common/slice_tracker.h"
 #include "src/trace_processor/importers/common/slice_translation_table.h"
 #include "src/trace_processor/importers/common/stats_tracker.h"
 #include "src/trace_processor/importers/common/track_tracker.h"
+#include "src/trace_processor/sorter/trace_sorter.h"
 #include "src/trace_processor/storage/stats.h"
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/tables/slice_tables_py.h"
@@ -87,6 +91,7 @@ class SliceTrackerTest : public ::testing::Test {
         &context_, tables::TraceFileTable::Id{0});
     context_.machine_state =
         TraceProcessorContextPtr<MachineStateStore>::MakeRoot();
+    context_.track_tracker = std::make_unique<TrackTracker>(&context_);
   }
 
  protected:
@@ -112,6 +117,7 @@ void ShareMachineWith(TraceProcessorContext* src,
   dst->stats_tracker = std::make_unique<StatsTracker>(dst);
   dst->import_logs_tracker = std::make_unique<ImportLogsTracker>(
       dst, tables::TraceFileTable::Id{trace_id});
+  dst->track_tracker = std::make_unique<TrackTracker>(dst);
 }
 
 // The per-machine State is owned by the machine's first context; destroying
@@ -147,7 +153,6 @@ TEST(SliceTrackerLifetimeTest, OwnerContextDestroyedFirst) {
 
   auto other = std::make_unique<TraceProcessorContext>();
   ShareMachineWith(owner.get(), other.get(), 1);
-  other->track_tracker = std::make_unique<TrackTracker>(other.get());
   other->slice_tracker = std::make_unique<SliceTracker>(other.get());
 
   constexpr TrackId track{22u};
@@ -624,6 +629,95 @@ TEST_F(SliceTrackerTest, MaxDepthExceeded) {
   }
   EXPECT_TRUE(found_parent);
   EXPECT_TRUE(found_current);
+}
+
+// Claims: two traces on one machine, forked like a real multi-trace
+// import. Each trace's span is set directly through OnPacketTokenized and each
+// write runs with its source set, as during sorter dispatch.
+class SliceTrackerClaimTest : public ::testing::Test {
+ public:
+  SliceTrackerClaimTest() {
+    // A real multi-trace load is always in full sort; forking a second trace
+    // onto a machine requires it.
+    root_.sorter->SetSortingMode(TraceSorter::SortingMode::kFullSort);
+    a_ = root_.ForkContextForTrace(TraceId(0), 0);
+    b_ = root_.ForkContextForTrace(TraceId(1), 0);
+    // What the tokenize->parse boundary decides for this machine.
+    a_->track_tracker->SetMultiTrace(true);
+    b_->track_tracker->SetMultiTrace(true);
+  }
+
+ protected:
+  static void Tokenize(TraceProcessorContext* ctx,
+                       int64_t first,
+                       int64_t last) {
+    ctx->track_tracker->OnPacketTokenized(PacketSource::kFtrace, first);
+    ctx->track_tracker->OnPacketTokenized(PacketSource::kFtrace, last);
+  }
+
+  struct Write {
+    explicit Write(TraceProcessorContext* ctx)
+        : src(ctx->track_tracker.get(), PacketSource::kFtrace),
+          slices(ctx->slice_tracker.get()) {}
+    SliceTracker* operator->() { return slices; }
+    TrackTracker::ScopedActiveSource src;
+    SliceTracker* slices;
+  };
+
+  StringId Name(const char* name) { return root_.storage->InternString(name); }
+
+  struct Row {
+    int64_t ts;
+    int64_t dur;
+    std::string name;
+    uint32_t depth;
+    bool operator==(const Row& o) const {
+      return std::tie(ts, dur, name, depth) ==
+             std::tie(o.ts, o.dur, o.name, o.depth);
+    }
+  };
+  friend void PrintTo(const Row& r, std::ostream* os) {
+    *os << "Row{" << r.ts << ", " << r.dur << ", " << r.name << ", " << r.depth
+        << "}";
+  }
+
+  std::vector<Row> Rows() {
+    std::vector<Row> rows;
+    const auto& slices = root_.storage->slice_table();
+    for (auto it = slices.IterateRows(); it; ++it) {
+      rows.push_back(
+          Row{it.ts(), it.dur(),
+              root_.storage->GetString(it.name().value_or(kNullStringId))
+                  .ToStdString(),
+              it.depth()});
+    }
+    return rows;
+  }
+
+  TraceProcessorContext root_ =
+      TraceProcessorContext::CreateRootContext(Config());
+  TraceProcessorContext* a_ = nullptr;
+  TraceProcessorContext* b_ = nullptr;
+  static constexpr TrackId kTrack{1u};
+};
+
+TEST_F(SliceTrackerClaimTest, LegacyUnnestableAsTheHandoverWrite) {
+  Tokenize(a_, 10, 95);
+  Tokenize(b_, 60, 140);
+  // A used the track for normal slices; B's first write is an unnestable
+  // Begin. The per-claim unnestable DCHECK must not fire.
+  Write(a_)->Begin(10, kTrack, kNullStringId, Name("A1"));
+  tables::SliceTable::Row row;
+  row.ts = 120;
+  row.track_id = kTrack;
+  row.name = Name("S1");
+  Write(b_)->BeginLegacyUnnestable(row, SliceTracker::NoArgsCallback{});
+  row.ts = 121;
+  row.name = Name("S2");
+  Write(b_)->BeginLegacyUnnestable(row, SliceTracker::NoArgsCallback{});
+  b_->slice_tracker->FlushPendingSlices();
+  // S2 isn't started: the track is unnestable for B's claim.
+  EXPECT_THAT(Rows(), ElementsAre(Row{10, -1, "A1", 0}, Row{120, -1, "S1", 0}));
 }
 
 }  // namespace

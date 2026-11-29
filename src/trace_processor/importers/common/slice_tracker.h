@@ -29,6 +29,7 @@
 #include "perfetto/base/logging.h"
 #include "perfetto/ext/base/flat_hash_map.h"
 #include "src/trace_processor/importers/common/args_tracker.h"
+#include "src/trace_processor/importers/common/packet_source.h"
 #include "src/trace_processor/importers/common/slice_translation_table.h"
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/tables/slice_tables_py.h"
@@ -91,7 +92,7 @@ class SliceTracker {
                                ArgsCb args = {}) {
     StartedSlice s =
         StartSlice(timestamp, kPendingDuration, track_id, category, raw_name,
-                   WantsArgs(args), /*overlap_out=*/nullptr);
+                   WantsArgs(args), /*overlap_out=*/nullptr, /*scoped=*/false);
     InvokeArgs(s.inserter, args);
     return s.id;
   }
@@ -104,14 +105,13 @@ class SliceTracker {
   // this method exists.
   template <typename ArgsCb>
   void BeginLegacyUnnestable(tables::SliceTable::Row row, ArgsCb args) {
-#if PERFETTO_DCHECK_IS_ON()
-    auto* it = state_->stacks.Find(row.track_id);
-    PERFETTO_DCHECK(!it || it->is_legacy_unnestable);
-#endif
-    GetOrCreateTrackInfo(row.track_id).is_legacy_unnestable = true;
-    StartedSlice s = StartSlice(row.ts, kPendingDuration, row.track_id,
-                                kNullStringId, row.name.value_or(kNullStringId),
-                                WantsArgs(args), /*overlap_out=*/nullptr);
+    TrackInfo* track_info = ClaimLegacyUnnestableTrack(row.track_id, row.ts);
+    if (!track_info)
+      return;
+    StartedSlice s =
+        InsertSlice(*track_info, row.ts, kPendingDuration, row.track_id,
+                    kNullStringId, row.name.value_or(kNullStringId),
+                    WantsArgs(args), /*overlap_out=*/nullptr);
     InvokeArgs(s.inserter, args);
   }
 
@@ -130,12 +130,10 @@ class SliceTracker {
       int64_t duration,
       ArgsCb args = {},
       std::optional<OverlapInfo>* overlap_out = nullptr) {
-    if (duration < 0) {
-      RecordSliceNegativeDuration(timestamp);
-      return std::nullopt;
-    }
-    StartedSlice s = StartSlice(timestamp, duration, track_id, category,
-                                raw_name, WantsArgs(args), overlap_out);
+    // The negative duration check runs out of line, after the claim check.
+    StartedSlice s =
+        StartSlice(timestamp, duration, track_id, category, raw_name,
+                   WantsArgs(args), overlap_out, /*scoped=*/true);
     InvokeArgs(s.inserter, args);
     return s.id;
   }
@@ -197,6 +195,11 @@ class SliceTracker {
     bool is_legacy_unnestable = false;
     uint32_t legacy_unnestable_begin_count = 0;
     int64_t legacy_unnestable_last_begin_ts = 0;
+
+    // The epoch of the claim this stack belongs to (TrackTracker::ClaimTrack).
+    // A write with another epoch means a new owner: the stack is cut and
+    // cleared first. Always 0 with a single trace.
+    ClaimEpoch epoch = 0;
   };
   using StackMap = base::FlatHashMap<TrackId, TrackInfo>;
 
@@ -227,16 +230,42 @@ class SliceTracker {
     CompleteSliceState state;
   };
 
-  // Single out-of-line body for Begin/Scoped: translate, insert and push the
-  // slice, and (if want_args) acquire its ArgsInserter. The only thing the
-  // templated callers inline is the args callback on the returned inserter.
+  // Single out-of-line body for Begin/Scoped: check the claim, then (for
+  // Scoped) the duration, then InsertSlice. The only thing the templated
+  // callers inline is the args callback on the returned inserter.
   StartedSlice StartSlice(int64_t timestamp,
                           int64_t duration,
                           TrackId track_id,
                           StringId category,
                           StringId raw_name,
                           bool want_args,
-                          std::optional<OverlapInfo>* overlap_out);
+                          std::optional<OverlapInfo>* overlap_out,
+                          bool scoped);
+
+  // Translate, insert and push the slice on a track this trace owns, and (if
+  // want_args) acquire its ArgsInserter.
+  StartedSlice InsertSlice(TrackInfo& track_info,
+                           int64_t timestamp,
+                           int64_t duration,
+                           TrackId track_id,
+                           StringId category,
+                           StringId raw_name,
+                           bool want_args,
+                           std::optional<OverlapInfo>* overlap_out);
+
+  // BeginLegacyUnnestable's claim: checks the claim, then the unnestable
+  // DCHECK, then cuts and clears on a handover and marks the track unnestable.
+  // Returns null if the write must be dropped.
+  TrackInfo* ClaimLegacyUnnestableTrack(TrackId track_id, int64_t timestamp);
+
+  // At a handover: cuts the older claim's still-running Scoped slices, leaves
+  // its pending slices at dur = -1, and clears the stack for the new claim.
+  void ResetTrackInfoForNewOwner(int64_t timestamp,
+                                 ClaimEpoch epoch,
+                                 TrackInfo& track_info);
+  TrackInfo& GetOrCreateTrackInfoForOwner(int64_t timestamp,
+                                          TrackId track_id,
+                                          ClaimEpoch epoch);
 
   // First half of End(): translate, find the slice and set its duration. The
   // caller invokes args (if any) on the returned inserter, then calls
@@ -317,9 +346,6 @@ class SliceTracker {
   // Resolve a track once per event and thread the reference through the call;
   // the map is small and hot so a cross-call last-track cache measured as
   // noise.
-  TrackInfo& GetOrCreateTrackInfo(TrackId track_id) {
-    return state_->stacks[track_id];
-  }
   TrackInfo* FindTrackInfo(TrackId track_id) {
     return state_->stacks.Find(track_id);
   }

@@ -36,6 +36,7 @@
 #include "src/trace_processor/importers/common/event_tracker.h"
 #include "src/trace_processor/importers/common/global_metadata_tracker.h"
 #include "src/trace_processor/importers/common/global_stats_tracker.h"
+#include "src/trace_processor/importers/common/packet_source.h"
 #include "src/trace_processor/importers/common/process_tracker.h"
 #include "src/trace_processor/importers/common/slice_tracker.h"
 #include "src/trace_processor/importers/common/stack_profile_tracker.h"
@@ -230,8 +231,18 @@ void TraceProcessorStorageImpl::OnEventsFullyExtracted() {
     it.value()->process_tracker->OnEventsFullyExtracted();
   }
   auto& all = context()->forked_context_state->trace_and_machine_to_context;
+  // 1. Every context's end-of-trace hooks, with its trace's source set: a hook
+  // that writes slices makes claiming writes. Only ETW's FileIoTracker writes
+  // slices at end of trace.
   for (auto it = all.GetIterator(); it; ++it) {
+    TrackTracker::ScopedActiveSource source(it.value()->track_tracker.get(),
+                                            PacketSource::kNonProtoImporter);
     it.value()->file_io_tracker->OnEventsFullyExtracted();
+  }
+  // 2. Then the flushes, once every trace's hooks have written: slice stacks
+  // are per machine, so the first context on a machine flushes them for all
+  // its traces.
+  for (auto it = all.GetIterator(); it; ++it) {
     it.value()->event_tracker->FlushPendingEvents();
     it.value()->slice_tracker->FlushPendingSlices();
   }

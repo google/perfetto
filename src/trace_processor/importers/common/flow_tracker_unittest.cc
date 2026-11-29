@@ -21,6 +21,7 @@
 #include "src/trace_processor/importers/common/slice_tracker.h"
 #include "src/trace_processor/importers/common/slice_translation_table.h"
 #include "src/trace_processor/importers/common/stats_tracker.h"
+#include "src/trace_processor/importers/common/track_tracker.h"
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/tables/flow_tables_py.h"
 #include "src/trace_processor/types/per_machine.h"
@@ -51,6 +52,7 @@ class FlowTrackerTest : public ::testing::Test {
         std::make_unique<SliceTranslationTable>(context_.storage.get());
     context_.machine_state =
         TraceProcessorContextPtr<MachineStateStore>::MakeRoot();
+    context_.track_tracker = std::make_unique<TrackTracker>(&context_);
     context_.slice_tracker = std::make_unique<SliceTracker>(&context_);
   }
 

@@ -26,6 +26,7 @@
 #include "src/trace_processor/importers/common/slice_tracker.h"
 #include "src/trace_processor/importers/common/slice_translation_table.h"
 #include "src/trace_processor/importers/common/stats_tracker.h"
+#include "src/trace_processor/importers/common/track_tracker.h"
 #include "src/trace_processor/storage/stats.h"
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/tables/slice_tables_py.h"
@@ -125,12 +126,43 @@ SliceTracker::StartedSlice SliceTracker::StartSlice(
     StringId category,
     StringId raw_name,
     bool want_args,
+    std::optional<OverlapInfo>* overlap_out,
+    bool scoped) {
+  // Claim first: a write another trace owns is dropped before it is logged
+  // or reported through |overlap_out|.
+  std::optional<ClaimEpoch> epoch =
+      context_->track_tracker->ClaimTrack(track_id, timestamp);
+  if (!epoch)
+    return {};
+  if (scoped && duration < 0) {
+    // Still a handover if the claim moved: cut and clear at this timestamp,
+    // without creating a stack.
+    if (TrackInfo* existing = FindTrackInfo(track_id);
+        existing && existing->epoch != *epoch) {
+      ResetTrackInfoForNewOwner(timestamp, *epoch, *existing);
+    }
+    RecordSliceNegativeDuration(timestamp);
+    return {};
+  }
+  // Resolve the track once and thread it through; nothing below rehashes.
+  TrackInfo& track_info =
+      GetOrCreateTrackInfoForOwner(timestamp, track_id, *epoch);
+  return InsertSlice(track_info, timestamp, duration, track_id, category,
+                     raw_name, want_args, overlap_out);
+}
+
+SliceTracker::StartedSlice SliceTracker::InsertSlice(
+    TrackInfo& track_info,
+    int64_t timestamp,
+    int64_t duration,
+    TrackId track_id,
+    StringId category,
+    StringId raw_name,
+    bool want_args,
     std::optional<OverlapInfo>* overlap_out) {
   const StringId name =
       context_->slice_translation_table->TranslateName(raw_name);
 
-  // Resolve the track once and thread it through; nothing below rehashes.
-  TrackInfo& track_info = GetOrCreateTrackInfo(track_id);
   if (!PrepareStartSlice(track_info, timestamp, duration, overlap_out))
     return {};
 
@@ -163,15 +195,28 @@ SliceTracker::EndedSlice SliceTracker::CompleteSliceBegin(int64_t timestamp,
                                                           StringId category,
                                                           StringId raw_name,
                                                           bool want_args) {
+  EndedSlice result;
+  // Ends claim too: an End is the first write after a handover as often as a
+  // Begin.
+  std::optional<ClaimEpoch> epoch =
+      context_->track_tracker->ClaimTrack(track_id, timestamp);
+  if (!epoch)
+    return result;
+
   const StringId name =
       context_->slice_translation_table->TranslateName(raw_name);
 
-  EndedSlice result;
   auto* it = FindTrackInfo(track_id);
   if (!it)
     return result;
 
   TrackInfo& track_info = *it;
+  if (track_info.epoch != *epoch) {
+    // A new owner: cut and clear the old owner's stack. This End closes
+    // nothing: every slice it could match belongs to the old owner.
+    ResetTrackInfoForNewOwner(timestamp, *epoch, track_info);
+    return result;
+  }
   auto& stack = track_info.slice_stack;
   if (!MaybeCloseStack(track_info, timestamp, kPendingDuration,
                        /*overlap_out=*/nullptr)) {
@@ -207,8 +252,13 @@ std::optional<uint32_t> SliceTracker::AddArgsImpl(TrackId track_id,
                                                   StringId name,
                                                   bool want_args,
                                                   ArgsInserter** inserter) {
+  // Non-claiming: only the current owner's open slices get args.
+  std::optional<ClaimEpoch> epoch =
+      context_->track_tracker->GetOwnedTrackEpoch(track_id);
+  if (!epoch)
+    return std::nullopt;
   auto* it = FindTrackInfo(track_id);
-  if (!it)
+  if (!it || it->epoch != *epoch)
     return std::nullopt;
 
   auto& stack = it->slice_stack;
@@ -342,8 +392,13 @@ void SliceTracker::SetOnSliceBeginCallback(OnSliceBeginCallback callback) {
 
 std::optional<SliceId> SliceTracker::GetTopmostSliceOnTrack(
     TrackId track_id) const {
+  // Non-claiming: another trace's (or an older claim's) slice is not visible.
+  std::optional<ClaimEpoch> epoch =
+      context_->track_tracker->GetOwnedTrackEpoch(track_id);
+  if (!epoch)
+    return std::nullopt;
   const auto* iter = state_->stacks.Find(track_id);
-  if (!iter)
+  if (!iter || iter->epoch != *epoch)
     return std::nullopt;
   const auto& stack = iter->slice_stack;
   if (stack.empty())
@@ -475,6 +530,60 @@ bool SliceTracker::MaybeCloseStack(TrackInfo& track_info,
     }
   }
   return true;
+}
+
+SliceTracker::TrackInfo* SliceTracker::ClaimLegacyUnnestableTrack(
+    TrackId track_id,
+    int64_t timestamp) {
+  // 1. Claim.
+  std::optional<ClaimEpoch> epoch =
+      context_->track_tracker->ClaimTrack(track_id, timestamp);
+  if (!epoch)
+    return nullptr;
+  // 2. A track is unnestable for its whole claim: checked before a handover
+  // resets the flag (with one trace, both epochs are 0).
+#if PERFETTO_DCHECK_IS_ON()
+  auto* it = state_->stacks.Find(track_id);
+  PERFETTO_DCHECK(!it || it->epoch != *epoch || it->is_legacy_unnestable);
+#endif
+  // 3. Cut and clear on a handover. 4. Mark the track unnestable.
+  TrackInfo& track_info =
+      GetOrCreateTrackInfoForOwner(timestamp, track_id, *epoch);
+  track_info.is_legacy_unnestable = true;
+  return &track_info;
+}
+
+void SliceTracker::ResetTrackInfoForNewOwner(int64_t timestamp,
+                                             ClaimEpoch epoch,
+                                             TrackInfo& track_info) {
+  auto* slices = context_->storage->mutable_slice_table();
+  while (!track_info.slice_stack.empty()) {
+    auto ref = track_info.slice_stack.back().row.ToRowReference(slices);
+    if (ref.dur() != kPendingDuration && ref.ts() + ref.dur() > timestamp) {
+      // Still running at the handover: its tail is in the new owner's window.
+      ref.set_dur(kPendingDuration);
+      ref.set_thread_dur(std::nullopt);
+      ref.set_thread_instruction_delta(std::nullopt);
+    }
+    // Commits or defers the old owner's pending args (through the inserter
+    // its trace created; that context outlives parsing). The slice is on no
+    // stack afterwards.
+    StackPop(track_info);
+  }
+  track_info.epoch = epoch;
+  track_info.is_legacy_unnestable = false;
+  track_info.legacy_unnestable_begin_count = 0;
+  track_info.legacy_unnestable_last_begin_ts = 0;
+}
+
+SliceTracker::TrackInfo& SliceTracker::GetOrCreateTrackInfoForOwner(
+    int64_t timestamp,
+    TrackId track_id,
+    ClaimEpoch epoch) {
+  TrackInfo& track_info = state_->stacks[track_id];
+  if (PERFETTO_UNLIKELY(track_info.epoch != epoch))
+    ResetTrackInfoForNewOwner(timestamp, epoch, track_info);
+  return track_info;
 }
 
 void SliceTracker::StackPop(TrackInfo& track_info) {
