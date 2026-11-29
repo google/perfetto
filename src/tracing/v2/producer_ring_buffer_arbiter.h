@@ -159,8 +159,10 @@ class ProducerRingBufferArbiter {
     // The endpoint has not received an attach reply yet.
     // - Writers can already publish.
     // - The service can still reject the ring buffer.
-    // - A writer does not wait for space in a full ring buffer. It drops the
-    //   packet instead, also under kStall.
+    // - While read_pos is zero, a writer drops packets when the ring buffer is
+    //   full, also under kStall. Once read_pos is nonzero, the service has
+    //   already accepted and drained the ring buffer, so writers can wait for
+    //   space.
     kPending,
 
     // The service accepted the ring buffer. Its reader drains it.
@@ -226,8 +228,13 @@ class ProducerRingBufferArbiter {
   // after Disconnect(), because the reply can arrive after it.
   void OnReaderAttachReply(bool reader_attached);
 
-  // True in kAttached only. If false, nothing frees space in a full ring
-  // buffer. Writers call it on their own thread.
+  // True when writers can rely on a service reader to free space.
+  // - True in kAttached.
+  // - In kPending, true once read_pos is nonzero. Only the service reader
+  //   advances read_pos from zero, so a nonzero value proves it accepted the
+  //   ring buffer even before the attach reply is processed.
+  // - False in kDetached, even if read_pos is nonzero.
+  // Writers call it on their own thread.
   bool IsReaderAttached() const;
 
   // Enters kDetached after rejection or disconnect, on the endpoint thread.

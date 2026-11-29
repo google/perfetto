@@ -221,6 +221,14 @@ class SharedRingBuffer {
   //   position only makes the next request come sooner.
   uint32_t LoadWritePosRelaxed() const;
 
+  // Returns the next logical position the reader will consume.
+  // - Only the reader advances read_pos, starting from zero on a fresh ring
+  //   buffer. The producer checks for a nonzero value while attach is pending
+  //   to detect that a reader is already draining.
+  // - An older value only delays observing reader progress. Space reservation
+  //   and chunk access use separate checks.
+  uint32_t LoadReadPosRelaxed() const;
+
   struct RwPositions {
     uint32_t write_pos = 0;
     uint32_t read_pos = 0;

@@ -266,6 +266,10 @@ uint32_t SharedRingBuffer::LoadWritePosRelaxed() const {
   return WritePosOf(header()->rw_positions.load(std::memory_order_relaxed));
 }
 
+uint32_t SharedRingBuffer::LoadReadPosRelaxed() const {
+  return ReadPosOf(header()->rw_positions.load(std::memory_order_relaxed));
+}
+
 // --- Backpressure. ---
 
 SharedRingBuffer::WriterWaitResult SharedRingBuffer::WaitForReadPosChange(

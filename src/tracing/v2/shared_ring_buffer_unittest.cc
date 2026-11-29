@@ -346,6 +346,27 @@ TEST(SharedRingBufferTest, CapacityAcrossPositionRollover) {
   EXPECT_EQ(reservation.read_pos_for_wait, kSeedPos + 1);
 }
 
+TEST(SharedRingBufferTest, LoadReadPosRelaxed) {
+  test::SharedRingBufferForTesting ring(4, kChunkSize);
+  EXPECT_EQ(ring->LoadReadPosRelaxed(), 0u);
+
+  // Advancing write_pos leaves read_pos at zero.
+  ASSERT_EQ(ring->TryReserveWritePos().result, ReserveResult::kReserved);
+  ASSERT_EQ(ring->TryReserveWritePos().result, ReserveResult::kReserved);
+  EXPECT_EQ(ring->LoadWritePosRelaxed(), 2u);
+  EXPECT_EQ(ring->LoadReadPosRelaxed(), 0u);
+
+  ring->PublishReadPos(1);
+  EXPECT_EQ(ring->LoadReadPosRelaxed(), 1u);
+  EXPECT_EQ(ring->LoadWritePosRelaxed(), 2u);
+
+  // Rollover back to zero is observed unchanged.
+  Internals::SetPositions(ring.get(), UINT32_MAX);
+  EXPECT_EQ(ring->LoadReadPosRelaxed(), UINT32_MAX);
+  ring->PublishReadPos(0);
+  EXPECT_EQ(ring->LoadReadPosRelaxed(), 0u);
+}
+
 // ---------------------------------------------------------------------------
 // The two read/write-position compare-and-swap conflicts, forced
 // deterministically.

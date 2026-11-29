@@ -183,7 +183,18 @@ void ProducerRingBufferArbiter::OnReaderAttachReply(bool reader_attached) {
 }
 
 bool ProducerRingBufferArbiter::IsReaderAttached() const {
-  return reader_state_.load() == ReaderState::kAttached;
+  switch (reader_state_.load()) {
+    case ReaderState::kPending:
+      // The attach reply can stay unread while the endpoint thread runs
+      // startup work. Only the service reader moves read_pos from zero, so a
+      // nonzero value proves it attached and is already draining.
+      return ring_buffer_.LoadReadPosRelaxed() != 0;
+    case ReaderState::kAttached:
+      return true;
+    case ReaderState::kDetached:
+      return false;
+  }
+  PERFETTO_FATAL("tracing v2: unexpected reader state");
 }
 
 void ProducerRingBufferArbiter::Disconnect() {

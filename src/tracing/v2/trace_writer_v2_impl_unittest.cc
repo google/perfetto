@@ -418,6 +418,47 @@ TEST_F(TraceWriterV2ImplTest, WriterDoesNotWaitBeforeReaderAttached) {
   EXPECT_EQ(NumStalls(), 0u);
 }
 
+// While attach is still pending, once the service has drained at least one
+// position (read_pos != 0), a kStall writer waits for space on a full ring
+// buffer instead of dropping packets.
+TEST_F(TraceWriterV2ImplTest, PendingAttachStallsOnceReaderDrains) {
+  CreateRingBufferArbiter(/*num_chunks=*/4);
+  // The service accepted the ring buffer and drains requests, but the attach
+  // reply has not arrived on the producer yet.
+  service_reader_attached_ = true;
+
+  auto writer = CreateWriter(BufferExhaustedPolicy::kStall);
+  EXPECT_FALSE(arbiter_->IsReaderAttached());
+
+  // With 4 chunks, the drain threshold is 1. This publication drains inline on
+  // the endpoint thread and advances read_pos from zero while the arbiter is
+  // still in kPending.
+  WritePacket(writer.get(), "initial");
+  EXPECT_EQ(reader_ring_buffer_->LoadReadPosRelaxed(), 1u);
+  EXPECT_TRUE(arbiter_->IsReaderAttached());
+
+  // Fill the ring buffer without draining it. The next packet must stall and
+  // drain rather than drop, and a following packet must arrive too.
+  FillRingBuffer();
+  const std::string payload(200, 'p');
+  WritePacket(writer.get(), payload);
+  WritePacket(writer.get(), "after stall");
+
+  EXPECT_EQ(writer->drop_count(), 0u);
+  EXPECT_EQ(NumStalls(), 1u);
+  writer.reset();
+  task_runner_.RunUntilIdle();
+
+  const auto packets = ReadPackets();
+  const std::string filler_payload(200, 'f');
+  EXPECT_THAT(StringsOf(packets),
+              UnorderedElementsAre("initial", filler_payload, filler_payload,
+                                   filler_payload, filler_payload, payload,
+                                   "after stall"));
+  for (const ReadPacket& read : packets)
+    EXPECT_EQ(read.previous_dropped, 0u);
+}
+
 TEST_F(TraceWriterV2ImplTest, StalledWriterDrainsOnEndpointThread) {
   CreateRingBufferArbiterWithReader(/*num_chunks=*/4);
   FillRingBufferOnOtherThread();

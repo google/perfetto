@@ -236,6 +236,54 @@ TEST_F(ProducerRingBufferArbiterTest, RejectedAttachGivesNullTraceWriters) {
   WritePacket(pending_writer.get(), "kept mapping");
 }
 
+// While attach is pending, read_pos stays zero even as writers reserve
+// positions, so IsReaderAttached() stays false. Once the service drains and
+// moves read_pos from zero, IsReaderAttached() returns true, and the later
+// attach reply still moves the arbiter to kAttached.
+TEST_F(ProducerRingBufferArbiterTest, PendingAttachUsesReadPosProgress) {
+  CreateRingBufferArbiter(/*num_chunks=*/4);
+  auto writer = CreateWriter();
+  WritePacket(writer.get(), "before drain");
+  EXPECT_EQ(reader_state(), ReaderState::kPending);
+  EXPECT_EQ(arbiter_->ring_buffer()->LoadWritePosRelaxed(), 1u);
+  EXPECT_EQ(arbiter_->ring_buffer()->LoadReadPosRelaxed(), 0u);
+  EXPECT_FALSE(arbiter_->IsReaderAttached());
+
+  // The service mapped and drained the ring buffer before the producer
+  // processed the attach reply.
+  Drain();
+  EXPECT_EQ(reader_state(), ReaderState::kPending);
+  EXPECT_EQ(arbiter_->ring_buffer()->LoadReadPosRelaxed(), 1u);
+  EXPECT_TRUE(arbiter_->IsReaderAttached());
+
+  // The attach reply still transitions kPending to kAttached.
+  AttachReader();
+  EXPECT_EQ(reader_state(), ReaderState::kAttached);
+  EXPECT_TRUE(arbiter_->IsReaderAttached());
+}
+
+// Once disconnected, IsReaderAttached() stays false even if the reader had
+// already moved read_pos from zero while attach was pending.
+TEST_F(ProducerRingBufferArbiterTest, DisconnectOverridesNonzeroReadPos) {
+  CreateRingBufferArbiter(/*num_chunks=*/4);
+  auto writer = CreateWriter();
+  WritePacket(writer.get(), "drained before disconnect");
+  Drain();
+  ASSERT_EQ(reader_state(), ReaderState::kPending);
+  ASSERT_NE(arbiter_->ring_buffer()->LoadReadPosRelaxed(), 0u);
+  ASSERT_TRUE(arbiter_->IsReaderAttached());
+
+  arbiter_->Disconnect();
+  EXPECT_EQ(reader_state(), ReaderState::kDetached);
+  EXPECT_NE(arbiter_->ring_buffer()->LoadReadPosRelaxed(), 0u);
+  EXPECT_FALSE(arbiter_->IsReaderAttached());
+
+  // A late attach reply after disconnect does not reattach.
+  AttachReader();
+  EXPECT_EQ(reader_state(), ReaderState::kDetached);
+  EXPECT_FALSE(arbiter_->IsReaderAttached());
+}
+
 // --- Writers ---
 
 TEST_F(ProducerRingBufferArbiterTest, NullTraceWriterAfterDisconnect) {
