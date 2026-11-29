@@ -176,24 +176,6 @@ class SharedRingBuffer {
   // BufferID is visible only when the published fragment count is nonzero.
   uint32_t LoadChunkStateWordAcquire(ChunkIndex chunk_idx) const;
 
-  // Returns the next logical position a writer can reserve.
-  // - This bounds the reservations the reader can consume.
-  // - It does not say which chunks have published fragments.
-  //   The reader checks each chunk's state word for that.
-  // - An older position can shorten a drain pass. A later pass can consume
-  //   the remaining reservations.
-  uint32_t LoadWritePosRelaxed() const;
-
-  // Returns write_pos - read_pos from one relaxed load of both positions.
-  // - Includes chunks that writers have not published yet.
-  // - Includes positions reserved but left unclaimed when a chunk claim failed.
-  //   They still count until the reader advances past them.
-  //
-  // Concurrent updates can make this snapshot out of date, but that only
-  // affects when a drain is requested. Space reservation and chunk access use
-  // separate checks.
-  uint32_t LoadNumOutstandingPositionsRelaxed() const;
-
   // BeingWritten(N) -> RewriteRequested(N), with all other fields unchanged.
   // |*expected| must be the word the reader used to copy the fragments.
   //
@@ -227,6 +209,32 @@ class SharedRingBuffer {
   // error because only this reader can change an acknowledged chunk.
   bool TryReleaseRewriteAcknowledgedChunkAsFree(uint32_t chunk_pos,
                                                 uint32_t* observed);
+
+  // Position snapshots, used by both sides.
+
+  // Returns the next logical position a writer can reserve.
+  // - The reader uses it to bound the reservations a drain pass can consume.
+  //   It does not say which chunks have published fragments. The reader checks
+  //   each chunk's state word for that. An older position only shortens the
+  //   pass, and a later pass can consume the rest.
+  // - The producer also records it before a drain request. There an older
+  //   position only makes the next request come sooner.
+  uint32_t LoadWritePosRelaxed() const;
+
+  struct RwPositions {
+    uint32_t write_pos = 0;
+    uint32_t read_pos = 0;
+  };
+
+  // Returns both positions from one relaxed load of rw_positions.
+  // - write_pos - read_pos counts all outstanding reservations, including
+  //   chunks not published yet and unclaimed positions from failed claims.
+  // - Concurrent updates can make this snapshot out of date, but that only
+  //   affects when a drain is requested. Space reservation and chunk access
+  //   use separate checks.
+  //
+  // Inline, because MaybeRequestDrain() calls it after every publication.
+  PERFETTO_ALWAYS_INLINE RwPositions LoadRwPositionsRelaxed() const;
 
   // Backpressure: the writer's path when the ring buffer is full.
   //
@@ -362,6 +370,13 @@ inline bool SharedRingBuffer::TryReacquireChunkForWriting(ChunkIndex chunk_idx,
   std::atomic<uint32_t>* state_word = chunk_state_word_at(chunk_idx);
   return state_word->compare_exchange_strong(
       expected, ReplaceChunkState(observed, ChunkState::kBeingWritten));
+}
+
+inline SharedRingBuffer::RwPositions SharedRingBuffer::LoadRwPositionsRelaxed()
+    const {
+  const uint64_t rw_positions =
+      header()->rw_positions.load(std::memory_order_relaxed);
+  return RwPositions{WritePosOf(rw_positions), ReadPosOf(rw_positions)};
 }
 
 }  // namespace perfetto::tracing_v2

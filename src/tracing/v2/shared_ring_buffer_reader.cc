@@ -106,7 +106,11 @@ SharedRingBufferReader::DrainResult SharedRingBufferReader::Drain(
     // One publication and at most one wake cover the whole pass. Until this
     // point writers can only under-estimate free capacity.
     //
-    // TODO(sashwinbalaji): benchmark useful publication batch sizes.
+    // TODO(sashwinbalaji): If writers still stall in the field because of
+    // long passes (b/587941086), also publish read_pos during the pass. Then
+    // writers see the freed space sooner, and waiting writers wake up
+    // earlier. Each publication costs a CAS and maybe a FutexWake(), so
+    // benchmark the batch size first.
     ring_->PublishReadPos(read_pos_);
   }
   return result;
