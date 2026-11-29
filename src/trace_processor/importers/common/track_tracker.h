@@ -103,10 +103,11 @@ class TrackTracker {
   class ScopedActiveSource {
    public:
     ScopedActiveSource(TrackTracker* track_tracker, PacketSource source)
-        : track_tracker_(track_tracker) {
+        : track_tracker_(track_tracker),
+          previous_(track_tracker->active_source()) {
       track_tracker_->SetActiveSource(source);
     }
-    ~ScopedActiveSource() { track_tracker_->ResetActiveSource(); }
+    ~ScopedActiveSource() { track_tracker_->SetActiveSource(previous_); }
 
     ScopedActiveSource(const ScopedActiveSource&) = delete;
     ScopedActiveSource& operator=(const ScopedActiveSource&) = delete;
@@ -115,9 +116,67 @@ class TrackTracker {
 
    private:
     TrackTracker* const track_tracker_;
+    const PacketSource previous_;
+  };
+
+  // Owner of a claim that nobody holds.
+  static constexpr TraceId kInvalidTraceId =
+      TraceId(std::numeric_limits<uint32_t>::max());
+
+  // What a claim is keyed on. Only slice tracks are claimed today (by
+  // SliceTracker); TrackCompressor lane sets, counter tracks and thread
+  // counters are not.
+  struct ClaimKey {
+    enum Kind : uint8_t { kTrack };
+    Kind kind;
+    uint64_t id;
+    bool operator==(const ClaimKey& other) const {
+      return kind == other.kind && id == other.id;
+    }
+  };
+  struct ClaimKeyHash {
+    size_t operator()(const ClaimKey& key) const {
+      return static_cast<size_t>(
+          base::MurmurHashCombine(static_cast<uint32_t>(key.kind), key.id));
+    }
+  };
+  // One owner per key: the trace that last took it, the epoch of that taking
+  // (1, 2, 3...) and the end of the owner's window (its last tokenized ts for
+  // the source it claimed from).
+  struct Claim {
+    TraceId owner = kInvalidTraceId;
+    ClaimEpoch epoch = 0;
+    int64_t window_end_ts = kNoWindow;
   };
 
   explicit TrackTracker(TraceProcessorContext*);
+
+  // Claiming check, for SliceTracker's Begin, Scoped, End and
+  // BeginLegacyUnnestable. Returns the claim's epoch if this trace owns the
+  // track at |ts| (taking the claim if it is free or the previous owner's
+  // window has ended), nullopt if the write must be dropped. 0 for a single
+  // trace on the machine.
+  std::optional<ClaimEpoch> ClaimTrack(TrackId track_id, int64_t ts) {
+    if (PERFETTO_LIKELY(!multi_trace()))
+      return 0;  // single-trace fast path, before any lookup
+    return ClaimAt(KeyForTrack(track_id), ts);
+  }
+
+  // Non-claiming check, for SliceTracker::AddArgs and GetTopmostSliceOnTrack:
+  // the epoch of this trace's claim on the track, or nullopt if there is no
+  // claim or another trace holds it. Never creates a claim.
+  std::optional<ClaimEpoch> GetOwnedTrackEpoch(TrackId track_id) const {
+    if (PERFETTO_LIKELY(!multi_trace()))
+      return 0;
+    const Claim* claim = state_->claims.Find(KeyForTrack(track_id));
+    if (claim && claim->owner == context_->trace_id())
+      return claim->epoch;
+    return std::nullopt;  // no claim, or another trace's: drop
+  }
+
+  const Claim* FindClaimForTesting(TrackId track_id) const {
+    return state_->claims.Find(KeyForTrack(track_id));
+  }
 
   // Called by the tokenizer for every event it pushes to the sorter, with the
   // pushed timestamp (never a placeholder). Negative timestamps are ignored:
@@ -136,12 +195,19 @@ class TrackTracker {
   // The source of the event being parsed: set by the sorter sink around each
   // dispatched event, kUnknown outside dispatch.
   void SetActiveSource(PacketSource source) { active_source_ = source; }
-  void ResetActiveSource() { active_source_ = PacketSource::kUnknown; }
   PacketSource active_source() const { return active_source_; }
 
   // [min first_ts, max last_ts] over all sources, or nullopt if nothing was
   // tokenized.
   std::optional<std::pair<int64_t, int64_t>> TokenizedSpan() const;
+
+  // True when more than one trace on this machine tokenized events. Decided
+  // once per machine at the tokenize->parse boundary, after every trace on it
+  // was tokenized and before any event is extracted (see
+  // TraceProcessorStorageImpl::OnPushDataToSorter). False until then, and
+  // without a fork tree (unit tests, benchmarks).
+  bool multi_trace() const { return multi_trace_; }
+  void SetMultiTrace(bool multi_trace) { multi_trace_ = multi_trace; }
 
   // Given a blueprint (i.e. the schema of a track), and the dimensions checks
   // whether the track has been seen before and if so, returns the id of the
@@ -347,12 +413,32 @@ class TrackTracker {
     base::ignore_result(dimensions_schema);
   }
 
+  static ClaimKey KeyForTrack(TrackId track_id) {
+    return ClaimKey{ClaimKey::kTrack, track_id.value};
+  }
+
+  // Takes or checks this trace's claim on |key| for a write at |ts| from the
+  // active source (a free or expired claim goes to the writer). Multi-trace
+  // only: ClaimTrack has already taken the single-trace fast path.
+  std::optional<ClaimEpoch> ClaimAt(ClaimKey key, int64_t ts);
+
+  // This trace's last tokenized timestamp for |source|: the end of the window
+  // a claim taken from |source| gets. kNoWindow for kUnknown (no source set:
+  // outside sorter dispatch) or if nothing was tokenized for |source|.
+  int64_t LastTs(PacketSource source) const {
+    if (source == PacketSource::kUnknown)
+      return kNoWindow;
+    return source_ts_[static_cast<size_t>(source)].last_ts;
+  }
+
   // The machine-wide part of TrackTracker: one per machine, shared by every
   // trace's TrackTracker on it.
   struct State {
     // Interned tracks, keyed by blueprint + dimensions hash. Per machine, so
     // two traces on one machine intern one track for the same dimensions.
     base::FlatHashMap<uint64_t, TrackId, base::AlreadyHashed<uint64_t>> tracks;
+    // One owner per claimed key.
+    base::FlatHashMap<ClaimKey, Claim, ClaimKeyHash> claims;
   };
   PerMachine<State> state_;
 
@@ -362,6 +448,9 @@ class TrackTracker {
   // Per (trace, machine): the two facts claims need about this trace.
   std::array<SourceTs, static_cast<size_t>(PacketSource::kCount)> source_ts_;
   PacketSource active_source_ = PacketSource::kUnknown;
+
+  // See multi_trace().
+  bool multi_trace_ = false;
 };
 
 }  // namespace perfetto::trace_processor

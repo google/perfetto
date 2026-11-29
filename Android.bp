@@ -18628,6 +18628,7 @@ filegroup {
         "src/trace_processor/importers/common/state_tracker_unittest.cc",
         "src/trace_processor/importers/common/thread_state_tracker_unittest.cc",
         "src/trace_processor/importers/common/track_compressor_unittest.cc",
+        "src/trace_processor/importers/common/track_tracker_unittest.cc",
     ],
 }
 

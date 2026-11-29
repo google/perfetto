@@ -221,6 +221,7 @@ source_set("unittests") {
     "state_tracker_unittest.cc",
     "thread_state_tracker_unittest.cc",
     "track_compressor_unittest.cc",
+    "track_tracker_unittest.cc",
   ]
   testonly = true
   deps = [

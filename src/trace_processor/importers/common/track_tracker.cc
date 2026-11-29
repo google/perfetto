@@ -52,6 +52,36 @@ std::optional<std::pair<int64_t, int64_t>> TrackTracker::TokenizedSpan() const {
   return std::make_pair(first, last);
 }
 
+std::optional<ClaimEpoch> TrackTracker::ClaimAt(ClaimKey key, int64_t ts) {
+  const TraceId trace = context_->trace_id();
+  // This trace's last tokenized timestamp for the active source. A write after
+  // it is dropped: the trace has stopped recording that source. kNoWindow
+  // fails closed: no source is set (a missed sink, a write outside sorter
+  // dispatch and end-of-trace hooks, or a non-proto member), or nothing was
+  // tokenized for the source (a missed or mismatched tokenizer, or a packet
+  // without a timestamp).
+  const int64_t trace_end = LastTs(active_source_);
+  if (trace_end == kNoWindow || ts > trace_end) {
+    return std::nullopt;
+  }
+  Claim& claim = state_->claims[key];
+  // 1. Current owner's window is still active:
+  if (claim.epoch != 0 && ts <= claim.window_end_ts) {
+    if (claim.owner == trace) {
+      // Same owner writing from another source with a later end: extend.
+      claim.window_end_ts = std::max(claim.window_end_ts, trace_end);
+      return claim.epoch;
+    }
+    return std::nullopt;
+  }
+  // 2. Unclaimed, or the previous window has ended (ts > claim.window_end_ts):
+  // always a new epoch, even for the same owner (A -> gap -> A never stitches).
+  ++claim.epoch;
+  claim.owner = trace;
+  claim.window_end_ts = trace_end;
+  return claim.epoch;
+}
+
 TrackTracker::AdditionalDimensions TrackTracker::MakeAdditionalDimensions(
     std::vector<ArgsTracker::CompactArg> args) {
   std::sort(args.begin(), args.end(), [](const auto& a, const auto& b) {

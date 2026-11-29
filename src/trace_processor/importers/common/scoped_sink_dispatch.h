@@ -28,20 +28,26 @@
 namespace perfetto::trace_processor {
 
 // Run by every proto-pipeline sorter sink around the parsing of one sorted
-// event. Sets the event's packet source on this (trace, machine)'s
-// TrackTracker (for claims).
+// event. Only on a machine with several traces (decided before extraction,
+// see TrackTracker::multi_trace()): sets the event's packet source on this
+// (trace, machine)'s TrackTracker (for claims). With one trace on the machine
+// it does nothing: claims are never checked.
 class ScopedSinkDispatch {
  public:
   PERFETTO_ALWAYS_INLINE ScopedSinkDispatch(TraceProcessorContext* ctx,
                                             PacketSource source,
-                                            int64_t ts)
-      : track_tracker_(ctx->track_tracker.get()) {
-    PERFETTO_DCHECK(track_tracker_);
+                                            int64_t ts) {
     base::ignore_result(ts);
-    track_tracker_->SetActiveSource(source);
+    TrackTracker* track_tracker = ctx->track_tracker.get();
+    if (PERFETTO_LIKELY(!track_tracker->multi_trace()))
+      return;
+    track_tracker_ = track_tracker;
+    previous_ = track_tracker->active_source();
+    track_tracker->SetActiveSource(source);
   }
   PERFETTO_ALWAYS_INLINE ~ScopedSinkDispatch() {
-    track_tracker_->ResetActiveSource();
+    if (PERFETTO_UNLIKELY(track_tracker_))
+      track_tracker_->SetActiveSource(previous_);
   }
 
   ScopedSinkDispatch(const ScopedSinkDispatch&) = delete;
@@ -50,7 +56,9 @@ class ScopedSinkDispatch {
   ScopedSinkDispatch& operator=(ScopedSinkDispatch&&) = delete;
 
  private:
-  TrackTracker* const track_tracker_;
+  // Null with one trace on the machine: nothing to restore.
+  TrackTracker* track_tracker_ = nullptr;
+  PacketSource previous_ = PacketSource::kUnknown;
 };
 
 }  // namespace perfetto::trace_processor
