@@ -39,6 +39,7 @@
 #include "src/trace_processor/importers/common/tracks_internal.h"
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/tables/track_tables_py.h"
+#include "src/trace_processor/types/per_machine.h"
 #include "src/trace_processor/types/trace_processor_context.h"
 #include "src/trace_processor/types/variadic.h"
 
@@ -254,7 +255,7 @@ class TrackTracker {
                    const AdditionalDimensions* additional) {
     uint64_t hash = HashWithAdditionalDimensions(
         tracks::HashFromBlueprintAndDimensions(bp, dims), additional);
-    auto [it, inserted] = tracks_.Insert(hash, {});
+    auto [it, inserted] = state_->tracks.Insert(hash, {});
     if (inserted) {
       *it = CreateTrack(bp, dims, name, args, unit, additional);
     }
@@ -286,7 +287,14 @@ class TrackTracker {
     base::ignore_result(dimensions_schema);
   }
 
-  base::FlatHashMap<uint64_t, TrackId, base::AlreadyHashed<uint64_t>> tracks_;
+  // The machine-wide part of TrackTracker: one per machine, shared by every
+  // trace's TrackTracker on it.
+  struct State {
+    // Interned tracks, keyed by blueprint + dimensions hash. Per machine, so
+    // two traces on one machine intern one track for the same dimensions.
+    base::FlatHashMap<uint64_t, TrackId, base::AlreadyHashed<uint64_t>> tracks;
+  };
+  PerMachine<State> state_;
 
   TraceProcessorContext* const context_;
   StringId description_key_id_;

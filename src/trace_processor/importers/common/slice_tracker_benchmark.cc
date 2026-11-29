@@ -27,6 +27,7 @@
 #include "src/trace_processor/importers/common/slice_translation_table.h"
 #include "src/trace_processor/importers/common/stats_tracker.h"
 #include "src/trace_processor/storage/trace_storage.h"
+#include "src/trace_processor/types/per_machine.h"
 #include "src/trace_processor/types/trace_processor_context.h"
 #include "src/trace_processor/types/variadic.h"
 
@@ -51,6 +52,8 @@ struct Fixture {
         TraceProcessorContextPtr<TraceProcessorContext::TraceState>::MakeRoot(
             TraceProcessorContext::TraceState{TraceId{0}});
     context->stats_tracker = std::make_unique<StatsTracker>(context);
+    context->machine_state =
+        TraceProcessorContextPtr<MachineStateStore>::MakeRoot();
   }
 };
 

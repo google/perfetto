@@ -60,6 +60,7 @@
 #include "src/trace_processor/importers/proto/user_tracker.h"
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/trace_reader_registry.h"
+#include "src/trace_processor/types/per_machine.h"
 #include "src/trace_processor/types/trace_manifest_state.h"
 #include "src/trace_processor/types/trace_processor_context_ptr.h"
 #include "src/trace_processor/util/clock_synchronizer.h"
@@ -87,8 +88,6 @@ void InitPerTraceAndMachineState(TraceProcessorContext* context,
       Ptr<ProcessTrackTranslationTable>::MakeRoot(context->storage.get());
   context->event_tracker = Ptr<EventTracker>::MakeRoot(context);
   context->sched_event_tracker = Ptr<SchedEventTracker>::MakeRoot(context);
-  context->args_translation_table =
-      Ptr<ArgsTranslationTable>::MakeRoot(context->storage.get());
   context->metadata_tracker = Ptr<MetadataTracker>::MakeRoot(context);
   context->stats_tracker = Ptr<StatsTracker>::MakeRoot(context);
   context->trace_diagnostics_tracker =
@@ -110,6 +109,9 @@ void InitPerMachineState(TraceProcessorContext* context, int64_t machine_id) {
   context->cpu_tracker = Ptr<CpuTracker>::MakeRoot(context);
   context->gpu_tracker = Ptr<GpuTracker>::MakeRoot(context);
   context->user_tracker = Ptr<UserTracker>::MakeRoot(context);
+  context->machine_state = Ptr<MachineStateStore>::MakeRoot();
+  context->args_translation_table =
+      Ptr<ArgsTranslationTable>::MakeRoot(context->storage.get());
 }
 
 void CopyPerMachineState(const TraceProcessorContext* source,
@@ -121,6 +123,8 @@ void CopyPerMachineState(const TraceProcessorContext* source,
   dest->cpu_tracker = source->cpu_tracker.Fork();
   dest->gpu_tracker = source->gpu_tracker.Fork();
   dest->user_tracker = source->user_tracker.Fork();
+  dest->machine_state = source->machine_state.Fork();
+  dest->args_translation_table = source->args_translation_table.Fork();
 }
 
 void InitPerTraceState(TraceProcessorContext* context, TraceId trace_id) {

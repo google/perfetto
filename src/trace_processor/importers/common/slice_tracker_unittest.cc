@@ -29,9 +29,11 @@
 #include "src/trace_processor/importers/common/slice_tracker.h"
 #include "src/trace_processor/importers/common/slice_translation_table.h"
 #include "src/trace_processor/importers/common/stats_tracker.h"
+#include "src/trace_processor/importers/common/track_tracker.h"
 #include "src/trace_processor/storage/stats.h"
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/tables/slice_tables_py.h"
+#include "src/trace_processor/types/per_machine.h"
 #include "src/trace_processor/types/trace_processor_context.h"
 #include "src/trace_processor/types/variadic.h"
 #include "test/gtest_and_gmock.h"
@@ -83,11 +85,81 @@ class SliceTrackerTest : public ::testing::Test {
     context_.stats_tracker = std::make_unique<StatsTracker>(&context_);
     context_.import_logs_tracker = std::make_unique<ImportLogsTracker>(
         &context_, tables::TraceFileTable::Id{0});
+    context_.machine_state =
+        TraceProcessorContextPtr<MachineStateStore>::MakeRoot();
   }
 
  protected:
   TraceProcessorContext context_;
 };
+
+// Gives |dst| the same global and per-machine state as |src|, as
+// ForkContextForTrace does for a second trace on the same machine.
+void ShareMachineWith(TraceProcessorContext* src,
+                      TraceProcessorContext* dst,
+                      uint32_t trace_id) {
+  dst->storage = src->storage.Fork();
+  dst->args_tracker = src->args_tracker.Fork();
+  dst->global_stats_tracker = src->global_stats_tracker.Fork();
+  dst->machine_tracker = src->machine_tracker.Fork();
+  dst->machine_state = src->machine_state.Fork();
+  dst->args_translation_table = src->args_translation_table.Fork();
+  dst->slice_translation_table =
+      std::make_unique<SliceTranslationTable>(dst->storage.get());
+  dst->trace_state =
+      TraceProcessorContextPtr<TraceProcessorContext::TraceState>::MakeRoot(
+          TraceProcessorContext::TraceState{TraceId{trace_id}});
+  dst->stats_tracker = std::make_unique<StatsTracker>(dst);
+  dst->import_logs_tracker = std::make_unique<ImportLogsTracker>(
+      dst, tables::TraceFileTable::Id{trace_id});
+}
+
+// The per-machine State is owned by the machine's first context; destroying
+// that context before another one on the same machine must be safe (no
+// tracker destructor touches the State).
+TEST(SliceTrackerLifetimeTest, OwnerContextDestroyedFirst) {
+  // Global state outlives every forked context, as with the root context.
+  auto storage = std::make_unique<TraceStorage>();
+  auto args = std::make_unique<ArgsTracker>(storage.get());
+  auto global_stats = std::make_unique<GlobalStatsTracker>(storage.get());
+
+  auto owner = std::make_unique<TraceProcessorContext>();
+  owner->storage = TraceProcessorContextPtr<TraceStorage>(storage.get());
+  owner->args_tracker = TraceProcessorContextPtr<ArgsTracker>(args.get());
+  owner->global_stats_tracker =
+      TraceProcessorContextPtr<GlobalStatsTracker>(global_stats.get());
+  owner->machine_tracker =
+      std::make_unique<MachineTracker>(owner.get(), kDefaultMachineId);
+  owner->args_translation_table =
+      std::make_unique<ArgsTranslationTable>(storage.get());
+  owner->slice_translation_table =
+      std::make_unique<SliceTranslationTable>(storage.get());
+  owner->machine_state =
+      TraceProcessorContextPtr<MachineStateStore>::MakeRoot();
+  owner->trace_state =
+      TraceProcessorContextPtr<TraceProcessorContext::TraceState>::MakeRoot(
+          TraceProcessorContext::TraceState{TraceId{0}});
+  owner->stats_tracker = std::make_unique<StatsTracker>(owner.get());
+  owner->import_logs_tracker = std::make_unique<ImportLogsTracker>(
+      owner.get(), tables::TraceFileTable::Id{0});
+  owner->track_tracker = std::make_unique<TrackTracker>(owner.get());
+  owner->slice_tracker = std::make_unique<SliceTracker>(owner.get());
+
+  auto other = std::make_unique<TraceProcessorContext>();
+  ShareMachineWith(owner.get(), other.get(), 1);
+  other->track_tracker = std::make_unique<TrackTracker>(other.get());
+  other->slice_tracker = std::make_unique<SliceTracker>(other.get());
+
+  constexpr TrackId track{22u};
+  StringId key = storage->InternString("key");
+  other->slice_tracker->Begin(10, track, kNullStringId, kNullStringId,
+                              [&](ArgsInserter& inserter) {
+                                inserter.AddArg(key, Variadic::Integer(1));
+                              });
+  owner.reset();
+  other.reset();  // Must not touch the State freed with |owner|.
+  EXPECT_EQ(storage->slice_table().row_count(), 1u);
+}
 
 TEST_F(SliceTrackerTest, OneSliceDetailed) {
   SliceTracker tracker(&context_);

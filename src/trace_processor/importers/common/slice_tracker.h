@@ -32,6 +32,7 @@
 #include "src/trace_processor/importers/common/slice_translation_table.h"
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/tables/slice_tables_py.h"
+#include "src/trace_processor/types/per_machine.h"
 
 namespace perfetto::trace_processor {
 
@@ -104,7 +105,7 @@ class SliceTracker {
   template <typename ArgsCb>
   void BeginLegacyUnnestable(tables::SliceTable::Row row, ArgsCb args) {
 #if PERFETTO_DCHECK_IS_ON()
-    auto* it = stacks_.Find(row.track_id);
+    auto* it = state_->stacks.Find(row.track_id);
     PERFETTO_DCHECK(!it || it->is_legacy_unnestable);
 #endif
     GetOrCreateTrackInfo(row.track_id).is_legacy_unnestable = true;
@@ -317,9 +318,11 @@ class SliceTracker {
   // the map is small and hot so a cross-call last-track cache measured as
   // noise.
   TrackInfo& GetOrCreateTrackInfo(TrackId track_id) {
-    return stacks_[track_id];
+    return state_->stacks[track_id];
   }
-  TrackInfo* FindTrackInfo(TrackId track_id) { return stacks_.Find(track_id); }
+  TrackInfo* FindTrackInfo(TrackId track_id) {
+    return state_->stacks.Find(track_id);
+  }
 
   // Returns the inserter parked in |slice_info|, lazily creating it (bound to
   // |id|) on first use. Valid until the slice's stack is next mutated.
@@ -347,8 +350,13 @@ class SliceTracker {
   const StringId max_depth_parent_name_key_;
   const StringId max_depth_current_name_key_;
 
-  StackMap stacks_;
-  std::vector<TranslatableArgs> translatable_args_;
+  // The machine-wide part of SliceTracker: one per machine, shared by every
+  // trace's SliceTracker on it.
+  struct State {
+    StackMap stacks;
+    std::vector<TranslatableArgs> translatable_args;
+  };
+  PerMachine<State> state_;
 };
 
 }  // namespace perfetto::trace_processor

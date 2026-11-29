@@ -69,6 +69,7 @@
 #include "src/trace_processor/tables/metadata_tables_py.h"
 #include "src/trace_processor/tables/slice_tables_py.h"
 #include "src/trace_processor/tables/track_tables_py.h"
+#include "src/trace_processor/types/per_machine.h"
 #include "src/trace_processor/types/trace_processor_context.h"
 #include "src/trace_processor/types/trace_processor_context_ptr.h"
 #include "src/trace_processor/types/variadic.h"
@@ -245,6 +246,8 @@ class ProtoTraceParserTest : public ::testing::Test {
     context_.storage.reset(storage_);
     context_.machine_tracker.reset(
         new MachineTracker(&context_, kDefaultMachineId));
+    context_.machine_state =
+        TraceProcessorContextPtr<MachineStateStore>::MakeRoot();
     context_.track_tracker = std::make_unique<TrackTracker>(&context_);
     context_.args_tracker =
         std::make_unique<ArgsTracker>(context_.storage.get());

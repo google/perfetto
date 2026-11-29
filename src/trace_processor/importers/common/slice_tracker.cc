@@ -51,7 +51,8 @@ SliceTracker::SliceTracker(TraceProcessorContext* context)
       max_depth_parent_name_key_(
           context->storage->InternString("parent_slice_name")),
       max_depth_current_name_key_(
-          context->storage->InternString("current_slice_name")) {}
+          context->storage->InternString("current_slice_name")),
+      state_(context) {}
 
 void SliceTracker::AddOverlapArgs(const OverlapInfo& info,
                                   ArgsInserter& inserter) const {
@@ -72,9 +73,10 @@ void SliceTracker::AddMaxDepthArgs(StringId parent_name,
   inserter.AddArg(max_depth_current_name_key_, Variadic::String(current_name));
 }
 
-SliceTracker::~SliceTracker() {
-  FlushPendingSlices();
-}
+// No flush here: the stacks are per machine, owned by the machine's first
+// context, which can be destroyed before this one. End of trace flushes them
+// (TraceProcessorStorageImpl::OnEventsFullyExtracted).
+SliceTracker::~SliceTracker() = default;
 
 void SliceTracker::RecordSliceNegativeDuration(int64_t timestamp) {
   context_->import_logs_tracker->RecordParserLog(stats::slice_negative_duration,
@@ -300,7 +302,7 @@ void SliceTracker::MaybeAddTranslatableArgs(SliceInfo& slice_info) {
   const auto& table = context_->storage->slice_table();
   tables::SliceTable::ConstRowReference ref =
       slice_info.row.ToRowReference(table);
-  translatable_args_.emplace_back(TranslatableArgs{
+  state_->translatable_args.emplace_back(TranslatableArgs{
       ref.id(), std::move(*slice_info.args).ToCompactArgSet()});
 }
 
@@ -314,7 +316,7 @@ void SliceTracker::FlushPendingSlices() {
   // additional way of flagging these events as "incomplete" to the UI.
 
   // Defer translatable args; the rest commit when the stacks are cleared below.
-  for (auto it = stacks_.GetIterator(); it; ++it) {
+  for (auto it = state_->stacks.GetIterator(); it; ++it) {
     auto& track_info = it.value();
     for (auto& slice_info : track_info.slice_stack) {
       if (slice_info.args)
@@ -323,15 +325,15 @@ void SliceTracker::FlushPendingSlices() {
   }
 
   // Translate and flush all pending args.
-  for (const auto& translatable_arg : translatable_args_) {
+  for (const auto& translatable_arg : state_->translatable_args) {
     auto inserter =
         context_->args_tracker->AddArgsTo(translatable_arg.slice_id);
     context_->args_translation_table->TranslateArgs(
         translatable_arg.compact_arg_set, inserter);
   }
-  translatable_args_.clear();
+  state_->translatable_args.clear();
 
-  stacks_.Clear();
+  state_->stacks.Clear();
 }
 
 void SliceTracker::SetOnSliceBeginCallback(OnSliceBeginCallback callback) {
@@ -340,7 +342,7 @@ void SliceTracker::SetOnSliceBeginCallback(OnSliceBeginCallback callback) {
 
 std::optional<SliceId> SliceTracker::GetTopmostSliceOnTrack(
     TrackId track_id) const {
-  const auto* iter = stacks_.Find(track_id);
+  const auto* iter = state_->stacks.Find(track_id);
   if (!iter)
     return std::nullopt;
   const auto& stack = iter->slice_stack;

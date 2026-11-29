@@ -24,6 +24,7 @@
 #include "src/trace_processor/sorter/trace_sorter.h"
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/tables/counter_tables_py.h"
+#include "src/trace_processor/types/per_machine.h"
 #include "src/trace_processor/types/trace_processor_context.h"
 #include "test/gtest_and_gmock.h"
 
@@ -37,6 +38,8 @@ class SparseCounterTrackerTest : public ::testing::Test {
     context.global_stats_tracker =
         std::make_unique<GlobalStatsTracker>(context.storage.get());
     context.event_tracker = std::make_unique<EventTracker>(&context);
+    context.machine_state =
+        TraceProcessorContextPtr<MachineStateStore>::MakeRoot();
     context.track_tracker = std::make_unique<TrackTracker>(&context);
     context.sorter = std::make_unique<TraceSorter>(
         &context, TraceSorter::SortingMode::kFullSort);

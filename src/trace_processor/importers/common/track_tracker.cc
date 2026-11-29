@@ -35,7 +35,8 @@
 namespace perfetto::trace_processor {
 
 TrackTracker::TrackTracker(TraceProcessorContext* context)
-    : context_(context),
+    : state_(context),
+      context_(context),
       description_key_id_(context->storage->InternString("description")) {}
 
 TrackTracker::AdditionalDimensions TrackTracker::MakeAdditionalDimensions(
