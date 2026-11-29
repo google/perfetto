@@ -24,6 +24,7 @@
 #include <functional>
 #include <memory>
 
+#include "perfetto/base/compiler.h"
 #include "perfetto/ext/base/status_or.h"
 #include "perfetto/ext/base/thread_checker.h"
 #include "perfetto/ext/base/weak_ptr.h"
@@ -31,6 +32,7 @@
 #include "perfetto/tracing/buffer_exhausted_policy.h"
 #include "perfetto/tracing/core/forward_decls.h"
 #include "src/tracing/v2/shared_ring_buffer.h"
+#include "src/tracing/v2/shared_ring_buffer_abi.h"
 
 namespace perfetto {
 
@@ -64,13 +66,14 @@ class ProducerRingBufferArbiterTestPeer;
 //   and v2 writers of one producer share one ID pool.
 // - Tracks the service reader. See ReaderState.
 // - Delivers drain requests to the endpoint thread, which sends
-//   DrainV2RingBuffer to the service. See DrainUrgency.
+//   DrainV2RingBuffer to the service. See MaybeRequestDrain() and
+//   RequestDrain().
 // - Runs each Flush() callback after its drain request.
 //
 // Threads:
-// - Writers call ring_buffer(), RequestDrain(), IsReaderAttached(), Flush()
-//   and OnWriterDestroyed() from any thread. CreateTraceWriter() can also run
-//   on any thread.
+// - Writers call ring_buffer(), MaybeRequestDrain(), RequestDrain(),
+//   IsReaderAttached(), Flush() and OnWriterDestroyed() from any thread.
+//   CreateTraceWriter() can also run on any thread.
 // - Creation, state changes, posted tasks, flush callbacks and service
 //   requests run on the endpoint thread.
 //
@@ -172,32 +175,6 @@ class ProducerRingBufferArbiter {
     kDetached,
   };
 
-  // How soon RequestDrain() must send the drain request.
-  //
-  // Only the endpoint thread sends requests. Normally RequestDrain() posts a
-  // task there, and all requests made before the task runs share it. This
-  // saves IPC traffic. But if the caller is on the endpoint thread and blocks
-  // it right after RequestDrain(), the task cannot run until the caller
-  // unblocks, and the caller waits for that drain. The urgency tells
-  // RequestDrain() whether the request can wait for a task.
-  //
-  // It changes only when the request is sent. The service handles every
-  // request the same way, and RequestDrain() never waits for the drain.
-  enum class DrainUrgency {
-    // Set it when the caller does not block after RequestDrain().
-    // A task on the endpoint thread sends the request. Requests made before
-    // that task runs share it, so a burst of calls costs one request.
-    kRoutine,
-
-    // Set it when the caller blocks right after RequestDrain(), until the
-    // service reads the ring buffer.
-    // - On the endpoint thread, sends the request at once, before
-    //   RequestDrain() returns.
-    // - On other threads, the same as kRoutine. The endpoint thread is free
-    //   to run the task.
-    kUrgent,
-  };
-
   // Allocates the shared memory for a ring buffer of |size| bytes, header
   // included, or returns an error status on failure.
   using AllocateSharedMemoryFn =
@@ -284,8 +261,25 @@ class ProducerRingBufferArbiter {
 
   // Drain requests, from writers on their own thread:
 
-  // Asks the service to read the ring buffer. See DrainUrgency.
-  void RequestDrain(DrainUrgency);
+  // Writers call this after each publication. It asks for a drain only when
+  // both conditions hold.
+  // - At least |drain_occupancy_threshold_| positions are outstanding.
+  //   Waiting until then keeps requests rare. It also lets writers keep
+  //   filling their current chunk, which a drain would take away.
+  // - At least |drain_occupancy_threshold_| positions were reserved since
+  //   the last request was sent. See |last_drain_request_write_pos_|.
+  //
+  // Inline, because writers call it after every publication.
+  PERFETTO_ALWAYS_INLINE void MaybeRequestDrain();
+
+  // Unconditionally asks the service to read the ring buffer, used before
+  // waiting for space and when dropping data after failed claims.
+  // - On the endpoint thread, sends right away because a posted task cannot
+  //   run while this thread keeps writing or waits (in-process, this also runs
+  //   the drain inline).
+  // - On other threads, posts a task that concurrent requests share, because
+  //   only the endpoint thread may call the endpoint.
+  void RequestDrain();
 
   // Requests a drain after the writer publishes its data. Then runs |callback|
   // on the endpoint thread. See the class comment for the order.
@@ -318,8 +312,12 @@ class ProducerRingBufferArbiter {
   // Posts a drain task to the endpoint thread. Callable from any thread.
   // - Without |force|, requests share a pending task.
   // - |force| posts a new task so Flush() can place its callback after it.
-  // - The task clears |drain_task_pending_|, then sends DrainV2RingBuffer.
+  // - The task clears |drain_task_pending_|, then calls SendDrainRequest().
   void PostDrainTask(bool force);
+
+  // Sends DrainV2RingBuffer, on the endpoint thread. All requests go through
+  // here, so |last_drain_request_write_pos_| always matches the last one.
+  void SendDrainRequest();
 
   // --- Borrowed. They must outlive this object. ---
 
@@ -344,7 +342,8 @@ class ProducerRingBufferArbiter {
   // The view that writers borrow.
   SharedRingBuffer ring_buffer_;
   // A publication asks for a drain when the ring buffer has at least this many
-  // outstanding positions.
+  // outstanding positions, and at least this many were reserved since the last
+  // request.
   // - The count covers the positions of all writers.
   // - It includes reservations whose chunks are not published yet.
   // - Fixed at construction and shared by all writers.
@@ -358,6 +357,11 @@ class ProducerRingBufferArbiter {
   // sets it before it posts that task. The task clears it before it sends
   // DrainV2RingBuffer.
   std::atomic<uint32_t> drain_task_pending_{0};
+  // write_pos stored right before the last drain request.
+  // Written only on the endpoint thread in SendDrainRequest() and read relaxed
+  // by writers in MaybeRequestDrain(), because a stale or newer value only
+  // causes an extra drain request.
+  std::atomic<uint32_t> last_drain_request_write_pos_{0};
 
   PERFETTO_THREAD_CHECKER(thread_checker_)
 
@@ -365,6 +369,23 @@ class ProducerRingBufferArbiter {
   // the weak pointers.
   base::WeakPtrFactory<ProducerRingBufferArbiter> weak_factory_{this};
 };
+
+inline void ProducerRingBufferArbiter::MaybeRequestDrain() {
+  const auto [read_pos, write_pos] = ring_buffer_.LoadRwPositionsRelaxed();
+  // Below the threshold, a later publication or Flush() will trigger a drain.
+  if (PERFETTO_LIKELY(NumOutstandingPositions(write_pos, read_pos) <
+                      drain_occupancy_threshold_)) {
+    return;
+  }
+  // The last request still covers this publication.
+  const uint32_t last_request_write_pos =
+      last_drain_request_write_pos_.load(std::memory_order_relaxed);
+  if (NumOutstandingPositions(write_pos, last_request_write_pos) <
+      drain_occupancy_threshold_) {
+    return;
+  }
+  RequestDrain();
+}
 
 }  // namespace tracing_v2
 }  // namespace perfetto

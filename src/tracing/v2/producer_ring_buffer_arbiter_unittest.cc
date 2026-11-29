@@ -25,8 +25,9 @@
 // - Endpoints without v2: the ProducerEndpoint defaults discard v2 packets.
 // - Writers: WriterIDs from the SMB arbiter, and NullTraceWriters after a
 //   disconnect.
-// - Drain requests: RequestDrain() merges requests into one task. On the
-//   endpoint thread, kUrgent sends the request at once.
+// - Drain requests: requests from other threads share one posted task. The
+//   endpoint thread sends right away. MaybeRequestDrain() waits for the
+//   drain threshold and paces requests.
 // - Flush: the drain request goes out before the callback. The callback
 //   also runs after a disconnect, or after the arbiter is destroyed.
 //
@@ -43,7 +44,6 @@
 #include <memory>
 #include <optional>
 #include <string>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -80,7 +80,6 @@ class ProducerRingBufferArbiterTestPeer {
 namespace {
 
 using ::testing::_;
-using DrainUrgency = ProducerRingBufferArbiter::DrainUrgency;
 using ReaderState = ProducerRingBufferArbiter::ReaderState;
 
 class ProducerRingBufferArbiterTest : public ProducerRingBufferTest {
@@ -286,52 +285,87 @@ TEST_F(ProducerRingBufferArbiterTest, NoWriterIdAfterSmbArbiterShutdown) {
 
 // --- Drain requests ---
 
-// Requests from all threads share one pending drain task. The task clears
-// the flag before it sends, so a later request posts a new task.
-TEST_F(ProducerRingBufferArbiterTest, RoutineDrainRequestsShareOneTask) {
+// Requests from other threads share one pending task. Once it runs, the next
+// request posts a new one.
+TEST_F(ProducerRingBufferArbiterTest,
+       DrainRequestsFromOtherThreadsShareOneTask) {
   CreateRingBufferArbiter(/*num_chunks=*/4);
-  arbiter_->RequestDrain(DrainUrgency::kRoutine);
-  arbiter_->RequestDrain(DrainUrgency::kRoutine);
-  std::thread other_writer_thread(
-      [&] { arbiter_->RequestDrain(DrainUrgency::kRoutine); });
-  other_writer_thread.join();
+  auto request_on_other_thread = [this] {
+    RunOnOtherThread([this] { arbiter_->RequestDrain(); });
+  };
+  request_on_other_thread();
+  request_on_other_thread();
   EXPECT_EQ(num_drain_requests_, 0u);
   task_runner_.RunUntilIdle();
   EXPECT_EQ(num_drain_requests_, 1u);
 
-  arbiter_->RequestDrain(DrainUrgency::kRoutine);
+  request_on_other_thread();
   task_runner_.RunUntilIdle();
   EXPECT_EQ(num_drain_requests_, 2u);
 }
 
-// On the endpoint thread, kUrgent sends the request at once, so the caller
-// can block this thread next. It leaves a pending task alone. That task still
-// sends its own request.
-TEST_F(ProducerRingBufferArbiterTest, UrgentDrainIsDirectOnEndpointThread) {
+// On the endpoint thread, RequestDrain() sends right away, even with no new
+// positions. So each wait for space asks again.
+TEST_F(ProducerRingBufferArbiterTest, RequestDrainIsDirectOnEndpointThread) {
   CreateRingBufferArbiter(/*num_chunks=*/4);
-  arbiter_->RequestDrain(DrainUrgency::kRoutine);
-  arbiter_->RequestDrain(DrainUrgency::kUrgent);
-  EXPECT_EQ(num_drain_requests_, 1u);
+  arbiter_->RequestDrain();
+  arbiter_->RequestDrain();
+  EXPECT_EQ(num_drain_requests_, 2u);
   task_runner_.RunUntilIdle();
   EXPECT_EQ(num_drain_requests_, 2u);
 }
 
-// On another thread, kUrgent posts a task. Only the endpoint thread sends
-// requests to the service.
-TEST_F(ProducerRingBufferArbiterTest, UrgentDrainIsPostedFromOtherThread) {
-  CreateRingBufferArbiter(/*num_chunks=*/4);
-  std::thread other_writer_thread(
-      [&] { arbiter_->RequestDrain(DrainUrgency::kUrgent); });
-  other_writer_thread.join();
+// MaybeRequestDrain() asks when the threshold is reached, and asks again only
+// after another threshold's worth of new positions. This pacing applies to
+// both endpoint-thread sends and posted tasks.
+TEST_F(ProducerRingBufferArbiterTest, MaybeRequestDrainIsPaced) {
+  // With 8 chunks, the threshold is 2 positions. No reader is attached, so
+  // reserved positions stay outstanding.
+  CreateRingBufferArbiter(/*num_chunks=*/8);
+  auto reserve = [this](uint32_t num_positions) {
+    for (uint32_t i = 0; i < num_positions; ++i) {
+      EXPECT_EQ(reader_ring_buffer_->TryReserveWritePos().result,
+                SharedRingBuffer::ReserveResult::kReserved);
+    }
+  };
+
+  reserve(1);  // Below the threshold.
+  arbiter_->MaybeRequestDrain();
   EXPECT_EQ(num_drain_requests_, 0u);
+
+  reserve(1);  // Reaches the threshold.
+  arbiter_->MaybeRequestDrain();
+  EXPECT_EQ(num_drain_requests_, 1u);
+
+  reserve(1);  // Only 1 new position since the last request.
+  arbiter_->MaybeRequestDrain();
+  // Other threads see the same pacing check.
+  RunOnOtherThread([this] { arbiter_->MaybeRequestDrain(); });
   task_runner_.RunUntilIdle();
   EXPECT_EQ(num_drain_requests_, 1u);
+
+  // Another thread's task also covers the earlier positions once it runs.
+  reserve(1);
+  RunOnOtherThread([this] { arbiter_->MaybeRequestDrain(); });
+  EXPECT_EQ(num_drain_requests_, 1u);
+  task_runner_.RunUntilIdle();
+  EXPECT_EQ(num_drain_requests_, 2u);
+  arbiter_->MaybeRequestDrain();
+  EXPECT_EQ(num_drain_requests_, 2u);
+
+  reserve(2);
+  arbiter_->MaybeRequestDrain();
+  EXPECT_EQ(num_drain_requests_, 3u);
+  task_runner_.RunUntilIdle();
+  EXPECT_EQ(num_drain_requests_, 3u);
 }
 
 // --- Flush ---
 
 TEST_F(ProducerRingBufferArbiterTest, FlushRunsCallbackAfterDrainRequest) {
-  CreateRingBufferArbiterWithReader(/*num_chunks=*/4);
+  // With 8 chunks, one packet does not reach the drain threshold, so only the
+  // flush drains it.
+  CreateRingBufferArbiterWithReader(/*num_chunks=*/8);
   auto writer = CreateWriter();
   WritePacket(writer.get(), "flushed");
 
@@ -355,7 +389,8 @@ TEST_F(ProducerRingBufferArbiterTest, FlushRunsCallbackAfterDrainRequest) {
 // A writer set the merge flag but did not post its drain task yet. The flush
 // must still send a drain request before its callback runs.
 TEST_F(ProducerRingBufferArbiterTest, FlushDrainsWhileAnotherDrainIsNotPosted) {
-  CreateRingBufferArbiterWithReader(/*num_chunks=*/4);
+  // With 8 chunks, one packet does not reach the drain threshold.
+  CreateRingBufferArbiterWithReader(/*num_chunks=*/8);
   test::ProducerRingBufferArbiterTestPeer::SetDrainTaskPending(arbiter_.get());
   auto writer = CreateWriter();
   WritePacket(writer.get(), "flushed");
