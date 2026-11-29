@@ -130,6 +130,7 @@ from diff_tests.parser.trace_manifest.tests import TraceManifest
 from diff_tests.parser.track_event.tests import TrackEvent
 from diff_tests.parser.translated_args.tests import TranslatedArgs
 from diff_tests.parser.ufs.tests import Ufs
+from diff_tests.parser.same_machine.tests import SameMachineMerge
 from diff_tests.parser.zip.tests import Zip
 from diff_tests.stdlib.android.cpu_cluster_tests import CpuClusters
 from diff_tests.stdlib.android.battery_tests import Battery
@@ -298,6 +299,7 @@ def fetch_all_diff_tests(
       ThermalExynos,
       ParsingTracedStats,
       TraceManifest,
+      SameMachineMerge,
       Zip,
       AndroidInputEvent,
       Instruments,
