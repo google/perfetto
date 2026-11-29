@@ -21,6 +21,7 @@
 #include <optional>
 #include <utility>
 
+#include "perfetto/base/logging.h"
 #include "perfetto/ext/base/string_utils.h"
 #include "perfetto/ext/base/string_view.h"
 #include "perfetto/protozero/field.h"
@@ -32,9 +33,11 @@
 #include "src/trace_processor/importers/common/slice_tracker.h"
 #include "src/trace_processor/importers/common/stats_tracker.h"
 #include "src/trace_processor/importers/common/track_compressor.h"
+#include "src/trace_processor/importers/common/track_tracker.h"
 #include "src/trace_processor/importers/common/tracks.h"
 #include "src/trace_processor/importers/proto/blob_packet_writer.h"
 #include "src/trace_processor/importers/proto/packet_sequence_state_generation.h"
+#include "src/trace_processor/importers/proto/packet_source_for_field.h"
 #include "src/trace_processor/importers/proto/proto_importer_module.h"
 #include "src/trace_processor/sorter/trace_sorter.h"
 #include "src/trace_processor/storage/stats.h"
@@ -135,6 +138,13 @@ ModuleResult NetworkTraceModule::TokenizePacket(
           event->set_total_duration(evt.total_duration());
         });
     PushPacketBufferForSort(args.ts, std::move(tbv), args.state);
+    if (args.decoder.has_timestamp()) {
+      PERFETTO_DCHECK(context_->track_tracker);
+      context_->track_tracker->OnPacketTokenized(
+          PacketSourceForField(
+              ConnectivityTracePacket::kNetworkPacketBundleFieldNumber),
+          args.ts);
+    }
   } else {
     // Push a NetworkPacketEvent for each packet in the packed arrays.
     bool parse_error = false;
@@ -157,6 +167,13 @@ ModuleResult NetworkTraceModule::TokenizePacket(
             event->set_length(*length_iter);
           });
       PushPacketBufferForSort(real_ts, std::move(tbv), args.state);
+      if (args.decoder.has_timestamp()) {
+        PERFETTO_DCHECK(context_->track_tracker);
+        context_->track_tracker->OnPacketTokenized(
+            PacketSourceForField(
+                ConnectivityTracePacket::kNetworkPacketFieldNumber),
+            real_ts);
+      }
     }
   }
 

@@ -36,8 +36,10 @@
 #include "src/trace_processor/importers/common/event_tracker.h"
 #include "src/trace_processor/importers/common/mapping_tracker.h"
 #include "src/trace_processor/importers/common/metadata_tracker.h"
+#include "src/trace_processor/importers/common/packet_source.h"
 #include "src/trace_processor/importers/common/parser_types.h"
 #include "src/trace_processor/importers/common/process_tracker.h"
+#include "src/trace_processor/importers/common/scoped_sink_dispatch.h"
 #include "src/trace_processor/importers/common/slice_tracker.h"
 #include "src/trace_processor/importers/common/stack_profile_tracker.h"
 #include "src/trace_processor/importers/common/stats_tracker.h"
@@ -47,6 +49,7 @@
 #include "src/trace_processor/importers/common/virtual_memory_mapping.h"
 #include "src/trace_processor/importers/etw/etw_module.h"
 #include "src/trace_processor/importers/ftrace/ftrace_module.h"
+#include "src/trace_processor/importers/proto/packet_source_for_field.h"
 #include "src/trace_processor/importers/proto/proto_importer_module.h"
 #include "src/trace_processor/importers/proto/track_event_module.h"
 #include "src/trace_processor/storage/stats.h"
@@ -95,11 +98,13 @@ void ProtoTraceParserImpl::ParseTracePacket(int64_t ts, TracePacketData data) {
   for (const protozero::Field& f : packet_fields.unknown_fields()) {
     if (f.id() >= modules.size() || modules[f.id()].empty())
       continue;
+    ScopedSinkDispatch dispatch(context_, PacketSourceForField(f.id()), ts);
     for (ProtoImporterModule* module : modules[f.id()])
       module->ParseField({packet_fields, ts, data, TracePacketField(f)});
     return;
   }
 
+  ScopedSinkDispatch dispatch(context_, PacketSource::kSystemInfoAndProbes, ts);
   protos::pbzero::TracePacket::Decoder packet(blob.data(), blob.length());
   if (packet.has_chrome_events()) {
     ParseChromeEvents(ts, packet.chrome_events());
@@ -120,6 +125,7 @@ void ProtoTraceParserImpl::ParseTracePacket(int64_t ts, TracePacketData data) {
 
 void ProtoTraceParserImpl::ParseTrackEvent(int64_t ts,
                                            const TrackEventData& data) {
+  ScopedSinkDispatch dispatch(context_, PacketSource::kTrackEvent, ts);
   module_context_->track_module->ParseTrackEventData(
       ts, data, protozero::ConstBytes{data.event.data(), data.event.size()},
       data.sequence_state->trusted_packet_sequence_id());
@@ -128,6 +134,7 @@ void ProtoTraceParserImpl::ParseTrackEvent(int64_t ts,
 void ProtoTraceParserImpl::ParseEtwEvent(uint32_t cpu,
                                          int64_t ts,
                                          TracePacketData data) {
+  ScopedSinkDispatch dispatch(context_, PacketSource::kNonProtoImporter, ts);
   PERFETTO_DCHECK(module_context_->etw_module);
   module_context_->etw_module->ParseEtwEventData(cpu, ts, data);
 }
@@ -135,6 +142,7 @@ void ProtoTraceParserImpl::ParseEtwEvent(uint32_t cpu,
 void ProtoTraceParserImpl::ParseFtraceEvent(uint32_t cpu,
                                             int64_t ts,
                                             FtraceData data) {
+  ScopedSinkDispatch dispatch(context_, PacketSource::kFtrace, ts);
   PERFETTO_DCHECK(module_context_->ftrace_module);
   module_context_->ftrace_module->ParseFtraceEventData(cpu, ts, data);
 }
@@ -142,6 +150,7 @@ void ProtoTraceParserImpl::ParseFtraceEvent(uint32_t cpu,
 void ProtoTraceParserImpl::ParseInlineSchedSwitch(uint32_t cpu,
                                                   int64_t ts,
                                                   InlineSchedSwitch data) {
+  ScopedSinkDispatch dispatch(context_, PacketSource::kFtrace, ts);
   PERFETTO_DCHECK(module_context_->ftrace_module);
   module_context_->ftrace_module->ParseInlineSchedSwitch(cpu, ts, data);
 }
@@ -149,6 +158,7 @@ void ProtoTraceParserImpl::ParseInlineSchedSwitch(uint32_t cpu,
 void ProtoTraceParserImpl::ParseInlineSchedWaking(uint32_t cpu,
                                                   int64_t ts,
                                                   InlineSchedWaking data) {
+  ScopedSinkDispatch dispatch(context_, PacketSource::kFtrace, ts);
   PERFETTO_DCHECK(module_context_->ftrace_module);
   module_context_->ftrace_module->ParseInlineSchedWaking(cpu, ts, data);
 }

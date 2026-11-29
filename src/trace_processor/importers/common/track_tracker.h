@@ -17,16 +17,20 @@
 #ifndef SRC_TRACE_PROCESSOR_IMPORTERS_COMMON_TRACK_TRACKER_H_
 #define SRC_TRACE_PROCESSOR_IMPORTERS_COMMON_TRACK_TRACKER_H_
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
+#include <optional>
 #include <tuple>
 #include <type_traits>
 #include <utility>
 #include <vector>
 
 #include "perfetto/base/compiler.h"
+#include "perfetto/base/logging.h"
 #include "perfetto/ext/base/flat_hash_map.h"
 #include "perfetto/ext/base/hash.h"
 #include "perfetto/ext/base/murmur_hash.h"
@@ -34,6 +38,7 @@
 #include "perfetto/public/compiler.h"
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/importers/common/args_tracker.h"
+#include "src/trace_processor/importers/common/packet_source.h"
 #include "src/trace_processor/importers/common/tracks.h"
 #include "src/trace_processor/importers/common/tracks_common.h"
 #include "src/trace_processor/importers/common/tracks_internal.h"
@@ -81,7 +86,62 @@ class TrackTracker {
                : base::MurmurHashCombine(hash, additional->hash());
   }
 
+  // A timestamp no event can have: marks an empty last_ts slot (nothing
+  // tokenized for the source).
+  static constexpr int64_t kNoWindow = std::numeric_limits<int64_t>::min();
+
+  // This trace's first and last tokenized timestamp for one source on this
+  // machine (OnPacketTokenized). last_ts is the source's claim window end;
+  // the span for gaps is [min first_ts, max last_ts] over the slots.
+  struct SourceTs {
+    int64_t first_ts = std::numeric_limits<int64_t>::max();  // empty slot
+    int64_t last_ts = kNoWindow;                             // empty slot
+  };
+
+  // Sets the source of the event being parsed for its lifetime. Used by
+  // end-of-trace hooks; sorter sinks use ScopedSinkDispatch.
+  class ScopedActiveSource {
+   public:
+    ScopedActiveSource(TrackTracker* track_tracker, PacketSource source)
+        : track_tracker_(track_tracker) {
+      track_tracker_->SetActiveSource(source);
+    }
+    ~ScopedActiveSource() { track_tracker_->ResetActiveSource(); }
+
+    ScopedActiveSource(const ScopedActiveSource&) = delete;
+    ScopedActiveSource& operator=(const ScopedActiveSource&) = delete;
+    ScopedActiveSource(ScopedActiveSource&&) = delete;
+    ScopedActiveSource& operator=(ScopedActiveSource&&) = delete;
+
+   private:
+    TrackTracker* const track_tracker_;
+  };
+
   explicit TrackTracker(TraceProcessorContext*);
+
+  // Called by the tokenizer for every event it pushes to the sorter, with the
+  // pushed timestamp (never a placeholder). Negative timestamps are ignored:
+  // the sorter drops those events. kUnknown is accepted and only counts toward
+  // TokenizedSpan().
+  PERFETTO_ALWAYS_INLINE void OnPacketTokenized(PacketSource source,
+                                                int64_t ts) {
+    if (PERFETTO_UNLIKELY(ts < 0))
+      return;
+    PERFETTO_DCHECK(source < PacketSource::kCount);
+    SourceTs& slot = source_ts_[static_cast<size_t>(source)];
+    slot.first_ts = std::min(slot.first_ts, ts);
+    slot.last_ts = std::max(slot.last_ts, ts);
+  }
+
+  // The source of the event being parsed: set by the sorter sink around each
+  // dispatched event, kUnknown outside dispatch.
+  void SetActiveSource(PacketSource source) { active_source_ = source; }
+  void ResetActiveSource() { active_source_ = PacketSource::kUnknown; }
+  PacketSource active_source() const { return active_source_; }
+
+  // [min first_ts, max last_ts] over all sources, or nullopt if nothing was
+  // tokenized.
+  std::optional<std::pair<int64_t, int64_t>> TokenizedSpan() const;
 
   // Given a blueprint (i.e. the schema of a track), and the dimensions checks
   // whether the track has been seen before and if so, returns the id of the
@@ -298,6 +358,10 @@ class TrackTracker {
 
   TraceProcessorContext* const context_;
   StringId description_key_id_;
+
+  // Per (trace, machine): the two facts claims need about this trace.
+  std::array<SourceTs, static_cast<size_t>(PacketSource::kCount)> source_ts_;
+  PacketSource active_source_ = PacketSource::kUnknown;
 };
 
 }  // namespace perfetto::trace_processor

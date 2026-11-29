@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -38,6 +39,18 @@ TrackTracker::TrackTracker(TraceProcessorContext* context)
     : state_(context),
       context_(context),
       description_key_id_(context->storage->InternString("description")) {}
+
+std::optional<std::pair<int64_t, int64_t>> TrackTracker::TokenizedSpan() const {
+  int64_t first = std::numeric_limits<int64_t>::max();
+  int64_t last = kNoWindow;
+  for (const SourceTs& slot : source_ts_) {
+    first = std::min(first, slot.first_ts);
+    last = std::max(last, slot.last_ts);
+  }
+  if (last == kNoWindow)
+    return std::nullopt;
+  return std::make_pair(first, last);
+}
 
 TrackTracker::AdditionalDimensions TrackTracker::MakeAdditionalDimensions(
     std::vector<ArgsTracker::CompactArg> args) {

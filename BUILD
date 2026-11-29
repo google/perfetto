@@ -2961,6 +2961,7 @@ perfetto_filegroup(
         "src/trace_processor/importers/common/sched_event_state.h",
         "src/trace_processor/importers/common/sched_event_tracker.cc",
         "src/trace_processor/importers/common/sched_event_tracker.h",
+        "src/trace_processor/importers/common/scoped_sink_dispatch.h",
         "src/trace_processor/importers/common/slice_tracker.cc",
         "src/trace_processor/importers/common/slice_tracker.h",
         "src/trace_processor/importers/common/slice_translation_table.cc",
@@ -2999,6 +3000,7 @@ perfetto_filegroup(
 perfetto_filegroup(
     name = "src_trace_processor_importers_common_parser_types",
     srcs = [
+        "src/trace_processor/importers/common/packet_source.h",
         "src/trace_processor/importers/common/parser_types.h",
     ],
 )
@@ -3592,6 +3594,7 @@ perfetto_filegroup(
 perfetto_filegroup(
     name = "src_trace_processor_importers_proto_proto_importer_module",
     srcs = [
+        "src/trace_processor/importers/proto/packet_source_for_field.h",
         "src/trace_processor/importers/proto/proto_importer_module.cc",
         "src/trace_processor/importers/proto/proto_importer_module.h",
         "src/trace_processor/importers/proto/selective_trace_packet_decoder.h",

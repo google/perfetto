@@ -29,10 +29,12 @@
 #include "src/trace_processor/importers/common/machine_tracker.h"
 #include "src/trace_processor/importers/common/parser_types.h"
 #include "src/trace_processor/importers/common/stats_tracker.h"
+#include "src/trace_processor/importers/common/track_tracker.h"
 #include "src/trace_processor/importers/proto/proto_importer_module.h"
 #include "src/trace_processor/plugins/video_frame_importer/tables_py.h"
 #include "src/trace_processor/storage/stats.h"
 #include "src/trace_processor/storage/trace_storage.h"
+#include "src/trace_processor/types/per_machine.h"
 #include "src/trace_processor/types/trace_processor_context.h"
 
 #include "protos/perfetto/trace/trace_packet.pbzero.h"
@@ -56,8 +58,11 @@ class VideoFrameModuleTest : public testing::Test {
     context_.storage = std::make_unique<TraceStorage>();
     context_.global_stats_tracker =
         std::make_unique<GlobalStatsTracker>(context_.storage.get());
+    context_.machine_state =
+        TraceProcessorContextPtr<MachineStateStore>::MakeRoot();
     context_.machine_tracker =
         std::make_unique<MachineTracker>(&context_, kDefaultMachineId);
+    context_.track_tracker = std::make_unique<TrackTracker>(&context_);
     // StatsTracker's ctor reads context_.trace_id(), which needs trace_state.
     context_.trace_state =
         TraceProcessorContextPtr<TraceProcessorContext::TraceState>::MakeRoot(

@@ -58,6 +58,7 @@
 #include "src/trace_processor/importers/proto/proto_importer_module.h"
 #include "src/trace_processor/importers/proto/proto_trace_reader.h"
 #include "src/trace_processor/importers/proto/user_tracker.h"
+#include "src/trace_processor/sorter/trace_sorter.h"
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/trace_reader_registry.h"
 #include "src/trace_processor/types/per_machine.h"
@@ -287,6 +288,9 @@ TraceProcessorContext* TraceProcessorContext::ForkContextForTrace(
     if (machine_inserted) {
       InitPerMachineState(context.get(), default_raw_machine_id);
     } else {
+      PERFETTO_CHECK(sorter->sorting_mode() ==
+                     TraceSorter::SortingMode::kFullSort);
+      PERFETTO_CHECK(!sorter->has_extracted_events());
       CopyPerMachineState(*machine_it, context.get());
     }
 
