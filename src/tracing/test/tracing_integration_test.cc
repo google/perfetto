@@ -380,6 +380,58 @@ TEST_F(TracingIntegrationTest, SetupTracingWithoutSmbDisconnects) {
 
 #if PERFETTO_BUILDFLAG(PERFETTO_OS_LINUX) || \
     PERFETTO_BUILDFLAG(PERFETTO_OS_ANDROID)
+// Regression test for crbug.com/524470733: when the service rejects a
+// producer-provided SMB during InitializeConnection, synchronously
+// disconnecting and destroying the endpoint inside OnConnectionInitialized()
+// (either via producer_->OnConnect() calling Disconnect(), as TracingMuxerImpl
+// does, or via the adoption-failure check) must not UAF the IPC reply path.
+TEST_F(TracingIntegrationTest, ProducerProvidedSmbRejectedDisconnects) {
+  for (bool disconnect_in_on_connect : {false, true}) {
+    // 64 KB page size exceeds the service's 32 KB max page size, causing
+    // TracingServiceImpl to reject adopting the producer-provided SMB.
+    constexpr size_t kInvalidPageSize = 64 * 1024;
+    constexpr size_t kShmSize = 64 * 1024;
+    auto shm_or = PosixSharedMemory::Create(kShmSize);
+    ASSERT_TRUE(shm_or.ok());
+    std::unique_ptr<PosixSharedMemory> shm = std::move(*shm_or);
+    auto arbiter = SharedMemoryArbiter::CreateUnboundInstance(
+        shm.get(), kInvalidPageSize, SharedMemoryABI::ShmemMode::kDefault);
+
+    MockProducer smb_producer;
+    std::unique_ptr<TracingService::ProducerEndpoint> smb_endpoint;
+    const std::string suffix =
+        disconnect_in_on_connect ? "_on_connect" : "_adoption_fail";
+    auto connected = task_runner_->CreateCheckpoint("smb_connected" + suffix);
+    auto disconnected =
+        task_runner_->CreateCheckpoint("smb_disconnected" + suffix);
+
+    EXPECT_CALL(smb_producer, OnConnect()).WillOnce([&] {
+      EXPECT_FALSE(smb_endpoint->IsShmemProvidedByProducer());
+      if (disconnect_in_on_connect) {
+        smb_endpoint->Disconnect();
+      }
+      connected();
+    });
+    EXPECT_CALL(smb_producer, OnDisconnect()).WillOnce([&] {
+      smb_endpoint.reset();
+      disconnected();
+    });
+
+    smb_endpoint = ProducerIPCClient::Connect(
+        kProducerSock.name(), &smb_producer, "perfetto.smb_reject_producer",
+        task_runner_.get(), GetProducerSMBScrapingMode(), kShmSize,
+        kInvalidPageSize, std::move(shm), std::move(arbiter));
+
+    task_runner_->RunUntilCheckpoint("smb_connected" + suffix);
+    task_runner_->RunUntilCheckpoint("smb_disconnected" + suffix);
+    task_runner_->RunUntilIdle();
+    EXPECT_FALSE(smb_endpoint);
+  }
+}
+#endif
+
+#if PERFETTO_BUILDFLAG(PERFETTO_OS_LINUX) || \
+    PERFETTO_BUILDFLAG(PERFETTO_OS_ANDROID)
 class RingBufferTransportIntegrationTest : public TracingIntegrationTest {
  protected:
   std::vector<DataSourceConfig> Start(TraceConfig config, size_t instances) {

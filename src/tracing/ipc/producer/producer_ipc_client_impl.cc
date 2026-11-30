@@ -321,7 +321,10 @@ void ProducerIPCClientImpl::OnConnectionInitialized(
   // the service via a relay service:
   // client <-Unix socket-> relay service <- vsock -> tracing service.
   use_shmem_emulation_ = response->use_shmem_emulation();
+  auto weak_this = weak_factory_.GetWeakPtr();
   producer_->OnConnect();
+  if (!weak_this)
+    return;
 
   // Bail out if the service failed to adopt our producer-allocated SMB.
   // TODO(eseckler): Handle adoption failure more gracefully.
