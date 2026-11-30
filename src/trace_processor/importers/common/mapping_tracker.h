@@ -94,6 +94,14 @@ class MappingTracker {
       base::StringView name,
       const std::optional<BuildId>& build_id) const;
 
+  template <typename Fn>
+  void ForEachMapping(Fn&& fn) const {
+    for (auto it = mappings_by_id_.GetIterator(); it; ++it) {
+      const VirtualMemoryMapping& mapping = *it.value();
+      fn(mapping);
+    }
+  }
+
   // Marks a range of memory as containing jitted code.
   // If the added region overlaps with other existing ranges the latter are all
   // deleted.
