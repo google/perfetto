@@ -22,6 +22,7 @@ import type {
   StreamEvent,
   ToolCall,
 } from '../dev.perfetto.Llm/protocol';
+import {fetchWithRedraw} from '../../base/fetch';
 import {parseSse} from '../../base/sse';
 import {zodToJsonSchema} from './json_schema';
 
@@ -244,7 +245,7 @@ export class OpenAiProtocol implements Protocol {
   ): Promise<readonly AvailableModel[]> {
     const base = (credentials.endpoint || DEFAULT_BASE_URL).replace(/\/$/, '');
     const apiKey = credentials.apiKey ?? '';
-    const resp = await fetch(`${base}/models`, {
+    const resp = await fetchWithRedraw(`${base}/models`, {
       headers: apiKey ? {Authorization: `Bearer ${apiKey}`} : {},
       signal,
     });
@@ -285,7 +286,7 @@ export class OpenAiProtocol implements Protocol {
 
     let resp: Response;
     try {
-      resp = await fetch(url, {
+      resp = await fetchWithRedraw(url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

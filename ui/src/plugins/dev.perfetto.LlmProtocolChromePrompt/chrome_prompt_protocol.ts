@@ -26,6 +26,7 @@
 // but it lets the on-device model participate in the same agent loop as the
 // cloud protocols. Plain (tool-free) chat streams normally.
 
+import m from 'mithril';
 import {z} from 'zod';
 import type {
   AvailableModel,
@@ -307,7 +308,12 @@ export class ChromePromptProtocol implements Protocol {
   async listModels(): Promise<ReadonlyArray<AvailableModel>> {
     const lm = getLanguageModel();
     if (lm === undefined) throw new Error(NOT_AVAILABLE_MSG);
-    const availability = await lm.availability();
+    let availability: Availability;
+    try {
+      availability = await lm.availability();
+    } finally {
+      m.redraw();
+    }
     if (availability === 'unavailable') {
       throw new Error('The on-device model is unavailable on this device.');
     }
@@ -336,6 +342,8 @@ export class ChromePromptProtocol implements Protocol {
     } catch (e) {
       yield errorEvent(e);
       return;
+    } finally {
+      m.redraw();
     }
     if (availability === 'unavailable') {
       yield {
@@ -395,6 +403,8 @@ export class ChromePromptProtocol implements Protocol {
       if (signal?.aborted) return;
       yield errorEvent(e);
       return;
+    } finally {
+      m.redraw();
     }
 
     try {
@@ -483,10 +493,14 @@ export class ChromePromptProtocol implements Protocol {
         if (signal?.aborted) return;
         const {value, done} = await reader.read();
         if (done) break;
-        if (value) yield value;
+        if (value) {
+          m.redraw();
+          yield value;
+        }
       }
     } finally {
       reader.releaseLock();
+      m.redraw();
     }
   }
 }

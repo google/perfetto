@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import m from 'mithril';
 import {uuidv4} from '../../base/uuid';
 import type {LlmGateway, ModelPath} from '../dev.perfetto.Llm/gateway';
 import {Agent, type AgentEvent} from './agent';
@@ -281,7 +280,6 @@ export class ChatSession {
       if (followUp !== undefined) {
         this.lines.push({role: 'user', text: followUp});
         this.save();
-        m.redraw();
       }
       return followUp;
     };
@@ -306,7 +304,6 @@ export class ChatSession {
     const abort = new AbortController();
     this.abort = abort;
     this.loading = true;
-    m.redraw();
 
     try {
       const stream: AsyncGenerator<AgentEvent, void, void> =
@@ -362,7 +359,6 @@ export class ChatSession {
             });
             break;
         }
-        m.redraw();
       }
       this.lines.push({role: 'spacer', text: ''});
     } catch (e) {
@@ -373,7 +369,6 @@ export class ChatSession {
       this.loading = false;
       this.abort = undefined;
       this.save();
-      m.redraw();
     }
   }
 }

@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import m from 'mithril';
+
 // Loads one or more modules through the Google API loader, which must already
 // have been loaded (see ./types/gapi.d.ts). `modules` is colon separated, e.g.
 // 'picker:drive-share'. Rejects if they fail to load, or have not loaded within
@@ -30,5 +32,5 @@ export function loadGapiModules(
       timeout: timeoutMs,
       ontimeout: () => reject(new Error(`Timed out loading gapi: ${modules}`)),
     });
-  });
+  }).finally(() => m.redraw());
 }

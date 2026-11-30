@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import {fetchWithRedraw} from '../../base/fetch';
 import {parseSse} from '../../base/sse';
 import {z} from 'zod';
 import type {
@@ -178,9 +179,10 @@ export class GeminiProtocol implements Protocol {
   ): Promise<readonly AvailableModel[]> {
     const apiKey = credentials.apiKey ?? '';
     const base = credentials.endpoint || ENDPOINT;
-    const resp = await fetch(`${base}/models?key=${apiKey}&pageSize=1000`, {
-      signal,
-    });
+    const resp = await fetchWithRedraw(
+      `${base}/models?key=${apiKey}&pageSize=1000`,
+      {signal},
+    );
     if (!resp.ok) {
       const text = await resp.text().catch(() => '<no body>');
       throw new Error(`Gemini listModels error ${resp.status}: ${text}`);
@@ -214,7 +216,7 @@ export class GeminiProtocol implements Protocol {
 
     let resp: Response;
     try {
-      resp = await fetch(url, {
+      resp = await fetchWithRedraw(url, {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify(body),

@@ -12,8 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import m from 'mithril';
 import {z} from 'zod';
 import {assetSrc} from '../base/assets';
+import {fetchWithRedraw} from '../base/fetch';
 import type {SkillFile, SkillInfo, SkillManager} from '../public/skills';
 
 // Limits on what a source can put in front of an agent. The index lines go
@@ -186,6 +188,7 @@ async function withTimeout(
     timer = setTimeout(() => {
       console.warn(`Skills: ${what} is not ready yet`);
       resolve({skills: []});
+      m.redraw();
     }, SKILL_INDEX_TIMEOUT_MS);
   });
   try {
@@ -196,7 +199,7 @@ async function withTimeout(
 }
 
 async function fetchOk(url: string): Promise<Response> {
-  const resp = await fetch(url);
+  const resp = await fetchWithRedraw(url);
   if (!resp.ok) throw new Error(`${url}: HTTP ${resp.status}`);
   return resp;
 }
@@ -208,7 +211,7 @@ async function fetchOk(url: string): Promise<Response> {
 export function createBuiltinSkillSource(): SkillSource {
   return {
     async loadIndex() {
-      const resp = await fetch(assetSrc('ai_skills/index.json'));
+      const resp = await fetchWithRedraw(assetSrc('ai_skills/index.json'));
       // A build without skills (e.g. some test setups) has no index.
       if (resp.status === 404) return {skills: []};
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);

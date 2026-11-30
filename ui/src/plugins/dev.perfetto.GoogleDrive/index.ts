@@ -93,7 +93,7 @@ export default class GoogleDrivePlugin implements PerfettoPlugin {
     // Google clients are odd - we must run them as external scripts so loading
     // their code naturally is asynchronous. We don't want to delay startup so
     // kick off the load async and disable features until they've loaded.
-    const clientsPromise = initGDrive(app).then((c) => {
+    const clientsPromise = initGDrive().then((c) => {
       GoogleDrivePlugin.clients = c;
       GoogleDrivePlugin.initFinished = true;
       return c;
@@ -287,12 +287,6 @@ export default class GoogleDrivePlugin implements PerfettoPlugin {
         assertDefined(clients); // The button is disabled until this is set
         const {oauth, drive} = clients;
 
-        // Each action runs outside of any DOM event handler once it awaits, so
-        // redraw when it finishes to show the outcome.
-        const redrawAfter = (action: Promise<unknown>) => {
-          action.finally(() => trace.raf.scheduleFullRedraw());
-        };
-
         // Scopes any Drive sharing-dialog close observer to this modal's
         // lifetime so closing the modal disconnects the MutationObserver.
         const dialogAbort = new AbortController();
@@ -366,7 +360,7 @@ export default class GoogleDrivePlugin implements PerfettoPlugin {
           share.permissions === undefined &&
           !share.loadingPermissions
         ) {
-          redrawAfter(refreshGDrivePermissions(oauth, drive, share));
+          void refreshGDrivePermissions(oauth, drive, share);
         }
 
         // This button opens a modal dialog which displays the state of the file
@@ -385,14 +379,12 @@ export default class GoogleDrivePlugin implements PerfettoPlugin {
                 share.fileName = fileName;
               },
               onUpload: () =>
-                redrawAfter(uploadTraceToGDrive(trace, oauth, drive, share)),
+                void uploadTraceToGDrive(trace, oauth, drive, share),
               onCancelUpload: () => share.upload?.controller.abort(),
               onPickFolder: () =>
-                redrawAfter(
-                  pickUploadFolder(oauth, drive, share, (loc) => {
-                    GoogleDrivePlugin.lastUploadLocationSetting?.set(loc);
-                  }),
-                ),
+                void pickUploadFolder(oauth, drive, share, (loc) => {
+                  GoogleDrivePlugin.lastUploadLocationSetting?.set(loc);
+                }),
               onResetLocation: () => {
                 share.location = 'root';
                 GoogleDrivePlugin.lastUploadLocationSetting?.set('root');
@@ -400,28 +392,23 @@ export default class GoogleDrivePlugin implements PerfettoPlugin {
               onApplyDefaultShareDomainsChange: (apply: boolean) => {
                 share.applyDefaultShareDomains = apply;
               },
-              onOpenSharingDialog: () => redrawAfter(openShareDialog()),
+              onOpenSharingDialog: () => void openShareDialog(),
               onRefreshPermissions: () =>
-                redrawAfter(
-                  refreshGDrivePermissions(
-                    oauth,
-                    drive,
-                    share,
-                    savePermissionsDomains,
-                  ),
+                void refreshGDrivePermissions(
+                  oauth,
+                  drive,
+                  share,
+                  savePermissionsDomains,
                 ),
               onMakeSearchable: () =>
-                redrawAfter(
-                  makeGDrivePermissionsSearchable(oauth, drive, share, {
-                    onPermissionsLoaded: savePermissionsDomains,
-                  }),
-                ),
+                void makeGDrivePermissionsSearchable(oauth, drive, share, {
+                  onPermissionsLoaded: savePermissionsDomains,
+                }),
               autoMadeSearchable: autoMadeSearchableDomains.length > 0,
               onDismissAutoMadeSearchable: () => {
                 autoMadeSearchableDomains = [];
               },
-              onRevertAutoMadeSearchable: () =>
-                redrawAfter(revertAutoMadeSearchable()),
+              onRevertAutoMadeSearchable: () => void revertAutoMadeSearchable(),
               googlerOnlyFeatures: trace.policy.googlerOnlyFeatures,
             }),
         });
@@ -457,7 +444,7 @@ async function alertGDriveNotAvailable() {
 // or block Google's scripts and never asked for Google Drive. The sidebar
 // buttons stay disabled and the "Open with" deep link reports that Google
 // Drive is unavailable.
-async function initGDrive(app: App): Promise<GDriveClients | undefined> {
+async function initGDrive(): Promise<GDriveClients | undefined> {
   try {
     const config = await loadGDriveConfig();
     const oauth = await GoogleOAuthClient.create({
@@ -471,7 +458,5 @@ async function initGDrive(app: App): Promise<GDriveClients | undefined> {
   } catch (e) {
     console.error('Failed to initialize Google Drive', e);
     return undefined;
-  } finally {
-    app.raf.scheduleFullRedraw();
   }
 }

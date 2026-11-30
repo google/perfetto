@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import m from 'mithril';
 import type {ReadonlyNonEmpty} from '../../../base/array_utils';
 import {defer} from '../../../base/deferred';
 import {loadScript} from '../../../base/dom_utils';
@@ -66,7 +67,11 @@ export class GoogleOAuthClient {
   static async create(args: {
     readonly clientId: string;
   }): Promise<GoogleOAuthClient> {
-    await loadScript(GSI_CLIENT_URL, LOAD_TIMEOUT_MS);
+    try {
+      await loadScript(GSI_CLIENT_URL, LOAD_TIMEOUT_MS);
+    } finally {
+      m.redraw();
+    }
     const oauth2 = window.google?.accounts?.oauth2;
     if (oauth2 === undefined) {
       throw new Error('Google Identity Services is not available');
@@ -173,6 +178,6 @@ export class GoogleOAuthClient {
       fail(e);
     }
 
-    return deferred;
+    return deferred.finally(() => m.redraw());
   }
 }

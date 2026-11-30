@@ -35,7 +35,7 @@ import type {AppImpl, OpenTraceArrayBufArgs} from './app_impl';
 import type {PluginManagerImpl} from './plugin_manager';
 import type {RouteArgs} from '../public/route_schema';
 import type {Analytics} from '../public/analytics';
-import {fetchWithProgress} from '../base/http_utils';
+import {fetchWithRedraw} from '../base/fetch';
 import {tarFileListToBlob} from './trace_stream';
 import type {TraceInfoImpl} from './trace_info_impl';
 import type {PageHandler, PageManager} from '../public/page';
@@ -240,11 +240,22 @@ export class TraceImpl implements Trace, Disposable {
       } else if (src.type === 'FILE') {
         return src.file;
       } else if (src.type === 'URL') {
-        return await fetchWithProgress(src.url, (progressPercent: number) =>
-          this.omnibox.showStatusMessage(
-            `Downloading trace ${progressPercent}%`,
-          ),
-        );
+        const resp = await fetchWithRedraw(src.url, {
+          onDownloadProgress: (loaded, total) => {
+            if (total > 0) {
+              const progressPercent = Math.round((loaded / total) * 100);
+              this.omnibox.showStatusMessage(
+                `Downloading trace ${progressPercent}%`,
+              );
+            }
+          },
+        });
+        if (!resp.ok) {
+          throw new Error(
+            `Failed to download: ${resp.status} ${resp.statusText}`,
+          );
+        }
+        return await resp.blob();
       } else if (src.type === 'MULTIPLE_FILES') {
         // Re-materialize the merged TAR (manifest + traces) from the retained
         // file list; reopening it reproduces the merge.

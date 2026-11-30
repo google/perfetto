@@ -12,10 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import m from 'mithril';
 import {z} from 'zod';
 import {assertExists, assertNonEmpty} from '../../../base/assert';
 import {defer} from '../../../base/deferred';
 import {loadScript} from '../../../base/dom_utils';
+import {fetchWithRedraw} from '../../../base/fetch';
 import {errResult, okResult, type Result} from '../../../base/result';
 import type {TraceChunk, TraceStream} from '../../../public/stream';
 import {loadGapiModules} from './gapi';
@@ -259,59 +261,6 @@ function buildMultipartUpload(
   };
 }
 
-// What the server sent back for a request that completed.
-interface PostResponse {
-  readonly status: number;
-  readonly responseText: string;
-}
-
-// POSTs `body` to `url`, resolving with the server's response whatever its
-// status. Never rejects: a request that could not be completed, or was
-// cancelled, resolves with an error.
-//
-// This uses XMLHttpRequest rather than fetch(), as fetch() cannot report
-// upload progress.
-function postWithProgress(
-  url: string,
-  headers: {readonly [name: string]: string},
-  body: Blob,
-  opts?: UploadOptions,
-): Promise<Result<PostResponse, UploadError>> {
-  const deferred = defer<Result<PostResponse, UploadError>>();
-
-  const signal = opts?.signal;
-  if (signal?.aborted) {
-    deferred.resolve(errResult({type: 'cancelled'}));
-    return deferred;
-  }
-
-  try {
-    const req = new XMLHttpRequest();
-    req.open('POST', url, /* async= */ true);
-    for (const [name, value] of Object.entries(headers)) {
-      req.setRequestHeader(name, value);
-    }
-
-    req.upload.onprogress = (e: ProgressEvent) => {
-      opts?.onProgress?.(e.loaded, e.total);
-    };
-    req.onabort = () => deferred.resolve(errResult({type: 'cancelled'}));
-    req.onerror = () =>
-      deferred.resolve(errResult({type: 'error', cause: 'Network error'}));
-    req.onload = () =>
-      deferred.resolve(
-        okResult({status: req.status, responseText: req.responseText}),
-      );
-
-    signal?.addEventListener('abort', () => req.abort(), {once: true});
-    req.send(body);
-  } catch (e) {
-    deferred.resolve(errResult({type: 'error', cause: e}));
-  }
-
-  return deferred;
-}
-
 const STREAM_CHUNK_SIZE = 32 * 1024 * 1024;
 
 // Streams a fetch Response body into TraceProcessor in chunks of up to 32 MB
@@ -498,7 +447,11 @@ export class DriveClient {
   // Nothing here opens a popup or needs a user gesture, so this can run at
   // startup.
   static async create(config: DriveClientConfig): Promise<DriveClient> {
-    await loadScript(GAPI_LOADER_URL, INIT_STEP_TIMEOUT_MS);
+    try {
+      await loadScript(GAPI_LOADER_URL, INIT_STEP_TIMEOUT_MS);
+    } finally {
+      m.redraw();
+    }
     await loadGapiModules('picker:drive-share', INIT_STEP_TIMEOUT_MS);
     return new DriveClient(config);
   }
@@ -563,6 +516,7 @@ export class DriveClient {
         this.cancelSharingDialogObserver = undefined;
       }
       closed.resolve();
+      m.redraw();
     };
 
     try {
@@ -619,20 +573,31 @@ export class DriveClient {
       mimeType,
     );
 
-    const response = await postWithProgress(
-      DRIVE_UPLOAD_URL,
-      {
-        'Content-Type': contentType,
-        'Authorization': `Bearer ${oauthToken}`,
-      },
-      body,
-      opts,
-    );
-    if (!response.ok) return response;
+    let response: Response;
+    try {
+      response = await fetchWithRedraw(DRIVE_UPLOAD_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': contentType,
+          'Authorization': `Bearer ${oauthToken}`,
+        },
+        body,
+        signal: opts?.signal,
+        onUploadProgress: (loaded, total) => opts?.onProgress?.(loaded, total),
+      });
+    } catch (e) {
+      if (
+        opts?.signal?.aborted ||
+        (e instanceof DOMException && e.name === 'AbortError')
+      ) {
+        return errResult({type: 'cancelled'});
+      }
+      return errResult({type: 'error', cause: e});
+    }
 
-    const {status, responseText} = response.value;
-    if (status < 200 || status >= 300) {
-      return errResult(uploadHttpError(status, responseText));
+    const responseText = await response.text();
+    if (!response.ok) {
+      return errResult(uploadHttpError(response.status, responseText));
     }
     return parseUploadedFile(responseText);
   }
@@ -703,7 +668,7 @@ export class DriveClient {
         'permissions(id,type,role,emailAddress,displayName,domain,allowFileDiscovery)',
       );
       url.searchParams.set('supportsAllDrives', 'true');
-      const response = await fetch(url, {
+      const response = await fetchWithRedraw(url, {
         headers: {
           Authorization: `Bearer ${oauthToken}`,
           ...resourceKeyHeaders(fileId, resourceKey),
@@ -779,7 +744,7 @@ export class DriveClient {
     try {
       const url = new URL(endpoint);
       url.searchParams.set('supportsAllDrives', 'true');
-      const response = await fetch(url, {
+      const response = await fetchWithRedraw(url, {
         method,
         headers: {
           'Authorization': `Bearer ${oauthToken}`,
@@ -847,7 +812,7 @@ export class DriveClient {
     for (const [key, value] of Object.entries(params)) {
       url.searchParams.set(key, value);
     }
-    return await fetch(url, {
+    return await fetchWithRedraw(url, {
       headers: {
         Authorization: `Bearer ${oauthToken}`,
         ...resourceKeyHeaders(fileId, resourceKey),
@@ -909,7 +874,7 @@ export class DriveClient {
       deferred.resolve(errResult({type: 'error', cause: e}));
     }
 
-    return deferred;
+    return deferred.finally(() => m.redraw());
   }
 }
 
