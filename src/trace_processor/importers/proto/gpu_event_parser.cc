@@ -173,6 +173,12 @@ GpuEventParser::GpuEventParser(TraceProcessorContext* context)
           context->storage->InternString("launch.workgroup_size.z")),
       description_id_(context->storage->InternString("description")),
       correlation_id_(context->storage->InternString("correlation_id")),
+      standard_stage_id_(context->storage->InternString("standard_stage")),
+      parent_stage_id_id_(context->storage->InternString("parent_stage_id")),
+      render_pass_instance_id_id_(
+          context->storage->InternString("render_pass_instance_id")),
+      command_instance_ids_id_(
+          context->storage->InternString("command_instance_ids")),
       tag_id_(context_->storage->InternString("tag")),
       log_message_id_(context->storage->InternString("message")),
       log_severity_ids_{{context_->storage->InternString("UNSPECIFIED"),
@@ -864,101 +870,147 @@ void GpuEventParser::ParseGpuRenderStageEvent(
     } else {
       name_id = GetFullStageName(sequence_state, event);
     }
-    auto opt_slice_id = context_->slice_tracker->Scoped(
-        ts, track_id, kNullStringId, name_id,
-        static_cast<int64_t>(event.duration()), [&](ArgsInserter& inserter) {
-          if (event.has_stage_iid()) {
-            auto stage_iid = static_cast<size_t>(event.stage_iid());
-            auto* decoder = sequence_state->LookupInternedMessage<
-                protos::pbzero::InternedData::kGpuSpecificationsFieldNumber,
-                protos::pbzero::InternedGpuRenderStageSpecification>(stage_iid);
-            if (decoder) {
-              inserter.AddArg(
-                  category_id_,
-                  Variadic::Integer(static_cast<int64_t>(decoder->category())));
-              inserter.AddArg(description_id_,
-                              Variadic::String(context_->storage->InternString(
-                                  decoder->description())));
-              // A named event's slice takes the event's name, so the stage
-              // (kernel, memory transfer, ...) survives only here.
-              inserter.AddArg(stage_name_id_,
-                              Variadic::String(context_->storage->InternString(
-                                  decoder->name())));
-            }
-          } else if (event.has_stage_id()) {
-            size_t stage_id = static_cast<size_t>(event.stage_id());
-            if (stage_id < gpu_render_stage_ids_.size()) {
-              inserter.AddArg(
-                  stage_name_id_,
-                  Variadic::String(gpu_render_stage_ids_[stage_id].first));
-              auto description = gpu_render_stage_ids_[stage_id].second;
-              if (description != kNullStringId) {
-                inserter.AddArg(description_id_, Variadic::String(description));
-              }
-            }
-          }
-
-          if (event.has_kernel_iid()) {
-            ParseComputeKernel(sequence_state, event.kernel_iid(), &inserter);
-          }
-
-          if (event.has_launch()) {
-            ParseComputeKernelLaunch(sequence_state, event.launch(), &inserter);
-          }
-
-          if (event.render_pass_instance_id()) {
-            base::StackString<512> id_str("rp:#%" PRIu64,
-                                          event.render_pass_instance_id());
-            inserter.AddArg(correlation_id_,
-                            Variadic::String(context_->storage->InternString(
-                                id_str.string_view())));
-          }
-
-          for (auto it = event.extra_data(); it; ++it) {
-            protos::pbzero::GpuRenderStageEvent_ExtraData_Decoder datum(*it);
-            StringId name_id = context_->storage->InternString(datum.name());
-            StringId value = context_->storage->InternString(
-                datum.has_value() ? datum.value() : base::StringView());
-            inserter.AddArg(name_id, Variadic::String(value));
-          }
-
-          inserter.AddArg(context_id_id_,
-                          Variadic::UnsignedInteger(event.context()));
-          inserter.AddArg(render_target_id_, Variadic::UnsignedInteger(
-                                                 event.render_target_handle()));
+    auto populate_args = [&](ArgsInserter& inserter) {
+      if (event.has_stage_iid()) {
+        auto stage_iid = static_cast<size_t>(event.stage_iid());
+        auto* decoder = sequence_state->LookupInternedMessage<
+            protos::pbzero::InternedData::kGpuSpecificationsFieldNumber,
+            protos::pbzero::InternedGpuRenderStageSpecification>(stage_iid);
+        if (decoder) {
           inserter.AddArg(
-              render_target_name_id_,
-              Variadic::String(FindDebugName(VK_OBJECT_TYPE_FRAMEBUFFER,
-                                             event.render_target_handle())));
-          inserter.AddArg(render_pass_id_, Variadic::UnsignedInteger(
-                                               event.render_pass_handle()));
+              category_id_,
+              Variadic::Integer(static_cast<int64_t>(decoder->category())));
+          inserter.AddArg(description_id_,
+                          Variadic::String(context_->storage->InternString(
+                              decoder->description())));
+          // A named event's slice takes the event's name, so the stage
+          // (kernel, memory transfer, ...) survives only here.
+          inserter.AddArg(stage_name_id_,
+                          Variadic::String(context_->storage->InternString(
+                              decoder->name())));
+          if (decoder->has_standard_stage() &&
+              decoder->standard_stage() !=
+                  protos::pbzero::InternedGpuRenderStageSpecification::
+                      STANDARD_STAGE_UNSPECIFIED) {
+            using StandardStage = protos::pbzero::
+                InternedGpuRenderStageSpecification::StandardStage;
+            AddProtoEnumArg(
+                context_->storage.get(), inserter, standard_stage_id_,
+                protos::pbzero::InternedGpuRenderStageSpecification::
+                    StandardStage_Name(
+                        static_cast<StandardStage>(decoder->standard_stage())));
+          }
+        }
+      } else if (event.has_stage_id()) {
+        size_t stage_id = static_cast<size_t>(event.stage_id());
+        if (stage_id < gpu_render_stage_ids_.size()) {
           inserter.AddArg(
-              render_pass_name_id_,
-              Variadic::String(FindDebugName(VK_OBJECT_TYPE_RENDER_PASS,
-                                             event.render_pass_handle())));
-          inserter.AddArg(render_subpasses_id_,
-                          Variadic::String(ParseRenderSubpasses(event)));
-          inserter.AddArg(
-              command_buffer_id_,
-              Variadic::UnsignedInteger(event.command_buffer_handle()));
-          inserter.AddArg(
-              command_buffer_name_id_,
-              Variadic::String(FindDebugName(VK_OBJECT_TYPE_COMMAND_BUFFER,
-                                             event.command_buffer_handle())));
-          inserter.AddArg(submission_id_id_,
-                          Variadic::Integer(event.submission_id()));
-          inserter.AddArg(hw_queue_id_id_,
-                          Variadic::UnsignedInteger(hw_queue_id));
-          inserter.AddArg(
-              upid_id_,
-              Variadic::Integer(context_->process_tracker->GetOrCreateProcess(
-                  static_cast<uint32_t>(pid))));
-        });
+              stage_name_id_,
+              Variadic::String(gpu_render_stage_ids_[stage_id].first));
+          auto description = gpu_render_stage_ids_[stage_id].second;
+          if (description != kNullStringId) {
+            inserter.AddArg(description_id_, Variadic::String(description));
+          }
+        }
+      }
+
+      if (event.has_kernel_iid()) {
+        ParseComputeKernel(sequence_state, event.kernel_iid(), &inserter);
+      }
+
+      if (event.has_launch()) {
+        ParseComputeKernelLaunch(sequence_state, event.launch(), &inserter);
+      }
+
+      if (event.render_pass_instance_id()) {
+        base::StackString<512> id_str("rp:#%" PRIu64,
+                                      event.render_pass_instance_id());
+        inserter.AddArg(correlation_id_,
+                        Variadic::String(context_->storage->InternString(
+                            id_str.string_view())));
+        inserter.AddArg(
+            render_pass_instance_id_id_,
+            Variadic::UnsignedInteger(event.render_pass_instance_id()));
+      }
+
+      uint32_t command_instance_index = 0;
+      for (auto it = event.command_instance_ids(); it; ++it) {
+        base::StackString<64> array_key("command_instance_ids[%u]",
+                                        command_instance_index++);
+        inserter.AddArg(
+            command_instance_ids_id_,
+            context_->storage->InternString(array_key.string_view()),
+            Variadic::UnsignedInteger(*it));
+      }
+
+      for (auto it = event.extra_data(); it; ++it) {
+        protos::pbzero::GpuRenderStageEvent_ExtraData_Decoder datum(*it);
+        StringId name_id = context_->storage->InternString(datum.name());
+        StringId value = context_->storage->InternString(
+            datum.has_value() ? datum.value() : base::StringView());
+        inserter.AddArg(name_id, Variadic::String(value));
+      }
+
+      inserter.AddArg(context_id_id_,
+                      Variadic::UnsignedInteger(event.context()));
+      inserter.AddArg(render_target_id_,
+                      Variadic::UnsignedInteger(event.render_target_handle()));
+      inserter.AddArg(
+          render_target_name_id_,
+          Variadic::String(FindDebugName(VK_OBJECT_TYPE_FRAMEBUFFER,
+                                         event.render_target_handle())));
+      inserter.AddArg(render_pass_id_,
+                      Variadic::UnsignedInteger(event.render_pass_handle()));
+      inserter.AddArg(render_pass_name_id_, Variadic::String(FindDebugName(
+                                                VK_OBJECT_TYPE_RENDER_PASS,
+                                                event.render_pass_handle())));
+      inserter.AddArg(render_subpasses_id_,
+                      Variadic::String(ParseRenderSubpasses(event)));
+      inserter.AddArg(command_buffer_id_,
+                      Variadic::UnsignedInteger(event.command_buffer_handle()));
+      inserter.AddArg(
+          command_buffer_name_id_,
+          Variadic::String(FindDebugName(VK_OBJECT_TYPE_COMMAND_BUFFER,
+                                         event.command_buffer_handle())));
+      inserter.AddArg(submission_id_id_,
+                      Variadic::Integer(event.submission_id()));
+      inserter.AddArg(hw_queue_id_id_, Variadic::UnsignedInteger(hw_queue_id));
+      inserter.AddArg(
+          upid_id_,
+          Variadic::Integer(context_->process_tracker->GetOrCreateProcess(
+              static_cast<uint32_t>(pid))));
+    };
+
+    std::optional<SliceId> opt_slice_id;
+    if (event.has_parent_event_id() &&
+        event.parent_event_id() != event.event_id()) {
+      // Defer arg insertion until OnEventsFullyExtracted so parent_stage_id
+      // is added to the same ArgSet once all render stage event_ids are known.
+      opt_slice_id = context_->slice_tracker->Scoped(
+          ts, track_id, kNullStringId, name_id,
+          static_cast<int64_t>(event.duration()));
+      if (opt_slice_id) {
+        auto inserter = context_->args_tracker->AddArgsTo(*opt_slice_id);
+        populate_args(inserter);
+        pending_parent_stages_.push_back(
+            PendingParentStage{*opt_slice_id, event.parent_event_id(),
+                               std::move(inserter).ToCompactArgSet()});
+      }
+    } else {
+      opt_slice_id = context_->slice_tracker->Scoped(
+          ts, track_id, kNullStringId, name_id,
+          static_cast<int64_t>(event.duration()), populate_args);
+    }
 
     if (opt_slice_id) {
       SliceId slice_id = *opt_slice_id;
 
       if (event.has_event_id()) {
+        auto [it, inserted] = render_stage_event_id_to_slice_id_.Insert(
+            event.event_id(), slice_id);
+        if (!inserted) {
+          *it = slice_id;
+        }
         context_->gpu_tracker->AddGpuRenderStageSlice(event.event_id(),
                                                       slice_id);
       }
@@ -1314,6 +1366,23 @@ void GpuEventParser::ParseGpuMemTotalEvent(int64_t ts, ConstBytes blob) {
   }
   context_->event_tracker->PushCounter(
       ts, static_cast<double>(gpu_mem_total.size()), track);
+}
+
+void GpuEventParser::OnEventsFullyExtracted() {
+  for (const auto& pending : pending_parent_stages_) {
+    auto inserter = context_->args_tracker->AddArgsTo(pending.slice_id);
+    for (const auto& arg : pending.args) {
+      inserter.AddArg(arg.flat_key, arg.key, arg.value, arg.update_policy);
+    }
+    if (auto* parent_slice_id =
+            render_stage_event_id_to_slice_id_.Find(pending.parent_event_id);
+        parent_slice_id && *parent_slice_id != pending.slice_id) {
+      inserter.AddArg(parent_stage_id_id_,
+                      Variadic::Integer(parent_slice_id->value));
+    }
+  }
+  pending_parent_stages_.clear();
+  render_stage_event_id_to_slice_id_.Clear();
 }
 
 }  // namespace perfetto::trace_processor
