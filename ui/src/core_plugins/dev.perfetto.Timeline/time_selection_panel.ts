@@ -22,7 +22,7 @@ import {formatDuration} from '../../components/time_utils';
 import type {TraceImpl} from '../../core/trace_impl';
 import {TimestampFormat} from '../../public/timeline';
 import {
-  COLOR_BACKGROUND,
+  COLOR_BACKGROUND_SECONDARY,
   FONT_COMPACT,
   COLOR_TEXT_MUTED,
   COLOR_BORDER,
@@ -95,7 +95,7 @@ function drawHBar(
     }
   }
 
-  ctx.fillStyle = COLOR_BACKGROUND;
+  ctx.fillStyle = COLOR_BACKGROUND_SECONDARY;
   ctx.fillRect(labelXLeft - 1, 0, labelWidth + 1, target.height);
 
   ctx.textBaseline = 'middle';
@@ -128,7 +128,7 @@ function drawIBar(
     ctx.textAlign = 'left';
   }
 
-  ctx.fillStyle = COLOR_BACKGROUND;
+  ctx.fillStyle = COLOR_BACKGROUND_SECONDARY;
   ctx.fillRect(xPosLabel - 1, 0, labelWidth + 2, bounds.height);
 
   ctx.textBaseline = 'middle';
@@ -289,7 +289,7 @@ export class TimeSelectionPanel {
       }
     })();
 
-    ctx.fillStyle = COLOR_BACKGROUND;
+    ctx.fillStyle = COLOR_BACKGROUND_SECONDARY;
     ctx.fillRect(textX - 1, 0, labelWidth + 2, bounds.height);
     ctx.fillStyle = COLOR_TEXT;
     ctx.fillText(label, textX, yMid);

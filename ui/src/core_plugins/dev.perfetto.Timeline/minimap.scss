@@ -18,6 +18,7 @@
 
   height: $minimap-height;
   border-bottom: solid 1px var(--pf-color-border);
+  box-shadow: var(--pf-shadow-inset);
   position: relative;
   z-index: 1; // Stack above the VirtualOverlayCanvas canvas layer.
   overflow: hidden;
@@ -28,8 +29,7 @@
     position: absolute;
     top: $header-height;
     bottom: 0;
-    background: var(--pf-color-neutral);
-    opacity: 0.5;
+    background: var(--pf-color-minimap-shade);
     pointer-events: none;
   }
 
@@ -54,6 +54,10 @@
     height: 100%;
     cursor: col-resize;
     z-index: 1;
+
+    &:hover .pf-minimap__brush-handlebar {
+      filter: brightness(1.18);
+    }
   }
 
   // Vertical 1px line at the brush position.
@@ -62,7 +66,7 @@
     top: $header-height;
     bottom: 0;
     left: 50%;
-    border-left: solid 1px var(--pf-color-border);
+    border-left: solid 1px var(--pf-color-accent);
     pointer-events: none;
   }
 
@@ -72,8 +76,11 @@
     top: $header-height;
     left: 0;
     width: 100%;
-    height: calc(($minimap-height - $header-height) * 0.4);
-    background: var(--pf-color-border);
+    height: calc(($minimap-height - $header-height) * 0.42);
+    background: var(--pf-color-accent);
+    border-radius: 1.5px;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
     pointer-events: none;
+    transition: filter var(--pf-anim-fast) var(--pf-anim-easing);
   }
 }

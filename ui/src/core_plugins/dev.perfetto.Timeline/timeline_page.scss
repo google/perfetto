@@ -37,18 +37,26 @@
     // Horizontal resize handle for track shell width - spans full height
     > .pf-resize-handle--horizontal {
       z-index: 10;
+      box-shadow:
+        1px 0 0 var(--pf-color-seam-highlight),
+        3px 0 8px var(--pf-color-track-shell-divider-shadow);
     }
   }
 
   &__overview {
     z-index: 3;
+    background: var(--pf-color-background-sunken);
   }
 
   &__header {
     display: grid;
     grid-template-columns: 1fr auto;
     z-index: 2;
+    background: var(--pf-color-background-secondary);
     border-bottom: solid 1px var(--pf-color-border);
+    box-shadow:
+      inset 0 1px 0 var(--pf-color-seam-highlight),
+      var(--pf-shadow-1);
 
     &:after {
       content: "";
@@ -63,7 +71,7 @@
     isolation: isolate; // Keeps any internally high z-indexes contained
     flex: 0 0 auto;
     z-index: 1;
-    box-shadow: $box-shadow-1;
+    box-shadow: var(--pf-shadow-track-sticky);
     overflow: hidden;
 
     .pf-track-tree {
@@ -82,7 +90,8 @@
 .pf-timeline-toolbar {
   width: var(--track-shell-width);
   border-right: solid 1px transparent;
-  padding-inline: 2px;
+  padding-inline: 6px;
+  align-items: center;
 
   &__workspace-selector {
     flex: 1;

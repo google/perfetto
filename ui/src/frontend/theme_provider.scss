@@ -177,9 +177,23 @@
     // Foreground color for text/icons drawn on top of any --pf-chart-color-*.
     --pf-chart-color-on: #f5f5f5;
 
-    --pf-color-track-summary-collapsed: #f2f6f8;
-    --pf-color-track-summary-expanded: #26303d;
-    --pf-color-track-summary-expanded-text: #e6ebf0;
+    --pf-color-track-shell: #f8fafc;
+    --pf-color-track-shell-hover: #edf2f7;
+    --pf-color-track-canvas-hover: rgba(16, 36, 59, 0.03);
+    --pf-color-track-indent: #ecf0f5;
+    --pf-color-track-indent-guide: rgba(16, 36, 59, 0.16);
+    --pf-color-track-summary-collapsed: #edf1f6;
+    --pf-color-track-summary-collapsed-hover: #e2e8f0;
+    --pf-color-track-summary-collapsed-canvas: #f7f9fc;
+    --pf-color-track-summary-expanded: #dbe4f0;
+    --pf-color-track-summary-expanded-hover: #cfdbeb;
+    --pf-color-track-summary-expanded-canvas: #edf2f8;
+    --pf-color-track-summary-expanded-text: #162336;
+    --pf-color-track-bevel-highlight: rgba(255, 255, 255, 0.72);
+    --pf-color-track-shell-divider-shadow: rgba(15, 23, 42, 0.07);
+    --pf-shadow-track-sticky:
+      0 2px 6px rgba(15, 23, 42, 0.1), 0 1px 0 rgba(15, 23, 42, 0.08);
+    --pf-color-minimap-shade: rgba(15, 23, 42, 0.18);
     --pf-color-timeline-overlay: #10161e;
 
     // In light mode, the sidebar has a custom distinct slate-blue color scheme.
@@ -348,9 +362,23 @@
     // Foreground color for text/icons drawn on top of any --pf-chart-color-*.
     --pf-chart-color-on: #1a1a1a;
 
-    --pf-color-track-summary-collapsed: #1b1c1e;
-    --pf-color-track-summary-expanded: #282a2e;
-    --pf-color-track-summary-expanded-text: #e8e9eb;
+    --pf-color-track-shell: #18191c;
+    --pf-color-track-shell-hover: #212328;
+    --pf-color-track-canvas-hover: rgba(255, 255, 255, 0.028);
+    --pf-color-track-indent: #111214;
+    --pf-color-track-indent-guide: rgba(255, 255, 255, 0.1);
+    --pf-color-track-summary-collapsed: #1f2126;
+    --pf-color-track-summary-collapsed-hover: #272a31;
+    --pf-color-track-summary-collapsed-canvas: #16171a;
+    --pf-color-track-summary-expanded: #252a33;
+    --pf-color-track-summary-expanded-hover: #2c323d;
+    --pf-color-track-summary-expanded-canvas: #1c1f25;
+    --pf-color-track-summary-expanded-text: #f0f3f8;
+    --pf-color-track-bevel-highlight: rgba(255, 255, 255, 0.065);
+    --pf-color-track-shell-divider-shadow: rgba(0, 0, 0, 0.3);
+    --pf-shadow-track-sticky:
+      0 3px 8px rgba(0, 0, 0, 0.48), 0 1px 0 rgba(0, 0, 0, 0.55);
+    --pf-color-minimap-shade: rgba(7, 8, 10, 0.68);
     --pf-color-timeline-overlay: #e8e9eb;
 
     // In dark mode, the sidebar uses the same styles as the rest of the app
