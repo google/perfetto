@@ -29,6 +29,8 @@ import type {
 import {gdriveViewLink, parseGDriveStateParam} from '../google/drive_client';
 import type {GoogleOAuthClient} from '../google/oauth_client';
 import {Anchor} from '../../../widgets/anchor';
+import {Callout} from '../../../widgets/callout';
+import {Intent} from '../../../widgets/common';
 import {promptModal} from '../../../widgets/modal';
 import type {Setting} from '../../../public/settings';
 import {Checkbox} from '../../../widgets/checkbox';
@@ -116,7 +118,10 @@ export async function openFileById(
   ) {
     // Explain to the user that the file needs authorization to be accessed and
     // that they are about to see a file picker.
-    const choice = await authAccessToFilePrompt(hideAuthDialogSetting);
+    const choice = await authAccessToFilePrompt(
+      hideAuthDialogSetting,
+      app.policy.googlerOnlyFeatures,
+    );
     if (choice !== 'authorize') return;
 
     // Show the file picker containing just the file that we are trying to
@@ -198,7 +203,10 @@ async function connectGoogleDrivePrompt() {
   });
 }
 
-async function authAccessToFilePrompt(hideAuthDialogSetting: Setting<boolean>) {
+async function authAccessToFilePrompt(
+  hideAuthDialogSetting: Setting<boolean>,
+  googlerOnlyFeatures?: boolean,
+) {
   if (hideAuthDialogSetting.get()) {
     return 'authorize';
   }
@@ -209,6 +217,18 @@ async function authAccessToFilePrompt(hideAuthDialogSetting: Setting<boolean>) {
       m(
         'p',
         'The first time you open a Google Drive file in Perfetto, you need to authorize access to it via the Google Drive picker. Click Authorize File Access to open the picker.',
+      ),
+      m(
+        Callout,
+        {
+          icon: Icons.Warning,
+          intent: Intent.Warning,
+          className: 'pf-gdrive-auth-disclaimer',
+        },
+        [
+          "If you don't see the file in the picker, you may not have searchable access to it (for example, if it was shared as link-only). Cancel the picker for a direct link to open it in Google Drive first.",
+          renderSearchableBugLink(googlerOnlyFeatures),
+        ],
       ),
       m(Checkbox, {
         label:

@@ -472,6 +472,42 @@ describe('openFileFromDeeplink', () => {
       expectNoAlerts();
     });
 
+    test('warns about searchable access and includes b/589689655 link only when googlerOnlyFeatures is true in the authorize prompt', async () => {
+      const renderAuthPrompt = async (googlerOnlyFeatures: boolean) => {
+        vi.mocked(promptModal).mockClear();
+        const t = setup({
+          downloads: [ACCESS_DENIED],
+          prompts: {[AUTHORIZE_PROMPT]: 'cancel'},
+          googlerOnlyFeatures,
+        });
+        await t.run();
+        const authPrompt = vi
+          .mocked(promptModal)
+          .mock.calls.find(([args]) => args.key === AUTHORIZE_PROMPT)?.[0];
+        expect(authPrompt).toBeDefined();
+        const container = document.createElement('div');
+        const content = authPrompt!.content;
+        m.render(
+          container,
+          typeof content === 'function' ? content() : content,
+        );
+        return container;
+      };
+
+      const withoutBug = await renderAuthPrompt(false);
+      expect(withoutBug.textContent).toContain('searchable access');
+      expect(withoutBug.textContent).not.toContain('b/589689655');
+      expect(withoutBug.querySelector('a')).toBeNull();
+
+      const withBug = await renderAuthPrompt(true);
+      expect(withBug.textContent).toContain('searchable access');
+      const bugLink = withBug.querySelector<HTMLAnchorElement>('a');
+      expect(bugLink?.textContent).toBe('b/589689655');
+      expect(bugLink?.getAttribute('href')).toBe(
+        'https://b.corp.google.com/issues/589689655',
+      );
+    });
+
     test('includes b/589689655 link in picker-cancelled prompt only when googlerOnlyFeatures is true', async () => {
       const renderCancelledPrompt = async (googlerOnlyFeatures: boolean) => {
         vi.mocked(promptModal).mockClear();
