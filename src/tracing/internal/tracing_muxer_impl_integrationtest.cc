@@ -1,11 +1,11 @@
 #include "perfetto/tracing/tracing.h"
 
 #include <stdio.h>
-#include <atomic>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "perfetto/ext/base/thread_task_runner.h"
 #include "perfetto/ext/base/waitable_event.h"
@@ -15,6 +15,9 @@
 #include "perfetto/ext/tracing/ipc/service_ipc_host.h"
 #include "perfetto/tracing/backend_type.h"
 #include "perfetto/tracing/core/data_source_descriptor.h"
+#include "perfetto/tracing/data_source.h"
+#include "perfetto/tracing/internal/in_process_tracing_backend.h"
+#include "perfetto/tracing/tracing_backend.h"
 #include "protos/perfetto/config/data_source_config.gen.h"
 #include "protos/perfetto/config/trace_config.gen.h"
 #include "protos/perfetto/trace/trace.gen.h"
@@ -26,6 +29,9 @@
 
 namespace perfetto {
 namespace internal {
+
+struct DisposeTestDataSource : public DataSource<DisposeTestDataSource> {};
+
 namespace {
 
 using ::testing::NiceMock;
@@ -289,6 +295,115 @@ TEST_F(TracingMuxerImplIntegrationTest,
   session->StopBlocking();
 }
 
+// Forwards all Producer callbacks except OnTracingSetup() to simulate a
+// misbehaving service omitting OnTracingSetup() (crbug.com/575094506).
+class DropTracingSetupProducer : public Producer {
+ public:
+  explicit DropTracingSetupProducer(Producer* p) : p_(p) {}
+  void OnConnect() override { p_->OnConnect(); }
+  void OnDisconnect() override { p_->OnDisconnect(); }
+  void OnTracingSetup() override {}
+  void SetupDataSource(DataSourceInstanceID id,
+                       const DataSourceConfig& cfg) override {
+    p_->SetupDataSource(id, cfg);
+  }
+  void StartDataSource(DataSourceInstanceID id,
+                       const DataSourceConfig& cfg) override {
+    p_->StartDataSource(id, cfg);
+  }
+  void StopDataSource(DataSourceInstanceID id) override {
+    p_->StopDataSource(id);
+  }
+  void Flush(FlushRequestID id,
+             const DataSourceInstanceID* ds,
+             size_t n,
+             FlushFlags f) override {
+    p_->Flush(id, ds, n, f);
+  }
+  void ClearIncrementalState(const DataSourceInstanceID* ds,
+                             size_t n) override {
+    p_->ClearIncrementalState(ds, n);
+  }
+
+ private:
+  Producer* p_;
+};
+
+class DropTracingSetupBackend : public TracingBackend {
+ public:
+  std::unique_ptr<ProducerEndpoint> ConnectProducer(
+      const ConnectProducerArgs& args) override {
+    if (!first_producer_) {
+      first_producer_ = args.producer;
+      task_runner_ = args.task_runner;
+    }
+    auto wrapped = std::make_unique<DropTracingSetupProducer>(args.producer);
+    ConnectProducerArgs forwarded = args;
+    forwarded.producer = wrapped.get();
+    producers_.push_back(std::move(wrapped));
+    return InProcessTracingBackend::GetInstance()->ConnectProducer(forwarded);
+  }
+  std::unique_ptr<ConsumerEndpoint> ConnectConsumer(
+      const ConnectConsumerArgs& args) override {
+    return InProcessTracingBackend::GetInstance()->ConnectConsumer(args);
+  }
+  void DisconnectFirstProducer() {
+    base::WaitableEvent done;
+    task_runner_->PostTask([this, &done] {
+      first_producer_->OnDisconnect();
+      done.Notify();
+    });
+    done.Wait();
+  }
+
+ private:
+  Producer* first_producer_ = nullptr;
+  base::TaskRunner* task_runner_ = nullptr;
+  std::vector<std::unique_ptr<DropTracingSetupProducer>> producers_;
+};
+
+// Regression test for crbug.com/575094506: if a TraceWriter is created without
+// OnTracingSetup() ever being called, DisposeConnection() must still keep the
+// endpoint/arbiter alive until the TraceWriter is destroyed.
+TEST_F(TracingMuxerImplIntegrationTest,
+       DisposeConnectionWithoutOnTracingSetupKeepsArbiterAlive) {
+  DropTracingSetupBackend backend;
+  TracingInitArgs args;
+  args.backends = perfetto::kCustomBackend;
+  args.custom_backend = &backend;
+  perfetto::Tracing::Initialize(args);
+
+  DataSourceDescriptor dsd;
+  dsd.set_name("test.dispose_no_setup");
+  DisposeTestDataSource::Register(dsd);
+
+  TraceConfig cfg;
+  cfg.set_data_source_stop_timeout_ms(1);
+  cfg.add_buffers()->set_size_kb(64);
+  cfg.add_data_sources()->mutable_config()->set_name("test.dispose_no_setup");
+  auto session = perfetto::Tracing::NewTrace(perfetto::kCustomBackend);
+  session->Setup(cfg);
+  session->StartBlocking();
+
+  // Create a TLS TraceWriterImpl on this thread.
+  DisposeTestDataSource::Trace([](DisposeTestDataSource::TraceContext ctx) {
+    ctx.NewTracePacket()->set_timestamp(1);
+  });
+
+  // Dispose the producer connection while the TLS TraceWriterImpl is still
+  // alive, then stop and reset (which destroys the TLS writer and accesses the
+  // arbiter).
+  backend.DisconnectFirstProducer();
+  session->StopBlocking();
+  session.reset();
+  perfetto::Tracing::ResetForTesting();
+}
+
 }  // namespace
 }  // namespace internal
 }  // namespace perfetto
+
+PERFETTO_DECLARE_DATA_SOURCE_STATIC_MEMBERS(
+    perfetto::internal::DisposeTestDataSource);
+PERFETTO_DEFINE_DATA_SOURCE_STATIC_MEMBERS(
+    perfetto::internal::DisposeTestDataSource);

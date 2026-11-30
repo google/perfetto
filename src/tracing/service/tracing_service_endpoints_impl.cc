@@ -654,14 +654,6 @@ void ProducerEndpointImpl::StopDataSource(DataSourceInstanceID ds_inst_id) {
 }
 
 SharedMemoryArbiter* ProducerEndpointImpl::MaybeSharedMemoryArbiter() {
-  if (!inproc_shmem_arbiter_) {
-    PERFETTO_FATAL(
-        "The in-process SharedMemoryArbiter can only be used when "
-        "CreateProducer has been called with in_process=true and after tracing "
-        "has started.");
-  }
-
-  PERFETTO_DCHECK(in_process_);
   return inproc_shmem_arbiter_.get();
 }
 
