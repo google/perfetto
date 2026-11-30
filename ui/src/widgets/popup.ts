@@ -16,7 +16,6 @@ import './popup.scss';
 import {createPopper, type Instance, type OptionsGeneric} from '@popperjs/core';
 import type {Modifier} from '@popperjs/core';
 import m from 'mithril';
-import {type MountOptions, Portal, type PortalAttrs} from './portal';
 import {classNames} from '../base/classnames';
 import {findRef, isOrContains, toHTMLElement} from '../base/dom_utils';
 import {ensureExists, ensureDefined} from '../base/assert';
@@ -113,9 +112,9 @@ export interface PopupAttrs {
   readonly positionAtCursor?: boolean;
 }
 
-// A popup is a portal whose position is dynamically updated so that it floats
-// next to a trigger element. It is also styled with a nice backdrop, and
-// a little arrow pointing at the trigger element.
+// A popup renders a top-layer popover whose position is dynamically updated so
+// that it floats next to a trigger element. It is also styled with a nice
+// backdrop, and a little arrow pointing at the trigger element.
 // Useful for displaying things like popup menus.
 export class Popup implements m.ClassComponent<PopupAttrs> {
   private isOpen: boolean = false;
@@ -129,7 +128,6 @@ export class Popup implements m.ClassComponent<PopupAttrs> {
   private relativeMouseY?: number; // Relative to trigger element
 
   private static readonly TRIGGER_REF = 'trigger';
-  private static readonly POPUP_REF = 'popup';
   static readonly POPUP_GROUP_CLASS = 'pf-popup-group';
 
   // Any element with this class will close its containing popup group on click
@@ -233,79 +231,57 @@ export class Popup implements m.ClassComponent<PopupAttrs> {
       fitContent,
     } = attrs;
 
-    const portalAttrs: PortalAttrs = {
-      className: 'pf-popup-portal',
-      onBeforeContentMount: (dom: Element): MountOptions => {
-        // Check to see if dom is a descendant of a popup or modal
-        // If so, get the popup's "container" and put it in there instead
-        // This handles the case where popups are placed inside the other popups
-        // we nest outselves in their containers instead of document body which
-        // means we become part of their hitbox for mouse events.
-        const closestPopup = dom.closest(`[ref=${Popup.POPUP_REF}]`);
-        if (closestPopup) {
-          return {container: closestPopup};
-        }
-        const closestModal = dom.closest('.pf-modal-dialog');
-        if (closestModal) {
-          return {container: closestModal};
-        }
-        const closestContainer = dom.closest('.pf-overlay-container');
-        if (closestContainer) {
-          return {container: closestContainer};
-        }
-        return {container: undefined};
-      },
-      onContentMount: (dom: HTMLElement) => {
-        const popupElement = toHTMLElement(
-          ensureExists(findRef(dom, Popup.POPUP_REF)),
-        );
-        this.popupElement = popupElement;
-        this.createOrUpdatePopper(attrs);
-        document.addEventListener('mousedown', this.handleDocMouseDown);
-        document.addEventListener('keydown', this.handleDocKeyPress);
-        dom.addEventListener('click', this.handleContentClick);
-        onPopupMount(popupElement);
-      },
-      onContentUpdate: () => {
-        // The content inside the portal has updated, so we call popper to
-        // recompute the popup's position, in case it has changed size.
-        this.popper && this.popper.update();
-      },
-      onContentUnmount: (dom: HTMLElement) => {
-        if (this.popupElement) {
-          onPopupUnMount(this.popupElement);
-        }
-        dom.removeEventListener('click', this.handleContentClick);
-        document.removeEventListener('keydown', this.handleDocKeyPress);
-        document.removeEventListener('mousedown', this.handleDocMouseDown);
-        this.popper && this.popper.destroy();
-        this.popper = undefined;
-        this.popupElement = undefined;
-      },
-    };
-
     return m(
-      Portal,
-      portalAttrs,
-      m(
-        '.pf-popup',
-        {
-          class: classNames(
-            className,
-            createNewGroup && Popup.POPUP_GROUP_CLASS,
-            matchWidth && 'pf-popup--match-width',
-            fitContent && 'pf-popup--fit-content',
-          ),
-          ref: Popup.POPUP_REF,
+      '.pf-popup',
+      {
+        popover: 'manual',
+        class: classNames(
+          className,
+          createNewGroup && Popup.POPUP_GROUP_CLASS,
+          matchWidth && 'pf-popup--match-width',
+          fitContent && 'pf-popup--fit-content',
+        ),
+        oncreate: ({dom}: m.VnodeDOM) => {
+          const popupElement = toHTMLElement(dom);
+          this.popupElement = popupElement;
+          this.ensurePopoverOpen(popupElement);
+          this.createOrUpdatePopper(attrs);
+          document.addEventListener('mousedown', this.handleDocMouseDown);
+          document.addEventListener('keydown', this.handleDocKeyPress);
+          popupElement.addEventListener('click', this.handleContentClick);
+          onPopupMount(popupElement);
         },
-        showArrow && m('.pf-popup-arrow[data-popper-arrow]'),
-        m('.pf-popup-content', children),
-      ),
+        onupdate: ({dom}: m.VnodeDOM) => {
+          const popupElement = toHTMLElement(dom);
+          this.ensurePopoverOpen(popupElement);
+          // The content inside the popup has updated, so we call popper to
+          // recompute the popup's position, in case it has changed size.
+          this.popper?.update();
+        },
+        onremove: ({dom}: m.VnodeDOM) => {
+          const popupElement = toHTMLElement(dom);
+          if (this.popupElement) {
+            onPopupUnMount(this.popupElement);
+          }
+          popupElement.removeEventListener('click', this.handleContentClick);
+          document.removeEventListener('keydown', this.handleDocKeyPress);
+          document.removeEventListener('mousedown', this.handleDocMouseDown);
+          this.popper?.destroy();
+          this.popper = undefined;
+          this.popupElement = undefined;
+          this.hidePopoverIfOpen(popupElement);
+        },
+      },
+      showArrow && m('.pf-popup-arrow[data-popper-arrow]'),
+      m('.pf-popup-content', children),
     );
   }
 
-  oncreate({dom}: m.VnodeDOM<PopupAttrs, this>) {
+  oncreate({dom, attrs}: m.VnodeDOM<PopupAttrs, this>) {
     this.triggerElement = ensureExists(findRef(dom, Popup.TRIGGER_REF));
+    // If the popup started open, its child oncreate ran before ours while
+    // triggerElement was still undefined, so create popper now.
+    this.createOrUpdatePopper(attrs);
   }
 
   onupdate({attrs}: m.VnodeDOM<PopupAttrs, this>) {
@@ -318,6 +294,27 @@ export class Popup implements m.ClassComponent<PopupAttrs> {
     this.triggerElement = undefined;
   }
 
+  private ensurePopoverOpen(el: HTMLElement) {
+    // Guard for environments (e.g. jsdom) that don't implement the Popover API.
+    if (
+      typeof el.showPopover === 'function' &&
+      el.isConnected &&
+      !el.matches(':popover-open')
+    ) {
+      el.showPopover();
+    }
+  }
+
+  private hidePopoverIfOpen(el: HTMLElement) {
+    if (
+      typeof el.hidePopover === 'function' &&
+      el.isConnected &&
+      el.matches(':popover-open')
+    ) {
+      el.hidePopover();
+    }
+  }
+
   // Creates a virtual element positioned at relative coordinates within the trigger
   private createRelativeVirtualElement(
     trigger: Element,
@@ -325,6 +322,7 @@ export class Popup implements m.ClassComponent<PopupAttrs> {
     relativeY: number,
   ) {
     return {
+      contextElement: trigger,
       getBoundingClientRect: () => {
         const triggerRect = trigger.getBoundingClientRect();
         const absoluteX = triggerRect.left + relativeX;
@@ -382,8 +380,32 @@ export class Popup implements m.ClassComponent<PopupAttrs> {
     }
 
     const options: Partial<OptionsGeneric<ExtendedModifiers>> = {
+      strategy: 'fixed',
       placement: position,
       modifiers: [
+        // Top-layer popovers always use the viewport (initial containing block)
+        // as their containing block, even when a DOM ancestor has a CSS
+        // transform (e.g. a parent Popup or a Modal). Popper's
+        // getOffsetParent() walks DOM ancestors and mistakenly treats
+        // transformed ancestors as containing blocks, so overwrite
+        // state.rects.reference with viewport-relative coordinates.
+        {
+          name: 'topLayer',
+          enabled: true,
+          phase: 'beforeRead',
+          fn: ({state}) => {
+            const rect = state.elements.reference.getBoundingClientRect();
+            state.rects.reference = {
+              x: rect.left,
+              y: rect.top,
+              width: rect.width,
+              height: rect.height,
+            };
+          },
+        },
+        // Disable adaptive anchoring so computeStyles does not consult
+        // getOffsetParent() and always positions from viewport (0, 0).
+        {name: 'computeStyles', options: {adaptive: false}},
         // Move the popup away from the target allowing room for the arrow
         {
           name: 'offset',
@@ -399,8 +421,11 @@ export class Popup implements m.ClassComponent<PopupAttrs> {
             },
           },
         },
+        // Top-layer popovers escape overflow containers and are only bounded
+        // by the viewport.
+        {name: 'flip', options: {boundary: []}},
         // Don't let the popup touch the edge of the viewport
-        {name: 'preventOverflow', options: {padding: 8}},
+        {name: 'preventOverflow', options: {boundary: [], padding: 8}},
         // Don't let the arrow reach the end of the popup, which looks odd when
         // the popup has rounded corners
         {name: 'arrow', options: {padding: 2}},
@@ -463,13 +488,13 @@ export class Popup implements m.ClassComponent<PopupAttrs> {
     // - Is in the same group as this class
     // - Has the magic class
     const target = e.target as HTMLElement;
-    const childPopup = this.popupElement?.querySelector(
-      `.${Popup.POPUP_GROUP_CLASS}`,
-    );
-    if (childPopup) {
-      if (childPopup.contains(target)) {
-        return;
-      }
+    const closestGroup = target.closest(`.${Popup.POPUP_GROUP_CLASS}`);
+    if (
+      closestGroup &&
+      closestGroup !== this.popupElement &&
+      this.popupElement?.contains(closestGroup)
+    ) {
+      return;
     }
     if (target.closest(`.${Popup.DISMISS_POPUP_GROUP_CLASS}`)) {
       this.closePopup();

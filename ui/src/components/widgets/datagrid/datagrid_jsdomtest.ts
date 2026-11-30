@@ -27,8 +27,7 @@ import type {Column, Filter} from './model';
 // Each test renders a grid into `container` (jsdom, set globally in
 // vitest.config.mjs) and queries it with @testing-library/dom. We render
 // manually via m.render, so renderDataGrid() returns a `rerender` thunk to
-// flush after interactions (m.redraw is a no-op here). Popup menus mount into a
-// Portal on document.body, so menu items are queried there. Failures attach a
+// flush after interactions (m.redraw is a no-op here). Failures attach a
 // prettyDOM() dump (dumpDom / dumpDom) as the assertion message.
 //
 // We check inline controls (the "Sort column" and chip "Remove filter" buttons)
@@ -96,9 +95,8 @@ function dumpDom(): string {
 
 // Opens a context menu by clicking its trigger button (identified by aria
 // label) and returns the labels of the menu items now mounted in the document.
-// The menu renders through a Portal attached to document.body, so we query
-// there rather than `container`. `rerender` is called after the click to flush
-// the manual render so the popup mounts before we query it.
+// `rerender` is called after the click to flush the manual render so the popup
+// mounts before we query it.
 function getMenuItems(rerender: () => void, triggerLabel: string): string[] {
   const menuButton = queryAllByRole(container, 'button', {
     name: triggerLabel,

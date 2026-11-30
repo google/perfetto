@@ -1358,14 +1358,6 @@ pre.pf-bt-history-item-query--standalone {
   &.pf-modal-dialog main {
     margin-top: 12px;
   }
-
-  // A Popup opened inside a modal mounts its portal in the dialog. The
-  // portal is `width: 100%` with no `left`, so it starts after the dialog's
-  // padding and overflows it by that much, which shows up as a horizontal
-  // scrollbar while the form-factor dropdown is open. Pin it to the edge.
-  > .pf-popup-portal {
-    left: 0;
-  }
 }
 
 // Form-factor row, two panes, one footer line (summary + buttons).

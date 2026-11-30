@@ -84,7 +84,7 @@ test('debug_tracks', async () => {
     await page.getByRole('button', {name: 'Add debug track'}).click();
     await pth.waitForPerfettoIdle();
     await page.keyboard.type('pivot'); // The track name
-    await page.locator('.pf-popup-portal #pivot').selectOption('category');
+    await page.locator('.pf-popup #pivot').selectOption('category');
     await page.keyboard.press('Enter');
     await pth.waitForPerfettoIdle();
     await pth.waitForIdleAndScreenshot('debug track pivot.png', {

@@ -22,7 +22,6 @@ import {
   renderDocSection,
   renderWidgetShowcase,
 } from '../widgets_page_utils';
-import {Anchor} from '../../../widgets/anchor';
 
 function lorem() {
   const text = `Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod
@@ -43,9 +42,7 @@ export function renderPopup(): m.Children {
       m(
         'p',
         'A floating overlay component that appears relative to a trigger element, used for tooltips, dropdowns, and popovers. ',
-        'Based on ',
-        m(Anchor, {href: '#!/widgets/portal'}, 'Portal'),
-        '.',
+        'Uses the DOM Popover API to render in the top layer.',
       ),
     ),
     renderWidgetShowcase({
