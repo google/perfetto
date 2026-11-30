@@ -118,6 +118,30 @@ TEST(TraceProcessorImplTest, InterruptBetweenStatementsStopsNextStatement) {
   EXPECT_THAT(second->Status().message(), HasSubstr("interrupted"));
 }
 
+// An interrupt arriving between two statements of a query stops the next
+// statement before it starts, however short it is. This needs no SQLite
+// progress handlers.
+TEST(TraceProcessorImplTest, InterruptBetweenStatementsStopsShortStatement) {
+  auto tp = CreateTraceProcessor();
+  std::string sql = "SELECT 1; SELECT 2";
+  uint32_t offset = 0;
+
+  std::optional<Iterator> first = tp->ExecuteNextStatement(sql, &offset);
+  ASSERT_TRUE(first.has_value());
+  CountRows(*first);
+  ASSERT_TRUE(first->Status().ok()) << first->Status().message();
+  // As in the RPC server, the first statement's iterator is gone before the
+  // next statement starts.
+  first.reset();
+
+  tp->InterruptQuery();
+
+  std::optional<Iterator> second = tp->ExecuteNextStatement(sql, &offset);
+  ASSERT_TRUE(second.has_value());
+  CountRows(*second);
+  EXPECT_THAT(second->Status().message(), HasSubstr("interrupted"));
+}
+
 // RestoreInitialTables() replaces the SQLite connection, which must keep
 // checking for interrupts.
 TEST(TraceProcessorImplTest, InterruptStopsQueryAfterRestoreInitialTables) {

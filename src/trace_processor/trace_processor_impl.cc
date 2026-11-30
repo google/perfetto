@@ -674,7 +674,8 @@ Iterator TraceProcessorImpl::ExecuteQuery(const std::string& sql) {
   std::string non_breaking_sql = NormalizeExecuteQuerySql(sql);
   base::StatusOr<PerfettoSqlConnection::ExecutionResult> result =
       engine_->ExecuteUntilLastStatement(
-          SqlSource::FromExecuteQuery(std::move(non_breaking_sql)));
+          SqlSource::FromExecuteQuery(std::move(non_breaking_sql)),
+          /*interruptible=*/true);
   return Iterator(std::make_unique<SqliteIteratorImpl>(this, std::move(result),
                                                        sql_stats_row));
 }
@@ -717,7 +718,7 @@ std::optional<Iterator> TraceProcessorImpl::ExecuteNextStatement(
   uint32_t end_offset = 0;
   base::StatusOr<std::optional<PerfettoSqlConnection::ExecutionResult>> result =
       engine_->ExecuteNextStatement(source.Substr(start, size - start),
-                                    &end_offset);
+                                    &end_offset, /*interruptible=*/true);
   if (!result.ok()) {
     return Iterator(std::make_unique<SqliteIteratorImpl>(this, result.status(),
                                                          sql_stats_row));
