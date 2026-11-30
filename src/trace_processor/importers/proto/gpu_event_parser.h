@@ -134,6 +134,11 @@ class GpuEventParser {
   StringId FormatCounterUnit(
       const protos::pbzero::GpuCounterDescriptor::GpuCounterSpec::Decoder&
           spec);
+  // Adds the formula and the source counter ids of a
+  // GpuCounterSpec.Derivation as args. The formula is stored as text and is
+  // not evaluated.
+  void ParseCounterDerivation(protozero::ConstBytes bytes,
+                              ArgsInserter* inserter);
   // Pushes a counter sample for a GPU counter, handling both the
   // backwards-looking and forwards-looking conventions (see
   // GpuCounterSpec.ValueDirection).
@@ -172,6 +177,8 @@ class GpuEventParser {
   const StringId short_description_id_;
   const StringId value_type_id_;
   const StringId standard_counter_id_;
+  const StringId derivation_formula_id_;
+  const StringId derivation_source_counter_ids_id_;
 
   // For GpuRenderStageEvent
   struct HwQueueInfo {

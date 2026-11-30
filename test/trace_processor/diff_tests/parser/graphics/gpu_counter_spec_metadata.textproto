@@ -27,6 +27,11 @@ packet {
         short_description: "ALU util"
         numerator_units: PERCENT
         value_type: VALUE_TYPE_PERCENT
+        derivation {
+          formula: "100.0 * ($2 / $5)"
+          source_counter_ids: 2
+          source_counter_ids: 5
+        }
         standard_counter: STANDARD_COUNTER_SHADER_ALU_UTILIZATION
       }
       specs {
@@ -37,6 +42,9 @@ packet {
         numerator_units: BYTE
         denominator_units: SECOND
         value_type: VALUE_TYPE_PER_TIME_RATE
+        derivation {
+          formula: "OPAQUE"
+        }
         standard_counter: STANDARD_COUNTER_MEMORY_READ_BANDWIDTH
       }
       specs {

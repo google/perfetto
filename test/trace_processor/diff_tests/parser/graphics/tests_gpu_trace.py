@@ -1359,6 +1359,40 @@ class GraphicsGpuTrace(TestSuite):
           6,"Unspecified Counter Enums","[NULL]","[NULL]","[NULL]","[NULL]"
         '''))
 
+  # The formula is exposed as text. The source counter ids resolve to tracks
+  # through gpu_counter_track.counter_id. An opaque formula has no source
+  # counters.
+  def test_gpu_counter_derivation_args(self):
+    return DiffTestBlueprint(
+        trace=Path('gpu_counter_spec_metadata.textproto'),
+        query='''
+          SELECT
+            derived.counter_id,
+            derived.name,
+            extract_arg(derived.source_arg_set_id, 'derivation.formula')
+              AS formula,
+            source_arg.key AS source_key,
+            source_arg.int_value AS source_counter_id,
+            source.name AS source_name
+          FROM gpu_counter_track AS derived
+          LEFT JOIN args AS source_arg
+            ON source_arg.arg_set_id = derived.source_arg_set_id
+            AND source_arg.flat_key = 'derivation.source_counter_ids'
+          LEFT JOIN gpu_counter_track AS source
+            ON source.counter_id = source_arg.int_value
+          ORDER BY derived.counter_id, source_arg.key;
+        ''',
+        out=Csv('''
+          "counter_id","name","formula","source_key","source_counter_id","source_name"
+          1,"GPU Active Cycles","[NULL]","[NULL]","[NULL]","[NULL]"
+          2,"ALU Active Cycles","[NULL]","[NULL]","[NULL]","[NULL]"
+          3,"ALU Utilization","100.0 * ($2 / $5)","derivation.source_counter_ids[0]",2,"ALU Active Cycles"
+          3,"ALU Utilization","100.0 * ($2 / $5)","derivation.source_counter_ids[1]",5,"Shader Core Active Cycles"
+          4,"Memory Read Bandwidth","OPAQUE","[NULL]","[NULL]","[NULL]"
+          5,"Shader Core Active Cycles","[NULL]","[NULL]","[NULL]","[NULL]"
+          6,"Unspecified Counter Enums","[NULL]","[NULL]","[NULL]","[NULL]"
+        '''))
+
   # A trace whose counter specs set none of the new fields. Only counter_id,
   # which every spec has, is filled.
   def test_gpu_counter_spec_legacy(self):
@@ -1371,16 +1405,23 @@ class GraphicsGpuTrace(TestSuite):
             unit,
             short_description,
             value_type,
-            standard_counter
+            standard_counter,
+            extract_arg(source_arg_set_id, 'derivation.formula') AS formula,
+            (
+              SELECT COUNT(*)
+              FROM args
+              WHERE args.arg_set_id = source_arg_set_id
+                AND args.flat_key = 'derivation.source_counter_ids'
+            ) AS source_counter_count
           FROM gpu_counter_track
           ORDER BY counter_id;
         ''',
         out=Csv('''
-          "counter_id","name","unit","short_description","value_type","standard_counter"
-          1,"GPU Frequency","/s","[NULL]","[NULL]","[NULL]"
-          2,"Fragments / vertex","Fragment/Vertex","[NULL]","[NULL]","[NULL]"
-          3,"Fragment / Second","Pixel/s","[NULL]","[NULL]","[NULL]"
-          4,"Triangle Acceleration","Triangle/ms:ms","[NULL]","[NULL]","[NULL]"
+          "counter_id","name","unit","short_description","value_type","standard_counter","formula","source_counter_count"
+          1,"GPU Frequency","/s","[NULL]","[NULL]","[NULL]","[NULL]",0
+          2,"Fragments / vertex","Fragment/Vertex","[NULL]","[NULL]","[NULL]","[NULL]",0
+          3,"Fragment / Second","Pixel/s","[NULL]","[NULL]","[NULL]","[NULL]",0
+          4,"Triangle Acceleration","Triangle/ms:ms","[NULL]","[NULL]","[NULL]","[NULL]",0
         '''))
 
   # One stage for each StandardStage value, and a last stage whose
