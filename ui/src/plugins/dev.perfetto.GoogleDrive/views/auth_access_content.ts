@@ -47,7 +47,7 @@ export const AuthAccessContent: m.Component<AuthAccessContentAttrs> = {
           className: 'pf-gdrive-auth-disclaimer',
         },
         [
-          "You may not see anything in the picker if you don't have access to the file at all, or if it was shared as link-only and you haven't opened it before. Try ",
+          'Even if you have access to the file, you may not see it in the picker if it was shared as link-only. Opening ',
           m(
             Anchor,
             {
@@ -56,9 +56,9 @@ export const AuthAccessContent: m.Component<AuthAccessContentAttrs> = {
               rel: 'noopener',
               icon: Icons.ExternalLink,
             },
-            'opening this file in Google Drive',
+            'the file in Google Drive',
           ),
-          ' first, then authorize access.',
+          ' first usually fixes the problem.',
           renderSearchableBugLink(
             attrs.googlerOnlyFeatures,
             'pf-gdrive-auth-disclaimer__bug-text',

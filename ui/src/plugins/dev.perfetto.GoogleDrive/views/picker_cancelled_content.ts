@@ -32,7 +32,7 @@ export const PickerCancelledContent: m.Component<PickerCancelledContentAttrs> =
       return [
         m(
           'p',
-          "You won't see anything in the picker if you don't have access to the file at all, or if it was shared as link-only and you haven't opened it before.",
+          "If you didn't see the file in the picker, you may not have access to it, or it may have been shared as link-only.",
         ),
         m('p', [
           'Try ',
