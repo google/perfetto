@@ -27,6 +27,7 @@
 #include "perfetto/base/bits.h"
 #include "perfetto/base/build_config.h"
 #include "perfetto/base/compiler.h"
+#include "perfetto/base/endian.h"
 #include "perfetto/base/logging.h"
 #include "perfetto/public/compiler.h"
 #include "src/trace_processor/core/util/flex_vector.h"
@@ -52,6 +53,11 @@ namespace perfetto::trace_processor::core {
 // - Specialized bit manipulation algorithms optimized for performance
 struct BitVector {
  public:
+  // The integer type holding the bits.
+  using Word = uint64_t;
+
+  static constexpr uint64_t kWordBits = sizeof(Word) * 8;
+
   // Default constructor creates an empty bit vector.
   BitVector() = default;
 
@@ -69,13 +75,14 @@ struct BitVector {
     if (size == 0) {
       return {};
     }
-    auto words = FlexVector<uint64_t>::CreateWithSize((size + 63u) / 64u);
-    memset(words.data(), value ? 0xFF : 0, words.size() * sizeof(uint64_t));
+    auto words =
+        FlexVector<Word>::CreateWithSize((size + kWordBits - 1) / kWordBits);
+    memset(words.data(), value ? 0xFF : 0, words.size() * sizeof(Word));
     // Clear any bits past `size`.
-    if (size % 64u != 0u) {
-      words.back() &= (1ull << (size % 64u)) - 1ull;
+    if (size % kWordBits != 0u) {
+      words.back() &= (Word{1} << (size % kWordBits)) - 1;
     }
-    PERFETTO_DCHECK(size <= words.size() * 64u);
+    PERFETTO_DCHECK(size <= words.size() * kWordBits);
     return BitVector(std::move(words), size);
   }
 
@@ -86,9 +93,10 @@ struct BitVector {
     if (size == 0) {
       return {};
     }
-    auto words = FlexVector<uint64_t>::CreateWithSize((size + 63u) / 64u);
+    auto words =
+        FlexVector<Word>::CreateWithSize((size + kWordBits - 1) / kWordBits);
     size_t bitmap_bytes = static_cast<size_t>((size + 7u) / 8u);
-    size_t word_bytes = words.size() * sizeof(uint64_t);
+    size_t word_bytes = words.size() * sizeof(Word);
 #if PERFETTO_IS_LITTLE_ENDIAN()
     memcpy(words.data(), bitmap, bitmap_bytes);
     memset(reinterpret_cast<uint8_t*>(words.data()) + bitmap_bytes, 0,
@@ -100,14 +108,20 @@ struct BitVector {
     }
 #endif
     // Bits past `size` are unspecified in the source bitmap.
-    if (size % 64u != 0u) {
-      words.back() &= (1ull << (size % 64u)) - 1ull;
+    if (size % kWordBits != 0u) {
+      words.back() &= (Word{1} << (size % kWordBits)) - 1;
     }
     return BitVector(std::move(words), size);
   }
 
   // The words holding the bits, bit i at bit i % 64 of word i / 64.
-  const uint64_t* data() const { return words_.data(); }
+  const Word* data() const { return words_.data(); }
+
+  // Returns word |i| in little-endian byte order.
+  Word GetLEWord(uint64_t i) const {
+    PERFETTO_DCHECK(i < words_.size());
+    return base::HostToLE(words_[i]);
+  }
 
   // Returns the number of set bits in the vector.
   PERFETTO_ALWAYS_INLINE uint64_t CountSetBits() const {
@@ -277,8 +291,9 @@ struct BitVector {
     if (size_ == 0) {
       return {};
     }
-    auto words = FlexVector<uint64_t>::CreateWithSize((size_ + 63u) / 64u);
-    memcpy(words.data(), words_.data(), words.size() * sizeof(uint64_t));
+    auto words =
+        FlexVector<Word>::CreateWithSize((size_ + kWordBits - 1) / kWordBits);
+    memcpy(words.data(), words_.data(), words.size() * sizeof(Word));
     return BitVector(std::move(words), size_);
   }
 
@@ -495,7 +510,7 @@ struct BitVector {
   }
 
   // Constructor used by Alloc.
-  explicit BitVector(FlexVector<uint64_t> data, uint64_t size)
+  explicit BitVector(FlexVector<Word> data, uint64_t size)
       : words_(std::move(data)), size_(size) {}
 
   // Helper to compute prefix popcount into an output buffer.
@@ -508,7 +523,7 @@ struct BitVector {
   }
 
   // The underlying storage as 64-bit words.
-  FlexVector<uint64_t> words_;
+  FlexVector<Word> words_;
 
   // Number of bits in the vector.
   uint64_t size_ = 0;
