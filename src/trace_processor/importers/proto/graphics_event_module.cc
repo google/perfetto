@@ -53,6 +53,7 @@ GraphicsEventModule::GraphicsEventModule(
       parser_(context),
       frame_parser_(context),
       frame_timeline_parser_(context),
+      vulkan_memory_tracker_(context),
       counter_id_key_id_(context->storage->InternString("counter_id")),
       counter_name_key_id_(context->storage->InternString("counter_name")) {
   RegisterForField(FrameworksNativeTracePacket::kFrameTimelineEventFieldNumber);
@@ -246,7 +247,7 @@ void GraphicsEventModule::ParseField(const ParseFieldArgs& args) {
           args.ts, args.field.Cast<TracePacket::kGraphicsFrameEvent>());
       return;
     case TracePacket::kVulkanMemoryEventFieldNumber:
-      parser_.ParseVulkanMemoryEvent(
+      vulkan_memory_tracker_.ParseVulkanMemoryEvent(
           args.data.sequence_state.get(),
           args.field.Cast<TracePacket::kVulkanMemoryEvent>());
       return;
