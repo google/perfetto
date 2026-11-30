@@ -33,6 +33,11 @@ Unreleased:
      no actual frame timeline slice (e.g. WM Shell transitions that only
      apply SurfaceControl transactions). CUJ boundaries now cover every
      `Choreographer#doFrame` of the CUJ.
+   * Fixed `android_cuj_frame_boundaries` and `android_cuj_frame_blocking_calls`
+     (and the `android_blocking_calls_cuj_per_frame` metric) dropping frames
+     that have an actual frame timeline slice but no RenderThread `DrawFrame`
+     slice, e.g. WM Shell animations that only move a leash. Such frames now
+     have a row with a NULL `render_thread_utid`.
    * Fixed `android_frames_layers.layer_id` for layer names with more than one
      `#`.
    * The `trace_trigger` metadata is now taken from the
