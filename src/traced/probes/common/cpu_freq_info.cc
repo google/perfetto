@@ -19,6 +19,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <set>
 
 #include "perfetto/ext/base/file_utils.h"
@@ -153,10 +154,11 @@ const std::vector<uint32_t>& CpuFreqInfo::ReadCpuCurrFreq() {
       cpu_curr_freq_[i] = 0;
       continue;
     }
-    if (buf[rsize - 1] == '\n') {
-      --rsize;
+    size_t len = std::min(static_cast<size_t>(rsize), sizeof(buf) - 1);
+    if (buf[len - 1] == '\n') {
+      --len;
     }
-    buf[rsize] = '\0';
+    buf[len] = '\0';
     cpu_curr_freq_[i] = base::CStringToUInt32(buf).value_or(0);
   }
   return cpu_curr_freq_;

@@ -100,8 +100,11 @@ TEST_F(CpuFreqInfoTest, ReadCpuCurrFreqPersistentAndRecovery) {
   write_file(cpu0_path, "2400000", O_WRONLY | O_CREAT);
   EXPECT_EQ(cpu_freq_info->ReadCpuCurrFreq()[0], 2400000u);
 
-  // Non-numeric contents report 0 without crashing.
+  // Non-numeric and oversized contents report 0 without out-of-bounds access.
   write_file(cpu0_path, "invalid\n", O_WRONLY | O_TRUNC);
+  EXPECT_EQ(cpu_freq_info->ReadCpuCurrFreq()[0], 0u);
+  write_file(cpu0_path, "invalid_oversized_content_exceeding_32_bytes\n",
+             O_WRONLY | O_TRUNC);
   EXPECT_EQ(cpu_freq_info->ReadCpuCurrFreq()[0], 0u);
 }
 
