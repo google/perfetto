@@ -137,3 +137,181 @@ class ProfilingLlvmSymbolizer(TestSuite):
         "value"
         1
         """))
+
+  def test_no_build_id_multi_machine(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          clock_snapshot {
+            primary_trace_clock: BUILTIN_CLOCK_BOOTTIME
+            clocks { clock_id: 6 timestamp: 0 }
+            clocks { clock_id: 4 timestamp: 0 }
+          }
+          trusted_uid: 9999
+          trusted_packet_sequence_id: 1
+        }
+        packet {
+          interned_data {
+            build_ids { iid: 0 str: "" }
+            mapping_paths { iid: 0 str: "" }
+            function_names { iid: 0 str: "" }
+          }
+          sequence_flags: 1
+          trusted_uid: 9999
+          trusted_packet_sequence_id: 3
+          trusted_pid: 14809
+        }
+        packet {
+          profile_packet {
+            index: 0
+            process_dumps {
+              heap_name: "libc.malloc"
+              sampling_interval_bytes: 1
+              orig_sampling_interval_bytes: 1
+              samples {
+                callstack_id: 1
+                self_allocated: 4096
+                alloc_count: 1
+              }
+            }
+          }
+          interned_data {
+            mapping_paths { iid: 1 str: "data" }
+            mapping_paths { iid: 2 str: "local" }
+            mapping_paths { iid: 3 str: "tmp" }
+            mapping_paths { iid: 4 str: "mallocer" }
+            build_ids { iid: 1 str: "" }
+            mappings {
+              iid: 1
+              exact_offset: 4096
+              start_offset: 0
+              start: 418850668544
+              end: 418850672640
+              load_bias: 0
+              build_id: 1
+              path_string_ids: 1
+              path_string_ids: 2
+              path_string_ids: 3
+              path_string_ids: 4
+            }
+            function_names { iid: 1 str: "" }
+            frames { iid: 1 function_name_id: 1 mapping_id: 1 rel_pc: 4476 }
+            callstacks { iid: 1 frame_ids: 1 }
+          }
+          trusted_uid: 9999
+          trusted_packet_sequence_id: 3
+          trusted_pid: 14809
+        }
+        packet {
+          machine_id: 1001
+          remote_clock_sync {
+            synced_clocks {
+              client_clocks { clocks { clock_id: 6 timestamp: 0 } }
+              host_clocks { clocks { clock_id: 6 timestamp: 0 } }
+            }
+            synced_clocks {
+              client_clocks { clocks { clock_id: 6 timestamp: 1000 } }
+              host_clocks { clocks { clock_id: 6 timestamp: 1000 } }
+            }
+          }
+        }
+        packet {
+          machine_id: 1001
+          timestamp: 100
+          process_tree {
+            processes { pid: 2000 ppid: 1 cmdline: "remote_proc" }
+          }
+          trusted_uid: 9999
+          trusted_packet_sequence_id: 1
+        }
+        packet {
+          machine_id: 1002
+          remote_clock_sync {
+            synced_clocks {
+              client_clocks { clocks { clock_id: 6 timestamp: 0 } }
+              host_clocks { clocks { clock_id: 6 timestamp: 0 } }
+            }
+            synced_clocks {
+              client_clocks { clocks { clock_id: 6 timestamp: 1000 } }
+              host_clocks { clocks { clock_id: 6 timestamp: 1000 } }
+            }
+          }
+        }
+        packet {
+          machine_id: 1002
+          clock_snapshot {
+            clocks { clock_id: 6 timestamp: 2000 }
+            clocks { clock_id: 4 timestamp: 2000 }
+          }
+          trusted_uid: 9999
+          trusted_packet_sequence_id: 1
+        }
+        packet {
+          machine_id: 1002
+          interned_data {
+            build_ids { iid: 0 str: "" }
+            mapping_paths { iid: 0 str: "" }
+            function_names { iid: 0 str: "" }
+          }
+          sequence_flags: 1
+          trusted_uid: 9999
+          trusted_packet_sequence_id: 3
+          trusted_pid: 24809
+        }
+        packet {
+          machine_id: 1002
+          profile_packet {
+            index: 0
+            process_dumps {
+              timestamp: 2000
+              heap_name: "libc.malloc"
+              sampling_interval_bytes: 1
+              orig_sampling_interval_bytes: 1
+              samples {
+                callstack_id: 1
+                self_allocated: 4096
+                alloc_count: 1
+              }
+            }
+          }
+          interned_data {
+            mapping_paths { iid: 1 str: "data" }
+            mapping_paths { iid: 2 str: "local" }
+            mapping_paths { iid: 3 str: "tmp" }
+            mapping_paths { iid: 4 str: "remote_bin" }
+            build_ids { iid: 1 str: "" }
+            mappings {
+              iid: 1
+              exact_offset: 4096
+              start_offset: 0
+              start: 418850668544
+              end: 418850672640
+              load_bias: 0
+              build_id: 1
+              path_string_ids: 1
+              path_string_ids: 2
+              path_string_ids: 3
+              path_string_ids: 4
+            }
+            function_names { iid: 1 str: "" }
+            frames { iid: 1 function_name_id: 1 mapping_id: 1 rel_pc: 4476 }
+            callstacks { iid: 1 frame_ids: 1 }
+          }
+          trusted_uid: 9999
+          trusted_packet_sequence_id: 3
+          trusted_pid: 24809
+        }
+        """),
+        query="""
+        SELECT m.raw_id, s.value
+        FROM stats s
+        LEFT JOIN machine m ON s.machine_id = m.id
+        WHERE s.name = 'symbolization_tmp_build_id_not_found'
+        ORDER BY m.raw_id;
+        """,
+        out=Csv("""
+        "raw_id","value"
+        0,1
+        1001,0
+        1002,1
+        """))
