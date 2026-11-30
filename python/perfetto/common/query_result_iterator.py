@@ -65,12 +65,12 @@ def _extract_strings(x: Union[str, bytes]):
   # in the string_cells field. If this is the case, string_cells is
   # a bytestring which needs to be decoded (but passing ignore so that
   # we don't fail in decoding).
-  try:
-    input: str = x.decode('utf-8', 'ignore')
-  except AttributeError:
+  if isinstance(x, bytes):
+    input = x.decode('utf-8', 'ignore')
+  else:
     # AttributeError can occur when |x| is an str which happens when everything
     # in it is UTF-8 (protobuf automatically does the conversion if it can).
-    input: str = x
+    input = x
   res = input.split('\0')
   if res:
     res.pop()
