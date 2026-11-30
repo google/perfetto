@@ -10,6 +10,20 @@ Unreleased:
    * Fixed `android_battery_charge.energy_counter_uwh` always being NULL.
      The battery's energy counter is now imported as the
      `batt.energy_counter_uwh` counter track.
+   * Added `memory_property_flags` and `usage_flags` to `VulkanMemoryEvent`.
+     Vulkan buffers, images and driver allocations are now classified into
+     usage clusters (e.g. `staging_transfer`, `color_render_target`), stored
+     in the new `vulkan_memory_allocations.cluster` column and reported by
+     the new per-process `vulkan.mem.app.usage.<cluster>` and
+     `vulkan.mem.driver.usage.<cluster>` counter tracks.
+   * Fixed the `vulkan.mem.driver.scope.*` and
+     `vulkan.mem.device.memory.type.*` counters adding up the memory of all
+     processes instead of only the memory of their own process. Unmatched
+     `OP_DESTROY` events with a non-zero allocation handle and unmatched
+     `OP_DESTROY_BOUND` events with a non-zero `object_handle` or
+     `device_memory` are now ignored instead of subtracting `memory_size` and
+     making counters wrap negative (events with `0` handles still subtract,
+     clamped at zero).
   UI:
    *
   SDK:
