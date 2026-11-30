@@ -68,7 +68,7 @@ def _extract_strings(x: Union[str, bytes]):
   if isinstance(x, bytes):
     input = x.decode('utf-8', 'ignore')
   else:
-    # AttributeError can occur when |x| is an str which happens when everything
+    # Can occur when |x| is a str which happens when everything
     # in it is UTF-8 (protobuf automatically does the conversion if it can).
     input = x
   res = input.split('\0')
