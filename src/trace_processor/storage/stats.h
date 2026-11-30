@@ -176,6 +176,9 @@ namespace perfetto::trace_processor::stats {
        "A generic task state event had a cpu outside [0, 4096). The event "    \
        "was dropped."),                                                        \
   F(gpu_counters_invalid_spec,            kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace, ""), \
+  F(gpu_counters_invalid_weight,          kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace,      \
+      "A GpuCounterEvent.GpuCounter sample had a negative or non-finite "      \
+      "weight. The weight was omitted while keeping the counter value."),      \
   F(gpu_counters_missing_spec,            kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace, ""), \
   F(gpu_counters_missing_timestamp,       kSingle,  kError,    kTrace, Scope::kMachineAndTrace,           \
       "A GpuCounterEvent packet was received without a timestamp on the "      \

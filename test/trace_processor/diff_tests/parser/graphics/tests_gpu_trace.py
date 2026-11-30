@@ -13,6 +13,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import struct
+
 from python.generators.diff_tests.testing import Path, DataPath, Metric
 from python.generators.diff_tests.testing import Csv, TextProto, Zip
 from python.generators.diff_tests.testing import DiffTestBlueprint, TraceInjector
@@ -30,6 +32,10 @@ def _encode_varint(value: int) -> bytes:
 
 def _varint_field(field_number: int, value: int) -> bytes:
   return _encode_varint(field_number << 3) + _encode_varint(value)
+
+
+def _fixed64_double_field(field_number: int, value: float) -> bytes:
+  return _encode_varint((field_number << 3) | 1) + struct.pack('<d', value)
 
 
 def _bytes_field(field_number: int, payload: bytes) -> bytes:
@@ -1438,6 +1444,284 @@ class GraphicsGpuTrace(TestSuite):
           2,"Fragments / vertex","Fragment/Vertex","[NULL]","[NULL]","[NULL]"
           3,"Fragment / Second","Pixel/s","[NULL]","[NULL]","[NULL]"
           4,"Triangle Acceleration","Triangle/ms:ms","[NULL]","[NULL]","[NULL]"
+        '''))
+
+  # Backwards-looking (default) GPU counter weights shift onto the previous
+  # timestamp's counter row alongside the value. The first sample's value and
+  # weight are discarded, explicit weight 0.0 is kept, unset weight creates no
+  # row, and the trailing placeholder has no weight row.
+  def test_gpu_counter_weight_backwards_looking(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r'''
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 100
+            gpu_counter_event {
+              counter_descriptor {
+                specs {
+                  counter_id: 1
+                  name: "Cycles per Fragment"
+                  value_type: VALUE_TYPE_RATIO
+                }
+              }
+              counters { counter_id: 1 double_value: 99.0 weight: 500.0 }
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 200
+            gpu_counter_event {
+              counters { counter_id: 1 double_value: 20.0 weight: 100.0 }
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 300
+            gpu_counter_event {
+              counters { counter_id: 1 double_value: 0.0 weight: 0.0 }
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 400
+            gpu_counter_event {
+              counters { counter_id: 1 double_value: 50.0 }
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 500
+            gpu_counter_event {
+              counters { counter_id: 1 double_value: 40.0 weight: 300.0 }
+            }
+          }
+        '''),
+        query='''
+          INCLUDE PERFETTO MODULE std.gpu.counters;
+          SELECT
+            c.ts,
+            c.value,
+            w.weight,
+            (SELECT COUNT(*) FROM gpu_counter_weight) AS total_weight_rows
+          FROM counter AS c
+          JOIN gpu_counter_track AS t ON c.track_id = t.id
+          LEFT JOIN gpu_counter_weight AS w ON w.counter_id = c.id
+          ORDER BY c.ts;
+        ''',
+        out=Csv('''
+          "ts","value","weight","total_weight_rows"
+          100,20.000000,100.000000,3
+          200,0.000000,0.000000,3
+          300,50.000000,"[NULL]",3
+          400,40.000000,300.000000,3
+          500,0.000000,"[NULL]",3
+        '''))
+
+  # Forwards-looking GPU counter weights attach directly to the current
+  # timestamp's counter row, keeping explicit 0.0 weights and omitting unset
+  # weights.
+  def test_gpu_counter_weight_forwards_looking(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r'''
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 100
+            gpu_counter_event {
+              counter_descriptor {
+                specs {
+                  counter_id: 1
+                  name: "ALU Utilization"
+                  value_type: VALUE_TYPE_PERCENT
+                  value_direction: VALUE_DIRECTION_FORWARDS_LOOKING
+                }
+              }
+              counters { counter_id: 1 double_value: 25.0 weight: 200.0 }
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 200
+            gpu_counter_event {
+              counters { counter_id: 1 double_value: 0.0 weight: 0.0 }
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 300
+            gpu_counter_event {
+              counters { counter_id: 1 double_value: 50.0 }
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 400
+            gpu_counter_event {
+              counters { counter_id: 1 double_value: 75.0 weight: 600.0 }
+            }
+          }
+        '''),
+        query='''
+          INCLUDE PERFETTO MODULE std.gpu.counters;
+          SELECT
+            c.ts,
+            c.value,
+            w.weight
+          FROM counter AS c
+          JOIN gpu_counter_track AS t ON c.track_id = t.id
+          LEFT JOIN gpu_counter_weight AS w ON w.counter_id = c.id
+          ORDER BY c.ts;
+        ''',
+        out=Csv('''
+          "ts","value","weight"
+          100,25.000000,200.000000
+          200,0.000000,0.000000
+          300,50.000000,"[NULL]"
+          400,75.000000,600.000000
+        '''))
+
+  # Negative, NaN, and +Inf weights are omitted from gpu_counter_weight while
+  # keeping the counter sample values and incrementing
+  # gpu_counters_invalid_weight once per invalid weight.
+  def test_gpu_counter_weight_invalid(self):
+    spec = (
+        _varint_field(1, 1) + _bytes_field(2, b'Weighted Counter') +
+        _varint_field(11, 2))
+    descriptor = _bytes_field(1, spec)
+
+    def _event_packet(timestamp: int,
+                      value: float,
+                      weight: float,
+                      with_descriptor: bool = False) -> bytes:
+      sample = (
+          _varint_field(1, 1) + _fixed64_double_field(3, value) +
+          _fixed64_double_field(4, weight))
+      event = (_bytes_field(1, descriptor) if with_descriptor else b'') + (
+          _bytes_field(2, sample))
+      return (_varint_field(8, timestamp) + _varint_field(10, 1) +
+              _bytes_field(52, event))
+
+    trace_bytes = (
+        _bytes_field(1, _event_packet(100, 10.0, -1.0, with_descriptor=True)) +
+        _bytes_field(1, _event_packet(200, 20.0, float('nan'))) +
+        _bytes_field(1, _event_packet(300, 30.0, float('inf'))) +
+        _bytes_field(1, _event_packet(400, 40.0, 0.0)) +
+        _bytes_field(1, _event_packet(500, 50.0, 5.0)))
+    return DiffTestBlueprint(
+        trace=Zip({'trace.pftrace': trace_bytes}),
+        query='''
+          INCLUDE PERFETTO MODULE std.gpu.counters;
+          SELECT
+            c.ts,
+            c.value,
+            w.weight,
+            (
+              SELECT value FROM stats
+              WHERE name = 'gpu_counters_invalid_weight'
+            ) AS invalid_weight_stat
+          FROM counter AS c
+          JOIN gpu_counter_track AS t ON c.track_id = t.id
+          LEFT JOIN gpu_counter_weight AS w ON w.counter_id = c.id
+          ORDER BY c.ts;
+        ''',
+        out=Csv('''
+          "ts","value","weight","invalid_weight_stat"
+          100,10.000000,"[NULL]",3
+          200,20.000000,"[NULL]",3
+          300,30.000000,"[NULL]",3
+          400,40.000000,0.000000,3
+          500,50.000000,5.000000,3
+        '''))
+
+  # Mode 2 (InternedGpuCounterDescriptor) with interleaved forwards-looking and
+  # backwards-looking tracks of different periods emits weights for earlier
+  # counter.id values out of insertion order, and supports weighted-average SQL
+  # queries joining counter, gpu_counter_track, and gpu_counter_weight.
+  def test_gpu_counter_weight_interned_interleaved_and_avg(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r'''
+          packet {
+            trusted_packet_sequence_id: 1
+            sequence_flags: 1
+            timestamp: 100
+            interned_data {
+              gpu_counter_descriptors {
+                iid: 1
+                gpu_id: 0
+                counter_descriptor {
+                  specs {
+                    counter_id: 1
+                    name: "Slow Ratio"
+                    value_type: VALUE_TYPE_RATIO
+                  }
+                  specs {
+                    counter_id: 2
+                    name: "Fast Percent"
+                    value_type: VALUE_TYPE_PERCENT
+                    value_direction: VALUE_DIRECTION_FORWARDS_LOOKING
+                  }
+                }
+              }
+            }
+            gpu_counter_event {
+              counter_descriptor_iid: 1
+              counters { counter_id: 1 double_value: 99.0 weight: 999.0 }
+              counters { counter_id: 2 double_value: 10.0 weight: 100.0 }
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            sequence_flags: 2
+            timestamp: 110
+            gpu_counter_event {
+              counter_descriptor_iid: 1
+              counters { counter_id: 2 double_value: 30.0 weight: 300.0 }
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            sequence_flags: 2
+            timestamp: 120
+            gpu_counter_event {
+              counter_descriptor_iid: 1
+              counters { counter_id: 2 double_value: 0.0 weight: 0.0 }
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            sequence_flags: 2
+            timestamp: 130
+            gpu_counter_event {
+              counter_descriptor_iid: 1
+              counters { counter_id: 1 double_value: 20.0 weight: 100.0 }
+              counters { counter_id: 2 double_value: 50.0 weight: 100.0 }
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            sequence_flags: 2
+            timestamp: 160
+            gpu_counter_event {
+              counter_descriptor_iid: 1
+              counters { counter_id: 1 double_value: 60.0 weight: 300.0 }
+            }
+          }
+        '''),
+        query='''
+          INCLUDE PERFETTO MODULE std.gpu.counters;
+          SELECT
+            t.name,
+            COUNT(w.weight) AS weighted_samples,
+            SUM(c.value * w.weight) / SUM(w.weight) AS weighted_avg
+          FROM counter AS c
+          JOIN gpu_counter_track AS t ON c.track_id = t.id
+          JOIN gpu_counter_weight AS w ON w.counter_id = c.id
+          GROUP BY t.id
+          ORDER BY t.counter_id;
+        ''',
+        out=Csv('''
+          "name","weighted_samples","weighted_avg"
+          "Slow Ratio",2,50.000000
+          "Fast Percent",4,30.000000
         '''))
 
   # One stage for each StandardStage value, and a last stage whose
