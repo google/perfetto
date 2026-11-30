@@ -620,6 +620,27 @@ TEST_F(RwProtoTest, Delete_RootMessage) {
   ASSERT_EQ(entry.elements_size(), 0);
 }
 
+TEST_F(RwProtoTest, Delete_RootMessage_FreesMemory) {
+  ASSERT_GT(allocator_.GetMemoryUsageBytes(), 0u);
+
+  auto cursor = data_trace_entry_with_two_elements_.GetRoot();
+  ASSERT_TRUE(cursor.Delete().IsOk());
+
+  ASSERT_EQ(allocator_.GetMemoryUsageBytes(), 0u);
+}
+
+TEST_F(RwProtoTest, Delete_RepeatedFieldElementWhileIterating_FreesMemory) {
+  auto cursor = data_trace_entry_with_two_elements_.GetRoot();
+  auto it =
+      *cursor.IterateRepeatedField(protos::TraceEntry::kElementsFieldNumber);
+  ASSERT_TRUE(static_cast<bool>(it));
+
+  auto usage_before = allocator_.GetMemoryUsageBytes();
+  ASSERT_TRUE(it.GetCursor().Delete().IsOk());
+
+  ASSERT_LT(allocator_.GetMemoryUsageBytes(), usage_before);
+}
+
 TEST_F(RwProtoTest, Delete_Scalar) {
   // delete elements[0].id
   {
@@ -1144,6 +1165,12 @@ TEST_F(RwProtoTest, SetScalar_Success) {
 TEST_F(RwProtoTest, SerializeAsString) {
   CheckProtoWithTwoElements(
       SerializeAsString(data_trace_entry_with_two_elements_));
+}
+
+TEST_F(RwProtoTest, Serialize_ScalarRoot) {
+  auto cursor = data_empty_.GetRoot();
+  ASSERT_TRUE(cursor.SetScalar(Scalar::VarInt(1)).IsOk());
+  ASSERT_EQ(SerializeAsString(data_empty_), "");
 }
 
 TEST_F(RwProtoTest, AccessNonRootFieldAfterDeleteAborts) {
