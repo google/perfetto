@@ -63,6 +63,23 @@ class VirtualMemoryMapping {
   // Whether this maps to a region that holds jitted code.
   bool is_jitted() const { return is_jitted_; }
 
+  // Records that this mapping was referenced by `trace_id`.
+  void RecordTraceId(TraceId trace_id) {
+    if (!SeenInTrace(trace_id)) {
+      trace_ids_.push_back(trace_id);
+    }
+  }
+
+  // Returns whether this mapping was referenced by `trace_id`.
+  bool SeenInTrace(TraceId trace_id) const {
+    for (TraceId id : trace_ids_) {
+      if (id == trace_id) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   virtual std::optional<UniquePid> GetUpid() const { return std::nullopt; }
 
   // Converts an absolute address into a relative one.
@@ -131,6 +148,7 @@ class VirtualMemoryMapping {
   const std::string name_;
   std::optional<BuildId> const build_id_;
   bool is_jitted_ = false;
+  std::vector<TraceId> trace_ids_;
 
   struct FrameKey {
     uint64_t rel_pc;

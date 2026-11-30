@@ -262,12 +262,15 @@ base::Status ProtoTraceReader::ParsePacket(TraceBlobView packet) {
       }
       // Route packets from a non-adopted machine to their own reader.
       if (machine_id != *adopted_machine_id_) {
-        auto [reader, inserted] =
-            machine_to_proto_readers_.Insert(machine_id, nullptr);
-        if (PERFETTO_UNLIKELY(inserted)) {
-          RETURN_IF_ERROR(CreateRemoteMachineReader(machine_id, reader));
+        auto* slot = machine_to_proto_readers_.Find(machine_id);
+        ProtoTraceReader* reader = slot ? slot->get() : nullptr;
+        if (PERFETTO_UNLIKELY(!reader)) {
+          ASSIGN_OR_RETURN(std::unique_ptr<ProtoTraceReader> new_reader,
+                           CreateRemoteMachineReader(machine_id));
+          reader = new_reader.get();
+          machine_to_proto_readers_.Insert(machine_id, std::move(new_reader));
         }
-        return reader->get()->ParsePacket(std::move(packet));
+        return reader->ParsePacket(std::move(packet));
       }
     } else if (!host_machine_used_ && !decoder.has_synchronization_marker()) {
       // The host owns this packet, so it can no longer be adopted away.
@@ -823,9 +826,8 @@ PERFETTO_NO_INLINE base::Status ProtoTraceReader::ResolveAdoptedMachine(
   return base::OkStatus();
 }
 
-PERFETTO_NO_INLINE base::Status ProtoTraceReader::CreateRemoteMachineReader(
-    uint32_t machine_id,
-    std::unique_ptr<ProtoTraceReader>* out) {
+PERFETTO_NO_INLINE base::StatusOr<std::unique_ptr<ProtoTraceReader>>
+ProtoTraceReader::CreateRemoteMachineReader(uint32_t machine_id) {
   // Embedded ids are uint32, always below kFirstManifestMachineId (1<<32), so
   // they never collide with the manifest's synthetic raw ids; no check needed.
   int64_t raw_machine_id = machine_id;
@@ -843,8 +845,8 @@ PERFETTO_NO_INLINE base::Status ProtoTraceReader::CreateRemoteMachineReader(
   }
   auto* machine_context =
       context_->ForkContextForMachineInCurrentTrace(raw_machine_id);
-  *out = std::make_unique<ProtoTraceReader>(machine_context,
-                                            /*is_machine_dispatcher=*/false);
+  auto reader = std::make_unique<ProtoTraceReader>(
+      machine_context, /*is_machine_dispatcher=*/false);
   auto parent_default = context_->clock_tracker->trace_default_clock();
   if (parent_default) {
     machine_context->clock_tracker->SetTraceDefaultClock(*parent_default);
@@ -854,7 +856,7 @@ PERFETTO_NO_INLINE base::Status ProtoTraceReader::CreateRemoteMachineReader(
   // TODO(lalitm): this doesn't seem the right place for this but I cannot think
   // of a much better place either.
   machine_context->process_tracker->SetPidZeroIsUpidZeroIdleProcess();
-  return base::OkStatus();
+  return std::move(reader);
 }
 
 base::Status ProtoTraceReader::CheckManifestSingleMachine() {
@@ -1309,6 +1311,11 @@ base::Status ProtoTraceReader::OnPushDataToSorter() {
 void ProtoTraceReader::OnEventsFullyExtracted() {
   for (auto& module : module_context_.modules) {
     module->OnEventsFullyExtracted();
+  }
+  // Remote-machine readers are owned by this dispatcher, so propagate
+  // end-of-extraction to their modules as well.
+  for (auto it = machine_to_proto_readers_.GetIterator(); it; ++it) {
+    it.value()->OnEventsFullyExtracted();
   }
 
   if (trace_config_raw_.empty()) {
