@@ -21,7 +21,6 @@
 // - Creation: Create() picks the chunk size, ring buffer size and drain
 //   threshold from the config, and returns the error status of a failed
 //   allocation.
-// - Attach: a new arbiter stays pending until the endpoint supplies a reply.
 // - Endpoints without v2: the ProducerEndpoint defaults discard v2 packets.
 // - Writers: WriterIDs from the SMB arbiter, and NullTraceWriters after a
 //   disconnect.
@@ -62,11 +61,6 @@ namespace test {
 // Gives tests access to the private state of ProducerRingBufferArbiter.
 class ProducerRingBufferArbiterTestPeer {
  public:
-  static ProducerRingBufferArbiter::ReaderState reader_state(
-      const ProducerRingBufferArbiter* arbiter) {
-    return arbiter->reader_state_.load();
-  }
-
   // Sets the merge flag of PostDrainTask() without posting the drain task.
   // This is the state of a writer that claimed the pending drain task but
   // did not post it yet. A test cannot stop a real writer in that window.
@@ -80,15 +74,9 @@ class ProducerRingBufferArbiterTestPeer {
 namespace {
 
 using ::testing::_;
-using ReaderState = ProducerRingBufferArbiter::ReaderState;
 
 class ProducerRingBufferArbiterTest : public ProducerRingBufferTest {
  protected:
-  ReaderState reader_state() const {
-    return test::ProducerRingBufferArbiterTestPeer::reader_state(
-        arbiter_.get());
-  }
-
   // Writes one packet with |writer|, flushes, and returns true if the fake
   // service read it from the ring buffer.
   bool PacketReachesRingBuffer(TraceWriter* writer) {
@@ -177,7 +165,7 @@ TEST_F(ProducerRingBufferArbiterTest, TracingV2SelectionIsStableWithinSession) {
   }
 }
 
-// --- The ring buffer and its attach reply ---
+// --- The ring buffer ---
 
 // MockProducerEndpoint does not override InitializeV2RingBuffer() or
 // CreateTraceWriterV2(), so these calls use the ProducerEndpoint defaults.
@@ -208,53 +196,33 @@ TEST_F(ProducerRingBufferArbiterTest, CreateDoesNotAttachRingBuffer) {
   CreateRingBufferArbiter(/*num_chunks=*/4);
   EXPECT_EQ(arbiter_->memory()->size(),
             sizeof(RingBufferHeader) + BudgetFor(4));
-  EXPECT_EQ(reader_state(), ReaderState::kPending);
-  EXPECT_FALSE(arbiter_->IsReaderAttached());
+  EXPECT_FALSE(arbiter_->IsReaderDetached());
 
   AttachReader();
-  EXPECT_EQ(reader_state(), ReaderState::kAttached);
-  EXPECT_TRUE(arbiter_->IsReaderAttached());
-
   auto writer = CreateWriter();
   ASSERT_TRUE(writer);
   EXPECT_NE(writer->writer_id(), 0u);
   EXPECT_TRUE(PacketReachesRingBuffer(writer.get()));
 }
 
-TEST_F(ProducerRingBufferArbiterTest, RejectedAttachGivesNullTraceWriters) {
-  CreateRingBufferArbiter(/*num_chunks=*/4);
-  auto pending_writer = CreateWriter();
-  EXPECT_NE(pending_writer->writer_id(), 0u);
-
-  RejectAttach();
-  EXPECT_EQ(reader_state(), ReaderState::kDetached);
-  auto writer = CreateWriter();
-  ASSERT_TRUE(writer);
-  EXPECT_EQ(writer->writer_id(), 0u);
-
-  // Existing writers keep the mapping.
-  WritePacket(pending_writer.get(), "kept mapping");
-}
-
 // --- Writers ---
 
+// The endpoint calls DetachReader() after a rejected attach or a lost
+// connection. New writers are NullTraceWriters from then on, and existing
+// writers keep the mapping.
 TEST_F(ProducerRingBufferArbiterTest, NullTraceWriterAfterDisconnect) {
   CreateRingBufferArbiter(/*num_chunks=*/4);
-  arbiter_->Disconnect();
+  auto early_writer = CreateWriter();
+  EXPECT_NE(early_writer->writer_id(), 0u);
+
+  arbiter_->DetachReader();
+  EXPECT_TRUE(arbiter_->IsReaderDetached());
   auto disconnected_writer = CreateWriter();
   ASSERT_TRUE(disconnected_writer);
   EXPECT_EQ(disconnected_writer->writer_id(), 0u);
   WritePacket(disconnected_writer.get(), "discarded");
-}
 
-// The service's accept reply can arrive after a disconnect. kDetached is
-// terminal, so the arbiter ignores it.
-TEST_F(ProducerRingBufferArbiterTest, LateAttachReplyAfterDisconnectIsIgnored) {
-  CreateRingBufferArbiter(/*num_chunks=*/4);
-  arbiter_->Disconnect();
-  AttachReader();
-  EXPECT_FALSE(arbiter_->IsReaderAttached());
-  EXPECT_EQ(CreateWriter()->writer_id(), 0u);
+  WritePacket(early_writer.get(), "kept mapping");
 }
 
 // v1 and v2 writers of one producer take WriterIDs from one pool, because the
@@ -402,8 +370,8 @@ TEST_F(ProducerRingBufferArbiterTest, FlushDrainsWhileAnotherDrainIsNotPosted) {
   EXPECT_EQ(packets_at_callback[0].packet.for_testing().str(), "flushed");
 }
 
-// Drain requests do not depend on the reader state. Before the reader
-// attaches, the service ignores them. The data stays in the ring buffer.
+// Before the service attaches its reader, it ignores drain requests. The data
+// stays in the ring buffer.
 TEST_F(ProducerRingBufferArbiterTest, FlushBeforeReaderAttachedKeepsData) {
   // With 8 chunks, one packet does not reach the drain threshold.
   CreateRingBufferArbiter(/*num_chunks=*/8);
@@ -425,7 +393,7 @@ TEST_F(ProducerRingBufferArbiterTest, FlushBeforeReaderAttachedKeepsData) {
 TEST_F(ProducerRingBufferArbiterTest, FlushAfterDisconnectRunsCallback) {
   CreateRingBufferArbiter(/*num_chunks=*/4);
   auto writer = CreateWriter();
-  arbiter_->Disconnect();
+  arbiter_->DetachReader();
   bool flushed = false;
   writer->Flush([&] { flushed = true; });
   task_runner_.RunUntilIdle();

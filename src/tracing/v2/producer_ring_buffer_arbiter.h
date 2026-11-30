@@ -64,7 +64,8 @@ class ProducerRingBufferArbiterTestPeer;
 // - Keeps the ring buffer mapping alive and owns the SharedRingBuffer view.
 // - Creates writers. Their WriterIDs come from the SMB arbiter, because v1
 //   and v2 writers of one producer share one ID pool.
-// - Tracks the service reader. See ReaderState.
+// - Tracks whether the service reader is detached for good. See
+//   DetachReader().
 // - Delivers drain requests to the endpoint thread, which sends
 //   DrainV2RingBuffer to the service. See MaybeRequestDrain() and
 //   RequestDrain().
@@ -72,10 +73,10 @@ class ProducerRingBufferArbiterTestPeer;
 //
 // Threads:
 // - Writers call ring_buffer(), MaybeRequestDrain(), RequestDrain(),
-//   IsReaderAttached(), Flush() and OnWriterDestroyed() from any thread.
+//   IsReaderDetached(), Flush() and OnWriterDestroyed() from any thread.
 //   CreateTraceWriter() can also run on any thread.
-// - Creation, state changes, posted tasks, flush callbacks and service
-//   requests run on the endpoint thread.
+// - Creation, destruction, DetachReader(), posted tasks, flush callbacks and
+//   service requests run on the endpoint thread.
 //
 // The caller selects v2 with ShouldUseTracingV2(), then calls
 // InitializeV2RingBuffer() on the endpoint thread before it lets writers use
@@ -86,12 +87,16 @@ class ProducerRingBufferArbiterTestPeer;
 // endpoint                   this class                   service
 //    |                           |                           |
 //    | Create()                  |                           |
-//    |-------------------------->| kPending                  |
+//    |-------------------------->|                           |
 //    |== AttachV2RingBuffer, with the memfd ================>| maps, checks,
 //    |<== reply =============================================| attaches
-//    | OnReaderAttachReply()     |                           |
-//    |-------------------------->| kAttached, or             |
-//    |                           | kDetached if rejected     |
+//    | DetachReader(), only if   |                           |
+//    | the service rejected it   |                           |
+//    |-------------------------->|                           |
+//
+// Writers do not wait for the reply, because the service handles the attach
+// before any drain request. A writer stalled on the endpoint thread cannot see
+// a rejection, so it waits until its stall deadline.
 //
 // - Later instances reuse the ring buffer.
 // - If Create() fails, the endpoint has no arbiter and returns
@@ -139,42 +144,6 @@ class ProducerRingBufferArbiterTestPeer;
 // - The writer releases its WriterID last, in OnWriterDestroyed().
 class ProducerRingBufferArbiter {
  public:
-  // Whether writers can rely on a service reader to free space.
-  // - Only the endpoint thread changes the state, but writers can read it
-  //   from any thread.
-  // - This class sends drain requests in every state. The service handles
-  //   attach and drain requests in order. It ignores a drain for a ring
-  //   buffer that it did not accept.
-  //
-  //     Create()                OnReaderAttachReply(true)
-  //   ----------> [ kPending ] --------------------------> [ kAttached ]
-  //                     |                                        |
-  //                     +-------------------+--------------------+
-  //                                         | Disconnect() or
-  //                                         | OnReaderAttachReply(false)
-  //                                         v
-  //                                   [ kDetached ]
-  //                                    (terminal)
-  enum class ReaderState {
-    // The endpoint has not received an attach reply yet.
-    // - Writers can already publish.
-    // - The service can still reject the ring buffer.
-    // - A writer does not wait for space in a full ring buffer. It drops the
-    //   packet instead, also under kStall.
-    kPending,
-
-    // The service accepted the ring buffer. Its reader drains it.
-    // - A writer can wait for space in a full ring buffer.
-    kAttached,
-
-    // Terminal. No reader now or later. Disconnect() enters it after
-    // rejection, disconnect or destruction of this class.
-    // - New writers are NullTraceWriters.
-    // - Existing writers keep the mapping. They drop packets when the ring
-    //   buffer is full.
-    kDetached,
-  };
-
   // Allocates the shared memory for a ring buffer of |size| bytes, header
   // included, or returns an error status on failure.
   using AllocateSharedMemoryFn =
@@ -190,24 +159,19 @@ class ProducerRingBufferArbiter {
   // CreateTraceWriterV2().
   static bool ShouldUseTracingV2(const DataSourceConfig& config);
 
-  // Sizes and allocates a ring buffer from |config|, then creates its arbiter
-  // in kPending.
+  // Sizes and allocates a ring buffer from |config|, then creates its arbiter.
   // - The chunk size and the drain occupancy threshold come from |config|.
   // - |task_runner| and |endpoint| must outlive the arbiter.
   // - |allocate_shared_memory| must return a mapping of the size it is given.
   // - Returns an error status if sizing or allocation fails.
-  // - The endpoint then attaches memory() to the service, and passes the reply
-  //   to OnReaderAttachReply().
+  // - The endpoint then attaches memory() to the service. It calls
+  //   DetachReader() if the service rejects it.
   static base::StatusOr<std::unique_ptr<ProducerRingBufferArbiter>> Create(
       base::TaskRunner* task_runner,
       ProducerEndpoint* endpoint,
       const DataSourceConfig& config,
       size_t shmem_size_hint_bytes,
       AllocateSharedMemoryFn allocate_shared_memory);
-
-  // The endpoint destroys this on its thread after all writers release their
-  // IDs. Calls Disconnect().
-  ~ProducerRingBufferArbiter();
 
   // Writers keep a pointer to this object.
   ProducerRingBufferArbiter(const ProducerRingBufferArbiter&) = delete;
@@ -221,18 +185,14 @@ class ProducerRingBufferArbiter {
 
   // Reader state:
 
-  // Called by the endpoint with the attach reply, on the endpoint thread.
-  // Enters kAttached on acceptance or kDetached on rejection. Does nothing
-  // after Disconnect(), because the reply can arrive after it.
-  void OnReaderAttachReply(bool reader_attached);
+  // The endpoint calls this on its thread when the service rejects the ring
+  // buffer or the connection ends. Nothing drains the ring buffer after that.
+  // New writers are NullTraceWriters, and existing writers drop packets
+  // instead of waiting for space, also under kStall. Repeated calls are safe.
+  void DetachReader();
 
-  // True in kAttached only. If false, nothing frees space in a full ring
-  // buffer. Writers call it on their own thread.
-  bool IsReaderAttached() const;
-
-  // Enters kDetached after rejection or disconnect, on the endpoint thread.
-  // Repeated calls are safe.
-  void Disconnect();
+  // True after DetachReader(). Writers call it on their own thread.
+  bool IsReaderDetached() const { return reader_detached_.load(); }
 
   // Writers:
 
@@ -241,7 +201,7 @@ class ProducerRingBufferArbiter {
   //
   // Never returns null. Returns a NullTraceWriter, which discards all
   // packets, if:
-  // - the state is kDetached, or
+  // - the reader is detached, or
   // - the SMB arbiter has no free WriterID (exhaustion or shutdown).
   std::unique_ptr<TraceWriter> CreateTraceWriter(BufferID target_buffer,
                                                  BufferExhaustedPolicy);
@@ -306,9 +266,6 @@ class ProducerRingBufferArbiter {
                             uint32_t chunk_size,
                             uint32_t drain_occupancy_threshold);
 
-  // Runs on the endpoint thread. CHECKs that the transition is valid.
-  void SetReaderState(ReaderState);
-
   // Posts a drain task to the endpoint thread. Callable from any thread.
   // - Without |force|, requests share a pending task.
   // - |force| posts a new task so Flush() can place its callback after it.
@@ -351,8 +308,9 @@ class ProducerRingBufferArbiter {
 
   // --- Shared with writer threads. ---
 
-  // Writers read it from any thread. Only SetReaderState() writes it.
-  std::atomic<ReaderState> reader_state_{ReaderState::kPending};
+  // Set by DetachReader() on the endpoint thread and never cleared. Writers
+  // read it from any thread.
+  std::atomic<bool> reader_detached_{false};
   // Nonzero while a shared drain task is pending. A request without |force|
   // sets it before it posts that task. The task clears it before it sends
   // DrainV2RingBuffer.

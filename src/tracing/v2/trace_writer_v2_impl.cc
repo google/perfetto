@@ -300,11 +300,11 @@ bool TraceWriterV2Impl::TryStallForSpace(
   }
 
   // Time left before the stall deadline. Zero means drop.
-  // Without an attached reader, nothing frees space. So drop, also under
+  // Once the reader is detached, nothing frees space. So drop, also under
   // kStall. A wait would only end at the deadline, where kStall crashes.
   uint32_t time_left_ms = 0;
   base::TimeMillis now{};
-  if (can_stall && ring_buffer_arbiter_->IsReaderAttached()) {
+  if (can_stall && !ring_buffer_arbiter_->IsReaderDetached()) {
     now = get_time_ms_();
     if (!stall_deadline->has_value())
       *stall_deadline = now + base::TimeMillis(kStallTimeoutMs);
