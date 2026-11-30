@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import {z} from 'zod';
+import {fetchWithRedraw} from '../../base/fetch';
 
 // The Google Drive credentials are not checked into the repository. They are
 // fetched at runtime as a JSON blob from a public GCS bucket (which has CORS
@@ -35,7 +36,7 @@ export type GDriveConfig = z.infer<typeof GDRIVE_CONFIG_SCHEMA>;
 // timeout, bad status, or schema mismatch).
 export async function loadGDriveConfig(): Promise<GDriveConfig> {
   try {
-    const response = await fetch(CONFIG_URL, {
+    const response = await fetchWithRedraw(CONFIG_URL, {
       signal: AbortSignal.timeout(CONFIG_LOAD_TIMEOUT_MS),
     });
     if (!response.ok) {

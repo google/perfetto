@@ -272,7 +272,6 @@ export class LlmTestChatPage implements m.ClassComponent<LlmTestChatPageAttrs> {
         } else if (ev.type === 'stop' && ev.reason === 'error') {
           this.error = ev.error?.message ?? 'Unknown error';
         }
-        m.redraw();
       }
     } finally {
       // Commit whatever text we streamed (even a partial turn on abort/error).
@@ -282,7 +281,6 @@ export class LlmTestChatPage implements m.ClassComponent<LlmTestChatPageAttrs> {
       this.streamingText = undefined;
       this.streamingThought = undefined;
       this.abort = undefined;
-      m.redraw();
     }
   }
 }

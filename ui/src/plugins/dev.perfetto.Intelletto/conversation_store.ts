@@ -16,6 +16,7 @@
 // in use) to IndexedDB so they survive page reloads and can be picked back
 // up from the conversation dropdown in the chat panel.
 
+import m from 'mithril';
 import {z} from 'zod';
 
 const DB_NAME = 'perfetto.intelletto';
@@ -98,7 +99,7 @@ export class ConversationStore {
   // IndexedDB in the exact order they were issued.
   private writeQueue: Promise<void>;
 
-  constructor(private readonly onLoad?: () => void) {
+  constructor() {
     this.writeQueue = this.init();
   }
 
@@ -161,7 +162,7 @@ export class ConversationStore {
       this.dirtyIds.clear();
       this.deletedIds.clear();
       if (loaded.length > 0) {
-        this.onLoad?.();
+        m.redraw();
       }
     } catch (e) {
       // IndexedDB can fail in private browsing or when storage is disabled.

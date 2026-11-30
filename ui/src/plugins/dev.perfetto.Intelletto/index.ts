@@ -136,25 +136,20 @@ export default class IntellettoPlugin
       headless: true,
     });
     // Kick off skill index loading immediately so it's ready by the time the
-    // user opens the panel, and redraw once loaded so isLoadingSkills clears.
+    // user opens the panel.
     IntellettoPlugin.skills = undefined;
-    IntellettoPlugin.skillsPromise = app.skills
-      .list()
-      .then(
-        (list) => {
-          IntellettoPlugin.skills = list;
-          return list;
-        },
-        () => {
-          IntellettoPlugin.skills = [];
-          return [];
-        },
-      )
-      .finally(() => m.redraw());
-
-    IntellettoPlugin.conversationStore = new ConversationStore(() =>
-      m.redraw(),
+    IntellettoPlugin.skillsPromise = app.skills.list().then(
+      (list) => {
+        IntellettoPlugin.skills = list;
+        return list;
+      },
+      () => {
+        IntellettoPlugin.skills = [];
+        return [];
+      },
     );
+
+    IntellettoPlugin.conversationStore = new ConversationStore();
     IntellettoPlugin.appContext = new ContextRegistry();
     registerAppContextProviders(IntellettoPlugin.appContext, app);
 

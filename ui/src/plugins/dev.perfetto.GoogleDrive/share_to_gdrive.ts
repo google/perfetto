@@ -38,7 +38,8 @@ const PERFETTO_TRACE_MIME_TYPE = 'application/vnd.perfetto.trace';
 // replace the share dialog. Instead they record what happened in the trace's
 // ShareState, which the dialog (and the sidebar button) render: a failure is
 // recorded in `share.error` and shown in a banner, and the user retries by
-// pressing the same button again. The caller redraws once each one finishes.
+// pressing the same button again. The underlying Drive/OAuth/fetch calls
+// schedule redraws automatically when they report progress or settle.
 
 // Uploads the trace to Drive, under the name and into the folder chosen in the
 // dialog. Progress and the outcome are recorded in `share`, so they are shown
@@ -111,7 +112,6 @@ export async function uploadTraceToGDrive(
         onProgress: (uploadedBytes, totalBytes) => {
           upload.uploadedBytes = uploadedBytes;
           upload.totalBytes = totalBytes;
-          trace.raf.scheduleFullRedraw();
         },
       },
     );
