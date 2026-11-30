@@ -116,6 +116,8 @@ export async function openFileById(
     // that they are about to see a file picker.
     const choice = await authAccessToFilePrompt(
       hideAuthDialogSetting,
+      fileId,
+      knownResourceKey,
       app.policy.googlerOnlyFeatures,
     );
     if (choice !== 'authorize') return;
@@ -201,6 +203,8 @@ async function connectGoogleDrivePrompt() {
 
 async function authAccessToFilePrompt(
   hideAuthDialogSetting: Setting<boolean>,
+  fileId: string,
+  resourceKey?: string,
   googlerOnlyFeatures?: boolean,
 ) {
   if (hideAuthDialogSetting.get()) {
@@ -211,6 +215,8 @@ async function authAccessToFilePrompt(
     title: 'Authorize access to file',
     content: () =>
       m(AuthAccessContent, {
+        fileId,
+        resourceKey,
         dontShowAgain: hideAuthDialogSetting.get(),
         onDontShowAgainChange: (checked) => hideAuthDialogSetting.set(checked),
         googlerOnlyFeatures,

@@ -36,6 +36,8 @@ function authAccessContent(
   args: FixtureArgs,
   googlerOnlyFeatures: boolean,
 ): m.Component {
+  const fileId = args.fileId ?? 'file_123';
+  const resourceKey = args.resourceKey ?? '0-key_9';
   let dontShowAgain = args.dontShowAgain === 'true';
   return {
     view: () =>
@@ -43,6 +45,8 @@ function authAccessContent(
         'div',
         {style: {maxWidth: '480px'}},
         m(AuthAccessContent, {
+          fileId,
+          resourceKey,
           dontShowAgain,
           onDontShowAgainChange: (checked) => {
             dontShowAgain = checked;

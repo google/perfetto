@@ -495,17 +495,21 @@ describe('openFileFromDeeplink', () => {
       };
 
       const withoutBug = await renderAuthPrompt(false);
-      expect(withoutBug.textContent).toContain('searchable access');
+      expect(withoutBug.textContent).toContain('link-only');
       expect(withoutBug.textContent).not.toContain('b/589689655');
-      expect(withoutBug.querySelector('a')).toBeNull();
+      const driveLinks = Array.from(withoutBug.querySelectorAll('a'));
+      expect(driveLinks.map((a) => a.getAttribute('href'))).toEqual([
+        'https://drive.google.com/file/d/file123/view?resourcekey=rk-1',
+      ]);
 
       const withBug = await renderAuthPrompt(true);
-      expect(withBug.textContent).toContain('searchable access');
-      const bugLink = withBug.querySelector<HTMLAnchorElement>('a');
-      expect(bugLink?.textContent).toBe('b/589689655');
-      expect(bugLink?.getAttribute('href')).toBe(
+      expect(withBug.textContent).toContain('link-only');
+      const links = Array.from(withBug.querySelectorAll('a'));
+      expect(links.map((a) => a.getAttribute('href'))).toEqual([
+        'https://drive.google.com/file/d/file123/view?resourcekey=rk-1',
         'https://b.corp.google.com/issues/589689655',
-      );
+      ]);
+      expect(links[1]?.textContent).toBe('b/589689655');
     });
 
     test('includes b/589689655 link in picker-cancelled prompt only when googlerOnlyFeatures is true', async () => {

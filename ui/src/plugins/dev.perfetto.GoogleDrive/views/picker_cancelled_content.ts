@@ -32,7 +32,7 @@ export const PickerCancelledContent: m.Component<PickerCancelledContentAttrs> =
       return [
         m(
           'p',
-          'Google Drive hides link-shared files from the picker until you have opened them at least once (or if you do not yet have access to the file).',
+          "You won't see anything in the picker if you don't have access to the file at all, or if it was shared as link-only and you haven't opened it before.",
         ),
         m('p', [
           'Try ',

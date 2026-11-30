@@ -14,13 +14,17 @@
 
 import m from 'mithril';
 import {Icons} from '../../../base/semantic_icons';
+import {Anchor} from '../../../widgets/anchor';
 import {Callout} from '../../../widgets/callout';
 import {Checkbox} from '../../../widgets/checkbox';
 import {Intent} from '../../../widgets/common';
 import {renderSearchableBugLink} from '../dialogs';
+import {gdriveViewLink} from '../google/drive_client';
 import './auth_access_content.scss';
 
 export interface AuthAccessContentAttrs {
+  readonly fileId: string;
+  readonly resourceKey?: string;
   readonly dontShowAgain: boolean;
   readonly onDontShowAgainChange: (checked: boolean) => void;
   readonly googlerOnlyFeatures?: boolean;
@@ -38,12 +42,23 @@ export const AuthAccessContent: m.Component<AuthAccessContentAttrs> = {
       m(
         Callout,
         {
-          icon: Icons.Warning,
-          intent: Intent.Warning,
+          icon: Icons.Info,
+          intent: Intent.None,
           className: 'pf-gdrive-auth-disclaimer',
         },
         [
-          "If you don't see the file in the picker, you may not have searchable access to it (for example, if it was shared as link-only). Cancel the picker for a direct link to open it in Google Drive first.",
+          "You may not see anything in the picker if you don't have access to the file at all, or if it was shared as link-only and you haven't opened it before. Try ",
+          m(
+            Anchor,
+            {
+              href: gdriveViewLink(attrs.fileId, attrs.resourceKey),
+              target: '_blank',
+              rel: 'noopener',
+              icon: Icons.ExternalLink,
+            },
+            'opening this file in Google Drive',
+          ),
+          ' first, then authorize access.',
           renderSearchableBugLink(
             attrs.googlerOnlyFeatures,
             'pf-gdrive-auth-disclaimer__bug-text',
