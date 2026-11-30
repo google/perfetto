@@ -884,7 +884,7 @@ TEST(SharedRingBufferReaderTest, FullRingIsLegal) {
     ASSERT_TRUE(WriteFragment(&writer, "x"));
     writer.FinishCurrentChunk();
   }
-  ASSERT_EQ(ring->LoadWritePosRelaxed(), 4u);
+  ASSERT_EQ(ring->LoadRwPositionsRelaxed().second, 4u);
 
   const SharedRingBufferReader::DrainResult result = reader.Drain(8);
   EXPECT_FALSE(reader.has_protocol_error());
@@ -935,7 +935,7 @@ TEST(SharedRingBufferReaderTest, DiscardsAllPublishedFragmentsAfterLoss) {
     ASSERT_TRUE(WriteFragment(&writer, "before"));
     writer.RecordDataLoss();
     ASSERT_TRUE(WriteFragment(&writer, "after"));
-    ASSERT_EQ(ring->LoadWritePosRelaxed(), 1u);
+    ASSERT_EQ(ring->LoadRwPositionsRelaxed().second, 1u);
     if (writer_is_appending) {
       const auto range = writer.BeginFragment(5, false);
       ASSERT_EQ(range.result, BeginFragmentResult::kSuccess);

@@ -18,6 +18,8 @@
 
 #include <stdint.h>
 
+#include <tuple>
+
 #include "perfetto/base/logging.h"
 #include "src/tracing/v2/shared_ring_buffer.h"
 #include "src/tracing/v2/shared_ring_buffer_abi.h"
@@ -105,8 +107,6 @@ SharedRingBufferReader::DrainResult SharedRingBufferReader::Drain(
   if (result.positions_consumed != 0) {
     // One publication and at most one wake cover the whole pass. Until this
     // point writers can only under-estimate free capacity.
-    //
-    // TODO(sashwinbalaji): benchmark useful publication batch sizes.
     ring_->PublishReadPos(read_pos_);
   }
   return result;
@@ -136,7 +136,8 @@ SharedRingBufferReader::ConsumeNextPosition() {
 
   // A relaxed load is enough here. An older write_pos only shortens this
   // drain pass, which is still correct. A later pass can consume the rest.
-  const uint32_t write_pos = ring_->LoadWritePosRelaxed();
+  uint32_t write_pos = 0;
+  std::tie(std::ignore, write_pos) = ring_->LoadRwPositionsRelaxed();
   const uint32_t outstanding = NumOutstandingPositions(write_pos, read_pos_);
   if (outstanding == 0)
     return ConsumeResult::kNoData;

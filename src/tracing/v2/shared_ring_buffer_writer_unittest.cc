@@ -254,7 +254,7 @@ TEST(SharedRingBufferWriterTest, ResidualSpaceBoundary) {
     ASSERT_TRUE(WriteFragment(&writer, ""));
 
     const bool kept_chunk = residual == 2;
-    EXPECT_EQ(ring->LoadWritePosRelaxed(), kept_chunk ? 1u : 2u);
+    EXPECT_EQ(ring->LoadRwPositionsRelaxed().second, kept_chunk ? 1u : 2u);
     const DecodedChunk first = Decode(ring.get(), ChunkIndex::FromIndex(0));
     ASSERT_EQ(first.fragments.size(), kept_chunk ? 2u : 1u);
     EXPECT_EQ(first.fragments[0].size(), first_size);
@@ -301,7 +301,7 @@ TEST(SharedRingBufferWriterTest, ReusesCompleteChunk) {
 
   // Both fragments are in the same physical chunk, and only one position was
   // consumed.
-  EXPECT_EQ(ring->LoadWritePosRelaxed(), 1u);
+  EXPECT_EQ(ring->LoadRwPositionsRelaxed().second, 1u);
   const DecodedChunk decoded = Decode(ring.get(), ChunkIndex::FromIndex(0));
   ASSERT_EQ(decoded.fragments.size(), 2u);
   EXPECT_EQ(decoded.fragments[0], "one");
@@ -380,7 +380,7 @@ TEST(SharedRingBufferWriterTest, DataLossReusesCachedChunkWhenFull) {
   SharedRingBufferWriter blocker = MakeWriter(ring.get(), kWriterB, kBuffer);
   ASSERT_TRUE(WriteFragment(&writer, "before"));
   ASSERT_TRUE(WriteFragment(&blocker, "occupied"));
-  ASSERT_EQ(ring->LoadWritePosRelaxed(), 2u);
+  ASSERT_EQ(ring->LoadRwPositionsRelaxed().second, 2u);
 
   writer.RecordDataLoss();
   ASSERT_TRUE(WriteFragment(&writer, "after"));
@@ -388,7 +388,7 @@ TEST(SharedRingBufferWriterTest, DataLossReusesCachedChunkWhenFull) {
 
   // All three fragments stay in the same chunk. Its flag tells the reader
   // to discard them together, without locating the gap between them.
-  EXPECT_EQ(ring->LoadWritePosRelaxed(), 2u);
+  EXPECT_EQ(ring->LoadRwPositionsRelaxed().second, 2u);
   const DecodedChunk chunk = Decode(ring.get(), ChunkIndex::FromIndex(0));
   EXPECT_EQ(chunk.fragments,
             (std::vector<std::string>{"before", "after", "more"}));
@@ -415,7 +415,7 @@ TEST(SharedRingBufferWriterTest, PendingLossSurvivesRepeatedFullBuffer) {
     SCOPED_TRACE(attempt);
     EXPECT_EQ(writer.BeginFragment(1, false).result,
               BeginFragmentResult::kFull);
-    EXPECT_EQ(ring->LoadWritePosRelaxed(), 2u);
+    EXPECT_EQ(ring->LoadRwPositionsRelaxed().second, 2u);
     EXPECT_EQ(ring->LoadChunkStateWordAcquire(first_idx), before_word);
     const DecodedChunk before = Decode(ring.get(), first_idx);
     EXPECT_EQ(before.fragments, std::vector<std::string>{"before"});
@@ -429,7 +429,7 @@ TEST(SharedRingBufferWriterTest, PendingLossSurvivesRepeatedFullBuffer) {
   ring->PublishReadPos(1);
   ASSERT_TRUE(WriteFragment(&writer, "after"));
   ASSERT_TRUE(WriteFragment(&writer, "more"));
-  EXPECT_EQ(ring->LoadWritePosRelaxed(), 3u);
+  EXPECT_EQ(ring->LoadRwPositionsRelaxed().second, 3u);
   const DecodedChunk recovered = Decode(ring.get(), first_idx);
   EXPECT_EQ(recovered.fragments, (std::vector<std::string>{"after", "more"}));
   EXPECT_EQ(recovered.payload_flags, kFlagDataLoss);
@@ -452,7 +452,7 @@ TEST(SharedRingBufferWriterTest, FullRingBufferReturnsAtOnce) {
   SharedRingBufferWriter c = MakeWriter(ring.get(), 11, kBuffer);
   EXPECT_EQ(c.BeginFragment(1, false).result, BeginFragmentResult::kFull);
   // Nothing was reserved, so a full ring buffer costs no position.
-  EXPECT_EQ(ring->LoadWritePosRelaxed(), 2u);
+  EXPECT_EQ(ring->LoadRwPositionsRelaxed().second, 2u);
   EXPECT_EQ(c.GetStats().failed_claims, 0u);
 }
 
@@ -552,13 +552,13 @@ TEST(SharedRingBufferWriterTest, PinnedChunks) {
   // reservation window without acquiring anything.
   test::SharedRingBufferForTesting ring(8, 256);
   ASSERT_TRUE(PinAllChunks(ring.get(), kWriterB));
-  ASSERT_EQ(ring->LoadWritePosRelaxed(), 0u);
+  ASSERT_EQ(ring->LoadRwPositionsRelaxed().second, 0u);
 
   SharedRingBufferWriter writer = MakeWriter(ring.get(), kWriterA, kBuffer);
   EXPECT_EQ(writer.BeginFragment(1, false).result,
             BeginFragmentResult::kClaimFailed);
   EXPECT_EQ(writer.GetStats().failed_claims, ring->num_chunks());
-  EXPECT_EQ(ring->LoadWritePosRelaxed(), ring->num_chunks());
+  EXPECT_EQ(ring->LoadRwPositionsRelaxed().second, ring->num_chunks());
 }
 
 // Each call makes up to num_chunks claim attempts. A count kept from the
@@ -566,7 +566,7 @@ TEST(SharedRingBufferWriterTest, PinnedChunks) {
 TEST(SharedRingBufferWriterTest, EachCallGetsFullRoundOfClaims) {
   test::SharedRingBufferForTesting ring(4, 256);
   ASSERT_TRUE(PinAllChunks(ring.get(), kWriterB));
-  ASSERT_EQ(ring->LoadWritePosRelaxed(), 0u);
+  ASSERT_EQ(ring->LoadRwPositionsRelaxed().second, 0u);
 
   SharedRingBufferWriter writer = MakeWriter(ring.get(), kWriterA, kBuffer);
   for (uint32_t round = 1; round <= 3; ++round) {
@@ -576,7 +576,7 @@ TEST(SharedRingBufferWriterTest, EachCallGetsFullRoundOfClaims) {
     EXPECT_EQ(writer.GetStats().failed_claims, round * ring->num_chunks());
     // Play a reader that moves past the unclaimed positions, but cannot free
     // the pinned chunks.
-    ring->PublishReadPos(ring->LoadWritePosRelaxed());
+    ring->PublishReadPos(ring->LoadRwPositionsRelaxed().second);
   }
 }
 
@@ -684,7 +684,7 @@ TEST(SharedRingBufferWriterTest, RelocatesZeroLengthFragment) {
 
     EXPECT_EQ(ring->LoadChunkStateWordAcquire(ChunkIndex::FromIndex(0)),
               kRewriteAcknowledgedStateWord);
-    EXPECT_EQ(ring->LoadWritePosRelaxed(), 2u);
+    EXPECT_EQ(ring->LoadRwPositionsRelaxed().second, 2u);
     const DecodedChunk replacement =
         Decode(ring.get(), ChunkIndex::FromIndex(1));
     EXPECT_EQ(replacement.state, ChunkState::kComplete);
@@ -924,7 +924,7 @@ TEST(SharedRingBufferWriterTest, FinishForgetsPublishedChunk) {
     }
     ASSERT_EQ(writer.FinishCurrentChunk(), EndFragmentResult::kSuccess);
     ASSERT_TRUE(WriteFragment(&writer, "after"));
-    EXPECT_EQ(ring->LoadWritePosRelaxed(), 2u);
+    EXPECT_EQ(ring->LoadRwPositionsRelaxed().second, 2u);
     EXPECT_EQ(Decode(ring.get(), ChunkIndex::FromIndex(0)).fragments,
               std::vector<std::string>{"before"});
     EXPECT_EQ(Decode(ring.get(), ChunkIndex::FromIndex(1)).fragments,

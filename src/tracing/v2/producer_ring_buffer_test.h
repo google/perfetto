@@ -20,8 +20,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <functional>
 #include <memory>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -72,8 +74,11 @@ namespace perfetto::tracing_v2 {
 //   the service does.
 // - ReadPackets() reads the packets back from |trace_buffer_|.
 //
-// Posted tasks, such as drain requests, run only when a test calls
-// task_runner_.RunUntilIdle(). So each test controls when the service reads.
+// The test thread is the endpoint thread. A writer on the test thread sends
+// its drain requests right away, so the fake service can read inside
+// WritePacket(). Requests from another thread wait in a posted task until the
+// test calls task_runner_.RunUntilIdle(). Tests that must fill the ring buffer
+// write from another thread.
 class ProducerRingBufferTest : public ::testing::Test,
                                public SharedRingBufferReader::Delegate {
  protected:
@@ -174,6 +179,12 @@ class ProducerRingBufferTest : public ::testing::Test,
   static void WritePacket(TraceWriter* writer, const std::string& str) {
     auto packet = writer->NewTracePacket();
     packet->set_for_testing()->set_str(str);
+  }
+
+  // Runs |fn| on another thread and waits for it. Drain requests from there
+  // wait in tasks until the test runs them, so |fn| can fill the ring buffer.
+  static void RunOnOtherThread(const std::function<void()>& fn) {
+    std::thread(fn).join();
   }
 
   // Reads all published chunks into the trace buffer, as the service does.
