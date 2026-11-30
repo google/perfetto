@@ -70,6 +70,8 @@ Unreleased:
      `execute_and_flatten_polars()` crashing when a query failed with
      `execute_failure_handling=FailureHandling.INCREMENT_STAT`. Failed traces
      are now skipped.
+   * Added `offset` and `tid` to `VulkanMemoryEvent`. They are imported into
+     the new `vulkan_memory_allocations.offset` and `utid` columns.
   UI:
     * AndroidInputLifecycle arrows are now drawn as soon as an input slice is
       selected, with the latency grid in an "Input Lifecycle" details tab.
