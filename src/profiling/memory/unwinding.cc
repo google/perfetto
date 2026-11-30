@@ -106,7 +106,8 @@ bool DoUnwind(WireMessage* msg,
   if (!cpu_regs) {
     PERFETTO_DLOG("Unable to construct CpuRegisters");
     FrameData frame_data{};
-    frame_data.function_name = "ERROR READING REGISTERS";
+    frame_data.function_name =
+        std::make_shared<const std::string>("ERROR READING REGISTERS");
 
     out->frames.clear();
     out->build_ids.clear();
@@ -153,7 +154,7 @@ bool DoUnwind(WireMessage* msg,
   out->build_ids.resize(out->frames.size());
   for (size_t i = 0; i < out->frames.size(); ++i) {
     out->build_ids[i] = out->frames[i].map_info != nullptr
-                            ? out->frames[i].map_info->build_id()
+                            ? out->frames[i].map_info->build_id
                             : "";
   }
 
@@ -161,8 +162,8 @@ bool DoUnwind(WireMessage* msg,
     PERFETTO_DLOG("Unwinding error %" PRIu8,
                   static_cast<uint8_t>(result.error_code));
     FrameData frame_data{};
-    frame_data.function_name =
-        std::string("ERROR ") + StringifyUnwindError(result.error_code);
+    frame_data.function_name = std::make_shared<const std::string>(
+        std::string("ERROR ") + StringifyUnwindError(result.error_code));
 
     out->frames.emplace_back(std::move(frame_data));
     out->build_ids.emplace_back("");

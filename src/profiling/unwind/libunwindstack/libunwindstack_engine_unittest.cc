@@ -98,10 +98,90 @@ TEST(LibunwindstackEngineTest, BuildFrameFromPc) {
       reinterpret_cast<uint64_t>(&DummyTargetFunctionForUnwindTest) + 2;
   FrameData frame = state->BuildFrameFromPc(target_pc, CurrentCpuArch(),
                                             /*resolve_names=*/true);
-  EXPECT_EQ(frame.function_name, "DummyTargetFunctionForUnwindTest");
+  ASSERT_NE(frame.function_name, nullptr);
+  EXPECT_EQ(*frame.function_name, "DummyTargetFunctionForUnwindTest");
   EXPECT_EQ(frame.symbol_status, SymbolStatus::kResolved);
   ASSERT_NE(frame.map_info, nullptr);
-  EXPECT_FALSE(frame.map_info->map_name().empty());
+  EXPECT_FALSE(frame.map_info->map_name.empty());
+
+  // Repeated lookups in the same maps generation reuse the cached mapping and
+  // symbol handles, including across different PCs within the same function.
+  FrameData frame2 = state->BuildFrameFromPc(target_pc + 1, CurrentCpuArch(),
+                                             /*resolve_names=*/true);
+  EXPECT_EQ(frame.map_info.get(), frame2.map_info.get());
+  EXPECT_EQ(frame.function_name.get(), frame2.function_name.get());
+
+  // ReparseMaps invalidates both caches while keeping previously returned
+  // UnwoundMapping and symbol string instances alive and safe to read.
+  std::string orig_map_name = frame.map_info->map_name;
+  state->ReparseMaps();
+  FrameData frame3 = state->BuildFrameFromPc(target_pc, CurrentCpuArch(),
+                                             /*resolve_names=*/true);
+  ASSERT_NE(frame3.map_info, nullptr);
+  ASSERT_NE(frame3.function_name, nullptr);
+  EXPECT_NE(frame.map_info.get(), frame3.map_info.get());
+  EXPECT_NE(frame.function_name.get(), frame3.function_name.get());
+  EXPECT_EQ(frame.map_info->map_name, orig_map_name);
+  EXPECT_EQ(frame3.map_info->map_name, orig_map_name);
+  EXPECT_EQ(*frame.function_name, "DummyTargetFunctionForUnwindTest");
+  EXPECT_EQ(*frame3.function_name, "DummyTargetFunctionForUnwindTest");
+
+  // ResetMaps clears both maps and caches while prior handles stay valid.
+  state->ResetMaps();
+  FrameData frame4 = state->BuildFrameFromPc(target_pc, CurrentCpuArch(),
+                                             /*resolve_names=*/true);
+  EXPECT_EQ(frame4.map_info, nullptr);
+  EXPECT_EQ(frame4.function_name, nullptr);
+  EXPECT_EQ(frame3.map_info->map_name, orig_map_name);
+  EXPECT_EQ(*frame3.function_name, "DummyTargetFunctionForUnwindTest");
+}
+
+TEST(LibunwindstackEngineTest, UnwindReusesOutFrames) {
+  base::ScopedFile maps_fd(base::OpenFile("/proc/self/maps", O_RDONLY));
+  base::ScopedFile mem_fd(base::OpenFile("/proc/self/mem", O_RDONLY));
+  ASSERT_TRUE(maps_fd);
+  ASSERT_TRUE(mem_fd);
+
+  auto state =
+      ProcessUnwindState::Create(std::move(maps_fd), std::move(mem_fd));
+  ASSERT_NE(state, nullptr);
+
+  uint8_t dummy_stack[16] = {};
+  CpuRegisters regs{};
+  regs.arch = CpuArch::X86_64;
+  regs[X86_64_REG_RIP] =
+      reinterpret_cast<uint64_t>(&DummyTargetFunctionForUnwindTest) + 2;
+  regs[X86_64_REG_RSP] = reinterpret_cast<uint64_t>(dummy_stack);
+
+  UnwindInputSample sample{};
+  sample.regs = &regs;
+  sample.stack_base = regs[X86_64_REG_RSP];
+  sample.stack_data = dummy_stack;
+  sample.stack_size = sizeof(dummy_stack);
+
+  // Pre-populate out_frames with stale entries to verify shrinking and slot
+  // reset when resolve_names=false.
+  std::vector<FrameData> out_frames(3);
+  for (FrameData& f : out_frames) {
+    f.function_name = std::make_shared<const std::string>("stale");
+    f.symbol_status = SymbolStatus::kResolved;
+  }
+
+  UnwindOptions options{};
+  options.max_frames = 1;
+  options.resolve_names = false;
+  state->Unwind(sample, options, &out_frames);
+  ASSERT_EQ(out_frames.size(), 1u);
+  EXPECT_EQ(out_frames[0].function_name, nullptr);
+  EXPECT_EQ(out_frames[0].symbol_status, SymbolStatus::kNotAttempted);
+  ASSERT_NE(out_frames[0].map_info, nullptr);
+
+  options.resolve_names = true;
+  state->Unwind(sample, options, &out_frames);
+  ASSERT_EQ(out_frames.size(), 1u);
+  ASSERT_NE(out_frames[0].function_name, nullptr);
+  EXPECT_EQ(*out_frames[0].function_name, "DummyTargetFunctionForUnwindTest");
+  EXPECT_EQ(out_frames[0].symbol_status, SymbolStatus::kResolved);
 }
 #endif  // PERFETTO_BUILDFLAG(PERFETTO_ARCH_CPU_X86_64)
 

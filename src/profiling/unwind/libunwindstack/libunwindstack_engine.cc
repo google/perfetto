@@ -224,10 +224,16 @@ LibunwindstackProcessState::LibunwindstackProcessState(base::ScopedFile maps_fd,
 LibunwindstackProcessState::~LibunwindstackProcessState() = default;
 
 void LibunwindstackProcessState::ReparseMaps() {
+  mapping_cache_.Clear();
+  symbol_cache_.Clear();
   metadata_.ReparseMaps();
 }
 
 void LibunwindstackProcessState::ResetMaps() {
+  // Reassign instead of Clear() to release backing bucket arrays, since
+  // ResetMaps() is used by periodic memory reclamation.
+  mapping_cache_ = MappingCache();
+  symbol_cache_ = SymbolCache();
   metadata_.fd_maps.Reset();
 }
 
@@ -240,30 +246,8 @@ std::unique_ptr<ProcessUnwindState> ProcessUnwindState::Create(
 
 namespace {
 
-class LibunwindstackMapping : public UnwoundMapping {
- public:
-  explicit LibunwindstackMapping(std::shared_ptr<unwindstack::MapInfo> map_info)
-      : map_info_(std::move(map_info)) {}
-
-  std::string map_name() const override { return map_info_->GetFullName(); }
-  uint64_t map_start() const override { return map_info_->start(); }
-  uint64_t map_end() const override { return map_info_->end(); }
-  uint64_t map_offset() const override { return map_info_->offset(); }
-  uint64_t map_start_offset() const override {
-    return map_info_->elf_start_offset();
-  }
-  uint64_t map_load_bias() const override { return map_info_->GetLoadBias(); }
-  std::string build_id() const override {
-    if (!map_info_->name().empty() &&
-        !(map_info_->flags() & unwindstack::MAPS_FLAGS_DEVICE_MAP)) {
-      return map_info_->GetBuildID();
-    }
-    return "";
-  }
-
- private:
-  std::shared_ptr<unwindstack::MapInfo> map_info_;
-};
+// Upper bound on cached symbol names per process.
+constexpr size_t kMaxCachedSymbols = 8192;
 
 inline UnwindErrorCode FromLibunwindStackErrorCode(unwindstack::ErrorCode e) {
   switch (e) {
@@ -303,6 +287,44 @@ inline UnwindErrorCode FromLibunwindStackErrorCode(unwindstack::ErrorCode e) {
 
 }  // namespace
 
+const std::shared_ptr<const UnwoundMapping>&
+LibunwindstackProcessState::WrapMapping(unwindstack::MapInfo* map_info) {
+  if (auto* found = mapping_cache_.Find(map_info))
+    return *found;
+  auto wrapped = std::make_shared<UnwoundMapping>();
+  wrapped->map_name = map_info->GetFullName();
+  wrapped->map_start = map_info->start();
+  wrapped->map_end = map_info->end();
+  wrapped->map_offset = map_info->offset();
+  wrapped->map_start_offset = map_info->elf_start_offset();
+  wrapped->map_load_bias = map_info->GetLoadBias();
+  if (!map_info->name().empty() &&
+      !(map_info->flags() & unwindstack::MAPS_FLAGS_DEVICE_MAP)) {
+    wrapped->build_id =
+        std::string(static_cast<std::string_view>(map_info->GetBuildID()));
+  }
+  return *mapping_cache_.Insert(map_info, std::move(wrapped)).first;
+}
+
+std::shared_ptr<const std::string> LibunwindstackProcessState::InternSymbol(
+    const unwindstack::MapInfo* map_info,
+    uint64_t func_entry,
+    std::string_view name) {
+  if (name.empty())
+    return nullptr;
+  if (map_info == nullptr) {
+    return std::make_shared<const std::string>(name);
+  }
+  SymbolCacheKey key{map_info, func_entry};
+  if (auto* found = symbol_cache_.Find(key))
+    return *found;
+  if (symbol_cache_.size() >= kMaxCachedSymbols)
+    symbol_cache_.Clear();
+  auto interned = std::make_shared<const std::string>(name);
+  symbol_cache_.Insert(key, interned);
+  return interned;
+}
+
 FrameData LibunwindstackProcessState::BuildFrameFromPc(uint64_t pc,
                                                        CpuArch arch,
                                                        bool resolve_names) {
@@ -314,16 +336,16 @@ FrameData LibunwindstackProcessState::BuildFrameFromPc(uint64_t pc,
   FrameData frame{};
   frame.pc = raw_frame.pc;
   frame.rel_pc = raw_frame.rel_pc;
-  // TODO(b/590844145): Avoid per-frame string copy and mapping wrapper alloc.
   if (!raw_frame.function_name.empty()) {
-    frame.function_name = std::string(raw_frame.function_name);
+    frame.function_name = InternSymbol(
+        raw_frame.map_info.get(), raw_frame.rel_pc - raw_frame.function_offset,
+        raw_frame.function_name);
     frame.symbol_status = SymbolStatus::kResolved;
   } else if (resolve_names && raw_frame.map_info != nullptr) {
     frame.symbol_status = SymbolStatus::kFailure;
   }
   if (raw_frame.map_info != nullptr) {
-    frame.map_info =
-        std::make_shared<LibunwindstackMapping>(std::move(raw_frame.map_info));
+    frame.map_info = WrapMapping(raw_frame.map_info.get());
   }
   return frame;
 }
@@ -333,12 +355,10 @@ UnwindResult LibunwindstackProcessState::Unwind(
     const UnwindOptions& options,
     std::vector<FrameData>* out_frames) {
   PERFETTO_DCHECK(out_frames != nullptr);
-  // TODO(b/590844145): Overwrite entries in place instead of clearing so
-  // callers (e.g. heapprofd) reuse string buffers across samples.
-  out_frames->clear();
   std::unique_ptr<unwindstack::Regs> regs(ToLibUnwindstackRegs(*sample.regs));
   if (regs == nullptr) {
     PERFETTO_DLOG("Unable to construct unwindstack::Regs");
+    out_frames->clear();
     return {UnwindErrorCode::kInvalidParam, /*maps_stale=*/false};
   }
   std::shared_ptr<unwindstack::Memory> mems =
@@ -365,32 +385,34 @@ UnwindResult LibunwindstackProcessState::Unwind(
       ((error_code == UnwindErrorCode::kInvalidMap) ||
        (unwinder.warnings() & unwindstack::WARNING_DEX_PC_NOT_IN_MAP) != 0);
 
-  out_frames->reserve(raw_frames_scratch_.size());
-  const unwindstack::MapInfo* prev_frame_map_info = nullptr;
-  std::shared_ptr<const UnwoundMapping> prev_mapping;
-  for (unwindstack::FrameData& raw_frame : raw_frames_scratch_) {
-    FrameData& frame = out_frames->emplace_back();
+  const size_t num_frames = raw_frames_scratch_.size();
+  out_frames->resize(num_frames);
+  for (size_t i = 0; i < num_frames; ++i) {
+    const unwindstack::FrameData& raw_frame = raw_frames_scratch_[i];
+    FrameData& frame = (*out_frames)[i];
     frame.pc = raw_frame.pc;
     frame.rel_pc = raw_frame.rel_pc;
     if (!raw_frame.function_name.empty()) {
-      // TODO(b/590844145): Avoid copying unwindstack::SharedString per frame.
-      frame.function_name = std::string(raw_frame.function_name);
+      frame.function_name =
+          InternSymbol(raw_frame.map_info.get(),
+                       raw_frame.rel_pc - raw_frame.function_offset,
+                       raw_frame.function_name);
       frame.symbol_status = SymbolStatus::kResolved;
-    } else if (options.resolve_names) {
-      frame.symbol_status = SymbolStatus::kFailure;
+    } else {
+      frame.function_name.reset();
+      frame.symbol_status = options.resolve_names ? SymbolStatus::kFailure
+                                                  : SymbolStatus::kNotAttempted;
     }
     if (raw_frame.map_info != nullptr) {
-      // Consecutive frames in a callstack usually belong to the same binary or
-      // DSO. Reuse the wrapper when `MapInfo*` matches the previous frame to
-      // avoid redundant `make_shared` heap allocations per frame.
-      if (raw_frame.map_info.get() != prev_frame_map_info) {
-        prev_frame_map_info = raw_frame.map_info.get();
-        // TODO(b/590844145): Cache wrappers per MapInfo* in
-        // LibunwindstackProcessState instead of allocating per sample.
-        prev_mapping = std::make_shared<LibunwindstackMapping>(
-            std::move(raw_frame.map_info));
-      }
-      frame.map_info = prev_mapping;
+      const bool same_as_prev =
+          i > 0 && raw_frame.map_info == raw_frames_scratch_[i - 1].map_info;
+      const auto& mapping = same_as_prev
+                                ? (*out_frames)[i - 1].map_info
+                                : WrapMapping(raw_frame.map_info.get());
+      if (frame.map_info != mapping)
+        frame.map_info = mapping;
+    } else {
+      frame.map_info.reset();
     }
   }
   // Drop MapInfo/SharedString refs while keeping buffer capacity.

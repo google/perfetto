@@ -160,11 +160,6 @@ class UnwindBenchmarkFixture {
 
     std::vector<FrameData> frames;
     unwind_state_->Unwind(sample, options, &frames);
-    for (const auto& frame : frames) {
-      if (frame.map_info != nullptr) {
-        frame.map_info->build_id();
-      }
-    }
   }
 
   const SampleSnapshot& sample() const { return sample_; }
@@ -225,7 +220,7 @@ void BM_Unwind_Dwarf(benchmark::State& state, const UnwindArgs& args) {
     build_ids.reserve(frames.size());
     for (const auto& frame : frames) {
       build_ids.emplace_back(
-          frame.map_info != nullptr ? frame.map_info->build_id() : "");
+          frame.map_info != nullptr ? frame.map_info->build_id : "");
     }
 
     total_frames += frames.size();
@@ -264,7 +259,7 @@ void BM_Unwind_FramePointer(benchmark::State& state, int depth) {
     build_ids.reserve(frames.size());
     for (const auto& frame : frames) {
       build_ids.emplace_back(
-          frame.map_info != nullptr ? frame.map_info->build_id() : "");
+          frame.map_info != nullptr ? frame.map_info->build_id : "");
     }
 
     total_frames += frames.size();

@@ -1133,12 +1133,13 @@ void HeapprofdProducer::HandleAllocRecord(AllocRecord* alloc_rec) {
       if (frame_data.map_info == nullptr) {
         continue;
       }
-      std::string map = frame_data.map_info->map_name();
+      const std::string& map = frame_data.map_info->map_name;
       if (std::find_if(prefixes.cbegin(), prefixes.cend(),
                        [&map](const std::string& prefix) {
                          return base::StartsWith(map, prefix);
                        }) != prefixes.cend()) {
-        frame_data.function_name = "FILTERED";
+        frame_data.function_name =
+            std::make_shared<const std::string>("FILTERED");
       }
     }
   }

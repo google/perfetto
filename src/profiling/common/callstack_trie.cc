@@ -101,18 +101,21 @@ Interned<Frame> GlobalCallstackTrie::InternCodeLocation(
     const std::string& build_id) {
   Mapping map(string_interner_.Intern(build_id));
   if (loc.map_info != nullptr) {
-    map.exact_offset = loc.map_info->map_offset();
-    map.start_offset = loc.map_info->map_start_offset();
-    map.start = loc.map_info->map_start();
-    map.end = loc.map_info->map_end();
-    map.load_bias = loc.map_info->map_load_bias();
-    base::StringSplitter sp(loc.map_info->map_name(), '/');
+    map.exact_offset = loc.map_info->map_offset;
+    map.start_offset = loc.map_info->map_start_offset;
+    map.start = loc.map_info->map_start;
+    map.end = loc.map_info->map_end;
+    map.load_bias = loc.map_info->map_load_bias;
+    base::StringSplitter sp(loc.map_info->map_name, '/');
     while (sp.Next())
       map.path_components.emplace_back(string_interner_.Intern(sp.cur_token()));
   }
 
   Frame frame(mapping_interner_.Intern(std::move(map)),
-              string_interner_.Intern(loc.function_name), loc.rel_pc);
+              loc.function_name != nullptr
+                  ? string_interner_.Intern(*loc.function_name)
+                  : string_interner_.Intern(""),
+              loc.rel_pc);
 
   return frame_interner_.Intern(frame);
 }

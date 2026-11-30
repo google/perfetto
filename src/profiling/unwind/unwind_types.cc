@@ -19,8 +19,6 @@
 namespace perfetto {
 namespace profiling {
 
-UnwoundMapping::~UnwoundMapping() = default;
-
 const char* StringifyUnwindError(UnwindErrorCode error) {
   switch (error) {
     case UnwindErrorCode::kNone:
