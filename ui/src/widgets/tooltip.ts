@@ -19,7 +19,7 @@ import {type MountOptions, Portal, type PortalAttrs} from './portal';
 import {classNames} from '../base/classnames';
 import {findRef, toHTMLElement} from '../base/dom_utils';
 import {ensureExists} from '../base/assert';
-import {PopupPosition} from './popup';
+import {animatePopupExit, PopupPosition} from './popup';
 import type {ExtendedModifiers} from './popper_utils';
 
 export interface TooltipAttrs {
@@ -54,6 +54,45 @@ export interface TooltipAttrs {
   // content that should not be constrained by a maximum width.
   // Defaults to false.
   readonly fitContent?: boolean;
+  // Delay in ms before showing the tooltip on hover when no tooltip has been
+  // shown recently. Defaults to 400ms; set to 0 to always show immediately.
+  readonly showDelayMs?: number;
+}
+
+const DEFAULT_SHOW_DELAY_MS = 400;
+const WARMUP_COOLDOWN_MS = 500;
+
+// Shared warm-up state across all Tooltip instances: once any tooltip opens,
+// subsequent tooltips skip their show delay until no tooltip has been visible
+// for WARMUP_COOLDOWN_MS.
+let openTooltipCount = 0;
+let isTooltipWarm = false;
+let warmupCooldownTimer: ReturnType<typeof setTimeout> | undefined;
+
+function shouldSkipShowDelay(): boolean {
+  return openTooltipCount > 0 || isTooltipWarm;
+}
+
+function notifyTooltipOpened(): void {
+  if (warmupCooldownTimer !== undefined) {
+    clearTimeout(warmupCooldownTimer);
+    warmupCooldownTimer = undefined;
+  }
+  isTooltipWarm = true;
+  openTooltipCount++;
+}
+
+function notifyTooltipClosed(): void {
+  openTooltipCount = Math.max(0, openTooltipCount - 1);
+  if (openTooltipCount === 0) {
+    if (warmupCooldownTimer !== undefined) {
+      clearTimeout(warmupCooldownTimer);
+    }
+    warmupCooldownTimer = setTimeout(() => {
+      warmupCooldownTimer = undefined;
+      isTooltipWarm = false;
+    }, WARMUP_COOLDOWN_MS);
+  }
 }
 
 // A tooltip is a portal whose position is dynamically updated so that it floats
@@ -62,34 +101,70 @@ export interface TooltipAttrs {
 // Useful for displaying things like tooltips.
 export class Tooltip implements m.ClassComponent<TooltipAttrs> {
   private isOpen: boolean = false;
+  private showTimer?: ReturnType<typeof setTimeout>;
   private triggerElement?: Element;
   private tooltipElement?: HTMLElement;
   private popper?: Instance;
+  private readonly exitingPoppers = new WeakMap<HTMLElement, Instance>();
 
   private static readonly TRIGGER_REF = 'trigger';
   private static readonly TOOLTIP_REF = 'tooltip';
 
   view({attrs, children}: m.CVnode<TooltipAttrs>): m.Children {
-    const {trigger} = attrs;
+    const {trigger, showDelayMs = DEFAULT_SHOW_DELAY_MS} = attrs;
 
     return [
-      this.renderTrigger(trigger),
+      this.renderTrigger(trigger, showDelayMs),
       this.isOpen && this.renderToolip(attrs, children),
     ];
+  }
+
+  private scheduleOpen(delayMs: number): void {
+    if (this.isOpen) return;
+    if (this.showTimer !== undefined) {
+      clearTimeout(this.showTimer);
+      this.showTimer = undefined;
+    }
+    if (delayMs <= 0 || shouldSkipShowDelay()) {
+      this.open();
+      return;
+    }
+    this.showTimer = setTimeout(() => {
+      this.showTimer = undefined;
+      this.open();
+      m.redraw();
+    }, delayMs);
+  }
+
+  private open(): void {
+    if (this.isOpen) return;
+    this.isOpen = true;
+    notifyTooltipOpened();
+  }
+
+  private close(): void {
+    if (this.showTimer !== undefined) {
+      clearTimeout(this.showTimer);
+      this.showTimer = undefined;
+    }
+    if (!this.isOpen) return;
+    this.isOpen = false;
+    notifyTooltipClosed();
   }
 
   private renderTrigger(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     trigger: m.Vnode<any, any>,
+    showDelayMs: number,
   ): m.Children {
     trigger.attrs = {
       ...trigger.attrs,
       ref: Tooltip.TRIGGER_REF,
       onmouseenter: () => {
-        this.isOpen = true;
+        this.scheduleOpen(showDelayMs);
       },
       onmouseleave: () => {
-        this.isOpen = false;
+        this.close();
       },
     };
     return trigger;
@@ -137,13 +212,41 @@ export class Tooltip implements m.ClassComponent<TooltipAttrs> {
       onContentUpdate: () => {
         this.popper?.update();
       },
-      onContentUnmount: () => {
-        if (this.tooltipElement) {
-          onTooltipUnMount(this.tooltipElement);
+      onBeforeContentUnmount: (dom: HTMLElement) => {
+        const tooltipElement = findRef(dom, Tooltip.TOOLTIP_REF);
+        if (
+          tooltipElement !== undefined &&
+          tooltipElement === this.tooltipElement
+        ) {
+          if (this.popper !== undefined) {
+            this.exitingPoppers.set(dom, this.popper);
+            this.popper = undefined;
+          }
+          this.tooltipElement = undefined;
         }
-        this.popper?.destroy();
-        this.popper = undefined;
-        this.tooltipElement = undefined;
+        if (tooltipElement instanceof HTMLElement) {
+          return animatePopupExit(tooltipElement);
+        }
+        return undefined;
+      },
+      onContentUnmount: (dom: HTMLElement) => {
+        const exitingPopper = this.exitingPoppers.get(dom);
+        if (exitingPopper !== undefined) {
+          this.exitingPoppers.delete(dom);
+          exitingPopper.destroy();
+        }
+        const tooltipElement = findRef(dom, Tooltip.TOOLTIP_REF);
+        if (
+          tooltipElement !== undefined &&
+          tooltipElement === this.tooltipElement
+        ) {
+          this.popper?.destroy();
+          this.popper = undefined;
+          this.tooltipElement = undefined;
+        }
+        if (tooltipElement instanceof HTMLElement) {
+          onTooltipUnMount(tooltipElement);
+        }
       },
     };
 
@@ -171,6 +274,7 @@ export class Tooltip implements m.ClassComponent<TooltipAttrs> {
   }
 
   onremove(_: m.VnodeDOM<TooltipAttrs, this>) {
+    this.close();
     this.triggerElement = undefined;
   }
 
