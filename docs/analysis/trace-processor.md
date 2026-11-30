@@ -244,6 +244,10 @@ fails with an "interrupted" error, seen in the iterator's `Status()`. The
 interrupt lasts until the next query starts, so it can also stop work run in
 between, such as computing metrics.
 
+A running `INCLUDE` finishes first, since stopping it halfway would leave the
+module failing until the trace is reloaded. The query is stopped right after
+it.
+
 `InterruptQuery` needs SQLite progress handlers: if SQLite is built without
 them (`SQLITE_OMIT_PROGRESS_CALLBACK`, as in Chromium), it does nothing.
 

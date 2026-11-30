@@ -97,11 +97,6 @@ namespace {
 // interrupt flag: about every 0.1-1 ms on most queries.
 constexpr int kInterruptCheckSteps = 10000;
 
-int CheckInterruptFlag(void* ctx) {
-  auto* flag = static_cast<std::atomic<bool>*>(ctx);
-  return flag->load(std::memory_order_relaxed) ? 1 : 0;
-}
-
 void IncrementCountForStmt(const SqliteConnection::PreparedStatement& p_stmt,
                            PerfettoSqlConnection::ExecutionStats* res) {
   res->statement_count++;
@@ -343,6 +338,7 @@ std::unique_ptr<PerfettoSqlConnection> PerfettoSqlConnection::Fork() {
       new PerfettoSqlConnection(database_, enable_extra_checks_));
   // A fork carries on with the settings of the connection it came from.
   fork->pipelines_enabled_ = pipelines_enabled_;
+  fork->interrupt_includes_ = interrupt_includes_;
   fork->connection_->SetAttachReadEnabled(connection_->attach_read_enabled());
   return fork;
 }
@@ -396,9 +392,14 @@ PerfettoSqlConnection::PerfettoSqlConnection(
       [](void* ctx) { static_cast<PerfettoSqlConnection*>(ctx)->OnRollback(); },
       this);
 
-  // Lets Interrupt() stop running statements.
-  connection_->SetProgressCallback(kInterruptCheckSteps, &CheckInterruptFlag,
-                                   &interrupted_);
+  // Lets Interrupt() stop running statements. A running INCLUDE finishes
+  // first, unless SetInterruptIncludes(true) (see OnProgress()).
+  connection_->SetProgressCallback(
+      kInterruptCheckSteps,
+      [](void* ctx) {
+        return static_cast<PerfettoSqlConnection*>(ctx)->OnProgress();
+      },
+      this);
 
   {
     auto ctx = std::make_unique<RuntimeTableFunctionModule::Context>(
@@ -1372,6 +1373,12 @@ bool PerfettoSqlConnection::IsKeyOnIncludeStack(const std::string& key) const {
   return false;
 }
 
+bool PerfettoSqlConnection::IsIncludeRunning() const {
+  return std::any_of(
+      execution_stack_.begin(), execution_stack_.end(),
+      [](const ExecutionFrame& f) { return f.type == FrameType::kInclude; });
+}
+
 base::Status PerfettoSqlConnection::IncludeModuleImpl(
     bool builtin,
     const std::string& key,
@@ -1716,6 +1723,18 @@ void PerfettoSqlConnection::OnRollback() {
   for (auto* ctx : virtual_module_state_managers_) {
     ctx->OnRollback();
   }
+}
+
+int PerfettoSqlConnection::OnProgress() {
+  // SQLite calls this on the thread running the statement, the only one which
+  // touches |execution_stack_|. Unless |interrupt_includes_|, a running
+  // INCLUDE finishes first, since stopping it halfway poisons its module; the
+  // next statement of a query is then stopped before it starts (see
+  // ProcessFrame()). The frames' |interruptible| flag can't be used here: a
+  // query's rows are read in Next(), after its frames are gone.
+  bool stop = interrupted_.load(std::memory_order_relaxed) &&
+              (interrupt_includes_ || !IsIncludeRunning());
+  return stop ? 1 : 0;
 }
 
 }  // namespace perfetto::trace_processor

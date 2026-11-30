@@ -22,14 +22,18 @@
 #include <utility>
 #include <vector>
 
+#include "perfetto/base/status.h"
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/status_or.h"
 #include "perfetto/ext/base/string_utils.h"
 #include "src/base/test/status_matchers.h"
 #include "src/trace_processor/containers/string_pool.h"
+#include "src/trace_processor/sqlite/bindings/sqlite_column.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_db.h"
+#include "src/trace_processor/sqlite/bindings/sqlite_function.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_result.h"
 #include "src/trace_processor/sqlite/sql_source.h"
+#include "src/trace_processor/sqlite/sqlite_utils.h"
 #include "src/trace_processor/util/sql_modules.h"
 #include "test/gtest_and_gmock.h"
 
@@ -37,6 +41,10 @@ namespace perfetto::trace_processor {
 namespace {
 
 using base::gtest_matchers::IsError;
+
+constexpr char kInterruptNeedsProgressHandler[] =
+    "Interrupt() does nothing without SQLite progress handlers, which "
+    "Chromium's SQLite omits";
 
 class PerfettoSqlConnectionTest : public ::testing::Test {
  protected:
@@ -434,8 +442,7 @@ TEST_F(PerfettoSqlConnectionTest, NextStatement_TrailingDummyStatement) {
 // is not interruptible, as for trace processor's own SQL.
 TEST_F(PerfettoSqlConnectionTest, Interrupt_StopsOnlyInterruptibleExecutions) {
   if (!sqlite::db::kHasProgressHandler) {
-    GTEST_SKIP() << "Interrupt() does nothing without SQLite progress "
-                    "handlers, which Chromium's SQLite omits";
+    GTEST_SKIP() << kInterruptNeedsProgressHandler;
   }
   connection_->Interrupt();
 
@@ -447,6 +454,79 @@ TEST_F(PerfettoSqlConnectionTest, Interrupt_StopsOnlyInterruptibleExecutions) {
   ASSERT_THAT(interruptible, IsError());
   EXPECT_THAT(interruptible.status().c_message(),
               testing::HasSubstr("interrupted"));
+}
+
+// test_interrupt(): interrupts the connection which runs it. It returns no
+// value, so a module can call it with a plain SELECT.
+struct TestInterrupt : public sqlite::Function<TestInterrupt> {
+  static constexpr char kName[] = "test_interrupt";
+  static constexpr int kArgCount = 0;
+
+  using UserData = PerfettoSqlConnection;
+  static void Step(sqlite3_context* ctx, int, sqlite3_value**) {
+    GetUserData(ctx)->Interrupt();
+    return sqlite::utils::ReturnVoidFromFunction(ctx);
+  }
+};
+
+// Makes the module foo.bar available on |connection|. Its first statement
+// interrupts the connection, and its second runs long enough for the progress
+// handler to check the interrupt.
+base::Status RegisterInterruptingModule(PerfettoSqlConnection* connection) {
+  RETURN_IF_ERROR(connection->RegisterFunction<TestInterrupt>(connection));
+  return connection->RegisterPackage(
+      "foo", CreateTestPackage(
+                 {{"foo.bar",
+                   "SELECT test_interrupt(); "
+                   "CREATE PERFETTO TABLE t AS WITH RECURSIVE c(x) AS ("
+                   "SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 100000) "
+                   "SELECT x FROM c"}}));
+}
+
+// An interrupt arriving while an INCLUDE runs lets it finish, so that its
+// module isn't left poisoned. The query is stopped right after it.
+TEST_F(PerfettoSqlConnectionTest, Interrupt_LetsRunningIncludeFinish) {
+  if (!sqlite::db::kHasProgressHandler) {
+    GTEST_SKIP() << kInterruptNeedsProgressHandler;
+  }
+  ASSERT_OK(RegisterInterruptingModule(connection_.get()));
+
+  auto res = connection_->ExecuteUntilLastStatement(
+      SqlSource::FromExecuteQuery("INCLUDE PERFETTO MODULE foo.bar; SELECT 1"),
+      /*interruptible=*/true);
+  ASSERT_THAT(res, IsError());
+  EXPECT_THAT(res.status().c_message(), testing::HasSubstr("interrupted"));
+
+  connection_->ClearInterrupt();
+  ASSERT_OK(connection_->Execute(
+      SqlSource::FromExecuteQuery("INCLUDE PERFETTO MODULE foo.bar")));
+  auto count = connection_->ExecuteUntilLastStatement(
+      SqlSource::FromExecuteQuery("SELECT COUNT(*) FROM t"));
+  ASSERT_OK(count);
+  EXPECT_EQ(sqlite::column::Int64(count->stmt.sqlite_stmt(), 0), 100000);
+}
+
+// With SetInterruptIncludes(true), as for BigTrace, an interrupt stops a
+// running INCLUDE halfway, which leaves its module poisoned.
+TEST_F(PerfettoSqlConnectionTest,
+       Interrupt_StopsRunningIncludeWithInterruptIncludes) {
+  if (!sqlite::db::kHasProgressHandler) {
+    GTEST_SKIP() << kInterruptNeedsProgressHandler;
+  }
+  connection_->SetInterruptIncludes(true);
+  ASSERT_OK(RegisterInterruptingModule(connection_.get()));
+
+  auto res = connection_->ExecuteUntilLastStatement(
+      SqlSource::FromExecuteQuery("INCLUDE PERFETTO MODULE foo.bar; SELECT 1"),
+      /*interruptible=*/true);
+  ASSERT_THAT(res, IsError());
+  EXPECT_THAT(res.status().c_message(), testing::HasSubstr("interrupted"));
+
+  connection_->ClearInterrupt();
+  auto again = connection_->Execute(
+      SqlSource::FromExecuteQuery("INCLUDE PERFETTO MODULE foo.bar"));
+  ASSERT_THAT(again, IsError());
+  EXPECT_THAT(again.status().c_message(), testing::HasSubstr("poisoned"));
 }
 
 TEST_F(PerfettoSqlConnectionTest, PipelinePragmaIncludeChangesCaller) {
