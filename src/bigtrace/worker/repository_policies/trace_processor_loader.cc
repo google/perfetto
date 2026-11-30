@@ -15,8 +15,21 @@
  */
 #include "src/bigtrace/worker/repository_policies/trace_processor_loader.h"
 
+#include "perfetto/trace_processor/basic_types.h"
+
 namespace perfetto::bigtrace {
 
 TraceProcessorLoader::~TraceProcessorLoader() = default;
 
+trace_processor::Config TraceProcessorLoader::CreateTraceProcessorConfig() {
+  trace_processor::Config config;
+  // Keeps a running INCLUDE interruptible: a cancelled query must stop at
+  // once, and since each query gets a fresh TraceProcessor, a module left
+  // poisoned by the interrupt doesn't matter. Dev flags only take effect with
+  // dev features enabled.
+  config.enable_dev_features = true;
+  config.dev_flags["interrupt-includes"] = "true";
+  return config;
 }
+
+}  // namespace perfetto::bigtrace

@@ -21,7 +21,7 @@ namespace perfetto::bigtrace {
 
 base::StatusOr<std::unique_ptr<trace_processor::TraceProcessor>>
 LocalTraceProcessorLoader::LoadTraceProcessor(const std::string& path) {
-  trace_processor::Config config;
+  trace_processor::Config config = CreateTraceProcessorConfig();
   std::unique_ptr<trace_processor::TraceProcessor> tp =
       trace_processor::TraceProcessor::CreateInstance(config);
 

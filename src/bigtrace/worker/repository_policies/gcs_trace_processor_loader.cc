@@ -37,7 +37,7 @@ constexpr char kGcsParams[] = "?alt=media";
 
 base::StatusOr<std::unique_ptr<trace_processor::TraceProcessor>>
 GcsTraceProcessorLoader::LoadTraceProcessor(const std::string& path) {
-  trace_processor::Config config;
+  trace_processor::Config config = CreateTraceProcessorConfig();
   std::unique_ptr<trace_processor::TraceProcessor> tp =
       trace_processor::TraceProcessor::CreateInstance(config);
 

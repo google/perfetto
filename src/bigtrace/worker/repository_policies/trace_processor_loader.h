@@ -34,6 +34,10 @@ class TraceProcessorLoader {
   // returns a TraceProcessor instance with the loaded trace
   virtual base::StatusOr<std::unique_ptr<trace_processor::TraceProcessor>>
   LoadTraceProcessor(const std::string& path) = 0;
+
+ protected:
+  // Returns the config of the TraceProcessor instances which loaders create.
+  static trace_processor::Config CreateTraceProcessorConfig();
 };
 
 }  // namespace perfetto::bigtrace
