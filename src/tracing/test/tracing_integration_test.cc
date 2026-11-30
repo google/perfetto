@@ -614,12 +614,12 @@ TEST_P(InstanceProtocolIntegrationTest, ExplicitWriterUsesRequestedProtocol) {
   }
 
   if (param.selected_version == kProtocolAbiV2) {
-    // The packet was published while the attach reply was still pending.
+    // The packet was published while the attach reply was still pending. The
+    // accepting reply does not detach the reader.
     auto* arbiter = ring_buffer_arbiter();
     ASSERT_TRUE(arbiter);
-    EXPECT_FALSE(arbiter->IsReaderAttached());
     Sync();
-    EXPECT_TRUE(arbiter->IsReaderAttached());
+    EXPECT_FALSE(arbiter->IsReaderDetached());
   }
 
   // Explicit v1 requests must also respect the common mask.
@@ -701,7 +701,7 @@ INSTANTIATE_TEST_SUITE_P(
       return info.param.name;
     });
 
-// The service rejects the ring buffer, so the arbiter enters kDetached.
+// The service rejects the ring buffer, so the endpoint detaches the reader.
 // The endpoint keeps the rejected arbiter, and does not attach again or fall
 // back to v1.
 TEST_F(RingBufferTransportIntegrationTest, RejectionStopsV2WithoutFallback) {
@@ -721,7 +721,7 @@ TEST_F(RingBufferTransportIntegrationTest, RejectionStopsV2WithoutFallback) {
   EXPECT_NE(early_writer->writer_id(), 0u);
   early_writer->NewTracePacket()->set_for_testing()->set_str("early");
   Sync();
-  EXPECT_FALSE(arbiter->IsReaderAttached());
+  EXPECT_TRUE(arbiter->IsReaderDetached());
 
   // A later instance does not attach again.
   // Its setup and a repeated InitializeV2RingBuffer() keep the rejected
@@ -775,12 +775,12 @@ TEST_F(RingBufferTransportIntegrationTest, DisconnectKeepsDetachedArbiter) {
       target, BufferExhaustedPolicy::kDrop);
   ASSERT_NE(writer->writer_id(), 0u);
   Sync();
-  ASSERT_TRUE(arbiter->IsReaderAttached());
+  ASSERT_FALSE(arbiter->IsReaderDetached());
 
   EXPECT_CALL(producer_, OnDisconnect());
   producer_endpoint_->Disconnect();
   EXPECT_EQ(ring_buffer_arbiter(), arbiter);
-  EXPECT_FALSE(arbiter->IsReaderAttached());
+  EXPECT_TRUE(arbiter->IsReaderDetached());
   EXPECT_EQ(protocol_abi_versions(), kProtocolAbiV1 | kProtocolAbiV2);
 
   // New v2 writers discard their packets.

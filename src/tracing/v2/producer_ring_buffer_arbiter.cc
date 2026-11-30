@@ -166,45 +166,15 @@ ProducerRingBufferArbiter::ProducerRingBufferArbiter(
   PERFETTO_CHECK(shared_memory_arbiter_);
 }
 
-ProducerRingBufferArbiter::~ProducerRingBufferArbiter() {
-  Disconnect();
-}
-
-void ProducerRingBufferArbiter::OnReaderAttachReply(bool reader_attached) {
+void ProducerRingBufferArbiter::DetachReader() {
   PERFETTO_DCHECK_THREAD(thread_checker_);
-  // The attach reply can arrive after Disconnect().
-  if (reader_state_.load() == ReaderState::kDetached)
-    return;
-  if (!reader_attached) {
-    PERFETTO_ELOG("tracing v2: ring buffer attachment failed");
-    Disconnect();
-    return;
-  }
-  SetReaderState(ReaderState::kAttached);
-}
-
-bool ProducerRingBufferArbiter::IsReaderAttached() const {
-  return reader_state_.load() == ReaderState::kAttached;
-}
-
-void ProducerRingBufferArbiter::Disconnect() {
-  PERFETTO_DCHECK_THREAD(thread_checker_);
-  SetReaderState(ReaderState::kDetached);
-}
-
-void ProducerRingBufferArbiter::SetReaderState(ReaderState next) {
-  PERFETTO_DCHECK_THREAD(thread_checker_);
-  const ReaderState current = reader_state_.load();
-  PERFETTO_CHECK(
-      next == ReaderState::kDetached ||
-      (current == ReaderState::kPending && next == ReaderState::kAttached));
-  reader_state_.store(next);
+  reader_detached_.store(true);
 }
 
 std::unique_ptr<TraceWriter> ProducerRingBufferArbiter::CreateTraceWriter(
     BufferID target_buffer,
     BufferExhaustedPolicy policy) {
-  if (PERFETTO_UNLIKELY(reader_state_.load() == ReaderState::kDetached))
+  if (PERFETTO_UNLIKELY(IsReaderDetached()))
     return std::make_unique<NullTraceWriter>();
 
   const WriterID writer_id =

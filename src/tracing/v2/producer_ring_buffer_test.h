@@ -129,7 +129,7 @@ class ProducerRingBufferTest : public ::testing::Test,
   }
 
   // Creates the ring buffer arbiter with a ring buffer of |num_chunks|
-  // chunks. It starts in kPending.
+  // chunks. The fake service does not read it until AttachReader().
   // |num_chunks| must be a power of two, so that the size hint gives exactly
   // that many chunks.
   // |drain_occupancy_percent| has the meaning of the config field.
@@ -160,16 +160,9 @@ class ProducerRingBufferTest : public ::testing::Test,
     AttachReader();
   }
 
-  // Acts like the service accepting the ring buffer.
-  void AttachReader() {
-    service_reader_attached_ = true;
-    arbiter_->OnReaderAttachReply(/*reader_attached=*/true);
-  }
-
-  // Acts like the service rejecting the ring buffer.
-  void RejectAttach() {
-    arbiter_->OnReaderAttachReply(/*reader_attached=*/false);
-  }
+  // Acts like the service accepting the ring buffer. The arbiter does not
+  // track the attach, so only the fake service changes.
+  void AttachReader() { service_reader_attached_ = true; }
 
   std::unique_ptr<TraceWriter> CreateWriter(
       BufferExhaustedPolicy policy = BufferExhaustedPolicy::kDrop) {
