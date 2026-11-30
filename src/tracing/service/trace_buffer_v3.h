@@ -206,8 +206,9 @@ class BundleBuffer {
 // packets straight from staging, with slices into its chunks.
 //
 // We bundle packets out of staging with BundleStaging() in two places.
-// - Checkpoint pass: OnWriteCheckpoint(), at a write cycle's end, once staging
-//   holds at least |target_packet_data_size_| bytes.
+// - Checkpoint pass: OnWriteCheckpoint(), at a write cycle's end, once at least
+//   |target_packet_data_size_| bytes have been written to staging since it was
+//   last drained.
 // - Space pass: MaybeFreeStagingSpace(), before a copy that might wrap or
 //   overwrite staging. We bundle all readable packets to make space.
 //
@@ -263,8 +264,8 @@ class TraceBufferV3 : public TraceBuffer {
   void RecordChunkV2DataLoss(ProducerID, WriterID) override;
   void RecordAbiViolation() override;
 
-  // Bundles readable staging packets once staging holds
-  // |target_packet_data_size_| bytes.
+  // Runs a bundling pass once at least |target_packet_data_size_| bytes have
+  // been written to staging since a pass or a read last drained it.
   // Does nothing after kDiscard stops accepting writes.
   void OnWriteCheckpoint() override;
 
@@ -375,7 +376,8 @@ class TraceBufferV3 : public TraceBuffer {
                                     uint32_t sequence_index);
 
   // Reads the next nonempty packet from |staging_buf_|.
-  // Returns false if no packet is readable.
+  // Returns false if no packet is readable, and records the staging drain point
+  // in |staging_bytes_written_at_last_drain_| for OnWriteCheckpoint().
   bool ReadNextStagedPacket(TracePacket* packet,
                             PacketSequenceProperties* sequence_properties,
                             uint32_t* loss_reasons);
@@ -409,8 +411,7 @@ class TraceBufferV3 : public TraceBuffer {
   // Decodes the front bundle of |bundle_buf_| into |decoded_bundle_|.
   void DecodeNextBundle();
 
-  // The threshold that kicks off bundling. OnWriteCheckpoint() starts bundling
-  // once staging holds at least this many bytes.
+  // The threshold that kicks off bundling. See OnWriteCheckpoint().
   const size_t target_packet_data_size_;
 
   // Holds chunks until bundling or a read takes their packets.
@@ -420,6 +421,12 @@ class TraceBufferV3 : public TraceBuffer {
   // Declared before |bundle_sequences_|, because a lease calls into its
   // SequenceState when it ends.
   std::unique_ptr<TraceBufferV2> staging_buf_;
+
+  // Value of staging_buf_->stats().bytes_written() when a bundling pass or a
+  // read last drained all readable packets from staging.
+  // Set by ReadNextStagedPacket() and used by OnWriteCheckpoint() to count new
+  // writes since then.
+  uint64_t staging_bytes_written_at_last_drain_ = 0;
 
   // Reused for |staging_buf_| reads so its slice vector keeps its capacity.
   // Cleared after bundling because compaction can move the referenced chunks.

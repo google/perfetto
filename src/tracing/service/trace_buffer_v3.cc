@@ -402,10 +402,23 @@ void TraceBufferV3::OnWriteCheckpoint() {
   if (PERFETTO_UNLIKELY(discard_writes()))
     return;
 
-  if (staging_buf_->used_size() < target_packet_data_size_)
-    return;
-
-  BundleStaging();
+  // Wait for |target_packet_data_size_| new bytes written since staging was
+  // last drained. We cannot use staging_buf_->used_size() instead because a
+  // bundling pass leaves chunks it cannot read yet in staging (unpatched,
+  // incomplete, or holding a packet whose next fragment has not arrived).
+  // Once those add up to |target_packet_data_size_|, used_size() stays at or
+  // above the target and every checkpoint would run another pass.
+  //
+  // Bytes count only once, when they are written. If a pass left a packet in
+  // staging, a later patch, in-place recommit or final fragment makes it
+  // readable without counting those earlier bytes again, so it stays in
+  // staging until the next pass or a read.
+  const uint64_t bytes_written = staging_buf_->stats().bytes_written();
+  PERFETTO_DCHECK(bytes_written >= staging_bytes_written_at_last_drain_);
+  if (bytes_written - staging_bytes_written_at_last_drain_ >=
+      target_packet_data_size_) {
+    BundleStaging();
+  }
 }
 
 void TraceBufferV3::BundleStaging() {
@@ -448,6 +461,10 @@ bool TraceBufferV3::ReadNextStagedPacket(
 
     if (!staging_buf_->ReadNextTracePacket(packet, sequence_properties,
                                            loss_reasons)) {
+      // Staging is drained of readable packets, so later checkpoints wait for
+      // new writes instead of counting already-read or stuck chunks.
+      staging_bytes_written_at_last_drain_ =
+          staging_buf_->stats().bytes_written();
       return false;
     }
 
