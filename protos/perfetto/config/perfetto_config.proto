@@ -5660,13 +5660,13 @@ message TraceConfig {
   }
   repeated BufferConfig buffers = 1;
 
-  // Enables compaction after reads for this session's TraceBufferV2 and
-  // TraceBufferV3 buffers.
-  // Defaults to false and does not affect V1 or read-only V2 buffers.
-  // V3 also compacts staging after each bundling pass that reads all readable
-  // packets, even when this flag is false.
-  // A DISCARD buffer that stopped stays stopped.
-  optional bool experimental_trace_buffer_v2_compaction = 50;
+  // Deprecated. Compaction after reads now runs by default for TraceBufferV2
+  // buffers, so the service ignores this field.
+  // Kept for backwards compatibility with existing trace configs and older
+  // builds (v59 / Android 26Q4) that still check it.
+  // TODO(b/587942033): Remove this in 27Q2.
+  optional bool experimental_trace_buffer_v2_compaction = 50
+      [deprecated = true];
 
   message DataSource {
     // Filters and data-source specific config. It contains also the unique name

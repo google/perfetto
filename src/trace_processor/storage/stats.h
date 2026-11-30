@@ -365,8 +365,7 @@ namespace perfetto::trace_processor::stats {
   F(traced_buf_compactions,               kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,         \
     "Number of compactions of a TraceBufferV2, or of TraceBufferV3's "         \
     "staging buffer. A compaction moves unread chunks to the start of the "    \
-    "buffer, so the space freed by reads can take new writes. TraceBufferV2 "  \
-    "compacts only with experimental_trace_buffer_v2_compaction. Includes "    \
+    "buffer, so the space freed by reads can take new writes. Includes "       \
     "compactions that moved no chunks, but not skipped ones or calls on "      \
     "read-only buffers."),                                                     \
   F(traced_buf_compactions_skipped,       kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,         \
