@@ -202,6 +202,8 @@ class TraceProcessorContext {
   GlobalPtr<TrackCompressorGroupIdxState> track_group_idx_state;
   GlobalPtr<StackProfileTracker> stack_profile_tracker;
   GlobalPtr<ProfilerSampleTracker> profiler_sample_tracker;
+  GlobalPtr<Destructible>
+      android_cpu_per_uid_tracker;                // AndroidCpuPerUidTracker
   GlobalPtr<Destructible> deobfuscation_tracker;  // DeobfuscationTracker
   GlobalPtr<BlobPacketWriter> blob_packet_writer;
 
