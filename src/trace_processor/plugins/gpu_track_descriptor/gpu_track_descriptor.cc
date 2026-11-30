@@ -23,6 +23,7 @@
 #include "protos/perfetto/trace/gpu/gpu_track_event.pbzero.h"
 #include "src/trace_processor/core/plugin/plugin.h"
 #include "src/trace_processor/importers/common/gpu_tracker.h"
+#include "src/trace_processor/importers/proto/proto_importer_module.h"
 #include "src/trace_processor/importers/proto/track_event_extension_parser.h"
 #include "src/trace_processor/importers/proto/typed_proto_field.h"
 #include "src/trace_processor/storage/stats.h"
@@ -84,11 +85,13 @@ class GpuTrackDescriptorPlugin : public Plugin<GpuTrackDescriptorPlugin> {
  public:
   ~GpuTrackDescriptorPlugin() override;
 
-  void RegisterTrackEventExtensions(
-      TrackEventExtensionParserContext* ctx,
+  void RegisterProtoImporterModules(
+      ProtoImporterModuleContext* module_context,
       TraceProcessorContext* trace_context) override {
-    ctx->parsers.emplace_back(
-        std::make_unique<GpuTrackDescriptorParser>(ctx, trace_context));
+    if (auto* ext_ctx = module_context->track_event_extension_parser_context) {
+      ext_ctx->parsers.emplace_back(
+          std::make_unique<GpuTrackDescriptorParser>(ext_ctx, trace_context));
+    }
   }
 };
 

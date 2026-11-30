@@ -50,6 +50,7 @@ class TraceProcessorContext;
 class TrackEventModule;
 struct InlineSchedSwitch;
 struct InlineSchedWaking;
+struct TrackEventExtensionParserContext;
 
 // This file contains a base class for ProtoTraceReader/Parser modules.
 // A module implements support for a subset of features of the TracePacket
@@ -194,6 +195,8 @@ struct ProtoImporterModuleContext {
   EtwModule* etw_module = nullptr;
   TrackEventModule* track_module = nullptr;
   MetadataMinimalModule* metadata_minimal_module = nullptr;
+  TrackEventExtensionParserContext* track_event_extension_parser_context =
+      nullptr;
 
   std::unique_ptr<TraceSorter::Stream<TracePacketData>> trace_packet_stream;
   std::unique_ptr<TraceSorter::Stream<TrackEventData>> track_event_stream;
