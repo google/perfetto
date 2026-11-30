@@ -428,18 +428,20 @@ TEST_F(PerfettoSqlConnectionTest, NextStatement_TrailingDummyStatement) {
   ASSERT_EQ(sqlite3_column_int64((*res)->stmt.sqlite_stmt(), 0), 2);
 }
 
-// An interrupt stops user SQL before it starts, however short it is, but
-// never trace processor's own SQL, whose steps must run together.
-TEST_F(PerfettoSqlConnectionTest, Interrupt_StopsUserSqlButNotInternalSql) {
+// An interrupt stops each statement of an interruptible execution before it
+// starts, however short it is. The same SQL runs normally when the execution
+// is not interruptible, as for trace processor's own SQL.
+TEST_F(PerfettoSqlConnectionTest, Interrupt_StopsOnlyInterruptibleExecutions) {
   connection_->Interrupt();
 
-  auto internal = connection_->Execute(
-      SqlSource::FromTraceProcessorImplementation("SELECT 1"));
-  ASSERT_TRUE(internal.ok()) << internal.status().c_message();
+  auto plain = connection_->Execute(SqlSource::FromExecuteQuery("SELECT 1"));
+  ASSERT_TRUE(plain.ok()) << plain.status().c_message();
 
-  auto user = connection_->Execute(SqlSource::FromExecuteQuery("SELECT 1"));
-  ASSERT_THAT(user, IsError());
-  EXPECT_THAT(user.status().c_message(), testing::HasSubstr("interrupted"));
+  auto interruptible = connection_->ExecuteUntilLastStatement(
+      SqlSource::FromExecuteQuery("SELECT 1"), /*interruptible=*/true);
+  ASSERT_THAT(interruptible, IsError());
+  EXPECT_THAT(interruptible.status().c_message(),
+              testing::HasSubstr("interrupted"));
 }
 
 TEST_F(PerfettoSqlConnectionTest, PipelinePragmaIncludeChangesCaller) {
