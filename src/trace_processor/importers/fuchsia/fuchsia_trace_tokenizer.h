@@ -17,6 +17,7 @@
 #ifndef SRC_TRACE_PROCESSOR_IMPORTERS_FUCHSIA_FUCHSIA_TRACE_TOKENIZER_H_
 #define SRC_TRACE_PROCESSOR_IMPORTERS_FUCHSIA_FUCHSIA_TRACE_TOKENIZER_H_
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -24,6 +25,8 @@
 #include <vector>
 
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/flat_hash_map.h"
+#include "perfetto/ext/base/hash.h"
 #include "src/trace_processor/importers/common/chunked_trace_reader.h"
 #include "src/trace_processor/importers/common/clock_tracker.h"
 #include "src/trace_processor/importers/fuchsia/fuchsia_record.h"
@@ -93,6 +96,27 @@ class FuchsiaTraceTokenizer : public ChunkedTraceReader {
 
   // Interned string ids for record arguments.
   StringId process_id_;
+
+  struct KernelObjectKey {
+    uint32_t obj_type;
+    uint64_t obj_id;
+
+    bool operator==(const KernelObjectKey& o) const {
+      return obj_type == o.obj_type && obj_id == o.obj_id;
+    }
+  };
+
+  struct KernelObjectKeyHasher {
+    size_t operator()(const KernelObjectKey& k) const {
+      return base::MurmurHashCombine(k.obj_type, k.obj_id);
+    }
+  };
+
+  // Tracks (obj_type, obj_id) pairs that have received at least one
+  // timestamped KernelObject record so that a late untimestamped record in a
+  // mixed stream cannot overwrite a timestamped name.
+  base::FlatHashMap<KernelObjectKey, bool, KernelObjectKeyHasher>
+      timestamped_kernel_objects_;
 };
 
 }  // namespace perfetto::trace_processor

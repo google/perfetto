@@ -16,10 +16,12 @@
 
 #include "perfetto/base/status.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <memory>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -1209,6 +1211,442 @@ TEST_F(FuchsiaTraceParserTest, AmbiguousFlowEvents) {
   auto flow = flows[0u];
   EXPECT_EQ(flow.slice_out(), SliceId(0u));  // Slice 0 (NAME_S_1)
   EXPECT_EQ(flow.slice_in(), SliceId(2u));   // Slice 2 (NAME_S_3)
+}
+
+class FuchsiaKernelObjectTest : public ::testing::Test {
+ public:
+  FuchsiaKernelObjectTest() {
+    context_.storage = std::make_unique<TraceStorage>();
+    storage_ = context_.storage.get();
+    context_.machine_tracker =
+        std::make_unique<MachineTracker>(&context_, kDefaultMachineId);
+    context_.track_tracker = std::make_unique<TrackTracker>(&context_);
+    context_.args_tracker =
+        std::make_unique<ArgsTracker>(context_.storage.get());
+    context_.global_metadata_tracker =
+        std::make_unique<GlobalMetadataTracker>(context_.storage.get());
+    context_.global_stats_tracker =
+        std::make_unique<GlobalStatsTracker>(context_.storage.get());
+    context_.trace_state =
+        TraceProcessorContextPtr<TraceProcessorContext::TraceState>::MakeRoot(
+            TraceProcessorContext::TraceState{TraceId(0)});
+    context_.import_logs_tracker =
+        std::make_unique<ImportLogsTracker>(&context_, TraceId(1));
+    context_.stack_profile_tracker =
+        std::make_unique<StackProfileTracker>(&context_);
+    context_.args_translation_table =
+        std::make_unique<ArgsTranslationTable>(storage_);
+    context_.metadata_tracker = std::make_unique<MetadataTracker>(&context_);
+    context_.cpu_tracker = std::make_unique<CpuTracker>(&context_);
+    context_.event_tracker = std::make_unique<EventTracker>(&context_);
+    context_.ftrace_sched_tracker =
+        std::make_unique<FtraceSchedEventTracker>(&context_);
+    context_.process_tracker = std::make_unique<ProcessTracker>(&context_);
+    context_.process_track_translation_table =
+        std::make_unique<ProcessTrackTranslationTable>(storage_);
+    context_.slice_tracker = std::make_unique<SliceTracker>(&context_);
+    context_.slice_translation_table =
+        std::make_unique<SliceTranslationTable>(storage_);
+    context_.trace_time_state = std::make_unique<TraceTimeState>(
+        ClockId::Machine(protos::pbzero::BUILTIN_CLOCK_BOOTTIME));
+    primary_sync_ = std::make_unique<ClockSynchronizer>(
+        context_.trace_time_state.get(),
+        std::make_unique<ClockSynchronizerListenerImpl>(&context_));
+    context_.clock_tracker = std::make_unique<ClockTracker>(
+        &context_, primary_sync_.get(), /*is_primary=*/true);
+    context_.clock_tracker->SetTraceDefaultClock(
+        ClockId::Machine(protos::pbzero::BUILTIN_CLOCK_BOOTTIME));
+    context_.stats_tracker = std::make_unique<StatsTracker>(&context_);
+    context_.flow_tracker = std::make_unique<FlowTracker>(&context_);
+    context_.sorter = std::make_unique<TraceSorter>(
+        &context_, TraceSorter::SortingMode::kFullSort);
+    context_.descriptor_pool_ = std::make_unique<DescriptorPool>();
+    context_.register_additional_proto_modules = &RegisterAdditionalModules;
+    tokenizer_ = std::make_unique<FuchsiaTraceTokenizer>(&context_);
+  }
+
+  void SetUp() override { ResetTraceBuffers(); }
+
+  void PushWord(uint64_t word) { trace_bytes_.push_back(base::HostToLE(word)); }
+
+  void PushStringWords(base::StringView str) {
+    size_t num_words = (str.size() + 7) / 8;
+    for (size_t i = 0; i < num_words; ++i) {
+      uint64_t word = 0;
+      size_t offset = i * 8;
+      size_t count = std::min<size_t>(8, str.size() - offset);
+      memcpy(&word, str.data() + offset, count);
+      PushWord(word);
+    }
+  }
+
+  void ResetTraceBuffers() {
+    trace_bytes_.clear();
+    // FXT magic bytes.
+    PushWord(0x0016547846040010);
+  }
+
+  void PushStringRecord(uint16_t index, base::StringView str) {
+    uint64_t str_words = (str.size() + 7) / 8;
+    uint64_t size_words = 1 + str_words;
+    uint64_t header = uint64_t{2} | (size_words << 4) |
+                      (uint64_t{index} << 16) | (uint64_t{str.size()} << 32);
+    PushWord(header);
+    PushStringWords(str);
+  }
+
+  void PushProcessKernelObject(uint64_t pid,
+                               base::StringView inline_name,
+                               std::optional<uint16_t> indexed_name_ref,
+                               std::optional<uint64_t> timestamp_ticks,
+                               bool include_extra_arg = false,
+                               bool truncate_timestamp = false) {
+    uint64_t name_ref = indexed_name_ref.has_value()
+                            ? uint64_t{*indexed_name_ref}
+                            : (uint64_t{0x8000} | inline_name.size());
+    uint64_t name_words =
+        indexed_name_ref.has_value() ? 0 : (inline_name.size() + 7) / 8;
+    uint64_t n_args = include_extra_arg ? 1 : 0;
+    // Uint32 arg with inline name "tag" (1 word header + 1 word name).
+    uint64_t arg_words = include_extra_arg ? 2 : 0;
+    bool has_ts = timestamp_ticks.has_value();
+    uint64_t ts_words = (has_ts && !truncate_timestamp) ? 1 : 0;
+    uint64_t size_words = 2 + name_words + arg_words + ts_words;
+
+    uint64_t header = uint64_t{7} | (size_words << 4) | (uint64_t{1} << 16) |
+                      (name_ref << 24) | (n_args << 40) |
+                      ((has_ts ? uint64_t{1} : uint64_t{0}) << 44);
+    PushWord(header);
+    PushWord(pid);
+    if (!indexed_name_ref.has_value()) {
+      PushStringWords(inline_name);
+    }
+    if (include_extra_arg) {
+      // Uint32 arg: type=2, size=2 words, inline name "tag" (len 3), value=42.
+      uint64_t arg_header = uint64_t{2} | (uint64_t{2} << 4) |
+                            (uint64_t{0x8003} << 16) | (uint64_t{42} << 32);
+      PushWord(arg_header);
+      PushStringWords("tag");
+    }
+    if (has_ts && !truncate_timestamp) {
+      PushWord(*timestamp_ticks);
+    }
+  }
+
+  void PushThreadKernelObject(uint64_t tid,
+                              uint64_t pid,
+                              base::StringView inline_name,
+                              std::optional<uint16_t> indexed_name_ref,
+                              std::optional<uint16_t> indexed_process_arg_ref,
+                              std::optional<uint64_t> timestamp_ticks,
+                              bool truncate_timestamp = false) {
+    uint64_t name_ref = indexed_name_ref.has_value()
+                            ? uint64_t{*indexed_name_ref}
+                            : (uint64_t{0x8000} | inline_name.size());
+    uint64_t name_words =
+        indexed_name_ref.has_value() ? 0 : (inline_name.size() + 7) / 8;
+
+    uint64_t proc_arg_name_ref = indexed_process_arg_ref.has_value()
+                                     ? uint64_t{*indexed_process_arg_ref}
+                                     : uint64_t{0x8007};  // inline "process"
+    uint64_t proc_arg_name_words = indexed_process_arg_ref.has_value() ? 0 : 1;
+    uint64_t arg_words = 2 + proc_arg_name_words;
+
+    bool has_ts = timestamp_ticks.has_value();
+    uint64_t ts_words = (has_ts && !truncate_timestamp) ? 1 : 0;
+    uint64_t size_words = 2 + name_words + arg_words + ts_words;
+
+    uint64_t header = uint64_t{7} | (size_words << 4) | (uint64_t{2} << 16) |
+                      (name_ref << 24) | (uint64_t{1} << 40) |
+                      ((has_ts ? uint64_t{1} : uint64_t{0}) << 44);
+    PushWord(header);
+    PushWord(tid);
+    if (!indexed_name_ref.has_value()) {
+      PushStringWords(inline_name);
+    }
+    // Koid arg for "process".
+    uint64_t arg_header =
+        uint64_t{8} | (arg_words << 4) | (proc_arg_name_ref << 16);
+    PushWord(arg_header);
+    if (!indexed_process_arg_ref.has_value()) {
+      PushStringWords("process");
+    }
+    PushWord(pid);
+    if (has_ts && !truncate_timestamp) {
+      PushWord(*timestamp_ticks);
+    }
+  }
+
+  void PushContextSwitch(uint64_t ticks,
+                         uint64_t outgoing_tid,
+                         uint64_t incoming_tid) {
+    uint64_t header = uint64_t{8} | (uint64_t{4} << 4) | (uint64_t{1} << 20) |
+                      (uint64_t{1} << 60);
+    PushWord(header);
+    PushWord(ticks);
+    PushWord(outgoing_tid);
+    PushWord(incoming_tid);
+  }
+
+  base::Status TokenizeAndExtract() {
+    const size_t num_bytes = trace_bytes_.size() * sizeof(uint64_t);
+    std::unique_ptr<uint8_t[]> raw_trace(new uint8_t[num_bytes]);
+    memcpy(raw_trace.get(), trace_bytes_.data(), num_bytes);
+    auto status = tokenizer_->Parse(TraceBlobView(
+        TraceBlob::TakeOwnership(std::move(raw_trace), num_bytes)));
+    ResetTraceBuffers();
+    if (!status.ok()) {
+      return status;
+    }
+    context_.sorter->ExtractEventsForced();
+    return base::OkStatus();
+  }
+
+  std::optional<std::string> GetProcessName(uint32_t pid) {
+    auto upid = context_.process_tracker->UpidForPidForTesting(pid);
+    if (!upid.has_value()) {
+      return std::nullopt;
+    }
+    auto name = storage_->process_table()[*upid].name();
+    if (!name.has_value()) {
+      return std::nullopt;
+    }
+    return storage_->GetString(*name).ToStdString();
+  }
+
+  std::optional<std::string> GetThreadName(uint32_t tid) {
+    auto utid = context_.process_tracker->GetThreadOrNull(tid);
+    if (!utid.has_value()) {
+      return std::nullopt;
+    }
+    auto name = storage_->thread_table()[*utid].name();
+    if (!name.has_value()) {
+      return std::nullopt;
+    }
+    return storage_->GetString(*name).ToStdString();
+  }
+
+  std::optional<int64_t> GetThreadPid(uint32_t tid) {
+    auto utid = context_.process_tracker->GetThreadOrNull(tid);
+    if (!utid.has_value()) {
+      return std::nullopt;
+    }
+    auto upid = storage_->thread_table()[*utid].upid();
+    if (!upid.has_value()) {
+      return std::nullopt;
+    }
+    return storage_->process_table()[*upid].pid();
+  }
+
+  void ExpectZeroErrors() {
+    EXPECT_EQ(
+        context_.stats_tracker->GetStats(stats::fuchsia_record_read_error), 0);
+    EXPECT_EQ(
+        context_.stats_tracker->GetStats(stats::fuchsia_timestamp_overflow), 0);
+    EXPECT_EQ(
+        context_.stats_tracker->GetStats(stats::fuchsia_invalid_string_ref), 0);
+    EXPECT_EQ(
+        context_.stats_tracker->GetStats(stats::fuchsia_invalid_event_arg_type),
+        0);
+  }
+
+ protected:
+  std::vector<uint64_t> trace_bytes_;
+  TraceProcessorContext context_;
+  std::unique_ptr<ClockSynchronizer> primary_sync_;
+  TraceStorage* storage_;
+  std::unique_ptr<FuchsiaTraceTokenizer> tokenizer_;
+};
+
+TEST_F(FuchsiaKernelObjectTest, LegacyUntimestampedInlineAndIndexed) {
+  PushStringRecord(1, "indexed_proc");
+  PushStringRecord(2, "indexed_thread");
+  PushStringRecord(3, "process");
+
+  PushProcessKernelObject(/*pid=*/100, "inline_proc", std::nullopt,
+                          std::nullopt);
+  PushProcessKernelObject(/*pid=*/200, "", /*indexed_name_ref=*/1,
+                          std::nullopt);
+  PushThreadKernelObject(/*tid=*/101, /*pid=*/100, "inline_thread",
+                         std::nullopt, std::nullopt, std::nullopt);
+  PushThreadKernelObject(/*tid=*/201, /*pid=*/200, "", /*indexed_name_ref=*/2,
+                         /*indexed_process_arg_ref=*/3, std::nullopt);
+
+  ASSERT_TRUE(TokenizeAndExtract().ok());
+  ExpectZeroErrors();
+
+  EXPECT_EQ(GetProcessName(100), "inline_proc");
+  EXPECT_EQ(GetProcessName(200), "indexed_proc");
+  EXPECT_EQ(GetThreadName(101), "inline_thread");
+  EXPECT_EQ(GetThreadPid(101), 100);
+  EXPECT_EQ(GetThreadName(201), "indexed_thread");
+  EXPECT_EQ(GetThreadPid(201), 200);
+}
+
+TEST_F(FuchsiaKernelObjectTest, TimestampedInlineIndexedZeroTsAndArgs) {
+  PushStringRecord(1, "ts_indexed_proc");
+  PushStringRecord(2, "ts_indexed_thread");
+  PushStringRecord(3, "process");
+
+  // ts == 0 with extra argument on process.
+  PushProcessKernelObject(/*pid=*/100, "ts_zero_proc", std::nullopt,
+                          /*timestamp_ticks=*/0, /*include_extra_arg=*/true);
+  // ts > 0 with indexed name.
+  PushProcessKernelObject(/*pid=*/200, "", /*indexed_name_ref=*/1,
+                          /*timestamp_ticks=*/500);
+  // ts == 0 thread with inline name and inline "process" arg.
+  PushThreadKernelObject(/*tid=*/101, /*pid=*/100, "ts_zero_thread",
+                         std::nullopt, std::nullopt, /*timestamp_ticks=*/0);
+  // ts > 0 thread with indexed name and indexed "process" arg.
+  PushThreadKernelObject(/*tid=*/201, /*pid=*/200, "", /*indexed_name_ref=*/2,
+                         /*indexed_process_arg_ref=*/3,
+                         /*timestamp_ticks=*/1000);
+
+  ASSERT_TRUE(TokenizeAndExtract().ok());
+  ExpectZeroErrors();
+
+  EXPECT_EQ(GetProcessName(100), "ts_zero_proc");
+  EXPECT_EQ(GetProcessName(200), "ts_indexed_proc");
+  EXPECT_EQ(GetThreadName(101), "ts_zero_thread");
+  EXPECT_EQ(GetThreadPid(101), 100);
+  EXPECT_EQ(GetThreadName(201), "ts_indexed_thread");
+  EXPECT_EQ(GetThreadPid(201), 200);
+}
+
+TEST_F(FuchsiaKernelObjectTest, OutOfOrderPerCpuArrivalNewerWins) {
+  // Newer rename (t1 = 2000) arrives FIRST in byte order; older creation
+  // (t0 = 1000) arrives SECOND in byte order.
+  PushProcessKernelObject(/*pid=*/100, "renamed_proc", std::nullopt,
+                          /*timestamp_ticks=*/2000);
+  PushProcessKernelObject(/*pid=*/100, "initial_proc", std::nullopt,
+                          /*timestamp_ticks=*/1000);
+
+  PushThreadKernelObject(/*tid=*/101, /*pid=*/100, "renamed_thread",
+                         std::nullopt, std::nullopt, /*timestamp_ticks=*/2000);
+  PushThreadKernelObject(/*tid=*/101, /*pid=*/100, "initial_thread",
+                         std::nullopt, std::nullopt, /*timestamp_ticks=*/1000);
+
+  ASSERT_TRUE(TokenizeAndExtract().ok());
+  ExpectZeroErrors();
+
+  EXPECT_EQ(GetProcessName(100), "renamed_proc");
+  EXPECT_EQ(GetThreadName(101), "renamed_thread");
+  EXPECT_EQ(GetThreadPid(101), 100);
+}
+
+TEST_F(FuchsiaKernelObjectTest, MixedLegacyAndTimestampedTimestampedWins) {
+  // Order 1: legacy before timestamped.
+  PushProcessKernelObject(/*pid=*/100, "legacy_proc_1", std::nullopt,
+                          std::nullopt);
+  PushProcessKernelObject(/*pid=*/100, "ts_proc_1", std::nullopt,
+                          /*timestamp_ticks=*/1000);
+
+  PushThreadKernelObject(/*tid=*/101, /*pid=*/100, "legacy_thread_1",
+                         std::nullopt, std::nullopt, std::nullopt);
+  PushThreadKernelObject(/*tid=*/101, /*pid=*/100, "ts_thread_1", std::nullopt,
+                         std::nullopt, /*timestamp_ticks=*/1000);
+
+  // Order 2 (part 1): tokenize and extract timestamped records first so their
+  // names are applied before the late legacy untimestamped records arrive.
+  PushProcessKernelObject(/*pid=*/200, "ts_proc_2", std::nullopt,
+                          /*timestamp_ticks=*/1000);
+  PushThreadKernelObject(/*tid=*/201, /*pid=*/200, "ts_thread_2", std::nullopt,
+                         std::nullopt, /*timestamp_ticks=*/1000);
+
+  ASSERT_TRUE(TokenizeAndExtract().ok());
+  ExpectZeroErrors();
+
+  EXPECT_EQ(GetProcessName(100), "ts_proc_1");
+  EXPECT_EQ(GetThreadName(101), "ts_thread_1");
+  EXPECT_EQ(GetProcessName(200), "ts_proc_2");
+  EXPECT_EQ(GetThreadName(201), "ts_thread_2");
+  EXPECT_EQ(GetThreadPid(201), 200);
+
+  // Order 2 (part 2): late legacy untimestamped records must not overwrite the
+  // already-applied timestamped names.
+  PushProcessKernelObject(/*pid=*/200, "legacy_proc_2", std::nullopt,
+                          std::nullopt);
+  PushThreadKernelObject(/*tid=*/201, /*pid=*/200, "legacy_thread_2",
+                         std::nullopt, std::nullopt, std::nullopt);
+
+  ASSERT_TRUE(TokenizeAndExtract().ok());
+  ExpectZeroErrors();
+
+  EXPECT_EQ(GetProcessName(200), "ts_proc_2");
+  EXPECT_EQ(GetThreadName(201), "ts_thread_2");
+  EXPECT_EQ(GetThreadPid(201), 200);
+}
+
+TEST_F(FuchsiaKernelObjectTest, TimestampedErrorHandling) {
+  // Truncated timestamped process record (has_timestamp=1, missing ts word).
+  PushProcessKernelObject(/*pid=*/100, "trunc_proc", std::nullopt,
+                          /*timestamp_ticks=*/1000, /*include_extra_arg=*/false,
+                          /*truncate_timestamp=*/true);
+  // Truncated timestamped thread record.
+  PushThreadKernelObject(/*tid=*/101, /*pid=*/100, "trunc_thread", std::nullopt,
+                         std::nullopt, /*timestamp_ticks=*/1000,
+                         /*truncate_timestamp=*/true);
+  // Timestamp overflow (ticks = UINT64_MAX -> TicksToNs returns -1).
+  PushProcessKernelObject(/*pid=*/200, "overflow_proc", std::nullopt,
+                          /*timestamp_ticks=*/UINT64_MAX);
+  PushThreadKernelObject(/*tid=*/201, /*pid=*/200, "overflow_thread",
+                         std::nullopt, std::nullopt,
+                         /*timestamp_ticks=*/UINT64_MAX);
+
+  ASSERT_TRUE(TokenizeAndExtract().ok());
+
+  EXPECT_EQ(context_.stats_tracker->GetStats(stats::fuchsia_record_read_error),
+            2);
+  EXPECT_EQ(context_.stats_tracker->GetStats(stats::fuchsia_timestamp_overflow),
+            2);
+  // No partial ProcessTracker rows or names should have been created.
+  EXPECT_EQ(context_.process_tracker->GetProcessOrNull(100), std::nullopt);
+  EXPECT_EQ(context_.process_tracker->GetThreadOrNull(101), std::nullopt);
+  EXPECT_EQ(context_.process_tracker->GetProcessOrNull(200), std::nullopt);
+  EXPECT_EQ(context_.process_tracker->GetThreadOrNull(201), std::nullopt);
+
+  // Subsequent valid legacy records for the failed koids must still apply,
+  // proving timestamped_kernel_objects_ was not populated on error.
+  PushProcessKernelObject(/*pid=*/100, "recovered_proc", std::nullopt,
+                          std::nullopt);
+  PushThreadKernelObject(/*tid=*/101, /*pid=*/100, "recovered_thread",
+                         std::nullopt, std::nullopt, std::nullopt);
+  PushProcessKernelObject(/*pid=*/200, "recovered_proc_2", std::nullopt,
+                          std::nullopt);
+  PushThreadKernelObject(/*tid=*/201, /*pid=*/200, "recovered_thread_2",
+                         std::nullopt, std::nullopt, std::nullopt);
+
+  ASSERT_TRUE(TokenizeAndExtract().ok());
+
+  EXPECT_EQ(GetProcessName(100), "recovered_proc");
+  EXPECT_EQ(GetThreadName(101), "recovered_thread");
+  EXPECT_EQ(GetThreadPid(101), 100);
+  EXPECT_EQ(GetProcessName(200), "recovered_proc_2");
+  EXPECT_EQ(GetThreadName(201), "recovered_thread_2");
+  EXPECT_EQ(GetThreadPid(201), 200);
+}
+
+TEST_F(FuchsiaKernelObjectTest, ThreadPidVisibleBeforeKernelObjectTimestamp) {
+  // Context switch at t0 = 100 references tid=101 before the timestamped
+  // KernelObject at t1 = 500.
+  PushContextSwitch(/*ticks=*/100, /*outgoing_tid=*/999, /*incoming_tid=*/101);
+  PushThreadKernelObject(/*tid=*/101, /*pid=*/100, "worker_thread",
+                         std::nullopt, std::nullopt, /*timestamp_ticks=*/500);
+
+  ASSERT_TRUE(TokenizeAndExtract().ok());
+  ExpectZeroErrors();
+
+  EXPECT_EQ(GetThreadPid(101), 100);
+  EXPECT_EQ(GetThreadName(101), "worker_thread");
+
+  // Verify the sched_slice at ts=100 is attributed to the utid belonging to
+  // pid=100.
+  const auto& sched = storage_->sched_slice_table();
+  ASSERT_EQ(sched.row_count(), 1u);
+  UniqueTid sched_utid = sched[0u].utid();
+  auto upid = storage_->thread_table()[sched_utid].upid();
+  ASSERT_TRUE(upid.has_value());
+  EXPECT_EQ(storage_->process_table()[*upid].pid(), 100);
 }
 }  // namespace
 }  // namespace perfetto::trace_processor
