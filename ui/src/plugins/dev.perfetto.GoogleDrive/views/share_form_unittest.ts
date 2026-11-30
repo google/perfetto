@@ -214,7 +214,6 @@ describe('ShareForm', () => {
 
   test('shows dismissible info callout when autoMadeSearchable is true', () => {
     const onDismiss = vi.fn();
-    const onRevert = vi.fn();
     const container = renderForm(
       {fileId: 'file123', permissions: []},
       vi.fn(),
@@ -222,7 +221,6 @@ describe('ShareForm', () => {
       {
         autoMadeSearchable: true,
         onDismissAutoMadeSearchable: onDismiss,
-        onRevertAutoMadeSearchable: onRevert,
       },
     );
     const callout = container.querySelector(
@@ -230,13 +228,6 @@ describe('ShareForm', () => {
     );
     expect(callout).not.toBeNull();
     expect(callout?.textContent).toContain('searchable');
-
-    const revertBtn = callout?.querySelector<HTMLButtonElement>(
-      '.pf-gdrive-share__info-action',
-    );
-    expect(revertBtn?.textContent).toContain('Change back to link-only');
-    revertBtn!.click();
-    expect(onRevert).toHaveBeenCalledTimes(1);
 
     const dismissBtn = callout?.querySelector<HTMLButtonElement>(
       'button[title="Dismiss"]',

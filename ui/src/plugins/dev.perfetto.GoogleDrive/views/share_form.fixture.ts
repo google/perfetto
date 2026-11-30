@@ -246,7 +246,6 @@ function shareForm(
           onMakeSearchable: () => record('makeSearchable'),
           onDismissAutoMadeSearchable: () =>
             record('dismissAutoMadeSearchable'),
-          onRevertAutoMadeSearchable: () => record('revertAutoMadeSearchable'),
           ...overrides,
         }),
       ),
