@@ -47,15 +47,11 @@ class NinjaParser(TestSuite):
 
   def test_ninja_log_v6(self):
     return DiffTestBlueprint(
-        trace=Path('build_log_v6.ninja_log'),
-        query=_JOBS_QUERY,
-        out=Csv(_JOBS))
+        trace=Path('build_log_v6.ninja_log'), query=_JOBS_QUERY, out=Csv(_JOBS))
 
   def test_ninja_log_v7(self):
     return DiffTestBlueprint(
-        trace=Path('build_log_v7.ninja_log'),
-        query=_JOBS_QUERY,
-        out=Csv(_JOBS))
+        trace=Path('build_log_v7.ninja_log'), query=_JOBS_QUERY, out=Csv(_JOBS))
 
   # A ninja log accumulates the logs of every invocation in that output
   # directory, and each invocation restarts its timestamps from zero. The
