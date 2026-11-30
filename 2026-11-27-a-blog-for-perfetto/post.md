@@ -82,12 +82,16 @@ Enjoy the read!
 
 Perfetto is also an interesting piece of software to build, and we want to talk
 about that too: the design decisions, the dead ends and the occasional clever
-trick. A couple of posts we have in the pipeline:
+trick. Here is a taste of what is in the pipeline:
 
-- How Trace Processor's query engine grew from SQLite-backed tables into a
-  columnar dataframe engine of its own.
-- Making the C SDK's hot paths cheap: category lookups, clock reads and the fast
-  path for emitting events.
+- **Making the SDK faster**: the work we are doing to drastically cut
+  the cost of emitting an event, and to make the SDK scale cleanly to hundreds
+  of threads tracing at once.
+- **Opening the unopenable**: how the UI went from struggling with large traces
+  to smoothly scrolling through gigabytes of data, all inside a browser tab.
+- **Protobufs without the price tag**: why we wrote our own protobuf library,
+  and how it writes trace data with no copies and no allocations on the hot
+  path.
 
 ## Write for us
 
