@@ -15,5 +15,7 @@
 import type {Modifier, StrictModifiers} from '@popperjs/core';
 
 export type CustomModifier =
-  Modifier<'sameWidth', {}> | Modifier<'hideOnInvisible', {}>;
+  | Modifier<'sameWidth', {}>
+  | Modifier<'hideOnInvisible', {}>
+  | Modifier<'topLayer', {}>;
 export type ExtendedModifiers = StrictModifiers | CustomModifier;

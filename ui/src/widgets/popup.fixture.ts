@@ -18,6 +18,7 @@
 import m from 'mithril';
 import type {FixtureModule} from '../component_harness/registry';
 import {Button} from './button';
+import {MenuItem, PopupMenu} from './menu';
 import {Popup, PopupPosition} from './popup';
 
 const POPUP_CONTENT =
@@ -86,4 +87,45 @@ export default {
         ]),
     };
   },
+
+  // An open popup whose trigger lives inside a CSS-transformed ancestor
+  // (similar to a centered Modal dialog). The top-layer popover must still
+  // position next to its trigger rather than being shifted by the transform.
+  transformed_ancestor: () => ({
+    view: () =>
+      m(
+        '.transformed-container',
+        {
+          style: {
+            transform: 'translate(120px, 80px)',
+            overflow: 'hidden',
+            padding: '16px',
+            border: '1px solid var(--pf-color-border)',
+          },
+        },
+        openPopup(),
+      ),
+  }),
+
+  // A popup containing a nested PopupMenu so we can verify top-layer stacking,
+  // positioning inside a transformed parent popup, and group dismissal.
+  nested: () => ({
+    view: () =>
+      m(
+        Popup,
+        {
+          trigger: m(Button, {label: 'Outer trigger'}),
+          position: PopupPosition.BottomStart,
+        },
+        m(
+          PopupMenu,
+          {
+            trigger: m(Button, {label: 'Inner trigger'}),
+            position: PopupPosition.RightStart,
+          },
+          m(MenuItem, {label: 'Option 1'}),
+          m(MenuItem, {label: 'Option 2'}),
+        ),
+      ),
+  }),
 } satisfies FixtureModule;

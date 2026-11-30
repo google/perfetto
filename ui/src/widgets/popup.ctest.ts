@@ -16,6 +16,7 @@
 // the fixtures in widgets/popup.fixture.ts. Both are open popups.
 
 import {expect, test, type Locator} from '@playwright/test';
+import {ensureExists} from '../base/assert';
 import {mountFixture} from '../component_harness/harness_test_helper';
 
 // The arrow is drawn by its ::before, which sets visibility explicitly, so it
@@ -71,4 +72,56 @@ test('popup hides while its trigger has display:none', async ({page}) => {
   await toggle.click();
   await expect(popup).toBeVisible();
   expect(await arrowVisibility(popup)).toBe('visible');
+});
+
+test('popup positions next to trigger inside a transformed ancestor', async ({
+  page,
+}) => {
+  const root = await mountFixture(page, 'widgets/popup/transformed_ancestor');
+  const trigger = root.getByRole('button', {name: 'Trigger'});
+  const popup = page.locator('.pf-popup');
+
+  await expect(popup).toBeVisible();
+  expect(await popup.evaluate((el) => el.matches(':popover-open'))).toBe(true);
+
+  const triggerBox = ensureExists(await trigger.boundingBox());
+  const popupBox = ensureExists(await popup.boundingBox());
+  // Popup is placed to the right of the trigger (PopupPosition.Right) and
+  // vertically overlaps it, not shifted by the ancestor's translate(120, 80).
+  expect(popupBox.x).toBeGreaterThanOrEqual(triggerBox.x + triggerBox.width);
+  expect(popupBox.x).toBeLessThan(triggerBox.x + triggerBox.width + 32);
+  expect(
+    Math.abs(
+      popupBox.y + popupBox.height / 2 - (triggerBox.y + triggerBox.height / 2),
+    ),
+  ).toBeLessThan(32);
+});
+
+test('nested popup positions next to inner trigger and dismisses independently', async ({
+  page,
+}) => {
+  const root = await mountFixture(page, 'widgets/popup/nested');
+  await root.getByRole('button', {name: 'Outer trigger'}).click();
+
+  const innerTrigger = page.getByRole('button', {name: 'Inner trigger'});
+  await expect(innerTrigger).toBeVisible();
+  await innerTrigger.click();
+
+  const option = page.getByRole('button', {name: 'Option 1'});
+  await expect(option).toBeVisible();
+
+  const innerPopup = page.locator('.pf-popup-menu');
+  const triggerBox = ensureExists(await innerTrigger.boundingBox());
+  const innerBox = ensureExists(await innerPopup.boundingBox());
+  expect(innerBox.x).toBeGreaterThanOrEqual(triggerBox.x + triggerBox.width);
+  expect(innerBox.x).toBeLessThan(triggerBox.x + triggerBox.width + 32);
+
+  // Clicking a menu item dismisses only the inner popup group, keeping outer open.
+  await option.click();
+  await expect(innerPopup).toBeHidden();
+  await expect(innerTrigger).toBeVisible();
+
+  // Escape now closes the outer popup.
+  await page.keyboard.press('Escape');
+  await expect(innerTrigger).toBeHidden();
 });
