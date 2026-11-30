@@ -158,7 +158,11 @@ CREATE PERFETTO TABLE gpu_counter_track(
   -- GpuCounterDescriptor.StandardCounter proto enum value (for example
   -- STANDARD_COUNTER_ACTIVE_CYCLES). NULL if unset,
   -- STANDARD_COUNTER_UNSPECIFIED, or an unknown enum value.
-  standard_counter STRING
+  standard_counter STRING,
+  -- `counter_id` used to weight this counter over a time range. Join on the
+  -- same `ugpu` (and `gpu_domain` when set); may be absent if not enabled.
+  -- NULL if unset or invalid (self-reference or cycle).
+  weight_counter_id LONG
 )
 AS
 SELECT
@@ -175,7 +179,8 @@ SELECT
   extract_arg(ct.source_arg_set_id, 'counter_id') AS counter_id,
   extract_arg(ct.source_arg_set_id, 'short_description') AS short_description,
   extract_arg(ct.source_arg_set_id, 'value_type') AS value_type,
-  extract_arg(ct.source_arg_set_id, 'standard_counter') AS standard_counter
+  extract_arg(ct.source_arg_set_id, 'standard_counter') AS standard_counter,
+  extract_arg(ct.source_arg_set_id, 'weight_counter_id') AS weight_counter_id
 FROM counter_track AS ct
 JOIN args ON ct.dimension_arg_set_id = args.arg_set_id
 WHERE

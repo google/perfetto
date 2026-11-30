@@ -151,6 +151,8 @@ GpuEventParser::GpuEventParser(TraceProcessorContext* context)
           context->storage->InternString("short_description")),
       value_type_id_(context->storage->InternString("value_type")),
       standard_counter_id_(context->storage->InternString("standard_counter")),
+      weight_counter_id_id_(
+          context->storage->InternString("weight_counter_id")),
       category_id_(context->storage->InternString("render_stage_category")),
       stage_name_id_(context->storage->InternString("render_stage_name")),
       kernel_name_id_(context->storage->InternString("kernel_name")),
@@ -339,7 +341,8 @@ StringId GpuEventParser::FormatCounterUnit(
 TrackId GpuEventParser::InternGpuCounterTrack(
     int32_t gpu_id,
     const GpuCounterDescriptor::GpuCounterSpec::Decoder& spec,
-    std::optional<uint32_t> gpu_domain_id) {
+    std::optional<uint32_t> gpu_domain_id,
+    bool include_weight_counter_id) {
   auto name = spec.name();
   auto name_id = context_->storage->InternString(name);
   auto desc_id = context_->storage->InternString(spec.description());
@@ -372,6 +375,10 @@ TrackId GpuEventParser::InternGpuCounterTrack(
           context_->storage.get(), inserter, standard_counter_id_,
           GpuCounterDescriptor::StandardCounter_Name(
               static_cast<StandardCounter>(spec.standard_counter())));
+    }
+    if (include_weight_counter_id && spec.has_weight_counter_id()) {
+      inserter.AddArg(weight_counter_id_id_,
+                      Variadic::UnsignedInteger(spec.weight_counter_id()));
     }
   };
   if (gpu_domain_id) {

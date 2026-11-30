@@ -66,7 +66,8 @@ class GpuEventParser {
   TrackId InternGpuCounterTrack(
       int32_t gpu_id,
       const protos::pbzero::GpuCounterDescriptor::GpuCounterSpec::Decoder& spec,
-      std::optional<uint32_t> gpu_domain_id = std::nullopt);
+      std::optional<uint32_t> gpu_domain_id = std::nullopt,
+      bool include_weight_counter_id = true);
   GroupMetadataMap BuildGroupMetadata(
       const protos::pbzero::GpuCounterDescriptor::Decoder& desc);
   void InsertCounterGroups(
@@ -153,6 +154,7 @@ class GpuEventParser {
   const StringId short_description_id_;
   const StringId value_type_id_;
   const StringId standard_counter_id_;
+  const StringId weight_counter_id_id_;
 
   // For GpuRenderStageEvent
   struct HwQueueInfo {

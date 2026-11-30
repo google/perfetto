@@ -28,6 +28,7 @@ packet {
         numerator_units: PERCENT
         value_type: VALUE_TYPE_PERCENT
         standard_counter: STANDARD_COUNTER_SHADER_ALU_UTILIZATION
+        weight_counter_id: 5
       }
       specs {
         counter_id: 4
