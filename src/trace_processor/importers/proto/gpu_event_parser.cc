@@ -156,6 +156,10 @@ GpuEventParser::GpuEventParser(TraceProcessorContext* context)
           context->storage->InternString("short_description")),
       value_type_id_(context->storage->InternString("value_type")),
       standard_counter_id_(context->storage->InternString("standard_counter")),
+      derivation_formula_id_(
+          context->storage->InternString("derivation.formula")),
+      derivation_source_counter_ids_id_(
+          context->storage->InternString("derivation.source_counter_ids")),
       category_id_(context->storage->InternString("render_stage_category")),
       stage_name_id_(context->storage->InternString("render_stage_name")),
       kernel_name_id_(context->storage->InternString("kernel_name")),
@@ -381,8 +385,29 @@ TrackId GpuEventParser::InternGpuCounterTrack(
               GpuCounterDescriptor::StandardCounter_Name(
                   static_cast<StandardCounter>(spec.standard_counter())));
         }
+        if (spec.has_derivation()) {
+          ParseCounterDerivation(spec.derivation(), &inserter);
+        }
       },
       tracks::DynamicUnit(unit_id));
+}
+
+void GpuEventParser::ParseCounterDerivation(protozero::ConstBytes bytes,
+                                            ArgsInserter* inserter) {
+  GpuCounterDescriptor::GpuCounterSpec::Derivation::Decoder derivation(bytes);
+  if (derivation.has_formula()) {
+    inserter->AddArg(derivation_formula_id_,
+                     Variadic::String(context_->storage->InternString(
+                         derivation.formula())));
+  }
+  uint32_t source_counter_index = 0;
+  for (auto it = derivation.source_counter_ids(); it; ++it) {
+    base::StackString<64> array_key("derivation.source_counter_ids[%u]",
+                                    source_counter_index++);
+    inserter->AddArg(derivation_source_counter_ids_id_,
+                     context_->storage->InternString(array_key.string_view()),
+                     Variadic::UnsignedInteger(*it));
+  }
 }
 
 GpuEventParser::GroupMetadataMap GpuEventParser::BuildGroupMetadata(
