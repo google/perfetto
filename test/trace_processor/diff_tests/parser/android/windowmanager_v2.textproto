@@ -1,0 +1,291 @@
+packet {
+  clock_snapshot {
+    primary_trace_clock: BUILTIN_CLOCK_BOOTTIME
+    clocks { clock_id: 6 timestamp: 558295279732 }
+    clocks { clock_id: 2 timestamp: 1719409456328000272 }
+    clocks { clock_id: 4 timestamp: 558289385119 }
+    clocks { clock_id: 1 timestamp: 1719409456333895007 }
+    clocks { clock_id: 3 timestamp: 558295279935 }
+    clocks { clock_id: 5 timestamp: 558295279976 }
+  }
+  trusted_uid: 9999
+  trusted_packet_sequence_id: 1
+}
+
+packet {
+  trace_provenance {
+    buffers:
+    [ {
+      sequences:
+      [
+          # sequence from producer ID 10 is processed by the ProtoVM
+          # (see ProtoVM config in packet below)
+          { id: 1 producer_id: 10 }]
+    }]
+  }
+}
+
+# Minimal WindowManager ProtoVM program for this test fixture.
+#
+# Input patches are windowmanager_patch packets of type
+# WindowManagerServicePatchProto. Output states are windowmanager packets of
+# type WindowManagerTraceEntry.
+#
+# This is a stripped-down subset of the full Android WindowManager ProtoVM
+# program. It implements only the instructions needed to merge the patches
+# below.
+packet {
+  protovms {
+    instance:
+    [ {
+      program {
+        # Apply windowmanager_patch to windowmanager.window_manager_service.
+        # The default abort_level is SKIP_CURRENT_INSTRUCTION_AND_BREAK_OUTER.
+        # It skips non-patch packets.
+        instructions {
+          select {
+            relative_path { field_id: 112 }  # TracePacket.winscope_extensions
+            relative_path { field_id: 8 }    # WinscopeExtensions.windowmanager_patch
+          }
+          nested_instructions {
+            select {
+              cursor: VM_CURSOR_DST
+              create_if_not_exist: true
+              relative_path { field_id: 112 }  # TracePacket.winscope_extensions
+              relative_path { field_id: 6 }    # WinscopeExtensions.windowmanager
+              relative_path { field_id: 3 }    # WindowManagerTraceEntry.window_manager_service
+            }
+            # Copy patch.version to service.version.
+            nested_instructions {
+              select { relative_path { field_id: 1 } }
+              abort_level: ABORT
+              nested_instructions {
+                select {
+                  cursor: VM_CURSOR_DST
+                  create_if_not_exist: true
+                  relative_path { field_id: 13 }
+                }
+                nested_instructions { set {} }
+              }
+            }
+            # Merge patch.policy into service.policy.
+            nested_instructions {
+              select { relative_path { field_id: 3 } }
+              abort_level: SKIP_CURRENT_INSTRUCTION
+              nested_instructions {
+                select {
+                  cursor: VM_CURSOR_DST
+                  create_if_not_exist: true
+                  relative_path { field_id: 1 }
+                }
+                nested_instructions { merge {} }
+              }
+            }
+            # Deep-merge patch.root_window_container into
+            # service.root_window_container at
+            # window_container.configuration_container.resolved_override_configuration.
+            nested_instructions {
+              select {
+                relative_path { field_id: 4 }  # WindowManagerServicePatchProto.root_window_container
+                relative_path { field_id: 1 }  # RootWindowContainerProto.window_container
+                relative_path { field_id: 1 }  # WindowContainerProto.configuration_container
+                relative_path { field_id: 4 }  # ConfigurationContainerProto.resolved_override_configuration
+              }
+              abort_level: SKIP_CURRENT_INSTRUCTION
+              nested_instructions {
+                select {
+                  cursor: VM_CURSOR_DST
+                  create_if_not_exist: true
+                  relative_path { field_id: 2 }  # WindowManagerServiceDumpProto.root_window_container
+                  relative_path { field_id: 1 }  # RootWindowContainerProto.window_container
+                  relative_path { field_id: 1 }  # WindowContainerProto.configuration_container
+                  relative_path { field_id: 4 }  # ConfigurationContainerProto.resolved_override_configuration
+                }
+                # Merge ConfigurationProto.window_configuration.
+                nested_instructions {
+                  select { relative_path { field_id: 19 } }
+                  abort_level: SKIP_CURRENT_INSTRUCTION
+                  nested_instructions {
+                    select {
+                      cursor: VM_CURSOR_DST
+                      create_if_not_exist: true
+                      relative_path { field_id: 19 }
+                    }
+                    # Merge WindowConfigurationProto.bounds.
+                    nested_instructions {
+                      select { relative_path { field_id: 4 } }
+                      abort_level: SKIP_CURRENT_INSTRUCTION
+                      nested_instructions {
+                        select {
+                          cursor: VM_CURSOR_DST
+                          create_if_not_exist: true
+                          relative_path { field_id: 4 }
+                        }
+                        nested_instructions { merge {} }
+                      }
+                    }
+                    # Merge WindowConfigurationProto.max_bounds.
+                    nested_instructions {
+                      select { relative_path { field_id: 5 } }
+                      abort_level: SKIP_CURRENT_INSTRUCTION
+                      nested_instructions {
+                        select {
+                          cursor: VM_CURSOR_DST
+                          create_if_not_exist: true
+                          relative_path { field_id: 5 }
+                        }
+                        nested_instructions { merge {} }
+                      }
+                    }
+                    # Merge remaining scalar fields of window_configuration.
+                    nested_instructions { merge { skip_submessages: true } }
+                  }
+                }
+                # Merge remaining scalar fields of
+                # resolved_override_configuration, such as mcc.
+                nested_instructions { merge { skip_submessages: true } }
+              }
+            }
+          }
+        }
+        # Copy TracePacket.timestamp to dst.timestamp and
+        # dst.windowmanager.elapsed_realtime_nanos.
+        instructions {
+          select { relative_path { field_id: 8 } }
+          abort_level: ABORT
+          nested_instructions {
+            select {
+              cursor: VM_CURSOR_DST
+              create_if_not_exist: true
+              relative_path { field_id: 8 }
+            }
+            nested_instructions { set {} }
+          }
+          nested_instructions {
+            select {
+              cursor: VM_CURSOR_DST
+              create_if_not_exist: true
+              relative_path { field_id: 112 }  # TracePacket.winscope_extensions
+              relative_path { field_id: 6 }    # WinscopeExtensions.windowmanager
+              relative_path { field_id: 1 }    # WindowManagerTraceEntry.elapsed_realtime_nanos
+            }
+            nested_instructions { set {} }
+          }
+        }
+      }
+      memory_limit_kb: 128
+      producer_id: [ 10 ]
+      state {
+        [com.android.internal.FrameworksNativeWinscopeTracePacket.winscope_extensions] {
+          [com.android.internal.FrameworksBaseWinscopeExtensions.windowmanager] {
+            window_manager_service {
+              policy {
+                keyguard_occluded_pending: true
+                orientation: SCREEN_ORIENTATION_UNSPECIFIED
+                rotation_mode: USER_ROTATION_LOCKED
+                rotation: ROTATION_0
+                screen_on_fully: true
+                keyguard_draw_complete: true
+                window_manager_draw_complete: true
+              }
+              root_window_container {
+                window_container {
+                  configuration_container {
+                    resolved_override_configuration {
+                      mcc: 0
+                      mnc: 0
+                      window_configuration {
+                        bounds { left: 0 top: 0 right: 0 bottom: 0 }
+                        max_bounds { left: 0 top: 0 right: 0 bottom: 0 }
+                        windowing_mode: 0
+                        activity_type: 0
+                      }
+                      keyboard: 0
+                      keyboard_hidden: 0
+                    }
+                  }
+                  identifier { hash_code: 109398933 }
+                  child_tokens { hash_code: 25724336 }
+                  orientation: -2
+                  surface_control { name: "AppZoomOut:0:0#6" layerId: 6 }
+                  visible_requested: true
+                }
+              }
+
+              window_containers {
+                token: 25724336
+                display_area {
+                  window_container {
+                    configuration_container {
+                      resolved_override_configuration {
+                        mcc: 0
+                        mnc: 0
+                        window_configuration {
+                          bounds { left: 0 top: 0 right: 1080 bottom: 2400 }
+                          windowing_mode: 1
+                          activity_type: 0
+                        }
+                        keyboard: 1
+                        keyboard_hidden: 1
+                      }
+                    }
+                    identifier { hash_code: 25724336 }
+                    # child_tokens: 16697185
+                    orientation: -2
+                    surface_control {
+                      name: "Display 0 name=\"Built-in Screen\"#39"
+                      layerId: 39
+                    }
+                    visible_requested: true
+                  }
+                  name: "DisplayContent"
+                  feature_id: 0
+                  is_ignoring_orientation_request: true
+                }
+              }
+
+            }
+          }
+        }
+      }
+    }]
+  }
+}
+
+# Patch 1
+packet {
+  first_packet_on_sequence: true
+  timestamp: 558296470731
+  [com.android.internal.FrameworksNativeWinscopeTracePacket.winscope_extensions] {
+    [com.android.internal.FrameworksBaseWinscopeExtensions.windowmanager_patch] {
+      version: 2
+      policy { keyguard_occluded_pending: false }
+      root_window_container {
+        window_container {
+          configuration_container {
+            resolved_override_configuration {
+              mcc: 1
+              window_configuration {
+                bounds { left: 1 }
+                max_bounds { left: 2 }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  trusted_packet_sequence_id: 1
+  previous_packet_dropped: 1
+}
+
+# Patch 2
+packet {
+  first_packet_on_sequence: true
+  timestamp: 558884171862
+  [com.android.internal.FrameworksNativeWinscopeTracePacket.winscope_extensions] {
+    [com.android.internal.FrameworksBaseWinscopeExtensions.windowmanager_patch] { version: 2 }
+  }
+  trusted_packet_sequence_id: 1
+  previous_packet_dropped: 1
+}
