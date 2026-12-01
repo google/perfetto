@@ -19,7 +19,6 @@
 
 #include <cstdint>
 #include <utility>
-#include <vector>
 
 #include "perfetto/base/status.h"
 #include "src/trace_processor/core/exec/breaker.h"
@@ -53,7 +52,7 @@ class TreeChildFirst final : public Breaker {
   void DescribeColumns(StepColumns* out) const override {
     out->reads = {node_column_, parent_column_};
   }
-  void SetUnreadColumns(std::vector<bool> unread) override {
+  void SetUnreadColumns(BitVector unread) override {
     unread_ = std::move(unread);
   }
 
@@ -95,7 +94,7 @@ class TreeChildFirst final : public Breaker {
   uint32_t node_column_;
   uint32_t parent_column_;
   // Input columns no later step reads (see Operator::SetUnreadColumns).
-  std::vector<bool> unread_;
+  BitVector unread_;
 };
 
 // TREE ORDER PARENT FIRST: puts tree rows into an order where every parent
@@ -119,7 +118,7 @@ class TreeParentFirst final : public Operator {
   void DescribeColumns(StepColumns* out) const override {
     out->reads = {node_column_, parent_column_};
   }
-  void SetUnreadColumns(std::vector<bool> unread) override {
+  void SetUnreadColumns(BitVector unread) override {
     unread_ = std::move(unread);
   }
 
@@ -194,7 +193,7 @@ class TreeParentFirst final : public Operator {
   uint32_t node_column_;
   uint32_t parent_column_;
   // Input columns no later step reads (see Operator::SetUnreadColumns).
-  std::vector<bool> unread_;
+  BitVector unread_;
 };
 
 }  // namespace perfetto::trace_processor::core::exec

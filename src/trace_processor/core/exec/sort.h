@@ -19,19 +19,20 @@
 
 #include <cstdint>
 #include <utility>
-#include <vector>
 
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/exec/breaker.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/sorted_rows.h"
+#include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::core::exec {
 
 struct SortSpec {
   using Key = SortKey;
-  std::vector<Key> keys;
+  FlexVector<Key> keys;
   // Holds the strings of the string keys, which there can be only if it is
   // given. Must outlive the sort.
   const StringPool* pool = nullptr;
@@ -53,7 +54,7 @@ class Sort final : public Breaker {
     // Rows served in place are read where they are held, sparse or not.
     out->keeps_sparse = in_place_;
   }
-  void SetUnreadColumns(std::vector<bool> unread) override {
+  void SetUnreadColumns(BitVector unread) override {
     unread_ = std::move(unread);
   }
 
@@ -82,7 +83,7 @@ class Sort final : public Breaker {
 
   SortSpec spec_;
   // Input columns no later step reads (see Operator::SetUnreadColumns).
-  std::vector<bool> unread_;
+  BitVector unread_;
   bool in_place_ = false;
 };
 

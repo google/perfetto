@@ -108,6 +108,7 @@ struct Operand {
       spec.retained_columns.push_back(c);
     }
   }
+  Operand(const Operand& other) : Operand(*other.source) {}
   const TableSource* source;
   CollectedInputSpec spec;
 };
@@ -143,8 +144,8 @@ Table Intersect(std::vector<Operand> operands, base::Status* status) {
   ObjectArena arena;
   Pipelines pipelines;
   std::vector<CollectedInputSpec> specs;
-  for (const Operand& operand : operands) {
-    specs.push_back(operand.spec);
+  for (Operand& operand : operands) {
+    specs.push_back(std::move(operand.spec));
     specs.back().pipeline = test::AddStream(arena, pipelines, *operand.source);
   }
   IntervalIntersect intersect(std::move(specs));

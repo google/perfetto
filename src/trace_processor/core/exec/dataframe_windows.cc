@@ -19,7 +19,6 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
-#include <vector>
 
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/logging.h"
@@ -136,7 +135,7 @@ const uint32_t* DataframeWindows::PopcountOf(const dataframe::Column& column) {
 }
 
 void DataframeWindows::Init(
-    const std::vector<const dataframe::Column*>& columns) {
+    base::Span<const dataframe::Column* const> columns) {
   PERFETTO_DCHECK(lent_.empty());
   lent_.resize(columns.size());
   buffers_.resize(columns.size());
@@ -193,11 +192,11 @@ void DataframeWindows::Gather(base::Span<const uint32_t> rows,
     gathered_[i] =
         ColumnView::Reference(view.type(), chunk.Values<uint8_t>(), kept);
   }
-  out.SetColumns(gathered_, gathered_buffers_);
+  out.SetColumns(gathered_.span(), gathered_buffers_);
   out.SetRowCount(static_cast<uint32_t>(rows.size()));
 }
 
-void RangeReader::Init(const std::vector<const dataframe::Column*>& columns) {
+void RangeReader::Init(base::Span<const dataframe::Column* const> columns) {
   windows_.Init(columns);
 }
 

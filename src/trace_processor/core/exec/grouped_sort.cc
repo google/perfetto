@@ -27,6 +27,7 @@
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/column_view.h"
 #include "src/trace_processor/core/exec/sorted_rows.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::core::exec {
 
@@ -34,7 +35,7 @@ GroupedSort::GroupedSort(GroupedSortSpec spec) : spec_(std::move(spec)) {}
 
 Breaker::State* GroupedSort::CreateState(Context& context) const {
   auto state = context.NewState<State>();
-  state->rows.SetUnread(unread_);
+  state->rows.SetUnread(&unread_);
   return state;
 }
 

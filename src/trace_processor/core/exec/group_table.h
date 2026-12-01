@@ -19,7 +19,8 @@
 
 #include <cstdint>
 #include <optional>
-#include <vector>
+
+#include "perfetto/ext/base/span.h"
 
 #include "src/trace_processor/core/exec/column_view.h"
 #include "src/trace_processor/core/exec/row_batch.h"
@@ -44,13 +45,13 @@ class GroupTable {
   // index in `columns` of the bad column. A column is bad if it cannot be a
   // key, or if its kind changed since an earlier batch.
   std::optional<uint32_t> FindOrCreate(const RowBatch& batch,
-                                       const std::vector<uint32_t>& columns,
+                                       base::Span<const uint32_t> columns,
                                        uint32_t* groups);
   // As above, for the rows of `batch` which `rows` keeps rather than those
   // its own selection does.
   std::optional<uint32_t> FindOrCreate(const RowBatch& batch,
                                        const Selection& rows,
-                                       const std::vector<uint32_t>& columns,
+                                       base::Span<const uint32_t> columns,
                                        uint32_t* groups);
 
   uint32_t size() const { return static_cast<uint32_t>(hashes_.size()); }
@@ -92,7 +93,7 @@ class GroupTable {
  private:
   enum class Kind : uint8_t { kInteger, kDouble, kString };
 
-  // Reads key column `k` into `keys_[k]` and sets its null bits in `nulls_`.
+  // Reads key column `k` into `Keys(k)` and sets its null bits in `nulls_`.
   std::optional<Kind> Load(const ColumnView& column,
                            const Selection& selection,
                            uint32_t k,
@@ -124,11 +125,20 @@ class GroupTable {
   // The number of payload words per group.
   uint32_t payload_words_ = 0;
 
-  // The kind of each key column.
-  std::vector<Kind> kinds_;
+  // The current batch's keys of column `k`.
+  int64_t* Keys(uint32_t k) {
+    return keys_.data() + uint64_t{k} * kMaxBatchRows;
+  }
+  const int64_t* Keys(uint32_t k) const {
+    return keys_.data() + uint64_t{k} * kMaxBatchRows;
+  }
 
-  // The current batch's keys, one vector per column.
-  std::vector<FlexVector<int64_t>> keys_;
+  // The kind of each key column.
+  FlexVector<Kind> kinds_;
+
+  // The current batch's keys: kMaxBatchRows for each key column in turn.
+  FlexVector<int64_t> keys_;
+  uint32_t key_count_ = 0;
 
   // The current batch's null bits, one word per row.
   FlexVector<uint64_t> nulls_;

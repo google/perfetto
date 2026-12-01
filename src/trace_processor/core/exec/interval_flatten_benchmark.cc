@@ -73,7 +73,7 @@ void Run(benchmark::State& state, uint32_t rows, uint32_t rows_per_group = 0) {
     spec.lanes.key_columns = {3};
     spec.lanes.group_column = 3;
   }
-  IntervalFlatten op(spec);
+  IntervalFlatten op(std::move(spec));
   OperatorState* op_state = op.MakeState(context);
   RowBatch out;
   for (auto _ : state) {

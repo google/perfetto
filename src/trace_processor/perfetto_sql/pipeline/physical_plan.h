@@ -36,6 +36,7 @@
 #include "src/trace_processor/core/exec/param_value.h"
 #include "src/trace_processor/core/exec/pipeline.h"
 #include "src/trace_processor/core/exec/sink.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/core/util/object_arena.h"
 #include "src/trace_processor/perfetto_sql/pipeline/literal.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
@@ -265,7 +266,7 @@ class Lowering {
   // Keeps `object` alive as long as the plan, for operators which read it.
   void Keep(std::shared_ptr<const void> object);
   // Pointers to `columns`, which the plan keeps alive.
-  std::vector<const core::dataframe::Column*> KeepColumns(
+  core::FlexVector<const core::dataframe::Column*> KeepColumns(
       const std::vector<std::shared_ptr<const core::dataframe::Column>>&
           columns);
 

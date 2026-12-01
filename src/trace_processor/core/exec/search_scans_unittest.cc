@@ -51,6 +51,7 @@
 #include "src/trace_processor/core/exec/sort.h"
 #include "src/trace_processor/core/exec/sorted_scan.h"
 #include "src/trace_processor/core/exec/test_utils.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "test/gtest_and_gmock.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -234,15 +235,15 @@ class SearchScansDiffTest : public ::testing::Test {
 
   std::optional<ExecPlan> Lower(const dataframe::LogicalPlan& plan,
                                 ReadDirection direction) {
-    std::vector<const dataframe::Column*> columns;
+    FlexVector<const dataframe::Column*> columns;
     for (uint32_t i = 0; i < df_->column_names().size(); ++i) {
       columns.push_back(&df_->column(i));
     }
     ExecPlan out;
     out.casters.resize(plan.filter_value_count);
-    std::vector<SortedScan::Search> searches;
-    std::vector<Filter::Condition> conditions;
-    std::vector<IndexScan::Equality> equalities;
+    FlexVector<SortedScan::Search> searches;
+    FlexVector<Filter::Condition> conditions;
+    FlexVector<IndexScan::Equality> equalities;
     const dataframe::Index* index = nullptr;
     bool empty = false;
     for (const auto& op : plan.ops) {
@@ -319,21 +320,21 @@ class SearchScansDiffTest : public ::testing::Test {
                                         std::move(searches), &pool_, direction);
       ++sorted_scans_;
     }
-    std::vector<Pipeline::Step> steps;
+    FlexVector<Pipeline::Step> steps;
     // A scan lends nullable columns sparse, unless it copies the rows as an
     // index scan does; lay them out before anything reads them, as lowering
     // would.
-    std::vector<uint32_t> sparse;
+    FlexVector<uint32_t> sparse;
     for (uint32_t i = 0; i < df_->column_names().size() && !index; ++i) {
       if (!df_->column(i).null_storage.nullability().Is<NonNull>()) {
         sparse.push_back(i);
       }
     }
     if (!sparse.empty()) {
-      steps.emplace_back(arena_.New<Expand>(std::move(sparse)));
+      steps.push_back(arena_.New<Expand>(std::move(sparse)));
     }
     if (!conditions.empty()) {
-      steps.emplace_back(arena_.New<Filter>(std::move(conditions), &pool_));
+      steps.push_back(arena_.New<Filter>(std::move(conditions), &pool_));
     }
     out.pipeline = arena_.New<Pipeline>(*out.scan, std::move(steps));
     return out;
@@ -491,7 +492,8 @@ TEST_F(SearchScansDiffTest, IndexScanBatchesOutliveItsRun) {
   ASSERT_EQ(index.columns().size(), 2u);
   ASSERT_EQ(index.columns()[0], kTag);
   IndexScan scan(
-      columns, index, {{&df_->column(kTag), 0}},
+      FlexVector<const dataframe::Column*>::CopyOf(columns), index,
+      {{&df_->column(kTag), 0}},
       {{&df_->column(kTs), SortedScan::Search::Kind::kBinarySearch, Ge{}, 1}},
       &pool_);
   test::AfterBreaker run(scan, {}, arena.New<Sort>(SortSpec{{{kId, true}}}));

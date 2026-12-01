@@ -15,6 +15,7 @@
  */
 
 #include "src/trace_processor/perfetto_sql/pipeline/operations/where.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 
 #include <cstdint>
 #include <memory>
@@ -453,7 +454,7 @@ void Where::Rewrite(BoundPlan* bound,
 
 void Where::Lower(Lowering* c, const PlanNode& node) const {
   c->LowerInput(node, 0);
-  std::vector<ex::Filter::Condition> conditions;
+  core::FlexVector<ex::Filter::Condition> conditions;
   conditions.reserve(predicates_.size());
   for (uint32_t i = 0; i < predicates_.size(); ++i) {
     ex::Filter::Condition condition;

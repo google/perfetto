@@ -20,9 +20,9 @@
 #include <memory>
 #include <string>
 #include <variant>
-#include <vector>
 
 #include "perfetto/base/logging.h"
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/aggregate_function.h"
@@ -54,6 +54,8 @@
 #include "src/trace_processor/core/exec/tree_key_paths.h"
 #include "src/trace_processor/core/exec/tree_number_nodes.h"
 #include "src/trace_processor/core/exec/tree_order.h"
+#include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::core::exec {
 namespace {
@@ -89,7 +91,7 @@ std::string Column(uint32_t position) {
   return "#" + std::to_string(position);
 }
 
-std::string Columns(const std::vector<uint32_t>& positions) {
+std::string Columns(base::Span<const uint32_t> positions) {
   std::string out;
   for (uint32_t position : positions) {
     out += (out.empty() ? "" : ", ") + Column(position);
@@ -98,10 +100,10 @@ std::string Columns(const std::vector<uint32_t>& positions) {
 }
 
 // The columns a step holding rows does not hold, if any.
-std::string Unread(const std::vector<bool>& unread) {
-  std::vector<uint32_t> positions;
+std::string Unread(const BitVector& unread) {
+  FlexVector<uint32_t> positions;
   for (uint32_t c = 0; c < unread.size(); ++c) {
-    if (unread[c]) {
+    if (unread.is_set(c)) {
       positions.push_back(c);
     }
   }
@@ -117,7 +119,7 @@ std::string Lanes(const IntervalLaneSpec& lanes) {
   return out;
 }
 
-std::string Keys(const std::vector<SortKey>& keys) {
+std::string Keys(base::Span<const SortKey> keys) {
   std::string out;
   for (const SortKey& key : keys) {
     out += (out.empty() ? "" : ", ") + Column(key.column) +
@@ -126,7 +128,7 @@ std::string Keys(const std::vector<SortKey>& keys) {
   return out;
 }
 
-std::string Aggregates(const std::vector<AggregateCall>& calls) {
+std::string Aggregates(base::Span<const AggregateCall> calls) {
   std::string out;
   for (const AggregateCall& call : calls) {
     std::string arg = Column(call.column);

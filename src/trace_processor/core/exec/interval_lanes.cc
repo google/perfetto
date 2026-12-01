@@ -20,7 +20,6 @@
 #include <cstdint>
 #include <optional>
 #include <utility>
-#include <vector>
 
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
@@ -33,6 +32,7 @@
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/selection.h"
+#include "src/trace_processor/core/util/run_arenas.h"
 
 namespace perfetto::trace_processor::core::exec {
 
@@ -151,15 +151,18 @@ base::Status CollectedLanes::Collect(PipelineUse& input,
   by_number_.clear();
   by_number_.reserve(ranges_.size());
   for (uint32_t i = 0; i < ranges_.size(); ++i) {
-    by_number_.emplace_back(ranges_[i].number, i);
+    by_number_.push_back({ranges_[i].number, i});
   }
-  if (!std::is_sorted(by_number_.begin(), by_number_.end())) {
-    std::sort(by_number_.begin(), by_number_.end());
+  auto less = [](const NumberedRange& a, const NumberedRange& b) {
+    return a.number != b.number ? a.number < b.number : a.index < b.index;
+  };
+  if (!std::is_sorted(by_number_.begin(), by_number_.end(), less)) {
+    std::sort(by_number_.begin(), by_number_.end(), less);
   }
   // Find() returns one range per number, so each lane must arrive whole.
   PERFETTO_DCHECK(std::adjacent_find(by_number_.begin(), by_number_.end(),
                                      [](const auto& a, const auto& b) {
-                                       return a.first == b.first;
+                                       return a.number == b.number;
                                      }) == by_number_.end());
   return base::OkStatus();
 }
@@ -182,9 +185,9 @@ PERFETTO_ALWAYS_INLINE void CollectedLanes::Add(uint32_t number,
 
 void CollectedLanes::EndRun() {
   reader_.Reset();
-  EmptyVector(&intervals_);
-  EmptyVector(&ranges_);
-  EmptyVector(&by_number_);
+  Empty(&intervals_, kRunKeptBytes);
+  Empty(&ranges_, kRunKeptBytes);
+  Empty(&by_number_, kRunKeptBytes);
   rows_.EndRun();
 }
 
@@ -204,7 +207,7 @@ base::Status LaneKeys::Hold(const RowBatch& in, Context& context) {
     RETURN_IF_ERROR(rows_.Append(carried_, context));
   }
   first_ = rows_.size();
-  retained_.Project(in, *key_columns_);
+  retained_.Project(in, key_columns_);
   return rows_.Append(retained_, context);
 }
 

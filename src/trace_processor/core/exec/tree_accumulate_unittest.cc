@@ -36,6 +36,7 @@
 #include "src/trace_processor/core/exec/tree_number_nodes.h"
 #include "src/trace_processor/core/exec/tree_order.h"
 #include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "test/gtest_and_gmock.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -167,14 +168,15 @@ Result Accumulate(const std::vector<int64_t>& parent,
   ObjectArena arena;
   RowSource source(parent, value, chunk_rows, std::move(order));
   // Ids become node numbers before anything else sees them.
-  std::vector<Pipeline::Step> number;
+  FlexVector<Pipeline::Step> number;
   number.push_back(arena.New<TreeNumberNodes>(0u, 1u));
-  TreeAccumulateSpec spec{3, 4, {Sum(2)}};
-  std::vector<Pipeline::Step> accumulate;
+  FlexVector<Pipeline::Step> accumulate;
   if (up) {
-    accumulate.push_back(arena.New<TreeAccumulateUp>(spec));
+    accumulate.push_back(
+        arena.New<TreeAccumulateUp>(TreeAccumulateSpec{3, 4, {Sum(2)}}));
   } else {
-    accumulate.push_back(arena.New<TreeAccumulateDown>(spec));
+    accumulate.push_back(
+        arena.New<TreeAccumulateDown>(TreeAccumulateSpec{3, 4, {Sum(2)}}));
   }
   Result result;
   result.totals.assign(parent.size(), 0);
@@ -194,7 +196,7 @@ Result Accumulate(const std::vector<int64_t>& parent,
                            std::move(accumulate));
     status = run.Drain(read);
   } else {
-    std::vector<Pipeline::Step> ops = std::move(number);
+    FlexVector<Pipeline::Step> ops = std::move(number);
     if (!already_ordered) {
       ops.push_back(arena.New<TreeParentFirst>(3u, 4u));
     }

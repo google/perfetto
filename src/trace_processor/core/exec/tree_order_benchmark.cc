@@ -37,6 +37,7 @@
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/test_utils.h"
 #include "src/trace_processor/core/exec/tree_number_nodes.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::core::exec {
 namespace {
@@ -115,8 +116,8 @@ void BM_TreeOrderNumberOnly(benchmark::State& state) {
       BuildTree(rows, static_cast<Arrival>(state.range(1)), &pool);
   DataframeScan scan({&df.column(0), &df.column(1)}, df.row_count(),
                      ReadDirection::kForwards);
-  std::vector<Pipeline::Step> ops;
-  ops.push_back(arena.New<Expand>(std::vector<uint32_t>{1}));
+  FlexVector<Pipeline::Step> ops;
+  ops.push_back(arena.New<Expand>(FlexVector<uint32_t>{1}));
   ops.push_back(arena.New<TreeNumberNodes>(0u, 1u));
   Pipeline pipeline(scan, std::move(ops));
   Run(state, pipeline, rows, nullptr);
@@ -130,8 +131,8 @@ void BM_TreeParentFirst(benchmark::State& state) {
       BuildTree(rows, static_cast<Arrival>(state.range(1)), &pool);
   DataframeScan scan({&df.column(0), &df.column(1)}, df.row_count(),
                      ReadDirection::kForwards);
-  std::vector<Pipeline::Step> ops;
-  ops.push_back(arena.New<Expand>(std::vector<uint32_t>{1}));
+  FlexVector<Pipeline::Step> ops;
+  ops.push_back(arena.New<Expand>(FlexVector<uint32_t>{1}));
   ops.push_back(arena.New<TreeNumberNodes>(0u, 1u));
   ops.push_back(arena.New<TreeParentFirst>(2u, 3u));
   Pipeline pipeline(scan, std::move(ops));
@@ -146,8 +147,8 @@ void BM_TreeChildFirst(benchmark::State& state) {
       BuildTree(rows, static_cast<Arrival>(state.range(1)), &pool);
   DataframeScan scan({&df.column(0), &df.column(1)}, df.row_count(),
                      ReadDirection::kForwards);
-  std::vector<Pipeline::Step> ops;
-  ops.push_back(arena.New<Expand>(std::vector<uint32_t>{1}));
+  FlexVector<Pipeline::Step> ops;
+  ops.push_back(arena.New<Expand>(FlexVector<uint32_t>{1}));
   ops.push_back(arena.New<TreeNumberNodes>(0u, 1u));
   // A plan ends the pipeline in the breaker, and serves it to the next.
   Pipelines pipelines;

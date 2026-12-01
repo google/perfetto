@@ -27,6 +27,7 @@
 #include "src/trace_processor/core/exec/interval_lanes.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::core::exec {
 
@@ -82,8 +83,7 @@ class IntervalFillGaps final : public Operator {
   void DescribeColumns(StepColumns* out) const override {
     out->keeps = StepColumns::Keeps::kNone;
     DescribeLaneReads(spec_.input, out);
-    out->reads.insert(out->reads.end(), input_columns_.begin(),
-                      input_columns_.end());
+    out->reads.append(input_columns_);
     out->added = static_cast<uint32_t>(spec_.outputs.size());
   }
 
@@ -129,8 +129,8 @@ class IntervalFillGaps final : public Operator {
   bool shared_;
 
   // The input column of each output, and where fillers take it from.
-  std::vector<uint32_t> input_columns_;
-  std::vector<FillerColumn> filler_columns_;
+  FlexVector<uint32_t> input_columns_;
+  FlexVector<FillerColumn> filler_columns_;
 };
 
 }  // namespace perfetto::trace_processor::core::exec
