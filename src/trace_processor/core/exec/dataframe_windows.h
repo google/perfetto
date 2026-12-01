@@ -67,10 +67,13 @@ class DataframeWindows {
   }
 
   // Fills `out` with copies of the values at `rows`, in buffers taken from
-  // `context`. A non-null id column is lent `rows` itself, which must outlive
-  // the batch; a nullable one becomes stored Uint32s, and a sparse column a
-  // flat one.
-  void Gather(base::Span<const uint32_t> rows, Context& context, RowBatch& out);
+  // `context`. A non-null id column is lent `rows` itself if
+  // `rows_outlive_run`; otherwise it, and a nullable one, become stored
+  // Uint32s. A sparse column becomes a flat one.
+  void Gather(base::Span<const uint32_t> rows,
+              bool rows_outlive_run,
+              Context& context,
+              RowBatch& out);
 
  private:
   // The prefix popcount of a sparse `column`'s null bits: its own if it keeps
@@ -146,10 +149,12 @@ class RowListReader {
     context_ = context;
   }
 
-  // `rows` must outlive the read.
-  void Start(base::Span<const uint32_t> rows) {
+  // `rows` must outlive the read. Batches may point into them only if
+  // `rows_outlive_run`, i.e. they are not in a step's state.
+  void Start(base::Span<const uint32_t> rows, bool rows_outlive_run) {
     next_ = rows.b;
     end_ = rows.e;
+    rows_outlive_run_ = rows_outlive_run;
   }
 
   // Copies the next batch of rows into `out`. False once all rows are read.
@@ -159,8 +164,8 @@ class RowListReader {
     }
     auto count =
         static_cast<uint32_t>(std::min<ptrdiff_t>(kMaxBatchRows, end_ - next_));
-    windows_.Gather(base::Span<const uint32_t>(next_, next_ + count), *context_,
-                    out);
+    windows_.Gather(base::Span<const uint32_t>(next_, next_ + count),
+                    rows_outlive_run_, *context_, out);
     next_ += count;
     out.SetLast(next_ == end_);
     return true;
@@ -171,6 +176,7 @@ class RowListReader {
   Context* context_ = nullptr;
   const uint32_t* next_ = nullptr;
   const uint32_t* end_ = nullptr;
+  bool rows_outlive_run_ = false;
 };
 
 }  // namespace perfetto::trace_processor::core::exec

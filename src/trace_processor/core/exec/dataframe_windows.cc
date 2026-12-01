@@ -168,15 +168,16 @@ void DataframeWindows::Init(
 }
 
 void DataframeWindows::Gather(base::Span<const uint32_t> rows,
+                              bool rows_outlive_run,
                               Context& context,
                               RowBatch& out) {
   gathered_.resize(lent_.size());
   gathered_buffers_.resize(lent_.size());
   for (uint32_t i = 0; i < lent_.size(); ++i) {
     const ColumnView& view = lent_[i];
-    if (view.kind() == ColumnView::Kind::kSequence && !view.validity()) {
-      // A non-null id's values are the rows themselves, which outlive the
-      // batch, so they are lent rather than copied.
+    if (rows_outlive_run && view.kind() == ColumnView::Kind::kSequence &&
+        !view.validity()) {
+      // A non-null id's values are the rows themselves, so they are lent.
       gathered_[i] = ColumnView::Reference(StorageType{Uint32{}}, rows.b);
       gathered_buffers_[i] = ColumnBuffer();
       continue;
