@@ -99,7 +99,9 @@ void IndexScan::Rewind(OperatorState& state) const {
   state.Cast<State>().searched = false;
 }
 
-base::Span<const uint32_t> IndexScan::Find(State& s) const {
+base::Span<const uint32_t> IndexScan::Find(State& s,
+                                           bool* rows_outlive_run) const {
+  *rows_outlive_run = true;
   base::Span<const uint32_t> entries(
       permutation_->data(), permutation_->data() + permutation_->size());
   const ParamValue* values = s.context->params().b;
@@ -141,6 +143,7 @@ base::Span<const uint32_t> IndexScan::Find(State& s) const {
   }
   auto rows = static_cast<uint32_t>(permutation_->size());
   Range range = searches_.Find(*s.context, {0, rows});
+  *rows_outlive_run = false;
   s.in_range.clear();
   for (const uint32_t* it = entries.b; it != entries.e; ++it) {
     if (*it >= range.b && *it < range.e) {
@@ -154,7 +157,9 @@ base::Span<const uint32_t> IndexScan::Find(State& s) const {
 bool IndexScan::GetData(RowBatch& out, OperatorState& state) const {
   State& s = state.Cast<State>();
   if (PERFETTO_UNLIKELY(!s.searched)) {
-    s.reader.Start(Find(s));
+    bool rows_outlive_run;
+    base::Span<const uint32_t> rows = Find(s, &rows_outlive_run);
+    s.reader.Start(rows, rows_outlive_run);
     s.searched = true;
   }
   return s.reader.Read(out);

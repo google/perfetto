@@ -83,7 +83,9 @@ class IndexScan final : public Source {
     bool searched = false;
   };
 
-  base::Span<const uint32_t> Find(State& s) const;
+  // `rows_outlive_run` is set false if the rows are in `s` rather than the
+  // index.
+  base::Span<const uint32_t> Find(State& s, bool* rows_outlive_run) const;
 
   std::vector<std::shared_ptr<const dataframe::Column>> columns_;
   std::shared_ptr<std::vector<uint32_t>> permutation_;
