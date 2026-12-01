@@ -257,7 +257,7 @@ void InsertionSort(KeyedIndex* tokens, uint32_t count) {
 void SortTies(KeyedIndex* tokens,
               uint32_t count,
               const Rows& rows,
-              const std::vector<uint32_t>& varying,
+              base::Span<const uint32_t> varying,
               uint32_t from,
               KeyedIndex* spare) {
   auto key_bytes = static_cast<uint32_t>(

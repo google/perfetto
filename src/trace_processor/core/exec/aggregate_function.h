@@ -19,8 +19,8 @@
 
 #include <cstdint>
 #include <memory>
-#include <vector>
 
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/exec/column_view.h"
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/operator.h"
@@ -40,7 +40,7 @@ struct AggregateCall {
 };
 
 // Adds the columns `aggregates` read to `out`.
-inline void DescribeAggregateReads(const std::vector<AggregateCall>& aggregates,
+inline void DescribeAggregateReads(base::Span<const AggregateCall> aggregates,
                                    StepColumns* out) {
   for (const AggregateCall& call : aggregates) {
     if (call.function != AggregateCall::Function::kCountStar) {
