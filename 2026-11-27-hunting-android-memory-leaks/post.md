@@ -13,7 +13,7 @@ At Google, I work on Android platform system health. To keep our own application
 
 In this post, I will walk through how to hunt down Android memory leaks across four complementary layers of the Perfetto ecosystem:
 
-1. **Capturing heap profiles** locally on any Android device with zero app code changes, or in production using Android's [`ProfilingManager`](https://developer.android.com/topic/performance/tracing/profiling-manager/overview).
+1. **Capturing heap profiles** locally on any Android device with zero app code changes, or in production using Android's **ProfilingManager**.
 2. **Interactive visual forensics** in the Perfetto Web UI using the Heap Dump Explorer, dominator flamegraphs, and bitmap metadata inspectors.
 3. **Programmatic analysis with PerfettoSQL**, from ad-hoc queries in the browser to automated local CI checks with `trace_processor` and fleet-wide analysis across thousands of traces with **BigTrace**.
 4. **Agentic root-cause analysis** using the open-source **Perfetto AI Skill**, where coding agents combine heap graph queries with repository-wide code search and automated test generation to diagnose, fix, and verify memory leaks end to end.
