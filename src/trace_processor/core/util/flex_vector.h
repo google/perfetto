@@ -33,6 +33,15 @@
 namespace perfetto::trace_processor::core {
 namespace internal {
 
+// The capacity should always be a multiple of this value to ensure proper
+// alignment and memory access patterns.
+inline constexpr size_t kFlexVectorCapacityMultiple = 64;
+
+// The growth factor when a FlexVector runs out of capacity. This is set to
+// 1.5x to avoid excessive memory usage while still providing a reasonable
+// growth rate.
+inline constexpr double kFlexVectorGrowthFactor = 1.5;
+
 // A FlexVector's allocation after it grows.
 struct GrownFlexVector {
   void* data;
@@ -41,7 +50,7 @@ struct GrownFlexVector {
 
 // Grows the FlexVector allocation `data`, which holds `capacity` elements of
 // `width` bytes aligned to `align`. The new capacity is at least `min_capacity`
-// and at least FlexVector::kGrowthFactor times the old one. Copies the first
+// and at least kFlexVectorGrowthFactor times the old one. Copies the first
 // `used_bytes` and frees the old allocation. Not a template, so every
 // FlexVector shares one copy of this code.
 GrownFlexVector GrowFlexVector(void* data,
@@ -80,14 +89,9 @@ GrownFlexVector GrowFlexVector(void* data,
 template <typename T>
 class FlexVector {
  public:
-  // The capacity should always be a multiple of this value to ensure
-  // proper alignment and memory access patterns.
-  static constexpr size_t kCapacityMultiple = 64;
-
-  // The growth factor when the vector runs out of capacity.
-  // This is set to 1.5x to avoid excessive memory usage while still
-  // providing a reasonable growth rate.
-  static constexpr double kGrowthFactor = 1.5;
+  static constexpr size_t kCapacityMultiple =
+      internal::kFlexVectorCapacityMultiple;
+  static constexpr double kGrowthFactor = internal::kFlexVectorGrowthFactor;
 
   static_assert(std::is_trivially_destructible_v<T>,
                 "FlexVector elements must be trivially destructible");

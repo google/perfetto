@@ -32,11 +32,10 @@ GrownFlexVector GrowFlexVector(void* data,
                                uint64_t min_capacity,
                                size_t width,
                                size_t align) {
-  using Bytes = FlexVector<uint8_t>;
   auto grown = static_cast<uint64_t>(static_cast<double>(capacity) *
-                                     Bytes::kGrowthFactor);
+                                     kFlexVectorGrowthFactor);
   uint64_t target =
-      base::AlignUp(std::max(min_capacity, grown), Bytes::kCapacityMultiple);
+      base::AlignUp(std::max(min_capacity, grown), kFlexVectorCapacityMultiple);
   uint64_t bytes = target * width;
   size_t alignment = SlabAlignment(bytes, align);
   void* out = base::AlignedAlloc(alignment, bytes);
