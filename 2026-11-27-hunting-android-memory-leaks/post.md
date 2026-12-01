@@ -232,9 +232,9 @@ chmod +x record_android_trace
 
 ### Field profiling with ProfilingManager
 
-Many memory leaks and crashes only surface in production, where you cannot attach a device over USB. On Android 15 (API level 35) and higher, Android's [`ProfilingManager`](https://developer.android.com/topic/performance/tracing/profiling-manager/overview) API lets your app capture Perfetto Java heap dumps and native heap profiles in the field and upload them for analysis.
+Many memory leaks and crashes only surface in production, where you cannot attach a device over USB. On Android 15 (API level 35) and higher, Android's [`ProfilingManager`](https://developer.android.com/topic/performance/tracing/profiling-manager/overview) API lets your app capture Perfetto Java heap dumps and native heap profiles in the field and upload them for analysis. On Android 16 (API level 36) and higher, [trigger-based profiling](https://developer.android.com/topic/performance/tracing/profiling-manager/trigger-based-capture) lets you register for system events so the OS captures a snapshot automatically when an issue occurs and delivers the Perfetto trace to your app, queuing it across restarts for crash triggers.
 
-On Android 16 (API level 36) and higher, [trigger-based profiling](https://developer.android.com/topic/performance/tracing/profiling-manager/trigger-based-capture) lets you register for system events so the OS captures a snapshot automatically when an issue occurs and delivers the Perfetto trace to your app, queuing it across restarts for crash triggers. If you want something that works out of the box, providers like [Crashlytics](https://firebase.google.com/docs/crashlytics/debug-oom-and-memory-limiter-errors#android-heap-dumps) offer an integrated end-to-end solution on top of `ProfilingManager`.
+If you want something that works out of the box, providers like [Crashlytics](https://firebase.google.com/docs/crashlytics/debug-oom-and-memory-limiter-errors#android-heap-dumps) offer an integrated end-to-end solution on top of `ProfilingManager`.
 
 ## Interactive visual forensics in the Perfetto Web UI
 
