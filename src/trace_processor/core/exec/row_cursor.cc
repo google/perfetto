@@ -38,10 +38,7 @@ bool RowCursor::Pull() {
   for (;;) {
     batch_ = source_.Next(scratch_, *state_);
     if (!batch_) {
-      index_ = 0;
-      size_ = 0;
-      current_ = nullptr;
-      return false;
+      break;
     }
     exhausted_ = batch_->last();
     if (batch_->size()) {
@@ -54,12 +51,13 @@ bool RowCursor::Pull() {
       return true;
     }
     if (exhausted_) {
-      index_ = 0;
-      size_ = 0;
-      current_ = nullptr;
-      return false;
+      break;
     }
   }
+  index_ = 0;
+  size_ = 0;
+  current_ = nullptr;
+  return false;
 }
 
 }  // namespace perfetto::trace_processor::core::exec

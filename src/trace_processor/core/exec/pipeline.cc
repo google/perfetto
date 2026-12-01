@@ -387,6 +387,14 @@ PERFETTO_NO_INLINE void Pipeline::TransformFailed(const State::Link& link,
   StepFailed(link.op->status(*link.state), state);
 }
 
+bool Pipeline::HasInPlace() const {
+  const Segment& last = segments_[last_segment_];
+  if (last.first != last.end) {
+    return false;
+  }
+  return last.start_op != nullptr || source_.HasInPlace();
+}
+
 const RowsInPlace* Pipeline::InPlace(const OperatorState& state) const {
   const Segment& last = segments_[last_segment_];
   if (last.first != last.end) {
