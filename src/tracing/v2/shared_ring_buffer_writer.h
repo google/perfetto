@@ -31,6 +31,8 @@
 
 namespace perfetto::tracing_v2 {
 
+class ProducerRingBufferArbiter;
+
 // Writes the packet fragments produced by one TraceWriter into a
 // SharedRingBuffer.
 //
@@ -39,8 +41,9 @@ namespace perfetto::tracing_v2 {
 //   byte ranges and sizes without interpreting their contents.
 // - Use each instance from one thread at a time. Several instances can write
 //   to the same ring buffer concurrently.
-// - Keep the ring buffer's memory and SharedRingBuffer view alive until
-//   every writer is destroyed. The destructor still publishes its chunk.
+// - Keep the ProducerRingBufferArbiter, which owns the ring buffer's memory
+//   and SharedRingBuffer view, alive until every writer is destroyed. The
+//   destructor still publishes its chunk.
 // - The writer gets a chunk in two steps:
 //   1. Reserve a write position. This moves write_pos.
 //   2. Claim the chunk at that position: change its state from Free to
@@ -48,9 +51,9 @@ namespace perfetto::tracing_v2 {
 //   Step 2 can fail, for example if an older writer still holds the chunk.
 //   The reserved position then stays unused, and only the reader can move
 //   past it.
-// - The writer only accesses the ring buffer. It does not contact the reader,
-//   and it does not apply a BufferExhaustedPolicy. TraceWriterV2Impl does
-//   both.
+// - The writer only accesses the ring buffer and its
+//   ProducerRingBufferArbiter. TraceWriterV2Impl applies the
+//   BufferExhaustedPolicy.
 // - A call that needs a new chunk makes at most num_chunks attempts to
 //   reserve and claim one. If none succeeds, the call returns at once with
 //   kFull or kClaimFailed. Only WaitForReadPosChange() blocks.
@@ -130,7 +133,7 @@ class SharedRingBufferWriter {
     uint8_t* end = nullptr;
   };
 
-  SharedRingBufferWriter(SharedRingBuffer* ring,
+  SharedRingBufferWriter(ProducerRingBufferArbiter* ring_buffer_arbiter,
                          WriterID writer_id,
                          BufferID target_buffer);
   ~SharedRingBufferWriter();
@@ -289,6 +292,9 @@ class SharedRingBufferWriter {
   // buffer.
   void ResetCurrentChunk();
 
+  // The writer calls its MaybeRequestDrain() before it reserves a new chunk.
+  ProducerRingBufferArbiter* const ring_buffer_arbiter_;
+  // The ring buffer of |ring_buffer_arbiter_|.
   SharedRingBuffer* const ring_;
   const WriterID writer_id_;
   const BufferID target_buffer_;

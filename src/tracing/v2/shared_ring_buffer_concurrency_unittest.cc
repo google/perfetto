@@ -145,8 +145,8 @@ void RunStress(const StressParams& params, StressStats* stats) {
 
   for (uint32_t w = 0; w < params.num_writers; ++w) {
     writer_threads.emplace_back([&, w] {
-      SharedRingBufferWriter writer(ring.get(), static_cast<WriterID>(w + 1),
-                                    kBuffer);
+      SharedRingBufferWriter writer(ring.arbiter(),
+                                    static_cast<WriterID>(w + 1), kBuffer);
       // A payload that varies in size so that chunk boundaries and reuse get
       // exercised rather than one fixed shape. The 255-fragment cap is out of
       // reach: every fragment costs at least nine bytes, so even the largest

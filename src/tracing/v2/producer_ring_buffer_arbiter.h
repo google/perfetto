@@ -173,6 +173,14 @@ class ProducerRingBufferArbiter {
       size_t shmem_size_hint_bytes,
       AllocateSharedMemoryFn allocate_shared_memory);
 
+  // Creates an arbiter for tests that write into |memory| with
+  // SharedRingBufferWriter directly. It never asks for a drain. It has no
+  // endpoint, task runner or SMB arbiter, so RequestDrain(), Flush() and
+  // CreateTraceWriter() must not be called on it.
+  static std::unique_ptr<ProducerRingBufferArbiter> CreateForTesting(
+      std::shared_ptr<SharedMemory> memory,
+      uint32_t chunk_size);
+
   // Writers keep a pointer to this object.
   ProducerRingBufferArbiter(const ProducerRingBufferArbiter&) = delete;
   ProducerRingBufferArbiter& operator=(const ProducerRingBufferArbiter&) =
@@ -256,12 +264,14 @@ class ProducerRingBufferArbiter {
  private:
   friend class test::ProducerRingBufferArbiterTestPeer;
 
-  // Only Create() calls this.
+  // Only Create() and CreateForTesting() call this.
   // |memory| must be non-null and satisfy NumChunksForRingBufferLayout().
   // |drain_occupancy_threshold| is the number of outstanding positions at
   // which a publication requests a drain, from 1 to the ring's chunk count.
+  // CreateForTesting() passes UINT32_MAX.
   ProducerRingBufferArbiter(base::TaskRunner* task_runner,
                             ProducerEndpoint* endpoint,
+                            SharedMemoryArbiter* shared_memory_arbiter,
                             std::shared_ptr<SharedMemory> memory,
                             uint32_t chunk_size,
                             uint32_t drain_occupancy_threshold);
@@ -277,6 +287,7 @@ class ProducerRingBufferArbiter {
   void SendDrainRequest();
 
   // --- Borrowed. They must outlive this object. ---
+  // They are null in an arbiter from CreateForTesting().
 
   // Runs tasks on the endpoint thread. Writers post drain and flush
   // requests here.
@@ -304,6 +315,8 @@ class ProducerRingBufferArbiter {
   // - The count covers the positions of all writers.
   // - It includes reservations whose chunks are not published yet.
   // - Fixed at construction and shared by all writers.
+  // - UINT32_MAX in an arbiter from CreateForTesting(). No ring buffer has
+  //   that many outstanding positions, so that arbiter never asks for a drain.
   const uint32_t drain_occupancy_threshold_;
 
   // --- Shared with writer threads. ---

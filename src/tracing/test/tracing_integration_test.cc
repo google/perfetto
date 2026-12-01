@@ -20,11 +20,13 @@
 #include <vector>
 
 #include "perfetto/ext/base/file_utils.h"
+#include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/string_utils.h"
 #include "perfetto/ext/base/temp_file.h"
 #include "perfetto/ext/ipc/client.h"
 #include "perfetto/ext/tracing/core/consumer.h"
 #include "perfetto/ext/tracing/core/producer.h"
+#include "perfetto/ext/tracing/core/shared_memory.h"
 #include "perfetto/ext/tracing/core/trace_packet.h"
 #include "perfetto/ext/tracing/core/trace_stats.h"
 #include "perfetto/ext/tracing/core/trace_writer.h"
@@ -432,6 +434,13 @@ TEST_F(TracingIntegrationTest, ProducerProvidedSmbRejectedDisconnects) {
 
 #if PERFETTO_BUILDFLAG(PERFETTO_OS_LINUX) || \
     PERFETTO_BUILDFLAG(PERFETTO_OS_ANDROID)
+// Allocates a ring buffer that the producer can attach over IPC.
+base::StatusOr<std::shared_ptr<SharedMemory>> AllocatePosixSharedMemory(
+    size_t size) {
+  ASSIGN_OR_RETURN(auto memory, PosixSharedMemory::Create(size));
+  return std::shared_ptr<SharedMemory>(std::move(memory));
+}
+
 class RingBufferTransportIntegrationTest : public TracingIntegrationTest {
  protected:
   std::vector<DataSourceConfig> Start(TraceConfig config, size_t instances) {
@@ -456,14 +465,12 @@ class RingBufferTransportIntegrationTest : public TracingIntegrationTest {
   }
 
   void Attach() {
-    memory_ = PosixSharedMemory::Create(sizeof(tracing_v2::RingBufferHeader) +
-                                        16 * 256)
-                  .ValueOrDie();
-    ring_buffer_ = std::make_unique<tracing_v2::SharedRingBuffer>(
-        static_cast<uint8_t*>(memory_->start()), memory_->size(), 256);
+    ring_buffer_ =
+        std::make_unique<tracing_v2::test::SharedRingBufferForTesting>(
+            /*num_chunks=*/16, /*chunk_size=*/256, &AllocatePosixSharedMemory);
     auto attached = task_runner_->CreateCheckpoint("ring_buffer_attached");
-    producer_endpoint_->AttachV2RingBuffer(memory_, 256,
-                                           [attached](bool success) {
+    producer_endpoint_->AttachV2RingBuffer(ring_buffer_->arbiter()->memory(),
+                                           256, [attached](bool success) {
                                              EXPECT_TRUE(success);
                                              attached();
                                            });
@@ -564,8 +571,9 @@ class RingBufferTransportIntegrationTest : public TracingIntegrationTest {
     return std::string("\xa3\x38\x0a") + static_cast<char>(value.size()) +
            value + '\x04';
   }
-  std::shared_ptr<PosixSharedMemory> memory_;
-  std::unique_ptr<tracing_v2::SharedRingBuffer> ring_buffer_;
+  // Created by Attach(). Its writers never ask for a drain, so the service
+  // reads only in Drain().
+  std::unique_ptr<tracing_v2::test::SharedRingBufferForTesting> ring_buffer_;
   size_t next_checkpoint_ = 0;
 };
 
@@ -966,9 +974,11 @@ TEST_F(RingBufferTransportIntegrationTest, WriterLossStaysAtItsDestination) {
   ASSERT_EQ(setups.size(), 2u);
   Attach();
   auto first = tracing_v2::test::MakeWriter(
-      ring_buffer_.get(), 1, static_cast<BufferID>(setups[0].target_buffer()));
+      ring_buffer_->arbiter(), 1,
+      static_cast<BufferID>(setups[0].target_buffer()));
   auto second = tracing_v2::test::MakeWriter(
-      ring_buffer_.get(), 2, static_cast<BufferID>(setups[1].target_buffer()));
+      ring_buffer_->arbiter(), 2,
+      static_cast<BufferID>(setups[1].target_buffer()));
   ASSERT_TRUE(tracing_v2::test::WriteFragment(
       &first, Packet("partial").substr(0, 3), false, true));
   ASSERT_TRUE(tracing_v2::test::WriteFragment(&second, Packet("other-before")));
@@ -977,7 +987,7 @@ TEST_F(RingBufferTransportIntegrationTest, WriterLossStaysAtItsDestination) {
   Drain();
   // A dropping writer marks its next chunk and counts the packet in the header.
   first.RecordDataLoss();
-  ring_buffer_->AddDroppedPackets(1);
+  ring_buffer_->get()->AddDroppedPackets(1);
   ASSERT_TRUE(tracing_v2::test::WriteFragment(&first, Packet("discarded")));
   first.FinishCurrentChunk();
   Drain();
@@ -1028,7 +1038,7 @@ TEST_F(RingBufferTransportIntegrationTest,
   const BufferID targets[] = {v1_buffer, 0};
   for (size_t i = 0; i < 2; ++i) {
     auto writer = tracing_v2::test::MakeWriter(
-        ring_buffer_.get(), static_cast<WriterID>(i + 1), targets[i]);
+        ring_buffer_->arbiter(), static_cast<WriterID>(i + 1), targets[i]);
     ASSERT_TRUE(tracing_v2::test::WriteFragment(&writer, Packet("rejected")));
   }
   Drain();
@@ -1049,7 +1059,7 @@ TEST_F(RingBufferTransportIntegrationTest,
   Attach();
   {
     auto writer = tracing_v2::test::MakeWriter(
-        ring_buffer_.get(), 1,
+        ring_buffer_->arbiter(), 1,
         static_cast<BufferID>(setups[0].target_buffer()));
     ASSERT_TRUE(tracing_v2::test::WriteFragment(&writer, Packet("unnotified")));
   }
@@ -1073,11 +1083,12 @@ TEST_F(RingBufferTransportIntegrationTest, CorruptRingBufferKeepsConnection) {
   const auto target = static_cast<BufferID>(setups[0].target_buffer());
   Attach();
 
-  auto writer = tracing_v2::test::MakeWriter(ring_buffer_.get(), 1, target);
+  auto writer =
+      tracing_v2::test::MakeWriter(ring_buffer_->arbiter(), 1, target);
   ASSERT_TRUE(tracing_v2::test::WriteFragment(&writer, Packet("corrupt")));
   writer.FinishCurrentChunk();
   tracing_v2::test::SharedRingBufferInternalsForTest::SetChunkStateWord(
-      ring_buffer_.get(), tracing_v2::ChunkIndex::FromIndex(0),
+      ring_buffer_->get(), tracing_v2::ChunkIndex::FromIndex(0),
       static_cast<uint32_t>(tracing_v2::ChunkState::kReserved5));
   Drain();
 
@@ -1088,7 +1099,7 @@ TEST_F(RingBufferTransportIntegrationTest, CorruptRingBufferKeepsConnection) {
   Drain();
   EXPECT_TRUE(Read().empty());
   EXPECT_EQ(tracing_v2::test::SharedRingBufferInternalsForTest::GetReadPos(
-                ring_buffer_.get()),
+                ring_buffer_->get()),
             0u);
 
   const TraceStats stats = GetTraceStats();
@@ -1221,25 +1232,23 @@ TEST_F(RingBufferTransportIntegrationTest, EarlyPublicationAndDrain) {
   consumer_endpoint_->EnableTracing(config);
   task_runner_->RunUntilCheckpoint("ring_buffer_started");
 
-  std::shared_ptr<PosixSharedMemory> memory =
-      PosixSharedMemory::Create(sizeof(tracing_v2::RingBufferHeader) + 4 * 256)
-          .ValueOrDie();
-  tracing_v2::SharedRingBuffer ring_buffer(
-      static_cast<uint8_t*>(memory->start()), memory->size(), 256);
-  auto writer = tracing_v2::test::MakeWriter(&ring_buffer, 2, target);
+  tracing_v2::test::SharedRingBufferForTesting ring_buffer(
+      /*num_chunks=*/4, /*chunk_size=*/256, &AllocatePosixSharedMemory);
+  auto writer = tracing_v2::test::MakeWriter(ring_buffer.arbiter(), 2, target);
   // Field 900 contains TestEvent.str, with the internal bare closing marker.
   ASSERT_TRUE(tracing_v2::test::WriteFragment(&writer,
                                               "\xa3\x38\x0a\x05"
                                               "early\x04"));
   writer.FinishCurrentChunk();
   auto attached = task_runner_->CreateCheckpoint("ring_buffer_attached");
-  producer_endpoint_->AttachV2RingBuffer(memory, 256, [attached](bool success) {
-    EXPECT_TRUE(success);
-    attached();
-  });
+  producer_endpoint_->AttachV2RingBuffer(ring_buffer.arbiter()->memory(), 256,
+                                         [attached](bool success) {
+                                           EXPECT_TRUE(success);
+                                           attached();
+                                         });
   task_runner_->RunUntilCheckpoint("ring_buffer_attached");
   EXPECT_EQ(tracing_v2::test::SharedRingBufferInternalsForTest::GetReadPos(
-                &ring_buffer),
+                ring_buffer.get()),
             1u);
 
   ASSERT_TRUE(tracing_v2::test::WriteFragment(&writer,
@@ -1250,7 +1259,7 @@ TEST_F(RingBufferTransportIntegrationTest, EarlyPublicationAndDrain) {
   producer_endpoint_->DrainV2RingBuffer();
   producer_endpoint_->Sync([&] {
     EXPECT_EQ(tracing_v2::test::SharedRingBufferInternalsForTest::GetReadPos(
-                  &ring_buffer),
+                  ring_buffer.get()),
               2u);
     drained();
   });

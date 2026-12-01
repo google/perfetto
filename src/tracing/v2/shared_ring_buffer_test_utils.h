@@ -23,10 +23,14 @@
 
 #include <atomic>
 #include <functional>
+#include <memory>
 #include <string>
 #include <utility>
 
-#include "perfetto/ext/base/paged_memory.h"
+#include "perfetto/ext/base/status_or.h"
+#include "perfetto/ext/tracing/core/shared_memory.h"
+#include "src/tracing/core/in_process_shared_memory.h"
+#include "src/tracing/v2/producer_ring_buffer_arbiter.h"
 #include "src/tracing/v2/shared_ring_buffer.h"
 #include "src/tracing/v2/shared_ring_buffer_abi.h"
 #include "src/tracing/v2/shared_ring_buffer_reader.h"
@@ -34,29 +38,44 @@
 
 namespace perfetto::tracing_v2::test {
 
-// Owns zero-filled, page-aligned memory for a ring buffer and exposes the
-// non-owning SharedRingBuffer view over it. Production code allocates the
-// region elsewhere. Tests use this so that the ring buffer layout is specified
-// only once.
+// A ring buffer of |num_chunks| chunks of |chunk_size| bytes, with the
+// ProducerRingBufferArbiter that SharedRingBufferWriter requires. Tests use
+// this so that the ring buffer layout is specified only once.
+//
+// - The arbiter never asks for a drain. So only the test reads the ring
+//   buffer.
+// - |allocate_shared_memory| allocates the ring buffer. The default returns
+//   zero-filled, page-aligned memory of this process. Tests that attach the
+//   ring buffer to the service over IPC pass one that returns a
+//   PosixSharedMemory.
 class SharedRingBufferForTesting {
  public:
-  SharedRingBufferForTesting(uint32_t num_chunks, uint32_t chunk_size)
-      : memory_(base::PagedMemory::Allocate(RingSize(num_chunks, chunk_size))),
-        ring_(static_cast<uint8_t*>(memory_.Get()),
-              RingSize(num_chunks, chunk_size),
-              chunk_size) {}
+  SharedRingBufferForTesting(
+      uint32_t num_chunks,
+      uint32_t chunk_size,
+      ProducerRingBufferArbiter::AllocateSharedMemoryFn allocate_shared_memory =
+          &AllocateInProcessSharedMemory)
+      : arbiter_(ProducerRingBufferArbiter::CreateForTesting(
+            allocate_shared_memory(sizeof(RingBufferHeader) +
+                                   size_t{num_chunks} * chunk_size)
+                .ValueOrDie(),
+            chunk_size)) {}
 
-  SharedRingBuffer* get() { return &ring_; }
-  SharedRingBuffer* operator->() { return &ring_; }
+  SharedRingBufferForTesting(const SharedRingBufferForTesting&) = delete;
+  SharedRingBufferForTesting& operator=(const SharedRingBufferForTesting&) =
+      delete;
+
+  SharedRingBuffer* get() { return arbiter_->ring_buffer(); }
+  SharedRingBuffer* operator->() { return get(); }
+  ProducerRingBufferArbiter* arbiter() { return arbiter_.get(); }
 
  private:
-  static size_t RingSize(uint32_t num_chunks, uint32_t chunk_size) {
-    return sizeof(RingBufferHeader) +
-           static_cast<size_t>(num_chunks) * chunk_size;
+  static base::StatusOr<std::shared_ptr<SharedMemory>>
+  AllocateInProcessSharedMemory(size_t size) {
+    return std::shared_ptr<SharedMemory>(InProcessSharedMemory::Create(size));
   }
 
-  base::PagedMemory memory_;
-  SharedRingBuffer ring_;
+  std::unique_ptr<ProducerRingBufferArbiter> arbiter_;
 };
 
 // Reaches the private state that the deterministic tests need. Friended by
@@ -150,10 +169,11 @@ class SharedRingBufferInternalsForTest {
   }
 };
 
-inline SharedRingBufferWriter MakeWriter(SharedRingBuffer* ring,
-                                         WriterID id,
-                                         BufferID buffer) {
-  return SharedRingBufferWriter(ring, id, buffer);
+inline SharedRingBufferWriter MakeWriter(
+    ProducerRingBufferArbiter* ring_buffer_arbiter,
+    WriterID id,
+    BufferID buffer) {
+  return SharedRingBufferWriter(ring_buffer_arbiter, id, buffer);
 }
 
 // Decodes the wrap count of a Free word, which lives in the WriterID field.
