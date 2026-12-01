@@ -263,6 +263,8 @@ TEST(IntervalFlattenTest, ResumingAnInputDoesNotAddItsRowsAgain) {
     weight.insert(weight.end(), {kMax, 0});
     weight_valid.set(2 * i);
   }
+  // Declared before the batches, which hold its buffers.
+  Context context;
   RowBatch in, out;
   in.AddBorrowedColumn(ColumnView::Reference(StorageType{Int64{}}, ts.data()));
   in.AddBorrowedColumn(ColumnView::Reference(StorageType{Int64{}}, dur.data()));
@@ -274,7 +276,6 @@ TEST(IntervalFlattenTest, ResumingAnInputDoesNotAddItsRowsAgain) {
   spec.lanes.dur_column = 1;
   spec.aggregates =
       test::InArena<AggregateCall>(arena, {{AggregateCall::Function::kSum, 2}});
-  Context context;
   IntervalFlatten op(arena, spec);
   auto state = op.MakeState(context);
   std::vector<std::optional<int64_t>> sums;
