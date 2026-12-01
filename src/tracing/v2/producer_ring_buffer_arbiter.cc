@@ -227,18 +227,20 @@ void ProducerRingBufferArbiter::RequestDrain() {
 
 void ProducerRingBufferArbiter::Flush(std::function<void()> callback) {
   PERFETTO_CHECK(task_runner_ && endpoint_);
-
-  // Set force=true to queue our own drain task before the callback. The
-  // endpoint thread then sends the drain request before it runs the callback.
-  //
-  // A shared drain task would leave a race:
-  // 1. Another writer sets the flag, then pauses before PostTask().
-  // 2. Flush() sees the flag and queues only its callback.
-  // 3. The callback runs before the other writer queues the drain task.
-  PostDrainTask(/*force=*/true);
-
-  if (callback)
+  if (callback) {
+    // Set force=true to queue our own drain task before the callback. The
+    // endpoint thread then sends the drain request before it runs the callback.
+    //
+    // A shared drain task would leave a race:
+    // 1. Another writer sets the flag, then pauses before PostTask().
+    // 2. Flush() sees the flag and queues only its callback.
+    // 3. The callback runs before the other writer queues the drain task.
+    PostDrainTask(/*force=*/true);
     task_runner_->PostTask(std::move(callback));
+  } else {
+    // Nothing needs ordering after the drain, so share a pending task.
+    PostDrainTask(/*force=*/false);
+  }
 }
 
 void ProducerRingBufferArbiter::PostDrainTask(bool force) {
