@@ -276,7 +276,7 @@ class ContractFilter final : public Operator {
 
   struct State : OperatorState {
     explicit State(Context& context) : OperatorState(context) {}
-    std::vector<uint32_t> selected;
+    std::vector<uint32_t>& selected = NewForState<std::vector<uint32_t>>();
   };
   OperatorState* MakeState(Context& context) const override {
     return context.NewState<State>();
@@ -330,7 +330,7 @@ class KeepNonNegative final : public Transform {
 
   struct State : OperatorState {
     explicit State(Context& context) : OperatorState(context) {}
-    std::vector<uint32_t> selected;
+    std::vector<uint32_t>& selected = NewForState<std::vector<uint32_t>>();
     FlexVector<int64_t>* seen = nullptr;
   };
   OperatorState* MakeState(Context& context) const override {

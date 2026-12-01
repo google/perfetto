@@ -196,8 +196,11 @@ void DataframeWindows::Gather(base::Span<const uint32_t> rows,
   out.SetRowCount(static_cast<uint32_t>(rows.size()));
 }
 
-void RangeReader::Init(base::Span<const dataframe::Column* const> columns) {
-  windows_.Init(columns);
+void RangeReader::Init(base::Span<const dataframe::Column* const> columns,
+                       Context& context) {
+  auto& windows = context.NewForState<DataframeWindows>();
+  windows.Init(columns);
+  windows_ = windows.lent();
 }
 
 bool RangeReader::ReadBackwards(RowBatch& out) {
