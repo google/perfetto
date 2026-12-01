@@ -38,6 +38,7 @@
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/dataframe/specs.h"
 #include "src/trace_processor/core/dataframe/types.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/util/sort.h"
 
 namespace perfetto::trace_processor::core::dataframe {
@@ -157,7 +158,7 @@ base::Status Planner::Filter(std::vector<FilterSpec>& specs) {
     return FilterPreference(fs, GetColumn(fs.col));
   });
 
-  std::vector<uint8_t> specs_handled(specs.size(), false);
+  auto specs_handled = FlexVector<uint8_t>::CreateFilled(specs.size(), false);
 
   // Phase 1: Handle sorted constraints first
   for (uint32_t i = 0; i < specs.size(); ++i) {
@@ -633,10 +634,10 @@ std::optional<BestIndex> GetBestIndexForFilterSpecs(
     return std::nullopt;
   }
   uint32_t best_index_idx = std::numeric_limits<uint32_t>::max();
-  std::vector<uint32_t> best_index_specs;
+  FlexVector<uint32_t> best_index_specs;
   for (uint32_t i = 0; i < indexes.size(); ++i) {
     const Index& index = indexes[i];
-    std::vector<uint32_t> current_specs_for_this_index;
+    FlexVector<uint32_t> current_specs_for_this_index;
     for (uint32_t column : index.columns()) {
       bool found_spec_for_column = false;
       for (uint32_t spec_idx = 0; spec_idx < all_specs.size(); ++spec_idx) {

@@ -31,6 +31,7 @@
 #include "src/trace_processor/core/dataframe/cursor.h"
 #include "src/trace_processor/core/dataframe/dataframe.h"
 #include "src/trace_processor/core/dataframe/specs.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/core/util/slab.h"
 
 namespace perfetto::trace_processor::core::dataframe {
@@ -200,10 +201,12 @@ class TypedCursor {
         mutable_(mut),
         mutation_columns_(core::Slab<uint32_t>::Alloc(filter_specs_.size() +
                                                       sort_specs_.size())) {
-    filter_values_.resize(filter_specs_.size());
-    filter_value_list_states_.resize(filter_specs_.size());
-    filter_value_mapping_.resize(filter_specs_.size(),
-                                 std::numeric_limits<uint32_t>::max());
+    filter_values_ = FlexVector<FilterValue>::CreateFilled(filter_specs_.size(),
+                                                           FilterValue{});
+    filter_value_list_states_ = FlexVector<FilterValueListState>::CreateFilled(
+        filter_specs_.size(), FilterValueListState{});
+    filter_value_mapping_ = FlexVector<uint32_t>::CreateFilled(
+        filter_specs_.size(), std::numeric_limits<uint32_t>::max());
     uint32_t i = 0;
     for (const auto& spec : filter_specs_) {
       mutation_columns_[i++] = spec.col;
@@ -239,9 +242,9 @@ class TypedCursor {
   }
 
   const Dataframe* dataframe_;
-  std::vector<FilterValue> filter_values_;
-  std::vector<FilterValueListState> filter_value_list_states_;
-  std::vector<uint32_t> filter_value_mapping_;
+  FlexVector<FilterValue> filter_values_;
+  FlexVector<FilterValueListState> filter_value_list_states_;
+  FlexVector<uint32_t> filter_value_mapping_;
   std::vector<FilterSpec> filter_specs_;
   std::vector<SortSpec> sort_specs_;
   bool mutable_;
