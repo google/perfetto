@@ -14,7 +14,6 @@
 
 import abc
 from typing import Any
-from typing import List
 from typing import Optional
 from typing import Union
 
@@ -34,13 +33,13 @@ class TraceProcessorBackend(abc.ABC):
     ...
 
   @abc.abstractmethod
-  def compute_metric(self, metrics: List[str]) -> Any:
+  def compute_metric(self, metrics: list[str]) -> Any:
     ...
 
   @abc.abstractmethod
   def trace_summary(self,
-                    specs: List[Union[str, bytes]],
-                    metric_ids: Optional[List[str]] = None,
+                    specs: list[Union[str, bytes]],
+                    metric_ids: Optional[list[str]] = None,
                     metadata_query_id: Optional[str] = None) -> Any:
     ...
 
@@ -70,8 +69,8 @@ class TraceProcessorBackend(abc.ABC):
 
   def _fill_trace_summary_args(self,
                                out_args,
-                               specs: List[Union[str, bytes]],
-                               metric_ids: Optional[List[str]] = None,
+                               specs: list[Union[str, bytes]],
+                               metric_ids: Optional[list[str]] = None,
                                metadata_query_id: Optional[str] = None):
     """Fills `out_args`, a TraceSummaryArgs, from trace_summary() arguments."""
     if (metric_ids is None):

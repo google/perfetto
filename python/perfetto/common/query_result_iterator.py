@@ -13,7 +13,8 @@
 # limitations under the License.
 
 import itertools
-from typing import List, Sized, Union
+from collections.abc import Sized
+from typing import Union
 
 from perfetto.common.exceptions import PerfettoException
 
@@ -123,7 +124,7 @@ class QueryResultIterator(Sized):
     def __repr__(self):
       return repr(self.__dict__)
 
-  def __init__(self, column_names: List[str], batches: List):
+  def __init__(self, column_names: list[str], batches: list):
     self.column_names = list(column_names)
     self.column_count = len(column_names)
 
@@ -176,7 +177,7 @@ class QueryResultIterator(Sized):
             cell_offsets[ct]] if ct != QUERY_CELL_NULL_FIELD_ID else None
         cell_offsets[ct] += 1
 
-  def _columns(self) -> List[_Column]:
+  def _columns(self) -> list[_Column]:
     n = self.column_count
     return [
         _Column(name, self.cells[i::n], self._cell_types[i::n])

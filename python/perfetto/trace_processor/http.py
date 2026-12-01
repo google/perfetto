@@ -15,7 +15,7 @@
 
 import http.client
 import shutil
-from typing import List, Optional, Union
+from typing import Optional, Union
 
 from perfetto.trace_processor.protos import ProtoFactory
 from perfetto.trace_processor.backend import TraceProcessorBackend
@@ -40,7 +40,7 @@ class TraceProcessorHttp(TraceProcessorBackend):
       result.ParseFromString(f.read())
       return result
 
-  def compute_metric(self, metrics: List[str]):
+  def compute_metric(self, metrics: list[str]):
     args = self.protos.ComputeMetricArgs()
     args.metric_names.extend(metrics)
     byte_data = args.SerializeToString()
@@ -51,8 +51,8 @@ class TraceProcessorHttp(TraceProcessorBackend):
       return result
 
   def trace_summary(self,
-                    specs: List[Union[str, bytes]],
-                    metric_ids: Optional[List[str]] = None,
+                    specs: list[Union[str, bytes]],
+                    metric_ids: Optional[list[str]] = None,
                     metadata_query_id: Optional[str] = None):
     args = self.protos.TraceSummaryArgs()
     self._fill_trace_summary_args(args, specs, metric_ids, metadata_query_id)

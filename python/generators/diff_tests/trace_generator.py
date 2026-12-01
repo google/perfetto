@@ -21,7 +21,7 @@ import sys
 import tarfile
 import tempfile
 import zipfile
-from typing import Any, IO, List, Optional, Union
+from typing import Any, IO, Optional, Union
 
 from google.protobuf import text_format
 
@@ -39,7 +39,7 @@ class TraceGenerator:
   """A helper class for generating trace files."""
 
   def __init__(self, trace_descriptor_path: str,
-               extension_descriptor_paths: List[str]):
+               extension_descriptor_paths: list[str]):
     self.trace_descriptor_path = trace_descriptor_path
     self.extension_descriptor_paths = extension_descriptor_paths
 
@@ -183,7 +183,7 @@ class TraceGenerator:
 
 
 def generate_trace_file(test_case: Any, trace_descriptor_path: str,
-                        extension_descriptor_paths: List[str],
+                        extension_descriptor_paths: list[str],
                         simpleperf_descriptor: str) -> Optional[Any]:
   # We can't use delete=True here. When using that on Windows, the
   # resulting file is opened in exclusive mode (in turn that's a subtle
@@ -258,7 +258,7 @@ def generate_trace_file(test_case: Any, trace_descriptor_path: str,
 
 
 def modify_trace(trace_descriptor_path: str,
-                 extension_descriptor_paths: List[str], in_trace_path: str,
+                 extension_descriptor_paths: list[str], in_trace_path: str,
                  out_trace_path: str, modifier: TraceInjector):
   """Modifies a trace file with the given modifier."""
   trace_proto = ProtoManager([trace_descriptor_path] +

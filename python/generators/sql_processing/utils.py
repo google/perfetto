@@ -13,7 +13,6 @@
 # limitations under the License.
 
 from enum import Enum
-from typing import List
 
 
 def is_internal(name: str) -> bool:
@@ -91,7 +90,7 @@ class ObjKind(str, Enum):
 
 # Validates a module from `pfsql parse` for banned statements and words, valid
 # includes and deprecated patterns.
-def check_banned_usage(parsed, module: dict) -> List[str]:
+def check_banned_usage(parsed, module: dict) -> list[str]:
   errors = _check_include_rules(parsed)
   references = {r.casefold() for r in module['references']}
   for symbol in module['symbols']:
@@ -134,7 +133,7 @@ def check_banned_usage(parsed, module: dict) -> List[str]:
   return errors + parsed.errors
 
 
-def _check_include_rules(parsed) -> List[str]:
+def _check_include_rules(parsed) -> list[str]:
   errors = []
   package = parsed.package_name.lower() if parsed.package_name else ''
   for include in parsed.includes:
