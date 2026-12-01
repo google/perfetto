@@ -233,12 +233,13 @@ message DataSourceConfig {
     repeated ChunkSizeOption chunk_size_options = 2;
 
     // When the writers ask the service to drain the ring buffer.
-    // After each publication, a writer counts the ring buffer positions that
-    // wait for the reader, and asks for a drain when the count reaches:
+    // Before a writer reserves a new chunk, it counts the ring buffer
+    // positions that wait for the reader, and asks for a drain when the count
+    // reaches:
     // - 0 or absent: 25% of the positions.
     // - 1 to 100: this percent of the positions, and at least one.
-    // - -1: one position, so it asks after every publication.
-    // Flushes and full ring buffers still ask for a drain at once.
+    // - -1: one position, so it asks before every new chunk.
+    // Flushes, and writers that wait for space, still ask for a drain at once.
     // The service rejects other values.
     //
     // As for chunk_size_options, the first instance that selects v2 sets it

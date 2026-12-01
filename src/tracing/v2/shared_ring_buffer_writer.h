@@ -51,9 +51,9 @@ class ProducerRingBufferArbiter;
 //   Step 2 can fail, for example if an older writer still holds the chunk.
 //   The reserved position then stays unused, and only the reader can move
 //   past it.
-// - The writer only accesses the ring buffer. It does not contact the reader,
-//   and it does not apply a BufferExhaustedPolicy. TraceWriterV2Impl does
-//   both.
+// - The writer only accesses the ring buffer and its
+//   ProducerRingBufferArbiter. TraceWriterV2Impl applies the
+//   BufferExhaustedPolicy.
 // - A call that needs a new chunk makes at most num_chunks attempts to
 //   reserve and claim one. If none succeeds, the call returns at once with
 //   kFull or kClaimFailed. Only WaitForReadPosChange() blocks.
@@ -292,6 +292,7 @@ class SharedRingBufferWriter {
   // buffer.
   void ResetCurrentChunk();
 
+  // The writer calls its MaybeRequestDrain() before it reserves a new chunk.
   ProducerRingBufferArbiter* const ring_buffer_arbiter_;
   SharedRingBuffer* const ring_;
   const WriterID writer_id_;

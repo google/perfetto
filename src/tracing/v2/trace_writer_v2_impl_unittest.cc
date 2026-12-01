@@ -19,7 +19,7 @@
 // SharedRingBufferWriter:
 // - proto group encoding, also for packets that cross chunks,
 // - closing and publishing packets, also on Flush(),
-// - the drain threshold after each publication,
+// - the drain threshold before each new chunk,
 // - the BufferExhaustedPolicy: stalls, drops, deadlines and the drain
 //   requests that they send, also for relocations,
 // - drop mode, loss reports and the drop_count() and written() counters,
@@ -96,12 +96,27 @@ class TraceWriterV2ImplTest : public ProducerRingBufferTest {
   }
 
   // Fills the ring buffer from another thread, one 200-byte packet per chunk.
+  // The filler's drain requests find the service busy, so the ring buffer
+  // stays full.
   void FillRingBufferOnOtherThread() {
     RunOnOtherThread([this] {
       auto filler = CreateWriter();
       for (uint32_t i = 0; i < reader_ring_buffer_->num_chunks(); ++i)
         WritePacket(filler.get(), std::string(200, 'f'));
     });
+    RunDrainTasksWhileServiceIsBusy();
+  }
+
+  // Runs the drain tasks that writers on other threads posted, while the
+  // service is too busy to read. The arbiter still records the requests. So
+  // the next writer asks for a drain only before each wait, as in production
+  // when the ring buffer fills faster than the service reads.
+  void RunDrainTasksWhileServiceIsBusy() {
+    // Overrides the test's ON_CALL until the expectation is cleared.
+    EXPECT_CALL(endpoint_, DrainV2RingBuffer())
+        .WillRepeatedly(::testing::Return());
+    task_runner_.RunUntilIdle();
+    ::testing::Mock::VerifyAndClearExpectations(&endpoint_);
   }
 
   // How many times writers waited for space, from the ring buffer header.
@@ -112,7 +127,8 @@ class TraceWriterV2ImplTest : public ProducerRingBufferTest {
   // Leaves a packet open whose relocation finds no free chunk. Needs a ring
   // buffer of 2 chunks:
   // 1. |writer| publishes a packet in chunk 0. Another writer fills chunk 1.
-  //    Both write on another thread, so the service does not read them.
+  //    Both write on another thread. Their drain requests find the service
+  //    busy, so it does not read them.
   // 2. |writer| opens a packet in its cached chunk 0.
   // 3. The reader copies chunk 0 and requests a rewrite.
   // Closing the open fragment then needs a new chunk:
@@ -124,6 +140,7 @@ class TraceWriterV2ImplTest : public ProducerRingBufferTest {
       auto other = CreateWriter();
       WritePacket(other.get(), std::string(200, 'b'));
     });
+    RunDrainTasksWhileServiceIsBusy();
     auto packet = writer->NewTracePacket();
     packet->set_for_testing()->set_str("relocated");
     reader_->Drain(/*max_positions=*/1);
@@ -248,8 +265,8 @@ TEST_F(TraceWriterV2ImplTest, FlushReleasesCachedChunk) {
 // --- Drain threshold ---
 
 // With 8 chunks, the threshold is 2. While the service is busy, this writer
-// on the endpoint thread asks once per 2 new positions, not after every
-// publication.
+// on the endpoint thread asks once per 2 new positions, right before it
+// reserves the next one.
 TEST_F(TraceWriterV2ImplTest, DrainRequestsAreCoalescedAtOccupancyThreshold) {
   CreateRingBufferArbiterWithReader(/*num_chunks=*/8);
   // A busy service gets the requests but does not read the ring buffer yet.
@@ -257,12 +274,14 @@ TEST_F(TraceWriterV2ImplTest, DrainRequestsAreCoalescedAtOccupancyThreshold) {
     ++num_drain_requests_;
   });
   auto writer = CreateWriter();
-  // Two of these packets do not fit one 256-byte chunk.
+  // Two of these packets do not fit one 256-byte chunk, so each packet after
+  // the first needs a new chunk.
   const std::string large(200, 'x');
 
   WritePacket(writer.get(), large);
-  EXPECT_EQ(num_drain_requests_, 0u);  // 1 of 8 positions waits.
-  WritePacket(writer.get(), large);    // 2 of 8: asks for a drain.
+  WritePacket(writer.get(), large);  // 1 of 8 positions waits.
+  EXPECT_EQ(num_drain_requests_, 0u);
+  WritePacket(writer.get(), large);  // 2 of 8: asks for a drain.
   EXPECT_EQ(num_drain_requests_, 1u);
   WritePacket(writer.get(), large);  // 3 of 8: 1 since the last request.
   EXPECT_EQ(num_drain_requests_, 1u);
@@ -270,7 +289,7 @@ TEST_F(TraceWriterV2ImplTest, DrainRequestsAreCoalescedAtOccupancyThreshold) {
   EXPECT_EQ(num_drain_requests_, 2u);
 
   Drain();
-  EXPECT_EQ(ReadPackets().size(), 4u);
+  EXPECT_EQ(ReadPackets().size(), 5u);
 }
 
 // Like traced_probes, this writer keeps writing on the endpoint thread
@@ -293,26 +312,30 @@ TEST_F(TraceWriterV2ImplTest, EndpointThreadWriterDrainsWithoutStalls) {
   EXPECT_EQ(ReadPackets().size(), 32u);
 }
 
-// A publication after a relocation also checks the threshold.
-TEST_F(TraceWriterV2ImplTest, RelocatedPublicationAppliesDrainThreshold) {
+// A relocation also checks the threshold, before it reserves the replacement.
+TEST_F(TraceWriterV2ImplTest, RelocationAppliesDrainThreshold) {
   CreateRingBufferArbiterWithReader(/*num_chunks=*/8);
   auto writer = CreateWriter();
   // Stays alive until the end. Its destructor would flush.
   auto other = CreateWriter();
   WritePacket(writer.get(), "first");  // Position 0: 1 of 8.
+  const std::string large(300, 'o');
   {
     // Reuses the cached chunk at position 0.
     auto packet = writer->NewTracePacket();
     packet->set_for_testing()->set_str("relocated");
     // The reader scrapes position 0 and requests a rewrite: 0 of 8.
     reader_->Drain(/*max_positions=*/1);
-    WritePacket(other.get(), "other");  // Position 1: 1 of 8.
-  }  // The relocation publishes at position 2: 2 of 8.
+    // The string does not fit one chunk: positions 1 and 2, so 2 of 8.
+    WritePacket(other.get(), large);
+    EXPECT_EQ(num_drain_requests_, 0u);
+  }  // The relocation asks for a drain, then publishes at position 3.
   EXPECT_EQ(reader_->GetStats().rewrite_requests, 1u);
   EXPECT_EQ(writer->drop_count(), 0u);
   EXPECT_EQ(num_drain_requests_, 1u);
+  Drain();
   EXPECT_THAT(StringsOf(ReadPackets()),
-              UnorderedElementsAre("first", "other", "relocated"));
+              UnorderedElementsAre("first", large, "relocated"));
 }
 
 struct DrainThresholdCase {
@@ -326,7 +349,8 @@ class TraceWriterV2DrainThresholdTest
       public ::testing::WithParamInterface<DrainThresholdCase> {};
 
 // The threshold counts positions across all writers. Each writer's first packet
-// claims a new chunk, so each publication adds exactly one outstanding pos.
+// claims a new chunk, and checks the positions of the earlier writers before
+// it reserves.
 TEST_P(TraceWriterV2DrainThresholdTest,
        DrainsAtConfiguredThresholdAcrossWriters) {
   const DrainThresholdCase& param = GetParam();
@@ -334,7 +358,7 @@ TEST_P(TraceWriterV2DrainThresholdTest,
   AttachReader();
 
   std::vector<std::unique_ptr<TraceWriter>> writers;
-  for (uint32_t i = 1; i < param.threshold; ++i) {
+  for (uint32_t i = 0; i < param.threshold; ++i) {
     writers.push_back(CreateWriter());
     WritePacket(writers.back().get(), "below");
     task_runner_.RunUntilIdle();
@@ -351,9 +375,11 @@ INSTANTIATE_TEST_SUITE_P(
     DrainOccupancyPercent,
     TraceWriterV2DrainThresholdTest,
     ::testing::Values(
-        // -1 asks for a drain after every publication.
-        DrainThresholdCase{"EveryPublication", -1, 1},
+        // -1 asks for a drain before every new chunk.
+        DrainThresholdCase{"EveryNewChunk", -1, 1},
         DrainThresholdCase{"HalfOfRing", 50, 4},
+        // The last writer finds the ring buffer full and drains it before it
+        // reserves.
         DrainThresholdCase{"WholeRing", 100, 8}),
     [](const ::testing::TestParamInfo<DrainThresholdCase>& info) {
       return info.param.name;
@@ -441,7 +467,7 @@ TEST_F(TraceWriterV2ImplTest, StalledWriterDrainsOnEndpointThread) {
   auto writer = CreateWriter(BufferExhaustedPolicy::kStall);
 
   // No task runs here. The first wait sends its drain request right away.
-  // After that, the requests after each publication keep the ring buffer from
+  // After that, the requests before each new chunk keep the ring buffer from
   // filling again.
   const std::string payload(200, 's');
   for (int i = 0; i < 12; ++i)
@@ -536,9 +562,11 @@ TEST_F(TraceWriterV2ImplTest, StallThenDropDoesNotStallWithPendingLoss) {
   EXPECT_EQ(writer->drop_count(), 1u);
   EXPECT_EQ(NumStalls(), 1u);
 
-  // The posted drain empties the ring buffer. The next chunk carries the loss.
-  task_runner_.RunUntilIdle();
+  // The service empties the ring buffer. The next chunk carries the loss.
+  // Flush() lets go of that chunk, so the next packet needs a new one.
+  Drain();
   WritePacket(writer.get(), "carries the loss");
+  writer->Flush();
 
   // Without a pending loss, a full ring buffer stalls again. The stall drains
   // the ring buffer right away, so no packet is dropped.
@@ -685,10 +713,15 @@ TEST_F(TraceWriterV2ImplTest, RelocationDeadlineRestartsAfterReplacementClaim) {
         EXPECT_EQ(ChunkStateOf(observed), ChunkState::kBeingWritten);
         EXPECT_TRUE(
             reader_ring_buffer_->TryRequestRewrite(replacement_idx, &observed));
-        blocker = std::make_unique<SharedRingBufferWriter>(
-            arbiter_.get(), /*writer_id=*/98, kTargetBuffer);
-        EXPECT_EQ(blocker->BeginFragment(1, false).result,
-                  SharedRingBufferWriter::BeginFragmentResult::kSuccess);
+        // Like the setup writers, |blocker| writes on another thread, and its
+        // drain request finds the service busy.
+        RunOnOtherThread([&] {
+          blocker = std::make_unique<SharedRingBufferWriter>(
+              arbiter_.get(), /*writer_id=*/98, kTargetBuffer);
+          EXPECT_EQ(blocker->BeginFragment(1, false).result,
+                    SharedRingBufferWriter::BeginFragmentResult::kSuccess);
+        });
+        RunDrainTasksWhileServiceIsBusy();
       });
 
   {
