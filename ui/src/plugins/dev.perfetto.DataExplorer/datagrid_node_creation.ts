@@ -12,22 +12,22 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {Trace} from '../../public/trace';
+import type {Trace} from '../../public/trace';
 import type {SqlModules} from '../dev.perfetto.SqlModules/sql_modules';
 import type {NodeActionHandlers} from './node_actions';
 import {createNodeActions} from './node_actions';
-import {QueryNode, NodeType} from './query_node';
-import {UIFilter} from './query_builder/operations/filter';
+import {type QueryNode, NodeType} from './query_node';
+import type {UIFilter} from './query_builder/operations/filter';
 import {FilterNode} from './query_builder/nodes/filter_node';
 import {AddColumnsNode} from './query_builder/nodes/add_columns_node';
-import {Column} from '../../components/widgets/datagrid/model';
+import type {Column} from '../../components/widgets/datagrid/model';
 import {nodeRegistry} from './query_builder/node_registry';
 import {
   insertNodeBetween,
   addConnection,
   removeConnection,
 } from './query_builder/graph_utils';
-import {DataExplorerState} from './data_explorer';
+import type {DataExplorerState} from './data_explorer';
 
 // Dependencies needed by datagrid-triggered node creation operations.
 export interface DatagridNodeCreationDeps {
@@ -48,9 +48,10 @@ function setFiltersOnNode(
   filters: UIFilter[],
   filterOperator?: 'AND' | 'OR',
 ): void {
-  node.state.filters = filters;
+  const filterNode = node as FilterNode;
+  filterNode.attrs.filters = filters;
   if (filterOperator) {
-    node.state.filterOperator = filterOperator;
+    filterNode.attrs.filterOperator = filterOperator;
   }
 }
 
@@ -84,7 +85,7 @@ export function parseJoinidColumnField(
 
   if (
     joinidColumnInfo === undefined ||
-    joinidColumnInfo.column.type?.kind !== 'joinid'
+    joinidColumnInfo.type?.kind !== 'joinid'
   ) {
     return undefined;
   }
@@ -92,8 +93,8 @@ export function parseJoinidColumnField(
   return {
     joinidColumnName,
     targetColumnName,
-    targetTable: joinidColumnInfo.column.type.source.table,
-    targetJoinColumn: joinidColumnInfo.column.type.source.column,
+    targetTable: joinidColumnInfo.type.source.table,
+    targetJoinColumn: joinidColumnInfo.type.source.column,
   };
 }
 
@@ -108,22 +109,21 @@ export function findMatchingAddColumnsNode(
   if (sourceNode.type === NodeType.kAddColumns) {
     const addColumnsNode = sourceNode as AddColumnsNode;
     if (
-      addColumnsNode.state.leftColumn === joinidColumnName &&
-      addColumnsNode.state.rightColumn === targetJoinColumn
+      addColumnsNode.attrs.leftColumn === joinidColumnName &&
+      addColumnsNode.attrs.rightColumn === targetJoinColumn
     ) {
       return addColumnsNode;
     }
   }
 
   // Check if the source node has exactly one child that's an AddColumnsNode with same join
-  if (
-    sourceNode.nextNodes.length === 1 &&
-    sourceNode.nextNodes[0].type === NodeType.kAddColumns
-  ) {
-    const existingAddColumnsNode = sourceNode.nextNodes[0] as AddColumnsNode;
+  const onlyChild =
+    sourceNode.nextNodes.length === 1 ? sourceNode.nextNodes[0] : undefined;
+  if (onlyChild !== undefined && onlyChild.type === NodeType.kAddColumns) {
+    const existingAddColumnsNode = onlyChild as AddColumnsNode;
     if (
-      existingAddColumnsNode.state.leftColumn === joinidColumnName &&
-      existingAddColumnsNode.state.rightColumn === targetJoinColumn
+      existingAddColumnsNode.attrs.leftColumn === joinidColumnName &&
+      existingAddColumnsNode.attrs.rightColumn === targetJoinColumn
     ) {
       return existingAddColumnsNode;
     }
@@ -145,7 +145,10 @@ export async function addFilter(
   if (sourceNode.type === NodeType.kFilter) {
     setFiltersOnNode(
       sourceNode,
-      [...(sourceNode.state.filters ?? []), ...filters] as UIFilter[],
+      [
+        ...((sourceNode as FilterNode).attrs.filters ?? []),
+        ...filters,
+      ] as UIFilter[],
       filterOperator,
     );
     deps.onStateUpdate((currentState) => ({...currentState}));
@@ -153,14 +156,16 @@ export async function addFilter(
   }
 
   // If the source node has exactly one child and it's a FilterNode, add to that
-  if (
-    sourceNode.nextNodes.length === 1 &&
-    sourceNode.nextNodes[0].type === NodeType.kFilter
-  ) {
-    const existingFilterNode = sourceNode.nextNodes[0];
+  const onlyChild =
+    sourceNode.nextNodes.length === 1 ? sourceNode.nextNodes[0] : undefined;
+  if (onlyChild !== undefined && onlyChild.type === NodeType.kFilter) {
+    const existingFilterNode = onlyChild;
     setFiltersOnNode(
       existingFilterNode,
-      [...(existingFilterNode.state.filters ?? []), ...filters] as UIFilter[],
+      [
+        ...((existingFilterNode as FilterNode).attrs.filters ?? []),
+        ...filters,
+      ] as UIFilter[],
       filterOperator,
     );
     deps.onStateUpdate((currentState) => ({
@@ -172,11 +177,10 @@ export async function addFilter(
 
   // Otherwise, create a new FilterNode after the source node
   // Create it with filters already configured to avoid multiple undo points
-  const newFilterNode = new FilterNode({
-    filters,
-    filterOperator,
-    sqlModules: deps.sqlModules,
-  });
+  const newFilterNode = new FilterNode(
+    {filters, filterOperator},
+    {sqlModules: deps.sqlModules},
+  );
 
   // Mark as initialized
   deps.initializedNodes.add(newFilterNode.nodeId);
@@ -229,17 +233,17 @@ export function addColumnFromJoinid(
 
   if (existingNode !== undefined) {
     // Check if the column is already added
-    if (existingNode.state.selectedColumns?.includes(targetColumnName)) {
+    if (existingNode.attrs.selectedColumns?.includes(targetColumnName)) {
       console.warn(`Cannot add column: "${targetColumnName}" is already added`);
       return;
     }
 
     // Add the column to the existing AddColumnsNode
-    existingNode.state.selectedColumns = [
-      ...(existingNode.state.selectedColumns ?? []),
+    existingNode.attrs.selectedColumns = [
+      ...(existingNode.attrs.selectedColumns ?? []),
       targetColumnName,
     ];
-    existingNode.state.onchange?.();
+    existingNode.context.onchange?.();
     if (existingNode !== sourceNode) {
       deps.onStateUpdate((currentState) => ({
         ...currentState,
@@ -252,16 +256,17 @@ export function addColumnFromJoinid(
   // Create a new AddColumnsNode with the join configuration
   // Note: selectedColumns is set after connecting the table node because
   // onPrevNodesUpdated() resets selectedColumns when rightNode is not connected
-  const newAddColumnsNode = new AddColumnsNode({
-    leftColumn: joinidColumnName,
-    rightColumn: targetJoinColumn,
-    isGuidedConnection: true,
-    sqlModules: deps.sqlModules,
-    trace: deps.trace,
-  });
+  const newAddColumnsNode = new AddColumnsNode(
+    {
+      leftColumn: joinidColumnName,
+      rightColumn: targetJoinColumn,
+      isGuidedConnection: true,
+    },
+    {sqlModules: deps.sqlModules, trace: deps.trace},
+  );
 
   // Set actions now that the node is created
-  newAddColumnsNode.state.actions = createNodeActions(
+  newAddColumnsNode.context.actions = createNodeActions(
     newAddColumnsNode,
     deps.nodeActionHandlers,
   );
@@ -294,12 +299,11 @@ export function addColumnFromJoinid(
 
   // Create the table node with the specific table
   const tableNode = descriptor.factory(
+    {sqlTable: sqlTable.name},
     {
-      sqlTable,
-      sqlModules: deps.sqlModules,
-      trace: deps.trace,
+      allNodes: state.rootNodes,
+      context: {sqlModules: deps.sqlModules, trace: deps.trace},
     },
-    {allNodes: state.rootNodes},
   );
 
   // Connect table node to AddColumnsNode's secondary input (port 0)
@@ -307,7 +311,7 @@ export function addColumnFromJoinid(
 
   // Now that rightNode is connected, set the selected column
   // (must be done after connection because onPrevNodesUpdated resets it otherwise)
-  newAddColumnsNode.state.selectedColumns = [targetColumnName];
+  newAddColumnsNode.attrs.selectedColumns = [targetColumnName];
 
   // Update state with both new nodes
   deps.onStateUpdate((currentState) => ({

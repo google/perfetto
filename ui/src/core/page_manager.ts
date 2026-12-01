@@ -13,10 +13,10 @@
 // limitations under the License.
 
 import m from 'mithril';
-import {assertExists, assertTrue} from '../base/assert';
+import {ensureExists, assertTrue} from '../base/assert';
 import {Registry} from '../base/registry';
-import {PageHandler, PageManager} from '../public/page';
-import {Analytics} from '../public/analytics';
+import type {PageHandler, PageManager} from '../public/page';
+import type {Analytics} from '../public/analytics';
 import {Router} from './router';
 import {Gate} from '../base/mithril_utils';
 
@@ -48,7 +48,10 @@ export class PageManagerImpl implements PageManager {
     // Log page changes to analytics
     if (this.currentPage !== route.page) {
       this.currentPage = route.page;
-      setTimeout(() => this.analytics.logEvent('User Actions', route.page), 0);
+      setTimeout(
+        () => this.analytics.logEvent({kind: 'page_view', page: route.page}),
+        0,
+      );
     }
 
     this.previousPages.set(route.page, {
@@ -67,7 +70,7 @@ export class PageManagerImpl implements PageManager {
         // If either the route doesn't exist or requires a trace but the trace
         // is not loaded, fall back on the default route.
         const renderedPage =
-          maybeRenderedPage ?? assertExists(this.renderPageForRoute('/', ''));
+          maybeRenderedPage ?? ensureExists(this.renderPageForRoute('/', ''));
         return [key, renderedPage];
       })
       .map(([key, page]) => {

@@ -19,6 +19,7 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/flat_hash_map.h"
@@ -26,6 +27,7 @@
 #include "src/trace_processor/importers/common/clock_tracker.h"
 #include "src/trace_processor/importers/gecko/gecko_event.h"
 #include "src/trace_processor/sorter/trace_sorter.h"
+#include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/types/trace_processor_context.h"
 
 namespace perfetto::trace_processor {
@@ -36,6 +38,12 @@ namespace perfetto::trace_processor::gecko_importer {
 
 // Forward declaration for internal struct.
 struct GeckoThread;
+struct GeckoLib;
+
+struct Callsite {
+  CallsiteId id;
+  uint32_t depth;
+};
 
 class GeckoTraceTokenizer : public ChunkedTraceReader {
  public:
@@ -47,16 +55,36 @@ class GeckoTraceTokenizer : public ChunkedTraceReader {
   void OnEventsFullyExtracted() override {}
 
  private:
-  // Processes a parsed thread in legacy format.
-  void ProcessLegacyThread(const GeckoThread& t);
+  // Processes frames and stacks, returning callsites. `strings` is the string
+  // table to use for resolving frame names; for traces with a `shared` block
+  // that owns the string table this is `shared.strings` rather than
+  // `t.strings`.
+  std::vector<Callsite> ProcessPreprocessedFramesAndStacks(
+      const GeckoThread& t,
+      const std::vector<std::string>& strings,
+      const std::vector<GeckoLib>& libs);
+  std::vector<Callsite> ProcessLegacyFramesAndStacks(
+      const GeckoThread& t,
+      const std::vector<std::string>& strings);
 
-  // Processes a parsed thread in preprocessed format.
-  void ProcessPreprocessedThread(const GeckoThread& t);
+  // Processes samples using pre-built callsites.
+  void ProcessSamples(const GeckoThread& t,
+                      const std::vector<Callsite>& callsites);
+  void ProcessLegacySamples(const GeckoThread& t,
+                            const std::vector<Callsite>& callsites);
+
+  // Emits a MarkerEvent for each entry in `t.markers`. `strings_for_names`
+  // resolves the marker name index (which may live in a shared string table
+  // when the file uses the modern `shared` block).
+  void ProcessMarkers(const GeckoThread& t,
+                      const std::vector<std::string>& strings_for_names,
+                      const std::vector<std::string>& category_names);
+
+  FrameId InternFrame(base::StringView name);
 
   TraceProcessorContext* const context_;
   std::unique_ptr<TraceSorter::Stream<GeckoEvent>> stream_;
   std::string pending_json_;
-  ClockTracker::ClockId trace_file_clock_;
 
   // Shared across all threads to avoid creating duplicate mappings.
   DummyMemoryMapping* dummy_mapping_ = nullptr;

@@ -16,7 +16,7 @@
 INCLUDE PERFETTO MODULE prelude.after_eof.casts;
 
 -- Counters are values put into tracks during parsing of the trace.
-CREATE PERFETTO VIEW counter (
+CREATE PERFETTO VIEW counter(
   -- Unique id of a counter value
   id ID,
   -- Time of fetching the counter value.
@@ -27,18 +27,34 @@ CREATE PERFETTO VIEW counter (
   value DOUBLE,
   -- Additional information about the counter value.
   arg_set_id ARGSETID
-) AS
-SELECT
-  id,
-  ts,
-  track_id,
-  value,
-  arg_set_id
-FROM __intrinsic_counter;
+)
+AS
+SELECT id, ts, track_id, value, arg_set_id FROM __intrinsic_counter;
+
+-- Contains state from userspace which reads like a symbolic counter with
+-- literals rather than numbers.
+CREATE PERFETTO VIEW state(
+  -- Unique id of a state slice
+  id ID,
+  -- The start timestamp of the state slice in nanoseconds.
+  ts TIMESTAMP,
+  -- The duration of the state slice in nanoseconds.
+  dur DURATION,
+  -- The track this state slice belongs to.
+  track_id JOINID(track.id),
+  -- The category of the state.
+  category STRING,
+  -- The string value/name of the state.
+  value STRING,
+  -- Additional information about the state.
+  arg_set_id ARGSETID
+)
+AS
+SELECT id, ts, dur, track_id, category, value, arg_set_id FROM __intrinsic_state;
 
 -- Contains slices from userspace which explains what threads were doing
 -- during the trace.
-CREATE PERFETTO VIEW slice (
+CREATE PERFETTO VIEW slice(
   -- The id of the slice.
   id ID,
   -- The timestamp at the start of the slice in nanoseconds. The actual value
@@ -81,16 +97,13 @@ CREATE PERFETTO VIEW slice (
   cat STRING,
   -- Alias of `id`.
   slice_id JOINID(slice.id)
-) AS
-SELECT
-  *,
-  category AS cat,
-  id AS slice_id
-FROM __intrinsic_slice;
+)
+AS
+SELECT *, category AS cat, id AS slice_id FROM __intrinsic_slice;
 
 -- Contains instant events from userspace which indicates what happened at a
 -- single moment in time.
-CREATE PERFETTO VIEW instant (
+CREATE PERFETTO VIEW instant(
   -- The timestamp of the instant.
   ts TIMESTAMP,
   -- The id of the track this instant is located on.
@@ -100,18 +113,12 @@ CREATE PERFETTO VIEW instant (
   name STRING,
   -- The id of the argument set associated with this instant.
   arg_set_id ARGSETID
-) AS
-SELECT
-  ts,
-  track_id,
-  name,
-  arg_set_id
-FROM slice
-WHERE
-  dur = 0;
+)
+AS
+SELECT ts, track_id, name, arg_set_id FROM slice WHERE dur = 0;
 
 -- Alternative alias of table `slice`.
-CREATE PERFETTO VIEW slices (
+CREATE PERFETTO VIEW slices(
   -- Alias of `slice.id`.
   id JOINID(slice.id),
   -- Alias of `slice.ts`.
@@ -142,13 +149,12 @@ CREATE PERFETTO VIEW slices (
   cat STRING,
   -- Alias of `slice.slice_id`.
   slice_id JOINID(slice.id)
-) AS
-SELECT
-  *
-FROM slice;
+)
+AS
+SELECT * FROM slice;
 
 -- Contains information of threads seen during the trace.
-CREATE PERFETTO VIEW thread (
+CREATE PERFETTO VIEW thread(
   -- The id of the thread. Prefer using `utid` instead.
   id ID,
   -- Unique thread id. This is != the OS tid. This is a monotonic number
@@ -179,14 +185,12 @@ CREATE PERFETTO VIEW thread (
   machine_id JOINID(machine.id),
   -- Extra args for this thread.
   arg_set_id ARGSETID
-) AS
-SELECT
-  id AS utid,
-  *
-FROM __intrinsic_thread;
+)
+AS
+SELECT id AS utid, * FROM __intrinsic_thread;
 
 -- Contains information of processes seen during the trace.
-CREATE PERFETTO VIEW process (
+CREATE PERFETTO VIEW process(
   -- The id of the process. Prefer using `upid` instead.
   id ID,
   -- Unique process id. This is != the OS pid. This is a monotonic number
@@ -221,17 +225,15 @@ CREATE PERFETTO VIEW process (
   arg_set_id ARGSETID,
   -- Machine identifier
   machine_id JOINID(machine.id)
-) AS
-SELECT
-  id AS upid,
-  *
-FROM __intrinsic_process;
+)
+AS
+SELECT id AS upid, * FROM __intrinsic_process;
 
 -- Arbitrary key-value pairs which allow adding metadata to other, strongly
 -- typed tables.
 -- Note: for a given row, only one of |int_value|, |string_value|, |real_value|
 -- will be non-null.
-CREATE PERFETTO VIEW args (
+CREATE PERFETTO VIEW args(
   -- The id of the arg.
   id ID,
   -- The id for a single set of arguments.
@@ -251,73 +253,89 @@ CREATE PERFETTO VIEW args (
   value_type STRING,
   -- The human-readable formatted value of the arg.
   display_value STRING
-) AS
+)
+AS
 SELECT
   *,
-  -- This should be kept in sync with GlobalArgsTracker::AddArgSet.
+  -- This should be kept in sync with ArgsTracker::AddArgSet.
   CASE value_type
-    WHEN 'int'
-    THEN cast_string!(int_value)
-    WHEN 'uint'
-    THEN printf('%u', int_value)
-    WHEN 'string'
-    THEN string_value
-    WHEN 'real'
-    THEN cast_string!(real_value)
-    WHEN 'pointer'
-    THEN printf('0x%x', int_value)
-    WHEN 'bool'
-    THEN (
-      CASE WHEN int_value != 0 THEN 'true' ELSE 'false' END
-    )
-    WHEN 'json'
-    THEN string_value
+    WHEN 'int' THEN cast_string!(int_value)
+    WHEN 'uint' THEN printf('%u', int_value)
+    WHEN 'string' THEN string_value
+    WHEN 'real' THEN cast_string!(real_value)
+    WHEN 'pointer' THEN printf('0x%x', int_value)
+    WHEN 'bool' THEN (CASE WHEN int_value != 0 THEN 'true' ELSE 'false' END)
+    WHEN 'json' THEN string_value
     ELSE NULL
   END AS display_value
 FROM __intrinsic_args;
 
--- Contains the Linux perf sessions in the trace.
-CREATE PERFETTO VIEW perf_session (
+-- Contains all Linux perf sessions in the trace, including sessions which
+-- only recorded counters and did not capture any callstacks.
+CREATE PERFETTO VIEW perf_session(
   -- The id of the perf session. Prefer using `perf_session_id` instead.
   id LONG,
   -- The id of the perf session.
   perf_session_id LONG,
   -- Command line used to collect the data.
   cmdline STRING
-) AS
-SELECT
-  *,
-  id AS perf_session_id
-FROM __intrinsic_perf_session;
+)
+AS
+SELECT id, id AS perf_session_id, cmdline
+FROM __intrinsic_profiler_session
+WHERE
+  source = 'linux.perf';
 
--- Log entries from Android logcat.
+-- Log entries from all sources (Android logcat, systemd_journald, etc.).
 --
 -- NOTE: this table is not sorted by timestamp.
-CREATE PERFETTO VIEW android_logs (
+CREATE PERFETTO VIEW logs(
   -- Which row in the table the log corresponds to.
   id ID,
-  -- Timestamp of log entry.
+  -- Timestamp of the log entry.
   ts TIMESTAMP,
-  -- Thread writing the log entry.
+  -- Thread writing the log entry (nullable).
   utid JOINID(thread.id),
-  -- Priority of the log. 3=DEBUG, 4=INFO, 5=WARN, 6=ERROR.
+  -- Priority. Android: 3=DEBUG..6=ERROR. Journald/syslog: 0=EMERG..7=DEBUG.
   prio LONG,
-  -- Tag of the log entry.
+  -- Source of the log entry: 'android_logcat' or 'systemd_journald'.
+  log_source STRING,
+  -- Tag / SYSLOG_IDENTIFIER of the log entry.
   tag STRING,
-  -- Content of the log entry
+  -- Content of the log entry.
+  msg STRING,
+  -- Args for source-specific metadata.
+  arg_set_id ARGSETID
+)
+AS
+SELECT id, ts, utid, prio, log_source, tag, msg, arg_set_id
+FROM __intrinsic_logs;
+
+-- Android log entries from logcat or bugreport.
+--
+-- NOTE: this table is not sorted by timestamp.
+CREATE PERFETTO VIEW android_logs(
+  -- Which row in the table the log corresponds to.
+  id ID,
+  -- Timestamp in nanoseconds.
+  ts TIMESTAMP,
+  -- Thread id in the trace (nullable).
+  utid JOINID(thread.id),
+  -- Android log priority (3=DEBUG, 4=INFO, 5=WARN, 6=ERROR, 7=FATAL).
+  prio LONG,
+  -- Log tag.
+  tag STRING,
+  -- Log message text.
   msg STRING
-) AS
-SELECT
-  id,
-  ts,
-  utid,
-  prio,
-  tag,
-  msg
-FROM __intrinsic_android_logs;
+)
+AS
+SELECT id, ts, utid, prio, tag, msg
+FROM __intrinsic_logs
+WHERE
+  log_source = 'android_logcat';
 
 -- Contains flow events linking slices.
-CREATE PERFETTO VIEW flow (
+CREATE PERFETTO VIEW flow(
   -- The id of the flow.
   id ID,
   -- Id of the slice that this flow flows out of.
@@ -328,18 +346,13 @@ CREATE PERFETTO VIEW flow (
   trace_id LONG,
   -- Args for this flow.
   arg_set_id ARGSETID
-) AS
-SELECT
-  id,
-  slice_out,
-  slice_in,
-  trace_id,
-  arg_set_id
-FROM __intrinsic_flow;
+)
+AS
+SELECT id, slice_out, slice_in, trace_id, arg_set_id FROM __intrinsic_flow;
 
 -- A table presenting all game modes and interventions of games installed on
 -- the system.
-CREATE PERFETTO VIEW android_game_intervention_list (
+CREATE PERFETTO VIEW android_game_intervention_list(
   -- The id of the row.
   id ID,
   -- Name of the package.
@@ -372,13 +385,12 @@ CREATE PERFETTO VIEW android_game_intervention_list (
   battery_mode_use_angle LONG,
   -- Frame rate that the game is throttled at in battery mode.
   battery_mode_fps DOUBLE
-) AS
-SELECT
-  *
-FROM __intrinsic_android_game_intervention_list;
+)
+AS
+SELECT * FROM __intrinsic_android_game_intervention_list;
 
 -- Dumpsys entries from Android dumpstate.
-CREATE PERFETTO VIEW android_dumpstate (
+CREATE PERFETTO VIEW android_dumpstate(
   -- The id of the row.
   id ID,
   -- Name of the dumpstate section.
@@ -387,13 +399,12 @@ CREATE PERFETTO VIEW android_dumpstate (
   service STRING,
   -- Line-by-line contents of the section/service.
   line STRING
-) AS
-SELECT
-  *
-FROM __intrinsic_android_dumpstate;
+)
+AS
+SELECT * FROM __intrinsic_android_dumpstate;
 
--- The profiler smaps contains the memory stats for virtual memory ranges.
-CREATE PERFETTO VIEW profiler_smaps (
+-- Per-VMA memory mapping stats. For linux traces, prefer the process_memory_mappings view.
+CREATE PERFETTO VIEW profiler_smaps(
   -- The id of the row.
   id ID,
   -- The unique PID of the process.
@@ -402,6 +413,12 @@ CREATE PERFETTO VIEW profiler_smaps (
   ts TIMESTAMP,
   -- The mmaped file, as per /proc/pid/smaps.
   path STRING,
+  -- Same as path but with any trailing " (deleted)" suffix removed.
+  path_trimmed STRING,
+  -- Number of original mappings aggregated into this row.
+  aggregate_count LONG,
+  -- True if this is a file-backed mapping, and the file was deleted.
+  is_deleted LONG,
   -- Total size of the mapping.
   size_kb LONG,
   -- KB of this mapping that are private dirty RSS.
@@ -428,15 +445,83 @@ CREATE PERFETTO VIEW profiler_smaps (
   shared_clean_resident_kb LONG,
   -- Locked KB.
   locked_kb LONG,
-  -- Proportional resident KB.
-  proportional_resident_kb LONG
-) AS
+  -- Proportional set size (PSS) KB.
+  proportional_resident_kb LONG,
+  -- Resident set size (RSS) KB.
+  rss_kb LONG,
+  -- Anonymous (non-file-backed) KB.
+  anonymous_kb LONG,
+  -- Dirty portion of the proportional set size (PSS) KB.
+  pss_dirty_kb LONG,
+  -- Proportional share of swap KB.
+  swap_pss_kb LONG
+)
+AS
+SELECT * FROM __intrinsic_profiler_smaps;
+
+-- Per-VMA memory mapping stats.
+CREATE PERFETTO VIEW process_memory_mappings(
+  -- The id of the row.
+  id ID,
+  -- Unique pid of the process.
+  upid LONG,
+  -- Timestamp of the snapshot.
+  ts TIMESTAMP,
+  -- The mapping name. Any (deleted) suffix is removed for file-backed mappings.
+  path STRING,
+  -- Number of original mappings aggregated into this row.
+  aggregate_count LONG,
+  -- True if this is a file-backed mapping, and the file was deleted. In other words, the kernel reported the mapping with a "(deleted)" suffix.
+  is_deleted LONG,
+  -- Total size of the mapping.
+  size_kb LONG,
+  -- Resident set size (RSS) of the mapping.
+  rss_kb LONG,
+  -- Anonymous (non-file-backed) portion of the mapping.
+  anonymous_kb LONG,
+  -- Portion of the mapping in swap.
+  swap_kb LONG,
+  -- Shared clean RSS of the mapping.
+  shared_clean_kb LONG,
+  -- Shared dirty RSS of the mapping.
+  shared_dirty_kb LONG,
+  -- Private clean RSS of the mapping.
+  private_clean_kb LONG,
+  -- Private dirty RSS of the mapping.
+  private_dirty_kb LONG,
+  -- Locked KB.
+  locked_kb LONG,
+  -- Proportional set size (PSS).
+  pss_kb LONG,
+  -- Dirty portion of the proportional set size (PSS).
+  pss_dirty_kb LONG,
+  -- Proportional share of swap.
+  swap_pss_kb LONG
+)
+AS
 SELECT
-  *
+  id,
+  upid,
+  ts,
+  path_trimmed AS path,
+  aggregate_count,
+  is_deleted,
+  size_kb,
+  rss_kb,
+  anonymous_kb,
+  swap_kb,
+  shared_clean_resident_kb AS shared_clean_kb,
+  shared_dirty_resident_kb AS shared_dirty_kb,
+  private_clean_resident_kb AS private_clean_kb,
+  private_dirty_kb,
+  locked_kb,
+  proportional_resident_kb AS pss_kb,
+  pss_dirty_kb,
+  swap_pss_kb
 FROM __intrinsic_profiler_smaps;
 
 -- Metadata about packages installed on the system.
-CREATE PERFETTO VIEW package_list (
+CREATE PERFETTO VIEW package_list(
   -- The id of the row.
   id ID,
   -- Name of the package.
@@ -445,17 +530,18 @@ CREATE PERFETTO VIEW package_list (
   uid LONG,
   -- Bool whether this app is debuggable.
   debuggable LONG,
-  -- Bool whether this app is profileable.
+  -- Bool whether this app is profileable from the shell.
   profileable_from_shell LONG,
+  -- Bool whether this app is profileable by the platform.
+  profileable LONG,
   -- versionCode from the APK.
   version_code LONG
-) AS
-SELECT
-  *
-FROM __intrinsic_package_list;
+)
+AS
+SELECT * FROM __intrinsic_package_list;
 
 -- A mapping (binary / library) in a process.
-CREATE PERFETTO VIEW stack_profile_mapping (
+CREATE PERFETTO VIEW stack_profile_mapping(
   -- The id of the row.
   id ID,
   -- Hex-encoded Build ID of the binary / library.
@@ -472,13 +558,12 @@ CREATE PERFETTO VIEW stack_profile_mapping (
   load_bias LONG,
   -- Filename of the binary / library.
   name STRING
-) AS
-SELECT
-  *
-FROM __intrinsic_stack_profile_mapping;
+)
+AS
+SELECT * FROM __intrinsic_stack_profile_mapping;
 
 -- A frame on the callstack. This is a location in a program.
-CREATE PERFETTO VIEW stack_profile_frame (
+CREATE PERFETTO VIEW stack_profile_frame(
   -- The id of the row.
   id ID,
   -- Name of the function this location is in.
@@ -490,14 +575,16 @@ CREATE PERFETTO VIEW stack_profile_frame (
   -- If the profile was offline symbolized, the offline symbol information.
   symbol_set_id LONG,
   -- Deobfuscated name of the function this location is in.
-  deobfuscated_name STRING
-) AS
-SELECT
-  *
-FROM __intrinsic_stack_profile_frame;
+  deobfuscated_name STRING,
+  -- The kind of frame (e.g. "native", "kernel", "interpreted", "jit", "gc",
+  -- "runtime") if reported by the producer, else NULL.
+  type STRING
+)
+AS
+SELECT * FROM __intrinsic_stack_profile_frame;
 
 -- A callsite. This is a list of frames that were on the stack.
-CREATE PERFETTO VIEW stack_profile_callsite (
+CREATE PERFETTO VIEW stack_profile_callsite(
   -- The id of the row.
   id ID,
   -- Distance from the bottom-most frame of the callstack.
@@ -506,14 +593,13 @@ CREATE PERFETTO VIEW stack_profile_callsite (
   parent_id JOINID(stack_profile_callsite.id),
   -- Frame at this position in the callstack.
   frame_id JOINID(stack_profile_frame.id)
-) AS
-SELECT
-  *
-FROM __intrinsic_stack_profile_callsite;
+)
+AS
+SELECT * FROM __intrinsic_stack_profile_callsite;
 
 -- Table containing stack samples from CPU profiling.
-CREATE PERFETTO VIEW cpu_profile_stack_sample (
-  -- The id of the row.
+CREATE PERFETTO VIEW cpu_profile_stack_sample(
+  -- The id of the row. Joinable with stack_sample.id.
   id ID,
   -- Timestamp of the sample.
   ts TIMESTAMP,
@@ -523,14 +609,25 @@ CREATE PERFETTO VIEW cpu_profile_stack_sample (
   utid LONG,
   -- Process priority.
   process_priority LONG
-) AS
+)
+AS
 SELECT
-  *
-FROM __intrinsic_cpu_profile_stack_sample;
+  ps.id,
+  ps.ts,
+  ps.callsite_id,
+  tc.utid,
+  coalesce(x.process_priority, 0) AS process_priority
+FROM __intrinsic_profiler_sample AS ps
+LEFT JOIN __intrinsic_profiler_task_context AS tc
+  ON tc.id = ps.task_context_id
+LEFT JOIN __intrinsic_chrome_stack_sample_extras AS x
+  ON x.profiler_sample_id = ps.id
+WHERE
+  ps.source IN ('chrome', 'legacy_v8', 'gecko', 'simpleperf', 'perf_text');
 
 -- Samples from MacOS Instruments.
-CREATE PERFETTO VIEW instruments_sample (
-  -- The id of the row.
+CREATE PERFETTO VIEW instruments_sample(
+  -- The id of the row. Joinable with stack_sample.id.
   id ID,
   -- Timestamp of the sample.
   ts TIMESTAMP,
@@ -540,13 +637,21 @@ CREATE PERFETTO VIEW instruments_sample (
   callsite_id JOINID(stack_profile_callsite.id),
   -- Core the sampled thread was running on.
   cpu LONG
-) AS
-SELECT
-  *
-FROM __intrinsic_instruments_sample;
+)
+AS
+SELECT ps.id, ps.ts, tc.utid, ps.callsite_id, c.cpu
+FROM __intrinsic_profiler_sample AS ps
+LEFT JOIN __intrinsic_profiler_task_context AS tc
+  ON tc.id = ps.task_context_id
+LEFT JOIN __intrinsic_profiler_execution_context AS ec
+  ON ec.id = ps.execution_context_id
+LEFT JOIN __intrinsic_cpu AS c
+  ON c.id = ec.ucpu
+WHERE
+  ps.source = 'instruments';
 
 -- Symbolization data for a frame.
-CREATE PERFETTO VIEW stack_profile_symbol (
+CREATE PERFETTO VIEW stack_profile_symbol(
   -- The id of the row.
   id ID,
   -- Symbol set id.
@@ -559,13 +664,12 @@ CREATE PERFETTO VIEW stack_profile_symbol (
   line_number LONG,
   -- Whether this function was inlined.
   inlined LONG
-) AS
-SELECT
-  *
-FROM __intrinsic_stack_profile_symbol;
+)
+AS
+SELECT * FROM __intrinsic_stack_profile_symbol;
 
 -- Allocations that happened at a callsite.
-CREATE PERFETTO VIEW heap_profile_allocation (
+CREATE PERFETTO VIEW heap_profile_allocation(
   -- The id of the row.
   id ID,
   -- The timestamp the allocations happened at.
@@ -580,13 +684,12 @@ CREATE PERFETTO VIEW heap_profile_allocation (
   count LONG,
   -- Size of allocations (positive) or frees (negative).
   size LONG
-) AS
-SELECT
-  *
-FROM __intrinsic_heap_profile_allocation;
+)
+AS
+SELECT * FROM __intrinsic_heap_profile_allocation;
 
 -- Vulkan memory allocations.
-CREATE PERFETTO VIEW vulkan_memory_allocations (
+CREATE PERFETTO VIEW vulkan_memory_allocations(
   -- The id of the row.
   id ID,
   -- Args.
@@ -617,13 +720,12 @@ CREATE PERFETTO VIEW vulkan_memory_allocations (
   memory_size LONG,
   -- Scope.
   scope STRING
-) AS
-SELECT
-  *
-FROM __intrinsic_vulkan_memory_allocations;
+)
+AS
+SELECT * FROM __intrinsic_vulkan_memory_allocations;
 
 -- GPU counter group.
-CREATE PERFETTO VIEW gpu_counter_group (
+CREATE PERFETTO VIEW gpu_counter_group(
   -- The id of the row.
   id ID,
   -- Group id.
@@ -634,13 +736,12 @@ CREATE PERFETTO VIEW gpu_counter_group (
   name STRING,
   -- Group description. NULL for legacy enum-based groups.
   description STRING
-) AS
-SELECT
-  *
-FROM __intrinsic_gpu_counter_group;
+)
+AS
+SELECT * FROM __intrinsic_gpu_counter_group;
 
 -- Spurious scheduling wakeups.
-CREATE PERFETTO VIEW spurious_sched_wakeup (
+CREATE PERFETTO VIEW spurious_sched_wakeup(
   -- The id of the row.
   id ID,
   -- The timestamp of the wakeup.
@@ -653,17 +754,19 @@ CREATE PERFETTO VIEW spurious_sched_wakeup (
   utid LONG,
   -- The unique thread id of the waker thread.
   waker_utid LONG
-) AS
-SELECT
-  *
-FROM __intrinsic_spurious_sched_wakeup;
+)
+AS
+SELECT * FROM __intrinsic_spurious_sched_wakeup;
 
 -- Contains raw machine_id of trace packets emitted from remote machines.
-CREATE PERFETTO VIEW machine (
+CREATE PERFETTO VIEW machine(
   -- The id of the machine.
   id ID,
   -- Raw machine identifier in the trace packet.
   raw_id LONG,
+  -- Human-readable name of the machine (e.g. from a perfetto_manifest
+  -- override), used as its label in the UI.
+  name STRING,
   -- The name of the operating system.
   sysname STRING,
   -- The current release of the operating system.
@@ -683,14 +786,24 @@ CREATE PERFETTO VIEW machine (
   -- Total system RAM in bytes.
   system_ram_bytes LONG,
   -- Total system RAM in gigabytes (rounded).
-  system_ram_gb LONG
-) AS
+  system_ram_gb LONG,
+  -- 1-based index of this machine among the non-host machines, used by the UI
+  -- to label tracks (e.g. "(machine 1)"). The host machine (raw_id 0) gets 0,
+  -- so it is never labelled.
+  label_index LONG
+)
+AS
 SELECT
-  *
+  *,
+  -- A dense 1-based rank among the non-host machines, ordered by id. We rank by
+  -- position rather than arithmetic on id because the host does not always take
+  -- the lowest id: the perfetto_manifest reader pre-allocates named machine rows
+  -- before the host row is created lazily, so a named machine can precede it.
+  iif(raw_id = 0, 0, sum(iif(raw_id = 0, 0, 1)) OVER (ORDER BY id)) AS label_index
 FROM __intrinsic_machine;
 
 -- Contains information of filedescriptors collected during the trace.
-CREATE PERFETTO VIEW filedescriptor (
+CREATE PERFETTO VIEW filedescriptor(
   -- The id of the row.
   id ID,
   -- Unique fd.
@@ -703,26 +816,24 @@ CREATE PERFETTO VIEW filedescriptor (
   upid LONG,
   -- The path to the file or device backing the fd.
   path STRING
-) AS
-SELECT
-  *
-FROM __intrinsic_filedescriptor;
+)
+AS
+SELECT * FROM __intrinsic_filedescriptor;
 
 -- Experimental table for missing Chrome processes.
-CREATE PERFETTO VIEW experimental_missing_chrome_processes (
+CREATE PERFETTO VIEW experimental_missing_chrome_processes(
   -- The id of the row.
   id ID,
   -- Unique process id.
   upid LONG,
   -- Reliable from timestamp.
   reliable_from LONG
-) AS
-SELECT
-  *
-FROM __intrinsic_experimental_missing_chrome_processes;
+)
+AS
+SELECT * FROM __intrinsic_experimental_missing_chrome_processes;
 
 -- Contains all the mapping between clock snapshots and trace time.
-CREATE PERFETTO VIEW clock_snapshot (
+CREATE PERFETTO VIEW clock_snapshot(
   -- The id of the row.
   id ID,
   -- Timestamp of the snapshot in trace time.
@@ -737,13 +848,12 @@ CREATE PERFETTO VIEW clock_snapshot (
   snapshot_id LONG,
   -- Machine identifier.
   machine_id JOINID(machine.id)
-) AS
-SELECT
-  *
-FROM __intrinsic_clock_snapshot;
+)
+AS
+SELECT * FROM __intrinsic_clock_snapshot;
 
 -- SurfaceFlinger layers snapshot.
-CREATE PERFETTO VIEW surfaceflinger_layers_snapshot (
+CREATE PERFETTO VIEW surfaceflinger_layers_snapshot(
   -- The id of the row.
   id ID,
   -- Timestamp of the snapshot.
@@ -756,13 +866,12 @@ CREATE PERFETTO VIEW surfaceflinger_layers_snapshot (
   sequence_id LONG,
   -- Whether snapshot was recorded without elapsed timestamp.
   has_invalid_elapsed_ts LONG
-) AS
-SELECT
-  *
-FROM __intrinsic_surfaceflinger_layers_snapshot;
+)
+AS
+SELECT * FROM __intrinsic_surfaceflinger_layers_snapshot;
 
 -- SurfaceFlinger layer.
-CREATE PERFETTO VIEW surfaceflinger_layer (
+CREATE PERFETTO VIEW surfaceflinger_layer(
   -- The id of the row.
   id ID,
   -- The snapshot that generated this layer.
@@ -799,13 +908,12 @@ CREATE PERFETTO VIEW surfaceflinger_layer (
   layer_rect_id LONG,
   -- Input rect id.
   input_rect_id LONG
-) AS
-SELECT
-  *
-FROM __intrinsic_surfaceflinger_layer;
+)
+AS
+SELECT * FROM __intrinsic_surfaceflinger_layer;
 
 -- SurfaceFlinger transactions.
-CREATE PERFETTO VIEW surfaceflinger_transactions (
+CREATE PERFETTO VIEW surfaceflinger_transactions(
   -- The id of the row.
   id ID,
   -- Timestamp of the transactions commit.
@@ -816,13 +924,12 @@ CREATE PERFETTO VIEW surfaceflinger_transactions (
   base64_proto_id LONG,
   -- Vsync id.
   vsync_id LONG
-) AS
-SELECT
-  *
-FROM __intrinsic_surfaceflinger_transactions;
+)
+AS
+SELECT * FROM __intrinsic_surfaceflinger_transactions;
 
 -- Window Manager Shell Transitions.
-CREATE PERFETTO VIEW window_manager_shell_transitions (
+CREATE PERFETTO VIEW window_manager_shell_transitions(
   -- The id of the row.
   id ID,
   -- The timestamp the transition started playing.
@@ -859,13 +966,12 @@ CREATE PERFETTO VIEW window_manager_shell_transitions (
   start_transaction_id LONG,
   -- Finish transaction id.
   finish_transaction_id LONG
-) AS
-SELECT
-  *
-FROM __intrinsic_window_manager_shell_transitions;
+)
+AS
+SELECT * FROM __intrinsic_window_manager_shell_transitions;
 
 -- Window Manager Shell Transition Handlers.
-CREATE PERFETTO VIEW window_manager_shell_transition_handlers (
+CREATE PERFETTO VIEW window_manager_shell_transition_handlers(
   -- The id of the row.
   id ID,
   -- The id of the handler.
@@ -874,13 +980,12 @@ CREATE PERFETTO VIEW window_manager_shell_transition_handlers (
   handler_name STRING,
   -- String id for raw proto message.
   base64_proto_id LONG
-) AS
-SELECT
-  *
-FROM __intrinsic_window_manager_shell_transition_handlers;
+)
+AS
+SELECT * FROM __intrinsic_window_manager_shell_transition_handlers;
 
 -- Protolog entries.
-CREATE PERFETTO VIEW protolog (
+CREATE PERFETTO VIEW protolog(
   -- The id of the row.
   id ID,
   -- The timestamp the log message was sent.
@@ -895,23 +1000,16 @@ CREATE PERFETTO VIEW protolog (
   stacktrace STRING,
   -- The location of the logpoint.
   location STRING
-) AS
-SELECT
-  *
-FROM __intrinsic_protolog;
+)
+AS
+SELECT * FROM __intrinsic_protolog;
 
 -- Materialized mapping from stat key to severity and name.
 CREATE PERFETTO TABLE _stat_key_to_severity_and_name AS
-SELECT DISTINCT
-  key,
-  severity,
-  name
-FROM stats
-ORDER BY
-  key;
+SELECT DISTINCT key, severity, name FROM stats ORDER BY key;
 
 -- Contains logs of errors and warnings that occurred during trace import.
-CREATE PERFETTO VIEW _trace_import_logs (
+CREATE PERFETTO VIEW _trace_import_logs(
   -- The id of the log entry.
   id ID,
   -- The id of the trace file this log belongs to.
@@ -920,21 +1018,15 @@ CREATE PERFETTO VIEW _trace_import_logs (
   ts TIMESTAMP,
   -- The byte offset in the trace file where the error occurred (if available).
   byte_offset LONG,
-  -- The severity of the log entry ('info', 'data_loss', or 'error').
+  -- The severity of the log entry ('info', 'notice', 'data_loss', or 'error').
   severity STRING,
   -- The name of the stat/error type.
   name STRING,
   -- The id of the argument set associated with this log entry.
   arg_set_id ARGSETID
-) AS
-SELECT
-  l.id,
-  l.trace_id,
-  l.ts,
-  l.byte_offset,
-  s.severity,
-  s.name,
-  l.arg_set_id
+)
+AS
+SELECT l.id, l.trace_id, l.ts, l.byte_offset, s.severity, s.name, l.arg_set_id
 FROM __intrinsic_trace_import_logs AS l
 JOIN _stat_key_to_severity_and_name AS s
   ON l.stat_key = s.key;

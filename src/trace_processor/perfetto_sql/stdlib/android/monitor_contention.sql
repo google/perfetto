@@ -18,128 +18,135 @@ INCLUDE PERFETTO MODULE android.suspend;
 
 -- Extracts the blocking thread from a slice name
 CREATE PERFETTO FUNCTION android_extract_android_monitor_contention_blocking_thread(
-    -- Name of slice
-    slice_name STRING
+  -- Name of slice
+  slice_name STRING
 )
 -- Blocking thread
-RETURNS STRING AS
-SELECT
-  str_split(str_split($slice_name, "with owner ", 1), " (", 0);
+RETURNS STRING
+AS
+SELECT str_split(str_split($slice_name, "with owner ", 1), " (", 0);
 
 -- Extracts the blocking thread tid from a slice name
 CREATE PERFETTO FUNCTION android_extract_android_monitor_contention_blocking_tid(
-    -- Name of slice
-    slice_name STRING
+  -- Name of slice
+  slice_name STRING
 )
 -- Blocking thread tid
-RETURNS LONG AS
-SELECT
-  cast_int!(STR_SPLIT(STR_SPLIT($slice_name, " (", 1), ")", 0));
+RETURNS LONG
+AS
+SELECT cast_int!(STR_SPLIT(STR_SPLIT($slice_name, " (", 1), ")", 0));
 
 -- Extracts the blocking method from a slice name
 CREATE PERFETTO FUNCTION android_extract_android_monitor_contention_blocking_method(
-    -- Name of slice
-    slice_name STRING
+  -- Name of slice
+  slice_name STRING
 )
 -- Blocking thread
-RETURNS STRING AS
+RETURNS STRING
+AS
 SELECT
-  str_split(str_split($slice_name, ") at ", 1), "(", 0) || "(" || str_split(str_split($slice_name, ") at ", 1), "(", 1);
+  str_split(str_split($slice_name, ") at ", 1), "(", 0) || "("
+  || str_split(str_split($slice_name, ") at ", 1), "(", 1);
 
 -- Extracts a shortened form of the blocking method name from a slice name.
 -- The shortened form discards the parameter and return
 -- types.
 CREATE PERFETTO FUNCTION android_extract_android_monitor_contention_short_blocking_method(
-    -- Name of slice
-    slice_name STRING
+  -- Name of slice
+  slice_name STRING
 )
 -- Blocking thread
-RETURNS STRING AS
+RETURNS STRING
+AS
 SELECT
   str_split(
-    str_split(android_extract_android_monitor_contention_blocking_method($slice_name), " ", 1),
+    str_split(
+      android_extract_android_monitor_contention_blocking_method($slice_name),
+      " ",
+      1
+    ),
     "(",
     0
   );
 
 -- Extracts the monitor contention blocked method from a slice name
 CREATE PERFETTO FUNCTION android_extract_android_monitor_contention_blocked_method(
-    -- Name of slice
-    slice_name STRING
+  -- Name of slice
+  slice_name STRING
 )
 -- Blocking thread
-RETURNS STRING AS
+RETURNS STRING
+AS
 SELECT
-  str_split(str_split($slice_name, "blocking from ", 1), "(", 0) || "(" || str_split(str_split($slice_name, "blocking from ", 1), "(", 1);
+  str_split(str_split($slice_name, "blocking from ", 1), "(", 0) || "("
+  || str_split(str_split($slice_name, "blocking from ", 1), "(", 1);
 
 -- Extracts a shortened form of the monitor contention blocked method name
 -- from a slice name. The shortened form discards the parameter and return
 -- types.
 CREATE PERFETTO FUNCTION android_extract_android_monitor_contention_short_blocked_method(
-    -- Name of slice
-    slice_name STRING
+  -- Name of slice
+  slice_name STRING
 )
 -- Blocking thread
-RETURNS STRING AS
+RETURNS STRING
+AS
 SELECT
   str_split(
-    str_split(android_extract_android_monitor_contention_blocked_method($slice_name), " ", 1),
+    str_split(
+      android_extract_android_monitor_contention_blocked_method($slice_name),
+      " ",
+      1
+    ),
     "(",
     0
   );
 
 -- Extracts the number of waiters on the monitor from a slice name
 CREATE PERFETTO FUNCTION android_extract_android_monitor_contention_waiter_count(
-    -- Name of slice
-    slice_name STRING
+  -- Name of slice
+  slice_name STRING
 )
 -- Count of waiters on the lock
-RETURNS LONG AS
-SELECT
-  cast_int!(STR_SPLIT(STR_SPLIT($slice_name, "waiters=", 1), " ", 0));
+RETURNS LONG
+AS
+SELECT cast_int!(STR_SPLIT(STR_SPLIT($slice_name, "waiters=", 1), " ", 0));
 
 -- Extracts the monitor contention blocking source location from a slice name
 CREATE PERFETTO FUNCTION android_extract_android_monitor_contention_blocking_src(
-    -- Name of slice
-    slice_name STRING
+  -- Name of slice
+  slice_name STRING
 )
 -- Blocking thread
-RETURNS STRING AS
-SELECT
-  str_split(str_split($slice_name, ")(", 1), ")", 0);
+RETURNS STRING
+AS
+SELECT str_split(str_split($slice_name, ")(", 1), ")", 0);
 
 -- Extracts the monitor contention blocked source location from a slice name
 CREATE PERFETTO FUNCTION android_extract_android_monitor_contention_blocked_src(
-    -- Name of slice
-    slice_name STRING
+  -- Name of slice
+  slice_name STRING
 )
 -- Blocking thread
-RETURNS STRING AS
-SELECT
-  str_split(str_split($slice_name, ")(", 2), ")", 0);
+RETURNS STRING
+AS
+SELECT str_split(str_split($slice_name, ")(", 2), ")", 0);
 
 CREATE PERFETTO TABLE _valid_android_monitor_contention AS
-SELECT
-  slice.id AS id
+SELECT slice.id AS id
 FROM slice
-LEFT JOIN slice AS child
-  ON child.parent_id = slice.id
-LEFT JOIN slice AS grand_child
-  ON grand_child.parent_id = child.id
+LEFT JOIN slice AS child ON child.parent_id = slice.id
+LEFT JOIN slice AS grand_child ON grand_child.parent_id = child.id
 WHERE
   slice.name GLOB 'monitor contention*'
-  AND (
-    child.name GLOB 'Lock contention*' OR child.name IS NULL
-  )
-  AND (
-    grand_child.name IS NULL
-  )
+  AND (child.name GLOB 'Lock contention*' OR child.name IS NULL)
+  AND (grand_child.name IS NULL)
 GROUP BY
   slice.id;
 
 -- Contains parsed Java monitor contention slices, detailing the blocking and blocked
 -- threads, methods involved, and the duration of the contention.
-CREATE PERFETTO TABLE android_monitor_contention (
+CREATE PERFETTO TABLE android_monitor_contention(
   -- Name of the method holding the lock.
   blocking_method STRING,
   -- Blocked_method without arguments and return types.
@@ -196,7 +203,8 @@ CREATE PERFETTO TABLE android_monitor_contention (
   pid LONG,
   -- Extracted lock name from surrounding slices.
   lock_name STRING
-) AS
+)
+AS
 WITH
   all_slices_on_contention_tracks AS (
     SELECT
@@ -205,38 +213,45 @@ WITH
       s.ts,
       s.name,
       lag(s.name) OVER (PARTITION BY s.track_id ORDER BY s.ts) AS prev_name,
-      lead(s.name) OVER (PARTITION BY s.track_id ORDER BY s.ts) AS next_name
+      lead(s.name, 1) OVER (PARTITION BY s.track_id ORDER BY s.ts) AS next_name_1,
+      lead(s.name, 2) OVER (PARTITION BY s.track_id ORDER BY s.ts) AS next_name_2
     FROM slice AS s
     WHERE
       s.track_id IN (
-        SELECT DISTINCT
-          track_id
+        SELECT DISTINCT track_id
         FROM slice
         WHERE
-          id IN (
-            SELECT
-              *
-            FROM _valid_android_monitor_contention
-          )
+          id IN (SELECT * FROM _valid_android_monitor_contention)
       )
   ),
   contention_lock_names AS (
     SELECT
       id,
       CASE
-        WHEN prev_name GLOB '*_lock_acquire'
-        AND next_name GLOB '*_lock_held'
-        AND replace(prev_name, '_lock_acquire', '') = replace(next_name, '_lock_held', '')
-        THEN replace(prev_name, '_lock_acquire', '')
+        -- Scenario A: Immediate adjacency
+        WHEN substr(next_name_1, -10) = '_lock_held'
+        AND substr(prev_name, -13) = '_lock_acquire'
+        AND replace(prev_name, '_lock_acquire', '')
+        = replace(next_name_1, '_lock_held', '') THEN replace(
+          prev_name,
+          '_lock_acquire',
+          ''
+        )
+        -- Scenario B: Child 'Lock contention' slice exists (check next_name_2)
+        WHEN substr(next_name_1, 1, 15) = 'Lock contention'
+        AND substr(next_name_2, -10) = '_lock_held'
+        AND substr(prev_name, -13) = '_lock_acquire'
+        AND replace(prev_name, '_lock_acquire', '')
+        = replace(next_name_2, '_lock_held', '') THEN replace(
+          prev_name,
+          '_lock_acquire',
+          ''
+        )
         ELSE NULL
       END AS lock_name
     FROM all_slices_on_contention_tracks
     WHERE
-      id IN (
-        SELECT
-          *
-        FROM _valid_android_monitor_contention
-      )
+      id IN (SELECT * FROM _valid_android_monitor_contention)
   )
 SELECT
   android_extract_android_monitor_contention_blocking_method(slice.name) AS blocking_method,
@@ -270,10 +285,8 @@ SELECT
 FROM slice
 JOIN thread_track
   ON thread_track.id = slice.track_id
-LEFT JOIN thread
-  USING (utid)
-LEFT JOIN process
-  USING (upid)
+LEFT JOIN thread USING (utid)
+LEFT JOIN process USING (upid)
 LEFT JOIN ancestor_slice(slice.id) AS binder_reply
   ON binder_reply.name = 'binder reply'
 LEFT JOIN thread_track AS binder_reply_thread_track
@@ -283,7 +296,8 @@ LEFT JOIN thread AS binder_reply_thread
 -- Before Android U, we didn't have blocking_thread tid (aosp/3000578). We do a LEFT JOIN instead
 -- of JOIN so that on older devices we can at least capture the list of contentions without edges.
 LEFT JOIN thread AS blocking_thread
-  ON blocking_thread.tid = blocking_tid AND blocking_thread.upid = thread.upid
+  ON blocking_thread.tid = blocking_tid
+  AND blocking_thread.upid = thread.upid
 JOIN _valid_android_monitor_contention
   ON _valid_android_monitor_contention.id = slice.id
 LEFT JOIN contention_lock_names AS cln
@@ -291,66 +305,57 @@ LEFT JOIN contention_lock_names AS cln
 WHERE
   slice.name GLOB 'monitor contention*'
   AND slice.dur != -1
-  AND NOT short_blocking_method IS NULL AND short_blocked_method IS NOT NULL
+  AND NOT (short_blocking_method IS NULL)
+  AND short_blocked_method IS NOT NULL
 GROUP BY
   slice.id;
 
-CREATE PERFETTO INDEX _android_monitor_contention_blocking_utid_idx ON android_monitor_contention(blocking_utid, ts);
+CREATE PERFETTO INDEX _android_monitor_contention_blocking_utid_idx ON android_monitor_contention(
+  blocking_utid,
+  ts
+);
 
-CREATE PERFETTO INDEX _android_monitor_contention_id_idx ON android_monitor_contention(id);
+CREATE PERFETTO INDEX _android_monitor_contention_id_idx ON android_monitor_contention(
+  id
+);
 
 -- Monitor contention slices that are blocked by another monitor contention slice.
 -- They will have a |parent_id| field which is the id of the slice they are blocked by.
+-- A slice blocked by N overlapping contentions appears N times, once per parent.
 CREATE PERFETTO TABLE _children AS
-SELECT
-  parent.id AS parent_id,
-  child.*
+SELECT parent.id AS parent_id, child.*
 FROM android_monitor_contention AS child
 JOIN android_monitor_contention AS parent
   ON parent.blocked_utid = child.blocking_utid
-  AND child.ts BETWEEN parent.ts AND parent.ts + parent.dur;
+  AND child.ts BETWEEN parent.ts AND parent.ts + parent.dur
+-- Ordering by id makes the id column sorted so the join in
+-- android_monitor_contention_chain can binary-search it instead of scanning.
+ORDER BY
+  id;
 
--- Monitor contention slices that are blocking another monitor contention slice.
--- They will have a |child_id| field which is the id of the slice they are blocking.
-CREATE PERFETTO TABLE _parents AS
-SELECT
-  parent.*,
-  child.id AS child_id
+-- For each monitor contention slice that is blocking one or more other contention
+-- slices, a single representative |child_id| (the earliest slice it blocks).
+--
+-- Collapsing to one child per blocking slice is what keeps
+-- |android_monitor_contention_chain| from exploding into the full cross product of
+-- a node's parents and children: a node with P parents and C children would
+-- otherwise produce P*C rows. The chain only needs one child reference per node;
+-- consumers that need every parent edge use |parent_id| (which is preserved in
+-- full). On the common case where a node blocks at most one other slice this is
+-- identical to the previous behaviour.
+CREATE PERFETTO TABLE _child_of AS
+SELECT parent.id AS id, min(child.id) AS child_id
 FROM android_monitor_contention AS parent
 JOIN android_monitor_contention AS child
   ON parent.blocked_utid = child.blocking_utid
-  AND child.ts BETWEEN parent.ts AND parent.ts + parent.dur;
-
--- Monitor contention slices that are neither blocking nor blocked by another monitor contention
--- slice. They neither have |parent_id| nor |child_id| fields.
-CREATE PERFETTO TABLE _isolated AS
-WITH
-  parents_and_children AS (
-    SELECT
-      id
-    FROM _children
-    UNION ALL
-    SELECT
-      id
-    FROM _parents
-  ),
-  isolated AS (
-    SELECT
-      id
-    FROM android_monitor_contention
-    EXCEPT
-    SELECT
-      id
-    FROM parents_and_children
-  )
-SELECT
-  *
-FROM android_monitor_contention
-JOIN isolated
-  USING (id);
+  AND child.ts BETWEEN parent.ts AND parent.ts + parent.dur
+GROUP BY
+  parent.id
+ORDER BY
+  id;
 
 -- Contains parsed monitor contention slices with the parent-child relationships.
-CREATE PERFETTO TABLE android_monitor_contention_chain (
+CREATE PERFETTO TABLE android_monitor_contention_chain(
   -- Id of monitor contention slice blocking this contention.
   parent_id LONG,
   -- Name of the method holding the lock.
@@ -411,35 +416,58 @@ CREATE PERFETTO TABLE android_monitor_contention_chain (
   child_id LONG,
   -- Extracted lock name from surrounding slices.
   lock_name STRING
-) AS
+)
+AS
+-- Each contention node is emitted once per parent (parent_id fans out to every
+-- overlapping blocker, NULL when there is none) with a single representative
+-- child_id attached. This avoids materializing the parent x child cross product.
 SELECT
-  NULL AS parent_id,
-  *,
-  NULL AS child_id
-FROM _isolated
-UNION ALL
-SELECT
-  c.*,
-  p.child_id
-FROM _children AS c
-LEFT JOIN _parents AS p
-  USING (id)
-UNION
-SELECT
-  c.parent_id,
-  p.*
-FROM _parents AS p
-LEFT JOIN _children AS c
-  USING (id);
+  pc.parent_id AS parent_id,
+  amc.blocking_method,
+  amc.blocked_method,
+  amc.short_blocking_method,
+  amc.short_blocked_method,
+  amc.blocking_src,
+  amc.blocked_src,
+  amc.waiter_count,
+  amc.blocked_utid,
+  amc.blocked_thread_name,
+  amc.blocking_utid,
+  amc.blocking_thread_name,
+  amc.blocking_tid,
+  amc.upid,
+  amc.process_name,
+  amc.id,
+  amc.ts,
+  amc.dur,
+  amc.monotonic_dur,
+  amc.track_id,
+  amc.is_blocked_thread_main,
+  amc.blocked_thread_tid,
+  amc.is_blocking_thread_main,
+  amc.blocking_thread_tid,
+  amc.binder_reply_id,
+  amc.binder_reply_ts,
+  amc.binder_reply_tid,
+  amc.pid,
+  co.child_id AS child_id,
+  amc.lock_name
+FROM android_monitor_contention AS amc
+LEFT JOIN _children AS pc USING (id)
+LEFT JOIN _child_of AS co USING (id);
 
-CREATE PERFETTO INDEX _android_monitor_contention_chain_idx ON android_monitor_contention_chain(blocking_method, blocking_utid, ts);
+CREATE PERFETTO INDEX _android_monitor_contention_chain_idx ON android_monitor_contention_chain(
+  blocking_method,
+  blocking_utid,
+  ts
+);
 
 -- First blocked node on a lock, i.e nodes with |waiter_count| = 0. The |dur| here is adjusted
 -- to only account for the time between the first thread waiting and the first thread to acquire
--- the lock. That way, the thread state span joins below only compute the thread states where
+-- the lock. That way, the thread state intersection below only computes the thread states where
 -- the blocking thread is actually holding the lock. This avoids counting the time when another
 -- waiter acquired the lock before the first waiter.
-CREATE PERFETTO VIEW _first_blocked_contention AS
+CREATE PERFETTO TABLE _first_blocked_contention AS
 SELECT
   start.id,
   start.blocking_utid,
@@ -455,25 +483,13 @@ WHERE
 GROUP BY
   start.id;
 
-CREATE PERFETTO VIEW _blocking_thread_state AS
-SELECT
-  utid AS blocking_utid,
-  ts,
-  dur,
-  state,
-  blocked_function
-FROM thread_state;
-
-CREATE VIRTUAL TABLE _android_monitor_contention_chain_thread_state USING SPAN_JOIN (_first_blocked_contention PARTITIONED blocking_utid,
-            _blocking_thread_state PARTITIONED blocking_utid);
-
--- Contains the span join of the first waiters in the |android_monitor_contention_chain| with their
--- blocking_thread thread state.
+-- Contains the intersection of the first waiters in the |android_monitor_contention_chain| with
+-- their blocking_thread thread state.
 --
--- Note that we only span join the duration where the lock was actually held and contended.
+-- Note that we only intersect the duration where the lock was actually held and contended.
 -- This can be less than the duration the lock was 'waited on' when a different waiter acquired the
 -- lock earlier than the first waiter.
-CREATE PERFETTO TABLE android_monitor_contention_chain_thread_state (
+CREATE PERFETTO TABLE android_monitor_contention_chain_thread_state(
   -- Slice id of lock contention.
   id LONG,
   -- Timestamp of lock contention start.
@@ -486,15 +502,30 @@ CREATE PERFETTO TABLE android_monitor_contention_chain_thread_state (
   blocked_function STRING,
   -- Thread state of the blocking thread.
   state STRING
-) AS
-SELECT
-  id,
-  ts,
-  dur,
-  blocking_utid,
-  blocked_function,
-  state
-FROM _android_monitor_contention_chain_thread_state;
+)
+AS
+INTERVAL INTERSECTION OF (
+  (
+    SELECT id, ts, dur, blocking_utid
+    FROM _first_blocked_contention
+    WHERE
+      dur > 0
+  ) AS c,
+  (
+    -- Thread states still open at the end of the trace have dur = -1.
+    SELECT
+      ts,
+      iif(dur = -1, trace_end() - ts, dur) AS dur,
+      utid AS blocking_utid,
+      blocked_function,
+      state
+    FROM thread_state
+    WHERE
+      dur != 0
+      AND utid IN (SELECT blocking_utid FROM _first_blocked_contention)
+  ) AS t
+) PER blocking_utid
+|> SELECT c.id, ts, dur, blocking_utid, t.blocked_function, t.state;
 
 -- Aggregated thread_states on the 'blocking thread', the thread holding the lock.
 -- This builds on the data from |android_monitor_contention_chain| and
@@ -503,7 +534,7 @@ FROM _android_monitor_contention_chain_thread_state;
 --
 -- Note that this data is only available for the first waiter on a lock.
 --
-CREATE PERFETTO VIEW android_monitor_contention_chain_thread_state_by_txn (
+CREATE PERFETTO VIEW android_monitor_contention_chain_thread_state_by_txn(
   -- Slice id of the monitor contention.
   id LONG,
   -- A |thread_state| that occurred in the blocking thread during the contention.
@@ -512,7 +543,8 @@ CREATE PERFETTO VIEW android_monitor_contention_chain_thread_state_by_txn (
   thread_state_dur DURATION,
   -- Count of all times the blocking thread entered |thread_state| during the contention.
   thread_state_count LONG
-) AS
+)
+AS
 SELECT
   id,
   state AS thread_state,
@@ -529,7 +561,7 @@ GROUP BY
 -- blocked function durations on the blocking thread.
 --
 -- Note that this data is only available for the first waiter on a lock.
-CREATE PERFETTO VIEW android_monitor_contention_chain_blocked_functions_by_txn (
+CREATE PERFETTO VIEW android_monitor_contention_chain_blocked_functions_by_txn(
   -- Slice id of the monitor contention.
   id LONG,
   -- Blocked kernel function in a thread state in the blocking thread during the contention.
@@ -538,7 +570,8 @@ CREATE PERFETTO VIEW android_monitor_contention_chain_blocked_functions_by_txn (
   blocked_function_dur DURATION,
   -- Count of all times the blocking thread executed the |blocked_function| during the contention.
   blocked_function_count LONG
-) AS
+)
+AS
 SELECT
   id,
   blocked_function,
@@ -557,13 +590,14 @@ GROUP BY
 -- The weights of each node represent the cumulative wall time the node blocked
 -- other nodes connected to it.
 CREATE PERFETTO FUNCTION android_monitor_contention_graph(
-    -- Upid of process to generate a lock graph for.
-    upid JOINID(process.id)
+  -- Upid of process to generate a lock graph for.
+  upid JOINID(process.id)
 )
-RETURNS TABLE (
+RETURNS TABLE(
   -- Pprof of lock graph.
   pprof BYTES
-) AS
+)
+AS
 WITH
   contention_chain AS (
     SELECT
@@ -601,6 +635,4 @@ WITH
     WHERE
       p.id = c.parent_id
   )
-SELECT
-  experimental_profile(stack, 'duration', 'ns', dur) AS pprof
-FROM graph;
+SELECT experimental_profile(stack, 'duration', 'ns', dur) AS pprof FROM graph;

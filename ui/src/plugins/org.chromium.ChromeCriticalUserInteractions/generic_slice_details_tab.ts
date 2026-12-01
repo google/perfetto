@@ -13,15 +13,15 @@
 // limitations under the License.
 
 import m from 'mithril';
-import {TrackEventDetailsPanel} from '../../public/details_panel';
-import {SqlValue} from '../../trace_processor/query_result';
+import type {TrackEventDetailsPanel} from '../../public/details_panel';
+import type {SqlValue} from '../../trace_processor/query_result';
 import {sqlValueToReadableString} from '../../trace_processor/sql_utils';
 import {DetailsShell} from '../../widgets/details_shell';
 import {GridLayout} from '../../widgets/grid_layout';
 import {Section} from '../../widgets/section';
 import {SqlRef} from '../../widgets/sql_ref';
 import {Tree, TreeNode} from '../../widgets/tree';
-import {Trace} from '../../public/trace';
+import type {Trace} from '../../public/trace';
 
 export interface ColumnConfig {
   readonly displayName?: string;
@@ -64,7 +64,7 @@ export class GenericSliceDetailsTab implements TrackEventDetailsPanel {
     const detailNodes =
       columns !== undefined
         ? Object.keys(columns).map((key) => {
-            const argKey = columns[key].displayName ?? key;
+            const argKey = columns[key]!.displayName ?? key;
             return m(TreeNode, {
               left: argKey,
               right: sqlValueToReadableString(data[key]),

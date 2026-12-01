@@ -50,11 +50,13 @@
 #include "src/trace_processor/tables/metadata_tables_py.h"
 #include "src/trace_processor/tables/profiler_tables_py.h"
 #include "src/trace_processor/tables/slice_tables_py.h"
+#include "src/trace_processor/tables/track_tables_py.h"
 #include "src/trace_processor/trace_processor_storage_impl.h"
 #include "src/trace_processor/types/trace_processor_context.h"
 #include "src/trace_processor/types/variadic.h"
 #include "src/trace_processor/util/args_utils.h"
 #include "src/trace_processor/util/json_value.h"
+#include "src/trace_processor/util/sort.h"
 
 namespace perfetto::trace_processor::json {
 
@@ -101,7 +103,7 @@ uint32_t LowerBoundIndex(uint32_t first,
   return first;
 }
 
-using IndexMap = perfetto::trace_processor::TraceStorage::Stats::IndexMap;
+using IndexMap = std::map<int, int64_t>;
 
 const char kLegacyEventArgsKey[] = "legacy_event";
 const char kLegacyEventPassthroughUtidKey[] = "passthrough_utid";
@@ -212,13 +214,9 @@ class JsonExporter {
       // is emitted before its parent's end event, even if both end events have
       // the same timestamp. To accomplish this, we perform a stable sort in
       // descending order and later iterate via reverse iterators.
-      struct {
-        bool operator()(const Dom& a, const Dom& b) const {
-          return a["ts"].AsInt64() > b["ts"].AsInt64();
-        }
-      } CompareEvents;
-      std::stable_sort(async_end_events_.begin(), async_end_events_.end(),
-                       CompareEvents);
+      StableSortByKeyDescending(
+          async_end_events_.begin(), async_end_events_.end(),
+          [](const Dom& event) { return event["ts"].AsInt64(); });
 
       // Merge sort by timestamp. If events share the same timestamp, prefer
       // instant events, then end events, so that old slices close before new
@@ -626,6 +624,10 @@ class JsonExporter {
         if (args.HasMember("debug")) {
           Dom debug = std::move(args["debug"]);
           args.RemoveMember("debug");
+          // Prevent spoofing legacy event args from trace data.
+          if (debug.HasMember(kLegacyEventArgsKey)) {
+            debug.RemoveMember(kLegacyEventArgsKey);
+          }
           for (const auto& member : debug.GetMemberNames()) {
             args[member] = debug[member].Copy();
           }
@@ -830,7 +832,7 @@ class JsonExporter {
 
       const auto& track_table = storage_->track_table();
 
-      auto track_row_ref = *track_table.FindById(track_id);
+      auto track_row_ref = track_table[track_id];
       auto track_args_id = track_row_ref.source_arg_set_id();
       const Dom* track_args = nullptr;
       bool legacy_chrome_track = false;
@@ -1062,20 +1064,17 @@ class JsonExporter {
                                        bool flow_begin) {
     const auto& slices = storage_->slice_table();
 
-    auto opt_slice_rr = slices.FindById(slice_id);
-    if (!opt_slice_rr)
-      return std::nullopt;
-    auto slice_rr = opt_slice_rr.value();
+    auto slice_rr = slices[slice_id];
 
     TrackId track_id = slice_rr.track_id();
-    auto rr = storage_->track_table().FindById(track_id);
+    auto rr = storage_->track_table()[track_id];
 
     // catapult only supports flow events attached to thread-track slices
-    if (!rr || !rr->utid()) {
+    if (!rr.utid()) {
       return std::nullopt;
     }
 
-    UniqueTid utid = *rr->utid();
+    UniqueTid utid = *rr.utid();
     auto pid_and_tid = UtidToPidAndTid(utid);
     Dom event(Type::kObject);
     event["id"] = static_cast<uint64_t>(flow_id);
@@ -1111,10 +1110,9 @@ class JsonExporter {
         args.RemoveMember("name");
         args.RemoveMember("cat");
       } else {
-        auto rr = slice_table.FindById(slice_out);
-        PERFETTO_DCHECK(rr.has_value());
-        cat = GetNonNullString(storage_, rr->category());
-        name = GetNonNullString(storage_, rr->name());
+        auto rr = slice_table[slice_out];
+        cat = GetNonNullString(storage_, rr.category());
+        name = GetNonNullString(storage_, rr.name());
       }
 
       uint32_t i = it.row_number().row_number();
@@ -1326,14 +1324,66 @@ class JsonExporter {
   }
 
   base::Status ExportStats() {
-    const auto& stats = storage_->stats();
+    // Aggregate StatsTable rows into per-key buckets so we can emit in
+    // stats::kNames[] enum order, matching the legacy JSON shape (which
+    // came from a std::array<Stats, kNumKeys> iterated in declaration
+    // order). Untouched kSingle stats default to value=0; untouched
+    // kIndexed stats produce no entries.
+    //
+    // JSON export only supports a single-machine, single-trace session —
+    // there's no consumer spec for representing stats from multi-machine
+    // forks or from genuinely independent traces bundled together. To
+    // pick the bucket we ignore container files (gzip/zip/tar wrappers)
+    // and look for the single underlying non-container trace; anything
+    // outside that bucket (or a second non-container trace) is rejected.
+    std::optional<tables::TraceFileTable::Id> primary_trace_id;
+    for (auto it = storage_->trace_file_table().IterateRows(); it; ++it) {
+      if (it.is_container()) {
+        continue;
+      }
+      if (primary_trace_id) {
+        return base::ErrStatus(
+            "ExportJson: stats from multi-machine/multi-trace sessions are "
+            "not supported");
+      }
+      primary_trace_id = it.id();
+    }
+    // Tests and direct-load paths that never register a TraceFile row
+    // still emit stats under (MachineId(0), TraceId(0)).
+    if (!primary_trace_id) {
+      primary_trace_id = tables::TraceFileTable::Id{0};
+    }
 
-    for (size_t idx = 0; idx < stats::kNumKeys; idx++) {
-      if (stats::kTypes[idx] == stats::kSingle) {
-        writer_.SetStats(stats::kNames[idx], stats[idx].value);
-      } else {
-        PERFETTO_DCHECK(stats::kTypes[idx] == stats::kIndexed);
-        writer_.SetStats(stats::kNames[idx], stats[idx].indexed_values);
+    std::array<int64_t, stats::kNumKeys> single_values{};
+    std::array<IndexMap, stats::kNumKeys> indexed_values{};
+    for (auto it = storage_->stats_table().IterateRows(); it; ++it) {
+      auto m = it.machine_id();
+      auto t = it.trace_id();
+      if (m && m != tables::MachineTable::Id{0}) {
+        return base::ErrStatus(
+            "ExportJson: stats from multi-machine/multi-trace sessions are "
+            "not supported");
+      }
+      if (t && t != primary_trace_id) {
+        continue;
+      }
+      size_t key = static_cast<size_t>(it.key());
+      // Dynamic stats have no entry in stats.h and are not part of the legacy
+      // JSON shape. See GlobalStatsTracker::InternDynamicStatDescriptor.
+      if (key >= stats::kNumKeys) {
+        continue;
+      }
+      if (stats::kTypes[key] == stats::kSingle) {
+        single_values[key] = it.value();
+      } else if (stats::kTypes[key] == stats::kIndexed) {
+        indexed_values[key][static_cast<int>(*it.idx())] = it.value();
+      }
+    }
+    for (size_t key = 0; key < stats::kNumKeys; key++) {
+      if (stats::kTypes[key] == stats::kSingle) {
+        writer_.SetStats(stats::kNames[key], single_values[key]);
+      } else if (stats::kTypes[key] == stats::kIndexed) {
+        writer_.SetStats(stats::kNames[key], indexed_values[key]);
       }
     }
 
@@ -1513,7 +1563,7 @@ class JsonExporter {
         const auto& snapshot_edges = storage_->memory_snapshot_edge_table();
         for (auto it = snapshot_edges.IterateRows(); it; ++it) {
           SnapshotNodeId source_node_id = it.source_node_id();
-          auto source_node_rr = *sn.FindById(source_node_id);
+          auto source_node_rr = sn[source_node_id];
 
           if (source_node_rr.process_snapshot_id() != process_snapshot_id) {
             continue;

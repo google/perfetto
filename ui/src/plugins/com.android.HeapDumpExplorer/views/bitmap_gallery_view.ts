@@ -18,8 +18,9 @@ import type {SqlValue} from '../../../trace_processor/query_result';
 import type {Row} from '../../../trace_processor/query_result';
 import {Spinner} from '../../../widgets/spinner';
 import {EmptyState} from '../../../widgets/empty_state';
+import {Select} from '../../../widgets/select';
 import {DataGrid} from '../../../components/widgets/datagrid/datagrid';
-import type {SchemaRegistry} from '../../../components/widgets/datagrid/datagrid_schema';
+import type {ColumnSchema} from '../../../components/widgets/datagrid/datagrid_schema';
 import type {Filter} from '../../../components/widgets/datagrid/model';
 import type {BitmapListRow, InstanceDetail} from '../types';
 import {fmtSize, fmtHex} from '../format';
@@ -30,16 +31,18 @@ import {
   shortClassName,
   BitmapImage,
   renderPath,
+  colHeader,
+  COL_INFO,
 } from '../components';
 import type {PathEntry} from '../types';
-import {clearNavParam} from '../nav_state';
 import * as queries from '../queries';
+import type {HeapDump} from '../types';
+import {Anchor} from '../../../widgets/anchor';
+import {DetailsShell} from '../../../widgets/details_shell';
 
-const SUMMARY_SCHEMA: SchemaRegistry = {
-  query: {
-    property: {title: 'Property', columnType: 'text'},
-    value: {title: 'Value', columnType: 'text'},
-  },
+const SUMMARY_SCHEMA: ColumnSchema = {
+  property: {title: 'Property', columnType: 'text'},
+  value: {title: 'Value', columnType: 'text'},
 };
 
 function bitmapRowToRow(r: BitmapListRow): Row {
@@ -64,111 +67,159 @@ function bitmapRowToRow(r: BitmapListRow): Row {
     reachable_count: r.row.reachableCount,
     heap: r.row.heap,
     buffer_hash: r.bufferHash,
+    storage: r.storageType,
+    bitmap_id: r.bitmapId === null ? null : r.bitmapId.toString(),
+    source_id: r.sourceId === null ? null : r.sourceId.toString(),
+    source_process_name: r.sourceProcessName,
+    source_pid: r.sourcePid,
+    source_storage: r.sourceStorageType,
   };
 }
 
-function makeBitmapListSchema(navigate: NavFn): SchemaRegistry {
+function makeBitmapListSchema(navigate: NavFn): ColumnSchema {
   return {
-    query: {
-      id: {
-        title: 'Object',
-        columnType: 'identifier',
-        cellRenderer: (value: SqlValue, row) => {
-          const id = Number(value);
-          const cls = String(row.cls ?? '');
-          const display = `${shortClassName(cls)} ${fmtHex(id)}`;
-          return m(
-            'button',
-            {
-              class: 'ah-link',
-              onclick: () =>
-                navigate('object', {
-                  id,
-                  label: `Bitmap ${row.dimensions}`,
-                }),
-            },
-            display,
-          );
-        },
+    id: {
+      title: 'Object',
+      columnType: 'identifier',
+      cellRenderer: (value: SqlValue, row) => {
+        const id = Number(value);
+        const cls = String(row.cls ?? '');
+        const display = `${shortClassName(cls)} ${fmtHex(id)}`;
+        return m(
+          Anchor,
+          {
+            onclick: () =>
+              navigate('object', {
+                id,
+                label: `Bitmap ${row.dimensions}`,
+              }),
+          },
+          display,
+        );
       },
-      dimensions: {
-        title: 'Dimensions',
-        columnType: 'text',
-        cellRenderer: (value: SqlValue) =>
-          m('span', {class: 'ah-mono'}, String(value ?? '')),
-      },
-      self_size: {
-        title: 'Shallow',
-        columnType: 'quantitative',
-        cellRenderer: sizeRenderer,
-      },
-      native_size: {
-        title: 'Native',
-        columnType: 'quantitative',
-        cellRenderer: sizeRenderer,
-      },
-      retained: {
-        title: 'Retained',
-        columnType: 'quantitative',
-        cellRenderer: sizeRenderer,
-      },
-      retained_native: {
-        title: 'Retained Native',
-        columnType: 'quantitative',
-        cellRenderer: sizeRenderer,
-      },
-      retained_count: {
-        title: 'Retained #',
-        columnType: 'quantitative',
-        cellRenderer: countRenderer,
-      },
-      reachable_size: {
-        title: 'Reachable',
-        columnType: 'quantitative',
-        cellRenderer: sizeRenderer,
-      },
-      reachable_native: {
-        title: 'Reachable Native',
-        columnType: 'quantitative',
-        cellRenderer: sizeRenderer,
-      },
-      reachable_count: {
-        title: 'Reachable #',
-        columnType: 'quantitative',
-        cellRenderer: countRenderer,
-      },
-      heap: {
-        title: 'Heap',
-        columnType: 'text',
-      },
-      cls: {
-        title: 'Class',
-        columnType: 'text',
-      },
-      pixel_count: {
-        title: 'Pixels',
-        columnType: 'quantitative',
-      },
+    },
+    dimensions: {
+      title: 'Dimensions',
+      columnType: 'text',
+      cellRenderer: (value: SqlValue) =>
+        m('span.pf-hde-mono', String(value ?? '')),
+    },
+    self_size: {
+      title: 'Shallow',
+      columnType: 'quantitative',
+      cellRenderer: sizeRenderer,
+    },
+    native_size: {
+      title: 'Native',
+      columnType: 'quantitative',
+      cellRenderer: sizeRenderer,
+    },
+    retained: {
+      title: 'Retained',
+      columnType: 'quantitative',
+      cellRenderer: sizeRenderer,
+    },
+    retained_native: {
+      title: 'Retained Native',
+      columnType: 'quantitative',
+      cellRenderer: sizeRenderer,
+    },
+    retained_count: {
+      title: 'Retained #',
+      columnType: 'quantitative',
+      cellRenderer: countRenderer,
+    },
+    reachable_size: {
+      title: 'Reachable',
+      columnType: 'quantitative',
+      cellRenderer: sizeRenderer,
+    },
+    reachable_native: {
+      title: 'Reachable Native',
+      columnType: 'quantitative',
+      cellRenderer: sizeRenderer,
+    },
+    reachable_count: {
+      title: 'Reachable #',
+      columnType: 'quantitative',
+      cellRenderer: countRenderer,
+    },
+    heap: {
+      title: 'Heap',
+      columnType: 'text',
+    },
+    cls: {
+      title: 'Class',
+      columnType: 'text',
+    },
+    pixel_count: {
+      title: 'Pixels',
+      columnType: 'quantitative',
+    },
+    storage: {
+      title: colHeader('Storage', COL_INFO.bitmapStorage),
+      columnType: 'text',
+      cellRenderer: (value: SqlValue) =>
+        m('span.pf-hde-mono', String(value ?? '')),
+    },
+    bitmap_id: {
+      title: colHeader('Bitmap ID', COL_INFO.bitmapId),
+      columnType: 'text',
+      cellRenderer: (value: SqlValue) =>
+        m('span.pf-hde-mono', String(value ?? '')),
+    },
+    source_id: {
+      title: colHeader('Source ID', COL_INFO.bitmapSource),
+      columnType: 'text',
+      cellRenderer: (value: SqlValue) =>
+        m('span.pf-hde-mono', String(value ?? '')),
+    },
+    source_process_name: {
+      title: colHeader('Source Process', COL_INFO.bitmapSource),
+      columnType: 'text',
+      cellRenderer: (value: SqlValue) =>
+        m('span.pf-hde-mono', String(value ?? '')),
+    },
+    source_pid: {
+      title: colHeader('Source PID', COL_INFO.bitmapSource),
+      columnType: 'quantitative',
+      cellRenderer: (value: SqlValue) =>
+        m('span.pf-hde-mono', String(value ?? '')),
+    },
+    source_storage: {
+      title: colHeader('Source Storage', COL_INFO.bitmapSource),
+      columnType: 'text',
+      cellRenderer: (value: SqlValue) =>
+        m('span.pf-hde-mono', String(value ?? '')),
     },
   };
 }
 
+type PathMode = 'none' | 'shortest' | 'dominator';
+
+const PATH_HEADING: Record<Exclude<PathMode, 'none'>, string> = {
+  shortest: 'Shortest Path',
+  dominator: 'Dominator Path',
+};
+
 interface BitmapCardAttrs {
   readonly row: BitmapListRow;
   readonly engine: Engine;
+  readonly activeDump: HeapDump;
   readonly navigate: NavFn;
-  readonly pathData?: PathEntry[] | null;
+  readonly pathMode: PathMode;
+  readonly pathData?: readonly PathEntry[] | null;
 }
 
 function BitmapCard(): m.Component<BitmapCardAttrs> {
   let obs: IntersectionObserver | null = null;
   let bitmap: InstanceDetail['bitmap'] | null | 'loading' | 'error' = null;
 
-  function load(engine: Engine, id: number) {
+  function load(engine: Engine, activeDump: HeapDump, id: number) {
     if (bitmap !== null) return;
     bitmap = 'loading';
     queries
-      .getBitmapPixels(engine, id)
+      .getBitmapPixels(engine, activeDump, id)
       .then((result) => {
         bitmap = result ?? 'error';
         m.redraw();
@@ -184,8 +235,12 @@ function BitmapCard(): m.Component<BitmapCardAttrs> {
       if (!vnode.attrs.row.hasPixelData) return;
       obs = new IntersectionObserver(
         ([entry]) => {
-          if (entry.isIntersecting) {
-            load(vnode.attrs.engine, vnode.attrs.row.row.id);
+          if (entry!.isIntersecting) {
+            load(
+              vnode.attrs.engine,
+              vnode.attrs.activeDump,
+              vnode.attrs.row.row.id,
+            );
             obs!.disconnect();
           }
         },
@@ -212,24 +267,18 @@ function BitmapCard(): m.Component<BitmapCardAttrs> {
               data: bitmap.data,
             })
           : bitmap === 'loading'
-            ? m('span', {class: 'ah-bitmap-card__secondary'}, '\u2026')
+            ? m('span.pf-hde-bitmap-card__secondary', '\u2026')
             : bitmap === 'error'
-              ? m('span', {class: 'ah-bitmap-card__secondary'}, 'no data')
+              ? m('span.pf-hde-bitmap-card__secondary', 'no data')
               : !row.hasPixelData
-                ? m(
-                    'span',
-                    {class: 'ah-bitmap-card__secondary'},
-                    'no pixel data',
-                  )
+                ? m('span.pf-hde-bitmap-card__secondary', 'no pixel data')
                 : null;
 
       return m(
-        'div',
-        {class: 'ah-bitmap-card'},
+        '.pf-hde-bitmap-card',
         m(
-          'div',
+          '.pf-hde-bitmap-card__image',
           {
-            class: 'ah-bitmap-card__image',
             style: {
               maxWidth: `${dpW}px`,
               maxHeight: '45vh',
@@ -239,28 +288,30 @@ function BitmapCard(): m.Component<BitmapCardAttrs> {
           imageArea,
         ),
         m(
-          'div',
-          {class: 'ah-bitmap-card__info'},
+          '.pf-hde-bitmap-card__info',
           m(
             'div',
             null,
-            m('span', {class: 'ah-mono'}, `${row.width}\u00d7${row.height} px`),
+            m('span.pf-hde-mono', `${row.width}\u00d7${row.height} px`),
+            m('span.pf-hde-bitmap-card__secondary', `${dpW}\u00d7${dpH} dp`),
+            m('span.pf-hde-bitmap-card__secondary', `@${dpi}dpi`),
             m(
-              'span',
-              {class: 'ah-bitmap-card__secondary'},
-              `${dpW}\u00d7${dpH} dp`,
-            ),
-            m('span', {class: 'ah-bitmap-card__secondary'}, `@${dpi}dpi`),
-            m(
-              'span',
-              {class: 'ah-bitmap-card__secondary'},
+              'span.pf-hde-bitmap-card__secondary',
               fmtSize(row.row.retainedTotal),
             ),
+            row.storageType !== null
+              ? m('span.pf-hde-bitmap-card__secondary', row.storageType)
+              : null,
+            row.sourceId !== null
+              ? m(
+                  'span.pf-hde-bitmap-card__secondary',
+                  `from ${row.sourceProcessName ?? '?'} (${row.sourcePid ?? '?'})`,
+                )
+              : null,
           ),
           m(
-            'button',
+            Anchor,
             {
-              class: 'ah-link',
               onclick: () =>
                 navigate('object', {
                   id: row.row.id,
@@ -270,13 +321,15 @@ function BitmapCard(): m.Component<BitmapCardAttrs> {
             'Details',
           ),
         ),
-        vnode.attrs.pathData !== undefined && vnode.attrs.pathData !== null
+        vnode.attrs.pathMode !== 'none' &&
+          vnode.attrs.pathData !== undefined &&
+          vnode.attrs.pathData !== null
           ? m(
-              'div',
-              {class: 'ah-bitmap-card__path'},
+              '.pf-hde-bitmap-card__path',
+              m('.pf-hde-muted-heading', PATH_HEADING[vnode.attrs.pathMode]),
               vnode.attrs.pathData.length > 0
                 ? renderPath(vnode.attrs.pathData, navigate)
-                : m('span', {class: 'ah-muted'}, 'No path to GC root.'),
+                : m('span.pf-hde-muted', 'No path to GC root.'),
             )
           : null,
       );
@@ -286,36 +339,56 @@ function BitmapCard(): m.Component<BitmapCardAttrs> {
 
 interface BitmapGalleryViewAttrs {
   readonly engine: Engine;
+  readonly activeDump: HeapDump;
   readonly navigate: NavFn;
+  readonly clearNavParam: (key: string) => void;
   readonly hasFieldValues?: boolean;
   readonly filterKey?: string;
 }
 
-function BitmapGalleryView(): m.Component<BitmapGalleryViewAttrs> {
-  let rows: BitmapListRow[] | null = null;
+export function BitmapGalleryView(): m.Component<BitmapGalleryViewAttrs> {
+  let rows: readonly BitmapListRow[] | null = null;
   let alive = true;
-  let showPaths = false;
-  let pathsFetched = false;
-  const pathMap = new Map<number, PathEntry[]>();
+  let pathMode: PathMode = 'none';
+  const pathsFetched: Record<Exclude<PathMode, 'none'>, boolean> = {
+    shortest: false,
+    dominator: false,
+  };
+  const pathMaps: Record<
+    Exclude<PathMode, 'none'>,
+    Map<number, readonly PathEntry[]>
+  > = {
+    shortest: new Map(),
+    dominator: new Map(),
+  };
   let filters: Filter[] = [];
 
-  function fetchAllPaths(engine: Engine, bitmaps: BitmapListRow[]) {
+  function fetchPaths(
+    engine: Engine,
+    bitmaps: readonly BitmapListRow[],
+    mode: Exclude<PathMode, 'none'>,
+  ) {
     const ids = bitmaps.map((b) => b.row.id);
     if (ids.length === 0) return;
-    queries
-      .fetchPathsFromRoot(engine, ids)
+    const fetcher =
+      mode === 'shortest'
+        ? queries.fetchShortestPaths
+        : queries.fetchDominatorPaths;
+    fetcher(engine, ids)
       .then((paths) => {
         if (!alive) return;
         for (const id of ids) {
-          pathMap.set(id, paths.get(id) ?? []);
+          pathMaps[mode].set(id, paths.get(id) ?? []);
         }
-        pathsFetched = true;
-        m.redraw();
+        pathsFetched[mode] = true;
       })
       .catch(console.error);
   }
 
-  function applyNavFilter(fk: string | undefined) {
+  function applyNavFilter(
+    fk: string | undefined,
+    clearNavParam: (key: string) => void,
+  ) {
     if (!fk) return;
     filters = [{field: 'buffer_hash', op: '=' as const, value: fk}];
     clearNavParam('filterKey');
@@ -323,37 +396,37 @@ function BitmapGalleryView(): m.Component<BitmapGalleryViewAttrs> {
 
   return {
     oninit(vnode) {
-      applyNavFilter(vnode.attrs.filterKey);
+      applyNavFilter(vnode.attrs.filterKey, vnode.attrs.clearNavParam);
       queries
-        .getBitmapList(vnode.attrs.engine)
+        .getBitmapList(vnode.attrs.engine, vnode.attrs.activeDump)
         .then((r) => {
           if (!alive) return;
           rows = r;
-          m.redraw();
           // Enrich with reachable sizes asynchronously.
           queries
             .enrichWithReachable(
               vnode.attrs.engine,
               r.map((b) => b.row),
             )
-            .then(() => {
-              if (alive) m.redraw();
-            })
             .catch(console.error);
         })
         .catch(console.error);
     },
-    onupdate(vnode) {
-      applyNavFilter(vnode.attrs.filterKey);
+    onbeforeupdate(vnode) {
+      applyNavFilter(vnode.attrs.filterKey, vnode.attrs.clearNavParam);
     },
     onremove() {
       alive = false;
     },
     view(vnode) {
-      const {engine, navigate} = vnode.attrs;
+      const {engine, activeDump, navigate} = vnode.attrs;
 
       if (!rows) {
-        return m('div', {class: 'ah-loading'}, m(Spinner, {easing: true}));
+        return m(
+          DetailsShell,
+          {title: 'Bitmaps', fillHeight: true, className: 'pf-hde-tab--padded'},
+          m('.pf-hde-loading', m(Spinner, {easing: true})),
+        );
       }
 
       const totalRetained = rows.reduce(
@@ -364,14 +437,18 @@ function BitmapGalleryView(): m.Component<BitmapGalleryViewAttrs> {
       const withoutPixels = rows.filter((r) => !r.hasPixelData);
 
       if (vnode.attrs.hasFieldValues === false || rows.length === 0) {
-        return m(EmptyState, {
-          icon: 'image',
-          title:
-            vnode.attrs.hasFieldValues === false
-              ? 'Bitmap data requires an ART heap dump (.hprof)'
-              : 'No bitmap data available',
-          className: 'ah-empty-fill',
-        });
+        return m(
+          DetailsShell,
+          {title: 'Bitmaps', fillHeight: true, className: 'pf-hde-tab--padded'},
+          m(EmptyState, {
+            icon: 'image',
+            title:
+              vnode.attrs.hasFieldValues === false
+                ? 'Bitmap data requires an ART heap dump (.hprof)'
+                : 'No bitmap data available',
+            fillHeight: true,
+          }),
+        );
       }
 
       const bitmapSchema = makeBitmapListSchema(navigate);
@@ -379,6 +456,10 @@ function BitmapGalleryView(): m.Component<BitmapGalleryViewAttrs> {
         {id: 'id', field: 'id'},
         {id: 'cls', field: 'cls'},
         {id: 'dimensions', field: 'dimensions'},
+        {id: 'storage', field: 'storage'},
+        {id: 'source_process_name', field: 'source_process_name'},
+        {id: 'source_pid', field: 'source_pid'},
+        {id: 'source_storage', field: 'source_storage'},
         {id: 'self_size', field: 'self_size'},
         {id: 'native_size', field: 'native_size'},
         {id: 'retained', field: 'retained'},
@@ -387,109 +468,133 @@ function BitmapGalleryView(): m.Component<BitmapGalleryViewAttrs> {
         {id: 'reachable_size', field: 'reachable_size'},
         {id: 'reachable_native', field: 'reachable_native'},
         {id: 'reachable_count', field: 'reachable_count'},
+        {id: 'bitmap_id', field: 'bitmap_id'},
+        {id: 'source_id', field: 'source_id'},
         {id: 'buffer_hash', field: 'buffer_hash'},
       ];
       const onFiltersChanged = (f: readonly Filter[]) => {
         filters = [...f];
       };
 
-      return m('div', {class: 'ah-view-scroll'}, [
-        m('div', {class: 'ah-heading-row'}, [
-          m(
-            'h2',
-            {class: 'ah-view-heading'},
-            `Bitmaps (${rows.length.toLocaleString()})`,
-          ),
-          m(
-            'button',
-            {
-              class: 'ah-link--alt',
-              onclick: () => {
-                showPaths = !showPaths;
-                if (showPaths && !pathsFetched) {
-                  fetchAllPaths(engine, rows!);
-                }
+      return m(
+        DetailsShell,
+        {
+          title: `Bitmaps (${rows.length.toLocaleString()})`,
+          fillHeight: true,
+          className: 'pf-hde-tab--padded',
+          buttons: m(
+            'label',
+            {class: 'pf-hde-heading-control'},
+            m('span.pf-hde-heading-control__label', 'Path'),
+            m(
+              Select,
+              {
+                onchange: (e: Event) => {
+                  const value = (e.target as HTMLSelectElement)
+                    .value as PathMode;
+                  pathMode = value;
+                  if (value !== 'none' && !pathsFetched[value]) {
+                    fetchPaths(engine, rows!, value);
+                  }
+                },
               },
-            },
-            showPaths ? 'Hide Paths' : 'Show Paths',
+              [
+                m(
+                  'option',
+                  {value: 'none', selected: pathMode === 'none'},
+                  'None',
+                ),
+                m(
+                  'option',
+                  {value: 'shortest', selected: pathMode === 'shortest'},
+                  'Shortest path',
+                ),
+                m(
+                  'option',
+                  {value: 'dominator', selected: pathMode === 'dominator'},
+                  'Dominator path',
+                ),
+              ],
+            ),
           ),
-        ]),
-        m('div', {class: 'ah-card ah-mb-4'}, [
-          m(DataGrid, {
-            schema: SUMMARY_SCHEMA,
-            rootSchema: 'query',
-            data: [
-              {property: 'Total bitmaps', value: String(rows.length)},
-              ...(withPixels.length > 0
-                ? [
-                    {
-                      property: 'With pixel data',
-                      value: String(withPixels.length),
-                    },
-                  ]
-                : []),
-              {property: 'Total retained', value: fmtSize(totalRetained)},
-            ],
-            initialColumns: [
-              {id: 'property', field: 'property'},
-              {id: 'value', field: 'value'},
-            ],
-          }),
-        ]),
-        withPixels.length > 0
-          ? m(
-              'div',
-              {class: 'ah-mb-4'},
-              withPixels.map((r) =>
-                m(BitmapCard, {
-                  key: r.row.id,
-                  row: r,
-                  engine,
-                  navigate,
-                  pathData: showPaths ? pathMap.get(r.row.id) ?? null : null,
+        },
+        [
+          m('.pf-hde-card.pf-hde-mb-4', [
+            m(DataGrid, {
+              schema: SUMMARY_SCHEMA,
+              data: [
+                {property: 'Total bitmaps', value: String(rows.length)},
+                ...(withPixels.length > 0
+                  ? [
+                      {
+                        property: 'With pixel data',
+                        value: String(withPixels.length),
+                      },
+                    ]
+                  : []),
+                {property: 'Total retained', value: fmtSize(totalRetained)},
+              ],
+              initialColumns: [
+                {id: 'property', field: 'property'},
+                {id: 'value', field: 'value'},
+              ],
+            }),
+          ]),
+          withPixels.length > 0
+            ? m(
+                '.pf-hde-mb-4',
+                withPixels.map((r) =>
+                  m(BitmapCard, {
+                    key: r.row.id,
+                    row: r,
+                    engine,
+                    activeDump,
+                    navigate,
+                    pathMode,
+                    pathData:
+                      pathMode === 'none'
+                        ? undefined
+                        : (pathMaps[pathMode].get(r.row.id) ?? null),
+                  }),
+                ),
+              )
+            : null,
+          withPixels.length > 0
+            ? m('.pf-hde-mb-4', [
+                m(
+                  'h3',
+                  {class: 'pf-hde-muted-heading'},
+                  `${withPixels.length} bitmap${withPixels.length > 1 ? 's' : ''} with pixel data`,
+                ),
+                m(DataGrid, {
+                  schema: bitmapSchema,
+                  data: withPixels.map(bitmapRowToRow),
+                  initialColumns: bitmapColumns,
+                  filters,
+                  onFiltersChanged,
+                  showExportButton: true,
                 }),
-              ),
-            )
-          : null,
-        withPixels.length > 0
-          ? m('div', {class: 'ah-mb-4'}, [
-              m(
-                'h3',
-                {class: 'ah-muted-heading'},
-                `${withPixels.length} bitmap${withPixels.length > 1 ? 's' : ''} with pixel data`,
-              ),
-              m(DataGrid, {
-                schema: bitmapSchema,
-                rootSchema: 'query',
-                data: withPixels.map(bitmapRowToRow),
-                initialColumns: bitmapColumns,
-                filters,
-                onFiltersChanged,
-                showExportButton: true,
-              }),
-            ])
-          : null,
-        withoutPixels.length > 0
-          ? m('div', {class: 'ah-mb-4'}, [
-              m(
-                'h3',
-                {class: 'ah-muted-heading ah-mt-4'},
-                `${withoutPixels.length} bitmap${withoutPixels.length > 1 ? 's' : ''} without pixel data`,
-              ),
-              m(DataGrid, {
-                schema: bitmapSchema,
-                rootSchema: 'query',
-                data: withoutPixels.map(bitmapRowToRow),
-                initialColumns: bitmapColumns,
-                filters,
-                onFiltersChanged,
-                showExportButton: true,
-              }),
-            ])
-          : null,
-      ]);
+              ])
+            : null,
+          withoutPixels.length > 0
+            ? m('.pf-hde-mb-4', [
+                m(
+                  'h3',
+                  {class: 'pf-hde-muted-heading pf-hde-mt-4'},
+                  `${withoutPixels.length} bitmap${withoutPixels.length > 1 ? 's' : ''} without pixel data`,
+                ),
+                m(DataGrid, {
+                  schema: bitmapSchema,
+                  data: withoutPixels.map(bitmapRowToRow),
+                  initialColumns: bitmapColumns,
+                  filters,
+                  onFiltersChanged,
+                  showExportButton: true,
+                }),
+              ])
+            : null,
+        ],
+      );
     },
   };
 }
-
-export default BitmapGalleryView;

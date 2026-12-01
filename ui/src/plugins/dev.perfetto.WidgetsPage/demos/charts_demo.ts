@@ -15,86 +15,100 @@
 import m from 'mithril';
 import {
   BarChart,
-  BarChartData,
+  type BarChartData,
   aggregateBarChartData,
 } from '../../../components/widgets/charts/bar_chart';
 import {
-  ChartAggregation,
+  type ChartAggregation,
   isIntegerAggregation,
 } from '../../../components/widgets/charts/chart_utils';
 import {
   SQLBarChartLoader,
-  BarChartLoaderConfig,
+  type BarChartLoaderConfig,
 } from '../../../components/widgets/charts/bar_chart_loader';
 import {Histogram} from '../../../components/widgets/charts/histogram';
+import type {LegendPosition} from '../../../components/widgets/charts/common';
 import {
   InMemoryHistogramLoader,
   SQLHistogramLoader,
-  HistogramLoaderConfig,
+  type HistogramLoaderConfig,
 } from '../../../components/widgets/charts/histogram_loader';
 import {
   LineChart,
-  LineChartData,
+  type LineChartData,
 } from '../../../components/widgets/charts/line_chart';
 import {
   SQLLineChartLoader,
-  LineChartLoaderConfig,
+  type LineChartLoaderConfig,
 } from '../../../components/widgets/charts/line_chart_loader';
 import {
   PieChart,
-  PieChartData,
+  type PieChartData,
 } from '../../../components/widgets/charts/pie_chart';
 import {
   SQLPieChartLoader,
-  PieChartLoaderConfig,
+  type PieChartLoaderConfig,
 } from '../../../components/widgets/charts/pie_chart_loader';
 import {
   Scatterplot,
-  ScatterChartData,
+  type ScatterChartData,
 } from '../../../components/widgets/charts/scatterplot';
 import {
   SQLScatterChartLoader,
-  ScatterChartLoaderConfig,
+  type ScatterChartLoaderConfig,
 } from '../../../components/widgets/charts/scatterplot_loader';
-import {Treemap, TreemapData} from '../../../components/widgets/charts/treemap';
+import {
+  Treemap,
+  type TreemapData,
+} from '../../../components/widgets/charts/treemap';
 import {
   SQLTreemapLoader,
-  TreemapLoaderConfig,
+  type TreemapLoaderConfig,
 } from '../../../components/widgets/charts/treemap_loader';
 import {
   SQLCdfLoader,
-  CdfLoaderConfig,
+  type CdfLoaderConfig,
 } from '../../../components/widgets/charts/cdf_loader';
 import {
   BoxplotChart,
-  BoxplotData,
+  type BoxplotData,
 } from '../../../components/widgets/charts/boxplot';
 import {
   SQLBoxplotLoader,
-  BoxplotLoaderConfig,
+  type BoxplotLoaderConfig,
 } from '../../../components/widgets/charts/boxplot_loader';
 import {
   HeatmapChart,
-  HeatmapData,
+  type HeatmapData,
 } from '../../../components/widgets/charts/heatmap';
-import {Sankey, SankeyData} from '../../../components/widgets/charts/sankey';
+import {
+  Sankey,
+  type SankeyData,
+} from '../../../components/widgets/charts/sankey';
 import {
   SQLSankeyLoader,
-  SankeyLoaderConfig,
+  type SankeyLoaderConfig,
 } from '../../../components/widgets/charts/sankey_loader';
 import {
   SQLHeatmapLoader,
-  HeatmapLoaderConfig,
+  type HeatmapLoaderConfig,
 } from '../../../components/widgets/charts/heatmap_loader';
 import {Gauge} from '../../../components/widgets/charts/gauge';
 import {Scorecard} from '../../../components/widgets/charts/scorecard';
 import {
   SQLSingleValueLoader,
-  SingleValueLoaderConfig,
+  type SingleValueLoaderConfig,
 } from '../../../components/widgets/charts/single_value_loader';
-import {App} from '../../../public/app';
+import type {App} from '../../../public/app';
 import {EnumOption, renderWidgetShowcase} from '../widgets_page_utils';
-import {Trace} from '../../../public/trace';
+import type {Trace} from '../../../public/trace';
+import {LineChartSvg} from '../../../components/widgets/charts_svg/line_chart_svg';
+import {HistogramSvg} from '../../../components/widgets/charts_svg/histogram_svg';
+import {ProportionBar} from '../../../components/widgets/charts/proportion_bar';
+import {
+  FlamegraphChart,
+  type FlamegraphChartSegment,
+} from '../../../components/widgets/charts/flamegraph_chart';
 
 // Generate sample data with normal distribution
 function generateNormalData(
@@ -167,6 +181,7 @@ export function renderCharts(app: App): m.Children {
           multiSeries: opts.multiSeries,
           stacked: opts.stacked,
           gridLines: opts.gridLines,
+          legendPosition: opts.legendPosition,
         });
       },
       initialOpts: {
@@ -186,6 +201,54 @@ export function renderCharts(app: App): m.Children {
           'vertical',
           'both',
         ] as const),
+        legendPosition: new EnumOption('top', [
+          'top',
+          'right',
+          'bottom',
+        ] as const),
+      },
+    }),
+
+    // LineChartSvg section
+    m('h2', {style: {marginTop: '32px'}}, 'LineChartSvg'),
+    renderWidgetShowcase({
+      renderWidget: (opts) => {
+        return m(LineChartDemo, {
+          height: opts.height,
+          brushMode: opts.brushMode,
+          logScale: opts.logScale,
+          showPoints: opts.showPoints,
+          multiSeries: opts.multiSeries,
+          stacked: opts.stacked,
+          gridLines: opts.gridLines,
+          legendPosition: opts.legendPosition,
+          markers: opts.markers,
+          useSvg: true,
+        });
+      },
+      initialOpts: {
+        height: 250,
+        brushMode: new EnumOption('filter', [
+          'off',
+          'filter',
+          'select',
+        ] as const),
+        logScale: false,
+        showPoints: true,
+        multiSeries: false,
+        stacked: false,
+        gridLines: new EnumOption('none', [
+          'none',
+          'horizontal',
+          'vertical',
+          'both',
+        ] as const),
+        legendPosition: new EnumOption('top', [
+          'top',
+          'right',
+          'bottom',
+        ] as const),
+        markers: false,
       },
     }),
 
@@ -198,6 +261,7 @@ export function renderCharts(app: App): m.Children {
           showLabels: opts.showLabels,
           showLegend: opts.showLegend,
           donut: opts.donut,
+          legendPosition: opts.legendPosition,
         });
       },
       initialOpts: {
@@ -205,6 +269,11 @@ export function renderCharts(app: App): m.Children {
         showLabels: false,
         showLegend: true,
         donut: false,
+        legendPosition: new EnumOption('right', [
+          'top',
+          'right',
+          'bottom',
+        ] as const),
       },
     }),
 
@@ -256,6 +325,33 @@ export function renderCharts(app: App): m.Children {
           brushMode: opts.brushMode,
           logScale: opts.logScale,
           integer: opts.integer,
+          useSvg: false,
+        });
+      },
+      initialOpts: {
+        bucketCount: 20,
+        height: 250,
+        brushMode: new EnumOption('filter', [
+          'off',
+          'filter',
+          'select',
+        ] as const),
+        logScale: false,
+        integer: false,
+      },
+    }),
+
+    // HistogramSvg section
+    m('h2', {style: {marginTop: '32px'}}, 'HistogramSvg'),
+    renderWidgetShowcase({
+      renderWidget: (opts) => {
+        return m(HistogramDemo, {
+          bucketCount: opts.bucketCount,
+          height: opts.height,
+          brushMode: opts.brushMode,
+          logScale: opts.logScale,
+          integer: opts.integer,
+          useSvg: true,
         });
       },
       initialOpts: {
@@ -282,6 +378,7 @@ export function renderCharts(app: App): m.Children {
           scaleAxes: opts.scaleAxes,
           brushMode: opts.brushMode,
           gridLines: opts.gridLines,
+          legendPosition: opts.legendPosition,
         });
       },
       initialOpts: {
@@ -299,6 +396,11 @@ export function renderCharts(app: App): m.Children {
           'horizontal',
           'vertical',
           'both',
+        ] as const),
+        legendPosition: new EnumOption('top', [
+          'top',
+          'right',
+          'bottom',
         ] as const),
       },
     }),
@@ -415,6 +517,41 @@ export function renderCharts(app: App): m.Children {
       },
     }),
 
+    // FlamegraphChart section
+    m('h2', {style: {marginTop: '32px'}}, 'FlamegraphChart'),
+    renderWidgetShowcase({
+      renderWidget: (opts) => {
+        return m(FlamegraphChart, {
+          data: FLAMECHART_SAMPLE_DATA,
+          formatValue: (v: number) => `${v} ms`,
+          rowHeight: opts.rowHeight,
+        });
+      },
+      initialOpts: {
+        rowHeight: 26,
+      },
+    }),
+
+    // ProportionBar section
+    m('h2', {style: {marginTop: '32px'}}, 'ProportionBar'),
+    renderWidgetShowcase({
+      renderWidget: (opts) => {
+        return m(ProportionBar, {
+          showLegend: opts.showLegend,
+          segments: [
+            {label: 'Native heap', weight: 53.39, value: '53.39 MiB'},
+            {label: 'Java heap', weight: 42.14, value: '42.14 MiB'},
+            {label: 'Other', weight: 0, value: '0 B'}, // 0 weight segment test
+            {label: 'Graphics', weight: 12.7, value: '12.70 MiB'},
+            {label: 'File-backed', weight: 8.0, value: '8.00 MiB'},
+          ],
+        });
+      },
+      initialOpts: {
+        showLegend: true,
+      },
+    }),
+
     // SQL loader demos (only shown when a trace is loaded)
     ...renderSQLDemos(app),
     app.trace === undefined &&
@@ -498,6 +635,38 @@ function renderSQLDemos(app: App): m.Children[] {
         ] as const),
       },
     }),
+    m('h3', {style: {marginTop: '32px'}}, 'SQLLineChartLoader (Svg)'),
+    renderWidgetShowcase({
+      renderWidget: (opts) => {
+        return m(SQLLineChartDemo, {
+          trace,
+          height: opts.height,
+          brushMode: opts.brushMode,
+          showPoints: opts.showPoints,
+          maxPoints: opts.maxPoints,
+          scaleAxes: opts.scaleAxes,
+          gridLines: opts.gridLines,
+          useSvg: true,
+        });
+      },
+      initialOpts: {
+        height: 250,
+        brushMode: new EnumOption('filter', [
+          'off',
+          'filter',
+          'select',
+        ] as const),
+        showPoints: true,
+        maxPoints: 200,
+        scaleAxes: true,
+        gridLines: new EnumOption('none', [
+          'none',
+          'horizontal',
+          'vertical',
+          'both',
+        ] as const),
+      },
+    }),
     m('h3', {style: {marginTop: '32px'}}, 'SQLPieChartLoader'),
     renderWidgetShowcase({
       renderWidget: (opts) => {
@@ -533,6 +702,29 @@ function renderSQLDemos(app: App): m.Children[] {
           height: opts.height,
           brushMode: opts.brushMode,
           logScale: opts.logScale,
+        });
+      },
+      initialOpts: {
+        bucketCount: 20,
+        height: 250,
+        brushMode: new EnumOption('filter', [
+          'off',
+          'filter',
+          'select',
+        ] as const),
+        logScale: false,
+      },
+    }),
+    m('h3', {style: {marginTop: '32px'}}, 'SQLHistogramLoader (Svg)'),
+    renderWidgetShowcase({
+      renderWidget: (opts) => {
+        return m(SQLHistogramDemo, {
+          trace,
+          bucketCount: opts.bucketCount,
+          height: opts.height,
+          brushMode: opts.brushMode,
+          logScale: opts.logScale,
+          useSvg: true,
         });
       },
       initialOpts: {
@@ -616,6 +808,34 @@ function renderSQLDemos(app: App): m.Children[] {
           maxPoints: opts.maxPoints,
           brushMode: opts.brushMode,
           gridLines: opts.gridLines,
+        });
+      },
+      initialOpts: {
+        height: 250,
+        maxPoints: 500,
+        brushMode: new EnumOption('filter', [
+          'off',
+          'filter',
+          'select',
+        ] as const),
+        gridLines: new EnumOption('none', [
+          'none',
+          'horizontal',
+          'vertical',
+          'both',
+        ] as const),
+      },
+    }),
+    m('h3', {style: {marginTop: '32px'}}, 'SQLCdfLoader (Svg)'),
+    renderWidgetShowcase({
+      renderWidget: (opts) => {
+        return m(SQLCdfDemo, {
+          trace,
+          height: opts.height,
+          maxPoints: opts.maxPoints,
+          brushMode: opts.brushMode,
+          gridLines: opts.gridLines,
+          useSvg: true,
         });
       },
       initialOpts: {
@@ -738,6 +958,7 @@ function HistogramDemo(): m.Component<{
   brushMode: 'off' | 'filter' | 'select';
   logScale: boolean;
   integer: boolean;
+  useSvg?: boolean;
 }> {
   const continuousData = generateNormalData(1000, 50, 15);
   const integerData = generateNormalData(1000, 50, 15, true);
@@ -761,7 +982,7 @@ function HistogramDemo(): m.Component<{
       };
       const {data} = loader.use(config);
       return m('div', [
-        m(Histogram, {
+        m(attrs.useSvg ? HistogramSvg : Histogram, {
           data,
           height: attrs.height,
           xAxisLabel: attrs.integer ? 'Thread Count' : 'Value',
@@ -1037,6 +1258,7 @@ function SQLHistogramDemo(): m.Component<{
   height: number;
   brushMode: 'off' | 'filter' | 'select';
   logScale: boolean;
+  useSvg?: boolean;
 }> {
   let loader: SQLHistogramLoader | undefined;
   let brushedRange: {start: number; end: number} | undefined;
@@ -1063,7 +1285,7 @@ function SQLHistogramDemo(): m.Component<{
       const {data, isPending} = loader.use(config);
 
       return m('div', [
-        m(Histogram, {
+        m(attrs.useSvg ? HistogramSvg : Histogram, {
           data,
           height: attrs.height,
           xAxisLabel: 'Duration (ns)',
@@ -1127,6 +1349,7 @@ function SQLLineChartDemo(): m.Component<{
   maxPoints: number;
   scaleAxes: boolean;
   gridLines: string;
+  useSvg?: boolean;
 }> {
   let loader: SQLLineChartLoader | undefined;
   let brushedRange: {start: number; end: number} | undefined;
@@ -1152,23 +1375,25 @@ function SQLLineChartDemo(): m.Component<{
       };
       const {data, isPending} = loader.use(config);
 
+      const sqlLineChartProps = {
+        data,
+        height: attrs.height,
+        xAxisLabel: 'Timestamp',
+        yAxisLabel: 'Value',
+        showPoints: attrs.showPoints,
+        scaleAxes: attrs.scaleAxes,
+        gridLines: toGridLines(attrs.gridLines),
+        onBrush:
+          attrs.brushMode !== 'off'
+            ? (range: {start: number; end: number}) => {
+                brushedRange = range;
+              }
+            : undefined,
+        selection: attrs.brushMode === 'select' ? brushedRange : undefined,
+      };
+
       return m('div', [
-        m(LineChart, {
-          data,
-          height: attrs.height,
-          xAxisLabel: 'Timestamp',
-          yAxisLabel: 'Value',
-          showPoints: attrs.showPoints,
-          scaleAxes: attrs.scaleAxes,
-          gridLines: toGridLines(attrs.gridLines),
-          onBrush:
-            attrs.brushMode !== 'off'
-              ? (range) => {
-                  brushedRange = range;
-                }
-              : undefined,
-          selection: attrs.brushMode === 'select' ? brushedRange : undefined,
-        }),
+        m(attrs.useSvg ? LineChartSvg : LineChart, sqlLineChartProps),
         m(
           'pre',
           {
@@ -1316,61 +1541,11 @@ function LineChartDemo(): m.Component<{
   multiSeries: boolean;
   stacked: boolean;
   gridLines: string;
+  legendPosition: LegendPosition;
+  markers?: boolean;
+  useSvg?: boolean;
 }> {
   let brushRange: {start: number; end: number} | undefined;
-
-  // Helper to interpolate Y value between two points at a given X
-  function interpolateY(
-    p1: {x: number; y: number},
-    p2: {x: number; y: number},
-    x: number,
-  ): number {
-    if (p1.x === p2.x) return p1.y;
-    const t = (x - p1.x) / (p2.x - p1.x);
-    return p1.y + t * (p2.y - p1.y);
-  }
-
-  // Filter points to range, with interpolation at boundaries for continuity
-  function filterPointsWithInterpolation(
-    points: ReadonlyArray<{x: number; y: number}>,
-    start: number,
-    end: number,
-  ): Array<{x: number; y: number}> {
-    if (points.length === 0) return [];
-
-    // Sort points by X (should already be sorted, but just in case)
-    const sorted = [...points].sort((a, b) => a.x - b.x);
-
-    const result: Array<{x: number; y: number}> = [];
-
-    // Find points within range and interpolate at boundaries
-    for (let i = 0; i < sorted.length; i++) {
-      const curr = sorted[i];
-      const prev = i > 0 ? sorted[i - 1] : undefined;
-
-      // Add interpolated start point if we're crossing into the range
-      if (prev !== undefined && prev.x < start && curr.x >= start) {
-        if (curr.x > start) {
-          result.push({x: start, y: interpolateY(prev, curr, start)});
-        }
-      }
-
-      // Add current point if within range
-      if (curr.x >= start && curr.x <= end) {
-        result.push({x: curr.x, y: curr.y});
-      }
-
-      // Add interpolated end point if we're leaving the range
-      const next = i < sorted.length - 1 ? sorted[i + 1] : undefined;
-      if (next !== undefined && curr.x <= end && next.x > end) {
-        if (curr.x < end) {
-          result.push({x: end, y: interpolateY(curr, next, end)});
-        }
-      }
-    }
-
-    return result;
-  }
 
   return {
     view: ({attrs}) => {
@@ -1379,42 +1554,36 @@ function LineChartDemo(): m.Component<{
         ? LINE_CHART_MULTI_SERIES_DATA
         : LINE_CHART_SAMPLE_DATA;
 
-      // Filter data to the brushed X range (only in filter mode)
+      // Pass full data through; xAxisMin/xAxisMax handles the visible window.
       const range = brushRange;
-      const data: LineChartData =
-        isFilter && range !== undefined
-          ? {
-              series: fullData.series.map((s) => ({
-                ...s,
-                points: filterPointsWithInterpolation(
-                  s.points,
-                  range.start,
-                  range.end,
-                ),
-              })),
-            }
-          : fullData;
+      const data: LineChartData = fullData;
+
+      const lineChartProps = {
+        data,
+        height: attrs.height,
+        xAxisLabel: 'Time',
+        yAxisLabel: 'Value',
+        logScale: attrs.logScale,
+        showPoints: attrs.showPoints,
+        xAxisMin: isFilter ? range?.start : undefined,
+        xAxisMax: isFilter ? range?.end : undefined,
+        stacked: attrs.stacked,
+        gridLines: toGridLines(attrs.gridLines),
+        legendPosition: attrs.legendPosition,
+        onBrush:
+          attrs.brushMode !== 'off'
+            ? (newRange: {start: number; end: number}) => {
+                brushRange = newRange;
+              }
+            : undefined,
+        selection: attrs.brushMode === 'select' ? brushRange : undefined,
+        markers: attrs.markers
+          ? [{x: 4}, {x: 9, color: 'var(--pf-color-warning)'}, {x: 14}]
+          : undefined,
+      };
 
       return m('div', [
-        m(LineChart, {
-          data,
-          height: attrs.height,
-          xAxisLabel: 'Time',
-          yAxisLabel: 'Value',
-          logScale: attrs.logScale,
-          showPoints: attrs.showPoints,
-          xAxisMin: isFilter ? range?.start : undefined,
-          xAxisMax: isFilter ? range?.end : undefined,
-          stacked: attrs.stacked,
-          gridLines: toGridLines(attrs.gridLines),
-          onBrush:
-            attrs.brushMode !== 'off'
-              ? (newRange) => {
-                  brushRange = newRange;
-                }
-              : undefined,
-          selection: attrs.brushMode === 'select' ? brushRange : undefined,
-        }),
+        m(attrs.useSvg ? LineChartSvg : LineChart, lineChartProps),
         m(
           'pre',
           {
@@ -1467,6 +1636,7 @@ function PieChartDemo(): m.Component<{
   showLabels: boolean;
   showLegend: boolean;
   donut: boolean;
+  legendPosition: LegendPosition;
 }> {
   let clickedSlice: string | undefined;
 
@@ -1478,6 +1648,7 @@ function PieChartDemo(): m.Component<{
           height: attrs.height,
           showLabels: attrs.showLabels,
           showLegend: attrs.showLegend,
+          legendPosition: attrs.legendPosition,
           innerRadiusRatio: attrs.donut ? 0.5 : 0,
           onSliceClick: (slice) => {
             clickedSlice = slice.label;
@@ -1513,6 +1684,200 @@ function PieChartDemo(): m.Component<{
     },
   };
 }
+
+// Static sample data for the FlamegraphChart demo: a synthetic CPU profile.
+const FLAMECHART_SAMPLE_DATA: FlamegraphChartSegment = {
+  name: 'Total',
+  value: 1000,
+  cssColor: '#5f6368',
+  children: [
+    {
+      name: 'JavaScript',
+      value: 650,
+      cssColor: '#f7b853',
+      children: [
+        {
+          name: 'GC',
+          value: 120,
+          cssColor: '#e07a5f',
+          children: [
+            {name: 'Scavenge', value: 70, cssColor: '#e07a5f', children: []},
+            {name: 'Full GC', value: 50, cssColor: '#d6644d', children: []},
+          ],
+        },
+        {
+          name: 'Eval',
+          value: 80,
+          cssColor: '#f2cc6f',
+          children: [
+            {
+              name: 'Function.apply',
+              value: 50,
+              cssColor: '#f2cc6f',
+              children: [],
+            },
+            {name: 'JSON.parse', value: 30, cssColor: '#f5d98f', children: []},
+          ],
+        },
+        {
+          name: 'Rendering',
+          value: 280,
+          cssColor: '#3daee9',
+          children: [
+            {
+              name: 'Layout',
+              value: 140,
+              cssColor: '#2d9bd8',
+              children: [
+                {
+                  name: 'Reflow',
+                  value: 90,
+                  cssColor: '#2d9bd8',
+                  children: [
+                    {
+                      name: 'updateDOM',
+                      value: 55,
+                      cssColor: '#2d9bd8',
+                      children: [],
+                    },
+                    {
+                      name: 'recalcStyle',
+                      value: 35,
+                      cssColor: '#3daee9',
+                      children: [],
+                    },
+                  ],
+                },
+                {
+                  name: 'ResizeObserver',
+                  value: 50,
+                  cssColor: '#5bc4f5',
+                  children: [],
+                },
+              ],
+            },
+            {
+              name: 'Paint',
+              value: 90,
+              cssColor: '#2d9bd8',
+              children: [
+                {
+                  name: 'CompositeLayers',
+                  value: 55,
+                  cssColor: '#2d9bd8',
+                  children: [],
+                },
+                {
+                  name: 'Rasterize',
+                  value: 35,
+                  cssColor: '#5bc4f5',
+                  children: [],
+                },
+              ],
+            },
+            {
+              name: 'Style',
+              value: 50,
+              cssColor: '#7dcaf0',
+              children: [
+                {
+                  name: 'MatchCSSRules',
+                  value: 30,
+                  cssColor: '#7dcaf0',
+                  children: [],
+                },
+                {
+                  name: 'UpdateStyle',
+                  value: 20,
+                  cssColor: '#a8dff5',
+                  children: [],
+                },
+              ],
+            },
+          ],
+        },
+        {
+          name: 'Parsing',
+          value: 80,
+          cssColor: '#95d5b5',
+          children: [
+            {name: 'HTML.parse', value: 50, cssColor: '#95d5b5', children: []},
+            {name: 'CSS.parse', value: 30, cssColor: '#74c69d', children: []},
+          ],
+        },
+      ],
+    },
+    {
+      name: 'Native',
+      value: 200,
+      cssColor: '#7c4dff',
+      children: [
+        {
+          name: 'IO',
+          value: 110,
+          cssColor: '#6a3bdb',
+          children: [
+            {
+              name: 'Network',
+              value: 70,
+              cssColor: '#6a3bdb',
+              children: [
+                {
+                  name: 'DNS.resolve',
+                  value: 25,
+                  cssColor: '#6a3bdb',
+                  children: [],
+                },
+                {
+                  name: 'TCP.connect',
+                  value: 30,
+                  cssColor: '#7c4dff',
+                  children: [],
+                },
+                {
+                  name: 'HTTP.parse',
+                  value: 15,
+                  cssColor: '#9b72ff',
+                  children: [],
+                },
+              ],
+            },
+            {name: 'Disk.read', value: 40, cssColor: '#8a5fff', children: []},
+          ],
+        },
+        {
+          name: 'Crypto',
+          value: 50,
+          cssColor: '#b388ff',
+          children: [
+            {name: 'AES.encrypt', value: 30, cssColor: '#b388ff', children: []},
+            {name: 'SHA256.hash', value: 20, cssColor: '#d0a8ff', children: []},
+          ],
+        },
+        {
+          name: 'ThreadMgr',
+          value: 40,
+          cssColor: '#e0b0ff',
+          children: [
+            {name: 'Mutex.lock', value: 25, cssColor: '#e0b0ff', children: []},
+            {
+              name: 'CondVar.wait',
+              value: 15,
+              cssColor: '#f0d0ff',
+              children: [],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: 'Idle',
+      value: 150,
+      cssColor: '#c0c0c0',
+      children: [],
+    },
+  ],
+};
 
 // Simple seeded pseudo-random number generator for reproducible demo data.
 function seededRandom(seed: number): () => number {
@@ -1569,10 +1934,10 @@ function ScatterChartDemo(): m.Component<{
   scaleAxes: boolean;
   brushMode: 'off' | 'filter' | 'select';
   gridLines: string;
+  legendPosition: LegendPosition;
 }> {
   let brushRange:
-    | {xMin: number; xMax: number; yMin: number; yMax: number}
-    | undefined;
+    {xMin: number; xMax: number; yMin: number; yMax: number} | undefined;
 
   return {
     view: ({attrs}) => {
@@ -1606,6 +1971,7 @@ function ScatterChartDemo(): m.Component<{
           xAxisLabel: 'X Value',
           yAxisLabel: 'Y Value',
           showLegend: attrs.showLegend,
+          legendPosition: attrs.legendPosition,
           scaleAxes: attrs.scaleAxes,
           gridLines: toGridLines(attrs.gridLines),
           onBrush:
@@ -1893,8 +2259,7 @@ function SQLScatterChartDemo(): m.Component<{
 }> {
   let loader: SQLScatterChartLoader | undefined;
   let brushRange:
-    | {xMin: number; xMax: number; yMin: number; yMax: number}
-    | undefined;
+    {xMin: number; xMax: number; yMin: number; yMax: number} | undefined;
 
   return {
     view: ({attrs}) => {
@@ -2181,8 +2546,8 @@ function HeatmapChartDemo(): m.Component<{
         let max = -Infinity;
         const filteredValues: Array<readonly [number, number, number]> = [];
         for (const [xIdx, yIdx, val] of data.values) {
-          const xLabel = data.xLabels[xIdx];
-          const yLabel = data.yLabels[yIdx];
+          const xLabel = data.xLabels[xIdx]!;
+          const yLabel = data.yLabels[yIdx]!;
           const newX = xIndices.get(xLabel);
           const newY = yIndices.get(yLabel);
           if (newX !== undefined && newY !== undefined) {
@@ -2265,6 +2630,7 @@ function SQLCdfDemo(): m.Component<{
   maxPoints: number;
   brushMode: 'off' | 'filter' | 'select';
   gridLines: string;
+  useSvg?: boolean;
 }> {
   let loader: SQLCdfLoader | undefined;
   let brushedRange: {start: number; end: number} | undefined;
@@ -2289,23 +2655,25 @@ function SQLCdfDemo(): m.Component<{
       };
       const {data, isPending} = loader.use(config);
 
+      const cdfProps = {
+        data,
+        height: attrs.height,
+        xAxisLabel: 'Duration (ns)',
+        yAxisLabel: 'Cumulative %',
+        showPoints: false,
+        scaleAxes: true,
+        gridLines: toGridLines(attrs.gridLines),
+        onBrush:
+          attrs.brushMode !== 'off'
+            ? (range: {start: number; end: number}) => {
+                brushedRange = range;
+              }
+            : undefined,
+        selection: attrs.brushMode === 'select' ? brushedRange : undefined,
+      };
+
       return m('div', [
-        m(LineChart, {
-          data,
-          height: attrs.height,
-          xAxisLabel: 'Duration (ns)',
-          yAxisLabel: 'Cumulative %',
-          showPoints: false,
-          scaleAxes: true,
-          gridLines: toGridLines(attrs.gridLines),
-          onBrush:
-            attrs.brushMode !== 'off'
-              ? (range) => {
-                  brushedRange = range;
-                }
-              : undefined,
-          selection: attrs.brushMode === 'select' ? brushedRange : undefined,
-        }),
+        m(attrs.useSvg ? LineChartSvg : LineChart, cdfProps),
         m(
           'pre',
           {
@@ -2461,8 +2829,8 @@ function SQLHeatmapDemo(): m.Component<{
         let max = -Infinity;
         const filteredValues: Array<readonly [number, number, number]> = [];
         for (const [xIdx, yIdx, val] of data.values) {
-          const xLabel = data.xLabels[xIdx];
-          const yLabel = data.yLabels[yIdx];
+          const xLabel = data.xLabels[xIdx]!;
+          const yLabel = data.yLabels[yIdx]!;
           const newX = xIndices.get(xLabel);
           const newY = yIndices.get(yLabel);
           if (newX !== undefined && newY !== undefined) {

@@ -14,6 +14,7 @@
 # limitations under the License.
 
 import argparse
+import concurrent.futures
 import dataclasses as dc
 import hashlib
 import logging
@@ -79,31 +80,31 @@ CLEANUP_OLD_DIRS = [
 # Dependencies required to build code on the host or when targeting desktop OS.
 BUILD_DEPS_TOOLCHAIN_HOST = [
     # GN. From https://chrome-infra-packages.appspot.com/dl/gn/gn/.
-    # git_revision:0725d7827575b239594fbc8fd5192873a1d62f44 .
+    # git_revision:127dd2a6d582528d6d61c4d838dc17385ef31abd .
     Dependency(
-        'third_party/gn/gn',
-        'https://storage.googleapis.com/perfetto/gn-mac-1968-0725d782',
-        '9ced623a664560bba38bbadb9b91158ca4186358c847e17ab7d982b351373c2e',
+        'third_party/gn.zip',
+        'https://chrome-infra-packages.appspot.com/dl/gn/gn/mac-amd64/+/git_revision:127dd2a6d582528d6d61c4d838dc17385ef31abd',
+        '5755124082a2da1cc1197fe4eaf1c784330170196b13220d7578fc79d53fe954',
         'darwin', 'x64'),
     Dependency(
-        'third_party/gn/gn',
-        'https://storage.googleapis.com/perfetto/gn-mac-arm64-1968-0725d782',
-        'd22336b5210b4dad5e36e8c28ce81187f491822cf4d8fd0a257b30d6bee3fd3f',
+        'third_party/gn.zip',
+        'https://chrome-infra-packages.appspot.com/dl/gn/gn/mac-arm64/+/git_revision:127dd2a6d582528d6d61c4d838dc17385ef31abd',
+        'abbf70538595588cb5ee222f65ecf2f9055ecfd1b54475be4d7a02b32631693a',
         'darwin', 'arm64'),
     Dependency(
-        'third_party/gn/gn',
-        'https://storage.googleapis.com/perfetto/gn-linux64-1968-0725d782',
-        'f706aaa0676e3e22f5fc9ca482295d7caee8535d1869f99efa2358177b64f5cd',
+        'third_party/gn.zip',
+        'https://chrome-infra-packages.appspot.com/dl/gn/gn/linux-amd64/+/git_revision:127dd2a6d582528d6d61c4d838dc17385ef31abd',
+        '2529a6e618be13d05b761a1b5b5e2f0c8bd3e5c592d0c8bf16afed12b6314f12',
         'linux', 'x64'),
     Dependency(
-        'third_party/gn/gn',
-        'https://storage.googleapis.com/perfetto/gn-linux-arm64-1968-0725d782',
-        'c2a372cd4f911028d8bc351fbf24835c9b1194fcc92beadf6c5a2b3addae973c',
+        'third_party/gn.zip',
+        'https://chrome-infra-packages.appspot.com/dl/gn/gn/linux-arm64/+/git_revision:127dd2a6d582528d6d61c4d838dc17385ef31abd',
+        '6f82a33452575e7376c99c55c5a5be46816fa0606cde4314d773bdeda5a3be5b',
         'linux', 'arm64'),
     Dependency(
-        'third_party/gn/gn.exe',
-        'https://storage.googleapis.com/perfetto/gn-win-1968-0725d782',
-        '001f777f023c7a6959c778fb3a6b6cfc63f6baef953410ecdeaec350fb12285b',
+        'third_party/gn.zip',
+        'https://chrome-infra-packages.appspot.com/dl/gn/gn/windows-amd64/+/git_revision:127dd2a6d582528d6d61c4d838dc17385ef31abd',
+        '0457c2f6456ed1a110f42ce841dde7c6fde53ff513f71db50c3b08e2d0d8ff47',
         'windows', 'x64'),
 
     # clang-format
@@ -166,13 +167,13 @@ BUILD_DEPS_TOOLCHAIN_HOST = [
     # tools/clang/scripts/update.py.
     Dependency(
         'buildtools/linux64/clang.tgz',
-        'https://commondatastorage.googleapis.com/chromium-browser-clang/Linux_x64/clang-llvmorg-19-init-2941-ga0b3dbaf-22.tgz',
-        '6741cc1083f935795330b6e04617ac891a7b5d2b5647b664c5b0fccc354adb43',
+        'https://commondatastorage.googleapis.com/chromium-browser-clang/Linux_x64/clang-llvmorg-23-init-19482-g53d18800-22.tar.xz',
+        'a1f881d528ffd8f67a752cdcbad35595dafcf89c177b33931ec2c802280392e1',
         'linux', 'x64'),
     Dependency(
         'buildtools/win/clang.tgz',
-        'https://commondatastorage.googleapis.com/chromium-browser-clang/Win/clang-llvmorg-19-init-2941-ga0b3dbaf-22.tgz',
-        'f627080ed53d4c156f089323e04fa3690c8bb459110b62cd1952b0e1f0755987',
+        'https://commondatastorage.googleapis.com/chromium-browser-clang/Win/clang-llvmorg-23-init-19482-g53d18800-22.tar.xz',
+        '8d05e0bf6cd31580e457ceddbbf249f73e1d0a784e96d3101495b28a4833904e',
         'windows', 'x64'),
 ]
 
@@ -237,20 +238,13 @@ BUILD_DEPS_HOST = [
 
     # Sqlite for the trace processing library.
     # This is the amalgamated source whose compiled output is meant to be faster.
-    # We still pull the full source for the extensions (which are not available
-    # in the amalgamation).
-    # If updating the version, also update bazel/deps.bzl.
+    # If updating the version, also update bazel/deps.bzl and
+    # bazel/perfetto_deps.bzl.
     Dependency(
         'buildtools/sqlite.zip',
-        'https://storage.googleapis.com/perfetto/sqlite-amalgamation-3500300.zip',
-        '9ad6d16cbc1df7cd55c8b55127c82a9bca5e9f287818de6dc87e04e73599d754',
+        'https://storage.googleapis.com/perfetto/sqlite-amalgamation-3530400.zip',
+        '1e71ddf93849c6a6ecf58b827c0692073d2dd7ee40196158068f7b29f422e87d',
         'all', 'all'),
-    Dependency(
-        'buildtools/sqlite_src',
-        'https://chromium.googlesource.com/external/github.com/sqlite/sqlite.git',
-        'a4643b451a2941f5e6965ab095d3057bc7cb2222',  # refs/tags/version-3.50.3.
-        'all',
-        'all'),
 
     # Libexpat for Instruments XML import.
     # If updating the version, also update bazel/deps.bzl.
@@ -282,10 +276,10 @@ BUILD_DEPS_HOST = [
         '4b59ea8471e89d01300481a92de3230b79b6d7c7', 'all', 'all'),
     Dependency('buildtools/android-logging',
                'https://android.googlesource.com/platform/system/logging.git',
-               '7b36b566c9113fc703d68f76e8f40c0c2432481c', 'all', 'all'),
+               'da4d6df49d1d6c971be508dcde18e8b00bb74581', 'all', 'all'),
     Dependency('buildtools/android-libbase',
                'https://android.googlesource.com/platform/system/libbase.git',
-               '78f1c2f83e625bdf66d55b48bdb3a301c20d2fb3', 'all', 'all'),
+               '18c2bd4f3607cb300bb96e543df91dfdda6a9655', 'all', 'all'),
     Dependency(
         'buildtools/android-libprocinfo',
         'https://android.googlesource.com/platform/system/libprocinfo.git',
@@ -293,20 +287,21 @@ BUILD_DEPS_HOST = [
     Dependency('buildtools/lzma',
                'https://android.googlesource.com/platform/external/lzma.git',
                '7851dce6f4ca17f5caa1c93a4e0a45686b1d56c3', 'all', 'all'),
-    Dependency('buildtools/zstd',
-               'https://android.googlesource.com/platform/external/zstd.git',
-               '77211fcc5e08c781734a386402ada93d0d18d093', 'all', 'all'),
     Dependency('buildtools/bionic',
                'https://android.googlesource.com/platform/bionic.git',
                'a0d0355105cb9d4a4b5384897448676133d7b8e2', 'all', 'all'),
 
-    # Zlib used both in the tracing binaries, as well as the trace processor and
-    # assorted tools.
-    # If updating the version, also update bazel/deps.bzl.
+    # Zlib and Zstd, the compression libraries used both in the tracing binaries
+    # and in the trace processor and assorted tools.
+    # If updating either version, also update bazel/deps.bzl.
     Dependency(
         'buildtools/zlib',
         'https://chromium.googlesource.com/chromium/src/third_party/zlib.git',
         '6f9b4e61924021237d474569027cfb8ac7933ee6', 'all', 'all'),
+    Dependency(
+        'buildtools/zstd',
+        'https://chromium.googlesource.com/external/github.com/facebook/zstd.git',
+        'f8745da6ff1ad1e7bab384bd1f9d742439278e99', 'all', 'all'),
 
     # Linenoise, used only by trace_processor in standalone builds.
     # If updating the version, also update bazel/deps.bzl.
@@ -432,38 +427,38 @@ EMULATOR_DEPS_ANDROID = [
 # This variable is updated by tools/roll-catapult-trace-viewer.
 CATAPULT_SHA256 = 'b30108e05268ce6c65bb4126b65f6bfac165d17f5c1fd285046e7e6fd76c209f'
 
-TYPEFACES_SHA256 = '8edaf662e24a910b232c9fc2f1a2a8aeea5bd32e74d0748c54a68f4b81717680'
+TYPEFACES_SHA256 = '2325f6ee28898f3c04b76ea6e27e5e0109eec20c7338d58808cba84212ed075c'
 
 UI_DEPS = [
     Dependency(
         'buildtools/mac/nodejs.tgz',
-        'https://storage.googleapis.com/chromium-nodejs/20.11.0/5b5681e12a21cda986410f69e03e6220a21dd4d2',
-        'cecb99fbb369a9090dddc27e228b66335cd72555b44fa8839ef78e56c51682c5',
+        'https://storage.googleapis.com/perfetto/node-22.23.1-mac.tgz',
+        '159be6a4001b7dd51ce3bb31cee84da2bdbe9d6825deab7ea487e803f4ae45d9',
         'darwin', 'arm64'),
     Dependency(
         'buildtools/mac/nodejs.tgz',
-        'https://storage.googleapis.com/chromium-nodejs/20.11.0/e3c0fd53caae857309815f3f8de7c2dce49d7bca',
-        '20affacca2480c368b75a1d91ec1a2720604b325207ef0cf39cfef3c235dad19',
+        'https://storage.googleapis.com/perfetto/node-22.23.1-mac-x64.tgz',
+        'cb1793557bf072a898023cc6bc25f6e45deba651ccde65d7927f8e468a69bf06',
         'darwin', 'x64'),
     Dependency(
         'buildtools/linux64/nodejs.tgz',
-        'https://storage.googleapis.com/chromium-nodejs/20.11.0/f9a337cfa0e2b92d3e5c671c26b454bd8e99769e',
-        '0ba9cc91698c1f833a1fdc1fe0cb392d825ad484c71b0d84388ac80bfd3d6079',
+        'https://storage.googleapis.com/perfetto/node-22.23.1-linux.tgz',
+        '3f5bbb3b56e2a9d069eadba8a22c427577f135ccdc04af69db216bcf25f115e6',
         'linux', 'x64'),
     Dependency(
         'buildtools/mac/emsdk.tgz',
-        'https://storage.googleapis.com/perfetto/emscripten-4.0.8-mac.tgz',
-        '2682c43580ae2265b4c7f3c7963629f7f501eb24a8ffa01be0059f9f5b3b8cd0',
+        'https://storage.googleapis.com/perfetto/emscripten-5.0.3-mac.tgz',
+        '1e7e137902c819ec10b3a1b8af618ebcdcf28b5de958e88ed04dff7d942d5989',
         'darwin', 'arm64'),
     Dependency(
         'buildtools/mac/emsdk.tgz',
-        'https://storage.googleapis.com/perfetto/emscripten-4.0.8-mac-x64.tgz',
-        'e1b2e6d4797338ed884f9d8a8419f93fc42cfcdea5e8a8b29fe13c6fd3fe7f7a',
+        'https://storage.googleapis.com/perfetto/emscripten-5.0.3-mac-x64.tgz',
+        '67f4e3792c1787f9b9f546a2c32b3f9ec2650b89d89220086c9bdf71b930679f',
         'darwin', 'x64'),
     Dependency(
         'buildtools/linux64/emsdk.tgz',
-        'https://storage.googleapis.com/perfetto/emscripten-4.0.8-linux.tgz',
-        '2fd3e39b5e233bad39799c31029b6d6d5295135cb00c1bb2fd9a4b2c4b7c264b',
+        'https://storage.googleapis.com/perfetto/emscripten-5.0.3-linux.tgz',
+        '0096c64fc528b35c14a370459f35e09dab1773af8aa63d4540fea60441623dc1',
         'linux', 'x64'),
     Dependency(
         'buildtools/catapult_trace_viewer.tgz',
@@ -475,23 +470,23 @@ UI_DEPS = [
         TYPEFACES_SHA256, TYPEFACES_SHA256, 'all', 'all'),
     Dependency(
         'third_party/pnpm/pnpm',
-        'https://storage.googleapis.com/perfetto/pnpm-linux-arm64-8.6.3',
-        'ac76e9ab6a770479f93c1a2bf978d72636dbcb02608554378cf30075a78a22ac',
+        'https://storage.googleapis.com/perfetto/pnpm-linux-arm64-10.34.5',
+        '22391362c31edf522fd698d0b43d38fe9228e28d5b5e32124ffd0038fb60f9f0',
         'linux', 'arm64'),
     Dependency(
         'third_party/pnpm/pnpm',
-        'https://storage.googleapis.com/perfetto/pnpm-linux-x64-8.6.3',
-        '5a58ccd78d44faac138d901976a7a8917c0f2a2f83743cfdd895fcd0bb6aa135',
+        'https://storage.googleapis.com/perfetto/pnpm-linux-x64-10.34.5',
+        '69a535476f407fb0f64427913c2b592ca2ed6bf93f92e2cb82a32349e31f36eb',
         'linux', 'x64'),
     Dependency(
         'third_party/pnpm/pnpm',
-        'https://storage.googleapis.com/perfetto/pnpm-macos-arm64-8.6.3',
-        'f527713d3183e30cfbfd7fd6403ceed730831c53649e50c979961eab3b2cf866',
+        'https://storage.googleapis.com/perfetto/pnpm-macos-arm64-10.34.5',
+        '888389e8dd5ed45279043c1d3383c0942a8248b3d29ce614b302f468191f7659',
         'darwin', 'arm64'),
     Dependency(
         'third_party/pnpm/pnpm',
-        'https://storage.googleapis.com/perfetto/pnpm-macos-x64-8.6.3',
-        '6b425f7f0342341e9ee9427a9a2be2c89936c4a04efe6125f7af667eb02b10c1',
+        'https://storage.googleapis.com/perfetto/pnpm-macos-x64-10.34.5',
+        '4deaaaf1c0246fc4230f6450959f932dbc2abfd2686f8515dabf97b0717cb9b1',
         'darwin', 'x64'),
 ]
 
@@ -507,71 +502,128 @@ BIGTRACE_DEPS = [
                '6c3e8482f7b4e3b307bb42afbb85fd8771da86b8', 'all', 'all', True)
 ]
 
-# Syntaqlite CLI prebuilt binaries. Used by tools/gen_syntaqlite_parser to
-# regenerate src/trace_processor/perfetto_sql/syntaqlite/syntaqlite_perfetto.{c,h}
-# from the canonical perfetto.y + perfetto.synq grammar files. Only needed by
-# contributors editing the grammar; normal builds consume the committed
-# generated output. Gated behind the `--syntaqlite` flag.
+# Syntaqlite CLI prebuilt binaries. Used by tools/format-sql-sources to format
+# `.sql` files (via `syntaqlite fmt`) and by tools/gen_syntaqlite_parser to
+# regenerate src/perfetto_sql/syntaqlite/syntaqlite_perfetto.{c,h}
+# from the canonical perfetto.y + perfetto.synq grammar files.
 SYNTAQLITE_DEPS = [
     Dependency(
         'buildtools/syntaqlite.tgz',
-        'https://github.com/LalitMaganti/syntaqlite/releases/download/v0.4.1/syntaqlite-linux-x64.tar.gz',
-        '4f36e118aecae98bef6e79540ec16469c6ff1967abdb0c0994063122e4baf321',
+        'https://github.com/LalitMaganti/syntaqlite/releases/download/v0.13.3/syntaqlite-linux-x64.tar.gz',
+        'fa21e11003a1fe662f36c2855f8c5d9071e4d7a3b367ae8fe4002e1073fb229b',
         'linux', 'x64'),
     Dependency(
         'buildtools/syntaqlite.tgz',
-        'https://github.com/LalitMaganti/syntaqlite/releases/download/v0.4.1/syntaqlite-linux-arm64.tar.gz',
-        '4baa8e05b09400009ec1b7cdcc60b41499b4893573292b04f9c140b89e7d4e50',
+        'https://github.com/LalitMaganti/syntaqlite/releases/download/v0.13.3/syntaqlite-linux-arm64.tar.gz',
+        'dada8d75ef49101f0319fd5276dada17a42e8d0440c0012d3b243afd19ff6256',
         'linux', 'arm64'),
     Dependency(
         'buildtools/syntaqlite.tgz',
-        'https://github.com/LalitMaganti/syntaqlite/releases/download/v0.4.1/syntaqlite-macos-x64.tar.gz',
-        'b124c8ca7e9c52f6be15d105349da1fb02a167c2bb01e668de7abc57b32bd855',
+        'https://github.com/LalitMaganti/syntaqlite/releases/download/v0.13.3/syntaqlite-macos-x64.tar.gz',
+        '0e3d23ae39d3b1eaadfc6537cf9945775e8a8922a6d7b919f4b4870a61c513c7',
         'darwin', 'x64'),
     Dependency(
         'buildtools/syntaqlite.tgz',
-        'https://github.com/LalitMaganti/syntaqlite/releases/download/v0.4.1/syntaqlite-macos-arm64.tar.gz',
-        '1475e3ed36f37abb9bac88b55539f1f98f5d1580da296e4ae4c78ee70a143d25',
+        'https://github.com/LalitMaganti/syntaqlite/releases/download/v0.13.3/syntaqlite-macos-arm64.tar.gz',
+        'f20863902a777c90bdf914dfcd2f40b44ec77a79488ec00d367a5e42fd8a713f',
         'darwin', 'arm64'),
     Dependency(
         'buildtools/syntaqlite.zip',
-        'https://github.com/LalitMaganti/syntaqlite/releases/download/v0.4.1/syntaqlite-windows-x64.zip',
-        '8e05278db301764a9dcb1876ffece0ab5a98eab8eb0457123d7b727d926a05ff',
+        'https://github.com/LalitMaganti/syntaqlite/releases/download/v0.13.3/syntaqlite-windows-x64.zip',
+        'e441f036012718812125c4014e865d0dcc8a3daac6a26b3542640cac47951e23',
         'windows', 'x64'),
     Dependency(
         'buildtools/syntaqlite.zip',
-        'https://github.com/LalitMaganti/syntaqlite/releases/download/v0.4.1/syntaqlite-windows-arm64.zip',
-        'de0d931f1fc39c89ab5f92e25f631ed3665394b92e43c1b128364c2d72afea4c',
+        'https://github.com/LalitMaganti/syntaqlite/releases/download/v0.13.3/syntaqlite-windows-arm64.zip',
+        '70bd450e9980fe4fe46aa44efe840e016b3db41239d1c793aed797b1d561f372',
         'windows', 'arm64'),
 ]
 
 # Dependencies to build Rust SDK.
+# Update the rustup-init.sh sha256 below when changing this.
+RUSTUP_VERSION = '1.29.2'
 BUILD_DEPS_RUST = [
     Dependency(
-        'buildtools/rustup/rustup-init.sh', 'https://sh.rustup.rs',
-        '6c30b75a75b28a96fd913a037c8581b580080b6ee9b8169a3c0feb1af7fe8caf',
+        'buildtools/rustup/rustup-init.sh',
+        f'https://raw.githubusercontent.com/rust-lang/rustup/{RUSTUP_VERSION}/rustup-init.sh',
+        '9502b514362a21096210d498f143b8cdacda365d3dfcf45e8f5541e089ccafc0',
         'all', 'all'),
 ]
 
-# Sysroots required to cross-compile Linux targets (linux-arm{,64}).
+# Maven jars used when building / testing the perfetto Java SDK on host.
+# Opt-in via --java-sdk; the standard build does not download or link
+# against any of these.
+JAVA_SDK_DEPS = [
+    Dependency(
+        'buildtools/java_sdk/junit-4.13.2.jar',
+        'https://repo1.maven.org/maven2/junit/junit/4.13.2/junit-4.13.2.jar',
+        '8e495b634469d64fb8acfa3495a065cbacc8a0fff55ce1e31007be4c16dc57d3',
+        'all', 'all'),
+    Dependency(
+        'buildtools/java_sdk/hamcrest-2.2.jar',
+        'https://repo1.maven.org/maven2/org/hamcrest/hamcrest/2.2/hamcrest-2.2.jar',
+        '5e62846a89f05cd78cd9c1a553f340d002458380c320455dd1f8fc5497a8a1c1',
+        'all', 'all'),
+    Dependency(
+        'buildtools/java_sdk/truth-1.4.4.jar',
+        'https://repo1.maven.org/maven2/com/google/truth/truth/1.4.4/truth-1.4.4.jar',
+        '52c86cddadc31bc8457c1e15689fc6b75e2e97ce2a83d8b54b795d556d489f8c',
+        'all', 'all'),
+    Dependency(
+        'buildtools/java_sdk/guava-33.4.0-jre.jar',
+        'https://repo1.maven.org/maven2/com/google/guava/guava/33.4.0-jre/guava-33.4.0-jre.jar',
+        'b918c98a7e44dbe94ebd9fe3e40cddaadb5a93e6a78eb6008b42df237241e538',
+        'all', 'all'),
+    Dependency(
+        'buildtools/java_sdk/protobuf-java-4.31.1.jar',
+        'https://repo1.maven.org/maven2/com/google/protobuf/protobuf-java/4.31.1/protobuf-java-4.31.1.jar',
+        'd60dfe7c68a0d38a248cca96924f289dc7e1966a887ee7cae397701af08575ae',
+        'all', 'all'),
+    Dependency(
+        'buildtools/java_sdk/error_prone_annotations-2.36.0.jar',
+        'https://repo1.maven.org/maven2/com/google/errorprone/error_prone_annotations/2.36.0/error_prone_annotations-2.36.0.jar',
+        '77440e270b0bc9a249903c5a076c36a722c4886ca4f42675f2903a1c53ed61a5',
+        'all', 'all'),
+]
+
+# Debian sysroots for Linux targets. All architectures use the same Debian
+# release so that the glibc baseline of Linux binaries is consistent and does
+# not depend on the host OS of the machine building them.
 # These are taken from Chromium's build/linux/sysroot_scripts/sysroots.json.
-BUILD_DEPS_LINUX_CROSS_SYSROOTS = [
-    Dependency(
-        'buildtools/debian_sid_arm-sysroot.tgz',
-        'https://commondatastorage.googleapis.com/chrome-linux-sysroot/toolchain/11d6f690ca49e8ba01a1d8c5346cedad2cf308fd/debian_sid_arm_sysroot.tar.xz',
-        'ff192fe073d140d836c9ca1e68f7200d558bb9aa6c5c8f4f76f794f82890f99a',
-        'linux', 'all'),
-    Dependency(
-        'buildtools/debian_sid_arm64-sysroot.tgz',
-        'https://commondatastorage.googleapis.com/chrome-linux-sysroot/toolchain/2befe8ce3e88be6080e4fb7e6d412278ea6a7625/debian_sid_arm64_sysroot.tar.xz',
-        'e4389eab2fe363f3fbdfa4d3ce9d94457d78fd2c0e62171a7534867623eadc90',
-        'linux', 'all'),
+# When updating, keep all architectures on the same Debian release.
+_SYSROOT_URL = 'https://commondatastorage.googleapis.com/chrome-linux-sysroot/'
+
+
+def _LinuxSysroot(name, sha256):
+  return Dependency('buildtools/debian_%s-sysroot.tgz' % name,
+                    _SYSROOT_URL + sha256, sha256, 'linux', 'all')
+
+
+BUILD_DEPS_LINUX_SYSROOTS_X64 = [
+    _LinuxSysroot(
+        'bullseye_amd64',
+        'f851add76bdae472fb6c94b4f920bc4a132d85ac607951391297f636af7e934e'),
+]
+BUILD_DEPS_LINUX_CROSS_SYSROOTS_ARM = [
+    _LinuxSysroot(
+        'bullseye_armhf',
+        'd78a9e2739dd4cce413dc8629ad0be840591c6456f9a4c6ed4b29ecf2a4257f3'),
+    _LinuxSysroot(
+        'bullseye_arm64',
+        '278c36fe3a785d7f89fbe3f46956899a3bd49fe665f68dc667d6f626a951fcd6'),
+]
+BUILD_DEPS_LINUX_CROSS_SYSROOTS_S390X = [
+    _LinuxSysroot(
+        'bullseye_s390x',
+        '544702b33e8d7361272cdb2982c82af3e8227694a3d136d370f27487e6f754f8'),
 ]
 
 ALL_DEPS = (
     BUILD_DEPS_HOST + BUILD_DEPS_BAZEL + BUILD_DEPS_ANDROID +
-    BUILD_DEPS_LINUX_CROSS_SYSROOTS + TEST_DEPS_ANDROID +
-    EMULATOR_DEPS_ANDROID + UI_DEPS + BUILD_DEPS_RUST + SYNTAQLITE_DEPS)
+    BUILD_DEPS_LINUX_CROSS_SYSROOTS_ARM +
+    BUILD_DEPS_LINUX_CROSS_SYSROOTS_S390X + BUILD_DEPS_LINUX_SYSROOTS_X64 +
+    TEST_DEPS_ANDROID + EMULATOR_DEPS_ANDROID + UI_DEPS + BUILD_DEPS_RUST +
+    SYNTAQLITE_DEPS)
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UI_DIR = os.path.join(ROOT_DIR, 'ui')
@@ -633,7 +685,9 @@ def MkdirRecursive(path):
   for part in path.split('/'):
     cwd = os.path.join(cwd, part)
     if not os.path.exists(cwd):
-      os.makedirs(cwd)
+      # exist_ok: git deps are checked out concurrently and may race to create
+      # the same parent directory.
+      os.makedirs(cwd, exist_ok=True)
     else:
       assert (os.path.isdir(cwd))
 
@@ -654,7 +708,8 @@ def ExtractZipfilePreservePermissions(zf, info, path):
     os.symlink(dst, target_path)
     return
   zf.extract(info.filename, path=path)
-  min_acls = 0o755 if info.filename.endswith('/') else 0o644
+  min_acls = 0o755 if (info.filename.endswith('/') or (mode & 0o100) or
+                       info.filename.endswith('.exe')) else 0o644
   os.chmod(target_path, mode | min_acls)
 
 
@@ -722,15 +777,30 @@ def CheckoutGitRepo(path, git_url, revision, check_only):
   return True
 
 
-def InstallNodeModules(force_clean=False):
+def PrintInstallFailureHint(what, public_flag, public_url):
+  lines = [f'{what} installation failed.']
+  if shutil.which('gpkg'):
+    # Give actionable instructions to Googlers on how to go/corp-airlock.
+    lines += [
+        'This is likely due to go/corp-airlock.',
+        'Run `gcert && gpkg setup` and try again, or',
+    ]
+  else:
+    lines += ['If your environment uses a custom package registry,']
+  lines += [f're-run with {public_flag} to use {public_url}']
+  width = max(len(l) for l in lines)
+  border = '+' + '-' * (width + 2) + '+'
+  body = '\n'.join(f'| {l.ljust(width)} |' for l in lines)
+  print(f'\033[33m{border}\n{body}\n{border}\033[0m', file=sys.stderr)
+
+
+def InstallNodeModules(force_clean=False, public_npm=False):
   if force_clean:
     node_modules = os.path.join(UI_DIR, 'node_modules')
     logging.info('Clearing %s', node_modules)
     subprocess.check_call(['git', 'clean', '-qxffd', node_modules],
                           cwd=ROOT_DIR)
-  logging.info(
-      "Running `pnpm install --shamefully-hoist --frozen-lockfile` in {0}"
-      .format(UI_DIR))
+  logging.info("Running `pnpm install --frozen-lockfile` in {0}".format(UI_DIR))
 
   # Some node modules have postinstall scripts (already bad) but worse
   # sometimes they are in the form: "postinstall: 'node ./scripts/foo'"
@@ -739,12 +809,14 @@ def InstallNodeModules(force_clean=False):
   env = os.environ.copy()
   env['PATH'] = TOOLS_DIR + ':' + env['PATH']
 
-  subprocess.check_call([
-      os.path.join(TOOLS_DIR, 'pnpm'), 'install', '--shamefully-hoist',
-      '--frozen-lockfile'
-  ],
-                        cwd=UI_DIR,
-                        env=env)
+  cmd = [os.path.join(TOOLS_DIR, 'pnpm'), 'install', '--frozen-lockfile']
+  if public_npm:
+    cmd += ['--registry', 'https://registry.npmjs.org/']
+  if subprocess.call(cmd, cwd=UI_DIR, env=env) != 0:
+    if not public_npm:
+      PrintInstallFailureHint('pnpm', '--public-npm',
+                              'https://registry.npmjs.org/')
+    sys.exit(1)
   # pbjs has the bad habit of installing extra packages on its first
   # run. Run it here, so we avoid fetches while building.
   pbjs = ['node_modules/.bin/pbjs', '/dev/null', '-o', '/dev/null']
@@ -783,6 +855,7 @@ def InstallRustToolchain(force_clean=False):
   env = os.environ.copy()
   env['RUSTUP_HOME'] = RUSTUP_HOME
   env['CARGO_HOME'] = CARGO_HOME
+  env['RUSTUP_VERSION'] = RUSTUP_VERSION
   logging.info(f'Installing rust toolchain using `{" ".join(cmd)}`')
   subprocess.check_call(cmd, cwd=ROOT_DIR, env=env)
 
@@ -800,10 +873,11 @@ def CheckRustToolchain():
   env = os.environ.copy()
   env['RUSTUP_HOME'] = RUSTUP_HOME
   env['CARGO_HOME'] = CARGO_HOME
-  result = subprocess.run([RUSTUP_FILE, "check"],
+  result = subprocess.run([RUSTUP_FILE, "check", "--no-self-update"],
                           capture_output=True,
                           text=True,
-                          check=False)
+                          check=False,
+                          env=env)
   if result.returncode == 0:
     if "update available" not in result.stdout.lower(
     ) and "update available" not in result.stderr.lower():
@@ -853,16 +927,9 @@ def InstallPythonVenv(public_pypi=False):
   cmd += ['-r', PYTHON_REQUIREMENTS]
   logging.info(f'Updating python packages {" ".join(cmd)}')
   if subprocess.call(cmd) != 0:
-    if shutil.which("gpkg"):
-      # Give actionable instructions to Googlers on how to go/corp-airlock.
-      print(
-          '''\033[33m
-+---------------------------------------------------------+
-| venv installation failed, likely due to go/corp-airlock |
-| Run `gcert && gpkg setup` and try again                 |
-+---------------------------------------------------------+
-\033[0m''',
-          file=sys.stderr)
+    if not public_pypi:
+      PrintInstallFailureHint('venv', '--public-pypi',
+                              'https://pypi.org/simple/')
     sys.exit(1)
 
   with open(PYTHON_STATUS_FILE, 'w') as f:
@@ -915,6 +982,14 @@ def Main():
       action='store_true',
       help='Debian sysroots for target_os="linux" target_cpu="arm|arm64"')
   parser.add_argument(
+      '--linux-s390x',
+      action='store_true',
+      help='Debian sysroots for target_os="linux" target_cpu="s390x"')
+  parser.add_argument(
+      '--linux-x64',
+      action='store_true',
+      help='Debian sysroot for target_os="linux" target_cpu="x64"')
+  parser.add_argument(
       '--ui',
       action='store_true',
       help='Node and NPM packages to Build the Web-based UI via ./ui/build')
@@ -924,6 +999,11 @@ def Main():
       '--public-pypi',
       action='store_true',
       help='Force pip to use the public PyPI index (https://pypi.org/simple/)')
+  parser.add_argument(
+      '--public-npm',
+      action='store_true',
+      help='Force pnpm to use the public npm registry (https://registry.npmjs.org/)'
+  )
   parser.add_argument('--check-only')
   parser.add_argument('--filter', action='append')
   parser.add_argument('--verify', help='Check all URLs', action='store_true')
@@ -946,9 +1026,9 @@ def Main():
   parser.add_argument(
       '--rust', action='store_true', help='Rust toolchain to build Rust SDK')
   parser.add_argument(
-      '--syntaqlite',
+      '--java-sdk',
       action='store_true',
-      help='Prebuilt syntaqlite CLI for regenerating the PerfettoSQL parser')
+      help='Maven jars used to build/test the perfetto Java SDK on host')
   args = parser.parse_args()
   if args.verify:
     CheckHashes()
@@ -974,7 +1054,11 @@ def Main():
   if args.android:
     deps += BUILD_DEPS_ANDROID + TEST_DEPS_ANDROID + EMULATOR_DEPS_ANDROID
   if args.linux_arm:
-    deps += BUILD_DEPS_LINUX_CROSS_SYSROOTS
+    deps += BUILD_DEPS_LINUX_CROSS_SYSROOTS_ARM
+  if args.linux_s390x:
+    deps += BUILD_DEPS_LINUX_CROSS_SYSROOTS_S390X
+  if args.linux_x64:
+    deps += BUILD_DEPS_LINUX_SYSROOTS_X64
   if args.ui:
     deps += UI_DEPS
   # TODO(b/360084012) Change the arg name to bigtrace
@@ -982,8 +1066,9 @@ def Main():
     deps += BIGTRACE_DEPS
   if args.rust:
     deps += BUILD_DEPS_RUST
-  if args.syntaqlite:
-    deps += SYNTAQLITE_DEPS
+  if args.java_sdk:
+    deps += JAVA_SDK_DEPS
+  deps += SYNTAQLITE_DEPS
   deps_updated = False
   nodejs_updated = False
   rustup_updated = False
@@ -991,19 +1076,40 @@ def Main():
   for old_dir in CLEANUP_OLD_DIRS:
     RmtreeIfExists(os.path.join(ROOT_DIR, old_dir))
 
-  for dep in deps:
+  def MatchesFilters(dep):
     target_arch = args.build_arch
     matches_os = dep.target_os == 'all' or target_os == dep.target_os
     matches_arch = dep.target_arch == 'all' or target_arch == dep.target_arch
     if not matches_os or not matches_arch:
-      continue
+      return False
     if args.filter and not any(f in dep.target_folder for f in args.filter):
+      return False
+    return True
+
+  deps = [dep for dep in deps if MatchesFilters(dep)]
+
+  # Git deps are independent of each other and their checkout time is dominated
+  # by network latency, so check them out concurrently while the archive deps
+  # below are processed.
+  def CheckoutGitDep(dep):
+    return CheckoutGitRepo(
+        os.path.join(ROOT_DIR, dep.target_folder), dep.source_url, dep.checksum,
+        args.check_only)
+
+  # ThreadPoolExecutor, unlike multiprocessing.pool, re-raises a SystemExit from
+  # a worker (e.g. the safety check in RmtreeIfExists()) from result() instead
+  # of hanging.
+  git_pool = concurrent.futures.ThreadPoolExecutor(max_workers=8)
+  git_tasks = [
+      git_pool.submit(CheckoutGitDep, d)
+      for d in deps
+      if d.source_url.endswith('.git')
+  ]
+
+  for dep in deps:
+    if dep.source_url.endswith('.git'):
       continue
     local_path = os.path.join(ROOT_DIR, dep.target_folder)
-    if dep.source_url.endswith('.git'):
-      deps_updated |= CheckoutGitRepo(local_path, dep.source_url, dep.checksum,
-                                      args.check_only)
-      continue
     is_compressed = any(
         [local_path.endswith(ext) for ext in ['.zip', '.tgz', '.tbz2']])
     compressed_target_dir = os.path.splitext(
@@ -1077,12 +1183,17 @@ def Main():
         stamp_file.write(dep.checksum)
       os.remove(local_path)
 
+  # result() re-raises a failed checkout. Build the full list before any() so
+  # every task's result (and failure) is collected.
+  deps_updated |= any([task.result() for task in git_tasks])
+  git_pool.shutdown()
+
   if args.ui:
     # Needs to happen after nodejs is installed above.
     if args.check_only:
       deps_updated |= not CheckNodeModules()
     else:
-      InstallNodeModules(force_clean=nodejs_updated)
+      InstallNodeModules(force_clean=nodejs_updated, public_npm=args.public_npm)
 
   if not args.no_dev_tools:
     # Check the python venv

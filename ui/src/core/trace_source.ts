@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {SerializedAppState} from './state_serialization_schema';
-import {TraceStream} from '../public/stream';
+import type {SerializedAppState} from './state_serialization_schema';
+import type {TraceStream} from '../public/stream';
 
 interface CommonTraceProps {
   serializedAppState?: SerializedAppState;
@@ -45,8 +45,11 @@ export interface TraceUrlSource {
 }
 
 export interface TraceStreamSource {
-  type: 'STREAM';
-  stream: TraceStream;
+  readonly type: 'STREAM';
+  readonly stream: TraceStream;
+  readonly title?: string;
+  readonly pluginArgs?: {[pluginId: string]: {[key: string]: unknown}};
+  readonly getTraceFile?: () => Promise<Blob>;
 }
 
 export interface TraceHttpRpcSource {
@@ -68,8 +71,17 @@ export interface TraceArrayBufferSource {
   // with all other state fields).
   readonly uuid?: string;
 
-  // if |localOnly| is true then the trace should not be shared or downloaded.
-  readonly localOnly?: boolean;
+  // Whether the UI may share the trace externally (e.g. upload it to GCS
+  // as a permalink) and/or download it to disk. Both default to true when
+  // unset. The postMessage handler sets them explicitly to false unless the
+  // sender opts in (see post_message_handler.ts). These replace the legacy
+  // |localOnly| field.
+  readonly shareable?: boolean;
+  readonly downloadable?: boolean;
+
+  // Whether the trace may be stored in the cache storage, so that reloading
+  // the page (?local_cache_key=...) reopens it. Defaults to true when unset.
+  readonly cacheable?: boolean;
 
   // Allows to pass extra arguments to plugins. This can be read by plugins
   // onTraceLoad() and can be used to trigger plugin-specific-behaviours (e.g.

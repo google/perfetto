@@ -13,10 +13,10 @@
 // limitations under the License.
 
 import m from 'mithril';
-import {ColumnInfo} from '../column_info';
+import type {ColumnInfo} from '../column_info';
 import {Switch} from '../../../../widgets/switch';
 import {OutlinedField, FormListItem, AddItemPlaceholder} from '../widgets';
-import {NewColumn} from './add_columns_types';
+import type {NewColumn} from './add_columns_types';
 
 /**
  * Attrs for the SwitchComponent.
@@ -54,14 +54,14 @@ export class SwitchComponent implements m.ClassComponent<SwitchComponentAttrs> {
 
     const setCaseWhen = (index: number, newWhen: string) => {
       if (!column.cases) return;
-      column.cases[index].when = newWhen;
+      column.cases[index]!.when = newWhen;
       this.updateExpression(column);
       onchange();
     };
 
     const setCaseThen = (index: number, newThen: string) => {
       if (!column.cases) return;
-      column.cases[index].then = newThen;
+      column.cases[index]!.then = newThen;
       this.updateExpression(column);
       onchange();
     };
@@ -83,7 +83,7 @@ export class SwitchComponent implements m.ClassComponent<SwitchComponentAttrs> {
     };
 
     if (column.switchOn === undefined || column.switchOn === '') {
-      const columnNames = columns.map((c) => c.column.name);
+      const columnNames = columns.map((c) => c.name);
       return m(
         OutlinedField,
         {
@@ -100,12 +100,10 @@ export class SwitchComponent implements m.ClassComponent<SwitchComponentAttrs> {
       );
     }
 
-    const columnNames = columns.map((c) => c.column.name);
+    const columnNames = columns.map((c) => c.name);
 
-    const selectedColumn = columns.find(
-      (c) => c.column.name === column.switchOn,
-    );
-    const isStringColumn = selectedColumn?.column.type?.kind === 'string';
+    const selectedColumn = columns.find((c) => c.name === column.switchOn);
+    const isStringColumn = selectedColumn?.type?.kind === 'string';
 
     return m('.pf-inline-edit-list', [
       m(
@@ -217,14 +215,14 @@ export class IfComponent implements m.ClassComponent<IfComponentAttrs> {
 
     const setIfCondition = (index: number, newIf: string) => {
       if (!column.clauses) return;
-      column.clauses[index].if = newIf;
+      column.clauses[index]!.if = newIf;
       this.updateExpression(column);
       onchange();
     };
 
     const setThenValue = (index: number, newThen: string) => {
       if (!column.clauses) return;
-      column.clauses[index].then = newThen;
+      column.clauses[index]!.then = newThen;
       this.updateExpression(column);
       onchange();
     };

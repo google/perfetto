@@ -156,6 +156,24 @@ class TrackCompressor {
     return Scoped(CreateTrackFactory(bp, dims, name, args), ts, dur);
   }
 
+  // Legacy: only for Chrome JSON overlapping complete ('X') events. Like
+  // |InternScoped|, but a slice contained within an already-open slice nests on
+  // the same track; only partially-overlapping slices spill. Assumes
+  // non-decreasing |ts|.
+  //
+  // WARNING: do not use without discussing with a trace processor maintainer.
+  template <typename BlueprintT>
+  TrackId InternLegacyOverlappingScoped(
+      BlueprintT bp,
+      const internal::uncompressed_dimensions_t<BlueprintT>& dims,
+      int64_t ts,
+      int64_t dur,
+      const typename BlueprintT::name_t& name = tracks::BlueprintName(),
+      TrackTracker::SetArgsCallback args = {}) {
+    return LegacyOverlappingScoped(CreateTrackFactory(bp, dims, name, args), ts,
+                                   dur);
+  }
+
   // Wrapper function for `InternTrack` for legacy "async" style tracks which
   // is supported by the Chrome JSON format and other derivative formats
   // (e.g. Fuchsia).
@@ -200,7 +218,7 @@ class TrackCompressor {
                 {
                     blueprint.event_type,
                     blueprint.type,
-                    blueprint.hasher,
+                    blueprint.hash_seed,
                     blueprints,
                 },
                 fn,
@@ -215,7 +233,7 @@ class TrackCompressor {
                 {
                     blueprint.event_type,
                     blueprint.type,
-                    blueprint.hasher,
+                    blueprint.hash_seed,
                     blueprints,
                 },
                 blueprint.name_blueprint,
@@ -242,24 +260,34 @@ class TrackCompressor {
       const typename BlueprintT::name_t& name = tracks::BlueprintName(),
       TrackTracker::SetArgsCallback args = {},
       std::function<void(TrackId)> on_new_track = {}) {
-    return TrackFactory{
-        tracks::HashFromBlueprintAndDimensions(bp, dims),
-        TypeToNestingBehaviour(bp.type),
-        [this, dims, bp, name, args = std::move(args),
-         on_new_track = std::move(on_new_track)](const TrackSet& state,
-                                                 uint32_t idx) {
-          auto final_dims = std::tuple_cat(dims, std::make_tuple(idx));
-          TrackId track_id =
-              context_->track_tracker->CreateTrack(bp, final_dims, name, args);
-          if (on_new_track) {
-            on_new_track(track_id);
-          }
-          auto rr =
-              context_->storage->mutable_track_table()->FindById(track_id);
-          rr->set_track_group_id(state.set_id);
-          return track_id;
+    return MakeTrackFactory(
+        bp, tracks::HashFromBlueprintAndDimensions(bp, dims),
+        [this, dims, bp, name, args = std::move(args)](uint32_t idx) {
+          return context_->track_tracker->CreateTrack(
+              bp, std::tuple_cat(dims, std::make_tuple(idx)), name, args);
         },
-    };
+        std::move(on_new_track));
+  }
+
+  template <typename BlueprintT>
+  TrackFactory CreateTrackFactoryWithDimensions(
+      const BlueprintT& bp,
+      const internal::uncompressed_dimensions_t<BlueprintT>& dims,
+      TrackTracker::AdditionalDimensions additional,
+      const typename BlueprintT::name_t& name = tracks::BlueprintName(),
+      TrackTracker::SetArgsCallback args = {},
+      std::function<void(TrackId)> on_new_track = {}) {
+    uint64_t hash = TrackTracker::HashWithAdditionalDimensions(
+        tracks::HashFromBlueprintAndDimensions(bp, dims), &additional);
+    return MakeTrackFactory(
+        bp, hash,
+        [this, dims, bp, name, args = std::move(args),
+         additional = std::move(additional)](uint32_t idx) {
+          return context_->track_tracker->CreateTrack(
+              bp, std::tuple_cat(dims, std::make_tuple(idx)), name, args,
+              tracks::BlueprintUnit(), &additional);
+        },
+        std::move(on_new_track));
   }
 
   // Starts a new slice which has the given cookie.
@@ -308,6 +336,20 @@ class TrackCompressor {
     return *track_id_ptr;
   }
 
+  // Advanced variant of |InternLegacyOverlappingScoped| for hot paths with a
+  // cached |hash|.
+  PERFETTO_ALWAYS_INLINE TrackId
+  LegacyOverlappingScoped(const TrackFactory& factory,
+                          int64_t ts,
+                          int64_t dur) {
+    TrackSet& set = GetOrCreateTrackSet(factory.hash);
+    auto [track_id_ptr, idx] = LegacyOverlappingScopedInternal(set, ts, dur);
+    if (*track_id_ptr == kInvalidTrackId) {
+      *track_id_ptr = factory.factory(set, idx);
+    }
+    return *track_id_ptr;
+  }
+
   // Returns the track with index 0 for the given factory, creating it if it
   // doesn't exist.
   //
@@ -328,7 +370,7 @@ class TrackCompressor {
   friend class TrackCompressorUnittest;
 
   struct TrackState {
-    enum class SliceType { kCookie, kTimestamp };
+    enum class SliceType { kCookie, kTimestamp, kNestableTimestamp };
     SliceType slice_type;
 
     union {
@@ -342,6 +384,10 @@ class TrackCompressor {
     // Only used for |slice_type| == |SliceType::kCookie|.
     uint32_t nest_count;
 
+    // Open slices' end timestamps (outermost..innermost). Only used for
+    // |SliceType::kNestableTimestamp|.
+    std::vector<int64_t> open_ends;
+
     // The track id for this state. This is cached because it is expensive to
     // compute.
     TrackId track_id = kInvalidTrackId;
@@ -352,6 +398,26 @@ class TrackCompressor {
     std::vector<TrackState> tracks;
   };
 
+  template <typename BlueprintT, typename CreateTrack>
+  TrackFactory MakeTrackFactory(const BlueprintT& bp,
+                                uint64_t hash,
+                                CreateTrack create_track,
+                                std::function<void(TrackId)> on_new_track) {
+    return TrackFactory{
+        hash, TypeToNestingBehaviour(bp.type),
+        [this, create_track = std::move(create_track),
+         on_new_track = std::move(on_new_track)](const TrackSet& state,
+                                                 uint32_t idx) {
+          TrackId track_id = create_track(idx);
+          if (on_new_track) {
+            on_new_track(track_id);
+          }
+          auto rr = (*context_->storage->mutable_track_table())[track_id];
+          rr.set_track_group_id(state.set_id);
+          return track_id;
+        }};
+  }
+
   std::pair<TrackId*, uint32_t> BeginInternal(TrackSet&,
                                               NestingBehaviour,
                                               int64_t cookie);
@@ -361,6 +427,10 @@ class TrackCompressor {
   std::pair<TrackId*, uint32_t> ScopedInternal(TrackSet&,
                                                int64_t ts,
                                                int64_t dur);
+
+  std::pair<TrackId*, uint32_t> LegacyOverlappingScopedInternal(TrackSet&,
+                                                                int64_t ts,
+                                                                int64_t dur);
 
   static constexpr NestingBehaviour TypeToNestingBehaviour(
       std::string_view type) {

@@ -19,16 +19,16 @@ import {CodeSnippet} from '../../../../widgets/code_snippet';
 import {traceSummarySpecToText} from '../../../../base/proto_utils_wasm';
 import {Spinner} from '../../../../widgets/spinner';
 import {DataGrid} from '../../../../components/widgets/datagrid/datagrid';
-import {SchemaRegistry} from '../../../../components/widgets/datagrid/datagrid_schema';
-import {Row} from '../../../../trace_processor/query_result';
+import type {ColumnSchema} from '../../../../components/widgets/datagrid/datagrid_schema';
+import type {Row} from '../../../../trace_processor/query_result';
 import {Tabs} from '../../../../widgets/tabs';
-import {Engine} from '../../../../trace_processor/engine';
+import type {Engine} from '../../../../trace_processor/engine';
 import {
   getStructuredQueries,
   buildEmbeddedQueryTree,
 } from '../query_builder_utils';
-import {ValueColumnConfig} from './metrics_node';
-import {QueryNode} from '../../query_node';
+import type {ValueColumnConfig} from './metrics_node';
+import type {QueryNode} from '../../query_node';
 
 // Helper to extract dimension value as string.
 function getDimensionValue(
@@ -60,7 +60,7 @@ function getMetricValue(
 }
 
 export interface MetricResult {
-  schema: SchemaRegistry;
+  schema: ColumnSchema;
   rows: Row[];
   metricId: string;
 }
@@ -86,29 +86,25 @@ export function parseMetricBundleForValue(
   const metricId = `${metricIdPrefix}_${valueColumn}`;
 
   // Build schema columns: dimensions (text) + this value (quantitative).
-  const schemaColumns: Record<
+  const schema: Record<
     string,
     {title: string; columnType: 'text' | 'quantitative'}
   > = {};
   for (const dim of dimensionNames) {
-    schemaColumns[dim] = {title: dim, columnType: 'text'};
+    schema[dim] = {title: dim, columnType: 'text'};
   }
-  schemaColumns[valueColumn] = {
+  schema[valueColumn] = {
     title: valueColumn,
     columnType: 'quantitative',
   };
-
-  const schema: SchemaRegistry = {[metricId]: schemaColumns};
 
   // Convert rows to DataGrid format.
   const rows: Row[] = [];
   for (const row of bundle.row ?? []) {
     const rowData: Row = {};
-    for (let i = 0; i < dimensionNames.length; i++) {
+    for (const [i, dimName] of dimensionNames.entries()) {
       const dimValue = row.dimension?.[i];
-      rowData[dimensionNames[i]] = dimValue
-        ? getDimensionValue(dimValue)
-        : null;
+      rowData[dimName] = dimValue ? getDimensionValue(dimValue) : null;
     }
     // Extract the value at the specific index for this value column.
     const val = row.values?.[valueIndex];
@@ -180,7 +176,6 @@ export async function showMetricsExportModal(
         return m(DataGrid, {
           data: state.result.rows,
           schema: state.result.schema,
-          rootSchema: state.result.metricId,
         });
     }
   };
@@ -200,10 +195,10 @@ export async function showMetricsExportModal(
           '.pf-metrics-result-box',
           valueColumns.length === 1
             ? [
-                m('.pf-metrics-result-header', valueColumns[0].column),
+                m('.pf-metrics-result-header', valueColumns[0]!.column),
                 m(
                   '.pf-metrics-result-content',
-                  renderResultForValue(valueColumns[0].column),
+                  renderResultForValue(valueColumns[0]!.column),
                 ),
               ]
             : m(Tabs, {
@@ -266,12 +261,12 @@ export async function showMetricsExportModal(
             i,
           );
           if (parsed !== undefined && parsed.rows.length > 0) {
-            resultStates.set(valueColumns[i].column, {
+            resultStates.set(valueColumns[i]!.column, {
               kind: 'data',
               result: parsed,
             });
           } else {
-            resultStates.set(valueColumns[i].column, {
+            resultStates.set(valueColumns[i]!.column, {
               kind: 'error',
               message: 'No metric data found',
             });

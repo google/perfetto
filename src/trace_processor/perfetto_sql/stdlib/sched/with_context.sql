@@ -13,6 +13,8 @@
 -- See the License for the specific language governing permissions and
 -- limitations under the License.
 
+INCLUDE PERFETTO MODULE std.thread.with_context;
+
 -- View of scheduling slices with extended information.
 -- It holds slices with kernel thread scheduling information. These slices are
 -- collected when the Linux "ftrace" data source is used with the
@@ -20,7 +22,7 @@
 --
 -- The rows in this table will always have a matching row in the |thread_state|
 -- table with |thread_state.state| = 'Running'
-CREATE PERFETTO VIEW sched_with_thread_process (
+CREATE PERFETTO VIEW sched_with_thread_process(
   --  Unique identifier for this scheduling slice (Running period).
   id ID(sched.id),
   -- The timestamp at the start of the Running period.
@@ -48,20 +50,24 @@ CREATE PERFETTO VIEW sched_with_thread_process (
   end_state STRING,
   -- The kernel priority that the thread ran at.
   priority LONG
-) AS
+)
+AS
 SELECT
   sched.id,
   sched.ts,
   sched.dur,
   utid,
   upid,
-  thread.name AS thread_name,
-  process.name AS process_name,
+  _thread_with_process.thread_name,
+  _thread_with_process.process_name,
   sched.cpu,
   sched.end_state,
   sched.priority
-FROM sched
-JOIN thread
-  USING (utid)
-LEFT JOIN process
-  USING (upid);
+-- Join order matters. The thread/process context is pre-joined in
+-- `_thread_with_process` so that all joins here are INNER (the `thread LEFT JOIN
+-- process` is materialized in that table): SQLite will not reorder a virtual
+-- table across a LEFT JOIN, which would stop the planner from driving an
+-- id-keyed join into this view off `sched.id`. Dimensions first, the large fact
+-- table (sched) last, so the planner can drive from whichever side is filtered.
+FROM _thread_with_process
+JOIN sched USING (utid);

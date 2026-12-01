@@ -12,13 +12,20 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import m from 'mithril';
+import type m from 'mithril';
+import type {DrawerPanelVisibility} from '../widgets/drawer_panel';
 
 export interface TabManager {
   registerTab(tab: TabDescriptor): void;
   showTab(uri: string): void;
   hideTab(uri: string): void;
   addDefaultTab(uri: string): void;
+  readonly currentTabUri: string;
+  readonly openTabsUri: ReadonlyArray<string>;
+  readonly tabs: ReadonlyArray<TabDescriptor>;
+  readonly tabPanelVisibility: DrawerPanelVisibility;
+  setTabPanelVisibility(visibility: DrawerPanelVisibility): void;
+  toggleTabPanelVisibility(): void;
 }
 
 export interface Tab {

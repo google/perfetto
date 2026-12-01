@@ -22,7 +22,10 @@
 #include "perfetto/ext/base/status_or.h"
 #include "perfetto/trace_processor/trace_blob.h"
 #include "perfetto/trace_processor/trace_blob_view.h"
+#include "src/trace_processor/importers/common/global_stats_tracker.h"
 #include "src/trace_processor/importers/common/machine_tracker.h"
+#include "src/trace_processor/importers/common/stats_tracker.h"
+#include "src/trace_processor/importers/perf/features.h"
 #include "src/trace_processor/importers/perf/perf_event.h"
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/types/trace_processor_context.h"
@@ -46,8 +49,14 @@ MATCHER_P(IsOkAndHolds, matcher, "") {
 TEST(PerfInvocationTest, NoAttrBuildFails) {
   TraceProcessorContext context;
   context.storage.reset(new TraceStorage());
+  context.global_stats_tracker =
+      std::make_unique<GlobalStatsTracker>(context.storage.get());
   context.machine_tracker.reset(
       new MachineTracker(&context, kDefaultMachineId));
+  context.trace_state =
+      TraceProcessorContextPtr<TraceProcessorContext::TraceState>::MakeRoot(
+          TraceProcessorContext::TraceState{TraceId{0}});
+  context.stats_tracker = std::make_unique<StatsTracker>(&context);
   PerfInvocation::Builder builder(&context);
   EXPECT_FALSE(builder.Build().ok());
 }
@@ -55,10 +64,16 @@ TEST(PerfInvocationTest, NoAttrBuildFails) {
 TEST(PerfInvocationTest, OneAttrAndNoIdBuildSucceeds) {
   TraceProcessorContext context;
   context.storage.reset(new TraceStorage());
+  context.global_stats_tracker =
+      std::make_unique<GlobalStatsTracker>(context.storage.get());
   context.machine_tracker.reset(
       new MachineTracker(&context, kDefaultMachineId));
+  context.trace_state =
+      TraceProcessorContextPtr<TraceProcessorContext::TraceState>::MakeRoot(
+          TraceProcessorContext::TraceState{TraceId{0}});
+  context.stats_tracker = std::make_unique<StatsTracker>(&context);
   PerfInvocation::Builder builder(&context);
-  perf_event_attr attr;
+  perf_event_attr attr{};
   attr.sample_id_all = false;
   attr.sample_type = PERF_SAMPLE_CALLCHAIN | PERF_SAMPLE_CPU | PERF_SAMPLE_TIME;
   builder.AddAttrAndIds(attr, {1});
@@ -74,10 +89,16 @@ TEST(PerfInvocationTest, OneAttrAndNoIdBuildSucceeds) {
 TEST(PerfInvocationTest, MultipleAttrsAndNoIdBuildFails) {
   TraceProcessorContext context;
   context.storage.reset(new TraceStorage());
+  context.global_stats_tracker =
+      std::make_unique<GlobalStatsTracker>(context.storage.get());
   context.machine_tracker.reset(
       new MachineTracker(&context, kDefaultMachineId));
+  context.trace_state =
+      TraceProcessorContextPtr<TraceProcessorContext::TraceState>::MakeRoot(
+          TraceProcessorContext::TraceState{TraceId{0}});
+  context.stats_tracker = std::make_unique<StatsTracker>(&context);
   PerfInvocation::Builder builder(&context);
-  perf_event_attr attr;
+  perf_event_attr attr{};
   attr.sample_id_all = true;
   attr.sample_type = PERF_SAMPLE_CALLCHAIN | PERF_SAMPLE_CPU | PERF_SAMPLE_TIME;
   builder.AddAttrAndIds(attr, {1});
@@ -88,10 +109,16 @@ TEST(PerfInvocationTest, MultipleAttrsAndNoIdBuildFails) {
 TEST(PerfInvocationTest, MultipleIdsSameAttrAndNoIdCanExtractAttrFromRecord) {
   TraceProcessorContext context;
   context.storage.reset(new TraceStorage());
+  context.global_stats_tracker =
+      std::make_unique<GlobalStatsTracker>(context.storage.get());
   context.machine_tracker.reset(
       new MachineTracker(&context, kDefaultMachineId));
+  context.trace_state =
+      TraceProcessorContextPtr<TraceProcessorContext::TraceState>::MakeRoot(
+          TraceProcessorContext::TraceState{TraceId{0}});
+  context.stats_tracker = std::make_unique<StatsTracker>(&context);
   PerfInvocation::Builder builder(&context);
-  perf_event_attr attr;
+  perf_event_attr attr{};
   attr.sample_id_all = true;
   attr.sample_type = PERF_SAMPLE_IP | PERF_SAMPLE_CPU | PERF_SAMPLE_TIME;
   builder.AddAttrAndIds(attr, {1, 2, 3});
@@ -116,10 +143,16 @@ TEST(PerfInvocationTest, MultipleIdsSameAttrAndNoIdCanExtractAttrFromRecord) {
 TEST(PerfInvocationTest, NoCommonSampleIdAllBuildFails) {
   TraceProcessorContext context;
   context.storage.reset(new TraceStorage());
+  context.global_stats_tracker =
+      std::make_unique<GlobalStatsTracker>(context.storage.get());
   context.machine_tracker.reset(
       new MachineTracker(&context, kDefaultMachineId));
+  context.trace_state =
+      TraceProcessorContextPtr<TraceProcessorContext::TraceState>::MakeRoot(
+          TraceProcessorContext::TraceState{TraceId{0}});
+  context.stats_tracker = std::make_unique<StatsTracker>(&context);
   PerfInvocation::Builder builder(&context);
-  perf_event_attr attr;
+  perf_event_attr attr{};
   attr.sample_id_all = true;
   attr.sample_type = PERF_SAMPLE_IDENTIFIER;
   builder.AddAttrAndIds(attr, {1});
@@ -136,10 +169,16 @@ TEST(PerfInvocationTest, NoCommonSampleIdAllBuildFails) {
 TEST(PerfInvocationTest, NoCommonOffsetForSampleBuildFails) {
   TraceProcessorContext context;
   context.storage.reset(new TraceStorage());
+  context.global_stats_tracker =
+      std::make_unique<GlobalStatsTracker>(context.storage.get());
   context.machine_tracker.reset(
       new MachineTracker(&context, kDefaultMachineId));
+  context.trace_state =
+      TraceProcessorContextPtr<TraceProcessorContext::TraceState>::MakeRoot(
+          TraceProcessorContext::TraceState{TraceId{0}});
+  context.stats_tracker = std::make_unique<StatsTracker>(&context);
   PerfInvocation::Builder builder(&context);
-  perf_event_attr attr;
+  perf_event_attr attr{};
   attr.sample_id_all = true;
   attr.sample_type = PERF_SAMPLE_IP | PERF_SAMPLE_ID;
   builder.AddAttrAndIds(attr, {1});
@@ -151,10 +190,16 @@ TEST(PerfInvocationTest, NoCommonOffsetForSampleBuildFails) {
 TEST(PerfInvocationTest, NoCommonOffsetForNonSampleBuildFails) {
   TraceProcessorContext context;
   context.storage.reset(new TraceStorage());
+  context.global_stats_tracker =
+      std::make_unique<GlobalStatsTracker>(context.storage.get());
   context.machine_tracker.reset(
       new MachineTracker(&context, kDefaultMachineId));
+  context.trace_state =
+      TraceProcessorContextPtr<TraceProcessorContext::TraceState>::MakeRoot(
+          TraceProcessorContext::TraceState{TraceId{0}});
+  context.stats_tracker = std::make_unique<StatsTracker>(&context);
   PerfInvocation::Builder builder(&context);
-  perf_event_attr attr;
+  perf_event_attr attr{};
   attr.sample_id_all = true;
   attr.sample_type = PERF_SAMPLE_ID | PERF_SAMPLE_TID;
   builder.AddAttrAndIds(attr, {1});
@@ -172,10 +217,16 @@ TEST(PerfInvocationTest,
      NoCommonOffsetForNonSampleAndNoSampleIdAllBuildSucceeds) {
   TraceProcessorContext context;
   context.storage.reset(new TraceStorage());
+  context.global_stats_tracker =
+      std::make_unique<GlobalStatsTracker>(context.storage.get());
   context.machine_tracker.reset(
       new MachineTracker(&context, kDefaultMachineId));
+  context.trace_state =
+      TraceProcessorContextPtr<TraceProcessorContext::TraceState>::MakeRoot(
+          TraceProcessorContext::TraceState{TraceId{0}});
+  context.stats_tracker = std::make_unique<StatsTracker>(&context);
   PerfInvocation::Builder builder(&context);
-  perf_event_attr attr;
+  perf_event_attr attr{};
   attr.sample_id_all = false;
   attr.sample_type = PERF_SAMPLE_IDENTIFIER | PERF_SAMPLE_TID;
   builder.AddAttrAndIds(attr, {1});
@@ -187,10 +238,16 @@ TEST(PerfInvocationTest,
 TEST(PerfInvocationTest, MultiplesessionBuildSucceeds) {
   TraceProcessorContext context;
   context.storage.reset(new TraceStorage());
+  context.global_stats_tracker =
+      std::make_unique<GlobalStatsTracker>(context.storage.get());
   context.machine_tracker.reset(
       new MachineTracker(&context, kDefaultMachineId));
+  context.trace_state =
+      TraceProcessorContextPtr<TraceProcessorContext::TraceState>::MakeRoot(
+          TraceProcessorContext::TraceState{TraceId{0}});
+  context.stats_tracker = std::make_unique<StatsTracker>(&context);
   PerfInvocation::Builder builder(&context);
-  perf_event_attr attr;
+  perf_event_attr attr{};
   attr.sample_id_all = true;
   attr.sample_type = PERF_SAMPLE_IP | PERF_SAMPLE_ID;
   builder.AddAttrAndIds(attr, {1});
@@ -201,10 +258,16 @@ TEST(PerfInvocationTest, MultiplesessionBuildSucceeds) {
 TEST(PerfInvocationTest, FindAttrInRecordWithId) {
   TraceProcessorContext context;
   context.storage.reset(new TraceStorage());
+  context.global_stats_tracker =
+      std::make_unique<GlobalStatsTracker>(context.storage.get());
   context.machine_tracker.reset(
       new MachineTracker(&context, kDefaultMachineId));
+  context.trace_state =
+      TraceProcessorContextPtr<TraceProcessorContext::TraceState>::MakeRoot(
+          TraceProcessorContext::TraceState{TraceId{0}});
+  context.stats_tracker = std::make_unique<StatsTracker>(&context);
   PerfInvocation::Builder builder(&context);
-  perf_event_attr attr;
+  perf_event_attr attr{};
   attr.sample_id_all = true;
   attr.sample_type = PERF_SAMPLE_IP | PERF_SAMPLE_ID;
   attr.read_format = 1;
@@ -240,10 +303,16 @@ TEST(PerfInvocationTest, FindAttrInRecordWithId) {
 TEST(PerfInvocationTest, FindAttrInRecordWithIdentifier) {
   TraceProcessorContext context;
   context.storage.reset(new TraceStorage());
+  context.global_stats_tracker =
+      std::make_unique<GlobalStatsTracker>(context.storage.get());
   context.machine_tracker.reset(
       new MachineTracker(&context, kDefaultMachineId));
+  context.trace_state =
+      TraceProcessorContextPtr<TraceProcessorContext::TraceState>::MakeRoot(
+          TraceProcessorContext::TraceState{TraceId{0}});
+  context.stats_tracker = std::make_unique<StatsTracker>(&context);
   PerfInvocation::Builder builder(&context);
-  perf_event_attr attr;
+  perf_event_attr attr{};
   attr.sample_id_all = true;
   attr.sample_type = PERF_SAMPLE_IDENTIFIER | PERF_SAMPLE_IP;
   attr.read_format = 1;
@@ -278,6 +347,21 @@ TEST(PerfInvocationTest, FindAttrInRecordWithIdentifier) {
 
   ASSERT_THAT(attr_ptr, IsOkAndHolds(NotNull()));
   EXPECT_THAT((*attr_ptr)->read_format(), Eq(1u));
+}
+
+TEST(PerfInvocationTest, SimpleperfMetaInfoEventTypeInfoWithExtraFields) {
+  std::string raw_meta_info =
+      std::string("event_type_info\0cpu-cycles,0,0,0,0,0,0\n", 40);
+  feature::SimpleperfMetaInfo meta_info;
+  TraceBlobView view(
+      TraceBlob::CopyFrom(raw_meta_info.data(), raw_meta_info.size()));
+
+  base::Status status = feature::SimpleperfMetaInfo::Parse(view, meta_info);
+
+  EXPECT_TRUE(status.ok());
+  auto* name = meta_info.event_type_info.Find({0, 0});
+  ASSERT_NE(name, nullptr);
+  EXPECT_EQ(*name, "cpu-cycles");
 }
 
 }  // namespace

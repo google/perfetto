@@ -29,15 +29,25 @@
 
 PERFETTO_PB_MSG_DECL(perfetto_protos_DataSourceConfig);
 PERFETTO_PB_MSG_DECL(perfetto_protos_PriorityBoostConfig);
+PERFETTO_PB_MSG_DECL(perfetto_protos_TraceAttributes);
 PERFETTO_PB_MSG_DECL(perfetto_protos_TraceConfig_AndroidReportConfig);
 PERFETTO_PB_MSG_DECL(perfetto_protos_TraceConfig_BufferConfig);
+PERFETTO_PB_MSG_DECL(perfetto_protos_TraceConfig_BufferConfig_BufferTypeConfig);
+PERFETTO_PB_MSG_DECL(
+    perfetto_protos_TraceConfig_BufferConfig_BufferTypeConfig_V1);
+PERFETTO_PB_MSG_DECL(
+    perfetto_protos_TraceConfig_BufferConfig_BufferTypeConfig_V2);
+PERFETTO_PB_MSG_DECL(
+    perfetto_protos_TraceConfig_BufferConfig_BufferTypeConfig_V3);
 PERFETTO_PB_MSG_DECL(perfetto_protos_TraceConfig_BuiltinDataSource);
 PERFETTO_PB_MSG_DECL(perfetto_protos_TraceConfig_CmdTraceStartDelay);
+PERFETTO_PB_MSG_DECL(perfetto_protos_TraceConfig_CompressionConfig);
+PERFETTO_PB_MSG_DECL(perfetto_protos_TraceConfig_CompressionConfig_Deflate);
+PERFETTO_PB_MSG_DECL(perfetto_protos_TraceConfig_CompressionConfig_Zstd);
 PERFETTO_PB_MSG_DECL(perfetto_protos_TraceConfig_DataSource);
 PERFETTO_PB_MSG_DECL(perfetto_protos_TraceConfig_GuardrailOverrides);
 PERFETTO_PB_MSG_DECL(perfetto_protos_TraceConfig_IncidentReportConfig);
 PERFETTO_PB_MSG_DECL(perfetto_protos_TraceConfig_IncrementalStateConfig);
-PERFETTO_PB_MSG_DECL(perfetto_protos_TraceConfig_Note);
 PERFETTO_PB_MSG_DECL(perfetto_protos_TraceConfig_ProducerConfig);
 PERFETTO_PB_MSG_DECL(perfetto_protos_TraceConfig_SessionSemaphore);
 PERFETTO_PB_MSG_DECL(perfetto_protos_TraceConfig_StatsdMetadata);
@@ -134,8 +144,6 @@ PERFETTO_PB_ENUM_IN_MSG(perfetto_protos_TraceConfig_BufferConfig,
                                   MODE_UNSPECIFIED) = 0,
     PERFETTO_PB_ENUM_IN_MSG_ENTRY(perfetto_protos_TraceConfig_BufferConfig,
                                   TRACE_BUFFER_V2) = 1,
-    PERFETTO_PB_ENUM_IN_MSG_ENTRY(perfetto_protos_TraceConfig_BufferConfig,
-                                  TRACE_BUFFER_V2_SHADOW_MODE) = 2,
 };
 
 PERFETTO_PB_MSG(perfetto_protos_TraceConfig);
@@ -144,6 +152,11 @@ PERFETTO_PB_FIELD(perfetto_protos_TraceConfig,
                   perfetto_protos_TraceConfig_BufferConfig,
                   buffers,
                   1);
+PERFETTO_PB_FIELD(perfetto_protos_TraceConfig,
+                  VARINT,
+                  bool,
+                  experimental_trace_buffer_v2_compaction,
+                  50);
 PERFETTO_PB_FIELD(perfetto_protos_TraceConfig,
                   MSG,
                   perfetto_protos_TraceConfig_DataSource,
@@ -276,6 +289,11 @@ PERFETTO_PB_FIELD(perfetto_protos_TraceConfig,
                   24);
 PERFETTO_PB_FIELD(perfetto_protos_TraceConfig,
                   MSG,
+                  perfetto_protos_TraceConfig_CompressionConfig,
+                  compression,
+                  47);
+PERFETTO_PB_FIELD(perfetto_protos_TraceConfig,
+                  MSG,
                   perfetto_protos_TraceConfig_IncidentReportConfig,
                   incident_report_config,
                   25);
@@ -341,21 +359,14 @@ PERFETTO_PB_FIELD(perfetto_protos_TraceConfig,
                   43);
 PERFETTO_PB_FIELD(perfetto_protos_TraceConfig,
                   MSG,
-                  perfetto_protos_TraceConfig_Note,
-                  notes,
-                  46);
-
-PERFETTO_PB_MSG(perfetto_protos_TraceConfig_Note);
-PERFETTO_PB_FIELD(perfetto_protos_TraceConfig_Note,
-                  STRING,
-                  const char*,
-                  key,
-                  1);
-PERFETTO_PB_FIELD(perfetto_protos_TraceConfig_Note,
-                  STRING,
-                  const char*,
-                  value,
-                  2);
+                  perfetto_protos_TraceAttributes,
+                  trace_attributes,
+                  48);
+PERFETTO_PB_FIELD(perfetto_protos_TraceConfig,
+                  VARINT,
+                  bool,
+                  persist_trace_across_reboots,
+                  49);
 
 PERFETTO_PB_MSG(perfetto_protos_TraceConfig_SessionSemaphore);
 PERFETTO_PB_FIELD(perfetto_protos_TraceConfig_SessionSemaphore,
@@ -491,6 +502,27 @@ PERFETTO_PB_FIELD(perfetto_protos_TraceConfig_IncidentReportConfig,
                   bool,
                   skip_dropbox,
                   4);
+
+PERFETTO_PB_MSG(perfetto_protos_TraceConfig_CompressionConfig);
+PERFETTO_PB_FIELD(perfetto_protos_TraceConfig_CompressionConfig,
+                  MSG,
+                  perfetto_protos_TraceConfig_CompressionConfig_Deflate,
+                  deflate,
+                  1);
+PERFETTO_PB_FIELD(perfetto_protos_TraceConfig_CompressionConfig,
+                  MSG,
+                  perfetto_protos_TraceConfig_CompressionConfig_Zstd,
+                  zstd,
+                  2);
+
+PERFETTO_PB_MSG(perfetto_protos_TraceConfig_CompressionConfig_Zstd);
+PERFETTO_PB_FIELD(perfetto_protos_TraceConfig_CompressionConfig_Zstd,
+                  VARINT,
+                  int32_t,
+                  level,
+                  1);
+
+PERFETTO_PB_MSG(perfetto_protos_TraceConfig_CompressionConfig_Deflate);
 
 PERFETTO_PB_MSG(perfetto_protos_TraceConfig_IncrementalStateConfig);
 PERFETTO_PB_FIELD(perfetto_protos_TraceConfig_IncrementalStateConfig,
@@ -645,6 +677,11 @@ PERFETTO_PB_FIELD(perfetto_protos_TraceConfig_BuiltinDataSource,
                   bool,
                   disable_extension_descriptors,
                   9);
+PERFETTO_PB_FIELD(perfetto_protos_TraceConfig_BuiltinDataSource,
+                  VARINT,
+                  bool,
+                  enable_concurrent_session_events,
+                  10);
 
 PERFETTO_PB_MSG(perfetto_protos_TraceConfig_DataSource);
 PERFETTO_PB_FIELD(perfetto_protos_TraceConfig_DataSource,
@@ -700,5 +737,33 @@ PERFETTO_PB_FIELD(
     enum perfetto_protos_TraceConfig_BufferConfig_ExperimentalMode,
     experimental_mode,
     8);
+PERFETTO_PB_FIELD(perfetto_protos_TraceConfig_BufferConfig,
+                  MSG,
+                  perfetto_protos_TraceConfig_BufferConfig_BufferTypeConfig,
+                  buffer_type,
+                  9);
+
+PERFETTO_PB_MSG(perfetto_protos_TraceConfig_BufferConfig_BufferTypeConfig);
+PERFETTO_PB_FIELD(perfetto_protos_TraceConfig_BufferConfig_BufferTypeConfig,
+                  MSG,
+                  perfetto_protos_TraceConfig_BufferConfig_BufferTypeConfig_V1,
+                  v1,
+                  1);
+PERFETTO_PB_FIELD(perfetto_protos_TraceConfig_BufferConfig_BufferTypeConfig,
+                  MSG,
+                  perfetto_protos_TraceConfig_BufferConfig_BufferTypeConfig_V2,
+                  v2,
+                  2);
+PERFETTO_PB_FIELD(perfetto_protos_TraceConfig_BufferConfig_BufferTypeConfig,
+                  MSG,
+                  perfetto_protos_TraceConfig_BufferConfig_BufferTypeConfig_V3,
+                  v3,
+                  3);
+
+PERFETTO_PB_MSG(perfetto_protos_TraceConfig_BufferConfig_BufferTypeConfig_V3);
+
+PERFETTO_PB_MSG(perfetto_protos_TraceConfig_BufferConfig_BufferTypeConfig_V2);
+
+PERFETTO_PB_MSG(perfetto_protos_TraceConfig_BufferConfig_BufferTypeConfig_V1);
 
 #endif  // INCLUDE_PERFETTO_PUBLIC_PROTOS_CONFIG_TRACE_CONFIG_PZC_H_

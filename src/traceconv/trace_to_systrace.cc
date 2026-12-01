@@ -27,9 +27,9 @@
 
 #include "perfetto/base/build_config.h"
 #include "perfetto/base/logging.h"
-#include "perfetto/ext/base/fixed_string_writer.h"
+#include "perfetto/ext/base/dynamic_string_writer.h"
+#include "perfetto/ext/base/progress_reporter.h"
 #include "perfetto/ext/base/string_utils.h"
-#include "perfetto/ext/base/utils.h"
 #include "perfetto/trace_processor/trace_processor.h"
 #include "src/traceconv/utils.h"
 
@@ -82,23 +82,64 @@ const char kSystemTraceEventsFooter[] =
     "\\n<...>-12345 (-----) [000] ...1 0.000000: tracing_mark_write: "
     "trace_event_clock_sync: parent_ts=0\\n\"";
 
+// Escapes contents of an already-open JSON string, without adding quotes.
+void AppendEscapedJsonStringContents(const base::StringView& value,
+                                     base::DynamicStringWriter* writer) {
+  static constexpr char kHexDigits[] = "0123456789abcdef";
+  for (size_t i = 0; i < value.size(); ++i) {
+    const unsigned char c = static_cast<unsigned char>(value.at(i));
+    switch (c) {
+      case '\n':
+        writer->AppendLiteral("\\n");
+        break;
+      case '\f':
+        writer->AppendLiteral("\\f");
+        break;
+      case '\b':
+        writer->AppendLiteral("\\b");
+        break;
+      case '\r':
+        writer->AppendLiteral("\\r");
+        break;
+      case '\t':
+        writer->AppendLiteral("\\t");
+        break;
+      case '\\':
+        writer->AppendLiteral("\\\\");
+        break;
+      case '"':
+        writer->AppendLiteral("\\\"");
+        break;
+      default:
+        if (c < 0x20) {
+          writer->AppendLiteral("\\u00");
+          writer->AppendChar(kHexDigits[c >> 4]);
+          writer->AppendChar(kHexDigits[c & 0x0f]);
+        } else {
+          writer->AppendChar(static_cast<char>(c));
+        }
+        break;
+    }
+  }
+}
+
 inline void FormatProcess(uint32_t pid,
                           uint32_t ppid,
                           const base::StringView& name,
-                          base::FixedStringWriter* writer) {
+                          base::DynamicStringWriter* writer) {
   writer->AppendLiteral("root             ");
   writer->AppendInt(pid);
   writer->AppendLiteral("     ");
   writer->AppendInt(ppid);
   writer->AppendLiteral("   00000   000 null 0000000000 S ");
-  writer->AppendString(name);
+  AppendEscapedJsonStringContents(name, writer);
   writer->AppendLiteral("         null");
 }
 
 inline void FormatThread(uint32_t tid,
                          uint32_t tgid,
                          const base::StringView& name,
-                         base::FixedStringWriter* writer) {
+                         base::DynamicStringWriter* writer) {
   writer->AppendLiteral("root         ");
   writer->AppendInt(tgid);
   writer->AppendChar(' ');
@@ -107,34 +148,33 @@ inline void FormatThread(uint32_t tid,
   if (name.empty()) {
     writer->AppendLiteral("<...>");
   } else {
-    writer->AppendString(name);
+    AppendEscapedJsonStringContents(name, writer);
   }
 }
 
 class QueryWriter {
  public:
   QueryWriter(trace_processor::TraceProcessor* tp, TraceWriter* trace_writer)
-      : tp_(tp),
-        buffer_(base::PagedMemory::Allocate(kBufferSize)),
-        global_writer_(static_cast<char*>(buffer_.Get()), kBufferSize),
-        trace_writer_(trace_writer) {}
+      : tp_(tp), trace_writer_(trace_writer) {}
 
   template <typename Callback>
   bool RunQuery(const std::string& sql, Callback callback) {
-    char buffer[2048];
+    base::DynamicStringWriter line_writer;
     auto iterator = tp_->ExecuteQuery(sql);
     for (uint32_t rows = 0; iterator.Next(); rows++) {
-      base::FixedStringWriter line_writer(buffer, base::ArraySize(buffer));
+      line_writer.Clear();
       callback(&iterator, &line_writer);
 
-      if (global_writer_.pos() + line_writer.pos() >= global_writer_.size()) {
-        fprintf(stderr, "Writing row %" PRIu32 "%c", rows, kProgressChar);
+      if (global_writer_.pos() + line_writer.pos() >= kFlushThreshold) {
+        base::StackString<128> msg("Writing row %" PRIu32, rows);
+        base::ProgressReporter::GetInstance().Update(msg.ToStdStringView());
         auto str = global_writer_.GetStringView();
         trace_writer_->Write(str.data(), str.size());
-        global_writer_.reset();
+        global_writer_.Clear();
       }
       global_writer_.AppendStringView(line_writer.GetStringView());
     }
+    base::ProgressReporter::GetInstance().Clear();
 
     // Check if we have an error in the iterator and print if so.
     auto status = iterator.Status();
@@ -146,16 +186,15 @@ class QueryWriter {
     // Flush any dangling pieces in the global writer.
     auto str = global_writer_.GetStringView();
     trace_writer_->Write(str.data(), str.size());
-    global_writer_.reset();
+    global_writer_.Clear();
     return true;
   }
 
  private:
-  static constexpr uint32_t kBufferSize = 1024u * 1024u * 16u;
+  static constexpr size_t kFlushThreshold = size_t{1024} * 1024 * 16;
 
   trace_processor::TraceProcessor* tp_ = nullptr;
-  base::PagedMemory buffer_;
-  base::FixedStringWriter global_writer_;
+  base::DynamicStringWriter global_writer_;
   TraceWriter* trace_writer_;
 };
 
@@ -167,7 +206,7 @@ int ExtractRawEvents(TraceWriter* trace_writer,
 
   static const char kRawEventsCountSql[] = "select count(1) from ftrace_event";
   uint32_t raw_events = 0;
-  auto e_callback = [&raw_events](Iterator* it, base::FixedStringWriter*) {
+  auto e_callback = [&raw_events](Iterator* it, base::DynamicStringWriter*) {
     raw_events = static_cast<uint32_t>(it->Get(0).long_value);
   };
   if (!q_writer.RunQuery(kRawEventsCountSql, e_callback))
@@ -182,44 +221,14 @@ int ExtractRawEvents(TraceWriter* trace_writer,
     return 0;
   }
 
-  fprintf(stderr, "Converting ftrace events%c", kProgressChar);
-  fflush(stderr);
+  base::ProgressReporter::GetInstance().Update("Converting ftrace events");
 
   auto raw_callback = [wrapped_in_json](Iterator* it,
-                                        base::FixedStringWriter* writer) {
+                                        base::DynamicStringWriter* writer) {
     const char* line = it->Get(0 /* col */).string_value;
     if (wrapped_in_json) {
-      for (uint32_t i = 0; line[i] != '\0'; i++) {
-        char c = line[i];
-        switch (c) {
-          case '\n':
-            writer->AppendLiteral("\\n");
-            break;
-          case '\f':
-            writer->AppendLiteral("\\f");
-            break;
-          case '\b':
-            writer->AppendLiteral("\\b");
-            break;
-          case '\r':
-            writer->AppendLiteral("\\r");
-            break;
-          case '\t':
-            writer->AppendLiteral("\\t");
-            break;
-          case '\\':
-            writer->AppendLiteral("\\\\");
-            break;
-          case '"':
-            writer->AppendLiteral("\\\"");
-            break;
-          default:
-            writer->AppendChar(c);
-            break;
-        }
-      }
-      writer->AppendChar('\\');
-      writer->AppendChar('n');
+      AppendEscapedJsonStringContents(base::StringView(line), writer);
+      writer->AppendLiteral("\\n");
     } else {
       writer->AppendString(line);
       writer->AppendChar('\n');
@@ -268,11 +277,11 @@ int ExtractRawEvents(TraceWriter* trace_writer,
 
 }  // namespace
 
-int TraceToSystrace(std::istream* input,
-                    std::ostream* output,
-                    bool ctrace,
-                    Keep truncate_keep,
-                    bool full_sort) {
+base::Status TraceToSystrace(std::istream* input,
+                             std::ostream* output,
+                             bool ctrace,
+                             Keep truncate_keep,
+                             bool full_sort) {
   std::unique_ptr<TraceWriter> trace_writer(
       ctrace ? new DeflateTraceWriter(output) : new TraceWriter(output));
 
@@ -284,16 +293,20 @@ int TraceToSystrace(std::istream* input,
       trace_processor::TraceProcessor::CreateInstance(config);
 
   if (!ReadTraceUnfinalized(tp.get(), input))
-    return 1;
+    return base::ErrStatus("failed to read trace");
   if (auto status = tp->NotifyEndOfFile(); !status.ok()) {
-    return 1;
+    return base::ErrStatus("failed to finalize trace: %s", status.c_message());
   }
 
   if (ctrace)
     *output << "TRACE:\n";
 
-  return ExtractSystrace(tp.get(), trace_writer.get(),
-                         /*wrapped_in_json=*/false, truncate_keep);
+  int ret = ExtractSystrace(tp.get(), trace_writer.get(),
+                            /*wrapped_in_json=*/false, truncate_keep);
+  if (ret) {
+    return base::ErrStatus("failed to convert ftrace events");
+  }
+  return base::OkStatus();
 }
 
 int ExtractSystrace(trace_processor::TraceProcessor* tp,
@@ -310,7 +323,7 @@ int ExtractSystrace(trace_processor::TraceProcessor* tp,
     // TODO(lalitm): change this query to actually use ppid when it is exposed
     // by the process table.
     static const char kPSql[] = "select pid, 0 as ppid, name from process";
-    auto p_callback = [](Iterator* it, base::FixedStringWriter* writer) {
+    auto p_callback = [](Iterator* it, base::DynamicStringWriter* writer) {
       uint32_t pid = static_cast<uint32_t>(it->Get(0 /* col */).long_value);
       uint32_t ppid = static_cast<uint32_t>(it->Get(1 /* col */).long_value);
       const auto& name_col = it->Get(2 /* col */);
@@ -328,7 +341,7 @@ int ExtractSystrace(trace_processor::TraceProcessor* tp,
     static const char kTSql[] =
         "select tid, COALESCE(upid, 0), thread.name "
         "from thread left join process using (upid)";
-    auto t_callback = [](Iterator* it, base::FixedStringWriter* writer) {
+    auto t_callback = [](Iterator* it, base::DynamicStringWriter* writer) {
       uint32_t tid = static_cast<uint32_t>(it->Get(0 /* col */).long_value);
       uint32_t tgid = static_cast<uint32_t>(it->Get(1 /* col */).long_value);
       const auto& name_col = it->Get(2 /* col */);

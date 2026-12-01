@@ -16,15 +16,38 @@
 // Invoked by contrib/rust-sdk/tools/gen_rust_protos
 // DO NOT EDIT.
 
+use crate::pb_enum;
 use crate::pb_msg;
 use crate::pb_msg_ext;
+use perfetto_sdk::protos::trace::track_event::track_descriptor::*;
 use perfetto_sdk::protos::trace::track_event::track_event::*;
+
+pb_enum!(GpuApi {
+    GPU_API_UNDEFINED: 0,
+    GPU_API_OPEN_GL: 1,
+    GPU_API_VULKAN: 2,
+    GPU_API_OPEN_CL: 3,
+    GPU_API_CUDA: 4,
+    GPU_API_HIP: 5,
+});
+
+pb_msg!(GpuTrackDescriptor {
+    gpu_id: i32, primitive, 1,
+    hw_queue_iid: u64, primitive, 2,
+    logical_queue_id: u64, primitive, 3,
+    gpu_domain_id: u32, primitive, 4,
+});
 
 pb_msg!(GpuCorrelation {
     render_stage_submission_event_ids: u64, primitive, 1,
     render_stage_wait_event_ids: u64, primitive, 2,
 });
 
+pb_msg_ext!(TrackDescriptor {
+    gpu_track: GpuTrackDescriptor, msg, 3000,
+});
+
 pb_msg_ext!(TrackEvent {
     gpu_correlation: GpuCorrelation, msg, 3000,
+    gpu_api: GpuApi, enum, 3001,
 });

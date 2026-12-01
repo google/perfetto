@@ -25,6 +25,8 @@
 #include "src/kernel_utils/kernel_wakelock_errors.h"
 #include "src/trace_processor/importers/common/event_tracker.h"
 #include "src/trace_processor/importers/common/parser_types.h"
+#include "src/trace_processor/importers/common/sparse_counter_tracker.h"
+#include "src/trace_processor/importers/common/stats_tracker.h"
 #include "src/trace_processor/importers/common/track_tracker.h"
 #include "src/trace_processor/importers/common/tracks.h"
 #include "src/trace_processor/importers/proto/android_kernel_wakelocks_state.h"
@@ -54,28 +56,22 @@ AndroidKernelWakelocksModule::AndroidKernelWakelocksModule(
 
 AndroidKernelWakelocksModule::~AndroidKernelWakelocksModule() = default;
 
-void AndroidKernelWakelocksModule::ParseTracePacketData(
-    const TracePacket::Decoder& decoder,
-    int64_t ts,
-    const TracePacketData& packet,
-    uint32_t field_id) {
-  if (field_id != TracePacket::kKernelWakelockDataFieldNumber) {
-    return;
+ModuleResult AndroidKernelWakelocksModule::TokenizePacket(
+    const TokenizePacketArgs& args) {
+  if (args.field.id() != TracePacket::kKernelWakelockDataFieldNumber) {
+    return ModuleResult::Ignored();
   }
 
-  std::unordered_set<std::string> names_with_value_this_packet;
-
-  auto* state =
-      packet.sequence_state->GetCustomState<AndroidKernelWakelockState>();
+  auto* state = args.state->GetCustomState<AndroidKernelWakelockState>();
   protos::pbzero::KernelWakelockData::Decoder evt(
-      decoder.kernel_wakelock_data());
+      args.field.Cast<TracePacket::kKernelWakelockData>());
   for (auto it = evt.wakelock(); it; ++it) {
     protos::pbzero::KernelWakelockData::Wakelock::Decoder wakelock(*it);
     std::string name = wakelock.wakelock_name().ToStdString();
     auto [info, inserted] = state->wakelocks.Insert(
         wakelock.wakelock_id(), AndroidKernelWakelockState::Metadata{});
     if (!inserted) {
-      context_->storage->IncrementStats(stats::kernel_wakelock_reused_id);
+      context_->stats_tracker->IncrementStats(stats::kernel_wakelock_reused_id);
       continue;
     }
     info->name = name;
@@ -90,43 +86,39 @@ void AndroidKernelWakelocksModule::ParseTracePacketData(
        ++it, ++time_it) {
     auto* data = state->wakelocks.Find(*it);
     if (!data) {
-      context_->storage->IncrementStats(stats::kernel_wakelock_unknown_id);
+      context_->stats_tracker->IncrementStats(
+          stats::kernel_wakelock_unknown_id);
       continue;
     }
 
     const auto& name = data->name;
-    names_with_value_this_packet.insert(name);
 
     uint64_t delta = *time_it;
     auto [last_value, inserted] = state->wakelock_last_values.Insert(
         name, AndroidKernelWakelockState::LastValue{});
     last_value->value += delta;
     last_value->type = data->type;
-    UpdateCounter(ts, name, data->type, last_value->value);
   }
 
   uint64_t traced_errors = evt.error_flags();
   if (traced_errors & kKernelWakelockErrorZeroValue) {
-    context_->storage->IncrementStats(
+    context_->stats_tracker->IncrementStats(
         stats::kernel_wakelock_zero_value_reported);
   }
   if (traced_errors & kKernelWakelockErrorNonMonotonicValue) {
-    context_->storage->IncrementStats(
+    context_->stats_tracker->IncrementStats(
         stats::kernel_wakelock_non_monotonic_value_reported);
   }
   if (traced_errors & kKernelWakelockErrorImplausiblyLargeValue) {
-    context_->storage->IncrementStats(
+    context_->stats_tracker->IncrementStats(
         stats::kernel_wakelock_implausibly_large_value_reported);
   }
 
-  // Anything we knew about but didn't see in this packet must not have
-  // incremented.
   for (auto it = state->wakelock_last_values.GetIterator(); it; ++it) {
-    if (names_with_value_this_packet.count(it.key())) {
-      continue;
-    }
-    UpdateCounter(ts, it.key(), it.value().type, it.value().value);
+    UpdateCounter(args.ts, it.key(), it.value().type, it.value().value);
   }
+
+  return ModuleResult::Ignored();
 }
 
 void AndroidKernelWakelocksModule::UpdateCounter(
@@ -160,7 +152,7 @@ void AndroidKernelWakelocksModule::UpdateCounter(
       tracks::Dimensions(context_->storage->GetString(name_id),
                          context_->storage->GetString(type_id)),
       tracks::DynamicName(name_id));
-  context_->event_tracker->PushCounter(ts, 1e6 * double(value), track);
+  context_->sparse_counter_tracker->PushCounter(ts, track, 1e6 * double(value));
 }
 
 }  // namespace perfetto::trace_processor

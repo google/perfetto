@@ -22,8 +22,10 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
+#include "perfetto/base/endian.h"
 #include "perfetto/base/time.h"
 #include "perfetto/ext/base/flags.h"
 #include "perfetto/public/abi/atomic.h"
@@ -38,6 +40,7 @@
 #include "perfetto/public/data_source.h"
 #include "perfetto/public/pb_decoder.h"
 #include "perfetto/public/pb_msg.h"
+#include "perfetto/public/pb_msg_writer.h"
 #include "perfetto/public/pb_packed.h"
 #include "perfetto/public/pb_utils.h"
 #include "perfetto/public/producer.h"
@@ -50,11 +53,12 @@
 #include "perfetto/public/protos/trace/track_event/track_descriptor.pzc.h"
 #include "perfetto/public/protos/trace/track_event/track_event.pzc.h"
 #include "perfetto/public/protos/trace/trigger.pzc.h"
-#include "perfetto/public/stream_writer.h"
 #include "perfetto/public/te_category_macros.h"
 #include "perfetto/public/te_macros.h"
 #include "perfetto/public/tracing_session.h"
 #include "perfetto/public/track_event.h"
+#include "perfetto/tracing/core/flush_flags.h"
+#include "perfetto/tracing/data_source.h"
 
 #include "test/gtest_and_gmock.h"
 
@@ -62,6 +66,7 @@
 #include "src/shared_lib/test/protos/extensions.pzc.h"
 #include "src/shared_lib/test/protos/test_messages.pzc.h"
 #include "src/shared_lib/test/utils.h"
+#include "src/tracing/test/api_test_support.h"
 
 // Tests for the perfetto shared library.
 
@@ -101,6 +106,11 @@ constexpr char kDataSourceName2[] = "dev.perfetto.example_data_source2";
 struct PerfettoDs data_source_2 = PERFETTO_DS_INIT();
 void* const kDataSource2UserArg = reinterpret_cast<void*>(0x555);
 
+constexpr char kDataSourceNameProtoVm[] =
+    "dev.perfetto.example_data_source_protovm";
+struct PerfettoDs data_source_protovm = PERFETTO_DS_INIT();
+constexpr uint8_t kProtoVmProgram[] = {0x08, 0x01};  // proto = { version: 1}
+
 #define TEST_CATEGORIES(C) \
   C(cat1, "cat1", "") C(cat2, "cat2", "") C(cat3, "cat3", "")
 PERFETTO_TE_CATEGORIES_DEFINE(TEST_CATEGORIES)
@@ -139,6 +149,13 @@ class MockDs2Callbacks : testing::Mock {
                void* user_arg,
                void* inst_ctx,
                struct PerfettoDsOnFlushArgs* args));
+  MOCK_METHOD(void,
+              WillClearIncrementalState,
+              (struct PerfettoDsImpl*,
+               PerfettoDsInstanceIndex inst_id,
+               void* user_arg,
+               void* inst_ctx,
+               struct PerfettoDsWillClearIncrementalStateArgs* args));
   MOCK_METHOD(void*,
               OnCreateTls,
               (struct PerfettoDsImpl*,
@@ -237,19 +254,19 @@ TEST(SharedLibProtobufTest, PerfettoPbDecoderIteratorExample) {
 class SharedLibProtozeroSerializationTest : public testing::Test {
  protected:
   SharedLibProtozeroSerializationTest() {
-    hb = PerfettoHeapBufferCreate(&writer.writer);
+    hb = PerfettoHeapBufferCreate(&writer);
   }
 
   std::vector<uint8_t> GetData() {
     std::vector<uint8_t> data;
-    size_t size = PerfettoStreamWriterGetWrittenSize(&writer.writer);
+    size_t size = PerfettoPbMsgWriterGetWrittenSize(&writer);
     data.resize(size);
-    PerfettoHeapBufferCopyInto(hb, &writer.writer, data.data(), data.size());
+    PerfettoHeapBufferCopyInto(hb, &writer, data.data(), data.size());
     return data;
   }
 
   ~SharedLibProtozeroSerializationTest() {
-    PerfettoHeapBufferDestroy(hb, &writer.writer);
+    PerfettoHeapBufferDestroy(hb, &writer);
   }
 
   template <typename T>
@@ -280,7 +297,7 @@ class SharedLibProtozeroSerializationTest : public testing::Test {
     const uint8_t* read_ptr = reinterpret_cast<const uint8_t*>(data.data());
     const uint8_t* end = read_ptr + data.size();
     while (read_ptr < end) {
-      ret.push_back(*reinterpret_cast<const T*>(read_ptr));
+      ret.push_back(perfetto::base::LoadLE<T>(read_ptr));
       read_ptr += sizeof(T);
     }
     return ret;
@@ -289,6 +306,112 @@ class SharedLibProtozeroSerializationTest : public testing::Test {
   struct PerfettoPbMsgWriter writer;
   struct PerfettoHeapBuffer* hb;
 };
+
+TEST_F(SharedLibProtozeroSerializationTest, FinalizeRootAndReuse) {
+  PerfettoPbMsg msg;
+  PerfettoPbMsgInit(&msg, &writer);
+  EXPECT_FALSE(msg.is_finalized);
+  EXPECT_EQ(PerfettoPbMsgFinalize(&msg), 0u);
+  EXPECT_TRUE(msg.is_finalized);
+  EXPECT_EQ(PerfettoPbMsgFinalize(&msg), 0u);
+  EXPECT_TRUE(GetData().empty());
+
+  PerfettoPbMsgInit(&msg, &writer);
+  EXPECT_FALSE(msg.is_finalized);
+  PerfettoPbMsgAppendType0Field(&msg, 1, 42);
+  EXPECT_EQ(PerfettoPbMsgFinalize(&msg), 2u);
+  EXPECT_TRUE(msg.is_finalized);
+  const auto data = GetData();
+  EXPECT_EQ(PerfettoPbMsgFinalize(&msg), data.size());
+  EXPECT_EQ(GetData(), data);
+  EXPECT_THAT(FieldView(data), ElementsAre(PbField(1, VarIntField(42))));
+}
+
+TEST_F(SharedLibProtozeroSerializationTest, FinalizeChildBeforeEndNested) {
+  PerfettoPbMsg parent;
+  PerfettoPbMsg child;
+  PerfettoPbMsgInit(&parent, &writer);
+  PerfettoPbMsgBeginNested(&parent, &child, 1);
+  EXPECT_FALSE(child.is_finalized);
+  PerfettoPbMsgAppendType0Field(&child, 2, 42);
+  EXPECT_EQ(PerfettoPbMsgFinalize(&child), 2u);
+  EXPECT_TRUE(child.is_finalized);
+  EXPECT_FALSE(parent.is_finalized);
+  EXPECT_EQ(parent.nested, &child);
+  EXPECT_EQ(parent.size, 5u);
+  const auto data = GetData();
+  EXPECT_EQ(PerfettoPbMsgFinalize(&child), 2u);
+  EXPECT_EQ(GetData(), data);
+
+  PerfettoPbMsgEndNested(&parent);
+  EXPECT_EQ(parent.nested, nullptr);
+  EXPECT_EQ(parent.size, data.size());
+  EXPECT_EQ(PerfettoPbMsgFinalize(&child), 2u);
+  EXPECT_EQ(parent.size, data.size());
+
+  PerfettoPbMsgBeginNested(&parent, &child, 3);
+  EXPECT_FALSE(child.is_finalized);
+  EXPECT_EQ(child.size, 0u);
+  EXPECT_EQ(PerfettoPbMsgFinalize(&child), 0u);
+  EXPECT_TRUE(child.is_finalized);
+  EXPECT_EQ(PerfettoPbMsgFinalize(&parent), data.size() + 5);
+  EXPECT_EQ(parent.nested, nullptr);
+  const auto final_data = GetData();
+  EXPECT_EQ(PerfettoPbMsgFinalize(&parent), final_data.size());
+  EXPECT_EQ(GetData(), final_data);
+  EXPECT_THAT(
+      FieldView(final_data),
+      ElementsAre(
+          PbField(1, MsgField(ElementsAre(PbField(2, VarIntField(42))))),
+          PbField(3, MsgField(ElementsAre()))));
+}
+
+TEST_F(SharedLibProtozeroSerializationTest,
+       FinalizeOpenDescendantsAcrossChunks) {
+  PerfettoPbMsg root;
+  PerfettoPbMsg child;
+  PerfettoPbMsg grandchild;
+  PerfettoPbMsgInit(&root, &writer);
+  PerfettoPbMsgBeginNested(&root, &child, 1);
+  PerfettoPbMsgBeginNested(&child, &grandchild, 2);
+  const std::string payload(PerfettoPbMsgWriterAvailableBytes(&writer) + 1,
+                            'x');
+  PerfettoPbMsgAppendCStrField(&grandchild, 3, payload.c_str());
+  EXPECT_GT(writer.written_previously, 0u);
+
+  EXPECT_EQ(PerfettoPbMsgFinalize(&root), GetData().size());
+  EXPECT_TRUE(root.is_finalized);
+  EXPECT_TRUE(child.is_finalized);
+  EXPECT_TRUE(grandchild.is_finalized);
+  EXPECT_EQ(root.nested, nullptr);
+  EXPECT_EQ(child.nested, nullptr);
+  const auto data = GetData();
+  EXPECT_EQ(PerfettoPbMsgFinalize(&grandchild), grandchild.size);
+  EXPECT_EQ(PerfettoPbMsgFinalize(&child), child.size);
+  EXPECT_EQ(PerfettoPbMsgFinalize(&root), data.size());
+  EXPECT_EQ(GetData(), data);
+  EXPECT_THAT(
+      FieldView(data),
+      ElementsAre(PbField(
+          1,
+          MsgField(ElementsAre(PbField(
+              2, MsgField(ElementsAre(PbField(3, StringField(payload))))))))));
+}
+
+#ifndef NDEBUG
+TEST_F(SharedLibProtozeroSerializationTest, WritesAfterFinalizeAssert) {
+  PerfettoPbMsg root;
+  PerfettoPbMsg child;
+  PerfettoPbMsgInit(&root, &writer);
+  PerfettoPbMsgBeginNested(&root, &child, 1);
+  PerfettoPbMsgFinalize(&root);
+
+  EXPECT_DEATH_IF_SUPPORTED(PerfettoPbMsgAppendByte(&root, 0), "is_finalized");
+  EXPECT_DEATH_IF_SUPPORTED(PerfettoPbMsgAppendByte(&child, 0), "is_finalized");
+  EXPECT_DEATH_IF_SUPPORTED(PerfettoPbMsgBeginNested(&root, &child, 2),
+                            "is_finalized");
+}
+#endif
 
 TEST_F(SharedLibProtozeroSerializationTest, SimpleFieldsNoNesting) {
   struct protozero_test_protos_EveryField msg;
@@ -612,6 +735,116 @@ TEST_F(SharedLibProtozeroSerializationTest, PackedRepeatedMsgFixed) {
                                    ElementsAre(3.14, 42.1))))));
 }
 
+// --- C proto-group encoding tests ---
+
+TEST_F(SharedLibProtozeroSerializationTest, ProtoGroupGeneratedMessages) {
+  protozero_test_protos_EveryField root, outer, inner, leaf;
+  writer.encoding = PERFETTO_PB_MSG_ENCODING_PROTO_GROUP;
+  PerfettoPbMsgInit(&root.msg, &writer);
+  protozero_test_protos_EveryField_begin_field_nested(&root, &outer);
+  protozero_test_protos_EveryField_begin_field_nested(&outer, &inner);
+  protozero_test_protos_EveryField_begin_field_nested(&inner, &leaf);
+  protozero_test_protos_EveryField_set_field_int32(&leaf, 150);
+  protozero_test_protos_EveryField_end_field_nested(&root, &outer);
+  protozero_test_protos_EveryField_set_field_int32(&root, 42);
+  EXPECT_EQ(11u, PerfettoPbMsgFinalize(&root.msg));
+  EXPECT_EQ(11u, PerfettoPbMsgFinalize(&root.msg));
+  EXPECT_EQ(GetData(), (std::vector<uint8_t>{0x73, 0x73, 0x73, 0x08, 0x96, 0x01,
+                                             0x04, 0x04, 0x04, 0x08, 0x2a}));
+}
+
+TEST_F(SharedLibProtozeroSerializationTest, ProtoGroupEmptyAndReset) {
+  PerfettoPbMsg root, child;
+  writer.encoding = PERFETTO_PB_MSG_ENCODING_PROTO_GROUP;
+  PerfettoPbMsgInit(&root, &writer);
+  EXPECT_EQ(0u, PerfettoPbMsgFinalize(&root));
+  EXPECT_EQ(0u, PerfettoPbMsgFinalize(&root));
+  EXPECT_TRUE(GetData().empty());
+  writer.encoding = PERFETTO_PB_MSG_ENCODING_PROTO_GROUP;
+  PerfettoPbMsgInit(&root, &writer);
+  PerfettoPbMsgBeginNested(&root, &child, 1);
+  EXPECT_EQ(2u, PerfettoPbMsgFinalize(&root));
+  writer.encoding = PERFETTO_PB_MSG_ENCODING_LENGTH_DELIMITED;
+  PerfettoPbMsgInit(&root, &writer);
+  PerfettoPbMsgBeginNested(&root, &child, 1);
+  EXPECT_EQ(5u, PerfettoPbMsgFinalize(&root));
+  EXPECT_EQ(GetData(),
+            (std::vector<uint8_t>{0x0b, 0x04, 0x0a, 0x80, 0x80, 0x80, 0}));
+}
+
+TEST_F(SharedLibProtozeroSerializationTest, ProtoGroupHighFieldIdAndSiblings) {
+  PerfettoPbMsg root, child;
+  writer.encoding = PERFETTO_PB_MSG_ENCODING_PROTO_GROUP;
+  PerfettoPbMsgInit(&root, &writer);
+  PerfettoPbMsgBeginNested(&root, &child, 100);
+  PerfettoPbMsgAppendType0Field(&child, 1, 0);
+
+  // The child's size excludes its closing byte. PerfettoPbMsgEndNested()
+  // writes that byte, once.
+  EXPECT_EQ(2u, PerfettoPbMsgFinalize(&child));
+  EXPECT_EQ(2u, PerfettoPbMsgFinalize(&child));
+  PerfettoPbMsgEndNested(&root);
+
+  PerfettoPbMsgBeginNested(&root, &child, 1);
+  PerfettoPbMsgAppendType0Field(&child, 2, 150);
+  PerfettoPbMsgEndNested(&root);
+  PerfettoPbMsgAppendType0Field(&root, 2, 42);
+  EXPECT_EQ(12u, PerfettoPbMsgFinalize(&root));
+  EXPECT_EQ(GetData(),
+            (std::vector<uint8_t>{0xa3, 0x06, 0x08, 0, 0x04, 0x0b, 0x10, 0x96,
+                                  0x01, 0x04, 0x10, 0x2a}));
+}
+
+TEST_F(SharedLibProtozeroSerializationTest, ProtoGroupCloseAtChunkBoundary) {
+  PerfettoPbMsg root, child;
+  writer.encoding = PERFETTO_PB_MSG_ENCODING_PROTO_GROUP;
+  PerfettoPbMsgInit(&root, &writer);
+  PerfettoPbMsgBeginNested(&root, &child, 1);
+  // The heap buffer hands out 4096-byte slices. The start tag, the field tag,
+  // the 2-byte length and the payload fill the first slice exactly.
+  constexpr size_t kSliceSize = 4096;
+  constexpr size_t kPreambleSize = 4;
+  const std::vector<uint8_t> payload(kSliceSize - kPreambleSize, 0x55);
+  PerfettoPbMsgAppendType2Field(&child, 2, payload.data(), payload.size());
+  ASSERT_EQ(0u, PerfettoPbMsgWriterAvailableBytes(&writer));
+  EXPECT_EQ(nullptr, child.size_field);
+  const auto published = GetData();
+  ASSERT_EQ(kSliceSize, published.size());
+  EXPECT_EQ(kSliceSize + 1, PerfettoPbMsgFinalize(&root));
+  EXPECT_EQ(kSliceSize + 1, PerfettoPbMsgFinalize(&root));
+  auto expected = std::vector<uint8_t>{0x0b, 0x12, 0xfc, 0x1f};
+  expected.insert(expected.end(), payload.begin(), payload.end());
+  EXPECT_EQ(expected, published);
+  expected.push_back(0x04);
+  EXPECT_EQ(expected, GetData());
+}
+
+TEST_F(SharedLibProtozeroSerializationTest, ProtoGroupStringAndBytes) {
+  protozero_test_protos_EveryField root;
+  writer.encoding = PERFETTO_PB_MSG_ENCODING_PROTO_GROUP;
+  PerfettoPbMsgInit(&root.msg, &writer);
+  protozero_test_protos_EveryField_set_cstr_field_string(&root, "a");
+  protozero_test_protos_EveryField_set_field_string(&root, "bc", 2);
+  protozero_test_protos_EveryField_set_field_bytes(&root, "\x11\x00\xbe\xef",
+                                                   4);
+  EXPECT_EQ(16u, PerfettoPbMsgFinalize(&root.msg));
+  EXPECT_EQ(GetData(),
+            (std::vector<uint8_t>{0xa2, 0x1f, 1, 'a', 0xa2, 0x1f, 2, 'b', 'c',
+                                  0xca, 0x1f, 4, 0x11, 0, 0xbe, 0xef}));
+}
+
+TEST_F(SharedLibProtozeroSerializationTest, ProtoGroupIncrementalPackedAborts) {
+  protozero_test_protos_PackedRepeatedFields root;
+  writer.encoding = PERFETTO_PB_MSG_ENCODING_PROTO_GROUP;
+  PerfettoPbMsgInit(&root.msg, &writer);
+  PerfettoPbPackedMsgInt32 payload;
+  // abort() prints no message, so the matcher is empty.
+  EXPECT_DEATH_IF_SUPPORTED(
+      protozero_test_protos_PackedRepeatedFields_begin_field_int32(&root,
+                                                                   &payload),
+      "");
+}
+
 class SharedLibDataSourceTest : public testing::Test {
  protected:
   void SetUp() override {
@@ -621,6 +854,7 @@ class SharedLibDataSourceTest : public testing::Test {
     PerfettoDsRegister(&data_source_1, kDataSourceName1,
                        PerfettoDsParamsDefault());
     RegisterDataSource2();
+    RegisterDataSourceProtoVm();
   }
 
   void TearDown() override {
@@ -631,6 +865,9 @@ class SharedLibDataSourceTest : public testing::Test {
     data_source_2.enabled = &perfetto_atomic_false;
     perfetto::shlib::DsImplDestroy(data_source_2.impl);
     data_source_2.impl = nullptr;
+    data_source_protovm.enabled = &perfetto_atomic_false;
+    perfetto::shlib::DsImplDestroy(data_source_protovm.impl);
+    data_source_protovm.impl = nullptr;
   }
 
   struct Ds2CustomState {
@@ -676,6 +913,14 @@ class SharedLibDataSourceTest : public testing::Test {
           return thiz->ds2_callbacks_.OnFlush(
               ds_impl, inst_id, thiz->ds2_user_arg_, inst_ctx, args);
         };
+    params.will_clear_incremental_state_cb =
+        [](struct PerfettoDsImpl* ds_impl, PerfettoDsInstanceIndex inst_id,
+           void* user_arg, void* inst_ctx,
+           struct PerfettoDsWillClearIncrementalStateArgs* args) {
+          auto* thiz = static_cast<SharedLibDataSourceTest*>(user_arg);
+          thiz->ds2_callbacks_.WillClearIncrementalState(
+              ds_impl, inst_id, thiz->ds2_user_arg_, inst_ctx, args);
+        };
     params.on_create_tls_cb =
         [](struct PerfettoDsImpl* ds_impl, PerfettoDsInstanceIndex inst_id,
            struct PerfettoDsTracerImpl* tracer, void* user_arg) -> void* {
@@ -719,9 +964,73 @@ class SharedLibDataSourceTest : public testing::Test {
     return state->actual;
   }
 
+  void RegisterDataSourceProtoVm() {
+    struct PerfettoDsParams params = PerfettoDsParamsDefault();
+    params.protovm_program = kProtoVmProgram;
+    params.protovm_program_size = sizeof(kProtoVmProgram);
+    PerfettoDsRegister(&data_source_protovm, kDataSourceNameProtoVm, params);
+  }
+
   NiceMock<MockDs2Callbacks> ds2_callbacks_;
   void* ds2_user_arg_ = kDataSource2UserArg;
 };
+
+// Writes a v2 packet with a nested message that spans several chunks.
+// The payload is 2000 bytes and a chunk is 256, so the nested message must
+// cross chunk boundaries. The trace reader should get the same packet back as
+// standard protobuf.
+TEST_F(SharedLibDataSourceTest, TracingV2RoundTrip) {
+  WaitableEvent started;
+  EXPECT_CALL(ds2_callbacks_, OnStart(_, _, _, _, _)).WillOnce([&started] {
+    started.Notify();
+  });
+  auto session = TracingSession::Builder()
+                     .set_data_source_name(kDataSourceName2)
+                     .set_v2_probability(100)
+                     .Build();
+  started.WaitForNotification();
+  bool wrote = false;
+  WaitableEvent flushed;
+  std::string payload(2000, 'v');
+  PERFETTO_DS_TRACE(data_source_2, ctx) {
+    wrote = true;
+    PerfettoDsRootTracePacket packet;
+    PerfettoDsTracerPacketBegin(&ctx, &packet);
+    EXPECT_EQ(packet.msg.msg.encoding, PERFETTO_PB_MSG_ENCODING_PROTO_GROUP);
+    perfetto_protos_TestEvent event;
+    perfetto_protos_TracePacket_begin_for_testing(&packet.msg, &event);
+    perfetto_protos_TestEvent_TestPayload nested;
+    perfetto_protos_TestEvent_begin_payload(&event, &nested);
+    perfetto_protos_TestEvent_TestPayload_set_str(&nested, payload.data(),
+                                                  payload.size());
+    perfetto_protos_TestEvent_end_payload(&event, &nested);
+    perfetto_protos_TracePacket_end_for_testing(&packet.msg, &event);
+    PerfettoDsTracerPacketEnd(&ctx, &packet);
+    PerfettoDsTracerFlush(
+        &ctx, [](void* arg) { static_cast<WaitableEvent*>(arg)->Notify(); },
+        &flushed);
+  }
+  ASSERT_TRUE(wrote);
+  flushed.WaitForNotification();
+  ASSERT_TRUE(session.FlushBlocking(5000));
+  session.StopBlocking();
+  bool found = false;
+  auto trace = session.ReadBlocking();
+  for (auto trace_field : FieldView(trace)) {
+    IdFieldView events(trace_field,
+                       perfetto_protos_TracePacket_for_testing_field_number);
+    if (events.size() == 0)
+      continue;
+    found = true;
+    EXPECT_THAT(FieldView(events.front()),
+                ElementsAre(PbField(
+                    perfetto_protos_TestEvent_payload_field_number,
+                    MsgField(ElementsAre(PbField(
+                        perfetto_protos_TestEvent_TestPayload_str_field_number,
+                        StringField(payload)))))));
+  }
+  EXPECT_TRUE(found);
+}
 
 TEST_F(SharedLibDataSourceTest, DisabledNotExecuted) {
   bool executed = false;
@@ -867,6 +1176,61 @@ TEST_F(SharedLibDataSourceTest, FlushCb) {
   EXPECT_TRUE(notification.IsNotified());
 }
 
+TEST_F(SharedLibDataSourceTest, DropCount) {
+  TracingSession tracing_session =
+      TracingSession::Builder().set_data_source_name(kDataSourceName2).Build();
+  WaitableEvent on_flush_started;
+  WaitableEvent on_flush_unblocked;
+  EXPECT_CALL(ds2_callbacks_, OnFlush(_, _, _, _, _))
+      .WillOnce([&] {
+        on_flush_started.Notify();
+        on_flush_unblocked.WaitForNotification();
+      })
+      .WillRepeatedly([] {});
+
+  // Block the internal perfetto thread inside the OnFlush callback. The
+  // in-process tracing service runs on the same thread, so it cannot free
+  // shared memory buffer chunks while blocked: writing enough data below is
+  // guaranteed to exhaust the buffer and cause data loss.
+  PerfettoTracingSessionFlushAsync(tracing_session.session(), 0, nullptr,
+                                   nullptr);
+  on_flush_started.WaitForNotification();
+
+  uint64_t initial_drop_count = 0;
+  uint64_t final_drop_count = 0;
+  PERFETTO_DS_TRACE(data_source_2, ctx) {
+    initial_drop_count = PerfettoDsTracerGetDropCount(&ctx);
+    // Write way more data than the shared memory buffer can hold (the default
+    // shared memory buffer size is 256 KiB).
+    std::string large_str(1024, 'x');
+    for (size_t i = 0; i < 2048; i++) {
+      struct PerfettoDsRootTracePacket trace_packet;
+      PerfettoDsTracerPacketBegin(&ctx, &trace_packet);
+      {
+        struct perfetto_protos_TestEvent for_testing;
+        perfetto_protos_TracePacket_begin_for_testing(&trace_packet.msg,
+                                                      &for_testing);
+        {
+          struct perfetto_protos_TestEvent_TestPayload payload;
+          perfetto_protos_TestEvent_begin_payload(&for_testing, &payload);
+          perfetto_protos_TestEvent_TestPayload_set_cstr_str(&payload,
+                                                             large_str.c_str());
+          perfetto_protos_TestEvent_end_payload(&for_testing, &payload);
+        }
+        perfetto_protos_TracePacket_end_for_testing(&trace_packet.msg,
+                                                    &for_testing);
+      }
+      PerfettoDsTracerPacketEnd(&ctx, &trace_packet);
+    }
+    final_drop_count = PerfettoDsTracerGetDropCount(&ctx);
+  }
+  on_flush_unblocked.Notify();
+  tracing_session.StopBlocking();
+
+  EXPECT_EQ(initial_drop_count, 0u);
+  EXPECT_GT(final_drop_count, 0u);
+}
+
 TEST_F(SharedLibDataSourceTest, LifetimeCallbacks) {
   void* const kInstancePtr = reinterpret_cast<void*>(0x44);
   testing::InSequence seq;
@@ -982,6 +1346,54 @@ TEST_F(SharedLibDataSourceTest, FlushDone) {
   t.join();
 }
 
+TEST_F(SharedLibDataSourceTest, FlushReason) {
+  TracingSession tracing_session =
+      TracingSession::Builder().set_data_source_name(kDataSourceName2).Build();
+
+  uint64_t reason = PERFETTO_DS_FLUSH_REASON_UNKNOWN;
+  WaitableEvent flush_called;
+
+  EXPECT_CALL(ds2_callbacks_, OnFlush(_, _, kDataSource2UserArg, _, _))
+      .WillOnce([&](struct PerfettoDsImpl*, PerfettoDsInstanceIndex, void*,
+                    void*, struct PerfettoDsOnFlushArgs* args) {
+        reason = PerfettoDsOnFlushArgsGetReason(args);
+        flush_called.Notify();
+      });
+
+  tracing_session.FlushBlocking(/*timeout_ms=*/10000);
+  flush_called.WaitForNotification();
+  EXPECT_EQ(reason, static_cast<uint64_t>(PERFETTO_DS_FLUSH_REASON_EXPLICIT));
+}
+
+TEST_F(SharedLibDataSourceTest, FlushCloneTarget) {
+  EXPECT_EQ(PerfettoDsOnFlushArgsGetCloneTarget(nullptr),
+            static_cast<uint64_t>(PERFETTO_DS_FLUSH_CLONE_TARGET_UNKNOWN));
+
+  struct FakeFlushArgs : public perfetto::DataSourceBase::FlushArgs {
+    std::function<void()> HandleFlushAsynchronously() const override {
+      return [] {};
+    }
+  };
+  FakeFlushArgs unknown_args;
+  unknown_args.flush_flags =
+      perfetto::FlushFlags(perfetto::FlushFlags::Initiator::kTraced,
+                           perfetto::FlushFlags::Reason::kTraceClone,
+                           perfetto::FlushFlags::CloneTarget::kUnknown);
+  EXPECT_EQ(PerfettoDsOnFlushArgsGetCloneTarget(
+                reinterpret_cast<struct PerfettoDsOnFlushArgs*>(&unknown_args)),
+            static_cast<uint64_t>(PERFETTO_DS_FLUSH_CLONE_TARGET_UNKNOWN));
+
+  FakeFlushArgs bugreport_args;
+  bugreport_args.flush_flags =
+      perfetto::FlushFlags(perfetto::FlushFlags::Initiator::kTraced,
+                           perfetto::FlushFlags::Reason::kTraceClone,
+                           perfetto::FlushFlags::CloneTarget::kBugreport);
+  EXPECT_EQ(
+      PerfettoDsOnFlushArgsGetCloneTarget(
+          reinterpret_cast<struct PerfettoDsOnFlushArgs*>(&bugreport_args)),
+      static_cast<uint64_t>(PERFETTO_DS_FLUSH_CLONE_TARGET_BUGREPORT));
+}
+
 TEST_F(SharedLibDataSourceTest, ThreadLocalState) {
   bool ignored = false;
   void* const kTlsPtr = &ignored;
@@ -1035,33 +1447,16 @@ TEST_F(SharedLibDataSourceTest, IncrementalState) {
 }
 
 TEST_F(SharedLibDataSourceTest, IncrementalStateClearSuccess) {
-  if constexpr (
-      !PERFETTO_FLAGS_TRACK_EVENT_INCREMENTAL_STATE_CLEAR_NOT_DESTROY) {
-    GTEST_SKIP()
-        << "Test requires flag to be set:"
-           "PERFETTO_FLAGS_TRACK_EVENT_INCREMENTAL_STATE_CLEAR_NOT_DESTROY";
-  }
   bool ignored = false;
   void* const kIncrPtr = &ignored;
   WaitableEvent clear_notification;
 
-  // Create tracing session with periodic incremental state clearing
-  TracingSession tracing_session = TracingSession::Builder()
-                                       .set_data_source_name(kDataSourceName2)
-                                       .set_clear_period_ms(10)
-                                       .Build();
-
   EXPECT_CALL(ds2_callbacks_, OnCreateIncr).WillOnce(Return(kIncrPtr));
 
-  // Get incremental state - this should create it
-  void* tls_state = nullptr;
-  PERFETTO_DS_TRACE(data_source_2, ctx) {
-    tls_state = PerfettoDsGetIncrementalState(&data_source_2, &ctx);
-  }
-  EXPECT_EQ(Ds2ActualCustomState(tls_state), kIncrPtr);
-
   // Set up expectation that clear will be called and will return true.
-  // It may be called multiple times since clear_period_ms keeps firing.
+  // It may be called multiple times since clear_period_ms keeps firing
+  // (including potentially during the very first trace point if the periodic
+  // timer fires between PopulateTlsInst and PerfettoDsGetIncrementalState).
   EXPECT_CALL(ds2_callbacks_, OnClearIncr(kIncrPtr, _))
       .WillRepeatedly([&clear_notification](void*, void*) {
         clear_notification.Notify();
@@ -1070,6 +1465,19 @@ TEST_F(SharedLibDataSourceTest, IncrementalStateClearSuccess) {
 
   // OnDeleteIncr should NOT be called because clear succeeded
   EXPECT_CALL(ds2_callbacks_, OnDeleteIncr).Times(0);
+
+  // Create tracing session with periodic incremental state clearing
+  TracingSession tracing_session = TracingSession::Builder()
+                                       .set_data_source_name(kDataSourceName2)
+                                       .set_clear_period_ms(10)
+                                       .Build();
+
+  // Get incremental state - this should create it
+  void* tls_state = nullptr;
+  PERFETTO_DS_TRACE(data_source_2, ctx) {
+    tls_state = PerfettoDsGetIncrementalState(&data_source_2, &ctx);
+  }
+  EXPECT_EQ(Ds2ActualCustomState(tls_state), kIncrPtr);
 
   // Wait for at least one clear period to elapse, then access the incremental
   // state which will trigger the clear callback.
@@ -1105,18 +1513,78 @@ TEST_F(SharedLibDataSourceTest, IncrementalStateClearSuccess) {
   PERFETTO_DS_TRACE(data_source_1, ctx) {}
 }
 
+TEST_F(SharedLibDataSourceTest, WillClearIncrementalStateCallback) {
+  void* const kInstCtx = reinterpret_cast<void*>(0x444);
+  WaitableEvent clear_notification;
+
+  EXPECT_CALL(ds2_callbacks_, OnSetup(data_source_2.impl, _, _, _,
+                                      kDataSource2UserArg, nullptr))
+      .WillOnce(Return(kInstCtx));
+  EXPECT_CALL(ds2_callbacks_,
+              WillClearIncrementalState(data_source_2.impl, _,
+                                        kDataSource2UserArg, kInstCtx, nullptr))
+      .WillRepeatedly([&clear_notification](
+                          struct PerfettoDsImpl*, PerfettoDsInstanceIndex,
+                          void*, void*,
+                          struct PerfettoDsWillClearIncrementalStateArgs*) {
+        PERFETTO_DS_TRACE(data_source_2, ctx) {
+          struct PerfettoDsRootTracePacket trace_packet;
+          PerfettoDsTracerPacketBegin(&ctx, &trace_packet);
+          perfetto_protos_TracePacket_set_timestamp(&trace_packet.msg, 42);
+          PerfettoDsTracerPacketEnd(&ctx, &trace_packet);
+        }
+        clear_notification.Notify();
+      });
+
+  TracingSession tracing_session = TracingSession::Builder()
+                                       .set_data_source_name(kDataSourceName2)
+                                       .set_clear_period_ms(10)
+                                       .Build();
+
+  ASSERT_TRUE(clear_notification.WaitForNotification());
+  tracing_session.StopBlocking();
+  std::vector<uint8_t> data = tracing_session.ReadBlocking();
+  EXPECT_THAT(
+      FieldView(data),
+      Contains(PbField(perfetto_protos_Trace_packet_field_number,
+                       MsgField(Contains(PbField(
+                           perfetto_protos_TracePacket_timestamp_field_number,
+                           VarIntField(42)))))));
+}
+
 TEST_F(SharedLibDataSourceTest, IncrementalStateClearFailure) {
-  if constexpr (
-      !PERFETTO_FLAGS_TRACK_EVENT_INCREMENTAL_STATE_CLEAR_NOT_DESTROY) {
-    GTEST_SKIP()
-        << "Test requires flag to be set:"
-           "PERFETTO_FLAGS_TRACK_EVENT_INCREMENTAL_STATE_CLEAR_NOT_DESTROY";
-  }
   bool ignored1 = false;
   bool ignored2 = false;
   void* const kIncrPtr1 = &ignored1;
   void* const kIncrPtr2 = &ignored2;
   WaitableEvent clear_notification;
+  bool should_fail_clear = false;
+
+  // First creation returns kIncrPtr1; subsequent recreations after failed clear
+  // return kIncrPtr2.
+  EXPECT_CALL(ds2_callbacks_, OnCreateIncr)
+      .WillOnce(Return(kIncrPtr1))
+      .WillRepeatedly(Return(kIncrPtr2));
+
+  // If a clear happens during the initial trace point (before should_fail_clear
+  // is set), succeed so the initial pointer remains kIncrPtr1. Once
+  // should_fail_clear is true, return false to trigger destruction and
+  // recreation with kIncrPtr2.
+  EXPECT_CALL(ds2_callbacks_, OnClearIncr(kIncrPtr1, _))
+      .WillRepeatedly([&clear_notification, &should_fail_clear](void*, void*) {
+        if (!should_fail_clear) {
+          return true;
+        }
+        clear_notification.Notify();
+        return false;  // Clear failed
+      });
+
+  // OnDeleteIncr SHOULD be called once for kIncrPtr1 when clear returns false
+  EXPECT_CALL(ds2_callbacks_, OnDeleteIncr(kIncrPtr1));
+
+  // OnClearIncr may be called again with the new pointer
+  EXPECT_CALL(ds2_callbacks_, OnClearIncr(kIncrPtr2, _))
+      .WillRepeatedly(Return(true));
 
   // Create tracing session with periodic incremental state clearing
   TracingSession tracing_session = TracingSession::Builder()
@@ -1124,35 +1592,13 @@ TEST_F(SharedLibDataSourceTest, IncrementalStateClearFailure) {
                                        .set_clear_period_ms(10)
                                        .Build();
 
-  EXPECT_CALL(ds2_callbacks_, OnCreateIncr).WillOnce(Return(kIncrPtr1));
-
   // Get incremental state - this should create it
   void* tls_state = nullptr;
   PERFETTO_DS_TRACE(data_source_2, ctx) {
     tls_state = PerfettoDsGetIncrementalState(&data_source_2, &ctx);
   }
   EXPECT_EQ(Ds2ActualCustomState(tls_state), kIncrPtr1);
-
-  // Set up expectation that clear will be called but will return false.
-  // After the first call returns false, subsequent calls should recreate with
-  // a new pointer. We use WillOnce to return false once, then WillRepeatedly
-  // for subsequent attempts which should get the new pointer.
-  EXPECT_CALL(ds2_callbacks_, OnClearIncr(kIncrPtr1, _))
-      .WillOnce([&clear_notification](void*, void*) {
-        clear_notification.Notify();
-        return false;  // Clear failed
-      });
-
-  // OnDeleteIncr SHOULD be called because clear returned false
-  EXPECT_CALL(ds2_callbacks_, OnDeleteIncr(kIncrPtr1));
-
-  // OnCreateIncr should be called again to recreate the state. It may be
-  // called multiple times if clear keeps firing.
-  EXPECT_CALL(ds2_callbacks_, OnCreateIncr).WillRepeatedly(Return(kIncrPtr2));
-
-  // OnClearIncr may be called again with the new pointer
-  EXPECT_CALL(ds2_callbacks_, OnClearIncr(kIncrPtr2, _))
-      .WillRepeatedly(Return(true));
+  should_fail_clear = true;
 
   // Wait for at least one clear period to elapse, then access the incremental
   // state which will trigger the clear callback.
@@ -1315,6 +1761,61 @@ TEST_F(SharedLibDataSourceTest, GetInstanceLockedStopBeforeRelease) {
   t.join();
 }
 
+TEST_F(SharedLibDataSourceTest, GetTimestamp) {
+  struct PerfettoDsTimestamp ts = PerfettoDsGetTimestamp();
+  EXPECT_TRUE(ts.clock_id == PERFETTO_DS_CLOCK_MONOTONIC ||
+              ts.clock_id == PERFETTO_DS_CLOCK_BOOTTIME);
+  EXPECT_GT(ts.value, 0u);
+
+  struct PerfettoTeTimestamp te_ts = PerfettoTeGetTimestamp();
+  EXPECT_EQ(te_ts.clock_id, ts.clock_id);
+  // Values should be very close as they are taken in quick succession from the
+  // same underlying clock. Still, add some slack (10ms) to account for
+  // possible preemption between the reads on loaded CI runners.
+  EXPECT_NEAR(static_cast<double>(te_ts.value), static_cast<double>(ts.value),
+              1e7);
+}
+
+TEST_F(SharedLibDataSourceTest, ProtoVm) {
+  TracingSession tracing_session =
+      TracingSession::Builder()
+          .set_data_source_name(kDataSourceNameProtoVm)
+          .enable_protovm_config()
+          .Build();
+
+  tracing_session.StopBlocking();
+  std::vector<uint8_t> data = tracing_session.ReadBlocking();
+
+  bool found_protovms = false;
+  for (struct PerfettoPbDecoderField trace_field : FieldView(data)) {
+    if (trace_field.id == perfetto_protos_Trace_packet_field_number) {
+      IdFieldView protovms_view(
+          trace_field, perfetto_protos_TracePacket_protovms_field_number);
+      for (struct PerfettoPbDecoderField protovms_field : protovms_view) {
+        IdFieldView instance_view(
+            protovms_field,
+            perfetto_protos_TracePacket_ProtoVms_instance_field_number);
+        for (struct PerfettoPbDecoderField instance_field : instance_view) {
+          IdFieldView program_view(
+              instance_field,
+              perfetto_protos_TracePacket_ProtoVms_Instance_program_field_number);
+          for (struct PerfettoPbDecoderField program_field : program_view) {
+            std::string actual_bytes(reinterpret_cast<const char*>(
+                                         program_field.value.delimited.start),
+                                     program_field.value.delimited.len);
+            std::string expected_bytes(
+                reinterpret_cast<const char*>(kProtoVmProgram),
+                sizeof(kProtoVmProgram));
+            EXPECT_EQ(actual_bytes, expected_bytes);
+            found_protovms = true;
+          }
+        }
+      }
+    }
+  }
+  EXPECT_TRUE(found_protovms);
+}
+
 class SharedLibProducerTest : public testing::Test {
  protected:
   void SetUp() override {
@@ -1328,7 +1829,7 @@ class SharedLibProducerTest : public testing::Test {
 
 TEST_F(SharedLibProducerTest, ActivateTriggers) {
   struct PerfettoPbMsgWriter writer;
-  struct PerfettoHeapBuffer* hb = PerfettoHeapBufferCreate(&writer.writer);
+  struct PerfettoHeapBuffer* hb = PerfettoHeapBufferCreate(&writer);
 
   struct perfetto_protos_TraceConfig cfg;
   PerfettoPbMsgInit(&cfg.msg, &writer);
@@ -1357,10 +1858,10 @@ TEST_F(SharedLibProducerTest, ActivateTriggers) {
     }
     perfetto_protos_TraceConfig_end_trigger_config(&cfg, &trigger_config);
   }
-  size_t cfg_size = PerfettoStreamWriterGetWrittenSize(&writer.writer);
+  size_t cfg_size = PerfettoPbMsgWriterGetWrittenSize(&writer);
   std::unique_ptr<uint8_t[]> ser(new uint8_t[cfg_size]);
-  PerfettoHeapBufferCopyInto(hb, &writer.writer, ser.get(), cfg_size);
-  PerfettoHeapBufferDestroy(hb, &writer.writer);
+  PerfettoHeapBufferCopyInto(hb, &writer, ser.get(), cfg_size);
+  PerfettoHeapBufferDestroy(hb, &writer);
 
   struct PerfettoTracingSessionImpl* ts =
       PerfettoTracingSessionCreate(PERFETTO_BACKEND_IN_PROCESS);
@@ -1421,6 +1922,60 @@ class SharedLibTrackEventTest : public testing::Test {
   }
 };
 
+// Copies values, so callers can release trace buffers after decoding.
+std::vector<uint64_t> EventFieldValues(
+    const std::vector<uint8_t>& trace,
+    uint32_t field_id,
+    std::vector<uint64_t>* timestamps = nullptr) {
+  std::vector<uint64_t> values;
+  for (auto packet :
+       IdFieldView(trace, perfetto_protos_Trace_packet_field_number)) {
+    for (auto event : IdFieldView(
+             packet, perfetto_protos_TracePacket_track_event_field_number)) {
+      if (timestamps) {
+        IdFieldView ts(packet,
+                       perfetto_protos_TracePacket_timestamp_field_number);
+        EXPECT_EQ(ts.size(), 1u);
+        if (ts.size() != 0)
+          timestamps->push_back(ts.front().value.integer64);
+      }
+      for (auto value : IdFieldView(event, field_id))
+        values.push_back(value.value.integer64);
+    }
+  }
+  return values;
+}
+
+std::vector<std::pair<uint64_t, std::string>> InternedStrings(
+    const std::vector<uint8_t>& trace,
+    uint32_t table) {
+  std::vector<std::pair<uint64_t, std::string>> strings;
+  for (auto packet :
+       IdFieldView(trace, perfetto_protos_Trace_packet_field_number)) {
+    for (auto data : IdFieldView(
+             packet, perfetto_protos_TracePacket_interned_data_field_number)) {
+      for (auto entry : IdFieldView(data, table)) {
+        IdFieldView iids(entry, 1);
+        IdFieldView names(entry, 2);
+        EXPECT_EQ(iids.size(), 1u);
+        EXPECT_EQ(names.size(), 1u);
+        if (iids.size() != 0 && names.size() != 0) {
+          auto name = names.front().value.delimited;
+          strings.emplace_back(
+              iids.front().value.integer64,
+              std::string(reinterpret_cast<const char*>(name.start), name.len));
+        }
+      }
+    }
+  }
+  return strings;
+}
+
+// Shorthands for the `formats` argument of PerfettoTeHlEmitWithFormatsImpl().
+constexpr uint32_t kExtras = PERFETTO_TE_EVENT_FORMAT_EXTRAS;
+constexpr uint32_t kRawProto = PERFETTO_TE_EVENT_FORMAT_RAW_PROTO;
+constexpr uint32_t kBothFormats = kExtras | kRawProto;
+
 TEST_F(SharedLibTrackEventTest, TrackEventFastpathOtherDsCatDisabled) {
   TracingSession tracing_session =
       TracingSession::Builder()
@@ -1458,6 +2013,345 @@ TEST_F(SharedLibTrackEventTest, TrackEventFastpathOneCatEnabled) {
   EXPECT_TRUE(std::atomic_load(cat1.enabled));
   EXPECT_FALSE(std::atomic_load(cat2.enabled));
   EXPECT_FALSE(std::atomic_load(cat3.enabled));
+}
+
+// PerfettoTeInit() must be safe to call concurrently, including the very first
+// call that registers the data source, and later calls must be no-ops.
+TEST_F(SharedLibTrackEventTest, TeInitIsIdempotentAndThreadSafe) {
+  constexpr int kIterations = 200;
+  constexpr int kThreads = 8;
+  for (int i = 0; i < kIterations; i++) {
+    // Drops the registration done by SetUp() (or the previous iteration), so
+    // that the threads below race on the first registration.
+    perfetto::shlib::ResetForTesting();
+    struct PerfettoProducerInitArgs args = PERFETTO_PRODUCER_INIT_ARGS_INIT();
+    args.backends = PERFETTO_BACKEND_IN_PROCESS;
+    PerfettoProducerInit(args);
+
+    std::atomic<bool> go{false};
+    std::vector<std::thread> threads;
+    for (int t = 0; t < kThreads; t++) {
+      threads.emplace_back([&go] {
+        while (!go.load()) {
+        }
+        PerfettoTeInit();
+        PerfettoTeInit();
+      });
+    }
+    go.store(true);
+    for (auto& t : threads) {
+      t.join();
+    }
+  }
+  EXPECT_NE(perfetto_te_process_track_uuid, 0u);
+
+  TracingSession tracing_session = TracingSession::Builder()
+                                       .set_data_source_name("track_event")
+                                       .add_enabled_category("cat1")
+                                       .add_disabled_category("*")
+                                       .Build();
+  EXPECT_TRUE(std::atomic_load(cat1.enabled));
+}
+
+// All sessions that record an event share the same timestamp because the clock
+// is read once per event.
+TEST_F(SharedLibTrackEventTest, TrackEventHlSessionsShareTimestamp) {
+  auto first = TracingSession::Builder()
+                   .set_data_source_name("track_event")
+                   .add_enabled_category("cat1")
+                   .set_disable_incremental_timestamps(true)
+                   .Build();
+  auto second = TracingSession::Builder()
+                    .set_data_source_name("track_event")
+                    .add_enabled_category("cat1")
+                    .set_disable_incremental_timestamps(true)
+                    .Build();
+  // The first event resets the incremental state, and the second does not.
+  PERFETTO_TE(cat1, PERFETTO_TE_INSTANT("event1"));
+  PERFETTO_TE(cat1, PERFETTO_TE_INSTANT("event2"));
+  first.StopBlocking();
+  second.StopBlocking();
+  auto collect_timestamps = [](const std::vector<uint8_t>& data,
+                               std::vector<uint64_t>* timestamps) {
+    for (struct PerfettoPbDecoderField packet :
+         IdFieldView(data, perfetto_protos_Trace_packet_field_number)) {
+      if (IdFieldView(packet,
+                      perfetto_protos_TracePacket_track_event_field_number)
+              .size() == 0) {
+        continue;
+      }
+      IdFieldView timestamp(packet,
+                            perfetto_protos_TracePacket_timestamp_field_number);
+      ASSERT_EQ(timestamp.size(), 1u);
+      timestamps->push_back(timestamp.front().value.integer64);
+    }
+  };
+  std::vector<uint64_t> first_ts;
+  std::vector<uint64_t> second_ts;
+  collect_timestamps(first.ReadBlocking(), &first_ts);
+  collect_timestamps(second.ReadBlocking(), &second_ts);
+  ASSERT_EQ(first_ts.size(), 2u);
+  ASSERT_EQ(second_ts.size(), 2u);
+  EXPECT_EQ(first_ts, second_ts);
+}
+
+TEST_F(SharedLibTrackEventTest, EventFormatsFollowSessionConfig) {
+  EXPECT_EQ(PerfettoTeCategoryImplGetEventFormats(nullptr), 0u);
+  EXPECT_EQ(PerfettoTeCategoryImplGetEventFormats(cat1.impl), 0u);
+  auto extras = TracingSession::Builder()
+                    .set_data_source_name("track_event")
+                    .add_enabled_category("cat1")
+                    .Build();
+  EXPECT_EQ(PerfettoTeCategoryImplGetEventFormats(cat1.impl), kExtras);
+  EXPECT_EQ(PerfettoTeCategoryImplGetEventFormats(cat2.impl), 0u);
+  auto raw_proto = TracingSession::Builder()
+                       .set_data_source_name("track_event")
+                       .add_enabled_category("cat1")
+                       .set_raw_proto_events(true)
+                       .Build();
+  EXPECT_EQ(PerfettoTeCategoryImplGetEventFormats(cat1.impl), kBothFormats);
+  extras.StopBlocking();
+  EXPECT_EQ(PerfettoTeCategoryImplGetEventFormats(cat1.impl), kRawProto);
+  raw_proto.StopBlocking();
+  EXPECT_EQ(PerfettoTeCategoryImplGetEventFormats(cat1.impl), 0u);
+}
+
+TEST_F(SharedLibTrackEventTest, RawProtoMixedEventsRouteOnceAndShareTimestamp) {
+  auto extras = TracingSession::Builder()
+                    .set_data_source_name("track_event")
+                    .add_enabled_category("cat1")
+                    .set_disable_incremental_timestamps(true)
+                    .Build();
+  auto raw_proto = TracingSession::Builder()
+                       .set_data_source_name("track_event")
+                       .add_enabled_category("cat1")
+                       .set_raw_proto_events(true)
+                       .set_disable_incremental_timestamps(true)
+                       .Build();
+  PerfettoTeHlProtoFieldVarInt field{{PERFETTO_TE_HL_PROTO_TYPE_VARINT, 1000},
+                                     11};
+  PerfettoTeHlProtoField* proto_fields[] = {&field.header, nullptr};
+  PerfettoTeHlExtraProtoFields proto{{PERFETTO_TE_HL_EXTRA_TYPE_PROTO_FIELDS},
+                                     proto_fields};
+  PerfettoTeHlExtra* extras_array[] = {&proto.header, nullptr};
+  const uint8_t bytes[] = {0xC0, 0x3E, 22};  // field 1000 = 22.
+  const char name[] = {'n', 'a', 'm', 'e'};  // Deliberately no terminator.
+  ASSERT_TRUE(PerfettoTeHlEmitWithFormatsImpl(
+      cat1.impl, PERFETTO_TE_TYPE_INSTANT, name, sizeof(name), kBothFormats,
+      extras_array, bytes, sizeof(bytes), nullptr));
+  extras.StopBlocking();
+  raw_proto.StopBlocking();
+  std::vector<uint64_t> extras_timestamps;
+  std::vector<uint64_t> raw_proto_timestamps;
+  auto extras_data = extras.ReadBlocking();
+  auto raw_proto_data = raw_proto.ReadBlocking();
+  EXPECT_THAT(EventFieldValues(extras_data, 1000, &extras_timestamps),
+              ElementsAre(11));
+  EXPECT_THAT(EventFieldValues(raw_proto_data, 1000, &raw_proto_timestamps),
+              ElementsAre(22));
+  ASSERT_EQ(extras_timestamps.size(), 1u);
+  EXPECT_EQ(raw_proto_timestamps, extras_timestamps);
+  EXPECT_THAT(InternedStrings(extras_data, 2),
+              ElementsAre(std::make_pair(uint64_t{1}, std::string("name"))));
+  EXPECT_TRUE(InternedStrings(raw_proto_data, 2).empty());
+  EXPECT_TRUE(InternedStrings(raw_proto_data, 1).empty());
+  for (auto packet :
+       IdFieldView(raw_proto_data, perfetto_protos_Trace_packet_field_number)) {
+    for (auto event : IdFieldView(
+             packet, perfetto_protos_TracePacket_track_event_field_number)) {
+      EXPECT_THAT(event,
+                  AllFieldsWithId(perfetto_protos_TrackEvent_name_field_number,
+                                  ElementsAre(StringField("name"))));
+      EXPECT_THAT(event, AllFieldsWithId(
+                             perfetto_protos_TrackEvent_categories_field_number,
+                             ElementsAre(StringField("cat1"))));
+    }
+  }
+}
+
+TEST_F(SharedLibTrackEventTest, RawProtoSnapshotSkipsLateDifferentFormat) {
+  auto extras = TracingSession::Builder()
+                    .set_data_source_name("track_event")
+                    .add_enabled_category("cat1")
+                    .Build();
+  const uint32_t formats = PerfettoTeCategoryImplGetEventFormats(cat1.impl);
+  auto raw_proto = TracingSession::Builder()
+                       .set_data_source_name("track_event")
+                       .add_enabled_category("cat1")
+                       .set_raw_proto_events(true)
+                       .Build();
+  auto late_extras = TracingSession::Builder()
+                         .set_data_source_name("track_event")
+                         .add_enabled_category("cat1")
+                         .Build();
+  ASSERT_TRUE(PerfettoTeHlEmitWithFormatsImpl(
+      cat1.impl, PERFETTO_TE_TYPE_INSTANT, "event", 5, formats, nullptr,
+      nullptr, 0, nullptr));
+  late_extras.StopBlocking();
+  extras.StopBlocking();
+  raw_proto.StopBlocking();
+  EXPECT_THAT(EventFieldValues(extras.ReadBlocking(),
+                               perfetto_protos_TrackEvent_type_field_number),
+              ElementsAre(perfetto_protos_TrackEvent_TYPE_INSTANT));
+  EXPECT_TRUE(EventFieldValues(raw_proto.ReadBlocking(),
+                               perfetto_protos_TrackEvent_type_field_number)
+                  .empty());
+  EXPECT_THAT(EventFieldValues(late_extras.ReadBlocking(),
+                               perfetto_protos_TrackEvent_type_field_number),
+              ElementsAre(perfetto_protos_TrackEvent_TYPE_INSTANT));
+}
+
+TEST_F(SharedLibTrackEventTest, CountersHaveNoNameInBothFormats) {
+  auto extras = TracingSession::Builder()
+                    .set_data_source_name("track_event")
+                    .add_enabled_category("cat1")
+                    .Build();
+  auto raw_proto = TracingSession::Builder()
+                       .set_data_source_name("track_event")
+                       .add_enabled_category("cat1")
+                       .set_raw_proto_events(true)
+                       .Build();
+  ASSERT_TRUE(PerfettoTeHlEmitWithFormatsImpl(
+      cat1.impl, PERFETTO_TE_TYPE_INSTANT, "", 0, kBothFormats, nullptr,
+      nullptr, 0, nullptr));
+  ASSERT_TRUE(PerfettoTeHlEmitWithFormatsImpl(
+      cat1.impl, PERFETTO_TE_TYPE_COUNTER, "c", 1, kBothFormats, nullptr,
+      nullptr, 0, nullptr));
+  PerfettoTeHlEmitRawProtoImpl(cat1.impl, PERFETTO_TE_TYPE_COUNTER, "c", 1,
+                               nullptr, 0, nullptr);
+  extras.StopBlocking();
+  raw_proto.StopBlocking();
+  auto extras_data = extras.ReadBlocking();
+  auto raw_proto_data = raw_proto.ReadBlocking();
+  EXPECT_THAT(EventFieldValues(extras_data,
+                               perfetto_protos_TrackEvent_type_field_number),
+              ElementsAre(perfetto_protos_TrackEvent_TYPE_INSTANT,
+                          perfetto_protos_TrackEvent_TYPE_COUNTER));
+  EXPECT_THAT(EventFieldValues(raw_proto_data,
+                               perfetto_protos_TrackEvent_type_field_number),
+              ElementsAre(perfetto_protos_TrackEvent_TYPE_INSTANT,
+                          perfetto_protos_TrackEvent_TYPE_COUNTER,
+                          perfetto_protos_TrackEvent_TYPE_COUNTER));
+  EXPECT_THAT(InternedStrings(extras_data, 2),
+              ElementsAre(std::make_pair(uint64_t{1}, std::string(""))));
+  EXPECT_TRUE(InternedStrings(raw_proto_data, 2).empty());
+  auto event_name_counts = [](const std::vector<uint8_t>& data) {
+    std::vector<size_t> counts;
+    for (auto packet :
+         IdFieldView(data, perfetto_protos_Trace_packet_field_number)) {
+      for (auto event : IdFieldView(
+               packet, perfetto_protos_TracePacket_track_event_field_number)) {
+        counts.push_back(
+            IdFieldView(event, perfetto_protos_TrackEvent_name_field_number)
+                .size() +
+            IdFieldView(event, perfetto_protos_TrackEvent_name_iid_field_number)
+                .size());
+      }
+    }
+    return counts;
+  };
+  // Both formats write an empty instant name and omit counter names.
+  EXPECT_THAT(event_name_counts(extras_data), ElementsAre(1u, 0u));
+  EXPECT_THAT(event_name_counts(raw_proto_data), ElementsAre(1u, 0u, 0u));
+}
+
+TEST_F(SharedLibTrackEventTest, RawProtoNamedTrackAndInlineName) {
+  auto session = TracingSession::Builder()
+                     .set_data_source_name("track_event")
+                     .add_enabled_category("cat1")
+                     .set_raw_proto_events(true)
+                     .Build();
+  PerfettoTeHlExtraNamedTrack track{{PERFETTO_TE_HL_EXTRA_TYPE_NAMED_TRACK},
+                                    "named",
+                                    7,
+                                    PerfettoTeProcessTrackUuid(),
+                                    true};
+  const char name[] = {'x', 'y'};
+  ASSERT_TRUE(PerfettoTeHlEmitWithFormatsImpl(
+      cat1.impl, PERFETTO_TE_TYPE_INSTANT, name, sizeof(name), kRawProto,
+      nullptr, nullptr, 0, &track.header));
+  session.StopBlocking();
+  auto data = session.ReadBlocking();
+  EXPECT_THAT(EventFieldValues(
+                  data, perfetto_protos_TrackEvent_track_uuid_field_number),
+              ElementsAre(PerfettoTeNamedTrackUuid(
+                  "named", 7, PerfettoTeProcessTrackUuid())));
+  EXPECT_TRUE(InternedStrings(data, 2).empty());
+  for (auto packet :
+       IdFieldView(data, perfetto_protos_Trace_packet_field_number)) {
+    for (auto event : IdFieldView(
+             packet, perfetto_protos_TracePacket_track_event_field_number)) {
+      EXPECT_THAT(event,
+                  AllFieldsWithId(perfetto_protos_TrackEvent_name_field_number,
+                                  ElementsAre(StringField("xy"))));
+    }
+  }
+}
+
+TEST_F(SharedLibTrackEventTest,
+       InvalidRawProtoInputDoesNotTouchExtrasSequence) {
+  auto extras = TracingSession::Builder()
+                    .set_data_source_name("track_event")
+                    .add_enabled_category("cat1")
+                    .Build();
+  auto raw_proto = TracingSession::Builder()
+                       .set_data_source_name("track_event")
+                       .add_enabled_category("cat1")
+                       .set_raw_proto_events(true)
+                       .Build();
+  // A NULL category or perfetto_te_any_categories (NULL descriptor).
+  EXPECT_FALSE(PerfettoTeHlEmitWithFormatsImpl(
+      nullptr, PERFETTO_TE_TYPE_INSTANT, "bad", 3, kBothFormats, nullptr,
+      nullptr, 0, nullptr));
+  EXPECT_FALSE(PerfettoTeHlEmitWithFormatsImpl(
+      perfetto_te_any_categories, PERFETTO_TE_TYPE_INSTANT, "bad", 3,
+      kBothFormats, nullptr, nullptr, 0, nullptr));
+  EXPECT_FALSE(PerfettoTeHlEmitWithFormatsImpl(
+      perfetto_te_any_categories, PERFETTO_TE_TYPE_INSTANT, "bad", 3, kExtras,
+      nullptr, nullptr, 0, nullptr));
+  PerfettoTeHlEmitRawProtoImpl(nullptr, PERFETTO_TE_TYPE_INSTANT, "bad", 3,
+                               nullptr, 0, nullptr);
+  PerfettoTeHlEmitRawProtoImpl(perfetto_te_any_categories,
+                               PERFETTO_TE_TYPE_INSTANT, "bad", 3, nullptr, 0,
+                               nullptr);
+  // Truncated fields.
+  const uint8_t truncated[] = {0x12, 99};
+  EXPECT_FALSE(PerfettoTeHlEmitWithFormatsImpl(
+      cat1.impl, PERFETTO_TE_TYPE_INSTANT, "bad", 3, kBothFormats, nullptr,
+      truncated, sizeof(truncated), nullptr));
+  // Too large.
+  EXPECT_FALSE(PerfettoTeHlEmitWithFormatsImpl(
+      cat1.impl, PERFETTO_TE_TYPE_INSTANT, "bad",
+      PERFETTO_TE_HL_MAX_RAW_PROTO_EVENT_SIZE + 1, kBothFormats, nullptr,
+      nullptr, 0, nullptr));
+  // A size without a name.
+  EXPECT_FALSE(PerfettoTeHlEmitWithFormatsImpl(
+      cat1.impl, PERFETTO_TE_TYPE_INSTANT, nullptr, 1, kBothFormats, nullptr,
+      nullptr, 0, nullptr));
+  // An unknown format bit.
+  EXPECT_FALSE(PerfettoTeHlEmitWithFormatsImpl(
+      cat1.impl, PERFETTO_TE_TYPE_INSTANT, "bad", 3, 4, nullptr, nullptr, 0,
+      nullptr));
+  // A RAW_PROTO track that is not a track extra.
+  PerfettoTeHlExtra invalid_track{PERFETTO_TE_HL_EXTRA_TYPE_COUNTER_INT64};
+  EXPECT_FALSE(PerfettoTeHlEmitWithFormatsImpl(
+      cat1.impl, PERFETTO_TE_TYPE_INSTANT, "bad", 3, kBothFormats, nullptr,
+      nullptr, 0, &invalid_track));
+  ASSERT_TRUE(PerfettoTeHlEmitWithFormatsImpl(
+      cat1.impl, PERFETTO_TE_TYPE_INSTANT, "good", 4, kBothFormats, nullptr,
+      nullptr, 0, nullptr));
+  extras.StopBlocking();
+  raw_proto.StopBlocking();
+  auto extras_data = extras.ReadBlocking();
+  auto raw_proto_data = raw_proto.ReadBlocking();
+  for (const auto& data : {extras_data, raw_proto_data}) {
+    EXPECT_THAT(
+        EventFieldValues(data, perfetto_protos_TrackEvent_type_field_number),
+        ElementsAre(perfetto_protos_TrackEvent_TYPE_INSTANT));
+  }
+  EXPECT_THAT(InternedStrings(extras_data, 2),
+              ElementsAre(std::make_pair(uint64_t{1}, std::string("good"))));
+  EXPECT_TRUE(InternedStrings(raw_proto_data, 2).empty());
 }
 
 TEST_F(SharedLibTrackEventTest, TrackEventCategoryCallback) {
@@ -1545,9 +2439,13 @@ TEST_F(SharedLibTrackEventTest, TrackEventHlCategory) {
   EXPECT_TRUE(std::atomic_load(cat1.enabled));
   PERFETTO_TE(cat1, PERFETTO_TE_INSTANT(""));
 
+  // After a clear, the next event must emit the category definition again.
+  perfetto::test::TracingMuxerImplInternalsForTest::ClearIncrementalState();
+  PERFETTO_TE(cat1, PERFETTO_TE_INSTANT(""));
+
   tracing_session.StopBlocking();
   std::vector<uint8_t> data = tracing_session.ReadBlocking();
-  bool found = false;
+  size_t num_events = 0;
   for (struct PerfettoPbDecoderField trace_field : FieldView(data)) {
     ASSERT_THAT(trace_field, PbField(perfetto_protos_Trace_packet_field_number,
                                      MsgField(_)));
@@ -1556,7 +2454,7 @@ TEST_F(SharedLibTrackEventTest, TrackEventHlCategory) {
     if (track_event.size() == 0) {
       continue;
     }
-    found = true;
+    ++num_events;
     IdFieldView cat_iid_fields(
         track_event.front(),
         perfetto_protos_TrackEvent_category_iids_field_number);
@@ -1574,7 +2472,7 @@ TEST_F(SharedLibTrackEventTest, TrackEventHlCategory) {
                     PbField(perfetto_protos_EventCategory_name_field_number,
                             StringField("cat1")))))))));
   }
-  EXPECT_TRUE(found);
+  EXPECT_EQ(num_events, 2u);
 }
 
 TEST_F(SharedLibTrackEventTest, TrackEventHlDynamicCategory) {
@@ -1608,6 +2506,37 @@ TEST_F(SharedLibTrackEventTest, TrackEventHlDynamicCategory) {
                     ElementsAre(StringField("dyn1")))));
   }
   EXPECT_TRUE(found);
+}
+
+TEST_F(SharedLibTrackEventTest, TrackEventHlDynamicCategoryTags) {
+  TracingSession tracing_session = TracingSession::Builder()
+                                       .set_data_source_name("track_event")
+                                       .add_enabled_tag("tag1")
+                                       .add_disabled_category("*")
+                                       .Build();
+
+  // Only the tagged category is enabled, so a cache keyed by name alone
+  // would incorrectly enable the untagged event too.
+  const char* tags[] = {"tag1"};
+  struct PerfettoTeCategoryDescriptor with_tag = {"dyn", nullptr, tags, 1};
+  struct PerfettoTeHlExtraDynamicCategory with_tag_extra = {
+      {PERFETTO_TE_HL_EXTRA_TYPE_DYNAMIC_CATEGORY}, &with_tag};
+  PERFETTO_TE(PERFETTO_TE_DYNAMIC_CATEGORY, PERFETTO_TE_INSTANT("tagged"),
+              &with_tag_extra.header);
+  PERFETTO_TE(PERFETTO_TE_DYNAMIC_CATEGORY, PERFETTO_TE_INSTANT("untagged"),
+              PERFETTO_TE_DYNAMIC_CATEGORY_STRING("dyn"));
+
+  tracing_session.StopBlocking();
+  std::vector<uint8_t> data = tracing_session.ReadBlocking();
+  size_t num_events = 0;
+  for (struct PerfettoPbDecoderField trace_field : FieldView(data)) {
+    ASSERT_THAT(trace_field, PbField(perfetto_protos_Trace_packet_field_number,
+                                     MsgField(_)));
+    IdFieldView track_event(
+        trace_field, perfetto_protos_TracePacket_track_event_field_number);
+    num_events += track_event.size();
+  }
+  EXPECT_EQ(num_events, 1u);
 }
 
 TEST_F(SharedLibTrackEventTest, TrackEventHlDynamicCategoryMultipleSessions) {
@@ -1675,11 +2604,72 @@ TEST_F(SharedLibTrackEventTest, TrackEventHlDynamicCategoryMultipleSessions) {
                                   StringField("interned_string"))))))))))))));
 }
 
-TEST_F(SharedLibTrackEventTest, TrackEventHlInstant) {
-  TracingSession tracing_session = TracingSession::Builder()
-                                       .set_data_source_name("track_event")
-                                       .add_enabled_category("*")
-                                       .Build();
+// Runs each test on a v1 writer and on a tracing v2 writer.
+// The parameter is the packet encoding that the writer gives.
+class SharedLibTrackEventEncodingTest
+    : public SharedLibTrackEventTest,
+      public testing::WithParamInterface<uint32_t> {
+ protected:
+  TracingSession StartSession(bool raw_proto = false) {
+    auto builder = TracingSession::Builder()
+                       .set_data_source_name("track_event")
+                       .set_raw_proto_events(raw_proto)
+                       .add_enabled_category("*");
+    if (GetParam() == PERFETTO_PB_MSG_ENCODING_PROTO_GROUP)
+      builder.set_v2_probability(100);
+    return builder.Build();
+  }
+};
+
+TEST_P(SharedLibTrackEventEncodingTest, RawProtoPathMatchesWithFormats) {
+  auto raw_proto = StartSession(/*raw_proto=*/true);
+  auto extras = StartSession(/*raw_proto=*/false);
+  const uint8_t bytes[] = {0xC0, 0x3E, 22};       // field 1000 = 22.
+  const char name[] = {'e', 'v', 'e', 'n', 't'};  // Deliberately no NUL.
+  ASSERT_TRUE(PerfettoTeHlEmitWithFormatsImpl(
+      cat1.impl, PERFETTO_TE_TYPE_INSTANT, name, sizeof(name), kRawProto,
+      nullptr, bytes, sizeof(bytes), nullptr));
+  PerfettoTeHlEmitRawProtoImpl(cat1.impl, PERFETTO_TE_TYPE_INSTANT, name,
+                               sizeof(name), bytes, sizeof(bytes), nullptr);
+  // Counter on a named track. Counters carry no name.
+  PerfettoTeHlExtraNamedTrack track{
+      {PERFETTO_TE_HL_EXTRA_TYPE_NAMED_TRACK}, "counter", 0, 0, true};
+  const uint8_t counter[] = {0xF0, 0x01, 7};  // counter_value (30) = 7.
+  PerfettoTeHlEmitRawProtoImpl(cat1.impl, PERFETTO_TE_TYPE_COUNTER, "", 0,
+                               counter, sizeof(counter), &track.header);
+  raw_proto.StopBlocking();
+  extras.StopBlocking();
+  auto data = raw_proto.ReadBlocking();
+  EXPECT_THAT(
+      EventFieldValues(data, perfetto_protos_TrackEvent_type_field_number),
+      ElementsAre(perfetto_protos_TrackEvent_TYPE_INSTANT,
+                  perfetto_protos_TrackEvent_TYPE_INSTANT,
+                  perfetto_protos_TrackEvent_TYPE_COUNTER));
+  EXPECT_THAT(EventFieldValues(data, 1000), ElementsAre(22, 22));
+  EXPECT_THAT(EventFieldValues(data, 30), ElementsAre(7));
+  EXPECT_TRUE(InternedStrings(data, 1).empty());
+  EXPECT_TRUE(InternedStrings(data, 2).empty());
+  size_t named_events = 0;
+  for (auto packet :
+       IdFieldView(data, perfetto_protos_Trace_packet_field_number)) {
+    for (auto event : IdFieldView(
+             packet, perfetto_protos_TracePacket_track_event_field_number)) {
+      IdFieldView event_name(event,
+                             perfetto_protos_TrackEvent_name_field_number);
+      if (event_name.size() == 0)
+        continue;
+      ++named_events;
+      EXPECT_THAT(event_name.front(), StringField("event"));
+    }
+  }
+  EXPECT_EQ(named_events, 2u);
+  EXPECT_TRUE(EventFieldValues(extras.ReadBlocking(),
+                               perfetto_protos_TrackEvent_type_field_number)
+                  .empty());
+}
+
+TEST_P(SharedLibTrackEventEncodingTest, TrackEventHlInstant) {
+  auto tracing_session = StartSession();
 
   PERFETTO_TE(cat1, PERFETTO_TE_INSTANT("event"));
 
@@ -1718,11 +2708,8 @@ TEST_F(SharedLibTrackEventTest, TrackEventHlInstant) {
   EXPECT_TRUE(found);
 }
 
-TEST_F(SharedLibTrackEventTest, TrackEventLlInstant) {
-  TracingSession tracing_session = TracingSession::Builder()
-                                       .set_data_source_name("track_event")
-                                       .add_enabled_category("*")
-                                       .Build();
+TEST_P(SharedLibTrackEventEncodingTest, TrackEventLlInstant) {
+  auto tracing_session = StartSession();
 
   if (PERFETTO_UNLIKELY(PERFETTO_ATOMIC_LOAD_EXPLICIT(
           cat1.enabled, PERFETTO_MEMORY_ORDER_RELAXED))) {
@@ -1737,6 +2724,7 @@ TEST_F(SharedLibTrackEventTest, TrackEventLlInstant) {
       {
         struct PerfettoDsRootTracePacket trace_packet;
         PerfettoTeLlPacketBegin(&ctx, &trace_packet);
+        EXPECT_EQ(trace_packet.msg.msg.encoding, GetParam());
         PerfettoTeLlWriteTimestamp(&trace_packet.msg, &timestamp);
         perfetto_protos_TracePacket_set_sequence_flags(
             &trace_packet.msg,
@@ -1799,6 +2787,15 @@ TEST_F(SharedLibTrackEventTest, TrackEventLlInstant) {
   }
   EXPECT_TRUE(found);
 }
+
+INSTANTIATE_TEST_SUITE_P(
+    Encoding,
+    SharedLibTrackEventEncodingTest,
+    testing::Values(PERFETTO_PB_MSG_ENCODING_LENGTH_DELIMITED,
+                    PERFETTO_PB_MSG_ENCODING_PROTO_GROUP),
+    [](const testing::TestParamInfo<uint32_t>& info) {
+      return info.param == PERFETTO_PB_MSG_ENCODING_PROTO_GROUP ? "V2" : "V1";
+    });
 
 TEST_F(SharedLibTrackEventTest, TrackEventHlInstantNoIntern) {
   TracingSession tracing_session = TracingSession::Builder()
@@ -1996,6 +2993,128 @@ TEST_F(SharedLibTrackEventTest, TrackEventHlRegisteredCounter) {
                       AllFieldsWithId(
                           perfetto_protos_TrackEvent_counter_value_field_number,
                           ElementsAre(VarIntField(42))),
+                      AllFieldsWithId(
+                          perfetto_protos_TrackEvent_track_uuid_field_number,
+                          ElementsAre(VarIntField(kExpectedUuid))))))))));
+}
+
+TEST_F(SharedLibTrackEventTest, TrackEventHlCounterValueOnlyOnCounters) {
+  TracingSession tracing_session = TracingSession::Builder()
+                                       .set_data_source_name("track_event")
+                                       .add_enabled_category("*")
+                                       .Build();
+
+  PERFETTO_TE(cat1, PERFETTO_TE_INSTANT("event"), PERFETTO_TE_INT_COUNTER(42),
+              PERFETTO_TE_DOUBLE_COUNTER(4.5));
+
+  tracing_session.StopBlocking();
+  std::vector<uint8_t> data = tracing_session.ReadBlocking();
+  EXPECT_THAT(
+      FieldView(data),
+      Contains(PbField(
+          perfetto_protos_Trace_packet_field_number,
+          AllFieldsWithId(
+              perfetto_protos_TracePacket_track_event_field_number,
+              ElementsAre(AllOf(
+                  AllFieldsWithId(
+                      perfetto_protos_TrackEvent_type_field_number,
+                      ElementsAre(VarIntField(
+                          perfetto_protos_TrackEvent_TYPE_INSTANT))),
+                  AllFieldsWithId(
+                      perfetto_protos_TrackEvent_counter_value_field_number,
+                      ElementsAre()),
+                  AllFieldsWithId(
+                      perfetto_protos_TrackEvent_double_counter_value_field_number,
+                      ElementsAre())))))));
+}
+
+TEST_F(SharedLibTrackEventTest, TrackEventHlNestedTrackThread) {
+  TracingSession tracing_session = TracingSession::Builder()
+                                       .set_data_source_name("track_event")
+                                       .add_enabled_category("*")
+                                       .Build();
+
+  PERFETTO_TE(cat1, PERFETTO_TE_INSTANT("event"),
+              PERFETTO_TE_NESTED_TRACKS(PERFETTO_TE_NESTED_TRACK_THREAD()));
+
+  tracing_session.StopBlocking();
+  std::vector<uint8_t> data = tracing_session.ReadBlocking();
+  // The event and the thread descriptor must use the same uuid.
+  const uint64_t kThreadTrackUuid = PerfettoTeThreadTrackUuid();
+  EXPECT_THAT(
+      FieldView(data),
+      AllOf(Contains(PbField(
+                perfetto_protos_Trace_packet_field_number,
+                AllFieldsWithId(
+                    perfetto_protos_TracePacket_track_descriptor_field_number,
+                    ElementsAre(AllOf(
+                        AllFieldsWithId(
+                            perfetto_protos_TrackDescriptor_uuid_field_number,
+                            ElementsAre(VarIntField(kThreadTrackUuid))),
+                        AllFieldsWithId(
+                            perfetto_protos_TrackDescriptor_thread_field_number,
+                            ElementsAre(MsgField(_)))))))),
+            Contains(PbField(
+                perfetto_protos_Trace_packet_field_number,
+                AllFieldsWithId(
+                    perfetto_protos_TracePacket_track_event_field_number,
+                    ElementsAre(AllFieldsWithId(
+                        perfetto_protos_TrackEvent_track_uuid_field_number,
+                        ElementsAre(VarIntField(kThreadTrackUuid)))))))));
+}
+
+TEST_F(SharedLibTrackEventTest, TrackEventHlRegisteredState) {
+  TracingSession tracing_session = TracingSession::Builder()
+                                       .set_data_source_name("track_event")
+                                       .add_enabled_category("*")
+                                       .Build();
+
+  PerfettoTeRegisteredTrack my_state_track;
+  PerfettoTeStateTrackRegister(&my_state_track, "MyState",
+                               PerfettoTeProcessTrackUuid(), true);
+
+  PERFETTO_TE(cat1, PERFETTO_TE_STATE("RUNNING"),
+              PERFETTO_TE_REGISTERED_TRACK(&my_state_track),
+              PERFETTO_TE_NO_INTERN());
+
+  PerfettoTeRegisteredTrackUnregister(&my_state_track);
+
+  uint64_t kExpectedUuid =
+      PerfettoTeStateTrackUuid("MyState", PerfettoTeProcessTrackUuid());
+
+  tracing_session.StopBlocking();
+  std::vector<uint8_t> data = tracing_session.ReadBlocking();
+  EXPECT_THAT(
+      FieldView(data),
+      AllOf(
+          Contains(PbField(
+              perfetto_protos_Trace_packet_field_number,
+              AllFieldsWithId(
+                  perfetto_protos_TracePacket_track_descriptor_field_number,
+                  ElementsAre(MsgField(UnorderedElementsAre(
+                      PbField(perfetto_protos_TrackDescriptor_uuid_field_number,
+                              VarIntField(kExpectedUuid)),
+                      PbField(
+                          perfetto_protos_TrackDescriptor_static_name_field_number,
+                          StringField("MyState")),
+                      PbField(
+                          perfetto_protos_TrackDescriptor_parent_uuid_field_number,
+                          VarIntField(PerfettoTeProcessTrackUuid())),
+                      PbField(
+                          perfetto_protos_TrackDescriptor_state_field_number,
+                          MsgField(_)))))))),
+          Contains(PbField(
+              perfetto_protos_Trace_packet_field_number,
+              AllFieldsWithId(
+                  perfetto_protos_TracePacket_track_event_field_number,
+                  ElementsAre(AllOf(
+                      AllFieldsWithId(
+                          perfetto_protos_TrackEvent_type_field_number,
+                          ElementsAre(VarIntField(
+                              perfetto_protos_TrackEvent_TYPE_STATE))),
+                      AllFieldsWithId(
+                          perfetto_protos_TrackEvent_name_field_number,
+                          ElementsAre(StringField("RUNNING"))),
                       AllFieldsWithId(
                           perfetto_protos_TrackEvent_track_uuid_field_number,
                           ElementsAre(VarIntField(kExpectedUuid))))))))));
@@ -2506,6 +3625,151 @@ TEST_F(SharedLibTrackEventTest, TrackEventHlNestedTrack) {
   EXPECT_EQ(track_name1_parent_uuid, process_uuid);
   EXPECT_EQ(counter_track_uuid, counter_uuid);
   EXPECT_EQ(counter_parent_uuid, registered_track_uuid);
+}
+
+TEST_F(SharedLibTrackEventTest, TrackEventHlNestedTrackOrdered) {
+  TracingSession tracing_session = TracingSession::Builder()
+                                       .set_data_source_name("track_event")
+                                       .add_enabled_category("*")
+                                       .Build();
+
+  PERFETTO_TE(cat1, PERFETTO_TE_INSTANT("event"),
+              PERFETTO_TE_NESTED_TRACKS(
+                  PERFETTO_TE_NESTED_TRACK_PROCESS(),
+                  PERFETTO_TE_NESTED_TRACK_NAMED_ORDERED(
+                      "parent", 0, 0, PERFETTO_TE_HL_CHILD_ORDERING_EXPLICIT),
+                  PERFETTO_TE_NESTED_TRACK_NAMED_ORDERED("child", 0, 7, 0)));
+
+  tracing_session.StopBlocking();
+  std::vector<uint8_t> data = tracing_session.ReadBlocking();
+
+  // The parent track descriptor declares explicit child ordering.
+  EXPECT_THAT(
+      FieldView(data),
+      Contains(PbField(
+          perfetto_protos_Trace_packet_field_number,
+          AllFieldsWithId(
+              perfetto_protos_TracePacket_track_descriptor_field_number,
+              ElementsAre(MsgField(AllOf(
+                  Contains(
+                      PbField(perfetto_protos_TrackDescriptor_name_field_number,
+                              StringField("parent"))),
+                  Contains(PbField(
+                      perfetto_protos_TrackDescriptor_child_ordering_field_number,
+                      VarIntField(
+                          perfetto_protos_TrackDescriptor_EXPLICIT))))))))));
+  // The child track descriptor carries its sibling order rank.
+  EXPECT_THAT(
+      FieldView(data),
+      Contains(PbField(
+          perfetto_protos_Trace_packet_field_number,
+          AllFieldsWithId(
+              perfetto_protos_TracePacket_track_descriptor_field_number,
+              ElementsAre(MsgField(AllOf(
+                  Contains(
+                      PbField(perfetto_protos_TrackDescriptor_name_field_number,
+                              StringField("child"))),
+                  Contains(PbField(
+                      perfetto_protos_TrackDescriptor_sibling_order_rank_field_number,
+                      VarIntField(7))))))))));
+}
+
+TEST_F(SharedLibTrackEventTest, TrackEventHlNestedTrackMerged) {
+  TracingSession tracing_session = TracingSession::Builder()
+                                       .set_data_source_name("track_event")
+                                       .add_enabled_category("*")
+                                       .Build();
+
+  PERFETTO_TE(
+      cat1, PERFETTO_TE_INSTANT("event1"),
+      PERFETTO_TE_NESTED_TRACKS(
+          PERFETTO_TE_NESTED_TRACK_PROCESS(),
+          PERFETTO_TE_NESTED_TRACK_NAMED_MERGED(
+              "str_keyed", 0,
+              PERFETTO_TE_HL_SIBLING_MERGE_BEHAVIOR_BY_SIBLING_MERGE_KEY,
+              "merge_group_a", 0)));
+  PERFETTO_TE(
+      cat1, PERFETTO_TE_INSTANT("event2"),
+      PERFETTO_TE_NESTED_TRACKS(
+          PERFETTO_TE_NESTED_TRACK_PROCESS(),
+          PERFETTO_TE_NESTED_TRACK_NAMED_MERGED(
+              "int_keyed", 1,
+              PERFETTO_TE_HL_SIBLING_MERGE_BEHAVIOR_BY_SIBLING_MERGE_KEY,
+              PERFETTO_NULL, 42)));
+
+  tracing_session.StopBlocking();
+  std::vector<uint8_t> data = tracing_session.ReadBlocking();
+
+  // The string-keyed track carries the behavior and the string key.
+  EXPECT_THAT(
+      FieldView(data),
+      Contains(PbField(
+          perfetto_protos_Trace_packet_field_number,
+          AllFieldsWithId(
+              perfetto_protos_TracePacket_track_descriptor_field_number,
+              ElementsAre(MsgField(AllOf(
+                  Contains(
+                      PbField(perfetto_protos_TrackDescriptor_name_field_number,
+                              StringField("str_keyed"))),
+                  Contains(PbField(
+                      perfetto_protos_TrackDescriptor_sibling_merge_behavior_field_number,
+                      VarIntField(
+                          perfetto_protos_TrackDescriptor_SIBLING_MERGE_BEHAVIOR_BY_SIBLING_MERGE_KEY))),
+                  Contains(PbField(
+                      perfetto_protos_TrackDescriptor_sibling_merge_key_field_number,
+                      StringField("merge_group_a"))))))))));
+  // The integer-keyed track carries the behavior and the integer key.
+  EXPECT_THAT(
+      FieldView(data),
+      Contains(PbField(
+          perfetto_protos_Trace_packet_field_number,
+          AllFieldsWithId(
+              perfetto_protos_TracePacket_track_descriptor_field_number,
+              ElementsAre(MsgField(AllOf(
+                  Contains(
+                      PbField(perfetto_protos_TrackDescriptor_name_field_number,
+                              StringField("int_keyed"))),
+                  Contains(PbField(
+                      perfetto_protos_TrackDescriptor_sibling_merge_behavior_field_number,
+                      VarIntField(
+                          perfetto_protos_TrackDescriptor_SIBLING_MERGE_BEHAVIOR_BY_SIBLING_MERGE_KEY))),
+                  Contains(PbField(
+                      perfetto_protos_TrackDescriptor_sibling_merge_key_int_field_number,
+                      VarIntField(42))))))))));
+}
+
+TEST_F(SharedLibTrackEventTest, TrackEventHlCorrelationId) {
+  TracingSession tracing_session = TracingSession::Builder()
+                                       .set_data_source_name("track_event")
+                                       .add_enabled_category("*")
+                                       .Build();
+
+  PERFETTO_TE(cat1, PERFETTO_TE_INSTANT("event1"),
+              PERFETTO_TE_CORRELATION_ID(1234));
+  PERFETTO_TE(cat1, PERFETTO_TE_INSTANT("event2"),
+              PERFETTO_TE_CORRELATION_ID_STR("req-5678"));
+
+  tracing_session.StopBlocking();
+  std::vector<uint8_t> data = tracing_session.ReadBlocking();
+
+  EXPECT_THAT(
+      FieldView(data),
+      Contains(PbField(
+          perfetto_protos_Trace_packet_field_number,
+          AllFieldsWithId(
+              perfetto_protos_TracePacket_track_event_field_number,
+              ElementsAre(AllFieldsWithId(
+                  perfetto_protos_TrackEvent_correlation_id_field_number,
+                  ElementsAre(VarIntField(1234))))))));
+  EXPECT_THAT(
+      FieldView(data),
+      Contains(PbField(
+          perfetto_protos_Trace_packet_field_number,
+          AllFieldsWithId(
+              perfetto_protos_TracePacket_track_event_field_number,
+              ElementsAre(AllFieldsWithId(
+                  perfetto_protos_TrackEvent_correlation_id_str_field_number,
+                  ElementsAre(StringField("req-5678"))))))));
 }
 
 TEST_F(SharedLibTrackEventTest, TrackEventIsCategoryEnabled) {

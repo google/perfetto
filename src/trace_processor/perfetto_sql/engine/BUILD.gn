@@ -18,18 +18,25 @@ assert(enable_perfetto_trace_processor_sqlite)
 
 source_set("engine") {
   sources = [
+    "column_results.h",
+    "connection_catalog.cc",
+    "connection_catalog.h",
     "created_function.cc",
     "created_function.h",
     "dataframe_module.cc",
     "dataframe_module.h",
-    "perfetto_sql_engine.cc",
-    "perfetto_sql_engine.h",
+    "perfetto_sql_connection.cc",
+    "perfetto_sql_connection.h",
+    "perfetto_sql_database.cc",
+    "perfetto_sql_database.h",
+    "pipeline_module.cc",
+    "pipeline_module.h",
     "runtime_table_function.cc",
     "runtime_table_function.h",
+    "sqlite_dataframe_builder.cc",
+    "sqlite_dataframe_builder.h",
     "static_table_function_module.cc",
     "static_table_function_module.h",
-    "table_pointer_module.cc",
-    "table_pointer_module.h",
   ]
   deps = [
     "../..:metatrace",
@@ -38,32 +45,64 @@ source_set("engine") {
     "../../../../include/perfetto/trace_processor:basic_types",
     "../../../../protos/perfetto/trace_processor:zero",
     "../../../base",
+    "../../../perfetto_sql/analysis",
     "../../containers",
+    "../../core/common",
     "../../core/dataframe",
-    "../../perfetto_sql/intrinsics/table_functions:interface",
-    "../../sqlite",
+    "../../core/exec",
+    "../../core/plugin",
+    "../../core/util",
     "../../types",
+    "../../util:owned_sql_value",
     "../../util:sql_argument",
     "../../util:stdlib",
     "../parser",
-    "../preprocessor",
+    "../pipeline",
+    "../pipeline:plan",
+    "../schema",
     "../tokenizer",
   ]
+
+  # We export the SQLite bindings.
+  public_deps = [ "../../sqlite" ]
 }
 
 perfetto_unittest_source_set("unittests") {
   testonly = true
-  sources = [ "perfetto_sql_engine_unittest.cc" ]
+  sources = [
+    "connection_catalog_unittest.cc",
+    "perfetto_sql_connection_unittest.cc",
+  ]
   deps = [
     ":engine",
     "../../../../gn:default_deps",
     "../../../../gn:gtest_and_gmock",
     "../../../../gn:sqlite",
     "../../../base",
+    "../../../base:test_support",
+    "../../../perfetto_sql/analysis",
+    "../../../perfetto_sql/syntaqlite",
     "../..//tables:tables_python",
     "../../containers",
-    "../../perfetto_sql/intrinsics/table_functions:interface",
+    "../../core/common",
+    "../../core/plugin",
     "../../sqlite",
     "../../util:stdlib",
+    "../schema",
   ]
+}
+
+if (enable_perfetto_benchmarks) {
+  source_set("benchmarks") {
+    testonly = true
+    deps = [
+      ":engine",
+      "../../../../gn:benchmark",
+      "../../../../gn:default_deps",
+      "../../../base",
+      "../../containers",
+      "../../sqlite",
+    ]
+    sources = [ "perfetto_sql_connection_benchmark.cc" ]
+  }
 }

@@ -13,9 +13,14 @@
 // limitations under the License.
 
 import m from 'mithril';
-import {duration, Time, time} from '../../base/time';
+import {type duration, Time, type time} from '../../base/time';
 import {exists} from '../../base/utils';
-import {Grid, GridColumn, GridHeaderCell, GridCell} from '../../widgets/grid';
+import {
+  Grid,
+  type GridColumn,
+  GridHeaderCell,
+  GridCell,
+} from '../../widgets/grid';
 import {DurationWidget} from '../../components/widgets/duration';
 import {Timestamp} from '../../components/widgets/timestamp';
 import {
@@ -39,8 +44,8 @@ import {
   getPresentedScrollDeltas,
 } from './scroll_delta_graph';
 import {JANKS_TRACK_URI, renderSliceRef} from './utils';
-import {TrackEventDetailsPanel} from '../../public/details_panel';
-import {Trace} from '../../public/trace';
+import type {TrackEventDetailsPanel} from '../../public/details_panel';
+import type {Trace} from '../../public/trace';
 
 interface Data {
   // Scroll ID.
@@ -239,13 +244,13 @@ export class ScrollDetailsPanel implements TrackEventDetailsPanel {
       );
 
       if (presentedDeltas.length > 0) {
-        this.metrics.startOffset = presentedDeltas[0].scrollOffset;
+        this.metrics.startOffset = presentedDeltas[0]!.scrollOffset;
         this.metrics.endOffset =
-          presentedDeltas[presentedDeltas.length - 1].scrollOffset;
+          presentedDeltas[presentedDeltas.length - 1]!.scrollOffset;
 
         let pixelsScrolled = 0;
         for (let i = 0; i < presentedDeltas.length; i++) {
-          pixelsScrolled += Math.abs(presentedDeltas[i].scrollDelta);
+          pixelsScrolled += Math.abs(presentedDeltas[i]!.scrollDelta);
         }
 
         if (pixelsScrolled != 0) {

@@ -12,9 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import m from 'mithril';
-import {YMode} from '../../components/tracks/counter_track';
-import {TopLevelTrackGroup, TrackGroupSchema} from './types';
+import type m from 'mithril';
+import type {YMode} from '../../components/tracks/counter_track';
+import type {TopLevelTrackGroup, TrackGroupSchema} from './types';
 
 type CounterMode = YMode;
 
@@ -129,37 +129,32 @@ export const COUNTER_TRACK_SCHEMAS: ReadonlyArray<CounterTrackTypeSchema> = [
   {
     type: 'cpu_capacity',
     topLevelGroup: 'CPU',
-    group: 'CPU Capacity',
+    group: 'Capacity',
   },
   {
     type: 'cpu_frequency_throttle',
     topLevelGroup: 'CPU',
-    group: 'CPU Frequency Throttling',
+    group: 'Frequency Throttling',
   },
   {
     type: 'cpu_max_frequency_limit',
     topLevelGroup: 'CPU',
-    group: 'CPU Max Frequency',
+    group: 'Max Frequency',
   },
   {
     type: 'cpu_min_frequency_limit',
     topLevelGroup: 'CPU',
-    group: 'CPU Min Frequency',
+    group: 'Min Frequency',
   },
   {
     type: 'cpu_nr_running',
     topLevelGroup: 'CPU',
-    group: 'CPU Number Running',
+    group: 'Number Running',
   },
   {
     type: 'cpu_utilization',
     topLevelGroup: 'CPU',
-    group: 'CPU Utilization',
-  },
-  {
-    type: 'cpustat',
-    topLevelGroup: 'CPU',
-    group: 'CPU Stat',
+    group: 'Utilization',
   },
   {
     type: 'cros_ec_sensorhub_data',
@@ -304,6 +299,18 @@ export const COUNTER_TRACK_SCHEMAS: ReadonlyArray<CounterTrackTypeSchema> = [
     group: undefined,
   },
   {
+    type: 'perf_thread_counter',
+    topLevelGroup: 'THREAD',
+    group: undefined,
+    mode: 'delta',
+  },
+  {
+    type: 'perf_thread_cpu_counter',
+    topLevelGroup: 'THREAD',
+    group: undefined,
+    mode: 'delta',
+  },
+  {
     type: 'pixel_cpm_counters',
     topLevelGroup: 'HARDWARE',
     group: 'CPM Counters',
@@ -341,12 +348,17 @@ export const COUNTER_TRACK_SCHEMAS: ReadonlyArray<CounterTrackTypeSchema> = [
   {
     type: 'screen_state',
     topLevelGroup: 'SYSTEM',
-    group: 'Screen State',
+    group: undefined,
   },
   {
     type: 'smaps',
     topLevelGroup: 'PROCESS',
     group: undefined,
+  },
+  {
+    type: 'slabinfo',
+    topLevelGroup: 'MEMORY',
+    group: 'Slab',
   },
   {
     type: 'sysprop_counter',

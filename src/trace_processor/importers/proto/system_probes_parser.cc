@@ -25,9 +25,12 @@
 #include <variant>
 #include <vector>
 
+#include "perfetto/base/flat_set.h"
 #include "perfetto/base/logging.h"
+#include "perfetto/ext/base/cpu_info_features_allowlist.h"
 #include "perfetto/ext/base/string_utils.h"
 #include "perfetto/ext/base/string_view.h"
+#include "perfetto/ext/base/utils.h"
 #include "perfetto/ext/traced/sys_stats_counters.h"
 #include "perfetto/protozero/field.h"
 #include "perfetto/protozero/proto_decoder.h"
@@ -43,6 +46,7 @@
 #include "src/trace_processor/importers/common/machine_tracker.h"
 #include "src/trace_processor/importers/common/metadata_tracker.h"
 #include "src/trace_processor/importers/common/process_tracker.h"
+#include "src/trace_processor/importers/common/stats_tracker.h"
 #include "src/trace_processor/importers/common/system_info_tracker.h"
 #include "src/trace_processor/importers/common/track_tracker.h"
 #include "src/trace_processor/importers/common/tracks.h"
@@ -52,10 +56,12 @@
 #include "src/trace_processor/storage/metadata.h"
 #include "src/trace_processor/storage/stats.h"
 #include "src/trace_processor/storage/trace_storage.h"
+#include "src/trace_processor/tables/counter_tables_py.h"
 #include "src/trace_processor/tables/metadata_tables_py.h"
 #include "src/trace_processor/types/trace_processor_context.h"
 #include "src/trace_processor/types/variadic.h"
 #include "src/trace_processor/util/clock_synchronizer.h"
+#include "src/trace_processor/util/sort.h"
 
 #include "protos/perfetto/common/builtin_clock.pbzero.h"
 #include "protos/perfetto/common/system_info.pbzero.h"
@@ -64,6 +70,7 @@
 #include "protos/perfetto/trace/sys_stats/sys_stats.pbzero.h"
 #include "protos/perfetto/trace/system_info/cpu_info.pbzero.h"
 #include "protos/perfetto/trace/system_info/gpu_info.pbzero.h"
+#include "protos/perfetto/trace/system_info/interrupt_info.pbzero.h"
 
 namespace perfetto::trace_processor {
 
@@ -168,6 +175,8 @@ struct CpuInfo {
   std::optional<uint32_t> capacity;
   std::vector<uint32_t> frequencies;
   protozero::ConstChars processor;
+  // Bitmap of CPU features, indexed by base::kCpuInfoFeatures.
+  uint64_t features = 0;
   // Extend the variant to support additional identifiers
   std::variant<std::nullopt_t, ArmCpuIdentifier> identifier = std::nullopt;
 };
@@ -245,6 +254,16 @@ const char* GetSmapsKey(uint32_t field_id) {
   }
 }
 
+base::StringView MaybeTruncateKworkerName(base::StringView comm) {
+  if (base::StartsWith(comm, "kworker/")) {
+    size_t delim_loc = std::min(comm.find('+', 8), comm.find('-', 8));
+    if (delim_loc != base::StringView::npos) {
+      return comm.substr(0, delim_loc);
+    }
+  }
+  return comm;
+}
+
 }  // namespace
 
 SystemProbesParser::SystemProbesParser(TraceProcessorContext* context)
@@ -258,8 +277,17 @@ SystemProbesParser::SystemProbesParser(TraceProcessorContext* context)
       arm_cpu_variant(context->storage->InternString("arm_cpu_variant")),
       arm_cpu_part(context->storage->InternString("arm_cpu_part")),
       arm_cpu_revision(context->storage->InternString("arm_cpu_revision")),
+      cpu_features_raw_id_(
+          context->storage->InternString("cpu_features.raw_bitmap")),
+      pages_per_slab_id_(context->storage->InternString("pages_per_slab")),
+      num_slabs_id_(context->storage->InternString("num_slabs")),
       meminfo_strs_(BuildMeminfoCounterNames()),
-      vmstat_strs_(BuildVmstatCounterNames()) {}
+      vmstat_strs_(BuildVmstatCounterNames()) {
+  for (size_t i = 0; i < base::ArraySize(base::kCpuInfoFeatures); ++i) {
+    base::StackString<1024> key("cpu_features.%s", base::kCpuInfoFeatures[i]);
+    cpu_features_ids_[i] = context->storage->InternString(key.string_view());
+  }
+}
 
 void SystemProbesParser::ParseDiskStats(int64_t ts, ConstBytes blob) {
   protos::pbzero::SysStats::DiskStat::Decoder ds(blob);
@@ -362,7 +390,7 @@ void SystemProbesParser::ParseSysStats(int64_t ts, ConstBytes blob) {
     auto key = static_cast<size_t>(mi.key());
     if (PERFETTO_UNLIKELY(key >= meminfo_strs_.size())) {
       PERFETTO_ELOG("MemInfo key %zu is not recognized.", key);
-      context_->storage->IncrementStats(stats::meminfo_unknown_keys);
+      context_->stats_tracker->IncrementStats(stats::meminfo_unknown_keys);
       continue;
     }
     // /proc/meminfo counters are in kB, convert to bytes
@@ -376,7 +404,7 @@ void SystemProbesParser::ParseSysStats(int64_t ts, ConstBytes blob) {
   for (auto it = sys_stats.devfreq(); it; ++it) {
     protos::pbzero::SysStats::DevfreqValue::Decoder vm(*it);
     TrackId track = context_->track_tracker->InternTrack(
-        tracks::kClockFrequencyBlueprint, tracks::Dimensions(vm.key()));
+        tracks::kLinuxDeviceFrequencyBlueprint, tracks::Dimensions(vm.key()));
     context_->event_tracker->PushCounter(ts, static_cast<double>(vm.value()),
                                          track);
   }
@@ -400,7 +428,7 @@ void SystemProbesParser::ParseSysStats(int64_t ts, ConstBytes blob) {
     auto key = static_cast<size_t>(vm.key());
     if (PERFETTO_UNLIKELY(key >= vmstat_strs_.size())) {
       PERFETTO_ELOG("VmStat key %zu is not recognized.", key);
-      context_->storage->IncrementStats(stats::vmstat_unknown_keys);
+      context_->stats_tracker->IncrementStats(stats::vmstat_unknown_keys);
       continue;
     }
     TrackId track = context_->track_tracker->InternTrack(
@@ -413,7 +441,7 @@ void SystemProbesParser::ParseSysStats(int64_t ts, ConstBytes blob) {
     protos::pbzero::SysStats::CpuTimes::Decoder ct(*it);
     if (PERFETTO_UNLIKELY(!ct.has_cpu_id())) {
       PERFETTO_ELOG("CPU field not found in CpuTimes");
-      context_->storage->IncrementStats(stats::invalid_cpu_times);
+      context_->stats_tracker->IncrementStats(stats::invalid_cpu_times);
       continue;
     }
 
@@ -548,7 +576,7 @@ void SystemProbesParser::ParseSysStats(int64_t ts, ConstBytes blob) {
     auto resource = static_cast<size_t>(psi.resource());
     const char* resource_key = GetPsiResourceKey(resource);
     if (!resource_key) {
-      context_->storage->IncrementStats(stats::psi_unknown_resource);
+      context_->stats_tracker->IncrementStats(stats::psi_unknown_resource);
       return;
     }
     static constexpr auto kBlueprint = tracks::CounterBlueprint(
@@ -592,6 +620,10 @@ void SystemProbesParser::ParseSysStats(int64_t ts, ConstBytes blob) {
         tracks::Dimensions(ugpu.value, uint32_t{0}));
     context_->event_tracker->PushCounter(ts, static_cast<double>(*it), track);
   }
+
+  for (auto it = sys_stats.slab_info(); it; ++it) {
+    ParseSlabInfo(ts, *it);
+  }
 }
 
 void SystemProbesParser::ParseCpuIdleStats(int64_t ts, ConstBytes blob) {
@@ -619,9 +651,38 @@ void SystemProbesParser::ParseCpuIdleStats(int64_t ts, ConstBytes blob) {
   }
 }
 
+void SystemProbesParser::ParseSlabInfo(int64_t ts, ConstBytes blob) {
+  protos::pbzero::SysStats::SlabInfo::Decoder slab(blob);
+
+  static constexpr auto kSlabBlueprint = tracks::CounterBlueprint(
+      "slabinfo", tracks::kBytesUnitBlueprint,
+      tracks::DimensionBlueprints(
+          tracks::StringDimensionBlueprint("slab_name")),
+      tracks::FnNameBlueprint([](base::StringView name) {
+        return base::StackString<1024>("mem.slab.%.*s", int(name.size()),
+                                       name.data());
+      }));
+
+  TrackId track = context_->track_tracker->InternTrack(
+      kSlabBlueprint, tracks::Dimensions(slab.name()));
+
+  double size_bytes = static_cast<double>(slab.pages_per_slab()) *
+                      static_cast<double>(slab.num_slabs()) *
+                      static_cast<double>(page_size_);
+
+  auto id = context_->event_tracker->PushCounter(ts, size_bytes, track);
+  if (id) {
+    context_->args_tracker->AddArgsTo(*id)
+        .AddArg(pages_per_slab_id_,
+                Variadic::UnsignedInteger(slab.pages_per_slab()))
+        .AddArg(num_slabs_id_, Variadic::UnsignedInteger(slab.num_slabs()));
+  }
+}
+
 void SystemProbesParser::ParseProcessTree(int64_t ts, ConstBytes blob) {
   protos::pbzero::ProcessTree::Decoder ps(blob);
 
+  base::FlatSet<uint32_t> kthread_pids;
   for (auto it = ps.processes(); it; ++it) {
     protos::pbzero::ProcessTree::Process::Decoder proc(*it);
     if (!proc.has_cmdline())
@@ -658,10 +719,11 @@ void SystemProbesParser::ParseProcessTree(int64_t ts, ConstBytes blob) {
     //
     // https://github.com/torvalds/linux/blob/6d280f4d760e3bcb4a8df302afebf085b65ec982/kernel/workqueue.c#L5336
     uint32_t kThreaddPid = 2;
-    if (ppid == kThreaddPid && argv0.StartsWith("kworker/")) {
-      size_t delim_loc = std::min(argv0.find('+', 8), argv0.find('-', 8));
-      if (delim_loc != base::StringView::npos) {
-        argv0 = argv0.substr(0, delim_loc);
+    if (ppid == kThreaddPid) {
+      kthread_pids.insert(pid);
+      base::StringView truncated = MaybeTruncateKworkerName(argv0);
+      if (truncated.size() != argv0.size()) {
+        argv0 = truncated;
         joined_cmdline = argv0;
       }
     }
@@ -693,9 +755,7 @@ void SystemProbesParser::ParseProcessTree(int64_t ts, ConstBytes blob) {
     UniquePid pupid = context_->process_tracker->GetOrCreateProcess(ppid);
     UniquePid upid = context_->process_tracker->GetOrCreateProcess(pid);
 
-    upid = context_->process_tracker->UpdateProcessWithParent(
-        upid, pupid, /*associate_main_thread=*/true);
-
+    context_->process_tracker->SetProcessParent(upid, pupid, ts);
     context_->process_tracker->SetProcessMetadata(upid, argv0, joined_cmdline);
 
     // perfetto v50+: additionally, if we know that the "cmdline" contents are
@@ -734,6 +794,10 @@ void SystemProbesParser::ParseProcessTree(int64_t ts, ConstBytes blob) {
     }
   }
 
+  // perfetto v58+: the procfs scraper now writes an explicit Thread message for
+  // a process' main thread. All versions of perfetto before that make the main
+  // thread implicit (described only by the process message). The importer
+  // should stay compatible with both new and old traces.
   for (auto it = ps.threads(); it; ++it) {
     protos::pbzero::ProcessTree::Thread::Decoder thd(*it);
     auto tid = static_cast<uint32_t>(thd.tid());
@@ -741,7 +805,11 @@ void SystemProbesParser::ParseProcessTree(int64_t ts, ConstBytes blob) {
     context_->process_tracker->UpdateThread(tid, tgid);
 
     if (thd.has_name()) {
-      StringId thread_name_id = context_->storage->InternString(thd.name());
+      base::StringView thread_name = thd.name();
+      // Remove transient suffix from kworker names (as above).
+      if (tid == tgid && kthread_pids.count(tid))
+        thread_name = MaybeTruncateKworkerName(thread_name);
+      StringId thread_name_id = context_->storage->InternString(thread_name);
       auto utid = context_->process_tracker->GetOrCreateThread(tid);
       context_->process_tracker->UpdateThreadName(
           utid, thread_name_id, ThreadNamePriority::kProcessTree);
@@ -754,7 +822,7 @@ void SystemProbesParser::ParseProcessTree(int64_t ts, ConstBytes blob) {
       }
       if (!context_->process_tracker->UpdateNamespacedThread(
               tgid, tid, std::move(nstid))) {
-        context_->import_logs_tracker->RecordParserError(
+        context_->import_logs_tracker->RecordParserLog(
             stats::namespaced_thread_missing_process, ts);
       }
     }
@@ -853,7 +921,8 @@ void SystemProbesParser::ParseProcessStats(int64_t ts, ConstBytes blob) {
       }
 
       // No handling for this field, so increment the error counter.
-      context_->storage->IncrementStats(stats::proc_stat_unknown_counters);
+      context_->stats_tracker->IncrementStats(
+          stats::proc_stat_unknown_counters);
     }
   }
 }
@@ -886,6 +955,12 @@ void SystemProbesParser::ParseSystemInfo(ConstBytes blob) {
   MachineTracker* machine_tracker = context_->machine_tracker.get();
   SystemInfoTracker* system_info_tracker =
       SystemInfoTracker::GetOrCreate(context_);
+
+  if (packet.has_machine_name()) {
+    machine_tracker->SetMachineName(
+        context_->storage->InternString(packet.machine_name()));
+  }
+
   if (packet.has_utsname()) {
     ConstBytes utsname_blob = packet.utsname();
     protos::pbzero::Utsname::Decoder utsname(utsname_blob);
@@ -1026,6 +1101,12 @@ void SystemProbesParser::ParseSystemInfo(ConstBytes blob) {
             context_->storage->InternString(packet.android_serial_console())));
   }
 
+  for (auto it = packet.device_tree_compatibles(); it; ++it) {
+    context_->metadata_tracker->AppendMetadata(
+        metadata::device_tree_compatible,
+        Variadic::String(context_->storage->InternString(it->as_string())));
+  }
+
   page_size_ = packet.page_size();
   if (!page_size_) {
     page_size_ = 4096;
@@ -1068,6 +1149,7 @@ void SystemProbesParser::ParseCpuInfo(ConstBytes blob) {
     if (cpu.has_capacity()) {
       current_cpu_info.capacity = cpu.capacity();
     }
+    current_cpu_info.features = cpu.features();
 
     if (cpu.has_arm_identifier()) {
       protos::pbzero::CpuInfo::ArmCpuIdentifier::Decoder identifier(
@@ -1083,6 +1165,12 @@ void SystemProbesParser::ParseCpuInfo(ConstBytes blob) {
     cpu_infos.push_back(current_cpu_info);
   }
 
+  if (cpu_infos.empty()) {
+    context_->import_logs_tracker->RecordAnalysisLog(stats::cpu_info_empty,
+                                                     [](ArgsInserter&) {});
+    return;
+  }
+
   // Calculate cluster ids
   // We look to use capacities as it is an ARM provided metric which is designed
   // to measure the heterogeneity of CPU clusters however we fallback on the
@@ -1093,6 +1181,14 @@ void SystemProbesParser::ParseCpuInfo(ConstBytes blob) {
   bool valid_capacities = std::all_of(
       cpu_infos.begin(), cpu_infos.end(),
       [](const CpuInfo& info) { return info.capacity.has_value(); });
+  bool has_distinct_capacities = false;
+  if (valid_capacities && !cpu_infos.empty()) {
+    uint32_t first_cap = *cpu_infos[0].capacity;
+    has_distinct_capacities = std::any_of(cpu_infos.begin(), cpu_infos.end(),
+                                          [first_cap](const CpuInfo& info) {
+                                            return *info.capacity != first_cap;
+                                          });
+  }
 
   bool valid_frequencies = std::all_of(
       cpu_infos.begin(), cpu_infos.end(),
@@ -1101,9 +1197,10 @@ void SystemProbesParser::ParseCpuInfo(ConstBytes blob) {
   std::vector<uint32_t> cluster_ids(cpu_infos.size());
   uint32_t cluster_id = 0;
 
-  if (valid_capacities) {
-    std::sort(cpu_infos.begin(), cpu_infos.end(),
-              [](auto a, auto b) { return a.capacity < b.capacity; });
+  if (has_distinct_capacities) {
+    SortByKey(cpu_infos.begin(), cpu_infos.end(), [](const CpuInfo& info) {
+      return info.capacity ? uint64_t{*info.capacity} + 1 : 0;
+    });
     uint32_t previous_capacity = *cpu_infos[0].capacity;
     for (CpuInfo& cpu_info : cpu_infos) {
       uint32_t capacity = *cpu_info.capacity;
@@ -1115,7 +1212,7 @@ void SystemProbesParser::ParseCpuInfo(ConstBytes blob) {
       cluster_ids[cpu_info.cpu] = cluster_id;
     }
   } else if (valid_frequencies) {
-    // Use max frequency if capacities are invalid
+    // Use max frequency if capacities are missing or uniform
     std::vector<CpuMaxFrequency> cpu_max_freqs;
     cpu_max_freqs.reserve(cpu_infos.size());
     for (CpuInfo& info : cpu_infos) {
@@ -1123,8 +1220,8 @@ void SystemProbesParser::ParseCpuInfo(ConstBytes blob) {
           {info.cpu, *std::max_element(info.frequencies.begin(),
                                        info.frequencies.end())});
     }
-    std::sort(cpu_max_freqs.begin(), cpu_max_freqs.end(),
-              [](auto a, auto b) { return a.max_frequency < b.max_frequency; });
+    SortByKey(cpu_max_freqs.begin(), cpu_max_freqs.end(),
+              [](const CpuMaxFrequency& f) { return f.max_frequency; });
 
     uint32_t previous_max_freq = cpu_max_freqs[0].max_frequency;
     for (CpuMaxFrequency& cpu_max_freq : cpu_max_freqs) {
@@ -1151,9 +1248,9 @@ void SystemProbesParser::ParseCpuInfo(ConstBytes blob) {
       context_->storage->mutable_cpu_freq_table()->Insert(cpu_freq_row);
     }
 
+    auto inserter = context_->args_tracker->AddArgsTo(ucpu);
     if (auto* id = std::get_if<ArmCpuIdentifier>(&cpu_info.identifier)) {
-      ArgsTracker args_tracker(context_);
-      args_tracker.AddArgsTo(ucpu)
+      inserter
           .AddArg(arm_cpu_implementer,
                   Variadic::UnsignedInteger(id->implementer))
           .AddArg(arm_cpu_architecture,
@@ -1161,6 +1258,22 @@ void SystemProbesParser::ParseCpuInfo(ConstBytes blob) {
           .AddArg(arm_cpu_variant, Variadic::UnsignedInteger(id->variant))
           .AddArg(arm_cpu_part, Variadic::UnsignedInteger(id->part))
           .AddArg(arm_cpu_revision, Variadic::UnsignedInteger(id->revision));
+    }
+
+    for (size_t i = 0; i < base::ArraySize(base::kCpuInfoFeatures); ++i) {
+      if (cpu_info.features & (1ull << i)) {
+        inserter.AddArg(cpu_features_ids_[i], Variadic::Boolean(true));
+      }
+    }
+    if (cpu_info.features != 0) {
+      inserter.AddArg(cpu_features_raw_id_,
+                      Variadic::UnsignedInteger(cpu_info.features));
+    }
+    // Bits beyond the allowlist come from a recorder newer than this
+    // version of trace_processor; they stay queryable via the raw bitmap.
+    if ((cpu_info.features >> base::ArraySize(base::kCpuInfoFeatures)) != 0) {
+      context_->import_logs_tracker->RecordAnalysisLog(
+          stats::cpu_info_unknown_cpu_features, [](ArgsInserter&) {});
     }
   }
 }
@@ -1184,8 +1297,7 @@ void SystemProbesParser::ParseGpuInfo(ConstBytes blob) {
         std::string_view(uuid_hex), gpu.pci_bdf().ToStdStringView());
 
     // Store vendor-specific extra_info as args.
-    ArgsTracker args_tracker(context_);
-    auto inserter = args_tracker.AddArgsTo(ugpu);
+    auto inserter = context_->args_tracker->AddArgsTo(ugpu);
     for (auto kv_it = gpu.extra_info(); kv_it; ++kv_it) {
       protos::pbzero::GpuInfo::Gpu::KeyValue::Decoder kv(*kv_it);
       if (kv.has_key() && kv.has_value()) {
@@ -1194,6 +1306,22 @@ void SystemProbesParser::ParseGpuInfo(ConstBytes blob) {
         inserter.AddArg(key_id, Variadic::String(val_id));
       }
     }
+  }
+}
+
+void SystemProbesParser::ParseInterruptInfo(ConstBytes blob) {
+  protos::pbzero::InterruptInfo::Decoder packet(blob);
+  for (auto it = packet.irq_mapping(); it; ++it) {
+    protos::pbzero::InterruptInfo::InterruptMapping::Decoder mapping(*it);
+    if (!mapping.has_irq_id() || !mapping.has_name())
+      continue;
+    if (!irq_ids_.Insert(mapping.irq_id(), true).second)
+      continue;
+    tables::InterruptMappingTable::Row row;
+    row.irq_id = mapping.irq_id();
+    row.name = context_->storage->InternString(mapping.name());
+    row.machine_id = context_->machine_tracker->machine_id();
+    context_->storage->mutable_interrupt_mapping_table()->Insert(row);
   }
 }
 

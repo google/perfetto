@@ -20,14 +20,12 @@
 -- including heap graphs for Android Runtime (ART) and memory snapshots
 -- for detailed memory profiling.
 
-INCLUDE PERFETTO MODULE prelude.after_eof.indexes;
-
 INCLUDE PERFETTO MODULE prelude.after_eof.views;
 
 -- Stores class information within ART heap graphs. It represents Java/Kotlin
 -- classes that exist in the heap, including their names, inheritance
 -- relationships, and loading context.
-CREATE PERFETTO VIEW heap_graph_class (
+CREATE PERFETTO VIEW heap_graph_class(
   -- Unique identifier for this heap graph class.
   id ID,
   -- (potentially obfuscated) name of the class.
@@ -42,8 +40,12 @@ CREATE PERFETTO VIEW heap_graph_class (
   -- The classloader that loaded this class.
   classloader_id LONG,
   -- The kind of class.
-  kind STRING
-) AS
+  kind STRING,
+  -- True if other classes may have been merged into this class by optimization
+  -- (e.g. R8 class merging).
+  potentially_merged BOOL
+)
+AS
 SELECT
   id,
   name,
@@ -51,13 +53,14 @@ SELECT
   location,
   superclass_id,
   classloader_id,
-  kind
+  kind,
+  potentially_merged
 FROM __intrinsic_heap_graph_class;
 
 -- The objects on the Dalvik heap.
 --
 -- All rows with the same (upid, graph_sample_ts) are one dump.
-CREATE PERFETTO VIEW heap_graph_object (
+CREATE PERFETTO VIEW heap_graph_object(
   -- Unique identifier for this heap graph object.
   id ID,
   -- Unique PID of the target.
@@ -85,7 +88,8 @@ CREATE PERFETTO VIEW heap_graph_object (
   root_distance LONG,
   -- Optional ID into heap_graph_object_data for HPROF data.
   object_data_id LONG
-) AS
+)
+AS
 SELECT
   id,
   upid,
@@ -106,7 +110,7 @@ FROM __intrinsic_heap_graph_object;
 -- Contains decoded string content and primitive array blob references.
 -- Only populated for HPROF (ART) heap dumps, not for proto heap graphs.
 -- Linked from heap_graph_object.object_data_id.
-CREATE PERFETTO VIEW heap_graph_object_data (
+CREATE PERFETTO VIEW heap_graph_object_data(
   -- Unique identifier for this data entry.
   id ID,
   -- Join key with heap_graph_primitive containing primitive field values.
@@ -124,7 +128,8 @@ CREATE PERFETTO VIEW heap_graph_object_data (
   -- For primitive array objects, a 64-bit content hash of the raw element
   -- bytes. Two arrays with the same hash have identical content.
   array_data_hash LONG
-) AS
+)
+AS
 SELECT
   id,
   field_set_id,
@@ -139,7 +144,7 @@ FROM __intrinsic_heap_graph_object_data;
 --
 -- This associates the object with given reference_set_id with the objects
 -- that are referred to by its fields.
-CREATE PERFETTO VIEW heap_graph_reference (
+CREATE PERFETTO VIEW heap_graph_reference(
   -- Unique identifier for this heap graph reference.
   id ID,
   -- Join key to heap_graph_object reference_set_id.
@@ -155,7 +160,8 @@ CREATE PERFETTO VIEW heap_graph_reference (
   -- The deobfuscated name, if field_name was obfuscated and a deobfuscation
   -- mapping was provided for it.
   deobfuscated_field_name STRING
-) AS
+)
+AS
 SELECT
   id,
   reference_set_id,
@@ -170,7 +176,7 @@ FROM __intrinsic_heap_graph_reference;
 --
 -- This associates the object with given field_set_id with its primitive
 -- field values (for instances).
-CREATE PERFETTO VIEW heap_graph_primitive (
+CREATE PERFETTO VIEW heap_graph_primitive(
   -- Unique identifier for this field entry.
   id ID,
   -- Join key to heap_graph_object_data.field_set_id.
@@ -195,7 +201,8 @@ CREATE PERFETTO VIEW heap_graph_primitive (
   float_value DOUBLE,
   -- Value for double fields.
   double_value DOUBLE
-) AS
+)
+AS
 SELECT
   id,
   field_set_id,
@@ -212,7 +219,7 @@ SELECT
 FROM __intrinsic_heap_graph_primitive;
 
 -- Table with memory snapshots.
-CREATE PERFETTO VIEW memory_snapshot (
+CREATE PERFETTO VIEW memory_snapshot(
   -- Unique identifier for this snapshot.
   id ID,
   -- Time of the snapshot.
@@ -221,31 +228,24 @@ CREATE PERFETTO VIEW memory_snapshot (
   track_id JOINID(track.id),
   -- Detail level of this snapshot.
   detail_level STRING
-) AS
-SELECT
-  id,
-  timestamp,
-  track_id,
-  detail_level
-FROM __intrinsic_memory_snapshot;
+)
+AS
+SELECT id, timestamp, track_id, detail_level FROM __intrinsic_memory_snapshot;
 
 -- Table with process memory snapshots.
-CREATE PERFETTO VIEW process_memory_snapshot (
+CREATE PERFETTO VIEW process_memory_snapshot(
   -- Unique identifier for this snapshot.
   id ID,
   -- Snapshot ID for this snapshot.
   snapshot_id JOINID(memory_snapshot.id),
   -- Process for this snapshot.
   upid JOINID(process.id)
-) AS
-SELECT
-  id,
-  snapshot_id,
-  upid
-FROM __intrinsic_process_memory_snapshot;
+)
+AS
+SELECT id, snapshot_id, upid FROM __intrinsic_process_memory_snapshot;
 
 -- Table with memory snapshot nodes.
-CREATE PERFETTO VIEW memory_snapshot_node (
+CREATE PERFETTO VIEW memory_snapshot_node(
   -- Unique identifier for this node.
   id ID,
   -- Process snapshot ID for to this node.
@@ -260,7 +260,8 @@ CREATE PERFETTO VIEW memory_snapshot_node (
   effective_size LONG,
   -- Additional args of the node.
   arg_set_id ARGSETID
-) AS
+)
+AS
 SELECT
   id,
   process_snapshot_id,
@@ -272,7 +273,7 @@ SELECT
 FROM __intrinsic_memory_snapshot_node;
 
 -- Table with memory snapshot edge
-CREATE PERFETTO VIEW memory_snapshot_edge (
+CREATE PERFETTO VIEW memory_snapshot_edge(
   -- Unique identifier for this edge.
   id ID,
   -- Source node for this edge.
@@ -281,10 +282,64 @@ CREATE PERFETTO VIEW memory_snapshot_edge (
   target_node_id JOINID(memory_snapshot_node.id),
   -- Importance for this edge.
   importance LONG
-) AS
-SELECT
-  id,
-  source_node_id,
-  target_node_id,
-  importance
+)
+AS
+SELECT id, source_node_id, target_node_id, importance
 FROM __intrinsic_memory_snapshot_edge;
+
+-- A list of heap graphs (heap dumps) captured during the trace.
+CREATE PERFETTO VIEW heap_graph(
+  -- Unique identifier for this heap graph instance.
+  id ID,
+  -- Timestamp of the heap dump in nanoseconds.
+  ts TIMESTAMP,
+  -- Unique PID of the target.
+  upid JOINID(process.upid),
+  -- Reason why the heap graph was dumped (e.g. OOME, periodic, manual).
+  dump_reason STRING,
+  -- Total bytes allocated in the heap as reported by the VM.
+  heap_size LONG,
+  -- True if the heap dump was incomplete (missing packets).
+  truncated BOOL
+)
+AS
+SELECT id, ts, upid, dump_reason, heap_size, truncated
+FROM __intrinsic_heap_graph;
+
+-- A list of heap profiles (heapprofd dumps) captured during the trace. Each row
+-- describes the profiling window a single dump represents for a single heap.
+-- Joinable with heap_profile_allocation via
+-- (upid, heap_profile_allocation.ts = ts_end).
+CREATE PERFETTO VIEW heap_profile(
+  -- Unique identifier for this heap profile instance.
+  id ID,
+  -- Timestamp of the start of the profiling window in nanoseconds.
+  ts TIMESTAMP,
+  -- Timestamp of the end of the profiling window (i.e. when the dump was taken)
+  -- in nanoseconds.
+  ts_end TIMESTAMP,
+  -- Duration of the profiling window in nanoseconds (ts_end - ts).
+  dur DURATION,
+  -- Unique PID of the target.
+  upid JOINID(process.upid),
+  -- Name of the heap this dump is for (e.g. "libc.malloc" for the native heap),
+  -- or NULL if the producer did not report one.
+  heap_name STRING
+)
+AS
+SELECT id, ts, ts_end, dur, upid, heap_name FROM __intrinsic_heap_profile;
+
+-- Callstack profiles of threads at the time the heap graph was collected.
+CREATE PERFETTO VIEW heap_graph_thread_callsite(
+  -- Unique identifier for this mapping row.
+  id ID,
+  -- The heap graph instance.
+  heap_graph_id JOINID(heap_graph.id),
+  -- The thread ID.
+  utid JOINID(thread.id),
+  -- The callsite of the leaf frame of the stacktrace.
+  callsite_id JOINID(stack_profile_callsite.id)
+)
+AS
+SELECT id, heap_graph_id, utid, callsite_id
+FROM __intrinsic_heap_graph_thread_callsite;

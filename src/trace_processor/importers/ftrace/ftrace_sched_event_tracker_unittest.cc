@@ -23,10 +23,11 @@
 #include "src/trace_processor/importers/common/args_tracker.h"
 #include "src/trace_processor/importers/common/cpu_tracker.h"
 #include "src/trace_processor/importers/common/event_tracker.h"
-#include "src/trace_processor/importers/common/global_args_tracker.h"
+#include "src/trace_processor/importers/common/global_stats_tracker.h"
 #include "src/trace_processor/importers/common/machine_tracker.h"
 #include "src/trace_processor/importers/common/process_tracker.h"
 #include "src/trace_processor/importers/common/sched_event_tracker.h"
+#include "src/trace_processor/importers/common/stats_tracker.h"
 #include "src/trace_processor/storage/trace_storage.h"
 #include "test/gtest_and_gmock.h"
 
@@ -41,10 +42,15 @@ class SchedEventTrackerTest : public ::testing::Test {
  public:
   SchedEventTrackerTest() {
     context.storage = std::make_unique<TraceStorage>();
+    context.global_stats_tracker =
+        std::make_unique<GlobalStatsTracker>(context.storage.get());
+    context.trace_state =
+        TraceProcessorContextPtr<TraceProcessorContext::TraceState>::MakeRoot(
+            TraceProcessorContext::TraceState{TraceId{0}});
     context.machine_tracker =
         std::make_unique<MachineTracker>(&context, kDefaultMachineId);
-    context.global_args_tracker =
-        std::make_unique<GlobalArgsTracker>(context.storage.get());
+    context.stats_tracker = std::make_unique<StatsTracker>(&context);
+    context.args_tracker = std::make_unique<ArgsTracker>(context.storage.get());
     context.event_tracker = std::make_unique<EventTracker>(&context);
     context.process_tracker = std::make_unique<ProcessTracker>(&context);
     context.cpu_tracker = std::make_unique<CpuTracker>(&context);

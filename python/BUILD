@@ -42,6 +42,26 @@ perfetto_py_library(
            PERFETTO_CONFIG.deps.tp_vendor_py,
 )
 
+# GN target: //python:cpp_blob_emitter
+perfetto_py_library(
+    name = "cpp_blob_emitter",
+    srcs = [
+        "tools/cpp_blob_emitter.py",
+    ],
+)
+
+# GN target: //python:cpp_blob_emitter_bin
+perfetto_py_binary(
+    name = "cpp_blob_emitter_bin",
+    srcs = [
+        "tools/cpp_blob_emitter.py",
+    ],
+    deps = [
+        ":cpp_blob_emitter",
+    ],
+    main = "tools/cpp_blob_emitter.py",
+)
+
 # GN target: //python:experimental_slice_breakdown_bin
 perfetto_py_binary(
     name = "experimental_slice_breakdown_bin",
@@ -81,8 +101,9 @@ perfetto_py_binary(
 perfetto_py_library(
     name = "sql_processing",
     srcs = [
-        "generators/sql_processing/docs_extractor.py",
         "generators/sql_processing/docs_parse.py",
+        "generators/sql_processing/pfsql.py",
+        "generators/sql_processing/stdlib_parser.py",
         "generators/sql_processing/utils.py",
     ],
 )
@@ -125,10 +146,15 @@ perfetto_py_library(
     srcs = [
         "perfetto/trace_processor/__init__.py",
         "perfetto/trace_processor/api.py",
+        "perfetto/trace_processor/backend.py",
+        "perfetto/trace_processor/backend_factory.py",
         "perfetto/trace_processor/http.py",
         "perfetto/trace_processor/platform.py",
+        "perfetto/trace_processor/process_tree.py",
         "perfetto/trace_processor/protos.py",
+        "perfetto/trace_processor/rpc.py",
         "perfetto/trace_processor/shell.py",
+        "perfetto/trace_processor/unix.py",
     ],
     visibility = [
         "//visibility:public",

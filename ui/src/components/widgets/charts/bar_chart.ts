@@ -15,18 +15,20 @@
 import m from 'mithril';
 import type {EChartsCoreOption} from 'echarts/core';
 import {
-  ChartAggregation,
+  type ChartAggregation,
   extractBrushRange,
   formatNumber,
   percentile,
 } from './chart_utils';
-import {EChartView, EChartEventHandler} from './echart_view';
+import {EChartView, type EChartEventHandler} from './echart_view';
+import type {LegendPosition} from './common';
 import {
   buildAxisOption,
   buildGridOption,
   buildBrushOption,
   buildLegendOption,
   buildTooltipOption,
+  renderTooltip,
   SELECTION_COLOR,
 } from './chart_option_builder';
 
@@ -154,6 +156,12 @@ export interface BarChartAttrs {
    * this state — typically by feeding the `onBrush` output back in.
    */
   readonly selection?: ReadonlyArray<string | number>;
+
+  /**
+   * Where the legend sits relative to the chart (stacked charts only).
+   * Defaults to 'top'.
+   */
+  readonly legendPosition?: LegendPosition;
 }
 
 export class BarChart implements m.ClassComponent<BarChartAttrs> {
@@ -248,22 +256,23 @@ function buildBarOption(
 
   const option: Record<string, unknown> = {
     animation: false,
-    grid: buildGridOption({
-      bottom: dimensionLabel && !horizontal ? 45 : 25,
-    }),
+    grid: buildGridOption(),
     tooltip: buildTooltipOption({
       trigger: 'axis' as const,
       axisPointer: {type: 'shadow' as const},
       formatter: isStacked
         ? undefined
         : (params: Array<{name?: string; value?: number}>) => {
-            const p = Array.isArray(params) ? params[0] : params;
-            return `${p.name ?? ''}<br>${measureLabel}: ${fmtMeasure(p.value ?? 0)}`;
+            const p = Array.isArray(params) ? params[0]! : params;
+            return renderTooltip([
+              m('div', p.name ?? ''),
+              m('div', `${measureLabel}: ${fmtMeasure(p.value ?? 0)}`),
+            ]);
           },
     }),
     xAxis: horizontal ? valueAxis : categoryAxis,
     yAxis: horizontal ? categoryAxis : valueAxis,
-    legend: isStacked ? buildLegendOption() : {show: false},
+    legend: isStacked ? buildLegendOption(attrs.legendPosition) : {show: false},
     series: echartsSeries,
   };
 
@@ -401,7 +410,7 @@ function buildBarEventHandlers(
           if (minIdx <= maxIdx) {
             const labels: Array<string | number> = [];
             for (let i = minIdx; i <= maxIdx; i++) {
-              labels.push(items[i].label);
+              labels.push(items[i]!.label);
             }
             if (labels.length > 0) {
               onBrush(labels);

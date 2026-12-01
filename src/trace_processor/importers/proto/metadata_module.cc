@@ -27,17 +27,21 @@
 #include "src/trace_processor/importers/common/metadata_tracker.h"
 #include "src/trace_processor/importers/common/parser_types.h"
 #include "src/trace_processor/importers/common/slice_tracker.h"
+#include "src/trace_processor/importers/common/stats_tracker.h"
+#include "src/trace_processor/importers/common/trace_diagnostics_tracker.h"
 #include "src/trace_processor/importers/common/track_tracker.h"
 #include "src/trace_processor/importers/common/tracks.h"
 #include "src/trace_processor/importers/proto/packet_sequence_state_generation.h"
 #include "src/trace_processor/importers/proto/proto_importer_module.h"
 #include "src/trace_processor/storage/metadata.h"
+#include "src/trace_processor/storage/stats.h"
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/types/variadic.h"
 #include "src/trace_processor/util/descriptors.h"
 #include "src/trace_processor/util/protozero_to_text.h"
 
 #include "protos/perfetto/config/trace_config.pbzero.h"
+#include "protos/perfetto/trace/android/recovered_trace_info.pbzero.h"
 #include "protos/perfetto/trace/chrome/chrome_trigger.pbzero.h"
 #include "protos/perfetto/trace/trace_packet.pbzero.h"
 #include "protos/perfetto/trace/trace_uuid.pbzero.h"
@@ -71,18 +75,15 @@ MetadataModule::MetadataModule(ProtoImporterModuleContext* module_context,
   RegisterForField(TracePacket::kTriggerFieldNumber);
   RegisterForField(TracePacket::kChromeTriggerFieldNumber);
   RegisterForField(TracePacket::kCloneSnapshotTriggerFieldNumber);
+  RegisterForField(TracePacket::kAuthoritativeTriggerFieldNumber);
   RegisterForField(TracePacket::kTraceUuidFieldNumber);
+  RegisterForField(TracePacket::kRecoveredTraceInfoFieldNumber);
 }
 
-ModuleResult MetadataModule::TokenizePacket(
-    const protos::pbzero::TracePacket::Decoder& decoder,
-    TraceBlobView*,
-    int64_t,
-    RefPtr<PacketSequenceStateGeneration>,
-    uint32_t field_id) {
-  switch (field_id) {
+ModuleResult MetadataModule::TokenizePacket(const TokenizePacketArgs& args) {
+  switch (args.field.id()) {
     case TracePacket::kUiStateFieldNumber: {
-      auto ui_state = decoder.ui_state();
+      auto ui_state = args.field.Cast<TracePacket::kUiState>();
       std::string base64 = base::Base64Encode(ui_state.data, ui_state.size);
       StringId id = context_->storage->InternString(base::StringView(base64));
       context_->metadata_tracker->SetMetadata(metadata::ui_state,
@@ -96,7 +97,8 @@ ModuleResult MetadataModule::TokenizePacket(
       // session if gap-less snapshots are used. Each trace file has at most one
       // TraceUuid packet (i has if it comes from an older version of the
       // tracing service < v32)
-      protos::pbzero::TraceUuid::Decoder uuid_packet(decoder.trace_uuid());
+      protos::pbzero::TraceUuid::Decoder uuid_packet(
+          args.field.Cast<TracePacket::kTraceUuid>());
       if (uuid_packet.msb() != 0 || uuid_packet.lsb() != 0) {
         base::Uuid uuid(uuid_packet.lsb(), uuid_packet.msb());
         std::string str = uuid.ToPrettyString();
@@ -107,26 +109,41 @@ ModuleResult MetadataModule::TokenizePacket(
       }
       return ModuleResult::Handled();
     }
+    case TracePacket::kRecoveredTraceInfoFieldNumber: {
+      protos::pbzero::RecoveredTraceInfo::Decoder info(
+          args.field.Cast<TracePacket::kRecoveredTraceInfo>());
+      auto reason =
+          info.has_reason()
+              ? static_cast<protos::pbzero::RecoveredTraceInfo::Reason>(
+                    info.reason())
+              : protos::pbzero::RecoveredTraceInfo::REASON_UNSPECIFIED;
+      context_->metadata_tracker->SetMetadata(
+          metadata::trace_recovery_reason,
+          Variadic::String(context_->storage->InternString(
+              protos::pbzero::RecoveredTraceInfo::Reason_Name(reason))));
+      return ModuleResult::Handled();
+    }
   }
   return ModuleResult::Ignored();
 }
 
-void MetadataModule::ParseTracePacketData(
-    const protos::pbzero::TracePacket::Decoder& decoder,
-    int64_t ts,
-    const TracePacketData&,
-    uint32_t field_id) {
+void MetadataModule::ParseField(const ParseFieldArgs& args) {
   // We handle triggers at parse time rather at tokenization because
   // we add slices to tables which need to happen post-sorting.
-  if (field_id == TracePacket::kTriggerFieldNumber) {
-    ParseTrigger(ts, decoder.trigger(), TraceTriggerPacketType::kTraceTrigger);
+  if (args.field.id() == TracePacket::kTriggerFieldNumber) {
+    ParseTrigger(args.ts, args.field.Cast<TracePacket::kTrigger>(),
+                 TraceTriggerPacketType::kTraceTrigger);
   }
-  if (field_id == TracePacket::kChromeTriggerFieldNumber) {
-    ParseChromeTrigger(ts, decoder.chrome_trigger());
+  if (args.field.id() == TracePacket::kChromeTriggerFieldNumber) {
+    ParseChromeTrigger(args.ts, args.field.Cast<TracePacket::kChromeTrigger>());
   }
-  if (field_id == TracePacket::kCloneSnapshotTriggerFieldNumber) {
-    ParseTrigger(ts, decoder.clone_snapshot_trigger(),
+  if (args.field.id() == TracePacket::kCloneSnapshotTriggerFieldNumber) {
+    ParseTrigger(args.ts, args.field.Cast<TracePacket::kCloneSnapshotTrigger>(),
                  TraceTriggerPacketType::kCloneSnapshot);
+  }
+  if (args.field.id() == TracePacket::kAuthoritativeTriggerFieldNumber) {
+    ParseTrigger(args.ts, args.field.Cast<TracePacket::kAuthoritativeTrigger>(),
+                 TraceTriggerPacketType::kAuthoritative);
   }
 }
 
@@ -134,32 +151,48 @@ void MetadataModule::ParseTrigger(int64_t ts,
                                   ConstBytes blob,
                                   TraceTriggerPacketType packetType) {
   protos::pbzero::Trigger::Decoder trigger(blob.data, blob.size);
-  StringId cat_id = kNullStringId;
-  TrackId track_id =
-      context_->track_tracker->InternTrack(kTriggerTrackBlueprint);
   StringId name_id = context_->storage->InternString(trigger.trigger_name());
-  context_->slice_tracker->Scoped(
-      ts, track_id, cat_id, name_id,
-      /* duration = */ 0,
-      [&trigger, this](ArgsTracker::BoundInserter* args_table) {
-        StringId producer_name =
-            context_->storage->InternString(trigger.producer_name());
-        if (!producer_name.is_null()) {
-          args_table->AddArg(producer_name_key_id_,
-                             Variadic::String(producer_name));
-        }
-        if (trigger.has_trusted_producer_uid()) {
-          args_table->AddArg(trusted_producer_uid_key_id_,
-                             Variadic::Integer(trigger.trusted_producer_uid()));
-        }
-      });
 
-  if (packetType == TraceTriggerPacketType::kCloneSnapshot &&
-      trace_trigger_packet_type_ != TraceTriggerPacketType::kCloneSnapshot) {
-    trace_trigger_packet_type_ = TraceTriggerPacketType::kCloneSnapshot;
+  // The authoritative trigger is also emitted as a |trigger| or
+  // |clone_snapshot_trigger| packet, which creates the slice.
+  if (packetType != TraceTriggerPacketType::kAuthoritative) {
+    StringId cat_id = kNullStringId;
+    TrackId track_id =
+        context_->track_tracker->InternTrack(kTriggerTrackBlueprint);
+    context_->slice_tracker->Scoped(
+        ts, track_id, cat_id, name_id,
+        /* duration = */ 0, [&trigger, this](ArgsInserter& args_table) {
+          StringId producer_name =
+              context_->storage->InternString(trigger.producer_name());
+          if (!producer_name.is_null()) {
+            args_table.AddArg(producer_name_key_id_,
+                              Variadic::String(producer_name));
+          }
+          if (trigger.has_trusted_producer_uid()) {
+            args_table.AddArg(
+                trusted_producer_uid_key_id_,
+                Variadic::Integer(trigger.trusted_producer_uid()));
+          }
+        });
+  }
+
+  // Packets are parsed in timestamp order, so a |trigger| or
+  // |clone_snapshot_trigger| packet can come before or after the authoritative
+  // trigger. The authoritative trigger always wins. For older traces without
+  // it, a clone snapshot trigger takes precedence over the first trace trigger.
+  if (packetType == TraceTriggerPacketType::kAuthoritative) {
+    trace_trigger_packet_type_ = TraceTriggerPacketType::kAuthoritative;
     context_->metadata_tracker->SetMetadata(metadata::trace_trigger,
                                             Variadic::String(name_id));
-    context_->storage->SetStats(stats::traced_clone_trigger_timestamp_ns, ts);
+  } else if (packetType == TraceTriggerPacketType::kCloneSnapshot) {
+    context_->stats_tracker->SetStats(stats::traced_clone_trigger_timestamp_ns,
+                                      ts);
+    if (trace_trigger_packet_type_ != TraceTriggerPacketType::kAuthoritative &&
+        trace_trigger_packet_type_ != TraceTriggerPacketType::kCloneSnapshot) {
+      trace_trigger_packet_type_ = TraceTriggerPacketType::kCloneSnapshot;
+      context_->metadata_tracker->SetMetadata(metadata::trace_trigger,
+                                              Variadic::String(name_id));
+    }
   } else if (packetType == TraceTriggerPacketType::kTraceTrigger &&
              trace_trigger_packet_type_ == TraceTriggerPacketType::kNone) {
     trace_trigger_packet_type_ = TraceTriggerPacketType::kTraceTrigger;
@@ -182,12 +215,11 @@ void MetadataModule::ParseChromeTrigger(int64_t ts, ConstBytes blob) {
   }
   auto slice_id = context_->slice_tracker->Scoped(
       ts, track_id, cat_id, name_id,
-      /* duration = */ 0, [&](ArgsTracker::BoundInserter* inserter) {
-        inserter->AddArg(
-            chrome_trigger_hash_id_,
-            Variadic::UnsignedInteger(trigger.trigger_name_hash()));
+      /* duration = */ 0, [&](ArgsInserter& inserter) {
+        inserter.AddArg(chrome_trigger_hash_id_,
+                        Variadic::UnsignedInteger(trigger.trigger_name_hash()));
         if (trigger.has_trigger_name()) {
-          inserter->AddArg(chrome_trigger_name_id_, Variadic::String(name_id));
+          inserter.AddArg(chrome_trigger_name_id_, Variadic::String(name_id));
         }
       });
   if (slice_id && trigger.has_flow_id() &&
@@ -197,7 +229,7 @@ void MetadataModule::ParseChromeTrigger(int64_t ts, ConstBytes blob) {
   }
 
   MetadataTracker* metadata = context_->metadata_tracker.get();
-  metadata->SetDynamicMetadata(
+  metadata->AppendDynamicMetadataLegacy(
       context_->storage->InternString("cr-triggered_rule_name_hash"),
       Variadic::Integer(trigger.trigger_name_hash()));
 }
@@ -249,6 +281,11 @@ void MetadataModule::ParseTraceConfig(
   StringId id = context_->storage->InternString(base::StringView(text));
   context_->metadata_tracker->SetMetadata(metadata::trace_config_pbtxt,
                                           Variadic::String(id));
+
+  // Stash the raw config for the diagnostics rules, which run at finalization
+  // (once trace bounds are known).
+  context_->trace_diagnostics_tracker->SetTraceConfig(trace_config.begin(),
+                                                      trace_config.end());
 }
 
 }  // namespace perfetto::trace_processor

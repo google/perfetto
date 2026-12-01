@@ -29,7 +29,10 @@
 #include "perfetto/ext/base/flat_hash_map.h"
 #include "perfetto/protozero/field.h"
 #include "protos/perfetto/common/gpu_counter_descriptor.pbzero.h"
+#include "protos/perfetto/trace/gpu/gpu_counter_event.pbzero.h"
 #include "protos/perfetto/trace/gpu/gpu_render_stage_event.pbzero.h"
+#include "src/trace_processor/importers/common/args_tracker.h"
+#include "src/trace_processor/importers/proto/gpu_counter_sequence_state.h"
 #include "src/trace_processor/importers/proto/packet_sequence_state_generation.h"
 #include "src/trace_processor/importers/proto/vulkan_memory_tracker.h"
 #include "src/trace_processor/storage/trace_storage.h"
@@ -63,9 +66,39 @@ class GpuEventParser {
       protos::pbzero::VulkanMemoryEvent::Operation;
   explicit GpuEventParser(TraceProcessorContext*);
 
-  void ParseGpuCounterEvent(int64_t ts,
-                            PacketSequenceStateGeneration* sequence_state,
-                            ConstBytes);
+  // GPU counter descriptor helpers, used at tokenization time by
+  // GraphicsEventModule to turn a GpuCounterDescriptor into tracks and counter
+  // groups.
+  struct GroupMetadata {
+    StringId name;
+    StringId description;
+  };
+  using GroupMetadataMap = base::FlatHashMap<int32_t, GroupMetadata>;
+  using CounterTrackMap =
+      base::FlatHashMap<uint32_t, GpuCounterSequenceState::CounterTrackInfo>;
+  TrackId InternGpuCounterTrack(
+      int32_t gpu_id,
+      const protos::pbzero::GpuCounterDescriptor::GpuCounterSpec::Decoder&
+          spec);
+  GroupMetadataMap BuildGroupMetadata(
+      const protos::pbzero::GpuCounterDescriptor::Decoder& desc);
+  void InsertCounterGroups(
+      TrackId track_id,
+      const protos::pbzero::GpuCounterDescriptor::GpuCounterSpec::Decoder& spec,
+      const GroupMetadataMap& group_metadata);
+  void InsertCustomCounterGroups(
+      const protos::pbzero::GpuCounterDescriptor::Decoder& desc,
+      const base::FlatHashMap<uint32_t, TrackId>& counter_id_to_track);
+
+  // Pushes the sample values of a GpuCounterEvent at parse time, using an
+  // already-resolved counter_id -> track mapping (built at tokenization time).
+  // If `report_missing` is set, counters with no matching entry in the map are
+  // counted as gpu_counters_invalid_spec (used by the interned path).
+  void PushGpuCounterValues(
+      int64_t ts,
+      const CounterTrackMap& counter_map,
+      bool report_missing,
+      const protos::pbzero::GpuCounterEvent::Decoder& event);
   void ParseGpuRenderStageEvent(int64_t ts,
                                 PacketSequenceStateGeneration*,
                                 ConstBytes);
@@ -90,8 +123,8 @@ class GpuEventParser {
       uint32_t id,
       const protos::pbzero::GpuRenderStageEvent::Specifications::Description::
           Decoder&);
-  std::optional<std::string> FindDebugName(int32_t vk_object_type,
-                                           uint64_t vk_handle) const;
+  void ParseVkDebugUtilsObjectName(int64_t, ConstBytes);
+  StringId FindDebugName(int32_t vk_object_type, uint64_t vk_handle) const;
   StringId ParseRenderSubpasses(
       const protos::pbzero::GpuRenderStageEvent_Decoder& event) const;
 
@@ -99,27 +132,13 @@ class GpuEventParser {
   StringId FormatCounterUnit(
       const protos::pbzero::GpuCounterDescriptor::GpuCounterSpec::Decoder&
           spec);
-  TrackId InternGpuCounterTrack(
-      int32_t gpu_id,
-      const protos::pbzero::GpuCounterDescriptor::GpuCounterSpec::Decoder&
-          spec);
-  struct GroupMetadata {
-    StringId name;
-    StringId description;
-  };
-  using GroupMetadataMap = base::FlatHashMap<int32_t, GroupMetadata>;
-  GroupMetadataMap BuildGroupMetadata(
-      const protos::pbzero::GpuCounterDescriptor::Decoder& desc);
-  void InsertCounterGroups(
-      TrackId track_id,
-      const protos::pbzero::GpuCounterDescriptor::GpuCounterSpec::Decoder& spec,
-      const GroupMetadataMap& group_metadata);
-  void InsertCustomCounterGroups(
-      const protos::pbzero::GpuCounterDescriptor::Decoder& desc,
-      const base::FlatHashMap<uint32_t, TrackId>& counter_id_to_track);
+  // Pushes a counter sample for a GPU counter, handling both the
+  // backwards-looking and forwards-looking conventions (see
+  // GpuCounterSpec.ValueDirection).
   void PushGpuCounterValue(int64_t ts,
                            double value,
                            TrackId track_id,
+                           bool forwards_looking,
                            std::optional<tables::CounterTable::Id>* last_id);
 
   TraceProcessorContext* const context_;
@@ -141,22 +160,10 @@ class GpuEventParser {
   const StringId pid_id_;
   const StringId tid_id_;
 
-  // For GpuCounterEvent (legacy inline counter_descriptor path).
-  // Key: counter_id (global scope, backward compatible).
-  struct GpuCounterState {
-    TrackId track_id;
-    std::optional<tables::CounterTable::Id> last_id;
-  };
-  base::FlatHashMap<uint32_t, GpuCounterState> gpu_counter_state_;
-
-  // Track-level last_id for the interned counter_descriptor_iid path.
-  // Key: TrackId.
+  // Track-level last_id for GPU counters. Used by both the interned and the
+  // legacy inline descriptor paths when pushing samples. Key: TrackId.
   base::FlatHashMap<TrackId, std::optional<tables::CounterTable::Id>>
       gpu_counter_last_id_;
-
-  // Tracks which interned counter descriptors have had their custom groups
-  // inserted, to avoid duplicates. Key: counter_descriptor_iid.
-  base::FlatHashMap<uint64_t, bool> gpu_custom_groups_inserted_;
 
   // For GpuRenderStageEvent
   struct HwQueueInfo {
@@ -164,15 +171,40 @@ class GpuEventParser {
     StringId description;
   };
   const StringId category_id_;
+  const StringId stage_name_id_;
+  const StringId kernel_name_id_;
+  const StringId kernel_demangled_name_id_;
+  const StringId arch_id_;
+  const StringId grid_x_id_;
+  const StringId grid_y_id_;
+  const StringId grid_z_id_;
+  const StringId workgroup_x_id_;
+  const StringId workgroup_y_id_;
+  const StringId workgroup_z_id_;
   const StringId description_id_;
   const StringId correlation_id_;
-  const StringId counter_id_key_id_;
-  const StringId counter_name_key_id_;
   std::vector<std::optional<HwQueueInfo>> gpu_hw_queue_ids_;
   base::FlatHashMap<uint64_t, bool> gpu_hw_queue_ids_name_to_set_;
 
+  void ParseExtraComputeArg(PacketSequenceStateGeneration* sequence_state,
+                            protozero::ConstBytes bytes,
+                            ArgsInserter* inserter);
+  void ParseComputeKernel(PacketSequenceStateGeneration* sequence_state,
+                          uint64_t kernel_iid,
+                          ArgsInserter* inserter);
+  void ParseComputeKernelLaunch(PacketSequenceStateGeneration* sequence_state,
+                                protozero::ConstBytes bytes,
+                                ArgsInserter* inserter);
+
+  void InternGpuContext(
+      uint64_t context_id,
+      const protos::pbzero::InternedGraphicsContext::Decoder& ctx);
+
   // Map of stage ID -> pair(stage name, stage description)
   std::vector<std::pair<StringId, StringId>> gpu_render_stage_ids_;
+
+  // Graphics contexts already inserted into gpu_context table.
+  base::FlatHashMap<uint64_t, bool> gpu_contexts_inserted_;
 
   // For VulkanMemoryEvent
   std::unordered_map<protos::pbzero::VulkanMemoryEvent::AllocationScope,
@@ -192,7 +224,7 @@ class GpuEventParser {
   // For Vulkan events.
   // For VulkanApiEvent.VkDebugUtilsObjectName.
   // Map of vk handle -> vk object name.
-  using DebugMarkerMap = std::unordered_map<uint64_t, std::string>;
+  using DebugMarkerMap = std::unordered_map<uint64_t, StringId>;
 
   // Map of VkObjectType -> DebugMarkerMap.
   std::unordered_map<int32_t, DebugMarkerMap> debug_marker_names_;

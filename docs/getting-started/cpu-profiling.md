@@ -99,7 +99,7 @@ data_sources: {
 ```
 
 Which should look similar to the following in the UI, after expanding the "Perf
-Counters" track groups. The counter tracks show the values as counting rates by
+counters" track groups. The counter tracks show the values as counting rates by
 default.
 
 ![Perf counter trace in the UI](/docs/images/perf-counter-ui.png)
@@ -266,7 +266,7 @@ Prerequisites:
   host machine.
 - A device running Android 15+, connected to the host machine using USB with
   ADB authorised.
-- A [_Profileable_ or _Debuggable_](https://developer.android.com/topic/performance/benchmarking/macrobenchmark-instrumentation#profileable-apps)
+- A [_Profileable_ or _Debuggable_](https://developer.android.com/guide/topics/manifest/profileable-element)
   app. If you are running on a "user" build of Android (as opposed to
   "userdebug" or "eng"), your app needs to be marked as profileable or
   debuggable in its manifest.
@@ -303,10 +303,9 @@ output conversion.
 
 If your profiles are missing native libraries' function names, but you have
 access to the debug version of the libraries (with symbol data), you can
-instruct the `cpu_profile` script to symbolise the profile on the host by
-following [these
-instructions](/docs/data-sources/native-heap-profiler#symbolization), while
-substituting the script name.
+symbolise the profile on the host by following the
+[symbolization and deobfuscation guide](/docs/learning-more/symbolization.md).
+`trace_processor bundle` is the recommended entry point.
 
 
 TAB: Linux (command line)
@@ -340,20 +339,19 @@ Once the recording stops, open the `/tmp/trace.pb` file in the [Perfetto
 UI](https://ui.perfetto.dev).
 
 To convert the trace into per-process profiles in the "pprof" format, you can
-use the `traceconv` script as follows:
+use the `trace_processor` tool as follows:
 
 ```bash
-python3 traceconv profile --perf /tmp/trace.pb
+python3 trace_processor convert profile --perf /tmp/trace.pb
 ```
 
 #### Missing symbols and deobfuscation
 
 If your profiles are missing native libraries' function names, but you have
 access to the debug version of the libraries (with symbol data), you can
-symbolise the profile after the fact by following [these
-instructions](/docs/data-sources/native-heap-profiler#symbolization), skipping
-the heap profiling script and instead using the `traceconv symbolize` script
-command directly.
+symbolise the profile after the fact by following the
+[symbolization and deobfuscation guide](/docs/learning-more/symbolization.md).
+`trace_processor bundle` is the recommended entry point.
 
 </tabs?>
 

@@ -12,16 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {Track} from '../../public/track';
+import type {Track} from '../../public/track';
 import {SourceDataset, UnionDataset} from '../../trace_processor/dataset';
-import {Engine} from '../../trace_processor/engine';
+import type {Engine} from '../../trace_processor/engine';
 import {LONG, NUM, STR_NULL} from '../../trace_processor/query_result';
 
 export type ApproachType =
-  | 'uri_string'
-  | 'track_index'
-  | 'groupid'
-  | 'no_lineage';
+  'uri_string' | 'track_index' | 'groupid' | 'no_lineage';
 
 export interface BenchmarkResult {
   approach: ApproachType;
@@ -350,7 +347,7 @@ type BenchmarkFn = (
 function shuffle<T>(array: T[]): T[] {
   for (let i = array.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
-    [array[i], array[j]] = [array[j], array[i]];
+    [array[i], array[j]] = [array[j]!, array[i]!];
   }
   return array;
 }
@@ -363,9 +360,9 @@ function averageResults(results: BenchmarkResult[]): BenchmarkResult {
   if (n === 0) throw new Error('No results to average');
 
   return {
-    approach: results[0].approach,
-    trackCount: results[0].trackCount,
-    rowCount: results[0].rowCount,
+    approach: results[0]!.approach,
+    trackCount: results[0]!.trackCount,
+    rowCount: results[0]!.rowCount,
     queryBuildTimeMs:
       results.reduce((sum, r) => sum + r.queryBuildTimeMs, 0) / n,
     queryExecuteTimeMs:

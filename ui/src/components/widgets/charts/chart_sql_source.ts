@@ -12,13 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {assertUnreachable} from '../../../base/assert';
-import {QuerySlot} from '../../../base/query_slot';
+import {assertDefined, assertUnreachable} from '../../../base/assert';
+import {AsyncMemo} from '../../../base/async_memo';
 import type {Engine} from '../../../trace_processor/engine';
 import type {QueryResult as TPQueryResult} from '../../../trace_processor/query_result';
-import {Filter} from '../datagrid/model';
+import type {Filter} from '../datagrid/model';
 import {filterToSql, sqlAggregateExpr} from '../datagrid/sql_utils';
-import {ChartAggregation, validateColumnName} from './chart_utils';
+import {type ChartAggregation, validateColumnName} from './chart_utils';
 
 /** Default column alias for the first measure in aggregated queries. */
 export const DEFAULT_MEASURE_ALIAS = '_value';
@@ -163,15 +163,24 @@ export interface HistogramQueryConfig {
   /** Number of buckets. */
   readonly bucketCount: number;
 
+  /**
+   * If provided, a fixed bucket size is used (rather than auto-binning the
+   * data range into `bucketCount` buckets). Must be paired with `minValue`.
+   * The histogram covers [minValue, minValue + bucketCount * bucketSize];
+   * values outside this range are clamped to the edge buckets.
+   */
+  readonly bucketSize?: number;
+
+  /** Lower bound of bucket 0. Required when `bucketSize` is provided. */
+  readonly minValue?: number;
+
   /** Filters to apply before bucketing. */
   readonly filters?: ReadonlyArray<Filter>;
 }
 
 /** Union of all query config types. */
 export type QueryConfig =
-  | AggregatedQueryConfig
-  | PointsQueryConfig
-  | HistogramQueryConfig;
+  AggregatedQueryConfig | PointsQueryConfig | HistogramQueryConfig;
 
 // ---------------------------------------------------------------------------
 // ChartSource
@@ -362,7 +371,10 @@ SELECT ${aliasList} FROM _other WHERE ${measAliases[0]} > 0`.trim();
     const whereClause = this.buildWhereClause(config.filters);
     const groupByExprs = config.dimensions.map((d) => d.column);
     const direction = config.orderDirection ?? 'desc';
-    const firstDimAlias = this.dimAlias(config.dimensions[0], 0);
+    // buildAggregated only routes here with >= 2 dimensions.
+    const firstDim = config.dimensions[0];
+    assertDefined(firstDim);
+    const firstDimAlias = this.dimAlias(firstDim, 0);
     const orderAlias = this.measureAlias(config.measures, 0);
 
     const dimAliases = config.dimensions.map((d, i) => this.dimAlias(d, i));
@@ -499,6 +511,31 @@ ${orderByClause}`.trim();
     const bucketCount = config.bucketCount;
     const whereClause = this.buildWhereClause(config.filters);
 
+    // Fixed-bucketization variant: callers compute "nice" boundaries (e.g.,
+    // rounded to 1/2/5 * 10^n) externally and pass them in. The histogram
+    // covers [minValue, minValue + bucketCount * bucketSize]; values outside
+    // are clamped to the edge buckets so the tail isn't lost.
+    if (config.bucketSize !== undefined && config.minValue !== undefined) {
+      const min = config.minValue;
+      const size = config.bucketSize;
+      const max = min + bucketCount * size;
+      return `
+WITH _data AS (
+  SELECT ${col} AS _value
+  FROM (${this.query})
+  ${whereClause}
+)
+SELECT
+  ${min} AS _min,
+  ${max} AS _max,
+  (SELECT COUNT(*) FROM _data) AS _total,
+  MIN(${bucketCount - 1}, MAX(0, CAST((_value - ${min}) / CAST(${size} AS REAL) AS INT))) AS _bucket_idx,
+  COUNT(*) AS _count
+FROM _data
+GROUP BY _bucket_idx
+ORDER BY _bucket_idx`.trim();
+    }
+
     return `
 WITH _data AS (
   SELECT ${col} AS _value
@@ -573,6 +610,7 @@ ORDER BY _bucket_idx`.trim();
     index: number,
   ): string {
     const meas = measures[index];
+    assertDefined(meas);
     if (meas.alias !== undefined) {
       validateColumnName(meas.alias);
       return meas.alias;
@@ -617,19 +655,17 @@ function chartFilterToSql(filter: Filter): string {
   ) {
     const nonNull = filter.value.filter((v) => v !== null);
     const negated = filter.op === 'not in';
-    const parts: string[] = [];
-    if (nonNull.length > 0) {
-      parts.push(filterToSql({...filter, value: nonNull}, filter.field));
-    }
-    parts.push(
-      filterToSql(
-        {field: filter.field, op: negated ? 'is not null' : 'is null'},
-        filter.field,
-      ),
+    const nullClause = filterToSql(
+      {field: filter.field, op: negated ? 'is not null' : 'is null'},
+      filter.field,
     );
-    if (parts.length === 1) return parts[0];
+    if (nonNull.length === 0) return nullClause;
+    const nonNullClause = filterToSql(
+      {...filter, value: nonNull},
+      filter.field,
+    );
     const joiner = negated ? ' AND ' : ' OR ';
-    return `(${parts.join(joiner)})`;
+    return `(${nonNullClause}${joiner}${nullClause})`;
   }
   return filterToSql(filter, filter.field);
 }
@@ -657,7 +693,7 @@ export interface ChartLoaderResult<TData> {
 export abstract class SQLChartLoader<TConfig, TData> {
   private readonly engine: Engine;
   protected readonly source: ChartSource;
-  private readonly querySlot = new QuerySlot<TData>();
+  private readonly querySlot = new AsyncMemo<TData>();
 
   constructor(engine: Engine, source: ChartSource) {
     this.engine = engine;
@@ -671,7 +707,7 @@ export abstract class SQLChartLoader<TConfig, TData> {
     const key = {sql, ...extra};
     const result = this.querySlot.use({
       key,
-      queryFn: async () => {
+      compute: async () => {
         const queryResult = await this.engine.query(sql);
         return this.parseResult(queryResult, config);
       },

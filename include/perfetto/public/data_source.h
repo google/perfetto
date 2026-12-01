@@ -51,6 +51,7 @@ struct PerfettoDsParams {
   PerfettoDsOnStopCb on_stop_cb;
   PerfettoDsOnDestroyCb on_destroy_cb;
   PerfettoDsOnFlushCb on_flush_cb;
+  PerfettoDsWillClearIncrementalStateCb will_clear_incremental_state_cb;
 
   // These are called to create/delete custom thread-local instance state, which
   // can be accessed with PerfettoDsTracerImplGetCustomTls().
@@ -81,6 +82,11 @@ struct PerfettoDsParams {
   // When true the data source is expected to ack the stop request through the
   // NotifyDataSourceStopped() IPC.
   bool will_notify_on_stop;
+
+  // When present the tracing service executes this program within a ProtoVM to
+  // process overwritten packets (patches).
+  const uint8_t* protovm_program;
+  size_t protovm_program_size;
 };
 
 static inline struct PerfettoDsParams PerfettoDsParamsDefault(void) {
@@ -90,6 +96,7 @@ static inline struct PerfettoDsParams PerfettoDsParamsDefault(void) {
       /* .on_stop_cb = */ PERFETTO_NULL,
       /* .on_destroy_cb = */ PERFETTO_NULL,
       /* .on_flush_cb = */ PERFETTO_NULL,
+      /* .will_clear_incremental_state_cb = */ PERFETTO_NULL,
       /* .on_create_tls_cb = */ PERFETTO_NULL,
       /* .on_delete_tls_cb = */ PERFETTO_NULL,
       /* .on_create_incr_cb = */ PERFETTO_NULL,
@@ -99,7 +106,9 @@ static inline struct PerfettoDsParams PerfettoDsParamsDefault(void) {
       /* .buffer_exhausted_policy = */
       PERFETTO_DS_BUFFER_EXHAUSTED_POLICY_DROP,
       /* .buffer_exhausted_policy_configurable = */ false,
-      /* .will_notify_on_stop = */ true};
+      /* .will_notify_on_stop = */ true,
+      /* .protovm_program = */ PERFETTO_NULL,
+      /* .protovm_program_size = */ 0};
   return ret;
 }
 
@@ -118,7 +127,7 @@ static inline bool PerfettoDsRegister(struct PerfettoDs* ds,
 
   {
     struct PerfettoPbMsgWriter writer;
-    struct PerfettoHeapBuffer* hb = PerfettoHeapBufferCreate(&writer.writer);
+    struct PerfettoHeapBuffer* hb = PerfettoHeapBufferCreate(&writer);
     struct perfetto_protos_DataSourceDescriptor desc;
     PerfettoPbMsgInit(&desc.msg, &writer);
 
@@ -126,10 +135,17 @@ static inline bool PerfettoDsRegister(struct PerfettoDs* ds,
     perfetto_protos_DataSourceDescriptor_set_will_notify_on_stop(
         &desc, params.will_notify_on_stop);
 
-    desc_size = PerfettoStreamWriterGetWrittenSize(&writer.writer);
+    if (params.protovm_program && params.protovm_program_size > 0) {
+      PerfettoPbMsgAppendType2Field(
+          &desc.msg,
+          perfetto_protos_DataSourceDescriptor_protovm_program_field_number,
+          params.protovm_program, params.protovm_program_size);
+    }
+
+    desc_size = PerfettoPbMsgWriterGetWrittenSize(&writer);
     desc_buf = malloc(desc_size);
-    PerfettoHeapBufferCopyInto(hb, &writer.writer, desc_buf, desc_size);
-    PerfettoHeapBufferDestroy(hb, &writer.writer);
+    PerfettoHeapBufferCopyInto(hb, &writer, desc_buf, desc_size);
+    PerfettoHeapBufferDestroy(hb, &writer);
   }
 
   if (!desc_buf) {
@@ -151,6 +167,10 @@ static inline bool PerfettoDsRegister(struct PerfettoDs* ds,
   }
   if (params.on_flush_cb) {
     PerfettoDsSetOnFlushCallback(ds_impl, params.on_flush_cb);
+  }
+  if (params.will_clear_incremental_state_cb) {
+    PerfettoDsSetWillClearIncrementalStateCallback(
+        ds_impl, params.will_clear_incremental_state_cb);
   }
   if (params.on_create_tls_cb) {
     PerfettoDsSetOnCreateTls(ds_impl, params.on_create_tls_cb);
@@ -178,6 +198,7 @@ static inline bool PerfettoDsRegister(struct PerfettoDs* ds,
     PerfettoDsSetBufferExhaustedPolicyConfigurable(ds_impl, true);
   }
 
+  PerfettoDsSetSupportsTracingV2(ds_impl, /*supports=*/true);
   success = PerfettoDsImplRegister(ds_impl, &ds->enabled, desc_buf, desc_size);
   free(desc_buf);
   if (!success) {
@@ -268,7 +289,7 @@ struct PerfettoDsRootTracePacket {
 static inline void PerfettoDsTracerPacketBegin(
     struct PerfettoDsTracerIterator* iterator,
     struct PerfettoDsRootTracePacket* root) {
-  root->writer.writer = PerfettoDsTracerImplPacketBegin(iterator->impl.tracer);
+  PerfettoDsTracerImplPacketBegin(iterator->impl.tracer, &root->writer);
   PerfettoPbMsgInit(&root->msg.msg, &root->writer);
 }
 
@@ -278,7 +299,7 @@ static inline void PerfettoDsTracerPacketEnd(
     struct PerfettoDsTracerIterator* iterator,
     struct PerfettoDsRootTracePacket* root) {
   PerfettoPbMsgFinalize(&root->msg.msg);
-  PerfettoDsTracerImplPacketEnd(iterator->impl.tracer, &root->writer.writer);
+  PerfettoDsTracerImplPacketEnd(iterator->impl.tracer, &root->writer);
 }
 
 static inline void PerfettoDsTracerFlush(
@@ -286,6 +307,20 @@ static inline void PerfettoDsTracerFlush(
     PerfettoDsTracerOnFlushCb cb,
     void* ctx) {
   PerfettoDsTracerImplFlush(iterator->impl.tracer, cb, ctx);
+}
+
+// Returns the number of times the data source instance pointed by `iterator`
+// entered a mode in which it started dropping data (e.g. because the shared
+// memory buffer was exhausted and the buffer exhausted policy is
+// PERFETTO_DS_BUFFER_EXHAUSTED_POLICY_DROP).
+//
+// Note that this does *not* necessarily correspond to the number of dropped
+// packets, as multiple packets can be dropped on each entry into the drop
+// mode. A non-zero (or increased) value indicates that some data written on
+// this thread was lost.
+static inline uint64_t PerfettoDsTracerGetDropCount(
+    struct PerfettoDsTracerIterator* iterator) {
+  return PerfettoDsTracerImplGetDropCount(iterator->impl.tracer);
 }
 
 #endif  // INCLUDE_PERFETTO_PUBLIC_DATA_SOURCE_H_

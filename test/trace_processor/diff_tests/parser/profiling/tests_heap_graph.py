@@ -47,6 +47,61 @@ class ProfilingHeapGraph(TestSuite):
         """,
         out=Path('heap_graph_flamegraph.out'))
 
+  def test_heap_graph_bitmap_fields(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          process_tree {
+            processes {
+              pid: 2
+              ppid: 1
+              cmdline: "system_server"
+              uid: 1000
+            }
+          }
+        }
+        packet {
+          trusted_packet_sequence_id: 999
+          timestamp: 10
+          [com.android.art.tracing.ArtHeapGraphTracePacket.heap_graph] {
+            pid: 2
+            types {
+              id: 1
+              class_name: "android.graphics.Bitmap"
+            }
+            objects {
+              id: 1
+              type_id: 1
+              self_size: 64
+              bitmap_id_field: 123
+              bitmap_source_id_field: 456
+              bitmap_width_field: 100
+              bitmap_height_field: 200
+            }
+            continued: false
+            index: 0
+          }
+        }
+        """),
+        query="""
+        SELECT
+          p.field_name,
+          p.field_type,
+          p.long_value,
+          p.int_value
+        FROM heap_graph_object o
+          JOIN heap_graph_object_data d ON o.object_data_id = d.id
+          JOIN heap_graph_primitive p USING (field_set_id)
+        ORDER BY p.field_name;
+        """,
+        out=Csv('''
+          "field_name","field_type","long_value","int_value"
+          "android.graphics.Bitmap.mHeight","int","[NULL]",200
+          "android.graphics.Bitmap.mId","long",123,"[NULL]"
+          "android.graphics.Bitmap.mSourceId","long",456,"[NULL]"
+          "android.graphics.Bitmap.mWidth","int","[NULL]",100
+        '''))
+
   def test_heap_graph_object(self):
     return DiffTestBlueprint(
         trace=Path('heap_graph_baseapk.textproto'),
@@ -126,7 +181,7 @@ class ProfilingHeapGraph(TestSuite):
         packet {
           trusted_packet_sequence_id: 999
           timestamp: 10
-          heap_graph {
+          [com.android.art.tracing.ArtHeapGraphTracePacket.heap_graph] {
             pid: 2
             types {
               id: 1
@@ -202,6 +257,53 @@ class ProfilingHeapGraph(TestSuite):
           2,0,"DeobfuscatedA[] [ROOT_JAVA_FRAME]","JAVA",1,1,256,256,"[NULL]"
           3,0,"android.os.Parcel [ROOT_VM_INTERNAL]","JAVA",1,1,256,256,"[NULL]"
                 '''))
+
+  def test_heap_graph_flamegraph_truncated(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          process_tree {
+            processes {
+              pid: 2
+              ppid: 1
+              cmdline: "system_server"
+              uid: 1000
+            }
+          }
+        }
+        packet {
+          trusted_packet_sequence_id: 999
+          timestamp: 10
+          [com.android.art.tracing.ArtHeapGraphTracePacket.heap_graph] {
+            pid: 2
+            continued: false
+            # Starting after packet zero marks the graph as truncated.
+            index: 1
+          }
+        }
+        """),
+        query="""
+        SELECT
+          depth,
+          name,
+          map_name,
+          count,
+          cumulative_count,
+          size,
+          cumulative_size
+        FROM experimental_flamegraph(
+          'graph',
+          (SELECT ts FROM heap_graph),
+          NULL,
+          (SELECT upid FROM heap_graph),
+          NULL,
+          NULL
+        );
+        """,
+        out=Csv('''
+          "depth","name","map_name","count","cumulative_count","size","cumulative_size"
+          0,"ERROR: INCOMPLETE GRAPH (try increasing buffer size)","JAVA",1,1,1,1
+        '''))
 
   def test_heap_graph_object_3(self):
     return DiffTestBlueprint(
@@ -282,6 +384,24 @@ class ProfilingHeapGraph(TestSuite):
           3,2,10,256,2,0,"a","DeobfuscatedA","[NULL]"
           4,2,10,256,"[NULL]",1,"a[]","DeobfuscatedA[]","ROOT_JAVA_FRAME"
           5,2,10,256,"[NULL]",0,"java.lang.Class<a[]>","java.lang.Class<DeobfuscatedA[]>","[NULL]"
+        '''))
+
+  # A mapping without a package name applies to classes in every location.
+  def test_heap_graph_deobfuscate_no_package(self):
+    return DiffTestBlueprint(
+        trace=Path('heap_graph_deobfuscate_no_package.textproto'),
+        query="""
+        SELECT name, deobfuscated_name
+        FROM heap_graph_class
+        ORDER BY 1, 2;
+        """,
+        out=Csv('''
+          "name","deobfuscated_name"
+          "FactoryProducerDelegateImplActor","[NULL]"
+          "a","DeobfuscatedA"
+          "a","DeobfuscatedA"
+          "a[]","DeobfuscatedA[]"
+          "java.lang.Class<a[]>","java.lang.Class<DeobfuscatedA[]>"
         '''))
 
   def test_heap_graph_object_4(self):
@@ -367,15 +487,13 @@ class ProfilingHeapGraph(TestSuite):
         trace=DataPath('system-server-heap-graph-new.pftrace'),
         query="""
         SELECT
-          id,
           depth,
           name,
           map_name,
           count,
           cumulative_count,
           size,
-          cumulative_size,
-          parent_id
+          cumulative_size
         FROM experimental_flamegraph(
           'graph',
           (SELECT max(graph_sample_ts) FROM heap_graph_object),
@@ -384,6 +502,7 @@ class ProfilingHeapGraph(TestSuite):
           NULL,
           NULL
         )
+        ORDER BY cumulative_size DESC, name
         LIMIT 10;
         """,
         out=Path('heap_graph_flamegraph_system-server-heap-graph.out'))
@@ -427,7 +546,6 @@ class ProfilingHeapGraph(TestSuite):
         trace=DataPath('system-server-native-profile'),
         query="""
         SELECT
-          id,
           ts,
           depth,
           name,
@@ -440,7 +558,6 @@ class ProfilingHeapGraph(TestSuite):
           cumulative_alloc_count,
           alloc_size,
           cumulative_alloc_size,
-          parent_id,
           source_file,
           line_number
         FROM experimental_flamegraph(
@@ -451,20 +568,21 @@ class ProfilingHeapGraph(TestSuite):
           NULL,
           NULL
         )
+        ORDER BY depth, name, map_name, cumulative_size, cumulative_count
         LIMIT 10;
         """,
         out=Csv('''
-          "id","ts","depth","name","map_name","count","cumulative_count","size","cumulative_size","alloc_count","cumulative_alloc_count","alloc_size","cumulative_alloc_size","parent_id","source_file","line_number"
-          0,605908369259172,0,"__start_thread","/apex/com.android.runtime/lib64/bionic/libc.so",0,8,0,84848,0,210,0,1084996,"[NULL]","[NULL]","[NULL]"
-          1,605908369259172,1,"_ZL15__pthread_startPv","/apex/com.android.runtime/lib64/bionic/libc.so",0,8,0,84848,0,210,0,1084996,0,"[NULL]","[NULL]"
-          2,605908369259172,2,"_ZN7android14AndroidRuntime15javaThreadShellEPv","/system/lib64/libandroid_runtime.so",0,5,0,27704,0,77,0,348050,1,"[NULL]","[NULL]"
-          3,605908369259172,3,"_ZN7android6Thread11_threadLoopEPv","/system/lib64/libutils.so",0,5,0,27704,0,77,0,348050,2,"[NULL]","[NULL]"
-          4,605908369259172,4,"_ZN7android10PoolThread10threadLoopEv","/system/lib64/libbinder.so",0,1,0,4096,0,64,0,279182,3,"[NULL]","[NULL]"
-          5,605908369259172,5,"_ZN7android14IPCThreadState14joinThreadPoolEb","/system/lib64/libbinder.so",0,1,0,4096,0,64,0,279182,4,"[NULL]","[NULL]"
-          6,605908369259172,6,"_ZN7android14IPCThreadState20getAndExecuteCommandEv","/system/lib64/libbinder.so",0,1,0,4096,0,64,0,279182,5,"[NULL]","[NULL]"
-          7,605908369259172,7,"_ZN7android14IPCThreadState14executeCommandEi","/system/lib64/libbinder.so",0,1,0,4096,0,64,0,279182,6,"[NULL]","[NULL]"
-          8,605908369259172,8,"_ZN7android7BBinder8transactEjRKNS_6ParcelEPS1_j","/system/lib64/libbinder.so",0,1,0,4096,0,64,0,279182,7,"[NULL]","[NULL]"
-          9,605908369259172,9,"_ZN11JavaBBinder10onTransactEjRKN7android6ParcelEPS1_j","/system/lib64/libandroid_runtime.so",0,0,0,0,0,60,0,262730,8,"[NULL]","[NULL]"
+          "ts","depth","name","map_name","count","cumulative_count","size","cumulative_size","alloc_count","cumulative_alloc_count","alloc_size","cumulative_alloc_size","source_file","line_number"
+          605908369259172,0,"__libc_init","/apex/com.android.runtime/lib64/bionic/libc.so",0,0,0,0,0,7,0,29012,"[NULL]","[NULL]"
+          605908369259172,0,"__start_thread","/apex/com.android.runtime/lib64/bionic/libc.so",0,8,0,84848,0,210,0,1084996,"[NULL]","[NULL]"
+          605908369259172,1,"_ZL15__pthread_startPv","/apex/com.android.runtime/lib64/bionic/libc.so",0,8,0,84848,0,210,0,1084996,"[NULL]","[NULL]"
+          605908369259172,1,"main","/system/bin/app_process64",0,0,0,0,0,7,0,29012,"[NULL]","[NULL]"
+          605908369259172,2,"_ZN3art6Thread14CreateCallbackEPv","/apex/com.android.art/lib64/libart.so",0,3,0,57144,0,133,0,736946,"[NULL]","[NULL]"
+          605908369259172,2,"_ZN7android14AndroidRuntime15javaThreadShellEPv","/system/lib64/libandroid_runtime.so",0,5,0,27704,0,77,0,348050,"[NULL]","[NULL]"
+          605908369259172,2,"_ZN7android14AndroidRuntime5startEPKcRKNS_6VectorINS_7String8EEEb","/system/lib64/libandroid_runtime.so",0,0,0,0,0,7,0,29012,"[NULL]","[NULL]"
+          605908369259172,3,"_ZN3art35InvokeVirtualOrInterfaceWithJValuesIPNS_9ArtMethodEEENS_6JValueERKNS_33ScopedObjectAccessAlreadyRunnableEP8_jobjectT_PK6jvalue","/apex/com.android.art/lib64/libart.so",0,3,0,57144,0,133,0,736946,"[NULL]","[NULL]"
+          605908369259172,3,"_ZN7_JNIEnv20CallStaticVoidMethodEP7_jclassP10_jmethodIDz","/system/lib64/libandroid_runtime.so",0,0,0,0,0,7,0,29012,"[NULL]","[NULL]"
+          605908369259172,3,"_ZN7android6Thread11_threadLoopEPv","/system/lib64/libutils.so",0,5,0,27704,0,77,0,348050,"[NULL]","[NULL]"
         '''))
 
   def test_heap_profile_tracker_new_stack(self):
@@ -554,6 +672,37 @@ class ProfilingHeapGraph(TestSuite):
         "android.os.BinderProxy",0
         """))
 
+  def test_heap_graph_native_size_flamegraph(self):
+    return DiffTestBlueprint(
+        trace=Path('heap_graph_native_size.textproto'),
+        query="""
+        SELECT
+          depth,
+          name,
+          map_name,
+          count,
+          cumulative_count,
+          size,
+          cumulative_size,
+          alloc_count,
+          cumulative_alloc_count,
+          alloc_size,
+          cumulative_alloc_size
+        FROM experimental_flamegraph(
+          'graph',
+          (SELECT max(graph_sample_ts) FROM heap_graph_object),
+          NULL,
+          (SELECT max(upid) FROM heap_graph_object),
+          NULL,
+          NULL
+        )
+        WHERE name LIKE '[native] %';
+        """,
+        out=Csv('''
+          "depth","name","map_name","count","cumulative_count","size","cumulative_size","alloc_count","cumulative_alloc_count","alloc_size","cumulative_alloc_size"
+          1,"[native] android.graphics.Bitmap [ROOT_JAVA_FRAME]","JAVA",1,1,123456,123456,0,0,0,0
+        '''))
+
   def test_heap_graph_runtime_internal_(self):
     return DiffTestBlueprint(
         trace=TextProto(r"""
@@ -570,7 +719,7 @@ class ProfilingHeapGraph(TestSuite):
         packet {
           trusted_packet_sequence_id: 999
           timestamp: 10
-          heap_graph {
+          [com.android.art.tracing.ArtHeapGraphTracePacket.heap_graph] {
             pid: 2
             types {
               id: 3
@@ -615,4 +764,318 @@ class ProfilingHeapGraph(TestSuite):
         out=Csv("""
         "field_name","owner","owned"
         "runtimeInternalObjects","java.lang.DexCache","java.lang.Object"
+        """))
+
+  def test_heap_graph_heap_size(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          process_tree {
+            processes {
+              pid: 2
+              ppid: 1
+              cmdline: "system_server"
+              uid: 1000
+            }
+          }
+        }
+        packet {
+          trusted_packet_sequence_id: 999
+          timestamp: 10
+          [com.android.art.tracing.ArtHeapGraphTracePacket.heap_graph] {
+            pid: 2
+            heap_bytes_allocated: 100000
+            types {
+              id: 1
+              class_name: "java.lang.Object"
+            }
+            objects {
+              id: 1
+              type_id: 1
+              self_size: 64
+            }
+            continued: false
+            index: 0
+          }
+        }
+        """),
+        query="""
+        SELECT ts, heap_size
+        FROM heap_graph;
+        """,
+        out=Csv("""
+        "ts","heap_size"
+        10,100000
+        """))
+
+  def test_heap_graph_potentially_merged(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          process_tree {
+            processes {
+              pid: 2
+              ppid: 1
+              cmdline: "system_server"
+              uid: 1000
+            }
+          }
+        }
+        packet {
+          trusted_packet_sequence_id: 999
+          timestamp: 10
+          [com.android.art.tracing.ArtHeapGraphTracePacket.heap_graph] {
+            pid: 2
+            location_names {
+              iid: 1
+              str: "/data/app/~~ASDFG==/invalid.test.android-SDASD/test.apk"
+            }
+            types {
+              id: 1
+              class_name: "java.lang.Object"
+              location_id: 1
+            }
+            types {
+              id: 2
+              class_name: "a"
+              location_id: 1
+            }
+            types {
+              id: 3
+              class_name: "b"
+              location_id: 1
+            }
+            types {
+              id: 4
+              class_name: "b[]"
+              location_id: 1
+            }
+            types {
+              id: 5
+              class_name: "java.lang.Class<b>"
+              location_id: 1
+            }
+            types {
+              id: 6
+              class_name: "c"
+              location_id: 1
+            }
+            objects {
+              id: 1
+              type_id: 1
+              self_size: 64
+            }
+            continued: false
+            index: 0
+          }
+        }
+        packet {
+          deobfuscation_mapping {
+            obfuscated_classes {
+              obfuscated_name: "a"
+              deobfuscated_name: "DeobfuscatedA"
+            }
+            obfuscated_classes {
+              obfuscated_name: "b"
+              deobfuscated_name: "DeobfuscatedB"
+              merged_classes {
+                unknown_merged_classes: true
+              }
+            }
+            obfuscated_classes {
+              obfuscated_name: "c"
+              deobfuscated_name: "DeobfuscatedC"
+              merged_classes {
+                merged_classes {
+                  name: "MergedIntoC"
+                }
+              }
+            }
+          }
+        }
+        """),
+        query="""
+        SELECT name, deobfuscated_name, potentially_merged
+        FROM heap_graph_class
+        ORDER BY name;
+        """,
+        out=Csv("""
+        "name","deobfuscated_name","potentially_merged"
+        "a","DeobfuscatedA",0
+        "b","DeobfuscatedB",1
+        "b[]","DeobfuscatedB[]",1
+        "c","DeobfuscatedC",1
+        "java.lang.Class<b>","java.lang.Class<DeobfuscatedB>",1
+        "java.lang.Object","[NULL]",0
+        """))
+
+  def test_heap_graph_root_distance(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          process_tree {
+            processes {
+              pid: 2
+              ppid: 1
+              cmdline: "system_server"
+              uid: 1000
+            }
+          }
+        }
+        packet {
+          trusted_packet_sequence_id: 999
+          timestamp: 10
+          [com.android.art.tracing.ArtHeapGraphTracePacket.heap_graph] {
+            pid: 2
+            field_names {
+              iid: 1
+              str: "java.lang.Object ref"
+            }
+            field_names {
+              iid: 2
+              str: "java.lang.Object java.lang.ref.Reference.referent"
+            }
+            types {
+              id: 1
+              class_name: "RootA"
+              reference_field_id: 1
+              reference_field_id: 1
+              reference_field_id: 1
+            }
+            types {
+              id: 2
+              class_name: "RootB"
+              reference_field_id: 1
+            }
+            types {
+              id: 3
+              class_name: "Mid1"
+              reference_field_id: 1
+            }
+            types {
+              id: 4
+              class_name: "Mid2"
+              reference_field_id: 1
+            }
+            types {
+              id: 5
+              class_name: "Shared"
+            }
+            types {
+              id: 6
+              class_name: "SoftRef"
+              kind: KIND_SOFT_REFERENCE
+              reference_field_id: 2
+            }
+            types {
+              id: 7
+              class_name: "SoftTarget"
+            }
+            types {
+              id: 8
+              class_name: "WeakRef"
+              kind: KIND_WEAK_REFERENCE
+              reference_field_id: 2
+            }
+            types {
+              id: 9
+              class_name: "WeakTarget"
+            }
+            types {
+              id: 10
+              class_name: "Unreachable"
+            }
+            roots {
+              root_type: ROOT_JAVA_FRAME
+              object_ids: 1
+            }
+            roots {
+              root_type: ROOT_JNI_GLOBAL
+              object_ids: 2
+            }
+            objects {
+              id: 1
+              type_id: 1
+              self_size: 16
+              reference_object_id: 3
+              reference_object_id: 6
+              reference_object_id: 8
+            }
+            objects {
+              id: 2
+              type_id: 2
+              self_size: 16
+              reference_object_id: 5
+            }
+            objects {
+              id: 3
+              type_id: 3
+              self_size: 16
+              reference_object_id: 4
+            }
+            objects {
+              id: 4
+              type_id: 4
+              self_size: 16
+              reference_object_id: 5
+            }
+            objects {
+              id: 5
+              type_id: 5
+              self_size: 16
+            }
+            objects {
+              id: 6
+              type_id: 6
+              self_size: 16
+              reference_object_id: 7
+            }
+            objects {
+              id: 7
+              type_id: 7
+              self_size: 16
+            }
+            objects {
+              id: 8
+              type_id: 8
+              self_size: 16
+              reference_object_id: 9
+            }
+            objects {
+              id: 9
+              type_id: 9
+              self_size: 16
+            }
+            objects {
+              id: 10
+              type_id: 10
+              self_size: 16
+            }
+            continued: false
+            index: 0
+          }
+        }
+        """),
+        query="""
+        SELECT
+          c.name AS type_name,
+          o.reachable,
+          o.root_type,
+          o.root_distance
+        FROM heap_graph_object o
+        JOIN heap_graph_class c ON o.type_id = c.id
+        ORDER BY c.name;
+        """,
+        out=Csv("""
+        "type_name","reachable","root_type","root_distance"
+        "Mid1",1,"[NULL]",1
+        "Mid2",1,"[NULL]",2
+        "RootA",1,"ROOT_JAVA_FRAME",0
+        "RootB",1,"ROOT_JNI_GLOBAL",0
+        "Shared",1,"[NULL]",1
+        "SoftRef",1,"[NULL]",1
+        "SoftTarget",1,"[NULL]",2
+        "Unreachable",0,"[NULL]",-1
+        "WeakRef",1,"[NULL]",1
+        "WeakTarget",0,"[NULL]",-1
         """))

@@ -19,66 +19,172 @@ INCLUDE PERFETTO MODULE android.binder;
 
 INCLUDE PERFETTO MODULE slices.with_context;
 
-CREATE PERFETTO FUNCTION _is_relevant_blocking_call(
-    name STRING,
-    depth LONG
+-- Internal implementation detail. Expands to a boolean expression that is true
+-- when `slice_name` refers to a relevant blocking call.
+--
+-- This is a macro (rather than a `PERFETTO FUNCTION`) purely for performance:
+-- trace_processor does not inline SQL functions, so calling one per row across
+-- the whole `thread_slice` table (millions of rows) adds several seconds of
+-- per-call dispatch overhead. A macro is expanded textually into the query, so
+-- the predicate is evaluated directly with no call overhead.
+CREATE PERFETTO MACRO _is_relevant_blocking_call_expr(
+  -- Expression evaluating to the slice name to test.
+  slice_name Expr
 )
-RETURNS BOOL AS
-SELECT
-  $name = 'measure'
-  OR $name = 'layout'
-  OR $name = 'configChanged'
-  OR $name = 'animation'
-  OR $name = 'input'
-  OR $name = 'traversal'
-  OR $name = 'Contending for pthread mutex'
-  OR $name = 'postAndWait'
-  OR $name GLOB 'monitor contention with*'
-  OR $name GLOB 'SuspendThreadByThreadId*'
-  OR $name GLOB 'LoadApkAssetsFd*'
-  OR $name GLOB '*binder transaction*'
-  OR $name GLOB 'inflate*'
-  OR $name GLOB 'Lock contention on*'
-  OR $name GLOB 'android.os.Handler: kotlinx.coroutines*'
-  OR $name GLOB 'relayoutWindow*'
-  OR $name GLOB 'ImageDecoder#decode*'
-  OR $name GLOB 'NotificationStackScrollLayout#onMeasure'
-  OR $name GLOB 'ExpNotRow#*'
-  OR $name GLOB 'GC: Wait For*'
-  OR $name GLOB 'Recomposer:*'
-  OR $name GLOB 'Compose:*'
-  OR $name GLOB 'draw-VRI*'
+-- Boolean expression: true if the slice is a relevant blocking call.
+RETURNS Expr
+AS (
+  $slice_name IN (
+    'measure',
+    'layout',
+    'configChanged',
+    'animation',
+    'input',
+    'traversal',
+    'Contending for pthread mutex',
+    'postAndWait',
+    'CreateGraphicsPipeline',
+    'flush layers',
+    'flush commands',
+    'queueBuffer'
+  )
+  OR $slice_name GLOB 'monitor contention with*'
+  OR $slice_name GLOB 'SuspendThreadByThreadId*'
+  OR $slice_name GLOB 'LoadApkAssetsFd*'
+  OR $slice_name GLOB '*binder transaction*'
+  OR $slice_name GLOB 'inflate*'
+  OR $slice_name GLOB 'Lock contention on*'
+  OR $slice_name GLOB 'android.os.Handler: kotlinx.coroutines*'
+  OR $slice_name GLOB 'relayoutWindow*'
+  OR $slice_name GLOB 'ImageDecoder#decode*'
+  OR $slice_name GLOB 'NotificationStackScrollLayout#onMeasure'
+  OR $slice_name GLOB 'ExpNotRow#*'
+  OR $slice_name GLOB 'GC: Wait For*'
+  OR $slice_name GLOB 'Recomposer:*'
+  OR $slice_name GLOB 'Compose:*'
+  OR $slice_name GLOB 'draw-VRI*'
+  OR $slice_name GLOB 'drawLayer *'
+  OR $slice_name GLOB 'DrawFrames*'
+  OR $slice_name GLOB 'Texture upload*'
   OR (
-    -- Some top level handler slices
-    $depth = 0
-    AND NOT $name GLOB '*Choreographer*'
-    AND NOT $name GLOB '*Input*'
-    AND NOT $name GLOB '*input*'
-    AND NOT $name GLOB 'android.os.Handler: #*'
+    -- Handler pattern heuristics
+    $slice_name GLOB '*$*'
     AND (
-      -- Handler pattern heuristics
-      $name GLOB '*Handler: *$*'
-      OR $name GLOB '*.*.*: *$*'
-      OR $name GLOB '*.*$*: #*'
+      $slice_name GLOB '*Handler: *$*'
+      OR $slice_name GLOB '*.*.*: *$*'
+      OR $slice_name GLOB '*.*$*: #*'
     )
-  );
+    AND NOT ($slice_name GLOB '*Choreographer*')
+    AND NOT ($slice_name GLOB '*Input*')
+    AND NOT ($slice_name GLOB '*input*')
+    AND NOT ($slice_name GLOB 'android.os.Handler: #*')
+  )
+);
+
+-- Retained for backwards compatibility with any external callers. The `depth`
+-- argument is unused.
+CREATE PERFETTO FUNCTION _is_relevant_blocking_call(name STRING, depth LONG)
+RETURNS BOOL
+AS
+SELECT _is_relevant_blocking_call_expr!($name);
+
+-- Distinct slice names that match `_is_relevant_blocking_call_expr!`, along
+-- with their standardized name and flags used by downstream tables.
+-- Evaluating `android_standardize_slice_name` (which calls 3 nested Perfetto
+-- functions) once per distinct matching name rather than once per `thread_slice`
+-- row avoids redundant per-row function call overhead.
+CREATE PERFETTO TABLE _android_critical_blocking_call_names AS
+SELECT
+  name AS raw_name,
+  android_standardize_slice_name(name) AS standardized_name,
+  name GLOB 'DrawFrames*' AS is_draw_frames,
+  name GLOB 'drawLayer *' AS is_draw_layer
+FROM (
+  SELECT DISTINCT name FROM slice WHERE _is_relevant_blocking_call_expr!(name)
+);
+
+-- Materialized thread slices matching a relevant blocking call name.
+CREATE PERFETTO TABLE _android_critical_blocking_call_slices AS
+SELECT
+  s.id,
+  n.standardized_name,
+  n.is_draw_frames,
+  n.is_draw_layer,
+  s.ts,
+  s.dur,
+  s.process_name,
+  s.utid,
+  s.upid
+FROM thread_slice AS s
+JOIN _android_critical_blocking_call_names AS n
+  ON s.name = n.raw_name;
+
+CREATE PERFETTO TABLE _android_critical_blocking_calls_draw_frames AS
+SELECT utid, id, ts, dur
+FROM _android_critical_blocking_call_slices
+WHERE
+  is_draw_frames
+ORDER BY
+  ts;
+
+CREATE PERFETTO TABLE _android_critical_blocking_calls_wait_for_buffer_release
+AS
+SELECT utid, ts, dur
+FROM thread_slice
+WHERE
+  name = 'waitForBufferRelease'
+ORDER BY
+  ts;
 
 --Extract critical blocking calls from all processes.
 CREATE PERFETTO TABLE _android_critical_blocking_calls AS
+WITH
+  _wait_for_buffer_release_dur AS (
+    SELECT s.id, SUM(child.dur) AS dur
+    FROM _android_critical_blocking_calls_wait_for_buffer_release AS child
+    JOIN _android_critical_blocking_calls_draw_frames AS s
+      ON child.utid = s.utid
+      AND child.ts >= s.ts
+      AND child.ts < s.ts + s.dur
+    GROUP BY
+      s.id
+  )
 SELECT
-  android_standardize_slice_name(s.name) AS name,
+  s.standardized_name AS name,
+  s.ts,
+  iif(
+    wait_for_buffer_release.dur IS NULL
+    OR s.dur = -1,
+    s.dur,
+    MAX(s.dur - wait_for_buffer_release.dur, 0)
+  ) AS dur,
+  s.id,
+  s.process_name,
+  s.utid,
+  s.upid,
+  s.ts
+  + iif(
+    wait_for_buffer_release.dur IS NULL
+    OR s.dur = -1,
+    s.dur,
+    MAX(s.dur - wait_for_buffer_release.dur, 0)
+  ) AS ts_end
+FROM _android_critical_blocking_call_slices AS s
+LEFT JOIN _wait_for_buffer_release_dur AS wait_for_buffer_release USING (id)
+UNION ALL
+-- Add a summation of all drawLayer slices without the individual layer name
+SELECT
+  'drawLayer' AS name,
   s.ts,
   s.dur,
   s.id,
   s.process_name,
-  thread.utid,
+  s.utid,
   s.upid,
   s.ts + s.dur AS ts_end
-FROM thread_slice AS s
-JOIN thread
-  USING (utid)
+FROM _android_critical_blocking_call_slices AS s
 WHERE
-  _is_relevant_blocking_call(s.name, s.depth)
+  s.is_draw_layer
 UNION ALL
 -- As binder names are not included in slice table, extract these directly from the
 -- android_binder_txns table.
@@ -93,20 +199,19 @@ SELECT
   tx.client_ts + tx.client_dur AS ts_end
 FROM android_binder_txns AS tx
 WHERE
-  NOT aidl_name IS NULL AND is_sync = 1;
+  NOT (aidl_name IS NULL)
+  AND is_sync = 1;
 
 CREATE PERFETTO FUNCTION _is_relevant_notifications_blocking_call(
-    name STRING,
-    dur LONG
+  name STRING,
+  dur LONG
 )
-RETURNS BOOL AS
+RETURNS BOOL
+AS
 SELECT
-  $name = 'NotificationStackScrollLayout#onMeasure'
-  AND $dur > 0
-  AND (
-    $name GLOB 'NotificationStackScrollLayout#onMeasure'
-    OR $name GLOB 'NotificationToplineView#onMeasure'
-    OR $name GLOB 'ExpNotRow#*'
-    OR $name GLOB 'NotificationShadeWindowView#onMeasure'
-    OR $name GLOB 'ImageFloatingTextView#onMeasure'
-  );
+  $dur > 0
+  AND ($name GLOB 'NotificationStackScrollLayout#onMeasure'
+  OR $name GLOB 'NotificationToplineView#onMeasure'
+  OR $name GLOB 'ExpNotRow#*'
+  OR $name GLOB 'NotificationShadeWindowView#onMeasure'
+  OR $name GLOB 'ImageFloatingTextView#onMeasure');

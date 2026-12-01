@@ -14,19 +14,27 @@
 
 import {AsyncLimiter} from '../base/async_limiter';
 import {defer} from '../base/deferred';
-import {assertExists, assertTrue} from '../base/assert';
+import {ensureExists, assertTrue} from '../base/assert';
 import {ServiceWorkerController} from '../frontend/service_worker_controller';
-import {App} from '../public/app';
-import {SqlPackage} from '../public/extra_sql_packages';
-import {FeatureFlagManager, FlagSettings} from '../public/feature_flag';
-import {Raf} from '../public/raf';
-import {RouteArgs} from '../public/route_schema';
-import {Setting} from '../public/settings';
-import {TraceStream} from '../public/stream';
-import {DurationPrecision, TimestampFormat} from '../public/timeline';
-import {NewEngineMode} from '../trace_processor/engine';
-import {AnalyticsInternal, initAnalytics} from './analytics_impl';
-import {CommandInvocation, CommandManagerImpl, Macro} from './command_manager';
+import type {App, OpenTraceStreamOpts, Route} from '../public/app';
+import type {Policy} from '../public/policy';
+import type {SqlPackage} from '../public/extra_sql_packages';
+import type {FeatureFlagManager, FlagSettings} from '../public/feature_flag';
+import type {Raf} from '../public/raf';
+import type {RouteArgs} from '../public/route_schema';
+import type {Setting} from '../public/settings';
+import type {TraceStream} from '../public/stream';
+import type {DurationPrecision, TimestampFormat} from '../public/timeline';
+import type {NewEngineMode} from '../trace_processor/engine';
+import {
+  type AnalyticsInternal,
+  initAnalytics,
+} from './analytics/analytics_impl';
+import {
+  type CommandInvocation,
+  CommandManagerImpl,
+  type Macro,
+} from './command_manager';
 import {featureFlags} from './feature_flags';
 import {loadTrace} from './load_trace';
 import {OmniboxManagerImpl} from './omnibox_manager';
@@ -35,14 +43,33 @@ import {PerfManager} from './perf_manager';
 import {PluginManagerImpl} from './plugin_manager';
 import {raf} from './raf_scheduler';
 import {Router} from './router';
-import {SettingsManagerImpl} from './settings_manager';
+import type {SettingsManagerImpl} from './settings_manager';
+import {SidePanelManagerImpl} from './side_panel_manager';
 import {SidebarManagerImpl} from './sidebar_manager';
-import {SerializedAppState} from './state_serialization_schema';
-import {TraceImpl} from './trace_impl';
-import {TraceArrayBufferSource, TraceSource} from './trace_source';
+import type {SerializedAppState} from './state_serialization_schema';
+import type {TraceImpl} from './trace_impl';
+import type {TraceArrayBufferSource, TraceSource} from './trace_source';
 import {TaskTrackerImpl} from '../frontend/task_tracker/task_tracker';
-import {Embedder} from './embedder/embedder';
+import type {Embedder} from './embedder/embedder';
 import {createEmbedder} from './embedder/create_embedder';
+import {createBuiltinSkillSource, SkillManagerImpl} from './skill_manager';
+
+// localStorage key for the internal-user answer saved on the previous visit.
+const IS_INTERNAL_USER_KEY = 'isInternalUser';
+
+// Until a policy server exists, every internal-only feature is on for internal
+// users and off for everyone else.
+function derivePolicy(isInternalUser: boolean): Policy {
+  return {
+    enableTraceSharing: isInternalUser,
+    enableTraceUploadForBugReports: isInternalUser,
+    bugReportUrl: isInternalUser
+      ? 'https://goto.google.com/perfetto-ui-bug'
+      : 'https://github.com/google/perfetto/issues/new',
+    googlerOnlyFeatures: isInternalUser,
+    defaultPlugins: isInternalUser ? ['dev.perfetto.GoogleDrive'] : [],
+  };
+}
 
 export type OpenTraceArrayBufArgs = Omit<
   Omit<TraceArrayBufferSource, 'type'>,
@@ -76,10 +103,12 @@ export class AppImpl implements App {
   readonly pages: PageManagerImpl;
   readonly sidebar: SidebarManagerImpl;
   readonly plugins: PluginManagerImpl;
+  readonly sidePanel = new SidePanelManagerImpl();
   readonly perfDebugging = new PerfManager();
   readonly analytics: AnalyticsInternal;
   readonly serviceWorkerController = new ServiceWorkerController();
   readonly taskTracker = new TaskTrackerImpl();
+  readonly skills = new SkillManagerImpl(createBuiltinSkillSource());
   httpRpc = {
     newEngineMode: 'USE_HTTP_RPC_IF_AVAILABLE' as NewEngineMode,
     httpRpcAvailable: false,
@@ -122,7 +151,7 @@ export class AppImpl implements App {
   // Singleton.
   private static _instance: AppImpl;
   static get instance(): AppImpl {
-    return assertExists(AppImpl._instance);
+    return ensureExists(AppImpl._instance);
   }
 
   readonly timestampFormat: Setting<TimestampFormat>;
@@ -130,7 +159,7 @@ export class AppImpl implements App {
   readonly timezoneOverride: Setting<string>;
   readonly startupCommandsSetting: Setting<CommandInvocation[]>;
   readonly enforceStartupCommandAllowlistSetting: Setting<boolean>;
-  private _isInternalUser?: boolean;
+  private _policy?: Policy;
 
   // This constructor is invoked only once, when frontend/index.ts invokes
   // AppMainImpl.initialize().
@@ -153,7 +182,10 @@ export class AppImpl implements App {
       hidden: this.initialRouteArgs.hideSidebar,
     });
     this.embedder = createEmbedder();
-    this.plugins = new PluginManagerImpl(this.embedder.defaultPlugins);
+    this.plugins = new PluginManagerImpl([
+      ...this.embedder.defaultPlugins,
+      ...this.policy.defaultPlugins,
+    ]);
     this.analytics = initAnalytics(
       this.testingMode,
       this.embeddedMode,
@@ -179,17 +211,24 @@ export class AppImpl implements App {
     }
   }
 
-  get isInternalUser() {
-    if (this._isInternalUser === undefined) {
-      this._isInternalUser = localStorage.getItem('isInternalUser') === '1';
+  get policy(): Policy {
+    // Until setIsInternalUser() gets this visit's answer, use the one saved on
+    // the previous visit.
+    if (this._policy === undefined) {
+      this._policy = derivePolicy(
+        localStorage.getItem(IS_INTERNAL_USER_KEY) === '1',
+      );
     }
-    return this._isInternalUser;
+    return this._policy;
   }
 
+  // Must be called before analytics.initialize(), so that analytics can wait
+  // for the answer before it starts sending.
   setIsInternalUser(promise: Promise<boolean>) {
+    this.analytics.setIsInternalUser(promise);
     promise.then((value) => {
-      this._isInternalUser = value;
-      localStorage.setItem('isInternalUser', value ? '1' : '0');
+      this._policy = derivePolicy(value);
+      localStorage.setItem(IS_INTERNAL_USER_KEY, value ? '1' : '0');
       raf.scheduleFullRedraw();
     });
   }
@@ -220,8 +259,19 @@ export class AppImpl implements App {
     return this.openTrace({type: 'URL', url, serializedAppState});
   }
 
-  openTraceFromStream(stream: TraceStream) {
-    return this.openTrace({type: 'STREAM', stream});
+  openTraceFromStream(
+    stream: TraceStream,
+    opts?: OpenTraceStreamOpts,
+    serializedAppState?: SerializedAppState,
+  ) {
+    return this.openTrace({
+      type: 'STREAM',
+      stream,
+      title: opts?.title,
+      pluginArgs: opts?.pluginArgs,
+      getTraceFile: opts?.getTraceFile,
+      serializedAppState,
+    });
   }
 
   openTraceFromBuffer(
@@ -236,24 +286,6 @@ export class AppImpl implements App {
   }
 
   private async openTrace(src: TraceSource): Promise<TraceImpl> {
-    if (src.type === 'ARRAY_BUFFER' && src.buffer instanceof Uint8Array) {
-      // Even though the type of `buffer` is ArrayBuffer, it's possible to
-      // accidentally pass a Uint8Array here, because the interface of
-      // Uint8Array is compatible with ArrayBuffer. That can cause subtle bugs
-      // in TraceStream when creating chunks out of it (see b/390473162).
-      // So if we get a Uint8Array in input, convert it into an actual
-      // ArrayBuffer, as various parts of the codebase assume that this is a
-      // pure ArrayBuffer, and not a logical view of it with a byteOffset > 0.
-      if (
-        src.buffer.byteOffset === 0 &&
-        src.buffer.byteLength === src.buffer.buffer.byteLength
-      ) {
-        src = {...src, buffer: src.buffer.buffer};
-      } else {
-        src = {...src, buffer: src.buffer.slice().buffer};
-      }
-    }
-
     const result = defer<TraceImpl>();
 
     // Rationale for asyncLimiter: openTrace takes several seconds and involves
@@ -277,7 +309,6 @@ export class AppImpl implements App {
         // - Continue with the trace loading logic (track decider, plugins, etc)
         // - Resolve the promise when everything is done.
         const trace = await loadTrace(this, src);
-        this.omnibox.reset(/* focus= */ false);
         // loadTrace() internally will call setActiveTrace() and change our
         // _currentTrace in the middle of its ececution. We cannot wait for
         // loadTrace to be finished before setting it because some internal
@@ -287,6 +318,7 @@ export class AppImpl implements App {
       } catch (error) {
         result.reject(error);
       } finally {
+        this.omnibox.reset(/* focus= */ false);
         this.isLoadingTrace = false;
         raf.scheduleFullRedraw();
       }
@@ -296,6 +328,10 @@ export class AppImpl implements App {
 
   navigate(newHash: string): void {
     Router.navigate(newHash);
+  }
+
+  getCurrentRoute(): Route {
+    return Router.getCurrentRoute();
   }
 
   addSqlPackages(

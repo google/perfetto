@@ -12,32 +12,23 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {defer} from '../base/deferred';
-import {assertExists, assertTrue} from '../base/assert';
+import {ensureExists, assertTrue} from '../base/assert';
+import {
+  TraceProcessor32,
+  TraceProcessor64,
+  memory64Supported,
+} from '../trace_processor/wasm_modules';
 
-// The 64-bit variant of TraceProcessor wasm is always built in all build
-// configurations and we can depend on it from typescript.
-import TraceProcessor64 from '../gen/trace_processor_memory64';
-
-// The 32-bit variant may or may not be part of the build, depending on whether
-// the user passes --only-wasm-memory64 to ui/build.js. When we are building
-// also the 32-bit (e.g., in production builds) the import below will be
-// redirected by rollup to '../gen/trace_processor' (The 32-bit module).
-import TraceProcessor32 from './trace_processor_32_stub';
-
-// For manual testing of the Memory32 build, we can disable the Memory64 check.
-const DISABLE_MEMORY64_FOR_MANUAL_TEST = false;
-
-// The Initialize() call will allocate a buffer of REQ_BUF_SIZE bytes which
-// will be used to copy the input request data. This is to avoid passing the
-// input data on the stack, which has a limited (~1MB) size.
-// The buffer will be allocated by the C++ side and reachable at
-// HEAPU8[reqBufferAddr, +REQ_BUFFER_SIZE].
-const REQ_BUF_SIZE = 32 * 1024 * 1024;
+// Also the size of the standing reservation held for us in the C++ tokenizer.
+// Must be <= ProtoRingBuffer::kMaxMsgSize (64MB), and is kept just above
+// TRACE_SLICE_SIZE (32MB, trace_stream.ts) so a whole TPM_APPEND_TRACE_DATA
+// lands in one write; if that stops holding, writes are simply split.
+const MAX_WRITE_SIZE = 33 * 1024 * 1024;
 
 // The end-to-end interaction between JS and Wasm is as follows:
 // - [JS] Inbound data received by the worker (onmessage() in engine/index.ts).
-//   - [JS] onRpcDataReceived() (this file)
+//   - [JS] onRpcDataReceived() (this file) writes the bytes straight into the
+//     address that the previous call handed back, then
 //     - [C++] trace_processor_on_rpc_request (wasm_bridge.cc)
 //       - [C++] some TraceProcessor::method()
 //         for (batch in result_rows)
@@ -45,68 +36,78 @@ const REQ_BUF_SIZE = 32 * 1024 * 1024;
 //             - [JS] onReply() (this file)
 //               - [JS] postMessage() (this file)
 export class WasmBridge {
-  private aborted: boolean;
-  private connection: TraceProcessor64.Module;
-  private reqBufferAddr = 0;
+  private aborted = false;
+  private connection?: TraceProcessor64.Module;
+  // cwrap() resolves the export once; ccall() would redo it on every call.
+  private onRpcRequest?: (size: number) => number;
+  // Where the next request goes; each call hands back the one after it.
+  private wrAddr = 0;
   private lastStderr: string[] = [];
   private messagePort?: MessagePort;
-  private useMemory64: boolean;
+  private useMemory64 = false;
 
-  constructor() {
-    this.aborted = false;
-    const deferredRuntimeInitialized = defer<void>();
-    this.useMemory64 = hasMemory64Support();
+  // |precompiledModule| is compiled once on the main thread and shared with
+  // every worker so V8 reuses the same tiered-up wasm code. The port's
+  // onmessage is wired up only after init completes, so any RPC bytes that
+  // arrive in the meantime stay queued on the port.
+  async initialize(
+    port: MessagePort,
+    precompiledModule: WebAssembly.Module,
+  ): Promise<void> {
+    assertTrue(this.messagePort === undefined);
+    this.messagePort = port;
+    this.useMemory64 = memory64Supported();
+
     const initModule = this.useMemory64 ? TraceProcessor64 : TraceProcessor32;
-    this.connection = initModule({
+    const connection = await initModule({
       locateFile: (s: string) => s,
       print: (line: string) => console.log(line),
       printErr: (line: string) => this.appendAndLogErr(line),
-      onRuntimeInitialized: () => deferredRuntimeInitialized.resolve(),
+      onRuntimeInitialized: () => {},
+      instantiateWasm: (imports, successCallback) => {
+        const instance = new WebAssembly.Instance(precompiledModule, imports);
+        successCallback(instance, precompiledModule);
+        return instance.exports;
+      },
     });
+    const fn = connection.addFunction(this.onReply.bind(this), 'vpi');
+    const init = connection.cwrap(
+      'trace_processor_rpc_init',
+      /* return=*/ 'pointer',
+      /* args=*/ ['pointer', 'number'],
+    );
+    this.wrAddr = this.wasmPtrCast(init(fn, MAX_WRITE_SIZE));
+    this.onRpcRequest = connection.cwrap(
+      'trace_processor_on_rpc_request',
+      /* return=*/ 'pointer',
+      /* args=*/ ['number'],
+    );
+    this.connection = connection;
 
-    deferredRuntimeInitialized.then(() => {
-      const fn = this.connection.addFunction(this.onReply.bind(this), 'vpi');
-      this.reqBufferAddr = this.wasmPtrCast(
-        this.connection.ccall(
-          'trace_processor_rpc_init',
-          /* return=*/ 'pointer',
-          /* args=*/ ['pointer', 'number'],
-          [fn, REQ_BUF_SIZE],
-        ),
-      );
-    });
-  }
-
-  initialize(port: MessagePort) {
-    // Ensure that initialize() is called only once.
-    assertTrue(this.messagePort === undefined);
-    this.messagePort = port;
-    // Note: setting .onmessage implicitly calls port.start() and dispatches the
-    // queued messages. addEventListener('message') doesn't.
-    this.messagePort.onmessage = this.onMessage.bind(this);
+    // Setting .onmessage implicitly calls port.start() and flushes queued
+    // messages. addEventListener('message') doesn't.
+    port.onmessage = this.onMessage.bind(this);
   }
 
   onMessage(msg: MessageEvent) {
     if (this.aborted) {
       throw new Error('Wasm module crashed');
     }
+    const connection = ensureExists(this.connection);
     assertTrue(msg.data instanceof Uint8Array);
     const data = msg.data as Uint8Array;
     let wrSize = 0;
-    // If the request data is larger than our JS<>Wasm interop buffer, split it
-    // into multiple writes. The RPC channel is byte-oriented and is designed to
-    // deal with arbitrary fragmentations.
+    // If the request data is larger than MAX_WRITE_SIZE, split it into multiple
+    // writes. The RPC channel is byte-oriented and is designed to deal with
+    // arbitrary fragmentations.
     while (wrSize < data.length) {
-      const sliceLen = Math.min(data.length - wrSize, REQ_BUF_SIZE);
+      const sliceLen = Math.min(data.length - wrSize, MAX_WRITE_SIZE);
       const dataSlice = data.subarray(wrSize, wrSize + sliceLen);
-      this.connection.HEAPU8.set(dataSlice, this.reqBufferAddr);
+      connection.HEAPU8.set(dataSlice, this.wrAddr);
       wrSize += sliceLen;
       try {
-        this.connection.ccall(
-          'trace_processor_on_rpc_request', // C function name.
-          'void', // Return type.
-          ['number'], // Arg types.
-          [sliceLen], // Args.
+        this.wrAddr = this.wasmPtrCast(
+          ensureExists(this.onRpcRequest)(sliceLen),
         );
       } catch (err) {
         this.aborted = true;
@@ -121,11 +122,14 @@ export class WasmBridge {
   }
 
   // This function is bound and passed to Initialize and is called by the C++
-  // code while in the ccall(trace_processor_on_rpc_request).
+  // code while in the call to trace_processor_on_rpc_request.
   private onReply(heapPtrArg: bigint | number, size: number) {
     const heapPtr = this.wasmPtrCast(heapPtrArg);
-    const data = this.connection.HEAPU8.slice(heapPtr, heapPtr + size);
-    assertExists(this.messagePort).postMessage(data, [data.buffer]);
+    const data = ensureExists(this.connection).HEAPU8.slice(
+      heapPtr,
+      heapPtr + size,
+    );
+    ensureExists(this.messagePort).postMessage(data, [data.buffer]);
   }
 
   private appendAndLogErr(line: string) {
@@ -154,23 +158,5 @@ export class WasmBridge {
     // behaviour when used as an offset on HEAP8U.
     assertTrue(typeof val === 'number');
     return Number(val) >>> 0; // static_cast<uint32_t>
-  }
-}
-
-// Checks if the current environment supports Memory64.
-function hasMemory64Support() {
-  if (DISABLE_MEMORY64_FOR_MANUAL_TEST) {
-    return false;
-  }
-  // Compiled version of WAT program `(module (memory i64 0))` to WASM.
-  const memory64DetectProgram = new Uint8Array([
-    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x05, 0x03, 0x01, 0x04,
-    0x00, 0x00, 0x08, 0x04, 0x6e, 0x61, 0x6d, 0x65, 0x02, 0x01, 0x00,
-  ]);
-  try {
-    new WebAssembly.Module(memory64DetectProgram);
-    return true;
-  } catch (e) {
-    return false;
   }
 }

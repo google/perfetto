@@ -459,7 +459,7 @@ Add a note for a given timestamp in trace clock with specific text.
   "id": "dev.perfetto.AddNoteAtTimestamp",
   "args": [
     "1771711048774386000",
-    "A specific event happened",
+    "A specific event happened"
   ]
 }
 ```
@@ -500,8 +500,7 @@ None (macro commands and arguments are pre-configured)
 - When used as startup commands, all commands within the macro must also be
   allowlisted
 - Macros can include any stable automation command from this reference
-- Failed commands within a macro are logged but don't stop execution of
-  remaining commands
+- A failed command within a macro stops execution of the remaining commands
 
 > **Note (Migration):** The macros format was changed from a dictionary to an
 > array structure. Existing macros were automatically migrated and use IDs in
@@ -515,13 +514,13 @@ None (macro commands and arguments are pre-configured)
 These stable automation commands can be used in several contexts:
 
 - **Startup Commands** - Automatically run when loading traces. See
-  [Startup Commands](/docs/visualization/ui-automation.md#commands-system-overview)
+  [Startup Commands](/docs/visualization/ui-automation.md#setting-up-startup-commands)
   in the UI automation guide.
 - **Macros** - Named command sequences for on-demand execution. See
-  [Macros](/docs/visualization/ui-automation.md#commands-system-overview) in the
+  [Macros](/docs/visualization/ui-automation.md#creating-macros) in the
   UI automation guide.
 - **URL Deep Linking** - Embed commands in URLs or postMessage. See
-  [Deep Linking](/docs/visualization/deep-linking-to-perfetto-ui.md#configuring-the-ui-with-startup-commands)
+  [Deep Linking](/docs/visualization/deep-linking-to-perfetto-ui.md#startup-commands)
   for URL patterns and postMessage integration.
 
 For practical automation examples and recipes, see the

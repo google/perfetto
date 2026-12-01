@@ -39,8 +39,8 @@
 #include "src/trace_processor/importers/common/cpu_tracker.h"
 #include "src/trace_processor/importers/common/event_tracker.h"
 #include "src/trace_processor/importers/common/flow_tracker.h"
-#include "src/trace_processor/importers/common/global_args_tracker.h"
 #include "src/trace_processor/importers/common/global_metadata_tracker.h"
+#include "src/trace_processor/importers/common/global_stats_tracker.h"
 #include "src/trace_processor/importers/common/gpu_tracker.h"
 #include "src/trace_processor/importers/common/import_logs_tracker.h"
 #include "src/trace_processor/importers/common/machine_tracker.h"
@@ -48,9 +48,12 @@
 #include "src/trace_processor/importers/common/metadata_tracker.h"
 #include "src/trace_processor/importers/common/process_track_translation_table.h"
 #include "src/trace_processor/importers/common/process_tracker.h"
+#include "src/trace_processor/importers/common/profiler_sample_tracker.h"
 #include "src/trace_processor/importers/common/slice_tracker.h"
 #include "src/trace_processor/importers/common/slice_translation_table.h"
 #include "src/trace_processor/importers/common/stack_profile_tracker.h"
+#include "src/trace_processor/importers/common/stats_tracker.h"
+#include "src/trace_processor/importers/common/trace_diagnostics_tracker.h"
 #include "src/trace_processor/importers/common/track_compressor.h"
 #include "src/trace_processor/importers/common/track_tracker.h"
 #include "src/trace_processor/importers/ftrace/ftrace_sched_event_tracker.h"
@@ -62,6 +65,7 @@
 #include "src/trace_processor/storage/metadata.h"
 #include "src/trace_processor/storage/stats.h"
 #include "src/trace_processor/storage/trace_storage.h"
+#include "src/trace_processor/tables/log_tables_py.h"
 #include "src/trace_processor/tables/metadata_tables_py.h"
 #include "src/trace_processor/tables/slice_tables_py.h"
 #include "src/trace_processor/tables/track_tables_py.h"
@@ -76,9 +80,11 @@
 #include "protos/perfetto/common/builtin_clock.pbzero.h"
 #include "protos/perfetto/common/perf_events.pbzero.h"
 #include "protos/perfetto/common/sys_stats_counters.pbzero.h"
+#include "protos/perfetto/common/system_info.pbzero.h"
 #include "protos/perfetto/common/trace_attributes.pbzero.h"
 #include "protos/perfetto/config/trace_config.pbzero.h"
 #include "protos/perfetto/trace/android/packages_list.pbzero.h"
+#include "protos/perfetto/trace/android/recovered_trace_info.pbzero.h"
 #include "protos/perfetto/trace/chrome/chrome_benchmark_metadata.pbzero.h"
 #include "protos/perfetto/trace/chrome/chrome_trace_event.pbzero.h"
 #include "protos/perfetto/trace/clock_snapshot.pbzero.h"
@@ -94,6 +100,7 @@
 #include "protos/perfetto/trace/profiling/profile_packet.pbzero.h"
 #include "protos/perfetto/trace/ps/process_tree.pbzero.h"
 #include "protos/perfetto/trace/sys_stats/sys_stats.pbzero.h"
+#include "protos/perfetto/trace/system_info/cpu_info.pbzero.h"
 #include "protos/perfetto/trace/trace.pbzero.h"
 #include "protos/perfetto/trace/trace_packet.pbzero.h"
 #include "protos/perfetto/trace/trace_uuid.pbzero.h"
@@ -198,9 +205,11 @@ class MockProcessTracker : public ProcessTracker {
                ThreadNamePriority priority),
               (override));
 
-  MOCK_METHOD(UniquePid,
-              UpdateProcessWithParent,
-              (UniquePid upid, UniquePid pupid, bool associate_main_thread),
+  MOCK_METHOD(void,
+              SetProcessParent,
+              (UniquePid upid,
+               UniquePid pupid,
+               std::optional<int64_t> timestamp),
               (override));
 
   MOCK_METHOD(void,
@@ -228,26 +237,6 @@ class MockProcessTracker : public ProcessTracker {
               (override));
 };
 
-class MockBoundInserter : public ArgsTracker::BoundInserter {
- public:
-  MockBoundInserter()
-      : ArgsTracker::BoundInserter(&tracker_, nullptr, 0u, 0u),
-        tracker_(nullptr) {
-    ON_CALL(*this, AddArg(_, _, _, _)).WillByDefault(ReturnRef(*this));
-  }
-
-  MOCK_METHOD(ArgsTracker::BoundInserter&,
-              AddArg,
-              (StringId flat_key,
-               StringId key,
-               Variadic v,
-               ArgsTracker::UpdatePolicy update_policy),
-              (override));
-
- private:
-  ArgsTracker tracker_;
-};
-
 class ProtoTraceParserTest : public ::testing::Test {
  public:
   ProtoTraceParserTest() {
@@ -257,10 +246,12 @@ class ProtoTraceParserTest : public ::testing::Test {
     context_.machine_tracker.reset(
         new MachineTracker(&context_, kDefaultMachineId));
     context_.track_tracker = std::make_unique<TrackTracker>(&context_);
-    context_.global_args_tracker =
-        std::make_unique<GlobalArgsTracker>(context_.storage.get());
+    context_.args_tracker =
+        std::make_unique<ArgsTracker>(context_.storage.get());
     context_.global_metadata_tracker =
         std::make_unique<GlobalMetadataTracker>(context_.storage.get());
+    context_.global_stats_tracker =
+        std::make_unique<GlobalStatsTracker>(context_.storage.get());
     context_.import_logs_tracker =
         std::make_unique<ImportLogsTracker>(&context_, TraceId(1));
     context_.mapping_tracker.reset(new MappingTracker(&context_));
@@ -290,15 +281,21 @@ class ProtoTraceParserTest : public ::testing::Test {
         context_.trace_time_state.get(),
         std::make_unique<ClockSynchronizerListenerImpl>(&context_));
     context_.clock_tracker = std::make_unique<ClockTracker>(
-        &context_, std::make_unique<ClockSynchronizerListenerImpl>(&context_),
-        primary_sync_.get(), true);
+        &context_, primary_sync_.get(), /*is_primary=*/true);
+    context_.stats_tracker = std::make_unique<StatsTracker>(&context_);
+    context_.profiler_sample_tracker =
+        std::make_unique<ProfilerSampleTracker>(&context_);
+    context_.trace_diagnostics_tracker =
+        std::make_unique<TraceDiagnosticsTracker>(&context_);
     context_.flow_tracker = std::make_unique<FlowTracker>(&context_);
     context_.sorter = std::make_unique<TraceSorter>(
         &context_, TraceSorter::SortingMode::kFullSort);
     context_.descriptor_pool_ = std::make_unique<DescriptorPool>();
     context_.uuid_state = std::make_unique<TraceProcessorContext::UuidState>();
-    context_.heap_graph_tracker = std::make_unique<HeapGraphTracker>(storage_);
-
+    context_.heap_graph_tracker = std::make_unique<HeapGraphTracker>(
+        storage_, context_.global_stats_tracker.get());
+    context_.trace_diagnostics_tracker =
+        std::make_unique<TraceDiagnosticsTracker>(&context_);
     context_.track_compressor.reset(new TrackCompressor(&context_));
     context_.track_group_idx_state =
         std::make_unique<TrackCompressorGroupIdxState>();
@@ -699,18 +696,18 @@ TEST_F(ProtoTraceParserTest, LoadCpuFreqKHz) {
 
   EXPECT_EQ(context_.storage->track_table().row_count(), 2u);
 
-  auto track_row = context_.storage->track_table().FindById(TrackId(0));
-  EXPECT_EQ(context_.storage->GetString(track_row->name()), "cpufreq");
+  auto track_row = context_.storage->track_table()[TrackId(0)];
+  EXPECT_EQ(context_.storage->GetString(track_row.name()), "cpufreq");
   ArgExtractor args_cursor(context_.storage->arg_table());
   uint32_t arg_row =
-      args_cursor.Get(track_row->dimension_arg_set_id().value(), "cpu");
+      args_cursor.Get(track_row.dimension_arg_set_id().value(), "cpu");
   ASSERT_NE(arg_row, std::numeric_limits<uint32_t>::max());
   Variadic cpu = GetArgValue(*context_.storage, args_cursor.cursor());
   ASSERT_EQ(cpu.type, Variadic::Type::kInt);
   EXPECT_EQ(cpu.uint_value, 0u);
 
-  track_row = context_.storage->track_table().FindById(TrackId(1));
-  arg_row = args_cursor.Get(track_row->dimension_arg_set_id().value(), "cpu");
+  track_row = context_.storage->track_table()[TrackId(1)];
+  arg_row = args_cursor.Get(track_row.dimension_arg_set_id().value(), "cpu");
   ASSERT_NE(arg_row, std::numeric_limits<uint32_t>::max());
   cpu = GetArgValue(*context_.storage, args_cursor.cursor());
   ASSERT_EQ(cpu.type, Variadic::Type::kInt);
@@ -815,8 +812,7 @@ TEST_F(ProtoTraceParserTest, LoadProcessPacket) {
 
   EXPECT_CALL(*process_, GetOrCreateProcess(3)).WillOnce(testing::Return(2u));
   EXPECT_CALL(*process_, GetOrCreateProcess(1)).WillOnce(testing::Return(4u));
-  EXPECT_CALL(*process_, UpdateProcessWithParent(4u, 2u, true))
-      .WillOnce(testing::Return(4u));
+  EXPECT_CALL(*process_, SetProcessParent(4u, 2u, _));
   EXPECT_CALL(*process_, SetProcessMetadata(4u, base::StringView(kProcName1),
                                             base::StringView(kProcName1)));
   Tokenize();
@@ -836,8 +832,7 @@ TEST_F(ProtoTraceParserTest, LoadProcessPacket_FirstCmdline) {
 
   EXPECT_CALL(*process_, GetOrCreateProcess(3)).WillOnce(testing::Return(2u));
   EXPECT_CALL(*process_, GetOrCreateProcess(1)).WillOnce(testing::Return(4u));
-  EXPECT_CALL(*process_, UpdateProcessWithParent(4u, 2u, true))
-      .WillOnce(testing::Return(4u));
+  EXPECT_CALL(*process_, SetProcessParent(4u, 2u, _));
   EXPECT_CALL(*process_, SetProcessMetadata(4u, base::StringView(kProcName1),
                                             base::StringView("proc1 proc2")));
   Tokenize();
@@ -1010,8 +1005,6 @@ TEST_F(ProtoTraceParserTest, TrackEventWithoutInternedData) {
   row.upid = 1u;
   storage_->mutable_thread_table()->Insert(row);
 
-  MockBoundInserter inserter;
-
   constexpr TrackId thread_time_track{0u};
 
   InSequence in_sequence;  // Below slices should be sorted by timestamp.
@@ -1025,14 +1018,12 @@ TEST_F(ProtoTraceParserTest, TrackEventWithoutInternedData) {
   context_.sorter->ExtractEventsForced();
 
   EXPECT_EQ(storage_->slice_table().row_count(), 2u);
-  auto rr_0 = storage_->slice_table().FindById(SliceId(0u));
-  EXPECT_TRUE(rr_0);
-  EXPECT_EQ(rr_0->thread_ts(), 2003000);
-  EXPECT_EQ(rr_0->thread_dur(), 12000);
-  auto rr_1 = storage_->slice_table().FindById(SliceId(1u));
-  EXPECT_TRUE(rr_1);
-  EXPECT_EQ(rr_1->thread_ts(), 2005000);
-  EXPECT_EQ(rr_1->thread_dur(), 5000);
+  auto rr_0 = storage_->slice_table()[SliceId(0u)];
+  EXPECT_EQ(rr_0.thread_ts(), 2003000);
+  EXPECT_EQ(rr_0.thread_dur(), 12000);
+  auto rr_1 = storage_->slice_table()[SliceId(1u)];
+  EXPECT_EQ(rr_1.thread_ts(), 2005000);
+  EXPECT_EQ(rr_1.thread_dur(), 5000);
 }
 
 TEST_F(ProtoTraceParserTest, TrackEventWithoutInternedDataWithTypes) {
@@ -1088,8 +1079,6 @@ TEST_F(ProtoTraceParserTest, TrackEventWithoutInternedDataWithTypes) {
   row.upid = 1u;
   storage_->mutable_thread_table()->Insert(row);
 
-  MockBoundInserter inserter;
-
   constexpr TrackId thread_time_track{0u};
 
   InSequence in_sequence;  // Below slices should be sorted by timestamp.
@@ -1103,14 +1092,12 @@ TEST_F(ProtoTraceParserTest, TrackEventWithoutInternedDataWithTypes) {
   context_.sorter->ExtractEventsForced();
 
   EXPECT_EQ(storage_->slice_table().row_count(), 2u);
-  auto rr_0 = storage_->slice_table().FindById(SliceId(0u));
-  EXPECT_TRUE(rr_0);
-  EXPECT_EQ(rr_0->thread_ts(), 2005000);
-  EXPECT_EQ(rr_0->thread_dur(), 5000);
-  auto rr_1 = storage_->slice_table().FindById(SliceId(1u));
-  EXPECT_TRUE(rr_1);
-  EXPECT_EQ(rr_1->thread_ts(), 2007000);
-  EXPECT_EQ(rr_1->thread_dur(), 0);
+  auto rr_0 = storage_->slice_table()[SliceId(0u)];
+  EXPECT_EQ(rr_0.thread_ts(), 2005000);
+  EXPECT_EQ(rr_0.thread_dur(), 5000);
+  auto rr_1 = storage_->slice_table()[SliceId(1u)];
+  EXPECT_EQ(rr_1.thread_ts(), 2007000);
+  EXPECT_EQ(rr_1.thread_dur(), 0);
 }
 
 TEST_F(ProtoTraceParserTest, TrackEventWithInternedData) {
@@ -1256,7 +1243,6 @@ TEST_F(ProtoTraceParserTest, TrackEventWithInternedData) {
 
   InSequence in_sequence;  // Below slices should be sorted by timestamp.
 
-  MockBoundInserter inserter;
   // Only the begin timestamp counters can be imported into the counter table.
   EXPECT_CALL(*event_, PushCounter(1005000, testing::DoubleEq(2003000),
                                    thread_time_track));
@@ -1281,24 +1267,21 @@ TEST_F(ProtoTraceParserTest, TrackEventWithInternedData) {
   context_.sorter->ExtractEventsForced();
 
   EXPECT_EQ(storage_->slice_table().row_count(), 4u);
-  auto rr_0 = storage_->slice_table().FindById(SliceId(0u));
-  EXPECT_TRUE(rr_0);
-  EXPECT_EQ(rr_0->thread_ts(), 2003000);
-  EXPECT_EQ(rr_0->thread_dur(), 12000);
-  EXPECT_EQ(rr_0->thread_instruction_count(), 3010);
-  EXPECT_EQ(rr_0->thread_instruction_delta(), 50);
-  auto rr_1 = storage_->slice_table().FindById(SliceId(1u));
-  EXPECT_TRUE(rr_1);
-  EXPECT_EQ(rr_1->thread_ts(), 2005000);
-  EXPECT_EQ(rr_1->thread_dur(), 5000);
-  EXPECT_EQ(rr_1->thread_instruction_count(), 3020);
-  EXPECT_EQ(rr_1->thread_instruction_delta(), 20);
-  auto rr_2 = storage_->slice_table().FindById(SliceId(2u));
-  EXPECT_TRUE(rr_2);
-  EXPECT_EQ(rr_2->thread_ts(), 2030000);
-  EXPECT_EQ(rr_2->thread_dur(), 0);
-  EXPECT_EQ(rr_2->thread_instruction_count(), 3100);
-  EXPECT_EQ(rr_2->thread_instruction_delta(), 0);
+  auto rr_0 = storage_->slice_table()[SliceId(0u)];
+  EXPECT_EQ(rr_0.thread_ts(), 2003000);
+  EXPECT_EQ(rr_0.thread_dur(), 12000);
+  EXPECT_EQ(rr_0.thread_instruction_count(), 3010);
+  EXPECT_EQ(rr_0.thread_instruction_delta(), 50);
+  auto rr_1 = storage_->slice_table()[SliceId(1u)];
+  EXPECT_EQ(rr_1.thread_ts(), 2005000);
+  EXPECT_EQ(rr_1.thread_dur(), 5000);
+  EXPECT_EQ(rr_1.thread_instruction_count(), 3020);
+  EXPECT_EQ(rr_1.thread_instruction_delta(), 20);
+  auto rr_2 = storage_->slice_table()[SliceId(2u)];
+  EXPECT_EQ(rr_2.thread_ts(), 2030000);
+  EXPECT_EQ(rr_2.thread_dur(), 0);
+  EXPECT_EQ(rr_2.thread_instruction_count(), 3100);
+  EXPECT_EQ(rr_2.thread_instruction_delta(), 0);
 }
 
 TEST_F(ProtoTraceParserTest, TrackEventAsyncEvents) {
@@ -1618,19 +1601,17 @@ TEST_F(ProtoTraceParserTest, TrackEventWithTrackDescriptors) {
             20);
 
   EXPECT_EQ(storage_->slice_table().row_count(), 3u);
-  auto rr_0 = storage_->slice_table().FindById(SliceId(1u));
-  EXPECT_TRUE(rr_0);
-  EXPECT_EQ(rr_0->thread_ts(), 2007000);
-  EXPECT_EQ(rr_0->thread_dur(), 0);
+  auto rr_0 = storage_->slice_table()[SliceId(1u)];
+  EXPECT_EQ(rr_0.thread_ts(), 2007000);
+  EXPECT_EQ(rr_0.thread_dur(), 0);
   // There was no thread instructions in the packets above.
-  EXPECT_FALSE(rr_0->thread_instruction_count());
-  EXPECT_FALSE(rr_0->thread_instruction_delta());
-  auto rr_1 = storage_->slice_table().FindById(SliceId(2u));
-  EXPECT_TRUE(rr_1);
-  EXPECT_EQ(rr_1->thread_ts(), 2008000);
-  EXPECT_EQ(rr_1->thread_dur(), 0);
-  EXPECT_FALSE(rr_1->thread_instruction_count());
-  EXPECT_FALSE(rr_1->thread_instruction_delta());
+  EXPECT_FALSE(rr_0.thread_instruction_count());
+  EXPECT_FALSE(rr_0.thread_instruction_delta());
+  auto rr_1 = storage_->slice_table()[SliceId(2u)];
+  EXPECT_EQ(rr_1.thread_ts(), 2008000);
+  EXPECT_EQ(rr_1.thread_dur(), 0);
+  EXPECT_FALSE(rr_1.thread_instruction_count());
+  EXPECT_FALSE(rr_1.thread_instruction_delta());
 }
 
 TEST_F(ProtoTraceParserTest, TrackEventWithResortedCounterDescriptor) {
@@ -1722,10 +1703,9 @@ TEST_F(ProtoTraceParserTest, TrackEventWithResortedCounterDescriptor) {
 
   // Counter values should also be imported into thread slices.
   EXPECT_EQ(storage_->slice_table().row_count(), 1u);
-  auto rr_0 = storage_->slice_table().FindById(SliceId(0u));
-  EXPECT_TRUE(rr_0);
-  EXPECT_EQ(rr_0->thread_ts(), 1000000);
-  EXPECT_EQ(rr_0->thread_dur(), 10000);
+  auto rr_0 = storage_->slice_table()[SliceId(0u)];
+  EXPECT_EQ(rr_0.thread_ts(), 1000000);
+  EXPECT_EQ(rr_0.thread_dur(), 10000);
 }
 
 TEST_F(ProtoTraceParserTest, TrackEventWithoutIncrementalStateReset) {
@@ -1784,10 +1764,9 @@ TEST_F(ProtoTraceParserTest, TrackEventWithoutIncrementalStateReset) {
   context_.sorter->ExtractEventsForced();
 
   EXPECT_EQ(storage_->slice_table().row_count(), 1u);
-  auto rr_0 = storage_->slice_table().FindById(SliceId(0u));
-  EXPECT_TRUE(rr_0);
-  EXPECT_EQ(rr_0->category(), cat1);
-  EXPECT_EQ(rr_0->name(), ev2);
+  auto rr_0 = storage_->slice_table()[SliceId(0u)];
+  EXPECT_EQ(rr_0.category(), cat1);
+  EXPECT_EQ(rr_0.name(), ev2);
 }
 
 TEST_F(ProtoTraceParserTest, TrackEventWithoutThreadDescriptor) {
@@ -1827,13 +1806,12 @@ TEST_F(ProtoTraceParserTest, TrackEventWithoutThreadDescriptor) {
   context_.sorter->ExtractEventsForced();
 
   EXPECT_EQ(storage_->slice_table().row_count(), 1u);
-  auto rr_0 = storage_->slice_table().FindById(SliceId(0u));
-  EXPECT_TRUE(rr_0);
-  EXPECT_EQ(rr_0->ts(), 2000000);
-  EXPECT_EQ(rr_0->track_id(), TrackId{0});
-  EXPECT_EQ(rr_0->dur(), 0);
-  EXPECT_EQ(rr_0->category(), cat1);
-  EXPECT_EQ(rr_0->name(), ev1);
+  auto rr_0 = storage_->slice_table()[SliceId(0u)];
+  EXPECT_EQ(rr_0.ts(), 2000000);
+  EXPECT_EQ(rr_0.track_id(), TrackId{0});
+  EXPECT_EQ(rr_0.dur(), 0);
+  EXPECT_EQ(rr_0.category(), cat1);
+  EXPECT_EQ(rr_0.name(), ev1);
 }
 
 TEST_F(ProtoTraceParserTest, TrackEventWithDataLoss) {
@@ -1925,13 +1903,12 @@ TEST_F(ProtoTraceParserTest, TrackEventWithDataLoss) {
   context_.sorter->ExtractEventsForced();
 
   EXPECT_EQ(storage_->slice_table().row_count(), 1u);
-  auto rr_0 = storage_->slice_table().FindById(SliceId(0u));
-  EXPECT_TRUE(rr_0);
-  EXPECT_EQ(rr_0->ts(), 1010000);
-  EXPECT_EQ(rr_0->track_id(), track);
-  EXPECT_EQ(rr_0->dur(), 1000000);
-  EXPECT_EQ(rr_0->category(), unknown_cat);
-  EXPECT_EQ(rr_0->name(), std::nullopt);
+  auto rr_0 = storage_->slice_table()[SliceId(0u)];
+  EXPECT_EQ(rr_0.ts(), 1010000);
+  EXPECT_EQ(rr_0.track_id(), track);
+  EXPECT_EQ(rr_0.dur(), 1000000);
+  EXPECT_EQ(rr_0.category(), unknown_cat);
+  EXPECT_EQ(rr_0.name(), std::nullopt);
 }
 
 TEST_F(ProtoTraceParserTest, TrackEventMultipleSequences) {
@@ -2034,26 +2011,22 @@ TEST_F(ProtoTraceParserTest, TrackEventMultipleSequences) {
   context_.sorter->ExtractEventsForced();
 
   EXPECT_EQ(storage_->slice_table().row_count(), 2u);
-  auto rr_0 = storage_->slice_table().FindById(SliceId(0u));
-  EXPECT_TRUE(rr_0);
-  EXPECT_EQ(rr_0->ts(), 1005000);
-  EXPECT_EQ(rr_0->track_id(), thread_2_track);
-  EXPECT_EQ(rr_0->dur(), 10000);
-  EXPECT_EQ(rr_0->category(), cat_1);
-  EXPECT_EQ(rr_0->name(), ev_2);
+  auto rr_0 = storage_->slice_table()[SliceId(0u)];
+  EXPECT_EQ(rr_0.ts(), 1005000);
+  EXPECT_EQ(rr_0.track_id(), thread_2_track);
+  EXPECT_EQ(rr_0.dur(), 10000);
+  EXPECT_EQ(rr_0.category(), cat_1);
+  EXPECT_EQ(rr_0.name(), ev_2);
 
-  auto rr_1 = storage_->slice_table().FindById(SliceId(1u));
-  EXPECT_TRUE(rr_1);
-  EXPECT_EQ(rr_1->ts(), 1010000);
-  EXPECT_EQ(rr_1->track_id(), thread_1_track);
-  EXPECT_EQ(rr_1->dur(), 10000);
-  EXPECT_EQ(rr_1->category(), cat_1);
-  EXPECT_EQ(rr_1->name(), ev_1);
+  auto rr_1 = storage_->slice_table()[SliceId(1u)];
+  EXPECT_EQ(rr_1.ts(), 1010000);
+  EXPECT_EQ(rr_1.track_id(), thread_1_track);
+  EXPECT_EQ(rr_1.dur(), 10000);
+  EXPECT_EQ(rr_1.category(), cat_1);
+  EXPECT_EQ(rr_1.name(), ev_1);
 }
 
 TEST_F(ProtoTraceParserTest, TrackEventWithDebugAnnotations) {
-  MockBoundInserter inserter;
-
   {
     auto* packet = trace_->add_packet();
     packet->set_trusted_packet_sequence_id(1);
@@ -2187,13 +2160,12 @@ TEST_F(ProtoTraceParserTest, TrackEventWithDebugAnnotations) {
   context_.sorter->ExtractEventsForced();
 
   EXPECT_EQ(storage_->slice_table().row_count(), 1u);
-  auto rr_0 = storage_->slice_table().FindById(SliceId(0u));
-  EXPECT_TRUE(rr_0);
-  EXPECT_EQ(rr_0->ts(), 1010000);
-  EXPECT_EQ(rr_0->track_id(), track);
-  EXPECT_EQ(rr_0->dur(), 10000);
-  EXPECT_EQ(rr_0->category(), cat_1);
-  EXPECT_EQ(rr_0->name(), ev_1);
+  auto rr_0 = storage_->slice_table()[SliceId(0u)];
+  EXPECT_EQ(rr_0.ts(), 1010000);
+  EXPECT_EQ(rr_0.track_id(), track);
+  EXPECT_EQ(rr_0.dur(), 10000);
+  EXPECT_EQ(rr_0.category(), cat_1);
+  EXPECT_EQ(rr_0.name(), ev_1);
 }
 
 TEST_F(ProtoTraceParserTest, TrackEventWithTaskExecution) {
@@ -2247,10 +2219,9 @@ TEST_F(ProtoTraceParserTest, TrackEventWithTaskExecution) {
   context_.sorter->ExtractEventsForced();
 
   EXPECT_EQ(storage_->slice_table().row_count(), 1u);
-  auto rr_0 = storage_->slice_table().FindById(SliceId(0u));
-  EXPECT_TRUE(rr_0);
-  EXPECT_EQ(rr_0->ts(), 1010000);
-  EXPECT_EQ(rr_0->track_id(), track);
+  auto rr_0 = storage_->slice_table()[SliceId(0u)];
+  EXPECT_EQ(rr_0.ts(), 1010000);
+  EXPECT_EQ(rr_0.track_id(), track);
 }
 
 TEST_F(ProtoTraceParserTest, TrackEventWithLogMessage) {
@@ -2315,15 +2286,15 @@ TEST_F(ProtoTraceParserTest, TrackEventWithLogMessage) {
   context_.sorter->ExtractEventsForced();
 
   EXPECT_EQ(storage_->slice_table().row_count(), 1u);
-  auto rr_0 = storage_->slice_table().FindById(SliceId(0u));
-  EXPECT_TRUE(rr_0);
-  EXPECT_EQ(rr_0->ts(), 1010000);
-  EXPECT_EQ(rr_0->track_id(), track);
+  auto rr_0 = storage_->slice_table()[SliceId(0u)];
+  EXPECT_EQ(rr_0.ts(), 1010000);
+  EXPECT_EQ(rr_0.track_id(), track);
 
-  EXPECT_GT(context_.storage->android_log_table().row_count(), 0u);
-  EXPECT_EQ(context_.storage->android_log_table()[0].ts(), 1010000);
-  EXPECT_EQ(context_.storage->android_log_table()[0].msg(), body_1);
-  EXPECT_EQ(context_.storage->android_log_table()[0].tag(), source_location_id);
+  EXPECT_GT(context_.storage->log_table().row_count(), 0u);
+  EXPECT_EQ(context_.storage->log_table()[0].ts(), 1010000);
+  EXPECT_EQ(context_.storage->log_table()[0].msg(), body_1);
+  EXPECT_EQ(context_.storage->log_table()[0].tag(),
+            std::make_optional(source_location_id));
 }
 
 TEST_F(ProtoTraceParserTest, TrackEventParseLegacyEventIntoRawTable) {
@@ -2468,10 +2439,9 @@ TEST_F(ProtoTraceParserTest, TrackEventLegacyTimestampsWithClockSnapshot) {
   context_.sorter->ExtractEventsForced();
 
   EXPECT_EQ(storage_->slice_table().row_count(), 1u);
-  auto rr_0 = storage_->slice_table().FindById(SliceId(0u));
-  EXPECT_TRUE(rr_0);
-  EXPECT_EQ(rr_0->ts(), 10000);
-  EXPECT_EQ(rr_0->track_id(), track);
+  auto rr_0 = storage_->slice_table()[SliceId(0u)];
+  EXPECT_EQ(rr_0.ts(), 10000);
+  EXPECT_EQ(rr_0.track_id(), track);
 }
 
 TEST_F(ProtoTraceParserTest, ParseEventWithClockIdButWithoutClockSnapshot) {
@@ -2531,10 +2501,9 @@ TEST_F(ProtoTraceParserTest, ParseEventWithClockIdButDelayedClockSnapshot) {
   context_.sorter->ExtractEventsForced();
 
   EXPECT_EQ(storage_->slice_table().row_count(), 1u);
-  auto rr_0 = storage_->slice_table().FindById(SliceId(0u));
-  EXPECT_TRUE(rr_0);
-  EXPECT_EQ(rr_0->ts(), 10000010);
-  EXPECT_EQ(rr_0->track_id(), track);
+  auto rr_0 = storage_->slice_table()[SliceId(0u)];
+  EXPECT_EQ(rr_0.ts(), 10000010);
+  EXPECT_EQ(rr_0.track_id(), track);
 }
 
 TEST_F(ProtoTraceParserTest, ParseChromeMetadataEventIntoRawTable) {
@@ -2718,6 +2687,7 @@ TEST_F(ProtoTraceParserTest, AndroidPackagesList) {
     pkg->set_uid(1000);
     pkg->set_debuggable(false);
     pkg->set_profileable_from_shell(true);
+    pkg->set_profileable(true);
     pkg->set_version_code(42);
   }
   {
@@ -2726,29 +2696,37 @@ TEST_F(ProtoTraceParserTest, AndroidPackagesList) {
     pkg->set_uid(1001);
     pkg->set_debuggable(false);
     pkg->set_profileable_from_shell(false);
+    pkg->set_profileable(false);
     pkg->set_version_code(43);
+  }
+  {
+    auto* pkg = pkg_list->add_packages();
+    pkg->set_name("com.test.app3");
+    pkg->set_uid(1002);
   }
 
   Tokenize();
   context_.sorter->ExtractEventsForced();
 
   // Packet-level errors reflected in stats storage.
-  const auto& stats = context_.storage->stats();
-  EXPECT_FALSE(stats[stats::packages_list_has_read_errors].value);
-  EXPECT_TRUE(stats[stats::packages_list_has_parse_errors].value);
+  EXPECT_FALSE(
+      context_.stats_tracker->GetStats(stats::packages_list_has_read_errors));
+  EXPECT_TRUE(
+      context_.stats_tracker->GetStats(stats::packages_list_has_parse_errors));
 
   // Expect two metadata rows, each with an int_value of a separate arg set id.
   // The relevant arg sets have the info about the packages. To simplify test
   // structure, make an assumption that metadata storage is filled in in the
   // FIFO order of seen packages.
   const auto& package_list = context_.storage->package_list_table();
-  ASSERT_EQ(package_list.row_count(), 2u);
+  ASSERT_EQ(package_list.row_count(), 3u);
 
   EXPECT_STREQ(storage_->GetString(package_list[0].package_name()).c_str(),
                "com.test.app");
   EXPECT_EQ(package_list[0].uid(), 1000u);
   EXPECT_EQ(package_list[0].debuggable(), false);
   EXPECT_EQ(package_list[0].profileable_from_shell(), true);
+  EXPECT_EQ(package_list[0].profileable(), true);
   EXPECT_EQ(package_list[0].version_code(), 42);
 
   EXPECT_STREQ(storage_->GetString(package_list[1].package_name()).c_str(),
@@ -2756,7 +2734,12 @@ TEST_F(ProtoTraceParserTest, AndroidPackagesList) {
   EXPECT_EQ(package_list[1].uid(), 1001u);
   EXPECT_EQ(package_list[1].debuggable(), false);
   EXPECT_EQ(package_list[1].profileable_from_shell(), false);
+  EXPECT_EQ(package_list[1].profileable(), false);
   EXPECT_EQ(package_list[1].version_code(), 43);
+
+  EXPECT_STREQ(storage_->GetString(package_list[2].package_name()).c_str(),
+               "com.test.app3");
+  EXPECT_FALSE(package_list[2].version_code().has_value());
 }
 
 TEST_F(ProtoTraceParserTest, AndroidPackagesListDuplicate) {
@@ -2771,6 +2754,7 @@ TEST_F(ProtoTraceParserTest, AndroidPackagesListDuplicate) {
     pkg->set_uid(1000);
     pkg->set_debuggable(false);
     pkg->set_profileable_from_shell(true);
+    pkg->set_profileable(true);
     pkg->set_version_code(42);
   }
   {
@@ -2779,6 +2763,7 @@ TEST_F(ProtoTraceParserTest, AndroidPackagesListDuplicate) {
     pkg->set_uid(1000);
     pkg->set_debuggable(false);
     pkg->set_profileable_from_shell(true);
+    pkg->set_profileable(true);
     pkg->set_version_code(42);
   }
 
@@ -2786,9 +2771,10 @@ TEST_F(ProtoTraceParserTest, AndroidPackagesListDuplicate) {
   context_.sorter->ExtractEventsForced();
 
   // Packet-level errors reflected in stats storage.
-  const auto& stats = context_.storage->stats();
-  EXPECT_FALSE(stats[stats::packages_list_has_read_errors].value);
-  EXPECT_TRUE(stats[stats::packages_list_has_parse_errors].value);
+  EXPECT_FALSE(
+      context_.stats_tracker->GetStats(stats::packages_list_has_read_errors));
+  EXPECT_TRUE(
+      context_.stats_tracker->GetStats(stats::packages_list_has_parse_errors));
 
   // Expect two metadata rows, each with an int_value of a separate arg set id.
   // The relevant arg sets have the info about the packages. To simplify test
@@ -2802,6 +2788,7 @@ TEST_F(ProtoTraceParserTest, AndroidPackagesListDuplicate) {
   EXPECT_EQ(package_list[0].uid(), 1000u);
   EXPECT_EQ(package_list[0].debuggable(), false);
   EXPECT_EQ(package_list[0].profileable_from_shell(), true);
+  EXPECT_EQ(package_list[0].profileable(), true);
   EXPECT_EQ(package_list[0].version_code(), 42);
 }
 
@@ -2874,24 +2861,32 @@ TEST_F(ProtoTraceParserTest, ParseCPUProfileSamplesIntoTable) {
   Tokenize();
   context_.sorter->ExtractEventsForced();
 
-  // Verify cpu_profile_samples.
-  const auto& samples = storage_->cpu_profile_stack_sample_table();
+  // Verify the profiler samples.
+  const auto& samples = storage_->profiler_sample_table();
   EXPECT_EQ(samples.row_count(), 3u);
 
+  const auto& task_contexts = storage_->profiler_task_context_table();
   EXPECT_EQ(samples[0].ts(), 11000);
   EXPECT_EQ(samples[0].callsite_id(), CallsiteId{0});
-  EXPECT_EQ(samples[0].utid(), 1u);
-  EXPECT_EQ(samples[0].process_priority(), 20);
+  EXPECT_EQ(task_contexts[*samples[0].task_context_id()].utid(), 1u);
 
   EXPECT_EQ(samples[1].ts(), 26000);
   EXPECT_EQ(samples[1].callsite_id(), CallsiteId{1});
-  EXPECT_EQ(samples[1].utid(), 1u);
-  EXPECT_EQ(samples[1].process_priority(), 20);
+  EXPECT_EQ(task_contexts[*samples[1].task_context_id()].utid(), 1u);
 
   EXPECT_EQ(samples[2].ts(), 68000);
   EXPECT_EQ(samples[2].callsite_id(), CallsiteId{0});
-  EXPECT_EQ(samples[2].utid(), 1u);
-  EXPECT_EQ(samples[2].process_priority(), 30);
+  EXPECT_EQ(task_contexts[*samples[2].task_context_id()].utid(), 1u);
+
+  // Process priorities land in the chrome extras table, keyed by sample.
+  const auto& extras = storage_->chrome_stack_sample_extras_table();
+  EXPECT_EQ(extras.row_count(), 3u);
+  EXPECT_EQ(extras[0].profiler_sample_id(), samples[0].id());
+  EXPECT_EQ(extras[0].process_priority(), 20);
+  EXPECT_EQ(extras[1].profiler_sample_id(), samples[1].id());
+  EXPECT_EQ(extras[1].process_priority(), 20);
+  EXPECT_EQ(extras[2].profiler_sample_id(), samples[2].id());
+  EXPECT_EQ(extras[2].process_priority(), 30);
 
   // Breakpad build_ids should not be modified/mangled.
   ASSERT_STREQ(
@@ -2961,13 +2956,15 @@ TEST_F(ProtoTraceParserTest, CPUProfileSamplesTimestampsAreClockMonotonic) {
   Tokenize();
   context_.sorter->ExtractEventsForced();
 
-  const auto& samples = storage_->cpu_profile_stack_sample_table();
+  const auto& samples = storage_->profiler_sample_table();
   EXPECT_EQ(samples.row_count(), 1u);
 
   // Should have been translated to boottime, i.e. 10015 us absolute.
   EXPECT_EQ(samples[0].ts(), 10015000);
   EXPECT_EQ(samples[0].callsite_id(), CallsiteId{0});
-  EXPECT_EQ(samples[0].utid(), 1u);
+  auto task_context =
+      storage_->profiler_task_context_table()[*samples[0].task_context_id()];
+  EXPECT_EQ(task_context.utid(), 1u);
 }
 
 TEST_F(ProtoTraceParserTest, ConfigUuid) {
@@ -3029,6 +3026,47 @@ TEST_F(ProtoTraceParserTest, ConfigPbtxt) {
       context_.metadata_tracker->GetMetadata(metadata::trace_config_pbtxt)
           .value();
   EXPECT_THAT(value.string_value, HasSubstr("size_kb: 42"));
+}
+
+TEST_F(ProtoTraceParserTest, RecoveredTraceInfoWithReason) {
+  auto* packet = trace_->add_packet();
+  auto* info = packet->set_recovered_trace_info();
+  info->set_reason(
+      protos::pbzero::RecoveredTraceInfo::REASON_UNEXPECTED_REBOOT);
+
+  ASSERT_TRUE(Tokenize().ok());
+  context_.sorter->ExtractEventsForced();
+
+  SqlValue reason =
+      context_.metadata_tracker->GetMetadata(metadata::trace_recovery_reason)
+          .value();
+  EXPECT_STREQ(reason.string_value, "REASON_UNEXPECTED_REBOOT");
+}
+
+TEST_F(ProtoTraceParserTest,
+       RecoveredTraceInfoOmittedReasonDefaultsToUnspecified) {
+  trace_->add_packet()->set_recovered_trace_info();
+
+  ASSERT_TRUE(Tokenize().ok());
+  context_.sorter->ExtractEventsForced();
+
+  SqlValue reason =
+      context_.metadata_tracker->GetMetadata(metadata::trace_recovery_reason)
+          .value();
+  EXPECT_STREQ(reason.string_value, "REASON_UNSPECIFIED");
+}
+
+TEST_F(ProtoTraceParserTest, RecoveredTraceInfoNotPresentIsNull) {
+  {
+    auto* packet = trace_->add_packet();
+    packet->set_timestamp(1000);
+  }
+  ASSERT_TRUE(Tokenize().ok());
+  context_.sorter->ExtractEventsForced();
+
+  auto reason =
+      context_.metadata_tracker->GetMetadata(metadata::trace_recovery_reason);
+  EXPECT_FALSE(reason.has_value());
 }
 
 TEST_F(ProtoTraceParserTest, PerfEventWithMultipleCounter) {
@@ -3119,6 +3157,95 @@ TEST_F(ProtoTraceParserTest, TraceAttributes) {
                "trace_attribute.string_key");
   EXPECT_STREQ(context_.storage->GetString(metadata_table[1].name()).c_str(),
                "trace_attribute.int_key");
+}
+
+TEST_F(ProtoTraceParserTest, TraceAttributesLastValueWins) {
+  auto* container = trace_->add_packet()->set_trace_attributes();
+  auto* attribute = container->add_attribute();
+  attribute->set_key("key");
+  attribute->set_string_value("old_value");
+  container = trace_->add_packet()->set_trace_attributes();
+  attribute = container->add_attribute();
+  attribute->set_key("key");
+  attribute->set_long_value(42);
+  ASSERT_TRUE(Tokenize().ok());
+  context_.sorter->ExtractEventsForced();
+  const auto& metadata_table = context_.storage->metadata_table();
+  EXPECT_EQ(metadata_table.row_count(), 1u);
+  EXPECT_STREQ(context_.storage->GetString(metadata_table[0].name()).c_str(),
+               "trace_attribute.key");
+  EXPECT_FALSE(metadata_table[0].str_value().has_value());
+  EXPECT_EQ(metadata_table[0].int_value(), 42);
+}
+
+TEST_F(ProtoTraceParserTest, EmptyCpuInfo) {
+  trace_->add_packet()->set_cpu_info();
+  ASSERT_TRUE(Tokenize().ok());
+  context_.sorter->ExtractEventsForced();
+  EXPECT_EQ(context_.stats_tracker->GetStats(stats::cpu_info_empty), 1);
+}
+
+TEST_F(ProtoTraceParserTest, NonEmptyCpuInfo) {
+  auto* cpu_info = trace_->add_packet()->set_cpu_info();
+  auto* cpu = cpu_info->add_cpus();
+  cpu->set_processor("ARMv8 Processor rev 0 (v8l)");
+  cpu->set_capacity(1024);
+  cpu->add_frequencies(1800000);
+
+  ASSERT_TRUE(Tokenize().ok());
+  context_.sorter->ExtractEventsForced();
+
+  EXPECT_EQ(context_.stats_tracker->GetStats(stats::cpu_info_empty), 0);
+  const auto& cpu_table = context_.storage->cpu_table();
+  EXPECT_STREQ(context_.storage->GetString(cpu_table[0].processor()).c_str(),
+               "ARMv8 Processor rev 0 (v8l)");
+  EXPECT_EQ(cpu_table[0].capacity(), 1024u);
+}
+
+TEST_F(ProtoTraceParserTest, CpuInfoUniformCapacityFallsBackToFrequencies) {
+  auto* cpu_info = trace_->add_packet()->set_cpu_info();
+  auto* ecore = cpu_info->add_cpus();
+  ecore->set_processor("12th Gen Intel(R) Core(TM) i5-1235U");
+  ecore->set_capacity(1024);
+  ecore->add_frequencies(3300000);
+  auto* pcore = cpu_info->add_cpus();
+  pcore->set_processor("12th Gen Intel(R) Core(TM) i5-1235U");
+  pcore->set_capacity(1024);
+  pcore->add_frequencies(4400000);
+
+  ASSERT_TRUE(Tokenize().ok());
+  context_.sorter->ExtractEventsForced();
+
+  const auto& cpu_table = context_.storage->cpu_table();
+  ASSERT_GE(cpu_table.row_count(), 2u);
+  EXPECT_EQ(cpu_table[0].capacity(), 1024u);
+  EXPECT_EQ(cpu_table[1].capacity(), 1024u);
+  EXPECT_EQ(cpu_table[0].cluster_id(), 0u);
+  EXPECT_EQ(cpu_table[1].cluster_id(), 1u);
+}
+
+TEST_F(ProtoTraceParserTest, SystemInfoDeviceTreeCompatible) {
+  auto* packet = trace_->add_packet();
+  packet->set_trusted_packet_sequence_id(1);
+  packet->set_timestamp(1000);
+  auto* sys_info = packet->set_system_info();
+  sys_info->add_device_tree_compatibles("google,gs101-oriole");
+  sys_info->add_device_tree_compatibles("google,gs101");
+
+  ASSERT_TRUE(Tokenize().ok());
+  context_.sorter->ExtractEventsForced();
+
+  const auto& metadata_table = context_.storage->metadata_table();
+  std::vector<std::string> compatibles;
+  StringId key_id = context_.storage->InternString("device_tree_compatible");
+  for (uint32_t i = 0; i < metadata_table.row_count(); ++i) {
+    if (metadata_table[i].name() == key_id) {
+      compatibles.push_back(
+          context_.storage->GetString(*metadata_table[i].str_value()).c_str());
+    }
+  }
+  EXPECT_THAT(compatibles,
+              testing::ElementsAre("google,gs101-oriole", "google,gs101"));
 }
 
 }  // namespace

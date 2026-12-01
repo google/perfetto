@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import './treetable.scss';
 import m from 'mithril';
 import {classNames} from '../../base/classnames';
 
@@ -110,6 +111,6 @@ export class TreeTable<T> implements m.ClassComponent<TreeTableAttrs<T>> {
 
   keyForRow(row: T, attrs: TreeTableAttrs<T>): string {
     const {columns} = attrs;
-    return columns[0].getData(row);
+    return columns[0]!.getData(row);
   }
 }

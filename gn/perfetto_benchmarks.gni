@@ -18,13 +18,23 @@ perfetto_benchmarks_targets = [
   "gn:default_deps",
   "src/base:benchmarks",
   "src/kallsyms:benchmarks",
+  "src/protovm:benchmarks",
   "src/protozero:benchmarks",
   "src/protozero/filtering:benchmarks",
   "src/shared_lib/test:benchmarks",
+  "src/trace_processor:benchmarks",
   "src/trace_processor/containers:benchmarks",
+  "src/trace_processor/importers/common:benchmarks",
+  "src/trace_processor/importers/proto:benchmarks",
+  "src/trace_processor/core/common:benchmarks",
+  "src/trace_processor/core/exec:benchmarks",
   "src/trace_processor/core/util:benchmarks",
   "src/trace_processor/core/interpreter:benchmarks",
-  "src/trace_processor/perfetto_sql/intrinsics/operators:benchmarks",
+  "src/trace_processor/core/tree:benchmarks",
+  "src/trace_processor/perfetto_sql/engine:benchmarks",
+  "src/trace_processor/plugins/experimental_slice_layout:benchmarks",
+  "src/trace_processor/plugins/flamegraph:benchmarks",
+  "src/trace_processor/plugins/slice_mipmap_operator:benchmarks",
   "src/trace_processor/rpc:benchmarks",
   "src/trace_processor/sqlite:benchmarks",
   "src/trace_processor/util:benchmarks",
@@ -37,4 +47,8 @@ perfetto_benchmarks_targets = [
 
 if (enable_perfetto_heapprofd) {
   perfetto_benchmarks_targets += [ "src/profiling/memory:benchmarks" ]
+}
+
+if (enable_perfetto_traced_perf && enable_perfetto_heapprofd) {
+  perfetto_benchmarks_targets += [ "src/profiling/unwind:benchmarks" ]
 }

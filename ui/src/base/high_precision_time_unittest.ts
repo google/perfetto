@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {Time, time} from './time';
+import {Time, type time} from './time';
 import {HighPrecisionTime as HPTime} from './high_precision_time';
 
 const t = Time.fromRaw;
@@ -26,7 +26,7 @@ function mkTime(time: string): HPTime {
   if (array.length > 2) throw new Error(`Bad time format ${time}`);
   const [base, fractions] = array;
   const negative = time.startsWith('-');
-  const numBase = BigInt(base);
+  const numBase = BigInt(base!);
 
   if (fractions) {
     const numFractions = Number(`0.${fractions}`);

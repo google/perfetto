@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {Row, SqlValue} from '../../../../trace_processor/query_result';
-import {TableColumn} from '../table/table_column';
+import type {Row, SqlValue} from '../../../../trace_processor/query_result';
+import type {TableColumn} from '../table/table_column';
 import {aggregationId} from './ids';
 
 // Basic associative aggregation operations which can be pushed down to SQL.
@@ -108,13 +108,13 @@ function sqlValueAsNumber(value: SqlValue): number | null {
 
 export function getAggregationValue(agg: Aggregation, row: Row): SqlValue {
   if (agg.op !== 'average') {
-    return row[aggregationId(agg)];
+    return row[aggregationId(agg)]!;
   }
   const sum = sqlValueAsNumber(
-    row[aggregationId({op: 'sum', column: agg.column})],
+    row[aggregationId({op: 'sum', column: agg.column})]!,
   );
   const count = sqlValueAsNumber(
-    row[aggregationId({op: 'count', column: agg.column})],
+    row[aggregationId({op: 'count', column: agg.column})]!,
   );
   if (sum === null || count === null) return null;
   return sum / count;

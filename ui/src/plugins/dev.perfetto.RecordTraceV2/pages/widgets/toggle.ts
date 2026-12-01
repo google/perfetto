@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import m from 'mithril';
-import {ProbeSetting} from '../../config/config_interfaces';
+import type {ProbeSetting} from '../../config/config_interfaces';
 import {Switch} from '../../../../widgets/switch';
 
 export interface ToggleAttrs {
@@ -45,9 +45,7 @@ export class Toggle implements ProbeSetting {
   }
 
   deserialize(state: unknown): void {
-    if (state === true || state === false) {
-      this._enabled = state;
-    }
+    this.setEnabled(typeof state === 'boolean' ? state : undefined);
   }
 
   render() {

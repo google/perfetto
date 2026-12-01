@@ -219,6 +219,14 @@ declare_args() {
   enable_perfetto_android_java_sdk =
       perfetto_build_with_android || (is_android && perfetto_build_standalone)
 
+  # Path to a host JDK include directory that contains jni.h. When set,
+  # the host-supported targets that build libperfetto_jni and its Java
+  # proto codegen use this and its platform-specific subdirectory as
+  # additional include paths. Empty (default) on Android / AOSP builds,
+  # where jni.h comes from the NDK / jni_headers; populated by
+  # tools/run_android_sdk_host_test from $JAVA_HOME.
+  jdk_include_path = ""
+
   enable_perfetto_benchmarks = perfetto_build_standalone && !is_win && !is_qnx
 
   enable_perfetto_fuzzers =
@@ -289,8 +297,6 @@ declare_args() {
   # This flag enables the use of inotify on AF_UNIX sockets to re-connect when
   # the server disconnects. Disabled in chromium as inotify is not allowed by
   # Chrome's seccomp sandbox (b/470556120).
-  # On Android platform (non-standalone) builds this flag is ignored. The flag
-  # "use_unix_socket_inotify" is used instead (see perfetto_flags.aconfig).
   enable_perfetto_sock_inotify =
       !is_wasm && (perfetto_build_standalone || is_perfetto_build_generator) &&
       !build_with_chromium
@@ -343,10 +349,12 @@ declare_args() {
       enable_perfetto_trace_processor &&
       (build_with_chromium || !perfetto_build_with_embedder)
 
-  # Enables the optional SQLite percentile module.
+  # Enables the external SQLite percentile loadable module. In standalone and
+  # Bazel builds (SQLite >= 3.51.0), percentile is built directly into the
+  # amalgamation via -DSQLITE_ENABLE_PERCENTILE; Android tree builds still link
+  # external/sqlite's separate sqlite_ext_percentile library.
   enable_perfetto_trace_processor_percentile =
-      enable_perfetto_trace_processor &&
-      (perfetto_build_standalone || perfetto_build_with_android)
+      enable_perfetto_trace_processor && perfetto_build_with_android
 
   # Enables the REPL interactive prompt in the trace processor.
   enable_perfetto_trace_processor_linenoise =
@@ -380,6 +388,22 @@ declare_args() {
   # trace_processor).
   enable_perfetto_zlib =
       enable_perfetto_trace_processor || enable_perfetto_platform_services
+
+  # Enables Zstd support. This is used to compress traces (by the tracing
+  # service) and to decompress traces (by trace_processor), as an alternative
+  # to Zlib/deflate.
+  #
+  # Only on builds that have zstd in buildtools/ (standalone, Android tree,
+  # generators). GN embedders have no common zstd target, see //gn:zstd.
+  # Chromium does have one (//third_party/zstd:{compress,decompress}) but is
+  # left out on purpose: Chrome only ever linked the zstd *decoder*, so turning
+  # this on made the tracing service the first thing to pull the *encoder* into
+  # size-optimized Android, adding ~235 KB to Trichrome. See the size increase
+  # on the Chromium roll: https://crrev.com/c/8065805
+  enable_perfetto_zstd =
+      (perfetto_build_standalone || perfetto_build_with_android ||
+       is_perfetto_build_generator) &&
+      (enable_perfetto_trace_processor || enable_perfetto_platform_services)
 
   # Enables PCRE2 support. Individual modules that should not pull libpcre2
   # in (e.g. libperfetto_client_experimental) can opt out by setting
@@ -422,6 +446,9 @@ declare_args() {
 }
 
 declare_args() {
+  # Enables the protovm_compiler tool.
+  enable_perfetto_protovm_compiler = enable_perfetto_tools
+
   # Enables the traceconv tool.
   enable_perfetto_traceconv =
       enable_perfetto_tools && enable_perfetto_trace_processor_sqlite
@@ -430,12 +457,6 @@ declare_args() {
   enable_perfetto_ui =
       perfetto_build_standalone && enable_perfetto_trace_processor_sqlite &&
       host_os != "win"
-
-  # Allows to build the perfetto.dev website.
-  # WARNING: if this flag is enabled, the build performs globbing at generation
-  # time. Incremental builds that add/remove files will not be supported without
-  # rerunning gn.
-  enable_perfetto_site = false
 
   # Check that the merged perfetto_trace.proto can be translated to a C++ lite
   # proto and compiled. This is disabled by default because it's expensive (it
@@ -452,15 +473,35 @@ declare_args() {
   # Note: that if this is enabled `perfetto_use_system_protobuf` should be also.
   perfetto_use_pkgconfig = false
 
+  # Used by NixOS system builds. Uses the system version of expat
+  # from pkg-config instead of the hermetic one.
+  perfetto_use_system_expat = false
+
+  # Used by NixOS system builds. Uses the system version of linenoise
+  # from pkg-config instead of the hermetic one.
+  perfetto_use_system_linenoise = false
+
   # Used by CrOS system builds. Uses the system version of protobuf
   # from /usr/include instead of the hermetic one.
   perfetto_use_system_protobuf = false
+
+  # Used by NixOS system builds. Uses the system version of re2
+  # from pkg-config instead of the hermetic one.
+  perfetto_use_system_re2 = false
 
   # Used by CrOS system builds. Uses the system version of sqlite
   # from /usr/include instead of the hermetic one.
   perfetto_use_system_sqlite = false
 
   perfetto_use_system_zlib = false
+
+  # Used by NixOS system builds. Uses the system version of zstd
+  # from pkg-config instead of the hermetic one.
+  perfetto_use_system_zstd = false
+
+  # Set by the amalgamated SDK build. Defaults the optional zlib/re2 features
+  # to off; the consumer opts in via perfetto_sdk_config.h (see build_config.h).
+  perfetto_amalgamated_sdk = false
 }
 
 if (is_win) {

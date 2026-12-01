@@ -13,14 +13,14 @@
 // limitations under the License.
 
 import m from 'mithril';
-import {errResult, Result, okResult} from '../../base/result';
-import {Engine} from '../../trace_processor/engine';
+import {errResult, type Result, okResult} from '../../base/result';
+import type {Engine} from '../../trace_processor/engine';
 import {STR} from '../../trace_processor/query_result';
 import {Select} from '../../widgets/select';
 import {Spinner} from '../../widgets/spinner';
-import {assertExists, assertUnreachable} from '../../base/assert';
-import {Trace} from '../../public/trace';
-import {SegmentedButtons} from '../../widgets/segmented_buttons';
+import {ensureExists, assertUnreachable} from '../../base/assert';
+import type {Trace} from '../../public/trace';
+import {RadioGroup} from '../../widgets/radio_group';
 import {Editor} from '../../widgets/editor';
 import {Button, ButtonVariant} from '../../widgets/button';
 import {Intent} from '../../widgets/common';
@@ -29,8 +29,8 @@ import {Callout} from '../../widgets/callout';
 import {TextInput} from '../../widgets/text_input';
 import {Tabs} from '../../widgets/tabs';
 import {DataGrid} from '../../components/widgets/datagrid/datagrid';
-import {SchemaRegistry} from '../../components/widgets/datagrid/datagrid_schema';
-import {Row} from '../../trace_processor/query_result';
+import type {ColumnSchema} from '../../components/widgets/datagrid/datagrid_schema';
+import type {Row} from '../../trace_processor/query_result';
 import protos from '../../protos';
 
 type Format = 'json' | 'prototext' | 'proto';
@@ -39,7 +39,7 @@ const FORMATS: Format[] = ['json', 'prototext', 'proto'];
 // Parsed metric bundle for table display
 interface MetricBundle {
   metricId: string;
-  schema: SchemaRegistry;
+  schema: ColumnSchema;
   rows: Row[];
 }
 
@@ -255,20 +255,13 @@ function parseTraceSummary(data: Uint8Array): MetricBundle[] {
     }
 
     // Build schema for this metric
-    const schemaColumns: Record<
-      string,
-      {title: string; columnType: 'text' | 'quantitative'}
-    > = {};
+    const schema: ColumnSchema = {};
     for (const dimName of dimensionNames) {
-      schemaColumns[dimName] = {title: dimName, columnType: 'text'};
+      schema[dimName] = {title: dimName, columnType: 'text'};
     }
     for (const valueName of valueNames) {
-      schemaColumns[valueName] = {title: valueName, columnType: 'quantitative'};
+      schema[valueName] = {title: valueName, columnType: 'quantitative'};
     }
-
-    const schema: SchemaRegistry = {
-      [metricId]: schemaColumns,
-    };
 
     // Convert rows to DataGrid format
     const rows: Row[] = [];
@@ -277,14 +270,14 @@ function parseTraceSummary(data: Uint8Array): MetricBundle[] {
 
       // Add dimensions
       for (let i = 0; i < dimensionNames.length; i++) {
-        const dimName = dimensionNames[i];
+        const dimName = dimensionNames[i]!;
         const dimValue = row.dimension?.[i];
         rowData[dimName] = dimValue ? getDimensionValue(dimValue) : null;
       }
 
       // Add all values (templates can have multiple value columns)
       for (let i = 0; i < valueNames.length; i++) {
-        const valueName = valueNames[i];
+        const valueName = valueNames[i]!;
         const val = row.values?.[i];
         rowData[valueName] = val ? getMetricValue(val) : null;
       }
@@ -480,13 +473,19 @@ function renderV2Result(
     '.pf-metricsv2-result',
     m(
       '.pf-metricsv2-result__header',
-      m(SegmentedButtons, {
-        options: [{label: 'Table'}, {label: 'JSON'}],
-        selectedOption: viewMode === 'table' ? 0 : 1,
-        onOptionSelected: (num) => {
-          onViewModeChange(num === 0 ? 'table' : 'json');
+      m(
+        RadioGroup,
+        {
+          selectedValue: viewMode,
+          onValueChange: (value) => {
+            onViewModeChange(value === 'table' ? 'table' : 'json');
+          },
         },
-      }),
+        [
+          m(RadioGroup.Button, {value: 'table'}, 'Table'),
+          m(RadioGroup.Button, {value: 'json'}, 'JSON'),
+        ],
+      ),
     ),
     viewMode === 'json'
       ? m(CodeSnippet, {language: 'json', text})
@@ -500,7 +499,6 @@ function renderV2Result(
               m(DataGrid, {
                 data: bundle.rows,
                 schema: bundle.schema,
-                rootSchema: bundle.metricId,
               }),
             ),
           })),
@@ -669,35 +667,50 @@ export class MetricsPage implements m.ClassComponent<MetricsPageAttrs> {
   }
 
   view({attrs}: m.Vnode<MetricsPageAttrs>) {
-    const v1Controller = assertExists(this.v1Controller);
+    const v1Controller = ensureExists(this.v1Controller);
     return m(
       '.pf-metrics-page',
       m(
         '',
-        m(SegmentedButtons, {
-          options: [{label: 'Metric v1'}, {label: 'Metric v2'}],
-          selectedOption: this.mode === 'V1' ? 0 : 1,
-          onOptionSelected: (num) => {
-            if (num === 0) {
-              this.mode = 'V1';
-            } else {
-              this.mode = 'V2';
-            }
+        m(
+          RadioGroup,
+          {
+            selectedValue: this.mode === 'V1' ? 'v1' : 'v2',
+            onValueChange: (value) => {
+              this.mode = value === 'v1' ? 'V1' : 'V2';
+            },
           },
-        }),
+          [
+            m(RadioGroup.Button, {value: 'v1'}, 'Metric v1'),
+            m(RadioGroup.Button, {value: 'v2'}, 'Metric v2'),
+          ],
+        ),
       ),
       this.mode === 'V2' &&
         m(
           '',
-          m(SegmentedButtons, {
-            options: [{label: 'Metric Spec'}, {label: 'Full Summary'}],
-            selectedOption: this.v2Mode === 'metric-spec' ? 0 : 1,
-            onOptionSelected: (num) => {
-              this.v2Mode = num === 0 ? 'metric-spec' : 'full-trace-summary';
-              this.showV2MetricExample = false;
-              this.v2Result = undefined;
+          m(
+            RadioGroup,
+            {
+              selectedValue: this.v2Mode,
+              onValueChange: (value) => {
+                this.v2Mode =
+                  value === 'metric-spec'
+                    ? 'metric-spec'
+                    : 'full-trace-summary';
+                this.showV2MetricExample = false;
+                this.v2Result = undefined;
+              },
             },
-          }),
+            [
+              m(RadioGroup.Button, {value: 'metric-spec'}, 'Metric Spec'),
+              m(
+                RadioGroup.Button,
+                {value: 'full-trace-summary'},
+                'Full Summary',
+              ),
+            ],
+          ),
         ),
       this.mode === 'V1' &&
         m(MetricV1Fetcher, {

@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {DetailsPanel} from '../public/details_panel';
-import {TabDescriptor, TabManager} from '../public/tab';
+import type {DetailsPanel} from '../public/details_panel';
+import type {TabDescriptor, TabManager} from '../public/tab';
 import {DrawerPanelVisibility, toggleVisibility} from '../widgets/drawer_panel';
 
 export interface ResolvedTab {
@@ -107,10 +107,10 @@ export class TabManagerImpl implements TabManager, Disposable {
           this._currentTab = 'current_selection';
         } else if (currentTabIdx < this._openTabs.length - 1) {
           // Pick the tab to the right
-          this._currentTab = this._openTabs[currentTabIdx];
+          this._currentTab = this._openTabs[currentTabIdx]!;
         } else {
           // Pick the last tab
-          const lastTab = this._openTabs[this._openTabs.length - 1];
+          const lastTab = this._openTabs[this._openTabs.length - 1]!;
           this._currentTab = lastTab;
         }
       }

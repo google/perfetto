@@ -15,17 +15,43 @@
 import m from 'mithril';
 import type {EChartsCoreOption} from 'echarts/core';
 import {extractBrushRange, formatNumber} from './chart_utils';
+import type {HistogramBucket, HistogramData} from './histogram_loader';
+import {EChartView, type EChartEventHandler} from './echart_view';
 import {
-  HistogramBucket,
-  HistogramData,
-  HistogramConfig,
-  computeHistogram,
-} from './histogram_loader';
-import {EChartView, EChartEventHandler} from './echart_view';
-import {buildChartOption, SELECTION_COLOR} from './chart_option_builder';
+  buildChartOption,
+  renderTooltip,
+  SELECTION_COLOR,
+} from './chart_option_builder';
+import type {ChartThemeColors} from './chart_theme';
 
-// Re-export data types for convenience
-export {HistogramBucket, HistogramData, HistogramConfig, computeHistogram};
+const PALETTE_INDEX_KEY = '__pfPaletteIdx';
+
+function resolveBucketColors(
+  option: EChartsCoreOption,
+  colors: ChartThemeColors,
+): EChartsCoreOption {
+  const palette = colors.chartColors;
+  if (palette.length === 0) return option;
+  const series = (option as {series?: ReadonlyArray<Record<string, unknown>>})
+    .series;
+  if (series === undefined) return option;
+  for (const s of series) {
+    const data = s.data as
+      ReadonlyArray<{itemStyle?: Record<string, unknown>}> | undefined;
+    if (data === undefined) continue;
+    for (const item of data) {
+      const style = item.itemStyle;
+      if (style === undefined) continue;
+      const idx = style[PALETTE_INDEX_KEY];
+      if (typeof idx === 'number') {
+        style.color =
+          palette[((idx % palette.length) + palette.length) % palette.length];
+        delete style[PALETTE_INDEX_KEY];
+      }
+    }
+  }
+  return option;
+}
 
 export interface HistogramAttrs {
   /**
@@ -89,6 +115,19 @@ export interface HistogramAttrs {
   readonly barColor?: string;
 
   /**
+   * Per-bucket color override. Called once per bucket; return an index into
+   * the theme's chart color palette (`chartColors`) to colour that bar, or
+   * undefined to fall back to `barColor`. The index is taken modulo the
+   * palette length, so callers don't need to know how many colors exist.
+   * The NULL bar (when present) is passed `bucket = undefined`. Selection
+   * highlighting still takes precedence over the returned color.
+   */
+  readonly bucketColor?: (
+    bucket: HistogramBucket | undefined,
+    index: number,
+  ) => number | undefined;
+
+  /**
    * Bar hover color. Defaults to theme accent color.
    */
   readonly barHoverColor?: string;
@@ -124,6 +163,7 @@ export class Histogram implements m.ClassComponent<HistogramAttrs> {
       empty: data !== undefined && !hasData,
       eventHandlers: buildEventHandlers(attrs, data),
       activeBrushType: onBrush !== undefined ? 'lineX' : undefined,
+      resolveOption: resolveBucketColors,
     });
   }
 }
@@ -156,7 +196,6 @@ function buildOption(
   }
 
   const option = buildChartOption({
-    grid: {bottom: xAxisLabel ? 40 : 25},
     xAxis: {
       type: 'category',
       data: categories,
@@ -187,20 +226,27 @@ function buildOption(
             totalWithNull > 0
               ? ((nullCount / totalWithNull) * 100).toFixed(1)
               : '0';
-          return [`NULL`, `Count: ${fmtY(nullCount)}`, `${pct}%`].join('<br>');
+          return renderTooltip([
+            m('div', 'NULL'),
+            m('div', `Count: ${fmtY(nullCount)}`),
+            m('div', `${pct}%`),
+          ]);
         }
 
         // Regular bucket
-        const bucket = data.buckets[idx];
+        const bucket = data.buckets[idx]!;
         const pct =
           totalWithNull > 0
             ? ((bucket.count / totalWithNull) * 100).toFixed(1)
             : '0';
-        return [
-          `Range: ${formatXValue(bucket.start)} - ${formatXValue(bucket.end)}`,
-          `Count: ${fmtY(bucket.count)}`,
-          `${pct}%`,
-        ].join('<br>');
+        return renderTooltip([
+          m(
+            'div',
+            `Range: ${formatXValue(bucket.start)} - ${formatXValue(bucket.end)}`,
+          ),
+          m('div', `Count: ${fmtY(bucket.count)}`),
+          m('div', `${pct}%`),
+        ]);
       },
     },
     brush: attrs.onBrush ? {xAxisIndex: 0, brushType: 'lineX'} : undefined,
@@ -208,13 +254,23 @@ function buildOption(
 
   // Build per-bar styles, highlighting buckets that overlap the selection.
   const sel = attrs.selection;
+  const {bucketColor} = attrs;
   const styledData = seriesData.map((count, idx) => {
     const item: Record<string, unknown> = {value: count};
-    if (sel !== undefined && idx < data.buckets.length) {
-      const bucket = data.buckets[idx];
-      const overlaps = bucket.end > sel.start && bucket.start < sel.end;
-      if (overlaps) {
-        item.itemStyle = {color: SELECTION_COLOR};
+    const bucket = idx < data.buckets.length ? data.buckets[idx] : undefined;
+    const selected =
+      sel !== undefined &&
+      bucket !== undefined &&
+      bucket.end > sel.start &&
+      bucket.start < sel.end;
+    if (selected) {
+      item.itemStyle = {color: SELECTION_COLOR};
+    } else {
+      const paletteIdx = bucketColor?.(bucket, idx);
+      if (paletteIdx !== undefined) {
+        // Stashed here as a sentinel; resolveBucketColors swaps it for the
+        // real color once the theme palette is known at render time.
+        item.itemStyle = {[PALETTE_INDEX_KEY]: paletteIdx};
       }
     }
     return item;
@@ -260,8 +316,8 @@ function buildEventHandlers(
           const maxIdx = Math.min(buckets.length - 1, endIdx);
           if (minIdx <= maxIdx && minIdx < buckets.length) {
             onBrush({
-              start: buckets[minIdx].start,
-              end: buckets[maxIdx].end,
+              start: buckets[minIdx]!.start,
+              end: buckets[maxIdx]!.end,
             });
           }
         }

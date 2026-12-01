@@ -36,6 +36,7 @@
 #include "src/trace_processor/importers/common/parser_types.h"
 #include "src/trace_processor/importers/common/process_tracker.h"
 #include "src/trace_processor/importers/common/slice_tracker.h"
+#include "src/trace_processor/importers/common/stats_tracker.h"
 #include "src/trace_processor/importers/common/track_tracker.h"
 #include "src/trace_processor/importers/common/tracks.h"
 #include "src/trace_processor/importers/common/tracks_common.h"
@@ -43,6 +44,9 @@
 #include "src/trace_processor/storage/metadata.h"
 #include "src/trace_processor/storage/stats.h"
 #include "src/trace_processor/storage/trace_storage.h"
+#include "src/trace_processor/tables/android_tables_py.h"
+#include "src/trace_processor/tables/counter_tables_py.h"
+#include "src/trace_processor/tables/log_tables_py.h"
 #include "src/trace_processor/types/trace_processor_context.h"
 #include "src/trace_processor/types/variadic.h"
 
@@ -53,76 +57,77 @@
 #include "protos/perfetto/trace/android/android_game_intervention_list.pbzero.h"
 #include "protos/perfetto/trace/android/android_log.pbzero.h"
 #include "protos/perfetto/trace/android/android_system_property.pbzero.h"
-#include "protos/perfetto/trace/android/bluetooth_trace.pbzero.h"
 #include "protos/perfetto/trace/android/initial_display_state.pbzero.h"
 #include "protos/perfetto/trace/power/android_energy_estimation_breakdown.pbzero.h"
 #include "protos/perfetto/trace/power/android_entity_state_residency.pbzero.h"
 #include "protos/perfetto/trace/power/battery_counters.pbzero.h"
 #include "protos/perfetto/trace/power/power_rails.pbzero.h"
 #include "protos/perfetto/trace/trace_packet.pbzero.h"
+#include "protos/third_party/android/packages/modules/bluetooth/tracing/bluetooth_trace.pbzero.h"
 
 namespace perfetto::trace_processor {
 namespace {
 
 const char* MapToFriendlyPowerRailName(base::StringView raw) {
-  if (raw.EndsWith("M_VDD_CPUCL0")) {
+  if (base::EndsWith(raw, "M_VDD_CPUCL0")) {
     return "cpu.little";
-  } else if (raw.EndsWith("M_VDD_CPUCL0_M")) {
+  } else if (base::EndsWith(raw, "M_VDD_CPUCL0_M")) {
     return "cpu.little.mem";
-  } else if (raw.EndsWith("M_VDD_CPUCL1")) {
+  } else if (base::EndsWith(raw, "M_VDD_CPUCL1")) {
     return "cpu.mid";
-  } else if (raw.EndsWith("M_VDD_CPUCL1_M")) {
+  } else if (base::EndsWith(raw, "M_VDD_CPUCL1_M")) {
     return "cpu.mid.mem";
-  } else if (raw.EndsWith("M_VDD_CPUCL2")) {
+  } else if (base::EndsWith(raw, "M_VDD_CPUCL2")) {
     return "cpu.big";
-  } else if (raw.EndsWith("M_VDD_INT")) {
+  } else if (base::EndsWith(raw, "M_VDD_INT")) {
     return "system.fabric";
-  } else if (raw.EndsWith("M_VDD_TPU")) {
+  } else if (base::EndsWith(raw, "M_VDD_TPU")) {
     return "tpu";
-  } else if (raw.EndsWith("VSYS_PWR_DISP") ||
-             raw.EndsWith("VSYS_PWR_DISPLAY")) {
+  } else if (base::EndsWith(raw, "VSYS_PWR_DISP") ||
+             base::EndsWith(raw, "VSYS_PWR_DISPLAY")) {
     return "display";
-  } else if (raw.EndsWith("M_DISP")) {
+  } else if (base::EndsWith(raw, "M_DISP")) {
     return "ldo.main.a.display";
-  } else if (raw.EndsWith("VSYS_PWR_MODEM")) {
+  } else if (base::EndsWith(raw, "VSYS_PWR_MODEM")) {
     return "modem";
-  } else if (raw.EndsWith("M_VDD_MIF")) {
+  } else if (base::EndsWith(raw, "M_VDD_MIF")) {
     return "memory.interface";
-  } else if (raw.EndsWith("VSYS_PWR_WLAN_BT")) {
+  } else if (base::EndsWith(raw, "VSYS_PWR_WLAN_BT")) {
     return "wifi.bt";
-  } else if (raw.EndsWith("VSYS_PWR_MMWAVE")) {
+  } else if (base::EndsWith(raw, "VSYS_PWR_MMWAVE")) {
     return "mmwave";
-  } else if (raw.EndsWith("S_VDD_AOC_RET")) {
+  } else if (base::EndsWith(raw, "S_VDD_AOC_RET")) {
     return "aoc.memory";
-  } else if (raw.EndsWith("S_VDD_AOC")) {
+  } else if (base::EndsWith(raw, "S_VDD_AOC")) {
     return "aoc.logic";
-  } else if (raw.EndsWith("S_VDDQ_MEM")) {
+  } else if (base::EndsWith(raw, "S_VDDQ_MEM")) {
     return "ddr.a";
-  } else if (raw.EndsWith("S_VDD2L") || raw.EndsWith("S_VDD2L_MEM")) {
+  } else if (base::EndsWith(raw, "S_VDD2L") ||
+             base::EndsWith(raw, "S_VDD2L_MEM")) {
     return "ddr.b";
-  } else if (raw.EndsWith("S_VDD2H_MEM")) {
+  } else if (base::EndsWith(raw, "S_VDD2H_MEM")) {
     return "ddr.c";
-  } else if (raw.EndsWith("S_VDD_G3D")) {
+  } else if (base::EndsWith(raw, "S_VDD_G3D")) {
     return "gpu";
-  } else if (raw.EndsWith("S_VDD_G3D_L2")) {
+  } else if (base::EndsWith(raw, "S_VDD_G3D_L2")) {
     return "gpu.l2";
-  } else if (raw.EndsWith("S_GNSS_CORE")) {
+  } else if (base::EndsWith(raw, "S_GNSS_CORE")) {
     return "gps";
-  } else if (raw.EndsWith("VSYS_PWR_RFFE")) {
+  } else if (base::EndsWith(raw, "VSYS_PWR_RFFE")) {
     return "radio.frontend";
-  } else if (raw.EndsWith("VSYS_PWR_CAMERA")) {
+  } else if (base::EndsWith(raw, "VSYS_PWR_CAMERA")) {
     return "camera";
-  } else if (raw.EndsWith("S_VDD_CAM")) {
+  } else if (base::EndsWith(raw, "S_VDD_CAM")) {
     return "multimedia";
-  } else if (raw.EndsWith("S_UDFPS")) {
+  } else if (base::EndsWith(raw, "S_UDFPS")) {
     return "udfps";
-  } else if (raw.EndsWith("S_PLL_MIPI_UFS")) {
+  } else if (base::EndsWith(raw, "S_PLL_MIPI_UFS")) {
     return "ufs";
-  } else if (raw.EndsWith("M_LLDO1")) {
+  } else if (base::EndsWith(raw, "M_LLDO1")) {
     return "ldo.main.a";
-  } else if (raw.EndsWith("M_LLDO2")) {
+  } else if (base::EndsWith(raw, "M_LLDO2")) {
     return "ldo.main.b";
-  } else if (raw.EndsWith("S_LLDO1")) {
+  } else if (base::EndsWith(raw, "S_LLDO1")) {
     return "ldo.sub";
   }
   return nullptr;
@@ -134,9 +139,6 @@ AndroidProbesParser::AndroidProbesParser(TraceProcessorContext* context,
                                          AndroidProbesTracker* tracker)
     : context_(context),
       tracker_(tracker),
-      power_rails_args_tracker_(std::make_unique<ArgsTracker>(context)),
-      battery_status_id_(context->storage->InternString("BatteryStatus")),
-      plug_type_id_(context->storage->InternString("PlugType")),
       energy_consumer_id_(
           context_->storage->InternString("energy_consumer_id")),
       consumer_type_id_(context_->storage->InternString("consumer_type")),
@@ -164,7 +166,8 @@ AndroidProbesParser::AndroidProbesParser(TraceProcessorContext* context,
       aflags_device_config_id_(context->storage->InternString("device_config")),
       aflags_boolean_id_(context->storage->InternString("boolean")),
       aflags_integer_id_(context->storage->InternString("integer")),
-      aflags_unspecified_id_(context->storage->InternString("unspecified")) {}
+      aflags_unspecified_id_(context->storage->InternString("unspecified")),
+      android_logcat_(context->storage->InternString("android_logcat")) {}
 
 void AndroidProbesParser::ParseRailDescriptor(
     const protos::pbzero::PowerRails_Decoder& evt) {
@@ -184,7 +187,7 @@ void AndroidProbesParser::ParseRailDescriptor(
         tracks::DynamicNameBlueprint());
     const char* friendly_name = MapToFriendlyPowerRailName(desc.rail_name());
     TrackId track;
-    auto args_fn = [this, &desc](ArgsTracker::BoundInserter& inserter) {
+    auto args_fn = [this, &desc](ArgsInserter& inserter) {
       StringId raw_name = context_->storage->InternString(desc.rail_name());
       inserter.AddArg(power_rail_raw_name_id_, Variadic::String(raw_name));
 
@@ -302,13 +305,12 @@ void AndroidProbesParser::ParsePowerRails(int64_t ts,
     auto maybe_counter_id = context_->event_tracker->PushCounter(
         ts, static_cast<double>(desc.energy()), *opt_track);
     if (maybe_counter_id) {
-      power_rails_args_tracker_->AddArgsTo(*maybe_counter_id)
+      context_->args_tracker->AddArgsTo(*maybe_counter_id)
           .AddArg(rail_packet_timestamp_id_,
                   Variadic::UnsignedInteger(trace_packet_ts));
-      power_rails_args_tracker_->Flush();
     }
   } else {
-    context_->storage->IncrementStats(stats::power_rail_unknown_index);
+    context_->stats_tracker->IncrementStats(stats::power_rail_unknown_index);
   }
 
   // DCHECK that we only got one message.
@@ -318,14 +320,16 @@ void AndroidProbesParser::ParsePowerRails(int64_t ts,
 void AndroidProbesParser::ParseEnergyBreakdown(int64_t ts, ConstBytes blob) {
   protos::pbzero::AndroidEnergyEstimationBreakdown::Decoder event(blob);
   if (!event.has_energy_consumer_id() || !event.has_energy_uws()) {
-    context_->storage->IncrementStats(stats::energy_breakdown_missing_values);
+    context_->stats_tracker->IncrementStats(
+        stats::energy_breakdown_missing_values);
     return;
   }
 
   auto consumer_id = event.energy_consumer_id();
   auto descriptor = tracker_->GetEnergyBreakdownDescriptor(consumer_id);
   if (!descriptor) {
-    context_->storage->IncrementStats(stats::energy_breakdown_missing_values);
+    context_->stats_tracker->IncrementStats(
+        stats::energy_breakdown_missing_values);
     return;
   }
 
@@ -338,8 +342,7 @@ void AndroidProbesParser::ParseEnergyBreakdown(int64_t ts, ConstBytes blob) {
       tracks::DynamicNameBlueprint());
   TrackId energy_track = context_->track_tracker->InternTrack(
       kGlobalBlueprint, tracks::Dimensions(consumer_id),
-      tracks::DynamicName(descriptor->name),
-      [&](ArgsTracker::BoundInserter& inserter) {
+      tracks::DynamicName(descriptor->name), [&](ArgsInserter& inserter) {
         inserter.AddArg(consumer_type_id_, Variadic::String(descriptor->type));
         inserter.AddArg(ordinal_id_, Variadic::Integer(descriptor->ordinal));
       });
@@ -351,7 +354,7 @@ void AndroidProbesParser::ParseEnergyBreakdown(int64_t ts, ConstBytes blob) {
         breakdown(*it);
 
     if (!breakdown.has_uid() || !breakdown.has_energy_uws()) {
-      context_->storage->IncrementStats(
+      context_->stats_tracker->IncrementStats(
           stats::energy_uid_breakdown_missing_values);
       continue;
     }
@@ -375,7 +378,8 @@ void AndroidProbesParser::ParseEntityStateResidency(int64_t ts,
                                                     ConstBytes blob) {
   protos::pbzero::EntityStateResidency::Decoder event(blob);
   if (!event.has_residency()) {
-    context_->storage->IncrementStats(stats::entity_state_residency_invalid);
+    context_->stats_tracker->IncrementStats(
+        stats::entity_state_residency_invalid);
     return;
   }
   static constexpr auto kBlueprint = tracks::CounterBlueprint(
@@ -390,7 +394,7 @@ void AndroidProbesParser::ParseEntityStateResidency(int64_t ts,
     auto entity_state = tracker_->GetEntityStateDescriptor(
         residency.entity_index(), residency.state_index());
     if (!entity_state) {
-      context_->storage->IncrementStats(
+      context_->stats_tracker->IncrementStats(
           stats::entity_state_residency_lookup_failed);
       return;
     }
@@ -469,29 +473,34 @@ void AndroidProbesParser::ParseAndroidLogEvent(int64_t ts,
       msg_id = context_->storage->InternString(base::StringView(new_msg));
     }
   }
-  UniquePid utid = tid ? context_->process_tracker->UpdateThread(tid, pid) : 0;
-
   // Log events are NOT required to be sorted by trace_time. The virtual table
   // will take care of sorting on-demand.
-  context_->storage->mutable_android_log_table()->Insert(
-      {ts, utid, prio, tag_id, msg_id});
+  tables::LogTable::Row row;
+  row.ts = ts;
+  row.utid =
+      std::make_optional(context_->process_tracker->UpdateThread(tid, pid));
+  row.prio = static_cast<uint32_t>(prio);
+  row.log_source = android_logcat_;
+  row.tag = evt.has_tag() ? std::make_optional(tag_id) : std::nullopt;
+  row.msg = msg_id;
+  context_->storage->mutable_log_table()->Insert(row);
 }
 
 void AndroidProbesParser::ParseAndroidLogStats(protozero::ConstBytes blob) {
   protos::pbzero::AndroidLogPacket::Stats::Decoder evt(blob);
   if (evt.has_num_failed()) {
-    context_->storage->SetStats(stats::android_log_num_failed,
-                                static_cast<int64_t>(evt.num_failed()));
+    context_->stats_tracker->SetStats(stats::android_log_num_failed,
+                                      static_cast<int64_t>(evt.num_failed()));
   }
 
   if (evt.has_num_skipped()) {
-    context_->storage->SetStats(stats::android_log_num_skipped,
-                                static_cast<int64_t>(evt.num_skipped()));
+    context_->stats_tracker->SetStats(stats::android_log_num_skipped,
+                                      static_cast<int64_t>(evt.num_skipped()));
   }
 
   if (evt.has_num_total()) {
-    context_->storage->SetStats(stats::android_log_num_total,
-                                static_cast<int64_t>(evt.num_total()));
+    context_->stats_tracker->SetStats(stats::android_log_num_total,
+                                      static_cast<int64_t>(evt.num_total()));
   }
 }
 
@@ -511,10 +520,10 @@ void AndroidProbesParser::ParseAndroidGameIntervention(
   constexpr static int kGameModePerformance = 2;
   constexpr static int kGameModeBattery = 3;
 
-  context_->storage->SetStats(stats::game_intervention_has_read_errors,
-                              intervention_list.read_error());
-  context_->storage->SetStats(stats::game_intervention_has_parse_errors,
-                              intervention_list.parse_error());
+  context_->stats_tracker->SetStats(stats::game_intervention_has_read_errors,
+                                    intervention_list.read_error());
+  context_->stats_tracker->SetStats(stats::game_intervention_has_parse_errors,
+                                    intervention_list.parse_error());
 
   for (auto pkg_it = intervention_list.game_packages(); pkg_it; ++pkg_it) {
     protos::pbzero::AndroidGameInterventionList_GamePackageInfo::Decoder
@@ -593,6 +602,15 @@ void AndroidProbesParser::ParseAndroidSystemProperty(int64_t ts,
       continue;
     }
 
+    if (name == "debug.tracing.wallpaper.package_name" ||
+        name == "debug.tracing.wallpaper.class_name") {
+      StringId name_id = context_->storage->InternString(name);
+      StringId value_id = context_->storage->InternString(kv.value());
+      context_->metadata_tracker->SetDynamicMetadata(
+          name_id, Variadic::String(value_id));
+      continue;
+    }
+
     std::optional<int32_t> state =
         base::StringToInt32(kv.value().ToStdString());
     if (!state) {
@@ -626,7 +644,7 @@ void AndroidProbesParser::ParseAndroidSystemProperty(int64_t ts,
             tracks::StringDimensionBlueprint("sysprop_name")),
         tracks::DynamicNameBlueprint());
 
-    if (name.StartsWith("debug.tracing.battery_stats.")) {
+    if (base::StartsWith(name, "debug.tracing.battery_stats.")) {
       // Track name and definition should be kept in sync with
       // systrace_parser.cc
       TrackId track = context_->track_tracker->InternTrack(
@@ -646,22 +664,22 @@ void AndroidProbesParser::ParseAndroidSystemProperty(int64_t ts,
       continue;
     }
 
-    std::optional<StringId> mapped_name_id;
     if (name == "debug.tracing.battery_status") {
-      mapped_name_id = battery_status_id_;
+      context_->event_tracker->PushCounter(
+          ts, *state,
+          context_->track_tracker->InternTrack(
+              tracks::kAndroidBatteryStatusBlueprint));
     } else if (name == "debug.tracing.plug_type") {
-      mapped_name_id = plug_type_id_;
-    }
-    if (mapped_name_id) {
-      TrackId track = context_->track_tracker->InternTrack(
-          kBlueprint, tracks::Dimensions(name), *mapped_name_id);
-      context_->event_tracker->PushCounter(ts, *state, track);
+      context_->event_tracker->PushCounter(
+          ts, *state,
+          context_->track_tracker->InternTrack(
+              tracks::kAndroidPlugTypeBlueprint));
     }
   }
 }
 
 void AndroidProbesParser::ParseBtTraceEvent(int64_t ts, ConstBytes blob) {
-  protos::pbzero::BluetoothTraceEvent::Decoder evt(blob);
+  bluetooth::tracing::pbzero::BluetoothTraceEvent::Decoder evt(blob);
 
   static constexpr auto kBluetoothTraceEventBlueprint = tracks::SliceBlueprint(
       "bluetooth_trace_event", tracks::DimensionBlueprints(),
@@ -672,39 +690,38 @@ void AndroidProbesParser::ParseBtTraceEvent(int64_t ts, ConstBytes blob) {
 
   context_->slice_tracker->Scoped(
       ts, track_id, kNullStringId, bt_trace_event_id_, evt.duration(),
-      [&evt, this](ArgsTracker::BoundInserter* inserter) {
+      [&evt, this](ArgsInserter& inserter) {
         if (evt.has_packet_type()) {
           StringId packet_type_str = context_->storage->InternString(
-              protos::pbzero::BluetoothTracePacketType_Name(
+              bluetooth::tracing::pbzero::BluetoothTracePacketType_Name(
                   static_cast<
-                      ::perfetto::protos::pbzero::BluetoothTracePacketType>(
+                      ::bluetooth::tracing::pbzero::BluetoothTracePacketType>(
                       evt.packet_type())));
-          inserter->AddArg(bt_packet_type_id_,
-                           Variadic::String(packet_type_str));
+          inserter.AddArg(bt_packet_type_id_,
+                          Variadic::String(packet_type_str));
         }
         if (evt.has_count()) {
-          inserter->AddArg(bt_count_id_,
-                           Variadic::UnsignedInteger(evt.count()));
+          inserter.AddArg(bt_count_id_, Variadic::UnsignedInteger(evt.count()));
         }
         if (evt.has_length()) {
-          inserter->AddArg(bt_length_id_,
-                           Variadic::UnsignedInteger(evt.length()));
+          inserter.AddArg(bt_length_id_,
+                          Variadic::UnsignedInteger(evt.length()));
         }
         if (evt.has_op_code()) {
-          inserter->AddArg(bt_op_code_id_,
-                           Variadic::UnsignedInteger(evt.op_code()));
+          inserter.AddArg(bt_op_code_id_,
+                          Variadic::UnsignedInteger(evt.op_code()));
         }
         if (evt.has_event_code()) {
-          inserter->AddArg(bt_event_code_id_,
-                           Variadic::UnsignedInteger(evt.event_code()));
+          inserter.AddArg(bt_event_code_id_,
+                          Variadic::UnsignedInteger(evt.event_code()));
         }
         if (evt.has_subevent_code()) {
-          inserter->AddArg(bt_subevent_code_id_,
-                           Variadic::UnsignedInteger(evt.subevent_code()));
+          inserter.AddArg(bt_subevent_code_id_,
+                          Variadic::UnsignedInteger(evt.subevent_code()));
         }
         if (evt.has_connection_handle()) {
-          inserter->AddArg(bt_handle_id_,
-                           Variadic::UnsignedInteger(evt.connection_handle()));
+          inserter.AddArg(bt_handle_id_,
+                          Variadic::UnsignedInteger(evt.connection_handle()));
         }
       });
 }
@@ -762,14 +779,20 @@ StringId AndroidProbesParser::ToFlagTypeId(int32_t type) {
 }
 
 void AndroidProbesParser::ParseAndroidAflags(int64_t ts, ConstBytes blob) {
+  auto sanitize_and_intern = [&](base::StringView sv) {
+    if (!base::CheckAsciiAndRemoveInvalidUTF8(sv, temp_string_utf8_)) {
+      sv = base::StringView(temp_string_utf8_);
+    }
+    return context_->storage->InternString(sv);
+  };
+
   protos::pbzero::AndroidAflags::Decoder decoder(blob.data, blob.size);
   if (decoder.has_error()) {
-    context_->import_logs_tracker->RecordCollectionError(
-        stats::android_aflags_errors, ts,
-        [&](ArgsTracker::BoundInserter& inserter) {
-          inserter.AddArg(context_->storage->InternString("error"),
-                          Variadic::String(context_->storage->InternString(
-                              decoder.error())));
+    context_->import_logs_tracker->RecordCollectionLog(
+        stats::android_aflags_errors, ts, [&](ArgsInserter& inserter) {
+          inserter.AddArg(
+              context_->storage->InternString("error"),
+              Variadic::String(sanitize_and_intern(decoder.error())));
         });
     return;
   }
@@ -779,13 +802,13 @@ void AndroidProbesParser::ParseAndroidAflags(int64_t ts, ConstBytes blob) {
 
     tables::AndroidAflagsTable::Row row;
     row.ts = ts;
-    row.package = context_->storage->InternString(flag.pkg());
-    row.name = context_->storage->InternString(flag.name());
-    row.flag_namespace = context_->storage->InternString(flag.flag_namespace());
-    row.container = context_->storage->InternString(flag.container());
-    row.value = context_->storage->InternString(flag.value());
+    row.package = sanitize_and_intern(flag.pkg());
+    row.name = sanitize_and_intern(flag.name());
+    row.flag_namespace = sanitize_and_intern(flag.flag_namespace());
+    row.container = sanitize_and_intern(flag.container());
+    row.value = sanitize_and_intern(flag.value());
     if (flag.has_staged_value()) {
-      row.staged_value = context_->storage->InternString(flag.staged_value());
+      row.staged_value = sanitize_and_intern(flag.staged_value());
     }
     row.permission = ToPermissionId(flag.permission());
     row.value_picked_from = ToValuePickedFromId(flag.value_picked_from());

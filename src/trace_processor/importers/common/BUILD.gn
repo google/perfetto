@@ -17,10 +17,13 @@ import("../../../../gn/perfetto.gni")
 source_set("common") {
   sources = [
     "address_range.h",
+    "arg_sink.cc",
+    "arg_sink.h",
     "args_tracker.cc",
     "args_tracker.h",
     "args_translation_table.cc",
     "args_translation_table.h",
+    "builtin_trace_importers.h",
     "chunked_trace_reader.h",
     "clock_converter.cc",
     "clock_converter.h",
@@ -35,8 +38,6 @@ source_set("common") {
     "event_tracker.h",
     "flow_tracker.cc",
     "flow_tracker.h",
-    "global_args_tracker.cc",
-    "global_args_tracker.h",
     "global_metadata_tracker.cc",
     "global_metadata_tracker.h",
     "gpu_tracker.cc",
@@ -57,6 +58,8 @@ source_set("common") {
     "process_track_translation_table.h",
     "process_tracker.cc",
     "process_tracker.h",
+    "profiler_sample_tracker.cc",
+    "profiler_sample_tracker.h",
     "registered_file_tracker.cc",
     "registered_file_tracker.h",
     "sched_event_state.h",
@@ -66,14 +69,22 @@ source_set("common") {
     "slice_tracker.h",
     "slice_translation_table.cc",
     "slice_translation_table.h",
+    "sparse_counter_tracker.cc",
+    "sparse_counter_tracker.h",
     "stack_profile_tracker.cc",
     "stack_profile_tracker.h",
+    "state_tracker.cc",
+    "state_tracker.h",
     "symbol_tracker.cc",
     "symbol_tracker.h",
     "system_info_tracker.cc",
     "system_info_tracker.h",
     "thread_state_tracker.cc",
     "thread_state_tracker.h",
+    "trace_diagnostics_tracker.cc",
+    "trace_diagnostics_tracker.h",
+    "trace_diagnostics_tracker_helper.cc",
+    "trace_diagnostics_tracker_helper.h",
     "trace_file_tracker.cc",
     "trace_file_tracker.h",
     "track_compressor.cc",
@@ -87,27 +98,33 @@ source_set("common") {
     "virtual_memory_mapping.h",
   ]
   public_deps = [
+    ":parser_types",
+    ":stats_tracker",
     ":synthetic_tid_hdr",
+    "../../../../protos/perfetto/common:zero",
+    "../../../base",
+    "../../containers",
+    "../../sorter",
+    "../../storage",
     "../../util:clock",
-    "../../util:proto_to_args_parser",
+    "../../util:descriptors",
+    "../../util:interned_message_view",
     "../../util:protozero_to_text",
   ]
   deps = [
-    ":parser_types",
     "../../../../gn:default_deps",
     "../../../../include/perfetto/trace_processor",
     "../../../../include/perfetto/trace_processor:basic_types",
-    "../../../../protos/perfetto/common:zero",
+    "../../../../protos/perfetto/config:zero",
+    "../../../../protos/perfetto/config/ftrace:zero",
+    "../../../../protos/perfetto/config/profiling:zero",
     "../../../../protos/perfetto/trace:zero",
     "../../../../protos/perfetto/trace/profiling:zero",
     "../../../base",
     "../../../protozero",
     "../../containers",
     "../../core/dataframe",
-    "../../sorter",
-    "../../sorter",
-    "../../storage",
-    "../../tables:tables",
+    "../../tables",
     "../../types",
     "../../util:build_id",
     "../../util:profiler_util",
@@ -120,11 +137,26 @@ source_set("common") {
 
 source_set("parser_types") {
   sources = [ "parser_types.h" ]
+  public_deps = [ "../proto:packet_sequence_state_generation_hdr" ]
   deps = [
     "../../../../gn:default_deps",
     "../../../../include/perfetto/trace_processor:storage",
     "../../containers",
-    "../proto:packet_sequence_state_generation_hdr",
+  ]
+}
+
+source_set("stats_tracker") {
+  sources = [
+    "global_stats_tracker.cc",
+    "global_stats_tracker.h",
+    "stats_tracker.h",
+  ]
+  public_deps = [ "../../storage" ]
+  deps = [
+    "../../../../gn:default_deps",
+    "../../../../include/perfetto/ext/base",
+    "../../tables",
+    "../../types",
   ]
 }
 
@@ -146,6 +178,27 @@ source_set("v8_profile_parser") {
   ]
 }
 
+if (enable_perfetto_benchmarks) {
+  source_set("benchmarks") {
+    testonly = true
+    sources = [
+      "args_tracker_benchmark.cc",
+      "clock_tracker_benchmark.cc",
+      "slice_tracker_benchmark.cc",
+    ]
+    deps = [
+      ":common",
+      "../../../../gn:benchmark",
+      "../../../../gn:default_deps",
+      "../../../../protos/perfetto/common:zero",
+      "../../storage",
+      "../../tables",
+      "../../types",
+      "../../util:clock",
+    ]
+  }
+}
+
 source_set("unittests") {
   sources = [
     "address_range_unittest.cc",
@@ -155,10 +208,13 @@ source_set("unittests") {
     "deobfuscation_mapping_table_unittest.cc",
     "event_tracker_unittest.cc",
     "flow_tracker_unittest.cc",
+    "global_stats_tracker_unittest.cc",
     "process_track_translation_table_unittest.cc",
     "process_tracker_unittest.cc",
     "slice_tracker_unittest.cc",
     "slice_translation_table_unittest.cc",
+    "sparse_counter_tracker_unittest.cc",
+    "state_tracker_unittest.cc",
     "thread_state_tracker_unittest.cc",
     "track_compressor_unittest.cc",
   ]
@@ -170,8 +226,10 @@ source_set("unittests") {
     "../../../../protos/perfetto/common:zero",
     "../../../../protos/perfetto/trace:zero",
     "../../../base",
+    "../../sorter",
     "../../storage",
     "../../tables",
     "../../types",
+    "../../util:args_utils",
   ]
 }

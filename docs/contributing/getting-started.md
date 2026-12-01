@@ -8,6 +8,19 @@ Follow those steps if you are new to contributing to Perfetto.
 
 **Prerequisites:** git and python3.
 
+On a fresh Debian/Ubuntu install (including WSL 2) a few extra system packages
+are needed. `tools/install-build-deps` uses `curl` to download toolchains and
+`python3 -m venv` to set up its Python environment, and the hermetic clang
+toolchain compiles against the system libc headers:
+
+```sh
+sudo apt install curl python3-venv build-essential
+```
+
+Without `build-essential` (specifically `libc6-dev`) the build fails with
+`fatal error: 'features.h' file not found`
+(see [#405](https://github.com/google/perfetto/issues/405)).
+
 ```sh
 # Clone the Perfetto repo and enter the directory
 git clone https://github.com/google/perfetto.git
@@ -95,6 +108,14 @@ Please note our project follows the [Google C++ style](https://google.github.io/
 
 #### External contributors
 
+Before submitting a pull request, external contributors **must** first discuss the proposed changes and potential fixes with maintainers by opening or commenting on a [GitHub issue](https://github.com/google/perfetto/issues), unless the change is an obvious bugfix that does not require architectural or design discussion.
+
+We expect the discussion to be held by a human who can articulate the use-case or problem they are trying to solve, engage in a constructive tradeoff discussion, and — most importantly — take ownership and responsibility for the final end-to-end testing of the PR.
+We reserve the right to close PRs if we think the discussion is held by or redirected to an AI agent.
+In such cases, we would much prefer that you file a feature request or bug report articulating your use-case and let us deal with AI agents ourselves.
+
+Automated tests are not a substitute for testing your change yourself — if a change affects the UI, visualizations, or hardware/OS behavior, you must build and verify it manually (on real hardware where relevant).
+
 Please contribute the same way as you would to any other GitHub repository.
 A good explanation of how to do it can be found [here](https://docs.github.com/en/get-started/exploring-projects-on-github/contributing-to-a-project).
 
@@ -112,16 +133,17 @@ You might want to contribute to the UI, Trace Processor, SDK or various data imp
 - If you want to add a new functionality to the UI, most likely the next step is the [UI getting started](ui-getting-started).
 - If you want to edit the core functionality of the UI: it's a much bigger change which would require in depth understanding of Perfetto UI. Most requests/bugs now are related to various plugins, not the core.
 - If you want to add a new ftrace event take a look at [common tasks page](common-tasks).
-- If you want to add a new table/view/function to Perfetto SQL standard library you need to first undestand [the Perfetto SQL syntax](/docs/analysis/perfetto-sql-syntax.md), and then read the details of updating the standard library at [common tasks page](common-tasks).
+- If you want to add a new table/view/function to Perfetto SQL standard library you need to first understand [the Perfetto SQL syntax](/docs/analysis/perfetto-sql-syntax.md), and then read the details of updating the standard library at [common tasks page](common-tasks).
 - If you want to add a support of a new file type into Perfetto, you need to add a new `importer` to Trace Processor C++ code.
 
 ## {#community} Communication
 
 ### Contact
 
-Our main communication channel is our mailing list: https://groups.google.com/forum/#!forum/perfetto-dev.
-
-You can also reach us on our [Discord channel](https://discord.gg/35ShE3A) but our support there is best effort only.
+The quickest way to reach us is our [Discord server](https://discord.gg/35ShE3A).
+Ask questions in #help, and use #discuss for development and design discussion.
+You can also use our mailing list:
+https://groups.google.com/forum/#!forum/perfetto-dev.
 
 This project follows
 [Google's Open Source Community Guidelines](https://opensource.google/conduct/).

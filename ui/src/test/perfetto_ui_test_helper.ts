@@ -14,21 +14,50 @@
 
 import {
   expect,
-  Locator,
-  Page,
-  PageAssertionsToHaveScreenshotOptions,
+  test,
+  type Locator,
+  type Page,
+  type PageAssertionsToHaveScreenshotOptions,
 } from '@playwright/test';
 import fs from 'fs';
 import path from 'path';
-import {IdleDetectorWindow} from '../frontend/idle_detector_interface';
-import {assertExists} from '../base/assert';
-import {Size2D} from '../base/geom';
-import {AppImpl} from '../core/app_impl';
+import type {IdleDetectorWindow} from '../frontend/idle_detector_interface';
+import {ensureExists} from '../base/assert';
+import type {Size2D} from '../base/geom';
+import type {AppImpl} from '../core/app_impl';
+import {formatScreenshotName} from './screenshot_name';
 
 export class PerfettoTestHelper {
   private cachedSidebarSize?: Size2D;
+  private currentStepTitle?: string;
 
   constructor(readonly page: Page) {}
+
+  // Runs `body` as a Playwright step. Screenshots taken inside the step are
+  // stored under a folder named after the step title instead of the test
+  // title. This lets one test contain several steps, each with its own
+  // screenshot folder. A screenshot mismatch is a soft failure, so it doesn't
+  // stop the following steps from running.
+  async step(title: string, body: () => Promise<void>): Promise<void> {
+    await test.step(title, async () => {
+      this.currentStepTitle = title;
+      try {
+        await body();
+      } finally {
+        this.currentStepTitle = undefined;
+      }
+    });
+  }
+
+  // Returns the name to pass to toHaveScreenshot(). Combined with
+  // snapshotPathTemplate in playwright.config.ts, screenshots are stored at
+  // <file>/<test or step title>/<name>. Playwright doesn't sanitize array
+  // names, so this sanitizes the folder the same way Playwright sanitizes
+  // {testName}. Every screenshot must use this, otherwise it ends up directly
+  // under <file>/.
+  screenshotName(name: string): string[] {
+    return formatScreenshotName(name, this.currentStepTitle);
+  }
 
   resetFocus(): Promise<void> {
     return this.page.click('.pf-sidebar img.pf-sidebar__brand');
@@ -37,7 +66,7 @@ export class PerfettoTestHelper {
   async sidebarSize(): Promise<Size2D> {
     if (this.cachedSidebarSize === undefined) {
       const size = await this.page.locator('main > .pf-sidebar').boundingBox();
-      this.cachedSidebarSize = assertExists(size);
+      this.cachedSidebarSize = ensureExists(size);
     }
     return this.cachedSidebarSize;
   }
@@ -62,7 +91,7 @@ export class PerfettoTestHelper {
       localStorage.setItem('dismissedPanningHint', 'true'),
     );
     const tracePath = this.getTestTracePath(traceName);
-    await assertExists(file).setInputFiles(tracePath);
+    await ensureExists(file).setInputFiles(tracePath);
     await this.waitForPerfettoIdle();
     await this.applyTestingStyles();
     await this.page.mouse.move(0, 0);
@@ -109,15 +138,25 @@ export class PerfettoTestHelper {
     const target = locator ?? this.page;
 
     // Call the original expect with the combined masks.
-    await expect.soft(target).toHaveScreenshot(screenshotName, {
-      ...screenshotOpts,
-      mask: opts?.mask,
-    });
+    await expect
+      .soft(target)
+      .toHaveScreenshot(this.screenshotName(screenshotName), {
+        ...screenshotOpts,
+        mask: opts?.mask,
+      });
   }
 
   async toggleTrackGroup(locator: Locator) {
     await locator.locator('.pf-track__shell').first().click();
     await this.waitForPerfettoIdle();
+  }
+
+  async expandTrackGroup(locator: Locator) {
+    const header = locator.locator(':scope > .pf-track__header');
+    const classes = await header.getAttribute('class');
+    if (!classes?.includes('pf-track__header--expanded')) {
+      await this.toggleTrackGroup(locator);
+    }
   }
 
   locateTrack(name: string, trackGroup?: Locator): Locator {
@@ -171,7 +210,9 @@ export class PerfettoTestHelper {
   }
 
   async switchToTab(text: string | RegExp) {
-    await this.page.locator('.pf-drawer-panel__tab', {hasText: text}).click();
+    await this.page
+      .locator('.pf-drawer-panel .pf-tab-strip__tab', {hasText: text})
+      .click();
   }
 
   async scheduleFullRedraw(): Promise<void> {

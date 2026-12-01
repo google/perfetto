@@ -1,0 +1,18 @@
+# Build-system only; package metadata stays in setup.py. distutils was removed
+# in Python 3.12, so declare setuptools explicitly.
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.pyrefly]
+preset = "default"
+project-includes = ["perfetto"]
+project-excludes = [
+  # Not shipped in the wheel (see setup.py).
+  "perfetto/bigtrace*",
+  "perfetto/experimental",
+  "perfetto/tools",
+  # Generated stubs
+  "perfetto/protos/perfetto/trace/perfetto_trace_pb2.pyi",
+]
+ignore-missing-imports = ["polars"]  # optional, not in .venv (~190 MB)

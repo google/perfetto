@@ -51,6 +51,7 @@ import "protos/perfetto/trace/ftrace/google_icc_trace.proto";
 import "protos/perfetto/trace/ftrace/google_irm_trace.proto";
 import "protos/perfetto/trace/ftrace/gpu_mem.proto";
 import "protos/perfetto/trace/ftrace/gpu_scheduler.proto";
+import "protos/perfetto/trace/ftrace/gti.proto";
 import "protos/perfetto/trace/ftrace/hyp.proto";
 import "protos/perfetto/trace/ftrace/hypervisor.proto";
 import "protos/perfetto/trace/ftrace/i2c.proto";
@@ -70,6 +71,7 @@ import "protos/perfetto/trace/ftrace/net.proto";
 import "protos/perfetto/trace/ftrace/oom.proto";
 import "protos/perfetto/trace/ftrace/panel.proto";
 import "protos/perfetto/trace/ftrace/perf_trace_counters.proto";
+import "protos/perfetto/trace/ftrace/pixel_metrics.proto";
 import "protos/perfetto/trace/ftrace/pixel_mm.proto";
 import "protos/perfetto/trace/ftrace/power.proto";
 import "protos/perfetto/trace/ftrace/printk.proto";
@@ -760,5 +762,16 @@ message FtraceEvent {
     DpuDispFrameStartTimeoutFtraceEvent dpu_disp_frame_start_timeout = 606;
     MmVmscanMemcgReclaimBeginFtraceEvent mm_vmscan_memcg_reclaim_begin = 607;
     MmVmscanMemcgReclaimEndFtraceEvent mm_vmscan_memcg_reclaim_end = 608;
+    DpuDispFrameDoneMissingFtraceEvent dpu_disp_frame_done_missing = 609;
+    DpuDispFrameStartMissingFtraceEvent dpu_disp_frame_start_missing = 610;
+    PanelSettingsFullFtraceEvent panel_settings_full = 611;
+    PanelSettingsLiteFtraceEvent panel_settings_lite = 612;
+    DpuDispDpuLineUnderrunFtraceEvent dpu_disp_dpu_line_underrun = 613;
+    PsciDomainIdleExitFtraceEvent psci_domain_idle_exit = 614;
+    PsciDomainIdleEnterFtraceEvent psci_domain_idle_enter = 615;
+    LongIrqFtraceEvent long_irq = 616;
+    LongSoftirqFtraceEvent long_softirq = 617;
+    GtiFieldSliceFtraceEvent gti_field_slice = 618;
+    GtiFieldCounterFtraceEvent gti_field_counter = 619;
   }
 }

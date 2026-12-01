@@ -32,7 +32,7 @@
 #include "protos/perfetto/trace/trace_packet_defaults.pbzero.h"
 #include "protos/perfetto/trace/track_event/debug_annotation.pbzero.h"
 #include "protos/perfetto/trace/track_event/track_descriptor.pbzero.h"
-#if PERFETTO_BUILDFLAG(PERFETTO_OS_MAC)
+#if PERFETTO_BUILDFLAG(PERFETTO_OS_APPLE)
 #include <os/signpost.h>
 #endif
 
@@ -239,6 +239,10 @@ protos::pbzero::BuiltinClock TrackEventInternal::clock_ = kDefaultTraceClock;
 bool TrackEventInternal::disallow_merging_with_system_tracks_ = false;
 
 // static
+BufferExhaustedPolicy TrackEventInternal::buffer_exhausted_policy_ =
+    BufferExhaustedPolicy::kDrop;
+
+// static
 void TrackEventInternal::EnableRegistry(
     const TrackEventCategoryRegistry* registry,
     const protos::gen::TrackEventConfig& config,
@@ -402,21 +406,6 @@ bool TrackEventInternal::IsCategoryEnabled(
 }
 
 // static
-uint64_t TrackEventInternal::GetTimeNs() {
-  if (GetClockId() == protos::pbzero::BUILTIN_CLOCK_BOOTTIME)
-    return static_cast<uint64_t>(perfetto::base::GetBootTimeNs().count());
-  else if (GetClockId() == protos::pbzero::BUILTIN_CLOCK_MONOTONIC)
-    return static_cast<uint64_t>(perfetto::base::GetWallTimeNs().count());
-  PERFETTO_DCHECK(GetClockId() == protos::pbzero::BUILTIN_CLOCK_MONOTONIC_RAW);
-  return static_cast<uint64_t>(perfetto::base::GetWallTimeRawNs().count());
-}
-
-// static
-TraceTimestamp TrackEventInternal::GetTraceTime() {
-  return {kClockIdIncremental, GetTimeNs()};
-}
-
-// static
 int TrackEventInternal::GetSessionCount() {
   return session_count_.load();
 }
@@ -456,7 +445,7 @@ void TrackEventInternal::ResetIncrementalState(
           thread_time_counter_track.uuid);
     }
 
-#if PERFETTO_BUILDFLAG(PERFETTO_OS_MAC)
+#if PERFETTO_BUILDFLAG(PERFETTO_OS_APPLE)
     // Emit a MacOS point-of-interest signpost to synchronize Mac profiler time
     // with boot time.
     // TODO(leszeks): Consider allowing synchronization against other clocks

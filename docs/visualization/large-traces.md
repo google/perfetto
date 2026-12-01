@@ -1,7 +1,9 @@
 # Visualising large traces
 
 Browsers often limit the amount of memory a site can use.
-This can cause problems when visualising large traces.
+This can cause problems when visualising large traces, including
+[merged multi-trace sessions](/docs/visualization/merging-traces.md), which
+are often large by construction.
 
 ## Using TraceProcessor as a native accelerator
 
@@ -14,15 +16,39 @@ SSE on modern x86_64 machines.
 ```bash
 curl -LO https://get.perfetto.dev/trace_processor
 chmod +x ./trace_processor
-./trace_processor --httpd /path/to/trace.pftrace
+./trace_processor server http /path/to/trace.pftrace
 ```
 
 Then open https://ui.perfetto.dev as usual.
 
 The Perfetto UI will automatically detect the presence of
-`trace_processor --httpd` by probing http://127.0.0.1:9001 . When detected it
-will prompt a dialog that asks if you want to use the external accelerator via
-a WebSocket or the built-in WebAssembly runtime that runs in the browser.
+`trace_processor server http` by probing http://127.0.0.1:9001 . When detected
+it will prompt a dialog that asks if you want to use the external accelerator
+via a WebSocket or the built-in WebAssembly runtime that runs in the browser.
+
+NOTE: The classic `./trace_processor --httpd /path/to/trace.pftrace` invocation
+is still supported and behaves identically.
+
+## Re-using a parsed trace without re-parsing
+
+Parsing is the expensive part of working with a large trace. If you will load
+the same trace more than once (or hand it to another instance), export the
+parsed result once and load the archive instead:
+
+```bash
+./trace_processor export perfetto -o parsed.tar trace.pftrace
+./trace_processor query parsed.tar "SELECT count(*) FROM slice"
+```
+
+The `perfetto` format restores trace processor's static tables directly from
+the archive, skipping the packet ingestion and sorting of a full parse. It is
+version-coupled: load it with the same version of trace processor that
+produced it (a different version may work, but is not guaranteed).
+
+For repeated work on one machine, a background
+[session](/docs/getting-started/command-line-analysis.md#iterate-without-re-parsing-sessions)
+is the lighter-weight alternative; the `perfetto` archive is the portable
+one, e.g. to move a parsed trace between machines or into a batch job.
 
 ## Using more than one instance in parallel
 
@@ -39,9 +65,9 @@ need to do this only once. If the flag is not displayed, the CL above has not
 made it into the release channel you are using (try Canary or Autopush)
 
 ```bash
-./trace_processor --httpd --http-port 9001 trace1.pftrace
-./trace_processor --httpd --http-port 9002 trace2.pftrace
-./trace_processor --httpd --http-port 9003 trace3.pftrace
+./trace_processor server http --port 9001 trace1.pftrace
+./trace_processor server http --port 9002 trace2.pftrace
+./trace_processor server http --port 9003 trace3.pftrace
 ```
 
 Then open the UI in three tabs as follows:

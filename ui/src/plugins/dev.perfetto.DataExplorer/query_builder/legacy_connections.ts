@@ -18,7 +18,7 @@
 //
 // New graphs use SerializedNode.secondaryInputIds and never reach this code.
 
-import {NodeType, QueryNode} from '../query_node';
+import {NodeType, type QueryNode} from '../query_node';
 
 // Describes how secondary input IDs were stored in old node state.
 type LegacyConnectionSpec =
@@ -80,8 +80,8 @@ export function restoreLegacySecondaryInputs(
   if (spec.type === 'array') {
     const ids = s[spec.field] as string[] | undefined;
     if (!ids) return;
-    for (let i = 0; i < ids.length; i++) {
-      const n = allNodes.get(ids[i]);
+    for (const [i, id] of ids.entries()) {
+      const n = allNodes.get(id);
       if (n) node.secondaryInputs.connections.set(i, n);
     }
   } else if (spec.type === 'singleField') {

@@ -16,6 +16,7 @@
 
 #include "src/trace_processor/importers/simpleperf_proto/simpleperf_proto_tokenizer.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -23,12 +24,14 @@
 #include <utility>
 #include <vector>
 
+#include "perfetto/base/endian.h"
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/status_or.h"
 #include "perfetto/ext/base/string_view.h"
 #include "perfetto/protozero/field.h"
 #include "perfetto/trace_processor/trace_blob_view.h"
+#include "src/trace_processor/importers/common/builtin_trace_importers.h"
 #include "src/trace_processor/importers/common/clock_tracker.h"
 #include "src/trace_processor/importers/common/mapping_tracker.h"
 #include "src/trace_processor/importers/common/virtual_memory_mapping.h"
@@ -37,6 +40,7 @@
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/types/trace_processor_context.h"
 #include "src/trace_processor/util/clock_synchronizer.h"
+#include "src/trace_processor/util/trace_type.h"
 
 #include "protos/perfetto/common/builtin_clock.pbzero.h"
 #include "protos/third_party/simpleperf/cmd_report_sample.pbzero.h"
@@ -91,7 +95,8 @@ base::Status SimpleperfProtoTokenizer::Parse(TraceBlobView blob) {
 
 base::Status SimpleperfProtoTokenizer::OnPushDataToSorter() {
   if (state_ != State::kFinished) {
-    return base::ErrStatus("Unexpected end of simpleperf_proto file");
+    return base::ErrStatus(
+        "Unexpected end of simpleperf_proto file (ERR:tp-corrupt)");
   }
   return base::OkStatus();
 }
@@ -122,7 +127,7 @@ SimpleperfProtoTokenizer::ParseVersion() {
     return ParseResult::kNeedsMoreData;
   }
 
-  uint16_t version = *reinterpret_cast<const uint16_t*>(version_data->data());
+  uint16_t version = base::LoadLE<uint16_t>(version_data->data());
   if (version != 1) {
     return base::ErrStatus("Unsupported simpleperf version: %d", version);
   }
@@ -140,7 +145,7 @@ SimpleperfProtoTokenizer::ParseRecordSize() {
     return ParseResult::kNeedsMoreData;
   }
 
-  current_record_size_ = *reinterpret_cast<const uint32_t*>(size_data->data());
+  current_record_size_ = base::LoadLE<uint32_t>(size_data->data());
 
   reader_.PopFrontUntil(iter.file_offset());
   if (current_record_size_ == 0) {
@@ -254,3 +259,47 @@ SimpleperfProtoTokenizer::ParseRecord() {
 }
 
 }  // namespace perfetto::trace_processor::simpleperf_proto_importer
+
+namespace perfetto::trace_processor {
+namespace {
+
+// Simpleperf protobuf report format.
+class SimpleperfProtoImporter : public TraceImporter<SimpleperfProtoImporter> {
+ public:
+  SimpleperfProtoImporter() : TraceImporter(MakeDescriptor()) {}
+  ~SimpleperfProtoImporter() override;
+
+  SniffResult Sniff(const uint8_t* data, size_t size) const override {
+    static constexpr char kMagic[] = {'S', 'I', 'M', 'P', 'L',
+                                      'E', 'P', 'E', 'R', 'F'};
+    return {size >= sizeof(kMagic) &&
+            memcmp(data, kMagic, sizeof(kMagic)) == 0};
+  }
+
+  base::StatusOr<std::unique_ptr<ChunkedTraceReader>> CreateReader(
+      TraceProcessorContext* context,
+      uint32_t) const override {
+    return std::unique_ptr<ChunkedTraceReader>(
+        std::make_unique<simpleperf_proto_importer::SimpleperfProtoTokenizer>(
+            context));
+  }
+
+ private:
+  static TraceTypeDescriptor MakeDescriptor() {
+    TraceTypeDescriptor d;
+    d.name = "simpleperf_proto";
+    d.clock_policy = TraceClockPolicy::kMonotonic;
+    d.detection_priority = 40;
+    return d;
+  }
+};
+
+SimpleperfProtoImporter::~SimpleperfProtoImporter() = default;
+
+}  // namespace
+
+std::unique_ptr<TraceImporterBase> CreateSimpleperfProtoImporter() {
+  return std::make_unique<SimpleperfProtoImporter>();
+}
+
+}  // namespace perfetto::trace_processor

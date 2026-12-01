@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import m from 'mithril';
-import {ColumnInfo} from './column_info';
+import type {ColumnInfo} from './column_info';
 import {OutlinedField, ResultsPanelEmptyState} from './widgets';
 import {ColumnSelector} from './column_selector';
 import {classNames} from '../../../base/classnames';
@@ -97,10 +97,10 @@ export class JoinSourceCard implements m.ClassComponent<JoinSourceCardAttrs> {
               m(
                 'option',
                 {
-                  value: col.column.name,
-                  selected: col.column.name === selectedColumn,
+                  value: col.name,
+                  selected: col.name === selectedColumn,
                 },
-                col.column.name,
+                col.name,
               ),
             ),
           ],
@@ -118,11 +118,11 @@ export class JoinSourceCard implements m.ClassComponent<JoinSourceCardAttrs> {
               columns.map((col, index) => {
                 // Check if this column's final name conflicts with the other side
                 // Use alias if available, otherwise use the column name
-                const finalName = col.alias ?? col.column.name;
+                const finalName = col.alias ?? col.name;
                 const isDuplicate = otherSideColumns.some(
                   (otherCol) =>
                     otherCol.checked &&
-                    (otherCol.alias ?? otherCol.column.name) === finalName,
+                    (otherCol.alias ?? otherCol.name) === finalName,
                 );
                 const isDisabled = isDuplicate && !col.checked;
 
@@ -134,7 +134,7 @@ export class JoinSourceCard implements m.ClassComponent<JoinSourceCardAttrs> {
                   m(Checkbox, {
                     checked: col.checked,
                     disabled: isDisabled,
-                    label: col.column.name,
+                    label: col.name,
                     onchange: (e) => {
                       onColumnToggle(
                         index,
@@ -182,9 +182,7 @@ export interface JoinConditionSelectorAttrs {
   onRightColumnAlias: (index: number, alias: string) => void;
 }
 
-export class JoinConditionSelector
-  implements m.ClassComponent<JoinConditionSelectorAttrs>
-{
+export class JoinConditionSelector implements m.ClassComponent<JoinConditionSelectorAttrs> {
   view({attrs}: m.Vnode<JoinConditionSelectorAttrs>) {
     const {
       leftLabel,
@@ -247,9 +245,7 @@ export interface JoinConditionDisplayAttrs {
   operator?: string;
 }
 
-export class JoinConditionDisplay
-  implements m.ClassComponent<JoinConditionDisplayAttrs>
-{
+export class JoinConditionDisplay implements m.ClassComponent<JoinConditionDisplayAttrs> {
   view({attrs}: m.Vnode<JoinConditionDisplayAttrs>) {
     const {
       leftAlias,
@@ -280,9 +276,7 @@ export interface JoinColumnSelectorAttrs {
   onRightColumnsChange: (columns: ColumnInfo[]) => void;
 }
 
-export class JoinColumnSelector
-  implements m.ClassComponent<JoinColumnSelectorAttrs>
-{
+export class JoinColumnSelector implements m.ClassComponent<JoinColumnSelectorAttrs> {
   view({attrs}: m.Vnode<JoinColumnSelectorAttrs>) {
     const {
       leftAlias,
@@ -307,7 +301,7 @@ export class JoinColumnSelector
           const inputValue = (e.target as HTMLInputElement).value;
           const newColumns = [...columns];
           newColumns[index] = {
-            ...newColumns[index],
+            ...newColumns[index]!,
             alias: inputValue.trim() === '' ? undefined : inputValue,
           };
           onColumnsChange(newColumns);

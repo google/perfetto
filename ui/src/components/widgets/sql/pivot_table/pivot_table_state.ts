@@ -13,18 +13,18 @@
 // limitations under the License.
 
 import {AsyncLimiter} from '../../../../base/async_limiter';
-import {Trace} from '../../../../public/trace';
-import {Row} from '../../../../trace_processor/query_result';
-import {areFiltersEqual, Filter, Filters} from '../table/filters';
+import type {Trace} from '../../../../public/trace';
+import type {Row} from '../../../../trace_processor/query_result';
+import {areFiltersEqual, type Filter, Filters} from '../table/filters';
 import {buildSqlQuery} from '../table/query_builder';
 import {SimpleColumn} from '../table/simple_column';
-import {SqlColumn, sqlColumnId, SqlExpression} from '../table/sql_column';
-import {TableColumn} from '../table/table_column';
-import {SqlTableDescription} from '../table/table_description';
+import {type SqlColumn, sqlColumnId, SqlExpression} from '../table/sql_column';
+import type {TableColumn} from '../table/table_column';
+import type {SqlTableDescription} from '../table/table_description';
 import {moveArrayItem} from '../../../../base/array_utils';
-import {assertExists} from '../../../../base/assert';
-import {SortDirection} from '../../../../base/comparison_utils';
-import {Aggregation, expandAggregations} from './aggregations';
+import {ensureExists} from '../../../../base/assert';
+import type {SortDirection} from '../../../../base/comparison_utils';
+import {type Aggregation, expandAggregations} from './aggregations';
 import {PivotTreeNode} from './pivot_tree_node';
 import {aggregationId, pivotId} from './ids';
 import {uuidv4} from '../../../../base/uuid';
@@ -137,13 +137,13 @@ export class PivotTableState {
   }
 
   public removePivot(index: number) {
-    this.sortByPivot(this.pivots[index], undefined);
+    this.sortByPivot(this.pivots[index]!, undefined);
     this.pivots.splice(index, 1);
     this.reload();
   }
 
   public removeAggregation(index: number) {
-    this.sortByAggregation(this.aggregations[index], undefined);
+    this.sortByAggregation(this.aggregations[index]!, undefined);
     this.aggregations.splice(index, 1);
     this.reload();
   }
@@ -215,7 +215,7 @@ export class PivotTableState {
   public isSortedByPivot(pivot: TableColumn): SortDirection | undefined {
     if (this.orderBy.length === 0) return undefined;
     const id = pivotId(pivot);
-    const head = this.orderBy[0];
+    const head = this.orderBy[0]!;
     if (head.type === 'pivot' && head.id === id) return head.direction;
     return undefined;
   }
@@ -223,7 +223,7 @@ export class PivotTableState {
   public isSortedByAggregation(agg: Aggregation): SortDirection | undefined {
     if (this.orderBy.length === 0) return undefined;
     const id = aggregationId(agg);
-    const head = this.orderBy[0];
+    const head = this.orderBy[0]!;
     if (head.type === 'aggregation' && head.id === id) return head.direction;
     return undefined;
   }
@@ -341,7 +341,7 @@ export class PivotTableState {
     for (const it = res.iter({}); it.valid(); it.next()) {
       const row: Row = {};
       for (const column of res.columns()) {
-        row[assertExists(aliasToIds.get(column))] = it.get(column);
+        row[ensureExists(aliasToIds.get(column))] = it.get(column);
       }
       rows.push(row);
     }

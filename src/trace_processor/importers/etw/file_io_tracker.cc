@@ -51,6 +51,8 @@ constexpr std::pair<EventType, const char*> kEventTypeNames[] = {
     {EventType::kFilesystemControlEvent, "FilesystemControlEvent"},
     {EventType::kEndOperation, "EndOperation"},
     {EventType::kDirectoryNotification, "DirectoryNotification"},
+    {EventType::kDeletePath, "DeletePath"},
+    {EventType::kRenamePath, "RenamePath"},
     {EventType::kFltRead, "FltRead"},
     {EventType::kFltWrite, " FltWrite"},
     {EventType::kFltSetInfo, "FltSetInfo"},
@@ -188,6 +190,7 @@ FileIoTracker::FileIoTracker(TraceProcessorContext* context)
       file_attributes_arg_(context->storage->InternString("File Attributes")),
       file_index_arg_(context->storage->InternString("File Index")),
       file_key_arg_(context->storage->InternString("File Key")),
+      file_name_arg_(context->storage->InternString("File Name")),
       file_object_arg_(context->storage->InternString("File Object")),
       file_size_arg_(context->storage->InternString("File Size")),
       info_class_arg_(context->storage->InternString("Info Class")),
@@ -208,7 +211,8 @@ FileIoTracker::FileIoTracker(TraceProcessorContext* context)
       dir_enum_event_(context->storage->InternString("DirEnum")),
       info_event_(context->storage->InternString("Info")),
       read_write_event_(context->storage->InternString("ReadOrWrite")),
-      simple_op_event_(context->storage->InternString("SimpleOp")) {
+      simple_op_event_(context->storage->InternString("SimpleOp")),
+      path_operation_event_(context->storage->InternString("PathOperation")) {
   for (const auto& event_type : kEventTypeNames) {
     event_types_[GetEventTypeIndex(event_type.first)] =
         context->storage->InternString(event_type.second);
@@ -223,37 +227,37 @@ void FileIoTracker::ParseFileIoCreate(int64_t timestamp,
                                       UniqueTid utid,
                                       ConstBytes blob) {
   protos::pbzero::FileIoCreateEtwEvent::Decoder decoder(blob);
-  SliceTracker::SetArgsCallback args =
-      [this, &decoder](ArgsTracker::BoundInserter* inserter) {
-        if (decoder.has_irp_ptr()) {
-          inserter->AddArg(irp_arg_, Variadic::Pointer(decoder.irp_ptr()));
-        }
-        if (decoder.has_file_object()) {
-          inserter->AddArg(file_object_arg_,
-                           Variadic::Pointer(decoder.file_object()));
-        }
-        if (decoder.has_ttid()) {
-          inserter->AddArg(thread_id_arg_,
-                           Variadic::UnsignedInteger(decoder.ttid()));
-        }
-        if (decoder.has_create_options()) {
-          inserter->AddArg(create_options_arg_,
-                           Variadic::Pointer(decoder.create_options()));
-        }
-        if (decoder.has_file_attributes()) {
-          inserter->AddArg(file_attributes_arg_,
-                           Variadic::Pointer(decoder.file_attributes()));
-        }
-        if (decoder.has_share_access()) {
-          inserter->AddArg(share_access_arg_,
-                           Variadic::Pointer(decoder.share_access()));
-        }
-        if (decoder.has_open_path()) {
-          inserter->AddArg(open_path_arg_,
-                           Variadic::String(context_->storage->InternString(
-                               decoder.open_path())));
-        }
-      };
+  std::function<void(ArgsInserter&)> args = [this,
+                                             &decoder](ArgsInserter& inserter) {
+    if (decoder.has_irp_ptr()) {
+      inserter.AddArg(irp_arg_, Variadic::Pointer(decoder.irp_ptr()));
+    }
+    if (decoder.has_file_object()) {
+      inserter.AddArg(file_object_arg_,
+                      Variadic::Pointer(decoder.file_object()));
+    }
+    if (decoder.has_ttid()) {
+      inserter.AddArg(thread_id_arg_,
+                      Variadic::UnsignedInteger(decoder.ttid()));
+    }
+    if (decoder.has_create_options()) {
+      inserter.AddArg(create_options_arg_,
+                      Variadic::Pointer(decoder.create_options()));
+    }
+    if (decoder.has_file_attributes()) {
+      inserter.AddArg(file_attributes_arg_,
+                      Variadic::Pointer(decoder.file_attributes()));
+    }
+    if (decoder.has_share_access()) {
+      inserter.AddArg(share_access_arg_,
+                      Variadic::Pointer(decoder.share_access()));
+    }
+    if (decoder.has_open_path()) {
+      inserter.AddArg(open_path_arg_,
+                      Variadic::String(context_->storage->InternString(
+                          decoder.open_path())));
+    }
+  };
   StartEvent(
       decoder.has_irp_ptr() ? std::optional(decoder.irp_ptr()) : std::nullopt,
       event_types_.at(GetEventTypeIndex(EventType::kCreateFile)), timestamp,
@@ -264,38 +268,37 @@ void FileIoTracker::ParseFileIoDirEnum(int64_t timestamp,
                                        UniqueTid utid,
                                        ConstBytes blob) {
   protos::pbzero::FileIoDirEnumEtwEvent::Decoder decoder(blob);
-  SliceTracker::SetArgsCallback args =
-      [this, &decoder](ArgsTracker::BoundInserter* inserter) {
-        if (decoder.has_irp_ptr()) {
-          inserter->AddArg(irp_arg_, Variadic::Pointer(decoder.irp_ptr()));
-        }
-        if (decoder.has_file_object()) {
-          inserter->AddArg(file_object_arg_,
-                           Variadic::Pointer(decoder.file_object()));
-        }
-        if (decoder.has_file_key()) {
-          inserter->AddArg(file_key_arg_,
-                           Variadic::Pointer(decoder.file_key()));
-        }
-        if (decoder.has_ttid()) {
-          inserter->AddArg(thread_id_arg_,
-                           Variadic::UnsignedInteger(decoder.ttid()));
-        }
-        if (decoder.has_info_class()) {
-          inserter->AddArg(info_class_arg_,
-                           GetInfoClassValue(static_cast<FileInfoClass>(
-                               decoder.info_class())));
-        }
-        if (decoder.has_file_index()) {
-          inserter->AddArg(file_index_arg_,
-                           Variadic::UnsignedInteger(decoder.file_index()));
-        }
-        if (decoder.has_file_name()) {
-          inserter->AddArg(enumeration_path_arg_,
-                           Variadic::String(context_->storage->InternString(
-                               decoder.file_name())));
-        }
-      };
+  std::function<void(ArgsInserter&)> args = [this,
+                                             &decoder](ArgsInserter& inserter) {
+    if (decoder.has_irp_ptr()) {
+      inserter.AddArg(irp_arg_, Variadic::Pointer(decoder.irp_ptr()));
+    }
+    if (decoder.has_file_object()) {
+      inserter.AddArg(file_object_arg_,
+                      Variadic::Pointer(decoder.file_object()));
+    }
+    if (decoder.has_file_key()) {
+      inserter.AddArg(file_key_arg_, Variadic::Pointer(decoder.file_key()));
+    }
+    if (decoder.has_ttid()) {
+      inserter.AddArg(thread_id_arg_,
+                      Variadic::UnsignedInteger(decoder.ttid()));
+    }
+    if (decoder.has_info_class()) {
+      inserter.AddArg(
+          info_class_arg_,
+          GetInfoClassValue(static_cast<FileInfoClass>(decoder.info_class())));
+    }
+    if (decoder.has_file_index()) {
+      inserter.AddArg(file_index_arg_,
+                      Variadic::UnsignedInteger(decoder.file_index()));
+    }
+    if (decoder.has_file_name()) {
+      inserter.AddArg(enumeration_path_arg_,
+                      Variadic::String(context_->storage->InternString(
+                          decoder.file_name())));
+    }
+  };
   // Get event name from the opcode if possible, otherwise use a generic name.
   const StringId name =
       decoder.has_opcode()
@@ -310,48 +313,46 @@ void FileIoTracker::ParseFileIoInfo(int64_t timestamp,
                                     UniqueTid utid,
                                     ConstBytes blob) {
   protos::pbzero::FileIoInfoEtwEvent::Decoder decoder(blob);
-  SliceTracker::SetArgsCallback args =
-      [this, &decoder](ArgsTracker::BoundInserter* inserter) {
-        if (decoder.has_irp_ptr()) {
-          inserter->AddArg(irp_arg_, Variadic::Pointer(decoder.irp_ptr()));
+  std::function<void(ArgsInserter&)> args = [this,
+                                             &decoder](ArgsInserter& inserter) {
+    if (decoder.has_irp_ptr()) {
+      inserter.AddArg(irp_arg_, Variadic::Pointer(decoder.irp_ptr()));
+    }
+    if (decoder.has_file_object()) {
+      inserter.AddArg(file_object_arg_,
+                      Variadic::Pointer(decoder.file_object()));
+    }
+    if (decoder.has_file_key()) {
+      inserter.AddArg(file_key_arg_, Variadic::Pointer(decoder.file_key()));
+    }
+    if (decoder.has_extra_info()) {
+      auto extra_info_arg = extra_info_arg_;
+      if (decoder.has_info_class()) {
+        // Replace "Extra Info" with a more specific descriptor when the
+        // type of information is known, per
+        // https://learn.microsoft.com/en-us/windows/win32/etw/fileio-info.
+        const auto info_class =
+            static_cast<FileInfoClass>(decoder.info_class());
+        if (info_class == FileInfoClass::kFileDispositionInformation) {
+          extra_info_arg = disposition_arg_;
+        } else if (info_class == FileInfoClass::kFileEndOfFileInformation ||
+                   info_class == FileInfoClass::kFileAllocationInformation) {
+          extra_info_arg = file_size_arg_;
         }
-        if (decoder.has_file_object()) {
-          inserter->AddArg(file_object_arg_,
-                           Variadic::Pointer(decoder.file_object()));
-        }
-        if (decoder.has_file_key()) {
-          inserter->AddArg(file_key_arg_,
-                           Variadic::Pointer(decoder.file_key()));
-        }
-        if (decoder.has_extra_info()) {
-          auto extra_info_arg = extra_info_arg_;
-          if (decoder.has_info_class()) {
-            // Replace "Extra Info" with a more specific descriptor when the
-            // type of information is known, per
-            // https://learn.microsoft.com/en-us/windows/win32/etw/fileio-info.
-            const auto info_class =
-                static_cast<FileInfoClass>(decoder.info_class());
-            if (info_class == FileInfoClass::kFileDispositionInformation) {
-              extra_info_arg = disposition_arg_;
-            } else if (info_class == FileInfoClass::kFileEndOfFileInformation ||
-                       info_class ==
-                           FileInfoClass::kFileAllocationInformation) {
-              extra_info_arg = file_size_arg_;
-            }
-          }
-          inserter->AddArg(extra_info_arg,
-                           Variadic::UnsignedInteger(decoder.extra_info()));
-        }
-        if (decoder.has_ttid()) {
-          inserter->AddArg(thread_id_arg_,
-                           Variadic::UnsignedInteger(decoder.ttid()));
-        }
-        if (decoder.has_info_class()) {
-          inserter->AddArg(info_class_arg_,
-                           GetInfoClassValue(static_cast<FileInfoClass>(
-                               decoder.info_class())));
-        }
-      };
+      }
+      inserter.AddArg(extra_info_arg,
+                      Variadic::UnsignedInteger(decoder.extra_info()));
+    }
+    if (decoder.has_ttid()) {
+      inserter.AddArg(thread_id_arg_,
+                      Variadic::UnsignedInteger(decoder.ttid()));
+    }
+    if (decoder.has_info_class()) {
+      inserter.AddArg(
+          info_class_arg_,
+          GetInfoClassValue(static_cast<FileInfoClass>(decoder.info_class())));
+    }
+  };
   // Get event name from the opcode if possible, otherwise use a generic name.
   const StringId name =
       decoder.has_opcode()
@@ -366,36 +367,33 @@ void FileIoTracker::ParseFileIoReadWrite(int64_t timestamp,
                                          UniqueTid utid,
                                          ConstBytes blob) {
   protos::pbzero::FileIoReadWriteEtwEvent::Decoder decoder(blob);
-  SliceTracker::SetArgsCallback args =
-      [this, &decoder](ArgsTracker::BoundInserter* inserter) {
-        if (decoder.has_irp_ptr()) {
-          inserter->AddArg(irp_arg_, Variadic::Pointer(decoder.irp_ptr()));
-        }
-        if (decoder.has_offset()) {
-          inserter->AddArg(offset_arg_,
-                           Variadic::UnsignedInteger(decoder.offset()));
-        }
-        if (decoder.has_file_object()) {
-          inserter->AddArg(file_object_arg_,
-                           Variadic::Pointer(decoder.file_object()));
-        }
-        if (decoder.has_file_key()) {
-          inserter->AddArg(file_key_arg_,
-                           Variadic::Pointer(decoder.file_key()));
-        }
-        if (decoder.has_ttid()) {
-          inserter->AddArg(thread_id_arg_,
-                           Variadic::UnsignedInteger(decoder.ttid()));
-        }
-        if (decoder.has_io_size()) {
-          inserter->AddArg(io_size_arg_,
-                           Variadic::UnsignedInteger(decoder.io_size()));
-        }
-        if (decoder.has_io_flags()) {
-          inserter->AddArg(io_flags_arg_,
-                           Variadic::Pointer(decoder.io_flags()));
-        }
-      };
+  std::function<void(ArgsInserter&)> args = [this,
+                                             &decoder](ArgsInserter& inserter) {
+    if (decoder.has_irp_ptr()) {
+      inserter.AddArg(irp_arg_, Variadic::Pointer(decoder.irp_ptr()));
+    }
+    if (decoder.has_offset()) {
+      inserter.AddArg(offset_arg_, Variadic::UnsignedInteger(decoder.offset()));
+    }
+    if (decoder.has_file_object()) {
+      inserter.AddArg(file_object_arg_,
+                      Variadic::Pointer(decoder.file_object()));
+    }
+    if (decoder.has_file_key()) {
+      inserter.AddArg(file_key_arg_, Variadic::Pointer(decoder.file_key()));
+    }
+    if (decoder.has_ttid()) {
+      inserter.AddArg(thread_id_arg_,
+                      Variadic::UnsignedInteger(decoder.ttid()));
+    }
+    if (decoder.has_io_size()) {
+      inserter.AddArg(io_size_arg_,
+                      Variadic::UnsignedInteger(decoder.io_size()));
+    }
+    if (decoder.has_io_flags()) {
+      inserter.AddArg(io_flags_arg_, Variadic::Pointer(decoder.io_flags()));
+    }
+  };
   // Get event name from the opcode if possible, otherwise use a generic name.
   const StringId name =
       decoder.has_opcode()
@@ -410,24 +408,23 @@ void FileIoTracker::ParseFileIoSimpleOp(int64_t timestamp,
                                         UniqueTid utid,
                                         ConstBytes blob) {
   protos::pbzero::FileIoSimpleOpEtwEvent::Decoder decoder(blob);
-  SliceTracker::SetArgsCallback args =
-      [this, &decoder](ArgsTracker::BoundInserter* inserter) {
-        if (decoder.has_irp_ptr()) {
-          inserter->AddArg(irp_arg_, Variadic::Pointer(decoder.irp_ptr()));
-        }
-        if (decoder.has_file_object()) {
-          inserter->AddArg(file_object_arg_,
-                           Variadic::Pointer(decoder.file_object()));
-        }
-        if (decoder.has_file_key()) {
-          inserter->AddArg(file_key_arg_,
-                           Variadic::Pointer(decoder.file_key()));
-        }
-        if (decoder.has_ttid()) {
-          inserter->AddArg(thread_id_arg_,
-                           Variadic::UnsignedInteger(decoder.ttid()));
-        }
-      };
+  std::function<void(ArgsInserter&)> args = [this,
+                                             &decoder](ArgsInserter& inserter) {
+    if (decoder.has_irp_ptr()) {
+      inserter.AddArg(irp_arg_, Variadic::Pointer(decoder.irp_ptr()));
+    }
+    if (decoder.has_file_object()) {
+      inserter.AddArg(file_object_arg_,
+                      Variadic::Pointer(decoder.file_object()));
+    }
+    if (decoder.has_file_key()) {
+      inserter.AddArg(file_key_arg_, Variadic::Pointer(decoder.file_key()));
+    }
+    if (decoder.has_ttid()) {
+      inserter.AddArg(thread_id_arg_,
+                      Variadic::UnsignedInteger(decoder.ttid()));
+    }
+  };
   // Get event name from the opcode if possible, otherwise use a generic name.
   const StringId name =
       decoder.has_opcode()
@@ -442,20 +439,64 @@ void FileIoTracker::ParseFileIoOpEnd(int64_t timestamp,
                                      UniqueTid utid,
                                      ConstBytes blob) {
   protos::pbzero::FileIoOpEndEtwEvent::Decoder decoder(blob);
-  SliceTracker::SetArgsCallback args =
-      [this, &decoder](ArgsTracker::BoundInserter* inserter) {
-        if (decoder.has_extra_info()) {
-          inserter->AddArg(extra_info_arg_,
-                           Variadic::UnsignedInteger(decoder.extra_info()));
-        }
-        if (decoder.has_nt_status()) {
-          inserter->AddArg(nt_status_arg_,
-                           Variadic::Pointer(decoder.nt_status()));
-        }
-      };
+  std::function<void(ArgsInserter&)> args = [this,
+                                             &decoder](ArgsInserter& inserter) {
+    if (decoder.has_extra_info()) {
+      inserter.AddArg(extra_info_arg_,
+                      Variadic::UnsignedInteger(decoder.extra_info()));
+    }
+    if (decoder.has_nt_status()) {
+      inserter.AddArg(nt_status_arg_, Variadic::Pointer(decoder.nt_status()));
+    }
+  };
   EndEvent(
       decoder.has_irp_ptr() ? std::optional(decoder.irp_ptr()) : std::nullopt,
       timestamp, utid, std::move(args));
+}
+
+void FileIoTracker::ParseFileIoPathOperation(int64_t timestamp,
+                                             UniqueTid utid,
+                                             ConstBytes blob) {
+  protos::pbzero::FileIoPathOperationEtwEvent::Decoder decoder(blob);
+  std::function<void(ArgsInserter&)> args = [this,
+                                             &decoder](ArgsInserter& inserter) {
+    if (decoder.has_irp_ptr()) {
+      inserter.AddArg(irp_arg_, Variadic::Pointer(decoder.irp_ptr()));
+    }
+    if (decoder.has_file_object()) {
+      inserter.AddArg(file_object_arg_,
+                      Variadic::Pointer(decoder.file_object()));
+    }
+    if (decoder.has_file_key()) {
+      inserter.AddArg(file_key_arg_, Variadic::Pointer(decoder.file_key()));
+    }
+    if (decoder.has_extra_info()) {
+      inserter.AddArg(extra_info_arg_,
+                      Variadic::UnsignedInteger(decoder.extra_info()));
+    }
+    if (decoder.has_ttid()) {
+      inserter.AddArg(thread_id_arg_,
+                      Variadic::UnsignedInteger(decoder.ttid()));
+    }
+    if (decoder.has_info_class()) {
+      inserter.AddArg(
+          info_class_arg_,
+          GetInfoClassValue(static_cast<FileInfoClass>(decoder.info_class())));
+    }
+    if (decoder.has_file_name()) {
+      inserter.AddArg(file_name_arg_,
+                      Variadic::String(context_->storage->InternString(
+                          decoder.file_name())));
+    }
+  };
+  // Get event name from the opcode if possible, otherwise use a generic name.
+  const StringId name =
+      decoder.has_opcode()
+          ? GetEventName(decoder.opcode()).value_or(path_operation_event_)
+          : path_operation_event_;
+  StartEvent(
+      decoder.has_irp_ptr() ? std::optional(decoder.irp_ptr()) : std::nullopt,
+      name, timestamp, utid, std::move(args));
 }
 
 void FileIoTracker::OnEventsFullyExtracted() {
@@ -471,7 +512,7 @@ void FileIoTracker::StartEvent(std::optional<Irp> irp,
                                StringId name,
                                int64_t timestamp,
                                UniqueTid utid,
-                               SliceTracker::SetArgsCallback args) {
+                               std::function<void(ArgsInserter&)> args) {
   if (!irp.has_value()) {
     RecordEventWithoutIrp(name, timestamp, utid, std::move(args));
     return;
@@ -501,7 +542,7 @@ void FileIoTracker::StartEvent(std::optional<Irp> irp,
 void FileIoTracker::EndEvent(std::optional<Irp> irp,
                              int64_t timestamp,
                              UniqueTid utid,
-                             SliceTracker::SetArgsCallback args) {
+                             std::function<void(ArgsInserter&)> args) {
   if (!irp.has_value()) {
     RecordEventWithoutIrp(
         event_types_.at(GetEventTypeIndex(EventType::kEndOperation)), timestamp,
@@ -531,14 +572,15 @@ void FileIoTracker::EndUnmatchedStart(Irp irp,
                                       int64_t timestamp,
                                       UniqueTid utid) {
   // End the given event with a duration of zero.
-  EndEvent(irp, timestamp, utid, [this](ArgsTracker::BoundInserter* inserter) {
-    inserter->AddArg(missing_event_arg_, Variadic::String(missing_end_event_));
+  EndEvent(irp, timestamp, utid, [this](ArgsInserter& inserter) {
+    inserter.AddArg(missing_event_arg_, Variadic::String(missing_end_event_));
   });
 }
 
-void FileIoTracker::RecordUnmatchedEnd(int64_t timestamp,
-                                       UniqueTid utid,
-                                       SliceTracker::SetArgsCallback args) {
+void FileIoTracker::RecordUnmatchedEnd(
+    int64_t timestamp,
+    UniqueTid utid,
+    std::function<void(ArgsInserter&)> args) {
   // Add a single "EndOperation" event with a duration of zero.
   const int64_t duration = 0;
   const auto track_id = context_->track_compressor->InternScoped(
@@ -546,19 +588,20 @@ void FileIoTracker::RecordUnmatchedEnd(int64_t timestamp,
   context_->slice_tracker->Scoped(
       timestamp, track_id, kNullStringId,
       event_types_.at(GetEventTypeIndex(EventType::kEndOperation)), duration,
-      [this, args = std::move(args)](ArgsTracker::BoundInserter* inserter) {
+      [this, args = std::move(args)](ArgsInserter& inserter) {
         if (args) {
           args(inserter);
         }
-        inserter->AddArg(missing_event_arg_,
-                         Variadic::String(missing_start_event_));
+        inserter.AddArg(missing_event_arg_,
+                        Variadic::String(missing_start_event_));
       });
 }
 
-void FileIoTracker::RecordEventWithoutIrp(StringId name,
-                                          int64_t timestamp,
-                                          UniqueTid utid,
-                                          SliceTracker::SetArgsCallback args) {
+void FileIoTracker::RecordEventWithoutIrp(
+    StringId name,
+    int64_t timestamp,
+    UniqueTid utid,
+    std::function<void(ArgsInserter&)> args) {
   const int64_t duration = 0;
   const auto track_id = context_->track_compressor->InternScoped(
       kBlueprint, tracks::Dimensions(utid), timestamp, duration);

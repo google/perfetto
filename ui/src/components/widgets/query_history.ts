@@ -12,11 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import './query_history.scss';
 import m from 'mithril';
 import {Icons} from '../../base/semantic_icons';
-import {assertTrue} from '../../base/assert';
+import {assertTrue, ensureDefined} from '../../base/assert';
 import {z} from 'zod';
-import {Trace} from '../../public/trace';
+import type {Trace} from '../../public/trace';
 import {Button} from '../../widgets/button';
 import {Stack} from '../../widgets/stack';
 
@@ -29,9 +30,7 @@ export interface QueryHistoryComponentAttrs {
   setQuery: (query: string) => void;
 }
 
-export class QueryHistoryComponent
-  implements m.ClassComponent<QueryHistoryComponentAttrs>
-{
+export class QueryHistoryComponent implements m.ClassComponent<QueryHistoryComponentAttrs> {
   view({attrs}: m.CVnode<QueryHistoryComponentAttrs>) {
     const {trace, runQuery, setQuery, ...rest} = attrs;
     const unstarred: HistoryItemComponentAttrs[] = [];
@@ -39,7 +38,7 @@ export class QueryHistoryComponent
     // Items are stored with most recent first (index 0)
     // Iterate forward and separate starred from unstarred
     for (let i = 0; i < queryHistoryStorage.data.length; i++) {
-      const entry = queryHistoryStorage.data[i];
+      const entry = queryHistoryStorage.data[i]!;
       const arr = entry.starred ? starred : unstarred;
       arr.push({trace, index: i, entry, runQuery, setQuery});
     }
@@ -66,9 +65,7 @@ export interface HistoryItemComponentAttrs {
   setQuery: (query: string) => void;
 }
 
-export class HistoryItemComponent
-  implements m.ClassComponent<HistoryItemComponentAttrs>
-{
+export class HistoryItemComponent implements m.ClassComponent<HistoryItemComponentAttrs> {
   view(vnode: m.Vnode<HistoryItemComponentAttrs>): m.Child {
     const query = vnode.attrs.entry.query;
     return m(
@@ -132,20 +129,21 @@ class HistoryStorage {
     let countUnstarred = 0;
     let existingIndex = -1;
 
-    for (let i = 0; i < items.length; i++) {
-      if (!items[i].starred) {
+    for (const [i, item] of items.entries()) {
+      if (!item.starred) {
         countUnstarred++;
         lastUnstarred = i;
       }
 
-      if (items[i].query === query) {
+      if (item.query === query) {
         existingIndex = i;
       }
     }
 
     // If query already exists, move it to the front (index 0)
-    if (existingIndex !== -1) {
-      const isStarred = items[existingIndex].starred;
+    const existing = items[existingIndex];
+    if (existing !== undefined) {
+      const isStarred = existing.starred;
       items.splice(existingIndex, 1);
       // Re-add at the front with same starred status
       items.unshift({query, starred: isStarred});
@@ -165,8 +163,7 @@ class HistoryStorage {
   }
 
   setStarred(index: number, starred: boolean) {
-    assertTrue(index >= 0 && index < this.data.length);
-    this.data[index].starred = starred;
+    ensureDefined(this.data[index]).starred = starred;
     this.save();
   }
 

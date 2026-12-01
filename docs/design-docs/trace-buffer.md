@@ -64,7 +64,8 @@ Readback gives the following guarantees:
   protobuf-encoded TracePacket messages. Packets that are missing fragments, are
   missing patches or are invalid are dropped.
 * Data drops are always tracked and reported through the
-  `TracePacket.previous_packet_dropped` flag.
+  `TracePacket.previous_packet_dropped` field (a `DataLossReason` bitmask:
+  nonzero means dropped, and TraceBufferV2 sets bits identifying the cause).
 * TraceBuffer tries very hard to avoid _hiding_ valid data: a missing fragment
   or other similar protocol violations should not invalidate the rest of the
   data for the sequence.
@@ -103,6 +104,9 @@ Reader-side:
 * `ReadNextTracePacket()`: called once for each packet until either there are
   no more packets in the buffer or TracingServiceImpl decided it has read
   enough data for the current task (to avoid saturating the IPC channel).
+* `MaybeCompact()`: compacts buffers after all read batches finish and their
+  packets are released. Call `BeginRead()` before reading again.
+  See [Compaction](#compaction).
 
 ## Key challenges
 
@@ -140,8 +144,9 @@ bandwidth), TraceBuffer stops accepting data (forever).
 We later realized this was a confusing feature (a ring buffer that suddenly
 stops) and added warnings when trying to combine the two.
 
-V2 doesn't try to be smart about readbacks and simply stops once we reach the
-end of the buffer, whether it has been read or not.
+V2 stops once writes reach the end of the buffer and stays stopped even after
+compaction. Only streaming reads (such as `write_into_file`, which is
+discouraged with `DISCARD`) compact before the buffer fills and reset `wr_`.
 
 ### Fragmentation
 
@@ -424,11 +429,12 @@ for that sequence, sorted by ChunkID order.
 The "list" is actually a CircularQueue of offsets, which has O(1)
 `push_back()` and `pop_front()` operations.
 
-* TraceBuffer holds a hashmap of `ProducerAndWriterId` -> `SequenceState`.
+* TraceBuffer holds a `SequenceStateMap`, which is a hashmap of
+  `ProducerAndWriterID` -> `SequenceState`.
 * There is one `SequenceState` for each {Producer,Writer} active in the buffer.
 * `SequenceState` holds:
   * The identity of the producer (uid, pid, ...)
-  * The `last_chunk_id_consumed`, to detect gaps in the ChunkID sequence
+  * The `last_chunk_consumed`, to detect gaps in the ChunkID sequence
     (data losses)
   * A sorted list (a `CircularQueue<size_t>`) of chunks, which stores their
     offset in the buffer.
@@ -449,11 +455,12 @@ The lifetime of a `SequenceState` has a subtle tradeoff:
   consumes the buffer, hence making all sequences eligible to be destroyed if we
   were to be aggressive.
 * The problem here lies in the fact that `SequenceState` holds the
-  `last_chunk_id_consumed` which is used to detect gaps in the chunk ids .
+  `last_chunk_consumed` which is used to detect gaps in the chunk ids .
 
-TraceBufferV2 balances this using a lazy sweeping approach: it allows the most
-recently deleted `SequenceState`s to stay alive, up to
-`kKeepLastEmptySeq = 1024`. See `DeleteStaleEmptySequences()`.
+TraceBufferV2 balances this using a lazy sweeping approach: after every
+`kInsertsPerPrune = 256` new sequences, it deletes the least recently used empty
+`SequenceState`s and keeps the latest `kPrunableSequencesToKeep = 1024`. See
+`SequenceStateMap::MaybePrune()`.
 
 ### FragIterator
 
@@ -513,7 +520,7 @@ contiguously with 32-bit alignment.
 The offset of the chunk is also appended in the `SequenceState.chunks` list.
 
 After the first wrapping, writing a chunk involves deleting one or more
-existing chunks. The deletion operation `RemoveNextChunksFor()` is as complex
+existing chunks. The deletion operation `DeleteNextChunksFor()` is as complex
 as a readback, because it reconstructs packets being deleted in order, to pass
 them to ProtoVM.
 
@@ -701,14 +708,74 @@ In order to deal with this we introduce a two layer walk in the readback code:
 * At every step, the inner layer proceeds in sequence order, as follows:
   * It takes the next chunk (B3 in the example above) that buffer-order visit
     found.
-  * It finds its SequenceState by doing a hash-lookup in the `sequences_` map.
+  * It finds its SequenceState by doing a hash-lookup in the `SequenceStateMap`.
   * It jumps to the first Chunk in the `SequenceState.chunks` ordered list.
   * It proceeds in sequence order until the target chunk (B3) has been reached.
 * The outer layer continues in buffer order and the story repeats.
 
 In the code, the outer layer walk is implemented by
 `TraceBufferV2::ReadNextTracePacket()` while the inner walk is implemented by
-the `class ChunkSeqReader::ReadNextPacket()`.
+the `class ChunkSeqReader::ReadNextPacketInSeqOrder()`.
+
+### Compaction
+
+Reads turn consumed chunks into padding without releasing their pages, so
+compaction moves live chunks together to reclaim unused space.
+Compaction runs by default after reads for writable TraceBufferV2 buffers,
+including `DISCARD` buffers. Read-only buffers are no-ops.
+If a `DISCARD` buffer has already stopped accepting writes, compaction keeps
+writes stopped. Otherwise, resetting `wr_` lets later writes continue from the
+compacted end.
+
+Packet slices point into the buffer, so the service compacts only after all
+read batches finish and callers stop using those slices.
+For consumer reads, it posts a task that runs after `OnTraceData()` returns,
+while file output compacts after the packets are written.
+`MaybeCompact()` also resets the cached `ChunkSeqReader` because chunk offsets
+can change, so callers must use `BeginRead()` before the next read.
+
+Reads can leave incomplete chunks or chunks that wait for a patch, and new
+chunks can arrive before compaction runs.
+`MaybeCompact()` collects pointers to their offsets in `SequenceState::chunks`
+without scanning padding, then sorts those pointers by offset.
+The sort costs O(N log N) for N live chunks.
+
+After a wrap, chunks at or after `wr_` are older than those before it.
+If live chunks are on both sides of `wr_`, it therefore skips compaction
+because address order differs from ring order.
+Otherwise, it moves chunks to the front in address order and updates each
+offset in its original queue entry, preserving sequence order.
+It also recomputes each moved chunk's checksum because the checksum includes
+the offset.
+
+Compaction then sets `wr_` and `used_size_` to the total size of the remaining
+chunks so the next writes append there.
+As a result, incomplete chunks can remain until later writes overwrite them.
+
+Bytes beyond the old `used_size_` are already zero, so compaction clears only
+`[new used_size_, old used_size_)` with `memset`.
+This keeps the entire unused tail zero-filled.
+If no live chunk remains, the zeroed header at offset 0 is an empty padding
+chunk, so the reader needs no special case.
+
+To reduce page faults, compaction uses the previous written extent to estimate
+how much capacity later writes will need.
+It retains the old `used_size_` plus `old_used_size / kSpareCapacityDivisor`,
+capped at `size_`, preserving resident spare pages without touching nonresident
+pages.
+Smaller write cycles lower the retention boundary, and another compaction
+with no live chunks or new writes can release all whole pages.
+
+To release those pages, `PagedMemory::AdviseDontNeedAfter()` rounds the boundary
+up and the allocation's end down to system-page boundaries, preserving partial
+pages.
+It then advises the OS to discard the whole-page range, which depends on the
+platform and can be a no-op.
+
+The `compactions` counter includes completed compactions even when no chunks
+move, while `compactions_skipped` counts skips due to live chunks on both sides
+of `wr_`.
+Neither counter includes calls on read-only buffers.
 
 ## Benchmarks
 

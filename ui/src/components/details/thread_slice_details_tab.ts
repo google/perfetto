@@ -14,37 +14,53 @@
 
 import m from 'mithril';
 import {Icons} from '../../base/semantic_icons';
-import {sqliteString} from '../../base/string_utils';
 import {TimeSpan} from '../../base/time';
 import {exists} from '../../base/utils';
-import {Engine} from '../../trace_processor/engine';
-import {LONG_NULL} from '../../trace_processor/query_result';
+import type {Engine} from '../../trace_processor/engine';
 import {Button, ButtonVariant} from '../../widgets/button';
 import {DetailsShell} from '../../widgets/details_shell';
 import {GridLayout, GridLayoutColumn} from '../../widgets/grid_layout';
 import {MenuItem, PopupMenu} from '../../widgets/menu';
 import {Section} from '../../widgets/section';
-import {Tree, TreeNode} from '../../widgets/tree';
-import {FlowPoint} from '../../core/flow_types';
+import {Tree} from '../../widgets/tree';
 import {hasArgs} from './args';
-import {renderDetails} from './slice_details';
-import {getSlice, SliceDetails} from '../sql_utils/slice';
 import {
-  BreakdownByThreadState,
+  type DistributionScope,
+  findSliceTrackDataset,
+  findWholeTraceSliceDataset,
+  renderDetails,
+  sliceDistributionConfig,
+} from './slice_details';
+import {getSlice, type SliceDetails} from '../sql_utils/slice';
+import {
+  type BreakdownByThreadState,
   breakDownIntervalByThreadState,
 } from './thread_state';
 import {asSliceSqlId} from '../sql_utils/core_types';
 import {DurationWidget} from '../widgets/duration';
 import {Grid, GridCell, GridHeaderCell} from '../../widgets/grid';
-import {assertIsInstance} from '../../base/assert';
-import {Trace} from '../../public/trace';
-import {TrackEventDetailsPanel} from '../../public/details_panel';
-import {TrackEventSelection} from '../../public/selection';
+import type {Trace} from '../../public/trace';
+import type {TrackEventDetailsPanel} from '../../public/details_panel';
+import type {TrackEventSelection} from '../../public/selection';
 import {extensions} from '../extensions';
-import {TraceImpl} from '../../core/trace_impl';
 import {renderSliceArguments} from './slice_args';
 import {SLICE_TABLE} from '../widgets/sql/table_definitions';
 import {TrackEventRef} from '../widgets/track_event_ref';
+import {
+  DistributionSummary,
+  HISTOGRAM_HELP,
+  SCOPE_HELP,
+  helpIcon,
+  openDistributionTab,
+  renderDistributionPlaceholder,
+  titleWithHelp,
+} from '../distribution_panel';
+import type {Dataset} from '../../trace_processor/dataset';
+import {
+  type DirectlyConnectedFlows,
+  type FlowRow,
+  getConnectedFlows,
+} from './connected_flows';
 
 interface ContextMenuItem {
   name: string;
@@ -198,6 +214,9 @@ export interface TrackEventDetailsPanelSection {
 }
 
 export interface ThreadSliceDetailsPanelAttrs {
+  // Optional sections rendered at the top of the left column, above the
+  // standard details (e.g. a prominent cross-reference link).
+  topSections?: TrackEventDetailsPanelSection[];
   // Optional additional sections to render in the left column
   leftSections?: TrackEventDetailsPanelSection[];
   // Optional additional sections to render in the right column
@@ -207,16 +226,18 @@ export interface ThreadSliceDetailsPanelAttrs {
 export class ThreadSliceDetailsPanel implements TrackEventDetailsPanel {
   private sliceDetails?: SliceDetails;
   private breakdownByThreadState?: BreakdownByThreadState;
-  private statsLoaded = false;
-  private avgDur?: bigint;
-  private readonly trace: TraceImpl;
+  private connectedFlows: DirectlyConnectedFlows = {
+    preceding: [],
+    following: [],
+  };
+  private distributionLoaded = false;
+  private distributionScope: DistributionScope = 'track';
+  private cachedWholeTraceDataset?: {dataset: Dataset | undefined};
+  private readonly trace: Trace;
   private readonly attrs: ThreadSliceDetailsPanelAttrs;
 
   constructor(trace: Trace, attrs?: ThreadSliceDetailsPanelAttrs) {
-    // Rationale for the assertIsInstance: ThreadSliceDetailsPanel requires a
-    // TraceImpl (because of flows) but here we must take a Trace interface,
-    // because this track is exposed to plugins (which see only Trace).
-    this.trace = assertIsInstance(trace, TraceImpl);
+    this.trace = trace;
     this.attrs = attrs ?? {};
   }
 
@@ -225,22 +246,22 @@ export class ThreadSliceDetailsPanel implements TrackEventDetailsPanel {
     const {eventId} = selection;
     const details = await getSliceDetails(trace.engine, eventId);
 
-    if (
-      details !== undefined &&
-      details.thread !== undefined &&
-      details.dur > 0
-    ) {
-      this.breakdownByThreadState = await breakDownIntervalByThreadState(
-        trace.engine,
-        TimeSpan.fromTimeAndDuration(details.ts, details.dur),
-        details.thread.utid,
-      );
+    if (details !== undefined) {
+      this.connectedFlows = await getConnectedFlows(trace.engine, details.id);
+      if (details.thread !== undefined && details.dur > 0) {
+        this.breakdownByThreadState = await breakDownIntervalByThreadState(
+          trace.engine,
+          TimeSpan.fromTimeAndDuration(details.ts, details.dur),
+          details.thread.utid,
+        );
+      }
     }
 
     this.sliceDetails = details;
 
     // Load additional sections
     const sectionsToLoad = [
+      ...(this.attrs.topSections ?? []),
       ...(this.attrs.leftSections ?? []),
       ...(this.attrs.rightSections ?? []),
     ];
@@ -257,7 +278,10 @@ export class ThreadSliceDetailsPanel implements TrackEventDetailsPanel {
     }
     const slice = this.sliceDetails;
 
-    // Render additional left and right sections
+    // Render additional top, left and right sections
+    const additionalTop = this.attrs.topSections?.map((section) =>
+      section.render(),
+    );
     const additionalLeft = this.attrs.leftSections?.map((section) =>
       section.render(),
     );
@@ -276,8 +300,8 @@ export class ThreadSliceDetailsPanel implements TrackEventDetailsPanel {
         GridLayout,
         m(
           GridLayoutColumn,
+          additionalTop,
           renderDetails(this.trace, slice, this.breakdownByThreadState),
-          this.renderStatistics(slice),
           additionalLeft,
         ),
         this.renderRhs(this.trace, slice, additionalRight),
@@ -290,6 +314,7 @@ export class ThreadSliceDetailsPanel implements TrackEventDetailsPanel {
     slice: SliceDetails,
     additionalSections?: m.Children,
   ): m.Children {
+    const distribution = this.renderDistribution(slice);
     const precFlows = this.renderPrecedingFlows(slice);
     const followingFlows = this.renderFollowingFlows(slice);
     const args =
@@ -300,6 +325,7 @@ export class ThreadSliceDetailsPanel implements TrackEventDetailsPanel {
         m(Tree, renderSliceArguments(trace, slice.args)),
       );
     if (
+      distribution !== undefined ||
       precFlows !== undefined ||
       followingFlows !== undefined ||
       args !== undefined ||
@@ -311,6 +337,7 @@ export class ThreadSliceDetailsPanel implements TrackEventDetailsPanel {
         followingFlows,
         args,
         additionalSections,
+        distribution,
       );
     } else {
       return undefined;
@@ -318,8 +345,7 @@ export class ThreadSliceDetailsPanel implements TrackEventDetailsPanel {
   }
 
   private renderPrecedingFlows(slice: SliceDetails): m.Children {
-    const flows = this.trace.flows.connectedFlows;
-    const inFlows = flows.filter(({end}) => end.sliceId === slice.id);
+    const inFlows = this.connectedFlows.preceding;
 
     if (inFlows.length > 0) {
       const isRunTask =
@@ -341,18 +367,18 @@ export class ThreadSliceDetailsPanel implements TrackEventDetailsPanel {
               m(TrackEventRef, {
                 trace: this.trace,
                 table: 'slice',
-                id: flow.begin.sliceId,
-                name: flow.begin.sliceChromeCustomName ?? flow.begin.sliceName,
+                id: flow.sliceId,
+                name: flow.sliceChromeCustomName ?? flow.sliceName,
               }),
             ),
             m(
               GridCell,
               m(DurationWidget, {
                 trace: this.trace,
-                dur: flow.end.sliceStartTs - flow.begin.sliceEndTs,
+                dur: slice.ts - flow.sliceEndTs,
               }),
             ),
-            m(GridCell, this.getThreadNameForFlow(flow.begin, !isRunTask)),
+            m(GridCell, this.getThreadNameForFlow(flow, !isRunTask)),
           ]),
         }),
       );
@@ -362,8 +388,7 @@ export class ThreadSliceDetailsPanel implements TrackEventDetailsPanel {
   }
 
   private renderFollowingFlows(slice: SliceDetails): m.Children {
-    const flows = this.trace.flows.connectedFlows;
-    const outFlows = flows.filter(({begin}) => begin.sliceId === slice.id);
+    const outFlows = this.connectedFlows.following;
 
     if (outFlows.length > 0) {
       const isPostTask =
@@ -385,18 +410,18 @@ export class ThreadSliceDetailsPanel implements TrackEventDetailsPanel {
               m(TrackEventRef, {
                 trace: this.trace,
                 table: 'slice',
-                id: flow.end.sliceId,
-                name: flow.end.sliceChromeCustomName ?? flow.end.sliceName,
+                id: flow.sliceId,
+                name: flow.sliceChromeCustomName ?? flow.sliceName,
               }),
             ),
             m(
               GridCell,
               m(DurationWidget, {
                 trace: this.trace,
-                dur: flow.end.sliceStartTs - flow.begin.sliceEndTs,
+                dur: flow.sliceStartTs - (slice.ts + slice.dur),
               }),
             ),
-            m(GridCell, this.getThreadNameForFlow(flow.end, !isPostTask)),
+            m(GridCell, this.getThreadNameForFlow(flow, !isPostTask)),
           ]),
         }),
       );
@@ -406,7 +431,7 @@ export class ThreadSliceDetailsPanel implements TrackEventDetailsPanel {
   }
 
   private getThreadNameForFlow(
-    flow: FlowPoint,
+    flow: FlowRow,
     includeProcessName: boolean,
   ): string {
     return includeProcessName
@@ -414,44 +439,119 @@ export class ThreadSliceDetailsPanel implements TrackEventDetailsPanel {
       : flow.threadName;
   }
 
-  private renderStatistics(slice: SliceDetails): m.Children {
-    if (slice.name === undefined) return undefined;
+  private renderDistribution(slice: SliceDetails): m.Children {
+    const sliceName = slice.name;
+    if (sliceName === undefined) return undefined;
+    const trackDataset = findSliceTrackDataset(this.trace, slice.trackId);
+    if (trackDataset === undefined) return undefined;
 
-    if (!this.statsLoaded) {
-      return m(
-        Section,
-        {title: 'Statistics'},
-        m(Button, {
-          label: 'Load statistics',
-          variant: ButtonVariant.Filled,
-          onclick: () => {
-            this.statsLoaded = true;
-            this.trace.engine
-              .query(
-                `SELECT CAST(AVG(dur) AS INTEGER) AS avg_dur FROM slice WHERE name = ${sqliteString(slice.name!)}`,
-              )
-              .then((result) => {
-                this.avgDur =
-                  result.firstRow({avg_dur: LONG_NULL}).avg_dur ?? undefined;
-                this.trace.raf.scheduleFullRedraw();
-              });
-          },
-        }),
-      );
-    }
-
-    if (this.avgDur === undefined) {
-      return m(Section, {title: 'Statistics'}, 'Loading...');
-    }
-
+    const body = this.distributionLoaded
+      ? this.renderLoadedBody(sliceName, trackDataset, Number(slice.dur))
+      : this.renderGatedPlaceholder();
     return m(
       Section,
-      {title: 'Statistics'},
+      {title: titleWithHelp(`Histogram for '${sliceName}'`, HISTOGRAM_HELP)},
+      this.renderScopePicker(),
+      body,
+    );
+  }
+
+  private renderGatedPlaceholder(): m.Children {
+    return m(
+      '.pf-distribution-summary-gate',
+      renderDistributionPlaceholder(),
       m(
-        Tree,
-        m(TreeNode, {
-          left: `Avg duration (all '${slice.name}' slices)`,
-          right: m(DurationWidget, {trace: this.trace, dur: this.avgDur}),
+        '.pf-distribution-summary-gate__overlay',
+        m(Button, {
+          label: 'Load distribution',
+          variant: ButtonVariant.Filled,
+          onclick: () => {
+            this.distributionLoaded = true;
+          },
+        }),
+      ),
+    );
+  }
+
+  private renderLoadedBody(
+    sliceName: string,
+    trackDataset: Dataset,
+    sliceDur: number,
+  ): m.Children {
+    const dataset = this.activeDataset(trackDataset);
+    if (dataset === undefined) return renderDistributionPlaceholder();
+    return [
+      m(DistributionSummary, {
+        trace: this.trace,
+        dataset,
+        filter: {col: 'name', eq: sliceName},
+        valueColumn: 'dur',
+        highlightValue: sliceDur,
+      }),
+      m(
+        '.pf-thread-slice-distribution-link',
+        m(Button, {
+          label: 'View matching slices',
+          icon: Icons.ExternalLink,
+          onclick: () =>
+            openDistributionTab(
+              this.trace,
+              sliceDistributionConfig(
+                this.trace,
+                sliceName,
+                dataset,
+                this.distributionScope,
+              ),
+            ),
+        }),
+      ),
+    ];
+  }
+
+  private activeDataset(trackDataset: Dataset): Dataset | undefined {
+    return this.distributionScope === 'track'
+      ? trackDataset
+      : this.getWholeTraceDataset();
+  }
+
+  private getWholeTraceDataset(): Dataset | undefined {
+    if (this.cachedWholeTraceDataset === undefined) {
+      this.cachedWholeTraceDataset = {
+        dataset: findWholeTraceSliceDataset(this.trace),
+      };
+    }
+    return this.cachedWholeTraceDataset.dataset;
+  }
+
+  private renderScopePicker(): m.Children {
+    const scope = this.distributionScope;
+    const label = scope === 'track' ? 'This track' : 'Across whole trace';
+    return m(
+      '.pf-thread-slice-distribution-scope',
+      'Scope: ',
+      helpIcon(SCOPE_HELP),
+      m(
+        PopupMenu,
+        {
+          trigger: m(Button, {
+            label,
+            rightIcon: Icons.ContextMenu,
+            compact: true,
+          }),
+        },
+        m(MenuItem, {
+          label: 'This track',
+          active: scope === 'track',
+          onclick: () => {
+            this.distributionScope = 'track';
+          },
+        }),
+        m(MenuItem, {
+          label: 'Across whole trace',
+          active: scope === 'all',
+          onclick: () => {
+            this.distributionScope = 'all';
+          },
         }),
       ),
     );
@@ -461,7 +561,6 @@ export class ThreadSliceDetailsPanel implements TrackEventDetailsPanel {
     const contextMenuItems = getSliceContextMenuItems(sliceInfo);
     if (contextMenuItems.length > 0) {
       const trigger = m(Button, {
-        compact: true,
         label: 'Contextual Options',
         rightIcon: Icons.ContextMenu,
       });

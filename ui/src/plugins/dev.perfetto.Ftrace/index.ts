@@ -12,24 +12,27 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import './styles.scss';
 import m from 'mithril';
 
-import {PerfettoPlugin} from '../../public/plugin';
-import {Trace} from '../../public/trace';
+import type {PerfettoPlugin} from '../../public/plugin';
+import type {Trace} from '../../public/trace';
 import {TrackNode} from '../../public/workspace';
-import {NUM} from '../../trace_processor/query_result';
+import {NUM, NUM_NULL, STR_NULL} from '../../trace_processor/query_result';
 import {Cpu} from '../../components/cpu';
-import {FtraceFilter, FtracePluginState as FtraceFilters} from './common';
-import {FtraceExplorer, FtraceExplorerCache} from './ftrace_explorer';
+import {getMachineCount} from '../../public/utils';
+import {
+  type FtracePluginState,
+  FTRACE_RAW_TRACK_KIND,
+  FTRACE_STATE_SCHEMA,
+} from './common';
+import {FtraceExplorer, type FtraceExplorerCache} from './ftrace_explorer';
 import {createFtraceTrack} from './ftrace_track';
 
-const VERSION = 1;
-
-const DEFAULT_STATE: FtraceFilters = {
-  version: VERSION,
+const DEFAULT_STATE: FtracePluginState = {
+  version: 2,
   filter: {
     excludeList: [],
-    cpuFilter: [],
   },
 };
 
@@ -37,32 +40,18 @@ export default class implements PerfettoPlugin {
   static readonly id = 'dev.perfetto.Ftrace';
 
   async onTraceLoad(ctx: Trace): Promise<void> {
-    const store = ctx.mountStore<FtraceFilters>(
-      'dev.perfetto.FtraceFilters',
-      (init: unknown) => {
-        if (
-          typeof init === 'object' &&
-          init !== null &&
-          'version' in init &&
-          init.version === VERSION
-        ) {
-          return init as {} as FtraceFilters;
-        } else {
-          return DEFAULT_STATE;
-        }
-      },
-    );
-
-    const filterStore = store.createSubStore(
-      ['filter'],
-      (x) => x as FtraceFilter,
-    );
+    const storage = ctx.registerStorage({
+      id: 'dev.perfetto.FtraceFilters',
+      schema: FTRACE_STATE_SCHEMA,
+      defaultValue: DEFAULT_STATE,
+    });
 
     const ftraceTabUri = 'perfetto.FtraceRaw#FtraceEventsTab';
 
     let hasExpandedOnce = false;
 
-    const cpus = await getFtraceCpus(ctx);
+    const numMachines = await getMachineCount(ctx.engine);
+    const cpus = await getFtraceCpus(ctx, numMachines);
     const group = new TrackNode({
       name: 'Ftrace Events',
       sortOrder: -5,
@@ -83,8 +72,10 @@ export default class implements PerfettoPlugin {
         description: `Ftrace events for CPU ${cpu.toString()}`,
         tags: {
           cpu: cpu.cpu,
+          ucpu: cpu.ucpu,
+          kinds: [FTRACE_RAW_TRACK_KIND],
         },
-        renderer: createFtraceTrack(ctx, uri, cpu.ucpu, filterStore),
+        renderer: createFtraceTrack(ctx, uri, cpu.ucpu, storage),
       });
 
       const track = new TrackNode({
@@ -101,8 +92,19 @@ export default class implements PerfettoPlugin {
     const cache: FtraceExplorerCache = {
       state: 'blank',
       counters: [],
-      cpus,
     };
+
+    // The event-name filter is shared (and persisted) across both the
+    // standalone tab and the area-selection tab.
+    const onExcludeListChange = (excludeList: ReadonlyArray<string>) => {
+      const state = storage.get();
+      storage.set({
+        ...state,
+        filter: {...state.filter, excludeList: Array.from(excludeList)},
+      });
+    };
+
+    const allUcpus = cpus.map((c) => c.ucpu);
 
     ctx.tabs.registerTab({
       uri: ftraceTabUri,
@@ -110,9 +112,24 @@ export default class implements PerfettoPlugin {
       content: {
         render: () =>
           m(FtraceExplorer, {
-            filterStore,
-            cache,
             trace: ctx,
+            cache,
+            cpus,
+            excludeList: storage.get().filter.excludeList,
+            onExcludeListChange,
+            // The standalone tab exposes a persisted cpu inclusion filter over
+            // all cpus. Undefined persisted state means "show all".
+            cpuFilter: {
+              kind: 'selectable',
+              show: storage.get().filter.visibleCpus ?? allUcpus,
+              onChange: (show) => {
+                const state = storage.get();
+                storage.set({
+                  ...state,
+                  filter: {...state.filter, visibleCpus: Array.from(show)},
+                });
+              },
+            },
           }),
         getTitle: () => 'Ftrace Events',
       },
@@ -125,30 +142,81 @@ export default class implements PerfettoPlugin {
         ctx.tabs.showTab(ftraceTabUri);
       },
     });
+
+    // Also use the ftrace explorer for area selections, as a child of the
+    // selection tab. It shares the (persisted) event-name filter with the
+    // standalone tab, but takes its CPU list from the selected ftrace tracks.
+    ctx.selection.registerAreaSelectionTab({
+      id: 'ftrace_area_selection',
+      name: 'Ftrace Events',
+      priority: 100,
+      render(selection) {
+        const selectedUcpus = selection.tracks
+          .filter((t) => t.tags?.kinds?.includes(FTRACE_RAW_TRACK_KIND))
+          .map((t) => t.tags?.ucpu)
+          .filter((ucpu): ucpu is number => typeof ucpu === 'number');
+        if (selectedUcpus.length === 0) return undefined;
+
+        return {
+          isLoading: false,
+          content: m(FtraceExplorer, {
+            trace: ctx,
+            cache,
+            cpus,
+            bounds: {start: selection.start, end: selection.end},
+            excludeList: storage.get().filter.excludeList,
+            onExcludeListChange,
+            cpuFilter: {kind: 'fixed', show: selectedUcpus},
+          }),
+        };
+      },
+    });
   }
 }
 
 /**
  * Get the list of unique cpus in the ftrace_event table.
  */
-async function getFtraceCpus(ctx: Trace): Promise<Cpu[]> {
+async function getFtraceCpus(ctx: Trace, numMachines: number): Promise<Cpu[]> {
+  // Compute the DISTINCT set of cpus first (a full scan of ftrace_event, but
+  // only touching the ucpu column) and then join the handful of resulting rows
+  // against cpu/machine. Joining before the DISTINCT would run the joins for
+  // every ftrace event.
   const queryRes = await ctx.engine.query(`
-    SELECT DISTINCT
+    SELECT
       ucpu,
       cpu.machine_id AS machine_id,
-      cpu.cpu AS cpu
-    FROM ftrace_event
+      cpu.cpu AS cpu,
+      machine.name AS machine_name,
+      machine.label_index AS machine_label_index
+    FROM (SELECT DISTINCT ucpu FROM ftrace_event)
     JOIN cpu USING (ucpu)
+    LEFT JOIN machine ON machine.id = cpu.machine_id
     ORDER BY ucpu
   `);
 
   const ucpus: Cpu[] = [];
   for (
-    const it = queryRes.iter({ucpu: NUM, machine_id: NUM, cpu: NUM});
+    const it = queryRes.iter({
+      ucpu: NUM,
+      machine_id: NUM,
+      cpu: NUM,
+      machine_name: STR_NULL,
+      machine_label_index: NUM_NULL,
+    });
     it.valid();
     it.next()
   ) {
-    ucpus.push(new Cpu(it.ucpu, it.cpu, it.machine_id));
+    ucpus.push(
+      new Cpu(
+        it.ucpu,
+        it.cpu,
+        it.machine_id,
+        it.machine_name ?? undefined,
+        it.machine_label_index ?? undefined,
+        numMachines,
+      ),
+    );
   }
 
   return ucpus;

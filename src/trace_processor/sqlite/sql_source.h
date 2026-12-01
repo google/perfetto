@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "perfetto/base/logging.h"
+#include "perfetto/base/status.h"
 
 namespace perfetto {
 namespace trace_processor {
@@ -57,22 +58,50 @@ class SqlSource {
   // implementation detail of trace processor.
   static SqlSource FromTraceProcessorImplementation(std::string sql);
 
-  // Returns this SqlSource instance as a string which can be appended as a
-  // "traceback" frame to an error message. Callers should pass an |offset|
+  // Creates a SqlSource instance wrapping the post-substitution body of a
+  // PerfettoSQL macro expansion.  Used as the "rewrite" SqlSource fed to
+  // SqlSource::Rewriter so that SQLite-side errors traceback through the
+  // macro's expansion back to the call site.
+  static SqlSource FromMacroExpansion(std::string sql,
+                                      const std::string& macro);
+
+  // Returns this SqlSource instance as a string which can be prepended as
+  // "traceback" frames to an error message. Callers should pass an |offset|
   // parameter which indicates the exact location of the error in the SQL
   // string. 0 and |sql().size()| are both valid offset positions and correspond
   // to the start and end of the source respectively.
   //
-  // Specifically, this string will include:
-  //  a) context about the source of the SQL
-  //  b) line and column number of the error
-  //  c) a snippet of the SQL and a caret (^) character pointing to the location
-  //     of the error.
+  // Each frame is laid out like a rustc diagnostic: the source of the SQL
+  // (e.g. "query", "module foo.bar") with the line and column of the error,
+  // followed by the offending line of SQL and a caret (^) pointing at the
+  // error. A frame is added for each rewrite (e.g. macro expansion) containing
+  // the error, outermost first:
+  //    --> query:1:8
+  //     |
+  //   1 | select t from slice
+  //     |        ^
+  //
+  // Prefer |AddTraceback| which also formats the error message.
   std::string AsTraceback(uint32_t offset) const;
 
   // Same as |AsTraceback| but for offsets which come from SQLite instead of
   // from trace processor tokenization or parsing.
   std::string AsTracebackForSqliteOffset(std::optional<uint32_t> offset) const;
+
+  // Returns an error status whose message is the traceback for |offset| (see
+  // |AsTraceback|) followed by "error: " and the message of |status|.
+  //
+  // If the message of |status| already starts with a traceback (i.e. the
+  // error was raised by nested SQL such as a module or a metric file), the
+  // frames are simply prepended to it. Errors therefore always read
+  // outermost (the SQL the user wrote) to innermost, ending with a single
+  // "error: " line.
+  base::Status AddTraceback(uint32_t offset, const base::Status& status) const;
+
+  // Same as |AddTraceback| but for offsets which come from SQLite instead of
+  // from trace processor tokenization or parsing.
+  base::Status AddTracebackForSqliteOffset(std::optional<uint32_t> offset,
+                                           const base::Status& status) const;
 
   // Creates a SqlSource instance with the SQL taken as a substring starting
   // at |offset| with |len| characters.
@@ -86,7 +115,7 @@ class SqlSource {
   SqlSource RewriteAllIgnoreExisting(SqlSource source) const;
 
   // Returns the SQL string backing this SqlSource instance;
-  const std::string& sql() const { return root_.rewritten_sql; }
+  const std::string& sql() const { return root_.rewritten_sql(); }
 
   // Returns the original SQL string backing this SqlSource instance;
   const std::string& original_sql() const { return root_.original_sql; }
@@ -147,8 +176,12 @@ class SqlSource {
   //   rewrites: []
   // }
   struct Node {
+    // Describes where the SQL came from, e.g. "query" or "module foo.bar".
     std::string name;
-    bool include_traceback_header = false;
+    // Whether the traceback frame should also show the SQL with all rewrites
+    // applied. Only set for SQL which is executed directly (i.e. not for the
+    // SQL replacing part of another statement).
+    bool show_expanded_statement = false;
     uint32_t line = 1;
     uint32_t col = 1;
 
@@ -160,9 +193,18 @@ class SqlSource {
     std::vector<Rewrite> rewrites;
 
     // The SQL string which is the result of applying |rewrites| to
-    // |original_sql|. See |SqlSource::ApplyRewrites| for details on how this is
-    // computed.
-    std::string rewritten_sql;
+    // |original_sql|. See |SqlSource::ApplyRewrites| for details on how this
+    // is computed. Only populated when |rewrites| is non-empty; otherwise
+    // the rewritten form is identical to |original_sql| and we avoid the
+    // copy by returning |original_sql| from |rewritten_sql()|.
+    std::optional<std::string> rewritten_sql_storage;
+
+    // Accessor for the rewritten SQL. Returns |original_sql| if no rewrites
+    // have been materialized; otherwise the cached rewritten string.
+    const std::string& rewritten_sql() const {
+      return rewritten_sql_storage.has_value() ? *rewritten_sql_storage
+                                               : original_sql;
+    }
 
     // Returns the "traceback" for this node and all recursive nodes. See
     // |SqlSource::AsTraceback| for details.
@@ -176,7 +218,7 @@ class SqlSource {
     Node Substr(uint32_t rewritten_offset, uint32_t rewritten_len) const;
 
     bool IsRewritten() const {
-      PERFETTO_CHECK(rewrites.empty() == (original_sql == rewritten_sql));
+      PERFETTO_CHECK(rewrites.empty() == !rewritten_sql_storage.has_value());
       return !rewrites.empty();
     }
 
@@ -229,7 +271,9 @@ class SqlSource {
 
   SqlSource();
   explicit SqlSource(Node);
-  SqlSource(std::string sql, std::string name, bool include_traceback_header);
+  SqlSource(std::string sql, std::string name, bool show_expanded_statement);
+
+  uint32_t ClampSqliteOffset(std::optional<uint32_t> offset) const;
 
   static std::string ApplyRewrites(const std::string&,
                                    const std::vector<Rewrite>&);

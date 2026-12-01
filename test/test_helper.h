@@ -19,7 +19,11 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+
+#include <functional>
 #include <optional>
+#include <string>
+#include <vector>
 
 #include "perfetto/base/build_config.h"
 #include "perfetto/ext/base/file_utils.h"
@@ -50,6 +54,11 @@
 #include "protos/perfetto/trace/trace_packet.gen.h"
 
 namespace perfetto {
+
+// Debug builds print PERFETTO_DLOG lines ("[123.456] file.cc:12 msg") from
+// library code regardless of --quiet; drop them so assertions on a tool's own
+// stderr hold in both build modes.
+std::string WithoutDebugLogs(const std::string& text);
 
 // This value has been bumped to 10s in Oct 2020 because the GCE-based emulator
 // can be sensibly slower than real hw (more than 10x) and caused flakes.
@@ -132,10 +141,8 @@ class ServiceThread {
         {"PERFETTO_PRODUCER_SOCK_NAME", "PERFETTO_CONSUMER_SOCK_NAME"});
     runner_ = base::ThreadTaskRunner::CreateAndStart("perfetto.svc");
     runner_->PostTaskAndWaitForTesting([this]() {
-      TracingService::InitOpts init_opts = {};
-      if (enable_relay_endpoint_)
-        init_opts.enable_relay_endpoint = true;
-      svc_ = ServiceIPCHost::CreateInstance(runner_->get(), init_opts);
+      svc_ = ServiceIPCHost::CreateInstance(runner_->get(),
+                                            TracingService::InitOpts{});
       auto producer_sockets = TokenizeProducerSockets(producer_socket_.c_str());
       for (const auto& producer_socket : producer_sockets) {
         // In some cases the socket is a TCP or abstract unix.
@@ -152,8 +159,14 @@ class ServiceThread {
       }
       base::SetEnv("PERFETTO_PRODUCER_SOCK_NAME", producer_socket_);
       base::SetEnv("PERFETTO_CONSUMER_SOCK_NAME", consumer_socket_);
-      bool res =
-          svc_->Start(producer_socket_.c_str(), consumer_socket_.c_str());
+      std::list<ListenEndpoint> producer_eps;
+      for (const auto& producer_socket : producer_sockets) {
+        ListenEndpoint ep(producer_socket);
+        ep.expose_relay_endpoint = enable_relay_endpoint_;
+        producer_eps.emplace_back(std::move(ep));
+      }
+      bool res = svc_->Start(std::move(producer_eps),
+                             ListenEndpoint(consumer_socket_));
       if (!res) {
         PERFETTO_FATAL("Failed to start service listening on %s and %s",
                        producer_socket_.c_str(), consumer_socket_.c_str());
@@ -373,10 +386,17 @@ class TestHelper : public Consumer {
   }
 
   size_t num_producers() { return fake_producer_threads_.size(); }
-  const std::vector<protos::gen::TracePacket>& full_trace() {
-    return full_trace_;
-  }
-  const std::vector<protos::gen::TracePacket>& trace() { return trace_; }
+
+  // Invokes |fn| for each packet of the trace.
+  void ForEachPacket(
+      const std::function<void(const protos::gen::TracePacket&)>& fn) const;
+  // All packets. Prefer ForEachPacket() for traces with nontrivial packet
+  // counts (each protos::gen::TracePacket is ~25KB).
+  std::vector<protos::gen::TracePacket> full_trace() const;
+  // All packets, except the ones emitted by the tracing service itself. Prefer
+  // ForEachPacket() for traces with nontrivial packet counts (each
+  // protos::gen::TracePacket is ~25KB).
+  std::vector<protos::gen::TracePacket> trace() const;
 
   // Some fixtures want to reuse a global TestHelper in different testcases
   // without destroying and recreating it, but they still need to avoid
@@ -399,8 +419,8 @@ class TestHelper : public Consumer {
   std::function<void()> on_detach_callback_;
   std::function<void(bool)> on_attach_callback_;
 
-  std::vector<protos::gen::TracePacket> full_trace_;
-  std::vector<protos::gen::TracePacket> trace_;
+  // Packets read back since the last StartTracing(), in the trace file format.
+  std::string serialized_trace_;
 
   Mode mode_;
   const char* producer_socket_;
@@ -524,6 +544,15 @@ class Exec {
     // This code is never used on Windows tests, not bothering.
     if (subprocess_.pid())  // Always true, but avoids Wnoreturn compile errors.
       PERFETTO_FATAL("SendSigterm() not implemented on this platform");
+#endif
+  }
+
+  void SendSigint() {
+#ifdef SIGINT
+    kill(subprocess_.pid(), SIGINT);
+#else
+    if (subprocess_.pid())
+      PERFETTO_FATAL("SendSigint() not implemented on this platform");
 #endif
   }
 

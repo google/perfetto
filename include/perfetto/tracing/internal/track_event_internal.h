@@ -20,6 +20,7 @@
 #include "perfetto/base/export.h"
 #include "perfetto/base/flat_set.h"
 #include "perfetto/base/logging.h"
+#include "perfetto/base/time.h"
 #include "perfetto/protozero/message_handle.h"
 #include "perfetto/protozero/scattered_heap_buffer.h"
 #include "perfetto/public/compiler.h"
@@ -337,9 +338,20 @@ class PERFETTO_EXPORT_COMPONENT TrackEventInternal {
   }
 
   // Get the current time in nanoseconds in the trace clock timebase.
-  static uint64_t GetTimeNs();
+  // Always inline, because every trace point calls it.
+  static PERFETTO_ALWAYS_INLINE inline uint64_t GetTimeNs() {
+    const protos::pbzero::BuiltinClock clock = GetClockId();
+    if (PERFETTO_LIKELY(clock == protos::pbzero::BUILTIN_CLOCK_BOOTTIME))
+      return static_cast<uint64_t>(base::GetBootTimeNs().count());
+    if (clock == protos::pbzero::BUILTIN_CLOCK_MONOTONIC)
+      return static_cast<uint64_t>(base::GetWallTimeNs().count());
+    PERFETTO_DCHECK(clock == protos::pbzero::BUILTIN_CLOCK_MONOTONIC_RAW);
+    return static_cast<uint64_t>(base::GetWallTimeRawNs().count());
+  }
 
-  static TraceTimestamp GetTraceTime();
+  static PERFETTO_ALWAYS_INLINE inline TraceTimestamp GetTraceTime() {
+    return {TrackEventIncrementalState::kClockIdIncremental, GetTimeNs()};
+  }
 
   static inline protos::pbzero::BuiltinClock GetClockId() { return clock_; }
   static inline void SetClockId(protos::pbzero::BuiltinClock clock) {
@@ -352,6 +364,13 @@ class PERFETTO_EXPORT_COMPONENT TrackEventInternal {
   static inline void SetDisallowMergingWithSystemTracks(
       bool disallow_merging_with_system_tracks) {
     disallow_merging_with_system_tracks_ = disallow_merging_with_system_tracks;
+  }
+
+  static inline BufferExhaustedPolicy GetBufferExhaustedPolicy() {
+    return buffer_exhausted_policy_;
+  }
+  static inline void SetBufferExhaustedPolicy(BufferExhaustedPolicy policy) {
+    buffer_exhausted_policy_ = policy;
   }
 
   static int GetSessionCount();
@@ -387,6 +406,7 @@ class PERFETTO_EXPORT_COMPONENT TrackEventInternal {
 
   static protos::pbzero::BuiltinClock clock_;
   static bool disallow_merging_with_system_tracks_;
+  static BufferExhaustedPolicy buffer_exhausted_policy_;
 
   std::mutex mu_;
   std::vector<const TrackEventCategoryRegistry*> registries_;

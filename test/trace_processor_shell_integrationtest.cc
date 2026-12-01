@@ -15,18 +15,30 @@
  */
 
 #include <cstddef>
+#include <cstdlib>
+#include <cstring>
 #include <initializer_list>
+#include <map>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "perfetto/base/build_config.h"
 #include "perfetto/base/logging.h"
+#include "perfetto/base/time.h"
 #include "perfetto/ext/base/file_utils.h"
+#include "perfetto/ext/base/string_utils.h"
 #include "perfetto/ext/base/subprocess.h"
 #include "perfetto/ext/base/temp_file.h"
+#include "perfetto/ext/base/unix_socket.h"
 #include "perfetto/ext/base/utils.h"
+#include "protos/perfetto/trace/profiling/deobfuscation.gen.h"
+#include "protos/perfetto/trace/trace.gen.h"
+#include "protos/perfetto/trace/trace_packet.gen.h"
 #include "protos/perfetto/trace_processor/trace_processor.gen.h"
+#include "src/base/test/utils.h"
 #include "test/gtest_and_gmock.h"
 #include "test/test_helper.h"
 
@@ -34,6 +46,12 @@
     PERFETTO_BUILDFLAG(PERFETTO_OS_ANDROID)
 #include <unistd.h>
 #include <climits>
+#endif
+
+#if !PERFETTO_BUILDFLAG(PERFETTO_OS_WIN)
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/stat.h>
 #endif
 
 namespace perfetto::trace_processor {
@@ -62,7 +80,7 @@ std::string ShellPath() {
 
 // Writes kSimpleSystrace to a temp file and returns the TempFile object.
 base::TempFile WriteSimpleSystrace() {
-  auto f = base::TempFile::Create();
+  auto f = base::TempFile::Create().ValueOrDie();
   base::WriteAll(f.fd(), kSimpleSystrace.data(),
                  static_cast<size_t>(kSimpleSystrace.size()));
   return f;
@@ -70,7 +88,7 @@ base::TempFile WriteSimpleSystrace() {
 
 // Writes arbitrary content to a temp file and returns the TempFile object.
 base::TempFile WriteTempFile(const std::string& content) {
-  auto f = base::TempFile::Create();
+  auto f = base::TempFile::Create().ValueOrDie();
   base::WriteAll(f.fd(), content.data(), content.size());
   return f;
 }
@@ -80,6 +98,29 @@ struct SubprocessResult {
   std::string out;
 };
 
+// Agent mode (see src/trace_processor/shell/agent_mode.cc) changes the output
+// of `query` when the shell is run by a coding agent. Unset the variables
+// which turn it on, so that tests see the same output whoever runs them: the
+// shell inherits this process's environment.
+void UnsetAgentEnvVars() {
+  static constexpr const char* kAgentEnvVars[] = {
+      "AI_AGENT",
+      "AGENT",
+      "CLAUDECODE",
+      "CODEX_CI",
+      "CODEX_SANDBOX",
+      "CODEX_THREAD_ID",
+      "CURSOR_AGENT",
+      "GEMINI_CLI",
+      "COPILOT_AGENT",
+      "COPILOT_CLI",
+      "COPILOT_AGENT_SESSION_ID",
+  };
+  for (const char* var : kAgentEnvVars) {
+    base::UnsetEnv(var);
+  }
+}
+
 // Runs trace_processor_shell with the given args. stdout and stderr are both
 // captured into `out`.
 SubprocessResult RunShell(std::initializer_list<std::string> extra_args) {
@@ -88,6 +129,7 @@ SubprocessResult RunShell(std::initializer_list<std::string> extra_args) {
   for (const auto& a : extra_args) {
     p.args.exec_cmd.push_back(a);
   }
+  UnsetAgentEnvVars();
   p.args.stdin_mode = base::Subprocess::InputMode::kDevNull;
   p.args.stdout_mode = base::Subprocess::OutputMode::kBuffer;
   p.args.stderr_mode = base::Subprocess::OutputMode::kBuffer;
@@ -241,7 +283,7 @@ TEST(TraceProcessorShellIntegrationTest, ClassicAnalyzeProtoContent) {
 
 TEST(TraceProcessorShellIntegrationTest, ClassicExport) {
   auto trace = WriteSimpleSystrace();
-  auto out_db = base::TempFile::Create();
+  auto out_db = base::TempFile::Create().ValueOrDie();
   auto result = RunShell({"-e", out_db.path(), trace.path()});
   EXPECT_EQ(result.exit_code, 0);
   EXPECT_TRUE(base::FileExists(out_db.path()));
@@ -336,7 +378,8 @@ TEST(TraceProcessorShellIntegrationTest, ClassicStdiod) {
   base::Subprocess process({ShellPath(), "--stdiod"});
   process.args.stdin_mode = base::Subprocess::InputMode::kBuffer;
   process.args.stdout_mode = base::Subprocess::OutputMode::kBuffer;
-  process.args.stderr_mode = base::Subprocess::OutputMode::kBuffer;
+  // Keep diagnostics separate from the binary RPC response.
+  process.args.stderr_mode = base::Subprocess::OutputMode::kInherit;
   process.args.input = req.SerializeAsString();
   process.Start();
   ASSERT_TRUE(process.Wait(kDefaultTestTimeoutMs));
@@ -346,6 +389,312 @@ TEST(TraceProcessorShellIntegrationTest, ClassicStdiod) {
   ASSERT_THAT(stream.msg(), SizeIs(1));
   ASSERT_EQ(stream.msg()[0].response(), TraceProcessorRpc::TPM_QUERY_STREAMING);
 }
+
+#if !PERFETTO_BUILDFLAG(PERFETTO_OS_WIN)
+// Polls until |path| exists (or absence, if |want_exists| is false), up to
+// ~5s. Returns whether the desired state was reached.
+bool WaitForFileState(const std::string& path, bool want_exists) {
+  for (int i = 0; i < 500; ++i) {
+    if (base::FileExists(path) == want_exists)
+      return true;
+    base::SleepMicroseconds(10 * 1000);
+  }
+  return base::FileExists(path) == want_exists;
+}
+
+// Polls until |path| exists and is a socket (i.e. the server has bound it), up
+// to ~5s. Distinguishes a freshly-bound socket from a leftover regular file.
+bool WaitForSocketBound(const std::string& path) {
+  for (int i = 0; i < 500; ++i) {
+    struct stat st{};
+    if (stat(path.c_str(), &st) == 0 && S_ISSOCK(st.st_mode))
+      return true;
+    base::SleepMicroseconds(10 * 1000);
+  }
+  return false;
+}
+
+// Binds an ephemeral TCP port on 127.0.0.1 and returns it (the socket is closed
+// on return, so there is a small TOCTOU window before the server rebinds it).
+int GetFreeInetPort() {
+  auto sock = base::UnixSocketRaw::CreateMayFail(base::SockFamily::kInet,
+                                                 base::SockType::kStream);
+  PERFETTO_CHECK(sock && sock.Bind("127.0.0.1:0"));
+  std::string addr = sock.GetSockAddr();  // "127.0.0.1:PORT"
+  return base::StringToInt32(addr.substr(addr.rfind(':') + 1)).value_or(0);
+}
+
+// Polls until a TCP connect to 127.0.0.1:|port| succeeds, up to ~5s.
+bool WaitForTcpPort(int port) {
+  std::string addr = "127.0.0.1:" + std::to_string(port);
+  for (int i = 0; i < 500; ++i) {
+    auto sock = base::UnixSocketRaw::CreateMayFail(base::SockFamily::kInet,
+                                                   base::SockType::kStream);
+    sock.SetBlocking(true);
+    if (sock && sock.Connect(addr))
+      return true;
+    base::SleepMicroseconds(10 * 1000);
+  }
+  return false;
+}
+
+TEST(TraceProcessorShellIntegrationTest, ServerUnixBindAndCleanup) {
+  // `server unix` binds the socket, then unlinks it on SIGTERM.
+  auto trace = WriteSimpleSystrace();
+  base::TempDir dir = base::TempDir::Create();
+  std::string sock = dir.path() + "/s.sock";
+
+  base::Subprocess server(
+      {ShellPath(), "server", "unix", "--path", sock, trace.path()});
+  server.args.stdout_mode = base::Subprocess::OutputMode::kDevNull;
+  server.args.stderr_mode = base::Subprocess::OutputMode::kDevNull;
+  server.Start();
+
+  EXPECT_TRUE(WaitForSocketBound(sock));
+
+  server.KillAndWaitForTermination(SIGTERM);
+  EXPECT_TRUE(WaitForFileState(sock, /*want_exists=*/false));
+}
+
+TEST(TraceProcessorShellIntegrationTest, ServerUnixNoTraceFile) {
+  // Like http mode, `server unix` may start without a trace file (a client can
+  // load one later over the wire).
+  base::TempDir dir = base::TempDir::Create();
+  std::string sock = dir.path() + "/s.sock";
+
+  base::Subprocess server({ShellPath(), "server", "unix", "--path", sock,
+                           "--idle-timeout", "never"});
+  server.args.stdout_mode = base::Subprocess::OutputMode::kDevNull;
+  server.args.stderr_mode = base::Subprocess::OutputMode::kDevNull;
+  server.Start();
+
+  EXPECT_TRUE(WaitForSocketBound(sock));
+  EXPECT_EQ(server.status(), base::Subprocess::kRunning);
+
+  server.KillAndWaitForTermination(SIGTERM);
+  EXPECT_TRUE(WaitForFileState(sock, /*want_exists=*/false));
+}
+
+TEST(TraceProcessorShellIntegrationTest, ServerUnixStaleSocketCleanup) {
+  // A leftover socket file from a dead server is cleaned up and rebound.
+  auto trace = WriteSimpleSystrace();
+  base::TempDir dir = base::TempDir::Create();
+  std::string sock = dir.path() + "/s.sock";
+  // Pre-create a stale file at the socket path (nothing is listening on it).
+  base::WriteAll(base::OpenFile(sock, O_WRONLY | O_CREAT, 0600).get(), "x", 1);
+  ASSERT_TRUE(base::FileExists(sock));
+
+  base::Subprocess server(
+      {ShellPath(), "server", "unix", "--path", sock, trace.path()});
+  server.args.stdout_mode = base::Subprocess::OutputMode::kDevNull;
+  server.args.stderr_mode = base::Subprocess::OutputMode::kDevNull;
+  server.Start();
+
+  // It should start successfully (stale file removed and rebound).
+  EXPECT_TRUE(WaitForSocketBound(sock));
+  EXPECT_EQ(server.status(), base::Subprocess::kRunning);
+
+  server.KillAndWaitForTermination(SIGTERM);
+  // Wait for the socket to be unlinked before the TempDir is torn down.
+  EXPECT_TRUE(WaitForFileState(sock, /*want_exists=*/false));
+}
+
+TEST(TraceProcessorShellIntegrationTest, ServerUnixIdleReap) {
+  // With --idle-start last-query the idle clock is always armed, so an idle
+  // server reaps itself (and unlinks its socket) after the timeout.
+  auto trace = WriteSimpleSystrace();
+  base::TempDir dir = base::TempDir::Create();
+  std::string sock = dir.path() + "/s.sock";
+
+  base::Subprocess server({ShellPath(), "server", "unix", "--path", sock,
+                           "--idle-start", "last-query", "--idle-timeout", "1s",
+                           trace.path()});
+  server.args.stdout_mode = base::Subprocess::OutputMode::kDevNull;
+  server.args.stderr_mode = base::Subprocess::OutputMode::kDevNull;
+  server.Start();
+  ASSERT_TRUE(WaitForSocketBound(sock));
+
+  // No queries: it should self-reap well within this window.
+  EXPECT_TRUE(server.Wait(/*timeout_ms=*/15000));
+  EXPECT_EQ(server.status(), base::Subprocess::kTerminated);
+  EXPECT_TRUE(WaitForFileState(sock, /*want_exists=*/false));
+}
+
+TEST(TraceProcessorShellIntegrationTest, RemoteQueryRoundTrip) {
+  // A `query --remote <sock>` runs against a warm `server unix` and returns the
+  // same result the local path would, exercising the full RemoteTraceProcessor
+  // round-trip (request marshalling + CellsBatch decode).
+  auto trace = WriteSimpleSystrace();
+  base::TempDir dir = base::TempDir::Create();
+  std::string sock = dir.path() + "/s.sock";
+
+  base::Subprocess server(
+      {ShellPath(), "server", "unix", "--path", sock, trace.path()});
+  server.args.stdout_mode = base::Subprocess::OutputMode::kDevNull;
+  server.args.stderr_mode = base::Subprocess::OutputMode::kDevNull;
+  server.Start();
+  ASSERT_TRUE(WaitForSocketBound(sock));
+
+  // Two queries on two independent connections: validates that the shared
+  // server tolerates a fresh client (seq reset) each time.
+  auto r1 = RunShell({"query", "--remote", sock, "SELECT 200 + 61 AS v"});
+  EXPECT_EQ(r1.exit_code, 0) << r1.out;
+  EXPECT_THAT(r1.out, HasSubstr("261"));
+
+  auto r2 = RunShell({"query", "--remote", sock,
+                      "SELECT 'hello' AS s, count(*) AS n FROM slice"});
+  EXPECT_EQ(r2.exit_code, 0) << r2.out;
+  EXPECT_THAT(r2.out, HasSubstr("hello"));
+
+  // A SQL error is surfaced with a non-zero exit code.
+  auto r3 =
+      RunShell({"query", "--remote", sock, "SELECT * FROM no_such_table"});
+  EXPECT_NE(r3.exit_code, 0);
+
+  // -m against a remote session enables metatracing server-side and collects
+  // the resulting trace client-side.
+  base::TempFile mt = base::TempFile::Create().ValueOrDie();
+  auto r4 = RunShell({"query", "--remote", sock, "-m", mt.path(),
+                      "SELECT count(*) FROM slice"});
+  EXPECT_EQ(r4.exit_code, 0) << r4.out;
+  std::string mt_data;
+  EXPECT_TRUE(base::ReadFile(mt.path(), &mt_data));
+  EXPECT_GT(mt_data.size(), 0u);
+
+  server.KillAndWaitForTermination(SIGTERM);
+  EXPECT_TRUE(WaitForFileState(sock, /*want_exists=*/false));
+}
+
+TEST(TraceProcessorShellIntegrationTest, ServerKill) {
+  // `server kill` shuts down a running session and unlinks its socket.
+  auto trace = WriteSimpleSystrace();
+  base::TempDir dir = base::TempDir::Create();
+  std::string sock = dir.path() + "/s.sock";
+
+  base::Subprocess server({ShellPath(), "server", "unix", "--path", sock,
+                           "--idle-timeout", "never", trace.path()});
+  server.args.stdout_mode = base::Subprocess::OutputMode::kDevNull;
+  server.args.stderr_mode = base::Subprocess::OutputMode::kDevNull;
+  server.Start();
+  ASSERT_TRUE(WaitForSocketBound(sock));
+
+  auto kill = RunShell({"server", "kill", sock});
+  EXPECT_EQ(kill.exit_code, 0) << kill.out;
+
+  EXPECT_TRUE(server.Wait(/*timeout_ms=*/5000));
+  EXPECT_TRUE(WaitForFileState(sock, /*want_exists=*/false));
+}
+
+TEST(TraceProcessorShellIntegrationTest, ServerKillNoSession) {
+  auto result = RunShell({"server", "kill", "no-such-session"});
+  EXPECT_NE(result.exit_code, 0);
+  EXPECT_THAT(result.out, HasSubstr("No live session"));
+}
+
+TEST(TraceProcessorShellIntegrationTest, ServerKillHttpDeferred) {
+  auto result = RunShell({"server", "kill", "localhost:9001"});
+  EXPECT_NE(result.exit_code, 0);
+  EXPECT_THAT(result.out, HasSubstr("not supported"));
+}
+
+TEST(TraceProcessorShellIntegrationTest, RemoteWebSocketRoundTrip) {
+  // `query --remote host:port` connects to the http server's /websocket
+  // endpoint and runs over the same RPC byte-pipe as the unix transport.
+  auto trace = WriteSimpleSystrace();
+  int port = GetFreeInetPort();
+  std::string addr = "127.0.0.1:" + std::to_string(port);
+
+  base::Subprocess server({ShellPath(), "server", "http", "--ip-address",
+                           "127.0.0.1", "--port", std::to_string(port),
+                           trace.path()});
+  server.args.stdout_mode = base::Subprocess::OutputMode::kDevNull;
+  server.args.stderr_mode = base::Subprocess::OutputMode::kDevNull;
+  server.Start();
+  ASSERT_TRUE(WaitForTcpPort(port));
+
+  auto r = RunShell({"query", "--remote", addr, "SELECT 200 + 61 AS v"});
+  EXPECT_EQ(r.exit_code, 0) << r.out;
+  EXPECT_THAT(r.out, HasSubstr("261"));
+
+  server.KillAndWaitForTermination(SIGTERM);
+}
+
+TEST(TraceProcessorShellIntegrationTest, RemoteNoSession) {
+  // Querying a session that isn't running fails with a clear, actionable error.
+  auto result = RunShell({"query", "--remote", "no-such-session", "SELECT 1"});
+  EXPECT_NE(result.exit_code, 0);
+  EXPECT_THAT(result.out, HasSubstr("No live session"));
+}
+
+TEST(TraceProcessorShellIntegrationTest, RemoteHttpNoServer) {
+  // --remote to an HTTP address with nothing listening fails to connect.
+  int port = GetFreeInetPort();  // Free now; nothing is listening.
+  auto result = RunShell(
+      {"query", "--remote", "127.0.0.1:" + std::to_string(port), "SELECT 1"});
+  EXPECT_NE(result.exit_code, 0);
+  EXPECT_THAT(result.out, HasSubstr("Could not connect"));
+}
+
+TEST(TraceProcessorShellIntegrationTest, RemoteRejectsIncompatibleFlags) {
+  // Global flags that configure local parsing or register local engine state
+  // cannot be honored over --remote (the trace is already loaded server-side),
+  // so they are rejected explicitly rather than silently ignored. The check
+  // runs before connecting, so no server is needed.
+  auto r1 = RunShell({"query", "--remote", "some-session", "--add-sql-package",
+                      "/tmp/p@x", "SELECT 1"});
+  EXPECT_NE(r1.exit_code, 0);
+  EXPECT_THAT(r1.out, HasSubstr("--add-sql-package"));
+  EXPECT_THAT(r1.out, HasSubstr("cannot be combined with --remote"));
+
+  auto r2 = RunShell(
+      {"query", "--remote", "some-session", "--full-sort", "SELECT 1"});
+  EXPECT_NE(r2.exit_code, 0);
+  EXPECT_THAT(r2.out, HasSubstr("--full-sort"));
+  EXPECT_THAT(r2.out, HasSubstr("cannot be combined with --remote"));
+}
+
+TEST(TraceProcessorShellIntegrationTest,
+     RemoteInteractiveAbandonedQueryNoDesync) {
+  // Regression test: abandoning a multi-message streaming result mid-iteration
+  // must not corrupt the shared socket for the next query. The first query
+  // returns >50000 rows, which the server splits into multiple batches (one
+  // socket message each); typing 'q' at the interactive pager after the first
+  // 32-row page abandons the iterator with later messages still queued.
+  // RemoteIteratorImpl drains them on destruction, so the second query reads
+  // its own response (123) rather than leftover batches from the first.
+  auto trace = WriteSimpleSystrace();
+  base::TempDir dir = base::TempDir::Create();
+  std::string sock = dir.path() + "/s.sock";
+
+  base::Subprocess server(
+      {ShellPath(), "server", "unix", "--path", sock, trace.path()});
+  server.args.stdout_mode = base::Subprocess::OutputMode::kDevNull;
+  server.args.stderr_mode = base::Subprocess::OutputMode::kDevNull;
+  server.Start();
+  ASSERT_TRUE(WaitForSocketBound(sock));
+
+  base::Subprocess p;
+  p.args.exec_cmd = {ShellPath(), "interactive", "--remote", sock};
+  p.args.stdin_mode = base::Subprocess::InputMode::kBuffer;
+  p.args.stdout_mode = base::Subprocess::OutputMode::kBuffer;
+  p.args.stderr_mode = base::Subprocess::OutputMode::kBuffer;
+  p.args.input =
+      "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x "
+      "< "
+      "60000) SELECT x FROM c;\n"
+      "q\n"
+      "SELECT 100 + 23 AS computed;\n";
+  p.Start();
+  ASSERT_TRUE(p.Wait(kDefaultTestTimeoutMs));
+  EXPECT_EQ(p.returncode(), 0) << p.output();
+  // "123" only appears in the second query's result, not in any input SQL, so
+  // its presence proves the second query round-tripped on a clean socket.
+  EXPECT_THAT(p.output(), HasSubstr("123"));
+
+  server.KillAndWaitForTermination(SIGTERM);
+  EXPECT_TRUE(WaitForFileState(sock, /*want_exists=*/false));
+}
+#endif  // !PERFETTO_OS_WIN
 
 TEST(TraceProcessorShellIntegrationTest, ClassicStdiodWithTrace) {
   // --stdiod trace -> server stdio trace
@@ -375,7 +724,7 @@ TEST(TraceProcessorShellIntegrationTest, ClassicExportQueryDisallowed) {
   // -e + -q should be disallowed with a clear error message.
   auto trace = WriteSimpleSystrace();
   auto query = WriteTempFile("SELECT 1;");
-  auto out_db = base::TempFile::Create();
+  auto out_db = base::TempFile::Create().ValueOrDie();
   auto result =
       RunShell({"-e", out_db.path(), "-q", query.path(), trace.path()});
   EXPECT_NE(result.exit_code, 0);
@@ -385,7 +734,7 @@ TEST(TraceProcessorShellIntegrationTest, ClassicExportQueryDisallowed) {
 TEST(TraceProcessorShellIntegrationTest, ClassicPerfFile) {
   // --perf-file FILE -Q "SQL" -> query --perf-file FILE trace "SQL"
   auto trace = WriteSimpleSystrace();
-  auto perf = base::TempFile::Create();
+  auto perf = base::TempFile::Create().ValueOrDie();
   auto result = RunShell(
       {"--perf-file", perf.path(), "-Q", "SELECT 200 + 61", trace.path()});
   EXPECT_EQ(result.exit_code, 0);
@@ -476,6 +825,49 @@ TEST(TraceProcessorShellIntegrationTest, QueryNoSqlError) {
   EXPECT_NE(result.exit_code, 0);
 }
 
+TEST(TraceProcessorShellIntegrationTest, QueryCommentsOnlyNoValidSql) {
+  // A query containing no executable statement (only comments/whitespace)
+  // must fail with the "No valid SQL to run" error, not silently succeed.
+  auto trace = WriteSimpleSystrace();
+  auto result = RunShell({"query", trace.path(), "/* nothing to run */"});
+  EXPECT_NE(result.exit_code, 0);
+  EXPECT_THAT(result.out, HasSubstr("No valid SQL to run"));
+}
+
+TEST(TraceProcessorShellIntegrationTest, QuerySuppressedZeroRowStatement) {
+  // The suppress_query_output escape hatch must hold even when the
+  // suppressed statement matches zero rows: no header line may leak.
+  // Match the CSV-quoted header: debug builds echo the raw query text in a
+  // log line, so the bare column name always appears in the output.
+  auto trace = WriteSimpleSystrace();
+  auto result = RunShell({"query", trace.path(),
+                          "SELECT 1 AS suppress_query_output WHERE 0; "
+                          "SELECT 200 + 61 AS real_output"});
+  EXPECT_EQ(result.exit_code, 0) << result.out;
+  EXPECT_THAT(result.out, Not(HasSubstr("\"suppress_query_output\"")));
+  EXPECT_THAT(result.out, HasSubstr("261"));
+}
+
+TEST(TraceProcessorShellIntegrationTest, QueryZeroRowResultPrintsHeader) {
+  // A plain zero-row result set is not suppressed: its header still prints.
+  auto trace = WriteSimpleSystrace();
+  auto result = RunShell(
+      {"query", trace.path(), "SELECT 1 AS empty_but_visible WHERE 0"});
+  EXPECT_EQ(result.exit_code, 0) << result.out;
+  EXPECT_THAT(result.out, HasSubstr("empty_but_visible"));
+}
+
+TEST(TraceProcessorShellIntegrationTest, QueryAgentMode) {
+  auto trace = WriteSimpleSystrace();
+  auto result = RunShell(
+      {"query", "--agent", trace.path(), "SELECT 1 AS a; SELECT nope"});
+  EXPECT_EQ(result.exit_code, 1) << result.out;
+  // Results printed before the error come first.
+  EXPECT_THAT(result.out,
+              HasSubstr("| a |\n|---|\n| 1 |\n"
+                        R"({"error":"no such column: nope","statement":2,)"));
+}
+
 TEST(TraceProcessorShellIntegrationTest, QueryNoTraceError) {
   auto result = RunShell({"query"});
   EXPECT_NE(result.exit_code, 0);
@@ -551,7 +943,8 @@ TEST(TraceProcessorShellIntegrationTest, ServerSubcommandStdio) {
   base::Subprocess process({ShellPath(), "server", "stdio"});
   process.args.stdin_mode = base::Subprocess::InputMode::kBuffer;
   process.args.stdout_mode = base::Subprocess::OutputMode::kBuffer;
-  process.args.stderr_mode = base::Subprocess::OutputMode::kBuffer;
+  // Keep diagnostics separate from the binary RPC response.
+  process.args.stderr_mode = base::Subprocess::OutputMode::kInherit;
   process.args.input = req.SerializeAsString();
   process.Start();
 
@@ -595,7 +988,7 @@ TEST(TraceProcessorShellIntegrationTest, SummarizeSubcommandNoTraceFails) {
 
 TEST(TraceProcessorShellIntegrationTest, ExportSubcommandSqlite) {
   auto trace = WriteSimpleSystrace();
-  auto out_db = base::TempFile::Create();
+  auto out_db = base::TempFile::Create().ValueOrDie();
   auto result =
       RunShell({"export", "sqlite", "-o", out_db.path(), trace.path()});
   EXPECT_EQ(result.exit_code, 0);
@@ -646,6 +1039,140 @@ TEST(TraceProcessorShellIntegrationTest, ClassicBadTraceFileShowsOnlyError) {
   EXPECT_NE(result.exit_code, 0);
   EXPECT_THAT(result.out, Not(HasSubstr("Usage:")));
 }
+
+// ---------------------------------------------------------------------------
+// Subcommand: bundle
+// ---------------------------------------------------------------------------
+
+// This test requires llvm-symbolize on the PATH
+#if !PERFETTO_BUILDFLAG(PERFETTO_OS_ANDROID)
+TEST(TraceProcessorShellIntegrationTest, ConvertBundleWithDebugOnlyLibraries) {
+  base::TempFile out_file = base::TempFile::Create().ValueOrDie();
+  const std::string& out_path = out_file.path();
+
+  auto symbolize = [&](const std::string& in_file,
+                       const std::string& symbol_path) {
+    std::string in_path = base::GetTestDataPath(in_file);
+    std::string lib_path = base::GetTestDataPath(symbol_path);
+
+    auto result =
+        RunShell({"bundle", "--symbol-paths", lib_path, in_path, out_path});
+    if (result.exit_code == 0) {
+      return testing::AssertionSuccess();
+    }
+    return testing::AssertionFailure() << result.out;
+  };
+
+  auto get_stack_at_ts = [&](const std::string& ts) {
+    const std::string query_template = R"(
+    WITH start_callsite AS (
+      SELECT
+        0 AS i,
+        id,
+        parent_id,
+        frame_id
+      FROM
+        stack_profile_callsite
+      WHERE
+        id = (SELECT callsite_id FROM perf_sample WHERE ts = {ts})
+    ), stack AS (
+      SELECT * FROM start_callsite
+      UNION ALL
+      SELECT
+        child.i + 1 AS i,
+        parent.id AS id,
+        parent.parent_id,
+        parent.frame_id
+      FROM
+        stack AS child,
+        STACK_PROFILE_CALLSITE AS parent
+          ON child.parent_id = parent.id
+    ), call_graph AS (
+      SELECT
+        stack.i,
+        sps.id AS symbol_id,
+        COALESCE(sps.name, spf.name) AS name
+      FROM
+        stack,
+        stack_profile_frame AS spf
+          ON (stack.frame_id = spf.id)
+        LEFT JOIN stack_profile_symbol AS sps
+          USING(symbol_set_id)
+    )
+    SELECT GROUP_CONCAT(name ORDER BY i DESC, symbol_id DESC)
+    FROM call_graph;
+    )";
+
+    auto query = WriteTempFile(base::ReplaceAll(query_template, "{ts}", ts));
+    return RunShell({"query", "-f", query.path(), out_path});
+  };
+
+  // traced_perf executable
+  ASSERT_TRUE(symbolize("test/data/traced_perf_no_symbols.pb",
+                        "test/data/simpleperf/bin"));
+  auto query_result = get_stack_at_ts("344782441497");
+  EXPECT_EQ(query_result.exit_code, 0);
+  std::vector<std::string> expected_frames = {
+      "__libc_init",
+      "main",
+      "(anonymous namespace)::DrawGame()",
+      "(anonymous namespace)::DrawPlayer(int)",
+  };
+  EXPECT_THAT(query_result.out, HasSubstr(base::Join(expected_frames, ",")));
+
+  // Simpleperf executable
+  ASSERT_TRUE(
+      symbolize("test/data/simpleperf/sdk_example.android.simpleperf.data",
+                "test/data/simpleperf/bin"));
+  query_result = get_stack_at_ts("621365392837983");
+  EXPECT_EQ(query_result.exit_code, 0);
+  expected_frames = {
+      "_start_main",
+      "__libc_init",
+      "main",
+      "(anonymous namespace)::DrawGame()",
+      "(anonymous namespace)::DrawPlayer(int)",
+  };
+  EXPECT_THAT(query_result.out, HasSubstr(base::Join(expected_frames, ",")));
+
+  // Perf executable
+  ASSERT_TRUE(symbolize("test/data/linux_perf/sdk_example.linux.perf.data",
+                        "test/data/linux_perf/bin"));
+  query_result = get_stack_at_ts("210798493518940");
+  EXPECT_EQ(query_result.exit_code, 0);
+  expected_frames = {
+      "main",
+      "(anonymous namespace)::DrawGame()",
+      "(anonymous namespace)::DrawPlayer(int)",
+  };
+  EXPECT_THAT(query_result.out, HasSubstr(base::Join(expected_frames, ",")));
+
+  // traced_perf dummy_app
+  ASSERT_TRUE(symbolize("test/data/simpleperf/unsymbolized_app_profile.data",
+                        "test/data/simpleperf/bin"));
+  query_result = get_stack_at_ts("238583681488");
+  EXPECT_EQ(query_result.exit_code, 0);
+  expected_frames = {
+      "(anonymous namespace)::A()",
+      "(anonymous namespace)::B()",
+      "(anonymous namespace)::C()",
+  };
+  EXPECT_THAT(query_result.out, HasSubstr(base::Join(expected_frames, ",")));
+
+  // Simpleperf dummy_app
+  ASSERT_TRUE(symbolize("test/data/unsymbolized_app_profile.pb",
+                        "test/data/simpleperf/bin"));
+  query_result = get_stack_at_ts("36621314142");
+  EXPECT_EQ(query_result.exit_code, 0);
+  expected_frames = {
+      "(anonymous namespace)::A()",
+      "(anonymous namespace)::B()",
+      "(anonymous namespace)::C()",
+  };
+  EXPECT_THAT(query_result.out, HasSubstr(base::Join(expected_frames, ",")));
+}
+
+#endif
 
 // ---------------------------------------------------------------------------
 // Classic: --metric-extension with --stdiod
@@ -699,7 +1226,8 @@ TEST(TraceProcessorShellIntegrationTest, ClassicMetricExtensionWithStdiod) {
       {ShellPath(), "--stdiod", "--metric-extension", ext_arg});
   process.args.stdin_mode = base::Subprocess::InputMode::kBuffer;
   process.args.stdout_mode = base::Subprocess::OutputMode::kBuffer;
-  process.args.stderr_mode = base::Subprocess::OutputMode::kBuffer;
+  // Keep diagnostics separate from the binary RPC response.
+  process.args.stderr_mode = base::Subprocess::OutputMode::kInherit;
   process.args.input = req.SerializeAsString();
   process.Start();
   ASSERT_TRUE(process.Wait(kDefaultTestTimeoutMs));
@@ -761,7 +1289,8 @@ TEST(TraceProcessorShellIntegrationTest, ClassicAddSqlPackageWithStdiod) {
       {ShellPath(), "--stdiod", "--add-sql-package", pkg_arg});
   process.args.stdin_mode = base::Subprocess::InputMode::kBuffer;
   process.args.stdout_mode = base::Subprocess::OutputMode::kBuffer;
-  process.args.stderr_mode = base::Subprocess::OutputMode::kBuffer;
+  // Keep diagnostics separate from the binary RPC response.
+  process.args.stderr_mode = base::Subprocess::OutputMode::kInherit;
   process.args.input = req.SerializeAsString();
   process.Start();
   ASSERT_TRUE(process.Wait(kDefaultTestTimeoutMs));
@@ -779,6 +1308,153 @@ TEST(TraceProcessorShellIntegrationTest, ClassicAddSqlPackageWithStdiod) {
   ASSERT_THAT(stream.msg()[1].query_result().batch(), SizeIs(1));
   EXPECT_THAT(stream.msg()[1].query_result().batch()[0].varint_cells(),
               ElementsAre(99));
+}
+
+// ---------------------------------------------------------------------------
+// Subcommand: bundle
+// ---------------------------------------------------------------------------
+
+namespace {
+// Path to a real, small Perfetto trace shipped in test/data.
+std::string HeapprofdTracePath() {
+  return base::GetTestDataPath(
+      "test/data/heapprofd_standalone_client_example-trace");
+}
+
+// Parses a USTAR archive into a map of filename -> file content.
+// USTAR layout: each file is a 512-byte header (name at offset 0, size as
+// octal ASCII at offset 124) followed by the content padded to 512 bytes.
+std::map<std::string, std::string> ReadTarMembers(const std::string& path) {
+  std::string bytes;
+  PERFETTO_CHECK(base::ReadFile(path, &bytes));
+  std::map<std::string, std::string> out;
+  size_t pos = 0;
+  while (pos + 512 <= bytes.size()) {
+    const char* header = bytes.data() + pos;
+    if (header[0] == '\0') {
+      break;
+    }
+    std::string name(header, strnlen(header, 100));
+    char size_buf[13] = {};
+    memcpy(size_buf, header + 124, 12);
+    size_t size = static_cast<size_t>(strtoul(size_buf, nullptr, 8));
+    pos += 512;
+    PERFETTO_CHECK(pos + size <= bytes.size());
+    out.emplace(std::move(name), bytes.substr(pos, size));
+    pos += ((size + 511) / 512) * 512;
+  }
+  return out;
+}
+
+// Returns the set of package_name values from every deobfuscation_mapping
+// packet in a serialized Trace.
+std::set<std::string> DeobfuscationPackages(const std::string& deob_bytes) {
+  protos::gen::Trace trace;
+  PERFETTO_CHECK(trace.ParseFromString(deob_bytes));
+  std::set<std::string> names;
+  for (const auto& pkt : trace.packet()) {
+    if (pkt.has_deobfuscation_mapping()) {
+      names.insert(pkt.deobfuscation_mapping().package_name());
+    }
+  }
+  return names;
+}
+}  // namespace
+
+// The bundle must carry the input trace byte-for-byte in `trace.perfetto`
+// and a parseable `deobfuscation.pb` whose DeobfuscationMapping names our
+// class and method.
+TEST(TraceProcessorShellIntegrationTest, BundleWithProguardMap) {
+  auto mapping = WriteTempFile(
+      "com.example.Foo -> a.a:\n"
+      "    void bar() -> b\n");
+  base::TempFile out_file = base::TempFile::Create().ValueOrDie();
+  const std::string& out_path = out_file.path();
+
+  auto result = RunShell({"bundle", "--no-auto-symbol-paths", "--proguard-map",
+                          "com.example=" + mapping.path(), HeapprofdTracePath(),
+                          out_path});
+  ASSERT_EQ(result.exit_code, 0) << result.out;
+
+  auto members = ReadTarMembers(out_path);
+  ASSERT_EQ(members.size(), 2u);
+
+  std::string trace_in;
+  ASSERT_TRUE(base::ReadFile(HeapprofdTracePath(), &trace_in));
+  ASSERT_TRUE(members.count("trace.perfetto"));
+  EXPECT_EQ(members["trace.perfetto"], trace_in);
+
+  ASSERT_TRUE(members.count("deobfuscation.pb"));
+  protos::gen::Trace deob;
+  ASSERT_TRUE(deob.ParseFromString(members["deobfuscation.pb"]));
+  ASSERT_EQ(deob.packet().size(), 1u);
+  const auto& dm = deob.packet()[0].deobfuscation_mapping();
+  EXPECT_EQ(dm.package_name(), "com.example");
+  ASSERT_EQ(dm.obfuscated_classes().size(), 1u);
+  EXPECT_EQ(dm.obfuscated_classes()[0].obfuscated_name(), "a.a");
+  EXPECT_EQ(dm.obfuscated_classes()[0].deobfuscated_name(), "com.example.Foo");
+  ASSERT_EQ(dm.obfuscated_classes()[0].obfuscated_methods().size(), 1u);
+  EXPECT_EQ(
+      dm.obfuscated_classes()[0].obfuscated_methods()[0].obfuscated_name(),
+      "b");
+}
+
+// Repeated --proguard-map should emit one DeobfuscationMapping per input map,
+// each tagged with the right package name.
+TEST(TraceProcessorShellIntegrationTest, BundleRepeatedProguardMap) {
+  auto m1 = WriteTempFile("com.example.Foo -> a.a:\n");
+  auto m2 = WriteTempFile("com.example.Bar -> b.b:\n");
+  base::TempFile out_file = base::TempFile::Create().ValueOrDie();
+  const std::string& out_path = out_file.path();
+
+  auto result = RunShell({"bundle", "--no-auto-symbol-paths", "--proguard-map",
+                          "com.example.one=" + m1.path(), "--proguard-map",
+                          "com.example.two=" + m2.path(), HeapprofdTracePath(),
+                          out_path});
+  ASSERT_EQ(result.exit_code, 0) << result.out;
+
+  auto members = ReadTarMembers(out_path);
+  ASSERT_TRUE(members.count("deobfuscation.pb"));
+  EXPECT_THAT(
+      DeobfuscationPackages(members["deobfuscation.pb"]),
+      testing::UnorderedElementsAre("com.example.one", "com.example.two"));
+}
+
+TEST(TraceProcessorShellIntegrationTest, BundleMissingProguardMapFails) {
+  base::TempFile out_file = base::TempFile::Create().ValueOrDie();
+  const std::string& out_path = out_file.path();
+
+  auto result = RunShell({"bundle", "--no-auto-symbol-paths", "--proguard-map",
+                          "com.example=/nonexistent/mapping.txt",
+                          HeapprofdTracePath(), out_path});
+  EXPECT_NE(result.exit_code, 0);
+}
+
+TEST(TraceProcessorShellIntegrationTest, BundleHelpShowsProguardMap) {
+  auto result = RunShell({"help", "bundle"});
+  EXPECT_EQ(result.exit_code, 0);
+  EXPECT_THAT(result.out, HasSubstr("proguard-map"));
+  EXPECT_THAT(result.out, HasSubstr("symbol-paths"));
+  EXPECT_THAT(result.out, HasSubstr("no-auto-proguard-maps"));
+}
+
+// --no-auto-proguard-maps must not suppress explicit --proguard-map values:
+// the packet for the explicit package still appears in the bundle.
+TEST(TraceProcessorShellIntegrationTest, BundleNoAutoProguardMaps) {
+  auto mapping = WriteTempFile("com.example.Foo -> a.a:\n");
+  base::TempFile out_file = base::TempFile::Create().ValueOrDie();
+  const std::string& out_path = out_file.path();
+
+  auto result =
+      RunShell({"bundle", "--no-auto-symbol-paths", "--no-auto-proguard-maps",
+                "--proguard-map", "com.example=" + mapping.path(),
+                HeapprofdTracePath(), out_path});
+  ASSERT_EQ(result.exit_code, 0) << result.out;
+
+  auto members = ReadTarMembers(out_path);
+  ASSERT_TRUE(members.count("deobfuscation.pb"));
+  EXPECT_THAT(DeobfuscationPackages(members["deobfuscation.pb"]),
+              testing::UnorderedElementsAre("com.example"));
 }
 
 // ---------------------------------------------------------------------------
@@ -823,6 +1499,104 @@ TEST(TraceProcessorShellIntegrationTest, StdioSimpleRequestResponse) {
   ASSERT_THAT(stream.msg()[2].query_result().batch(), SizeIs(1));
   ASSERT_THAT(stream.msg()[2].query_result().batch()[0].varint_cells(),
               ElementsAre(10852771242000, 3000));
+}
+
+TEST(TraceProcessorShellIntegrationTest, StdioExport) {
+  TraceProcessorRpcStream req;
+
+  auto* rpc = req.add_msg();
+  rpc->set_append_trace_data(kSimpleSystrace.data(), kSimpleSystrace.size());
+  rpc->set_request(TraceProcessorRpc::TPM_APPEND_TRACE_DATA);
+
+  rpc = req.add_msg();
+  rpc->set_request(TraceProcessorRpc::TPM_FINALIZE_TRACE_DATA);
+
+  rpc = req.add_msg();
+  rpc->set_request(TraceProcessorRpc::TPM_EXPORT);
+  rpc->mutable_export_args()->set_format(protos::gen::ExportArgs::PERFETTO);
+
+  base::Subprocess process(
+      {base::GetCurExecutableDir() + "/trace_processor_shell", "--stdiod"});
+  process.args.stdin_mode = base::Subprocess::InputMode::kBuffer;
+  process.args.stdout_mode = base::Subprocess::OutputMode::kBuffer;
+  process.args.stderr_mode = base::Subprocess::OutputMode::kInherit;
+  process.args.input = req.SerializeAsString();
+  process.Start();
+
+  ASSERT_TRUE(process.Wait(kDefaultTestTimeoutMs));
+
+  TraceProcessorRpcStream stream;
+  stream.ParseFromString(process.output());
+
+  // Two responses for append/finalize, then one response per export chunk with
+  // a final has_more=false terminator.
+  ASSERT_GE(stream.msg_size(), 4);
+  ASSERT_EQ(stream.msg()[0].response(),
+            TraceProcessorRpc::TPM_APPEND_TRACE_DATA);
+  ASSERT_EQ(stream.msg()[1].response(),
+            TraceProcessorRpc::TPM_FINALIZE_TRACE_DATA);
+
+  std::string tar_bytes;
+  for (size_t i = 2; i < static_cast<size_t>(stream.msg_size()); ++i) {
+    const auto& msg = stream.msg()[i];
+    ASSERT_EQ(msg.response(), TraceProcessorRpc::TPM_EXPORT);
+    ASSERT_THAT(msg.export_result().error(), IsEmpty());
+    ASSERT_EQ(msg.export_result().has_more(),
+              i != static_cast<size_t>(stream.msg_size()) - 1);
+    tar_bytes += msg.export_result().data();
+  }
+
+  // The archive starts with the manifest entry name and has the ustar magic.
+  ASSERT_GT(tar_bytes.size(), 512u);
+  ASSERT_EQ(std::string(tar_bytes.data(), 22), "perfetto_manifest.json");
+  ASSERT_EQ(std::string(tar_bytes.data() + 257, 5), "ustar");
+}
+
+TEST(TraceProcessorShellIntegrationTest, StdioExportSqlite) {
+  TraceProcessorRpcStream req;
+
+  auto* rpc = req.add_msg();
+  rpc->set_append_trace_data(kSimpleSystrace.data(), kSimpleSystrace.size());
+  rpc->set_request(TraceProcessorRpc::TPM_APPEND_TRACE_DATA);
+
+  rpc = req.add_msg();
+  rpc->set_request(TraceProcessorRpc::TPM_FINALIZE_TRACE_DATA);
+
+  rpc = req.add_msg();
+  rpc->set_request(TraceProcessorRpc::TPM_EXPORT);
+  rpc->mutable_export_args()->set_format(protos::gen::ExportArgs::SQLITE);
+
+  base::Subprocess process(
+      {base::GetCurExecutableDir() + "/trace_processor_shell", "--stdiod"});
+  process.args.stdin_mode = base::Subprocess::InputMode::kBuffer;
+  process.args.stdout_mode = base::Subprocess::OutputMode::kBuffer;
+  process.args.stderr_mode = base::Subprocess::OutputMode::kInherit;
+  process.args.input = req.SerializeAsString();
+  process.Start();
+
+  ASSERT_TRUE(process.Wait(kDefaultTestTimeoutMs));
+
+  TraceProcessorRpcStream stream;
+  stream.ParseFromString(process.output());
+
+  ASSERT_GE(stream.msg_size(), 4);
+  ASSERT_EQ(stream.msg()[0].response(),
+            TraceProcessorRpc::TPM_APPEND_TRACE_DATA);
+  ASSERT_EQ(stream.msg()[1].response(),
+            TraceProcessorRpc::TPM_FINALIZE_TRACE_DATA);
+
+  std::string sqlite_bytes;
+  for (size_t i = 2; i < static_cast<size_t>(stream.msg_size()); ++i) {
+    const auto& msg = stream.msg()[i];
+    ASSERT_EQ(msg.response(), TraceProcessorRpc::TPM_EXPORT);
+    ASSERT_THAT(msg.export_result().error(), IsEmpty());
+    ASSERT_EQ(msg.export_result().has_more(),
+              i != static_cast<size_t>(stream.msg_size()) - 1);
+    sqlite_bytes += msg.export_result().data();
+  }
+
+  ASSERT_GE(sqlite_bytes.size(), 16u);
+  EXPECT_EQ(sqlite_bytes.substr(0, 16), std::string("SQLite format 3\0", 16));
 }
 
 }  // namespace

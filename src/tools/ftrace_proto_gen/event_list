@@ -602,3 +602,14 @@ dpu/disp_frame_done_timeout
 dpu/disp_frame_start_timeout
 vmscan/mm_vmscan_memcg_reclaim_begin
 vmscan/mm_vmscan_memcg_reclaim_end
+dpu/disp_frame_done_missing
+dpu/disp_frame_start_missing
+panel/panel_settings_full
+panel/panel_settings_lite
+dpu/disp_dpu_line_underrun
+power/psci_domain_idle_exit
+power/psci_domain_idle_enter
+pixel_metrics/long_irq
+pixel_metrics/long_softirq
+gti/gti_field_slice
+gti/gti_field_counter

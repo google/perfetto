@@ -18,6 +18,7 @@ package dev.perfetto.sdk.test;
 
 import static com.google.common.truth.Truth.assertThat;
 import static dev.perfetto.sdk.PerfettoTrace.Category;
+import static org.junit.Assert.assertThrows;
 import static perfetto.protos.ChromeLatencyInfoOuterClass.ChromeLatencyInfo.LatencyComponentType.COMPONENT_INPUT_EVENT_LATENCY_BEGIN_RWH;
 import static perfetto.protos.ChromeLatencyInfoOuterClass.ChromeLatencyInfo.LatencyComponentType.COMPONENT_INPUT_EVENT_LATENCY_SCROLL_UPDATE_ORIGINAL;
 
@@ -27,10 +28,17 @@ import android.util.Log;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import dev.perfetto.sdk.PerfettoNativeMemoryCleaner.AllocationStats;
 import dev.perfetto.sdk.PerfettoTrace;
+import dev.perfetto.sdk.PerfettoTrack;
 import dev.perfetto.sdk.PerfettoTrackEventBuilder;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.Pipe;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -76,7 +84,6 @@ public class PerfettoTraceTest {
 
   @Before
   public void setUp() {
-    System.loadLibrary("perfetto_jni");
     PerfettoTrace.registerWithDebugChecks(true);
     // 'var unused' suppress error-prone warning
     var unused = FOO_CATEGORY.register();
@@ -256,6 +263,216 @@ public class PerfettoTraceTest {
     assertThat(mCategoryNames).contains(FOO);
     assertThat(mTrackNames).contains(FOO);
     assertThat(mTrackNames).contains("bar");
+  }
+
+  @Test
+  public void testNestedTrack() throws Exception {
+    TraceConfig traceConfig = getTraceConfig(FOO);
+
+    PerfettoTrace.Session session = new PerfettoTrace.Session(true, traceConfig.toByteArray());
+
+    PerfettoTrack parent = PerfettoTrack.process("parent_track");
+    PerfettoTrack child = parent.child("child_track");
+    PerfettoTrace.instant(FOO_CATEGORY, "event").usingTrack(child).emit();
+
+    Trace trace = Trace.parseFrom(session.close());
+
+    // Index every track descriptor by its uuid and capture the event's track.
+    Map<Long, TrackDescriptor> descriptorsByUuid = new HashMap<>();
+    long eventTrackUuid = 0;
+    for (TracePacket packet : trace.getPacketList()) {
+      if (packet.hasTrackDescriptor()) {
+        TrackDescriptor td = packet.getTrackDescriptor();
+        descriptorsByUuid.put(td.getUuid(), td);
+      }
+      if (packet.hasTrackEvent()
+          && TrackEvent.Type.TYPE_INSTANT.equals(packet.getTrackEvent().getType())
+          && packet.getTrackEvent().hasTrackUuid()) {
+        eventTrackUuid = packet.getTrackEvent().getTrackUuid();
+      }
+    }
+
+    // The event is on the leaf (child) track.
+    TrackDescriptor childTd = descriptorsByUuid.get(eventTrackUuid);
+    assertThat(childTd).isNotNull();
+    assertThat(childTd.getStaticName()).isEqualTo("child_track");
+
+    // The child is nested under the parent track.
+    TrackDescriptor parentTd = descriptorsByUuid.get(childTd.getParentUuid());
+    assertThat(parentTd).isNotNull();
+    assertThat(parentTd.getStaticName()).isEqualTo("parent_track");
+
+    // The parent track is rooted at the process track.
+    assertThat(parentTd.getParentUuid()).isEqualTo(PerfettoTrace.getProcessTrackUuid());
+  }
+
+  @Test
+  public void testGlobalNestedTrack() throws Exception {
+    TraceConfig traceConfig = getTraceConfig(FOO);
+
+    PerfettoTrace.Session session = new PerfettoTrace.Session(true, traceConfig.toByteArray());
+
+    PerfettoTrack parent = PerfettoTrack.global("global_parent");
+    PerfettoTrack child = parent.child("global_child");
+    PerfettoTrace.instant(FOO_CATEGORY, "event").usingTrack(child).emit();
+
+    Trace trace = Trace.parseFrom(session.close());
+
+    // Index every track descriptor by its uuid and capture the event's track.
+    Map<Long, TrackDescriptor> descriptorsByUuid = new HashMap<>();
+    long eventTrackUuid = 0;
+    for (TracePacket packet : trace.getPacketList()) {
+      if (packet.hasTrackDescriptor()) {
+        TrackDescriptor td = packet.getTrackDescriptor();
+        descriptorsByUuid.put(td.getUuid(), td);
+      }
+      if (packet.hasTrackEvent()
+          && TrackEvent.Type.TYPE_INSTANT.equals(packet.getTrackEvent().getType())
+          && packet.getTrackEvent().hasTrackUuid()) {
+        eventTrackUuid = packet.getTrackEvent().getTrackUuid();
+      }
+    }
+
+    // The event is on the leaf (child) track.
+    TrackDescriptor childTd = descriptorsByUuid.get(eventTrackUuid);
+    assertThat(childTd).isNotNull();
+    assertThat(childTd.getStaticName()).isEqualTo("global_child");
+
+    // The child is nested under the global parent track.
+    TrackDescriptor parentTd = descriptorsByUuid.get(childTd.getParentUuid());
+    assertThat(parentTd).isNotNull();
+    assertThat(parentTd.getStaticName()).isEqualTo("global_parent");
+
+    // A global root has no process/thread anchor: the outermost named level
+    // hangs off uuid 0.
+    assertThat(parentTd.getParentUuid()).isEqualTo(0);
+  }
+
+  @Test
+  public void testSortedNestedTrack() throws Exception {
+    TraceConfig traceConfig = getTraceConfig(FOO);
+
+    PerfettoTrace.Session session = new PerfettoTrace.Session(true, traceConfig.toByteArray());
+
+    // "render" orders its children explicitly; each child sets its rank.
+    PerfettoTrack render =
+        PerfettoTrack.process("render").setChildOrdering(PerfettoTrack.CHILD_ORDERING_EXPLICIT);
+    PerfettoTrack gpu = render.child("gpu").setSiblingOrderRank(1);
+    PerfettoTrack cpu = render.child("cpu").setSiblingOrderRank(2);
+    PerfettoTrace.instant(FOO_CATEGORY, "gpu_work").usingTrack(gpu).emit();
+    PerfettoTrace.instant(FOO_CATEGORY, "cpu_work").usingTrack(cpu).emit();
+
+    Trace trace = Trace.parseFrom(session.close());
+
+    Map<String, TrackDescriptor> byName = indexDescriptorsByStaticName(trace);
+
+    // The parent declares explicit child ordering.
+    assertThat(byName.get("render").getChildOrdering())
+        .isEqualTo(TrackDescriptor.ChildTracksOrdering.EXPLICIT);
+    // Each child carries its sibling_order_rank.
+    assertThat(byName.get("gpu").getSiblingOrderRank()).isEqualTo(1);
+    assertThat(byName.get("cpu").getSiblingOrderRank()).isEqualTo(2);
+  }
+
+  @Test
+  public void testMergedNestedTrack() throws Exception {
+    TraceConfig traceConfig = getTraceConfig(FOO);
+
+    PerfettoTrace.Session session = new PerfettoTrace.Session(true, traceConfig.toByteArray());
+
+    PerfettoTrack parent = PerfettoTrack.process("merge_parent");
+    // Merged with same-keyed siblings via a string key.
+    PerfettoTrack strKeyed =
+        parent
+            .child("str_keyed")
+            .setSiblingMergeBehavior(PerfettoTrack.SIBLING_MERGE_BEHAVIOR_BY_SIBLING_MERGE_KEY)
+            .setSiblingMergeKey("merge_group_a");
+    // Merged with same-keyed siblings via an integer key.
+    PerfettoTrack intKeyed =
+        parent
+            .child("int_keyed")
+            .setSiblingMergeBehavior(PerfettoTrack.SIBLING_MERGE_BEHAVIOR_BY_SIBLING_MERGE_KEY)
+            .setSiblingMergeKey(42);
+    // Never merged with any sibling.
+    PerfettoTrack lone =
+        parent.child("lone").setSiblingMergeBehavior(PerfettoTrack.SIBLING_MERGE_BEHAVIOR_NONE);
+    PerfettoTrack keyWithoutBehavior =
+        parent.child("key_without_behavior").setSiblingMergeKey("x");
+    PerfettoTrace.instant(FOO_CATEGORY, "event_a").usingTrack(strKeyed).emit();
+    PerfettoTrace.instant(FOO_CATEGORY, "event_b").usingTrack(intKeyed).emit();
+    PerfettoTrace.instant(FOO_CATEGORY, "event_c").usingTrack(lone).emit();
+    PerfettoTrace.instant(FOO_CATEGORY, "event_d").usingTrack(keyWithoutBehavior).emit();
+
+    Trace trace = Trace.parseFrom(session.close());
+
+    Map<String, TrackDescriptor> byName = indexDescriptorsByStaticName(trace);
+
+    TrackDescriptor strKeyedTd = byName.get("str_keyed");
+    assertThat(strKeyedTd.getSiblingMergeBehavior())
+        .isEqualTo(TrackDescriptor.SiblingMergeBehavior.SIBLING_MERGE_BEHAVIOR_BY_SIBLING_MERGE_KEY);
+    assertThat(strKeyedTd.getSiblingMergeKey()).isEqualTo("merge_group_a");
+    assertThat(strKeyedTd.hasSiblingMergeKeyInt()).isFalse();
+
+    TrackDescriptor intKeyedTd = byName.get("int_keyed");
+    assertThat(intKeyedTd.getSiblingMergeBehavior())
+        .isEqualTo(TrackDescriptor.SiblingMergeBehavior.SIBLING_MERGE_BEHAVIOR_BY_SIBLING_MERGE_KEY);
+    assertThat(intKeyedTd.getSiblingMergeKeyInt()).isEqualTo(42);
+    assertThat(intKeyedTd.hasSiblingMergeKey()).isFalse();
+
+    TrackDescriptor loneTd = byName.get("lone");
+    assertThat(loneTd.getSiblingMergeBehavior())
+        .isEqualTo(TrackDescriptor.SiblingMergeBehavior.SIBLING_MERGE_BEHAVIOR_NONE);
+    // No merge key without BY_SIBLING_MERGE_KEY.
+    assertThat(loneTd.hasSiblingMergeKey()).isFalse();
+    assertThat(loneTd.hasSiblingMergeKeyInt()).isFalse();
+
+    TrackDescriptor keyWithoutBehaviorTd = byName.get("key_without_behavior");
+    assertThat(keyWithoutBehaviorTd.hasSiblingMergeKey()).isFalse();
+    assertThat(keyWithoutBehaviorTd.hasSiblingMergeKeyInt()).isFalse();
+  }
+
+  /** Indexes every TrackDescriptor in {@code trace} with a static name by that name. */
+  private static Map<String, TrackDescriptor> indexDescriptorsByStaticName(Trace trace) {
+    Map<String, TrackDescriptor> byName = new HashMap<>();
+    for (TracePacket packet : trace.getPacketList()) {
+      if (packet.hasTrackDescriptor()) {
+        TrackDescriptor td = packet.getTrackDescriptor();
+        if (!td.getStaticName().isEmpty()) {
+          byName.put(td.getStaticName(), td);
+        }
+      }
+    }
+    return byName;
+  }
+
+  @Test
+  public void testCorrelationId() throws Exception {
+    TraceConfig traceConfig = getTraceConfig(FOO);
+
+    PerfettoTrace.Session session = new PerfettoTrace.Session(true, traceConfig.toByteArray());
+
+    PerfettoTrace.instant(FOO_CATEGORY, "int_correlated").setCorrelationId(1234).emit();
+    PerfettoTrace.instant(FOO_CATEGORY, "str_correlated").setCorrelationId("req-5678").emit();
+
+    Trace trace = Trace.parseFrom(session.close());
+
+    boolean hasIntCorrelationId = false;
+    boolean hasStrCorrelationId = false;
+    for (TracePacket packet : trace.getPacketList()) {
+      if (!packet.hasTrackEvent()) {
+        continue;
+      }
+      TrackEvent event = packet.getTrackEvent();
+      if (event.hasCorrelationId() && event.getCorrelationId() == 1234) {
+        hasIntCorrelationId = true;
+      }
+      if (event.hasCorrelationIdStr() && "req-5678".equals(event.getCorrelationIdStr())) {
+        hasStrCorrelationId = true;
+      }
+    }
+
+    assertThat(hasIntCorrelationId).isTrue();
+    assertThat(hasStrCorrelationId).isTrue();
   }
 
   @Test
@@ -582,13 +799,63 @@ public class PerfettoTraceTest {
   }
 
   @Test
+  public void testProtoBytes() throws Exception {
+    TraceConfig traceConfig = getTraceConfig(FOO);
+
+    PerfettoTrace.Session session = new PerfettoTrace.Session(true, traceConfig.toByteArray());
+
+    // Arbitrary binary bytes including 0x00, 0x80, 0xFF and > 4 KiB length.
+    byte[] payload = new byte[8192];
+    payload[0] = (byte) 0xFF;
+    payload[1] = (byte) 0xD8;
+    payload[2] = 0x00;
+    payload[3] = (byte) 0x80;
+    for (int i = 4; i < payload.length; i++) {
+      payload[i] = (byte) (i & 0xFF);
+    }
+
+    // TrackEvent.screenshot = 50; Screenshot.{jpg_image = 1, pam_image = 2, ppm_image = 3}.
+    PerfettoTrace.instant(FOO_CATEGORY, "event_bytes_large")
+        .beginProto()
+        .beginNested(50L)
+        .addField(1L, payload)
+        .addField(2L, new byte[0])
+        .addField(3L, (byte[]) null)
+        .endNested()
+        .endProto()
+        .emit();
+
+    // Reuse the pooled Field slot on a subsequent event.
+    byte[] smallPayload = new byte[] {1, 2, 3};
+    PerfettoTrace.instant(FOO_CATEGORY, "event_bytes_small")
+        .beginProto()
+        .beginNested(50L)
+        .addField(1L, smallPayload)
+        .endNested()
+        .endProto()
+        .emit();
+
+    Trace trace = Trace.parseFrom(session.close());
+
+    TrackEvent first = getTrackEvent(trace, 0);
+    TrackEvent second = getTrackEvent(trace, 1);
+
+    assertThat(first.getScreenshot().getJpgImage().toByteArray()).isEqualTo(payload);
+    assertThat(first.getScreenshot().hasPamImage()).isTrue();
+    assertThat(first.getScreenshot().getPamImage().isEmpty()).isTrue();
+    assertThat(first.getScreenshot().hasPpmImage()).isTrue();
+    assertThat(first.getScreenshot().getPpmImage().isEmpty()).isTrue();
+    assertThat(second.getScreenshot().getJpgImage().toByteArray()).isEqualTo(smallPayload);
+  }
+
+  @Test
   public void testProtoWithInterning() throws Exception {
     TraceConfig traceConfig = getTraceConfig(FOO);
 
     PerfettoTrace.Session session = new PerfettoTrace.Session(true, traceConfig.toByteArray());
 
     final long fieldId = 1;
-    final long internedTypeId = 44; // InternedData.android_job_name
+    final long internedTypeId = 2; // InternedData.event_names
     final String stringToIntern = "my_interned_string";
 
     PerfettoTrace.instant(FOO_CATEGORY, "event_with_interning")
@@ -607,9 +874,10 @@ public class PerfettoTraceTest {
     for (TracePacket packet : trace.getPacketList()) {
       if (packet.hasInternedData()) {
         InternedData internedData = packet.getInternedData();
-        if (internedData.getAndroidJobNameCount() > 0) {
-          if (internedData.getAndroidJobName(0).getName().equals(stringToIntern)) {
+        for (int i = 0; i < internedData.getEventNamesCount(); i++) {
+          if (internedData.getEventNames(i).getName().equals(stringToIntern)) {
             hasInternedString = true;
+            break;
           }
         }
       }
@@ -810,6 +1078,34 @@ public class PerfettoTraceTest {
   }
 
   @Test
+  public void testUnregisteredCategoryEmitsNothing() throws Exception {
+    Category category = new Category("reregistered").register();
+    PerfettoTrace.Session session =
+        new PerfettoTrace.Session(true, getTraceConfig("reregistered").toByteArray());
+    assertThat(category.isEnabled()).isTrue();
+
+    // unregister() leaves the native wrapper alive.
+    category.unregister();
+    assertThat(category.isEnabled()).isFalse();
+    PerfettoTrace.instant(category, "unregistered").emit();
+    PerfettoTrace.begin(category, "unregistered").emit();
+    PerfettoTrace.end(category).emit();
+
+    category.register();
+    assertThat(category.isEnabled()).isTrue();
+    PerfettoTrace.instant(category, "registered_again").emit();
+
+    Trace trace = Trace.parseFrom(session.close());
+    for (TracePacket packet : trace.getPacketList()) {
+      collectInternedData(packet);
+    }
+    assertThat(getTrackEvent(trace, 0).getType()).isEqualTo(TrackEvent.Type.TYPE_INSTANT);
+    assertThat(getTrackEvent(trace, 1)).isNull();
+    assertThat(mEventNames).containsExactly("registered_again");
+    assertThat(mCategoryNames).containsExactly("reregistered");
+  }
+
+  @Test
   public void testDisabledCategory() throws Exception {
     class DisabledCategory extends Category {
       public DisabledCategory(String name) {
@@ -822,7 +1118,7 @@ public class PerfettoTraceTest {
       }
     }
 
-    Category disabledFooCategory = new DisabledCategory("DisabledFoo");
+    Category disabledFooCategory = new DisabledCategory("DisabledFoo").register();
 
     TraceConfig traceConfig = getTraceConfig(List.of(FOO, "DisabledFoo"));
     PerfettoTrace.Session session = new PerfettoTrace.Session(true, traceConfig.toByteArray());
@@ -845,6 +1141,103 @@ public class PerfettoTraceTest {
     assertThat(mCategoryNames).containsExactly(FOO);
     assertThat(mEventNames).containsExactly("event");
     assertThat(mDebugAnnotationNames).containsExactly("arg");
+  }
+
+  private static long emitInnerEvent(long value) {
+    PerfettoTrace.instant(FOO_CATEGORY, "inner")
+        .addArg("inner_arg", value)
+        .addArg("inner_str", "inner_string_that_clobbers_shared_buffer")
+        .beginProto()
+        .beginNested(50L)
+        .addField(1L, new byte[] {9, 8, 7})
+        .endNested()
+        .endProto()
+        .emit();
+    return value;
+  }
+
+  @Test
+  public void testEventEmittedWhileBuildingAnother() throws Exception {
+    TraceConfig traceConfig = getTraceConfig(FOO);
+    PerfettoTrace.Session session = new PerfettoTrace.Session(true, traceConfig.toByteArray());
+
+    byte[] outerBytes = new byte[] {(byte) 0xFF, 0x00, 0x42, (byte) 0x80};
+
+    // Inner events are emitted from the outer event's argument list, both for a
+    // debug arg and inside a proto field. Strings (including one that spills
+    // into overflow_strings) and bytes are set before the inner emits to verify
+    // that the inner emit does not overwrite or free the outer event's buffers.
+    PerfettoTrace.instant(FOO_CATEGORY, "outer")
+        .setCorrelationId("outer_corr")
+        .addArg("outer_str", "hello")
+        .addArg("outer_long_str", TEXT_ABOVE_4K_SIZE)
+        .addArg("outer_arg", emitInnerEvent(1))
+        .beginProto()
+        .beginNested(50L)
+        .addField(1L, outerBytes)
+        .endNested()
+        .beginNested(33L)
+        .addField(3, "outer_function")
+        .addField(4L, emitInnerEvent(2))
+        .endNested()
+        .endProto()
+        .emit();
+
+    byte[] traceBytes = session.close();
+    Trace trace = Trace.parseFrom(traceBytes);
+    for (TracePacket packet : trace.getPacketList()) {
+      collectInternedData(packet);
+    }
+
+    TrackEvent inner1 = getTrackEvent(trace, 0);
+    TrackEvent inner2 = getTrackEvent(trace, 1);
+    TrackEvent outer = getTrackEvent(trace, 2);
+    assertThat(getTrackEvent(trace, 3)).isNull();
+
+    assertThat(inner1.getDebugAnnotations(0).getIntValue()).isEqualTo(1);
+    assertThat(inner1.hasSourceLocation()).isFalse();
+    assertThat(inner1.getScreenshot().getJpgImage().toByteArray()).isEqualTo(new byte[] {9, 8, 7});
+    assertThat(inner2.getDebugAnnotations(0).getIntValue()).isEqualTo(2);
+    assertThat(inner2.hasSourceLocation()).isFalse();
+    assertThat(inner2.getScreenshot().getJpgImage().toByteArray()).isEqualTo(new byte[] {9, 8, 7});
+
+    assertThat(outer.getCorrelationIdStr()).isEqualTo("outer_corr");
+    assertThat(outer.getDebugAnnotationsCount()).isEqualTo(3);
+    assertThat(outer.getDebugAnnotations(0).getStringValue()).isEqualTo("hello");
+    assertThat(outer.getDebugAnnotations(1).getStringValue()).isEqualTo(TEXT_ABOVE_4K_SIZE);
+    assertThat(outer.getDebugAnnotations(2).getIntValue()).isEqualTo(1);
+    assertThat(outer.getScreenshot().getJpgImage().toByteArray()).isEqualTo(outerBytes);
+    assertThat(outer.getSourceLocation().getFunctionName()).isEqualTo("outer_function");
+    assertThat(outer.getSourceLocation().getLineNumber()).isEqualTo(2);
+
+    assertThat(mEventNames).containsExactly("inner", "outer");
+    assertThat(mDebugAnnotationNames)
+        .containsExactly("inner_arg", "inner_str", "outer_str", "outer_long_str", "outer_arg");
+  }
+
+  @Test
+  public void testAbandonedEventsDoNotBreakLaterEvents() throws Exception {
+    TraceConfig traceConfig = getTraceConfig(FOO);
+    PerfettoTrace.Session session = new PerfettoTrace.Session(true, traceConfig.toByteArray());
+
+    // More abandoned (never emitted) events than there are builders pooled per
+    // thread, followed by a nested event.
+    for (int i = 0; i < 20; i++) {
+      PerfettoTrace.instant(FOO_CATEGORY, "abandoned").addArg("abandoned_arg", i);
+    }
+    PerfettoTrace.instant(FOO_CATEGORY, "outer").addArg("outer_arg", emitInnerEvent(42)).emit();
+
+    byte[] traceBytes = session.close();
+    Trace trace = Trace.parseFrom(traceBytes);
+    for (TracePacket packet : trace.getPacketList()) {
+      collectInternedData(packet);
+    }
+
+    assertThat(getTrackEvent(trace, 0).getDebugAnnotations(0).getIntValue()).isEqualTo(42);
+    assertThat(getTrackEvent(trace, 1).getDebugAnnotations(0).getIntValue()).isEqualTo(42);
+    assertThat(getTrackEvent(trace, 2)).isNull();
+    assertThat(mEventNames).containsExactly("inner", "outer");
+    assertThat(mDebugAnnotationNames).containsExactly("inner_arg", "inner_str", "outer_arg");
   }
 
   private TrackEvent getTrackEvent(Trace trace, int idx) {
@@ -921,6 +1314,281 @@ public class PerfettoTraceTest {
     return traceConfig;
   }
 
+  @Test
+  public void testExpensiveDebugCallStack() throws Exception {
+    TraceConfig traceConfig = getTraceConfig(FOO);
+
+    PerfettoTrace.Session session = new PerfettoTrace.Session(true, traceConfig.toByteArray());
+
+    StackTraceElement[] stackTrace =
+        new StackTraceElement[] {
+          new StackTraceElement("ClassA", "methodA", "FileA.java", 10),
+          new StackTraceElement("ClassB", "methodB", "FileB.java", 20),
+          new StackTraceElement("ClassC", "methodC", "FileC.java", 30),
+          new StackTraceElement("ClassD", "methodD", "FileD.java", 40)
+        };
+
+    PerfettoTrace.expensiveDebugCallStack(FOO_CATEGORY, "event_callstack", stackTrace).emit();
+
+    byte[] traceBytes = session.close();
+
+    Trace trace = Trace.parseFrom(traceBytes);
+
+    boolean hasTrackEvent = false;
+    boolean hasCallstack = false;
+
+    for (TracePacket packet : trace.getPacketList()) {
+      if (packet.hasTrackEvent()) {
+        hasTrackEvent = true;
+        TrackEvent event = packet.getTrackEvent();
+        if (event.hasCallstack()) {
+          hasCallstack = true;
+          TrackEvent.InlineCallstack callstack = event.getCallstack();
+          assertThat(callstack.getFramesCount()).isEqualTo(4);
+
+          TrackEvent.InlineCallstack.Frame frame0 = callstack.getFrames(0);
+          assertThat(frame0.getFunctionName()).isEqualTo("ClassD.methodD");
+          assertThat(frame0.getSourceFile()).isEqualTo("FileD.java");
+          assertThat(frame0.getLineNumber()).isEqualTo(40);
+
+          TrackEvent.InlineCallstack.Frame frame1 = callstack.getFrames(1);
+          assertThat(frame1.getFunctionName()).isEqualTo("ClassC.methodC");
+          assertThat(frame1.getSourceFile()).isEqualTo("FileC.java");
+          assertThat(frame1.getLineNumber()).isEqualTo(30);
+
+          TrackEvent.InlineCallstack.Frame frame2 = callstack.getFrames(2);
+          assertThat(frame2.getFunctionName()).isEqualTo("ClassB.methodB");
+          assertThat(frame2.getSourceFile()).isEqualTo("FileB.java");
+          assertThat(frame2.getLineNumber()).isEqualTo(20);
+
+          TrackEvent.InlineCallstack.Frame frame3 = callstack.getFrames(3);
+          assertThat(frame3.getFunctionName()).isEqualTo("ClassA.methodA");
+          assertThat(frame3.getSourceFile()).isEqualTo("FileA.java");
+          assertThat(frame3.getLineNumber()).isEqualTo(10);
+        }
+      }
+      collectInternedData(packet);
+    }
+
+    assertThat(hasTrackEvent).isTrue();
+    assertThat(hasCallstack).isTrue();
+  }
+
+  @Test
+  public void testExpensiveDebugCallStackWithWeight() throws Exception {
+    TraceConfig traceConfig = getTraceConfig(FOO);
+
+    PerfettoTrace.Session session = new PerfettoTrace.Session(true, traceConfig.toByteArray());
+
+    StackTraceElement[] stackTrace =
+        new StackTraceElement[] {
+          new StackTraceElement("ClassA", "methodA", "FileA.java", 10),
+          new StackTraceElement("ClassB", "methodB", "FileB.java", 20)
+        };
+
+    PerfettoTrace.expensiveDebugCallStack(FOO_CATEGORY, "event_callstack", stackTrace, 1234.0)
+        .emit();
+
+    byte[] traceBytes = session.close();
+
+    Trace trace = Trace.parseFrom(traceBytes);
+
+    boolean hasWeightedCallstack = false;
+
+    for (TracePacket packet : trace.getPacketList()) {
+      if (packet.hasTrackEvent()) {
+        TrackEvent event = packet.getTrackEvent();
+        if (event.hasCallstack()) {
+          hasWeightedCallstack = true;
+          assertThat(event.getCallstack().getFramesCount()).isEqualTo(2);
+          assertThat(event.hasCallstackWeight()).isTrue();
+          assertThat(event.getCallstackWeight()).isEqualTo(1234.0);
+        }
+      }
+      collectInternedData(packet);
+    }
+
+    assertThat(hasWeightedCallstack).isTrue();
+  }
+
+  @Test
+  public void testExpensiveDebugCallStackVariousStates() throws Exception {
+    TraceConfig traceConfig = getTraceConfig(FOO);
+    PerfettoTrace.Session session = new PerfettoTrace.Session(true, traceConfig.toByteArray());
+
+    final Object lock = new Object();
+    final Object lockBlock = new Object();
+    final Object lockWait = new Object();
+
+    final AtomicBoolean busyThreadStarted = new AtomicBoolean(false);
+    final AtomicBoolean blockedThreadStarted = new AtomicBoolean(false);
+    final AtomicBoolean waitingThreadStarted = new AtomicBoolean(false);
+    final AtomicBoolean nativeBlockedThreadStarted = new AtomicBoolean(false);
+    final AtomicBoolean shouldExitWaitingThread = new AtomicBoolean(false);
+
+    // 1. Busy thread (runs for 10 seconds to ensure it is alive during sampling)
+    Thread busyThread =
+        new Thread(
+            () -> {
+              synchronized (lock) {
+                busyThreadStarted.set(true);
+                lock.notifyAll();
+              }
+              long start = System.currentTimeMillis();
+              while (System.currentTimeMillis() - start < 10000) {
+                // spin
+              }
+            },
+            "BusyThread");
+
+    // 2. Blocked thread (waiting on lockBlock)
+    Thread blockedThread =
+        new Thread(
+            () -> {
+              synchronized (lock) {
+                blockedThreadStarted.set(true);
+                lock.notifyAll();
+              }
+              synchronized (lockBlock) {
+                // do nothing
+              }
+            },
+            "BlockedThread");
+
+    // 3. Waiting thread (waiting on lockWait)
+    Thread waitingThread =
+        new Thread(
+            () -> {
+              synchronized (lock) {
+                waitingThreadStarted.set(true);
+                lock.notifyAll();
+              }
+              synchronized (lockWait) {
+                while (!shouldExitWaitingThread.get()) {
+                  try {
+                    lockWait.wait();
+                  } catch (InterruptedException e) {
+                    // ignore
+                  }
+                }
+              }
+            },
+            "WaitingThread");
+
+    // 4. Native blocked thread (waiting on pipe read)
+    final Pipe pipe = Pipe.open();
+    final Pipe.SourceChannel source = pipe.source();
+    final Pipe.SinkChannel sink = pipe.sink();
+
+    Thread nativeBlockedThread =
+        new Thread(
+            () -> {
+              synchronized (lock) {
+                nativeBlockedThreadStarted.set(true);
+                lock.notifyAll();
+              }
+              try {
+                ByteBuffer buf = ByteBuffer.allocate(1);
+                source.read(buf); // Blocks here in native read
+              } catch (IOException e) {
+                // ignore
+              }
+            },
+            "NativeBlockedThread");
+
+    // Start busy thread
+    synchronized (lock) {
+      busyThread.start();
+      while (!busyThreadStarted.get()) {
+        lock.wait();
+      }
+    }
+
+    StackTraceElement[][] traces;
+
+    // Hold lockBlock to keep blockedThread blocked while we sample
+    synchronized (lockBlock) {
+      // Start blocked thread
+      synchronized (lock) {
+        blockedThread.start();
+        while (!blockedThreadStarted.get()) {
+          lock.wait();
+        }
+      }
+      while (blockedThread.getState() != Thread.State.BLOCKED) {
+        Thread.sleep(10);
+      }
+
+      // Start waiting thread
+      synchronized (lock) {
+        waitingThread.start();
+        while (!waitingThreadStarted.get()) {
+          lock.wait();
+        }
+      }
+      while (waitingThread.getState() != Thread.State.WAITING) {
+        Thread.sleep(10);
+      }
+
+      // Start native blocked thread
+      synchronized (lock) {
+        nativeBlockedThread.start();
+        while (!nativeBlockedThreadStarted.get()) {
+          lock.wait();
+        }
+      }
+      // We can't easily poll for native blocked state as it might be RUNNABLE.
+      // But starting it and waiting for it to notify us means it has released 'lock'
+      // and is proceeding to the read. We sleep a tiny bit to be safe.
+      Thread.sleep(100);
+
+      // Sample them
+      traces =
+          new StackTraceElement[][] {
+            busyThread.getStackTrace(),
+            blockedThread.getStackTrace(),
+            waitingThread.getStackTrace(),
+            nativeBlockedThread.getStackTrace()
+          };
+    }
+    // lockBlock released here, blockedThread can exit
+
+    // Clean up pipe to let native blocked thread exit
+    sink.write(ByteBuffer.wrap(new byte[] {0}));
+    source.close();
+    sink.close();
+
+    // Wake up waiting thread so it can exit
+    synchronized (lockWait) {
+      shouldExitWaitingThread.set(true);
+      lockWait.notifyAll();
+    }
+
+    for (int i = 0; i < traces.length; i++) {
+      Log.i(TAG, "Thread " + i + " stack trace length: " + traces[i].length);
+      for (StackTraceElement ste : traces[i]) {
+        Log.i(TAG, "  " + ste.toString());
+      }
+      PerfettoTrace.expensiveDebugCallStack(FOO_CATEGORY, "event_callstack_" + i, traces[i]).emit();
+    }
+
+    byte[] traceBytes = session.close();
+    Trace trace = Trace.parseFrom(traceBytes);
+
+    int callstackCount = 0;
+    for (TracePacket packet : trace.getPacketList()) {
+      if (packet.hasTrackEvent()) {
+        TrackEvent event = packet.getTrackEvent();
+        if (event.hasCallstack()) {
+          callstackCount++;
+          assertThat(event.getCallstack().getFramesCount()).isGreaterThan(0);
+        }
+      }
+    }
+
+    assertThat(callstackCount).isEqualTo(4);
+  }
+
   private void collectInternedData(TracePacket packet) {
     if (!packet.hasInternedData()) {
       return;
@@ -950,5 +1618,77 @@ public class PerfettoTraceTest {
     if (desc.hasStaticName()) {
       mTrackNames.add(desc.getStaticName());
     }
+  }
+
+  @Test
+  public void testRegisterSystemBackendOnHost() {
+    // On host / default variant, system backend registration is unrestricted.
+    assertThat(PerfettoTrace.register(false)).isTrue();
+    assertThat(PerfettoTrace.getAttempedSystemRegistration()).isTrue();
+  }
+
+  @Test
+  public void testTrackUuidsMatchTheCSdk() throws Exception {
+    PerfettoTrace.Session session =
+        new PerfettoTrace.Session(true, getTraceConfig(FOO).toByteArray());
+    PerfettoTrace.instant(FOO_CATEGORY, "event").emit();
+    Trace trace = Trace.parseFrom(session.close());
+
+    long processUuid = PerfettoTrace.getProcessTrackUuid();
+    int processes = 0;
+    int threads = 0;
+    for (TracePacket packet : trace.getPacketList()) {
+      TrackDescriptor td = packet.getTrackDescriptor();
+      if (td.hasProcess()) {
+        assertThat(td.getUuid()).isEqualTo(processUuid);
+        processes++;
+      }
+      if (td.hasThread()) {
+        assertThat(td.getUuid())
+            .isEqualTo(PerfettoTrace.getThreadTrackUuid(td.getThread().getTid()));
+        assertThat(td.getParentUuid()).isEqualTo(processUuid);
+        threads++;
+      }
+    }
+    assertThat(processes).isGreaterThan(0);
+    assertThat(threads).isGreaterThan(0);
+
+    // Preserve pid_t truncation and sign extension.
+    assertThat(PerfettoTrace.getThreadTrackUuid(0x1_0000_0005L)).isEqualTo(processUuid ^ 5);
+    assertThat(PerfettoTrace.getThreadTrackUuid(0xFFFF_FFFFL)).isEqualTo(processUuid ^ -1L);
+  }
+
+  @Test
+  public void testSameTrackNameWithDifferentIdOrParent() throws Exception {
+    PerfettoTrace.Session session =
+        new PerfettoTrace.Session(true, getTraceConfig(FOO).toByteArray());
+
+    // Reusing a name must not merge tracks with different ids or parents.
+    long parent = PerfettoTrace.getProcessTrackUuid();
+    long otherParent = PerfettoTrace.getThreadTrackUuid(Process.myTid());
+    PerfettoTrace.instant(FOO_CATEGORY, "a").usingNamedTrack(1, "named", parent).emit();
+    PerfettoTrace.instant(FOO_CATEGORY, "b").usingNamedTrack(2, "named", parent).emit();
+    PerfettoTrace.instant(FOO_CATEGORY, "c").usingNamedTrack(1, "named", otherParent).emit();
+    PerfettoTrace.counter(FOO_CATEGORY, 1).usingCounterTrack(parent, "counter").emit();
+    PerfettoTrace.counter(FOO_CATEGORY, 2).usingCounterTrack(otherParent, "counter").emit();
+    PerfettoTrace.state(FOO_CATEGORY, "x", "state").emit();
+    PerfettoTrace.instant(FOO_CATEGORY, "d").usingStateTrack(otherParent, "state").emit();
+
+    Trace trace = Trace.parseFrom(session.close());
+    Set<Long> uuids = new HashSet<>();
+    for (int i = 0; i < 7; i++) {
+      uuids.add(getTrackEvent(trace, i).getTrackUuid());
+    }
+    assertThat(uuids).hasSize(7);
+  }
+
+  @Test
+  public void testSessionCloseTwice() throws Exception {
+    PerfettoTrace.Session session =
+        new PerfettoTrace.Session(true, getTraceConfig(FOO).toByteArray());
+    PerfettoTrace.instant(FOO_CATEGORY, "event").emit();
+    assertThat(Trace.parseFrom(session.close()).getPacketCount()).isGreaterThan(0);
+
+    assertThrows(IllegalStateException.class, session::close);
   }
 }

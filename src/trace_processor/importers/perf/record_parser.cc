@@ -31,10 +31,13 @@
 #include "perfetto/public/compiler.h"
 #include "perfetto/trace_processor/ref_counted.h"
 #include "src/trace_processor/importers/common/address_range.h"
+#include "src/trace_processor/importers/common/cpu_tracker.h"
 #include "src/trace_processor/importers/common/create_mapping_params.h"
 #include "src/trace_processor/importers/common/mapping_tracker.h"
 #include "src/trace_processor/importers/common/process_tracker.h"
+#include "src/trace_processor/importers/common/profiler_sample_tracker.h"
 #include "src/trace_processor/importers/common/stack_profile_tracker.h"
+#include "src/trace_processor/importers/common/stats_tracker.h"
 #include "src/trace_processor/importers/common/virtual_memory_mapping.h"
 #include "src/trace_processor/importers/perf/itrace_start_record.h"
 #include "src/trace_processor/importers/perf/mmap_record.h"
@@ -50,6 +53,7 @@
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/tables/metadata_tables_py.h"
 #include "src/trace_processor/tables/profiler_tables_py.h"
+#include "src/trace_processor/types/trace_processor_context.h"
 #include "src/trace_processor/util/build_id.h"
 
 #include "protos/perfetto/trace/profiling/profile_packet.pbzero.h"
@@ -96,13 +100,14 @@ RecordParser::RecordParser(TraceProcessorContext* context,
                            PerfTracker* perf_tracker)
     : context_(context),
       perf_tracker_(perf_tracker),
-      mapping_tracker_(context->mapping_tracker.get()) {}
+      mapping_tracker_(context->mapping_tracker.get()),
+      linux_perf_source_id_(context->storage->InternString("linux.perf")) {}
 
 RecordParser::~RecordParser() = default;
 
 void RecordParser::Parse(int64_t ts, Record record) {
   if (base::Status status = ParseRecord(ts, std::move(record)); !status.ok()) {
-    context_->storage->IncrementIndexedStats(
+    context_->stats_tracker->IncrementIndexedStats(
         stats::perf_record_skipped, static_cast<int>(record.header.type));
   }
 }
@@ -111,6 +116,12 @@ base::Status RecordParser::ParseRecord(int64_t ts, Record record) {
   switch (record.header.type) {
     case PERF_RECORD_COMM:
       return ParseComm(std::move(record));
+
+    case PERF_RECORD_FORK:
+      return ParseFork(ts, std::move(record));
+
+    case PERF_RECORD_EXIT:
+      return ParseExit(ts, std::move(record));
 
     case PERF_RECORD_SAMPLE:
       return ParseSample(ts, std::move(record));
@@ -132,7 +143,7 @@ base::Status RecordParser::ParseRecord(int64_t ts, Record record) {
                      record.header.type);
 
     default:
-      context_->storage->IncrementIndexedStats(
+      context_->stats_tracker->IncrementIndexedStats(
           stats::perf_unknown_record_type,
           static_cast<int>(record.header.type));
       return base::ErrStatus("Unknown PERF_RECORD with type %" PRIu32,
@@ -169,14 +180,14 @@ base::Status RecordParser::InternSample(Sample sample) {
 
   if (sample.cpu_mode ==
       protos::pbzero::perfetto_pbzero_enum_Profiling::MODE_UNKNOWN) {
-    context_->storage->IncrementStats(stats::perf_samples_cpu_mode_unknown);
+    context_->stats_tracker->IncrementStats(
+        stats::perf_samples_cpu_mode_unknown);
   }
 
   UniqueTid utid = context_->process_tracker->UpdateThread(sample.pid_tid->tid,
                                                            sample.pid_tid->pid);
-  const auto upid = *context_->storage->thread_table()
-                         .FindById(tables::ThreadTable::Id(utid))
-                         ->upid();
+  const auto upid =
+      *context_->storage->thread_table()[tables::ThreadTable::Id(utid)].upid();
 
   if (sample.callchain.empty() && sample.ip.has_value()) {
     sample.callchain.push_back(Sample::Frame{sample.cpu_mode, *sample.ip});
@@ -185,26 +196,37 @@ base::Status RecordParser::InternSample(Sample sample) {
       upid, sample.callchain, sample.perf_invocation->needs_pc_adjustment());
 
   // Update counters and create counter set.
-  ASSIGN_OR_RETURN(std::vector<CounterId> counter_ids, UpdateCounters(sample));
+  ASSIGN_OR_RETURN(std::vector<CounterId> counter_ids,
+                   UpdateCounters(sample, utid));
 
-  std::optional<uint32_t> counter_set_id;
-  if (!counter_ids.empty()) {
-    auto* table = context_->storage->mutable_perf_counter_set_table();
-    counter_set_id = static_cast<uint32_t>(table->row_count());
-    for (CounterId counter_id : counter_ids) {
-      tables::PerfCounterSetTable::Row row;
-      row.perf_counter_set_id = *counter_set_id;
-      row.counter_id = counter_id;
-      table->Insert(row);
-    }
+  tables::ProfilerSampleTable::Row row;
+  row.ts = sample.trace_ts;
+  row.source = linux_perf_source_id_;
+  tables::ProfilerTaskContextTable::Row task_context;
+  task_context.utid = utid;
+  task_context.upid = upid;
+  row.task_context_id =
+      context_->profiler_sample_tracker->InternTaskContext(task_context);
+  tables::ProfilerExecutionContextTable::Row execution_context;
+  if (sample.cpu.has_value()) {
+    execution_context.ucpu =
+        context_->cpu_tracker->GetOrCreateCpu(*sample.cpu).value;
   }
-
-  auto session_id = sample.attr->perf_session_id();
-  context_->storage->mutable_perf_sample_table()->Insert(
-      {sample.trace_ts, utid, sample.cpu,
-       context_->storage->InternString(
-           ProfilePacketUtils::StringifyCpuMode(sample.cpu_mode)),
-       callsite_id, std::nullopt, session_id, counter_set_id});
+  if (sample.cpu_mode !=
+      protos::pbzero::perfetto_pbzero_enum_Profiling::MODE_UNKNOWN) {
+    execution_context.cpu_mode = context_->storage->InternString(
+        ProfilePacketUtils::StringifyCpuMode(sample.cpu_mode));
+  }
+  if (execution_context.ucpu || execution_context.cpu_mode) {
+    row.execution_context_id =
+        context_->profiler_sample_tracker->InternExecutionContext(
+            execution_context);
+  }
+  row.callsite_id = callsite_id;
+  row.session_id = sample.attr->perf_session_id();
+  row.counter_set_id =
+      context_->profiler_sample_tracker->AddCounterSet(counter_ids);
+  context_->profiler_sample_tracker->AddSample(row);
 
   return base::OkStatus();
 }
@@ -245,7 +267,7 @@ std::optional<CallsiteId> RecordParser::InternCallchain(
     }
 
     if (!mapping) {
-      context_->storage->IncrementStats(stats::perf_dummy_mapping_used);
+      context_->stats_tracker->IncrementStats(stats::perf_dummy_mapping_used);
       // Simpleperf will not create mappings for anonymous executable mappings
       // which are used by JITted code (e.g. V8 JavaScript).
       mapping = GetDummyMapping(upid);
@@ -275,6 +297,46 @@ base::Status RecordParser::ParseComm(Record record) {
       utid, context_->storage->InternString(base::StringView(comm)),
       ThreadNamePriority::kPerfComm);
 
+  return base::OkStatus();
+}
+
+base::Status RecordParser::ParseFork(int64_t, Record record) {
+  Reader reader(record.payload.copy());
+  uint32_t pid;
+  uint32_t ppid;
+  uint32_t tid;
+  uint32_t ptid;
+  if (!reader.Read(pid) || !reader.Read(ppid) || !reader.Read(tid) ||
+      !reader.Read(ptid)) {
+    return base::ErrStatus("Failed to parse PERF_RECORD_FORK");
+  }
+
+  // PERF_RECORD_FORK is emitted for both process forks and thread creation
+  // (clone with CLONE_THREAD). When spawning a thread within the same process,
+  // pid == ppid; only update process parentage when a new process is forked.
+  if (pid != ppid) {
+    UniquePid parent_upid = context_->process_tracker->GetOrCreateProcess(ppid);
+    UniquePid child_upid = context_->process_tracker->GetOrCreateProcess(pid);
+    context_->process_tracker->SetProcessParent(child_upid, parent_upid);
+  }
+
+  context_->process_tracker->UpdateThread(tid, pid);
+  return base::OkStatus();
+}
+
+base::Status RecordParser::ParseExit(int64_t ts, Record record) {
+  Reader reader(record.payload.copy());
+  uint32_t pid;
+  uint32_t ppid;
+  uint32_t tid;
+  uint32_t ptid;
+  if (!reader.Read(pid) || !reader.Read(ppid) || !reader.Read(tid) ||
+      !reader.Read(ptid)) {
+    return base::ErrStatus("Failed to parse PERF_RECORD_EXIT");
+  }
+
+  context_->process_tracker->UpdateThread(tid, pid);
+  context_->process_tracker->EndThread(ts, tid);
   return base::OkStatus();
 }
 
@@ -327,17 +389,17 @@ base::Status RecordParser::ParseItraceStart(Record record) {
 UniquePid RecordParser::GetUpid(const CommonMmapRecordFields& fields) const {
   UniqueTid utid =
       context_->process_tracker->UpdateThread(fields.tid, fields.pid);
-  auto upid = context_->storage->thread_table()
-                  .FindById(tables::ThreadTable::Id(utid))
-                  ->upid();
+  auto upid =
+      context_->storage->thread_table()[tables::ThreadTable::Id(utid)].upid();
   PERFETTO_CHECK(upid.has_value());
   return *upid;
 }
 
 base::StatusOr<std::vector<CounterId>> RecordParser::UpdateCounters(
-    const Sample& sample) {
+    const Sample& sample,
+    UniqueTid utid) {
   if (!sample.read_groups.empty()) {
-    return UpdateCountersInReadGroups(sample);
+    return UpdateCountersInReadGroups(sample, utid);
   }
 
   if (!sample.period.has_value() && !sample.attr->sample_period().has_value()) {
@@ -347,13 +409,14 @@ base::StatusOr<std::vector<CounterId>> RecordParser::UpdateCounters(
   uint64_t period = sample.period.has_value() ? *sample.period
                                               : *sample.attr->sample_period();
   CounterId counter_id =
-      sample.attr->GetOrCreateCounter(sample.cpu)
+      sample.attr->GetOrCreateCounter(sample.cpu, utid)
           .AddDelta(sample.trace_ts, static_cast<double>(period));
   return std::vector<CounterId>{counter_id};
 }
 
 base::StatusOr<std::vector<CounterId>> RecordParser::UpdateCountersInReadGroups(
-    const Sample& sample) {
+    const Sample& sample,
+    UniqueTid utid) {
   std::vector<CounterId> counter_ids;
   for (const auto& entry : sample.read_groups) {
     RefPtr<PerfEventAttr> attr =
@@ -363,7 +426,7 @@ base::StatusOr<std::vector<CounterId>> RecordParser::UpdateCountersInReadGroups(
                              *entry.event_id);
     }
     CounterId counter_id =
-        attr->GetOrCreateCounter(sample.cpu)
+        attr->GetOrCreateCounter(sample.cpu, utid)
             .AddCount(sample.trace_ts, static_cast<double>(entry.value));
     counter_ids.push_back(counter_id);
   }

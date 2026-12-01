@@ -216,7 +216,7 @@ const FlagArray* GetBitmaskVersion(VersionNumber version = VersionNumber{4,
 
 void WriteGfpFlag(uint64_t value,
                   std::optional<VersionNumber> version,
-                  base::FixedStringWriter* writer) {
+                  base::DynamicStringWriter* writer) {
   // On all kernel versions if this flag is not set, return GFP_NOWAIT.
   if (value == 0) {
     writer->AppendString("GFP_NOWAIT");
@@ -240,7 +240,7 @@ void WriteGfpFlag(uint64_t value,
     value &= ~mask;
 
     result += str;
-    result += "|";
+    result += '|';
   }
 
   // Add any leftover flags.

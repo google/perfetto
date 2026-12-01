@@ -12,17 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {Trace} from '../../public/trace';
+import type {Trace} from '../../public/trace';
 import StandardGroupsPlugin from '../dev.perfetto.StandardGroups';
-import {PerfettoPlugin} from '../../public/plugin';
-import {Engine} from '../../trace_processor/engine';
-import {SliceTrack, RowSchema} from '../../components/tracks/slice_track';
+import type {PerfettoPlugin} from '../../public/plugin';
+import type {Engine} from '../../trace_processor/engine';
+import {SliceTrack, type RowSchema} from '../../components/tracks/slice_track';
 import {
   CounterTrack,
-  CounterTrackAttrs,
+  type CounterTrackAttrs,
 } from '../../components/tracks/counter_track';
 import {TrackNode} from '../../public/workspace';
-import {SourceDataset} from '../../trace_processor/dataset';
+import type {SourceDataset} from '../../trace_processor/dataset';
 import {STR} from '../../trace_processor/query_result';
 
 export default class implements PerfettoPlugin {
@@ -157,7 +157,19 @@ export default class implements PerfettoPlugin {
               google3.wireless.android.telemetry.trace_extractor.modules.atom_counters_slices`,
       );
       features.add('google3');
-    } catch (e) {}
+    } catch {}
+
+    // Check if JobScheduler track events are present in the trace
+    try {
+      const jsEvents = await e.query(`
+        SELECT 1 FROM __intrinsic_android_job_scheduler_track_events LIMIT 1
+      `);
+      if (jsEvents.numRows() > 0) {
+        features.add('track_event.jobscheduler');
+      }
+    } catch {
+      // Gracefully handle engines where __intrinsic_android_job_scheduler_track_events is not registered
+    }
 
     return features;
   }

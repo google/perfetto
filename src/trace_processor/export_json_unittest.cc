@@ -37,10 +37,12 @@
 #include "src/trace_processor/importers/common/cpu_tracker.h"
 #include "src/trace_processor/importers/common/event_tracker.h"
 #include "src/trace_processor/importers/common/global_metadata_tracker.h"
+#include "src/trace_processor/importers/common/global_stats_tracker.h"
 #include "src/trace_processor/importers/common/machine_tracker.h"
 #include "src/trace_processor/importers/common/metadata_tracker.h"
 #include "src/trace_processor/importers/common/process_track_translation_table.h"
 #include "src/trace_processor/importers/common/process_tracker.h"
+#include "src/trace_processor/importers/common/stats_tracker.h"
 #include "src/trace_processor/importers/common/track_tracker.h"
 #include "src/trace_processor/importers/common/tracks.h"
 #include "src/trace_processor/importers/common/tracks_common.h"
@@ -49,7 +51,11 @@
 #include "src/trace_processor/storage/metadata.h"
 #include "src/trace_processor/storage/stats.h"
 #include "src/trace_processor/storage/trace_storage.h"
+#include "src/trace_processor/tables/flow_tables_py.h"
+#include "src/trace_processor/tables/memory_tables_py.h"
 #include "src/trace_processor/tables/metadata_tables_py.h"
+#include "src/trace_processor/tables/profiler_tables_py.h"
+#include "src/trace_processor/tables/slice_tables_py.h"
 #include "src/trace_processor/types/trace_processor_context.h"
 #include "src/trace_processor/types/variadic.h"
 #include "src/trace_processor/util/json_value.h"
@@ -59,12 +65,16 @@ namespace perfetto::trace_processor::json {
 namespace {
 
 std::string ReadFile(FILE* input) {
+  fseek(input, 0, SEEK_END);
+  long size = ftell(input);
   fseek(input, 0, SEEK_SET);
-  const int kBufSize = 10000;
-  char buffer[kBufSize];
-  size_t ret = fread(buffer, sizeof(char), kBufSize, input);
-  EXPECT_GT(ret, 0u);
-  return {buffer, ret};
+  if (size <= 0)
+    return "";
+  std::string buffer(static_cast<size_t>(size), '\0');
+  size_t ret =
+      fread(&buffer[0], sizeof(char), static_cast<size_t>(size), input);
+  EXPECT_EQ(ret, static_cast<size_t>(size));
+  return buffer;
 }
 
 class StringOutputWriter : public OutputWriter {
@@ -87,18 +97,20 @@ class ExportJsonTest : public ::testing::Test {
  public:
   ExportJsonTest() {
     context_.storage.reset(new TraceStorage());
+    context_.global_stats_tracker =
+        std::make_unique<GlobalStatsTracker>(context_.storage.get());
     context_.machine_tracker.reset(
         new MachineTracker(&context_, kDefaultMachineId));
-    context_.global_args_tracker.reset(
-        new GlobalArgsTracker(context_.storage.get()));
+    context_.trace_state =
+        TraceProcessorContextPtr<TraceProcessorContext::TraceState>::MakeRoot(
+            TraceProcessorContext::TraceState{TraceId(0)});
+    context_.stats_tracker = std::make_unique<StatsTracker>(&context_);
+    context_.args_tracker.reset(new ArgsTracker(context_.storage.get()));
     context_.event_tracker.reset(new EventTracker(&context_));
     context_.track_tracker.reset(new TrackTracker(&context_));
     context_.cpu_tracker.reset(new CpuTracker(&context_));
     context_.global_metadata_tracker.reset(
         new GlobalMetadataTracker(context_.storage.get()));
-    context_.trace_state =
-        TraceProcessorContextPtr<TraceProcessorContext::TraceState>::MakeRoot(
-            TraceProcessorContext::TraceState{TraceId(0)});
     context_.metadata_tracker.reset(new MetadataTracker(&context_));
     context_.process_tracker.reset(new ProcessTracker(&context_));
     context_.process_track_translation_table.reset(
@@ -119,6 +131,11 @@ class ExportJsonTest : public ::testing::Test {
     return writer.TakeStr();
   }
 
+  ArgSetId AddArgSet(const std::vector<ArgsTracker::CompactArg>& args) {
+    return context_.args_tracker->AddArgSet(args.data(),
+                                            static_cast<uint32_t>(args.size()));
+  }
+
   static Dom ToJsonValue(const std::string& json) {
     base::StatusOr<Dom> result = Parse(json);
     EXPECT_TRUE(result.ok()) << json;
@@ -130,7 +147,7 @@ class ExportJsonTest : public ::testing::Test {
 };
 
 TEST_F(ExportJsonTest, EmptyStorage) {
-  base::TempFile temp_file = base::TempFile::Create();
+  base::TempFile temp_file = base::TempFile::Create().ValueOrDie();
   FILE* output = fopen(temp_file.path().c_str(), "w+e");
   base::Status status = ExportJson(context_.storage.get(), output);
 
@@ -162,7 +179,7 @@ TEST_F(ExportJsonTest, StorageWithOneSlice) {
        std::nullopt, kThreadTimestamp, kThreadDuration, kThreadInstructionCount,
        kThreadInstructionDelta});
 
-  base::TempFile temp_file = base::TempFile::Create();
+  base::TempFile temp_file = base::TempFile::Create().ValueOrDie();
   FILE* output = fopen(temp_file.path().c_str(), "w+e");
   base::Status status = ExportJson(context_.storage.get(), output);
 
@@ -207,7 +224,7 @@ TEST_F(ExportJsonTest, StorageWithOneUnfinishedSlice) {
        std::nullopt, kThreadTimestamp, kThreadDuration, kThreadInstructionCount,
        kThreadInstructionDelta});
 
-  base::TempFile temp_file = base::TempFile::Create();
+  base::TempFile temp_file = base::TempFile::Create().ValueOrDie();
   FILE* output = fopen(temp_file.path().c_str(), "w+e");
   base::Status status = ExportJson(context_.storage.get(), output);
 
@@ -239,7 +256,7 @@ TEST_F(ExportJsonTest, StorageWithThreadName) {
   row.name = context_.storage->InternString(base::StringView(kName));
   context_.storage->mutable_thread_table()->Insert(row);
 
-  base::TempFile temp_file = base::TempFile::Create();
+  base::TempFile temp_file = base::TempFile::Create().ValueOrDie();
   FILE* output = fopen(temp_file.path().c_str(), "w+e");
   base::Status status = ExportJson(context_.storage.get(), output);
 
@@ -268,7 +285,7 @@ TEST_F(ExportJsonTest, SystemEventsIgnored) {
   context_.storage->mutable_slice_table()->Insert(
       {0, 0, track, cat_id, name_id, 0});
 
-  base::TempFile temp_file = base::TempFile::Create();
+  base::TempFile temp_file = base::TempFile::Create().ValueOrDie();
   FILE* output = fopen(temp_file.path().c_str(), "w+e");
   base::Status status = ExportJson(context_.storage.get(), output);
 
@@ -343,7 +360,7 @@ TEST_F(ExportJsonTest, StorageWithMetadata) {
       context_.storage->InternString(base::StringView(kDynamicKey));
   context_.metadata_tracker->SetDynamicMetadata(dynamic_key_id, had_failures);
 
-  base::TempFile temp_file = base::TempFile::Create();
+  base::TempFile temp_file = base::TempFile::Create().ValueOrDie();
   FILE* output = fopen(temp_file.path().c_str(), "w+e");
   base::Status status = ExportJson(context_.storage.get(), output);
 
@@ -389,15 +406,20 @@ TEST_F(ExportJsonTest, StorageWithStats) {
   int64_t kBufferSize1 = 2000;
   int64_t kFtraceBegin = 3000;
 
-  context_.storage->SetStats(stats::traced_producers_connected, kProducers);
-  context_.storage->SetIndexedStats(stats::traced_buf_buffer_size, 0,
-                                    kBufferSize0);
-  context_.storage->SetIndexedStats(stats::traced_buf_buffer_size, 1,
-                                    kBufferSize1);
-  context_.storage->SetIndexedStats(stats::ftrace_cpu_bytes_begin, 0,
-                                    kFtraceBegin);
+  // The fixture has machine_tracker (kDefaultMachineId) and trace_state
+  // (TraceId(0)) wired up, so going through the per-context tracker
+  // exercises the natural path: stats land under the (machine, trace) the
+  // fixture represents.
+  context_.stats_tracker->SetStats(stats::traced_producers_connected,
+                                   kProducers);
+  context_.stats_tracker->SetIndexedStats(stats::traced_buf_buffer_size, 0,
+                                          kBufferSize0);
+  context_.stats_tracker->SetIndexedStats(stats::traced_buf_buffer_size, 1,
+                                          kBufferSize1);
+  context_.stats_tracker->SetIndexedStats(stats::ftrace_cpu_bytes_begin, 0,
+                                          kFtraceBegin);
 
-  base::TempFile temp_file = base::TempFile::Create();
+  base::TempFile temp_file = base::TempFile::Create().ValueOrDie();
   FILE* output = fopen(temp_file.path().c_str(), "w+e");
   base::Status status = ExportJson(context_.storage.get(), output);
   EXPECT_TRUE(status.ok());
@@ -414,6 +436,84 @@ TEST_F(ExportJsonTest, StorageWithStats) {
   EXPECT_EQ(stats["traced_buf"][1]["buffer_size"].AsInt(), kBufferSize1);
   EXPECT_EQ(stats["ftrace_cpu_bytes_begin"].size(), 1u);
   EXPECT_EQ(stats["ftrace_cpu_bytes_begin"][0].AsInt(), kFtraceBegin);
+}
+
+TEST_F(ExportJsonTest, StorageWithDynamicStats) {
+  // Dynamic stats have no entry in stats.h, so they are left out of the JSON
+  // export. They must not affect the export of the other stats.
+  size_t key = context_.global_stats_tracker->InternDynamicStatDescriptor(
+      "test.dynamic", stats::kDataLoss, stats::kTrace, "A dynamic stat");
+  context_.stats_tracker->IncrementStats(key, 3);
+  context_.stats_tracker->SetStats(stats::traced_producers_connected, 10);
+
+  base::TempFile temp_file = base::TempFile::Create().ValueOrDie();
+  FILE* output = fopen(temp_file.path().c_str(), "w+e");
+  base::Status status = ExportJson(context_.storage.get(), output);
+  EXPECT_TRUE(status.ok()) << status.message();
+
+  Dom result = ToJsonValue(ReadFile(output));
+  const auto& stats = result["metadata"]["trace_processor_stats"];
+  EXPECT_EQ(stats["traced_producers_connected"].AsInt(), 10);
+  EXPECT_FALSE(stats.HasMember("test.dynamic"));
+}
+
+TEST_F(ExportJsonTest, StorageWithStatsFromGzipWrappedProto) {
+  // Simulate the layout produced when a proto trace is wrapped in a gzip
+  // container (which is the on-the-wire shape of Chrome/Edge traces):
+  // trace_file row 0 is the gzip wrapper, row 1 is the inner proto. Stats
+  // from the proto importer land under TraceId(1); they must still be
+  // exported.
+  context_.storage->mutable_trace_file_table()->Insert(
+      {/*parent_id=*/std::nullopt, /*name=*/std::nullopt, /*size=*/0,
+       context_.storage->InternString("gzip"),
+       /*processing_order=*/std::nullopt, /*is_container=*/1});
+  auto inner_id =
+      context_.storage->mutable_trace_file_table()
+          ->Insert({/*parent_id=*/std::nullopt, /*name=*/std::nullopt,
+                    /*size=*/0, context_.storage->InternString("proto"),
+                    /*processing_order=*/std::nullopt, /*is_container=*/0})
+          .id;
+
+  const int64_t kProducers = 7;
+  context_.global_stats_tracker->SetStats(
+      MachineId(kDefaultMachineId), inner_id, stats::traced_producers_connected,
+      kProducers);
+
+  context_.storage->mutable_trace_file_table()->Finalize();
+  context_.storage->mutable_stats_table()->Finalize();
+
+  base::TempFile temp_file = base::TempFile::Create().ValueOrDie();
+  FILE* output = fopen(temp_file.path().c_str(), "w+e");
+  base::Status status = ExportJson(context_.storage.get(), output);
+  EXPECT_TRUE(status.ok()) << status.message();
+
+  Dom result = ToJsonValue(ReadFile(output));
+  ASSERT_TRUE(result["metadata"]["trace_processor_stats"].HasMember(
+      "traced_producers_connected"));
+  EXPECT_EQ(
+      result["metadata"]["trace_processor_stats"]["traced_producers_connected"]
+          .AsInt(),
+      kProducers);
+}
+
+TEST_F(ExportJsonTest, StorageWithStatsFromMultipleNonContainerTracesFails) {
+  // Two genuine (non-container) trace files cannot be merged into one JSON
+  // stats block — export must reject rather than silently pick one.
+  context_.storage->mutable_trace_file_table()->Insert(
+      {/*parent_id=*/std::nullopt, /*name=*/std::nullopt, /*size=*/0,
+       context_.storage->InternString("proto"),
+       /*processing_order=*/std::nullopt, /*is_container=*/0});
+  context_.storage->mutable_trace_file_table()->Insert(
+      {/*parent_id=*/std::nullopt, /*name=*/std::nullopt, /*size=*/0,
+       context_.storage->InternString("proto"),
+       /*processing_order=*/std::nullopt, /*is_container=*/0});
+
+  context_.storage->mutable_trace_file_table()->Finalize();
+
+  base::TempFile temp_file = base::TempFile::Create().ValueOrDie();
+  FILE* output = fopen(temp_file.path().c_str(), "w+e");
+  base::Status status = ExportJson(context_.storage.get(), output);
+  EXPECT_FALSE(status.ok());
 }
 
 TEST_F(ExportJsonTest, StorageWithChromeMetadata) {
@@ -434,13 +534,12 @@ TEST_F(ExportJsonTest, StorageWithChromeMetadata) {
   StringId value1_id = storage->InternString(base::StringView(kValue1));
 
   {
-    ArgsTracker args_tracker(&context_);
-    args_tracker.AddArgsTo(id)
+    context_.args_tracker->AddArgsTo(id)
         .AddArg(name1_id, Variadic::String(value1_id))
         .AddArg(name2_id, Variadic::Integer(kValue2));
   }
 
-  base::TempFile temp_file = base::TempFile::Create();
+  base::TempFile temp_file = base::TempFile::Create().ValueOrDie();
   FILE* output = fopen(temp_file.path().c_str(), "w+e");
   base::Status status = ExportJson(storage, output);
   EXPECT_TRUE(status.ok());
@@ -471,15 +570,15 @@ TEST_F(ExportJsonTest, StorageWithArgs) {
       base::StringView("task.posted_from.file_name"));
   StringId arg_value_id =
       context_.storage->InternString(base::StringView(kSrc));
-  GlobalArgsTracker::Arg arg;
+  ArgsTracker::CompactArg arg;
   arg.flat_key = arg_key_id;
   arg.key = arg_key_id;
   arg.value = Variadic::String(arg_value_id);
-  ArgSetId args = context_.global_args_tracker->AddArgSet({arg}, 0, 1);
+  ArgSetId args = AddArgSet({arg});
   auto& slice = *context_.storage->mutable_slice_table();
   slice[0].set_arg_set_id(args);
 
-  base::TempFile temp_file = base::TempFile::Create();
+  base::TempFile temp_file = base::TempFile::Create().ValueOrDie();
   FILE* output = fopen(temp_file.path().c_str(), "w+e");
   base::Status status = ExportJson(context_.storage.get(), output);
 
@@ -514,7 +613,7 @@ TEST_F(ExportJsonTest, StorageWithSliceAndFlowEventArgs) {
 
   storage->mutable_flow_table()->Insert({id1, id2, 0});
 
-  base::TempFile temp_file = base::TempFile::Create();
+  base::TempFile temp_file = base::TempFile::Create().ValueOrDie();
   FILE* output = fopen(temp_file.path().c_str(), "w+e");
   base::Status status = ExportJson(storage, output);
 
@@ -566,19 +665,19 @@ TEST_F(ExportJsonTest, StorageWithListArgs) {
       base::StringView("debug.draw_duration_ms[0]"));
   StringId arg_key1_id = context_.storage->InternString(
       base::StringView("debug.draw_duration_ms[1]"));
-  GlobalArgsTracker::Arg arg0;
+  ArgsTracker::CompactArg arg0;
   arg0.flat_key = arg_flat_key_id;
   arg0.key = arg_key0_id;
   arg0.value = Variadic::Real(kValues[0]);
-  GlobalArgsTracker::Arg arg1;
+  ArgsTracker::CompactArg arg1;
   arg1.flat_key = arg_flat_key_id;
   arg1.key = arg_key1_id;
   arg1.value = Variadic::Real(kValues[1]);
-  ArgSetId args = context_.global_args_tracker->AddArgSet({arg0, arg1}, 0, 2);
+  ArgSetId args = AddArgSet({arg0, arg1});
   auto& slice = *context_.storage->mutable_slice_table();
   slice[0].set_arg_set_id(args);
 
-  base::TempFile temp_file = base::TempFile::Create();
+  base::TempFile temp_file = base::TempFile::Create().ValueOrDie();
   FILE* output = fopen(temp_file.path().c_str(), "w+e");
   base::Status status = ExportJson(context_.storage.get(), output);
 
@@ -613,19 +712,19 @@ TEST_F(ExportJsonTest, StorageWithMultiplePointerArgs) {
       context_.storage->InternString(base::StringView("arg0"));
   StringId arg_key1_id =
       context_.storage->InternString(base::StringView("arg1"));
-  GlobalArgsTracker::Arg arg0;
+  ArgsTracker::CompactArg arg0;
   arg0.flat_key = arg_key0_id;
   arg0.key = arg_key0_id;
   arg0.value = Variadic::Pointer(kValue0);
-  GlobalArgsTracker::Arg arg1;
+  ArgsTracker::CompactArg arg1;
   arg1.flat_key = arg_key1_id;
   arg1.key = arg_key1_id;
   arg1.value = Variadic::Pointer(kValue1);
-  ArgSetId args = context_.global_args_tracker->AddArgSet({arg0, arg1}, 0, 2);
+  ArgSetId args = AddArgSet({arg0, arg1});
   auto& slice = *context_.storage->mutable_slice_table();
   slice[0].set_arg_set_id(args);
 
-  base::TempFile temp_file = base::TempFile::Create();
+  base::TempFile temp_file = base::TempFile::Create().ValueOrDie();
   FILE* output = fopen(temp_file.path().c_str(), "w+e");
   base::Status status = ExportJson(context_.storage.get(), output);
 
@@ -660,19 +759,19 @@ TEST_F(ExportJsonTest, StorageWithObjectListArgs) {
       context_.storage->InternString(base::StringView("a[0].b"));
   StringId arg_key1_id =
       context_.storage->InternString(base::StringView("a[1].b"));
-  GlobalArgsTracker::Arg arg0;
+  ArgsTracker::CompactArg arg0;
   arg0.flat_key = arg_flat_key_id;
   arg0.key = arg_key0_id;
   arg0.value = Variadic::Integer(kValues[0]);
-  GlobalArgsTracker::Arg arg1;
+  ArgsTracker::CompactArg arg1;
   arg1.flat_key = arg_flat_key_id;
   arg1.key = arg_key1_id;
   arg1.value = Variadic::Integer(kValues[1]);
-  ArgSetId args = context_.global_args_tracker->AddArgSet({arg0, arg1}, 0, 2);
+  ArgSetId args = AddArgSet({arg0, arg1});
   auto& slice = *context_.storage->mutable_slice_table();
   slice[0].set_arg_set_id(args);
 
-  base::TempFile temp_file = base::TempFile::Create();
+  base::TempFile temp_file = base::TempFile::Create().ValueOrDie();
   FILE* output = fopen(temp_file.path().c_str(), "w+e");
   base::Status status = ExportJson(context_.storage.get(), output);
 
@@ -708,19 +807,19 @@ TEST_F(ExportJsonTest, StorageWithNestedListArgs) {
       context_.storage->InternString(base::StringView("a[0][0]"));
   StringId arg_key1_id =
       context_.storage->InternString(base::StringView("a[0][1]"));
-  GlobalArgsTracker::Arg arg0;
+  ArgsTracker::CompactArg arg0;
   arg0.flat_key = arg_flat_key_id;
   arg0.key = arg_key0_id;
   arg0.value = Variadic::Integer(kValues[0]);
-  GlobalArgsTracker::Arg arg1;
+  ArgsTracker::CompactArg arg1;
   arg1.flat_key = arg_flat_key_id;
   arg1.key = arg_key1_id;
   arg1.value = Variadic::Integer(kValues[1]);
-  ArgSetId args = context_.global_args_tracker->AddArgSet({arg0, arg1}, 0, 2);
+  ArgSetId args = AddArgSet({arg0, arg1});
   auto& slice = *context_.storage->mutable_slice_table();
   slice[0].set_arg_set_id(args);
 
-  base::TempFile temp_file = base::TempFile::Create();
+  base::TempFile temp_file = base::TempFile::Create().ValueOrDie();
   FILE* output = fopen(temp_file.path().c_str(), "w+e");
   base::Status status = ExportJson(context_.storage.get(), output);
 
@@ -753,15 +852,15 @@ TEST_F(ExportJsonTest, StorageWithLegacyJsonArgs) {
   StringId arg_key_id = context_.storage->InternString(base::StringView("a"));
   StringId arg_value_id =
       context_.storage->InternString(base::StringView("{\"b\":123}"));
-  GlobalArgsTracker::Arg arg;
+  ArgsTracker::CompactArg arg;
   arg.flat_key = arg_key_id;
   arg.key = arg_key_id;
   arg.value = Variadic::Json(arg_value_id);
-  ArgSetId args = context_.global_args_tracker->AddArgSet({arg}, 0, 1);
+  ArgSetId args = AddArgSet({arg});
   auto& slice = *context_.storage->mutable_slice_table();
   slice[0].set_arg_set_id(args);
 
-  base::TempFile temp_file = base::TempFile::Create();
+  base::TempFile temp_file = base::TempFile::Create().ValueOrDie();
   FILE* output = fopen(temp_file.path().c_str(), "w+e");
   base::Status status = ExportJson(context_.storage.get(), output);
 
@@ -786,7 +885,7 @@ TEST_F(ExportJsonTest, InstantEvent) {
   // Global legacy track.
   TrackId track = context_.track_tracker->InternTrack(
       tracks::kLegacyGlobalInstantsBlueprint, tracks::Dimensions(),
-      tracks::BlueprintName(), [this](ArgsTracker::BoundInserter& inserter) {
+      tracks::BlueprintName(), [this](ArgsInserter& inserter) {
         inserter.AddArg(
             context_.storage->InternString("source"),
             Variadic::String(context_.storage->InternString("chrome")));
@@ -813,7 +912,7 @@ TEST_F(ExportJsonTest, InstantEvent) {
   context_.storage->mutable_slice_table()->Insert(
       {kTimestamp3, 0, track3, cat_id, name_id, 0});
 
-  base::TempFile temp_file = base::TempFile::Create();
+  base::TempFile temp_file = base::TempFile::Create().ValueOrDie();
   FILE* output = fopen(temp_file.path().c_str(), "w+e");
   base::Status status = ExportJson(context_.storage.get(), output);
 
@@ -858,7 +957,7 @@ TEST_F(ExportJsonTest, InstantEventOnThread) {
   context_.storage->mutable_slice_table()->Insert(
       {kTimestamp, 0, track, cat_id, name_id, 0});
 
-  base::TempFile temp_file = base::TempFile::Create();
+  base::TempFile temp_file = base::TempFile::Create().ValueOrDie();
   FILE* output = fopen(temp_file.path().c_str(), "w+e");
   base::Status status = ExportJson(context_.storage.get(), output);
 
@@ -934,7 +1033,7 @@ TEST_F(ExportJsonTest, DuplicatePidAndTid) {
   context_.storage->mutable_slice_table()->Insert(
       {50000, 1000, track2b, cat_id, name2b_id, 0});
 
-  base::TempFile temp_file = base::TempFile::Create();
+  base::TempFile temp_file = base::TempFile::Create().ValueOrDie();
   FILE* output = fopen(temp_file.path().c_str(), "w+e");
   base::Status status = ExportJson(context_.storage.get(), output);
 
@@ -1016,37 +1115,34 @@ TEST_F(ExportJsonTest, AsyncEvents) {
       {kTimestamp, kDuration, track, cat_id, name_id, 0});
   StringId arg_key_id =
       context_.storage->InternString(base::StringView(kArgName));
-  GlobalArgsTracker::Arg arg;
+  ArgsTracker::CompactArg arg;
   arg.flat_key = arg_key_id;
   arg.key = arg_key_id;
   arg.value = Variadic::Integer(kArgValue);
   StringId legacy_source_id_key =
       context_.storage->InternString("legacy_trace_source_id");
-  GlobalArgsTracker::Arg source_id_arg;
+  ArgsTracker::CompactArg source_id_arg;
   source_id_arg.flat_key = legacy_source_id_key;
   source_id_arg.key = legacy_source_id_key;
   source_id_arg.value = Variadic::Integer(kSourceId);
-  ArgSetId args =
-      context_.global_args_tracker->AddArgSet({arg, source_id_arg}, 0, 2);
+  ArgSetId args = AddArgSet({arg, source_id_arg});
   auto& slice = *context_.storage->mutable_slice_table();
   slice[0].set_arg_set_id(args);
 
   // Child event with same timestamps as first one.
   context_.storage->mutable_slice_table()->Insert(
       {kTimestamp, kDuration, track, cat_id, name2_id, 0});
-  ArgSetId args2 =
-      context_.global_args_tracker->AddArgSet({source_id_arg}, 0, 1);
+  ArgSetId args2 = AddArgSet({source_id_arg});
   slice[1].set_arg_set_id(args2);
 
   // Another overlapping async event on a different track.
   context_.storage->mutable_slice_table()->Insert(
       {kTimestamp3, kDuration3, track2, cat_id, name3_id, 0});
   source_id_arg.value = Variadic::Integer(kSourceId2);
-  ArgSetId args3 =
-      context_.global_args_tracker->AddArgSet({source_id_arg}, 0, 1);
+  ArgSetId args3 = AddArgSet({source_id_arg});
   slice[2].set_arg_set_id(args3);
 
-  base::TempFile temp_file = base::TempFile::Create();
+  base::TempFile temp_file = base::TempFile::Create().ValueOrDie();
   FILE* output = fopen(temp_file.path().c_str(), "w+e");
   base::Status status = ExportJson(context_.storage.get(), output);
 
@@ -1131,7 +1227,7 @@ TEST_F(ExportJsonTest, AsyncEvents) {
 }
 
 TEST_F(ExportJsonTest, LegacyAsyncEvents) {
-  using Arg = GlobalArgsTracker::Arg;
+  using Arg = ArgsTracker::CompactArg;
   const int64_t kTimestamp = 10000000;
   const int64_t kDuration = 100000;
   const int64_t kTimestamp2 = 10001000;
@@ -1179,12 +1275,12 @@ TEST_F(ExportJsonTest, LegacyAsyncEvents) {
   arg_inserter("legacy_event.phase", "S", args1);
   StringId legacy_source_id_key =
       context_.storage->InternString("legacy_trace_source_id");
-  GlobalArgsTracker::Arg source_id_arg;
+  ArgsTracker::CompactArg source_id_arg;
   source_id_arg.flat_key = legacy_source_id_key;
   source_id_arg.key = legacy_source_id_key;
   source_id_arg.value = Variadic::Integer(kSourceId);
   args1.push_back(source_id_arg);
-  ArgSetId arg_id1 = context_.global_args_tracker->AddArgSet(args1, 0, 3);
+  ArgSetId arg_id1 = AddArgSet(args1);
   auto& slice = *context_.storage->mutable_slice_table();
   slice[0].set_arg_set_id(arg_id1);
 
@@ -1196,7 +1292,7 @@ TEST_F(ExportJsonTest, LegacyAsyncEvents) {
   arg_inserter("legacy_event.phase", "T", step_args);
   arg_inserter("debug.step", "Step1", step_args);
   step_args.push_back(source_id_arg);
-  ArgSetId arg_id2 = context_.global_args_tracker->AddArgSet(step_args, 0, 4);
+  ArgSetId arg_id2 = AddArgSet(step_args);
   slice[1].set_arg_set_id(arg_id2);
 
   // Another overlapping async event on a different track.
@@ -1206,10 +1302,10 @@ TEST_F(ExportJsonTest, LegacyAsyncEvents) {
   arg_inserter("legacy_event.phase", "S", args3);
   source_id_arg.value = Variadic::Integer(kSourceId2);
   args3.push_back(source_id_arg);
-  ArgSetId arg_id3 = context_.global_args_tracker->AddArgSet(args3, 0, 2);
+  ArgSetId arg_id3 = AddArgSet(args3);
   slice[2].set_arg_set_id(arg_id3);
 
-  base::TempFile temp_file = base::TempFile::Create();
+  base::TempFile temp_file = base::TempFile::Create().ValueOrDie();
   FILE* output = fopen(temp_file.path().c_str(), "w+e");
   base::Status status = ExportJson(context_.storage.get(), output);
 
@@ -1305,17 +1401,16 @@ TEST_F(ExportJsonTest, AsyncEventWithThreadTimestamp) {
       slices->Insert({kTimestamp, kDuration, track, cat_id, name_id, 0});
   StringId legacy_source_id_key =
       context_.storage->InternString("legacy_trace_source_id");
-  GlobalArgsTracker::Arg source_id_arg;
+  ArgsTracker::CompactArg source_id_arg;
   source_id_arg.flat_key = legacy_source_id_key;
   source_id_arg.key = legacy_source_id_key;
   source_id_arg.value = Variadic::Integer(kSourceId);
-  ArgSetId args =
-      context_.global_args_tracker->AddArgSet({source_id_arg}, 0, 1);
+  ArgSetId args = AddArgSet({source_id_arg});
   id_and_row.row_reference.set_arg_set_id(args);
   context_.storage->mutable_virtual_track_slices()->AddVirtualTrackSlice(
       id_and_row.id, kThreadTimestamp, kThreadDuration, 0, 0);
 
-  base::TempFile temp_file = base::TempFile::Create();
+  base::TempFile temp_file = base::TempFile::Create().ValueOrDie();
   FILE* output = fopen(temp_file.path().c_str(), "w+e");
   base::Status status = ExportJson(context_.storage.get(), output);
 
@@ -1368,17 +1463,16 @@ TEST_F(ExportJsonTest, UnfinishedAsyncEvent) {
       {kTimestamp, kDuration, track, cat_id, name_id, 0});
   StringId legacy_source_id_key =
       context_.storage->InternString("legacy_trace_source_id");
-  GlobalArgsTracker::Arg source_id_arg;
+  ArgsTracker::CompactArg source_id_arg;
   source_id_arg.flat_key = legacy_source_id_key;
   source_id_arg.key = legacy_source_id_key;
   source_id_arg.value = Variadic::Integer(kSourceId);
-  ArgSetId args =
-      context_.global_args_tracker->AddArgSet({source_id_arg}, 0, 1);
+  ArgSetId args = AddArgSet({source_id_arg});
   slice_id_and_row.row_reference.set_arg_set_id(args);
   context_.storage->mutable_virtual_track_slices()->AddVirtualTrackSlice(
       slice_id_and_row.id, kThreadTimestamp, kThreadDuration, 0, 0);
 
-  base::TempFile temp_file = base::TempFile::Create();
+  base::TempFile temp_file = base::TempFile::Create().ValueOrDie();
   FILE* output = fopen(temp_file.path().c_str(), "w+e");
   base::Status status = ExportJson(context_.storage.get(), output);
 
@@ -1420,22 +1514,21 @@ TEST_F(ExportJsonTest, AsyncInstantEvent) {
       {kTimestamp, 0, track, cat_id, name_id, 0});
   StringId arg_key_id =
       context_.storage->InternString(base::StringView("arg_name"));
-  GlobalArgsTracker::Arg arg;
+  ArgsTracker::CompactArg arg;
   arg.flat_key = arg_key_id;
   arg.key = arg_key_id;
   arg.value = Variadic::Integer(kArgValue);
   StringId legacy_source_id_key =
       context_.storage->InternString("legacy_trace_source_id");
-  GlobalArgsTracker::Arg source_id_arg;
+  ArgsTracker::CompactArg source_id_arg;
   source_id_arg.flat_key = legacy_source_id_key;
   source_id_arg.key = legacy_source_id_key;
   source_id_arg.value = Variadic::Integer(kSourceId);
-  ArgSetId args =
-      context_.global_args_tracker->AddArgSet({arg, source_id_arg}, 0, 2);
+  ArgSetId args = AddArgSet({arg, source_id_arg});
   auto& slice = *context_.storage->mutable_slice_table();
   slice[0].set_arg_set_id(args);
 
-  base::TempFile temp_file = base::TempFile::Create();
+  base::TempFile temp_file = base::TempFile::Create().ValueOrDie();
   FILE* output = fopen(temp_file.path().c_str(), "w+e");
   base::Status status = ExportJson(context_.storage.get(), output);
 
@@ -1484,8 +1577,7 @@ TEST_F(ExportJsonTest, RawEvent) {
   auto id_and_row = storage->mutable_chrome_raw_table()->Insert(
       {kTimestamp, storage->InternString("track_event.legacy_event"), utid, 0});
   {
-    ArgsTracker args_tracker(&context_);
-    auto inserter = args_tracker.AddArgsTo(id_and_row.id);
+    auto inserter = context_.args_tracker->AddArgsTo(id_and_row.id);
 
     auto add_arg = [&](const char* key, Variadic value) {
       StringId key_id = storage->InternString(key);
@@ -1520,7 +1612,7 @@ TEST_F(ExportJsonTest, RawEvent) {
     add_arg(kArgName, Variadic::Integer(kArgValue));
   }
 
-  base::TempFile temp_file = base::TempFile::Create();
+  base::TempFile temp_file = base::TempFile::Create().ValueOrDie();
   FILE* output = fopen(temp_file.path().c_str(), "w+e");
   base::Status status = ExportJson(storage, output);
 
@@ -1555,10 +1647,9 @@ TEST_F(ExportJsonTest, LegacyRawEvents) {
   auto* raw = storage->mutable_chrome_raw_table();
 
   {
-    ArgsTracker args_tracker(&context_);
     auto id_and_row = raw->Insert(
         {0, storage->InternString("chrome_event.legacy_system_trace"), 0, 0});
-    auto inserter = args_tracker.AddArgsTo(id_and_row.id);
+    auto inserter = context_.args_tracker->AddArgsTo(id_and_row.id);
 
     StringId data_id = storage->InternString("data");
     StringId ftrace_data_id = storage->InternString(kLegacyFtraceData);
@@ -1566,18 +1657,18 @@ TEST_F(ExportJsonTest, LegacyRawEvents) {
 
     id_and_row = raw->Insert(
         {0, storage->InternString("chrome_event.legacy_user_trace"), 0, 0});
-    inserter = args_tracker.AddArgsTo(id_and_row.id);
+    inserter = context_.args_tracker->AddArgsTo(id_and_row.id);
     StringId json_data1_id = storage->InternString(kLegacyJsonData1);
     inserter.AddArg(data_id, Variadic::String(json_data1_id));
 
     id_and_row = raw->Insert(
         {0, storage->InternString("chrome_event.legacy_user_trace"), 0, 0});
-    inserter = args_tracker.AddArgsTo(id_and_row.id);
+    inserter = context_.args_tracker->AddArgsTo(id_and_row.id);
     StringId json_data2_id = storage->InternString(kLegacyJsonData2);
     inserter.AddArg(data_id, Variadic::String(json_data2_id));
   }
 
-  base::TempFile temp_file = base::TempFile::Create();
+  base::TempFile temp_file = base::TempFile::Create().ValueOrDie();
   FILE* output = fopen(temp_file.path().c_str(), "w+e");
   base::Status status = ExportJson(storage, output);
 
@@ -1605,12 +1696,11 @@ TEST_F(ExportJsonTest, ArgumentFilter) {
   StringId val_id = context_.storage->InternString(base::StringView("val"));
 
   auto* slices = context_.storage->mutable_slice_table();
-  std::vector<ArgsTracker::BoundInserter> slice_inserters;
   {
-    ArgsTracker args_tracker(&context_);
+    std::vector<ArgsInserter> slice_inserters;
     for (auto& name_id : name_ids) {
       auto id = slices->Insert({0, 0, track, cat_id, name_id, 0}).id;
-      slice_inserters.emplace_back(args_tracker.AddArgsTo(id));
+      slice_inserters.emplace_back(context_.args_tracker->AddArgsTo(id));
     }
 
     for (auto& inserter : slice_inserters) {
@@ -1678,8 +1768,7 @@ TEST_F(ExportJsonTest, MetadataFilter) {
   StringId value1_id = storage->InternString(base::StringView(kValue1));
 
   {
-    ArgsTracker args_tracker(&context_);
-    args_tracker.AddArgsTo(id)
+    context_.args_tracker->AddArgsTo(id)
         .AddArg(name1_id, Variadic::String(value1_id))
         .AddArg(name2_id, Variadic::Integer(kValue2));
   }
@@ -1789,20 +1878,37 @@ TEST_F(ExportJsonTest, MemorySnapshotOsDumpEvent) {
   StringId is_peak_rss_resettable_id =
       context_.storage->InternString("is_peak_rss_resettable");
   {
-    ArgsTracker args_tracker(&context_);
-    args_tracker.AddArgsToProcess(upid).AddArg(
+    context_.args_tracker->AddArgsToProcess(upid).AddArg(
         is_peak_rss_resettable_id, Variadic::Boolean(kIsPeakRssResettable));
   }
 
   context_.storage->mutable_profiler_smaps_table()->Insert(
-      {upid, kTimestamp, kNullStringId, kSizeKb, kPrivateDirtyKb, kSwapKb,
-       context_.storage->InternString(kFileName), kStartAddress,
-       kModuleTimestamp, context_.storage->InternString(kModuleDebugid),
-       context_.storage->InternString(kModuleDebugPath), kProtectionFlags,
-       kPrivateCleanResidentKb, kSharedDirtyResidentKb, kSharedCleanResidentKb,
-       0, kProportionalResidentKb});
+      {upid,
+       kTimestamp,
+       kNullStringId,
+       /*path_trimmed=*/kNullStringId,
+       /*aggregate_count=*/0u,
+       /*is_deleted=*/0u,
+       kSizeKb,
+       kPrivateDirtyKb,
+       kSwapKb,
+       context_.storage->InternString(kFileName),
+       kStartAddress,
+       kModuleTimestamp,
+       context_.storage->InternString(kModuleDebugid),
+       context_.storage->InternString(kModuleDebugPath),
+       kProtectionFlags,
+       kPrivateCleanResidentKb,
+       kSharedDirtyResidentKb,
+       kSharedCleanResidentKb,
+       0,
+       kProportionalResidentKb,
+       /*rss_kb=*/0,
+       /*anonymous_kb=*/0,
+       /*pss_dirty_kb=*/0,
+       /*swap_pss_kb=*/0});
 
-  base::TempFile temp_file = base::TempFile::Create();
+  base::TempFile temp_file = base::TempFile::Create().ValueOrDie();
   FILE* output = fopen(temp_file.path().c_str(), "w+e");
   base::Status status = ExportJson(context_.storage.get(), output);
 
@@ -1917,16 +2023,15 @@ TEST_F(ExportJsonTest, MemorySnapshotChromeDumpEvent) {
           .id;
 
   {
-    ArgsTracker args_tracker(&context_);
-    args_tracker.AddArgsTo(node1_id).AddArg(
-        context_.storage->InternString(
-            base::StringView(kScalarAttrName + ".value")),
-        Variadic::Integer(kScalarAttrValue));
-    args_tracker.AddArgsTo(node1_id).AddArg(
+    auto inserter = context_.args_tracker->AddArgsTo(node1_id);
+    inserter.AddArg(context_.storage->InternString(
+                        base::StringView(kScalarAttrName + ".value")),
+                    Variadic::Integer(kScalarAttrValue));
+    inserter.AddArg(
         context_.storage->InternString(
             base::StringView(kScalarAttrName + ".unit")),
         Variadic::String(context_.storage->InternString(kScalarAttrUnits)));
-    args_tracker.AddArgsTo(node1_id).AddArg(
+    inserter.AddArg(
         context_.storage->InternString(
             base::StringView(kStringAttrName + ".value")),
         Variadic::String(context_.storage->InternString(kStringAttrValue)));
@@ -1934,7 +2039,7 @@ TEST_F(ExportJsonTest, MemorySnapshotChromeDumpEvent) {
   context_.storage->mutable_memory_snapshot_edge_table()->Insert(
       {node1_id, node2_id, kImportance});
 
-  base::TempFile temp_file = base::TempFile::Create();
+  base::TempFile temp_file = base::TempFile::Create().ValueOrDie();
   FILE* output = fopen(temp_file.path().c_str(), "w+e");
   base::Status status = ExportJson(context_.storage.get(), output);
 

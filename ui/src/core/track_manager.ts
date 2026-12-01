@@ -13,16 +13,17 @@
 // limitations under the License.
 
 import {Registry} from '../base/registry';
-import {
+import type {
   TrackRenderer,
   Track,
   TrackManager,
   TrackFilterCriteria,
+  TrackFilterState,
   Overlay,
 } from '../public/track';
-import {TrackRenderContext} from '../public/track';
-import {TrackNode} from '../public/workspace';
-import {TraceImpl} from './trace_impl';
+import type {TrackRenderContext} from '../public/track';
+import type {TrackNode} from '../public/workspace';
+import type {TraceImpl} from './trace_impl';
 
 export interface TrackWrapper {
   readonly track: TrackRenderer;
@@ -31,7 +32,7 @@ export interface TrackWrapper {
   getError(): Error | undefined;
 }
 
-export class TrackFilterState {
+export class TrackFilterStateImpl implements TrackFilterState {
   public nameFilter: string = '';
   public criteriaFilters = new Map<string, string[]>();
 
@@ -70,7 +71,7 @@ export class TrackManagerImpl implements TrackManager {
   readonly filterCriteria: TrackFilterCriteria[] = [];
 
   // Current state of the track filters.
-  readonly filters = new TrackFilterState();
+  readonly filters = new TrackFilterStateImpl();
 
   registerTrack(trackDesc: Track): Disposable {
     return this.tracks.register(new TrackWrapperImpl(trackDesc));

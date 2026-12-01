@@ -12,20 +12,47 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {defineConfig} from '@playwright/test';
+import {defineConfig, type PlaywrightTestConfig} from '@playwright/test';
 import * as os from 'os';
 
 const isCi = Boolean(process.env.CI);
 const outDir = process.env.OUT_DIR ?? '../out/ui';
 const isRebaseline = process.argv.includes('--update-snapshots');
 
+const chromiumUse: PlaywrightTestConfig['use'] = {
+  headless: true,
+  viewport: {width: 1920, height: 1080},
+  launchOptions: {
+    args: [
+      '--headless',
+      '--disable-accelerated-2d-canvas',
+      '--disable-font-subpixel-positioning',
+      '--ignore-gpu-blocklist', // Allow llvmpipe software rendering
+      '--use-angle=gl',
+      '--disable-lcd-text',
+      '--disable-spell-checking',
+      '--font-render-hinting=none',
+      '--force-device-scale-factor=1',
+      '--hide-scrollbars',
+      '--enable-skia-renderer',
+      '--js-flags=--random-seed=1',
+    ],
+  },
+  ignoreHTTPSErrors: true,
+  trace: 'off',
+  screenshot: 'on',
+  video: 'off',
+};
+
 export default defineConfig({
-  timeout: 30_000,
+  timeout: 60_000,
   testDir: './src',
   snapshotDir: '../test/data/ui-screenshots',
-  snapshotPathTemplate: '{snapshotDir}/{testFileName}/{testName}/{arg}{ext}',
+  // {arg} is <test or step title>/<name>, as returned by
+  // PerfettoTestHelper.screenshotName(). All screenshots must use it.
+  snapshotPathTemplate: '{snapshotDir}/{testFileName}/{arg}{ext}',
   outputDir: `${outDir}/ui-test-results`,
-  fullyParallel: true,
+  fullyParallel: false,
   retries: isCi ? 2 : 0, // Retry only in CI
   reporter: [
     [
@@ -33,6 +60,15 @@ export default defineConfig({
       {
         outputFolder: `${outDir}/ui-test-artifacts`,
         open: 'never',
+      },
+    ],
+    // Must come after 'html': it writes inside the html report folder, which
+    // the html reporter wipes in its onEnd().
+    [
+      './src/test/screenshot_diff_reporter.ts',
+      {
+        outputFolder: `${outDir}/ui-test-artifacts/screenshot-diffs`,
+        htmlReportFolder: `${outDir}/ui-test-artifacts`,
       },
     ],
   ],
@@ -62,37 +98,24 @@ export default defineConfig({
   projects: [
     {
       name: 'chromium',
-      use: {
-        headless: true,
-        viewport: {width: 1920, height: 1080},
-        launchOptions: {
-          args: [
-            '--headless',
-            '--disable-accelerated-2d-canvas',
-            '--disable-font-subpixel-positioning',
-            '--ignore-gpu-blocklist', // Allow llvmpipe software rendering
-            '--use-angle=gl',
-            '--disable-lcd-text',
-            '--disable-spell-checking',
-            '--font-render-hinting=none',
-            '--force-device-scale-factor=1',
-            '--hide-scrollbars',
-            '--enable-skia-renderer',
-            '--js-flags=--random-seed=1',
-          ],
-        },
-        ignoreHTTPSErrors: true,
-        trace: 'off',
-        screenshot: 'on',
-        video: 'off',
-      },
+      use: chromiumUse,
+    },
+    {
+      // Component tests: drive single widgets mounted in isolation via
+      // component_harness.html. Requires `ui/build --enable-component-harness`.
+      // Uses {testFilePath} rather than {testFileName} because colocated
+      // *.ctest.ts files share basenames across plugins/widgets.
+      name: 'components',
+      testMatch: '**/*.ctest.ts',
+      snapshotPathTemplate: '{snapshotDir}/components/{testFilePath}/{arg}{ext}',
+      use: chromiumUse,
     },
   ],
 
   webServer: {
     // Just run the server without building
     command:
-      './run-dev-server --no-build --no-depscheck ' +
+      './build --serve --no-build --no-depscheck ' +
       (process.env.DEV_SERVER_ARGS ?? ''),
     url: 'http://127.0.0.1:10000',
     reuseExistingServer: true,

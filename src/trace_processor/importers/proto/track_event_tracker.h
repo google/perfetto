@@ -23,12 +23,14 @@
 #include <unordered_set>
 #include <utility>
 #include <variant>
+#include <vector>
 
 #include "perfetto/base/logging.h"
 #include "perfetto/ext/base/flat_hash_map.h"
 #include "perfetto/ext/base/variant.h"
 #include "src/trace_processor/importers/common/args_tracker.h"
 #include "src/trace_processor/importers/common/track_compressor.h"
+#include "src/trace_processor/importers/common/track_tracker.h"
 #include "src/trace_processor/importers/proto/packet_sequence_state_generation.h"
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/types/trace_processor_context.h"
@@ -49,6 +51,14 @@ class TrackEventTracker {
       kLexicographic = 1,
       kChronological = 2,
       kExplicit = 3,
+    };
+    enum class ProcessOrdering {
+      kUnknown = 0,
+      kExplicit = 1,
+    };
+    enum class ThreadOrdering {
+      kUnknown = 0,
+      kExplicit = 1,
     };
     struct CounterDetails {
       StringId category = kNullStringId;
@@ -71,6 +81,17 @@ class TrackEventTracker {
       kByKey = 2,
     };
 
+    // A producer-declared custom dimension (see TrackDescriptor.dimensions).
+    // Exactly one of |int_value| / |string_value| is set.
+    struct Dimension {
+      StringId name = kNullStringId;
+      StringId arg_key = kNullStringId;
+      StringId display_arg_key = kNullStringId;
+      std::optional<int64_t> int_value;
+      std::optional<StringId> string_value;
+      std::optional<StringId> display_name;
+    };
+
     uint64_t parent_uuid = 0;
     std::optional<int64_t> pid;
     std::optional<int64_t> tid;
@@ -80,17 +101,28 @@ class TrackEventTracker {
     bool use_separate_track = false;
     bool is_counter = false;
     bool use_synthetic_tid = false;
+    bool is_state = false;
 
     // For counter tracks.
     std::optional<CounterDetails> counter_details;
 
     // For UI visualisation
     ChildTracksOrdering ordering = ChildTracksOrdering::kUnknown;
+    ProcessOrdering process_ordering = ProcessOrdering::kUnknown;
+    ThreadOrdering thread_ordering = ThreadOrdering::kUnknown;
     std::optional<int32_t> sibling_order_rank;
 
     // For merging tracks.
     SiblingMergeBehavior sibling_merge_behavior = SiblingMergeBehavior::kByName;
     StringId sibling_merge_key = kNullStringId;
+
+    // Producer-declared custom dimensions, sorted by name and without repeated
+    // names. Dimensions are part of the track's identity, so they are compared
+    // by |IsForSameTrack|.
+    std::vector<Dimension> dimensions;
+
+    // HashDimensions() of |dimensions|.
+    uint64_t dimensions_hash = 0;
 
     // Whether |other| is a valid descriptor for this track reservation. A track
     // should always remain nested underneath its original parent.
@@ -102,11 +134,38 @@ class TrackEventTracker {
           !counter_details->IsForSameTrack(*other.counter_details)) {
         return false;
       }
-      return std::tie(parent_uuid, pid, tid, is_counter, sibling_merge_behavior,
+      if (!HasSameDimensions(other)) {
+        return false;
+      }
+      return std::tie(parent_uuid, pid, tid, is_counter, is_state,
+                      use_separate_track, sibling_merge_behavior,
                       sibling_merge_key) ==
              std::tie(other.parent_uuid, other.pid, other.tid, other.is_counter,
+                      other.is_state, other.use_separate_track,
                       other.sibling_merge_behavior, other.sibling_merge_key);
     }
+
+    // Whether |other| declares the same dimension names and values (display
+    // names only affect presentation and are ignored).
+    bool HasSameDimensions(const DescriptorTrackReservation& other) const {
+      if (dimensions_hash != other.dimensions_hash ||
+          dimensions.size() != other.dimensions.size()) {
+        return false;
+      }
+      for (size_t i = 0; i < dimensions.size(); ++i) {
+        const Dimension& a = dimensions[i];
+        const Dimension& b = other.dimensions[i];
+        if (std::tie(a.name, a.int_value, a.string_value) !=
+            std::tie(b.name, b.int_value, b.string_value)) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    // Hash of the names and typed values of |dims|, sorted by name. Display
+    // names only affect presentation and are not part of it.
+    static uint64_t HashDimensions(const std::vector<Dimension>& dims);
   };
 
   // A descriptor track which has been resolved to a concrete track in the
@@ -126,20 +185,25 @@ class TrackEventTracker {
     // Creates a process-scoped resolved descriptor track.
     static ResolvedDescriptorTrack Process(UniquePid upid,
                                            bool is_counter,
+                                           bool is_state,
                                            bool is_root);
     // Creates a thread-scoped resolved descriptor track.
     static ResolvedDescriptorTrack Thread(UniqueTid utid,
                                           bool is_counter,
+                                          bool is_state,
                                           bool is_root);
 
     // Creates a global-scoped resolved descriptor track.
-    static ResolvedDescriptorTrack Global(bool is_counter);
+    static ResolvedDescriptorTrack Global(bool is_counter, bool is_state);
 
     // The scope of the resolved track.
     Scope scope() const { return scope_; }
 
     // Whether the resolved track is a counter track.
     bool is_counter() const { return is_counter_; }
+
+    // Whether the resolved track is a state track.
+    bool is_state() const { return is_state_; }
 
     // The UTID of the thread this track is associated with. Only valid when
     // |scope| == |Scope::kThread|.
@@ -167,6 +231,7 @@ class TrackEventTracker {
 
     Scope scope_;
     bool is_counter_;
+    bool is_state_;
     bool is_root_;
 
     // Only set when |scope| == |Scope::kThread|.
@@ -181,8 +246,9 @@ class TrackEventTracker {
   // Associate a TrackDescriptor track identified by the given |uuid| with a
   // given track description. This is called during tokenization. If a
   // reservation for the same |uuid| already exists, verifies that the present
-  // reservation matches the new one.
-  void ReserveDescriptorTrack(uint64_t uuid, const DescriptorTrackReservation&);
+  // reservation matches the new one. Returns whether this is the first
+  // reservation for |uuid|.
+  bool ReserveDescriptorTrack(uint64_t uuid, const DescriptorTrackReservation&);
 
   // Resolves a descriptor track UUID to a `ResolvedDescriptorTrack` object.
   // This object contains information about the track's scope (global, process,
@@ -277,6 +343,24 @@ class TrackEventTracker {
     return *track_id;
   }
 
+  std::optional<TrackId> InternDescriptorTrackState(
+      uint64_t uuid,
+      StringId event_name,
+      std::optional<uint32_t> packet_sequence_id) {
+    State* s =
+        EnsureDescriptorTrackInterned(uuid, event_name, packet_sequence_id);
+    if (!s || !s->resolved || !s->resolved->is_state()) {
+      return std::nullopt;
+    }
+    if (std::holds_alternative<TrackId>(*s->track_id_or_factory)) {
+      return base::unchecked_get<TrackId>(*s->track_id_or_factory);
+    }
+    const auto& factory = base::unchecked_get<TrackCompressor::TrackFactory>(
+        *s->track_id_or_factory);
+    return context_->track_compressor->Begin(factory,
+                                             static_cast<int64_t>(uuid));
+  }
+
   // Interns a descriptor track for unspecified events.
   //
   // This is similar to the other |InternDescriptorTrack*| functions but is
@@ -312,11 +396,21 @@ class TrackEventTracker {
   }
 
  private:
+  using DimensionVec = std::vector<DescriptorTrackReservation::Dimension>;
+
+  struct DimensionArgs {
+    TrackTracker::AdditionalDimensions canonical;
+    std::vector<ArgsTracker::CompactArg> display;
+  };
+
   struct State {
     DescriptorTrackReservation reservation;
     std::optional<ResolvedDescriptorTrack> resolved = std::nullopt;
     std::optional<std::variant<TrackId, TrackCompressor::TrackFactory>>
         track_id_or_factory = std::nullopt;
+    // Effective descriptor dimensions, computed by ResolveDimensions. Shared
+    // thread tracks omit them, but their children still inherit them.
+    std::optional<DimensionVec> dimensions = std::nullopt;
   };
 
   std::optional<TrackId> InternDescriptorTrackForParent(
@@ -373,7 +467,18 @@ class TrackEventTracker {
                     std::optional<uint32_t> packet_sequence_id,
                     const DescriptorTrackReservation&,
                     bool,
-                    ArgsTracker::BoundInserter&);
+                    ArgsInserter&);
+
+  DimensionArgs BuildDimensionArgs(uint64_t uuid);
+
+  // Returns the custom dimensions of the descriptor |uuid|: the ones of its
+  // parent plus the ones it declares itself. A declared value conflicting with
+  // an inherited one, or with one declared earlier on the same descriptor, is
+  // ignored and recorded as `track_dimension_conflicting_value`. This is
+  // computed once per descriptor, when its first track is created, so each bad
+  // declaration is only recorded once. The parent of a descriptor is always
+  // interned, and so resolved, before its children.
+  const DimensionVec& ResolveDimensions(uint64_t uuid);
 
   // Helper to record analysis errors with track_uuid arg
   void RecordTrackError(size_t stat_key, uint64_t track_uuid);
@@ -386,6 +491,9 @@ class TrackEventTracker {
   base::FlatHashMap<UniqueTid, uint64_t /*uuid*/> descriptor_uuids_by_utid_;
 
   std::unordered_set<uint32_t> sequences_with_first_packet_;
+
+  // Whether any descriptor declared custom dimensions.
+  bool has_dimensions_ = false;
 
   const StringId source_key_;
   const StringId source_id_key_;

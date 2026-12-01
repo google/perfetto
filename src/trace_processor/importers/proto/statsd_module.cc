@@ -25,6 +25,7 @@
 
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/base64.h"
 #include "perfetto/ext/base/string_utils.h"
 #include "perfetto/ext/base/string_view.h"
 #include "perfetto/protozero/field.h"
@@ -33,21 +34,22 @@
 #include "perfetto/trace_processor/ref_counted.h"
 #include "protos/perfetto/trace/statsd/statsd_atom.pbzero.h"
 #include "protos/perfetto/trace/trace_packet.pbzero.h"
+#include "src/trace_processor/importers/common/arg_sink.h"
 #include "src/trace_processor/importers/common/args_tracker.h"
 #include "src/trace_processor/importers/common/parser_types.h"
 #include "src/trace_processor/importers/common/slice_tracker.h"
+#include "src/trace_processor/importers/common/stats_tracker.h"
 #include "src/trace_processor/importers/common/track_tracker.h"
 #include "src/trace_processor/importers/common/tracks.h"
-#include "src/trace_processor/importers/proto/args_parser.h"
 #include "src/trace_processor/importers/proto/atoms.descriptor.h"
 #include "src/trace_processor/importers/proto/blob_packet_writer.h"
 #include "src/trace_processor/importers/proto/packet_sequence_state_generation.h"
 #include "src/trace_processor/importers/proto/proto_importer_module.h"
+#include "src/trace_processor/importers/proto/proto_to_args_parser.h"
 #include "src/trace_processor/sorter/trace_sorter.h"
 #include "src/trace_processor/storage/stats.h"
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/util/descriptors.h"
-#include "src/trace_processor/util/proto_to_args_parser.h"
 
 namespace perfetto::trace_processor {
 namespace {
@@ -65,36 +67,37 @@ constexpr const char* kAtomProtoName = ".android.os.statsd.Atom";
 // - We only show the length of strings, nested messages, packed ints
 //   and any other length delimited fields.
 base::Status ParseGenericEvent(const protozero::ConstBytes& cb,
-                               util::ProtoToArgsParser::Delegate& delegate) {
+                               StringPool* pool,
+                               ArgSink* sink) {
   protozero::ProtoDecoder decoder(cb);
   for (auto f = decoder.ReadField(); f.valid(); f = decoder.ReadField()) {
     switch (f.type()) {
       case protozero::proto_utils::ProtoWireType::kLengthDelimited: {
         base::StackString<64> name("field_%u", f.id());
-        std::string name_str = name.ToStdString();
-        util::ProtoToArgsParser::Key key{name_str, name_str};
-        delegate.AddBytes(key, f.as_bytes());
+        auto key = pool->InternString(name.string_view());
+        std::string b64 =
+            base::Base64Encode(f.as_bytes().data, f.as_bytes().size);
+        sink->Add({key, key},
+                  Variadic::String(pool->InternString(base::StringView(b64))));
         break;
       }
       case protozero::proto_utils::ProtoWireType::kVarInt: {
         base::StackString<64> name("field_%u", f.id());
-        std::string name_str = name.ToStdString();
-        util::ProtoToArgsParser::Key key{name_str, name_str};
-        delegate.AddInteger(key, f.as_int64());
+        auto key = pool->InternString(name.string_view());
+        sink->Add({key, key}, Variadic::Integer(f.as_int64()));
         break;
       }
       case protozero::proto_utils::ProtoWireType::kFixed32: {
         base::StackString<64> name("field_%u_assuming_float", f.id());
-        std::string name_str = name.ToStdString();
-        util::ProtoToArgsParser::Key key{name_str, name_str};
-        delegate.AddDouble(key, static_cast<double>(f.as_float()));
+        auto key = pool->InternString(name.string_view());
+        sink->Add({key, key},
+                  Variadic::Real(static_cast<double>(f.as_float())));
         break;
       }
       case protozero::proto_utils::ProtoWireType::kFixed64: {
         base::StackString<64> name("field_%u_assuming_double", f.id());
-        std::string name_str = name.ToStdString();
-        util::ProtoToArgsParser::Key key{name_str, name_str};
-        delegate.AddDouble(key, f.as_double());
+        auto key = pool->InternString(name.string_view());
+        sink->Add({key, key}, Variadic::Real(f.as_double()));
         break;
       }
     }
@@ -111,7 +114,8 @@ StatsdModule::StatsdModule(ProtoImporterModuleContext* module_context,
                            TraceProcessorContext* context)
     : ProtoImporterModule(module_context),
       context_(context),
-      args_parser_(*context_->descriptor_pool_) {
+      args_parser_(*context_->descriptor_pool_,
+                   *context_->storage->mutable_string_pool()) {
   RegisterForField(TracePacket::kStatsdAtomFieldNumber);
   context_->descriptor_pool_->AddFromFileDescriptorSet(
       kAtomsDescriptor.data(), kAtomsDescriptor.size(), {},
@@ -125,16 +129,12 @@ StatsdModule::StatsdModule(ProtoImporterModuleContext* module_context,
 
 StatsdModule::~StatsdModule() = default;
 
-ModuleResult StatsdModule::TokenizePacket(
-    const TracePacket::Decoder& decoder,
-    TraceBlobView* /*packet*/,
-    int64_t packet_timestamp,
-    RefPtr<PacketSequenceStateGeneration> state,
-    uint32_t field_id) {
-  if (field_id != TracePacket::kStatsdAtomFieldNumber) {
+ModuleResult StatsdModule::TokenizePacket(const TokenizePacketArgs& args) {
+  if (args.field.id() != TracePacket::kStatsdAtomFieldNumber) {
     return ModuleResult::Ignored();
   }
-  const auto& atoms_wrapper = StatsdAtom::Decoder(decoder.statsd_atom());
+  const auto& atoms_wrapper =
+      StatsdAtom::Decoder(args.field.Cast<TracePacket::kStatsdAtom>());
   auto it_timestamps = atoms_wrapper.timestamp_nanos();
   for (auto it = atoms_wrapper.atom(); it; ++it) {
     int64_t atom_timestamp;
@@ -142,8 +142,8 @@ ModuleResult StatsdModule::TokenizePacket(
     if (it_timestamps) {
       atom_timestamp = *it_timestamps++;
     } else {
-      context_->storage->IncrementStats(stats::atom_timestamp_missing);
-      atom_timestamp = packet_timestamp;
+      context_->stats_tracker->IncrementStats(stats::atom_timestamp_missing);
+      atom_timestamp = args.ts;
     }
 
     TraceBlobView tbv =
@@ -155,25 +155,23 @@ ModuleResult StatsdModule::TokenizePacket(
                               (*it).size);
         });
     module_context_->trace_packet_stream->Push(
-        atom_timestamp, TracePacketData{std::move(tbv), state});
+        atom_timestamp, TracePacketData{std::move(tbv), args.state});
   }
 
   return ModuleResult::Handled();
 }
 
-void StatsdModule::ParseTracePacketData(const TracePacket::Decoder& decoder,
-                                        int64_t ts,
-                                        const TracePacketData&,
-                                        uint32_t field_id) {
-  if (field_id != TracePacket::kStatsdAtomFieldNumber) {
+void StatsdModule::ParseField(const ParseFieldArgs& args) {
+  if (args.field.id() != TracePacket::kStatsdAtomFieldNumber) {
     return;
   }
-  const auto& atoms_wrapper = StatsdAtom::Decoder(decoder.statsd_atom());
+  const auto& atoms_wrapper =
+      StatsdAtom::Decoder(args.field.Cast<TracePacket::kStatsdAtom>());
   auto it = atoms_wrapper.atom();
   // There should be exactly one atom per trace packet at this point.
   // If not something has gone wrong in tokenization above.
   PERFETTO_CHECK(it);
-  ParseAtom(ts, *it++);
+  ParseAtom(args.ts, *it++);
   PERFETTO_CHECK(!it);
 }
 
@@ -194,8 +192,9 @@ void StatsdModule::ParseAtom(int64_t ts, protozero::ConstBytes nested_bytes) {
   StringId atom_name = GetAtomName(nested_field_id);
   context_->slice_tracker->Scoped(
       ts, InternTrackId(), kNullStringId, atom_name, 0,
-      [&](ArgsTracker::BoundInserter* inserter) {
-        ArgsParser delegate(ts, *inserter, *context_->storage);
+      [&](ArgsInserter& inserter) {
+        util::ProtoArgsEnv env(ts, context_->process_tracker.get());
+        ArgsInserterSink sink(inserter);
 
         const auto& descriptor =
             context_->descriptor_pool_->descriptors()[descriptor_idx_];
@@ -207,18 +206,20 @@ void StatsdModule::ParseAtom(int64_t ts, protozero::ConstBytes nested_bytes) {
           // descriptor for them so don't report errors. See:
           // https://cs.android.com/android/platform/superproject/main/+/main:frameworks/proto_logging/stats/atoms.proto;l=1290;drc=a34b11bfebe897259a0340a59f1793ae2dffd762
           if (nested_field_id < 100000) {
-            context_->storage->IncrementStats(stats::atom_unknown);
+            context_->stats_tracker->IncrementStats(stats::atom_unknown);
           }
 
-          status = ParseGenericEvent(field.as_bytes(), delegate);
+          status = ParseGenericEvent(field.as_bytes(),
+                                     context_->storage->mutable_string_pool(),
+                                     &sink);
         } else {
           status = args_parser_.ParseMessage(nested_bytes, kAtomProtoName,
                                              nullptr /* parse all fields */,
-                                             delegate);
+                                             env, sink);
         }
 
         if (!status.ok()) {
-          context_->storage->IncrementStats(stats::atom_unknown);
+          context_->stats_tracker->IncrementStats(stats::atom_unknown);
         }
       });
 }
@@ -227,7 +228,7 @@ StringId StatsdModule::GetAtomName(uint32_t atom_field_id) {
   StringId* cached_name = atom_names_.Find(atom_field_id);
   if (cached_name == nullptr) {
     if (!descriptor_idx_) {
-      context_->storage->IncrementStats(stats::atom_unknown);
+      context_->stats_tracker->IncrementStats(stats::atom_unknown);
       return context_->storage->InternString("Could not load atom descriptor");
     }
 

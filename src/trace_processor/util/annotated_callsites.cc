@@ -20,6 +20,7 @@
 #include <optional>
 #include <utility>
 
+#include "perfetto/ext/base/string_utils.h"
 #include "perfetto/ext/base/string_view.h"
 #include "src/trace_processor/containers/null_term_string_view.h"
 #include "src/trace_processor/storage/trace_storage.h"
@@ -49,8 +50,7 @@ AnnotatedCallsites::State AnnotatedCallsites::GetState(
   }
 
   State state =
-      Get(*context_.storage->stack_profile_callsite_table().FindById(*id))
-          .first;
+      Get(context_.storage->stack_profile_callsite_table()[*id]).first;
   states_.emplace(*id, state);
   return state;
 }
@@ -76,8 +76,8 @@ AnnotatedCallsites::Get(
   // TODO(rsavitski): consider detecting standard JNI upcall entrypoints -
   // _JNIEnv::Call*. These are sometimes inlined into other DSOs, so erasing
   // only the libart frames does not clean up all of the JNI-related frames.
-  auto frame = *context_.storage->stack_profile_frame_table().FindById(
-      callsite.frame_id());
+  auto frame =
+      context_.storage->stack_profile_frame_table()[callsite.frame_id()];
   // art_jni_trampoline_ could be std::nullopt if the string does not exist in
   // the StringPool, but that also means no frame will ever have that name.
   if (art_jni_trampoline_.has_value() &&
@@ -126,10 +126,10 @@ AnnotatedCallsites::Get(
   // "art::interpreter::" according to itanium mangling.
   if (state == State::kEraseLibart && map_type == MapType::kNativeLibart) {
     NullTermStringView fname = context_.storage->GetString(frame.name());
-    if (fname.StartsWith("nterp_") || fname.StartsWith("Nterp") ||
-        fname.StartsWith("ExecuteNterp") ||
-        fname.StartsWith("ExecuteSwitchImpl") ||
-        fname.StartsWith("_ZN3art11interpreter")) {
+    if (base::StartsWith(fname, "nterp_") || base::StartsWith(fname, "Nterp") ||
+        base::StartsWith(fname, "ExecuteNterp") ||
+        base::StartsWith(fname, "ExecuteSwitchImpl") ||
+        base::StartsWith(fname, "_ZN3art11interpreter")) {
       return {state, CallsiteAnnotation::kCommonFrameInterp};
     }
     return {state, CallsiteAnnotation::kCommonFrame};
@@ -145,10 +145,9 @@ AnnotatedCallsites::MapType AnnotatedCallsites::GetMapType(MappingId id) {
   }
 
   return map_types_
-      .emplace(id, ClassifyMap(context_.storage->GetString(
-                       context_.storage->stack_profile_mapping_table()
-                           .FindById(id)
-                           ->name())))
+      .emplace(id,
+               ClassifyMap(context_.storage->GetString(
+                   context_.storage->stack_profile_mapping_table()[id].name())))
       .first->second;
 }
 
@@ -160,31 +159,32 @@ AnnotatedCallsites::MapType AnnotatedCallsites::ClassifyMap(
   // Primary mapping where modern ART puts jitted code.
   // The Zygote's JIT region is inherited by all descendant apps, so it can
   // still appear in their callstacks.
-  if (map.StartsWith("/memfd:jit-cache") ||
-      map.StartsWith("/memfd:jit-zygote-cache")) {
+  if (base::StartsWith(map, "/memfd:jit-cache") ||
+      base::StartsWith(map, "/memfd:jit-zygote-cache")) {
     return MapType::kArtJit;
   }
 
   size_t last_slash_pos = map.rfind('/');
   if (last_slash_pos != NullTermStringView::npos) {
     base::StringView suffix = map.substr(last_slash_pos);
-    if (suffix.StartsWith("/libart.so") || suffix.StartsWith("/libartd.so"))
+    if (base::StartsWith(suffix, "/libart.so") ||
+        base::StartsWith(suffix, "/libartd.so"))
       return MapType::kNativeLibart;
   }
 
   size_t extension_pos = map.rfind('.');
   if (extension_pos != NullTermStringView::npos) {
     base::StringView suffix = map.substr(extension_pos);
-    if (suffix.StartsWith(".so"))
+    if (base::StartsWith(suffix, ".so"))
       return MapType::kNativeOther;
     // unqualified dex
-    if (suffix.StartsWith(".dex"))
+    if (base::StartsWith(suffix, ".dex"))
       return MapType::kArtInterp;
     // dex with verification speedup info, produced by dex2oat
-    if (suffix.StartsWith(".vdex"))
+    if (base::StartsWith(suffix, ".vdex"))
       return MapType::kArtInterp;
     // possibly uncompressed dex in a jar archive
-    if (suffix.StartsWith(".jar"))
+    if (base::StartsWith(suffix, ".jar"))
       return MapType::kArtInterp;
     // android package (zip file), this can contain uncompressed dexes or
     // native libraries that are mmap'd directly into the process. We rely on
@@ -192,13 +192,13 @@ AnnotatedCallsites::MapType AnnotatedCallsites::ClassifyMap(
     // "!lib.so" if it knows that the referenced piece of the archive is an
     // uncompressed ELF file. So an unadorned ".apk" is assumed to be a dex
     // file.
-    if (suffix.StartsWith(".apk"))
+    if (base::StartsWith(suffix, ".apk"))
       return MapType::kArtInterp;
     // ahead of time compiled ELFs
-    if (suffix.StartsWith(".oat"))
+    if (base::StartsWith(suffix, ".oat"))
       return MapType::kArtAot;
     // older/alternative name for .oat
-    if (suffix.StartsWith(".odex"))
+    if (base::StartsWith(suffix, ".odex"))
       return MapType::kArtAot;
   }
   return MapType::kOther;

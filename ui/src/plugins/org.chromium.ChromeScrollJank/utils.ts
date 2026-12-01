@@ -15,10 +15,9 @@
 import m from 'mithril';
 import {Anchor} from '../../widgets/anchor';
 import {Icons} from '../../base/semantic_icons';
-import {Trace} from '../../public/trace';
-import {QueryResult, Row} from '../../trace_processor/query_result';
+import type {Trace} from '../../public/trace';
 import {SqlRef} from '../../widgets/sql_ref';
-import {SqlTableDefinition} from '../../components/widgets/sql/table/table_description';
+import type {SqlTableDefinition} from '../../components/widgets/sql/table/table_description';
 import {MenuItem} from '../../widgets/menu';
 import {extensions} from '../../components/extensions';
 import {TreeNode} from '../../widgets/tree';
@@ -131,24 +130,6 @@ export function stdlibRef(args: {
 export function infoTooltip(text: string): m.Child {
   // https://fonts.google.com/icons?selected=Material+Symbols+Sharp:info
   return m(Tooltip, {trigger: m(Icon, {icon: 'info'})}, text);
-}
-
-/**
- * Returns an array of the rows in `queryResult`.
- *
- * Warning: Only use this function in contexts where the number of rows is
- * guaranteed to be small. Prefer doing transformations in SQL where possible.
- */
-export function rows<R extends Row>(queryResult: QueryResult, spec: R): R[] {
-  const results: R[] = [];
-  for (const it = queryResult.iter(spec); it.valid(); it.next()) {
-    const row: Row = {};
-    for (const key of Object.keys(spec)) {
-      row[key] = it[key];
-    }
-    results.push(row as R);
-  }
-  return results;
 }
 
 /**

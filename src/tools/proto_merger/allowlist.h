@@ -48,10 +48,18 @@ struct Allowlist {
 };
 
 // Creates a Allowlist struct from a list of allowed fields rooted at the given
-// descriptor.
+// descriptor. Each entry is a dot-separated path of field names (e.g.
+// "foo.bar.baz"): the last field is allowed together with everything inside
+// it, while the fields before it (and their message types) are allowed on
+// their own, without the other fields of those messages.
 base::Status AllowlistFromFieldList(
     const google::protobuf::Descriptor&,
     const std::vector<std::string>& allowed_fields,
+    Allowlist& allowlist);
+
+base::Status AllowlistFromPassthrough(
+    const google::protobuf::FileDescriptor& input_file,
+    const google::protobuf::FileDescriptor& upstream_file,
     Allowlist& allowlist);
 
 }  // namespace proto_merger

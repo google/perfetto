@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import m from 'mithril';
-import {ColumnInfo} from './column_info';
+import type {ColumnInfo} from './column_info';
 import {Button, ButtonVariant} from '../../../widgets/button';
 import {Checkbox} from '../../../widgets/checkbox';
 import {DraggableItem} from './widgets';
@@ -89,11 +89,11 @@ export class ColumnSelector implements m.ClassComponent<ColumnSelectorAttrs> {
             columns.map((col, index) => {
               const checkbox = m(Checkbox, {
                 checked: col.checked,
-                label: col.column.name,
+                label: col.name,
                 onchange: (e) => {
                   const newColumns = [...columns];
                   newColumns[index] = {
-                    ...newColumns[index],
+                    ...newColumns[index]!,
                     checked: (e.target as HTMLInputElement).checked,
                   };
                   onColumnsChange(newColumns);
@@ -110,7 +110,7 @@ export class ColumnSelector implements m.ClassComponent<ColumnSelectorAttrs> {
                     onReorder: (from: number, to: number) => {
                       const newColumns = [...columns];
                       const [removed] = newColumns.splice(from, 1);
-                      newColumns.splice(to, 0, removed);
+                      newColumns.splice(to, 0, removed!);
                       onColumnsChange(newColumns);
                     },
                   },

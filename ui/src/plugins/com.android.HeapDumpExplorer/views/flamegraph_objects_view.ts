@@ -17,8 +17,7 @@ import type {Engine} from '../../../trace_processor/engine';
 import type {SqlValue} from '../../../trace_processor/query_result';
 import {DataGrid} from '../../../components/widgets/datagrid/datagrid';
 import {SQLDataSource} from '../../../components/widgets/datagrid/sql_data_source';
-import {createSimpleSchema} from '../../../components/widgets/datagrid/sql_schema';
-import type {SchemaRegistry} from '../../../components/widgets/datagrid/datagrid_schema';
+import type {ColumnSchema} from '../../../components/widgets/datagrid/datagrid_schema';
 import {fmtHex} from '../format';
 import {
   type NavFn,
@@ -27,15 +26,31 @@ import {
   shortClassName,
   SQL_PREAMBLE,
   RowCounter,
+  rowCountHeading,
+  COL_INFO,
+  colHeader,
+  classNameCellRenderer,
 } from '../components';
+import {Anchor} from '../../../widgets/anchor';
+import {DetailsShell} from '../../../widgets/details_shell';
+import {Memo} from '../../../base/memo';
+import type {Filter} from '../../../components/widgets/datagrid/model';
 
 interface FlamegraphObjectsViewAttrs {
-  engine: Engine;
-  navigate: NavFn;
-  onBackToTimeline?: () => void;
-  nodeName?: string;
-  pathHashes?: string;
-  isDominator?: boolean;
+  readonly engine: Engine;
+  readonly navigate: NavFn;
+  readonly pathHashes?: string;
+  readonly isDominator: boolean;
+  readonly onBackToTimeline?: () => void;
+  readonly nodeName?: string;
+  readonly potentiallyMergedClasses: ReadonlySet<string>;
+}
+
+export function flamegraphObjectsPreamble(isDominator: boolean): string {
+  const hashModule = isDominator
+    ? 'android.memory.heap_graph.dominator_class_tree'
+    : 'android.memory.heap_graph.class_tree';
+  return `${SQL_PREAMBLE};\nINCLUDE PERFETTO MODULE ${hashModule}`;
 }
 
 export function flamegraphQuery(
@@ -70,182 +85,179 @@ export function flamegraphQuery(
     JOIN heap_graph_class c ON o.type_id = c.id
     LEFT JOIN heap_graph_dominator_tree d ON d.id = o.id
     LEFT JOIN heap_graph_object_data od ON o.object_data_id = od.id
-    LEFT JOIN _heap_graph_object_tree_aggregation a ON a.id = o.id
+    LEFT JOIN heap_graph_shortest_path_tree a ON a.id = o.id
   `;
 }
 
-function makeUiSchema(navigate: NavFn): SchemaRegistry {
+function makeUiSchema(
+  navigate: NavFn,
+  potentiallyMergedClasses: ReadonlySet<string>,
+): ColumnSchema {
   return {
-    query: {
-      id: {
-        title: 'Object',
-        columnType: 'identifier',
-        cellRenderer: (value: SqlValue, row) => {
-          const id = Number(value);
-          const cls = String(row.cls ?? '');
-          const display = `${shortClassName(cls)} ${fmtHex(id)}`;
-          const str = row.str != null ? String(row.str) : null;
-          return m('span', [
-            m(
-              'button',
-              {
-                class: 'ah-link',
-                onclick: () =>
-                  navigate('object', {id, label: str ? `"${str}"` : display}),
-              },
-              display,
-            ),
-            str
-              ? m(
-                  'span',
-                  {class: 'ah-str-badge'},
-                  ` "${str.length > 40 ? str.slice(0, 40) + '\u2026' : str}"`,
-                )
-              : null,
-          ]);
-        },
+    id: {
+      title: 'Object',
+      columnType: 'identifier',
+      cellRenderer: (value: SqlValue, row) => {
+        const id = Number(value);
+        const cls = String(row.cls ?? '');
+        const display = `${shortClassName(cls)} ${fmtHex(id)}`;
+        const str = row.str != null ? String(row.str) : null;
+        return m('span', [
+          m(
+            Anchor,
+            {
+              onclick: () =>
+                navigate('object', {id, label: str ? `"${str}"` : display}),
+            },
+            display,
+          ),
+          str
+            ? m(
+                'span.pf-hde-str-badge',
+                ` "${str.length > 40 ? str.slice(0, 40) + '\u2026' : str}"`,
+              )
+            : null,
+        ]);
       },
-      self_size: {
-        title: 'Shallow',
-        columnType: 'quantitative',
-        cellRenderer: sizeRenderer,
-      },
-      native_size: {
-        title: 'Native',
-        columnType: 'quantitative',
-        cellRenderer: sizeRenderer,
-      },
-      retained: {
-        title: 'Retained',
-        columnType: 'quantitative',
-        cellRenderer: sizeRenderer,
-      },
-      retained_native: {
-        title: 'Retained Native',
-        columnType: 'quantitative',
-        cellRenderer: sizeRenderer,
-      },
-      retained_count: {
-        title: 'Retained #',
-        columnType: 'quantitative',
-        cellRenderer: countRenderer,
-      },
-      reachable_size: {
-        title: 'Reachable',
-        columnType: 'quantitative',
-        cellRenderer: sizeRenderer,
-      },
-      reachable_native: {
-        title: 'Reachable Native',
-        columnType: 'quantitative',
-        cellRenderer: sizeRenderer,
-      },
-      reachable_count: {
-        title: 'Reachable #',
-        columnType: 'quantitative',
-        cellRenderer: countRenderer,
-      },
-      heap: {
-        title: 'Heap',
-        columnType: 'text',
-      },
-      cls: {
-        title: 'Class',
-        columnType: 'text',
-      },
-      str: {
-        title: 'String Value',
-        columnType: 'text',
-      },
+    },
+    self_size: {
+      title: colHeader('Shallow', COL_INFO.shallow),
+      titleString: 'Shallow',
+      columnType: 'quantitative',
+      cellRenderer: sizeRenderer,
+    },
+    native_size: {
+      title: colHeader('Native', COL_INFO.shallowNative),
+      titleString: 'Native',
+      columnType: 'quantitative',
+      cellRenderer: sizeRenderer,
+    },
+    retained: {
+      title: colHeader('Retained', COL_INFO.retained),
+      titleString: 'Retained',
+      columnType: 'quantitative',
+      cellRenderer: sizeRenderer,
+    },
+    retained_native: {
+      title: colHeader('Retained Native', COL_INFO.retainedNative),
+      titleString: 'Retained Native',
+      columnType: 'quantitative',
+      cellRenderer: sizeRenderer,
+    },
+    retained_count: {
+      title: colHeader('Retained #', COL_INFO.retainedCount),
+      titleString: 'Retained #',
+      columnType: 'quantitative',
+      cellRenderer: countRenderer,
+    },
+    reachable_size: {
+      title: colHeader('Reachable', COL_INFO.reachable),
+      titleString: 'Reachable',
+      columnType: 'quantitative',
+      cellRenderer: sizeRenderer,
+    },
+    reachable_native: {
+      title: colHeader('Reachable Native', COL_INFO.reachableNative),
+      titleString: 'Reachable Native',
+      columnType: 'quantitative',
+      cellRenderer: sizeRenderer,
+    },
+    reachable_count: {
+      title: colHeader('Reachable #', COL_INFO.reachableCount),
+      titleString: 'Reachable #',
+      columnType: 'quantitative',
+      cellRenderer: countRenderer,
+    },
+    heap: {
+      title: 'Heap',
+      columnType: 'text',
+    },
+    cls: {
+      title: 'Class',
+      columnType: 'text',
+      cellRenderer: classNameCellRenderer(potentiallyMergedClasses),
+    },
+    str: {
+      title: 'String Value',
+      columnType: 'text',
     },
   };
 }
 
-function FlamegraphObjectsView(): m.Component<FlamegraphObjectsViewAttrs> {
-  let dataSource: SQLDataSource | null = null;
-  let lastPathHashes: string | undefined;
+export function FlamegraphObjectsView(): m.Component<FlamegraphObjectsViewAttrs> {
+  // The data source depends on the selected flamegraph node (pathHashes),
+  // which changes within this component's lifetime. Memo recreates it on
+  // change and disposes the previous one (SQLDataSource is a Disposable).
+  const datasourceMemo = new Memo<SQLDataSource>();
   const counter = new RowCounter();
-
-  function initDataSource(
-    engine: Engine,
-    pathHashes: string,
-    isDominator: boolean,
-  ): void {
-    const query = flamegraphQuery(pathHashes, isDominator);
-    dataSource = new SQLDataSource({
-      engine,
-      sqlSchema: createSimpleSchema(query),
-      rootSchemaName: 'query',
-      preamble: SQL_PREAMBLE,
-    });
-    counter.init(engine, query, SQL_PREAMBLE);
-  }
+  // The grid owns its filters; this mirrors them for the row count.
+  let filters: readonly Filter[] = [];
 
   return {
-    oninit(vnode) {
-      const {pathHashes, isDominator, engine} = vnode.attrs;
-      lastPathHashes = pathHashes;
-      if (pathHashes) {
-        initDataSource(engine, pathHashes, isDominator ?? false);
-      }
-    },
-    onupdate(vnode) {
-      if (vnode.attrs.pathHashes !== lastPathHashes) {
-        const {pathHashes, isDominator, engine} = vnode.attrs;
-        lastPathHashes = pathHashes;
-        if (pathHashes) {
-          initDataSource(engine, pathHashes, isDominator ?? false);
-        } else {
-          dataSource = null;
-        }
-      }
+    onremove() {
+      datasourceMemo.dispose();
+      counter.dispose();
     },
     view(vnode) {
-      const {navigate, nodeName, onBackToTimeline} = vnode.attrs;
+      const {navigate, nodeName, onBackToTimeline, potentiallyMergedClasses} =
+        vnode.attrs;
+      const {pathHashes, isDominator, engine} = vnode.attrs;
 
-      if (!dataSource) {
-        return m('div', [
-          nodeName
-            ? m(
-                'h2',
-                {class: 'ah-view-heading'},
-                'Flamegraph: ',
-                m('span', {class: 'ah-mono'}, nodeName),
-              )
-            : null,
+      const preamble = flamegraphObjectsPreamble(isDominator);
+      const query = pathHashes
+        ? flamegraphQuery(pathHashes, isDominator)
+        : undefined;
+      const datasource =
+        query !== undefined
+          ? datasourceMemo.use({
+              key: {pathHashes, isDominator},
+              compute: () =>
+                new SQLDataSource({
+                  engine,
+                  tableOrSubquery: query,
+                  preamble,
+                }),
+            })
+          : undefined;
+
+      if (datasource === undefined || query === undefined) {
+        return m(
+          DetailsShell,
+          {
+            title: nodeName ? `Flamegraph: ${nodeName}` : 'Flamegraph Objects',
+            fillHeight: true,
+            className: 'pf-hde-tab--padded',
+          },
           m(
-            'div',
-            {class: 'ah-card ah-mb-3'},
+            '.pf-hde-card.pf-hde-mb-3',
             m(
               'p',
               'No flamegraph selection found. Select a node in the ',
               'flamegraph and choose "Open in Heapdump Explorer" to see objects here.',
             ),
           ),
-        ]);
+        );
       }
 
-      return m('div', {class: 'ah-view-content'}, [
-        m('div', {class: 'ah-heading-row'}, [
-          m(
-            'h2',
-            {class: 'ah-view-heading'},
-            counter.heading(
-              nodeName ? `Flamegraph: ${nodeName}` : 'Flamegraph Objects',
-            ),
+      return m(
+        DetailsShell,
+        {
+          title: rowCountHeading(
+            nodeName ? `Flamegraph: ${nodeName}` : 'Flamegraph Objects',
+            counter.use({engine, query, preamble, filters}),
           ),
-          onBackToTimeline
+          fillHeight: true,
+          buttons: onBackToTimeline
             ? m(
-                'button',
-                {class: 'ah-download-link', onclick: onBackToTimeline},
+                Anchor,
+                {class: 'pf-hde-download-link', onclick: onBackToTimeline},
                 'Back to Timeline',
               )
             : null,
-        ]),
+        },
         m(DataGrid, {
-          schema: makeUiSchema(navigate),
-          rootSchema: 'query',
-          data: dataSource,
+          schema: makeUiSchema(navigate, potentiallyMergedClasses),
+          data: datasource,
           fillHeight: true,
           initialColumns: [
             {id: 'id', field: 'id'},
@@ -261,11 +273,11 @@ function FlamegraphObjectsView(): m.Component<FlamegraphObjectsViewAttrs> {
             {id: 'heap', field: 'heap'},
           ],
           showExportButton: true,
-          onFiltersChanged: counter.onFiltersChanged,
+          onFiltersChanged: (newFilters) => {
+            filters = newFilters;
+          },
         }),
-      ]);
+      );
     },
   };
 }
-
-export default FlamegraphObjectsView;

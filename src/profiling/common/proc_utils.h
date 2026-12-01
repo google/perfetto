@@ -20,8 +20,10 @@
 #include <sys/types.h>
 
 #include <cinttypes>
+#include <cstdlib>
 #include <optional>
 #include <set>
+#include <string>
 #include <vector>
 
 #include "perfetto/ext/base/scoped_file.h"
@@ -59,24 +61,46 @@ std::optional<uint32_t> GetRssAnonAndSwap(const std::string&);
 // entries satisfying the minimum size criteria for anonymous memory.
 void RemoveUnderAnonThreshold(uint32_t min_size_kb, std::set<pid_t>* pids);
 
+// Returns the path within the cgroup v2 hierarchy, given /proc/pid/cgroup
+// contents.
+std::optional<std::string> GetCgroupV2Path(const std::string& proc_pid_cgroup);
+
+// Whether the process' own cgroup v2 has cgroup.freeze set.
+bool IsProcessFrozen(pid_t pid);
+
 std::optional<Uids> GetUids(const std::string&);
+
+// Returns the effective process UID from stat(/proc/pid).
+std::optional<uid_t> GetUidFromProcfs(pid_t pid);
 
 void FindAllProfilablePids(std::set<pid_t>* pids);
 
-// TODO(rsavitski): we're changing how the profilers treat proc cmdlines, the
-// newer semantics are implemented in proc_cmdline.h. Wrappers around those
-// implementations are placed in the "glob_aware" namespace here, until we
-// migrate to one implementation for all profilers.
+// Heapprofd requires tracking two types of cmdline patterns. The newer glob
+// matching is incompatible with startup-triggered profiling, so the patterns
+// are split based on whether they have a wildcard in them.
+struct CmdlinePatterns {
+  std::vector<std::string> exact_patterns;
+  std::vector<std::string> glob_patterns;
+};
+
 ssize_t NormalizeCmdLine(char** cmdline_ptr, size_t size);
-std::optional<std::vector<std::string>> NormalizeCmdlines(
+std::optional<CmdlinePatterns> NormalizeCmdlines(
     const std::vector<std::string>& cmdlines);
 void FindPidsForCmdlines(const std::vector<std::string>& cmdlines,
                          std::set<pid_t>* pids);
 bool GetCmdlineForPID(pid_t pid, std::string* name);
 
 namespace glob_aware {
-void FindPidsForCmdlinePatterns(const std::vector<std::string>& cmdlines,
+void FindPidsForCmdlinePatterns(const std::vector<std::string>& patterns,
                                 std::set<pid_t>* pids);
+
+// Returns true if the /proc/pid/cmdline of |pid| matches any of the
+// |patterns|. Kernel threads and zombies (empty cmdline) never match.
+bool PidMatchesCmdlinePatterns(pid_t pid,
+                               const std::vector<std::string>& patterns);
+
+bool MatchCmdlineGlobPatterns(const std::string& cmdline,
+                              const std::vector<std::string>& patterns);
 }  // namespace glob_aware
 
 }  // namespace profiling

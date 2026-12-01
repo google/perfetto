@@ -45,16 +45,16 @@ import {
   PopupMenu,
 } from '../../../../widgets/menu';
 import {
-  Connection,
-  Label,
-  Node,
+  type Connection,
+  type Label,
+  type Node,
   NodeGraph,
-  NodeGraphApi,
-  NodeGraphAttrs,
-  NodePort,
+  type NodeGraphApi,
+  type NodeGraphAttrs,
+  type NodePort,
 } from '../../../../widgets/nodegraph';
 import {createEditableTextLabels} from './text_label';
-import {QueryNode, singleNodeOperation, NodeType} from '../../query_node';
+import {type QueryNode, singleNodeOperation, NodeType} from '../../query_node';
 import {NodeBox} from './node_box';
 import {buildMenuItems} from './menu_utils';
 import {nodeRegistry} from '../node_registry';
@@ -255,8 +255,8 @@ function buildAddMenuItems(
     if (i > 0) {
       menuItems.push(m(MenuDivider));
     }
-    menuItems.push(m(MenuTitle, {label: sections[i].title}));
-    menuItems.push(...sections[i].items);
+    menuItems.push(m(MenuTitle, {label: sections[i]!.title}));
+    menuItems.push(...sections[i]!.items);
   }
   return menuItems;
 }
@@ -744,8 +744,8 @@ export class Graph implements m.ClassComponent<GraphAttrs> {
       if (i > 0) {
         addNodeMenuItems.push(m(MenuDivider));
       }
-      addNodeMenuItems.push(m(MenuTitle, {label: sections[i].title}));
-      addNodeMenuItems.push(...sections[i].items);
+      addNodeMenuItems.push(m(MenuTitle, {label: sections[i]!.title}));
+      addNodeMenuItems.push(...sections[i]!.items);
     }
     addNodeMenuItems.push(m(MenuDivider));
     addNodeMenuItems.push(
@@ -978,7 +978,7 @@ export class Graph implements m.ClassComponent<GraphAttrs> {
           },
           onConnectionRemove: (index: number) => {
             handleConnectionRemove(
-              connections[index],
+              connections[index]!,
               rootNodes,
               attrs.onConnectionRemove,
             );

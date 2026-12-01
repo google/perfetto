@@ -14,9 +14,10 @@
 
 import m from 'mithril';
 import {Icons} from '../../../base/semantic_icons';
-import {Tabs, TabsTab} from '../../../widgets/tabs';
+import {Tabs, type TabsTab} from '../../../widgets/tabs';
+import {Button} from '../../../widgets/button';
 import {MenuItem} from '../../../widgets/menu';
-import {renderWidgetShowcase} from '../widgets_page_utils';
+import {EnumOption, renderWidgetShowcase} from '../widgets_page_utils';
 import {shortUuid} from '../../../base/uuid';
 
 interface TabEntry {
@@ -87,6 +88,7 @@ export function renderTabs(): m.Children {
           title: entry.title,
           leftIcon: opts.showIcons ? entry.icon : undefined,
           content: m('', {style: {padding: '16px'}}, entry.content),
+          lazy: opts.lazy,
           closeButton: opts.closeButton && tabEntries.length > 1,
           menuItems: makeMenuItems(entry.key),
         }));
@@ -103,6 +105,8 @@ export function renderTabs(): m.Children {
           m(Tabs, {
             tabs,
             activeTabKey,
+            variant: opts.variant,
+            hideTabBar: opts.hideTabBar,
             reorderable: opts.reorderable,
             onTabChange: (key) => {
               activeTabKey = key;
@@ -134,7 +138,7 @@ export function renderTabs(): m.Children {
                   if (draggedIdx === -1) return;
                   const [dragged] = tabEntries.splice(draggedIdx, 1);
                   if (beforeKey === undefined) {
-                    tabEntries.push(dragged);
+                    tabEntries.push(dragged!);
                   } else {
                     const beforeIdx = tabEntries.findIndex(
                       (e) => e.key === beforeKey,
@@ -142,7 +146,7 @@ export function renderTabs(): m.Children {
                     tabEntries.splice(
                       beforeIdx === -1 ? tabEntries.length : beforeIdx,
                       0,
-                      dragged,
+                      dragged!,
                     );
                   }
                 }
@@ -159,6 +163,9 @@ export function renderTabs(): m.Children {
                   activeTabKey = id;
                 }
               : undefined,
+            rightContent: opts.rightButton
+              ? m(Button, {icon: Icons.Filter, label: 'Filter'})
+              : undefined,
           }),
         );
       },
@@ -169,6 +176,10 @@ export function renderTabs(): m.Children {
         renamable: true,
         reorderable: true,
         menuItems: true,
+        rightButton: false,
+        lazy: false,
+        hideTabBar: false,
+        variant: new EnumOption('card', ['card', 'underline'] as const),
       },
     }),
   ];

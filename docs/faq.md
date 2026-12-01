@@ -20,7 +20,7 @@ From the Perfetto root, run:
 tools/open_trace_in_ui -i /path/to/trace
 ```
 
-## Why does Perfetto not support \<some obscure JSON format feature\>?
+## {#why-does-perfetto-not-support-some-obscure-json-format-feature} Why does Perfetto not support \<some obscure JSON format feature\>?
 
 The JSON trace format is considered a legacy trace format and is supported on a
 best-effort basis. While we try our best to maintain compatibility with the
@@ -32,20 +32,6 @@ outside of Chrome and depend on the implementation details of chrome://tracing.
 If supporting a feature would introduce a misproportional amount of technical
 debt, we generally make the choice not to support that feature. Users
 are recommended to emit [TrackEvent](/docs/instrumentation/track-events.md)
-instead, Perfetto's native trace format. See
-[this guide](/docs/reference/synthetic-track-event.md) for how common JSON
-events can be represented using
-TrackEvent.
-
-## Why are overlapping events in JSON traces not displayed correctly?
-
-The Perfetto UI and trace processor do not support overlapping B/E/X events, in
-compliance with the
-[JSON spec](https://docs.google.com/document/d/1CvAClvFfyA5R-PhYUmn5OOQtYMH4h6I0nSsKchNAySU/preview#heading=h.nso4gcezn7n1).
-As stated in the spec, events are only allowed to perfectly nest.
-
-Users are recommended to emit
-[TrackEvent](/docs/instrumentation/track-events.md)
 instead, Perfetto's native trace format. See
 [this guide](/docs/reference/synthetic-track-event.md) for how common JSON
 events can be represented using
@@ -68,3 +54,12 @@ format. A reference guide for this is available
 Use the [Tracing SDK](/docs/instrumentation/tracing-sdk.md#system-mode) in
 "system mode". All processes will connect to `traced` over a socket and traced
 will emit one trace with all processes.
+
+## Can I open several traces together, on one timeline?
+
+Yes. In the UI, use "Open multiple trace files" (or select/drop several
+files): a dialog lets you configure how they merge onto a shared timeline.
+From the command line, pass a ZIP or TAR archive of the traces to
+`trace_processor`. See
+[Merging traces in the UI](/docs/visualization/merging-traces.md)
+and [Merging traces from the command line](/docs/analysis/merging-traces.md).

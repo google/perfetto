@@ -23,10 +23,10 @@ import {
   applyGroupRewiring,
   ungroupNode,
 } from './graph_utils';
-import {QueryNode, NodeType} from '../query_node';
+import {type QueryNode, NodeType} from '../query_node';
 import {TableSourceNode} from './nodes/sources/table_source';
-import {Trace} from '../../../public/trace';
-import {SqlModules} from '../../dev.perfetto.SqlModules/sql_modules';
+import type {Trace} from '../../../public/trace';
+import type {SqlModules} from '../../dev.perfetto.SqlModules/sql_modules';
 import {
   createMockNode,
   connectNodes,
@@ -58,10 +58,10 @@ describe('graph_utils', () => {
 
   // Helper to create a simple test node (source node)
   function createTestNode(): QueryNode {
-    return new TableSourceNode({
-      trace: mockTrace,
-      sqlModules: mockSqlModules,
-    }) as QueryNode;
+    return new TableSourceNode(
+      {},
+      {trace: mockTrace, sqlModules: mockSqlModules},
+    ) as QueryNode;
   }
 
   describe('getAllNodes', () => {
@@ -507,8 +507,8 @@ describe('graph_utils', () => {
 
       const group = result.value;
       expect(group.externalConnections).toHaveLength(1);
-      expect(group.externalConnections[0].sourceNode).toBe(ext);
-      expect(group.externalConnections[0].innerTargetNode).toBe(a);
+      expect(group.externalConnections[0]!.sourceNode).toBe(ext);
+      expect(group.externalConnections[0]!.innerTargetNode).toBe(a);
     });
 
     it('should set outer nodes as nextNodes on the group', () => {
@@ -790,8 +790,8 @@ describe('graph_utils', () => {
       expect(group.endNode).toBe(c);
       // A feeds into B from outside
       expect(group.externalConnections).toHaveLength(1);
-      expect(group.externalConnections[0].sourceNode).toBe(a);
-      expect(group.externalConnections[0].innerTargetNode).toBe(b);
+      expect(group.externalConnections[0]!.sourceNode).toBe(a);
+      expect(group.externalConnections[0]!.innerTargetNode).toBe(b);
       // outer is the successor
       expect(group.nextNodes).toHaveLength(1);
       expect(group.nextNodes[0]).toBe(outer);
@@ -843,7 +843,7 @@ describe('graph_utils', () => {
 
   describe('applyGroupRewiring - edge cases', () => {
     it('should be a no-op when endNode is undefined', () => {
-      const group = new GroupNode([], undefined, []);
+      const group = new GroupNode({}, {}, [], undefined, []);
       // Should not throw
       applyGroupRewiring(group);
     });
@@ -893,7 +893,7 @@ describe('graph_utils', () => {
     it('should handle group with undefined endNode gracefully', () => {
       const a = createMockNode({nodeId: 'a'});
 
-      const group = new GroupNode([a], undefined, []);
+      const group = new GroupNode({}, {}, [a], undefined, []);
 
       // Should not throw
       ungroupNode(group);

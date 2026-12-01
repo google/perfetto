@@ -12,10 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import './styles.scss';
 import m from 'mithril';
-import {PerfettoPlugin} from '../../public/plugin';
-import {Trace} from '../../public/trace';
-import {Store} from '../../base/store';
+import type {PerfettoPlugin} from '../../public/plugin';
+import type {Storage, Trace} from '../../public/trace';
 import {shortUuid} from '../../base/uuid';
 import {getErrorMessage} from '../../base/errors';
 import {debounce} from '../../base/rate_limiters';
@@ -23,14 +23,23 @@ import QueryPagePlugin from '../dev.perfetto.QueryPage';
 import SqlModulesPlugin from '../dev.perfetto.SqlModules';
 import {
   DataExplorer,
-  DataExplorerState,
-  DataExplorerTab,
+  type DataExplorerState,
+  type DataExplorerTab,
 } from './data_explorer';
 import {nodeRegistry} from './query_builder/node_registry';
-import {QueryNodeState} from './query_node';
-import {deserializeState, serializeState} from './json_handler';
+import {
+  deserializeState,
+  serializeState,
+  validateSerializedGraph,
+} from './json_handler';
+import {
+  collectGraphErrors,
+  formatGraphErrors,
+  type GraphNodeError,
+} from './graph_check';
 import {recentGraphsStorage} from './recent_graphs';
 import {getAllNodes} from './query_builder/graph_utils';
+import {getPrimarySelectedNode} from './selection_utils';
 import {isDashboardNode} from './query_builder/nodes/dashboard_node';
 import {
   dataExplorerTabsStorage,
@@ -38,40 +47,17 @@ import {
   createEmptyState,
   serializeAllDashboards,
   deserializeDashboardsForTab,
+  DATA_EXPLORER_PERSISTED_STATE_SCHEMA,
+  STORE_VERSION,
 } from './data_explorer_tabs_storage';
 import {dashboardRegistry} from './dashboard/dashboard_registry';
 import type {DashboardTabState} from './data_explorer';
 import type {
+  DataExplorerPersistedState,
   PersistedDataExplorerTabData,
   PersistedDashboardData,
 } from './data_explorer_tabs_storage';
 import type {SqlModules} from '../dev.perfetto.SqlModules/sql_modules';
-
-// --- Permalink persistence ---
-
-const STORE_VERSION = 2;
-
-interface DataExplorerPersistedState {
-  version: number;
-  // Multi-tab format (version 2+)
-  tabs?: PersistedDataExplorerTabData[];
-  activeTabId?: string;
-  // Flat list of dashboards, each referencing its parent graph tab.
-  dashboards?: PersistedDashboardData[];
-  // Old single-graph format (version 1) - kept for backward compat
-  graphJson?: string;
-}
-
-function isValidPersistedState(
-  init: unknown,
-): init is DataExplorerPersistedState {
-  if (typeof init !== 'object' || init === null || !('version' in init)) {
-    return false;
-  }
-  const version = (init as {version: unknown}).version;
-  // Accept both v1 (old single-graph) and v2 (multi-tab)
-  return version === 1 || version === STORE_VERSION;
-}
 
 // --- Plugin ---
 
@@ -86,8 +72,8 @@ export default class implements PerfettoPlugin {
   // Track whether we've successfully loaded state from local storage
   private hasAttemptedStateLoad = false;
 
-  // Store for persisting state in permalinks
-  private permalinkStore?: Store<DataExplorerPersistedState>;
+  // Storage for persisting state in permalinks
+  private permalinkStorage?: Storage<DataExplorerPersistedState>;
 
   // Debounced saves to avoid expensive serialization on every state change
   private debouncedSave = debounce(() => {
@@ -159,7 +145,7 @@ export default class implements PerfettoPlugin {
     // If we closed the active tab, switch to an adjacent one
     if (this.activeTabId === tabId) {
       const newIndex = Math.min(index, this.tabs.length - 1);
-      this.activeTabId = this.tabs[newIndex].id;
+      this.activeTabId = this.tabs[newIndex]!.id;
     }
 
     this.debouncedSave();
@@ -196,13 +182,13 @@ export default class implements PerfettoPlugin {
     const [draggedTab] = this.tabs.splice(draggedIndex, 1);
 
     if (beforeTabId === undefined) {
-      this.tabs.push(draggedTab);
+      this.tabs.push(draggedTab!);
     } else {
       const beforeIndex = this.tabs.findIndex((t) => t.id === beforeTabId);
       if (beforeIndex === -1) {
-        this.tabs.push(draggedTab);
+        this.tabs.push(draggedTab!);
       } else {
-        this.tabs.splice(beforeIndex, 0, draggedTab);
+        this.tabs.splice(beforeIndex, 0, draggedTab!);
       }
     }
 
@@ -245,8 +231,7 @@ export default class implements PerfettoPlugin {
   private makeOnStateUpdate(tabId: string) {
     return (
       update:
-        | DataExplorerState
-        | ((current: DataExplorerState) => DataExplorerState),
+        DataExplorerState | ((current: DataExplorerState) => DataExplorerState),
     ) => {
       const tab = this.tabs.find((t) => t.id === tabId);
       if (!tab) return;
@@ -275,21 +260,17 @@ export default class implements PerfettoPlugin {
   // --- Permalink store ---
 
   private mountPermalinkStore(trace: Trace): void {
-    if (this.permalinkStore) return;
+    if (this.permalinkStorage) return;
 
-    this.permalinkStore = trace.mountStore<DataExplorerPersistedState>(
-      'dev.perfetto.DataExplorer',
-      (init: unknown) => {
-        if (isValidPersistedState(init)) {
-          return init;
-        }
-        return {version: STORE_VERSION};
-      },
-    );
+    this.permalinkStorage = trace.registerStorage({
+      id: 'dev.perfetto.DataExplorer',
+      schema: DATA_EXPLORER_PERSISTED_STATE_SCHEMA,
+      defaultValue: {version: STORE_VERSION},
+    });
   }
 
   private saveToPermalinkStore(): void {
-    if (!this.permalinkStore) return;
+    if (!this.permalinkStorage) return;
 
     const hasDashboardContent = (tab: DataExplorerTab): boolean =>
       tab.dashboards.some((db) => db.items.length > 0);
@@ -307,13 +288,11 @@ export default class implements PerfettoPlugin {
             : undefined,
       }));
 
-    this.permalinkStore.edit((draft) => {
-      draft.version = STORE_VERSION;
-      draft.tabs = tabsData.length > 0 ? tabsData : undefined;
-      draft.activeTabId = this.activeTabId;
-      draft.dashboards = serializeAllDashboards(this.tabs);
-      // Clear deprecated single-graph field
-      draft.graphJson = undefined;
+    this.permalinkStorage.set({
+      version: STORE_VERSION,
+      tabs: tabsData.length > 0 ? tabsData : undefined,
+      activeTabId: this.activeTabId,
+      dashboards: serializeAllDashboards(this.tabs),
     });
   }
 
@@ -337,7 +316,7 @@ export default class implements PerfettoPlugin {
       // was empty at that point because it's only known from the tab.
       for (const node of getAllNodes(state.rootNodes)) {
         if (isDashboardNode(node)) {
-          node.state.graphId = tabData.id;
+          node.graphId = tabData.id;
           node.onPrevNodesUpdated?.();
         }
       }
@@ -382,7 +361,7 @@ export default class implements PerfettoPlugin {
 
   private loadStateFromSources(trace: Trace, sqlModules: SqlModules): void {
     // Priority 1: Check permalink store
-    const permalinkState = this.permalinkStore?.state;
+    const permalinkState = this.permalinkStorage?.get();
     if (permalinkState) {
       // Try multi-tab format first (version 2+)
       if (permalinkState.tabs !== undefined && permalinkState.tabs.length > 0) {
@@ -397,7 +376,7 @@ export default class implements PerfettoPlugin {
             permalinkState.activeTabId !== undefined &&
             this.tabs.some((t) => t.id === permalinkState.activeTabId)
               ? permalinkState.activeTabId
-              : this.tabs[0].id;
+              : this.tabs[0]!.id;
           return;
         } catch (e) {
           const msg = getErrorMessage(e);
@@ -448,7 +427,7 @@ export default class implements PerfettoPlugin {
           (t) => t.id === persistedTabs.activeTabId,
         )
           ? persistedTabs.activeTabId
-          : this.tabs[0].id;
+          : this.tabs[0]!.id;
         return;
       } catch (e) {
         console.debug(
@@ -481,6 +460,159 @@ export default class implements PerfettoPlugin {
 
     // Priority 4: Create one empty default tab
     this.ensureAtLeastOneTab();
+  }
+
+  // --- Public API for other plugins ---
+
+  /**
+   * Returns the active tab's graph serialized as JSON (the same format the
+   * "Export" button produces and importStateFromJson consumes), or undefined
+   * if there is no trace loaded or the active graph is empty.
+   *
+   * Used by dependent plugins (e.g. the Intelletto assistant) to read what the
+   * user is currently exploring.
+   */
+  getActiveGraphJson(): string | undefined {
+    const tab = this.getActiveTab();
+    if (tab === undefined || tab.state.rootNodes.length === 0) {
+      return undefined;
+    }
+    return serializeState(tab.state);
+  }
+
+  /**
+   * Replaces the active tab's graph with the one described by `json` (same
+   * format as getActiveGraphJson) and navigates to the Data Explorer so the
+   * user sees the result. Throws if the JSON is invalid or SQL modules are not
+   * ready yet.
+   *
+   * Used by dependent plugins (e.g. the Intelletto assistant) to build a graph
+   * on the user's behalf.
+   */
+  setActiveGraphJson(trace: Trace, json: string): void {
+    const sqlModulesPlugin = trace.plugins.getPlugin(SqlModulesPlugin);
+    sqlModulesPlugin.ensureInitialized();
+    const sqlModules = sqlModulesPlugin.getSqlModules();
+    if (!sqlModules) {
+      throw new Error(
+        'SQL modules are not ready yet. Open the Data Explorer once and retry.',
+      );
+    }
+    // Structural pre-check: aggregate ALL problems (bad JSON, unknown node
+    // types, dangling/one-sided edges, ...) into one clear message rather than
+    // throwing on whatever deserializeState happens to trip over first.
+    const {errors} = validateSerializedGraph(json);
+    if (errors.length > 0) {
+      throw new Error(
+        `Invalid graph (${errors.length} problem` +
+          `${errors.length === 1 ? '' : 's'}):\n- ${errors.join('\n- ')}`,
+      );
+    }
+    // deserializeState can still throw on deeper per-node-state issues; let it
+    // propagate so the caller (and, for the assistant, the model) sees it.
+    const state = deserializeState(json, trace, sqlModules);
+    // Make sure tabs are hydrated and there is a tab to write into.
+    this.tryLoadState(trace);
+    this.ensureAtLeastOneTab();
+    // makeOnStateUpdate handles persistence (localStorage + permalink) and
+    // triggers a redraw.
+    this.makeOnStateUpdate(this.activeTabId)(state);
+    trace.navigate('#!/explore');
+  }
+
+  /**
+   * Runs the active graph against the trace engine and returns one error per
+   * failing node (bad SQL, missing column/table, invalid config). An empty
+   * array means the graph runs cleanly. Lets a caller (e.g. the assistant)
+   * verify a graph it built and iterate until it works.
+   */
+  async checkActiveGraph(trace: Trace): Promise<GraphNodeError[]> {
+    const tab = this.getActiveTab();
+    if (tab === undefined || tab.state.rootNodes.length === 0) {
+      return [];
+    }
+    return collectGraphErrors(trace.engine, getAllNodes(tab.state.rootNodes));
+  }
+
+  /**
+   * Checks a graph JSON for problems WITHOUT applying it: structural validation
+   * first (aggregated), then - if structurally sound - it is deserialized into
+   * a throwaway state and run against the engine to catch runtime errors. The
+   * active graph and the UI are left untouched. Returns a human-readable
+   * report. Lets the assistant verify a graph before committing it.
+   */
+  async dryRunGraph(trace: Trace, json: string): Promise<string> {
+    const {errors: structuralErrors} = validateSerializedGraph(json);
+    if (structuralErrors.length > 0) {
+      return (
+        `Invalid graph (${structuralErrors.length} problem` +
+        `${structuralErrors.length === 1 ? '' : 's'}):\n- ` +
+        structuralErrors.join('\n- ')
+      );
+    }
+
+    const sqlModulesPlugin = trace.plugins.getPlugin(SqlModulesPlugin);
+    sqlModulesPlugin.ensureInitialized();
+    const sqlModules = sqlModulesPlugin.getSqlModules();
+    if (!sqlModules) {
+      throw new Error(
+        'SQL modules are not ready yet. Open the Data Explorer once and retry.',
+      );
+    }
+
+    let state;
+    try {
+      // Build the nodes in isolation - this is NOT assigned to any tab.
+      state = deserializeState(json, trace, sqlModules);
+    } catch (e) {
+      return `Graph could not be built: ${getErrorMessage(e)}`;
+    }
+
+    const runtimeErrors = await collectGraphErrors(
+      trace.engine,
+      getAllNodes(state.rootNodes),
+    );
+    if (runtimeErrors.length === 0) {
+      return 'OK: graph is valid and runs cleanly.';
+    }
+    return (
+      'Graph is structurally valid, but some nodes fail to run:\n' +
+      formatGraphErrors(runtimeErrors)
+    );
+  }
+
+  // --- Assistant hook ---
+
+  /**
+   * Snapshot of the node the user has selected in the Data Explorer query
+   * builder, for the Intelletto assistant's context strip. Returns undefined
+   * when there is no active tab or no selected node. The Intelletto plugin owns
+   * the model-facing prose and wires this into its context registry; DE itself
+   * does not depend on Intelletto.
+   */
+  getSelectedNodeContext():
+    | {
+        nodeId: string;
+        type: string;
+        title: string;
+        state: unknown;
+        columns: string[];
+      }
+    | undefined {
+    const tab = this.getActiveTab();
+    if (tab === undefined) return undefined;
+    const node = getPrimarySelectedNode(
+      tab.state.selectedNodes,
+      tab.state.rootNodes,
+    );
+    if (node === undefined) return undefined;
+    return {
+      nodeId: node.nodeId,
+      type: node.type,
+      title: node.getTitle(),
+      state: node.attrs,
+      columns: node.finalCols.map((c) => c.name),
+    };
   }
 
   // --- Plugin lifecycle ---
@@ -568,11 +700,10 @@ export default class implements PerfettoPlugin {
         }
 
         // Create the TimeRange node with captured values
-        const newNode = descriptor.factory({
-          trace,
-          start,
-          end,
-        } as unknown as QueryNodeState);
+        const newNode = descriptor.factory(
+          {start, end},
+          {allNodes: [], context: {trace}},
+        );
 
         // Ensure we have an active tab
         this.ensureAtLeastOneTab();

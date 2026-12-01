@@ -29,157 +29,192 @@ INCLUDE PERFETTO MODULE wattson.utils;
 
 -- 1D LUT
 CREATE PERFETTO TABLE _filtered_curves_1d_raw AS
-SELECT
-  cp.policy,
-  freq_khz,
-  active,
-  idle0,
-  idle1,
-  static
-FROM _device_curves_1d AS dc
-JOIN _wattson_device AS device
-  ON dc.device = device.name
-JOIN _dev_cpu_policy_map AS cp
-  ON dc.policy = cp.policy;
+SELECT *
+FROM _prefer_external_table!(
+  (
+    SELECT cp.policy, freq_khz, active, idle0, idle1, static_mw AS static
+    FROM __intrinsic_wattson_external_curves_cpu_1d AS dc
+    JOIN _dev_cpu_policy_map AS cp ON dc.cluster = cp.policy
+  ),
+  (
+    SELECT cp.policy, freq_khz, active, idle0, idle1, static
+    FROM _device_curves_1d AS dc
+    JOIN _wattson_device AS device ON dc.device = device.name
+    JOIN _dev_cpu_policy_map AS cp ON dc.policy = cp.policy
+  )
+);
 
 CREATE PERFETTO TABLE _filtered_curves_1d AS
-SELECT
-  policy,
-  freq_khz,
-  -1 AS idle,
-  active AS curve_value,
-  static
+SELECT policy, freq_khz, -1 AS idle, active AS curve_value, static
 FROM _filtered_curves_1d_raw
 UNION
-SELECT
-  policy,
-  freq_khz,
-  0,
-  idle0,
-  static
-FROM _filtered_curves_1d_raw
+SELECT policy, freq_khz, 0, idle0, static FROM _filtered_curves_1d_raw
 UNION
-SELECT
-  policy,
-  freq_khz,
-  1,
-  idle1,
-  static
-FROM _filtered_curves_1d_raw;
+SELECT policy, freq_khz, 1, idle1, static FROM _filtered_curves_1d_raw;
 
 CREATE PERFETTO INDEX freq_1d ON _filtered_curves_1d(policy, freq_khz, idle);
 
 -- 2D LUT; with dependency on another CPU
 CREATE PERFETTO TABLE _filtered_curves_2d_raw AS
-SELECT
-  dc.policy,
-  dc.freq_khz,
-  dc.dep_policy,
-  dc.dep_freq,
-  dc.active,
-  dc.idle0,
-  dc.idle1,
-  dc.static
-FROM _device_curves_2d AS dc
-JOIN _wattson_device AS device
-  ON dc.device = device.name;
+SELECT *
+FROM _prefer_external_table!(
+  (
+    SELECT
+      cluster AS policy,
+      freq_khz,
+      dep_cluster AS dep_policy,
+      dep_freq,
+      active,
+      idle0,
+      idle1,
+      static_mw AS static,
+      interconnect
+    FROM __intrinsic_wattson_external_curves_cpu_2d
+  ),
+  (
+    SELECT
+      dc.policy,
+      dc.freq_khz,
+      dc.dep_policy,
+      dc.dep_freq,
+      dc.active,
+      dc.idle0,
+      dc.idle1,
+      dc.static,
+      dc.interconnect
+    FROM _device_curves_2d AS dc
+    JOIN _wattson_device AS device ON dc.device = device.name
+  )
+);
 
 CREATE PERFETTO TABLE _filtered_curves_2d AS
-SELECT
-  freq_khz,
-  dep_policy,
-  dep_freq,
-  -1 AS idle,
-  static,
-  active AS curve_value
+SELECT freq_khz, dep_policy, dep_freq, -1 AS idle, static, active AS curve_value
 FROM _filtered_curves_2d_raw
 UNION
-SELECT
-  freq_khz,
-  dep_policy,
-  dep_freq,
-  0,
-  static,
-  idle0
+SELECT freq_khz, dep_policy, dep_freq, 0, static, idle0
 FROM _filtered_curves_2d_raw
 UNION
-SELECT
-  freq_khz,
-  dep_policy,
-  dep_freq,
-  1,
-  static,
-  idle1
+SELECT freq_khz, dep_policy, dep_freq, 1, static, idle1
 FROM _filtered_curves_2d_raw;
 
-CREATE PERFETTO INDEX freq_2d ON _filtered_curves_2d(freq_khz, dep_policy, dep_freq, idle);
+CREATE PERFETTO INDEX freq_2d ON _filtered_curves_2d(
+  freq_khz,
+  dep_policy,
+  dep_freq,
+  idle
+);
 
 -- L3 cache LUT
 CREATE PERFETTO TABLE _filtered_curves_l3 AS
-SELECT
-  dc.freq_khz,
-  dc.dep_policy,
-  dc.dep_freq,
-  dc.l3_hit,
-  dc.l3_miss
-FROM _device_curves_l3 AS dc
-JOIN _wattson_device AS device
-  ON dc.device = device.name;
+SELECT *
+FROM _prefer_external_table!(
+  (
+    SELECT freq_khz, dep_cluster AS dep_policy, dep_freq, l3_hit, l3_miss
+    FROM __intrinsic_wattson_external_curves_l3
+  ),
+  (
+    SELECT dc.freq_khz, dc.dep_policy, dc.dep_freq, dc.l3_hit, dc.l3_miss
+    FROM _device_curves_l3 AS dc
+    JOIN _wattson_device AS device ON dc.device = device.name
+  )
+);
 
-CREATE PERFETTO INDEX freq_l3 ON _filtered_curves_l3(freq_khz, dep_policy, dep_freq);
+CREATE PERFETTO INDEX freq_l3 ON _filtered_curves_l3(
+  freq_khz,
+  dep_policy,
+  dep_freq
+);
 
 -- Device specific GPU curves
 CREATE PERFETTO TABLE _gpu_filtered_curves_raw AS
-SELECT
-  freq_khz,
-  active,
-  idle1,
-  idle2
-FROM _gpu_device_curves AS dc
-JOIN _wattson_device AS device
-  ON dc.device = device.name;
+SELECT *
+FROM _prefer_external_table!(
+  (
+    SELECT freq_khz, active, idle1, idle2
+    FROM __intrinsic_wattson_external_curves_gpu
+  ),
+  (
+    SELECT freq_khz, active, idle1, idle2
+    FROM _gpu_device_curves AS dc
+    JOIN _wattson_device AS device ON dc.device = device.name
+  )
+);
 
 CREATE PERFETTO TABLE _gpu_filtered_curves AS
-SELECT
-  freq_khz,
-  2 AS idle,
-  active AS curve_value
-FROM _gpu_filtered_curves_raw
+SELECT freq_khz, 2 AS idle, active AS curve_value FROM _gpu_filtered_curves_raw
 UNION ALL
-SELECT
-  freq_khz,
-  1 AS idle,
-  idle1 AS curve_value
-FROM _gpu_filtered_curves_raw
+SELECT freq_khz, 1 AS idle, idle1 AS curve_value FROM _gpu_filtered_curves_raw
 UNION ALL
-SELECT
-  freq_khz,
-  0 AS idle,
-  idle2 AS curve_value
-FROM _gpu_filtered_curves_raw;
+SELECT freq_khz, 0 AS idle, idle2 AS curve_value FROM _gpu_filtered_curves_raw;
 
 CREATE PERFETTO INDEX gpu_freq ON _gpu_filtered_curves(freq_khz, idle);
 
 -- Device specific TPU curves
 CREATE PERFETTO TABLE _tpu_filtered_curves AS
-SELECT
+SELECT *
+FROM _prefer_external_table!(
+  (
+    SELECT cluster, freq, requests, active
+    FROM __intrinsic_wattson_external_curves_tpu
+  ),
+  (
+    SELECT cluster, freq, requests, active
+    FROM _tpu_device_curves AS dc
+    JOIN _wattson_device AS device ON dc.device = device.name
+  )
+);
+
+CREATE PERFETTO INDEX tpu_curves ON _tpu_filtered_curves(
   cluster,
   freq,
-  requests,
-  active
-FROM _tpu_device_curves AS dc
-JOIN _wattson_device AS device
-  ON dc.device = device.name;
+  requests
+);
 
-CREATE PERFETTO INDEX tpu_curves ON _tpu_filtered_curves(cluster, freq, requests);
+-- Device specific 1D DSU curve (policy 255)
+CREATE PERFETTO TABLE _filtered_curves_dsu_1d AS
+SELECT *
+FROM _prefer_external_table!(
+  (
+    SELECT freq_khz AS dsu_freq, active AS power
+    FROM __intrinsic_wattson_external_curves_cpu_1d
+    WHERE
+      cluster = _dsu_dep!()
+  ),
+  (
+    SELECT dc.freq_khz AS dsu_freq, dc.active AS power
+    FROM _device_curves_1d AS dc
+    JOIN _wattson_device AS device ON dc.device = device.name
+    WHERE
+      dc.policy = _dsu_dep!()
+  )
+);
+
+CREATE PERFETTO INDEX freq_dsu_1d ON _filtered_curves_dsu_1d(dsu_freq);
+
+-- Device specific interconnect curves (for 2D dependency models)
+CREATE PERFETTO TABLE _filtered_curves_interconnect AS
+SELECT
+  dc.policy,
+  dc.freq_khz,
+  dc.dep_policy,
+  dc.dep_freq,
+  dc.interconnect AS curve_value
+FROM _filtered_curves_2d_raw AS dc
+WHERE
+  dc.interconnect > 0;
+
+CREATE PERFETTO INDEX freq_interconnect ON _filtered_curves_interconnect(
+  policy,
+  freq_khz,
+  dep_policy,
+  dep_freq
+);
 
 -- Constructs table specifying CPUs that are DSU dependent
 CREATE PERFETTO TABLE _cpu_w_dsu_dependency AS
-SELECT DISTINCT
-  cpu
+SELECT DISTINCT cpu
 FROM _filtered_curves_2d_raw
-JOIN _dev_cpu_policy_map
-  USING (policy)
+JOIN _dev_cpu_policy_map USING (policy)
 WHERE
   dep_policy = _dsu_dep!();
 
@@ -187,37 +222,26 @@ WHERE
 CREATE PERFETTO TABLE _cpu_w_dependency_default_vote AS
 WITH
   policy_vote AS (
-    SELECT
-      policy,
-      dep_policy,
-      min(dep_freq) AS dep_freq
+    SELECT policy, dep_policy, min(dep_freq) AS dep_freq
     FROM _filtered_curves_2d_raw
     GROUP BY
       policy
   )
-SELECT
-  cpu,
-  dep_policy,
-  dep_freq
+SELECT cpu, dep_policy, dep_freq
 FROM policy_vote
-JOIN _dev_cpu_policy_map
-  USING (policy);
+JOIN _dev_cpu_policy_map USING (policy);
 
 -- CPUs that need to be checked for static calculation
 CREATE PERFETTO TABLE _cpus_for_static AS
-SELECT DISTINCT
-  m.cpu
+SELECT DISTINCT m.cpu
 FROM _filtered_curves_2d_raw AS c
-JOIN _dev_cpu_policy_map AS m
-  USING (policy)
+JOIN _dev_cpu_policy_map AS m USING (policy)
 WHERE
   static > 0
 UNION
-SELECT DISTINCT
-  m.cpu
+SELECT DISTINCT m.cpu
 FROM _filtered_curves_1d AS c
-JOIN _dev_cpu_policy_map AS m
-  USING (policy)
+JOIN _dev_cpu_policy_map AS m USING (policy)
 WHERE
   static > 0;
 
@@ -225,26 +249,18 @@ WHERE
 CREATE PERFETTO TABLE _cpu_lut_dependencies AS
 WITH
   base_cpus AS (
-    SELECT DISTINCT
-      m.cpu,
-      m.policy
+    SELECT DISTINCT m.cpu, m.policy
     FROM _filtered_curves_2d_raw AS c
-    JOIN _dev_cpu_policy_map AS m
-      USING (policy)
+    JOIN _dev_cpu_policy_map AS m USING (policy)
     WHERE
       dep_policy != _dsu_dep!()
   ),
   dep_cpus AS (
-    SELECT DISTINCT
-      m.cpu AS dep_cpu,
-      m.policy AS dep_policy
+    SELECT DISTINCT m.cpu AS dep_cpu, m.policy AS dep_policy
     FROM _filtered_curves_2d_raw AS c
-    JOIN _dev_cpu_policy_map AS m
-      ON c.dep_policy = m.policy
+    JOIN _dev_cpu_policy_map AS m ON c.dep_policy = m.policy
   )
-SELECT
-  b.cpu,
-  d.dep_cpu
+SELECT b.cpu, d.dep_cpu
 FROM base_cpus AS b
 CROSS JOIN dep_cpus AS d
 WHERE

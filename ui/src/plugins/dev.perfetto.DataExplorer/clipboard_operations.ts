@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {QueryNode} from './query_node';
+import type {QueryNode} from './query_node';
 import {getAllNodes, addConnection} from './query_builder/graph_utils';
 
 // Clipboard entry stores a cloned node with its relative position for paste.
@@ -152,7 +152,7 @@ export function pasteClipboardNodes(
   const updatedLayouts = new Map(state.nodeLayouts);
   clipboard.clipboardNodes.forEach((entry, index) => {
     if (!entry.isDocked) {
-      updatedLayouts.set(newNodes[index].nodeId, {
+      updatedLayouts.set(newNodes[index]!.nodeId, {
         x: entry.relativeX + pasteOffsetX,
         y: entry.relativeY + pasteOffsetY,
       });

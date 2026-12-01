@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import './datagrid.scss';
 import m from 'mithril';
 import {intersperse} from '../../../base/array_utils';
 import {classNames} from '../../../base/classnames';
@@ -19,21 +20,24 @@ import {download} from '../../../base/download_utils';
 import {Icons} from '../../../base/semantic_icons';
 import {shortUuid} from '../../../base/uuid';
 import {exists, isNumeric, maybeUndefined} from '../../../base/utils';
-import {Row, SqlValue} from '../../../trace_processor/query_result';
+import type {Row, SqlValue} from '../../../trace_processor/query_result';
 import {Anchor} from '../../../widgets/anchor';
 import {Button, ButtonGroup, ButtonVariant} from '../../../widgets/button';
+import {Callout} from '../../../widgets/callout';
+import {Intent} from '../../../widgets/common';
 import {EmptyState} from '../../../widgets/empty_state';
 import {
   Grid,
-  GridApi,
+  type GridApi,
   GridCell,
-  GridColumn,
+  type GridColumn,
   GridHeaderCell,
   renderSortMenuItems,
 } from '../../../widgets/grid';
 import {Icon} from '../../../widgets/icon';
 import {LinearProgress} from '../../../widgets/linear_progress';
 import {MenuDivider, MenuItem} from '../../../widgets/menu';
+import {TextInput} from '../../../widgets/text_input';
 import {
   AggregateMenu,
   ColumnMenu,
@@ -42,7 +46,7 @@ import {
 import {CellFilterMenu} from './cell_filter_menu';
 import {FilterMenu} from './column_filter_menu';
 import {ColumnInfoMenu} from './column_info_menu';
-import {
+import type {
   DataSource,
   DataSourceModel,
   DataSourceRows,
@@ -51,33 +55,46 @@ import {
   TreeModel,
 } from './data_source';
 import {
-  SchemaRegistry,
+  type ColumnSchema,
   getColumnInfo,
   getDefaultVisibleColumns,
   isCellRenderResult,
+  splitPath,
 } from './datagrid_schema';
 import {DataGridToolbar, GridFilterChip} from './datagrid_toolbar';
-import {DataGridExportButton} from './export_button';
+import {ExportButton} from '../../../widgets/export_button';
 import {
   buildColumnNames,
   defaultValueFormatter,
+  formatRows,
+} from './export_utils';
+import {
   formatAsJSON,
   formatAsMarkdown,
   formatAsTSV,
-  formatRows,
-} from './export_utils';
+} from '../../../base/export_formatters';
 import {InMemoryDataSource} from './in_memory_data_source';
 import {
-  AggregateColumn,
-  AggregateFunction,
-  Column,
+  type AggregateColumn,
+  type AggregateFunction,
+  type Column,
   DEFAULT_GROUP_DISPLAY,
-  Filter,
-  GroupPath,
-  IdBasedTree,
-  Pivot,
-  SortDirection,
+  type Filter,
+  getPivotDrillDownFilters,
+  type GroupDisplay,
+  type GroupPath,
+  type IdBasedTree,
+  type Pivot,
+  type QuickFilter,
+  type SortDirection,
 } from './model';
+import {valueMatchesQuickFilter} from './quick_filter_utils';
+
+// How long to wait after the last keystroke in the quick filter box before
+// applying the filter.
+const QUICK_FILTER_DEBOUNCE_MS = 250;
+
+const QUICK_FILTER_MATCH_CLASS = 'pf-data-grid__cell--quick-filter-match';
 
 // Compare two SqlValues for equality, handling nulls, undefined, and different types.
 function sqlValuesEqual(a: SqlValue, b: SqlValue): boolean {
@@ -102,9 +119,36 @@ function sqlValuesEqual(a: SqlValue, b: SqlValue): boolean {
 function groupPathsEqual(a: GroupPath, b: GroupPath): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) {
-    if (!sqlValuesEqual(a[i], b[i])) return false;
+    if (!sqlValuesEqual(a[i]!, b[i]!)) return false;
   }
   return true;
+}
+
+function getPivotGroupDisplay(pivot: Pivot): GroupDisplay {
+  // A single grouping level has no hierarchy to display as a tree.
+  if (pivot.groupBy.length <= 1) return 'flat';
+  return pivot.groupDisplay ?? DEFAULT_GROUP_DISPLAY;
+}
+
+function getPivotDrillDownColumns(
+  pivot: Pivot,
+  flatColumns: readonly Column[],
+): readonly Column[] {
+  const columns: Column[] = [];
+  const fields = new Set<string>();
+
+  const addColumn = ({id, field, sort}: Column) => {
+    if (fields.has(field)) return;
+    fields.add(field);
+    columns.push({id, field, sort});
+  };
+
+  flatColumns.forEach(addColumn);
+  pivot.groupBy.forEach(addColumn);
+  for (const aggregate of pivot.aggregates) {
+    if ('field' in aggregate) addColumn(aggregate);
+  }
+  return columns;
 }
 
 export interface AggregationCellAttrs extends m.Attributes {
@@ -163,12 +207,7 @@ export interface DataGridAttrs {
    * Schema registry defining the shape of available data.
    * Contains named schemas that can reference each other for nested relationships.
    */
-  readonly schema: SchemaRegistry;
-
-  /**
-   * The name of the root schema in the registry to use for this grid.
-   */
-  readonly rootSchema: string;
+  readonly schema: ColumnSchema;
 
   /**
    * The data source that provides rows to the grid. Responsible for fetching,
@@ -208,6 +247,15 @@ export interface DataGridAttrs {
    * the parent component becomes responsible for updating the columns prop.
    */
   readonly onColumnsChanged?: (columns: readonly Column[]) => void;
+
+  /**
+   * When true, forces all column controls (sort, reorder, add, remove,
+   * summary functions) off regardless of the controlled/uncontrolled wiring.
+   * This is an override on top of the normal mutability rule: columns are
+   * otherwise mutable in uncontrolled mode, or controlled with an
+   * onColumnsChanged callback. Defaults to false.
+   */
+  readonly disableColumnControls?: boolean;
 
   /**
    * Whether columns can be added. Defaults to true.
@@ -252,6 +300,45 @@ export interface DataGridAttrs {
   readonly onFiltersChanged?: (filters: readonly Filter[]) => void;
 
   /**
+   * When true, forces all filter controls (column/cell filter menus, chip
+   * removal) off regardless of the controlled/uncontrolled wiring. This is an
+   * override on top of the normal mutability rule: filters are otherwise
+   * mutable in uncontrolled mode, or controlled with an onFiltersChanged or
+   * onFilterAdd callback. Defaults to false.
+   */
+  readonly disableFilterControls?: boolean;
+
+  /**
+   * When true, shows a "Filter rows" text box in the toolbar. Typing in it
+   * hides every row where no visible column contains the text, and highlights
+   * the matching cells. It matches raw values, not formatted ones.
+   *
+   * The box is only shown for flat tables (including pivot drill-downs): it is
+   * always hidden in pivot mode and ID-based tree mode. Defaults to false.
+   */
+  readonly enableQuickFilter?: boolean;
+
+  /**
+   * The quick filter text - can operate in controlled or uncontrolled mode.
+   *
+   * In controlled mode: Provide this prop along with onQuickFilterChanged callback.
+   * In uncontrolled mode: Omit this prop to let the grid manage the quick
+   * filter text internally.
+   */
+  readonly quickFilter?: string;
+
+  /**
+   * Initial quick filter text to apply on first load.
+   * This is ignored in controlled mode (i.e. when `quickFilter` is provided).
+   */
+  readonly initialQuickFilter?: string;
+
+  /**
+   * Called when the quick filter text changes (after the user stops typing).
+   */
+  readonly onQuickFilterChanged?: (text: string) => void;
+
+  /**
    * Defines how data should be pivoted - can operate in controlled or
    * uncontrolled mode.
    *
@@ -261,6 +348,11 @@ export interface DataGridAttrs {
    *
    * Specifies groupBy columns and aggregation values for pivoting.
    * If not provided, defaults to undefined (no pivoting).
+   *
+   * Pivot controls (creating/modifying a pivot) are shown only when the pivot
+   * is mutable: i.e. in uncontrolled mode, or in controlled mode with an
+   * onPivotChanged callback. To disable pivoting entirely, set
+   * disablePivotControls.
    */
   readonly pivot?: Pivot;
 
@@ -277,6 +369,15 @@ export interface DataGridAttrs {
    * the parent component becomes responsible for updating the pivot prop.
    */
   readonly onPivotChanged?: (pivot: Pivot | undefined) => void;
+
+  /**
+   * When true, forces all pivot controls (creating/modifying a pivot, sorting,
+   * drill-down) off regardless of the controlled/uncontrolled wiring. This is
+   * an override on top of the normal mutability rule: the pivot is otherwise
+   * mutable in uncontrolled mode, or controlled with an onPivotChanged
+   * callback. Defaults to false.
+   */
+  readonly disablePivotControls?: boolean;
 
   /**
    * ID-based tree configuration for displaying hierarchical data.
@@ -315,16 +416,6 @@ export interface DataGridAttrs {
   readonly showExportButton?: boolean;
 
   /**
-   * When true, enables pivot controls that allow users to modify the pivot
-   * structure (add/remove groupBy columns, add/remove aggregates, change
-   * aggregate functions, drill down). When false, pivot controls are hidden
-   * and the pivot structure becomes read-only.
-   *
-   * Default = true.
-   */
-  readonly enablePivotControls?: boolean;
-
-  /**
    * When true, disables 'not glob' and 'not contains' filter options. Use this
    * when the backend (e.g., structured query) doesn't support negated glob
    * operations.
@@ -361,6 +452,13 @@ export interface DataGridApi {
    * @returns The total row count
    */
   getRowCount(): number | undefined;
+
+  /**
+   * Get the DataSourceModel (columns, filters, sort, pagination, mode) used
+   * for the grid's current render. Combine with a datasource's own
+   * introspection (e.g. SQLDataSource.getQuery) to see what's being run.
+   */
+  getModel(): DataSourceModel;
 }
 
 function getOrCreateDataSource(data: DataSource | readonly Row[]): DataSource {
@@ -376,18 +474,19 @@ function getOrCreateDataSource(data: DataSource | readonly Row[]): DataSource {
  */
 interface FlatGridBuildContext {
   readonly attrs: DataGridAttrs;
-  readonly schema: SchemaRegistry;
-  readonly rootSchema: string;
+  readonly schema: ColumnSchema;
   readonly datasource: DataSource;
   readonly rowsResult: DataSourceRows;
   readonly aggregateSummaries?: Row;
   readonly columnInfoCache: Map<string, ReturnType<typeof getColumnInfo>>;
   readonly structuredQueryCompatMode: boolean;
-  readonly enablePivotControls: boolean;
   // ID-based tree mode - if set, one column displays as a tree with chevrons
   readonly tree?: IdBasedTree;
-  readonly columnsAreMutable: boolean;
-  readonly filtersAreMutable: boolean;
+  readonly showColumnControls: boolean;
+  readonly showPivotControls: boolean;
+  readonly showFilterControls: boolean;
+  // The active quick filter text, used to highlight matching cells.
+  readonly quickFilterText: string;
 }
 
 /**
@@ -395,15 +494,14 @@ interface FlatGridBuildContext {
  */
 interface PivotGridBuildContext {
   readonly attrs: DataGridAttrs;
-  readonly schema: SchemaRegistry;
-  readonly rootSchema: string;
+  readonly schema: ColumnSchema;
   readonly datasource: DataSource;
   readonly rowsResult: DataSourceRows;
   readonly aggregateSummaries?: Row;
   readonly pivot: Pivot;
   readonly structuredQueryCompatMode: boolean;
-  readonly enablePivotControls: boolean;
-  readonly filtersAreMutable: boolean;
+  readonly showPivotControls: boolean;
+  readonly showFilterControls: boolean;
 }
 
 export class DataGrid implements m.ClassComponent<DataGridAttrs> {
@@ -412,6 +510,12 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
   private filters: readonly Filter[] = [];
   private pivot?: Pivot;
   private tree?: IdBasedTree;
+
+  // The applied quick filter text, and the text currently in the box. They
+  // differ while the user is typing, until the debounce timer fires.
+  private quickFilter = '';
+  private quickFilterInput = '';
+  private quickFilterDebounceTimer?: ReturnType<typeof setTimeout>;
 
   // Track pagination state from virtual scrolling
   private paginationOffset: number = 0;
@@ -424,10 +528,10 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
     if (attrs.initialColumns) {
       this.columns = attrs.initialColumns;
     } else {
-      this.columns = getDefaultVisibleColumns(
-        attrs.schema,
-        attrs.rootSchema,
-      ).map((field) => ({id: shortUuid(), field}));
+      this.columns = getDefaultVisibleColumns(attrs.schema).map((field) => ({
+        id: shortUuid(),
+        field,
+      }));
     }
 
     if (attrs.initialFilters) {
@@ -441,6 +545,15 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
     if (attrs.initialTree) {
       this.tree = attrs.initialTree;
     }
+
+    if (attrs.initialQuickFilter !== undefined) {
+      this.quickFilter = attrs.initialQuickFilter;
+      this.quickFilterInput = attrs.initialQuickFilter;
+    }
+  }
+
+  onremove() {
+    clearTimeout(this.quickFilterDebounceTimer);
   }
 
   view({attrs}: m.Vnode<DataGridAttrs>) {
@@ -452,10 +565,10 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
       filters,
       pivot,
       tree,
+      quickFilter,
+      enableQuickFilter = false,
       schema,
-      rootSchema,
       structuredQueryCompatMode = false,
-      enablePivotControls = true,
       toolbarItemsLeft,
       toolbarItemsRight,
       showExportButton,
@@ -467,16 +580,34 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
     if (filters) this.filters = filters;
     if (pivot) this.pivot = pivot;
     if (tree) this.tree = tree;
+    if (quickFilter !== undefined) {
+      this.quickFilter = quickFilter;
+      // Don't overwrite what the user is typing before it's been applied.
+      if (this.quickFilterDebounceTimer === undefined) {
+        this.quickFilterInput = quickFilter;
+      }
+    }
 
     // Determine if we're in tree mode (has id-based tree config)
     const isTreeMode = this.tree !== undefined;
 
-    // Columns are mutable if in uncontrolled mode, or controlled with callback
-    const columnsAreMutable = !columns || !!attrs.onColumnsChanged;
+    // Show column controls in uncontrolled mode, or controlled with a callback,
+    // unless disableColumnControls forces them off.
+    const showColumnControls =
+      !attrs.disableColumnControls && (!columns || !!attrs.onColumnsChanged);
 
-    // Filters are mutable if in uncontrolled mode, or controlled with callback
-    const filtersAreMutable =
-      !filters || !!attrs.onFiltersChanged || !!attrs.onFilterAdd;
+    // Show filter controls in uncontrolled mode, or controlled with a callback,
+    // unless disableFilterControls forces them off.
+    const showFilterControls =
+      !attrs.disableFilterControls &&
+      (!filters || !!attrs.onFiltersChanged || !!attrs.onFilterAdd);
+
+    // The pivot uses a separate model from columns, so pivot controls can stay
+    // available even when columns are fixed. Show them in uncontrolled mode, or
+    // controlled with an onPivotChanged callback, unless disablePivotControls
+    // forces them off.
+    const showPivotControls =
+      !attrs.disablePivotControls && (!pivot || !!attrs.onPivotChanged);
 
     // Determine if we're in pivot mode (has groupBy columns and not drilling down)
     const isPivotMode =
@@ -485,12 +616,34 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
       this.pivot.groupBy.length > 0 &&
       this.pivot.drillDown === undefined;
 
+    // The quick filter is only offered for flat tables:
+    // - In tree mode, removing non-matching rows would also hide their
+    //   matching descendants.
+    // - In pivot mode, most cells show a sampled value or a total rather than
+    //   a row's value, so "rows containing the text" has no clear meaning.
+    const showQuickFilter = enableQuickFilter && !isTreeMode && !isPivotMode;
+    const quickFilterText = showQuickFilter ? this.quickFilter : '';
+
     // Build the model for data source queries
     const datasource = getOrCreateDataSource(data);
-    const model = this.buildDataSourceModel();
+    const model = this.buildDataSourceModel(quickFilterText);
 
     // Fetch data using the slot-like API
     const rowsResult = datasource.useRows(model);
+
+    if (rowsResult.error) {
+      return m(
+        '.pf-data-grid',
+        {
+          className: classNames(
+            fillHeight && 'pf-data-grid--fill-height',
+            className,
+          ),
+        },
+        m(Callout, {icon: 'error', intent: Intent.Danger}, rowsResult.error),
+      );
+    }
+
     const aggregateSummariesResult = datasource.useAggregateSummaries(model);
 
     // Expose the API
@@ -500,13 +653,15 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
           datasource,
           model,
           schema,
-          rootSchema,
           this.pivot,
           format,
         );
       },
       getRowCount: () => {
         return rowsResult.totalRows;
+      },
+      getModel: () => {
+        return model;
       },
     });
 
@@ -519,14 +674,13 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
       const pivotContext: PivotGridBuildContext = {
         attrs,
         schema,
-        rootSchema,
         datasource,
         rowsResult,
         aggregateSummaries: aggregateSummariesResult.data,
         pivot: this.pivot!,
         structuredQueryCompatMode,
-        enablePivotControls,
-        filtersAreMutable,
+        showPivotControls,
+        showFilterControls,
       };
 
       gridColumns = this.buildPivotColumns(pivotContext);
@@ -536,7 +690,7 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
       const columnInfoCache = new Map(
         this.columns.map((col) => [
           col.field,
-          getColumnInfo(schema, rootSchema, col.field),
+          getColumnInfo(schema, col.field),
         ]),
       );
 
@@ -544,16 +698,16 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
       const flatContext: FlatGridBuildContext = {
         attrs,
         schema,
-        rootSchema,
         datasource,
         rowsResult,
         aggregateSummaries: aggregateSummariesResult.data,
         columnInfoCache,
         structuredQueryCompatMode,
-        enablePivotControls,
         tree: this.tree,
-        columnsAreMutable,
-        filtersAreMutable,
+        showColumnControls,
+        showPivotControls,
+        showFilterControls,
+        quickFilterText,
       };
 
       gridColumns = this.buildFlatColumns(flatContext);
@@ -576,23 +730,17 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
         ],
         rightItems: [
           toolbarItemsRight,
+          showQuickFilter && this.renderQuickFilterBox(attrs),
           showExportButton &&
-            m(DataGridExportButton, {
+            m(ExportButton, {
               onExportData: (format) =>
-                this.formatData(
-                  datasource,
-                  model,
-                  schema,
-                  rootSchema,
-                  this.pivot,
-                  format,
-                ),
+                this.formatData(datasource, model, schema, this.pivot, format),
             }),
         ],
         filterChips: this.filters.map((filter, index) =>
           m(GridFilterChip, {
-            content: this.formatFilter(filter, schema, rootSchema),
-            onRemove: filtersAreMutable
+            content: this.formatFilter(filter, schema),
+            onRemove: showFilterControls
               ? () => this.removeFilter(index, attrs)
               : undefined,
           }),
@@ -600,8 +748,8 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
         drillDownFields:
           this.pivot?.drillDown &&
           this.pivot.drillDown.map(({field, value}) => {
-            const colInfo = getColumnInfo(schema, rootSchema, field);
-            const titleParts = colInfo?.titleParts ?? field.split('.');
+            const colInfo = getColumnInfo(schema, field);
+            const titleParts = colInfo?.titleParts ?? splitPath(field);
             return {
               title: buildColumnTitle(titleParts),
               value: formatChipValue(value, colInfo?.cellFormatter),
@@ -647,12 +795,12 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
             EmptyState,
             {
               title:
-                this.filters.length > 0
+                this.filters.length > 0 || quickFilterText !== ''
                   ? 'No results match your filters'
-                  : emptyStateMessage ?? 'No data available',
+                  : (emptyStateMessage ?? 'No data available'),
               fillHeight: true,
             },
-            this.filters.length > 0 &&
+            (this.filters.length > 0 || quickFilterText !== '') &&
               m(Button, {
                 variant: ButtonVariant.Filled,
                 icon: Icons.FilterOff,
@@ -668,7 +816,7 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
    * Builds a DataSourceModel from the current state.
    * The model shape depends on whether we're in pivot, tree, or flat mode.
    */
-  private buildDataSourceModel(): DataSourceModel {
+  private buildDataSourceModel(quickFilterText: string): DataSourceModel {
     // Extract sort from columns (flat mode only)
     const sortedColumn = this.columns.find((c) => c.sort);
     const sort = sortedColumn
@@ -687,17 +835,17 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
     if (this.pivot && this.pivot.drillDown) {
       // DrillDown mode: use FlatModel with drilldown conditions as filters
       // This shows raw rows filtered to specific group values
-      const drillDownFilters: Filter[] = this.pivot.drillDown.map((dd) => ({
-        field: dd.field,
-        op: dd.value === null ? 'is null' : '=',
-        value: dd.value === null ? undefined : dd.value,
-      })) as Filter[];
+      const drillDownFilters = getPivotDrillDownFilters(this.pivot);
 
       const flatModel: FlatModel = {
         ...baseModel,
         mode: 'flat',
         sort,
         filters: [...(this.filters ?? []), ...drillDownFilters],
+        quickFilter: buildQuickFilter(
+          quickFilterText,
+          this.columns.map((col) => col.field),
+        ),
         columns: this.columns
           .map((col) => ({
             field: col.field,
@@ -734,7 +882,7 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
             }
           })
           .sort((a, b) => (a.alias < b.alias ? -1 : a.alias > b.alias ? 1 : 0)),
-        groupDisplay: this.pivot.groupDisplay ?? DEFAULT_GROUP_DISPLAY,
+        groupDisplay: getPivotGroupDisplay(this.pivot),
         expandedGroups: this.pivot.expandedGroups,
         collapsedGroups: this.pivot.collapsedGroups,
       };
@@ -760,6 +908,10 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
         ...baseModel,
         mode: 'flat',
         sort,
+        quickFilter: buildQuickFilter(
+          quickFilterText,
+          this.columns.map((col) => col.field),
+        ),
         columns: this.columns
           .map((col) => ({
             field: col.field,
@@ -800,6 +952,41 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
   private clearFilters(attrs: DataGridAttrs): void {
     this.filters = [];
     attrs.onFiltersChanged?.([]);
+    if (this.quickFilter !== '' || this.quickFilterInput !== '') {
+      this.setQuickFilter('', attrs);
+    }
+  }
+
+  private renderQuickFilterBox(attrs: DataGridAttrs): m.Children {
+    return m(TextInput, {
+      className: 'pf-data-grid__quick-filter',
+      leftIcon: Icons.Search,
+      placeholder: 'Filter rows\u2026',
+      title:
+        'Shows rows where any visible column contains this text. ' +
+        'Matches raw values.',
+      value: this.quickFilterInput,
+      onInput: (text: string) => this.onQuickFilterInput(text, attrs),
+    });
+  }
+
+  // Updates the box immediately, but only applies the filter once the user has
+  // stopped typing for QUICK_FILTER_DEBOUNCE_MS.
+  private onQuickFilterInput(text: string, attrs: DataGridAttrs): void {
+    this.quickFilterInput = text;
+    clearTimeout(this.quickFilterDebounceTimer);
+    this.quickFilterDebounceTimer = setTimeout(() => {
+      this.setQuickFilter(text, attrs);
+      m.redraw();
+    }, QUICK_FILTER_DEBOUNCE_MS);
+  }
+
+  private setQuickFilter(text: string, attrs: DataGridAttrs): void {
+    clearTimeout(this.quickFilterDebounceTimer);
+    this.quickFilterDebounceTimer = undefined;
+    this.quickFilter = text;
+    this.quickFilterInput = text;
+    attrs.onQuickFilterChanged?.(text);
   }
 
   private removeFilter(index: number, attrs: DataGridAttrs): void {
@@ -841,7 +1028,7 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
     let insertIndex = toIndex;
     if (fromIndex < toIndex) insertIndex--;
     if (position === 'after') insertIndex++;
-    newColumns.splice(insertIndex, 0, removed);
+    newColumns.splice(insertIndex, 0, removed!);
 
     this.columns = newColumns;
     attrs.onColumnsChanged?.(newColumns);
@@ -944,6 +1131,13 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
     attrs: DataGridAttrs,
   ): void {
     if (!this.pivot) return;
+
+    // Drill-down shows raw rows, so retain the flat columns and add any fields
+    // introduced by the pivot. Multiple aggregates over the same field map to
+    // one raw column.
+    const newColumns = getPivotDrillDownColumns(this.pivot, this.columns);
+    this.columns = newColumns;
+    attrs.onColumnsChanged?.(newColumns);
 
     const newPivot: Pivot = {...this.pivot, drillDown};
     this.pivot = newPivot;
@@ -1173,7 +1367,7 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
     let insertIndex = toIndex;
     if (fromIndex < toIndex) insertIndex--;
     if (position === 'after') insertIndex++;
-    groupBy.splice(insertIndex, 0, removed);
+    groupBy.splice(insertIndex, 0, removed!);
 
     const newPivot: Pivot = {...this.pivot, groupBy};
     this.pivot = newPivot;
@@ -1193,7 +1387,7 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
     let insertIndex = toIndex;
     if (fromIndex < toIndex) insertIndex--;
     if (position === 'after') insertIndex++;
-    aggregates.splice(insertIndex, 0, removed);
+    aggregates.splice(insertIndex, 0, removed!);
 
     const newPivot: Pivot = {...this.pivot, aggregates};
     this.pivot = newPivot;
@@ -1271,12 +1465,14 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
 
   /**
    * Renders the pivot toolbar items (expand/collapse buttons and flat/tree toggle).
-   * Only shown when in pivot mode and not drilling down.
+   * Only shown for multi-level pivots that are not drilling down.
    */
   private renderPivotToolbarItems(attrs: DataGridAttrs): m.Children {
-    if (!this.pivot || this.pivot.drillDown) return null;
+    if (!this.pivot || this.pivot.drillDown || this.pivot.groupBy.length <= 1) {
+      return null;
+    }
 
-    const mode = this.pivot.groupDisplay ?? DEFAULT_GROUP_DISPLAY;
+    const mode = getPivotGroupDisplay(this.pivot);
     const isFlat = mode === 'flat';
 
     return [
@@ -1416,14 +1612,13 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
     const {
       attrs,
       schema,
-      rootSchema,
       datasource,
       aggregateSummaries,
       columnInfoCache,
       structuredQueryCompatMode,
-      enablePivotControls,
-      columnsAreMutable,
-      filtersAreMutable,
+      showColumnControls,
+      showPivotControls,
+      showFilterControls,
     } = ctx;
 
     // Find the current sort direction (if any column is sorted)
@@ -1438,17 +1633,18 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
       const colInfo = columnInfoCache.get(field);
 
       // Build column title with chevron separators
-      const titleParts = colInfo?.titleParts ?? field.split('.');
+      const titleParts = colInfo?.titleParts ?? splitPath(field);
       const titleContent = buildColumnTitle(titleParts);
 
       // Build menu items
       const columnType = colInfo?.columnType;
       const menuItems: m.Children[] = [
-        renderSortMenuItems(sort, (direction) =>
-          this.updateSort(field, direction, attrs),
-        ),
-        m(MenuDivider),
-        filtersAreMutable &&
+        showColumnControls &&
+          renderSortMenuItems(sort, (direction) =>
+            this.updateSort(field, direction, attrs),
+          ),
+        showColumnControls && m(MenuDivider),
+        showFilterControls &&
           m(FilterMenu, {
             datasource,
             field,
@@ -1457,42 +1653,40 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
             valueFormatter: (v) => colInfo?.cellFormatter?.(v, {}) ?? String(v),
             onFilterAdd: (filter) => this.addFilter({field, ...filter}, attrs),
           }),
-        filtersAreMutable && m(MenuDivider),
+        showFilterControls && m(MenuDivider),
         this.gridApi &&
           m(MenuItem, {
             label: 'Fit to content',
             icon: 'fit_width',
             onclick: () => this.gridApi!.autoFitColumn(colId),
           }),
-        columnsAreMutable && m(MenuDivider),
-        columnsAreMutable &&
+        showColumnControls && m(MenuDivider),
+        showColumnControls &&
           m(ColumnMenu, {
             canAdd: attrs.canAddColumns ?? true,
             canRemove: this.columns.length > 1,
             onRemove:
-              attrs.canRemoveColumns ?? true
+              (attrs.canRemoveColumns ?? true)
                 ? () => this.removeColumn(colId, attrs)
                 : undefined,
             schema,
-            rootSchema,
             visibleColumns: this.columns.map((c) => c.field),
             onAddColumn: (newField) =>
               this.addColumn(newField, attrs, colIndex),
-            dataSource: datasource,
+            datasource,
           }),
         attrs.addColumnMenuItems?.(field),
         m(MenuDivider),
-        enablePivotControls &&
-          columnsAreMutable &&
+        showPivotControls &&
           m(MenuItem, {
             label: 'Group by this column',
             icon: 'pivot_table_chart',
             onclick: () => this.groupByColumn(field, attrs),
           }),
-        columnsAreMutable && m(MenuDivider),
+        showColumnControls && m(MenuDivider),
         // Summary menu - show available functions based on column type
         // Filter out ANY since it only makes sense in pivot mode (arbitrary value from group)
-        columnsAreMutable &&
+        showColumnControls &&
           (() => {
             const funcs = getAggregateFunctionsForColumnType(columnType).filter(
               (f) => f !== 'ANY',
@@ -1551,13 +1745,15 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
           {
             sort,
             hintSortDirection: currentSortDirection,
-            onSort: (direction) => this.updateSort(colId, direction, attrs),
+            onSort: showColumnControls
+              ? (direction) => this.updateSort(colId, direction, attrs)
+              : undefined,
             menuItems,
             subContent,
           },
           titleContent,
         ),
-        reorderable: columnsAreMutable
+        reorderable: showColumnControls
           ? {reorderGroup: '__datagrid_columns__'}
           : undefined,
       };
@@ -1570,7 +1766,14 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
    * Builds grid rows for flat (non-pivot) mode.
    */
   private buildFlatRows(ctx: FlatGridBuildContext): m.Children[][] {
-    const {attrs, rowsResult, columnInfoCache, tree, filtersAreMutable} = ctx;
+    const {
+      attrs,
+      rowsResult,
+      columnInfoCache,
+      tree,
+      showFilterControls,
+      quickFilterText,
+    } = ctx;
 
     if (rowsResult.rows === undefined) return [];
 
@@ -1597,6 +1800,11 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
           const {field} = col;
           const alias = getColumnAlias(col);
           const value = row[alias];
+
+          if (value === undefined) {
+            return renderMissingCell();
+          }
+
           const colInfo = columnInfoCache.get(field);
           const cellRenderer =
             colInfo?.cellRenderer ?? ((v: SqlValue) => renderCell(v, field));
@@ -1631,14 +1839,19 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
           return m(
             GridCell,
             {
-              align: isRich ? rendered.align ?? 'left' : getAligment(value),
+              className: classNames(
+                valueMatchesQuickFilter(value, quickFilterText) &&
+                  QUICK_FILTER_MATCH_CLASS,
+              ),
+              actionButtons: colInfo?.actions?.(value, row),
+              align: isRich ? (rendered.align ?? 'left') : getAligment(value),
               nullish: isRich
-                ? rendered.nullish ?? value === null
+                ? (rendered.nullish ?? value === null)
                 : value === null,
               chevron,
               onChevronClick,
               indent,
-              menuItems: filtersAreMutable
+              menuItems: showFilterControls
                 ? [
                     m(CellFilterMenu, {
                       value,
@@ -1730,13 +1943,12 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
     const {
       attrs,
       schema,
-      rootSchema,
       datasource,
       aggregateSummaries,
       pivot,
       structuredQueryCompatMode,
-      enablePivotControls,
-      filtersAreMutable,
+      showPivotControls,
+      showFilterControls,
     } = ctx;
 
     const columns: GridColumn[] = [];
@@ -1752,25 +1964,26 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
 
     // Build groupBy columns
     for (let i = 0; i < pivot.groupBy.length; i++) {
-      const groupByCol = pivot.groupBy[i];
+      const groupByCol = pivot.groupBy[i]!;
       const field = groupByCol.field;
       const sort = groupByCol.sort;
       const colId = groupByCol.id;
       const isLastGroupBy = i === pivot.groupBy.length - 1;
 
       // Get column info from schema
-      const colInfo = getColumnInfo(schema, rootSchema, field);
-      const titleParts = colInfo?.titleParts ?? field.split('.');
+      const colInfo = getColumnInfo(schema, field);
+      const titleParts = colInfo?.titleParts ?? splitPath(field);
       const titleContent = buildColumnTitle(titleParts);
 
       // Build menu items for groupBy column
       const columnType = colInfo?.columnType;
       const menuItems: m.Children[] = [
-        renderSortMenuItems(sort, (direction) =>
-          this.updatePivotGroupBySort(i, direction, attrs),
-        ),
-        filtersAreMutable && m(MenuDivider),
-        filtersAreMutable &&
+        showPivotControls &&
+          renderSortMenuItems(sort, (direction) =>
+            this.updatePivotGroupBySort(i, direction, attrs),
+          ),
+        showFilterControls && m(MenuDivider),
+        showFilterControls &&
           m(FilterMenu, {
             datasource,
             field,
@@ -1780,14 +1993,13 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
             onFilterAdd: (filter) => this.addFilter({field, ...filter}, attrs),
           }),
         m(MenuDivider),
-        enablePivotControls &&
+        showPivotControls &&
           m(ColumnMenu, {
             schema,
-            rootSchema,
             visibleColumns: currentGroupByFields,
             onAddColumn: (newField) =>
               this.addGroupByColumn(newField, attrs, i),
-            dataSource: datasource,
+            datasource,
             canRemove: true,
             onRemove: () => this.removeGroupByColumn(i, attrs),
             removeLabel: 'Remove group by',
@@ -1804,8 +2016,9 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
           {
             hintSortDirection: currentSortDirection,
             sort,
-            onSort: (direction) =>
-              this.updatePivotGroupBySort(i, direction, attrs),
+            onSort: showPivotControls
+              ? (direction) => this.updatePivotGroupBySort(i, direction, attrs)
+              : undefined,
             menuItems,
             className: classNames(
               'pf-data-grid__groupby-column',
@@ -1818,7 +2031,7 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
       });
     }
 
-    if (enablePivotControls) {
+    if (showPivotControls) {
       columns.push({
         key: '__drilldown__',
         header: m(GridHeaderCell, {
@@ -1831,7 +2044,7 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
     // Build aggregate columns
     const aggregates = pivot.aggregates ?? [];
     for (let i = 0; i < aggregates.length; i++) {
-      const agg = aggregates[i];
+      const agg = aggregates[i]!;
       const sort = agg.sort;
       const alias = getAggregateAlias(agg);
 
@@ -1841,7 +2054,7 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
       if (agg.function === 'COUNT') {
         title = 'Count';
       } else {
-        colInfo = getColumnInfo(schema, rootSchema, agg.field);
+        colInfo = getColumnInfo(schema, agg.field);
         const fieldTitle = colInfo?.titleParts ?? [agg.field];
         title = buildColumnTitle(fieldTitle);
       }
@@ -1878,16 +2091,17 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
 
       // Build menu items for aggregate column
       const menuItems: m.Children[] = [
-        renderSortMenuItems(sort, (direction) =>
-          this.updatePivotAggregateSort(i, direction, attrs),
-        ),
-        m(MenuDivider),
-        enablePivotControls && [
+        showPivotControls &&
+          renderSortMenuItems(sort, (direction) =>
+            this.updatePivotAggregateSort(i, direction, attrs),
+          ),
+        showPivotControls && m(MenuDivider),
+        showPivotControls && [
           changeFunctionSubmenu,
           groupByThisMenuItem,
           m(AggregateMenu, {
             schema,
-            rootSchema,
+            datasource,
             existingAggregates: pivot.aggregates,
             onAddAggregate: (func, aggField) =>
               this.addAggregateColumn(func, aggField, attrs, i),
@@ -1933,8 +2147,10 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
           {
             sort,
             hintSortDirection: currentSortDirection,
-            onSort: (direction) =>
-              this.updatePivotAggregateSort(i, direction, attrs),
+            onSort: showPivotControls
+              ? (direction) =>
+                  this.updatePivotAggregateSort(i, direction, attrs)
+              : undefined,
             menuItems,
             subContent,
           },
@@ -1956,11 +2172,10 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
     const {
       attrs,
       schema,
-      rootSchema,
       rowsResult,
       pivot,
-      enablePivotControls,
-      filtersAreMutable,
+      showPivotControls,
+      showFilterControls,
     } = ctx;
 
     if (rowsResult.rows === undefined) return [];
@@ -1977,7 +2192,8 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
     const aggregates = pivot.aggregates ?? [];
     const numGroupBy = pivot.groupBy.length;
     // In flat mode, don't use multi-level UI (no chevrons, no indent)
-    const isMultiLevel = numGroupBy > 1 && pivot.groupDisplay === 'tree';
+    const isMultiLevel =
+      numGroupBy > 1 && getPivotGroupDisplay(pivot) === 'tree';
 
     return rowIndices
       .map((index) => {
@@ -1995,9 +2211,9 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
 
         // Render groupBy columns
         for (let i = 0; i < numGroupBy; i++) {
-          const groupByCol = pivot.groupBy[i];
+          const groupByCol = pivot.groupBy[i]!;
           const {id, field} = groupByCol;
-          const value = row[id];
+          const value = row[id]!;
 
           // Column is a rollup if its index is greater than the row's level
           const isRollupColumn = i > rowLevel;
@@ -2011,7 +2227,7 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
           }
 
           // Get cell renderer from schema
-          const colInfo = getColumnInfo(schema, rootSchema, field);
+          const colInfo = getColumnInfo(schema, field);
           const cellRenderer =
             colInfo?.cellRenderer ?? ((v: SqlValue) => renderCell(v, field));
           const rendered = cellRenderer(value, row);
@@ -2052,9 +2268,9 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
             m(
               GridCell,
               {
-                align: isRich ? rendered.align ?? 'left' : getAligment(value),
+                align: isRich ? (rendered.align ?? 'left') : getAligment(value),
                 nullish: isRich
-                  ? rendered.nullish ?? value === null
+                  ? (rendered.nullish ?? value === null)
                   : value === null,
                 className: classNames(
                   'pf-data-grid__groupby-column',
@@ -2064,7 +2280,7 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
                 onChevronClick,
                 indent,
                 menuItems: [
-                  enablePivotControls && [
+                  showPivotControls && [
                     m(MenuItem, {
                       label: 'Drill down',
                       icon: 'zoom_in',
@@ -2073,19 +2289,19 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
                         const drillDownRow: {field: string; value: SqlValue}[] =
                           [];
                         for (let j = 0; j <= rowLevel; j++) {
-                          const col = pivot.groupBy[j];
+                          const col = pivot.groupBy[j]!;
                           drillDownRow.push({
                             field: col.field,
-                            value: row[col.id],
+                            value: row[col.id]!,
                           });
                         }
                         this.drillDown(drillDownRow, attrs);
                       },
                     }),
-                    filtersAreMutable && m(MenuDivider),
+                    showFilterControls && m(MenuDivider),
                   ],
-                  filtersAreMutable &&
-                    m(CellFilterMenu, {
+                  showFilterControls &&
+                    m(CellFilterMenu!, {
                       value,
                       onFilterAdd: (filter) =>
                         this.addFilter({field, ...filter}, attrs),
@@ -2097,8 +2313,8 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
           );
         }
 
-        // Only add drill-down cell if pivot controls are enabled
-        if (enablePivotControls) {
+        // Only add drill-down cell if the pivot is mutable
+        if (showPivotControls) {
           const drillDownCell = m(
             '.pf-datagrid__dd-cell',
             {className: 'pf-datagrid__dd'},
@@ -2113,8 +2329,8 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
                 // Build a row with only the groupBy columns up to rowLevel
                 const drillDownRow: {field: string; value: SqlValue}[] = [];
                 for (let j = 0; j <= rowLevel; j++) {
-                  const col = pivot.groupBy[j];
-                  drillDownRow.push({field: col.field, value: row[col.id]});
+                  const col = pivot.groupBy[j]!;
+                  drillDownRow.push({field: col.field, value: row[col.id]!});
                 }
                 this.drillDown(drillDownRow, attrs);
               },
@@ -2127,12 +2343,12 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
         // Render aggregate columns
         for (const agg of aggregates) {
           const alias = getAggregateAlias(agg);
-          const value = row[alias];
+          const value = row[alias]!;
 
           // For aggregates with a field, we can use the field's cell renderer
           let cellRenderer =
             'field' in agg
-              ? getColumnInfo(schema, rootSchema, agg.field)?.cellRenderer
+              ? getColumnInfo(schema, agg.field)?.cellRenderer
               : undefined;
           cellRenderer ??= (v: SqlValue) => renderCell(v, alias);
 
@@ -2144,9 +2360,9 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
               GridCell,
               {
                 // Default to 'right' for aggregates, but allow override
-                align: isRich ? rendered.align ?? 'left' : getAligment(value),
+                align: isRich ? (rendered.align ?? 'left') : getAligment(value),
                 nullish: isRich
-                  ? rendered.nullish ?? value === null
+                  ? (rendered.nullish ?? value === null)
                   : value === null,
               },
               isRich ? rendered.content : rendered,
@@ -2162,8 +2378,7 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
   private async formatData(
     dataSource: DataSource,
     model: DataSourceModel,
-    schema: SchemaRegistry | undefined,
-    rootSchema: string | undefined,
+    schema: ColumnSchema,
     pivot: Pivot | undefined,
     format: 'tsv' | 'json' | 'markdown' = 'tsv',
   ): Promise<string> {
@@ -2193,10 +2408,7 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
       // Add groupBy column names (keyed by ID)
       for (const groupByCol of pivot.groupBy) {
         const {id, field} = groupByCol;
-        const colInfo =
-          schema && rootSchema
-            ? getColumnInfo(schema, rootSchema, field)
-            : undefined;
+        const colInfo = getColumnInfo(schema, field);
         columnNames[id] = colInfo?.def.titleString ?? field;
       }
 
@@ -2206,10 +2418,7 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
         if (agg.function === 'COUNT') {
           columnNames[alias] = 'COUNT';
         } else if ('field' in agg) {
-          const colInfo =
-            schema && rootSchema
-              ? getColumnInfo(schema, rootSchema, agg.field)
-              : undefined;
+          const colInfo = getColumnInfo(schema, agg.field);
           const fieldTitle = colInfo?.def.titleString ?? agg.field;
           columnNames[alias] = `${agg.function}(${fieldTitle})`;
         }
@@ -2221,14 +2430,14 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
 
       // Build column names using field paths for schema lookup
       const fieldPaths = this.columns.map((c) => c.field);
-      columnNames = buildColumnNames(schema, rootSchema, fieldPaths);
+      columnNames = buildColumnNames(schema, fieldPaths);
 
       // Map aliases to field paths for column name lookup
       for (let i = 0; i < columns.length; i++) {
-        const alias = columns[i];
-        const field = fieldPaths[i];
+        const alias = columns[i]!;
+        const field = fieldPaths[i]!;
         if (alias !== field) {
-          columnNames[alias] = columnNames[field];
+          columnNames[alias] = columnNames[field]!;
         }
       }
     }
@@ -2239,13 +2448,7 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
       aliasToField[getColumnAlias(col)] = col.field;
     }
 
-    const formattedRows = formatRows(
-      rows,
-      schema,
-      rootSchema,
-      columns,
-      aliasToField,
-    );
+    const formattedRows = formatRows(rows, schema, columns, aliasToField);
 
     // Format the data based on the requested format
     switch (format) {
@@ -2258,16 +2461,12 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
     }
   }
 
-  private formatFilter(
-    filter: Filter,
-    schema: SchemaRegistry,
-    rootSchema: string,
-  ): m.Children {
+  private formatFilter(filter: Filter, schema: ColumnSchema): m.Children {
     // Resolve column info once for all properties
-    const colInfo = getColumnInfo(schema, rootSchema, filter.field);
+    const colInfo = getColumnInfo(schema, filter.field);
 
     // Build column title with chevron separators
-    const titleParts = colInfo?.titleParts ?? filter.field.split('.');
+    const titleParts = colInfo?.titleParts ?? splitPath(filter.field);
     const columnDisplay = buildColumnTitle(titleParts);
 
     if ('value' in filter) {
@@ -2300,17 +2499,15 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
   }
 }
 
-export function renderCell(value: SqlValue, columnName: string) {
-  if (value === undefined) {
-    return '';
-  } else if (value instanceof Uint8Array) {
+export function renderCell(value: SqlValue, columnName?: string): m.Children {
+  if (value instanceof Uint8Array) {
     return m(
       Anchor,
       {
         icon: Icons.Download,
         onclick: () =>
           download({
-            fileName: `${columnName}.blob`,
+            fileName: `${columnName ?? 'untitled'}.bin`,
             content: value,
           }),
       },
@@ -2319,6 +2516,24 @@ export function renderCell(value: SqlValue, columnName: string) {
   } else {
     return String(value);
   }
+}
+
+// Renders a cell for missing data (undefined value) with a placeholder message
+// and a distinct style. This is almost certainly a developer error
+// (misconfigured schema or initial column list), so we want to make it obvious
+// in the UI. We could throw, but throwing in the render loop takes the whole UI
+// down. We should attempt to handle errors in render loops more gracefully in
+// the future but for now this is better than the alternative which is a blank
+// cell.
+function renderMissingCell(): m.Children {
+  return m(
+    GridCell,
+    {
+      className: 'pf-datagrid-cell--missing',
+      align: 'center',
+    },
+    'no data',
+  );
 }
 
 function getAligment(value: SqlValue): 'left' | 'right' | 'center' {
@@ -2384,4 +2599,15 @@ function getAggregateAlias(agg: AggregateColumn): string {
  */
 function getColumnAlias(col: Column): string {
   return col.id;
+}
+
+/**
+ * Builds the data source quick filter for the given text and fields, or
+ * undefined if there's no filter text.
+ */
+function buildQuickFilter(
+  text: string,
+  fields: readonly string[],
+): QuickFilter | undefined {
+  return text === '' ? undefined : {text, fields};
 }

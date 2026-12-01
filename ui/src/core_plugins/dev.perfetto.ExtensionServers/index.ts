@@ -12,10 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import './styles.scss';
 import m from 'mithril';
-import {AppImpl} from '../../core/app_impl';
-import {PerfettoPlugin} from '../../public/plugin';
-import {RouteArgs} from '../../public/route_schema';
+import type {AppImpl} from '../../core/app_impl';
+import type {PerfettoPlugin} from '../../public/plugin';
+import type {RouteArgs} from '../../public/route_schema';
 import {
   initializeServers,
   initializeServerFromManifest,
@@ -23,13 +24,13 @@ import {
   showErrorsOnCompletion,
 } from './extension_server';
 import {
-  ExtensionServer,
-  Manifest,
-  UserInput,
+  type ExtensionServer,
+  type Manifest,
+  type UserInput,
   extensionServerSchema,
   extensionServersSchema,
 } from './types';
-import {Setting} from '../../public/settings';
+import type {Setting} from '../../public/settings';
 import {Button} from '../../widgets/button';
 import {EmptyState} from '../../widgets/empty_state';
 import {showAddExtensionServerModal} from './add_extension_server_modal';
@@ -46,7 +47,7 @@ import {
   utf8Decode,
   utf8Encode,
 } from '../../base/string_utils';
-import {Result} from '../../base/result';
+import type {Result} from '../../base/result';
 
 export default class ExtensionServersPlugin implements PerfettoPlugin {
   static readonly id = 'dev.perfetto.ExtensionServers';
@@ -66,23 +67,10 @@ export default class ExtensionServersPlugin implements PerfettoPlugin {
     // Kick off embedder extension server manifest fetch eagerly.
     const embedder = loadEmbedderExtServer(ctx);
 
-    // These must run synchronously during onActivate (before
-    // analytics.initialize()) so the dimensions are registered in time.
+    // This must run synchronously during onActivate (before
+    // analytics.initialize()), so that analytics gets the answer in time.
     if (embedder) {
-      const isInternal = embedder.manifest.then((r) => r.ok);
-
-      // TODO(lalitm): break up isInternalUser into a bunch of smaller things
-      // based on where this is used.
-      ctx.setIsInternalUser(isInternal);
-
-      // TODO(lalitm): ideally this dimension *comes* from the extension server
-      // or embedder code rather than being baked in here.
-      ctx.analytics.addDimension(
-        isInternal.then((v) => ({
-          key: 'perfetto_is_internal_user',
-          value: v ? '1' : '0',
-        })),
-      );
+      ctx.setIsInternalUser(embedder.manifest.then((r) => r.ok));
     }
 
     maybeAddExtServerFromUrl(setting, args).then(async () => {
@@ -149,7 +137,7 @@ export function renderExtensionServersSettings(
 ): m.Children {
   const servers = setting.get();
   const shareServer = (index: number) => {
-    const server = servers[index];
+    const server = servers[index]!;
     const stripped = stripSecrets(server);
     const json = JSON.stringify(stripped);
     const b64 = base64Encode(utf8Encode(json));
@@ -164,8 +152,8 @@ export function renderExtensionServersSettings(
   const toggleEnabled = (index: number) => {
     const newServers = [...servers];
     newServers[index] = {
-      ...newServers[index],
-      enabled: !newServers[index].enabled,
+      ...newServers[index]!,
+      enabled: !newServers[index]!.enabled,
     };
     setting.set(newServers);
   };
@@ -202,13 +190,13 @@ export function renderExtensionServersSettings(
             [...servers.keys()]
               .sort((a, b) => {
                 const aManaged =
-                  servers[a].origin === 'embedder_managed' ? 0 : 1;
+                  servers[a]!.origin === 'embedder_managed' ? 0 : 1;
                 const bManaged =
-                  servers[b].origin === 'embedder_managed' ? 0 : 1;
+                  servers[b]!.origin === 'embedder_managed' ? 0 : 1;
                 return aManaged - bManaged || a - b;
               })
               .map((idx) => {
-                const server = servers[idx];
+                const server = servers[idx]!;
                 return m(
                   '.pf-extension-servers-settings__item',
                   {key: idx},
@@ -354,7 +342,7 @@ async function maybeAddExtServerFromUrl(
     // Server already configured — replace its enabled modules with those from
     // the shared link and open the edit modal so the user can review.
     await editServer(setting, dupIdx, {
-      ...servers[dupIdx],
+      ...servers[dupIdx]!,
       enabledModules: prefill.enabledModules,
     });
   } else {

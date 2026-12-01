@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {Trace} from '../../public/trace';
-import {PerfettoPlugin} from '../../public/plugin';
+import type {Trace} from '../../public/trace';
+import type {PerfettoPlugin} from '../../public/plugin';
 import ProcessThreadGroupsPlugin from '../dev.perfetto.ProcessThreadGroups';
 import TraceProcessorTrackPlugin from '../dev.perfetto.TraceProcessorTrack';
 import {
@@ -24,30 +24,25 @@ import {
   STR_NULL,
 } from '../../trace_processor/query_result';
 import {TrackNode} from '../../public/workspace';
-import {assertExists, assertTrue} from '../../base/assert';
+import {ensureExists, assertTrue} from '../../base/assert';
 import {COUNTER_TRACK_KIND, SLICE_TRACK_KIND} from '../../public/track_kinds';
 import {createTraceProcessorSliceTrack} from '../dev.perfetto.TraceProcessorTrack/trace_processor_slice_track';
+import {createTraceProcessorStateTrack} from '../dev.perfetto.TraceProcessorTrack/trace_processor_state_track';
 import {TraceProcessorCounterTrack} from '../dev.perfetto.TraceProcessorTrack/trace_processor_counter_track';
-import {getTrackName} from '../../public/utils';
+import {getMachineCount, getTrackName} from '../../public/utils';
 import {ThreadSliceDetailsPanel} from '../../components/details/thread_slice_details_tab';
-import {AreaSelection, areaSelectionsEqual} from '../../public/selection';
-import {
-  metricsFromTableOrSubquery,
-  QueryFlamegraph,
-  QueryFlamegraphWithMetrics,
-} from '../../components/query_flamegraph';
-import {Flamegraph, FLAMEGRAPH_STATE_SCHEMA} from '../../widgets/flamegraph';
+import {TREE_EXPLORER_STATE_SCHEMA} from '../../widgets/tree_explorer';
 import {CallstackDetailsSection} from '../dev.perfetto.TraceProcessorTrack/callstack_details_section';
-import {Store} from '../../base/store';
 import {z} from 'zod';
 import {createPerfettoTable} from '../../trace_processor/sql_utils';
 import ThreadPlugin from '../dev.perfetto.Thread';
 import ProcessSummaryPlugin from '../dev.perfetto.ProcessSummary';
 import {
-  Config as SliceTrackSummaryConfig,
+  type Config as SliceTrackSummaryConfig,
   SLICE_TRACK_SUMMARY_KIND,
   GroupSummaryTrack,
 } from '../dev.perfetto.ProcessSummary/group_summary_track';
+import {TrackEventCallstackFlamegraphTab} from './track_event_callstack_flamegraph';
 
 function createTrackEventDetailsPanel(trace: Trace) {
   return () =>
@@ -56,11 +51,9 @@ function createTrackEventDetailsPanel(trace: Trace) {
     });
 }
 
-const TRACK_EVENT_PLUGIN_STATE_SCHEMA = z.object({
-  areaSelectionFlamegraphState: FLAMEGRAPH_STATE_SCHEMA.optional(),
+export const TRACK_EVENT_PLUGIN_STATE_SCHEMA = z.object({
+  areaSelectionFlamegraphState: TREE_EXPLORER_STATE_SCHEMA.optional(),
 });
-
-type TrackEventPluginState = z.infer<typeof TRACK_EVENT_PLUGIN_STATE_SCHEMA>;
 
 export default class TrackEventPlugin implements PerfettoPlugin {
   static readonly id = 'dev.perfetto.TrackEvent';
@@ -72,17 +65,14 @@ export default class TrackEventPlugin implements PerfettoPlugin {
   ];
 
   private parentTrackNodes = new Map<string, TrackNode>();
-  private store?: Store<TrackEventPluginState>;
-
-  private migrateTrackEventPluginState(init: unknown): TrackEventPluginState {
-    const result = TRACK_EVENT_PLUGIN_STATE_SCHEMA.safeParse(init);
-    return result.data ?? {};
-  }
 
   async onTraceLoad(ctx: Trace): Promise<void> {
-    this.store = ctx.mountStore(TrackEventPlugin.id, (init) =>
-      this.migrateTrackEventPluginState(init),
-    );
+    const numMachines = await getMachineCount(ctx.engine);
+    const storage = ctx.registerStorage({
+      id: TrackEventPlugin.id,
+      schema: TRACK_EVENT_PLUGIN_STATE_SCHEMA,
+      defaultValue: {},
+    });
 
     await ctx.engine.query(`include perfetto module viz.summary.track_event;`);
 
@@ -93,11 +83,21 @@ export default class TrackEventPlugin implements PerfettoPlugin {
       name: '__track_event_tracks',
       engine: ctx.engine,
       as: `
+        with machine_cpu_counts as (
+          select machine_id, count(*) as cpuCount
+          from cpu
+          group by machine_id
+        )
         select
+          g.machine_id as machineId,
+          machine.name as machineName,
+          machine.label_index as machineLabelIndex,
+          ifnull(machine_cpu_counts.cpuCount, 0) as cpuCount,
           ifnull(g.upid, t.upid) as upid,
           g.utid,
           g.parent_id as parentId,
           g.is_counter AS isCounter,
+          g.is_state AS isState,
           g.name,
           g.description,
           g.unit,
@@ -118,6 +118,8 @@ export default class TrackEventPlugin implements PerfettoPlugin {
         left join process p using (upid)
         left join thread t using (utid)
         left join process tp on tp.upid = t.upid
+        left join machine on machine.id = g.machine_id
+        left join machine_cpu_counts using (machine_id)
       `,
     });
 
@@ -129,7 +131,7 @@ export default class TrackEventPlugin implements PerfettoPlugin {
         select id, t.minTrackId, layout_depth as depth
         from __track_event_tracks t
         join experimental_slice_layout(t.trackIds) s
-        where isCounter = 0 and trackCount > 1
+        where isCounter = 0 and isState = 0 and trackCount > 1
         order by s.id
       `,
     });
@@ -140,6 +142,7 @@ export default class TrackEventPlugin implements PerfettoPlugin {
       utid: NUM_NULL,
       parentId: NUM_NULL,
       isCounter: NUM,
+      isState: NUM,
       name: STR_NULL,
       description: STR_NULL,
       unit: STR_NULL,
@@ -154,17 +157,16 @@ export default class TrackEventPlugin implements PerfettoPlugin {
       tid: LONG_NULL,
       pid: LONG_NULL,
       processName: STR_NULL,
+      machineId: NUM,
+      machineName: STR_NULL,
+      machineLabelIndex: NUM_NULL,
+      cpuCount: NUM,
     });
     const processGroupsPlugin = ctx.plugins.getPlugin(
       ProcessThreadGroupsPlugin,
     );
     const trackIdToTrackNode = new Map<number, TrackNode>();
 
-    // Get CPU count and threads for summary tracks
-    const cpuCountResult = await ctx.engine.query(`
-      SELECT COUNT(*) as cpu_count FROM cpu WHERE machine_id = 0
-    `);
-    const cpuCount = cpuCountResult.firstRow({cpu_count: NUM}).cpu_count;
     const threads = ctx.plugins.getPlugin(ThreadPlugin).getThreadMap();
 
     for (; it.valid(); it.next()) {
@@ -173,6 +175,7 @@ export default class TrackEventPlugin implements PerfettoPlugin {
         utid,
         parentId,
         isCounter,
+        isState,
         name,
         description,
         unit,
@@ -187,6 +190,9 @@ export default class TrackEventPlugin implements PerfettoPlugin {
         tid,
         pid,
         processName,
+        machineName,
+        machineLabelIndex,
+        cpuCount,
       } = it;
 
       // Don't add track_event tracks which don't have any data and don't have
@@ -207,6 +213,9 @@ export default class TrackEventPlugin implements PerfettoPlugin {
         processName,
         tid,
         pid,
+        machineName,
+        machineLabelIndex,
+        numMachines,
       });
       const uri = `/track_event_${trackIds[0]}`;
       if (hasData && isCounter) {
@@ -215,13 +224,13 @@ export default class TrackEventPlugin implements PerfettoPlugin {
           continue;
         }
         assertTrue(trackIds.length === 1);
-        const trackId = trackIds[0];
+        const trackId = trackIds[0]!;
         ctx.tracks.registerTrack({
           uri,
           description: description ?? undefined,
           tags: {
             kinds: [kind],
-            trackIds: [trackIds[0]],
+            trackIds: [trackIds[0]!],
             upid: upid ?? undefined,
             utid: utid ?? undefined,
             trackEvent: true,
@@ -237,6 +246,25 @@ export default class TrackEventPlugin implements PerfettoPlugin {
                 ? undefined
                 : `trackEvent-${parentId}-${yAxisShareKey}`,
             trackId,
+            trackName,
+          }),
+        });
+      } else if (hasData && isState === 1) {
+        ctx.tracks.registerTrack({
+          uri,
+          description: description ?? undefined,
+          tags: {
+            kinds: [kind],
+            trackIds: trackIds,
+            upid: upid ?? undefined,
+            utid: utid ?? undefined,
+            trackEvent: true,
+            hasCallstacks: hasCallstacks === 1,
+          },
+          renderer: await createTraceProcessorStateTrack({
+            trace: ctx,
+            uri,
+            trackId: trackIds[0]!,
             trackName,
           }),
         });
@@ -300,150 +328,30 @@ export default class TrackEventPlugin implements PerfettoPlugin {
         utid ?? undefined,
         hasChildren,
       );
+      const isGlobalRoot = parentId === null && upid === null && utid === null;
       const node = new TrackNode({
         name: trackName,
-        sortOrder: orderId,
+        sortOrder: isGlobalRoot ? 0 : orderId,
         isSummary: hasData === 0,
         uri,
       });
       parent.addChildInOrder(node);
-      trackIdToTrackNode.set(trackIds[0], node);
+      trackIdToTrackNode.set(trackIds[0]!, node);
     }
 
-    // Register area selection tab for callstack flamegraph
     ctx.selection.registerAreaSelectionTab(
-      this.createTrackEventCallstackFlamegraphTab(ctx),
+      new TrackEventCallstackFlamegraphTab(
+        ctx,
+        () => storage.get().areaSelectionFlamegraphState,
+        (state) => {
+          const current = storage.get();
+          storage.set({
+            ...current,
+            areaSelectionFlamegraphState: state,
+          });
+        },
+      ),
     );
-  }
-
-  private createTrackEventCallstackFlamegraphTab(trace: Trace) {
-    let previousSelection: AreaSelection | undefined;
-    let flamegraphWithMetrics: QueryFlamegraphWithMetrics | undefined;
-    return {
-      id: 'track_event_callstack_flamegraph',
-      name: 'Track Event Callstacks',
-      render: (selection: AreaSelection) => {
-        const changed =
-          previousSelection === undefined ||
-          !areaSelectionsEqual(previousSelection, selection);
-        if (changed) {
-          flamegraphWithMetrics = this.computeTrackEventCallstackFlamegraph(
-            trace,
-            selection,
-          );
-          previousSelection = selection;
-        }
-        if (flamegraphWithMetrics === undefined) {
-          return undefined;
-        }
-        const {flamegraph, metrics} = flamegraphWithMetrics;
-        const store = assertExists(this.store);
-        return {
-          isLoading: false,
-          content: flamegraph.render({
-            metrics,
-            state: store.state.areaSelectionFlamegraphState,
-            onStateChange: (state) => {
-              store.edit((draft) => {
-                draft.areaSelectionFlamegraphState = state;
-              });
-            },
-          }),
-        };
-      },
-    };
-  }
-
-  private computeTrackEventCallstackFlamegraph(
-    trace: Trace,
-    selection: AreaSelection,
-  ): QueryFlamegraphWithMetrics | undefined {
-    const trackIds = [];
-    for (const trackInfo of selection.tracks) {
-      const tids = trackInfo?.tags?.trackIds;
-      if (tids && trackInfo.tags.hasCallstacks === true) {
-        trackIds.push(...tids);
-      }
-    }
-    if (trackIds.length === 0) {
-      return undefined;
-    }
-    const metrics = metricsFromTableOrSubquery({
-      tableOrSubquery: `
-      (
-        with relevant_slices as (
-          select id
-          from _interval_intersect_single!(
-            ${selection.start},
-            ${selection.end},
-            (
-              select
-                id,
-                ts,
-                max(dur, 0) as dur
-              from slice
-              where track_id in (${trackIds.join()})
-            )
-          )
-        )
-        select
-          id,
-          parent_id as parentId,
-          name,
-          mapping_name,
-          source_file || ':' || line_number as source_location,
-          self_count
-        from _callstacks_for_callsites!((
-          select callsite_id
-          from relevant_slices
-          join slice using (id)
-          join __intrinsic_track_event_callstacks using (slice_id)
-          where ts >= ${selection.start}
-            and ts <= ${selection.end}
-            and callsite_id is not null
-          union all
-          select end_callsite_id as callsite_id
-          from relevant_slices
-          join slice using (id)
-          join __intrinsic_track_event_callstacks using (slice_id)
-          where ts + dur >= ${selection.start}
-            and ts + dur <= ${selection.end}
-            and dur > 0
-            and end_callsite_id is not null
-        ))
-      )
-    `,
-      tableMetrics: [
-        {
-          name: 'Samples',
-          unit: '',
-          columnName: 'self_count',
-        },
-      ],
-      dependencySql: `
-     include perfetto module callstacks.stack_profile;
-     include perfetto module intervals.intersect;
-    `,
-      unaggregatableProperties: [
-        {name: 'mapping_name', displayName: 'Mapping'},
-      ],
-      aggregatableProperties: [
-        {
-          name: 'source_location',
-          displayName: 'Source Location',
-          mergeAggregation: 'ONE_OR_SUMMARY',
-        },
-      ],
-      nameColumnLabel: 'Symbol',
-    });
-    const store = assertExists(this.store);
-    store.edit((draft) => {
-      draft.areaSelectionFlamegraphState = Flamegraph.updateState(
-        draft.areaSelectionFlamegraphState,
-        metrics,
-      );
-    });
-    return {flamegraph: new QueryFlamegraph(trace), metrics};
   }
 
   private findParentTrackNode(
@@ -456,13 +364,13 @@ export default class TrackEventPlugin implements PerfettoPlugin {
     hasChildren: number,
   ): TrackNode {
     if (parentId !== undefined) {
-      return assertExists(trackIdToTrackNode.get(parentId));
+      return ensureExists(trackIdToTrackNode.get(parentId));
     }
     if (utid !== undefined) {
-      return assertExists(processGroupsPlugin.getGroupForThread(utid));
+      return ensureExists(processGroupsPlugin.getGroupForThread(utid));
     }
     if (upid !== undefined) {
-      return assertExists(processGroupsPlugin.getGroupForProcess(upid));
+      return ensureExists(processGroupsPlugin.getGroupForProcess(upid));
     }
     if (hasChildren) {
       return ctx.defaultWorkspace.tracks;

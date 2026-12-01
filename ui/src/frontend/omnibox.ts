@@ -15,21 +15,22 @@
 import m from 'mithril';
 import {classNames} from '../base/classnames';
 import {findRef} from '../base/dom_utils';
-import {FuzzyFinder, FuzzySegment} from '../base/fuzzy';
-import {assertExists, assertUnreachable} from '../base/assert';
+import {fuzzySearch, type FuzzySegment} from '../base/fuzzy';
+import {ensureExists, assertUnreachable} from '../base/assert';
 import {isString} from '../base/object_utils';
 import {exists} from '../base/utils';
 import {AppImpl} from '../core/app_impl';
 import {OmniboxMode} from '../core/omnibox_manager';
 import {raf} from '../core/raf_scheduler';
-import {TraceImpl} from '../core/trace_impl';
+import type {TraceImpl} from '../core/trace_impl';
 import {Button} from '../widgets/button';
 import {Chip} from '../widgets/chip';
-import {HTMLAttrs, Intent} from '../widgets/common';
+import {type HTMLAttrs, Intent} from '../widgets/common';
 import {EmptyState} from '../widgets/empty_state';
 import {HotkeyGlyphs, KeycapGlyph} from '../widgets/hotkey_glyphs';
 import {Popup} from '../widgets/popup';
 import {Spinner} from '../widgets/spinner';
+import type {Command} from '../public/commands';
 
 const OMNIBOX_INPUT_REF = 'omnibox';
 const RECENT_COMMANDS_LIMIT = 6;
@@ -37,6 +38,11 @@ const RECENT_COMMANDS_LIMIT = 6;
 // Omnibox attrs - simplified to just what's needed from outside
 export interface OmniboxAttrs {
   readonly trace?: TraceImpl;
+}
+
+interface CommandWithMatchInfo extends Command {
+  readonly segments: readonly FuzzySegment[];
+  readonly sourceSegments?: readonly FuzzySegment[];
 }
 
 // Omnibox: Smart component that contains all omnibox business logic
@@ -74,16 +80,16 @@ export class Omnibox implements m.ClassComponent<OmniboxAttrs> {
 
   private renderPromptOmnibox(): m.Children {
     const omnibox = AppImpl.instance.omnibox;
-    const prompt = assertExists(omnibox.pendingPrompt);
+    const prompt = ensureExists(omnibox.pendingPrompt);
 
     let options: OmniboxOption[] | undefined = undefined;
 
     if (prompt.options) {
-      const fuzzy = new FuzzyFinder(
+      const result = fuzzySearch(
         prompt.options,
         ({displayName}) => displayName,
+        omnibox.text,
       );
-      const result = fuzzy.find(omnibox.text);
       options = result.map((result) => {
         return {
           key: result.item.key,
@@ -116,10 +122,26 @@ export class Omnibox implements m.ClassComponent<OmniboxAttrs> {
     });
   }
 
+  private fuzzyFilterCommands(searchTerm: string): CommandWithMatchInfo[] {
+    const app = AppImpl.instance;
+    const allCommands = app.commands.getCommands();
+    return fuzzySearch(
+      allCommands,
+      [(c: Command) => c.name, (c: Command) => c.source ?? ''],
+      searchTerm,
+    ).map((result) => {
+      return {
+        segments: result.segments[0],
+        sourceSegments: result.item.source ? result.segments[1] : undefined,
+        ...result.item,
+      };
+    });
+  }
+
   private renderCommandOmnibox(): m.Children {
     // Fuzzy-filter commands by the filter string.
     const {commands, omnibox} = AppImpl.instance;
-    const filteredCmds = commands.fuzzyFilterCommands(omnibox.text);
+    const filteredCmds = this.fuzzyFilterCommands(omnibox.text);
 
     // Create an array of commands with attached heuristics from the recent
     // command register.
@@ -141,12 +163,12 @@ export class Omnibox implements m.ClassComponent<OmniboxAttrs> {
     });
 
     const options = sorted.map(({recentsIndex, cmd}): OmniboxOption => {
-      const {segments, id, defaultHotkey, source} = cmd;
+      const {segments, sourceSegments, id, defaultHotkey} = cmd;
       return {
         key: id,
         displayName: segments,
         tag: recentsIndex !== -1 ? 'recently used' : undefined,
-        source,
+        source: sourceSegments,
         rightContent: defaultHotkey && m(HotkeyGlyphs, {hotkey: defaultHotkey}),
       };
     });
@@ -192,7 +214,7 @@ export class Omnibox implements m.ClassComponent<OmniboxAttrs> {
 
   private renderRegisteredMode(): m.Children {
     const omnibox = AppImpl.instance.omnibox;
-    const desc = assertExists(omnibox.activeRegisteredMode);
+    const desc = ensureExists(omnibox.activeRegisteredMode);
     return m(OmniboxWidget, {
       value: omnibox.text,
       placeholder: desc.placeholder,
@@ -345,7 +367,7 @@ interface OmniboxOptionRowAttrs extends HTMLAttrs {
   // Human readable display name for the option.
   // This can either be a simple string, or a list of fuzzy segments in which
   // case highlighting will be applied to the matching segments.
-  readonly displayName: FuzzySegment[] | string;
+  readonly displayName: readonly FuzzySegment[] | string;
 
   // Highlight this option.
   readonly highlighted: boolean;
@@ -357,7 +379,8 @@ interface OmniboxOptionRowAttrs extends HTMLAttrs {
   readonly label?: string;
 
   // Source label to show as a left-side chip (e.g. extension module name).
-  readonly source?: string;
+  // Either a plain string or fuzzy segments to enable match highlighting.
+  readonly source?: readonly FuzzySegment[] | string;
 }
 
 class OmniboxOptionRow implements m.ClassComponent<OmniboxOptionRowAttrs> {
@@ -378,25 +401,25 @@ class OmniboxOptionRow implements m.ClassComponent<OmniboxOptionRowAttrs> {
         class: classNames(highlighted && 'pf-highlighted'),
         ...htmlAttrs,
       },
-      source &&
+      exists(source) &&
         m(Chip, {
           className: 'pf-omnibox__source',
-          label: source,
+          label: this.renderSegments(source),
           rounded: true,
           compact: true,
           intent: Intent.Primary,
         }),
-      m('span.pf-title', this.renderTitle(displayName)),
+      m('span.pf-title', this.renderSegments(displayName)),
       label && m(Chip, {className: 'pf-omnibox__tag', label, rounded: true}),
       rightContent,
     );
   }
 
-  private renderTitle(title: FuzzySegment[] | string): m.Children {
-    if (isString(title)) {
-      return title;
+  private renderSegments(text: readonly FuzzySegment[] | string): m.Children {
+    if (isString(text)) {
+      return text;
     } else {
-      return title.map(({matching, value}) => {
+      return text.map(({matching, value}) => {
         return matching ? m('b', value) : value;
       });
     }
@@ -419,13 +442,14 @@ interface OmniboxOption {
 
   // Display name provided as a string or a list of fuzzy segments to enable
   // fuzzy match highlighting.
-  readonly displayName: FuzzySegment[] | string;
+  readonly displayName: readonly FuzzySegment[] | string;
 
   // Some tag to place on the right (to the left of the right content).
   readonly tag?: string;
 
   // Source label to show as a left-side chip (e.g. extension module name).
-  readonly source?: string;
+  // Either a plain string or fuzzy segments to enable match highlighting.
+  readonly source?: readonly FuzzySegment[] | string;
 
   // Arbitrary components to put on the right hand side of the option.
   readonly rightContent?: m.Children;
@@ -542,13 +566,7 @@ class OmniboxWidget implements m.ClassComponent<OmniboxWidgetAttrs> {
                   e.preventDefault();
 
                   const option = options[selectedOptionIndex];
-                  // Return values from indexing arrays can be undefined.
-                  // We should enable noUncheckedIndexedAccess in
-                  // tsconfig.json.
-                  /* eslint-disable
-                      @typescript-eslint/strict-boolean-expressions */
                   if (option) {
-                    /* eslint-enable */
                     closeOnSubmit && this.close(attrs);
 
                     const mod = e.metaKey || e.ctrlKey;
@@ -688,9 +706,17 @@ class OmniboxWidget implements m.ClassComponent<OmniboxWidgetAttrs> {
   }
 
   private highlightPreviousOption(attrs: OmniboxWidgetAttrs) {
-    const {selectedOptionIndex = 0, onSelectedOptionChanged = () => {}} = attrs;
+    const {
+      selectedOptionIndex = 0,
+      onSelectedOptionChanged = () => {},
+      options = [],
+    } = attrs;
 
-    onSelectedOptionChanged(Math.max(0, selectedOptionIndex - 1));
+    if (options.length === 0) return;
+
+    onSelectedOptionChanged(
+      (selectedOptionIndex - 1 + options.length) % options.length,
+    );
   }
 
   private highlightNextOption(attrs: OmniboxWidgetAttrs) {
@@ -700,7 +726,8 @@ class OmniboxWidget implements m.ClassComponent<OmniboxWidgetAttrs> {
       options = [],
     } = attrs;
 
-    const max = options.length - 1;
-    onSelectedOptionChanged(Math.min(max, selectedOptionIndex + 1));
+    if (options.length === 0) return;
+
+    onSelectedOptionChanged((selectedOptionIndex + 1) % options.length);
   }
 }

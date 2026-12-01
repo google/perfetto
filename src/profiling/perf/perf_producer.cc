@@ -49,6 +49,7 @@
 #include "src/profiling/perf/common_types.h"
 #include "src/profiling/perf/event_config.h"
 #include "src/profiling/perf/event_reader.h"
+#include "src/profiling/smaps/smaps_data_source.h"
 
 #include "protos/perfetto/common/builtin_clock.pbzero.h"
 #include "protos/perfetto/common/perf_events.pbzero.h"
@@ -72,7 +73,7 @@ namespace {
 // cases when a mature process calls execve, or when the target gets descheduled
 // (since this is a naive walltime wait).
 // The proper fix is in the platform, see bug for progress.
-constexpr uint32_t kProcDescriptorsAndroidDelayMs = 50;
+constexpr uint32_t kProcDescriptorsAndroidDelayMs = 250;
 
 constexpr uint32_t kMemoryLimitCheckPeriodMs = 1000;
 
@@ -266,6 +267,47 @@ uint32_t TimeToNextReadTickMs(DataSourceInstanceID ds_id, uint32_t period_ms) {
   return period_ms - ((now_ms - ds_period_offset) % period_ms);
 }
 
+// True if the kernel-supplied callchain contains a userspace section. The
+// kernel inserts a PERF_CONTEXT_USER marker before the userspace frames iff
+// the sampled task has a userspace context, regardless of whether the FP
+// walk produces any user IPs.
+bool CallchainHasUserSection(const std::vector<uint64_t>& kernel_ips) {
+  for (uint64_t ip : kernel_ips) {
+    if (ip == PERF_CONTEXT_USER)
+      return true;
+  }
+  return false;
+}
+
+Unwinder::UnwindMode ToUnwinderMode(
+    protos::gen::PerfEventConfig::UnwindMode pb_mode) {
+  using Pb = protos::gen::PerfEventConfig;
+  switch (pb_mode) {
+    case Pb::UNWIND_FRAME_POINTER:
+      return Unwinder::UnwindMode::kFramePointer;
+    case Pb::UNWIND_KERNEL_FRAME_POINTER:
+      return Unwinder::UnwindMode::kKernelFramePointer;
+    case Pb::UNWIND_UNKNOWN:
+    case Pb::UNWIND_SKIP:
+    case Pb::UNWIND_DWARF:
+      return Unwinder::UnwindMode::kUnwindStack;
+  }
+  return Unwinder::UnwindMode::kUnwindStack;  // unreachable; pacify -Wreturn
+}
+
+// Returns true if this sample is for a kernel thread:
+// * if we're performing unwinding in this profiler, then we requested
+//   userspace registers in the samples. No registers means it's a kernel
+//   thread.
+// * if the kernel is unwinding userspace, look for a PERF_CONTEXT_USER marker
+//   in the callchain as that mode doesn't sample userspace registers.
+bool LooksLikeKernelThread(const ParsedSample& sample,
+                           const EventConfig& event_config) {
+  if (event_config.kernel_unwinds_user_frames())
+    return !CallchainHasUserSection(sample.kernel_ips);
+  return !sample.regs;
+}
+
 protos::pbzero::Profiling::CpuMode ToCpuModeEnum(uint16_t perf_cpu_mode) {
   using Profiling = protos::pbzero::Profiling;
   switch (perf_cpu_mode) {
@@ -431,8 +473,15 @@ void PerfProducer::StartDataSource(DataSourceInstanceID ds_id,
                static_cast<size_t>(ds_id), tracing_session_id,
                config.name().c_str());
 
+  // perfetto.metatrace data source
   if (config.name() == MetatraceWriter::kDataSourceName) {
     StartMetatraceSource(ds_id, static_cast<BufferID>(config.target_buffer()));
+    return;
+  }
+
+  // linux.smaps data source
+  if (config.name() == SmapsDataSource::kDataSourceName) {
+    StartSmapsDataSource(ds_id, config);
     return;
   }
 
@@ -567,12 +616,9 @@ void PerfProducer::StartDataSource(DataSourceInstanceID ds_id,
 
   // Inform unwinder of the new data source instance, and optionally start a
   // periodic task to clear its cached state.
-  auto unwind_mode = (ds.event_config.unwind_mode() ==
-                      protos::gen::PerfEventConfig::UNWIND_FRAME_POINTER)
-                         ? Unwinder::UnwindMode::kFramePointer
-                         : Unwinder::UnwindMode::kUnwindStack;
-  unwinding_worker_->PostStartDataSource(ds_id, ds.event_config.kernel_frames(),
-                                         unwind_mode);
+  unwinding_worker_->PostStartDataSource(
+      ds_id, ds.event_config.kernel_frames(),
+      ToUnwinderMode(ds.event_config.unwind_mode()));
   if (ds.event_config.unwind_state_clear_period_ms()) {
     unwinding_worker_->PostClearCachedStatePeriodic(
         ds_id, ds.event_config.unwind_state_clear_period_ms());
@@ -628,6 +674,20 @@ void PerfProducer::StopDataSource(DataSourceInstanceID ds_id) {
     return;
   }
 
+  // Smaps: wait for enqueued work (if any), then ack the stop in a separate
+  // task.
+  auto smaps_it = smaps_data_sources_.find(ds_id);
+  if (smaps_it != smaps_data_sources_.end()) {
+    auto weak_this = weak_factory_.GetWeakPtr();
+    smaps_it->second.Stop([weak_this, ds_id] {
+      if (!weak_this)
+        return;
+      weak_this->smaps_data_sources_.erase(ds_id);
+      weak_this->endpoint_->NotifyDataSourceStopped(ds_id);
+    });
+    return;
+  }
+
   auto ds_it = data_sources_.find(ds_id);
   if (ds_it == data_sources_.end()) {
     // Most likely, the source is missing due to an abrupt stop (via
@@ -638,14 +698,14 @@ void PerfProducer::StopDataSource(DataSourceInstanceID ds_id) {
   }
   DataSourceState& ds = ds_it->second;
 
+  // Stop the reading frontend. In sampling mode, this propagates the stop
+  // asynchronously as the ring buffer and unwinder drain. In polling mode,
+  // there is no async pipeline to drain, so emit a final reading and finish
+  // immediately.
+  InitiateReaderStop(&ds);
   if (ds.event_config.recording_mode() == RecordingMode::kPolling) {
-    // Polling mode: emit a final reading and ack the stop.
     ReadCounters(ds);
-    endpoint_->NotifyDataSourceStopped(ds_id);
-  } else {
-    // Sampling mode: start shutting down the reading frontend, which will
-    // propagate the stop further as the intermediate buffers are cleared.
-    InitiateReaderStop(&ds);
+    FinishDataSourceStop(ds_id);
   }
 }
 
@@ -658,7 +718,7 @@ void PerfProducer::Flush(FlushRequestID flush_id,
                          const DataSourceInstanceID* data_source_ids,
                          size_t num_data_sources,
                          FlushFlags) {
-  // Flush metatracing if requested.
+  // Flush the metatrace and smaps sources if requested.
   for (size_t i = 0; i < num_data_sources; i++) {
     auto ds_id = data_source_ids[i];
     PERFETTO_DLOG("Flush(%zu)", static_cast<size_t>(ds_id));
@@ -666,6 +726,13 @@ void PerfProducer::Flush(FlushRequestID flush_id,
     auto meta_it = metatrace_writers_.find(ds_id);
     if (meta_it != metatrace_writers_.end()) {
       meta_it->second.WriteAllAndFlushTraceWriter([] {});
+      continue;
+    }
+
+    auto smaps_it = smaps_data_sources_.find(ds_id);
+    if (smaps_it != smaps_data_sources_.end()) {
+      smaps_it->second.Flush();
+      continue;
     }
   }
 
@@ -679,8 +746,10 @@ void PerfProducer::ClearIncrementalState(
     auto ds_id = data_source_ids[i];
     PERFETTO_DLOG("ClearIncrementalState(%zu)", static_cast<size_t>(ds_id));
 
-    if (metatrace_writers_.find(ds_id) != metatrace_writers_.end())
+    if (metatrace_writers_.find(ds_id) != metatrace_writers_.end() ||
+        smaps_data_sources_.find(ds_id) != smaps_data_sources_.end()) {
       continue;
+    }
 
     auto ds_it = data_sources_.find(ds_id);
     if (ds_it == data_sources_.end()) {
@@ -841,7 +910,7 @@ bool PerfProducer::ReadAndParsePerCpuBuffer(EventReader* reader,
 
       // Kernel threads (which have no userspace state) are never relevant if
       // we're not recording kernel callchains.
-      bool is_kthread = !sample->regs;  // no userspace regs
+      bool is_kthread = LooksLikeKernelThread(*sample, event_config);
       if (is_kthread && !event_config.kernel_frames()) {
         process_state = ProcessTrackingStatus::kRejected;
         EmitSkippedSample(ds_id, std::move(sample.value()),
@@ -1322,6 +1391,26 @@ void PerfProducer::StartMetatraceSource(DataSourceInstanceID ds_id,
                                    metatrace::TAG_ANY);
 }
 
+void PerfProducer::StartSmapsDataSource(DataSourceInstanceID ds_id,
+                                        const DataSourceConfig& config) {
+  std::optional<SmapsDataSource::Config> smaps_config =
+      SmapsDataSource::Config::Create(config);
+  if (!smaps_config.has_value()) {
+    PERFETTO_ELOG("linux.smaps config rejected.");
+    return;
+  }
+
+  auto writer = endpoint_->CreateTraceWriter(
+      static_cast<BufferID>(config.target_buffer()),
+      BufferExhaustedPolicy::kStall);
+
+  auto [it, inserted] = smaps_data_sources_.try_emplace(
+      ds_id, std::move(smaps_config.value()), task_runner_, std::move(writer));
+  PERFETTO_DCHECK(inserted);
+  if (inserted)
+    it->second.Start();
+}
+
 void PerfProducer::ConnectWithRetries(const char* socket_name) {
   PERFETTO_DCHECK(state_ == kNotStarted);
   state_ = kNotConnected;
@@ -1364,9 +1453,16 @@ void PerfProducer::OnConnect() {
     endpoint_->RegisterDataSource(desc);
   }
   {
-    // metatrace
+    // perfetto.metatrace
     DataSourceDescriptor desc;
     desc.set_name(MetatraceWriter::kDataSourceName);
+    endpoint_->RegisterDataSource(desc);
+  }
+  {
+    // linux.smaps
+    DataSourceDescriptor desc;
+    desc.set_name(SmapsDataSource::kDataSourceName);
+    desc.set_will_notify_on_stop(true);
     endpoint_->RegisterDataSource(desc);
   }
   // Used by tracebox to synchronize with traced_probes being registered.

@@ -22,27 +22,30 @@ import {Popup, PopupPosition} from '../../widgets/popup';
 import {AddDebugTrackMenu} from '../tracks/add_debug_track_menu';
 import {getSelectableColumns, SqlTableState} from '../widgets/sql/table/state';
 import {SqlTable} from '../widgets/sql/table/table';
-import {SqlTableDefinition} from '../widgets/sql/table/table_description';
+import type {SqlTableDefinition} from '../widgets/sql/table/table_description';
 import {resolveTableDefinition} from '../widgets/sql/table/columns';
-import {Trace} from '../../public/trace';
+import type {Trace} from '../../public/trace';
 import {MenuItem, PopupMenu} from '../../widgets/menu';
 import {addEphemeralTab} from './add_ephemeral_tab';
-import {Tab} from '../../public/tab';
-import {Filter, Filters, renderFilters} from '../widgets/sql/table/filters';
+import type {Tab} from '../../public/tab';
+import {
+  type Filter,
+  Filters,
+  renderFilters,
+} from '../widgets/sql/table/filters';
 import {PivotTableState} from '../widgets/sql/pivot_table/pivot_table_state';
-import {TableColumn} from '../widgets/sql/table/table_column';
+import type {TableColumn} from '../widgets/sql/table/table_column';
 import {PivotTable} from '../widgets/sql/pivot_table/pivot_table';
 import {pivotId} from '../widgets/sql/pivot_table/ids';
 import {BarChart} from '../widgets/charts/bar_chart';
 import {SQLBarChartLoader} from '../widgets/charts/bar_chart_loader';
-import {Histogram} from '../widgets/charts/histogram';
+import {HistogramSvg} from '../widgets/charts_svg/histogram_svg';
 import {SQLHistogramLoader} from '../widgets/charts/histogram_loader';
-import {sqlColumnId, SqlColumn} from '../widgets/sql/table/sql_column';
+import {sqlColumnId, type SqlColumn} from '../widgets/sql/table/sql_column';
 import {buildSqlQuery} from '../widgets/sql/table/query_builder';
 import {uuidv4} from '../../base/uuid';
 import {StandardFilters} from '../widgets/sql/table/filters';
-import {TabOption, TabStrip} from '../../widgets/tab_strip';
-import {Gate} from '../../base/mithril_utils';
+import {Tabs, type TabsTab} from '../../widgets/tabs';
 import {isQuantitativeType} from '../../trace_processor/perfetto_sql_type';
 
 export interface AddSqlTableTabParams {
@@ -221,7 +224,7 @@ class SqlTableTab implements Tab {
   render() {
     const hasFilters = this.tableState.filters.get().length > 0;
 
-    const tabs: (TabOption & {content: m.Children})[] = [
+    const tabs: TabsTab[] = [
       {
         key: this.tableState.uuid,
         title: 'Table',
@@ -236,12 +239,10 @@ class SqlTableTab implements Tab {
       tabs.push({
         key: pivot.uuid,
         title: `Pivot: ${pivot.getPivots().map(pivotId).join(', ')}`,
-        rightIcon: m(Button, {
-          icon: Icons.Close,
-          onclick: () => {
-            this.pivots = this.pivots.filter((p) => p.uuid !== pivot.uuid);
-          },
-        }),
+        closeButton: true,
+        onClose: () => {
+          this.pivots = this.pivots.filter((p) => p.uuid !== pivot.uuid);
+        },
         content: m(PivotTable, {
           state: pivot,
           getSelectableColumns: () => getSelectableColumns(this.tableState),
@@ -298,15 +299,11 @@ class SqlTableTab implements Tab {
       tabs.push({
         key: chart.uuid,
         title: `Bar chart: ${chart.columnName}`,
-        rightIcon: m(Button, {
-          icon: Icons.Close,
-          onclick: () => {
-            chart.loader?.dispose();
-            this.barCharts = this.barCharts.filter(
-              (c) => c.uuid !== chart.uuid,
-            );
-          },
-        }),
+        closeButton: true,
+        onClose: () => {
+          chart.loader?.dispose();
+          this.barCharts = this.barCharts.filter((c) => c.uuid !== chart.uuid);
+        },
         content: m(BarChart, {
           data: result.data,
           orientation: 'horizontal',
@@ -348,16 +345,14 @@ class SqlTableTab implements Tab {
       tabs.push({
         key: histogram.uuid,
         title: `Histogram: ${histogram.columnName}`,
-        rightIcon: m(Button, {
-          icon: Icons.Close,
-          onclick: () => {
-            histogram.loader?.dispose();
-            this.histograms = this.histograms.filter(
-              (h) => h.uuid !== histogram.uuid,
-            );
-          },
-        }),
-        content: m(Histogram, {
+        closeButton: true,
+        onClose: () => {
+          histogram.loader?.dispose();
+          this.histograms = this.histograms.filter(
+            (h) => h.uuid !== histogram.uuid,
+          );
+        },
+        content: m(HistogramSvg, {
           fillParent: true,
           data: result.data,
           xAxisLabel: histogram.columnName,
@@ -379,31 +374,20 @@ class SqlTableTab implements Tab {
         buttons: this.getTableButtons(),
         fillHeight: true,
       },
-      m(
-        '.pf-sql-table',
-        (hasFilters || tabs.length > 1) &&
-          m('.pf-sql-table__toolbar', [
-            hasFilters && renderFilters(this.tableState.filters),
-            tabs.length > 1 &&
-              m(TabStrip, {
-                tabs,
-                currentTabKey: this.selectedTab,
-                onTabChange: (key) => (this.selectedTab = key),
-              }),
-          ]),
-        m(
-          '.pf-sql-table__table',
-          tabs.map((tab) =>
-            m(
-              Gate,
-              {
-                open: tab.key == this.selectedTab,
-              },
-              tab.content,
-            ),
-          ),
-        ),
-      ),
+      m('.pf-sql-table', [
+        hasFilters &&
+          m('.pf-sql-table__toolbar', renderFilters(this.tableState.filters)),
+        m(Tabs, {
+          className: 'pf-sql-table__tabs',
+          variant: 'underline',
+          activeTabKey: this.selectedTab,
+          onTabChange: (key) => {
+            this.selectedTab = key;
+          },
+          tabs,
+          hideTabBar: tabs.length <= 1,
+        }),
+      ]),
     );
   }
 

@@ -18,16 +18,20 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
 #include "perfetto/ext/base/string_view.h"
-#include "protos/perfetto/trace/profiling/heap_graph.pbzero.h"
+#include "protos/third_party/android/art/heap_graph.pbzero.h"
 #include "src/trace_processor/containers/string_pool.h"
+#include "src/trace_processor/importers/common/global_stats_tracker.h"
 #include "src/trace_processor/importers/common/machine_tracker.h"
 #include "src/trace_processor/importers/common/process_tracker.h"
+#include "src/trace_processor/importers/common/stats_tracker.h"
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/tables/profiler_tables_py.h"
 #include "src/trace_processor/util/profiler_util.h"
@@ -36,34 +40,48 @@
 namespace perfetto::trace_processor {
 namespace {
 
+using ::com::android::art::tracing::pbzero::HeapGraphRoot;
+using ::com::android::art::tracing::pbzero::HeapGraphType;
 using ::testing::UnorderedElementsAre;
 
+void InitHeapGraphTestContext(TraceProcessorContext* context, UniquePid pid) {
+  context->storage = std::make_unique<TraceStorage>();
+  context->machine_tracker =
+      std::make_unique<MachineTracker>(context, kDefaultMachineId);
+  context->process_tracker = std::make_unique<ProcessTracker>(context);
+  context->process_tracker->GetOrCreateProcess(pid);
+  context->global_stats_tracker =
+      std::make_unique<GlobalStatsTracker>(context->storage.get());
+  context->trace_state =
+      TraceProcessorContextPtr<TraceProcessorContext::TraceState>::MakeRoot(
+          TraceProcessorContext::TraceState{TraceId{0}});
+  context->stats_tracker = std::make_unique<StatsTracker>(context);
+}
+
 TEST(HeapGraphTrackerTest, PackageFromLocationApp) {
-  std::unique_ptr<TraceStorage> storage(new TraceStorage());
+  TraceStorage storage;
+  GlobalStatsTracker tracker(&storage);
 
   const char data_app_path[] =
       "/data/app/org.perfetto.test-6XfQhnaSkFwGK0sYL9is0G==/base.apk";
-  EXPECT_EQ(PackageFromLocation(storage.get(), data_app_path),
-            "org.perfetto.test");
+  EXPECT_EQ(PackageFromLocation(&tracker, data_app_path), "org.perfetto.test");
 
   const char with_extra_dir[] =
       "/data/app/~~ASDFGH1234QWerT==/"
       "com.perfetto.test-MNBVCX7890SDTst6==/test.apk";
-  EXPECT_EQ(PackageFromLocation(storage.get(), with_extra_dir),
-            "com.perfetto.test");
+  EXPECT_EQ(PackageFromLocation(&tracker, with_extra_dir), "com.perfetto.test");
 
   const char odex[] =
       "/data/app/com.google.android.apps.wellbeing-"
       "qfQCaB4uJ7P0OPpZQqOu0Q==/oat/arm64/base.odex";
-  EXPECT_EQ(PackageFromLocation(storage.get(), odex),
+  EXPECT_EQ(PackageFromLocation(&tracker, odex),
             "com.google.android.apps.wellbeing");
 
   const char inmem_dex[] =
       "[anon:dalvik-classes.dex extracted in memory from "
       "/data/app/~~uUgHYtbjPNr2VFa3byIF4Q==/"
       "com.perfetto.example-aC94wTfXRC60l2HJU5YvjQ==/base.apk]";
-  EXPECT_EQ(PackageFromLocation(storage.get(), inmem_dex),
-            "com.perfetto.example");
+  EXPECT_EQ(PackageFromLocation(&tracker, inmem_dex), "com.perfetto.example");
 }
 
 TEST(HeapGraphTrackerTest, PopulateNativeSize) {
@@ -72,13 +90,9 @@ TEST(HeapGraphTrackerTest, PopulateNativeSize) {
   constexpr int64_t kTimestamp = 1;
 
   TraceProcessorContext context;
-  context.storage = std::make_unique<TraceStorage>();
-  context.machine_tracker =
-      std::make_unique<MachineTracker>(&context, kDefaultMachineId);
-  context.process_tracker = std::make_unique<ProcessTracker>(&context);
-  context.process_tracker->GetOrCreateProcess(kPid);
-
-  HeapGraphTracker tracker(context.storage.get());
+  InitHeapGraphTestContext(&context, kPid);
+  HeapGraphTracker tracker(context.storage.get(),
+                           context.global_stats_tracker.get());
 
   constexpr uint64_t kLocation = 0;
   tracker.AddInternedLocationName(kSeqId, kLocation,
@@ -107,15 +121,15 @@ TEST(HeapGraphTrackerTest, PopulateNativeSize) {
       /*object_size=*/0,
       /*field_name_ids=*/{}, /*superclass_id=*/0,
       /*classloader_id=*/0, /*no_fields=*/false,
-      protos::pbzero::HeapGraphType::KIND_NORMAL);
+      ::com::android::art::tracing::pbzero::HeapGraphType::KIND_NORMAL);
 
-  tracker.AddInternedType(kSeqId, kTypeCleaner,
-                          context.storage->InternString("sun.misc.Cleaner"),
-                          kLocation, /*object_size=*/0,
-                          /*field_name_ids=*/{kReferent, kThunk, kNext},
-                          /*superclass_id=*/0,
-                          /*classloader_id=*/0, /*no_fields=*/false,
-                          protos::pbzero::HeapGraphType::KIND_NORMAL);
+  tracker.AddInternedType(
+      kSeqId, kTypeCleaner, context.storage->InternString("sun.misc.Cleaner"),
+      kLocation, /*object_size=*/0,
+      /*field_name_ids=*/{kReferent, kThunk, kNext},
+      /*superclass_id=*/0,
+      /*classloader_id=*/0, /*no_fields=*/false,
+      ::com::android::art::tracing::pbzero::HeapGraphType::KIND_NORMAL);
 
   tracker.AddInternedType(
       kSeqId, kTypeCleanerThunk,
@@ -124,7 +138,7 @@ TEST(HeapGraphTrackerTest, PopulateNativeSize) {
       kLocation, /*object_size=*/0,
       /*field_name_ids=*/{kThis0}, /*superclass_id=*/0,
       /*classloader_id=*/0, /*no_fields=*/false,
-      protos::pbzero::HeapGraphType::KIND_NORMAL);
+      ::com::android::art::tracing::pbzero::HeapGraphType::KIND_NORMAL);
 
   tracker.AddInternedType(
       kSeqId, kTypeNativeAllocationRegistry,
@@ -132,7 +146,7 @@ TEST(HeapGraphTrackerTest, PopulateNativeSize) {
       kLocation, /*object_size=*/0,
       /*field_name_ids=*/{}, /*superclass_id=*/0,
       /*classloader_id=*/0, /*no_fields=*/false,
-      protos::pbzero::HeapGraphType::KIND_NORMAL);
+      ::com::android::art::tracing::pbzero::HeapGraphType::KIND_NORMAL);
 
   enum Objects : uint8_t {
     kObjBitmap = 1,
@@ -185,451 +199,202 @@ TEST(HeapGraphTrackerTest, PopulateNativeSize) {
   const auto& class_table = context.storage->heap_graph_class_table();
   size_t count_bitmaps = 0;
   for (auto it = objs_table.IterateRows(); it; ++it) {
-    auto class_row = class_table.FindById(it.type_id());
-    ASSERT_TRUE(class_row.has_value());
-    if (context.storage->string_pool().Get(class_row->name()) ==
+    auto class_row = class_table[it.type_id()];
+    ASSERT_TRUE(true);
+    if (context.storage->string_pool().Get(class_row.name()) ==
         "android.graphics.Bitmap") {
       EXPECT_EQ(it.native_size(), 24242);
       count_bitmaps++;
     } else {
       EXPECT_EQ(it.native_size(), 0)
-          << context.storage->string_pool().Get(class_row->name()).c_str()
+          << context.storage->string_pool().Get(class_row.name()).c_str()
           << " has non zero native_size";
     }
   }
   EXPECT_EQ(count_bitmaps, 1u);
 }
 
-TEST(HeapGraphTrackerTest, BuildFlamegraph) {
-  //           4@A 5@B
-  //             \ /
-  //         2@Y 3@Y
-  //           \ /
-  //           1@X
-
+TEST(HeapGraphTrackerTest, MarkReachableObjectsRootDistance) {
   constexpr uint64_t kSeqId = 1;
   constexpr UniquePid kPid = 1;
   constexpr int64_t kTimestamp = 1;
 
   TraceProcessorContext context;
-  context.storage.reset(new TraceStorage());
-  context.machine_tracker =
-      std::make_unique<MachineTracker>(&context, kDefaultMachineId);
-  context.process_tracker.reset(new ProcessTracker(&context));
-  context.process_tracker->GetOrCreateProcess(kPid);
-
-  HeapGraphTracker tracker(context.storage.get());
-
-  constexpr uint64_t kField = 1;
-  constexpr uint64_t kLocation = 0;
-
-  constexpr uint64_t kX = 1;
-  constexpr uint64_t kY = 2;
-  constexpr uint64_t kA = 3;
-  constexpr uint64_t kB = 4;
-
-  auto field = base::StringView("foo");
-  StringPool::Id x = context.storage->InternString("X");
-  StringPool::Id y = context.storage->InternString("Y");
-  StringPool::Id a = context.storage->InternString("A");
-  StringPool::Id b = context.storage->InternString("B");
-
-  tracker.AddInternedFieldName(kSeqId, kField, field);
-
-  tracker.AddInternedLocationName(kSeqId, kLocation,
-                                  context.storage->InternString("location"));
-  tracker.AddInternedType(kSeqId, kX, x, kLocation, /*object_size=*/0,
-                          /*field_name_ids=*/{}, /*superclass_id=*/0,
-                          /*classloader_id=*/0, /*no_fields=*/false,
-                          protos::pbzero::HeapGraphType::KIND_NORMAL);
-  tracker.AddInternedType(kSeqId, kY, y, kLocation, /*object_size=*/0,
-                          /*field_name_ids=*/{}, /*superclass_id=*/0,
-                          /*classloader_id=*/0, /*no_fields=*/false,
-                          protos::pbzero::HeapGraphType::KIND_NORMAL);
-  tracker.AddInternedType(kSeqId, kA, a, kLocation, /*object_size=*/0,
-                          /*field_name_ids=*/{}, /*superclass_id=*/0,
-                          /*classloader_id=*/0, /*no_fields=*/false,
-                          protos::pbzero::HeapGraphType::KIND_NORMAL);
-  tracker.AddInternedType(kSeqId, kB, b, kLocation, /*object_size=*/0,
-                          /*field_name_ids=*/{}, /*superclass_id=*/0,
-                          /*classloader_id=*/0, /*no_fields=*/false,
-                          protos::pbzero::HeapGraphType::KIND_NORMAL);
-  {
-    HeapGraphTracker::SourceObject obj;
-    obj.object_id = 1;
-    obj.self_size = 1;
-    obj.type_id = kX;
-    obj.field_name_ids = {kField, kField};
-    obj.referred_objects = {2, 3};
-
-    tracker.AddObject(kSeqId, kPid, kTimestamp, std::move(obj));
-  }
-
-  {
-    HeapGraphTracker::SourceObject obj;
-    obj.object_id = 2;
-    obj.self_size = 2;
-    obj.type_id = kY;
-    tracker.AddObject(kSeqId, kPid, kTimestamp, std::move(obj));
-  }
-
-  {
-    HeapGraphTracker::SourceObject obj;
-    obj.object_id = 3;
-    obj.self_size = 3;
-    obj.type_id = kY;
-    obj.field_name_ids = {kField, kField};
-    obj.referred_objects = {4, 5};
-
-    tracker.AddObject(kSeqId, kPid, kTimestamp, std::move(obj));
-  }
-
-  {
-    HeapGraphTracker::SourceObject obj;
-    obj.object_id = 4;
-    obj.self_size = 4;
-    obj.type_id = kA;
-    tracker.AddObject(kSeqId, kPid, kTimestamp, std::move(obj));
-  }
-
-  {
-    HeapGraphTracker::SourceObject obj;
-    obj.object_id = 5;
-    obj.self_size = 5;
-    obj.type_id = kB;
-    tracker.AddObject(kSeqId, kPid, kTimestamp, std::move(obj));
-  }
-
-  HeapGraphTracker::SourceRoot root;
-  root.root_type = protos::pbzero::HeapGraphRoot::ROOT_UNKNOWN;
-  root.object_ids.emplace_back(1);
-  tracker.AddRoot(kSeqId, kPid, kTimestamp, root);
-
-  tracker.FinalizeAllProfiles();
-  std::unique_ptr<tables::ExperimentalFlamegraphTable> flame =
-      tracker.BuildFlamegraph(kPid, kTimestamp);
-  ASSERT_NE(flame, nullptr);
-
-  std::vector<int64_t> cumulative_sizes;
-  std::vector<int64_t> cumulative_counts;
-  std::vector<int64_t> sizes;
-  std::vector<int64_t> counts;
-  for (auto it = flame->IterateRows(); it; ++it) {
-    cumulative_sizes.push_back(it.cumulative_size());
-    cumulative_counts.push_back(it.cumulative_count());
-    sizes.push_back(it.size());
-    counts.push_back(it.count());
-  }
-
-  EXPECT_THAT(cumulative_sizes, UnorderedElementsAre(15, 4, 14, 5));
-  EXPECT_THAT(cumulative_counts, UnorderedElementsAre(5, 4, 1, 1));
-  EXPECT_THAT(sizes, UnorderedElementsAre(1, 5, 4, 5));
-  EXPECT_THAT(counts, UnorderedElementsAre(1, 2, 1, 1));
-}
-
-TEST(HeapGraphTrackerTest, BuildFlamegraphWeakReferences) {
-  // Regression test for http://b.corp.google.com/issues/302662734:
-  // For weak (and other) references, we should not follow the
-  // `java.lang.ref.Reference.referent` field, but we should follow other
-  // fields.
-  //
-  //                                   2@A 4@B
-  //  (java.lang.ref.Reference.referent) \ / (X.other)
-  //                                     1@X (extends WeakReference)
-
-  constexpr uint64_t kSeqId = 1;
-  constexpr UniquePid kPid = 1;
-  constexpr int64_t kTimestamp = 1;
-
-  TraceProcessorContext context;
-  context.storage.reset(new TraceStorage());
-  context.machine_tracker =
-      std::make_unique<MachineTracker>(&context, kDefaultMachineId);
-  context.process_tracker.reset(new ProcessTracker(&context));
-  context.process_tracker->GetOrCreateProcess(kPid);
-
-  HeapGraphTracker tracker(context.storage.get());
+  InitHeapGraphTestContext(&context, kPid);
+  HeapGraphTracker tracker(context.storage.get(),
+                           context.global_stats_tracker.get());
 
   constexpr uint64_t kLocation = 0;
-
-  base::StringView referent_field =
-      base::StringView("java.lang.ref.Reference.referent");
-  constexpr uint64_t kReferentField = 1;
-  base::StringView other_field = base::StringView("X.other");
-  constexpr uint64_t kOtherField = 2;
-
-  constexpr uint64_t kX = 1;
-  StringPool::Id x = context.storage->InternString("X");
-  constexpr uint64_t kA = 2;
-  StringPool::Id a = context.storage->InternString("A");
-  constexpr uint64_t kB = 4;
-  StringPool::Id b = context.storage->InternString("B");
-  constexpr uint64_t kWeakRef = 5;
-  StringPool::Id weak_ref = context.storage->InternString("WeakReference");
-
-  tracker.AddInternedFieldName(kSeqId, kReferentField, referent_field);
-  tracker.AddInternedFieldName(kSeqId, kOtherField, other_field);
-
   tracker.AddInternedLocationName(kSeqId, kLocation,
                                   context.storage->InternString("location"));
 
-  tracker.AddInternedType(kSeqId, kWeakRef, weak_ref, kLocation,
-                          /*object_size=*/0,
-                          /*field_name_ids=*/{kReferentField},
-                          /*superclass_id=*/0,
-                          /*classloader_id=*/0, /*no_fields=*/false,
-                          protos::pbzero::HeapGraphType::KIND_WEAK_REFERENCE);
-  tracker.AddInternedType(kSeqId, kX, x, kLocation,
-                          /*object_size=*/0,
-                          /*field_name_ids=*/{kOtherField},
-                          /*superclass_id=*/kWeakRef,
-                          /*classloader_id=*/0, /*no_fields=*/false,
-                          protos::pbzero::HeapGraphType::KIND_WEAK_REFERENCE);
-  tracker.AddInternedType(kSeqId, kA, a, kLocation, /*object_size=*/0,
-                          /*field_name_ids=*/{}, /*superclass_id=*/0,
-                          /*classloader_id=*/0, /*no_fields=*/false,
-                          protos::pbzero::HeapGraphType::KIND_NORMAL);
-  tracker.AddInternedType(kSeqId, kB, b, kLocation, /*object_size=*/0,
-                          /*field_name_ids=*/{}, /*superclass_id=*/0,
-                          /*classloader_id=*/0, /*no_fields=*/false,
-                          protos::pbzero::HeapGraphType::KIND_NORMAL);
-  {
-    HeapGraphTracker::SourceObject obj;
-    obj.object_id = 1;
-    obj.self_size = 1;
-    obj.type_id = kX;
-    obj.referred_objects = {/*X.other*/ 4,
-                            /*java.lang.ref.Reference.referent*/ 2};
-    tracker.AddObject(kSeqId, kPid, kTimestamp, std::move(obj));
-  }
+  enum Fields : uint8_t { kReferent = 1, kStrongField };
+  tracker.AddInternedFieldName(kSeqId, kReferent,
+                               "java.lang.ref.Reference.referent");
+  tracker.AddInternedFieldName(kSeqId, kStrongField, "Foo.strong");
 
-  {
-    HeapGraphTracker::SourceObject obj;
-    obj.object_id = 2;
-    obj.self_size = 2;
-    obj.type_id = kA;
-    tracker.AddObject(kSeqId, kPid, kTimestamp, std::move(obj));
-  }
-
-  {
-    HeapGraphTracker::SourceObject obj;
-    obj.object_id = 4;
-    obj.self_size = 4;
-    obj.type_id = kB;
-    tracker.AddObject(kSeqId, kPid, kTimestamp, std::move(obj));
-  }
-
-  HeapGraphTracker::SourceRoot root;
-  root.root_type = protos::pbzero::HeapGraphRoot::ROOT_UNKNOWN;
-  root.object_ids.emplace_back(1);
-  tracker.AddRoot(kSeqId, kPid, kTimestamp, root);
-
-  tracker.FinalizeAllProfiles();
-  std::unique_ptr<tables::ExperimentalFlamegraphTable> flame =
-      tracker.BuildFlamegraph(kPid, kTimestamp);
-  ASSERT_NE(flame, nullptr);
-
-  std::vector<int64_t> cumulative_sizes;
-  std::vector<int64_t> cumulative_counts;
-  std::vector<int64_t> sizes;
-  std::vector<int64_t> counts;
-  for (auto it = flame->IterateRows(); it; ++it) {
-    cumulative_sizes.push_back(it.cumulative_size());
-    cumulative_counts.push_back(it.cumulative_count());
-    sizes.push_back(it.size());
-    counts.push_back(it.count());
-  }
-
-  EXPECT_THAT(cumulative_sizes, UnorderedElementsAre(4, 4 + 1));
-  EXPECT_THAT(cumulative_counts, UnorderedElementsAre(1, 1 + 1));
-  EXPECT_THAT(sizes, UnorderedElementsAre(1, 4));
-  EXPECT_THAT(counts, UnorderedElementsAre(1, 1));
-}
-
-constexpr uint64_t kRoot = 1;
-
-class HeapGraphStabilityTest : public ::testing::Test {
- public:
-  class Helper {
-   public:
-    Helper() {
-      context_.storage.reset(new TraceStorage());
-      context_.machine_tracker =
-          std::make_unique<MachineTracker>(&context_, kDefaultMachineId);
-      context_.process_tracker.reset(new ProcessTracker(&context_));
-      context_.process_tracker->GetOrCreateProcess(kPid);
-      tracker_ = std::make_unique<HeapGraphTracker>(context_.storage.get());
-
-      tracker_->AddInternedLocationName(
-          kSeqId, kLocation, context_.storage->InternString("location"));
-      tracker_->AddInternedFieldName(kSeqId, kField, base::StringView("foo"));
-    }
-
-    uint64_t GetOrCreateTypeId(const std::string& name) {
-      if (auto it = class_name_to_id_.find(name);
-          it != class_name_to_id_.end()) {
-        return it->second;
-      }
-      uint64_t id = next_type_id_++;
-      class_name_to_id_[name] = id;
-      RegisterType(id, name);
-      return id;
-    }
-
-    void RegisterType(uint64_t id, const std::string& name) {
-      tracker_->AddInternedType(
-          kSeqId, id, context_.storage->InternString(base::StringView(name)),
-          kLocation, 0, {}, 0, 0, false,
-          protos::pbzero::HeapGraphType::KIND_NORMAL);
-    }
-
-    void RegisterObject(uint64_t id, uint64_t type_id) {
-      object_type_ids_[id] = type_id;
-    }
-
-    void Link(uint64_t parent_id, uint64_t child_id) {
-      if (parent_id == kRoot) {
-        roots_.push_back(child_id);
-      } else {
-        object_refs_[parent_id].push_back(child_id);
-      }
-    }
-
-    void BuildFlamegraph() {
-      for (const auto& [id, type_id] : object_type_ids_) {
-        HeapGraphTracker::SourceObject obj;
-        obj.object_id = id;
-        obj.self_size = 1;  // Default size
-        obj.type_id = type_id;
-
-        auto it = object_refs_.find(id);
-        if (it != object_refs_.end()) {
-          obj.referred_objects = it->second;
-          obj.field_name_ids.resize(obj.referred_objects.size(), kField);
-        }
-
-        tracker_->AddObject(kSeqId, kPid, kTimestamp, std::move(obj));
-      }
-
-      HeapGraphTracker::SourceRoot root;
-      root.root_type = protos::pbzero::HeapGraphRoot::ROOT_UNKNOWN;
-      for (uint64_t id : roots_) {
-        root.object_ids.push_back(id);
-      }
-      tracker_->AddRoot(kSeqId, kPid, kTimestamp, root);
-
-      tracker_->FinalizeAllProfiles();
-      flame_ = tracker_->BuildFlamegraph(kPid, kTimestamp);
-      ASSERT_NE(flame_, nullptr);
-    }
-
-    void AssertParent(const std::string& child_name,
-                      const std::string& expected_parent_name) {
-      bool found_child = false;
-      for (auto it = flame_->IterateRows(); it; ++it) {
-        auto name = context_.storage->string_pool().Get(it.name());
-        if (name.ToStdString() == child_name) {
-          found_child = true;
-          auto parent_id = it.parent_id();
-          ASSERT_TRUE(parent_id.has_value());
-
-          std::optional<std::string> parent_name;
-          for (auto pit = flame_->IterateRows(); pit; ++pit) {
-            if (pit.id().value == parent_id->value) {
-              parent_name =
-                  context_.storage->string_pool().Get(pit.name()).ToStdString();
-              break;
-            }
-          }
-          ASSERT_TRUE(parent_name.has_value());
-          EXPECT_THAT(*parent_name, testing::HasSubstr(expected_parent_name));
-        }
-      }
-      EXPECT_TRUE(found_child) << "Child " << child_name << " not found";
-    }
-
-    uint64_t root_id = 0;
-
-   private:
-    static constexpr uint64_t kSeqId = 1;
-    static constexpr UniquePid kPid = 1;
-    static constexpr int64_t kTimestamp = 1;
-    static constexpr uint64_t kLocation = 0;
-    static constexpr uint64_t kField = 1;
-
-    TraceProcessorContext context_;
-    std::unique_ptr<HeapGraphTracker> tracker_;
-    std::unique_ptr<tables::ExperimentalFlamegraphTable> flame_;
-
-    std::map<uint64_t, uint64_t> object_type_ids_;
-    std::map<uint64_t, std::vector<uint64_t>> object_refs_;
-    std::vector<uint64_t> roots_;
-    std::map<std::string, uint64_t> class_name_to_id_;
-    uint64_t next_type_id_ = 1;
+  enum Types : uint8_t {
+    kTypeRootA = 1,
+    kTypeRootB,
+    kTypeMid1,
+    kTypeMid2,
+    kTypeShared,
+    kTypeCycleLeaf,
+    kTypeSoftRef,
+    kTypeSoftTarget,
+    kTypeWeakRef,
+    kTypeWeakTarget,
+    kTypePhantomRef,
+    kTypePhantomTarget,
+    kTypeFinalizerRef,
+    kTypeFinalizerTarget,
+    kTypeUnreachable1,
+    kTypeUnreachable2,
   };
-};
 
-struct ObjectInfo {
-  uint64_t id;
-  std::string class_name;
-  std::vector<uint64_t> parents;
-};
+  auto add_type = [&](uint64_t id, const char* name,
+                      std::vector<uint64_t> fields, HeapGraphType::Kind kind) {
+    tracker.AddInternedType(
+        kSeqId, id, context.storage->InternString(name), kLocation,
+        /*object_size=*/16, std::move(fields), /*superclass_id=*/0,
+        /*classloader_id=*/0, /*no_fields=*/false, kind);
+  };
 
-struct ShortestPathTestCase {
-  std::string name;
-  std::vector<ObjectInfo> objects;
+  add_type(kTypeRootA, "RootA",
+           {kStrongField, kStrongField, kStrongField, kStrongField,
+            kStrongField, kStrongField},
+           HeapGraphType::KIND_NORMAL);
+  add_type(kTypeRootB, "RootB", {kStrongField}, HeapGraphType::KIND_NORMAL);
+  add_type(kTypeMid1, "Mid1", {kStrongField}, HeapGraphType::KIND_NORMAL);
+  add_type(kTypeMid2, "Mid2", {kStrongField}, HeapGraphType::KIND_NORMAL);
+  add_type(kTypeShared, "Shared", {kStrongField}, HeapGraphType::KIND_NORMAL);
+  add_type(kTypeCycleLeaf, "CycleLeaf", {kStrongField},
+           HeapGraphType::KIND_NORMAL);
+  add_type(kTypeSoftRef, "SoftRef", {kReferent},
+           HeapGraphType::KIND_SOFT_REFERENCE);
+  add_type(kTypeSoftTarget, "SoftTarget", {}, HeapGraphType::KIND_NORMAL);
+  add_type(kTypeWeakRef, "WeakRef", {kReferent},
+           HeapGraphType::KIND_WEAK_REFERENCE);
+  add_type(kTypeWeakTarget, "WeakTarget", {}, HeapGraphType::KIND_NORMAL);
+  add_type(kTypePhantomRef, "PhantomRef", {kReferent},
+           HeapGraphType::KIND_PHANTOM_REFERENCE);
+  add_type(kTypePhantomTarget, "PhantomTarget", {}, HeapGraphType::KIND_NORMAL);
+  add_type(kTypeFinalizerRef, "FinalizerRef", {kReferent},
+           HeapGraphType::KIND_FINALIZER_REFERENCE);
+  add_type(kTypeFinalizerTarget, "FinalizerTarget", {},
+           HeapGraphType::KIND_NORMAL);
+  add_type(kTypeUnreachable1, "Unreachable1", {kStrongField},
+           HeapGraphType::KIND_NORMAL);
+  add_type(kTypeUnreachable2, "Unreachable2", {kStrongField},
+           HeapGraphType::KIND_NORMAL);
 
-  static std::string ToString(
-      const testing::TestParamInfo<ShortestPathTestCase>& info) {
-    return info.param.name;
-  }
-};
+  enum Objects : uint8_t {
+    kObjRootA = 1,
+    kObjRootB,
+    kObjMid1,
+    kObjMid2,
+    kObjShared,
+    kObjCycleLeaf,
+    kObjSoftRef,
+    kObjSoftTarget,
+    kObjWeakRef,
+    kObjWeakTarget,
+    kObjPhantomRef,
+    kObjPhantomTarget,
+    kObjFinalizerRef,
+    kObjFinalizerTarget,
+    kObjUnreachable1,
+    kObjUnreachable2,
+  };
 
-class ShortestPathStabilityTest
-    : public HeapGraphStabilityTest,
-      public testing::WithParamInterface<ShortestPathTestCase> {};
+  auto add_obj = [&](uint64_t id, uint64_t type_id,
+                     std::vector<uint64_t> refs) {
+    HeapGraphTracker::SourceObject obj;
+    obj.object_id = id;
+    obj.type_id = type_id;
+    obj.self_size = 16;
+    obj.referred_objects = std::move(refs);
+    tracker.AddObject(kSeqId, kPid, kTimestamp, std::move(obj));
+  };
 
-TEST_P(ShortestPathStabilityTest, Run) {
-  const auto& test = GetParam();
-  Helper helper;
+  // RootA reaches RootB directly (RootB must remain at distance 0), starts a
+  // longer path to Shared (RootA -> Mid1 -> Mid2 -> Shared), and holds soft,
+  // weak, phantom, and finalizer references.
+  add_obj(kObjRootA, kTypeRootA,
+          {kObjRootB, kObjMid1, kObjSoftRef, kObjWeakRef, kObjPhantomRef,
+           kObjFinalizerRef});
+  add_obj(kObjRootB, kTypeRootB, {kObjShared});
+  add_obj(kObjMid1, kTypeMid1, {kObjMid2});
+  add_obj(kObjMid2, kTypeMid2, {kObjShared});
+  add_obj(kObjShared, kTypeShared, {kObjCycleLeaf});
+  // Cycle back into Mid1; Mid1 must retain its shortest distance of 1.
+  add_obj(kObjCycleLeaf, kTypeCycleLeaf, {kObjMid1});
+  add_obj(kObjSoftRef, kTypeSoftRef, {kObjSoftTarget});
+  add_obj(kObjSoftTarget, kTypeSoftTarget, {});
+  add_obj(kObjWeakRef, kTypeWeakRef, {kObjWeakTarget});
+  add_obj(kObjWeakTarget, kTypeWeakTarget, {});
+  add_obj(kObjPhantomRef, kTypePhantomRef, {kObjPhantomTarget});
+  add_obj(kObjPhantomTarget, kTypePhantomTarget, {});
+  add_obj(kObjFinalizerRef, kTypeFinalizerRef, {kObjFinalizerTarget});
+  add_obj(kObjFinalizerTarget, kTypeFinalizerTarget, {});
+  // Unreachable 2-cycle.
+  add_obj(kObjUnreachable1, kTypeUnreachable1, {kObjUnreachable2});
+  add_obj(kObjUnreachable2, kTypeUnreachable2, {kObjUnreachable1});
 
-  for (const auto& obj : test.objects) {
-    uint64_t type_id = helper.GetOrCreateTypeId(obj.class_name);
-    helper.RegisterObject(obj.id, type_id);
-    for (uint64_t parent : obj.parents) {
-      helper.Link(parent, obj.id);
+  // Duplicate RootA with multiple root types to verify RankRoot precedence:
+  // ROOT_STICKY_CLASS > ROOT_JNI_GLOBAL > ROOT_JNI_LOCAL.
+  tracker.AddRoot(kSeqId, kPid, kTimestamp,
+                  {HeapGraphRoot::ROOT_JNI_LOCAL, {kObjRootA}});
+  tracker.AddRoot(kSeqId, kPid, kTimestamp,
+                  {HeapGraphRoot::ROOT_STICKY_CLASS, {kObjRootA}});
+  tracker.AddRoot(kSeqId, kPid, kTimestamp,
+                  {HeapGraphRoot::ROOT_JNI_GLOBAL, {kObjRootA, kObjRootB}});
+
+  tracker.FinalizeProfile(kSeqId);
+
+  struct ExpectedState {
+    bool reachable;
+    std::optional<std::string> root_type;
+    int32_t root_distance;
+  };
+  const std::map<std::string, ExpectedState> expected = {
+      {"RootA", {true, "ROOT_STICKY_CLASS", 0}},
+      {"RootB", {true, "ROOT_JNI_GLOBAL", 0}},
+      {"Mid1", {true, std::nullopt, 1}},
+      {"Mid2", {true, std::nullopt, 2}},
+      {"Shared", {true, std::nullopt, 1}},
+      {"CycleLeaf", {true, std::nullopt, 2}},
+      {"SoftRef", {true, std::nullopt, 1}},
+      {"SoftTarget", {true, std::nullopt, 2}},
+      {"WeakRef", {true, std::nullopt, 1}},
+      {"WeakTarget", {false, std::nullopt, -1}},
+      {"PhantomRef", {true, std::nullopt, 1}},
+      {"PhantomTarget", {false, std::nullopt, -1}},
+      {"FinalizerRef", {true, std::nullopt, 1}},
+      {"FinalizerTarget", {false, std::nullopt, -1}},
+      {"Unreachable1", {false, std::nullopt, -1}},
+      {"Unreachable2", {false, std::nullopt, -1}},
+  };
+
+  const auto& objs_table = context.storage->heap_graph_object_table();
+  const auto& class_table = context.storage->heap_graph_class_table();
+  ASSERT_EQ(objs_table.row_count(), expected.size());
+  for (auto it = objs_table.IterateRows(); it; ++it) {
+    std::string cls_name =
+        context.storage->GetString(class_table[it.type_id()].name())
+            .ToStdString();
+    auto exp_it = expected.find(cls_name);
+    ASSERT_NE(exp_it, expected.end()) << "Unexpected class: " << cls_name;
+    EXPECT_EQ(it.reachable() != 0, exp_it->second.reachable) << cls_name;
+    std::optional<std::string> actual_root_type;
+    if (it.root_type().has_value()) {
+      actual_root_type =
+          context.storage->GetString(*it.root_type()).ToStdString();
     }
+    EXPECT_EQ(actual_root_type, exp_it->second.root_type) << cls_name;
+    EXPECT_EQ(it.root_distance(), exp_it->second.root_distance) << cls_name;
   }
-
-  helper.BuildFlamegraph();
-  helper.AssertParent("Child", "A_Parent");
 }
-
-INSTANTIATE_TEST_SUITE_P(
-    StabilityCases,
-    ShortestPathStabilityTest,
-    testing::Values(
-        ShortestPathTestCase{
-            "Aid_greater_than_Bid__B_references_earlier_A",
-            {{/* id= */ 2, /* name= */ "B_Parent", /* parents= */ {kRoot}},
-             {/* id= */ 3, /* name= */ "A_Parent", /* parents= */ {kRoot}},
-             {/* id= */ 4, /* name= */ "Child", /* parents= */ {2, 3}}}},
-        ShortestPathTestCase{
-            "Aid_greater_than_Bid__A_references_earlier_B",
-            {{/* id= */ 2, /* name= */ "B_Parent", /* parents= */ {kRoot}},
-             {/* id= */ 3, /* name= */ "A_Parent", /* parents= */ {kRoot}},
-             {/* id= */ 4, /* name= */ "Child", /* parents= */ {3, 2}}}},
-        ShortestPathTestCase{
-            "Aid_less_than_Bid__B_references_earlier_A",
-            {{/* id= */ 2, /* name= */ "A_Parent", /* parents= */ {kRoot}},
-             {/* id= */ 3, /* name= */ "B_Parent", /* parents= */ {kRoot}},
-             {/* id= */ 4, /* name= */ "Child", /* parents= */ {3, 2}}}},
-        ShortestPathTestCase{
-            "Aid_less_than_Bid__A_references_earlier_B",
-            {{/* id= */ 2, /* name= */ "A_Parent", /* parents= */ {kRoot}},
-             {/* id= */ 3, /* name= */ "B_Parent", /* parents= */ {kRoot}},
-             {/* id= */ 4, /* name= */ "Child", /* parents= */ {2, 3}}}}),
-    &ShortestPathTestCase::ToString);
 
 constexpr char kArray[] = "X[]";
 constexpr char kDoubleArray[] = "X[][]";

@@ -18,6 +18,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -35,16 +36,17 @@
 #include "src/trace_processor/importers/common/mapping_tracker.h"
 #include "src/trace_processor/importers/common/parser_types.h"
 #include "src/trace_processor/importers/common/process_tracker.h"
+#include "src/trace_processor/importers/common/stats_tracker.h"
 #include "src/trace_processor/importers/common/synthetic_tid.h"
 #include "src/trace_processor/importers/common/virtual_memory_mapping.h"
+#include "src/trace_processor/importers/proto/proto_to_args_parser.h"
 #include "src/trace_processor/importers/proto/stack_profile_sequence_state.h"
+#include "src/trace_processor/importers/proto/track_event_arg_fields.h"
 #include "src/trace_processor/importers/proto/track_event_event_importer.h"
 #include "src/trace_processor/importers/proto/track_event_tracker.h"
 #include "src/trace_processor/storage/stats.h"
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/types/variadic.h"
-#include "src/trace_processor/util/debug_annotation_parser.h"
-#include "src/trace_processor/util/proto_to_args_parser.h"
 
 #include "protos/perfetto/trace/interned_data/interned_data.pbzero.h"
 #include "protos/perfetto/trace/track_event/chrome_process_descriptor.pbzero.h"
@@ -54,12 +56,12 @@
 #include "protos/perfetto/trace/track_event/thread_descriptor.pbzero.h"
 #include "protos/perfetto/trace/track_event/track_descriptor.pbzero.h"
 #include "protos/perfetto/trace/track_event/track_event.pbzero.h"
+#include "protos/third_party/android/frameworks/base/proto/tracing/frameworks_base_interned_data.pbzero.h"
 #include "protos/third_party/chromium/chrome_enums.pbzero.h"
 
 namespace perfetto::trace_processor {
 
 namespace {
-using BoundInserter = ArgsTracker::BoundInserter;
 using protos::pbzero::TrackEvent;
 using LegacyEvent = TrackEvent::LegacyEvent;
 using protozero::ConstBytes;
@@ -67,8 +69,8 @@ using protozero::ConstBytes;
 std::optional<base::Status> MaybeParseUnsymbolizedSourceLocation(
     const std::string& prefix,
     const protozero::Field& field,
-    util::ProtoToArgsParser::Delegate& delegate) {
-  auto* decoder = delegate.GetInternedMessage(
+    util::ProtoToArgsParser::OverrideContext& ctx) {
+  auto* decoder = ctx.env().GetInternedMessage(
       protos::pbzero::InternedData::kUnsymbolizedSourceLocations,
       field.as_uint64());
   if (!decoder) {
@@ -78,25 +80,24 @@ std::optional<base::Status> MaybeParseUnsymbolizedSourceLocation(
   }
   // Interned mapping_id loses it's meaning when the sequence ends. So we need
   // to get an id from stack_profile_mapping table.
-  auto* mapping = delegate.seq_state()
-                      ->GetCustomState<StackProfileSequenceState>()
-                      ->FindOrInsertMapping(decoder->mapping_id());
+  PacketSequenceStateGeneration* seq_state = ctx.env().seq_state;
+  auto* mapping = seq_state->GetCustomState<StackProfileSequenceState>()
+                      ->FindOrInsertMapping(seq_state, decoder->mapping_id());
   if (!mapping) {
     return std::nullopt;
   }
-  delegate.AddUnsignedInteger(
-      util::ProtoToArgsParser::Key(prefix + ".mapping_id"),
-      mapping->mapping_id().value);
-  delegate.AddUnsignedInteger(util::ProtoToArgsParser::Key(prefix + ".rel_pc"),
-                              decoder->rel_pc());
+  ctx.Add(base::StringView(prefix + ".mapping_id"),
+          Variadic::UnsignedInteger(mapping->mapping_id().value));
+  ctx.Add(base::StringView(prefix + ".rel_pc"),
+          Variadic::UnsignedInteger(decoder->rel_pc()));
   return base::OkStatus();
 }
 
 std::optional<base::Status> MaybeParseSourceLocation(
     const std::string& prefix,
     const protozero::Field& field,
-    util::ProtoToArgsParser::Delegate& delegate) {
-  auto* decoder = delegate.GetInternedMessage(
+    util::ProtoToArgsParser::OverrideContext& ctx) {
+  auto* decoder = ctx.env().GetInternedMessage(
       protos::pbzero::InternedData::kSourceLocations, field.as_uint64());
   if (!decoder) {
     // Lookup failed fall back on default behaviour which will just put
@@ -104,66 +105,52 @@ std::optional<base::Status> MaybeParseSourceLocation(
     return std::nullopt;
   }
 
-  delegate.AddString(util::ProtoToArgsParser::Key(prefix + ".file_name"),
-                     NormalizePathSeparators(decoder->file_name()));
-  delegate.AddString(util::ProtoToArgsParser::Key(prefix + ".function_name"),
-                     decoder->function_name());
+  ctx.Add(base::StringView(prefix + ".file_name"),
+          Variadic::String(ctx.InternString(base::StringView(
+              NormalizePathSeparators(decoder->file_name())))));
+  ctx.Add(base::StringView(prefix + ".function_name"),
+          Variadic::String(ctx.InternString(decoder->function_name())));
   if (decoder->has_line_number()) {
-    delegate.AddInteger(util::ProtoToArgsParser::Key(prefix + ".line_number"),
-                        decoder->line_number());
+    ctx.Add(base::StringView(prefix + ".line_number"),
+            Variadic::Integer(decoder->line_number()));
   }
   return base::OkStatus();
 }
 
+// TODO(sanathku): Remove this helper once legacy JobScheduler queries are
+// migrated to use the new stdlib table.
 std::optional<base::Status> MaybeParseAndroidJobName(
+    StringId job_name_key,
     const protozero::Field& field,
-    util::ProtoToArgsParser::Delegate& delegate) {
-  auto* decoder = delegate.GetInternedMessage(
-      protos::pbzero::InternedData::kAndroidJobName, field.as_uint64());
-  if (!decoder) {
+    util::ProtoToArgsParser::OverrideContext& ctx) {
+  std::optional<base::StringView> name =
+      ctx.env().seq_state->InternedStringView(
+          com::android::internal::pbzero::FrameworksBaseInternedData::
+              kAndroidJobNameFieldNumber,
+          field.as_uint64());
+  if (!name) {
     return std::nullopt;
   }
-
-  delegate.AddString(util::ProtoToArgsParser::Key("job_scheduler_job.job_name"),
-                     decoder->name());
+  ctx.Add(job_name_key, Variadic::String(ctx.InternString(*name)));
   return base::OkStatus();
 }
 
 }  // namespace
 
-TrackEventParser::TrackEventParser(TraceProcessorContext* context,
-                                   TrackEventTracker* track_event_tracker)
-    : args_parser_(*context->descriptor_pool_),
+TrackEventParser::TrackEventParser(
+    TrackEventExtensionParserContext* extension_parser_context,
+    TraceProcessorContext* context,
+    TrackEventTracker* track_event_tracker)
+    : args_parser_(*context->descriptor_pool_,
+                   *context->storage->mutable_string_pool()),
       context_(context),
       track_event_tracker_(track_event_tracker),
       counter_name_thread_time_id_(
           context->storage->InternString("thread_time")),
       counter_name_thread_instruction_count_id_(
           context->storage->InternString("thread_instruction_count")),
-      task_file_name_args_key_id_(
-          context->storage->InternString("task.posted_from.file_name")),
-      task_function_name_args_key_id_(
-          context->storage->InternString("task.posted_from.function_name")),
-      task_line_number_args_key_id_(
-          context->storage->InternString("task.posted_from.line_number")),
-      log_message_body_key_id_(
-          context->storage->InternString("track_event.log_message.message")),
-      log_message_source_location_function_name_key_id_(
-          context->storage->InternString(
-              "track_event.log_message.function_name")),
-      log_message_source_location_file_name_key_id_(
-          context->storage->InternString("track_event.log_message.file_name")),
-      log_message_source_location_line_number_key_id_(
-          context->storage->InternString(
-              "track_event.log_message.line_number")),
-      log_message_priority_id_(
-          context->storage->InternString("track_event.priority")),
-      source_location_function_name_key_id_(
-          context->storage->InternString("source.function_name")),
-      source_location_file_name_key_id_(
-          context->storage->InternString("source.file_name")),
-      source_location_line_number_key_id_(
-          context->storage->InternString("source.line_number")),
+      job_scheduler_job_name_args_key_id_(
+          context->storage->InternString("job_scheduler_job.job_name")),
       raw_legacy_event_id_(
           context->storage->InternString("track_event.legacy_event")),
       legacy_event_passthrough_utid_id_(
@@ -202,8 +189,6 @@ TrackEventParser::TrackEventParser(TraceProcessorContext* context,
           context->storage->InternString("legacy_event.bind_to_enclosing")),
       legacy_event_flow_direction_key_id_(
           context->storage->InternString("legacy_event.flow_direction")),
-      histogram_name_key_id_(
-          context->storage->InternString("chrome_histogram_sample.name")),
       flow_direction_value_in_id_(context->storage->InternString("in")),
       flow_direction_value_out_id_(context->storage->InternString("out")),
       flow_direction_value_inout_id_(context->storage->InternString("inout")),
@@ -227,76 +212,77 @@ TrackEventParser::TrackEventParser(TraceProcessorContext* context,
       callsite_id_key_id_(context_->storage->InternString("callsite_id")),
       end_callsite_id_key_id_(
           context_->storage->InternString("end_callsite_id")),
+      extension_parser_context_(extension_parser_context),
       chrome_string_lookup_(context->storage.get()),
       active_chrome_processes_tracker_(context) {
+  // Opt into DebugAnnotation handling: ParseMessage routes DebugAnnotation
+  // sub-fields and direct DebugAnnotation parses through the iterative
+  // DebugAnnotation work-item path on the same stack as proto-message
+  // reflection, so deeply nested DebugAnnotation -> proto_value cycles do
+  // not consume C++ stack.
+  args_parser_.EnableDebugAnnotationParsing();
+
   args_parser_.AddParsingOverrideForField(
       "chrome_mojo_event_info.mojo_interface_method_iid",
       [](const protozero::Field& field,
-         util::ProtoToArgsParser::Delegate& delegate) {
+         util::ProtoToArgsParser::OverrideContext& ctx) {
         return MaybeParseUnsymbolizedSourceLocation(
             "chrome_mojo_event_info.mojo_interface_method.native_symbol", field,
-            delegate);
+            ctx);
       });
   // Switch |source_location_iid| into its interned data variant.
   args_parser_.AddParsingOverrideForField(
       "begin_impl_frame_args.current_args.source_location_iid",
       [](const protozero::Field& field,
-         util::ProtoToArgsParser::Delegate& delegate) {
+         util::ProtoToArgsParser::OverrideContext& ctx) {
         return MaybeParseSourceLocation("begin_impl_frame_args.current_args",
-                                        field, delegate);
+                                        field, ctx);
       });
   args_parser_.AddParsingOverrideForField(
       "begin_impl_frame_args.last_args.source_location_iid",
       [](const protozero::Field& field,
-         util::ProtoToArgsParser::Delegate& delegate) {
+         util::ProtoToArgsParser::OverrideContext& ctx) {
         return MaybeParseSourceLocation("begin_impl_frame_args.last_args",
-                                        field, delegate);
+                                        field, ctx);
       });
   args_parser_.AddParsingOverrideForField(
       "begin_frame_observer_state.last_begin_frame_args.source_location_iid",
       [](const protozero::Field& field,
-         util::ProtoToArgsParser::Delegate& delegate) {
+         util::ProtoToArgsParser::OverrideContext& ctx) {
         return MaybeParseSourceLocation(
-            "begin_frame_observer_state.last_begin_frame_args", field,
-            delegate);
+            "begin_frame_observer_state.last_begin_frame_args", field, ctx);
       });
   args_parser_.AddParsingOverrideForField(
       "chrome_memory_pressure_notification.creation_location_iid",
       [](const protozero::Field& field,
-         util::ProtoToArgsParser::Delegate& delegate) {
+         util::ProtoToArgsParser::OverrideContext& ctx) {
         return MaybeParseSourceLocation("chrome_memory_pressure_notification",
-                                        field, delegate);
+                                        field, ctx);
       });
+
+  // TODO(sanathku): Remove this override once legacy JobScheduler queries are
+  // migrated to use the new stdlib table.
   args_parser_.AddParsingOverrideForField(
       "job_scheduler_job.job_name_iid",
-      [](const protozero::Field& field,
-         util::ProtoToArgsParser::Delegate& delegate) {
-        return MaybeParseAndroidJobName(field, delegate);
-      });
-
-  // Parse DebugAnnotations.
-  args_parser_.AddParsingOverrideForType(
-      ".perfetto.protos.DebugAnnotation",
-      [&](util::ProtoToArgsParser::ScopedNestedKeyContext& key,
-          const protozero::ConstBytes& data,
-          util::ProtoToArgsParser::Delegate& delegate) {
-        // Do not add "debug_annotations" to the final key.
-        key.RemoveFieldSuffix();
-        util::DebugAnnotationParser annotation_parser(args_parser_);
-        return annotation_parser.Parse(data, delegate);
+      [this](const protozero::Field& field,
+             util::ProtoToArgsParser::OverrideContext& ctx) {
+        return MaybeParseAndroidJobName(job_scheduler_job_name_args_key_id_,
+                                        field, ctx);
       });
 
   args_parser_.AddParsingOverrideForField(
-      "active_processes.pid", [&](const protozero::Field& field,
-                                  util::ProtoToArgsParser::Delegate& delegate) {
-        AddActiveProcess(delegate.packet_timestamp(), field.as_int32());
+      "active_processes.pid",
+      [&](const protozero::Field& field,
+          util::ProtoToArgsParser::OverrideContext& ctx) {
+        AddActiveProcess(ctx.env().packet_timestamp, field.as_int32());
         // Fallthrough so that the parser adds pid as a regular arg.
         return std::nullopt;
       });
 
-  for (uint16_t index : kReflectFields) {
-    reflect_fields_.push_back(index);
-  }
+  extension_parser_context_->parsers.emplace_back(
+      std::make_unique<TrackEventArgFieldParser>(
+          extension_parser_context_, context,
+          &active_chrome_processes_tracker_));
 }
 
 void TrackEventParser::ParseTrackDescriptor(
@@ -309,20 +295,28 @@ void TrackEventParser::ParseTrackDescriptor(
   // process and/or thread (i.e. new upid/utid).
   auto track = track_event_tracker_->ResolveDescriptorTrack(decoder.uuid());
   if (!track) {
-    context_->storage->IncrementStats(stats::track_event_parser_errors);
+    context_->stats_tracker->IncrementStats(stats::track_event_parser_errors);
     return;
   }
 
   if (decoder.has_thread()) {
+    // The track resolved to its thread. A descriptor a writer repeats after
+    // the thread ended describes that thread, not a new one.
+    std::optional<UniqueTid> resolved;
+    if (track->scope() ==
+        TrackEventTracker::ResolvedDescriptorTrack::Scope::kThread) {
+      resolved = track->utid();
+    }
     if (decoder.has_chrome_thread()) {
       protos::pbzero::ChromeThreadDescriptor::Decoder chrome_decoder(
           decoder.chrome_thread());
       bool is_sandboxed = chrome_decoder.has_is_sandboxed_tid() &&
                           chrome_decoder.is_sandboxed_tid();
-      UniqueTid utid = ParseThreadDescriptor(decoder.thread(), is_sandboxed);
+      UniqueTid utid =
+          ParseThreadDescriptor(decoder.thread(), is_sandboxed, resolved);
       ParseChromeThreadDescriptor(utid, decoder.chrome_thread());
     } else {
-      ParseThreadDescriptor(decoder.thread(), /*is_sandboxed=*/false);
+      ParseThreadDescriptor(decoder.thread(), /*is_sandboxed=*/false, resolved);
     }
   } else if (decoder.has_process()) {
     UniquePid upid =
@@ -391,7 +385,7 @@ void TrackEventParser::ParseChromeProcessDescriptor(
           : ProcessNamePriority::kChromeProcessLabel;
   context_->process_tracker->UpdateProcessName(upid, name_id, priority);
 
-  ArgsTracker::BoundInserter process_args =
+  ArgsInserter& process_args =
       context_->process_tracker->AddArgsToProcess(upid);
   // For identifying Chrome processes in system traces.
   process_args.AddArg(chrome_process_type_id_, Variadic::String(name_id));
@@ -408,17 +402,23 @@ void TrackEventParser::ParseChromeProcessDescriptor(
 
 UniqueTid TrackEventParser::ParseThreadDescriptor(
     protozero::ConstBytes thread_descriptor,
-    bool is_sandboxed) {
+    bool is_sandboxed,
+    std::optional<UniqueTid> resolved) {
   protos::pbzero::ThreadDescriptor::Decoder decoder(thread_descriptor);
-  // TODO: b/175152326 - Should pid namespace translation also be done here?
-  auto pid = static_cast<int64_t>(decoder.pid());
-  auto tid = static_cast<int64_t>(decoder.tid());
-  // If tid is sandboxed then use a unique synthetic tid, to avoid
-  // having concurrent threads with the same tid.
-  if (is_sandboxed) {
-    tid = CreateSyntheticTid(tid, pid);
+  UniqueTid utid;
+  if (resolved) {
+    utid = *resolved;
+  } else {
+    // TODO: b/175152326 - Should pid namespace translation also be done here?
+    auto pid = static_cast<int64_t>(decoder.pid());
+    auto tid = static_cast<int64_t>(decoder.tid());
+    // If tid is sandboxed then use a unique synthetic tid, to avoid
+    // having concurrent threads with the same tid.
+    if (is_sandboxed) {
+      tid = CreateSyntheticTid(tid, pid);
+    }
+    utid = context_->process_tracker->UpdateThread(tid, pid);
   }
-  UniqueTid utid = context_->process_tracker->UpdateThread(tid, pid);
   StringId name_id = kNullStringId;
   if (decoder.has_thread_name() && decoder.thread_name().size) {
     name_id = context_->storage->InternString(decoder.thread_name());
@@ -455,7 +455,7 @@ void TrackEventParser::ParseTrackEvent(int64_t ts,
       range_of_interest_start_us && ts < *range_of_interest_start_us * 1000) {
     // The event is outside of the range of interest, and dropping is enabled.
     // So we drop the event.
-    context_->storage->IncrementStats(
+    context_->stats_tracker->IncrementStats(
         stats::track_event_dropped_packets_outside_of_range_of_interest);
     return;
   }
@@ -463,9 +463,17 @@ void TrackEventParser::ParseTrackEvent(int64_t ts,
       TrackEventEventImporter(this, ts, event_data, blob, packet_sequence_id)
           .Import();
   if (!status.ok()) {
-    context_->storage->IncrementStats(stats::track_event_parser_errors);
+    context_->stats_tracker->IncrementStats(stats::track_event_parser_errors);
     PERFETTO_DLOG("ParseTrackEvent error: %s", status.c_message());
   }
+}
+
+std::optional<uint32_t> TrackEventParser::TrackEventDescriptorIdx() {
+  if (!track_event_descriptor_idx_) {
+    track_event_descriptor_idx_ = context_->descriptor_pool_->FindDescriptorIdx(
+        ".perfetto.protos.TrackEvent");
+  }
+  return track_event_descriptor_idx_;
 }
 
 void TrackEventParser::AddActiveProcess(int64_t packet_timestamp, int32_t pid) {

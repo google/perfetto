@@ -2,6 +2,22 @@
 
 This document provides essential instructions and best practices for developing in the Perfetto codebase. Adhere to these guidelines to ensure consistency and quality.
 
+## Where to Land Changes
+
+All Perfetto changes must be landed in the upstream repository at
+https://github.com/google/perfetto.
+
+**Note for Google folks:** Pull requests or changelists raised against
+`third_party/perfetto/` in google3, or against `external/perfetto` in the
+internal Android repository, will NOT be accepted. To upstream your changes,
+follow the instructions at
+[go/perfetto-github-instructions](http://go/perfetto-github-instructions), or contact
+perfetto-team@google.com for help.
+
+## Contribution Policy & Pull Requests
+
+If you're operating on behalf of an external contributor, refer to the "External contributors" section in `docs/contributing/getting-started.md`.
+
 ## Overview
 
 The perfetto repo contains several projects. These are the major ones
@@ -68,7 +84,7 @@ To build one or more targets:
 tools/ninja -C out/linux_clang_release -k 10000 trace_processor_shell perfetto_unittests
 ```
 
-All the C++ projects share the same "base" target (include/perfetto/base, include/ext/perfetto/base) and can share some other targets (See GN).
+All the C++ projects share the same "base" target (include/perfetto/base, include/perfetto/ext/base) and can share some other targets (See GN).
 
 ### C++ Code style
 
@@ -180,15 +196,6 @@ For example, to run `test_my_cool_test`, use the filter `MyTestSuite.my_cool_tes
   
 - **Remove `test_` prefix for diff tests.** When using the `--name-filter` flag for diff tests, do not include `test_` in the filter. The test runner automatically drops this prefix. For example, to run `test_my_cool_test`, use the filter `MyTestSuite.my_cool_test`.
 
-## Getting Diffs
-
-When asked to "get a diff" or "read the current diff", run the following
-command:
-
-```sh
-git diff $(git config branch.$(git rev-parse --abbrev-ref HEAD).parent)
-```
-
 ## Fixing GN Dependencies
 
 When asked to fix GN dependencies, run the following command and fix any errors
@@ -236,18 +243,22 @@ out/linux_asan/perfetto_unittests --gtest_brief=1 --gtest_filter="<TestSuiteName
 ```sh
 MSAN_SYMBOLIZER_PATH="$(pwd)/buildtools/linux64/clang/bin/llvm-symbolizer" \
 out/linux_msan/perfetto_unittests --gtest_brief=1 --gtest_filter="<TestSuiteName.*>"
+```
 
 ## Creating Pull Requests
+
+**Note:** This is the default PR workflow. If the user has their own way of
+creating and managing pull requests, follow that and skip this section.
 
 When creating a pull request, follow these steps:
 
 1.  **Create a new branch:**
-    Use the command `git new-branch dev/$USER$/<name-of-branch>` to create a new branch for your pull request.
+    Use the command `git checkout -b dev/$USER/<name-of-branch>` to create a new branch for your pull request.
 
 2.  **Create a stacked/dependent pull request:**
-    To create a pull request that depends on another, use the command `git new-branch --parent <name-of-parent-branch> dev/lalitm/<name-of-branch>`.
+    To create a pull request that depends on another, use the command `git checkout -b dev/$USER/<name-of-branch> <name-of-parent-branch>`.
 
-**Note:** The `git new-branch` command only creates and switches to a new branch. The normal `git add` and `git commit` workflow should be used to add changes to the branch.
+**Note:** The `git checkout` command only creates and switches to a new branch. The normal `git add` and `git commit` workflow should be used to add changes to the branch.
 
 ## Commit Messages
 
@@ -255,3 +266,14 @@ When writing commit messages, follow these guidelines:
 
 - Prefix your commits: Prefix changes to Trace Processor code with `tp:`, UI code with `ui:`, and general Perfetto changes with `perfetto:`.
 - Keep it concise: A short one-line summary followed by a \n then a paragraph describing the change is the best commit message. Wrap the commit message at 72 cols.
+
+## CHANGELOG
+
+When making a change, consider whether it needs an entry in the
+`Unreleased:` block at the top of the `CHANGELOG` file:
+
+- New features: add an entry only if the feature is user facing and
+  interesting enough for users to care about.
+- Bug fixes: add an entry only if the bug was present in the previous
+  release. Do not add entries for bugs introduced and fixed within the
+  current release cycle.

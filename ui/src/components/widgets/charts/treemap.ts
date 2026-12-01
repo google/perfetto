@@ -15,8 +15,12 @@
 import m from 'mithril';
 import type {EChartsCoreOption} from 'echarts/core';
 import {formatNumber} from './chart_utils';
-import {EChartView, EChartEventHandler, EChartClickParams} from './echart_view';
-import {buildTooltipOption} from './chart_option_builder';
+import {
+  EChartView,
+  type EChartEventHandler,
+  type EChartClickParams,
+} from './echart_view';
+import {buildTooltipOption, renderTooltip} from './chart_option_builder';
 
 /**
  * A node in the treemap hierarchy.
@@ -130,13 +134,23 @@ function buildTreemapOption(
         const name = params.name ?? '';
         const value = params.value ?? 0;
         const pct = total > 0 ? ((value / total) * 100).toFixed(1) : '0';
-        return [name, `Value: ${formatValue(value)}`, `${pct}%`].join('<br>');
+        return renderTooltip([
+          m('div', name),
+          m('div', `Value: ${formatValue(value)}`),
+          m('div', `${pct}%`),
+        ]);
       },
     }),
     series: [
       {
         type: 'treemap',
         data: convertNodes(data.nodes),
+        // Series-level insets (NOT grid): treemap has no axes, so fill the
+        // full container instead of leaving axis-placeholder padding.
+        left: 0,
+        right: 0,
+        top: 0,
+        bottom: 0,
         roam: enableDrillDown ? 'move' : false,
         nodeClick: enableDrillDown ? 'zoomToNode' : false,
         visibleMin,

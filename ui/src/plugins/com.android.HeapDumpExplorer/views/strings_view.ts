@@ -19,8 +19,7 @@ import {Spinner} from '../../../widgets/spinner';
 import {EmptyState} from '../../../widgets/empty_state';
 import {DataGrid} from '../../../components/widgets/datagrid/datagrid';
 import {SQLDataSource} from '../../../components/widgets/datagrid/sql_data_source';
-import {createSimpleSchema} from '../../../components/widgets/datagrid/sql_schema';
-import type {SchemaRegistry} from '../../../components/widgets/datagrid/datagrid_schema';
+import type {ColumnSchema} from '../../../components/widgets/datagrid/datagrid_schema';
 import type {StringListRow} from '../types';
 import {fmtSize, fmtHex} from '../format';
 import type {Filter} from '../../../components/widgets/datagrid/model';
@@ -30,186 +29,203 @@ import {
   countRenderer,
   SQL_PREAMBLE,
   RowCounter,
+  rowCountHeading,
+  COL_INFO,
+  colHeader,
 } from '../components';
-import {clearNavParam} from '../nav_state';
 import * as queries from '../queries';
+import {dumpFilterSql} from '../queries';
+import type {HeapDump} from '../types';
+import {Anchor} from '../../../widgets/anchor';
+import {DetailsShell} from '../../../widgets/details_shell';
+import {AsyncMemo} from '../../../base/async_memo';
 
-const QUERY = `
-  SELECT base.*,
-    a.cumulative_size AS reachable_size,
-    a.cumulative_native_size AS reachable_native,
-    a.cumulative_count AS reachable_count
-  FROM (
-    SELECT
-      o.id,
-      od.value_string AS value,
-      LENGTH(od.value_string) AS len,
-      o.self_size,
-      ifnull(d.dominated_size_bytes, o.self_size)
-        + ifnull(d.dominated_native_size_bytes, o.native_size) AS retained,
-      ifnull(o.heap_type, 'default') AS heap
-    FROM heap_graph_object o
-    JOIN heap_graph_class c ON o.type_id = c.id
-    LEFT JOIN heap_graph_object_data od ON o.object_data_id = od.id
-    LEFT JOIN heap_graph_dominator_tree d ON d.id = o.id
-    WHERE o.reachable != 0
-      AND od.value_string IS NOT NULL
-      AND (c.name = 'java.lang.String'
-        OR c.deobfuscated_name = 'java.lang.String')
-  ) base
-  LEFT JOIN _heap_graph_object_tree_aggregation a ON a.id = base.id
-`;
+function buildQuery(activeDump: HeapDump): string {
+  return `
+    SELECT base.*,
+      a.cumulative_size AS reachable_size,
+      a.cumulative_native_size AS reachable_native,
+      a.cumulative_count AS reachable_count
+    FROM (
+      SELECT
+        o.id,
+        od.value_string AS value,
+        LENGTH(od.value_string) AS len,
+        o.self_size,
+        ifnull(d.dominated_size_bytes, o.self_size)
+          + ifnull(d.dominated_native_size_bytes, o.native_size) AS retained,
+        ifnull(o.heap_type, 'default') AS heap
+      FROM heap_graph_object o
+      JOIN heap_graph_class c ON o.type_id = c.id
+      LEFT JOIN heap_graph_object_data od ON o.object_data_id = od.id
+      LEFT JOIN heap_graph_dominator_tree d ON d.id = o.id
+      WHERE o.reachable != 0
+        AND ${dumpFilterSql(activeDump, 'o')}
+        AND od.value_string IS NOT NULL
+        AND (c.name = 'java.lang.String'
+          OR c.deobfuscated_name = 'java.lang.String')
+    ) base
+    LEFT JOIN heap_graph_shortest_path_tree a ON a.id = base.id
+  `;
+}
 
-function makeUiSchema(navigate: NavFn): SchemaRegistry {
+function makeUiSchema(navigate: NavFn): ColumnSchema {
   return {
-    query: {
-      id: {
-        title: 'Object',
-        columnType: 'identifier',
-        cellRenderer: (value: SqlValue, row) => {
-          const id = Number(value);
-          const str = row.value != null ? String(row.value) : null;
-          const display = `String ${fmtHex(id)}`;
-          return m(
-            'button',
-            {
-              class: 'ah-link',
-              onclick: () =>
-                navigate('object', {
-                  id,
-                  label: str
-                    ? `"${str.length > 40 ? str.slice(0, 40) + '\u2026' : str}"`
-                    : display,
-                }),
-            },
-            m(
-              'span',
-              {
-                class: 'ah-mono ah-break-all ah-str-color',
-              },
-              str
-                ? '"' +
-                    (str.length > 300 ? str.slice(0, 300) + '\u2026' : str) +
-                    '"'
-                : display,
-            ),
-          );
-        },
+    id: {
+      title: 'Object',
+      columnType: 'identifier',
+      cellRenderer: (value: SqlValue, row) => {
+        const id = Number(value);
+        const str = row.value != null ? String(row.value) : null;
+        const display = `String ${fmtHex(id)}`;
+        return m(
+          Anchor,
+          {
+            class: 'pf-hde-str-color',
+            onclick: () =>
+              navigate('object', {
+                id,
+                label: str
+                  ? `"${str.length > 40 ? str.slice(0, 40) + '\u2026' : str}"`
+                  : display,
+              }),
+          },
+          m(
+            'span.pf-hde-mono.pf-hde-break-all',
+            str
+              ? '"' +
+                  (str.length > 300 ? str.slice(0, 300) + '\u2026' : str) +
+                  '"'
+              : display,
+          ),
+        );
       },
-      retained: {
-        title: 'Retained',
-        columnType: 'quantitative',
-        cellRenderer: sizeRenderer,
-      },
-      len: {
-        title: 'Length',
-        columnType: 'quantitative',
-        cellRenderer: countRenderer,
-      },
-      heap: {
-        title: 'Heap',
-        columnType: 'text',
-      },
-      value: {
-        title: 'Value',
-        columnType: 'text',
-      },
-      self_size: {
-        title: 'Shallow',
-        columnType: 'quantitative',
-        cellRenderer: sizeRenderer,
-      },
-      reachable_size: {
-        title: 'Reachable',
-        columnType: 'quantitative',
-        cellRenderer: sizeRenderer,
-      },
-      reachable_native: {
-        title: 'Reachable native',
-        columnType: 'quantitative',
-        cellRenderer: sizeRenderer,
-      },
-      reachable_count: {
-        title: 'Reachable count',
-        columnType: 'quantitative',
-        cellRenderer: countRenderer,
-      },
+    },
+    retained: {
+      title: colHeader('Retained', COL_INFO.retained),
+      titleString: 'Retained',
+      columnType: 'quantitative',
+      cellRenderer: sizeRenderer,
+    },
+    len: {
+      title: 'Length',
+      columnType: 'quantitative',
+      cellRenderer: countRenderer,
+    },
+    heap: {
+      title: 'Heap',
+      columnType: 'text',
+    },
+    value: {
+      title: 'Value',
+      columnType: 'text',
+    },
+    self_size: {
+      title: colHeader('Shallow', COL_INFO.shallow),
+      titleString: 'Shallow',
+      columnType: 'quantitative',
+      cellRenderer: sizeRenderer,
+    },
+    reachable_size: {
+      title: colHeader('Reachable', COL_INFO.reachable),
+      titleString: 'Reachable',
+      columnType: 'quantitative',
+      cellRenderer: sizeRenderer,
+    },
+    reachable_native: {
+      title: colHeader('Reachable native', COL_INFO.reachableNative),
+      titleString: 'Reachable native',
+      columnType: 'quantitative',
+      cellRenderer: sizeRenderer,
+    },
+    reachable_count: {
+      title: colHeader('Reachable count', COL_INFO.reachableCount),
+      titleString: 'Reachable count',
+      columnType: 'quantitative',
+      cellRenderer: countRenderer,
     },
   };
 }
 
-const SUMMARY_SCHEMA: SchemaRegistry = {
-  query: {
-    property: {title: 'Property', columnType: 'text'},
-    value: {title: 'Value', columnType: 'text'},
-  },
+const SUMMARY_SCHEMA: ColumnSchema = {
+  property: {title: 'Property', columnType: 'text'},
+  value: {title: 'Value', columnType: 'text'},
 };
 
 // --- StringsView -------------------------------------------------------------
 
 interface StringsViewAttrs {
   readonly engine: Engine;
+  readonly activeDump: HeapDump;
   readonly navigate: NavFn;
+  readonly clearNavParam: (key: string) => void;
   readonly initialQuery?: string;
   readonly hasFieldValues?: boolean;
 }
 
-function StringsView(): m.Component<StringsViewAttrs> {
-  let allRows: StringListRow[] | null = null;
-  let alive = true;
-  let dataSource: SQLDataSource | null = null;
+export function StringsView({
+  attrs: {engine, activeDump},
+}: m.Vnode<StringsViewAttrs>): m.Component<StringsViewAttrs> {
+  const query = buildQuery(activeDump);
+  const datasource = new SQLDataSource({
+    engine,
+    tableOrSubquery: query,
+    preamble: SQL_PREAMBLE,
+  });
   const counter = new RowCounter();
+  const allRowsMemo = new AsyncMemo<readonly StringListRow[]>();
   let filters: Filter[] = [];
 
-  function applyNavFilter(q: string | undefined) {
+  function applyNavFilter(
+    q: string | undefined,
+    clearNavParam: (key: string) => void,
+  ) {
     if (!q) return;
     filters = [{field: 'value', op: '=' as const, value: q}];
-    counter.onFiltersChanged(filters);
     clearNavParam('q');
   }
 
   return {
     oninit(vnode) {
-      const {engine} = vnode.attrs;
-      dataSource = new SQLDataSource({
-        engine,
-        sqlSchema: createSimpleSchema(QUERY),
-        rootSchemaName: 'query',
-        preamble: SQL_PREAMBLE,
-      });
-      counter.init(engine, QUERY, SQL_PREAMBLE);
-      applyNavFilter(vnode.attrs.initialQuery);
-      queries
-        .getStringList(vnode.attrs.engine)
-        .then((r) => {
-          if (!alive) return;
-          allRows = r;
-          m.redraw();
-        })
-        .catch(console.error);
+      applyNavFilter(vnode.attrs.initialQuery, vnode.attrs.clearNavParam);
     },
-    onupdate(vnode) {
-      applyNavFilter(vnode.attrs.initialQuery);
+    onbeforeupdate(vnode) {
+      applyNavFilter(vnode.attrs.initialQuery, vnode.attrs.clearNavParam);
     },
     onremove() {
-      alive = false;
+      datasource.dispose();
+      counter.dispose();
+      allRowsMemo.dispose();
     },
     view(vnode) {
       const {navigate} = vnode.attrs;
 
-      if (!allRows) {
-        return m('div', {class: 'ah-loading'}, m(Spinner, {easing: true}));
+      const {isPending, data: allRows} = allRowsMemo.use({
+        key: {},
+        compute: () => queries.getStringList(engine, activeDump),
+      });
+
+      if (isPending) {
+        return m(
+          DetailsShell,
+          {title: 'Strings', fillHeight: true, className: 'pf-hde-tab--padded'},
+          m('.pf-hde-loading', m(Spinner, {easing: true})),
+        );
       }
 
       if (allRows.length === 0) {
-        return m(EmptyState, {
-          icon: 'text_fields',
-          title:
-            vnode.attrs.hasFieldValues === false
-              ? 'String values require an ART heap dump (.hprof)'
-              : 'No string data available',
-          fillHeight: true,
-        });
+        return m(
+          DetailsShell,
+          {title: 'Strings', fillHeight: true, className: 'pf-hde-tab--padded'},
+          m(EmptyState, {
+            icon: 'text_fields',
+            title:
+              vnode.attrs.hasFieldValues === false
+                ? 'String values require an ART heap dump (.hprof)'
+                : 'No string data available',
+            fillHeight: true,
+          }),
+        );
       }
 
       const totalRetained = allRows.reduce((s, r) => s + r.retainedSize, 0);
@@ -225,48 +241,50 @@ function StringsView(): m.Component<StringsViewAttrs> {
         {property: 'Total retained', value: fmtSize(totalRetained)},
       ];
 
-      return m('div', {class: 'ah-view-content'}, [
-        m('h2', {class: 'ah-view-heading'}, counter.heading('Strings')),
-
-        m('div', {class: 'ah-card ah-mb-4 ah-flex-none'}, [
-          m(DataGrid, {
-            schema: SUMMARY_SCHEMA,
-            rootSchema: 'query',
-            data: summaryRows,
-            initialColumns: [
-              {id: 'property', field: 'property'},
-              {id: 'value', field: 'value'},
-            ],
-          }),
-        ]),
-
-        dataSource
-          ? m(DataGrid, {
-              schema: makeUiSchema(navigate),
-              rootSchema: 'query',
-              data: dataSource,
-              fillHeight: true,
+      return m(
+        DetailsShell,
+        {
+          title: rowCountHeading(
+            'Strings',
+            counter.use({engine, query, preamble: SQL_PREAMBLE, filters}),
+          ),
+          fillHeight: true,
+          className: 'pf-hde-tab--padded',
+        },
+        [
+          m('.pf-hde-card.pf-hde-mb-4.pf-hde-flex-none', [
+            m(DataGrid, {
+              schema: SUMMARY_SCHEMA,
+              data: summaryRows,
               initialColumns: [
-                {id: 'id', field: 'id'},
+                {id: 'property', field: 'property'},
                 {id: 'value', field: 'value'},
-                {id: 'retained', field: 'retained'},
-                {id: 'reachable_size', field: 'reachable_size'},
-                {id: 'reachable_native', field: 'reachable_native'},
-                {id: 'reachable_count', field: 'reachable_count'},
-                {id: 'len', field: 'len'},
-                {id: 'heap', field: 'heap'},
               ],
-              filters,
-              showExportButton: true,
-              onFiltersChanged: (f) => {
-                filters = [...f];
-                counter.onFiltersChanged(f);
-              },
-            })
-          : null,
-      ]);
+            }),
+          ]),
+
+          m(DataGrid, {
+            schema: makeUiSchema(navigate),
+            data: datasource,
+            fillHeight: true,
+            initialColumns: [
+              {id: 'id', field: 'id'},
+              {id: 'value', field: 'value'},
+              {id: 'retained', field: 'retained'},
+              {id: 'reachable_size', field: 'reachable_size'},
+              {id: 'reachable_native', field: 'reachable_native'},
+              {id: 'reachable_count', field: 'reachable_count'},
+              {id: 'len', field: 'len'},
+              {id: 'heap', field: 'heap'},
+            ],
+            filters,
+            showExportButton: true,
+            onFiltersChanged: (f) => {
+              filters = [...f];
+            },
+          }),
+        ],
+      );
     },
   };
 }
-
-export default StringsView;

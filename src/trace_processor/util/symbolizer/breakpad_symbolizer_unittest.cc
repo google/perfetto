@@ -25,6 +25,7 @@
 
 #include "perfetto/ext/base/file_utils.h"
 #include "perfetto/ext/base/temp_file.h"
+#include "src/base/test/tmp_dir_tree.h"
 #include "src/trace_processor/util/symbolizer/breakpad_symbolizer.h"
 
 namespace perfetto::profiling {
@@ -38,8 +39,8 @@ TEST(BreakpadSymbolizerTest, NonExistentFile) {
   symbolizer.SetBreakpadFileForTesting(kBadFilePath);
   std::vector<uint64_t> addresses = {0x1010u, 0x1040u, 0x10d0u, 0x1140u};
   Symbolizer::Environment env;
-  SymbolizeResult result =
-      symbolizer.Symbolize(env, "mapping", "build", 0, addresses);
+  UnsymbolizedMapping mapping{"build", "mapping", 0, 0, 0};
+  SymbolizeResult result = symbolizer.Symbolize(env, mapping, addresses);
   EXPECT_TRUE(result.frames.empty());
   // Should report the failed attempt.
   EXPECT_FALSE(result.attempts.empty());
@@ -65,7 +66,7 @@ constexpr char kTestFileContents[] =
 constexpr ssize_t kTestFileLength = base::ArraySize(kTestFileContents);
 
 TEST(BreakpadSymbolizerTest, SymbolFrames) {
-  base::TempFile test_file = base::TempFile::Create();
+  base::TempFile test_file = base::TempFile::Create().ValueOrDie();
   ASSERT_TRUE(*test_file);
   ssize_t written =
       base::WriteAll(test_file.fd(), kTestFileContents, kTestFileLength);
@@ -79,8 +80,8 @@ TEST(BreakpadSymbolizerTest, SymbolFrames) {
   std::vector<uint64_t> addresses = {0x1010u, 0x1040u, 0x10d0u, 0x1140u,
                                      0xeu,    0x1036u, 0x30d0u, 0x113eu};
   Symbolizer::Environment env;
-  SymbolizeResult result =
-      symbolizer.Symbolize(env, "mapping", "build", 0, addresses);
+  UnsymbolizedMapping mapping{"build", "mapping", 0, 0, 0};
+  SymbolizeResult result = symbolizer.Symbolize(env, mapping, addresses);
   ASSERT_EQ(result.frames.size(), 8u);
   EXPECT_EQ(result.frames[0][0].function_name, "foo_foo()");
   EXPECT_EQ(result.frames[1][0].function_name, "bar_bar_bar()");
@@ -113,7 +114,7 @@ constexpr ssize_t kSourceLocationTestLength =
     base::ArraySize(kSourceLocationTestContents);
 
 TEST(BreakpadSymbolizerTest, SourceLocationInFrames) {
-  base::TempFile test_file = base::TempFile::Create();
+  base::TempFile test_file = base::TempFile::Create().ValueOrDie();
   ASSERT_TRUE(*test_file);
   ssize_t written = base::WriteAll(test_file.fd(), kSourceLocationTestContents,
                                    kSourceLocationTestLength);
@@ -124,8 +125,8 @@ TEST(BreakpadSymbolizerTest, SourceLocationInFrames) {
   // Test addresses that fall within line record ranges.
   std::vector<uint64_t> addresses = {0x1010u, 0x1050u, 0x10e0u};
   Symbolizer::Environment env;
-  SymbolizeResult result =
-      symbolizer.Symbolize(env, "mapping", "build", 0, addresses);
+  UnsymbolizedMapping mapping{"build", "mapping", 0, 0, 0};
+  SymbolizeResult result = symbolizer.Symbolize(env, mapping, addresses);
   ASSERT_EQ(result.frames.size(), 3u);
 
   // First frame: address 0x1010 maps to foo.cc line 10.
@@ -145,7 +146,7 @@ TEST(BreakpadSymbolizerTest, SourceLocationInFrames) {
 }
 
 TEST(BreakpadSymbolizerTest, SourceLocationNotFound) {
-  base::TempFile test_file = base::TempFile::Create();
+  base::TempFile test_file = base::TempFile::Create().ValueOrDie();
   ASSERT_TRUE(*test_file);
   ssize_t written =
       base::WriteAll(test_file.fd(), kTestFileContents, kTestFileLength);
@@ -157,12 +158,40 @@ TEST(BreakpadSymbolizerTest, SourceLocationNotFound) {
   // empty even when the function name is found.
   std::vector<uint64_t> addresses = {0x1010u};
   Symbolizer::Environment env;
-  SymbolizeResult result =
-      symbolizer.Symbolize(env, "mapping", "build", 0, addresses);
+  UnsymbolizedMapping mapping{"build", "mapping", 0, 0, 0};
+  SymbolizeResult result = symbolizer.Symbolize(env, mapping, addresses);
   ASSERT_EQ(result.frames.size(), 1u);
   EXPECT_EQ(result.frames[0][0].function_name, "foo_foo()");
   EXPECT_TRUE(result.frames[0][0].file_name.empty());
   EXPECT_EQ(result.frames[0][0].line, 0u);
+}
+
+// Chrome records module IDs as 33-character hex strings. Symbol files for them
+// are named after that text, so it must not be hex-encoded again.
+TEST(BreakpadSymbolizerTest, LooksUpChromeModuleIdAsIs) {
+  constexpr char kModuleId[] = "892E74C4A50E94B357E39FD6A360C84D0";
+  base::TmpDirTree tmp;
+  tmp.AddFile(std::string(kModuleId) + ".breakpad", kTestFileContents);
+  BreakpadSymbolizer symbolizer(tmp.path());
+  Symbolizer::Environment env;
+  UnsymbolizedMapping mapping{kModuleId, "libfoo.so", 0, 0, 0};
+  SymbolizeResult result = symbolizer.Symbolize(env, mapping, {0x1010u});
+  ASSERT_EQ(result.frames.size(), 1u);
+  EXPECT_EQ(result.frames[0][0].function_name, "foo_foo()");
+}
+
+// Raw build IDs (e.g. from ELF build ID notes) are looked up by their hex
+// encoding.
+TEST(BreakpadSymbolizerTest, LooksUpRawBuildIdAsHex) {
+  base::TmpDirTree tmp;
+  tmp.AddFile("0123abcd.breakpad", kTestFileContents);
+  BreakpadSymbolizer symbolizer(tmp.path());
+  Symbolizer::Environment env;
+  UnsymbolizedMapping mapping{std::string("\x01\x23\xab\xcd", 4), "libfoo.so",
+                              0, 0, 0};
+  SymbolizeResult result = symbolizer.Symbolize(env, mapping, {0x1010u});
+  ASSERT_EQ(result.frames.size(), 1u);
+  EXPECT_EQ(result.frames[0][0].function_name, "foo_foo()");
 }
 
 }  // namespace

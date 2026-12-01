@@ -36,6 +36,7 @@ graph TD
     B --> C["<a href='#android-developers'>Android App/Platform Developer</a>"];
     B --> D["<a href='#linux-kernel-developers'>Linux Kernel Developer</a>"];
     B --> E["<a href='#c-cpp-developers'>C/C++ Developer (non-Android)</a>"];
+    B --> E2["<a href='#rust-developers'>Rust Developer</a>"];
     B --> F["<a href='#chromium-developers'>Chromium Developer</a>"];
     B --> G["<a href='#trace-like-data'>I have trace-like data</a>"];
     B --> H["<a href='#not-listed'>None of the above</a>"];
@@ -165,6 +166,11 @@ state, Perfetto provides powerful insights.
     also be configured to include logcat directly into new traces.
     - **Tutorial**:
       [Visualizing adb logcat](/docs/getting-started/other-formats.md#logcat-format)
+  - Several related trace files (from two devices, or an app trace next to a
+    system trace) can be opened together as one merged trace on a shared
+    timeline.
+    - **Tutorial**:
+      [Merging traces in the UI](/docs/visualization/merging-traces.md)
 
 ### {#android-optimizing-performance} Optimizing Performance & Addressing Latency
 
@@ -237,9 +243,9 @@ Perfetto also provides specific tools to investigate and attribute memory usage:
   helping you find memory leaks or unexpectedly large objects.
 
   - **Tutorial**:
-    [Recording Memory Profiles (Java/JVM Heap Dumps)](/docs/getting-started/memory-profiling.md)
+    [Recording Memory Profiles (ART Heap Dumps)](/docs/getting-started/memory-profiling.md)
   - **Reference**:
-    [Java Heap Dumps Data Source](/docs/data-sources/java-heap-profiler.md)
+    [ART Heap Dumps Data Source](/docs/data-sources/java-heap-profiler.md)
 
 - **Where is native (C/C++) memory being allocated in my code?** For native
   code, heap profiling tracks `malloc` and `free` calls (or `new`/`delete` in
@@ -364,6 +370,24 @@ Here’s how Perfetto can help:
   - **Reference**:
     [Native Heap Profiler Data Source](/docs/data-sources/native-heap-profiler.md)
 
+## {#rust-developers} Rust Developers
+
+If you're developing Rust applications, the community-maintained Perfetto
+Rust SDK allows you to instrument your code with trace points, record
+traces, and integrate with the Perfetto tracing service. It supports the
+standard Rust `tracing` crate as well as direct Perfetto track event
+macros.
+
+- **How can I add Perfetto tracing to my Rust application?** The Rust SDK
+  provides track event macros, a `#[tracefn]` proc macro for automatic
+  function instrumentation, and a `tracing-subscriber` Layer for bridging
+  the Rust `tracing` ecosystem to Perfetto.
+
+  - **Tutorial**:
+    [Recording Traces with the Rust SDK](/docs/getting-started/rust-sdk.md)
+  - **Reference**:
+    [Rust SDK on crates.io](https://crates.io/crates/perfetto-sdk)
+
 ## {#chromium-developers} Chromium Developers
 
 Perfetto underpins the chrome://tracing system for the Chromium browser and its
@@ -460,7 +484,7 @@ For further inspiration on how Perfetto's flexible architecture has been adapted
 for a wide range of complex diagnostic scenarios, see:
 
 - Snap's presentation on
-  [Client Tracing at Scale](https://www.droidcon.com/2022/06/28/client-tracing-at-scale/).
+  [Client Tracing at Scale](https://web.archive.org/web/2023/https://www.droidcon.com/2022/06/28/client-tracing-at-scale/).
 - How Collabora used Perfetto for
   [profiling virtualized GPU acceleration](https://www.collabora.com/news-and-blog/blog/2021/04/22/profiling-virtualized-gpu-acceleration-with-perfetto/).
 
@@ -469,6 +493,6 @@ situation:
 
 - **Browse our documentation:** Use the navigation sidebar to explore different
   sections like "Concepts," "Data Sources," or "Diving Deep."
-- **Engage with the community:** Ask questions on
-  [Discord](https://discord.gg/35ShE3A) or our
-  [public mailing list](https://groups.google.com/forum/#!forum/perfetto-dev).
+- **Engage with the community:** Ask questions in the #help channel on our
+  [Discord server](https://discord.gg/35ShE3A). See
+  [Community and getting help](/docs/community.md) for other options.

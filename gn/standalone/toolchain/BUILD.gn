@@ -31,16 +31,19 @@ declare_args() {
   # These apply to both target and host toolchains.
   extra_cflags = ""
   extra_cxxflags = ""
+  extra_asmflags = ""
   extra_ldflags = ""
 
   # These apply only to the target toolchain.
   extra_target_cflags = ""
   extra_target_cxxflags = ""
+  extra_target_asmflags = ""
   extra_target_ldflags = ""
 
   # These apply only to the host toolchain.
   extra_host_cflags = ""
   extra_host_cxxflags = ""
+  extra_host_asmflags = ""
   extra_host_ldflags = ""
 }
 
@@ -125,11 +128,18 @@ declare_args() {
   } else if (target_os == "linux" && target_cpu == "arm64") {
     _target_triplet = "aarch64-linux-gnu"
     _default_target_sysroot =
-        rebase_path("//buildtools/debian_sid_arm64-sysroot", root_build_dir)
+        rebase_path("//buildtools/debian_bullseye_arm64-sysroot",
+                    root_build_dir)
   } else if (target_os == "linux" && target_cpu == "arm") {
     _target_triplet = "arm-linux-gnueabihf"
     _default_target_sysroot =
-        rebase_path("//buildtools/debian_sid_arm-sysroot", root_build_dir)
+        rebase_path("//buildtools/debian_bullseye_armhf-sysroot",
+                    root_build_dir)
+  } else if (target_os == "linux" && target_cpu == "s390x") {
+    _target_triplet = "s390x-linux-gnu"
+    _default_target_sysroot =
+        rebase_path("//buildtools/debian_bullseye_s390x-sysroot",
+                    root_build_dir)
   } else if (target_os == "linux" && target_cpu == "riscv64") {
     _target_triplet = "riscv64-linux-gnu"
   } else if (target_os == "linux" && target_cpu == "x64") {
@@ -238,6 +248,7 @@ template("gcc_like_toolchain") {
     ld_arg = ""
     external_cflags = ""
     external_cxxflags = ""
+    external_asmflags = ""
     external_ldflags = ""
     strip = ""
     if (defined(invoker.linker) && invoker.linker != "") {
@@ -259,6 +270,9 @@ template("gcc_like_toolchain") {
     }
     if (defined(invoker.external_cxxflags)) {
       external_cxxflags = invoker.external_cxxflags
+    }
+    if (defined(invoker.external_asmflags)) {
+      external_asmflags = invoker.external_asmflags
     }
     if (defined(invoker.external_ldflags)) {
       external_ldflags = invoker.external_ldflags
@@ -302,7 +316,7 @@ template("gcc_like_toolchain") {
       } else {
         depfile_args = "-MMD -MF $depfile"
       }
-      command = "$cc_wrapper $cc $depfile_args {{defines}} {{include_dirs}} {{asmflags}} -c {{source}} -o {{output}}"
+      command = "$cc_wrapper $cc $depfile_args {{defines}} {{include_dirs}} {{asmflags}} ${external_asmflags} -c {{source}} -o {{output}}"
       depsformat = "gcc"
       outputs =
           [ "{{source_out_dir}}/{{target_output_name}}.{{source_name_part}}.o" ]
@@ -398,6 +412,11 @@ gcc_like_toolchain("gcc_like") {
                                     extra_cxxflags,
                                     extra_target_cxxflags,
                                   ])
+  external_asmflags = string_join(" ",
+                                  [
+                                    extra_asmflags,
+                                    extra_target_asmflags,
+                                  ])
   external_ldflags = string_join(" ",
                                  [
                                    extra_ldflags,
@@ -424,6 +443,11 @@ gcc_like_toolchain("gcc_like_host") {
                                   [
                                     extra_cxxflags,
                                     extra_host_cxxflags,
+                                  ])
+  external_asmflags = string_join(" ",
+                                  [
+                                    extra_asmflags,
+                                    extra_host_asmflags,
                                   ])
   external_ldflags = string_join(" ",
                                  [
@@ -454,6 +478,7 @@ template("wasm_toolchain") {
 # Istantiates both wasm toolchains.
 wasm_toolchain("wasm") {
 }
+
 wasm_toolchain("wasm_memory64") {
 }
 

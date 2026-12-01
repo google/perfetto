@@ -15,11 +15,14 @@
 import m from 'mithril';
 import type {EChartsCoreOption} from 'echarts/core';
 import {extractBrushRect, formatNumber} from './chart_utils';
-import {EChartView, EChartEventHandler} from './echart_view';
+import {EChartView, type EChartEventHandler} from './echart_view';
+import type {LegendPosition} from './common';
 import {
   buildChartOption,
   buildLegendOption,
   buildSelectionMarkArea,
+  renderTooltip,
+  tooltipMarker,
 } from './chart_option_builder';
 
 /**
@@ -137,6 +140,11 @@ export interface ScatterChartAttrs {
    * Show legend. Defaults to true when multiple series.
    */
   readonly showLegend?: boolean;
+
+  /**
+   * Where the legend sits relative to the chart. Defaults to 'top'.
+   */
+  readonly legendPosition?: LegendPosition;
 
   /**
    * Default symbol size for points without explicit size.
@@ -277,10 +285,6 @@ function buildScatterOption(
   });
 
   const option = buildChartOption({
-    grid: {
-      top: displayLegend ? 30 : 10,
-      bottom: xAxisLabel !== undefined ? 40 : 25,
-    },
     xAxis: {
       type: logScaleX ? 'log' : 'value',
       name: xAxisLabel,
@@ -316,22 +320,23 @@ function buildScatterOption(
         const value = params.value;
         if (value === undefined) return '';
         const [x, y, size, label] = value;
-        const lines = [
-          `${params.marker ?? ''} ${params.seriesName ?? ''}`,
-          `X: ${fmtX(x)}`,
-          `Y: ${fmtY(y)}`,
-        ];
-        if (size !== undefined && size !== null) {
-          lines.push(`Size: ${formatNumber(size)}`);
-        }
-        if (label !== undefined) lines.push(label);
-        return lines.join('<br>');
+        return renderTooltip([
+          m('div', tooltipMarker(params.color), params.seriesName ?? ''),
+          m('div', `X: ${fmtX(x)}`),
+          m('div', `Y: ${fmtY(y)}`),
+          size !== undefined &&
+            size !== null &&
+            m('div', `Size: ${formatNumber(size)}`),
+          label !== undefined && m('div', label),
+        ]);
       },
     },
     brush: attrs.onBrush
       ? {xAxisIndex: 0, yAxisIndex: 0, brushType: 'rect' as const}
       : undefined,
-    legend: displayLegend ? buildLegendOption() : {show: false},
+    legend: displayLegend
+      ? buildLegendOption(attrs.legendPosition)
+      : {show: false},
   });
 
   (option as Record<string, unknown>).series = series;

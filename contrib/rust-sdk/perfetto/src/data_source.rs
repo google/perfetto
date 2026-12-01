@@ -32,6 +32,7 @@ use std::{
         Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
+    time::Duration,
 };
 use thiserror::Error;
 
@@ -198,6 +199,7 @@ pub struct DataSourceArgs {
     callbacks: DsCallbacks,
     buffer_exhausted_policy: DataSourceBufferExhaustedPolicy,
     buffer_exhausted_policy_configurable: bool,
+    supports_tracing_v2: bool,
     will_notify_on_stop: bool,
     handles_incremental_state_clear: bool,
 }
@@ -232,6 +234,15 @@ impl DataSourceArgsBuilder {
         buffer_exhausted_policy_configurable: bool,
     ) -> Self {
         self.args.buffer_exhausted_policy_configurable = buffer_exhausted_policy_configurable;
+        self
+    }
+
+    /// Lets an instance of the data source take a tracing v2 writer when its
+    /// config selects v2. Its packets are then written in the append-only
+    /// format, which `add_packet` sees to.
+    #[must_use = "Builder methods return an updated builder; use the returned value or keep chaining."]
+    pub fn supports_tracing_v2(mut self, supports: bool) -> Self {
+        self.args.supports_tracing_v2 = supports;
         self
     }
 
@@ -374,17 +385,19 @@ impl TraceContextBase {
     where
         F: FnMut(&mut TracePacket),
     {
+        // SAFETY: a zeroed `PerfettoPbMsgWriter` is valid because it only holds
+        // pointers and integers. PerfettoDsTracerImplPacketBegin() overwrites it.
+        let mut impl_writer: PerfettoPbMsgWriter = unsafe { std::mem::zeroed() };
+        // Fills a writer that must be freed using `PerfettoDsTracerImplPacketEnd`.
+        //
+        // SAFETY:
+        //
+        // - `self.iterator.tracer` must be a pointer provided by a call to
+        //   PerfettoDsImplTraceIterateBegin/Next.
+        unsafe { PerfettoDsTracerImplPacketBegin(self.iterator.tracer, &mut impl_writer) };
         let writer = PbMsgWriter {
             writer: StreamWriter {
-                // Returns a writer that must be freed using `PerfettoDsTracerImplPacketEnd`.
-                //
-                // SAFETY:
-                //
-                // - `self.iterator.tracer` must be a pointer provided by a call to
-                //   PerfettoDsImplTraceIterateBegin/Next.
-                writer: RefCell::new(unsafe {
-                    PerfettoDsTracerImplPacketBegin(self.iterator.tracer)
-                }),
+                writer: RefCell::new(impl_writer),
             },
         };
         let mut msg = PbMsg::new(&writer).unwrap();
@@ -431,6 +444,72 @@ impl TraceContextBase {
     /// Returns the index of the current instance.
     pub fn instance_index(&self) -> u32 {
         self.iterator.inst_id
+    }
+}
+
+/// Data source timestamp types.
+#[derive(Debug, Copy, Clone)]
+pub enum DataSourceTimestamp {
+    /// Monotonic timestamp.
+    Monotonic(Duration),
+    /// Boot clock timestamp.
+    Boot(Duration),
+    /// Custom clock timestamp.
+    Custom {
+        /// Custom clock ID.
+        id: u32,
+        /// Timestamp value.
+        value: Duration,
+    },
+}
+
+impl DataSourceTimestamp {
+    /// Get a data source timestamp using the preferred trace clock.
+    ///
+    /// Returns a timestamp suitable for use with
+    /// `TracePacket::set_timestamp` and `set_timestamp_clock_id`.
+    #[allow(non_upper_case_globals)]
+    pub fn now() -> Self {
+        // SAFETY: FFI call with no outstanding preconditions.
+        let ds_timestamp = unsafe { PerfettoDsGetTimestamp() };
+        if ds_timestamp.clock_id == PerfettoDsClockId_PERFETTO_DS_CLOCK_MONOTONIC {
+            DataSourceTimestamp::Monotonic(Duration::from_nanos(ds_timestamp.value))
+        } else if ds_timestamp.clock_id == PerfettoDsClockId_PERFETTO_DS_CLOCK_BOOTTIME {
+            DataSourceTimestamp::Boot(Duration::from_nanos(ds_timestamp.value))
+        } else {
+            DataSourceTimestamp::Custom {
+                id: ds_timestamp.clock_id,
+                value: Duration::from_nanos(ds_timestamp.value),
+            }
+        }
+    }
+
+    /// Returns the timestamp clock ID.
+    #[allow(non_upper_case_globals)]
+    pub fn clock_id(&self) -> u32 {
+        match &self {
+            DataSourceTimestamp::Monotonic(_) => PerfettoDsClockId_PERFETTO_DS_CLOCK_MONOTONIC,
+            DataSourceTimestamp::Boot(_) => PerfettoDsClockId_PERFETTO_DS_CLOCK_BOOTTIME,
+            DataSourceTimestamp::Custom { id, value: _ } => *id,
+        }
+    }
+
+    /// Returns the timestamp value in nanoseconds.
+    pub fn timestamp(&self) -> u64 {
+        match &self {
+            DataSourceTimestamp::Monotonic(value) => value.as_nanos() as u64,
+            DataSourceTimestamp::Boot(value) => value.as_nanos() as u64,
+            DataSourceTimestamp::Custom { id: _, value } => value.as_nanos() as u64,
+        }
+    }
+
+    /// Returns the timestamp as a `Duration`.
+    pub fn as_duration(&self) -> Duration {
+        match &self {
+            DataSourceTimestamp::Monotonic(v) => *v,
+            DataSourceTimestamp::Boot(v) => *v,
+            DataSourceTimestamp::Custom { id: _, value } => *value,
+        }
     }
 }
 
@@ -740,6 +819,7 @@ impl<'a: 'static, IncrT: Default + Clear> DataSource<'a, IncrT> {
                 ds_impl,
                 args.buffer_exhausted_policy_configurable,
             );
+            PerfettoDsSetSupportsTracingV2(ds_impl, args.supports_tracing_v2);
             let success = PerfettoDsImplRegister(
                 ds_impl,
                 &raw mut self.enabled,
@@ -969,5 +1049,17 @@ mod tests {
         }
         assert_eq!(&test_str, &super_long_test_string);
         Ok(())
+    }
+
+    #[test]
+    fn timestamp() {
+        let _lock = acquire_test_environment();
+        let ts = DataSourceTimestamp::now();
+        // Clock id should be monotonic (3) or boottime (6).
+        assert!(
+            ts.clock_id() == PerfettoDsClockId_PERFETTO_DS_CLOCK_MONOTONIC
+                || ts.clock_id() == PerfettoDsClockId_PERFETTO_DS_CLOCK_BOOTTIME
+        );
+        assert!(ts.timestamp() > 0);
     }
 }

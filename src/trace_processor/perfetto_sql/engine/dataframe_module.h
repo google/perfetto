@@ -55,6 +55,8 @@ struct DataframeModule : sqlite::Module<DataframeModule> {
     std::vector<std::string> named_indexes;
   };
   struct Context : sqlite::ModuleStateManager<DataframeModule> {
+    explicit Context(sqlite::CommittedStateManager& store)
+        : sqlite::ModuleStateManager<DataframeModule>(store) {}
     std::unique_ptr<State> temporary_create_state;
   };
   struct SqliteValueFetcher : dataframe::ValueFetcher {
@@ -89,7 +91,7 @@ struct DataframeModule : sqlite::Module<DataframeModule> {
     void OnCell(int64_t v) const { sqlite::result::Long(ctx, v); }
     void OnCell(double v) const { sqlite::result::Double(ctx, v); }
     void OnCell(NullTermStringView v) const {
-      sqlite::result::StaticString(ctx, v.data());
+      sqlite::result::StaticTerminatedString(ctx, v.data(), v.size());
     }
     void OnCell(std::nullptr_t) const { sqlite::result::Null(ctx); }
     void OnCell(uint32_t v) const { sqlite::result::Long(ctx, v); }

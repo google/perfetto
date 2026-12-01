@@ -210,7 +210,7 @@ source_set("wrap_allocators") {
 }
 
 source_set("wire_protocol") {
-  public_deps = [ "../../../gn:libunwindstack" ]
+  public_deps = [ "../unwind:unwind_core" ]
   deps = [
     ":bionic_libc_platform_headers_on_android",
     ":ring_buffer",
@@ -284,6 +284,7 @@ source_set("daemon") {
     "../../../protos/perfetto/trace:zero",
     "../../../protos/perfetto/trace/interned_data:zero",
     "../../../protos/perfetto/trace/profiling:zero",
+    "../unwind:unwind_core",
   ]
   sources = [
     "bookkeeping.cc",
@@ -313,7 +314,7 @@ source_set("client") {
     "../../base",
     "../../base:unix_socket",
   ]
-  public_deps = [ "../../../gn:libunwindstack" ]
+  public_deps = [ "../unwind:unwind_core" ]
   sources = [
     "client.cc",
     "client.h",
@@ -358,33 +359,36 @@ perfetto_unittest_source_set("unittests") {
   }
 }
 
-source_set("end_to_end_tests") {
-  testonly = true
-  deps = [
-    ":client",
-    ":daemon",
-    ":wire_protocol",
-    "../../../gn:default_deps",
-    "../../../gn:gtest_and_gmock",
-    "../../../gn:libunwindstack",
-    "../../../protos/perfetto/config/profiling:cpp",
-    "../../../protos/perfetto/trace/interned_data:cpp",
-    "../../../protos/perfetto/trace/profiling:cpp",
-    "../../../test:integrationtest_initializer",
-    "../../../test:test_helper",
-    "../../base",
-    "../../base:test_support",
-    "../../trace_processor:lib",
-    "../../tracing/test:test_support",
-  ]
-  sources = [
-    "heapprofd_end_to_end_test.cc",
-    "heapprofd_producer_integrationtest.cc",
-  ]
-  if (perfetto_build_with_android) {
-    deps += [ ":heapprofd_client_api" ]
-  } else {
-    deps += [ ":heapprofd_standalone_client" ]
+if (enable_perfetto_integration_tests) {
+  source_set("end_to_end_tests") {
+    testonly = true
+    deps = [
+      ":client",
+      ":daemon",
+      ":wire_protocol",
+      "../../../gn:default_deps",
+      "../../../gn:gtest_and_gmock",
+      "../../../gn:libunwindstack",
+      "../../../protos/perfetto/config/profiling:cpp",
+      "../../../protos/perfetto/trace/interned_data:cpp",
+      "../../../protos/perfetto/trace/profiling:cpp",
+      "../../../test:integrationtest_initializer",
+      "../../../test:test_helper",
+      "../../base",
+      "../../base:test_support",
+      "../../trace_processor:lib",
+      "../../tracing/test:test_support",
+      "../unwind:unwind_core",
+    ]
+    sources = [
+      "heapprofd_end_to_end_test.cc",
+      "heapprofd_producer_integrationtest.cc",
+    ]
+    if (perfetto_build_with_android) {
+      deps += [ ":heapprofd_client_api" ]
+    } else {
+      deps += [ ":heapprofd_standalone_client" ]
+    }
   }
 }
 

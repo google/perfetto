@@ -34,7 +34,10 @@ NODE_MODULES = '%node_modules%'  # placeholder to depend on any node module.
 # [a,b] -> [c,d] is equivalent to allowing a>c, a>d, b>c, b>d.
 DEPS_ALLOWLIST = [
     # Everything can depend on base/, protos and NPM packages.
-    ('*', ['/base/*', '/protos/index', '/gen/perfetto_version', NODE_MODULES]),
+    ('*', [
+        '/base/*', '/protos/index', '/gen/perfetto_version', NODE_MODULES,
+        '/virtual/*'
+    ]),
 
     # Integration tests can depend on everything.
     ('/test/*', '*'),
@@ -98,7 +101,9 @@ DEPS_ALLOWLIST = [
     ('/base/proto_utils_wasm', '/gen/proto_utils'),
     ('/frontend/index', ['/gen/*']),
     ('/traceconv/index', '/gen/traceconv'),
-    ('/engine/wasm_bridge', '/gen/trace_processor_memory*'),
+    ('/engine/wasm_bridge', '/trace_processor/wasm_modules'),
+    ('/engine_bench/worker', '/engine/wasm_bridge'),
+    ('/trace_processor/wasm_modules', '/gen/trace_processor*'),
     ('/trace_processor/sql_utils/*', '/trace_processor/*'),
     ('/protos/index', '/gen/protos'),
 
@@ -120,12 +125,31 @@ DEPS_ALLOWLIST = [
     ),
 
     # Bigtrace deps.
-    ('/bigtrace/*', ['/base/*', '/widgets/*', '/trace_processor/*']),
+    ('/bigtrace/*', [
+        '/bigtrace/*',
+        '/base/*',
+        '/widgets/*',
+        '/trace_processor/*',
+        '/components/*',
+        '/public/*',
+        '/frontend/theme_provider',
+        '/core/live_reload',
+        '/core/local_storage',
+        '/core/omnibox_manager',
+        '/core/command_manager',
+    ]),
 
     # TODO(primiano): misc tech debt.
     ('/public/lib/extensions', '/frontend/*'),
-    ('/bigtrace/index', ['/core/live_reload', '/core/raf_scheduler']),
-    ('/plugins/dev.perfetto.HeapProfile/*', '/frontend/trace_converter'),
+
+    # Component harness (dev-only, never shipped). The harness mounts widgets
+    # in its own themed page; fixtures (*.fixture.ts, next to the component)
+    # use its registry; component tests (*.ctest.ts, next to the component)
+    # use its Playwright helper.
+    ('/component_harness/*', ['/widgets/*', '/frontend/theme_provider']),
+    ('/component_harness/harness_test_helper', '/test/screenshot_name'),
+    ('*.fixture', '/component_harness/registry'),
+    ('*.ctest', '/component_harness/harness_test_helper'),
 ]
 
 

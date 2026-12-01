@@ -45,6 +45,7 @@ struct ConstChars {
   static constexpr bool kHashable = true;
   std::string ToStdString() const { return {data, size}; }
   std::string_view ToStdStringView() const { return {data, size}; }
+  operator std::string_view() const { return {data, size}; }
 
   const char* data;
   size_t size;
@@ -154,6 +155,7 @@ class Field {
   }
 
   uint64_t raw_int_value() const { return int_value_; }
+  uint32_t raw_size() const { return size_; }
 
   void initialize(uint32_t id,
                   uint8_t type,

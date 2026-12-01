@@ -14,19 +14,19 @@
 
 import {
   expandProcessName,
-  BlockingCallMetricData,
-  MetricHandler,
+  type BlockingCallMetricData,
+  type MetricHandler,
 } from './metricUtils';
-import {Trace} from '../../../public/trace';
+import type {Trace} from '../../../public/trace';
 import {
   addJankCUJDebugTrack,
   addLatencyCUJDebugTrack,
 } from '../../com.android.AndroidCujs';
 import {
   addDebugSliceTrack,
-  DebugSliceTrackArgs,
+  type DebugSliceTrackArgs,
 } from '../../../components/tracks/debug_tracks';
-import {LONG, QueryResult, Row} from '../../../trace_processor/query_result';
+import {LONG, type QueryResult} from '../../../trace_processor/query_result';
 
 class BlockingCallMetricHandler implements MetricHandler {
   /**
@@ -38,16 +38,16 @@ class BlockingCallMetricHandler implements MetricHandler {
    */
   public match(metricKey: string): BlockingCallMetricData | undefined {
     const matcher =
-      /perfetto_android_blocking_call(?:_per_frame)?-cuj-name-(?<process>.*)-name-(?<cujName>.*)-blocking_calls-name-(?<blockingCallName>([^\-]*))-(?<aggregation>.*)/;
+      /perfetto_android_blocking_call(?:_per_frame)?-cuj-name-(?<process>.*)-name-(?<cujName>.*)-blocking_calls-name-(?<blockingCallName>.*)-(?<aggregation>(?:(?:total|max|min|avg|mean)_(?:dur|cnt)(?:_per_frame)?(?:_ms|_ns)?|cnt)(?:-[^-]+)?)$/;
     const match = matcher.exec(metricKey);
     if (!match?.groups) {
       return undefined;
     }
     const metricData: BlockingCallMetricData = {
-      process: expandProcessName(match.groups.process),
-      cujName: match.groups.cujName,
-      blockingCallName: match.groups.blockingCallName,
-      aggregation: match.groups.aggregation,
+      process: expandProcessName(match.groups.process!),
+      cujName: match.groups.cujName!,
+      blockingCallName: match.groups.blockingCallName!,
+      aggregation: match.groups.aggregation!,
     };
     return metricData;
   }
@@ -64,13 +64,14 @@ class BlockingCallMetricHandler implements MetricHandler {
     const config = this.blockingCallTrackConfig(metricData);
     addDebugSliceTrack({trace: ctx, ...config});
     // Only trigger adding track for frame when the aggregation is for max duration per frame.
-    const MAX_DUR_PER_FRAME_NS_MEAN = 'max_dur_per_frame_ns-mean';
-    if (metricData.aggregation === MAX_DUR_PER_FRAME_NS_MEAN) {
+    if (metricData.aggregation.startsWith('max_dur_per_frame_')) {
       const frameConfigArgs = await this.frameWithMaxDurBlockingCallTrackConfig(
         ctx,
         metricData,
       );
-      addDebugSliceTrack({trace: ctx, ...frameConfigArgs});
+      if (frameConfigArgs !== undefined) {
+        addDebugSliceTrack({trace: ctx, ...frameConfigArgs});
+      }
     }
   }
 
@@ -91,21 +92,29 @@ class BlockingCallMetricHandler implements MetricHandler {
     }
   }
 
-  private blockingCallTrackConfig(metricData: BlockingCallMetricData) {
+  private blockingCallWhereClause(metricData: BlockingCallMetricData): string {
     const cuj = metricData.cujName;
     const processName = metricData.process;
     const blockingCallName = metricData.blockingCallName;
-
-    // TODO: b/296349525 - Migrate jank tables from run metrics to stdlib
-    const blockingCallDuringCujQuery = `
-  SELECT name, ts, dur
-  FROM main_thread_slices_scoped_to_cujs
-  WHERE process_name = "${processName}"
+    // Some lab pipelines replace spaces with underscores in metric names (e.g.
+    // 'drawLayer_[StatusBarIconView]'), whereas standardized slice names
+    // in PerfettoSQL tables retain spaces ('drawLayer [StatusBarIconView]').
+    const normalizedName = blockingCallName.replaceAll('_', ' ');
+    return `
+      process_name = "${processName}"
       AND cuj_name = "${cuj}"
-      AND name = "${blockingCallName}"
-  `;
+      AND name IN ("${blockingCallName}", "${normalizedName}")
+    `;
+  }
 
-    const trackName = 'Blocking calls in ' + processName;
+  private blockingCallTrackConfig(metricData: BlockingCallMetricData) {
+    const blockingCallDuringCujQuery = `
+      SELECT name, ts, dur
+      FROM android_cuj_blocking_calls
+      WHERE ${this.blockingCallWhereClause(metricData)}
+    `;
+
+    const trackName = 'Blocking calls in ' + metricData.process;
     return {
       data: {
         sqlSource: blockingCallDuringCujQuery,
@@ -121,56 +130,49 @@ class BlockingCallMetricHandler implements MetricHandler {
     ctx: Trace,
     metricData: BlockingCallMetricData,
   ): Promise<QueryResult> {
-    const cuj = metricData.cujName;
-    const processName = metricData.process;
-    const blockingCallName = metricData.blockingCallName;
-
-    // Fetch the frame_id of the frame with the max duration blocking call.
+    // Fetch the cuj_id and frame_id of the frame with the max duration blocking call.
     return ctx.engine.query(`
       INCLUDE PERFETTO MODULE android.frame_blocking_calls.blocking_calls_aggregation;
 
       SELECT
+        cuj_id,
         frame_id
-      FROM _blocking_calls_frame_cuj
-      WHERE
-        process_name = '${processName}'
-        AND name = '${blockingCallName}'
-        AND cuj_name = '${cuj}'
-      -- select frame_id for the metric with the maximum duration.
-      ORDER BY dur DESC
+      FROM android_cuj_frame_blocking_calls
+      WHERE ${this.blockingCallWhereClause(metricData)}
+      -- Select frame_id for the frame with the maximum total duration.
+      GROUP BY cuj_id, frame_id
+      ORDER BY SUM(dur) DESC
       LIMIT 1`);
   }
   private async frameWithMaxDurBlockingCallTrackConfig(
     ctx: Trace,
     metricData: BlockingCallMetricData,
   ): Promise<
-    Pick<DebugSliceTrackArgs, 'data' | 'columns' | 'rawColumns' | 'title'>
+    | Pick<DebugSliceTrackArgs, 'data' | 'columns' | 'rawColumns' | 'title'>
+    | undefined
   > {
-    let row: Row = {
-      frame_id: null,
-    };
-
-    try {
-      row = (
-        await this.getFrameIdWithMaxDurationBlockingCall(ctx, metricData)
-      ).firstRow({frame_id: LONG});
-    } catch (e) {
-      throw new Error(
-        `${e.message} caused by: No frame found for:
-          process: ${metricData.process}
-          CUJ: ${metricData.cujName}
-          blocking call: ${metricData.blockingCallName}`,
+    const result = await this.getFrameIdWithMaxDurationBlockingCall(
+      ctx,
+      metricData,
+    );
+    if (result.numRows() === 0) {
+      console.warn(
+        `No frame found for: process=${metricData.process},` +
+          ` CUJ=${metricData.cujName},` +
+          ` blocking_call=${metricData.blockingCallName}`,
       );
+      return undefined;
     }
+    const row = result.firstRow({cuj_id: LONG, frame_id: LONG});
 
     // Fetch the ts and dur for the extended frame boundary corresponding to the above frame_id.
     const frameWithMaxDurBlockingCallQuery = `
       SELECT
         frame_id,
         ts,
-        (ts_end - ts) AS dur
-      FROM _extended_frame_boundary
-      WHERE frame_id = ${row.frame_id}
+        dur
+      FROM android_cuj_frame_boundaries
+      WHERE cuj_id = ${row.cuj_id} AND frame_id = ${row.frame_id}
       `;
 
     return {

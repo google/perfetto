@@ -28,6 +28,10 @@
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/types/trace_processor_context.h"
 
+namespace perfetto::protos::pbzero {
+class Callstack_Decoder;
+}  // namespace perfetto::protos::pbzero
+
 namespace perfetto::trace_processor {
 
 class DummyMemoryMapping;
@@ -44,20 +48,42 @@ class StackProfileSequenceState final
   virtual ~StackProfileSequenceState() override;
 
   // Returns `nullptr`if non could be found.
-  VirtualMemoryMapping* FindOrInsertMapping(uint64_t iid);
-  std::optional<CallsiteId> FindOrInsertCallstack(std::optional<UniquePid> upid,
-                                                  uint64_t iid);
+  VirtualMemoryMapping* FindOrInsertMapping(
+      PacketSequenceStateGeneration* state,
+      uint64_t iid);
+  std::optional<CallsiteId> FindOrInsertCallstack(
+      PacketSequenceStateGeneration* state,
+      std::optional<UniquePid> upid,
+      uint64_t iid);
 
  private:
-  std::optional<base::StringView> LookupInternedBuildId(uint64_t iid);
-  std::optional<base::StringView> LookupInternedMappingPath(uint64_t iid);
-  std::optional<base::StringView> LookupInternedFunctionName(uint64_t iid);
-  std::optional<base::StringView> LookupInternedSourcePath(uint64_t iid);
+  // Walks a Callstack's frame_ids (interned frame iids, bottom frame first),
+  // interning each frame and building the callsite chain.
+  std::optional<CallsiteId> FindOrInsertCallstackFromFrames(
+      PacketSequenceStateGeneration* state,
+      std::optional<UniquePid> upid,
+      const protos::pbzero::Callstack_Decoder& callstack);
+
+  std::optional<base::StringView> LookupInternedBuildId(
+      PacketSequenceStateGeneration* state,
+      uint64_t iid);
+  std::optional<base::StringView> LookupInternedMappingPath(
+      PacketSequenceStateGeneration* state,
+      uint64_t iid);
+  std::optional<base::StringView> LookupInternedFunctionName(
+      PacketSequenceStateGeneration* state,
+      uint64_t iid);
+  std::optional<base::StringView> LookupInternedSourcePath(
+      PacketSequenceStateGeneration* state,
+      uint64_t iid);
 
   // Returns `nullptr`if non could be found.
-  VirtualMemoryMapping* FindOrInsertMappingImpl(std::optional<UniquePid> upid,
-                                                uint64_t iid);
-  std::optional<FrameId> FindOrInsertFrame(std::optional<UniquePid> upid,
+  VirtualMemoryMapping* FindOrInsertMappingImpl(
+      PacketSequenceStateGeneration* state,
+      std::optional<UniquePid> upid,
+      uint64_t iid);
+  std::optional<FrameId> FindOrInsertFrame(PacketSequenceStateGeneration* state,
+                                           std::optional<UniquePid> upid,
                                            uint64_t iid);
 
   TraceProcessorContext* const context_;

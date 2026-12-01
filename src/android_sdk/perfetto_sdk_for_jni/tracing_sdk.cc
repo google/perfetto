@@ -16,10 +16,9 @@
 
 #include "src/android_sdk/perfetto_sdk_for_jni/tracing_sdk.h"
 
-#include <sys/types.h>
-
 #include <cstdarg>
 #include <mutex>
+#include <utility>
 
 #include "perfetto/public/abi/producer_abi.h"
 #include "perfetto/public/producer.h"
@@ -55,13 +54,38 @@ void trace_event(int type,
   }
 }
 
-uint64_t get_process_track_uuid() {
-  return PerfettoTeProcessTrackUuid();
+bool trace_event_with_formats(int type,
+                              const PerfettoTeCategory* perfettoTeCategory,
+                              const char* name,
+                              size_t name_size,
+                              uint32_t formats,
+                              Extra* extras,
+                              const void* raw_proto_fields,
+                              size_t raw_proto_fields_size,
+                              const PerfettoTeHlExtra* track) {
+  if (type == PERFETTO_TE_TYPE_COUNTER) {
+    // Pass nullptr so EXTRAS sessions do not intern "" when name_size is 0.
+    name = nullptr;
+    name_size = 0;
+  }
+
+  PerfettoTeHlExtra* const* extra_data = nullptr;
+  if (extras) {
+    extras->push_extra(nullptr);
+    extra_data = extras->get();
+  }
+
+  bool ok = PerfettoTeHlEmitWithFormatsImpl(
+      perfettoTeCategory->impl, type, name, name_size, formats, extra_data,
+      raw_proto_fields, raw_proto_fields_size, track);
+
+  if (extras)
+    extras->clear_extras();
+  return ok;
 }
 
-uint64_t get_thread_track_uuid(pid_t tid) {
-  // Cating a signed pid_t to unsigned
-  return PerfettoTeProcessTrackUuid() ^ PERFETTO_STATIC_CAST(uint64_t, tid);
+uint64_t get_process_track_uuid() {
+  return PerfettoTeProcessTrackUuid();
 }
 
 Extra::Extra() {}
@@ -78,8 +102,8 @@ void Extra::clear_extras() {
   extras_.clear();
 }
 
-void Extra::delete_extra(Extra* ptr) {
-  delete ptr;
+void Extra::delete_extra(void* ptr) {
+  delete static_cast<Extra*>(ptr);
 }
 
 Category::Category(const std::string& name) : Category(name, {}) {}
@@ -120,8 +144,8 @@ bool Category::is_category_enabled() {
       (category_).enabled, PERFETTO_MEMORY_ORDER_RELAXED));
 }
 
-void Category::delete_category(Category* ptr) {
-  delete ptr;
+void Category::delete_category(void* ptr) {
+  delete static_cast<Category*>(ptr);
 }
 
 Flow::Flow() : flow_{} {}
@@ -138,8 +162,8 @@ void Flow::set_process_terminating_flow(uint64_t id) {
   flow_.id = ret.id;
 }
 
-void Flow::delete_flow(Flow* ptr) {
-  delete ptr;
+void Flow::delete_flow(void* ptr) {
+  delete static_cast<Flow*>(ptr);
 }
 
 NamedTrack::NamedTrack(uint64_t id,
@@ -153,15 +177,65 @@ NamedTrack::NamedTrack(uint64_t id,
              parent_uuid,
              is_name_static} {}
 
-void NamedTrack::delete_track(NamedTrack* ptr) {
-  delete ptr;
+void NamedTrack::delete_track(void* ptr) {
+  delete static_cast<NamedTrack*>(ptr);
+}
+
+NestedTracks::NestedTracks(RootType root_type, std::vector<NestedLevel> levels)
+    : levels_(std::move(levels)), root_{}, extra_{} {
+  const size_t count = levels_.size();
+  named_.reserve(count);
+  ptrs_.reserve(count + 2);
+
+  // Outermost entry: the root scope. A process or thread root prepends one
+  // entry; a global root has none -- its first named level hangs off uuid 0.
+  switch (root_type) {
+    case RootType::kProcess:
+      root_.type = PERFETTO_TE_HL_NESTED_TRACK_TYPE_PROCESS;
+      ptrs_.push_back(&root_);
+      break;
+    case RootType::kThread:
+      root_.type = PERFETTO_TE_HL_NESTED_TRACK_TYPE_THREAD;
+      ptrs_.push_back(&root_);
+      break;
+    case RootType::kGlobal:
+      break;  // No root entry; the chain hangs off uuid 0.
+  }
+
+  // reserve(count) above prevents reallocation, so the &named_.back() pointers
+  // stay valid.
+  for (const NestedLevel& level : levels_) {
+    PerfettoTeHlNestedTrackNamed entry{};
+    entry.header.type = PERFETTO_TE_HL_NESTED_TRACK_TYPE_NAMED;
+    entry.name = level.name.c_str();
+    entry.id = level.id;
+    entry.is_name_static = true;
+    entry.sibling_order_rank = level.sibling_order_rank;
+    entry.child_ordering = level.child_ordering;
+    entry.sibling_merge_behavior = level.sibling_merge_behavior;
+    entry.sibling_merge_key_str = level.sibling_merge_key_str
+                                      ? level.sibling_merge_key_str->c_str()
+                                      : nullptr;
+    entry.sibling_merge_key_int = level.sibling_merge_key_int;
+    named_.push_back(entry);
+    ptrs_.push_back(reinterpret_cast<PerfettoTeHlNestedTrack*>(&named_.back()));
+  }
+  ptrs_.push_back(nullptr);
+
+  extra_.header.type = PERFETTO_TE_HL_EXTRA_TYPE_NESTED_TRACKS;
+  extra_.tracks = ptrs_.data();
+}
+
+void NestedTracks::delete_track(void* ptr) {
+  delete static_cast<NestedTracks*>(ptr);
 }
 
 RegisteredTrack::RegisteredTrack(uint64_t id,
                                  uint64_t parent_uuid,
                                  const std::string& name,
                                  bool is_counter,
-                                 bool is_name_static)
+                                 bool is_name_static,
+                                 bool is_state)
     : registered_track_{},
       track_{{PERFETTO_TE_HL_EXTRA_TYPE_REGISTERED_TRACK},
              &registered_track_.impl},
@@ -169,7 +243,8 @@ RegisteredTrack::RegisteredTrack(uint64_t id,
       id_(id),
       parent_uuid_(parent_uuid),
       is_counter_(is_counter),
-      is_name_static_(is_name_static) {
+      is_name_static_(is_name_static),
+      is_state_(is_state) {
   register_track();
 }
 
@@ -184,6 +259,9 @@ void RegisteredTrack::register_track() {
   if (is_counter_) {
     PerfettoTeCounterTrackRegister(&registered_track_, name_.data(),
                                    parent_uuid_, is_name_static_);
+  } else if (is_state_) {
+    PerfettoTeStateTrackRegister(&registered_track_, name_.data(), parent_uuid_,
+                                 is_name_static_);
   } else {
     PerfettoTeNamedTrackRegister(&registered_track_, name_.data(), id_,
                                  parent_uuid_, is_name_static_);
@@ -196,8 +274,8 @@ void RegisteredTrack::unregister_track() {
   PerfettoTeRegisteredTrackUnregister(&registered_track_);
 }
 
-void RegisteredTrack::delete_track(RegisteredTrack* ptr) {
-  delete ptr;
+void RegisteredTrack::delete_track(void* ptr) {
+  delete static_cast<RegisteredTrack*>(ptr);
 }
 
 Proto::Proto() : proto_({{PERFETTO_TE_HL_EXTRA_TYPE_PROTO_FIELDS}, nullptr}) {}
@@ -217,8 +295,8 @@ void Proto::clear_fields() {
   proto_.fields = nullptr;
 }
 
-void Proto::delete_proto(Proto* ptr) {
-  delete ptr;
+void Proto::delete_proto(void* ptr) {
+  delete static_cast<Proto*>(ptr);
 }
 
 ProtoFieldNested::ProtoFieldNested()
@@ -240,8 +318,8 @@ void ProtoFieldNested::set_id(uint32_t id) {
   field_.fields = nullptr;
 }
 
-void ProtoFieldNested::delete_field(ProtoFieldNested* ptr) {
-  delete ptr;
+void ProtoFieldNested::delete_field(void* ptr) {
+  delete static_cast<ProtoFieldNested*>(ptr);
 }
 
 Session::Session(bool is_backend_in_process, void* buf, size_t len) {
@@ -281,8 +359,8 @@ std::vector<uint8_t> Session::ReadBlocking() {
   return data;
 }
 
-void Session::delete_session(Session* ptr) {
-  delete ptr;
+void Session::delete_session(void* ptr) {
+  delete static_cast<Session*>(ptr);
 }
 
 void activate_trigger(const char* name, uint32_t ttl_ms) {

@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import './modal.scss';
 import m from 'mithril';
 import {defer} from '../base/deferred';
 import {Icon} from './icon';
@@ -46,26 +47,26 @@ import {Intent} from './common';
 // showModal()/closeModal() are irrelevant in this case.
 
 export interface ModalAttrs {
-  title: string;
-  icon?: string;
-  className?: string;
-  buttons?: ModalButton[];
-  vAlign?: 'MIDDLE' /* default */ | 'TOP';
+  readonly title: string;
+  readonly icon?: string;
+  readonly className?: string;
+  readonly buttons?: ModalButton[];
+  readonly vAlign?: 'MIDDLE' /* default */ | 'TOP';
 
   // Used to disambiguate between different modal dialogs that might overlap
   // due to different client showing modal dialogs at the same time. This needs
   // to match the key passed to closeModal() (if non-undefined). If the key is
   // not provided, showModal will make up a random key in the showModal() call.
-  key?: string;
+  readonly key?: string;
 
   // A callback that is called when the dialog is closed, whether by pressing
   // any buttons or hitting ESC or clicking outside of the modal.
-  onClose?: () => void;
+  readonly onClose?: () => void;
 
   // The content/body of the modal dialog. This can be either:
   // 1. A static set of children, for simple dialogs which content never change.
   // 2. A factory method that returns a m() vnode for dyamic content.
-  content?: m.Children | (() => m.Children);
+  readonly content?: m.Children | (() => m.Children);
 }
 
 export interface ModalButton {
@@ -272,4 +273,60 @@ export function closeModal(key?: string) {
 
 export function getCurrentModalKey(): string | undefined {
   return currentModal?.key;
+}
+
+export interface ModalPromptButton<T extends string> {
+  // The button's label.
+  readonly text: string;
+  // What promptModal() resolves with if this button is pressed.
+  readonly value: T;
+  readonly primary?: boolean;
+}
+
+export interface ModalPromptArgs<T extends string> {
+  readonly title: string;
+  readonly content: m.Children | (() => m.Children);
+  readonly buttons: ReadonlyArray<ModalPromptButton<T>>;
+  // See ModalAttrs.key.
+  readonly key?: string;
+}
+
+// Shows a modal dialog and waits for the user to respond to it.
+//
+// Resolves with the `value` of the button the user pressed, or undefined if
+// they dismissed the dialog some other way (Escape, or its close button). This
+// lets a flow be written top to bottom, rather than as callbacks on buttons.
+//
+// Note that this does not resolve at the moment of the click: showModal() only
+// settles once the dialog's fade-out animation has finished (~250ms later).
+export async function promptModal<T extends string>(
+  args: ModalPromptArgs<T>,
+): Promise<T | undefined> {
+  let pressed: T | undefined;
+  await showModal({
+    key: args.key,
+    title: args.title,
+    content: args.content,
+    buttons: args.buttons.map((button) => ({
+      text: button.text,
+      primary: button.primary,
+      action: () => {
+        pressed = button.value;
+      },
+    })),
+  });
+  return pressed;
+}
+
+// Shows a modal dialog with a message and a single "OK" button, and waits for
+// the user to dismiss it.
+export async function alertModal(args: {
+  readonly title: string;
+  readonly content: m.Children | (() => m.Children);
+  readonly key?: string;
+}): Promise<void> {
+  await promptModal({
+    ...args,
+    buttons: [{text: 'OK', value: 'ok', primary: true}],
+  });
 }

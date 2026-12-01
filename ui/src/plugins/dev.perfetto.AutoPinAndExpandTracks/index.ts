@@ -12,14 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {TrackNode} from '../../public/workspace';
-import {App} from '../../public/app';
-import {Trace} from '../../public/trace';
-import {PerfettoPlugin} from '../../public/plugin';
-import {Track} from '../../public/track';
+import type {TrackNode} from '../../public/workspace';
+import type {App} from '../../public/app';
+import type {Trace} from '../../public/trace';
+import type {PerfettoPlugin} from '../../public/plugin';
+import type {Track} from '../../public/track';
 import {z} from 'zod';
-import {assertIsInstance} from '../../base/assert';
-import {RouteArg, RouteArgs} from '../../public/route_schema';
+import {ensureIsInstance} from '../../base/assert';
+import type {RouteArg, RouteArgs} from '../../public/route_schema';
 import {arrayEquals} from '../../base/array_utils';
 
 const PLUGIN_ID = 'dev.perfetto.AutoPinAndExpandTracks';
@@ -65,7 +65,7 @@ export default class AutoPinAndExpandTracks implements PerfettoPlugin {
       if (!e.target.files) {
         return;
       }
-      const file = e.target.files[0];
+      const file = e.target.files[0]!;
       const textPromise = file.text();
 
       // Reset the value so onchange will be fired with the same file.
@@ -182,7 +182,7 @@ export default class AutoPinAndExpandTracks implements PerfettoPlugin {
       name: 'Import by name: Pinned tracks',
       callback: async () => {
         const files = document.querySelector('.pinned_tracks_import_selector');
-        assertIsInstance<HTMLInputElement>(files, HTMLInputElement).click();
+        ensureIsInstance(files, HTMLInputElement).click();
       },
     });
 
@@ -259,7 +259,7 @@ export default class AutoPinAndExpandTracks implements PerfettoPlugin {
     let mostSimilarTrackDifferenceScore: number = 0;
 
     for (let i = 0; i < localTracks.length; i++) {
-      const localTrack = localTracks[i];
+      const localTrack = localTracks[i]!;
       const differenceScore = this.calculateSimilarityScore(
         localTrack.savedTrack,
         savedTrack,

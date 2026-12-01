@@ -45,11 +45,12 @@ PERFETTO_CONFIG = struct(
         base_platform = ["//:perfetto_base_default_platform"],
 
         zlib = ["@perfetto_dep_zlib//:zlib"],
+        zstd = ["@zstd//:zstd"],
         re2 = ["@re2//:re2"],
         expat = ["@perfetto_dep_expat//:expat"],
         linenoise = ["@perfetto_dep_linenoise//:linenoise"],
         sqlite = ["@perfetto_dep_sqlite//:sqlite"],
-        sqlite_ext_percentile = ["@perfetto_dep_sqlite_src//:percentile_ext"],
+        sqlite_ext_percentile = [],
         protoc = ["@com_google_protobuf//:protoc"],
         protoc_lib = ["@com_google_protobuf//:protoc_lib"],
         protobuf_lite = ["@com_google_protobuf//:protobuf_lite"],
@@ -63,6 +64,7 @@ PERFETTO_CONFIG = struct(
             "@perfetto_maven//:junit_junit",
             "@perfetto_maven//:com_google_truth_truth",
             "@perfetto_maven//:androidx_test_ext_junit",
+            "@com_google_protobuf//:protobuf_javalite",
         ],
 
         error_prone_annotations = [
@@ -97,6 +99,7 @@ PERFETTO_CONFIG = struct(
     # initialized with the Perfetto build files (i.e. via perfetto_deps()).
     deps_copts = struct(
         zlib = [],
+        zstd = [],
         expat = [],
         linenoise = [],
         sqlite = [],
@@ -159,6 +162,9 @@ PERFETTO_CONFIG = struct(
         android_library = None,
         android_jni_library = None,
         android_instrumentation_test = None,
+
+        agent_skill = None,
+        validate_skill_test = None,
     ),
 
     # The default opts which we use to compile C/C++ code.

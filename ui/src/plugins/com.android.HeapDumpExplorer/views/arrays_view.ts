@@ -18,8 +18,7 @@ import type {SqlValue} from '../../../trace_processor/query_result';
 import {EmptyState} from '../../../widgets/empty_state';
 import {DataGrid} from '../../../components/widgets/datagrid/datagrid';
 import {SQLDataSource} from '../../../components/widgets/datagrid/sql_data_source';
-import {createSimpleSchema} from '../../../components/widgets/datagrid/sql_schema';
-import type {SchemaRegistry} from '../../../components/widgets/datagrid/datagrid_schema';
+import type {ColumnSchema} from '../../../components/widgets/datagrid/datagrid_schema';
 import type {Filter} from '../../../components/widgets/datagrid/model';
 import {fmtHex} from '../format';
 import {
@@ -28,127 +27,151 @@ import {
   countRenderer,
   shortClassName,
   RowCounter,
+  rowCountHeading,
+  COL_INFO,
+  colHeader,
 } from '../components';
-import {clearNavParam} from '../nav_state';
+import {dumpFilterSql} from '../queries';
+import type {HeapDump} from '../types';
+import {Anchor} from '../../../widgets/anchor';
+import {DetailsShell} from '../../../widgets/details_shell';
 
-const QUERY = `
-  SELECT
-    o.id,
-    ifnull(c.deobfuscated_name, c.name) AS cls,
-    o.self_size,
-    o.native_size,
-    od.array_element_count AS element_count,
-    ifnull(o.heap_type, 'default') AS heap,
-    CAST(od.array_data_hash AS TEXT) AS array_hash
-  FROM heap_graph_object o
-  JOIN heap_graph_class c ON o.type_id = c.id
-  LEFT JOIN heap_graph_object_data od ON o.object_data_id = od.id
-  WHERE o.reachable != 0
-    AND od.array_data_hash IS NOT NULL
-`;
+function buildQuery(activeDump: HeapDump): string {
+  return `
+    SELECT
+      o.id,
+      ifnull(c.deobfuscated_name, c.name) AS cls,
+      o.self_size,
+      o.native_size,
+      od.array_element_count AS element_count,
+      ifnull(o.heap_type, 'default') AS heap,
+      CAST(od.array_data_hash AS TEXT) AS array_hash
+    FROM heap_graph_object o
+    JOIN heap_graph_class c ON o.type_id = c.id
+    LEFT JOIN heap_graph_object_data od ON o.object_data_id = od.id
+    WHERE o.reachable != 0
+      AND ${dumpFilterSql(activeDump, 'o')}
+      AND od.array_data_hash IS NOT NULL
+  `;
+}
 
-function makeUiSchema(navigate: NavFn): SchemaRegistry {
+function makeUiSchema(navigate: NavFn): ColumnSchema {
   return {
-    query: {
-      id: {
-        title: 'Object',
-        columnType: 'identifier',
-        cellRenderer: (value: SqlValue, row) => {
-          const id = Number(value);
-          const cls = String(row.cls ?? '');
-          const display = `${shortClassName(cls)} ${fmtHex(id)}`;
-          return m(
-            'button',
-            {
-              class: 'ah-link',
-              onclick: () => navigate('object', {id, label: display}),
-            },
-            display,
-          );
-        },
+    id: {
+      title: 'Object',
+      columnType: 'identifier',
+      cellRenderer: (value: SqlValue, row) => {
+        const id = Number(value);
+        const cls = String(row.cls ?? '');
+        const display = `${shortClassName(cls)} ${fmtHex(id)}`;
+        return m(
+          Anchor,
+          {
+            onclick: () => navigate('object', {id, label: display}),
+          },
+          display,
+        );
       },
-      cls: {
-        title: 'Class',
-        columnType: 'text',
-      },
-      self_size: {
-        title: 'Shallow',
-        columnType: 'quantitative',
-        cellRenderer: sizeRenderer,
-      },
-      native_size: {
-        title: 'Native',
-        columnType: 'quantitative',
-        cellRenderer: sizeRenderer,
-      },
-      element_count: {
-        title: 'Elements',
-        columnType: 'quantitative',
-        cellRenderer: countRenderer,
-      },
-      heap: {
-        title: 'Heap',
-        columnType: 'text',
-      },
-      array_hash: {
-        title: 'Content Hash',
-        columnType: 'text',
-      },
+    },
+    cls: {
+      title: 'Class',
+      columnType: 'text',
+    },
+    self_size: {
+      title: colHeader('Shallow', COL_INFO.shallow),
+      titleString: 'Shallow',
+      columnType: 'quantitative',
+      cellRenderer: sizeRenderer,
+    },
+    native_size: {
+      title: colHeader('Native', COL_INFO.shallowNative),
+      titleString: 'Native',
+      columnType: 'quantitative',
+      cellRenderer: sizeRenderer,
+    },
+    element_count: {
+      title: 'Elements',
+      columnType: 'quantitative',
+      cellRenderer: countRenderer,
+    },
+    heap: {
+      title: 'Heap',
+      columnType: 'text',
+    },
+    array_hash: {
+      title: 'Content Hash',
+      columnType: 'text',
     },
   };
 }
 
 interface ArraysViewAttrs {
   readonly engine: Engine;
+  readonly activeDump: HeapDump;
   readonly navigate: NavFn;
+  readonly clearNavParam: (key: string) => void;
   readonly initialArrayHash?: string;
   readonly hasFieldValues?: boolean;
 }
 
-function ArraysView(): m.Component<ArraysViewAttrs> {
-  let dataSource: SQLDataSource | null = null;
+export function ArraysView({
+  attrs: {engine, activeDump},
+}: m.Vnode<ArraysViewAttrs>): m.Component<ArraysViewAttrs> {
+  const query = buildQuery(activeDump);
+  const datasource = new SQLDataSource({
+    engine,
+    tableOrSubquery: query,
+  });
   const counter = new RowCounter();
+
   let filters: Filter[] = [];
 
-  function applyNavFilter(ah: string | undefined) {
+  function applyNavFilter(
+    ah: string | undefined,
+    clearNavParam: (key: string) => void,
+  ) {
     if (!ah) return;
     filters = [{field: 'array_hash', op: '=' as const, value: ah}];
-    counter.onFiltersChanged(filters);
     clearNavParam('arrayHash');
   }
 
   return {
     oninit(vnode) {
-      const {engine} = vnode.attrs;
-      dataSource = new SQLDataSource({
-        engine,
-        sqlSchema: createSimpleSchema(QUERY),
-        rootSchemaName: 'query',
-      });
-      counter.init(engine, QUERY);
-      applyNavFilter(vnode.attrs.initialArrayHash);
+      applyNavFilter(vnode.attrs.initialArrayHash, vnode.attrs.clearNavParam);
     },
-    onupdate(vnode) {
-      applyNavFilter(vnode.attrs.initialArrayHash);
+    onbeforeupdate(vnode) {
+      applyNavFilter(vnode.attrs.initialArrayHash, vnode.attrs.clearNavParam);
+    },
+    onremove() {
+      datasource.dispose();
+      counter.dispose();
     },
     view(vnode) {
       const {navigate} = vnode.attrs;
       if (vnode.attrs.hasFieldValues === false) {
-        return m(EmptyState, {
-          icon: 'data_array',
-          title: 'Array data requires an ART heap dump (.hprof)',
-          fillHeight: true,
-        });
+        return m(
+          DetailsShell,
+          {title: 'Arrays', fillHeight: true},
+          m(EmptyState, {
+            icon: 'data_array',
+            title: 'Array data requires an ART heap dump (.hprof)',
+            fillHeight: true,
+          }),
+        );
       }
 
-      if (!dataSource) return null;
-
-      return m('div', {class: 'ah-view-content'}, [
-        m('h2', {class: 'ah-view-heading'}, counter.heading('Arrays')),
+      return m(
+        DetailsShell,
+        {
+          title: rowCountHeading(
+            'Arrays',
+            counter.use({engine, query, filters}),
+          ),
+          fillHeight: true,
+        },
         m(DataGrid, {
           schema: makeUiSchema(navigate),
-          rootSchema: 'query',
-          data: dataSource,
+          data: datasource,
           fillHeight: true,
           initialColumns: [
             {id: 'id', field: 'id'},
@@ -162,12 +185,9 @@ function ArraysView(): m.Component<ArraysViewAttrs> {
           showExportButton: true,
           onFiltersChanged: (f) => {
             filters = [...f];
-            counter.onFiltersChanged(f);
           },
         }),
-      ]);
+      );
     },
   };
 }
-
-export default ArraysView;

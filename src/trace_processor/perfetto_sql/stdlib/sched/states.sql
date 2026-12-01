@@ -13,15 +13,12 @@
 -- See the License for the specific language governing permissions and
 -- limitations under the License.
 
--- TODO(altimin): `sched_humanly_readable_name` doesn't handle some corner
--- cases which thread_state.ts handles (as complex strings manipulations in
--- SQL are pretty painful), but they are pretty niche.
-
--- Translates a single-letter scheduling state to a human-readable string.
+-- Translates a scheduling state to a human-readable string.
 CREATE PERFETTO FUNCTION sched_state_to_human_readable_string(
-    -- An individual character string representing the scheduling state of the
-    -- kernel thread at the end of the slice.
-    short_name STRING
+  -- A string representing the scheduling state of the kernel thread at the end
+  -- of the slice: either a single character or a composite state reported by
+  -- kernels older than 4.14 (e.g. "DK").
+  short_name STRING
 )
 -- Humanly readable string representing the scheduling state of the kernel
 -- thread. The individual characters in the string mean the following: R
@@ -29,65 +26,53 @@ CREATE PERFETTO FUNCTION sched_state_to_human_readable_string(
 -- (suspended), t (being traced), X (exiting), P (parked), W (waking), I
 -- (idle), N (not contributing to the load average), K (wakeable on fatal
 -- signals) and Z (zombie, awaiting cleanup).
-RETURNS STRING AS
+RETURNS STRING
+AS
 SELECT
   CASE $short_name
-    WHEN 'Running'
-    THEN 'Running'
-    WHEN 'R'
-    THEN 'Runnable'
-    WHEN 'R+'
-    THEN 'Runnable (Preempted)'
-    WHEN 'S'
-    THEN 'Sleeping'
-    WHEN 'D'
-    THEN 'Uninterruptible Sleep'
-    WHEN 'T'
-    THEN 'Stopped'
-    WHEN 't'
-    THEN 'Traced'
-    WHEN 'X'
-    THEN 'Exit (Dead)'
-    WHEN 'Z'
-    THEN 'Exit (Zombie)'
-    WHEN 'x'
-    THEN 'Task Dead'
-    WHEN 'I'
-    THEN 'Idle'
-    WHEN 'K'
-    THEN 'Wakekill'
-    WHEN 'W'
-    THEN 'Waking'
-    WHEN 'P'
-    THEN 'Parked'
-    WHEN 'N'
-    THEN 'No Load'
+    WHEN 'Running' THEN 'Running'
+    WHEN 'R' THEN 'Runnable'
+    WHEN 'R+' THEN 'Runnable (Preempted)'
+    WHEN 'S' THEN 'Sleeping'
+    WHEN 'D' THEN 'Uninterruptible Sleep'
+    WHEN 'T' THEN 'Stopped'
+    WHEN 't' THEN 'Traced'
+    WHEN 'X' THEN 'Exit (Dead)'
+    WHEN 'Z' THEN 'Exit (Zombie)'
+    WHEN 'x' THEN 'Task Dead'
+    WHEN 'I' THEN 'Idle'
+    WHEN 'K' THEN 'Wakekill'
+    WHEN 'W' THEN 'Waking'
+    WHEN 'P' THEN 'Parked'
+    WHEN 'N' THEN 'No Load'
+    -- Composite states, only reported by kernels older than 4.14 (see
+    -- TaskState::ToString()): TASK_KILLABLE, TASK_STOPPED and TASK_TRACED.
+    WHEN 'DK' THEN 'Uninterruptible Sleep + Wakekill'
+    WHEN 'TK' THEN 'Stopped + Wakekill'
+    WHEN 'tK' THEN 'Traced + Wakekill'
     -- ETW SPECIFIC STATES
-    WHEN 'Stand By'
-    THEN 'Stand By'
-    WHEN 'Initialized'
-    THEN 'Initialized'
-    WHEN 'Waiting'
-    THEN 'Waiting'
-    WHEN 'Transition'
-    THEN 'Transition'
-    WHEN 'Deferred Ready'
-    THEN 'Deferred Ready'
+    WHEN 'Stand By' THEN 'Stand By'
+    WHEN 'Initialized' THEN 'Initialized'
+    WHEN 'Waiting' THEN 'Waiting'
+    WHEN 'Transition' THEN 'Transition'
+    WHEN 'Deferred Ready' THEN 'Deferred Ready'
     ELSE $short_name
   END;
 
--- Translates a single-letter scheduling state and IO wait information to
--- a human-readable string.
+-- Translates a scheduling state and IO wait information to a human-readable
+-- string.
 CREATE PERFETTO FUNCTION sched_state_io_to_human_readable_string(
-    -- An individual character string representing the scheduling state of the
-    -- kernel thread at the end of the slice.
-    sched_state STRING,
-    -- A (posssibly NULL) boolean indicating, if the device was in uninterruptible
-    -- sleep, if it was an IO sleep.
-    io_wait BOOL
+  -- A string representing the scheduling state of the kernel thread at the end
+  -- of the slice: either a single character or a composite state reported by
+  -- kernels older than 4.14 (e.g. "DK").
+  sched_state STRING,
+  -- A (posssibly NULL) boolean indicating, if the device was in uninterruptible
+  -- sleep, if it was an IO sleep.
+  io_wait BOOL
 )
 -- A human readable string with information about the scheduling state and IO wait.
-RETURNS STRING AS
+RETURNS STRING
+AS
 SELECT
   printf(
     '%s%s',

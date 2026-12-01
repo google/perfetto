@@ -15,6 +15,7 @@
  */
 
 #include "src/trace_processor/sqlite/sql_source.h"
+#include "src/trace_processor/util/sort.h"
 
 #include <sqlite3.h>
 #include <algorithm>
@@ -29,6 +30,7 @@
 #include <vector>
 
 #include "perfetto/base/logging.h"
+#include "perfetto/base/status.h"
 #include "perfetto/ext/base/string_utils.h"
 
 #if SQLITE_VERSION_NUMBER < 3041002
@@ -97,32 +99,38 @@ SqlSource::SqlSource(Node node) : root_(std::move(node)) {}
 
 SqlSource::SqlSource(std::string sql,
                      std::string name,
-                     bool include_traceback_header) {
+                     bool show_expanded_statement) {
   root_.name = std::move(name);
-  root_.original_sql = sql;
-  root_.rewritten_sql = std::move(sql);
-  root_.include_traceback_header = include_traceback_header;
+  // Leave |rewritten_sql_storage| unset: with no rewrites, |original_sql|
+  // is the rewritten SQL. Avoids a full copy of every constructed SqlSource.
+  root_.original_sql = std::move(sql);
+  root_.show_expanded_statement = show_expanded_statement;
 }
 
 SqlSource SqlSource::FromExecuteQuery(std::string sql) {
-  return {std::move(sql), "File \"stdin\"", true};
+  return {std::move(sql), "query", true};
 }
 
 SqlSource SqlSource::FromMetric(std::string sql, const std::string& name) {
-  return {std::move(sql), "Metric \"" + name + "\"", true};
+  return {std::move(sql), "metric " + name, true};
 }
 
 SqlSource SqlSource::FromMetricFile(std::string sql, const std::string& name) {
-  return {std::move(sql), "Metric file \"" + name + "\"", false};
+  return {std::move(sql), "metric " + name, false};
 }
 
 SqlSource SqlSource::FromModuleInclude(std::string sql,
                                        const std::string& module) {
-  return {std::move(sql), "Module include \"" + module + "\"", false};
+  return {std::move(sql), "module " + module, false};
 }
 
 SqlSource SqlSource::FromTraceProcessorImplementation(std::string sql) {
-  return {std::move(sql), "Trace Processor Internal", false};
+  return {std::move(sql), "trace processor internal", false};
+}
+
+SqlSource SqlSource::FromMacroExpansion(std::string sql,
+                                        const std::string& macro) {
+  return {std::move(sql), "macro " + macro, false};
 }
 
 std::string SqlSource::AsTraceback(uint32_t offset) const {
@@ -131,6 +139,33 @@ std::string SqlSource::AsTraceback(uint32_t offset) const {
 
 std::string SqlSource::AsTracebackForSqliteOffset(
     std::optional<uint32_t> opt_offset) const {
+  return AsTraceback(ClampSqliteOffset(opt_offset));
+}
+
+base::Status SqlSource::AddTraceback(uint32_t offset,
+                                     const base::Status& status) const {
+  PERFETTO_DCHECK(!status.ok());
+  std::string message = AsTraceback(offset);
+  // If the message already starts with a traceback, the error was raised by
+  // nested SQL (e.g. a module or metric file) and already has its "error: "
+  // line: this traceback just becomes the outermost frames.
+  std::string_view inner = status.message();
+  size_t first = inner.find_first_not_of(' ');
+  if (first == std::string_view::npos || inner.substr(first, 4) != "--> ") {
+    message += "error: ";
+  }
+  message += inner;
+  return base::ErrStatus("%s", message.c_str());
+}
+
+base::Status SqlSource::AddTracebackForSqliteOffset(
+    std::optional<uint32_t> offset,
+    const base::Status& status) const {
+  return AddTraceback(ClampSqliteOffset(offset), status);
+}
+
+uint32_t SqlSource::ClampSqliteOffset(
+    std::optional<uint32_t> opt_offset) const {
   uint32_t offset = opt_offset.value_or(0);
   // It's possible for SQLite in rare cases to return an out-of-bounds
   // offset. This has been reported upstream; for now workaround this
@@ -138,7 +173,7 @@ std::string SqlSource::AsTracebackForSqliteOffset(
   if (offset > sql().size()) {
     offset = 0;
   }
-  return AsTraceback(offset);
+  return offset;
 }
 
 SqlSource SqlSource::Substr(uint32_t offset, uint32_t len) const {
@@ -148,9 +183,10 @@ SqlSource SqlSource::Substr(uint32_t offset, uint32_t len) const {
 }
 
 SqlSource SqlSource::RewriteAllIgnoreExisting(SqlSource source) const {
-  // Reset any rewrites.
+  // Reset any rewrites: drop the rewrite list and the materialized
+  // rewritten form; |rewritten_sql()| then falls back to |original_sql|.
   SqlSource copy = *this;
-  copy.root_.rewritten_sql = copy.root_.original_sql;
+  copy.root_.rewritten_sql_storage.reset();
   copy.root_.rewrites.clear();
 
   SqlSource::Rewriter rewriter(std::move(copy));
@@ -167,7 +203,7 @@ std::string SqlSource::ApplyRewrites(const std::string& original_sql,
     PERFETTO_CHECK(prev_idx <= rewrite.original_sql_start);
     sql.append(
         original_sql.substr(prev_idx, rewrite.original_sql_start - prev_idx));
-    sql.append(rewrite.rewrite_node.rewritten_sql);
+    sql.append(rewrite.rewrite_node.rewritten_sql());
     prev_idx = rewrite.original_sql_end;
   }
   sql.append(original_sql.substr(prev_idx, original_sql.size() - prev_idx));
@@ -175,7 +211,7 @@ std::string SqlSource::ApplyRewrites(const std::string& original_sql,
 }
 
 std::string SqlSource::Node::AsTraceback(uint32_t rewritten_offset) const {
-  PERFETTO_CHECK(rewritten_offset <= rewritten_sql.size());
+  PERFETTO_CHECK(rewritten_offset <= rewritten_sql().size());
   uint32_t original_offset = RewrittenOffsetToOriginalOffset(rewritten_offset);
   std::string res = SelfTraceback(rewritten_offset, original_offset);
   if (auto opt_idx = RewriteForOriginalOffset(original_offset); opt_idx) {
@@ -193,32 +229,37 @@ std::string SqlSource::Node::SelfTraceback(uint32_t rewritten_offset,
   PERFETTO_DCHECK(original_offset <= original_sql.size());
   auto [o_context, o_caret_pos] =
       SqlContextAndCaretPos(original_sql, original_offset);
-  std::string header;
-  if (include_traceback_header) {
-    if (!rewrites.empty()) {
-      auto [r_context, r_caret_pos] =
-          SqlContextAndCaretPos(rewritten_sql, rewritten_offset);
-      std::string caret = std::string(r_caret_pos, ' ') + "^";
-      base::StackString<1024> str("Fully expanded statement\n  %s\n  %s\n",
-                                  r_context.c_str(), caret.c_str());
-      header.append(str.c_str());
-    }
-    header += "Traceback (most recent call last):\n";
-  }
-
-  auto line_and_col =
+  auto [l, c] =
       GetLineAndColumnForOffset(original_sql, line, col, original_offset);
-  std::string caret = std::string(o_caret_pos, ' ') + "^";
-  base::StackString<1024> str("%s  %s line %u col %u\n    %s\n    %s\n",
-                              header.c_str(), name.c_str(), line_and_col.first,
-                              line_and_col.second, o_context.c_str(),
-                              caret.c_str());
-  return str.ToStdString();
+
+  // Laid out like a rustc diagnostic, with a gutter as wide as the line
+  // number:
+  //    --> query:12:8
+  //     |
+  //  12 | select t from slice
+  //     |        ^
+  std::string line_no = std::to_string(l);
+  std::string gutter(line_no.size(), ' ');
+  std::string res;
+  res +=
+      gutter + "--> " + name + ":" + line_no + ":" + std::to_string(c) + "\n";
+  res += gutter + " |\n";
+  res += line_no + " | " + o_context + "\n";
+  res += gutter + " | " + std::string(o_caret_pos, ' ') + "^\n";
+  if (show_expanded_statement && !rewrites.empty()) {
+    auto [r_context, r_caret_pos] =
+        SqlContextAndCaretPos(rewritten_sql(), rewritten_offset);
+    std::string indent = gutter + "         ";
+    res += gutter + " = note: fully expanded statement:\n";
+    res += indent + r_context + "\n";
+    res += indent + std::string(r_caret_pos, ' ') + "^\n";
+  }
+  return res;
 }
 
 SqlSource::Node SqlSource::Node::Substr(uint32_t offset, uint32_t len) const {
   uint32_t offset_end = offset + len;
-  PERFETTO_CHECK(offset_end <= rewritten_sql.size());
+  PERFETTO_CHECK(offset_end <= rewritten_sql().size());
 
   uint32_t original_offset_start = RewrittenOffsetToOriginalOffset(offset);
   uint32_t original_offset_end = RewrittenOffsetToOriginalOffset(offset_end);
@@ -252,19 +293,26 @@ SqlSource::Node SqlSource::Node::Substr(uint32_t offset, uint32_t len) const {
   }
   std::string new_original = original_sql.substr(
       original_offset_start, original_offset_end - original_offset_start);
-  std::string new_rewritten = rewritten_sql.substr(offset, len);
-  PERFETTO_DCHECK(ApplyRewrites(new_original, new_rewrites) == new_rewritten);
+  // Only materialize the rewritten form when there are rewrites in the new
+  // node. Otherwise the IsRewritten invariant (rewrites.empty() iff storage
+  // unset) is preserved and rewritten_sql() falls back to original_sql.
+  std::optional<std::string> new_rewritten_storage;
+  if (!new_rewrites.empty()) {
+    new_rewritten_storage = rewritten_sql().substr(offset, len);
+    PERFETTO_DCHECK(ApplyRewrites(new_original, new_rewrites) ==
+                    *new_rewritten_storage);
+  }
 
   auto line_and_col =
       GetLineAndColumnForOffset(original_sql, line, col, original_offset_start);
   return Node{
       name,
-      include_traceback_header,
+      show_expanded_statement,
       line_and_col.first,
       line_and_col.second,
       new_original,
       std::move(new_rewrites),
-      new_rewritten,
+      std::move(new_rewritten_storage),
   };
 }
 
@@ -315,7 +363,7 @@ void SqlSource::Rewriter::Rewrite(uint32_t rewritten_start,
                                   uint32_t rewritten_end,
                                   SqlSource source) {
   PERFETTO_CHECK(rewritten_start <= rewritten_end);
-  PERFETTO_CHECK(rewritten_end <= orig_.rewritten_sql.size());
+  PERFETTO_CHECK(rewritten_end <= orig_.rewritten_sql().size());
 
   uint32_t original_start =
       orig_.RewrittenOffsetToOriginalOffset(rewritten_start);
@@ -356,9 +404,9 @@ SqlSource SqlSource::Rewriter::Build() && {
 
   // Phase 2: sort the new rewrite vector by original offset and verify that the
   // original offsets are monotonic and non-overlapping.
-  std::sort(all_rewrites.begin(), all_rewrites.end(),
-            [](const SqlSource::Rewrite& a, const SqlSource::Rewrite& b) {
-              return a.original_sql_start < b.original_sql_start;
+  SortByKey(all_rewrites.begin(), all_rewrites.end(),
+            [](const SqlSource::Rewrite& rewrite) {
+              return rewrite.original_sql_start;
             });
   for (uint32_t i = 1; i < all_rewrites.size(); ++i) {
     PERFETTO_CHECK(all_rewrites[i - 1].original_sql_end <=
@@ -371,13 +419,13 @@ SqlSource SqlSource::Rewriter::Build() && {
   uint32_t rewritten_bytes_in_rewrites = 0;
   for (SqlSource::Rewrite& rewrite : all_rewrites) {
     uint32_t source_size =
-        static_cast<uint32_t>(rewrite.rewrite_node.rewritten_sql.size());
+        static_cast<uint32_t>(rewrite.rewrite_node.rewritten_sql().size());
 
     rewrite.rewritten_sql_start = rewrite.original_sql_start +
                                   rewritten_bytes_in_rewrites -
                                   original_bytes_in_rewrites;
     rewrite.rewritten_sql_end = rewrite.rewritten_sql_start + source_size;
-    rewrite.rewrite_node.include_traceback_header = false;
+    rewrite.rewrite_node.show_expanded_statement = false;
 
     original_bytes_in_rewrites +=
         rewrite.original_sql_end - rewrite.original_sql_start;
@@ -386,7 +434,8 @@ SqlSource SqlSource::Rewriter::Build() && {
 
   // Phase 4: update the node to reflect the new rewrites.
   orig_.rewrites = std::move(all_rewrites);
-  orig_.rewritten_sql = ApplyRewrites(orig_.original_sql, orig_.rewrites);
+  orig_.rewritten_sql_storage =
+      ApplyRewrites(orig_.original_sql, orig_.rewrites);
   return SqlSource(std::move(orig_));
 }
 

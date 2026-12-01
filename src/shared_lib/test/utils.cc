@@ -20,6 +20,7 @@
 #include "perfetto/public/pb_msg.h"
 #include "perfetto/public/pb_utils.h"
 #include "perfetto/public/protos/config/data_source_config.pzc.h"
+#include "perfetto/public/protos/config/protovm/protovm_config.pzc.h"
 #include "perfetto/public/protos/config/trace_config.pzc.h"
 #include "perfetto/public/protos/config/track_event/track_event_config.pzc.h"
 #include "perfetto/public/tracing_session.h"
@@ -43,7 +44,7 @@ std::string ToHexChars(uint8_t val) {
 
 std::vector<uint8_t> TracingSession::Builder::BuildProtoConfig() {
   struct PerfettoPbMsgWriter writer;
-  struct PerfettoHeapBuffer* hb = PerfettoHeapBufferCreate(&writer.writer);
+  struct PerfettoHeapBuffer* hb = PerfettoHeapBufferCreate(&writer);
 
   struct perfetto_protos_TraceConfig cfg;
   PerfettoPbMsgInit(&cfg.msg, &writer);
@@ -53,6 +54,11 @@ std::vector<uint8_t> TracingSession::Builder::BuildProtoConfig() {
     perfetto_protos_TraceConfig_begin_buffers(&cfg, &buffers);
 
     perfetto_protos_TraceConfig_BufferConfig_set_size_kb(&buffers, 1024);
+    // ProtoVM and tracing v2 need TraceBufferV2.
+    if (enable_protovm_config_ || v2_probability_.has_value()) {
+      perfetto_protos_TraceConfig_BufferConfig_set_experimental_mode(
+          &buffers, perfetto_protos_TraceConfig_BufferConfig_TRACE_BUFFER_V2);
+    }
 
     perfetto_protos_TraceConfig_end_buffers(&cfg, &buffers);
   }
@@ -68,7 +74,26 @@ std::vector<uint8_t> TracingSession::Builder::BuildProtoConfig() {
 
       perfetto_protos_DataSourceConfig_set_cstr_name(&ds_cfg,
                                                      data_source_name_.c_str());
-      if (!enabled_categories_.empty() || !disabled_categories_.empty()) {
+      if (v2_probability_.has_value()) {
+        perfetto_protos_DataSourceConfig_ExperimentalTracingV2Config experiment;
+        perfetto_protos_DataSourceConfig_begin_experimental_tracing_v2(
+            &ds_cfg, &experiment);
+        perfetto_protos_DataSourceConfig_ExperimentalTracingV2Config_set_use_v2_probability_percent(
+            &experiment, *v2_probability_);
+        perfetto_protos_DataSourceConfig_end_experimental_tracing_v2(
+            &ds_cfg, &experiment);
+      }
+      if (enable_protovm_config_) {
+        struct perfetto_protos_ProtoVmConfig protovm_cfg;
+        perfetto_protos_DataSourceConfig_begin_protovm_config(&ds_cfg,
+                                                              &protovm_cfg);
+        perfetto_protos_ProtoVmConfig_set_memory_limit_kb(&protovm_cfg, 1024);
+        perfetto_protos_DataSourceConfig_end_protovm_config(&ds_cfg,
+                                                            &protovm_cfg);
+      }
+      if (!enabled_categories_.empty() || !disabled_categories_.empty() ||
+          !enabled_tags_.empty() || raw_proto_events_ ||
+          disable_incremental_timestamps_) {
         perfetto_protos_TrackEventConfig te_cfg;
         perfetto_protos_DataSourceConfig_begin_track_event_config(&ds_cfg,
                                                                   &te_cfg);
@@ -79,6 +104,18 @@ std::vector<uint8_t> TracingSession::Builder::BuildProtoConfig() {
         for (const std::string& cat : disabled_categories_) {
           perfetto_protos_TrackEventConfig_set_disabled_categories(
               &te_cfg, cat.data(), cat.size());
+        }
+        for (const std::string& tag : enabled_tags_) {
+          perfetto_protos_TrackEventConfig_set_enabled_tags(&te_cfg, tag.data(),
+                                                            tag.size());
+        }
+        if (disable_incremental_timestamps_) {
+          perfetto_protos_TrackEventConfig_set_disable_incremental_timestamps(
+              &te_cfg, true);
+        }
+        if (raw_proto_events_) {
+          perfetto_protos_TrackEventConfig_set_experimental_raw_proto_events(
+              &te_cfg, true);
         }
         perfetto_protos_DataSourceConfig_end_track_event_config(&ds_cfg,
                                                                 &te_cfg);
@@ -98,10 +135,10 @@ std::vector<uint8_t> TracingSession::Builder::BuildProtoConfig() {
     perfetto_protos_TraceConfig_end_incremental_state_config(&cfg, &is_cfg);
   }
 
-  size_t cfg_size = PerfettoStreamWriterGetWrittenSize(&writer.writer);
+  size_t cfg_size = PerfettoPbMsgWriterGetWrittenSize(&writer);
   std::vector<uint8_t> cfg_buf(cfg_size);
-  PerfettoHeapBufferCopyInto(hb, &writer.writer, cfg_buf.data(), cfg_size);
-  PerfettoHeapBufferDestroy(hb, &writer.writer);
+  PerfettoHeapBufferCopyInto(hb, &writer, cfg_buf.data(), cfg_size);
+  PerfettoHeapBufferDestroy(hb, &writer);
   return cfg_buf;
 }
 

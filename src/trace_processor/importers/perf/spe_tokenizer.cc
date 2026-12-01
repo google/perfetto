@@ -23,11 +23,13 @@
 #include <optional>
 #include <utility>
 
+#include "perfetto/base/endian.h"
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/status_or.h"
 #include "perfetto/trace_processor/trace_blob_view.h"
 #include "src/trace_processor/importers/common/clock_tracker.h"
+#include "src/trace_processor/importers/common/stats_tracker.h"
 #include "src/trace_processor/importers/perf/aux_data_tokenizer.h"
 #include "src/trace_processor/importers/perf/aux_record.h"
 #include "src/trace_processor/importers/perf/itrace_start_record.h"
@@ -124,9 +126,7 @@ class SpeStream : public AuxDataStream {
 
   uint64_t ReadTimestamp(const TraceBlobView& record) {
     PERFETTO_CHECK(record.size() >= 8);
-    uint64_t timestamp;
-    memcpy(&timestamp, record.data() + record.size() - 8, 8);
-    return timestamp;
+    return base::LoadLE<uint64_t>(record.data() + record.size() - 8);
   }
 
   // Emits a record to the sorter. You can optionally pass the cycles value
@@ -140,7 +140,7 @@ class SpeStream : public AuxDataStream {
     if (cycles.has_value()) {
       perf_time = stream_.ConvertTscToPerfTime(*cycles);
     } else {
-      context_->storage->IncrementStats(stats::spe_no_timestamp);
+      context_->stats_tracker->IncrementStats(stats::spe_no_timestamp);
     }
 
     if (!perf_time && last_aux_record_->sample_id.has_value()) {

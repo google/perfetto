@@ -18,8 +18,10 @@
 
 #include <stdio.h>
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <vector>
 
 #include "perfetto/base/status.h"
@@ -29,9 +31,12 @@
 #include "perfetto/trace_processor/trace_blob_view.h"
 #include "src/trace_processor/importers/common/process_tracker.h"
 #include "src/trace_processor/importers/common/slice_tracker.h"
+#include "src/trace_processor/importers/common/stats_tracker.h"
 #include "src/trace_processor/importers/common/track_tracker.h"
 #include "src/trace_processor/storage/stats.h"
 #include "src/trace_processor/storage/trace_storage.h"
+#include "src/trace_processor/util/sort.h"
+#include "src/trace_processor/util/trace_type.h"
 
 namespace perfetto::trace_processor {
 
@@ -95,7 +100,7 @@ base::Status NinjaLogParser::Parse(TraceBlobView blob) {
     auto cmdhash = base::CStringToUInt64(tok.Next() ? tok.cur_token() : "", 16);
 
     if (!t_start || !t_end || !name || !cmdhash) {
-      ctx_->storage->IncrementStats(stats::ninja_parse_errors);
+      ctx_->stats_tracker->IncrementStats(stats::ninja_parse_errors);
       continue;
     }
 
@@ -122,8 +127,8 @@ base::Status NinjaLogParser::Parse(TraceBlobView blob) {
 // been populated.
 base::Status NinjaLogParser::OnPushDataToSorter() {
   // Phase 1: Sort jobs and write slices directly to storage
-  std::sort(jobs_.begin(), jobs_.end(),
-            [](const Job& x, const Job& y) { return x.start_ms < y.start_ms; });
+  SortByKey(jobs_.begin(), jobs_.end(),
+            [](const Job& job) { return job.start_ms; });
 
   // Now we need to work out the job parallelism. There's no direct indication
   // of that in the ninja logs, so it must be inferred by observing overlapping
@@ -185,6 +190,46 @@ base::Status NinjaLogParser::OnPushDataToSorter() {
                                 name_id, dur_ns);
   }
   return base::OkStatus();
+}
+
+namespace {
+
+// The ninja build log trace type (.ninja_log).
+class NinjaLogImporter : public TraceImporter<NinjaLogImporter> {
+ public:
+  NinjaLogImporter() : TraceImporter(MakeDescriptor()) {}
+  ~NinjaLogImporter() override;
+
+  SniffResult Sniff(const uint8_t* data, size_t size) const override {
+    static constexpr char kMagic[] = "# ninja log";
+    size_t n = sizeof(kMagic) - 1;
+    return {size >= n && memcmp(data, kMagic, n) == 0};
+  }
+
+  base::StatusOr<std::unique_ptr<ChunkedTraceReader>> CreateReader(
+      TraceProcessorContext* context,
+      uint32_t) const override {
+    return std::unique_ptr<ChunkedTraceReader>(
+        std::make_unique<NinjaLogParser>(context));
+  }
+
+ private:
+  static TraceTypeDescriptor MakeDescriptor() {
+    TraceTypeDescriptor d;
+    d.name = "ninja_log";
+    d.detection_priority = 183;
+    // Ninja logs cannot be parsed nested inside another trace format.
+    d.supports_nesting = false;
+    return d;
+  }
+};
+
+NinjaLogImporter::~NinjaLogImporter() = default;
+
+}  // namespace
+
+std::unique_ptr<TraceImporterBase> CreateNinjaLogImporter() {
+  return std::make_unique<NinjaLogImporter>();
 }
 
 }  // namespace perfetto::trace_processor

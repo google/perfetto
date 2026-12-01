@@ -14,19 +14,19 @@
 
 import {AsyncLimiter} from '../base/async_limiter';
 import {Time} from '../base/time';
-import {
+import type {
   ResultStepEventHandler,
   SearchManager,
   SearchProvider,
 } from '../public/search';
-import {Workspace} from '../public/workspace';
-import {Engine} from '../trace_processor/engine';
+import type {Workspace} from '../public/workspace';
+import type {Engine} from '../trace_processor/engine';
 import {searchTrackEvents} from './dataset_search';
 import {featureFlags} from './feature_flags';
-import {CurrentSearchResults, SearchSource} from './search_data';
+import type {CurrentSearchResults, SearchSource} from './search_data';
 import {executeSqlSearch} from './sql_search';
-import {TimelineImpl} from './timeline';
-import {TrackManagerImpl} from './track_manager';
+import type {TimelineImpl} from './timeline';
+import type {TrackManagerImpl} from './track_manager';
 
 const DATASET_SEARCH = featureFlags.register({
   id: 'datasetSearch',
@@ -165,7 +165,7 @@ export class SearchManagerImpl implements SearchManager {
     };
 
     for (let i = 0; i < numRows; i++) {
-      const {id, ts, track} = allResults[i];
+      const {id, ts, track} = allResults[i]!;
       searchResults.eventIds[i] = id;
       searchResults.tses[i] = ts;
       searchResults.trackUris.push(track.uri);
@@ -209,10 +209,10 @@ export class SearchManagerImpl implements SearchManager {
       }
     }
     this._onResultStep?.({
-      eventId: this._results.eventIds[this._resultIndex],
-      ts: Time.fromRaw(this._results.tses[this._resultIndex]),
-      trackUri: this._results.trackUris[this._resultIndex],
-      source: this._results.sources[this._resultIndex],
+      eventId: this._results.eventIds[this._resultIndex]!,
+      ts: Time.fromRaw(this._results.tses[this._resultIndex]!),
+      trackUri: this._results.trackUris[this._resultIndex]!,
+      source: this._results.sources[this._resultIndex]!,
     });
   }
 

@@ -14,10 +14,16 @@
 
 import {AsyncLimiter} from '../../base/async_limiter';
 import {AsyncDisposableStack} from '../../base/disposable_stack';
-import {Size2D} from '../../base/geom';
-import {Duration, Time, TimeSpan, duration, time} from '../../base/time';
+import type {Size2D} from '../../base/geom';
+import {
+  Duration,
+  Time,
+  TimeSpan,
+  type duration,
+  type time,
+} from '../../base/time';
 import {TimeScale} from '../../base/time_scale';
-import {TraceImpl} from '../../core/trace_impl';
+import type {TraceImpl} from '../../core/trace_impl';
 import {LONG, NUM} from '../../trace_processor/query_result';
 import {escapeSearchQuery} from '../../trace_processor/query_utils';
 import {createVirtualTable} from '../../trace_processor/sql_utils';
@@ -215,8 +221,8 @@ export class SearchOverviewTrack implements AsyncDisposable {
     if (!this.searchSummary) return;
 
     for (let i = 0; i < this.searchSummary.tsStarts.length; i++) {
-      const tStart = Time.fromRaw(this.searchSummary.tsStarts[i]);
-      const tEnd = Time.fromRaw(this.searchSummary.tsEnds[i]);
+      const tStart = Time.fromRaw(this.searchSummary.tsStarts[i]!);
+      const tEnd = Time.fromRaw(this.searchSummary.tsEnds[i]!);
       if (!visibleWindow.overlaps(tStart, tEnd)) {
         continue;
       }
@@ -239,7 +245,7 @@ export class SearchOverviewTrack implements AsyncDisposable {
       const start = results.tses[index];
       if (start !== -1n) {
         const triangleStart = Math.max(
-          timescale.timeToPx(Time.fromRaw(start)),
+          timescale.timeToPx(Time.fromRaw(start)!),
           0,
         );
         ctx.fillStyle = '#000';

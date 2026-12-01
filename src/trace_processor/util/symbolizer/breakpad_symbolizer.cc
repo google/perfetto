@@ -26,7 +26,7 @@
 #include "perfetto/base/build_config.h"
 #include "perfetto/base/logging.h"
 #include "perfetto/ext/base/file_utils.h"
-#include "perfetto/ext/base/string_utils.h"
+#include "src/trace_processor/util/build_id.h"
 #include "src/trace_processor/util/symbolizer/breakpad_parser.h"
 #include "src/trace_processor/util/symbolizer/symbolizer.h"
 
@@ -59,43 +59,44 @@ BreakpadSymbolizer::BreakpadSymbolizer(const std::string& symbol_dir_path)
 
 SymbolizeResult BreakpadSymbolizer::Symbolize(
     const Environment&,
-    const std::string&,
-    const std::string& build_id,
-    uint64_t,
+    const UnsymbolizedMapping& mapping,
     const std::vector<uint64_t>& address) {
   SymbolizeResult result;
   result.frames.reserve(address.size());
 
   // Skip lookup if build_id is empty (e.g., kernel symbols).
-  if (build_id.empty()) {
+  if (mapping.build_id.empty()) {
     return result;
   }
 
   std::string file_path;
-  std::string raw_build_id = base::ToHex(build_id.c_str(), build_id.length());
+  // ToHex() leaves Chrome's BuildIds unchanged because they are already
+  // hex-encoded.
+  std::string hex_build_id =
+      trace_processor::BuildId::FromRaw(mapping.build_id).ToHex();
 
   // Check to see if the |file_path_for_testing_| member is populated. If it is,
   // this file must be used.
   if (file_path_for_testing_.empty()) {
-    file_path = MakeFilePath(raw_build_id, symbol_dir_path_);
+    file_path = MakeFilePath(hex_build_id, symbol_dir_path_);
   } else {
     file_path = file_path_for_testing_;
   }
 
   // Check if file exists first to distinguish file-not-found from parse errors.
   if (!base::FileExists(file_path)) {
-    result.attempts.push_back({file_path, SymbolPathError::kFileNotFound});
+    result.attempts.push_back({file_path, SymbolPathError::kFileNotFound, {}});
     return result;
   }
 
   BreakpadParser parser(file_path);
   if (!parser.ParseFile()) {
-    result.attempts.push_back({file_path, SymbolPathError::kParseError});
+    result.attempts.push_back({file_path, SymbolPathError::kParseError, {}});
     return result;
   }
 
   // Record the successful lookup.
-  result.attempts.push_back({file_path, SymbolPathError::kOk});
+  result.attempts.push_back({file_path, SymbolPathError::kOk, {}});
 
   // Add each address's function name to the |result| vector in the same order.
   for (uint64_t addr : address) {

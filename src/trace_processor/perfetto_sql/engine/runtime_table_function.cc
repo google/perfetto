@@ -29,7 +29,7 @@
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/string_utils.h"
 #include "perfetto/public/compiler.h"
-#include "src/trace_processor/perfetto_sql/engine/perfetto_sql_engine.h"
+#include "src/trace_processor/perfetto_sql/engine/perfetto_sql_connection.h"
 #include "src/trace_processor/perfetto_sql/parser/function_util.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_result.h"
 #include "src/trace_processor/sqlite/module_state_manager.h"
@@ -40,11 +40,6 @@
 namespace perfetto::trace_processor {
 
 namespace {
-
-void ResetStatement(sqlite3_stmt* stmt) {
-  sqlite3_reset(stmt);
-  sqlite3_clear_bindings(stmt);
-}
 
 auto CreateTableStrFromState(RuntimeTableFunctionModule::State* state) {
   std::vector<std::string> columns;
@@ -103,13 +98,19 @@ int RuntimeTableFunctionModule::Destroy(sqlite3_vtab* vtab) {
 int RuntimeTableFunctionModule::Connect(sqlite3* db,
                                         void* ctx,
                                         int argc,
-                                        const char* const*,
+                                        const char* const* argv,
                                         sqlite3_vtab** vtab,
-                                        char** argv) {
+                                        char** pzErr) {
   auto* context = GetContext(ctx);
-
+  auto* vtab_state = context->OnConnect(argc, argv);
+  if (!vtab_state) {
+    *pzErr = sqlite3_mprintf(
+        "table '%s' could not be connected to because it could not be found",
+        argv[2]);
+    return SQLITE_ERROR;
+  }
   std::unique_ptr<Vtab> res = std::make_unique<Vtab>();
-  res->state = context->OnConnect(argc, argv);
+  res->state = vtab_state;
 
   auto create_table_str = CreateTableStrFromState(
       sqlite::ModuleStateManager<RuntimeTableFunctionModule>::GetState(
@@ -162,7 +163,7 @@ int RuntimeTableFunctionModule::Close(sqlite3_vtab_cursor* cursor) {
   std::unique_ptr<Cursor> c(GetCursor(cursor));
   auto* t = GetVtab(c->pVtab);
   if (!t->reusable_stmt && c->stmt) {
-    ResetStatement(c->stmt->sqlite_stmt());
+    c->stmt->Reset();
     t->reusable_stmt = std::move(c->stmt);
   }
   return SQLITE_OK;
@@ -191,9 +192,10 @@ int RuntimeTableFunctionModule::Filter(sqlite3_vtab_cursor* cur,
     // Filter can be called multiple times for the same cursor, so if we
     // already have a statement, reset and reuse it. Otherwise, create a
     // new one.
-    ResetStatement(c->stmt->sqlite_stmt());
+    c->stmt->Reset();
   } else {
-    auto stmt = s->engine->sqlite_engine()->PrepareStatement(s->sql_defn_str);
+    auto stmt =
+        s->connection->sqlite_connection()->PrepareStatement(s->sql_defn_str);
     c->stmt = std::move(stmt);
     if (const auto& status = c->stmt->status(); !status.ok()) {
       return sqlite::utils::SetError(t, status.c_message());

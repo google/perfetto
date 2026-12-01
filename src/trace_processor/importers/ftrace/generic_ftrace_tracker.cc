@@ -16,16 +16,21 @@
 
 #include "src/trace_processor/importers/ftrace/generic_ftrace_tracker.h"
 
+#include <string_view>
+
 #include "perfetto/base/logging.h"
+#include "perfetto/ext/base/string_utils.h"
 #include "perfetto/protozero/proto_utils.h"
 #include "protos/perfetto/common/descriptor.pbzero.h"
 
 #include "src/trace_processor/importers/common/event_tracker.h"
 #include "src/trace_processor/importers/common/process_tracker.h"
 #include "src/trace_processor/importers/common/slice_tracker.h"
+#include "src/trace_processor/importers/common/stats_tracker.h"
 #include "src/trace_processor/importers/common/track_tracker.h"
 #include "src/trace_processor/importers/common/tracks.h"
 #include "src/trace_processor/importers/common/tracks_common.h"
+#include "src/trace_processor/importers/ftrace/ftrace_descriptors.h"
 #include "src/trace_processor/storage/stats.h"
 #include "src/trace_processor/storage/trace_storage.h"
 
@@ -120,7 +125,11 @@ GenericFtraceTracker::GenericFtraceTracker(TraceProcessorContext* context)
       track_name_(context->storage->InternString("track_name")),
       counter_value_(context->storage->InternString("counter_value")),
       scope_tgid_(context->storage->InternString("scope_tgid")),
-      scope_cpu_(context->storage->InternString("scope_cpu")) {}
+      scope_cpu_(context->storage->InternString("scope_cpu")),
+      compiled_track_events_(GetDescriptorsSize()) {
+  for (uint32_t i = 0; i < compiled_track_events_.size(); i++)
+    MatchCompiledEvent(i);
+}
 
 GenericFtraceTracker::~GenericFtraceTracker() = default;
 
@@ -140,13 +149,13 @@ void GenericFtraceTracker::AddDescriptor(uint32_t pb_field_id,
     uint32_t field_id = static_cast<uint32_t>(field_decoder.number());
     if (field_id >= kMaxAllowedFields) {
       PERFETTO_DLOG("Skipping generic descriptor with >32 fields.");
-      context_->storage->IncrementStats(
+      context_->stats_tracker->IncrementStats(
           stats::ftrace_generic_descriptor_errors);
       return;
     }
     if (field_decoder.type() > static_cast<int32_t>(ProtoSchemaType::kSint64)) {
       PERFETTO_DLOG("Skipping generic descriptor with invalid field type.");
-      context_->storage->IncrementStats(
+      context_->stats_tracker->IncrementStats(
           stats::ftrace_generic_descriptor_errors);
       return;
     }
@@ -195,8 +204,8 @@ void GenericFtraceTracker::MatchTrackEventTemplate(uint32_t pb_field_id,
     } else if (field.name == scope_cpu_ && IsSimpleVarint(field.type)) {
       info.scope_field_id = field_id;
       info.scope_type = KernelTrackEvent::kCpu;
-    } else if (context_->storage->GetString(field.name)
-                   .StartsWith(kScopeFieldNamePrefix) &&
+    } else if (base::StartsWith(context_->storage->GetString(field.name),
+                                kScopeFieldNamePrefix) &&
                IsSimpleVarint(field.type)) {
       info.scope_field_id = field_id;
       info.scope_type = KernelTrackEvent::kCustom;
@@ -212,6 +221,41 @@ void GenericFtraceTracker::MatchTrackEventTemplate(uint32_t pb_field_id,
     return;
   }
   track_event_info_.Insert(pb_field_id, info);
+}
+
+void GenericFtraceTracker::MatchCompiledEvent(uint32_t pb_field_id) {
+  const FtraceMessageDescriptor* m = GetMessageDescriptorForId(pb_field_id);
+  if (!m->name)
+    return;
+
+  // Every match needs one of these fields, so skip interning field names of
+  // all the other events.
+  bool has_required_field = false;
+  for (size_t i = 1; i <= m->max_field_id; i++) {
+    if (!m->fields[i].name)
+      continue;
+    std::string_view name = m->fields[i].name;
+    if (name == "track_event_type" || name == "counter_value") {
+      has_required_field = true;
+      break;
+    }
+  }
+  if (!has_required_field)
+    return;
+
+  GenericEvent event;
+  event.name = context_->storage->InternString(m->name);
+  event.fields.resize(m->max_field_id + 1);
+  for (size_t i = 1; i <= m->max_field_id; i++) {
+    const FtraceFieldDescriptor& field = m->fields[i];
+    if (!field.name)
+      continue;
+    event.fields[i].name = context_->storage->InternString(field.name);
+    event.fields[i].type = field.type;
+  }
+  MatchTrackEventTemplate(pb_field_id, event);
+  compiled_track_events_[pb_field_id] =
+      track_event_info_.Find(pb_field_id) != nullptr;
 }
 
 void GenericFtraceTracker::MaybeParseAsTrackEvent(
@@ -230,7 +274,7 @@ void GenericFtraceTracker::MaybeParseAsTrackEvent(
     protozero::Field track_name_fld =
         decoder.FindField(info.track_name_field_id);
     if (!track_name_fld.valid()) {
-      return context_->storage->IncrementStats(
+      return context_->stats_tracker->IncrementStats(
           stats::kernel_trackevent_format_error);
     }
     track_name = context_->storage->InternString(track_name_fld.as_string());
@@ -254,7 +298,7 @@ void GenericFtraceTracker::MaybeParseAsTrackEvent(
     case KernelTrackEvent::kTgid: {
       protozero::Field scope_tgid = decoder.FindField(info.scope_field_id);
       if (!scope_tgid.valid()) {
-        return context_->storage->IncrementStats(
+        return context_->stats_tracker->IncrementStats(
             stats::kernel_trackevent_format_error);
       }
 
@@ -274,7 +318,7 @@ void GenericFtraceTracker::MaybeParseAsTrackEvent(
     case KernelTrackEvent::kCpu: {
       protozero::Field scope_cpu = decoder.FindField(info.scope_field_id);
       if (!scope_cpu.valid()) {
-        return context_->storage->IncrementStats(
+        return context_->stats_tracker->IncrementStats(
             stats::kernel_trackevent_format_error);
       }
 
@@ -292,7 +336,7 @@ void GenericFtraceTracker::MaybeParseAsTrackEvent(
     case KernelTrackEvent::kCustom:
       protozero::Field scope = decoder.FindField(info.scope_field_id);
       if (!scope.valid()) {
-        return context_->storage->IncrementStats(
+        return context_->stats_tracker->IncrementStats(
             stats::kernel_trackevent_format_error);
       }
 
@@ -312,7 +356,7 @@ void GenericFtraceTracker::MaybeParseAsTrackEvent(
     protozero::Field slice_type = decoder.FindField(info.slice_type_field_id);
     protozero::Field slice_name = decoder.FindField(info.slice_name_field_id);
     if (!slice_type.valid() || !slice_name.valid()) {
-      return context_->storage->IncrementStats(
+      return context_->stats_tracker->IncrementStats(
           stats::kernel_trackevent_format_error);
     }
 
@@ -335,14 +379,14 @@ void GenericFtraceTracker::MaybeParseAsTrackEvent(
         break;
       }
       default: {
-        return context_->storage->IncrementStats(
+        return context_->stats_tracker->IncrementStats(
             stats::kernel_trackevent_format_error);
       }
     }
   } else if (info.kind == KernelTrackEvent::kCounter) {
     protozero::Field value = decoder.FindField(info.value_field_id);
     if (!value.valid()) {
-      return context_->storage->IncrementStats(
+      return context_->stats_tracker->IncrementStats(
           stats::kernel_trackevent_format_error);
     }
     context_->event_tracker->PushCounter(

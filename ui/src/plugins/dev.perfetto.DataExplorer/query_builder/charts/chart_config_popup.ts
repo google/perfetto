@@ -13,16 +13,16 @@
 // limitations under the License.
 
 import m from 'mithril';
-import {ChartConfig, BarOrientation} from '../nodes/visualisation_node';
+import type {ChartConfig, BarOrientation} from '../nodes/visualisation_node';
 import {
   CHART_TYPES,
   getChartTypeDefinition,
   isValidChartType,
 } from '../nodes/chart_type_registry';
-import {ChartAggregation} from '../../../../components/widgets/charts/chart_utils';
+import type {ChartAggregation} from '../../../../components/widgets/charts/chart_utils';
 import {Select} from '../../../../widgets/select';
 import {Form, FormLabel} from '../../../../widgets/form';
-import {ChartColumnProvider} from './chart_renderers';
+import type {ChartColumnProvider} from './chart_renderers';
 
 interface ColumnInfo {
   readonly name: string;
@@ -46,7 +46,7 @@ function pickMeasureColumn(
   if (agg === 'COUNT_DISTINCT') {
     // COUNT_DISTINCT works on any column; keep current or pick first.
     return (
-      currentCol ?? (allColumns.length > 0 ? allColumns[0].name : undefined)
+      currentCol ?? (allColumns.length > 0 ? allColumns[0]!.name : undefined)
     );
   }
   // Numeric aggregations: reset if current column isn't numeric.
@@ -54,7 +54,7 @@ function pickMeasureColumn(
   if (currentCol && numericNames.has(currentCol)) {
     return currentCol;
   }
-  return numericColumns.length > 0 ? numericColumns[0].name : undefined;
+  return numericColumns.length > 0 ? numericColumns[0]!.name : undefined;
 }
 
 export interface ChartConfigPopupContext {
@@ -98,7 +98,7 @@ export function renderChartConfigPopup(
   // Orientation only applies to bar charts.
   const showOrientation = config.chartType === 'bar';
 
-  const showDelete = ctx.node.state.chartConfigs.length > 1;
+  const showDelete = ctx.node.attrs.chartConfigs.length > 1;
 
   return m(
     Form,

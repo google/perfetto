@@ -12,26 +12,43 @@
 // limitations under the License.
 
 import m from 'mithril';
-import {Engine} from '../../../trace_processor/engine';
-import {NUM_NULL, UNKNOWN} from '../../../trace_processor/query_result';
+import type {Engine} from '../../../trace_processor/engine';
+import {
+  LONG,
+  NUM,
+  NUM_NULL,
+  type InferRowType,
+} from '../../../trace_processor/query_result';
+import {formatNumber} from '../../../components/widgets/charts/chart_utils';
+import type {
+  HistogramBucket,
+  HistogramData,
+} from '../../../components/widgets/charts/histogram_loader';
+import {HistogramSvg} from '../../../components/widgets/charts_svg/histogram_svg';
+import {Anchor} from '../../../widgets/anchor';
 import {Button} from '../../../widgets/button';
+import {Card} from '../../../widgets/card';
 import {Section} from '../../../widgets/section';
+import {Grid, GridCell, GridHeaderCell} from '../../../widgets/grid';
 import {Icon} from '../../../widgets/icon';
+import {Stack} from '../../../widgets/stack';
 import {Tooltip} from '../../../widgets/tooltip';
-import {statsSpec, StatsSectionRow} from '../utils';
+import {statsSpec} from '../utils';
 
-// Trace metadata row spec and type
-const traceMetadataRowSpec = {
-  name: UNKNOWN,
-  value: UNKNOWN,
-  machineId: NUM_NULL,
-  traceId: NUM_NULL,
+// C++ producers (e.g. heapprofd) use std::numeric_limits<int64_t>::max() as the
+// upper_bound sentinel for open-ended overflow buckets.
+const INT64_MAX = 9223372036854775807n;
+
+const statsRowSpec = {
+  ...statsSpec,
+  id: NUM,
 };
-type TraceMetadataRow = typeof traceMetadataRowSpec;
+
+type StatsRow = InferRowType<typeof statsRowSpec>;
 
 export interface StatsData {
-  traceMetadata: TraceMetadataRow[];
-  allStats: StatsSectionRow[];
+  allStats: StatsRow[];
+  histograms: Map<number, HistogramData>;
   isMultiTrace: boolean;
   isMultiMachine: boolean;
 }
@@ -40,89 +57,144 @@ export async function loadStatsData(engine: Engine): Promise<StatsData> {
   // Load all stats
   const allStatsResult = await engine.query(`
     select
+      id,
       name,
       value,
       cast(ifnull(idx, '') as text) as idx,
       description,
       severity,
-      source
+      source,
+      machine_id as machineId,
+      trace_id as traceId
     from stats
-    order by name, idx
+    order by trace_id, machine_id, name, idx
   `);
-  const allStats: StatsSectionRow[] = [];
-  for (const iter = allStatsResult.iter(statsSpec); iter.valid(); iter.next()) {
+  const allStats: StatsRow[] = [];
+  for (
+    const iter = allStatsResult.iter(statsRowSpec);
+    iter.valid();
+    iter.next()
+  ) {
     allStats.push({
+      id: iter.id,
       name: iter.name,
       value: iter.value,
       description: iter.description,
       idx: iter.idx,
       severity: iter.severity,
       source: iter.source,
-    });
-  }
-
-  // Load trace metadata
-  const traceMetadataResult = await engine.query(`
-    with metadata_with_priorities as (
-      select
-        name,
-        ifnull(str_value, cast(int_value as text)) as value,
-        machine_id,
-        trace_id,
-        name in (
-          "trace_size_bytes",
-          "cr-os-arch",
-          "cr-os-name",
-          "cr-os-version",
-          "cr-physical-memory",
-          "cr-product-version",
-          "cr-hardware-class"
-        ) as priority
-      from metadata
-    )
-    select
-      name,
-      value,
-      machine_id as machineId,
-      trace_id as traceId
-    from metadata_with_priorities
-    order by
-      trace_id,
-      machine_id,
-      priority desc,
-      name
-  `);
-
-  // Load trace and machine info
-  const traceIds = new Set<number>();
-  const machineIds = new Set<number>();
-
-  const traceMetadata: TraceMetadataRow[] = [];
-  for (
-    const iter = traceMetadataResult.iter(traceMetadataRowSpec);
-    iter.valid();
-    iter.next()
-  ) {
-    if (iter.machineId !== null) {
-      machineIds.add(iter.machineId);
-    }
-    if (iter.traceId !== null) {
-      traceIds.add(iter.traceId);
-    }
-    traceMetadata.push({
-      name: iter.name,
-      value: iter.value,
       machineId: iter.machineId,
       traceId: iter.traceId,
     });
   }
 
+  // Load histogram buckets for non-empty histogram-type stats.
+  const bucketsResult = await engine.query(`
+    select
+      b.stat_id as statId,
+      b.lower_bound as lowerBound,
+      b.upper_bound as upperBound,
+      b.count,
+      s.value as totalCount
+    from stats_histogram_bucket b
+    join stats s on s.id = b.stat_id
+    where s.value > 0
+    order by b.stat_id, b.lower_bound
+  `);
+  const bucketsByStatId = new Map<
+    number,
+    {totalCount: number; buckets: HistogramBucket[]}
+  >();
+  for (
+    const iter = bucketsResult.iter({
+      statId: NUM,
+      lowerBound: LONG,
+      upperBound: LONG,
+      count: LONG,
+      totalCount: NUM,
+    });
+    iter.valid();
+    iter.next()
+  ) {
+    let entry = bucketsByStatId.get(iter.statId);
+    if (entry === undefined) {
+      entry = {totalCount: iter.totalCount, buckets: []};
+      bucketsByStatId.set(iter.statId, entry);
+    }
+    entry.buckets.push({
+      start: Number(iter.lowerBound),
+      end:
+        iter.upperBound >= INT64_MAX
+          ? Number.POSITIVE_INFINITY
+          : Number(iter.upperBound),
+      count: Number(iter.count),
+    });
+  }
+
+  const histograms = new Map<number, HistogramData>();
+  for (const [statId, {totalCount, buckets}] of bucketsByStatId) {
+    const first = buckets[0];
+    const last = buckets[buckets.length - 1];
+    if (first === undefined || last === undefined) continue;
+    histograms.set(statId, {
+      buckets,
+      min: first.start,
+      max: last.end,
+      totalCount,
+      nullCount: 0,
+      nonNumericCount: 0,
+    });
+  }
+
+  // Determine whether the trace spans multiple traces/machines so we know
+  // whether to show the per-trace/per-machine columns. The metadata table is
+  // the authoritative source of trace/machine ids; supplement it with any ids
+  // observed only in the stats rows.
+  const traceIds = new Set<number>();
+  const machineIds = new Set<number>();
+
+  const idResult = await engine.query(`
+    select distinct trace_id as traceId, machine_id as machineId
+    from metadata
+  `);
+  for (
+    const iter = idResult.iter({traceId: NUM_NULL, machineId: NUM_NULL});
+    iter.valid();
+    iter.next()
+  ) {
+    if (iter.traceId !== null) {
+      traceIds.add(iter.traceId);
+    }
+    if (iter.machineId !== null) {
+      machineIds.add(iter.machineId);
+    }
+  }
+  for (const stat of allStats) {
+    if (stat.machineId !== null) {
+      machineIds.add(stat.machineId);
+    }
+    if (stat.traceId !== null) {
+      traceIds.add(stat.traceId);
+    }
+  }
+
   return {
-    traceMetadata,
     allStats,
+    histograms,
     isMultiTrace: traceIds.size > 1,
     isMultiMachine: machineIds.size > 1,
   };
+}
+
+function statHistogramElementId(statId: number): string {
+  return `stat-histogram-${statId}`;
+}
+
+function scrollToStatHistogram(statId: number): void {
+  const element = document.getElementById(statHistogramElementId(statId));
+  if (element) {
+    element.scrollIntoView({behavior: 'smooth', block: 'start'});
+  }
 }
 
 export interface StatsTabAttrs {
@@ -131,20 +203,12 @@ export interface StatsTabAttrs {
 
 export class StatsTab implements m.ClassComponent<StatsTabAttrs> {
   view({attrs}: m.CVnode<StatsTabAttrs>) {
+    const histogramRows = attrs.data.allStats.filter((row) =>
+      attrs.data.histograms.has(row.id),
+    );
+
     return m(
       '.pf-trace-info-page__tab-content',
-      m(
-        Section,
-        {
-          title: 'Trace Metadata',
-          subtitle: 'All metadata key-value pairs recorded in the trace',
-        },
-        m(TraceMetadata, {
-          data: attrs.data.traceMetadata,
-          isMultiTrace: attrs.data.isMultiTrace,
-          isMultiMachine: attrs.data.isMultiMachine,
-        }),
-      ),
       m(
         Section,
         {
@@ -152,79 +216,36 @@ export class StatsTab implements m.ClassComponent<StatsTabAttrs> {
           subtitle:
             'Complete dump of all trace statistics including errors, data losses, and debugging info',
         },
-        m(StatsSection, {data: attrs.data.allStats}),
+        m(StatsSection, {
+          data: attrs.data.allStats,
+          histograms: attrs.data.histograms,
+          isMultiTrace: attrs.data.isMultiTrace,
+          isMultiMachine: attrs.data.isMultiMachine,
+        }),
       ),
-    );
-  }
-}
-
-// Trace Metadata Section
-interface TraceMetadataAttrs {
-  data: TraceMetadataRow[];
-  isMultiTrace: boolean;
-  isMultiMachine: boolean;
-}
-
-class TraceMetadata implements m.ClassComponent<TraceMetadataAttrs> {
-  view({attrs}: m.CVnode<TraceMetadataAttrs>) {
-    const tableRows = attrs.data.map((row) => {
-      const columns = [];
-      if (attrs.isMultiTrace) {
-        columns.push(
-          m(
-            'td.pf-trace-info-page__stats-table-cell',
-            row.traceId === null ? '-' : row.traceId,
-          ),
-        );
-      }
-      if (attrs.isMultiMachine) {
-        columns.push(
-          m(
-            'td.pf-trace-info-page__stats-table-cell',
-            row.machineId === null ? '-' : row.machineId,
-          ),
-        );
-      }
-      columns.push(
+      histogramRows.length > 0 &&
         m(
-          'td.pf-trace-info-page__stats-table-cell.pf-trace-info-page__stats-table-cell--name',
-          `${row.name}`,
+          Section,
+          {
+            title: 'Histograms',
+            subtitle:
+              'Bucket distributions for histogram-type trace statistics',
+          },
+          m(StatsHistogramsSection, {
+            rows: histogramRows,
+            histograms: attrs.data.histograms,
+          }),
         ),
-      );
-      columns.push(
-        m('td.pf-trace-info-page__stats-table-cell', `${row.value}`),
-      );
-      return m('tr.pf-trace-info-page__stats-table-row', columns);
-    });
-
-    const headerCols = [];
-    if (attrs.isMultiTrace) {
-      headerCols.push(
-        m('td.pf-trace-info-page__stats-table-head-cell', 'Trace'),
-      );
-    }
-    if (attrs.isMultiMachine) {
-      headerCols.push(
-        m('td.pf-trace-info-page__stats-table-head-cell', 'Machine'),
-      );
-    }
-    headerCols.push(m('td.pf-trace-info-page__stats-table-head-cell', 'Name'));
-    headerCols.push(m('td.pf-trace-info-page__stats-table-head-cell', 'Value'));
-
-    return m(
-      'section.pf-trace-info-page__stats-section',
-      m(
-        'table.pf-trace-info-page__stats-table',
-        m('thead', m('tr', headerCols)),
-        m('tbody', tableRows),
-      ),
     );
   }
 }
 
 // Stats Section
 interface StatsSectionAttrs {
-  data: StatsSectionRow[];
+  data: StatsRow[];
+  histograms: Map<number, HistogramData>;
+  isMultiTrace: boolean;
+  isMultiMachine: boolean;
 }
 
 class StatsSection implements m.ClassComponent<StatsSectionAttrs> {
@@ -240,11 +261,22 @@ class StatsSection implements m.ClassComponent<StatsSectionAttrs> {
       ? data.filter((row) => row.value !== 0 && row.value !== null)
       : data;
 
-    const tableRows = filtered.map((row) => {
-      const help = [];
-      if (Boolean(row.description)) {
-        help.push(
-          m(
+    const columns = [
+      ...(attrs.isMultiTrace
+        ? [{key: 'trace', header: m(GridHeaderCell, 'Trace')}]
+        : []),
+      ...(attrs.isMultiMachine
+        ? [{key: 'machine', header: m(GridHeaderCell, 'Machine')}]
+        : []),
+      {key: 'name', header: m(GridHeaderCell, 'Name')},
+      {key: 'value', header: m(GridHeaderCell, 'Value')},
+      {key: 'type', header: m(GridHeaderCell, 'Type')},
+    ];
+
+    const rowData = filtered.map((row) => {
+      const idx = row.idx !== '' ? `[${row.idx}]` : '';
+      const help = Boolean(row.description)
+        ? m(
             Tooltip,
             {
               trigger: m(Icon, {
@@ -253,23 +285,41 @@ class StatsSection implements m.ClassComponent<StatsSectionAttrs> {
               }),
             },
             `${row.description}`,
-          ),
-        );
+          )
+        : undefined;
+      const hasHistogram = attrs.histograms.has(row.id);
+      const histogramLink = hasHistogram
+        ? m(
+            Tooltip,
+            {
+              trigger: m(Anchor, {
+                icon: 'bar_chart',
+                className: 'pf-trace-info-page__histogram-jump-link',
+                onclick: () => scrollToStatHistogram(row.id),
+              }),
+            },
+            'Jump to histogram',
+          )
+        : undefined;
+      const cells = [];
+      if (attrs.isMultiTrace) {
+        cells.push(m(GridCell, row.traceId === null ? '-' : row.traceId));
       }
-      const idx = row.idx !== '' ? `[${row.idx}]` : '';
-      return m(
-        'tr.pf-trace-info-page__stats-table-row',
+      if (attrs.isMultiMachine) {
+        cells.push(m(GridCell, row.machineId === null ? '-' : row.machineId));
+      }
+      cells.push(
         m(
-          'td.pf-trace-info-page__stats-table-cell.pf-trace-info-page__stats-table-cell--name',
+          GridCell,
+          {className: 'pf-trace-info-page__grid-key'},
           `${row.name}${idx}`,
           help,
+          histogramLink,
         ),
-        m('td.pf-trace-info-page__stats-table-cell', `${row.value}`),
-        m(
-          'td.pf-trace-info-page__stats-table-cell',
-          `${row.severity} (${row.source})`,
-        ),
+        m(GridCell, `${row.value}`),
+        m(GridCell, `${row.severity} (${row.source})`),
       );
+      return cells;
     });
 
     return m(
@@ -281,19 +331,71 @@ class StatsSection implements m.ClassComponent<StatsSectionAttrs> {
           this.hideZeroValues = !this.hideZeroValues;
         },
       }),
-      m(
-        'table.pf-trace-info-page__stats-table',
-        m(
-          'thead',
+      m(Grid, {
+        columns,
+        rowData,
+        className: 'pf-trace-info-page__dense-grid',
+      }),
+    );
+  }
+}
+
+interface StatsHistogramsSectionAttrs {
+  rows: StatsRow[];
+  histograms: Map<number, HistogramData>;
+}
+
+function histogramXAxisLabel(name: string): string {
+  const withoutSuffix = name.replace(/_histogram$/, '');
+  const match = /^(.*)_(ns|us|ms|s|bytes|kb|mb)$/.exec(withoutSuffix);
+  if (match !== null) {
+    return `${match[1]} (${match[2]})`;
+  }
+  return withoutSuffix;
+}
+
+class StatsHistogramsSection implements m.ClassComponent<StatsHistogramsSectionAttrs> {
+  view({attrs}: m.CVnode<StatsHistogramsSectionAttrs>) {
+    return m(
+      Stack,
+      {spacing: 'large'},
+      attrs.rows.map((row) => {
+        const histogram = attrs.histograms.get(row.id);
+        if (histogram === undefined) return undefined;
+        const idx = row.idx !== '' ? `[${row.idx}]` : '';
+        const total = row.value ?? histogram.totalCount;
+        const help = Boolean(row.description)
+          ? m(
+              Tooltip,
+              {
+                trigger: m(Icon, {
+                  icon: 'help_outline',
+                  className: 'pf-trace-info-page__help-icon',
+                }),
+              },
+              `${row.description}`,
+            )
+          : undefined;
+
+        return m(
+          Card,
+          {
+            id: statHistogramElementId(row.id),
+          },
           m(
-            'tr',
-            m('td.pf-trace-info-page__stats-table-head-cell', 'Name'),
-            m('td.pf-trace-info-page__stats-table-head-cell', 'Value'),
-            m('td.pf-trace-info-page__stats-table-head-cell', 'Type'),
+            '.pf-trace-info-page__histogram-header',
+            m('strong', `${row.name}${idx}`, help),
+            m('span', `Total: ${total.toLocaleString()}`),
           ),
-        ),
-        m('tbody', tableRows),
-      ),
+          m(HistogramSvg, {
+            data: histogram,
+            height: 200,
+            xAxisLabel: histogramXAxisLabel(row.name),
+            formatXValue: (v: number) =>
+              Number.isFinite(v) ? formatNumber(v) : '∞',
+          }),
+        );
+      }),
     );
   }
 }

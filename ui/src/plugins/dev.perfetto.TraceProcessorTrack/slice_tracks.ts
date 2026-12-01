@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import m from 'mithril';
-import {StandardGroup} from '../dev.perfetto.StandardGroups';
+import type {StandardGroup} from '../dev.perfetto.StandardGroups';
 import {Anchor} from '../../widgets/anchor';
 import {Icons} from '../../base/semantic_icons';
 
@@ -129,6 +129,11 @@ export const SLICE_TRACK_SCHEMAS: ReadonlyArray<SliceTrackTypeSchema> = [
     group: 'Display',
   },
   {
+    type: 'disp_dpu_line_underrun',
+    topLevelGroup: 'HARDWARE',
+    group: 'Display',
+  },
+  {
     type: 'ddic_underrun',
     topLevelGroup: 'HARDWARE',
     group: 'Display',
@@ -145,6 +150,26 @@ export const SLICE_TRACK_SCHEMAS: ReadonlyArray<SliceTrackTypeSchema> = [
   },
   {
     type: 'disp_frame_done_timeout',
+    topLevelGroup: 'HARDWARE',
+    group: 'Display',
+  },
+  {
+    type: 'disp_frame_start_missing',
+    topLevelGroup: 'HARDWARE',
+    group: 'Display',
+  },
+  {
+    type: 'disp_frame_done_missing',
+    topLevelGroup: 'HARDWARE',
+    group: 'Display',
+  },
+  {
+    type: 'panel_settings_full',
+    topLevelGroup: 'HARDWARE',
+    group: 'Display',
+  },
+  {
+    type: 'panel_settings_lite',
     topLevelGroup: 'HARDWARE',
     group: 'Display',
   },
@@ -244,9 +269,9 @@ export const SLICE_TRACK_SCHEMAS: ReadonlyArray<SliceTrackTypeSchema> = [
     group: 'Virtio Video Command Events',
   },
   {
-    type: 'android_camera_event',
-    topLevelGroup: 'HARDWARE',
-    group: undefined,
+    type: 'adreno_gpu_cmdbatch',
+    topLevelGroup: 'GPU',
+    group: 'Adreno Cmdbatch',
   },
   {
     type: 'triggers',
@@ -330,6 +355,11 @@ export const SLICE_TRACK_SCHEMAS: ReadonlyArray<SliceTrackTypeSchema> = [
           ),
         ]);
     },
+  },
+  {
+    type: 'etw_diskio',
+    topLevelGroup: 'IO',
+    group: 'ETW Disk I/O',
   },
   {
     type: 'etw_fileio',

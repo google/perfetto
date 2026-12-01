@@ -39,9 +39,11 @@ perfetto_proto_library("@TYPE@") {
     "range_of_interest.proto",
     "screenshot.proto",
     "source_location.proto",
+    "state_descriptor.proto",
     "task_execution.proto",
     "thread_descriptor.proto",
     "track_descriptor.proto",
+    "track_dimension.proto",
     "track_event.proto",
   ]
   generate_descriptor = "track_event.descriptor"

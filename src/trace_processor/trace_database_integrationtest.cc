@@ -14,10 +14,12 @@
  * limitations under the License.
  */
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <random>
 #include <string>
 #include <utility>
@@ -29,6 +31,9 @@
 #include "perfetto/ext/base/file_utils.h"
 #include "perfetto/ext/base/scoped_file.h"
 #include "perfetto/ext/base/string_utils.h"
+#include "perfetto/ext/base/temp_file.h"
+#include "perfetto/ext/base/utils.h"
+#include "perfetto/protozero/scattered_heap_buffer.h"
 #include "perfetto/trace_processor/basic_types.h"
 #include "perfetto/trace_processor/iterator.h"
 #include "perfetto/trace_processor/status.h"
@@ -36,7 +41,16 @@
 #include "perfetto/trace_processor/trace_blob_view.h"
 #include "perfetto/trace_processor/trace_processor.h"
 #include "protos/perfetto/common/descriptor.pbzero.h"
+#include "protos/perfetto/trace/test_extensions.pbzero.h"
+#include "protos/perfetto/trace/trace.pbzero.h"
+#include "protos/perfetto/trace/trace_packet.pbzero.h"
+#include "protos/perfetto/trace/track_event/thread_descriptor.pbzero.h"
+#include "protos/perfetto/trace/track_event/track_descriptor.pbzero.h"
+#include "protos/perfetto/trace/track_event/track_dimension.pbzero.h"
+#include "protos/perfetto/trace/track_event/track_event.pbzero.h"
 #include "protos/perfetto/trace_processor/trace_processor.pbzero.h"
+#include "src/trace_processor/local_file_system.h"
+#include "src/trace_processor/rpc/rpc.h"
 
 #include "src/base/test/status_matchers.h"
 #include "src/base/test/utils.h"
@@ -45,9 +59,113 @@
 namespace perfetto::trace_processor {
 namespace {
 
+using base::gtest_matchers::IsError;
+using testing::Eq;
 using testing::HasSubstr;
 
 constexpr size_t kMaxChunkSize = 4ul * 1024 * 1024;
+
+class FailingFile final : public io::File {
+ public:
+  base::Status ReadAt(uint64_t, void*, size_t, size_t*) override {
+    return base::ErrStatus("injected read failure");
+  }
+
+  base::Status WriteAt(uint64_t, const void*, size_t) override {
+    return base::ErrStatus("injected write failure");
+  }
+
+  base::Status Truncate(uint64_t) override {
+    return base::ErrStatus("injected truncate failure");
+  }
+
+  base::Status GetSize(uint64_t*) override {
+    return base::ErrStatus("injected size failure");
+  }
+
+  base::Status Flush() override {
+    return base::ErrStatus("injected flush failure");
+  }
+};
+
+class FailingWriteFileSystem final : public io::FileSystem {
+ public:
+  base::Status OpenFile(const std::string&,
+                        const io::FileOpenOptions&,
+                        std::unique_ptr<io::File>* file) override {
+    file->reset(new FailingFile());
+    return base::OkStatus();
+  }
+
+  base::Status DeleteFile(const std::string&) override {
+    return base::ErrStatus("injected delete failure");
+  }
+
+  base::Status FileExists(const std::string&, bool*) override {
+    return base::ErrStatus("injected exists failure");
+  }
+};
+
+class CountingFile final : public io::File {
+ public:
+  explicit CountingFile(size_t* write_count) : write_count_(write_count) {}
+
+  base::Status ReadAt(uint64_t, void*, size_t, size_t*) override {
+    return base::ErrStatus("not supported");
+  }
+
+  base::Status WriteAt(uint64_t, const void*, size_t) override {
+    ++*write_count_;
+    return base::OkStatus();
+  }
+
+  base::Status Truncate(uint64_t) override {
+    return base::ErrStatus("not supported");
+  }
+
+  base::Status GetSize(uint64_t*) override {
+    return base::ErrStatus("not supported");
+  }
+
+  base::Status Flush() override { return base::ErrStatus("not supported"); }
+
+ private:
+  size_t* write_count_;
+};
+
+class CountingFileSystem final : public io::FileSystem {
+ public:
+  base::Status OpenFile(const std::string&,
+                        const io::FileOpenOptions&,
+                        std::unique_ptr<io::File>* file) override {
+    file->reset(new CountingFile(&write_count_));
+    return base::OkStatus();
+  }
+
+  base::Status DeleteFile(const std::string&) override {
+    return base::ErrStatus("not supported");
+  }
+
+  base::Status FileExists(const std::string&, bool*) override {
+    return base::ErrStatus("not supported");
+  }
+
+  size_t write_count() const { return write_count_; }
+
+ private:
+  size_t write_count_ = 0;
+};
+
+class FileSystemPlatform final : public TraceProcessor::PlatformInterface {
+ public:
+  explicit FileSystemPlatform(io::FileSystem* file_system)
+      : file_system_(file_system) {}
+
+  io::FileSystem* GetFileSystem() override { return file_system_; }
+
+ private:
+  io::FileSystem* file_system_;
+};
 
 TEST(TraceProcessorCustomConfigTest, SkipInternalMetricsMatchingMountPath) {
   auto config = Config();
@@ -102,6 +220,310 @@ TEST(TraceProcessorCustomConfigTest, HandlesMalformedMountPath) {
   ASSERT_EQ(it.Get(0).long_value, 1);
 }
 
+TEST(TraceProcessorCustomConfigTest, ExportJsonRequiresEnabledConfig) {
+  FailingWriteFileSystem file_system;
+  FileSystemPlatform platform(&file_system);
+  auto processor = TraceProcessor::CreateInstance(Config(), &platform);
+  ASSERT_OK(processor->NotifyEndOfFile());
+  auto it = processor->ExecuteQuery("SELECT EXPORT_JSON('file')");
+  EXPECT_FALSE(it.Next());
+  EXPECT_THAT(it.Status(), IsError());
+  EXPECT_THAT(it.Status().message(), HasSubstr("File I/O is disabled"));
+}
+
+TEST(TraceProcessorCustomConfigTest, ExportJsonRequiresPlatformFileSystem) {
+  Config config;
+  config.enable_sql_file_access = true;
+  auto processor = TraceProcessor::CreateInstance(config);
+  ASSERT_OK(processor->NotifyEndOfFile());
+  auto it = processor->ExecuteQuery("SELECT EXPORT_JSON('file')");
+  EXPECT_FALSE(it.Next());
+  EXPECT_THAT(it.Status(), IsError());
+  EXPECT_THAT(it.Status().message(), HasSubstr("File I/O is disabled"));
+}
+
+TEST(TraceProcessorCustomConfigTest, ExportJsonRejectsIntegerFileDescriptor) {
+  auto file_system = io::CreateLocalFileSystem();
+  FileSystemPlatform platform(file_system);
+  Config config;
+  config.enable_sql_file_access = true;
+  auto processor = TraceProcessor::CreateInstance(config, &platform);
+  ASSERT_OK(processor->NotifyEndOfFile());
+  auto it = processor->ExecuteQuery("SELECT EXPORT_JSON(1)");
+  EXPECT_FALSE(it.Next());
+  EXPECT_THAT(it.Status(), IsError());
+  EXPECT_THAT(it.Status().message(),
+              HasSubstr("argument must be a filename string"));
+}
+
+TEST(TraceProcessorCustomConfigTest, ExportJsonUsesConfiguredFileSystem) {
+  base::TempFile file = base::TempFile::Create().ValueOrDie();
+  const std::string& path = file.path();
+  ASSERT_EQ(path.find('\''), std::string::npos);
+
+  auto file_system = io::CreateLocalFileSystem();
+  FileSystemPlatform platform(file_system);
+  Config config;
+  config.enable_sql_file_access = true;
+  auto processor = TraceProcessor::CreateInstance(config, &platform);
+  ASSERT_OK(processor->NotifyEndOfFile());
+  auto it = processor->ExecuteQuery("SELECT EXPORT_JSON('" + path + "')");
+  ASSERT_TRUE(it.Next());
+  EXPECT_OK(it.Status());
+
+  std::string contents;
+  ASSERT_TRUE(base::ReadFile(path, &contents));
+  EXPECT_THAT(contents, HasSubstr("\"traceEvents\""));
+}
+
+TEST(TraceProcessorCustomConfigTest, ExportJsonAfterParsingTrace) {
+  base::TempFile file = base::TempFile::Create().ValueOrDie();
+  const std::string& path = file.path();
+  ASSERT_EQ(path.find('\''), std::string::npos);
+
+  auto file_system = io::CreateLocalFileSystem();
+  FileSystemPlatform platform(file_system);
+  Config config;
+  config.enable_sql_file_access = true;
+  auto processor = TraceProcessor::CreateInstance(config, &platform);
+  ASSERT_OK(processor->Parse(
+      TraceBlobView(TraceBlob::CopyFrom(R"({"traceEvents":[]})", 18))));
+  ASSERT_OK(processor->NotifyEndOfFile());
+  auto it = processor->ExecuteQuery("SELECT EXPORT_JSON('" + path + "')");
+  ASSERT_TRUE(it.Next());
+  EXPECT_OK(it.Status());
+
+  std::string contents;
+  ASSERT_TRUE(base::ReadFile(path, &contents));
+  EXPECT_THAT(contents, HasSubstr("\"traceEvents\""));
+}
+
+TEST(TraceProcessorCustomConfigTest,
+     RpcImplicitResetPreservesSqlFileAccessGrant) {
+  base::TempFile first_file = base::TempFile::Create().ValueOrDie();
+  auto file_system = io::CreateLocalFileSystem();
+  FileSystemPlatform platform(file_system);
+  Config config;
+  config.enable_sql_file_access = true;
+  auto processor = TraceProcessor::CreateInstance(config, &platform);
+  Rpc rpc(std::move(processor), false, config, &platform, {});
+
+  auto write_file = [&rpc](const std::string& path) {
+    auto it = rpc.trace_processor()->ExecuteQuery(
+        "SELECT __intrinsic_file_write('" + path + "', X'00')");
+    ASSERT_TRUE(it.Next());
+    EXPECT_OK(it.Status());
+  };
+
+  write_file(first_file.path());
+
+  ASSERT_OK(rpc.NotifyEndOfFile());
+  ASSERT_OK(rpc.Parse(TraceBlobView()));
+
+  base::TempFile second_file = base::TempFile::Create().ValueOrDie();
+  write_file(second_file.path());
+}
+
+TEST(TraceProcessorCustomConfigTest, ExportJsonPropagatesWriteFailure) {
+  FailingWriteFileSystem file_system;
+  FileSystemPlatform platform(&file_system);
+  Config config;
+  config.enable_sql_file_access = true;
+  auto processor = TraceProcessor::CreateInstance(config, &platform);
+  ASSERT_OK(processor->NotifyEndOfFile());
+  auto it = processor->ExecuteQuery("SELECT EXPORT_JSON('file')");
+  EXPECT_FALSE(it.Next());
+  EXPECT_THAT(it.Status(), IsError());
+  EXPECT_THAT(it.Status().message(), HasSubstr("injected write failure"));
+}
+
+TEST(TraceProcessorCustomConfigTest, ExportJsonBuffersWrites) {
+  CountingFileSystem file_system;
+  FileSystemPlatform platform(&file_system);
+  Config config;
+  config.enable_sql_file_access = true;
+  auto processor = TraceProcessor::CreateInstance(config, &platform);
+  ASSERT_OK(processor->NotifyEndOfFile());
+  auto it = processor->ExecuteQuery("SELECT EXPORT_JSON('file')");
+  ASSERT_TRUE(it.Next());
+  EXPECT_OK(it.Status());
+  EXPECT_EQ(file_system.write_count(), 1u);
+}
+
+TEST(TraceProcessorCustomConfigTest,
+     IntrinsicFileWriteRequiresConfiguredFileSystem) {
+  auto processor = TraceProcessor::CreateInstance(Config());
+  ASSERT_OK(processor->NotifyEndOfFile());
+  auto it =
+      processor->ExecuteQuery("SELECT __intrinsic_file_write('file', X'00')");
+  EXPECT_FALSE(it.Next());
+  EXPECT_THAT(it.Status(), IsError());
+  EXPECT_THAT(it.Status().message(), HasSubstr("File I/O is disabled"));
+}
+
+TEST(TraceProcessorCustomConfigTest,
+     IntrinsicFileWriteUsesConfiguredFileSystem) {
+  base::TempFile file = base::TempFile::Create().ValueOrDie();
+  const std::string& path = file.path();
+  ASSERT_EQ(path.find('\''), std::string::npos);
+
+  auto file_system = io::CreateLocalFileSystem();
+  FileSystemPlatform platform(file_system);
+  Config config;
+  config.enable_sql_file_access = true;
+  auto processor = TraceProcessor::CreateInstance(config, &platform);
+  ASSERT_OK(processor->NotifyEndOfFile());
+  auto it = processor->ExecuteQuery("SELECT __intrinsic_file_write('" + path +
+                                    "', X'000102FF')");
+  ASSERT_TRUE(it.Next());
+  EXPECT_EQ(it.Get(0).AsLong(), 4);
+  EXPECT_OK(it.Status());
+
+  std::string contents;
+  ASSERT_TRUE(base::ReadFile(path, &contents));
+  EXPECT_EQ(contents, std::string("\0\1\2\xff", 4));
+}
+
+TEST(TraceProcessorCustomConfigTest, AttachRequiresSqlFileAccess) {
+  auto processor = TraceProcessor::CreateInstance(Config());
+  ASSERT_OK(processor->NotifyEndOfFile());
+  auto it = processor->ExecuteQuery("ATTACH DATABASE ':memory:' AS aux");
+  EXPECT_FALSE(it.Next());
+  EXPECT_THAT(it.Status(), IsError());
+  EXPECT_THAT(it.Status().message(), HasSubstr("not authorized"));
+}
+
+TEST(TraceProcessorCustomConfigTest, VacuumIntoAlwaysDenied) {
+  base::TempDir temp_dir = base::TempDir::Create();
+  std::string target = temp_dir.path() + "/vacuum_target.db";
+  std::replace(target.begin(), target.end(), '\\', '/');
+  ASSERT_EQ(target.find('\''), std::string::npos);
+
+  for (bool allow_file_access : {false, true}) {
+    Config config;
+    config.enable_sql_file_access = allow_file_access;
+    auto processor = TraceProcessor::CreateInstance(config);
+    ASSERT_OK(processor->NotifyEndOfFile());
+
+    auto it = processor->ExecuteQuery("VACUUM INTO 'file:" + target + "'");
+    EXPECT_FALSE(it.Next());
+    EXPECT_THAT(it.Status(), IsError());
+    EXPECT_THAT(it.Status().message(), HasSubstr("authorization denied"));
+    EXPECT_FALSE(base::FileExists(target));
+  }
+}
+
+namespace {
+base::Status ParseTraceString(TraceProcessor* processor, const std::string& s) {
+  std::unique_ptr<uint8_t[]> buf(new uint8_t[s.size()]);
+  memcpy(buf.get(), s.data(), s.size());
+  auto status = processor->Parse(std::move(buf), s.size());
+  if (!status.ok()) {
+    return status;
+  }
+  return processor->NotifyEndOfFile();
+}
+
+// 'A' [3, 6.776] and 'B' [5, 7] partially overlap; 'B' cannot nest under 'A'.
+constexpr char kOverlappingCompleteEventsJson[] =
+    R"({"traceEvents":[
+      {"ph":"X","cat":"k","name":"A","pid":0,"tid":7,"ts":3,"dur":3.776},
+      {"ph":"X","cat":"k","name":"B","pid":0,"tid":7,"ts":5,"dur":2}
+    ]})";
+
+int64_t QueryLong(TraceProcessor* processor, const std::string& query) {
+  auto it = processor->ExecuteQuery(query);
+  PERFETTO_CHECK(it.Next());
+  return it.Get(0).AsLong();
+}
+}  // namespace
+
+TEST(TraceProcessorCustomConfigTest,
+     OverlappingJsonEventsSpilledToOverflowTrack) {
+  auto processor = TraceProcessor::CreateInstance(Config());
+  ASSERT_OK(ParseTraceString(processor.get(), kOverlappingCompleteEventsJson));
+
+  // Both events are kept: 'B' spills onto a separate overflow track instead of
+  // being dropped.
+  EXPECT_EQ(QueryLong(processor.get(), "select count(*) from slice"), 2);
+  EXPECT_EQ(QueryLong(processor.get(),
+                      "select count(*) from slice join track "
+                      "on slice.track_id = track.id "
+                      "where track.type = 'thread_overlapping_slice'"),
+            1);
+
+  // The spill is flagged to the user, but nothing is dropped.
+  EXPECT_EQ(QueryLong(processor.get(),
+                      "select value from stats where name = "
+                      "'slice_spill_overlapping_complete_event'"),
+            1);
+  EXPECT_EQ(QueryLong(processor.get(),
+                      "select value from stats where name = "
+                      "'slice_drop_overlapping_complete_event'"),
+            0);
+}
+
+TEST(TraceProcessorCustomConfigTest, ExtraParsingDescriptors) {
+  Config config;
+  std::string data;
+  ASSERT_TRUE(base::ReadFile(
+      base::GetGenDataPath(
+          "protos/perfetto/trace/test_extensions_slim.descriptor"),
+      &data));
+  config.extra_parsing_descriptors.push_back(std::move(data));
+  auto processor = TraceProcessor::CreateInstance(std::move(config));
+
+  protozero::HeapBuffered<protos::pbzero::Trace> trace;
+
+  auto* packet = trace->add_packet();
+  packet->set_trusted_packet_sequence_id(1);
+  packet->set_timestamp(1000);
+  auto* te = packet->set_track_event();
+  te->add_categories("cat");
+  te->set_name("name");
+  te->set_type(protos::pbzero::TrackEvent::TYPE_INSTANT);
+  auto* ext = static_cast<protos::pbzero::TestExtension*>(te);
+  ext->set_string_extension_for_testing("testing");
+
+  trace->Finalize();
+  auto [buffer, size] = trace.SerializeAsUniquePtr();
+
+  ASSERT_OK(processor->Parse(
+      TraceBlobView(TraceBlob::TakeOwnership(std::move(buffer), size))));
+  ASSERT_OK(processor->NotifyEndOfFile());
+
+  auto it = processor->ExecuteQuery(
+      "SELECT COUNT(*) FROM args WHERE key = 'string_extension_for_testing'");
+  ASSERT_TRUE(it.Next());
+  EXPECT_THAT(it.Get(0).AsLong(), Eq(1));
+
+  it = processor->ExecuteQuery(
+      "SELECT value FROM stats WHERE name = 'unknown_extension_fields'");
+  ASSERT_TRUE(it.Next());
+  EXPECT_THAT(it.Get(0).AsLong(), Eq(0));
+}
+
+base::Status LoadTraceInto(TraceProcessor* processor,
+                           const char* name,
+                           size_t min_chunk_size = 512,
+                           size_t max_chunk_size = kMaxChunkSize) {
+  EXPECT_LE(min_chunk_size, max_chunk_size);
+  base::ScopedFstream f =
+      base::OpenFstream(base::GetTestDataPath(std::string("test/data/") + name),
+                        base::kFopenReadFlag);
+  std::minstd_rand0 rnd_engine(0);
+  std::uniform_int_distribution<size_t> dist(min_chunk_size, max_chunk_size);
+  while (!feof(*f)) {
+    size_t chunk_size = dist(rnd_engine);
+    std::unique_ptr<uint8_t[]> buf(new uint8_t[chunk_size]);
+    auto rsize = fread(reinterpret_cast<char*>(buf.get()), 1, chunk_size, *f);
+    auto status = processor->Parse(std::move(buf), rsize);
+    if (!status.ok())
+      return status;
+  }
+  return processor->NotifyEndOfFile();
+}
+
 class TraceProcessorIntegrationTest : public ::testing::Test {
  public:
   TraceProcessorIntegrationTest()
@@ -111,21 +533,8 @@ class TraceProcessorIntegrationTest : public ::testing::Test {
   base::Status LoadTrace(const char* name,
                          size_t min_chunk_size = 512,
                          size_t max_chunk_size = kMaxChunkSize) {
-    EXPECT_LE(min_chunk_size, max_chunk_size);
-    base::ScopedFstream f = base::OpenFstream(
-        base::GetTestDataPath(std::string("test/data/") + name),
-        base::kFopenReadFlag);
-    std::minstd_rand0 rnd_engine(0);
-    std::uniform_int_distribution<size_t> dist(min_chunk_size, max_chunk_size);
-    while (!feof(*f)) {
-      size_t chunk_size = dist(rnd_engine);
-      std::unique_ptr<uint8_t[]> buf(new uint8_t[chunk_size]);
-      auto rsize = fread(reinterpret_cast<char*>(buf.get()), 1, chunk_size, *f);
-      auto status = processor_->Parse(std::move(buf), rsize);
-      if (!status.ok())
-        return status;
-    }
-    return NotifyEndOfFile();
+    return LoadTraceInto(processor_.get(), name, min_chunk_size,
+                         max_chunk_size);
   }
   base::Status NotifyEndOfFile() { return processor_->NotifyEndOfFile(); }
 
@@ -703,10 +1112,11 @@ TEST_F(TraceProcessorIntegrationTest, NinjaLog) {
  * 4096 bytes, which will be read in one chunk.
  */
 TEST_F(TraceProcessorIntegrationTest, TraceWithoutUuidReadInOneChunk) {
-  ASSERT_TRUE(LoadTrace("example_android_trace_30s.pb", kMaxChunkSize).ok());
+  ASSERT_TRUE(
+      LoadTrace("track_event_callstack_weights.pftrace", kMaxChunkSize).ok());
   auto it = Query("select str_value from metadata where name = 'trace_uuid'");
   ASSERT_TRUE(it.Next());
-  EXPECT_STREQ(it.Get(0).string_value, "00000000-0000-0000-8906-ebb53e1d0738");
+  EXPECT_STREQ(it.Get(0).string_value, "00000000-0000-0000-11f1-fa5e0b6bb2ba");
 }
 
 /*
@@ -714,10 +1124,11 @@ TEST_F(TraceProcessorIntegrationTest, TraceWithoutUuidReadInOneChunk) {
  * 4096 bytes, which will be read in multiple chunks.
  */
 TEST_F(TraceProcessorIntegrationTest, TraceWithoutUuidReadInMultipleChunks) {
-  ASSERT_TRUE(LoadTrace("example_android_trace_30s.pb", 512, 2048).ok());
+  ASSERT_TRUE(
+      LoadTrace("track_event_callstack_weights.pftrace", 512, 2048).ok());
   auto it = Query("select str_value from metadata where name = 'trace_uuid'");
   ASSERT_TRUE(it.Next());
-  EXPECT_STREQ(it.Get(0).string_value, "00000000-0000-0000-8906-ebb53e1d0738");
+  EXPECT_STREQ(it.Get(0).string_value, "00000000-0000-0000-11f1-fa5e0b6bb2ba");
 }
 
 /*
@@ -737,12 +1148,11 @@ TEST_F(TraceProcessorIntegrationTest, ErrorMessageExecuteQuery) {
   ASSERT_FALSE(it.Next());
   ASSERT_FALSE(it.Status().ok());
 
-  ASSERT_THAT(it.Status().message(),
-              testing::Eq(R"(Traceback (most recent call last):
-  File "stdin" line 1 col 8
-    select t from slice
-           ^
-no such column: t)"));
+  ASSERT_THAT(it.Status().message(), testing::Eq(R"( --> query:1:8
+  |
+1 | select t from slice
+  |        ^
+error: no such column: t)"));
 }
 
 TEST_F(TraceProcessorIntegrationTest, ErrorMessageMetricFile) {
@@ -755,14 +1165,15 @@ TEST_F(TraceProcessorIntegrationTest, ErrorMessageMetricFile) {
   ASSERT_FALSE(it.Status().ok());
 
   ASSERT_EQ(it.Status().message(),
-            R"(Traceback (most recent call last):
-  File "stdin" line 1 col 1
-    select RUN_METRIC('foo/bar.sql')
-    ^
-  Metric file "foo/bar.sql" line 1 col 8
-    select t from slice
-           ^
-no such column: t)");
+            R"( --> query:1:1
+  |
+1 | select RUN_METRIC('foo/bar.sql')
+  | ^
+ --> metric foo/bar.sql:1:8
+  |
+1 | select t from slice
+  |        ^
+error: no such column: t)");
 }
 
 TEST_F(TraceProcessorIntegrationTest, ErrorMessageModule) {
@@ -778,14 +1189,15 @@ TEST_F(TraceProcessorIntegrationTest, ErrorMessageModule) {
   ASSERT_FALSE(it.Status().ok());
 
   ASSERT_EQ(it.Status().message(),
-            R"(Traceback (most recent call last):
-  File "stdin" line 1 col 1
-    include perfetto module foo.bar
-    ^
-  Module include "foo.bar" line 1 col 8
-    select t from slice
-           ^
-no such column: t)");
+            R"( --> query:1:1
+  |
+1 | include perfetto module foo.bar
+  | ^
+ --> module foo.bar:1:8
+  |
+1 | select t from slice
+  |        ^
+error: no such column: t)");
 }
 
 TEST_F(TraceProcessorIntegrationTest, FunctionRegistrationError) {
@@ -866,6 +1278,92 @@ TEST_F(TraceProcessorIntegrationTest, PackagePrefixClash_NewIsPrefix) {
   ASSERT_THAT(status.message(), HasSubstr("clashes"));
 }
 
+TEST_F(TraceProcessorIntegrationTest, StdlibDocsObjectsDottedPackage) {
+  ASSERT_OK(NotifyEndOfFile());
+
+  // A package whose name itself contains dots, owning a module beneath it.
+  // Package ownership must come directly from the registry rather than from
+  // splitting the module key on the first dot.
+  SqlPackage pkg;
+  pkg.name = "dev.perfetto.test";
+  pkg.modules.push_back({"dev.perfetto.test.common", "SELECT 1"});
+  ASSERT_OK(Processor()->RegisterSqlPackage(pkg));
+
+  auto result = Query(
+      "SELECT COUNT(*) FROM __intrinsic_stdlib_objects "
+      "WHERE package = 'dev.perfetto.test' "
+      "AND module = 'dev.perfetto.test.common' "
+      "AND object_type = 'MODULE'");
+  ASSERT_TRUE(result.Next());
+  ASSERT_EQ(result.Get(0).AsLong(), 1);
+  ASSERT_OK(result.Status());
+}
+
+TEST_F(TraceProcessorIntegrationTest, StdlibModuleIncludes) {
+  ASSERT_OK(NotifyEndOfFile());
+
+  SqlPackage dep;
+  dep.name = "dev.dep";
+  dep.modules.push_back({"dev.dep.a.one", "SELECT 1"});
+  dep.modules.push_back({"dev.dep.a.two", "SELECT 1"});
+  dep.modules.push_back({"dev.dep.b", "SELECT 1"});
+  ASSERT_OK(Processor()->RegisterSqlPackage(dep));
+
+  SqlPackage pkg;
+  pkg.name = "dev.uut";
+  pkg.modules.push_back({"dev.uut.none", "SELECT 1"});
+  pkg.modules.push_back({"dev.uut.direct",
+                         "INCLUDE PERFETTO MODULE dev.dep.b;\n"
+                         "INCLUDE PERFETTO MODULE dev.dep.b;\n"
+                         "INCLUDE PERFETTO MODULE dev.uut.missing;\n"});
+  pkg.modules.push_back({"dev.uut.wildcard",
+                         "INCLUDE PERFETTO MODULE dev.dep.a.*;\n"
+                         "INCLUDE PERFETTO MODULE dev.dep.a.one;\n"
+                         "INCLUDE PERFETTO MODULE dev.uut.w*;\n"
+                         "INCLUDE PERFETTO MODULE dev.nothing.*;\n"});
+  ASSERT_OK(Processor()->RegisterSqlPackage(pkg));
+
+  auto result = Query(
+      "SELECT package, module, included_module "
+      "FROM __intrinsic_stdlib_module_includes "
+      "WHERE package = 'dev.uut' "
+      "ORDER BY module, included_module");
+  std::vector<std::string> rows;
+  while (result.Next()) {
+    rows.push_back(result.Get(1).AsString() + std::string(" -> ") +
+                   result.Get(2).AsString());
+    ASSERT_STREQ(result.Get(0).AsString(), "dev.uut");
+  }
+  ASSERT_OK(result.Status());
+  ASSERT_THAT(rows, testing::ElementsAre("dev.uut.direct -> dev.dep.b",
+                                         "dev.uut.direct -> dev.uut.missing",
+                                         "dev.uut.wildcard -> dev.dep.a.one",
+                                         "dev.uut.wildcard -> dev.dep.a.two"));
+}
+
+TEST_F(TraceProcessorIntegrationTest, StdlibModuleIncludesGlobalWildcard) {
+  ASSERT_OK(NotifyEndOfFile());
+
+  SqlPackage pkg;
+  pkg.name = "dev.uut";
+  pkg.modules.push_back({"dev.uut.other", "SELECT 1"});
+  pkg.modules.push_back({"dev.uut.star", "INCLUDE PERFETTO MODULE *;"});
+  ASSERT_OK(Processor()->RegisterSqlPackage(pkg));
+
+  auto result = Query(
+      "SELECT "
+      "  SUM(included_module = 'dev.uut.other'), "
+      "  SUM(included_module = 'dev.uut.star'), "
+      "  SUM(included_module = 'slices.flow') "
+      "FROM __intrinsic_stdlib_module_includes "
+      "WHERE module = 'dev.uut.star'");
+  ASSERT_TRUE(result.Next());
+  ASSERT_EQ(result.Get(0).AsLong(), 1);
+  ASSERT_EQ(result.Get(1).AsLong(), 0);
+  ASSERT_EQ(result.Get(2).AsLong(), 1);
+  ASSERT_OK(result.Status());
+}
+
 TEST_F(TraceProcessorIntegrationTest, PackageSameNameOverride) {
   ASSERT_OK(NotifyEndOfFile());
 
@@ -884,6 +1382,369 @@ TEST_F(TraceProcessorIntegrationTest, PackageSameNameOverride) {
   // Re-registering "foo" with override should succeed
   pkg2.allow_override = true;
   ASSERT_OK(Processor()->RegisterSqlPackage(pkg2));
+}
+
+class StringExportOutput : public TraceProcessor::ExportOutput {
+ public:
+  base::Status Write(const void* data, size_t size) override {
+    bytes.append(static_cast<const char*>(data), size);
+    return base::OkStatus();
+  }
+
+  std::string bytes;
+};
+
+std::string ExportToString(TraceProcessor* tp,
+                           TraceProcessor::ExportFormat format) {
+  StringExportOutput output;
+  EXPECT_OK(tp->Export(format, &output));
+  return std::move(output.bytes);
+}
+
+base::Status ParsePerfettoExport(TraceProcessor* tp, const std::string& bytes) {
+  constexpr size_t kChunk = 4096;
+  for (size_t i = 0; i < bytes.size(); i += kChunk) {
+    size_t len = std::min(kChunk, bytes.size() - i);
+    auto buf = std::make_unique<uint8_t[]>(len);
+    memcpy(buf.get(), bytes.data() + i, len);
+    auto status = tp->Parse(std::move(buf), len);
+    if (!status.ok()) {
+      return status;
+    }
+  }
+  return tp->NotifyEndOfFile();
+}
+
+int64_t QuerySingleInt(TraceProcessor* tp, const std::string& sql) {
+  auto it = tp->ExecuteQuery(sql);
+  EXPECT_TRUE(it.Next()) << sql;
+  int64_t value = it.Get(0).long_value;
+  EXPECT_FALSE(it.Next());
+  EXPECT_OK(it.Status());
+  return value;
+}
+
+std::string QuerySingleString(TraceProcessor* tp, const std::string& sql) {
+  auto it = tp->ExecuteQuery(sql);
+  EXPECT_TRUE(it.Next()) << sql;
+  std::string value = it.Get(0).string_value;
+  EXPECT_FALSE(it.Next());
+  EXPECT_OK(it.Status());
+  return value;
+}
+
+struct TarMember {
+  std::string name;
+  size_t data_offset;
+  size_t size;
+};
+
+std::vector<TarMember> ReadTarMembers(const std::string& tar) {
+  std::vector<TarMember> members;
+  for (size_t offset = 0; offset + 512 <= tar.size();) {
+    if (tar[offset] == '\0') {
+      break;
+    }
+    std::string name(tar.data() + offset, strnlen(tar.data() + offset, 100));
+    size_t size = 0;
+    for (size_t i = 0; i < 11; ++i) {
+      char c = tar[offset + 124 + i];
+      if (c < '0' || c > '7') {
+        break;
+      }
+      size = size * 8 + static_cast<size_t>(c - '0');
+    }
+    size_t data_offset = offset + 512;
+    if (data_offset + size > tar.size()) {
+      return {};
+    }
+    members.push_back({std::move(name), data_offset, size});
+    offset = data_offset + ((size + 511) / 512) * 512;
+  }
+  return members;
+}
+
+TEST_F(TraceProcessorIntegrationTest, ExportSqliteRequiresFilePath) {
+  StringExportOutput output;
+  EXPECT_THAT(
+      Processor()->Export(TraceProcessor::ExportFormat::kSqlite, &output),
+      IsError());
+}
+
+// Loading and exporting this trace is slow in debug builds, so do it once.
+class TraceProcessorPerfettoExportTest : public ::testing::Test {
+ protected:
+  static void SetUpTestSuite() {
+    processor_ = TraceProcessor::CreateInstance(Config()).release();
+    base::Status status =
+        LoadTraceInto(processor_, "example_android_trace_30s.pb");
+    if (!status.ok()) {
+      PERFETTO_ELOG("Failed to load trace: %s", status.c_message());
+      return;
+    }
+    tar_ = new std::string(
+        ExportToString(processor_, TraceProcessor::ExportFormat::kPerfetto));
+  }
+
+  static void TearDownTestSuite() {
+    delete tar_;
+    tar_ = nullptr;
+    delete processor_;
+    processor_ = nullptr;
+  }
+
+  void SetUp() override { ASSERT_NE(tar_, nullptr); }
+
+  static TraceProcessor* processor_;
+  static std::string* tar_;
+};
+
+TraceProcessor* TraceProcessorPerfettoExportTest::processor_ = nullptr;
+std::string* TraceProcessorPerfettoExportTest::tar_ = nullptr;
+
+TEST_F(TraceProcessorPerfettoExportTest, ExportPerfetto) {
+  const std::string& tar = *tar_;
+
+  // The archive must start with the manifest entry: a tar file begins with
+  // the first entry's 100-byte name field.
+  ASSERT_GT(tar.size(), 1024u);
+  ASSERT_EQ(std::string(tar.data(), 22), "perfetto_manifest.json");
+  ASSERT_EQ(std::string(tar.data() + 257, 5), "ustar");
+
+  std::vector<TarMember> members = ReadTarMembers(tar);
+  ASSERT_GT(members.size(), 2u);
+  EXPECT_EQ(members[0].name, "perfetto_manifest.json");
+  for (size_t i = 1; i < members.size(); ++i) {
+    const TarMember& member = members[i];
+    EXPECT_TRUE(base::EndsWith(member.name, ".arrow")) << member.name;
+    ASSERT_GE(member.size, 6u);
+    EXPECT_EQ(tar.substr(member.data_offset, 6), "ARROW1") << member.name;
+  }
+}
+
+TEST_F(TraceProcessorIntegrationTest, ExportArrowTar) {
+  ASSERT_OK(LoadTrace("track_event_callstack_weights.pftrace"));
+  auto runtime_table = Processor()->ExecuteQuery(
+      "CREATE PERFETTO TABLE runtime_export_test AS "
+      "SELECT 1 AS value");
+  EXPECT_FALSE(runtime_table.Next());
+  ASSERT_OK(runtime_table.Status());
+
+  std::string tar =
+      ExportToString(Processor(), TraceProcessor::ExportFormat::kArrowTar);
+  std::vector<TarMember> members = ReadTarMembers(tar);
+  ASSERT_FALSE(members.empty());
+  for (const TarMember& member : members) {
+    EXPECT_TRUE(base::EndsWith(member.name, ".arrow")) << member.name;
+    ASSERT_GE(member.size, 6u);
+    EXPECT_EQ(tar.substr(member.data_offset, 6), "ARROW1") << member.name;
+    EXPECT_NE(member.name, "runtime_export_test.arrow");
+  }
+  EXPECT_EQ(tar.find("perfetto_manifest.json"), std::string::npos);
+
+  auto reimport = TraceProcessor::CreateInstance(Config());
+  EXPECT_THAT(ParsePerfettoExport(reimport.get(), tar), IsError());
+}
+
+TEST_F(TraceProcessorPerfettoExportTest, PerfettoExportRoundTrip) {
+  int64_t thread_count =
+      QuerySingleInt(processor_, "SELECT count() FROM thread");
+  int64_t slice_count = QuerySingleInt(processor_, "SELECT count() FROM slice");
+  int64_t slice_dur_sum =
+      QuerySingleInt(processor_, "SELECT sum(dur) FROM slice");
+  int64_t dimension_count =
+      QuerySingleInt(processor_,
+                     "SELECT count() FROM track AS t JOIN args AS a "
+                     "ON a.arg_set_id = t.dimension_arg_set_id "
+                     "WHERE a.key GLOB 'custom_dimension.*'");
+  const std::string arg_lookup =
+      "SELECT extract_arg(a.arg_set_id, a.key) = a.int_value FROM args AS a "
+      "WHERE a.int_value IS NOT NULL "
+      "AND a.value_type IN ('int', 'uint', 'bool', 'pointer') "
+      "ORDER BY a.arg_set_id, a.key LIMIT 1";
+  ASSERT_EQ(QuerySingleInt(processor_, arg_lookup), 1);
+  std::string first_thread_name = QuerySingleString(
+      processor_,
+      "SELECT name FROM thread WHERE name IS NOT NULL ORDER BY name LIMIT 1");
+  ASSERT_GT(thread_count, 0);
+  ASSERT_GT(slice_count, 0);
+
+  auto reimport = TraceProcessor::CreateInstance(Config());
+  ASSERT_EQ(QuerySingleInt(reimport.get(),
+                           "SELECT extract_arg(0, 'missing') IS NULL"),
+            1);
+  ASSERT_EQ(QuerySingleString(reimport.get(),
+                              "SELECT __intrinsic_arg_set_to_json(0)"),
+            "{}");
+  ASSERT_OK(ParsePerfettoExport(reimport.get(), *tar_));
+  EXPECT_EQ(QuerySingleInt(reimport.get(), arg_lookup), 1);
+  EXPECT_EQ(QuerySingleInt(reimport.get(),
+                           "SELECT count() FROM track AS t JOIN args AS a "
+                           "ON a.arg_set_id = t.dimension_arg_set_id "
+                           "WHERE a.key GLOB 'custom_dimension.*'"),
+            dimension_count);
+
+  EXPECT_EQ(QuerySingleInt(reimport.get(), "SELECT count() FROM thread"),
+            thread_count);
+  EXPECT_EQ(QuerySingleInt(reimport.get(), "SELECT count() FROM slice"),
+            slice_count);
+  EXPECT_EQ(QuerySingleInt(reimport.get(), "SELECT sum(dur) FROM slice"),
+            slice_dur_sum);
+  EXPECT_EQ(QuerySingleString(
+                reimport.get(),
+                "SELECT name FROM thread WHERE name IS NOT NULL ORDER BY name "
+                "LIMIT 1"),
+            first_thread_name);
+}
+
+TEST_F(TraceProcessorIntegrationTest,
+       PerfettoExportRoundTripPreservesCustomDimensions) {
+  protozero::HeapBuffered<protos::pbzero::Trace> trace;
+  auto* descriptor_packet = trace->add_packet();
+  descriptor_packet->set_trusted_packet_sequence_id(1);
+  descriptor_packet->set_incremental_state_cleared(true);
+  descriptor_packet->set_timestamp(1000);
+  auto* descriptor = descriptor_packet->set_track_descriptor();
+  descriptor->set_uuid(42);
+  descriptor->set_name("custom dimension track");
+  descriptor->set_sibling_merge_behavior(
+      protos::pbzero::TrackDescriptor::SIBLING_MERGE_BEHAVIOR_NONE);
+  auto* rank = descriptor->add_dimensions();
+  rank->set_name("rank");
+  rank->set_int_value(7);
+  rank->set_display_name("worker-seven");
+  auto* stage = descriptor->add_dimensions();
+  stage->set_name("stage");
+  stage->set_string_value("parse");
+  stage->set_display_name("front-end");
+  auto* event_packet = trace->add_packet();
+  event_packet->set_trusted_packet_sequence_id(1);
+  event_packet->set_timestamp(2000);
+  auto* event = event_packet->set_track_event();
+  event->set_track_uuid(42);
+  event->set_name("instant");
+  event->set_type(protos::pbzero::TrackEvent::TYPE_INSTANT);
+  trace->Finalize();
+  auto [buffer, size] = trace.SerializeAsUniquePtr();
+  ASSERT_OK(Processor()->Parse(
+      TraceBlobView(TraceBlob::TakeOwnership(std::move(buffer), size))));
+  ASSERT_OK(NotifyEndOfFile());
+
+  auto verify = [&](TraceProcessor* tp) {
+    ASSERT_EQ(QuerySingleInt(tp,
+                             "SELECT count() FROM track AS t JOIN args AS a "
+                             "ON a.arg_set_id = t.dimension_arg_set_id "
+                             "WHERE a.key GLOB 'custom_dimension.*'"),
+              2);
+    EXPECT_EQ(
+        QuerySingleInt(
+            tp,
+            "SELECT extract_arg(dimension_arg_set_id, 'custom_dimension.rank') "
+            "FROM track WHERE name = 'custom dimension track'"),
+        7);
+    EXPECT_EQ(
+        QuerySingleString(tp,
+                          "SELECT extract_arg(dimension_arg_set_id, "
+                          "'custom_dimension.stage') "
+                          "FROM track WHERE name = 'custom dimension track'"),
+        "parse");
+    EXPECT_EQ(
+        QuerySingleString(tp,
+                          "SELECT extract_arg(source_arg_set_id, "
+                          "'custom_dimension_display_name.rank') "
+                          "FROM track WHERE name = 'custom dimension track'"),
+        "worker-seven");
+    EXPECT_EQ(
+        QuerySingleString(tp,
+                          "SELECT extract_arg(source_arg_set_id, "
+                          "'custom_dimension_display_name.stage') "
+                          "FROM track WHERE name = 'custom dimension track'"),
+        "front-end");
+    EXPECT_EQ(
+        QuerySingleInt(
+            tp,
+            "SELECT count() FROM track AS t JOIN args AS a "
+            "ON a.arg_set_id = t.dimension_arg_set_id "
+            "WHERE (a.key = 'custom_dimension.rank' AND a.value_type = 'int') "
+            "OR (a.key = 'custom_dimension.stage' AND a.value_type = "
+            "'string')"),
+        2);
+  };
+  verify(Processor());
+  std::string tar =
+      ExportToString(Processor(), TraceProcessor::ExportFormat::kPerfetto);
+  auto reimport = TraceProcessor::CreateInstance(Config());
+  ASSERT_OK(ParsePerfettoExport(reimport.get(), tar));
+  verify(reimport.get());
+}
+
+TEST_F(TraceProcessorPerfettoExportTest, PerfettoExportSchemaMismatchRejected) {
+  std::string tar = *tar_;
+
+  // Corrupt the manifest: flip a column type. Same-length replacement keeps
+  // the tar structure intact.
+  size_t pos = tar.find("\"type\":\"int64\"");
+  ASSERT_NE(pos, std::string::npos);
+  tar.replace(pos, 14, "\"type\":\"int32\"");
+
+  auto reimport = TraceProcessor::CreateInstance(Config());
+  auto status = ParsePerfettoExport(reimport.get(), tar);
+  EXPECT_THAT(status, IsError());
+  EXPECT_NE(status.message().find("schema mismatch"), std::string::npos)
+      << status.message();
+}
+
+TEST_F(TraceProcessorPerfettoExportTest,
+       PerfettoExportDenseVsSparseNullabilityMismatchRejected) {
+  std::string tar = *tar_;
+
+  // Corrupt the manifest: change a sparse column's nullability to dense_null.
+  // Pad with JSON spaces after the colon so the tar entry size stays unchanged.
+  constexpr std::string_view kNeedle =
+      "\"nullability\":\"sparse_null_popcount_always\"";
+  size_t pos = tar.find(kNeedle);
+  ASSERT_NE(pos, std::string::npos);
+  std::string replacement = "\"nullability\":\"dense_null\"";
+  replacement.insert(14, kNeedle.size() - replacement.size(), ' ');
+  ASSERT_EQ(replacement.size(), kNeedle.size());
+  tar.replace(pos, kNeedle.size(), replacement);
+
+  auto reimport = TraceProcessor::CreateInstance(Config());
+  auto status = ParsePerfettoExport(reimport.get(), tar);
+  EXPECT_THAT(status, IsError());
+  EXPECT_NE(status.message().find("schema mismatch"), std::string::npos)
+      << status.message();
+  EXPECT_NE(status.message().find("nullability"), std::string::npos)
+      << status.message();
+}
+
+TEST_F(TraceProcessorPerfettoExportTest,
+       PerfettoExportVersionMismatchRejected) {
+  std::string tar = *tar_;
+
+  size_t pos = tar.find("\"format\":");
+  ASSERT_NE(pos, std::string::npos);
+  tar[pos + 9] = '9';
+
+  auto reimport = TraceProcessor::CreateInstance(Config());
+  auto status = ParsePerfettoExport(reimport.get(), tar);
+  EXPECT_THAT(status, IsError());
+  EXPECT_NE(status.message().find("format"), std::string::npos)
+      << status.message();
+}
+
+TEST_F(TraceProcessorPerfettoExportTest,
+       PerfettoExportRowCountMismatchRejected) {
+  std::string tar = *tar_;
+
+  size_t pos = tar.find("\"row_count\":");
+  ASSERT_NE(pos, std::string::npos);
+  char& digit = tar[pos + 12];
+  ASSERT_TRUE(digit >= '0' && digit <= '9');
+  digit = digit == '9' ? '8' : static_cast<char>(digit + 1);
+
+  auto reimport = TraceProcessor::CreateInstance(Config());
+  EXPECT_THAT(ParsePerfettoExport(reimport.get(), tar), IsError());
 }
 
 TEST_F(TraceProcessorIntegrationTest, MultiLevelPackageInclude) {

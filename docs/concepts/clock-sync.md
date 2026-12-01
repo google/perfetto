@@ -235,7 +235,19 @@ The opposite is not allowed, because `CLOCK_REALTIME` timestamps between 2AM
 and 3AM are ambiguous and could be resolved against two different
 `CLOCK_BOOTTIME` timestamps).
 
-[6756fb05]: https://android-review.googlesource.com/c/platform/external/perfetto/+/1101915/
-[clock_snapshot]: https://android.googlesource.com/platform/external/perfetto/+/refs/heads/main/protos/perfetto/trace/clock_snapshot.proto
-[timestamp_clock_id]: https://android.googlesource.com/platform/external/perfetto/+/3e7ca4f5893f7d762ec24a2eac9a47343b226c6c/protos/perfetto/trace/trace_packet.proto#68
-[builtin_clocks]: https://android.googlesource.com/platform/external/perfetto/+/3e7ca4f5893f7d762ec24a2eac9a47343b226c6c/protos/perfetto/trace/clock_snapshot.proto#25
+## Clocks across traces and machines
+
+Everything above describes clock domains within a single trace. When several
+trace files are merged, or when one trace contains data from several
+machines, the same graph is extended with machine- and file-qualified
+clocks: `CLOCK_BOOTTIME` on machine A and `CLOCK_BOOTTIME` on machine B are
+distinct nodes, related by explicit edges (recording-time clock sync, a
+wall-clock rendezvous, or a
+[trace manifest](/docs/reference/perfetto-manifest.md)). All edges,
+whatever their origin, are recorded in the `clock_snapshot` table. See
+[Trace merging](/docs/concepts/merging-traces.md) for the full
+model.
+
+[6756fb05]: https://github.com/google/perfetto/commit/6756fb0548df5e0abb743644879fd34c9e72b0e8
+[clock_snapshot]: https://github.com/google/perfetto/blob/main/protos/perfetto/trace/clock_snapshot.proto
+[builtin_clocks]: https://github.com/google/perfetto/blob/a39834aa20faca91179990afaff9c8551f6305a3/protos/perfetto/trace/clock_snapshot.proto#L27

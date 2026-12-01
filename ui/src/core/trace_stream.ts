@@ -12,10 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {defer, Deferred} from '../base/deferred';
-import {assertExists, assertTrue} from '../base/assert';
+import {defer, type Deferred} from '../base/deferred';
+import {ensureExists, assertTrue} from '../base/assert';
 import {exists} from '../base/utils';
-import {TraceChunk, TraceStream} from '../public/stream';
+import type {TraceChunk, TraceStream} from '../public/stream';
 
 export const TRACE_SLICE_SIZE = 32 * 1024 * 1024;
 
@@ -44,13 +44,13 @@ export class TraceFileStream implements TraceStream {
   }
 
   private onLoad() {
-    const pendingRead = assertExists(this.pendingRead);
+    const pendingRead = ensureExists(this.pendingRead);
     this.pendingRead = undefined;
     if (this.reader.error) {
       pendingRead.reject(this.reader.error);
       return;
     }
-    const res = assertExists(this.reader.result) as ArrayBuffer;
+    const res = ensureExists(this.reader.result) as ArrayBuffer;
     this.bytesRead += res.byteLength;
     pendingRead.resolve({
       data: new Uint8Array(res),
@@ -59,6 +59,55 @@ export class TraceFileStream implements TraceStream {
       bytesTotal: this.traceFile.size,
     });
   }
+}
+
+// Loads a trace from a browser ReadableStream. ReadableStreams transferred via
+// postMessage preserve backpressure across windows, bounding how far the sender
+// can run ahead of TraceProcessor.
+export class TraceReadableStream implements TraceStream {
+  private readonly reader: ReadableStreamDefaultReader<unknown>;
+  private bytesRead = 0;
+
+  constructor(
+    stream: ReadableStream<unknown>,
+    private readonly bytesTotal = 0,
+  ) {
+    this.reader = stream.getReader();
+  }
+
+  async readChunk(): Promise<TraceChunk> {
+    const result = await this.reader.read();
+    if (result.done) {
+      this.reader.releaseLock();
+      return {
+        data: new Uint8Array(),
+        eof: true,
+        bytesRead: this.bytesRead,
+        bytesTotal: this.bytesTotal,
+      };
+    }
+
+    const data = traceStreamChunkToUint8Array(result.value);
+    this.bytesRead += data.byteLength;
+    return {
+      data,
+      eof: false,
+      bytesRead: this.bytesRead,
+      bytesTotal: this.bytesTotal,
+    };
+  }
+}
+
+function traceStreamChunkToUint8Array(chunk: unknown): Uint8Array {
+  if (chunk instanceof ArrayBuffer) {
+    return new Uint8Array(chunk);
+  }
+  if (ArrayBuffer.isView(chunk)) {
+    return new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+  }
+  throw new Error(
+    'Trace ReadableStream chunks must be ArrayBuffers or ArrayBuffer views',
+  );
 }
 
 // Loads a trace from an ArrayBuffer. For the window.open() + postMessage
@@ -115,9 +164,15 @@ export class TraceHttpStream implements TraceStream {
   async readChunk(): Promise<TraceChunk> {
     // Initialize the fetch() job on the first read request.
     if (this.httpStream === undefined) {
-      const response = await fetch(this.uri);
+      const response = await fetch(this.uri).catch((e) => {
+        throw new Error(this.fetchErrorMessage(`${e}`));
+      });
       if (response.status !== 200) {
-        throw new Error(`HTTP ${response.status} - ${response.statusText}`);
+        throw new Error(
+          this.fetchErrorMessage(
+            `HTTP ${response.status} ${response.statusText}`,
+          ),
+        );
       }
       const len = response.headers.get('Content-Length');
       this.bytesTotal = exists(len) ? Number.parseInt(len, 10) : 0;
@@ -132,7 +187,9 @@ export class TraceHttpStream implements TraceStream {
     // TraceProcessor. Here we accumulate chunks until we get at least 32mb
     // or hit EOF.
     while (!eof && bytesRead < 32 * 1024 * 1024) {
-      const res = await this.httpStream.read();
+      const res = await this.httpStream.read().catch((e) => {
+        throw new Error(this.fetchErrorMessage(`${e}`));
+      });
       if (res.value) {
         chunks.push(res.value);
         bytesRead += res.value.length;
@@ -142,7 +199,7 @@ export class TraceHttpStream implements TraceStream {
 
     let data;
     if (chunks.length === 1) {
-      data = chunks[0];
+      data = chunks[0]!;
     } else {
       // Stitch all the chunks into one big array:
       data = new Uint8Array(bytesRead);
@@ -161,6 +218,15 @@ export class TraceHttpStream implements TraceStream {
       bytesRead: this.bytesRead,
       bytesTotal: this.bytesTotal,
     };
+  }
+
+  // The (ERR:trace_fetch) marker makes the UI show a friendly dialog instead
+  // of a crash report dialog (see ui/src/frontend/error_dialog.ts).
+  private fetchErrorMessage(cause: string): string {
+    return (
+      `Could not fetch the trace at ${this.uri}: ` +
+      `${cause} (ERR:trace_fetch)`
+    );
   }
 }
 
@@ -202,7 +268,7 @@ export class TraceMultipleFilesStream implements TraceStream {
   private stream: TraceFileStream;
 
   constructor(private traceFiles: ReadonlyArray<File>) {
-    this.stream = new TraceFileStream(traceFiles[this.index]);
+    this.stream = new TraceFileStream(traceFiles[this.index]!);
     this.bytesRead = 0;
     // The total size of the TAR archive is the sum of:
     // - 512 bytes for each file's header.
@@ -219,11 +285,11 @@ export class TraceMultipleFilesStream implements TraceStream {
       case 'HEADER': {
         // Construct the 512-byte TAR header for the current file.
         const data = new Uint8Array(512);
-        const name = this.traceFiles[this.index].name;
+        const name = this.traceFiles[this.index]!.name;
         for (let i = 0; i < Math.min(name.length, 99); ++i) {
           data[i] = name.charCodeAt(i);
         }
-        const size = this.traceFiles[this.index].size.toString(8);
+        const size = this.traceFiles[this.index]!.size.toString(8);
         if (size.length >= 12) {
           throw new Error('Trace file size is too big to encode as tar file');
         }
@@ -281,7 +347,7 @@ export class TraceMultipleFilesStream implements TraceStream {
         } else {
           // Otherwise, move to the HEADER state for the next file.
           this.state = {kind: 'HEADER'};
-          this.stream = new TraceFileStream(this.traceFiles[++this.index]);
+          this.stream = new TraceFileStream(this.traceFiles[++this.index]!);
         }
         if (lastBlockSize === 0) {
           // If the file size is a multiple of 512, no padding is needed.
@@ -307,4 +373,20 @@ export class TraceMultipleFilesStream implements TraceStream {
         };
     }
   }
+}
+
+// Materializes the on-the-fly TAR (manifest + traces) of a multi-file set into a
+// single in-memory blob, for the "download the merged trace" sinks. Reopening
+// this blob reproduces the merge. Revisit for very large sets.
+export async function tarFileListToBlob(
+  files: ReadonlyArray<File>,
+): Promise<Blob> {
+  const stream = new TraceMultipleFilesStream(files);
+  const chunks: Uint8Array[] = [];
+  for (;;) {
+    const chunk = await stream.readChunk();
+    chunks.push(chunk.data);
+    if (chunk.eof) break;
+  }
+  return new Blob(chunks as BlobPart[], {type: 'application/x-tar'});
 }

@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import {z} from 'zod';
-import {Storage} from './storage';
+import type {Storage} from './storage';
 import {SettingsManagerImpl} from './settings_manager';
 
 // Mock Storage implementation for testing
@@ -129,9 +129,9 @@ describe('SettingsManagerImpl', () => {
 
     const allSettings = settingsManager.getAllSettings();
     expect(allSettings.length).toBe(3);
-    expect(allSettings[0].id).toBe(boolSettingDesc.id); // test.bool
-    expect(allSettings[1].id).toBe(numberSettingDesc.id); // test.number
-    expect(allSettings[2].id).toBe(stringSettingDesc.id); // test.string
+    expect(allSettings[0]!.id).toBe(boolSettingDesc.id); // test.bool
+    expect(allSettings[1]!.id).toBe(numberSettingDesc.id); // test.number
+    expect(allSettings[2]!.id).toBe(stringSettingDesc.id); // test.string
   });
 
   test('isReloadRequired should be false initially', () => {
@@ -180,7 +180,7 @@ describe('SettingsManagerImpl', () => {
 
   test('get() returns cached value without re-parsing', () => {
     const setting = settingsManager.register(stringSettingDesc);
-    const spy = jest.spyOn(stringSettingDesc.schema, 'safeParse');
+    const spy = vi.spyOn(stringSettingDesc.schema, 'safeParse');
 
     setting.get(); // First call - should parse
     setting.get(); // Second call - should use cache
@@ -192,7 +192,7 @@ describe('SettingsManagerImpl', () => {
 
   test('cache invalidates after set()', () => {
     const setting = settingsManager.register(stringSettingDesc);
-    const spy = jest.spyOn(stringSettingDesc.schema, 'safeParse');
+    const spy = vi.spyOn(stringSettingDesc.schema, 'safeParse');
 
     setting.get(); // Parse 1
     setting.set('new value');

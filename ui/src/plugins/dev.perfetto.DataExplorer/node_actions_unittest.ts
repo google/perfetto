@@ -12,9 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {QueryNode} from './query_node';
+import type {QueryNode} from './query_node';
 import {
-  NodeActionHandlers,
+  type NodeActionHandlers,
   createNodeActions,
   createDeferredNodeActions,
   ensureAllNodeActions,
@@ -55,9 +55,9 @@ describe('node_actions', () => {
       actions.onAddAndConnectTable?.('my_table', 2);
 
       expect(addAndConnectTableCalls).toHaveLength(1);
-      expect(addAndConnectTableCalls[0].tableName).toBe('my_table');
-      expect(addAndConnectTableCalls[0].node).toBe(node);
-      expect(addAndConnectTableCalls[0].portIndex).toBe(2);
+      expect(addAndConnectTableCalls[0]!.tableName).toBe('my_table');
+      expect(addAndConnectTableCalls[0]!.node).toBe(node);
+      expect(addAndConnectTableCalls[0]!.portIndex).toBe(2);
     });
 
     it('should delegate onInsertModifyColumnsNode with correct descriptor key', () => {
@@ -67,9 +67,9 @@ describe('node_actions', () => {
       actions.onInsertModifyColumnsNode?.(1);
 
       expect(insertNodeAtPortCalls).toHaveLength(1);
-      expect(insertNodeAtPortCalls[0].node).toBe(node);
-      expect(insertNodeAtPortCalls[0].portIndex).toBe(1);
-      expect(insertNodeAtPortCalls[0].descriptorKey).toBe('modify_columns');
+      expect(insertNodeAtPortCalls[0]!.node).toBe(node);
+      expect(insertNodeAtPortCalls[0]!.portIndex).toBe(1);
+      expect(insertNodeAtPortCalls[0]!.descriptorKey).toBe('modify_columns');
     });
 
     it('should delegate onInsertCounterToIntervalsNode with correct descriptor key', () => {
@@ -79,9 +79,9 @@ describe('node_actions', () => {
       actions.onInsertCounterToIntervalsNode?.(3);
 
       expect(insertNodeAtPortCalls).toHaveLength(1);
-      expect(insertNodeAtPortCalls[0].node).toBe(node);
-      expect(insertNodeAtPortCalls[0].portIndex).toBe(3);
-      expect(insertNodeAtPortCalls[0].descriptorKey).toBe(
+      expect(insertNodeAtPortCalls[0]!.node).toBe(node);
+      expect(insertNodeAtPortCalls[0]!.portIndex).toBe(3);
+      expect(insertNodeAtPortCalls[0]!.descriptorKey).toBe(
         'counter_to_intervals',
       );
     });
@@ -111,9 +111,9 @@ describe('node_actions', () => {
       actions.onAddAndConnectTable?.('table_a', 1);
 
       expect(addAndConnectTableCalls).toHaveLength(1);
-      expect(addAndConnectTableCalls[0].node).toBe(node);
-      expect(addAndConnectTableCalls[0].tableName).toBe('table_a');
-      expect(addAndConnectTableCalls[0].portIndex).toBe(1);
+      expect(addAndConnectTableCalls[0]!.node).toBe(node);
+      expect(addAndConnectTableCalls[0]!.tableName).toBe('table_a');
+      expect(addAndConnectTableCalls[0]!.portIndex).toBe(1);
     });
 
     it('should delegate onInsertModifyColumnsNode once nodeRef is set', () => {
@@ -126,8 +126,8 @@ describe('node_actions', () => {
       actions.onInsertModifyColumnsNode?.(5);
 
       expect(insertNodeAtPortCalls).toHaveLength(1);
-      expect(insertNodeAtPortCalls[0].node).toBe(node);
-      expect(insertNodeAtPortCalls[0].descriptorKey).toBe('modify_columns');
+      expect(insertNodeAtPortCalls[0]!.node).toBe(node);
+      expect(insertNodeAtPortCalls[0]!.descriptorKey).toBe('modify_columns');
     });
 
     it('should delegate onInsertCounterToIntervalsNode once nodeRef is set', () => {
@@ -140,8 +140,8 @@ describe('node_actions', () => {
       actions.onInsertCounterToIntervalsNode?.(7);
 
       expect(insertNodeAtPortCalls).toHaveLength(1);
-      expect(insertNodeAtPortCalls[0].node).toBe(node);
-      expect(insertNodeAtPortCalls[0].descriptorKey).toBe(
+      expect(insertNodeAtPortCalls[0]!.node).toBe(node);
+      expect(insertNodeAtPortCalls[0]!.descriptorKey).toBe(
         'counter_to_intervals',
       );
     });
@@ -155,8 +155,8 @@ describe('node_actions', () => {
 
       ensureAllNodeActions([node1, node2], initializedNodes, handlers);
 
-      expect(node1.state.actions).toBeDefined();
-      expect(node2.state.actions).toBeDefined();
+      expect(node1.context.actions).toBeDefined();
+      expect(node2.context.actions).toBeDefined();
       expect(initializedNodes.has('n1')).toBe(true);
       expect(initializedNodes.has('n2')).toBe(true);
     });
@@ -168,7 +168,7 @@ describe('node_actions', () => {
       ensureAllNodeActions([node], initializedNodes, handlers);
 
       // Actions should not be set because the node was already tracked
-      expect(node.state.actions).toBeUndefined();
+      expect(node.context.actions).toBeUndefined();
     });
 
     it('should preserve existing actions on nodes', () => {
@@ -177,14 +177,14 @@ describe('node_actions', () => {
       };
       const node = createMockNode({
         nodeId: 'n1',
-        state: {actions: existingActions},
+        context: {actions: existingActions},
       });
       const initializedNodes = new Set<string>();
 
       ensureAllNodeActions([node], initializedNodes, handlers);
 
       // Existing actions should be preserved (not overwritten)
-      expect(node.state.actions).toBe(existingActions);
+      expect(node.context.actions).toBe(existingActions);
       // But node should still be marked as initialized
       expect(initializedNodes.has('n1')).toBe(true);
     });
@@ -202,11 +202,11 @@ describe('node_actions', () => {
       ensureAllNodeActions([node], initializedNodes, handlers);
 
       // The created actions should actually work
-      node.state.actions?.onAddAndConnectTable?.('test_table', 0);
+      node.context.actions?.onAddAndConnectTable?.('test_table', 0);
 
       expect(addAndConnectTableCalls).toHaveLength(1);
-      expect(addAndConnectTableCalls[0].tableName).toBe('test_table');
-      expect(addAndConnectTableCalls[0].node).toBe(node);
+      expect(addAndConnectTableCalls[0]!.tableName).toBe('test_table');
+      expect(addAndConnectTableCalls[0]!.node).toBe(node);
     });
   });
 });

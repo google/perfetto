@@ -14,7 +14,8 @@ It consists of:
   many processes on a single machine into a unified trace file for offline
   analysis and visualization.
 - **Low-overhead tracing SDK** for direct userspace-to-userspace tracing of
-  timings and state changes of your C/C++ code.
+  timings and state changes of your C/C++ code. A community-maintained
+  [Rust SDK](/docs/getting-started/rust-sdk.md) is also available.
 - **Extensive OS-level probes on Android and Linux** for capturing wider system
   level (e.g. scheduling states, CPU frequencies, memory profiling, callstack
   sampling) context during the trace.
@@ -40,7 +41,7 @@ supported for collecting, analysing and visualizing:
   glitches, low memory kills, App Not Responding (ANRs) and general buggy
   behaviour.
 
-- **Java heap dumps and native heap profiles on Android** to debug and
+- **ART heap dumps and native heap profiles on Android** to debug and
   root-cause high memory use in both Java/Kotlin code and C++ code respectively,
   in the Android platform and Android apps.
 - **Callstack sampling profiles on Android** to debug and root-cause high CPU
@@ -57,8 +58,10 @@ reduced level of support.
 Other usecases Perfetto is commonly used for include:
 
 - **Collecting, analysing and visualizing in-app traces** to debug functional
-  and performance issues in C/C++ apps and libraries on Windows, macOS and
-  Linux-based embedded systems.
+  and performance issues in C/C++ and Rust apps and libraries on Windows,
+  macOS and Linux-based embedded systems.
+- **Collecting, analysing and visualizing system traces on Linux** to debug
+  kernel issues via ftrace, scheduling latency or IPCs between processes.
 - **Collecting, analysing and visualizing heap profiles on Linux** to debug high
   memory usage of C/C++/Rust apps and libraries.
 - **Analysing and visualizing CPU profiles (Linux perf profiles) on Linux** to
@@ -180,7 +183,7 @@ posts, articles and videos:
   efficient podcast ever. Ben and Matt talk performance testing and optimization
   in fewer than 30 minutes."
 - [Collabora: Profiling virtualized GPU acceleration with Perfetto](https://www.collabora.com/news-and-blog/blog/2021/04/22/profiling-virtualized-gpu-acceleration-with-perfetto/)
-- [Snap: Client Tracing at Scale](https://www.droidcon.com/2022/06/28/client-tracing-at-scale/)
+- [Snap: Client Tracing at Scale](https://web.archive.org/web/2023/https://www.droidcon.com/2022/06/28/client-tracing-at-scale/)
   "With the wide range of Android devices, it can be difficult to find the root
   cause of performance problems. By leveraging traces, we can begin to
   understand the exact circumstances that led to a poor user experience. We will
@@ -193,37 +196,19 @@ posts, articles and videos:
   its drivers for GPU counter and render stage monitoring.
 - [JaneStreet's MagicTrace](https://blog.janestreet.com/magic-trace/) A tool
   based on Perfetto to record and visualize Intel Processor traces.
+- [Sentry: Android profiling now uses Perfetto via ProfilingManager](https://blog.sentry.io/android-profilingmanager-perfetto/)
+  The Sentry Android SDK uses the Android `ProfilingManager` APIs to collect
+  Perfetto-based callstack profiles and analyze them in Sentry.
 
 ## Where do I find more information and get help with Perfetto?
 
 For our source code and project home:
 [GitHub](https://github.com/google/perfetto)
 
-For Q/A:
-
-- [GitHub Discussions](https://github.com/google/perfetto/discussions/categories/q-a)
-  or our
-  [public mailing list](https://groups.google.com/forum/#!forum/perfetto-dev).
-- **Googlers**: use [YAQS](https://go/perfetto-yaqs) or our
-  [internal mailing list](http://go/perfetto-dev).
-
-For bugs affecting any part of Perfetto **except** Chrome tracing:
-
-- [GitHub issues](https://github.com/google/perfetto/issues).
-- **Googlers**: use the internal bug tracker
-  [go/perfetto-bugs](http://goto.google.com/perfetto-bugs)
-
-For bugs affecting Chrome Tracing:
-
-- Use http://crbug.com `Component:Speed>Tracing label:Perfetto`.
-
-For chatting directly with the Perfetto team:
-
-- Use [Discord](https://discord.gg/35ShE3A)
-- **Googlers**: Thank you for contacting us. All our lines are currently busy.
-  Your message is important to us, and an operator will get back to you as soon
-  as possible. If your enquiry is truly urgent see
-  [this page](http://go/perfetto-project).
+To ask a question, use the #help channel on our
+[Discord server](https://discord.gg/35ShE3A). See
+[Community and getting help](community.md) for bug reports, the mailing list
+and other ways to reach us.
 
 Perfetto follows
 [Google's Open Source Community Guidelines](https://opensource.google/conduct/).

@@ -13,254 +13,162 @@
 // limitations under the License.
 
 import m from 'mithril';
-import type {Engine} from '../../trace_processor/engine';
-import type {Trace} from '../../public/trace';
+import {AsyncMemo} from '../../base/async_memo';
+import {Time} from '../../base/time';
 import {Spinner} from '../../widgets/spinner';
-import {EmptyState} from '../../widgets/empty_state';
+import {Button, ButtonVariant} from '../../widgets/button';
+import {MenuItem, PopupMenu} from '../../widgets/menu';
 import {Tabs} from '../../widgets/tabs';
 import type {TabsTab} from '../../widgets/tabs';
-interface HeapdumpSelection {
-  pathHashes: string;
-  isDominator: boolean;
-}
-import type {NavState} from './nav_state';
-import type {OverviewData} from './types';
-import {nav, navigate, syncFromSubpage, setNavigateCallback} from './nav_state';
+import {formatDuration} from '../../components/time_utils';
+import type {NavState, NavView} from './nav_state';
+import type {HeapDump} from './types';
+import {OverviewView} from './views/overview_view';
+import {DominatorsView} from './views/dominators_view';
+import {ObjectView} from './views/object_view';
+import {AllObjectsView} from './views/all_objects_view';
+import {BitmapGalleryView} from './views/bitmap_gallery_view';
+import {ClassesView} from './views/classes_view';
+import {StringsView} from './views/strings_view';
+import {ArraysView} from './views/arrays_view';
+import {FlamegraphObjectsView} from './views/flamegraph_objects_view';
+import {FlamegraphView} from './views/flamegraph_view';
+import {CallstackView} from './views/callstack_view';
+import type {HeapDumpExplorerSession} from './session';
 import * as queries from './queries';
-import OverviewView from './views/overview_view';
-import DominatorsView from './views/dominators_view';
-import ObjectView from './views/object_view';
-import AllObjectsView from './views/all_objects_view';
-import BitmapGalleryView from './views/bitmap_gallery_view';
-import ClassesView from './views/classes_view';
-import StringsView from './views/strings_view';
-import ArraysView from './views/arrays_view';
-import FlamegraphObjectsView, {
-  flamegraphQuery,
-} from './views/flamegraph_objects_view';
-import {SQL_PREAMBLE} from './components';
-import {NUM} from '../../trace_processor/query_result';
 
-// Each "Open in Heapdump Explorer" creates a closable flamegraph tab.
-let nextFgId = 0;
-const flamegraphTabs: Array<
-  {id: number; count: number | null} & HeapdumpSelection
-> = [];
-let activeFgId = -1;
+interface HeapDumpPageAttrs {
+  readonly session: HeapDumpExplorerSession;
+  readonly subpage: string | undefined;
+}
 
-export function setFlamegraphSelection(
-  sel: HeapdumpSelection,
-  engine: Engine,
-): void {
-  const existing = flamegraphTabs.find(
-    (t) => t.pathHashes === sel.pathHashes && t.isDominator === sel.isDominator,
-  );
-  if (existing) {
-    activeFgId = existing.id;
-    navigate('flamegraph-objects');
-    return;
+const FG_KEY_PREFIX = 'fg-';
+const INSTANCE_KEY_PREFIX = 'inst-';
+
+function fgTabKey(pathHashes: string, isDominator: boolean): string {
+  return `${FG_KEY_PREFIX}${isDominator ? 'd' : 'n'}:${pathHashes}`;
+}
+
+function instanceTabKey(objId: number): string {
+  return `${INSTANCE_KEY_PREFIX}${objId}`;
+}
+
+function activeTabKey(session: HeapDumpExplorerSession): string {
+  const tabs = session.flamegraphTabs;
+  if (session.nav.view === 'flamegraph-objects' && tabs.length > 0) {
+    const active = session.activeFlamegraph;
+    const tab =
+      (active &&
+        tabs.find(
+          (t) =>
+            t.pathHashes === active.pathHashes &&
+            t.isDominator === active.isDominator,
+        )) ||
+      tabs[tabs.length - 1]!;
+    return fgTabKey(tab.pathHashes, tab.isDominator);
   }
-  const id = nextFgId++;
-  const tab = {id, count: null as number | null, ...sel};
-  flamegraphTabs.push(tab);
-  activeFgId = id;
-  const q = flamegraphQuery(sel.pathHashes, sel.isDominator);
-  engine
-    .query(`${SQL_PREAMBLE}; SELECT COUNT(*) AS c FROM (${q})`)
-    .then((r) => {
-      tab.count = Number(r.firstRow({c: NUM}).c);
-      m.redraw();
-    });
-}
-
-export function resetFlamegraphSelection(): void {
-  flamegraphTabs.length = 0;
-  nextFgId = 0;
-  activeFgId = -1;
-}
-
-// Module-level overview cache. Survives component remounts (e.g. theme toggle).
-let cachedOverview: OverviewData | null = null;
-let overviewLoading = false;
-
-/** Reset cached overview on trace change. */
-export function resetCachedOverview(): void {
-  cachedOverview = null;
-  overviewLoading = false;
-}
-
-// Closable object tabs — clicking an object anywhere opens a new tab.
-interface InstanceTab {
-  id: number;
-  objId: number;
-  label: string;
-}
-
-let nextInstanceTabId = 0;
-const instanceTabs: InstanceTab[] = [];
-let activeInstanceTabId = -1;
-
-function instanceTabKey(id: number): string {
-  return `inst-${id}`;
-}
-
-export function resetInstanceTabs(): void {
-  instanceTabs.length = 0;
-  nextInstanceTabId = 0;
-  activeInstanceTabId = -1;
-}
-
-function openInstanceTab(objId: number, label?: string): void {
-  const existing = instanceTabs.find((t) => t.objId === objId);
-  if (existing) {
-    activeInstanceTabId = existing.id;
-    return;
+  const objId = session.activeInstanceObjId;
+  if (objId !== null) {
+    return instanceTabKey(objId);
   }
-  const displayLabel = label ?? 'Instance';
-  const tab: InstanceTab = {
-    id: nextInstanceTabId++,
-    objId,
-    label:
-      displayLabel.length > 30
-        ? displayLabel.slice(0, 30) + '\u2026'
-        : displayLabel,
-  };
-  instanceTabs.push(tab);
-  activeInstanceTabId = tab.id;
+  return session.nav.view;
 }
 
-// Navigate wrapper: intercepts 'object' to open closable instance tabs.
-function navigateWithTabs(
-  view: NavState['view'],
-  params?: Record<string, unknown>,
-): void {
-  if (view === 'object') {
-    openInstanceTab(params?.id as number, params?.label as string | undefined);
-    navigate(view, params);
-    return;
-  }
-  activeInstanceTabId = -1;
-  navigate(view, params);
-}
-
-// When nav state points to 'object' (e.g. after browser back), ensure
-// the matching instance tab exists and is active. When nav moves away
-// from 'object', clear the active instance tab so fixed tabs are shown.
-function syncInstanceTabFromNav(): void {
-  if (nav.view !== 'object') {
-    activeInstanceTabId = -1;
-    return;
-  }
-  const objId = nav.params.id;
-  const existing = instanceTabs.find((t) => t.objId === objId);
-  if (existing) {
-    activeInstanceTabId = existing.id;
-  } else {
-    openInstanceTab(objId, nav.params.label);
-  }
-}
-
-function fgTabKey(id: number): string {
-  return `fg-${id}`;
-}
-
-function parseFgTabKey(key: string): number | undefined {
-  if (!key.startsWith('fg-')) return undefined;
-  return parseInt(key.slice(3), 10);
-}
-
-function getActiveTabKey(): string {
-  if (nav.view === 'flamegraph-objects' && flamegraphTabs.length > 0) {
-    const tab = flamegraphTabs.find((t) => t.id === activeFgId);
-    return fgTabKey(
-      tab ? tab.id : flamegraphTabs[flamegraphTabs.length - 1].id,
-    );
-  }
-  if (activeInstanceTabId >= 0) {
-    return instanceTabKey(activeInstanceTabId);
-  }
-  return nav.view;
-}
-
-function handleTabChange(key: string): void {
-  const fgId = parseFgTabKey(key);
-  if (fgId !== undefined) {
-    activeFgId = fgId;
-    navigate('flamegraph-objects');
-  } else if (key.startsWith('inst-')) {
-    activeInstanceTabId = parseInt(key.slice(5), 10);
-    const tab = instanceTabs.find((t) => t.id === activeInstanceTabId);
-    if (tab) {
-      navigate('object', {id: tab.objId});
-    }
-  } else {
-    activeFgId = -1;
-    activeInstanceTabId = -1;
-    navigate(key as NavState['view']);
-  }
-}
-
-function handleTabClose(key: string): void {
-  const fgId = parseFgTabKey(key);
-  if (fgId !== undefined) {
-    const idx = flamegraphTabs.findIndex((t) => t.id === fgId);
-    if (idx === -1) return;
-    flamegraphTabs.splice(idx, 1);
-    if (activeFgId === fgId) {
-      activeFgId = -1;
-      navigate('overview');
-    }
-    return;
-  }
-  if (!key.startsWith('inst-')) return;
-  const id = parseInt(key.slice(5), 10);
-  const idx = instanceTabs.findIndex((t) => t.id === id);
-  if (idx === -1) return;
-  instanceTabs.splice(idx, 1);
-  if (activeInstanceTabId === id) {
-    activeInstanceTabId = -1;
-    navigate('overview');
-  }
+// Per-tab select/close actions, looked up by key.
+interface TabActions {
+  select(): void;
+  close?(): void;
 }
 
 function buildTabs(
+  session: HeapDumpExplorerSession,
+  activeDump: HeapDump,
   state: NavState,
-  engine: Engine,
-  overview: OverviewData,
-): TabsTab[] {
-  const trace = HeapDumpPage.trace;
+  potentiallyMergedClasses: ReadonlySet<string>,
+): {tabs: TabsTab[]; actions: Map<string, TabActions>} {
+  const {engine, trace} = session;
+  const navigateWithTabs = session.navigateWithTabs.bind(session);
+  const clearNavParam = session.clearNavParam.bind(session);
+  const hideExplanationSetting = session.hideDefaultChangedHint;
+  const hideHint = hideExplanationSetting.get();
+  const actions = new Map<string, TabActions>();
+
   const tabs: TabsTab[] = [
     {
       key: 'overview',
       title: 'Overview',
-      content: m(OverviewView, {overview, navigate: navigateWithTabs}),
+      content: m(OverviewView, {
+        engine,
+        activeDump,
+        hasFieldValues: session.hasFieldValues,
+        navigate: navigateWithTabs,
+        showDefaultChangedHint: session.autoNavigated && !hideHint,
+        onBackToTimeline: () => trace.navigate('#!/viewer'),
+        onDismissDefaultChangedHint: () => hideExplanationSetting.set(true),
+      }),
+    },
+    {
+      key: 'flamegraph',
+      title: 'Flamegraph',
+      content: m(FlamegraphView, {
+        trace,
+        upid: activeDump.upid,
+        ts: activeDump.ts,
+        state: session.flamegraphPanelState,
+        onStateChange: session.setFlamegraphPanelState.bind(session),
+        onShowObjects: (pathHashes, isDominator) =>
+          session.openFlamegraph({
+            pathHashes,
+            isDominator,
+            upid: activeDump.upid,
+            ts: activeDump.ts,
+          }),
+      }),
     },
     {
       key: 'classes',
       title: 'Classes',
-      content: m(ClassesView, {engine, navigate: navigateWithTabs}),
+      content: m(ClassesView, {
+        engine,
+        activeDump,
+        navigate: navigateWithTabs,
+        clearNavParam,
+        potentiallyMergedClasses,
+        initialRootClass:
+          state.view === 'classes' ? state.params.rootClass : undefined,
+      }),
     },
     {
       key: 'objects',
       title: 'Objects',
       content: m(AllObjectsView, {
         engine,
+        activeDump,
         navigate: navigateWithTabs,
+        clearNavParam,
+        potentiallyMergedClasses,
         initialClass: state.view === 'objects' ? state.params.cls : undefined,
       }),
     },
     {
       key: 'dominators',
       title: 'Dominators',
-      content: m(DominatorsView, {engine, navigate: navigateWithTabs}),
+      content: m(DominatorsView, {
+        engine,
+        activeDump,
+        navigate: navigateWithTabs,
+        potentiallyMergedClasses,
+      }),
     },
     {
       key: 'bitmaps',
       title: 'Bitmaps',
       content: m(BitmapGalleryView, {
         engine,
+        activeDump,
         navigate: navigateWithTabs,
-        hasFieldValues: overview.hasFieldValues,
+        clearNavParam,
+        hasFieldValues: session.hasFieldValues,
         filterKey:
           state.view === 'bitmaps' ? state.params.filterKey : undefined,
       }),
@@ -270,9 +178,11 @@ function buildTabs(
       title: 'Strings',
       content: m(StringsView, {
         engine,
+        activeDump,
         navigate: navigateWithTabs,
+        clearNavParam,
         initialQuery: state.view === 'strings' ? state.params.q : undefined,
-        hasFieldValues: overview.hasFieldValues,
+        hasFieldValues: session.hasFieldValues,
       }),
     },
     {
@@ -280,123 +190,175 @@ function buildTabs(
       title: 'Arrays',
       content: m(ArraysView, {
         engine,
+        activeDump,
         navigate: navigateWithTabs,
+        clearNavParam,
         initialArrayHash:
           state.view === 'arrays' ? state.params.arrayHash : undefined,
-        hasFieldValues: overview.hasFieldValues,
+        hasFieldValues: session.hasFieldValues,
+      }),
+    },
+    {
+      key: 'callstack',
+      title: 'Callstack',
+      content: m(CallstackView, {
+        trace,
+        dump: activeDump,
+        state: session.callstackPanelState,
+        onStateChange: session.setCallstackPanelState.bind(session),
       }),
     },
   ];
 
-  // Append closable flamegraph tabs.
-  for (const fg of flamegraphTabs) {
+  // Static tab keys are view names.
+  for (const tab of tabs) {
+    actions.set(tab.key, {select: () => session.navigate(tab.key as NavView)});
+  }
+
+  for (const fg of session.flamegraphTabs) {
+    const key = fgTabKey(fg.pathHashes, fg.isDominator);
+    const title =
+      fg.count !== null
+        ? `Flamegraph objects (${fg.count.toLocaleString()})`
+        : 'Flamegraph objects';
     tabs.push({
-      key: fgTabKey(fg.id),
-      title:
-        fg.count !== null
-          ? `Flamegraph (${fg.count.toLocaleString()})`
-          : 'Flamegraph',
+      key,
+      title,
       closeButton: true,
       content: m(FlamegraphObjectsView, {
         engine,
         navigate: navigateWithTabs,
+        potentiallyMergedClasses,
         pathHashes: fg.pathHashes,
         isDominator: fg.isDominator,
-        onBackToTimeline: () => {
-          if (trace) trace.navigate('#!/viewer');
-        },
+        onBackToTimeline: () => trace.navigate('#!/viewer'),
       }),
+    });
+    actions.set(key, {
+      select: () =>
+        session.navigate('flamegraph-objects', {
+          pathHashes: fg.pathHashes,
+          isDominator: fg.isDominator,
+        }),
+      close: () => session.closeFlamegraph(fg.pathHashes, fg.isDominator),
     });
   }
 
-  // Append closable object instance tabs.
-  for (const obj of instanceTabs) {
+  for (const obj of session.instanceTabs) {
+    const key = instanceTabKey(obj.objId);
     tabs.push({
-      key: instanceTabKey(obj.id),
+      key,
       title: obj.label,
       closeButton: true,
       content: m(ObjectView, {
         engine,
-        heaps: overview.heaps,
+        activeDump,
         navigate: navigateWithTabs,
+        openFlamegraphPivotedAt: session.openFlamegraphPivotedAt.bind(session),
         params: {id: obj.objId},
+        potentiallyMergedClasses,
       }),
     });
+    actions.set(key, {
+      select: () => session.navigate('object', {id: obj.objId}),
+      close: () => session.closeInstanceTab(obj.objId),
+    });
   }
 
-  return tabs;
+  // Lazy: a view only mounts (and runs its queries) once its tab is first
+  // opened, rather than every view loading when the page opens.
+  return {tabs: tabs.map((t) => ({...t, lazy: true})), actions};
 }
 
-interface HeapDumpPageAttrs {
-  readonly subpage: string | undefined;
+function processLabel(d: HeapDump): string {
+  const name = d.processName ?? '<unknown>';
+  return d.pid !== null ? `${name} (pid ${d.pid})` : name;
 }
+
+function renderDumpSelector(session: HeapDumpExplorerSession): m.Children {
+  const allDumps = session.dumps;
+  const active = session.activeDump;
+  if (allDumps.length <= 1 || active === null) return null;
+
+  return m(
+    '.pf-hde-dump-selector',
+    m('span.pf-hde-dump-selector__label', 'Heap dump:'),
+    m(
+      PopupMenu,
+      {
+        trigger: m(Button, {
+          label: processLabel(active),
+          icon: 'memory',
+          rightIcon: 'arrow_drop_down',
+          variant: ButtonVariant.Outlined,
+          compact: true,
+        }),
+      },
+      allDumps.map((d) => {
+        const offset = Time.diff(d.ts, session.trace.traceInfo.start);
+        return m(MenuItem, {
+          label: `${processLabel(d)} — ${formatDuration(session.trace, offset)}`,
+          active: d === active,
+          onclick: () => session.selectDump(d),
+        });
+      }),
+    ),
+  );
+}
+
+const NO_CLASSES: ReadonlySet<string> = new Set();
 
 export class HeapDumpPage implements m.ClassComponent<HeapDumpPageAttrs> {
-  static engine: Engine | null = null;
-  static trace: Trace | null = null;
-  static hasHeapData = false;
-
-  oncreate(vnode: m.VnodeDOM<HeapDumpPageAttrs>) {
-    setNavigateCallback((subpage) => {
-      const href = `#!/heapdump${subpage ? '/' + subpage : ''}`;
-      window.location.hash = href.slice(1);
-    });
-    syncFromSubpage(vnode.attrs.subpage);
-    this.loadOverview();
-  }
+  // Class names in the active dump flagged as potentially merged by app
+  // optimization.
+  private readonly mergedClassesMemo = new AsyncMemo<ReadonlySet<string>>();
 
   onremove() {
-    setNavigateCallback(undefined);
+    this.mergedClassesMemo.dispose();
   }
 
-  private async loadOverview() {
-    if (!HeapDumpPage.engine || overviewLoading || cachedOverview) return;
-    overviewLoading = true;
-    try {
-      cachedOverview = await queries.getOverview(HeapDumpPage.engine);
-    } catch (err) {
-      console.error('Failed to load overview:', err);
-    } finally {
-      overviewLoading = false;
-      m.redraw();
-    }
-  }
+  view({attrs}: m.Vnode<HeapDumpPageAttrs>) {
+    const {session, subpage} = attrs;
+    session.syncFromSubpage(subpage);
+    session.syncInstanceTabFromNav();
+    session.syncFlamegraphTabFromNav();
 
-  view(vnode: m.Vnode<HeapDumpPageAttrs>) {
-    syncFromSubpage(vnode.attrs.subpage);
-    syncInstanceTabFromNav();
-
-    if (!HeapDumpPage.engine || !HeapDumpPage.hasHeapData) {
+    const active = session.activeDump;
+    if (active === null) {
       return m(
-        'div',
-        {class: 'ah-page'},
-        m(EmptyState, {
-          icon: 'memory',
-          title: 'No heap graph data in this trace',
-          fillHeight: true,
-        }),
+        '.pf-hde-page',
+        renderDumpSelector(session),
+        m('.pf-hde-loading', m(Spinner, {easing: true})),
       );
     }
 
-    if (!cachedOverview) {
-      return m(
-        'div',
-        {class: 'ah-page'},
-        m('div', {class: 'ah-loading'}, m(Spinner, {easing: true})),
-      );
-    }
+    // Keyed so Mithril remounts views (and their SQLDataSources) on
+    // dump switch.
+    const tabsKey = `${active.upid}:${active.ts}`;
+    const {data: potentiallyMergedClasses} = this.mergedClassesMemo.use({
+      key: {upid: active.upid, ts: active.ts},
+      compute: () =>
+        queries.getPotentiallyMergedClasses(session.engine, active),
+    });
+    const {tabs, actions} = buildTabs(
+      session,
+      active,
+      session.nav,
+      potentiallyMergedClasses ?? NO_CLASSES,
+    );
 
     return m(
-      'div',
-      {class: 'ah-page'},
+      '.pf-hde-page',
+      renderDumpSelector(session),
       m(
         'main',
-        {class: 'ah-main'},
+        {class: 'pf-hde-page__tabs'},
         m(Tabs, {
-          tabs: buildTabs(nav, HeapDumpPage.engine, cachedOverview),
-          activeTabKey: getActiveTabKey(),
-          onTabChange: handleTabChange,
-          onTabClose: handleTabClose,
+          key: tabsKey,
+          tabs,
+          activeTabKey: activeTabKey(session),
+          onTabChange: (key: string) => actions.get(key)?.select(),
+          onTabClose: (key: string) => actions.get(key)?.close?.(),
         }),
       ),
     );

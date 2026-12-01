@@ -17,23 +17,28 @@
 #include "src/trace_processor/importers/art_method/art_method_v2_tokenizer.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
+#include "perfetto/base/endian.h"
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/string_splitter.h"
 #include "perfetto/ext/base/string_utils.h"
 #include "perfetto/ext/base/utils.h"
-#include "protos/perfetto/common/builtin_clock.pbzero.h"
+#include "perfetto/protozero/proto_utils.h"
 #include "src/trace_processor/importers/art_method/art_method_event.h"
 #include "src/trace_processor/importers/art_method/art_method_parser.h"
+#include "src/trace_processor/importers/common/builtin_trace_importers.h"
 #include "src/trace_processor/importers/common/clock_tracker.h"
 #include "src/trace_processor/importers/common/metadata_tracker.h"
+#include "src/trace_processor/util/trace_type.h"
 
 namespace perfetto::trace_processor::art_method {
 namespace {
@@ -88,19 +93,16 @@ const uint8_t* DecodeSignedLeb128(const uint8_t* data,
 
 // Reads a simple little-endian integer from the byte stream.
 uint64_t ReadNumber(const uint8_t* ptr, size_t num_bytes) {
-  static_assert(PERFETTO_IS_LITTLE_ENDIAN(),
-                "ART Method traces are little-endian. Perfetto requires a "
-                "little-endian host to parse these effectively.");
   PERFETTO_DCHECK(num_bytes <= sizeof(uint64_t));
   uint64_t number = 0;
   memcpy(&number, ptr, num_bytes);
-  return number;
+  return base::LEToHost(number);
 }
 
 std::string ConstructPathname(base::StringView class_name,
                               base::StringView pathname) {
   size_t index = class_name.rfind('/');
-  if (index != base::StringView::npos && pathname.EndsWith(".java")) {
+  if (index != base::StringView::npos && base::EndsWith(pathname, ".java")) {
     return class_name.substr(0, index + 1).ToStdString() +
            pathname.ToStdString();
   }
@@ -283,7 +285,7 @@ void ArtMethodV2Tokenizer::ParseMethod(uint64_t id, const std::string& str) {
     pathname = context_->storage->InternString(base::StringView(pathname_str));
     line_number = base::StringToUInt32(tokens[4].ToStdString());
   } else if (tokens.size() > 2) {
-    if (tokens[2].StartsWith("(")) {
+    if (base::StartsWith(tokens[2], "(")) {
       method_name = tokens[1];
       signature = tokens[2];
       if (tokens.size() >= 4) {
@@ -335,6 +337,53 @@ base::StatusOr<bool> ArtMethodV2Tokenizer::ParseTraceEntries() {
     return base::ErrStatus(
         "ART Method V2 trace: trace entries encountered for unknown thread %u",
         thread_id);
+  }
+
+  // Earlier, pre-TSC ART V2 layout (Android 15/16 and current public AOSP,
+  // TraceWriter::FlushEntriesFormatV2 in art/runtime/trace.cc). It leaves the
+  // TSC header fields zeroed and encodes every record, entries and exits
+  // alike, as SLEB128(delta of method_ptr | action), then ULEB128(delta of
+  // wall ns since start), then ULEB128(delta of thread cpu ns) when dual
+  // clock. Its wall time is relative to the header timestamp `ts_`. Newer ART
+  // updated the format in place: it populates the TSC fields and omits method
+  // IDs on exits, which the loop below handles.
+  if (tsc_frequency_ == 0) {
+    uint64_t wall_ns = 0;
+    for (uint32_t i = 0; i < num_records; i++) {
+      int64_t diff = 0;
+      const uint8_t* next =
+          DecodeSignedLeb128(current_buffer_ptr, buffer_end, &diff);
+      if (next == current_buffer_ptr) {
+        break;
+      }
+      current_buffer_ptr = next;
+      prev_method_value =
+          static_cast<int64_t>(static_cast<uint64_t>(prev_method_value) +
+                               static_cast<uint64_t>(diff));
+      auto method_action = static_cast<uint64_t>(prev_method_value);
+
+      uint64_t clock_diff = 0;
+      next = protozero::proto_utils::ParseVarInt(current_buffer_ptr, buffer_end,
+                                                 &clock_diff);
+      if (next == current_buffer_ptr) {
+        break;
+      }
+      current_buffer_ptr = next;
+      wall_ns += clock_diff;
+      if (is_dual_clock_) {
+        next = protozero::proto_utils::ParseVarInt(current_buffer_ptr,
+                                                   buffer_end, &clock_diff);
+        if (next == current_buffer_ptr) {
+          break;
+        }
+        current_buffer_ptr = next;
+      }
+      PushRecord(thread_id, method_action & kTraceActionMask,
+                 method_action & ~uint64_t{kTraceActionMask},
+                 static_cast<int64_t>(wall_ns));
+    }
+    reader_.PopFrontUntil(it.file_offset());
+    return true;
   }
 
   std::vector<uint64_t>& method_stack = thread_it->method_stack;
@@ -446,9 +495,8 @@ void ArtMethodV2Tokenizer::PushRecord(uint32_t tid,
       break;
   }
 
-  std::optional<int64_t> trace_ts = context_->clock_tracker->ToTraceTime(
-      ClockTracker::ClockId::Machine(protos::pbzero::BUILTIN_CLOCK_MONOTONIC),
-      ts_ + ts);
+  std::optional<int64_t> trace_ts =
+      context_->clock_tracker->ConvertDefaultClockToTraceTime(ts_ + ts);
   if (trace_ts) {
     stream_->Push(*trace_ts, evt);
   }
@@ -456,7 +504,8 @@ void ArtMethodV2Tokenizer::PushRecord(uint32_t tid,
 
 base::Status ArtMethodV2Tokenizer::OnPushDataToSorter() {
   if (!trace_complete_) {
-    return base::ErrStatus("ART Method trace: trace is incomplete");
+    return base::ErrStatus(
+        "ART Method trace: trace is incomplete (ERR:tp-corrupt)");
   }
 
   for (const auto& line : base::SplitString(summary_, "\n")) {
@@ -484,3 +533,49 @@ base::Status ArtMethodV2Tokenizer::OnPushDataToSorter() {
 void ArtMethodV2Tokenizer::OnEventsFullyExtracted() {}
 
 }  // namespace perfetto::trace_processor::art_method
+
+namespace perfetto::trace_processor {
+namespace {
+
+// ART method trace (streaming v2 format).
+class ArtMethodV2Importer : public TraceImporter<ArtMethodV2Importer> {
+ public:
+  ArtMethodV2Importer() : TraceImporter(MakeDescriptor()) {}
+  ~ArtMethodV2Importer() override;
+
+  SniffResult Sniff(const uint8_t* data, size_t size) const override {
+    static constexpr char kMagic[] = {'S', 'L', 'O', 'W'};
+    if (size < 6 || memcmp(data, kMagic, sizeof(kMagic)) != 0) {
+      return {false};
+    }
+    uint16_t version = data[4] | static_cast<uint16_t>(data[5] << 8);
+    return {version == 0x0004 || version == 0x0005 || version == 0x00f4 ||
+            version == 0x00f5};
+  }
+
+  base::StatusOr<std::unique_ptr<ChunkedTraceReader>> CreateReader(
+      TraceProcessorContext* context,
+      uint32_t) const override {
+    return std::unique_ptr<ChunkedTraceReader>(
+        std::make_unique<art_method::ArtMethodV2Tokenizer>(context));
+  }
+
+ private:
+  static TraceTypeDescriptor MakeDescriptor() {
+    TraceTypeDescriptor d;
+    d.name = "art_method_v2";
+    d.clock_policy = TraceClockPolicy::kMonotonic;
+    d.detection_priority = 70;
+    return d;
+  }
+};
+
+ArtMethodV2Importer::~ArtMethodV2Importer() = default;
+
+}  // namespace
+
+std::unique_ptr<TraceImporterBase> CreateArtMethodV2Importer() {
+  return std::make_unique<ArtMethodV2Importer>();
+}
+
+}  // namespace perfetto::trace_processor

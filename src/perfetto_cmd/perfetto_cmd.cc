@@ -27,6 +27,7 @@
 #include <atomic>
 #include <chrono>
 #include <cinttypes>
+#include <csignal>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -81,6 +82,7 @@
 #include "src/proto_utils/txt_to_pb.h"
 
 #include "protos/perfetto/common/ftrace_descriptor.gen.h"
+#include "protos/perfetto/common/trace_attributes.gen.h"
 #include "protos/perfetto/common/tracing_service_state.gen.h"
 #include "protos/perfetto/common/track_event_descriptor.gen.h"
 
@@ -102,8 +104,9 @@ const uint32_t kCloneTimeoutMs = 30000;
 
 bool ParseTraceConfigPbtxt(const std::string& file_name,
                            const std::string& pbtxt,
-                           TraceConfig* config) {
-  auto res = TraceConfigTxtToPb(pbtxt, file_name);
+                           TraceConfig* config,
+                           bool allow_unknown_fields) {
+  auto res = TraceConfigTxtToPb(pbtxt, file_name, allow_unknown_fields);
   if (!res.ok()) {
     fprintf(stderr, "%s\n", res.status().c_message());
     return false;
@@ -169,12 +172,16 @@ Usage: %s
   --no-clobber             : Do not overwrite an existing output file.
   --txt                    : Parse config as pbtxt. Not for production use.
                              Not a stable API.
+  --txt-lossy              : Like --txt, but silently drops fields and enum
+                             values not known to this binary instead of
+                             failing. Not for production use. Not a stable API.
   --query [--long]         : Queries the service state and prints it as
                              human-readable text. --long allows the output to
                              extend past 80 chars.
   --query-raw              : Like --query, but prints raw proto-encoded bytes
                              of tracing_service_state.proto.
-  --add-note key[=value]   : Add user notes to trace. If "=value" is omitted,
+  --add-attribute key[=value] : Add a trace attribute (a key/value pair
+                             describing the trace). If "=value" is omitted,
                              the value is the empty string.
   --help           -h
 
@@ -229,6 +236,7 @@ std::optional<int> PerfettoCmd::ParseCmdlineAndMaybeDaemonize(int argc,
     OPT_SUBSCRIPTION_ID,
     OPT_RESET_GUARDRAILS,
     OPT_PBTXT_CONFIG,
+    OPT_PBTXT_CONFIG_LOSSY,
     OPT_DROPBOX,
     OPT_UPLOAD,
     OPT_IGNORE_GUARDRAILS,
@@ -242,7 +250,8 @@ std::optional<int> PerfettoCmd::ParseCmdlineAndMaybeDaemonize(int argc,
     OPT_VERSION,
     OPT_NOTIFY_FD,
     OPT_NO_CLOBBER,
-    OPT_NOTE,
+    OPT_ADD_ATTRIBUTE,
+    OPT_UPLOAD_AFTER_REBOOT,
   };
   static const option long_options[] = {
       {"help", no_argument, nullptr, 'h'},
@@ -256,6 +265,7 @@ std::optional<int> PerfettoCmd::ParseCmdlineAndMaybeDaemonize(int argc,
       {"app", required_argument, nullptr, 'a'},
       {"no-guardrails", no_argument, nullptr, OPT_IGNORE_GUARDRAILS},
       {"txt", no_argument, nullptr, OPT_PBTXT_CONFIG},
+      {"txt-lossy", no_argument, nullptr, OPT_PBTXT_CONFIG_LOSSY},
       {"upload", no_argument, nullptr, OPT_UPLOAD},
       {"dropbox", required_argument, nullptr, OPT_DROPBOX},
       {"alert-id", required_argument, nullptr, OPT_ALERT_ID},
@@ -273,24 +283,26 @@ std::optional<int> PerfettoCmd::ParseCmdlineAndMaybeDaemonize(int argc,
       {"query", no_argument, nullptr, OPT_QUERY},
       {"long", no_argument, nullptr, OPT_LONG},
       {"query-raw", no_argument, nullptr, OPT_QUERY_RAW},
-      {"add-note", required_argument, nullptr, OPT_NOTE},
+      {"add-attribute", required_argument, nullptr, OPT_ADD_ATTRIBUTE},
       {"version", no_argument, nullptr, OPT_VERSION},
       {"save-for-bugreport", no_argument, nullptr, OPT_BUGREPORT},
       {"save-all-for-bugreport", no_argument, nullptr, OPT_BUGREPORT_ALL},
       {"notify-fd", required_argument, nullptr, OPT_NOTIFY_FD},
       {"no-clobber", no_argument, nullptr, OPT_NO_CLOBBER},
+      {"upload-after-reboot", no_argument, nullptr, OPT_UPLOAD_AFTER_REBOOT},
       {nullptr, 0, nullptr, 0}};
 
   std::string config_file_name;
   std::string trace_config_raw;
   bool parse_as_pbtxt = false;
+  bool parse_as_pbtxt_lossy = false;
   bool no_clobber = false;
   TraceConfig::StatsdMetadata statsd_metadata;
 
   ConfigOptions config_options;
   bool has_config_options = false;
 
-  std::vector<std::pair<std::string, std::string>> notes;
+  std::vector<std::pair<std::string, std::string>> attributes;
 
   if (argc <= 1) {
     PrintUsage(argv[0]);
@@ -302,7 +314,16 @@ std::optional<int> PerfettoCmd::ParseCmdlineAndMaybeDaemonize(int argc,
   static base::NoDestructor<std::mutex> getopt_mutex;
   std::unique_lock<std::mutex> getopt_lock(getopt_mutex.ref());
 
-  optind = 1;  // Reset getopt state. It's reused by the snapshot thread.
+  // Reset getopt state. It's reused by the snapshot thread and by tests.
+  // Rescanning requires optind = 0 on glibc (see NOTES in `man 3 getopt`,
+  // https://man7.org/linux/man-pages/man3/getopt.3.html) and on our
+  // getopt_compat; macOS requires optind = 1 plus optreset instead.
+#if PERFETTO_BUILDFLAG(PERFETTO_OS_APPLE)
+  optind = 1;
+  optreset = 1;
+#else
+  optind = 0;
+#endif
   for (;;) {
     int option =
         getopt_long(argc, argv, "hc:o:dDt:b:s:a:", long_options, nullptr);
@@ -420,6 +441,15 @@ std::optional<int> PerfettoCmd::ParseCmdlineAndMaybeDaemonize(int argc,
 #endif
     }
 
+    if (option == OPT_UPLOAD_AFTER_REBOOT) {
+#if PERFETTO_BUILDFLAG(PERFETTO_OS_ANDROID)
+      return UploadPersistentTracesAfterReboot();
+#else
+      PERFETTO_ELOG("--upload-after-reboot is only supported on Android");
+      return 1;
+#endif
+    }
+
     if (option == OPT_DROPBOX) {
 #if PERFETTO_BUILDFLAG(PERFETTO_OS_ANDROID)
       PERFETTO_CHECK(optarg);
@@ -433,6 +463,11 @@ std::optional<int> PerfettoCmd::ParseCmdlineAndMaybeDaemonize(int argc,
 
     if (option == OPT_PBTXT_CONFIG) {
       parse_as_pbtxt = true;
+      continue;
+    }
+
+    if (option == OPT_PBTXT_CONFIG_LOSSY) {
+      parse_as_pbtxt_lossy = true;
       continue;
     }
 
@@ -508,26 +543,26 @@ std::optional<int> PerfettoCmd::ParseCmdlineAndMaybeDaemonize(int argc,
       continue;
     }
 
-    if (option == OPT_NOTE) {
+    if (option == OPT_ADD_ATTRIBUTE) {
       std::string arg(optarg ? optarg : "");
       if (arg.empty()) {
-        PERFETTO_ELOG("add-note: key must be non-empty");
+        PERFETTO_ELOG("add-attribute: key must be non-empty");
         return 1;
       }
 
       const size_t eq = arg.find('=');
       if (eq == std::string::npos) {
-        notes.emplace_back(std::move(arg), std::string());
+        attributes.emplace_back(std::move(arg), std::string());
         continue;
       }
 
       if (eq == 0) {
-        PERFETTO_ELOG("add-note: key must be non-empty");
+        PERFETTO_ELOG("add-attribute: key must be non-empty");
         return 1;
       }
 
       // Split on the first '=' so values can contain '=' (e.g. 'k=a=b=c').
-      notes.emplace_back(arg.substr(0, eq), arg.substr(eq + 1));
+      attributes.emplace_back(arg.substr(0, eq), arg.substr(eq + 1));
       continue;
     }
 
@@ -583,6 +618,11 @@ std::optional<int> PerfettoCmd::ParseCmdlineAndMaybeDaemonize(int argc,
 
   if (is_detach() && is_attach()) {
     PERFETTO_ELOG("--attach and --detach are mutually exclusive");
+    return 1;
+  }
+
+  if (parse_as_pbtxt && parse_as_pbtxt_lossy) {
+    PERFETTO_ELOG("--txt and --txt-lossy are mutually exclusive");
     return 1;
   }
 
@@ -653,9 +693,9 @@ std::optional<int> PerfettoCmd::ParseCmdlineAndMaybeDaemonize(int argc,
       return 1;
     }
     PERFETTO_DLOG("Parsing TraceConfig, %zu bytes", trace_config_raw.size());
-    if (parse_as_pbtxt) {
+    if (parse_as_pbtxt || parse_as_pbtxt_lossy) {
       parsed = ParseTraceConfigPbtxt(config_file_name, trace_config_raw,
-                                     trace_config_.get());
+                                     trace_config_.get(), parse_as_pbtxt_lossy);
     } else {
       parsed = trace_config_->ParseFromString(trace_config_raw);
       cfg_could_be_txt =
@@ -783,10 +823,10 @@ std::optional<int> PerfettoCmd::ParseCmdlineAndMaybeDaemonize(int argc,
                                         ? TraceConfig::STATSD_LOGGING_ENABLED
                                         : TraceConfig::STATSD_LOGGING_DISABLED);
 
-  for (const auto& note : notes) {
-    auto n = trace_config_->add_notes();
-    n->set_key(note.first);
-    n->set_value(note.second);
+  for (const auto& attribute : attributes) {
+    auto* attr = trace_config_->mutable_trace_attributes()->add_attribute();
+    attr->set_key(attribute.first);
+    attr->set_string_value(attribute.second);
   }
 
   // Set up the output file. Either --out or --upload are expected, with the
@@ -841,6 +881,16 @@ std::optional<int> PerfettoCmd::ParseCmdlineAndMaybeDaemonize(int argc,
   } else if (trace_out_path_.empty() && !upload_flag_) {
     PERFETTO_ELOG("Either --out or --upload is required");
     return 1;
+  } else if (trace_config_->persist_trace_across_reboots() && !upload_flag_) {
+    PERFETTO_ELOG(
+        "persist_trace_across_reboots is only supported with --upload");
+    return 1;
+  } else if (trace_config_->persist_trace_across_reboots() &&
+             !trace_config_->write_into_file()) {
+    PERFETTO_ELOG(
+        "TraceConfig's write_into_file must be true when using "
+        "persist_trace_across_reboots");
+    return 1;
   } else if (is_detach() && !trace_config_->write_into_file()) {
     // In detached mode we must pass the file descriptor to the service and
     // let that one write the trace. We cannot use the IPC readback code path
@@ -858,12 +908,6 @@ std::optional<int> PerfettoCmd::ParseCmdlineAndMaybeDaemonize(int argc,
         "TraceConfig's write_into_file must be true when using --detach");
     return 1;
   }
-  if (open_out_file) {
-    if (!OpenOutputFile(no_clobber))
-      return 1;
-    if (!trace_config_->write_into_file())
-      packet_writer_.emplace(trace_out_stream_.get());
-  }
 
   bool will_trace_indefinitely =
       trace_config_->duration_ms() == 0 &&
@@ -880,6 +924,15 @@ std::optional<int> PerfettoCmd::ParseCmdlineAndMaybeDaemonize(int argc,
     return 1;
   }
 
+  // Open output file after all cases that could cause an early exit
+  // to avoid leaving an unused persistent file behind.
+  if (open_out_file) {
+    if (!OpenOutputFile(no_clobber))
+      return 1;
+    if (!trace_config_->write_into_file())
+      packet_writer_.emplace(trace_out_stream_.get());
+  }
+
   if (background_) {
     if (background_wait_) {
 #if !PERFETTO_BUILDFLAG(PERFETTO_OS_WIN)
@@ -888,7 +941,8 @@ std::optional<int> PerfettoCmd::ParseCmdlineAndMaybeDaemonize(int argc,
     }
 
     PERFETTO_CHECK(snapshot_threads_.empty());  // No threads before Daemonize.
-    base::Daemonize([this]() -> int {
+    base::Daemonize([this](pid_t pid) -> int {
+      printf("%d\n", pid);
       background_wait_pipe_.wr.reset();
 
       if (background_wait_) {
@@ -1037,8 +1091,8 @@ int PerfettoCmd::ConnectToServiceAndRun() {
 
 #if PERFETTO_BUILDFLAG(PERFETTO_OS_ANDROID)
   if (!background_ && !is_detach() && !upload_flag_ &&
-      triggers_to_activate_.empty() && !isatty(STDIN_FILENO) &&
-      !isatty(STDERR_FILENO) && getenv("TERM")) {
+      triggers_to_activate_.empty() && !base::IsTty(STDIN_FILENO) &&
+      !base::IsTty(STDERR_FILENO) && getenv("TERM")) {
     fprintf(stderr,
             "Warning: No PTY. CTRL+C won't gracefully stop the trace. If you "
             "are running perfetto via adb shell, use the -tt arg (adb shell "
@@ -1051,6 +1105,14 @@ int PerfettoCmd::ConnectToServiceAndRun() {
       ConsumerIPCClient::Connect(GetConsumerSocket(), this, &task_runner_);
   SetupCtrlCSignalHandler();
   task_runner_.Run();
+
+  // Keep the persistent trace for --upload-after-reboot only if the device
+  // may be shutting down: init either sends us SIGTERM or stops traced first
+  // (we lose the connection mid-session). In all other cases the trace was
+  // already reported, or never will be, so remove it.
+  bool maybe_rebooting = ctrl_c_signal_ == SIGTERM || !connected_;
+  if (!maybe_rebooting && !persistent_file_path_.empty())
+    base::Unlink(persistent_file_path_.c_str());
 
   return tracing_succeeded_ ? 0 : 1;
 }
@@ -1198,9 +1260,15 @@ void PerfettoCmd::OnTimeout() {
 }
 
 void PerfettoCmd::CheckTraceDataTimeout() {
+  // A timeout can still run after finalization. Ignore it to avoid finalizing
+  // the trace again or posting another timeout.
+  if (tracing_succeeded_)
+    return;
+
   if (trace_data_timeout_armed_) {
     PERFETTO_ELOG("Timed out while waiting for OnTraceData, aborting");
     FinalizeTraceAndExit();
+    return;
   }
   trace_data_timeout_armed_ = true;
   task_runner_.PostDelayedTask(
@@ -1209,12 +1277,23 @@ void PerfettoCmd::CheckTraceDataTimeout() {
 }
 
 void PerfettoCmd::OnTraceData(std::vector<TracePacket> packets, bool has_more) {
+  // - If WritePackets() fails, we call FinalizeTraceAndExit(), which:
+  //   - Resets the writer.
+  //   - Calls Quit() on the task runner.
+  // - Quit() does not stop the current IPC handler. Another buffered reply can
+  //   call OnTraceData() again, after the writer is gone.
+  // - FinalizeTraceAndExit() also sets |tracing_succeeded_| to true, so we use
+  //   that to ignore these later callbacks.
+  if (tracing_succeeded_)
+    return;
+
   trace_data_timeout_armed_ = false;
 
   PERFETTO_CHECK(packet_writer_.has_value());
   if (!packet_writer_->WritePackets(packets)) {
-    PERFETTO_ELOG("Failed to write packets");
+    PERFETTO_PLOG("Failed to write packets");
     FinalizeTraceAndExit();
+    return;
   }
 
   if (!has_more)
@@ -1271,10 +1350,19 @@ void PerfettoCmd::ReadbackTraceDataAndQuit(const std::string& error) {
 }
 
 void PerfettoCmd::FinalizeTraceAndExit() {
+  // Trace data and timeout callbacks can both reach this path. Report and close
+  // the output only once.
+  if (tracing_succeeded_)
+    return;
+
   LogUploadEvent(PerfettoStatsdAtom::kFinalizeTraceAndExit);
   packet_writer_.reset();
 
-  if (save_to_incidentd_) {
+  if (ctrl_c_signal_ == SIGTERM && !persistent_file_path_.empty()) {
+    // Shutting down (e.g. reboot): system_server may already be gone. Don't
+    // report, keep the file for --upload-after-reboot.
+    trace_out_stream_.reset();
+  } else if (save_to_incidentd_) {
 #if PERFETTO_BUILDFLAG(PERFETTO_OS_ANDROID)
     SaveTraceIntoIncidentOrCrash();
 #endif
@@ -1294,6 +1382,10 @@ void PerfettoCmd::FinalizeTraceAndExit() {
     }
   }
 
+  // Set this even after write errors or readback timeouts. It marks
+  // finalization complete, not whether all packets were written. Later
+  // callbacks use it to avoid accessing the destroyed writer or finalizing
+  // again.
   tracing_succeeded_ = true;
   task_runner_.Quit();
 }
@@ -1302,7 +1394,13 @@ bool PerfettoCmd::OpenOutputFile(bool no_clobber) {
   base::ScopedFile fd;
   if (trace_out_path_.empty()) {
 #if PERFETTO_BUILDFLAG(PERFETTO_OS_ANDROID)
-    fd = CreateUnlinkedTmpFile();
+    if (trace_config_ && trace_config_->persist_trace_across_reboots() &&
+        !is_clone()) {
+      fd = WaitForUploadCompleteAndCreatePersistentTmpFile(
+          trace_config_->unique_session_name(), &persistent_file_path_);
+    } else {
+      fd = CreateUnlinkedTmpFile();
+    }
 #endif
   } else if (trace_out_path_ == "-") {
     fd.reset(dup(fileno(stdout)));
@@ -1351,9 +1449,9 @@ void PerfettoCmd::SetupCtrlCSignalHandler() {
   if (g_perfetto_cmd != this)
     return;
   ctrl_c_handler_installed_ = true;
-  base::InstallCtrlCHandler([] {
+  base::InstallCtrlCHandler([](int signal) {
     if (PerfettoCmd* main_thread = g_perfetto_cmd.load())
-      main_thread->SignalCtrlC();
+      main_thread->SignalCtrlC(signal);
   });
   auto weak_this = weak_factory_.GetWeakPtr();
   task_runner_.AddFileDescriptorWatch(ctrl_c_evt_.fd(), [weak_this] {
@@ -1486,40 +1584,100 @@ void PerfettoCmd::PrintServiceState(bool success,
       svc_state.tracing_service_version().c_str(), svc_state.num_sessions(),
       svc_state.num_sessions_started());
 
+  // Whether any producer is connected from a non-default machine (i.e. via
+  // traced_relay). We hide the MACHINE column entirely when there is none, to
+  // keep the output identical for the typical single-machine case.
+  bool has_non_default_machine = false;
+  for (const auto& producer : svc_state.producers()) {
+    if (producer.machine_id() != 0) {
+      has_non_default_machine = true;
+      break;
+    }
+  }
+
+  // Returns a human-readable label for the machine a producer is connected
+  // from. Empty for producers connected from the host machine.
+  auto machine_label = [](const auto& producer) -> std::string {
+    if (producer.machine_id() == 0)
+      return {};
+    if (!producer.machine_name().empty())
+      return producer.machine_name();
+    base::StackString<16> id("0x%x", producer.machine_id());
+    return id.ToStdString();
+  };
+
   printf(R"(
 
 PRODUCER PROCESSES CONNECTED:
 
-ID     PID      UID      FLAGS  NAME                                       SDK
-==     ===      ===      =====  ====                                       ===
 )");
+  if (has_non_default_machine) {
+    printf(
+        "ID     PID      UID      FLAGS  MACHINE              "
+        "NAME                                       SDK\n"
+        "==     ===      ===      =====  =======              "
+        "====                                       ===\n");
+  } else {
+    printf(
+        "ID     PID      UID      FLAGS  "
+        "NAME                                       SDK\n"
+        "==     ===      ===      =====  "
+        "====                                       ===\n");
+  }
   for (const auto& producer : svc_state.producers()) {
     base::StackString<8> status("%s", producer.frozen() ? "F" : "");
-    printf("%-6d %-8d %-8d %-6s %-42s %s\n", producer.id(), producer.pid(),
-           producer.uid(), status.c_str(), producer.name().c_str(),
-           producer.sdk_version().c_str());
+    if (has_non_default_machine) {
+      std::string m = machine_label(producer);
+      printf("%-6d %-8d %-8d %-6s %-20s %-42s %s\n", producer.id(),
+             producer.pid(), producer.uid(), status.c_str(),
+             m.empty() ? "(host)" : m.c_str(), producer.name().c_str(),
+             producer.sdk_version().c_str());
+    } else {
+      printf("%-6d %-8d %-8d %-6s %-42s %s\n", producer.id(), producer.pid(),
+             producer.uid(), status.c_str(), producer.name().c_str(),
+             producer.sdk_version().c_str());
+    }
   }
 
   printf(R"(
 
 DATA SOURCES REGISTERED:
 
-NAME                                     PRODUCER                     DETAILS
-===                                      ========                     ========
 )");
+  if (has_non_default_machine) {
+    printf(
+        "NAME                                     PRODUCER                     "
+        "MACHINE              DETAILS\n"
+        "===                                      ========                     "
+        "=======              ========\n");
+  } else {
+    printf(
+        "NAME                                     PRODUCER                     "
+        "DETAILS\n"
+        "===                                      ========                     "
+        "========\n");
+  }
   for (const auto& ds : svc_state.data_sources()) {
     char producer_id_and_name[128]{};
+    std::string ds_machine;
     const int ds_producer_id = ds.producer_id();
     for (const auto& producer : svc_state.producers()) {
       if (producer.id() == ds_producer_id) {
         base::SprintfTrunc(producer_id_and_name, sizeof(producer_id_and_name),
                            "%s (%d)", producer.name().c_str(), ds_producer_id);
+        ds_machine = machine_label(producer);
         break;
       }
     }
 
-    printf("%-40s %-28s ", ds.ds_descriptor().name().c_str(),
-           producer_id_and_name);
+    if (has_non_default_machine) {
+      printf("%-40s %-28s %-20s ", ds.ds_descriptor().name().c_str(),
+             producer_id_and_name,
+             ds_machine.empty() ? "(host)" : ds_machine.c_str());
+    } else {
+      printf("%-40s %-28s ", ds.ds_descriptor().name().c_str(),
+             producer_id_and_name);
+    }
     // Print the category names for clients using the track event SDK.
     std::string cats;
     if (!ds.ds_descriptor().track_event_descriptor_raw().empty()) {

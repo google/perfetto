@@ -13,29 +13,31 @@
 // limitations under the License.
 
 import {assertTrue, assertUnreachable} from '../base/assert';
-import {
+import type {
   Selection,
   Area,
   SelectionOpts,
   SelectionManager,
   TrackEventSelection,
   AreaSelectionTab,
+  TrackEventSelectionTab,
+  SelectionTab,
 } from '../public/selection';
 import {TimeSpan} from '../base/time';
 import {raf} from './raf_scheduler';
 import {exists, getOrCreate} from '../base/utils';
-import {TrackManagerImpl} from './track_manager';
-import {Engine} from '../trace_processor/engine';
-import {ScrollHelper} from './scroll_helper';
-import {NoteManagerImpl} from './note_manager';
-import {SearchResult} from '../public/search';
+import type {TrackManagerImpl} from './track_manager';
+import type {Engine} from '../trace_processor/engine';
+import type {ScrollHelper} from './scroll_helper';
+import type {NoteManagerImpl} from './note_manager';
+import type {SearchResult} from '../public/search';
 import {AsyncLimiter} from '../base/async_limiter';
 import m from 'mithril';
-import {SerializedSelection} from './state_serialization_schema';
+import type {SerializedSelection} from './state_serialization_schema';
 import {showModal} from '../widgets/modal';
-import {NUM, SqlValue, UNKNOWN} from '../trace_processor/query_result';
-import {UnionDataset, SourceDataset} from '../trace_processor/dataset';
-import {Track} from '../public/track';
+import {NUM, type SqlValue, UNKNOWN} from '../trace_processor/query_result';
+import {UnionDataset, type SourceDataset} from '../trace_processor/dataset';
+import type {Track} from '../public/track';
 
 interface SelectionDetailsPanel {
   isLoading: boolean;
@@ -58,7 +60,7 @@ export class SelectionManagerImpl implements SelectionManager {
     Selection,
     SelectionDetailsPanel
   >();
-  public readonly areaSelectionTabs: AreaSelectionTab[] = [];
+  public readonly selectionTabs: SelectionTab[] = [];
   private _currentSelectionSubTab?: string;
 
   constructor(
@@ -77,8 +79,8 @@ export class SelectionManagerImpl implements SelectionManager {
     trackUri: string,
     eventId: number,
     opts?: SelectionOpts,
-  ) {
-    this.selectTrackEventInternal(trackUri, eventId, opts);
+  ): Promise<void> {
+    await this.selectTrackEventInternal(trackUri, eventId, opts);
   }
 
   selectTrack(uri: string, opts?: SelectionOpts) {
@@ -145,7 +147,7 @@ export class SelectionManagerImpl implements SelectionManager {
             trackUris: serialized.trackUris,
           });
       }
-    } catch (ex) {
+    } catch {
       showModal({
         title: 'Failed to restore the selected event',
         content: m(
@@ -520,8 +522,28 @@ export class SelectionManagerImpl implements SelectionManager {
     return undefined;
   }
 
+  registerSelectionTab(tab: SelectionTab): void {
+    this.selectionTabs.push(tab);
+  }
+
   registerAreaSelectionTab(tab: AreaSelectionTab): void {
-    this.areaSelectionTabs.push(tab);
+    this.registerSelectionTab({
+      id: tab.id,
+      name: tab.name,
+      priority: tab.priority,
+      render: (selection) =>
+        selection.kind === 'area' ? tab.render(selection) : undefined,
+    });
+  }
+
+  registerTrackEventSelectionTab(tab: TrackEventSelectionTab): void {
+    this.registerSelectionTab({
+      id: tab.id,
+      name: tab.name,
+      priority: tab.priority,
+      render: (selection) =>
+        selection.kind === 'track_event' ? tab.render(selection) : undefined,
+    });
   }
 
   get currentSelectionSubTab(): string | undefined {

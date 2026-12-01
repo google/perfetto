@@ -37,7 +37,16 @@ MACHINE_TABLE = Table(
     sql_name='__intrinsic_machine',
     wrapping_sql_view=WrappingSqlView('machine'),
     columns=[
-        C('raw_id', CppUint32()),
+        C(
+            'raw_id',
+            CppInt64(),
+            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+        ),
+        C(
+            'name',
+            CppOptional(CppString()),
+            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+        ),
         C(
             'sysname',
             CppOptional(CppString()),
@@ -99,6 +108,13 @@ MACHINE_TABLE = Table(
                 '''
                   Raw machine identifier in the trace packet, non-zero for
                   remote machines.
+                ''',
+            'name':
+                '''
+                  Human-readable name of the machine (from
+                  SystemInfo.machine_name or a perfetto_manifest machine
+                  override), used as the machine's label in the UI. NULL when
+                  the machine did not advertise a name.
                 ''',
             'sysname':
                 '''
@@ -523,6 +539,26 @@ GPU_TABLE = Table(
                 '''Extra args associated with the GPU''',
         }))
 
+INTERRUPT_MAPPING_TABLE = Table(
+    python_module=__file__,
+    class_name='InterruptMappingTable',
+    sql_name='_linux_interrupt_mapping',
+    columns=[
+        C('irq_id', CppUint32()),
+        C('name', CppString()),
+        C('machine_id', CppTableId(MACHINE_TABLE)),
+    ],
+    tabledoc=TableDoc(
+        doc='''
+          Contains information for IRQ mappings seen during the trace.
+        ''',
+        group='Misc',
+        columns={
+            'irq_id': '''The IRQ ID.''',
+            'name': '''The name of the IRQ.''',
+            'machine_id': '''The machine that emitted the IRQ.''',
+        }))
+
 CHROME_RAW_TABLE = Table(
     python_module=__file__,
     class_name='ChromeRawTable',
@@ -717,6 +753,7 @@ TRACE_FILE_TABLE = Table(
             'is_container',
             CppUint32(),
             cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
     ],
     wrapping_sql_view=WrappingSqlView('trace_file'),
@@ -743,6 +780,139 @@ TRACE_FILE_TABLE = Table(
                 '''In which order where the files were processed.''',
             'is_container':
                 '''Whether the file is a container (e.g. zip, gzip)''',
+        }))
+
+STATS_TABLE = Table(
+    python_module=__file__,
+    class_name='StatsTable',
+    sql_name='__intrinsic_stats',
+    columns=[
+        C(
+            'name',
+            CppString(),
+            cpp_access=CppAccess.READ,
+            cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
+        ),
+        C(
+            'key',
+            CppInt64(),
+            cpp_access=CppAccess.READ,
+            cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
+        ),
+        C(
+            'idx',
+            CppOptional(CppInt64()),
+            cpp_access=CppAccess.READ,
+            cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
+        ),
+        C(
+            'severity',
+            CppString(),
+            cpp_access=CppAccess.READ,
+            cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
+        ),
+        C(
+            'source',
+            CppString(),
+            cpp_access=CppAccess.READ,
+            cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
+        ),
+        C(
+            'value',
+            CppInt64(),
+            sql_access=SqlAccess.HIGH_PERF,
+            cpp_access=CppAccess.READ_AND_HIGH_PERF_WRITE,
+            cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
+        ),
+        C(
+            'description',
+            CppString(),
+            cpp_access=CppAccess.READ,
+            cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
+        ),
+        C(
+            'machine_id',
+            CppOptional(CppTableId(MACHINE_TABLE)),
+            cpp_access=CppAccess.READ,
+            cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
+        ),
+        C(
+            'trace_id',
+            CppOptional(CppTableId(TRACE_FILE_TABLE)),
+            cpp_access=CppAccess.READ,
+            cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
+        ),
+    ],
+    tabledoc=TableDoc(
+        doc='''
+            Diagnostic stats and parser errors, one row per
+            (key, idx, machine_id, trace_id) combination. Written by
+            GlobalStatsTracker; exposed via the `stats` SQL view.
+        ''',
+        group='Misc',
+        columns={
+            'name': 'Stat name (e.g. ftrace_cpu_overrun_begin).',
+            'key': ('Numeric stat key: the stats::KeyIDs enum value, or, for '
+                    'a dynamic stat whose name is only known at runtime, a '
+                    'value from stats::kNumKeys up.'),
+            'idx': ('Per-stat index for kIndexed and kIndexedHistogram stats;'
+                    ' NULL for kSingle.'),
+            'severity': '"info" | "data_loss" | "error".',
+            'source': '"trace" (recorded on-device) or "analysis" (TP).',
+            'value': ('Stat value. For kIndexedHistogram stats this is the '
+                      'total sample count across all buckets; per-bucket '
+                      'counts are in stats_histogram_bucket.'),
+            'description': 'Human-readable description.',
+            'machine_id': 'Machine that produced this stat (NULL for kGlobal).',
+            'trace_id': 'Trace that produced this stat (NULL for kGlobal).',
+        }))
+
+TRACE_DIAGNOSTICS_TABLE = Table(
+    python_module=__file__,
+    class_name='TraceDiagnosticsTable',
+    sql_name='__intrinsic_trace_diagnostics',
+    columns=[
+        C(
+            'key',
+            CppString(),
+        ),
+        C(
+            'title',
+            CppString(),
+        ),
+        C(
+            'description',
+            CppString(),
+        ),
+        C(
+            'remediation',
+            CppString(),
+        ),
+        C(
+            'confidence',
+            CppDouble(),
+        ),
+        C(
+            'trace_id',
+            CppOptional(CppTableId(TRACE_FILE_TABLE)),
+        ),
+    ],
+    tabledoc=TableDoc(
+        doc='''
+            Diagnostics detecting poorly-written trace configs and other
+            problems that can affect trace quality, one row per detected issue.
+            Written by TraceDiagnosticsTracker. Queried directly as
+            __intrinsic_trace_diagnostics.
+        ''',
+        group='Misc',
+        columns={
+            'key': 'Stable diagnostic identifier (e.g. tiny_ftrace_buffer).',
+            'title': 'Short human-friendly title (e.g. "Ftrace buffer too '
+                     'small").',
+            'description': 'Human-readable explanation of the problem.',
+            'remediation': 'Suggested fix for the problem.',
+            'confidence': '[0.0, 1.0] Confidence about the severity.',
+            'trace_id': 'Trace this diagnostic applies to.',
         }))
 
 METADATA_TABLE = Table(
@@ -972,6 +1142,48 @@ TRACE_IMPORT_LOGS_TABLE = Table(
     ],
 )
 
+HISTOGRAM_BUCKET_TABLE = Table(
+    python_module=__file__,
+    class_name='HistogramBucketTable',
+    sql_name='__intrinsic_histogram_bucket',
+    columns=[
+        C(
+            'stat_id',
+            CppTableId(STATS_TABLE),
+            cpp_access=CppAccess.READ,
+        ),
+        C(
+            'count',
+            CppInt64(),
+            sql_access=SqlAccess.HIGH_PERF,
+            cpp_access=CppAccess.READ_AND_HIGH_PERF_WRITE,
+            cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
+        ),
+        C(
+            'lower_bound',
+            CppInt64(),
+            cpp_access=CppAccess.READ,
+        ),
+        C(
+            'upper_bound',
+            CppInt64(),
+            cpp_access=CppAccess.READ,
+        ),
+    ],
+    tabledoc=TableDoc(
+        doc='''
+            Buckets for kIndexedHistogram stats in __intrinsic_stats, one row
+            per (stat_id, lower_bound, upper_bound).
+        ''',
+        group='Misc',
+        columns={
+            'stat_id': ('Parent kIndexedHistogram stat row in '
+                        '__intrinsic_stats.'),
+            'count': 'Number of samples in [lower_bound, upper_bound).',
+            'lower_bound': 'Inclusive lower bound.',
+            'upper_bound': 'Exclusive upper bound.',
+        }))
+
 # Keep this list sorted.
 ALL_TABLES = [
     ARG_TABLE,
@@ -984,11 +1196,15 @@ ALL_TABLES = [
     FILEDESCRIPTOR_TABLE,
     FTRACE_EVENT_TABLE,
     GPU_TABLE,
-    TRACE_IMPORT_LOGS_TABLE,
+    HISTOGRAM_BUCKET_TABLE,
+    INTERRUPT_MAPPING_TABLE,
     MACHINE_TABLE,
     METADATA_TABLE,
     MODULES_TABLE,
     PROCESS_TABLE,
+    STATS_TABLE,
     THREAD_TABLE,
+    TRACE_DIAGNOSTICS_TABLE,
     TRACE_FILE_TABLE,
+    TRACE_IMPORT_LOGS_TABLE,
 ]

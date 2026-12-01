@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {BlockingCallMetricData} from './metricUtils';
+import type {BlockingCallMetricData} from './metricUtils';
 import {pinBlockingCallHandlerInstance} from './pinBlockingCall';
 
 const validMetricsTest: {
@@ -81,6 +81,36 @@ const validMetricsTest: {
       cujName: 'NOTIFICATION_SHADE_EXPAND_COLLAPSE::Collapse',
       blockingCallName: 'input',
       aggregation: 'mean_dur_per_frame_ns-max',
+    },
+  },
+  {
+    inputMetric:
+      'perfetto_android_blocking_call_per_frame-cuj-name-com.android.systemui-name-NOTIFICATION_HEADS_UP_APPEAR-blocking_calls-name-drawLayer_[StatusBarIconView]-max_dur_per_frame_ns-mean',
+    expectedOutput: {
+      process: 'com.android.systemui',
+      cujName: 'NOTIFICATION_HEADS_UP_APPEAR',
+      blockingCallName: 'drawLayer_[StatusBarIconView]',
+      aggregation: 'max_dur_per_frame_ns-mean',
+    },
+  },
+  {
+    inputMetric:
+      'perfetto_android_blocking_call_per_frame-cuj-name-com.android.systemui-name-NOTIFICATION_SHADE_EXPAND_COLLAPSE::Expand-blocking_calls-name-draw-VRI[NotificationShade]-max_dur_per_frame_ns',
+    expectedOutput: {
+      process: 'com.android.systemui',
+      cujName: 'NOTIFICATION_SHADE_EXPAND_COLLAPSE::Expand',
+      blockingCallName: 'draw-VRI[NotificationShade]',
+      aggregation: 'max_dur_per_frame_ns',
+    },
+  },
+  {
+    inputMetric:
+      'perfetto_android_blocking_call_per_frame-cuj-name-com.android.systemui-name-NOTIFICATION_SHADE_EXPAND_COLLAPSE::Expand-blocking_calls-name-draw-VRI[NotificationShade]-max_dur_per_frame_ns-mean',
+    expectedOutput: {
+      process: 'com.android.systemui',
+      cujName: 'NOTIFICATION_SHADE_EXPAND_COLLAPSE::Expand',
+      blockingCallName: 'draw-VRI[NotificationShade]',
+      aggregation: 'max_dur_per_frame_ns-mean',
     },
   },
 ];

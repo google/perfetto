@@ -13,9 +13,9 @@
 // limitations under the License.
 
 import m from 'mithril';
-import {isSqlColumnEqual, SqlColumn, sqlColumnId} from './sql_column';
+import {isSqlColumnEqual, type SqlColumn, sqlColumnId} from './sql_column';
 import {sqlValueToSqliteString} from '../../../../trace_processor/sql_utils';
-import {SqlValue} from '../../../../trace_processor/query_result';
+import type {SqlValue} from '../../../../trace_processor/query_result';
 import {GridFilterChip, GridFilterBar} from '../../datagrid/datagrid_toolbar';
 
 // A filter which can be applied to the table.
@@ -97,7 +97,7 @@ export function isFilterEqual(a: Filter, b: Filter): boolean {
   return (
     a.op === b.op &&
     a.columns.length === b.columns.length &&
-    a.columns.every((c, i) => isSqlColumnEqual(c, b.columns[i]))
+    a.columns.every((c, i) => isSqlColumnEqual(c, b.columns[i]!))
   );
 }
 
@@ -106,7 +106,7 @@ export function areFiltersEqual(
   b: ReadonlyArray<Filter>,
 ) {
   if (a.length !== b.length) return false;
-  return a.every((f, i) => isFilterEqual(f, b[i]));
+  return a.every((f, i) => isFilterEqual(f, b[i]!));
 }
 
 export function renderFilters(filters: Filters): m.Children {
@@ -149,7 +149,9 @@ export class StandardFilters {
   }
 
   static valueIsOneOf(col: SqlColumn, values: SqlValue[]): Filter {
-    if (values.length === 1) return StandardFilters.valueEquals(col, values[0]);
+    if (values.length === 1) {
+      return StandardFilters.valueEquals(col, values[0]!);
+    }
     if (values.length === 0) {
       return {
         columns: [],

@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {PerfettoPlugin} from '../../public/plugin';
-import {Trace} from '../../public/trace';
+import type {PerfettoPlugin} from '../../public/plugin';
+import type {Trace} from '../../public/trace';
 
 // This plugin is responsible for organizing all the global tracks.
 export default class implements PerfettoPlugin {
@@ -22,8 +22,8 @@ export default class implements PerfettoPlugin {
     trace.onTraceReady.addListener(() => {
       // If there is only one group, expand it
       const rootLevelChildren = trace.defaultWorkspace.children;
-      if (rootLevelChildren.length === 1 && rootLevelChildren[0].hasChildren) {
-        rootLevelChildren[0].expand();
+      if (rootLevelChildren.length === 1 && rootLevelChildren[0]!.hasChildren) {
+        rootLevelChildren[0]!.expand();
       }
     });
   }

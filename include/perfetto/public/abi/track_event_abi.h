@@ -29,6 +29,11 @@
 extern "C" {
 #endif
 
+// Registers the track_event data source. Must be called after
+// PerfettoProducerInit() and before tracing starts.
+//
+// It is ok to call this function multiple times and from multiple threads: only
+// the first call has an effect.
 PERFETTO_SDK_EXPORT void PerfettoTeInit(void);
 
 // The attributes of a single category.
@@ -74,6 +79,24 @@ PERFETTO_SDK_EXPORT void PerfettoTePublishCategories(void);
 PERFETTO_SDK_EXPORT PERFETTO_ATOMIC(bool) *
     PerfettoTeCategoryImplGetEnabled(struct PerfettoTeCategoryImpl*);
 
+// EXPERIMENTAL (not ABI-stable), for Perfetto language bindings.
+// Bitmask flags for the event input format selected per tracing session.
+// * EXTRAS (default): PerfettoTeHlExtra arrays, interned names.
+// * RAW_PROTO: caller-serialized TrackEvent protobuf fields, inline names
+//   (selected via TrackEventConfig.experimental_raw_proto_events).
+// PerfettoTeHlEmitImpl() ignores this setting and emits events to every
+// session.
+#define PERFETTO_TE_EVENT_FORMAT_EXTRAS 1u
+#define PERFETTO_TE_EVENT_FORMAT_RAW_PROTO 2u
+
+// EXPERIMENTAL (not ABI-stable).
+// Returns the PERFETTO_TE_EVENT_FORMAT_* bits active for `cat`, or 0 if
+// disabled or NULL.
+// Bindings read this before building an event so they know which format(s) to
+// build. Sessions can change before emit, so emit checks each session again.
+PERFETTO_SDK_EXPORT uint32_t
+PerfettoTeCategoryImplGetEventFormats(struct PerfettoTeCategoryImpl* cat);
+
 // Called when a data source instance is created (if `created` is true) or
 // destroyed (if `created` is false) with a registered category enabled.
 // `global_state_changed` is true if this was the first instance created with
@@ -104,14 +127,15 @@ PERFETTO_SDK_EXPORT void PerfettoTeCategoryImplDestroy(
     struct PerfettoTeCategoryImpl*);
 
 enum PerfettoTeTimestampType {
-  PERFETTO_TE_TIMESTAMP_TYPE_MONOTONIC = 3,
-  PERFETTO_TE_TIMESTAMP_TYPE_BOOT = 6,
+  PERFETTO_TE_TIMESTAMP_TYPE_MONOTONIC = PERFETTO_DS_CLOCK_MONOTONIC,
+  PERFETTO_TE_TIMESTAMP_TYPE_BOOT = PERFETTO_DS_CLOCK_BOOTTIME,
   PERFETTO_TE_TIMESTAMP_TYPE_INCREMENTAL = 64,
   PERFETTO_TE_TIMESTAMP_TYPE_ABSOLUTE = 65,
 };
 
+// Deprecated: Use PerfettoDsGetDefaultClockId() instead.
 enum {
-#ifdef __linux__
+#if !defined(__APPLE__) && !defined(_WIN32)
   PERFETTO_I_CLOCK_INCREMENTAL_UNDERNEATH = PERFETTO_TE_TIMESTAMP_TYPE_BOOT,
 #else
   PERFETTO_I_CLOCK_INCREMENTAL_UNDERNEATH =
@@ -143,6 +167,7 @@ enum PerfettoTeType {
   PERFETTO_TE_TYPE_SLICE_END = 2,
   PERFETTO_TE_TYPE_INSTANT = 3,
   PERFETTO_TE_TYPE_COUNTER = 4,
+  PERFETTO_TE_TYPE_STATE = 5,
 };
 
 #ifdef __cplusplus

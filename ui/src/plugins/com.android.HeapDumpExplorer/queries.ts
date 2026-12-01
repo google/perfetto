@@ -12,9 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {Engine} from '../../trace_processor/engine';
+import type {Engine} from '../../trace_processor/engine';
 import {
   BLOB_NULL,
+  LONG,
   LONG_NULL,
   NUM,
   NUM_NULL,
@@ -24,6 +25,7 @@ import {
 } from '../../trace_processor/query_result';
 import type {
   OverviewData,
+  OomeData,
   HeapInfo,
   InstanceRow,
   InstanceDetail,
@@ -34,10 +36,66 @@ import type {
   DuplicateBitmapGroup,
   DuplicateStringGroup,
   DuplicateArrayGroup,
-  ClassRow,
+  Field,
+  ArrayElem,
+  HeapDump,
 } from './types';
 import {fmtHex} from './format';
 import {shortClassName, SQL_PREAMBLE} from './components';
+import {Time} from '../../base/time';
+import {mergedClassNamesSql} from '../dev.perfetto.HeapProfile/merged_class_sql';
+
+/**
+ * Reinterpret a SQL int64 as an unsigned 64-bit native pointer.
+ *
+ * SQLite has no unsigned integer type, so a pointer with bit 63 set arrives as
+ * a negative bigint. Normalize every pointer as it enters the plugin so they
+ * are consistently unsigned when compared, used as Map keys or displayed.
+ */
+function toNativePtr(v: bigint): bigint {
+  return BigInt.asUintN(64, v);
+}
+
+export async function loadDumpsList(
+  engine: Engine,
+): Promise<readonly HeapDump[]> {
+  const res = await engine.query(`
+    SELECT
+      g.upid AS upid,
+      g.ts AS ts,
+      coalesce(p.cmdline, p.name) AS pname,
+      p.pid AS pid
+    FROM heap_graph g
+    JOIN process p USING (upid)
+    ORDER BY g.ts ASC
+  `);
+  const result: HeapDump[] = [];
+  for (
+    const it = res.iter({
+      upid: NUM,
+      ts: LONG,
+      pname: STR_NULL,
+      pid: NUM_NULL,
+    });
+    it.valid();
+    it.next()
+  ) {
+    result.push({
+      upid: it.upid,
+      ts: Time.fromRaw(it.ts),
+      processName: it.pname,
+      pid: it.pid,
+    });
+  }
+  return result;
+}
+
+export function dumpFilterSql(dump: HeapDump, alias: string = 'o'): string {
+  return (
+    `${alias}.upid = ${dump.upid} ` +
+    `AND ${alias}.graph_sample_ts = ${dump.ts}`
+  );
+}
 
 async function requireDominatorTree(engine: Engine): Promise<void> {
   await engine.query(SQL_PREAMBLE);
@@ -53,10 +111,6 @@ function makeDisplay(cls: string, id: number): string {
 
 function sqlEsc(s: string): string {
   return s.replace(/'/g, "''");
-}
-
-function heapFilter(heap: string | null): string {
-  return heap ? `AND o.heap_type = '${sqlEsc(heap)}'` : '';
 }
 
 const KIND_TO_REACHABILITY: Record<string, string> = {
@@ -145,10 +199,11 @@ function collectRows(res: QueryResult): InstanceRow[] {
  */
 async function batchBitmapBufferHashes(
   engine: Engine,
+  activeDump: HeapDump,
   bitmaps: Array<{objectId: number; nativePtr: bigint}>,
 ): Promise<Map<number, string>> {
   const result = new Map<number, string>();
-  const dumpData = await loadBitmapDumpData(engine);
+  const dumpData = await loadBitmapDumpData(engine, activeDump);
   if (!dumpData) return result;
 
   // Build bufferObjId → [bitmapObjectId, ...] mapping.
@@ -190,19 +245,93 @@ async function batchBitmapBufferHashes(
   return result;
 }
 
-export async function getOverview(engine: Engine): Promise<OverviewData> {
-  const countRes = await engine.query(
-    `SELECT count(*) as cnt FROM heap_graph_object WHERE reachable != 0`,
-  );
-  const instanceCount = countRes.iter({cnt: NUM}).cnt;
+// Whether the trace has HPROF field values (heap_graph_primitive).
+export async function hasFieldValues(engine: Engine): Promise<boolean> {
+  const res = await engine.query(`SELECT 1 FROM heap_graph_primitive LIMIT 1`);
+  return res.iter({}).valid();
+}
+
+// Names (deobfuscated where possible) of the classes in `dump` that may
+// include other classes merged in by app optimization (e.g. R8 class
+// merging). Empty unless the trace includes a deobfuscation mapping.
+export async function getPotentiallyMergedClasses(
+  engine: Engine,
+  dump: HeapDump,
+): Promise<ReadonlySet<string>> {
+  const res = await engine.query(mergedClassNamesSql(dump.upid, dump.ts));
+  const names = new Set<string>();
+  for (const it = res.iter({name: STR}); it.valid(); it.next()) {
+    names.add(it.name);
+  }
+  return names;
+}
+
+export async function getOverview(
+  engine: Engine,
+  activeDump: HeapDump,
+  hasPrimitives: boolean,
+): Promise<OverviewData> {
+  const dumpFilter = dumpFilterSql(activeDump, 'o');
+  const oomeInfo = await getOome(engine, activeDump);
+  const countRes = await engine.query(`
+    SELECT
+      sum(iif(o.reachable, 1, 0)) AS reachable,
+      sum(iif(NOT o.reachable, 1, 0)) AS unreachable,
+      count(DISTINCT o.type_id) AS classes
+    FROM heap_graph_object o
+    WHERE ${dumpFilter}
+  `);
+  const countIt = countRes.iter({
+    reachable: NUM,
+    unreachable: NUM,
+    classes: NUM,
+  });
+  const reachableInstanceCount = countIt.reachable;
+  const unreachableInstanceCount = countIt.unreachable;
+  const classCount = countIt.classes;
+
+  // Process stats at the dump instant. Null when the trace carries no such stats.
+  const statsRes = await engine.query(`
+    INCLUDE PERFETTO MODULE android.oom_adjuster;
+    INCLUDE PERFETTO MODULE android.memory.heap_graph.heap_graph_stats;
+    SELECT
+      CAST(oom_score_adj AS INT) AS score,
+      android_oom_adj_score_to_bucket_name(CAST(oom_score_adj AS INT)) AS bucket,
+      anon_rss_and_swap_size AS anonRssAndSwapSize,
+      dmabuf_rss_size AS dmabufRssSize,
+      process_uptime AS processUptime
+    FROM android_heap_graph_stats
+    WHERE upid = ${activeDump.upid}
+      AND graph_sample_ts = ${activeDump.ts}
+    LIMIT 1
+  `);
+  const statsIt = statsRes.iter({
+    score: NUM_NULL,
+    bucket: STR_NULL,
+    anonRssAndSwapSize: LONG_NULL,
+    dmabufRssSize: LONG_NULL,
+    processUptime: LONG_NULL,
+  });
+  let oomScore: number | null = null;
+  let oomBucket: string | null = null;
+  let anonRssAndSwapSize: bigint | null = null;
+  let dmabufRssSize: bigint | null = null;
+  let processUptime: bigint | null = null;
+  if (statsIt.valid()) {
+    oomScore = statsIt.score;
+    oomBucket = statsIt.bucket;
+    anonRssAndSwapSize = statsIt.anonRssAndSwapSize;
+    dmabufRssSize = statsIt.dmabufRssSize;
+    processUptime = statsIt.processUptime;
+  }
 
   const heapRes = await engine.query(`
     SELECT
-      ifnull(heap_type, 'default') AS heap,
-      SUM(self_size) AS java,
-      SUM(native_size) AS native_
-    FROM heap_graph_object
-    WHERE reachable != 0
+      ifnull(o.heap_type, 'default') AS heap,
+      SUM(o.self_size) AS java,
+      SUM(o.native_size) AS native_
+    FROM heap_graph_object o
+    WHERE o.reachable != 0 AND ${dumpFilter}
     GROUP BY heap
     ORDER BY heap
   `);
@@ -218,10 +347,6 @@ export async function getOverview(engine: Engine): Promise<OverviewData> {
   // Duplicate bitmaps grouped by pixel content hash. Each bitmap's compressed
   // DumpData buffer is hashed to detect true content duplicates rather than
   // just matching on dimensions. Skipped for proto heap graphs (no HPROF data).
-  const hasPrimitivesRes = await engine.query(
-    `SELECT 1 FROM heap_graph_primitive LIMIT 1`,
-  );
-  const hasPrimitives = hasPrimitivesRes.iter({}).valid();
   const dupRes = hasPrimitives
     ? await engine.query(`
     SELECT
@@ -236,6 +361,7 @@ export async function getOverview(engine: Engine): Promise<OverviewData> {
     LEFT JOIN heap_graph_object_data od ON o.object_data_id = od.id
     LEFT JOIN heap_graph_primitive f ON f.field_set_id = od.field_set_id
     WHERE o.reachable != 0
+      AND ${dumpFilter}
       AND (c.name = 'android.graphics.Bitmap'
         OR c.deobfuscated_name = 'android.graphics.Bitmap')
     GROUP BY o.id
@@ -268,7 +394,7 @@ export async function getOverview(engine: Engine): Promise<OverviewData> {
         w: it.w,
         h: it.h,
         totalBytes: it.total_bytes,
-        nativePtr: it.native_ptr,
+        nativePtr: it.native_ptr === null ? null : toNativePtr(it.native_ptr),
       });
     }
   }
@@ -278,7 +404,7 @@ export async function getOverview(engine: Engine): Promise<OverviewData> {
     .map((b) => ({objectId: b.id, nativePtr: b.nativePtr!}));
   const hashes =
     hashInputs.length > 0
-      ? await batchBitmapBufferHashes(engine, hashInputs)
+      ? await batchBitmapBufferHashes(engine, activeDump, hashInputs)
       : new Map<number, string>();
 
   const hashGroups = new Map<
@@ -331,6 +457,7 @@ export async function getOverview(engine: Engine): Promise<OverviewData> {
       JOIN heap_graph_class c ON o.type_id = c.id
       LEFT JOIN heap_graph_object_data od ON o.object_data_id = od.id
       WHERE o.reachable != 0
+        AND ${dumpFilter}
         AND od.value_string IS NOT NULL
         AND (c.name = 'java.lang.String'
           OR c.deobfuscated_name = 'java.lang.String')
@@ -369,6 +496,7 @@ export async function getOverview(engine: Engine): Promise<OverviewData> {
     JOIN heap_graph_class c ON o.type_id = c.id
     LEFT JOIN heap_graph_object_data od ON o.object_data_id = od.id
     WHERE o.reachable != 0
+      AND ${dumpFilter}
       AND od.array_data_hash IS NOT NULL
     GROUP BY o.type_id, od.array_data_hash
     HAVING cnt > 1
@@ -395,97 +523,70 @@ export async function getOverview(engine: Engine): Promise<OverviewData> {
   }
 
   return {
-    instanceCount,
+    reachableInstanceCount,
+    unreachableInstanceCount,
+    classCount,
     heaps,
     duplicateBitmaps:
       duplicateBitmaps.length > 0 ? duplicateBitmaps : undefined,
     duplicateStrings:
       duplicateStrings.length > 0 ? duplicateStrings : undefined,
     duplicateArrays: duplicateArrays.length > 0 ? duplicateArrays : undefined,
-    hasFieldValues: hasPrimitives,
+    oomScore,
+    oomBucket,
+    anonRssAndSwapSize,
+    dmabufRssSize,
+    processUptime,
+    oome: oomeInfo?.details,
   };
 }
 
-export async function getAllocations(
+export async function getOome(
   engine: Engine,
-  heap: string | null,
-): Promise<ClassRow[]> {
-  await requireDominatorTree(engine);
-  const hf = heapFilter(heap);
-  const res = await engine.query(`
+  activeDump: HeapDump,
+): Promise<OomeData | undefined> {
+  const oomeRes = await engine.query(`
+    INCLUDE PERFETTO MODULE android.memory.heap_graph.oome;
     SELECT
-      ifnull(c.deobfuscated_name, c.name) AS cls,
-      COUNT(*) AS cnt,
-      SUM(o.self_size) AS shallow,
-      SUM(o.native_size) AS native_shallow,
-      SUM(ifnull(d.dominated_size_bytes, o.self_size)) AS retained,
-      SUM(ifnull(d.dominated_native_size_bytes, o.native_size))
-        AS retained_native,
-      SUM(ifnull(d.dominated_obj_count, 1)) AS retained_count,
-      ifnull(o.heap_type, 'default') AS heap
-    FROM heap_graph_object o
-    JOIN heap_graph_class c ON o.type_id = c.id
-    LEFT JOIN heap_graph_dominator_tree d ON d.id = o.id
-    WHERE o.reachable != 0
-      ${hf}
-    GROUP BY cls, heap
-    ORDER BY retained DESC
+      g.upid AS upid,
+      g.ts AS ts,
+      o.allocation_size_bytes AS allocationSizeBytes,
+      o.free_bytes_until_oom AS freeBytesUntilOom,
+      o.error_msg AS errorMsg
+    FROM heap_graph g
+    LEFT JOIN android_heap_graph_java_oome_details o ON o.heap_graph_id = g.id
+    WHERE g.upid = ${activeDump.upid} AND g.dump_reason = 'OOME'
+    LIMIT 1
   `);
-  const rows: ClassRow[] = [];
-  for (
-    const it = res.iter({
-      cls: STR,
-      cnt: NUM,
-      shallow: NUM,
-      native_shallow: NUM,
-      retained: NUM,
-      retained_native: NUM,
-      retained_count: NUM,
-      heap: STR,
+  if (oomeRes.numRows() > 0) {
+    const row = oomeRes.firstRow({
+      upid: NUM,
+      ts: LONG,
+      allocationSizeBytes: LONG_NULL,
+      freeBytesUntilOom: LONG_NULL,
+      errorMsg: STR_NULL,
     });
-    it.valid();
-    it.next()
-  ) {
-    rows.push({
-      className: it.cls,
-      count: it.cnt,
-      shallowSize: it.shallow,
-      nativeSize: it.native_shallow,
-      retainedSize: it.retained,
-      retainedNativeSize: it.retained_native,
-      retainedCount: it.retained_count,
-      reachableSize: null,
-      reachableNativeSize: null,
-      reachableCount: null,
-      heap: it.heap,
-    });
+    return {
+      upid: row.upid,
+      ts: Time.fromRaw(row.ts),
+      details: {
+        allocationSizeBytes: row.allocationSizeBytes ?? undefined,
+        freeBytesUntilOom: row.freeBytesUntilOom ?? undefined,
+        errorMsg: row.errorMsg ?? undefined,
+      },
+    };
   }
-  return rows;
+  return undefined;
 }
-
-export async function getRooted(engine: Engine): Promise<InstanceRow[]> {
-  await requireDominatorTree(engine);
-  const res = await engine.query(`
-    SELECT ${INSTANCE_COLS}
-    FROM heap_graph_dominator_tree d
-    JOIN heap_graph_object o ON d.id = o.id
-    JOIN heap_graph_class c ON o.type_id = c.id
-    LEFT JOIN heap_graph_object_data od ON o.object_data_id = od.id
-    WHERE d.idom_id IS NULL
-    ORDER BY d.dominated_size_bytes + d.dominated_native_size_bytes DESC
-  `);
-  return collectRows(res);
-}
-
-type FieldEntry = {name: string; typeName: string; value: PrimOrRef};
 
 /** Fetch primitive and reference field values for an object. */
 async function fetchFieldValues(
   engine: Engine,
+  activeDump: HeapDump,
   refSetId: number | null,
   fieldSetId: number | null,
-): Promise<FieldEntry[]> {
-  const fields: FieldEntry[] = [];
+): Promise<Field[]> {
+  const fields: Field[] = [];
 
   if (fieldSetId !== null) {
     const fRes = await engine.query(`
@@ -521,7 +622,16 @@ async function fetchFieldValues(
   }
 
   if (refSetId !== null) {
+    // heap_graph_class is not dump-scoped; restrict and dedup by name to
+    // avoid cross-dump row multiplication when deobfuscating field_type_name.
     const rRes = await engine.query(`
+      WITH class_in_dump AS (
+        SELECT c.name, MIN(c.deobfuscated_name) AS deobfuscated_name
+        FROM heap_graph_class c
+        JOIN heap_graph_object o ON o.type_id = c.id
+        WHERE ${dumpFilterSql(activeDump, 'o')}
+        GROUP BY c.name
+      )
       SELECT
         ifnull(r.deobfuscated_field_name, r.field_name) AS fname,
         ifnull(ct.deobfuscated_name, r.field_type_name) AS ftype,
@@ -534,7 +644,7 @@ async function fetchFieldValues(
         d2.dominated_size_bytes AS ref_dominated_size,
         d2.dominated_native_size_bytes AS ref_dominated_native
       FROM heap_graph_reference r
-      LEFT JOIN heap_graph_class ct ON r.field_type_name = ct.name
+      LEFT JOIN class_in_dump ct ON r.field_type_name = ct.name
       LEFT JOIN heap_graph_object o2 ON r.owned_id = o2.id
       LEFT JOIN heap_graph_class c2 ON o2.type_id = c2.id
       LEFT JOIN heap_graph_object_data od2 ON o2.object_data_id = od2.id
@@ -589,39 +699,105 @@ async function fetchFieldValues(
 }
 
 /** Fetch dominator-tree path from GC root to the given object. */
-export async function fetchPathFromRoot(
+export async function fetchDominatorPath(
   engine: Engine,
   id: number,
-): Promise<InstanceDetail['pathFromRoot']> {
-  const pathRes = await engine.query(`
-    WITH RECURSIVE path(obj_id, depth) AS (
-      SELECT ${id}, 0
-      UNION ALL
-      SELECT d.idom_id, p.depth + 1
-      FROM path p
-      JOIN heap_graph_dominator_tree d ON d.id = p.obj_id
-      WHERE d.idom_id IS NOT NULL AND p.depth < 100
+): Promise<InstanceDetail['dominatorPath']> {
+  return (await fetchDominatorPaths(engine, [id])).get(id) ?? null;
+}
+
+/** Fetch shortest reference path from a GC root to the given object. */
+export async function fetchShortestPathFromRoot(
+  engine: Engine,
+  id: number,
+): Promise<InstanceDetail['shortestPath']> {
+  return (await fetchShortestPaths(engine, [id])).get(id) ?? null;
+}
+
+/** Batch-fetch shortest reference paths for multiple objects. */
+export async function fetchShortestPaths(
+  engine: Engine,
+  ids: readonly number[],
+): Promise<Map<number, readonly PathEntry[]>> {
+  const result = new Map<number, readonly PathEntry[]>();
+  if (ids.length === 0) return result;
+
+  await requireDominatorTree(engine);
+
+  // Walk UP the BFS tree (id→parent_id) from each target.
+  const seeds = ids
+    .map((id) => `SELECT ${id} AS root_node_id, 1 AS root_target_weight`)
+    .join(' UNION ALL ');
+  const dfsRes = await engine.query(`
+    INCLUDE PERFETTO MODULE graphs.search;
+    SELECT root_node_id, node_id
+    FROM graph_reachable_weight_bounded_dfs!(
+      (
+        SELECT id AS source_node_id, parent_id AS dest_node_id,
+          0 AS edge_weight
+        FROM heap_graph_shortest_path_tree
+        WHERE parent_id IS NOT NULL
+      ),
+      (${seeds}),
+      1
     )
+  `);
+
+  const allNodeIds = new Set<number>();
+  for (const it = dfsRes.iter({node_id: NUM}); it.valid(); it.next()) {
+    allNodeIds.add(it.node_id);
+  }
+  if (allNodeIds.size === 0) return result;
+
+  // Fetch parent_id links to reconstruct ordered chains.
+  const parentRes = await engine.query(`
+    SELECT id, parent_id
+    FROM heap_graph_shortest_path_tree
+    WHERE id IN (${Array.from(allNodeIds).join(',')})
+  `);
+  const parentMap = new Map<number, number | null>();
+  for (
+    const it = parentRes.iter({id: NUM, parent_id: NUM_NULL});
+    it.valid();
+    it.next()
+  ) {
+    parentMap.set(it.id, it.parent_id ?? null);
+  }
+
+  // Reconstruct ordered chains: walk parent_id from each target up, reverse.
+  const pathChains = new Map<number, number[]>();
+  for (const id of ids) {
+    const chain: number[] = [];
+    let cur: number | null = id;
+    while (cur !== null && parentMap.has(cur)) {
+      chain.push(cur);
+      cur = parentMap.get(cur) ?? null;
+    }
+    if (chain.length === 0) continue;
+    chain.reverse();
+    pathChains.set(id, chain);
+  }
+  if (pathChains.size === 0) return result;
+
+  // Batch-fetch node metadata.
+  const nodeRes = await engine.query(`
     SELECT
-      p.obj_id AS id, p.depth,
-      c.name AS cls, c.deobfuscated_name AS deob,
+      o.id, c.name AS cls, c.deobfuscated_name AS deob,
       o.self_size, o.native_size, o.heap_type, o.root_type,
       dt.dominated_size_bytes AS dominated_size,
       dt.dominated_native_size_bytes AS dominated_native,
       dt.dominated_obj_count,
       od.value_string, c.kind AS class_kind
-    FROM path p
-    JOIN heap_graph_object o ON o.id = p.obj_id
+    FROM heap_graph_object o
     JOIN heap_graph_class c ON o.type_id = c.id
     LEFT JOIN heap_graph_object_data od ON o.object_data_id = od.id
     LEFT JOIN heap_graph_dominator_tree dt ON dt.id = o.id
-    ORDER BY p.depth DESC
+    WHERE o.id IN (${Array.from(allNodeIds).join(',')})
   `);
-  const entries: {row: InstanceRow; objId: number}[] = [];
+  const nodeMap = new Map<number, InstanceRow>();
   for (
-    const pit = pathRes.iter({
+    const it = nodeRes.iter({
       id: NUM,
-      depth: NUM,
       cls: STR,
       deob: STR_NULL,
       self_size: NUM,
@@ -634,45 +810,60 @@ export async function fetchPathFromRoot(
       value_string: STR_NULL,
       class_kind: STR,
     });
-    pit.valid();
-    pit.next()
+    it.valid();
+    it.next()
   ) {
-    entries.push({row: rowFromIter(pit), objId: pit.id});
+    nodeMap.set(it.id, rowFromIter(it));
   }
 
-  const result: NonNullable<InstanceDetail['pathFromRoot']> = [];
-  for (let i = 0; i < entries.length; i++) {
-    let field = '';
-    if (i < entries.length - 1) {
-      const parentId = entries[i].objId;
-      const childId = entries[i + 1].objId;
-      const fRes = await engine.query(`
-        SELECT ifnull(r.deobfuscated_field_name, r.field_name) AS fname
-        FROM heap_graph_reference r
-        JOIN heap_graph_object o ON r.reference_set_id = o.reference_set_id
-        WHERE o.id = ${parentId} AND r.owned_id = ${childId}
-        LIMIT 1
-      `);
-      const fit = fRes.iter({fname: STR});
-      if (fit.valid()) {
-        field = '.' + fit.fname;
-      }
+  // Batch-resolve field names for all parent→child edges.
+  const edgePairs: string[] = [];
+  for (const chain of pathChains.values()) {
+    for (let i = 0; i < chain.length - 1; i++) {
+      edgePairs.push(`SELECT ${chain[i]} AS pid, ${chain[i + 1]} AS cid`);
     }
-    result.push({
-      row: entries[i].row,
-      field,
-      isDominator: true,
-    });
   }
-  return result.length > 0 ? result : null;
+  const fieldMap = new Map<string, string>();
+  if (edgePairs.length > 0) {
+    const fRes = await engine.query(`
+      SELECT e.pid, e.cid,
+        ifnull(r.deobfuscated_field_name, r.field_name) AS fname
+      FROM (${edgePairs.join(' UNION ALL ')}) e
+      JOIN heap_graph_object o ON o.id = e.pid
+      JOIN heap_graph_reference r
+        ON r.reference_set_id = o.reference_set_id AND r.owned_id = e.cid
+    `);
+    for (
+      const it = fRes.iter({pid: NUM, cid: NUM, fname: STR});
+      it.valid();
+      it.next()
+    ) {
+      fieldMap.set(`${it.pid}:${it.cid}`, '.' + it.fname);
+    }
+  }
+
+  for (const [targetId, chain] of pathChains) {
+    const path: PathEntry[] = [];
+    for (let i = 0; i < chain.length; i++) {
+      const row = nodeMap.get(chain[i]!);
+      if (!row) continue;
+      const field =
+        i < chain.length - 1
+          ? (fieldMap.get(`${chain[i]}:${chain[i + 1]}`) ?? '')
+          : '';
+      path.push({row, field, isDominator: false});
+    }
+    if (path.length > 0) result.set(targetId, path);
+  }
+  return result;
 }
 
 /** Batch-fetch dominator-tree paths for multiple objects. */
-export async function fetchPathsFromRoot(
+export async function fetchDominatorPaths(
   engine: Engine,
-  ids: number[],
-): Promise<Map<number, PathEntry[]>> {
-  const result = new Map<number, PathEntry[]>();
+  ids: readonly number[],
+): Promise<Map<number, readonly PathEntry[]>> {
+  const result = new Map<number, readonly PathEntry[]>();
   if (ids.length === 0) return result;
 
   await requireDominatorTree(engine);
@@ -795,11 +986,11 @@ export async function fetchPathsFromRoot(
   for (const [targetId, chain] of pathChains) {
     const path: PathEntry[] = [];
     for (let i = 0; i < chain.length; i++) {
-      const row = nodeMap.get(chain[i]);
+      const row = nodeMap.get(chain[i]!);
       if (!row) continue;
       const field =
         i < chain.length - 1
-          ? fieldMap.get(`${chain[i]}:${chain[i + 1]}`) ?? ''
+          ? (fieldMap.get(`${chain[i]}:${chain[i + 1]}`) ?? '')
           : '';
       path.push({row, field, isDominator: true});
     }
@@ -810,16 +1001,17 @@ export async function fetchPathsFromRoot(
 
 export async function getInstance(
   engine: Engine,
+  activeDump: HeapDump,
   id: number,
-): Promise<InstanceDetail | null> {
+): Promise<InstanceDetail | undefined> {
   await requireDominatorTree(engine);
   const objRes = await engine.query(`
     SELECT
       o.id,
+      o.type_id,
       c.name AS cls,
       c.deobfuscated_name AS deob,
       c.kind AS class_kind,
-      sc.name AS super_cls,
       o.self_size,
       o.native_size,
       o.heap_type,
@@ -834,7 +1026,6 @@ export async function getInstance(
       d.dominated_obj_count
     FROM heap_graph_object o
     JOIN heap_graph_class c ON o.type_id = c.id
-    LEFT JOIN heap_graph_class sc ON c.superclass_id = sc.id
     LEFT JOIN heap_graph_dominator_tree d ON d.id = o.id
     LEFT JOIN heap_graph_object_data od ON o.object_data_id = od.id
     WHERE o.id = ${id}
@@ -842,10 +1033,10 @@ export async function getInstance(
 
   const oit = objRes.iter({
     id: NUM,
+    type_id: NUM,
     cls: STR,
     deob: STR_NULL,
     class_kind: STR,
-    super_cls: STR_NULL,
     self_size: NUM,
     native_size: NUM,
     heap_type: STR_NULL,
@@ -859,11 +1050,11 @@ export async function getInstance(
     dominated_native: NUM_NULL,
     dominated_obj_count: NUM_NULL,
   });
-  if (!oit.valid()) return null;
+  if (!oit.valid()) return undefined;
 
   const fullClassName = className(oit.cls, oit.deob);
   const classKind = oit.class_kind;
-  const superClassName = oit.super_cls;
+  const typeId = oit.type_id;
   const refSetId = oit.reference_set_id;
   const fieldSetId = oit.field_set_id;
   const arrayDataId = oit.array_data_id;
@@ -875,10 +1066,10 @@ export async function getInstance(
 
   const reachabilityName = KIND_TO_REACHABILITY[classKind] ?? 'strong';
 
-  const row = rowFromIter({...oit, class_kind: classKind});
-  row.reachabilityName = reachabilityName;
+  const baseRow = rowFromIter({...oit, class_kind: classKind});
 
   // Detect referent for Reference subclasses.
+  let referent: InstanceRow | null = null;
   if (reachabilityName !== 'strong' && refSetId !== null) {
     const refResult = await engine.query(`
       SELECT
@@ -902,14 +1093,14 @@ export async function getInstance(
     });
     if (rit.valid() && rit.owned_id !== null && rit.owned_id !== 0) {
       const refCls = className(rit.ref_cls, rit.ref_deob);
-      row.referent = {
+      referent = {
         id: rit.owned_id,
         display: makeDisplay(refCls, rit.owned_id),
         className: refCls,
         isRoot: false,
         rootTypeNames: null,
         reachabilityName: 'strong',
-        heap: row.heap,
+        heap: baseRow.heap,
         shallowJava: 0,
         shallowNative: 0,
         retainedTotal: 0,
@@ -924,6 +1115,8 @@ export async function getInstance(
     }
   }
 
+  const row: InstanceRow = {...baseRow, reachabilityName, referent};
+
   // Look up the java.lang.Class<X> object for this class.
   let classObjRow: InstanceRow | null = null;
   {
@@ -934,22 +1127,22 @@ export async function getInstance(
       JOIN heap_graph_class c ON o.type_id = c.id
       LEFT JOIN heap_graph_dominator_tree d ON d.id = o.id
       LEFT JOIN heap_graph_object_data od ON o.object_data_id = od.id
-      WHERE (c.name = '${classObjName}'
-        OR c.deobfuscated_name = '${classObjName}')
-
+      WHERE ${dumpFilterSql(activeDump, 'o')}
+        AND (c.name = '${classObjName}'
+          OR c.deobfuscated_name = '${classObjName}')
     `);
     const rows = collectRows(cRes);
-    if (rows.length > 0) classObjRow = rows[0];
+    if (rows.length > 0) classObjRow = rows[0]!;
   }
 
   const instanceFields =
     !isArrayInstance && !isClassObj
-      ? await fetchFieldValues(engine, refSetId, fieldSetId)
+      ? await fetchFieldValues(engine, activeDump, refSetId, fieldSetId)
       : [];
 
   let arrayLength = 0;
   let elemTypeName: string | null = null;
-  const arrayElems: InstanceDetail['arrayElems'] = [];
+  const arrayElems: ArrayElem[] = [];
   if (isArrayInstance) {
     elemTypeName = fullClassName.slice(0, -2); // "int[]" → "int"
     if (arrayDataId !== null && arrayElementType !== null) {
@@ -965,7 +1158,7 @@ export async function getInstance(
             idx: i,
             value: {
               kind: 'prim',
-              v: formatPrimValue(arrayElementType, values[i]),
+              v: formatPrimValue(arrayElementType, values[i]!),
             },
           });
         }
@@ -1067,48 +1260,25 @@ export async function getInstance(
   `);
   const dominated = collectRows(domRes);
 
-  const pathFromRoot = await fetchPathFromRoot(engine, id);
+  const dominatorPath = await fetchDominatorPath(engine, id);
+  const shortestPath = await fetchShortestPathFromRoot(engine, id);
 
   const staticFields = isClassObj
-    ? await fetchFieldValues(engine, refSetId, fieldSetId)
+    ? await fetchFieldValues(engine, activeDump, refSetId, fieldSetId)
     : [];
 
   let bitmap: InstanceDetail['bitmap'] = null;
   if (fullClassName === 'android.graphics.Bitmap') {
-    bitmap = await extractBitmapPixels(engine, fieldSetId);
+    bitmap = await extractBitmapPixels(engine, activeDump, fieldSetId);
   }
   if (bitmap === null) {
     const deobName = className(oit.cls, oit.deob);
     if (deobName === 'android.graphics.Bitmap') {
-      bitmap = await extractBitmapPixels(engine, fieldSetId);
+      bitmap = await extractBitmapPixels(engine, activeDump, fieldSetId);
     }
   }
 
-  // Resolve superclass object id (the java.lang.Class<Super> heap object).
-  let superClassObjId: number | null = null;
-  if (superClassName !== null) {
-    const superObjName = `java.lang.Class<${superClassName}>`.replace(
-      /'/g,
-      "''",
-    );
-    const superRes = await engine.query(`
-      SELECT o.id
-      FROM heap_graph_object o
-      JOIN heap_graph_class c ON o.type_id = c.id
-      WHERE (c.name = '${superObjName}'
-        OR c.deobfuscated_name = '${superObjName}')
-
-    `);
-    const sit = superRes.iter({id: NUM});
-    if (sit.valid()) superClassObjId = sit.id;
-  }
-
-  // Extract forClassName for class objects: "java.lang.Class<Foo>" → "Foo"
-  let forClassName: string | null = null;
-  if (isClassObj) {
-    const match = fullClassName.match(/^java\.lang\.Class<(.+)>$/);
-    forClassName = match ? match[1] : fullClassName;
-  }
+  const classHierarchy = await getClassHierarchy(engine, typeId);
 
   return {
     row,
@@ -1116,9 +1286,8 @@ export async function getInstance(
     isArrayInstance,
     isClassInstance: !isClassObj && !isArrayInstance,
     classObjRow,
-    forClassName,
-    superClassObjId,
     instanceSize: row.shallowJava,
+    classHierarchy,
     staticFields,
     instanceFields,
     elemTypeName,
@@ -1127,14 +1296,115 @@ export async function getInstance(
     bitmap,
     reverseRefs,
     dominated,
-    pathFromRoot,
+    dominatorPath,
+    shortestPath,
   };
+}
+
+/**
+ * Superclass chain of `startClassId`, ordered starting-class first. The DFS
+ * over `id → superclass_id` is a linear chain under single inheritance, so
+ * we walk it by following each row's `parent_node_id` (the DFS predecessor,
+ * i.e. the subclass that discovered this ancestor).
+ */
+export async function getClassHierarchy(
+  engine: Engine,
+  startClassId: number,
+): Promise<readonly string[]> {
+  const res = await engine.query(`
+    GRAPH DFS TREE
+      NODES (
+        SELECT id, coalesce(deobfuscated_name, name) AS name
+        FROM heap_graph_class
+      )
+      EDGES (
+        SELECT id AS src, superclass_id AS dst
+        FROM heap_graph_class
+        WHERE superclass_id IS NOT NULL
+      )
+      FROM (SELECT ${startClassId} AS id)
+    |> SELECT id AS class_id, parent_id AS child_class_id, name
+  `);
+
+  type Row = {classId: number; childClassId: number | null; className: string};
+  const rows: Row[] = [];
+  for (
+    const it = res.iter({
+      class_id: NUM,
+      child_class_id: NUM_NULL,
+      name: STR,
+    });
+    it.valid();
+    it.next()
+  ) {
+    rows.push({
+      classId: it.class_id,
+      childClassId: it.child_class_id,
+      className: it.name,
+    });
+  }
+
+  const byChildId = new Map<number, Row>();
+  let start: Row | undefined;
+  for (const r of rows) {
+    if (r.classId === startClassId) start = r;
+    else if (r.childClassId !== null) byChildId.set(r.childClassId, r);
+  }
+
+  const chain: string[] = [];
+  for (let cur = start; cur !== undefined; cur = byChildId.get(cur.classId)) {
+    chain.push(cur.className);
+  }
+  return chain;
+}
+
+/**
+ * `rootName`'s transitive subclasses that have objects in `activeDump`. The graph
+ * is walked over all of heap_graph_class so it passes through abstract classes
+ * (which have no objects); the object join then scopes the result to the dump.
+ */
+export async function getSubclassNames(
+  engine: Engine,
+  activeDump: HeapDump,
+  rootName: string,
+): Promise<readonly string[]> {
+  const res = await engine.query(`
+    GRAPH DFS TREE
+      NODES (
+        SELECT
+          c.id,
+          coalesce(c.deobfuscated_name, c.name) AS name,
+          c.id IN (
+            SELECT o.type_id FROM heap_graph_object o
+            WHERE ${dumpFilterSql(activeDump, 'o')}
+          ) AS in_dump
+        FROM heap_graph_class c
+      )
+      EDGES (
+        SELECT superclass_id AS src, id AS dst
+        FROM heap_graph_class
+        WHERE superclass_id IS NOT NULL
+      )
+      FROM (
+        SELECT id FROM heap_graph_class
+        WHERE coalesce(deobfuscated_name, name) = '${sqlEsc(rootName)}'
+        LIMIT 1
+      )
+    |> WHERE in_dump = 1
+    |> SELECT name
+    |> DISTINCT
+  `);
+  const names: string[] = [];
+  for (const it = res.iter({name: STR}); it.valid(); it.next()) {
+    names.push(it.name);
+  }
+  return names;
 }
 
 export async function getRawArrayBlob(
   engine: Engine,
   objectId: number,
-): Promise<Uint8Array | null> {
+): Promise<Uint8Array<ArrayBuffer> | null> {
   const res = await engine.query(`
     SELECT __intrinsic_heap_graph_array(od.array_data_id) AS data
     FROM heap_graph_object o
@@ -1144,41 +1414,6 @@ export async function getRawArrayBlob(
   const it = res.iter({data: BLOB_NULL});
   if (it.valid() && it.data !== null) return it.data;
   return null;
-}
-
-export async function getRawBitmapBlob(
-  engine: Engine,
-  objectId: number,
-): Promise<{data: Uint8Array; format: string} | null> {
-  // Read mNativePtr from the Bitmap instance fields.
-  const fieldRes = await engine.query(`
-    SELECT f.long_value
-    FROM heap_graph_object o
-    JOIN heap_graph_object_data od ON o.object_data_id = od.id
-    JOIN heap_graph_primitive f ON f.field_set_id = od.field_set_id
-    WHERE o.id = ${objectId}
-      AND f.field_name GLOB '*mNativePtr'
-  `);
-  const fit = fieldRes.iter({long_value: LONG_NULL});
-  if (!fit.valid() || fit.long_value === null) return null;
-  const nativePtr = fit.long_value;
-
-  const dumpData = await loadBitmapDumpData(engine);
-  if (!dumpData) return null;
-  const bufferObjId = dumpData.bufferMap.get(nativePtr);
-  if (bufferObjId === undefined) return null;
-
-  const bufRes = await engine.query(`
-    SELECT __intrinsic_heap_graph_array(od.array_data_id) AS data
-    FROM heap_graph_object o
-    JOIN heap_graph_object_data od ON o.object_data_id = od.id
-    WHERE o.id = ${bufferObjId}
-  `);
-  const bit = bufRes.iter({data: BLOB_NULL});
-  if (!bit.valid() || bit.data === null) return null;
-
-  const format = DUMP_DATA_FORMAT_NAMES[dumpData.format] ?? 'png';
-  return {data: bit.data, format};
 }
 
 /** Format a single JSON-decoded primitive value for display. */
@@ -1205,31 +1440,36 @@ interface BitmapDumpData {
   bufferMap: Map<bigint, number>;
 }
 
-let cachedDumpData: BitmapDumpData | null | undefined;
+const bitmapDumpDataByDump = new WeakMap<
+  HeapDump,
+  Promise<BitmapDumpData | null>
+>();
 
-export function resetBitmapDumpDataCache(): void {
-  cachedDumpData = undefined;
+function loadBitmapDumpData(
+  engine: Engine,
+  activeDump: HeapDump,
+): Promise<BitmapDumpData | null> {
+  const cached = bitmapDumpDataByDump.get(activeDump);
+  if (cached !== undefined) return cached;
+  const promise = computeBitmapDumpData(engine, activeDump);
+  bitmapDumpDataByDump.set(activeDump, promise);
+  return promise;
 }
 
-async function loadBitmapDumpData(
+async function computeBitmapDumpData(
   engine: Engine,
+  activeDump: HeapDump,
 ): Promise<BitmapDumpData | null> {
-  if (cachedDumpData !== undefined) return cachedDumpData;
-
-  // Step 1: Find the Bitmap class object.
   const classObjRes = await engine.query(`
     SELECT o.reference_set_id
     FROM heap_graph_object o
     JOIN heap_graph_class c ON o.type_id = c.id
-    WHERE (c.name LIKE '%Class<android.graphics.Bitmap>'
-      OR c.deobfuscated_name LIKE '%Class<android.graphics.Bitmap>')
-
+    WHERE ${dumpFilterSql(activeDump, 'o')}
+      AND (c.name LIKE '%Class<android.graphics.Bitmap>'
+        OR c.deobfuscated_name LIKE '%Class<android.graphics.Bitmap>')
   `);
   const classIt = classObjRes.iter({reference_set_id: NUM_NULL});
-  if (!classIt.valid() || classIt.reference_set_id === null) {
-    cachedDumpData = null;
-    return null;
-  }
+  if (!classIt.valid() || classIt.reference_set_id === null) return null;
 
   // Step 2: Follow dumpData reference from the class object.
   const ddRes = await engine.query(`
@@ -1240,10 +1480,7 @@ async function loadBitmapDumpData(
 
   `);
   const ddIt = ddRes.iter({dump_data_id: NUM_NULL});
-  if (!ddIt.valid() || ddIt.dump_data_id === null) {
-    cachedDumpData = null;
-    return null;
-  }
+  if (!ddIt.valid() || ddIt.dump_data_id === null) return null;
   const dumpDataId = ddIt.dump_data_id;
 
   // Step 3: Read format from DumpData's fields.
@@ -1258,7 +1495,7 @@ async function loadBitmapDumpData(
 
   `);
   const fmtIt = fmtRes.iter({int_value: NUM_NULL});
-  const format = fmtIt.valid() ? fmtIt.int_value ?? 1 : 1;
+  const format = fmtIt.valid() ? (fmtIt.int_value ?? 1) : 1;
 
   // Step 4: Get DumpData's references — natives (long[]) and buffers (Object[]).
   const refsRes = await engine.query(`
@@ -1277,10 +1514,7 @@ async function loadBitmapDumpData(
     if (it.field_name.endsWith('natives')) nativesObjId = it.owned_id;
     if (it.field_name.endsWith('buffers')) buffersObjId = it.owned_id;
   }
-  if (nativesObjId === null || buffersObjId === null) {
-    cachedDumpData = null;
-    return null;
-  }
+  if (nativesObjId === null || buffersObjId === null) return null;
 
   // Step 5: Decode natives long[] via JSON.
   const nativesRes = await engine.query(`
@@ -1290,12 +1524,11 @@ async function loadBitmapDumpData(
     WHERE o.id = ${nativesObjId}
   `);
   const nativesIt = nativesRes.iter({data: STR_NULL});
-  if (!nativesIt.valid() || nativesIt.data === null) {
-    cachedDumpData = null;
-    return null;
-  }
+  if (!nativesIt.valid() || nativesIt.data === null) return null;
   // Native pointers need BigInt for 64-bit precision in Map lookups.
-  const nativesPtrs = (JSON.parse(nativesIt.data) as string[]).map(BigInt);
+  const nativesPtrs = (JSON.parse(nativesIt.data) as string[]).map((s) =>
+    toNativePtr(BigInt(s)),
+  );
 
   // Step 6: Get buffers Object[] references — array index → byte[] object ID.
   const bufsRes = await engine.query(`
@@ -1320,12 +1553,11 @@ async function loadBitmapDumpData(
   const count = Math.min(nativesPtrs.length, bufferObjIds.length);
   for (let i = 0; i < count; i++) {
     if (bufferObjIds[i] !== undefined && bufferObjIds[i] !== 0) {
-      bufferMap.set(nativesPtrs[i], bufferObjIds[i]);
+      bufferMap.set(nativesPtrs[i]!, bufferObjIds[i]!);
     }
   }
 
-  cachedDumpData = {format, bufferMap};
-  return cachedDumpData;
+  return {format, bufferMap};
 }
 
 const DUMP_DATA_FORMAT_NAMES: Record<number, string> = {
@@ -1338,6 +1570,7 @@ const DUMP_DATA_FORMAT_NAMES: Record<number, string> = {
 
 async function extractBitmapPixels(
   engine: Engine,
+  activeDump: HeapDump,
   fieldSetId: number | null,
 ): Promise<InstanceDetail['bitmap']> {
   if (fieldSetId === null) return null;
@@ -1364,12 +1597,12 @@ async function extractBitmapPixels(
     if (it.field_name.endsWith('mWidth')) width = it.int_value ?? 0;
     if (it.field_name.endsWith('mHeight')) height = it.int_value ?? 0;
     if (it.field_name.endsWith('mNativePtr')) {
-      nativePtr = it.long_value ?? 0n;
+      nativePtr = toNativePtr(it.long_value ?? 0n);
     }
   }
   if (width <= 0 || height <= 0 || nativePtr === 0n) return null;
 
-  const dumpData = await loadBitmapDumpData(engine);
+  const dumpData = await loadBitmapDumpData(engine, activeDump);
   if (dumpData === null) return null;
 
   const bufferObjId = dumpData.bufferMap.get(nativePtr);
@@ -1390,6 +1623,7 @@ async function extractBitmapPixels(
 
 export async function getBitmapPixels(
   engine: Engine,
+  activeDump: HeapDump,
   objectId: number,
 ): Promise<InstanceDetail['bitmap']> {
   const res = await engine.query(`
@@ -1399,13 +1633,14 @@ export async function getBitmapPixels(
     WHERE o.id = ${objectId}
 `);
   const row = res.maybeFirstRow({field_set_id: NUM_NULL});
-  return extractBitmapPixels(engine, row?.field_set_id ?? null);
+  return extractBitmapPixels(engine, activeDump, row?.field_set_id ?? null);
 }
 
 export async function search(
   engine: Engine,
+  activeDump: HeapDump,
   query: string,
-): Promise<InstanceRow[]> {
+): Promise<readonly InstanceRow[]> {
   await requireDominatorTree(engine);
   if (query.startsWith('0x') || query.startsWith('0X')) {
     const numId = parseInt(query, 16);
@@ -1430,6 +1665,7 @@ export async function search(
     LEFT JOIN heap_graph_dominator_tree d ON d.id = o.id
     LEFT JOIN heap_graph_object_data od ON o.object_data_id = od.id
     WHERE o.reachable != 0
+      AND ${dumpFilterSql(activeDump, 'o')}
       AND (c.name LIKE '%${escaped}%' ESCAPE '\\'
         OR c.deobfuscated_name LIKE '%${escaped}%' ESCAPE '\\')
     ORDER BY (ifnull(d.dominated_size_bytes, 0)
@@ -1438,58 +1674,10 @@ export async function search(
   return collectRows(res);
 }
 
-export async function getObjects(
+export async function getStringList(
   engine: Engine,
-  cls: string,
-  heap: string | null,
-): Promise<InstanceRow[]> {
-  await requireDominatorTree(engine);
-  const escaped = sqlEsc(cls);
-  const hf = heapFilter(heap);
-  const res = await engine.query(`
-    SELECT ${INSTANCE_COLS}
-    FROM heap_graph_object o
-    JOIN heap_graph_class c ON o.type_id = c.id
-    LEFT JOIN heap_graph_dominator_tree d ON d.id = o.id
-    LEFT JOIN heap_graph_object_data od ON o.object_data_id = od.id
-    WHERE o.reachable != 0
-      AND (c.name = '${escaped}' OR c.deobfuscated_name = '${escaped}')
-      ${hf}
-    ORDER BY o.self_size + o.native_size DESC
-  `);
-  return collectRows(res);
-}
-
-export async function getObjectsByFlamegraphSelection(
-  engine: Engine,
-  pathHashes: string,
-  isDominator: boolean,
-): Promise<InstanceRow[]> {
-  await requireDominatorTree(engine);
-  // Query objects matching the given path hashes from the flamegraph.
-  // Path hashes are comma-separated integers identifying class tree nodes.
-  const hashTable = isDominator
-    ? '_heap_graph_dominator_path_hashes'
-    : '_heap_graph_path_hashes';
-  const values = pathHashes
-    .split(',')
-    .map((v) => `(${v.trim()})`)
-    .join(', ');
-  const res = await engine.query(`
-    WITH _hde_sel(path_hash) AS (VALUES ${values})
-    SELECT ${INSTANCE_COLS}
-    FROM _hde_sel f
-    JOIN ${hashTable} h ON h.path_hash = f.path_hash
-    JOIN heap_graph_object o ON o.id = h.id
-    JOIN heap_graph_class c ON o.type_id = c.id
-    LEFT JOIN heap_graph_dominator_tree d ON d.id = o.id
-    LEFT JOIN heap_graph_object_data od ON o.object_data_id = od.id
-    ORDER BY o.self_size + o.native_size DESC
-  `);
-  return collectRows(res);
-}
-
-export async function getStringList(engine: Engine): Promise<StringListRow[]> {
+  activeDump: HeapDump,
+): Promise<readonly StringListRow[]> {
   await requireDominatorTree(engine);
   const res = await engine.query(`
     SELECT
@@ -1507,6 +1695,7 @@ export async function getStringList(engine: Engine): Promise<StringListRow[]> {
     LEFT JOIN heap_graph_object_data od ON o.object_data_id = od.id
     LEFT JOIN heap_graph_dominator_tree d ON d.id = o.id
     WHERE o.reachable != 0
+      AND ${dumpFilterSql(activeDump, 'o')}
       AND od.value_string IS NOT NULL
       AND (c.name = 'java.lang.String'
         OR c.deobfuscated_name = 'java.lang.String')
@@ -1549,9 +1738,16 @@ export async function getStringList(engine: Engine): Promise<StringListRow[]> {
   return rows;
 }
 
-export async function getBitmapList(engine: Engine): Promise<BitmapListRow[]> {
+export async function getBitmapList(
+  engine: Engine,
+  activeDump: HeapDump,
+): Promise<readonly BitmapListRow[]> {
   await requireDominatorTree(engine);
-  const dumpData = await loadBitmapDumpData(engine);
+  const dumpData = await loadBitmapDumpData(engine, activeDump);
+
+  await engine.query(
+    `INCLUDE PERFETTO MODULE android.memory.heap_graph.bitmap;`,
+  );
   const res = await engine.query(`
     SELECT
       o.id,
@@ -1566,16 +1762,24 @@ export async function getBitmapList(engine: Engine): Promise<BitmapListRow[]> {
       d.dominated_obj_count,
       od.value_string,
       c.kind AS class_kind,
-      MAX(CASE WHEN f.field_name GLOB '*mWidth' THEN f.int_value END) AS width,
-      MAX(CASE WHEN f.field_name GLOB '*mHeight' THEN f.int_value END) AS height,
-      MAX(CASE WHEN f.field_name GLOB '*mDensity' THEN f.int_value END) AS density,
-      MAX(CASE WHEN f.field_name GLOB '*mNativePtr' THEN f.long_value END) AS native_ptr
+      cast_int!(b.width) AS width,
+      cast_int!(b.height) AS height,
+      cast_int!(b.density) AS density,
+      MAX(CASE WHEN f.field_name GLOB '*mNativePtr' THEN f.long_value END) AS native_ptr,
+      b.bitmap_id,
+      b.bitmap_storage_type,
+      b.source_id,
+      cast_int!(b.source_pid) AS source_pid,
+      b.source_storage_type,
+      b.source_process_name
     FROM heap_graph_object o
     JOIN heap_graph_class c ON o.type_id = c.id
     LEFT JOIN heap_graph_object_data od ON o.object_data_id = od.id
     LEFT JOIN heap_graph_dominator_tree d ON d.id = o.id
     LEFT JOIN heap_graph_primitive f ON f.field_set_id = od.field_set_id
+    LEFT JOIN heap_graph_bitmaps b ON b.object_id = o.id
     WHERE o.reachable != 0
+      AND ${dumpFilterSql(activeDump, 'o')}
       AND (c.name = 'android.graphics.Bitmap'
         OR c.deobfuscated_name = 'android.graphics.Bitmap')
     GROUP BY o.id
@@ -1591,6 +1795,12 @@ export async function getBitmapList(engine: Engine): Promise<BitmapListRow[]> {
     hasPixelData: boolean;
     density: number;
     nativePtr: bigint | null;
+    bitmapId: bigint | null;
+    storageType: string | null;
+    sourceId: bigint | null;
+    sourcePid: number | null;
+    sourceStorageType: string | null;
+    sourceProcessName: string | null;
   }> = [];
   const hashInputs: Array<{objectId: number; nativePtr: bigint}> = [];
   for (
@@ -1611,17 +1821,25 @@ export async function getBitmapList(engine: Engine): Promise<BitmapListRow[]> {
       height: NUM_NULL,
       density: NUM_NULL,
       native_ptr: LONG_NULL,
+      bitmap_id: LONG_NULL,
+      bitmap_storage_type: STR_NULL,
+      source_id: LONG_NULL,
+      source_pid: NUM_NULL,
+      source_storage_type: STR_NULL,
+      source_process_name: STR_NULL,
     });
     it.valid();
     it.next()
   ) {
     const w = it.width ?? 0;
     const h = it.height ?? 0;
+    const nativePtr =
+      it.native_ptr === null ? null : toNativePtr(it.native_ptr);
     let hasPixelData = false;
-    if (dumpData !== null && it.native_ptr !== null && w > 0 && h > 0) {
-      hasPixelData = dumpData.bufferMap.has(it.native_ptr);
+    if (dumpData !== null && nativePtr !== null && w > 0 && h > 0) {
+      hasPixelData = dumpData.bufferMap.has(nativePtr);
       if (hasPixelData) {
-        hashInputs.push({objectId: it.id, nativePtr: it.native_ptr});
+        hashInputs.push({objectId: it.id, nativePtr});
       }
     }
     rawRows.push({
@@ -1630,14 +1848,20 @@ export async function getBitmapList(engine: Engine): Promise<BitmapListRow[]> {
       h,
       hasPixelData,
       density: it.density ?? 0,
-      nativePtr: it.native_ptr,
+      nativePtr,
+      bitmapId: it.bitmap_id,
+      storageType: it.bitmap_storage_type,
+      sourceId: it.source_id,
+      sourcePid: it.source_pid,
+      sourceStorageType: it.source_storage_type,
+      sourceProcessName: it.source_process_name,
     });
   }
 
   // Look up pre-computed content hashes for bitmaps with pixel data.
   const hashes =
     hashInputs.length > 0
-      ? await batchBitmapBufferHashes(engine, hashInputs)
+      ? await batchBitmapBufferHashes(engine, activeDump, hashInputs)
       : new Map<number, string>();
 
   const rows: BitmapListRow[] = rawRows.map((r) => ({
@@ -1648,6 +1872,12 @@ export async function getBitmapList(engine: Engine): Promise<BitmapListRow[]> {
     hasPixelData: r.hasPixelData,
     density: r.density,
     bufferHash: hashes.get(r.row.id) ?? null,
+    storageType: r.storageType,
+    bitmapId: r.bitmapId,
+    sourceId: r.sourceId,
+    sourcePid: r.sourcePid,
+    sourceStorageType: r.sourceStorageType,
+    sourceProcessName: r.sourceProcessName,
   }));
   return rows;
 }
@@ -1695,38 +1925,28 @@ function primFieldValue(it: {
 }
 
 //
-// The _heap_graph_object_tree_aggregation table computes cumulative reachable
+// The heap_graph_shortest_path_tree table computes cumulative reachable
 // sizes via a BFS tree.  The table materialisation is expensive on first access,
 // so we load it asynchronously and fill in reachable columns after the initial
-// render.  The module INCLUDE is cached per-engine via a WeakMap.
-
-const objectTreeReady = new WeakMap<Engine, Promise<void>>();
-
-function ensureObjectTree(engine: Engine): Promise<void> {
-  let p = objectTreeReady.get(engine);
-  if (!p) {
-    p = engine
-      .query(`INCLUDE PERFETTO MODULE android.memory.heap_graph.object_tree`)
-      .then(() => {});
-    objectTreeReady.set(engine, p);
-  }
-  return p;
-}
+// render. Objects outside the tree, which are unreachable, only count themselves.
 
 /** Fetch reachable (cumulative) sizes for a set of object IDs. */
 async function getReachableSizes(
   engine: Engine,
-  ids: number[],
+  ids: readonly number[],
 ): Promise<Map<number, {size: number; native: number; count: number}>> {
-  await ensureObjectTree(engine);
+  await engine.query(
+    `INCLUDE PERFETTO MODULE android.memory.heap_graph.shortest_path_tree`,
+  );
   if (ids.length === 0) return new Map();
   const res = await engine.query(`
-    SELECT id,
-      cumulative_size AS size,
-      cumulative_native_size AS native_size,
-      cumulative_count AS count
-    FROM _heap_graph_object_tree_aggregation
-    WHERE id IN (${ids.join(',')})
+    SELECT o.id,
+      coalesce(t.cumulative_size, o.self_size) AS size,
+      coalesce(t.cumulative_native_size, o.native_size) AS native_size,
+      coalesce(t.cumulative_count, 1) AS count
+    FROM heap_graph_object o
+    LEFT JOIN heap_graph_shortest_path_tree t USING (id)
+    WHERE o.id IN (${ids.join(',')})
   `);
   const map = new Map<number, {size: number; native: number; count: number}>();
   for (
@@ -1745,7 +1965,7 @@ async function getReachableSizes(
  */
 export async function enrichWithReachable(
   engine: Engine,
-  rows: InstanceRow[],
+  rows: readonly InstanceRow[],
 ): Promise<void> {
   const unenriched = rows.filter((r) => r.reachableSize === null);
   if (unenriched.length === 0) return;
@@ -1760,64 +1980,11 @@ export async function enrichWithReachable(
 }
 
 /**
- * Enrich ClassRow[] with reachable sizes (summed per class+heap group).
- */
-export async function enrichClassRowsWithReachable(
-  engine: Engine,
-  rows: ClassRow[],
-  heap: string | null,
-): Promise<void> {
-  await ensureObjectTree(engine);
-  const hf = heapFilter(heap);
-  const res = await engine.query(`
-    SELECT
-      ifnull(c.deobfuscated_name, c.name) AS cls,
-      SUM(a.cumulative_size) AS reachable,
-      SUM(a.cumulative_native_size) AS reachable_native,
-      SUM(a.cumulative_count) AS reachable_count,
-      ifnull(o.heap_type, 'default') AS heap
-    FROM heap_graph_object o
-    JOIN heap_graph_class c ON o.type_id = c.id
-    JOIN _heap_graph_object_tree_aggregation a ON a.id = o.id
-    WHERE o.reachable != 0
-      ${hf}
-    GROUP BY cls, heap
-  `);
-  const map = new Map<
-    string,
-    {reachable: number; reachableNative: number; reachableCount: number}
-  >();
-  for (
-    const it = res.iter({
-      cls: STR,
-      reachable: NUM,
-      reachable_native: NUM,
-      reachable_count: NUM,
-      heap: STR,
-    });
-    it.valid();
-    it.next()
-  ) {
-    map.set(`${it.cls}\0${it.heap}`, {
-      reachable: it.reachable,
-      reachableNative: it.reachable_native,
-      reachableCount: it.reachable_count,
-    });
-  }
-  for (const row of rows) {
-    const s = map.get(`${row.className}\0${row.heap}`);
-    row.reachableSize = s?.reachable ?? 0;
-    row.reachableNativeSize = s?.reachableNative ?? 0;
-    row.reachableCount = s?.reachableCount ?? 0;
-  }
-}
-
-/**
  * Enrich PrimOrRef fields with reachable sizes (for ref-kind fields only).
  */
 export async function enrichFieldsWithReachable(
   engine: Engine,
-  fields: {name: string; typeName: string; value: PrimOrRef}[],
+  fields: readonly Field[],
 ): Promise<void> {
   const ids: number[] = [];
   for (const f of fields) {
@@ -1842,7 +2009,7 @@ export async function enrichFieldsWithReachable(
  */
 export async function enrichArrayElemsWithReachable(
   engine: Engine,
-  elems: {idx: number; value: PrimOrRef}[],
+  elems: readonly ArrayElem[],
 ): Promise<void> {
   const ids: number[] = [];
   for (const e of elems) {

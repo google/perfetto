@@ -63,6 +63,35 @@ message GpuCounterDescriptor {
     repeated MeasureUnit denominator_units = 8;
     optional bool select_by_default = 9;
     repeated GpuCounterGroup groups = 10;
+
+    // Direction of the time interval that each emitted sample applies to.
+    // A GPU counter is sampled at discrete timestamps, but its value really
+    // represents a measurement over some interval around that timestamp
+    // (e.g. average GPU utilization over the sampling window). This field
+    // tells trace processor on which side of the timestamp that interval
+    // lies, which controls where the value is drawn in the UI.
+    //
+    // Example: samples at t=10, 20, 30 with values 5, 7, 0.
+    //   BACKWARDS_LOOKING: 5 covers (-inf, 10], 7 covers (10, 20], 0 covers
+    //     (20, 30]; the UI draws 7 between t=10 and t=20.
+    //   FORWARDS_LOOKING:  5 covers [10, 20), 7 covers [20, 30), 0 covers
+    //     [30, +inf); the UI draws 5 between t=10 and t=20.
+    enum ValueDirection {
+      // Treated as BACKWARDS_LOOKING (the historical default).
+      VALUE_DIRECTION_UNSPECIFIED = 0;
+      // The value applies to the interval ending at this event's timestamp.
+      // This is the convention used by AGI and most existing GPU producers,
+      // where a sample reports what happened during the window leading up
+      // to the timestamp.
+      VALUE_DIRECTION_BACKWARDS_LOOKING = 1;
+      // The value applies to the interval starting at this event's
+      // timestamp, matching standard Perfetto counters. Producers that emit
+      // explicit zero samples to denote "no activity from here on" should
+      // use this so the zero is not back-propagated over earlier non-zero
+      // samples (https://github.com/google/perfetto/issues/5683).
+      VALUE_DIRECTION_FORWARDS_LOOKING = 2;
+    }
+    optional ValueDirection value_direction = 11;
   }
   repeated GpuCounterSpec specs = 1;
 
@@ -304,6 +333,15 @@ message VmOpMerge {
   // the deepest submessages first, then moving up to the parent
   // message and merging it with skip_submessages = true.
   optional bool skip_submessages = 1;
+
+  // When true, the merge operation will remove the dst field if the src field
+  // is empty.
+  //
+  // This can be used to replicate the removal of a subobject within the
+  // producer's state. E.g.
+  // This event on the producer side: mProducerState.mSubobject = nullptr
+  // can be represented by this patch: { producer_state { subobject {} }}
+  optional bool del_if_src_empty = 2;
 }
 
 // Copies SRC into DST. If a message, replaces the DST node, discarding any
@@ -367,7 +405,7 @@ message DataSourceDescriptor {
   // program to detect and disambiguate between different versions; if multiple
   // versions (from different producers) are specified for the same data source,
   // the service instantiates a dedicated ProtoVM for each.
-  optional VmProgram protovm_program = 10;
+  optional VmProgram protovm_program = 10 [lazy = true];
 
   // Optional specification about available GPU counters.
   optional GpuCounterDescriptor gpu_counter_descriptor = 5 [lazy = true];
@@ -409,6 +447,19 @@ message TracingServiceState {
     // Returns true if the process appears to be frozen (Android only).
     // Introduced in Perfetto V49 / Android 24Q4.
     optional bool frozen = 6;
+
+    // Identifies the machine this producer is connected from in multi-machine
+    // tracing setups (e.g. when going through traced_relay). Unset (or zero)
+    // means the producer is connected from the local/host machine where the
+    // tracing service is running.
+    // Introduced in Perfetto V56 / Android 26Q3.
+    optional uint32 machine_id = 7;
+
+    // Human-readable name of the machine, as advertised by the relay (usually
+    // the value of PERFETTO_MACHINE_NAME on the remote, falling back to the
+    // remote's `uname -s`). Only set when machine_id is non-zero.
+    // Introduced in Perfetto V56 / Android 26Q3.
+    optional string machine_name = 8;
   }
 
   // Describes a data source registered by a producer. Data sources are listed
@@ -568,6 +619,44 @@ enum SemanticType {
 
 // End of protos/perfetto/common/semantic_type.proto
 
+// Begin of protos/perfetto/common/trace_attributes.proto
+
+// Arbitrary key value pairs which can attached to a trace to provide context
+// about any facet of the trace. This can include, what data it contains,
+// properties of the host / machine the trace was collected on, and other
+// interesting information about a trace.
+///
+// Examples include:
+// gradle_version = "9.0.10-alpha01"
+// java_major_version = 24
+///
+// Attributes can be written as a TracePacket or set in
+// `TraceConfig.trace_attributes` (e.g. via `perfetto --add-attribute`).
+///
+// All keys get prefixed with `trace_attribute.` in the UI and in
+// `traceprocessor`. If there are multiple trace attribute packets that use the
+// same key, then the latest value wins.
+// These key value pairs show up in the `Overview` section in
+// Perfetto UI. Additionally, these key, value pairs can also be queried using
+// Pefetto SQL by using the following query:
+///
+//`SELECT * FROM metadata WHERE name GLOB 'trace_attribute.*';`
+message TraceAttributes {
+  message Attribute {
+    // The key
+    optional string key = 1;
+    // The value
+    oneof value {
+      int64 long_value = 2;
+      string string_value = 3;
+    }
+  }
+
+  repeated Attribute attribute = 1;
+}
+
+// End of protos/perfetto/common/trace_attributes.proto
+
 // Begin of protos/perfetto/config/android/android_aflags_config.proto
 
 // Options for the android.aflags data source.
@@ -605,7 +694,7 @@ message AndroidGameInterventionListConfig {
 //
 // NOTE: Input traces can only be taken on debuggable (userdebug/eng) builds!
 //
-// Next ID: 5
+// Next ID: 6
 message AndroidInputEventConfig {
   // Trace modes are tracing presets that are included in the system.
   enum TraceMode {
@@ -714,6 +803,10 @@ message AndroidInputEventConfig {
   // Trace details about which windows the system is sending each input event
   // to. All trace rules will apply.
   optional bool trace_dispatcher_window_dispatch = 4;
+
+  // Trace evdev events received from the kernel, including device additions and
+  // removals.
+  optional bool trace_evdev_events = 5;
 }
 
 // End of protos/perfetto/config/android/android_input_event_config.proto
@@ -787,6 +880,17 @@ message AndroidPolledStateConfig {
 }
 
 // End of protos/perfetto/config/android/android_polled_state_config.proto
+
+// Begin of protos/perfetto/config/android/android_process_state_config.proto
+
+// Configuration for the "android.process_state" data source.
+message AndroidProcessStateConfig {
+  // If true, dumps process name, start seq id, and start time in the snapshot.
+  // When false (default), these fields are omitted to save trace buffer space.
+  optional bool dump_process_metadata = 1;
+}
+
+// End of protos/perfetto/config/android/android_process_state_config.proto
 
 // Begin of protos/perfetto/config/android/android_sdk_sysprop_guard_config.proto
 
@@ -903,6 +1007,40 @@ message CpuPerUidConfig {
 }
 
 // End of protos/perfetto/config/android/cpu_per_uid_config.proto
+
+// Begin of protos/perfetto/config/android/display_video_config.proto
+
+// Config for the "android.display.video" data source. Unset/0 fields use
+// the producer's default.
+message DisplayVideoConfig {
+  enum Format {
+    // Default (H.264).
+    FORMAT_UNSPECIFIED = 0;
+    FORMAT_H264 = 1;
+    FORMAT_HEVC = 2;
+  }
+
+  // Scale applied to each display's resolution before capture (0.25 =
+  // quarter size).
+  optional float scale = 1;
+
+  optional Format format = 2;
+
+  // Keyframe interval in seconds. Smaller = snappier seeking, larger trace.
+  optional uint32 key_frame_interval_secs = 3;
+
+  // Per-display cap on emitted bytes. On reaching it the stream is torn
+  // down with a VideoFrameError (SIZE_CAP_HIT).
+  optional uint64 max_stream_size_bytes = 4;
+
+  // Target video encoder bitrate in bits per second. Controls quality vs
+  // trace size at a fixed resolution (unlike `scale`, which changes the
+  // resolution). Unset lets the producer pick a default from the (scaled)
+  // resolution and frame rate. Maps to MediaFormat.KEY_BIT_RATE.
+  optional uint32 bitrate_bps = 5;
+}
+
+// End of protos/perfetto/config/android/display_video_config.proto
 
 // Begin of protos/perfetto/config/android/inputmethod_config.proto
 
@@ -1022,7 +1160,7 @@ message PixelModemConfig {
 
 // End of protos/perfetto/config/android/pixel_modem_config.proto
 
-// Begin of protos/perfetto/common/protolog_common.proto
+// Begin of protos/perfetto/config/android/protolog_config.proto
 
 enum ProtoLogLevel {
   PROTOLOG_LEVEL_UNDEFINED = 0;
@@ -1033,9 +1171,6 @@ enum ProtoLogLevel {
   PROTOLOG_LEVEL_ERROR = 5;
   PROTOLOG_LEVEL_WTF = 6;
 }
-// End of protos/perfetto/common/protolog_common.proto
-
-// Begin of protos/perfetto/config/android/protolog_config.proto
 
 // Custom configuration for the "android.protolog" data source.
 // ProtoLog is a logging mechanism that is intented to be more efficient than
@@ -1213,6 +1348,19 @@ message WindowManagerConfig {
     LOG_LEVEL_CRITICAL = 3;
   }
   optional LogLevel log_level = 2;
+
+  enum LogMode {
+    LOG_MODE_UNSPECIFIED = 0;
+
+    // Always logs a full state dump of the window hierarchy.
+    LOG_MODE_FULL_STATE = 1;
+
+    // Logs a full state dump of the window hierarchy only when tracing starts.
+    // The following trace packets are lightweight patches containing only the
+    // last changes.
+    LOG_MODE_INCREMENTAL = 2;
+  }
+  optional LogMode log_mode = 3;
 }
 
 // End of protos/perfetto/config/android/windowmanager_config.proto
@@ -1274,6 +1422,27 @@ message ChromiumHistogramSamplesConfig {
 
 // End of protos/perfetto/config/chrome/histogram_samples.proto
 
+// Begin of protos/perfetto/config/chrome/sampling_heap_profiler.proto
+
+message ChromiumSamplingHeapProfilerConfig {
+  // Sampling interval in bytes.
+  optional uint64 sampling_interval_bytes = 1;
+
+  // Sampling interval in milliseconds.
+  optional uint32 sampling_interval_ms = 2;
+}
+
+// End of protos/perfetto/config/chrome/sampling_heap_profiler.proto
+
+// Begin of protos/perfetto/config/chrome/stack_sampling_profiler.proto
+
+message ChromiumStackSamplingProfilerConfig {
+  // Sampling interval in milliseconds.
+  optional uint32 sampling_interval_ms = 1;
+}
+
+// End of protos/perfetto/config/chrome/stack_sampling_profiler.proto
+
 // Begin of protos/perfetto/config/chrome/system_metrics.proto
 
 message ChromiumSystemMetricsConfig {
@@ -1305,6 +1474,9 @@ message V8Config {
 // Proto definition based on the struct _EVENT_TRACE_PROPERTIES definition
 // See: https://learn.microsoft.com/en-us/windows/win32/api/evntrace/
 // ns-evntrace-event_trace_properties
+//
+// See the list of keywords for for individual providers.
+// https://learn.microsoft.com/en-us/windows/win32/etw/system-providers
 message EtwConfig {
   // The KernelFlag represent list of kernel flags that we are intrested in.
   // To get a more extensive list run 'xperf -providers k'.
@@ -1316,19 +1488,32 @@ message EtwConfig {
   // The kernel_flags determines the flags that will be used by the etw tracing
   // session. These kernel flags have been built to expose the useful events
   // captured from the kernel mode only.
-  repeated KernelFlag kernel_flags = 1;
-
-  // See the list of keywords for for individual providers.
-  // https://learn.microsoft.com/en-us/windows/win32/etw/system-providers
+  repeated KernelFlag kernel_flags = 1 [deprecated = true];
 
   // Provides events relating to the scheduler.
   repeated string scheduler_provider_events = 2;
   // Provides events relating to the memory manager.
   repeated string memory_provider_events = 3;
   // Provides events relating to file I/O.
-  repeated string file_provider_events = 4;
+  repeated string file_provider_events = 4 [deprecated = true];
   // Events for which stacks should be collected.
   repeated string stack_sampling_events = 5;
+  // Provides events relating to disk I/O.
+  repeated string disk_provider_events = 6 [deprecated = true];
+  // Provides events relating to multiple kinds of IO including disk, cache, and
+  // network.
+  repeated string system_io_provider_events = 7;
+
+  // A debug ID that uniquely identifies an image (i.e., executable) for
+  // symbolization when stack sampling.
+  message DebugId {
+    // The full path to the image file.
+    optional string path = 1;
+    // The unique identifier for the image file.
+    optional string debug_id = 2;
+  }
+  // Debug IDs for images whose stack samples should be symbolized.
+  repeated DebugId stack_sampling_debug_ids = 8;
 }
 
 // End of protos/perfetto/config/etw/etw_config.proto
@@ -1700,7 +1885,7 @@ message GpuCounterConfig {
   // Selects which counters to sample. Use either counter_ids or counter_names,
   // not both. Counter IDs and names correspond to the ones described in
   // GpuCounterSpec in the data source descriptor.
-
+  //
   // List of counter IDs to be sampled.
   repeated uint32 counter_ids = 2;
 
@@ -1733,8 +1918,25 @@ message GpuCounterConfig {
     // and the basis for matching (mangled or demangled kernel name).
     message ActivityNameFilter {
       enum NameBase {
+        // Match against the mangled (compiler-encoded) kernel name.
+        // Example: for a kernel whose demangled name is
+        // "matmul(float*,int,int)", the mangled name might be
+        // "_Z6matmulPfii". The glob pattern is matched against this
+        // mangled form.
         MANGLED_KERNEL_NAME = 0;
+
+        // Match against the fully demangled kernel name, including
+        // parameters, templates, and qualifiers.
+        // Example: "matmul(float*,int,int)". The glob pattern is
+        // matched against this full demangled form.
         DEMANGLED_KERNEL_NAME = 1;
+
+        // Match against only the function name portion of the
+        // demangled kernel name, without parameters, templates,
+        // return types, or namespaces.
+        // Example: "matmul". The glob pattern is matched against
+        // just the bare function name.
+        FUNCTION_NAME = 2;
       }
 
       // required. Glob pattern to use for GPU activity name filtering.
@@ -1808,6 +2010,12 @@ message GpuRenderStagesConfig {
 
   // Trace metrics to capture for each render stage
   repeated string trace_metrics = 3;
+
+  // Enable per-draw-call slices, with real per-occurrence timestamps and metric
+  // values, on the gpu.renderstages data source. Disabled by default.
+  // When drawcall_stages is enabled, full_loadstore and low_overhead are
+  // ignored and their default values are used.
+  optional bool drawcall_stages = 4;
 }
 
 // End of protos/perfetto/config/gpu/gpu_renderstages_config.proto
@@ -1884,6 +2092,292 @@ message InterceptorConfig {
 }
 
 // End of protos/perfetto/config/interceptor_config.proto
+
+// Begin of protos/perfetto/config/linux/cgroup_config.proto
+
+// Config for the "linux.cgroup" data source, which records values reported by
+// cgroup v2 controllers. Only the memory controller (memcg) on android is
+// supported at the moment.
+//
+// Example:
+//
+// data_sources {
+//   config {
+//     name: "linux.cgroup"
+//     cgroup_config {
+//       memcg_config {
+//         field: MEMCG_CURRENT
+//         field: MEMCG_HIGH
+//         field: MEMCG_STAT_ALL
+//         field: MEMCG_EVENTS_LOCAL_HIGH
+//
+//         poll_period_ms: 1000
+//
+//         android_scope {
+//           level: LEVEL_UID
+//         }
+//         android_scope {
+//           target_cmdline: "surfaceflinger"
+//           level: LEVEL_PID
+//         }
+//       }
+//     }
+//   }
+// }
+message CgroupConfig {
+  // Memory controller (memcg).
+  optional MemcgConfig memcg_config = 1;
+}
+
+// Config for recording memory controller (memcg) values for a set of cgroups.
+message MemcgConfig {
+  // What values to record, the enum covers both single-valued files
+  // (e.g. memory.current) and files with multiple values (e.g. memory.stat).
+  // If unset, defaults to {MEMCG_CURRENT, MEMCG_STAT_ANON, MEMCG_STAT_FILE}.
+  repeated MemcgField field = 1;
+
+  // Android: Which cgroups to record. Can be specified multiple times. If
+  // scopes overlap, a given cgroup will be recorded at most once.
+  // If unset, defaults to uid-level for all uids.
+  repeated AndroidScope android_scope = 2;
+
+  // How often to poll the selected cgroups.
+  // If zero or unset, records values once.
+  // The implementation enforces a minimum on the period (100 ms at the time of
+  // writing).
+  optional uint32 poll_period_ms = 3;
+
+  // TODO(rsavitski): event-driven recording (inotify on memory.events*), either
+  // instead of or together with |poll_period_ms|:
+  // repeated MemcgEvent on_memcg_event = 4;
+
+  // Filters cgroups in the hierarchy created by android's libprocessgroup.
+  //
+  // Each scope maps onto a set of cgroup paths
+  // ({apps,system}/uid_<uid>/pid_<pid>) using the filters below, and |level|
+  // picks at which levels of the hierarchy the values are recorded. E.g. for
+  // an app "com.example.app" with uid 10123, and surfaceflinger running as pid
+  // 597 with uid 1000:
+  // * {package_name: "com.example.app", level: LEVEL_UID}
+  //     -> apps/uid_10123
+  // * {package_name: "com.example.app", level: LEVEL_PID}
+  //     -> apps/uid_10123/pid_* (all of the app's processes)
+  // * {target_cmdline: "surfaceflinger", level: LEVEL_PID}
+  //     -> system/uid_1000/pid_597
+  // * {target_cmdline: "surfaceflinger", level: LEVEL_UID}
+  //     -> system/uid_1000 (all of uid 1000, not just surfaceflinger)
+  // * {level: LEVEL_UID}
+  //     -> {apps,system}/uid_*
+  message AndroidScope {
+    enum Level {
+      LEVEL_UNSPECIFIED = 0;
+      // apps/, system/
+      LEVEL_TOP = 1;
+      // apps/uid_*, system/uid_*
+      LEVEL_UID = 2;
+      // apps/uid_*/pid_*, system/uid_*/pid_*
+      LEVEL_PID = 3;
+    }
+    // If empty, the implementation chooses a level corresponding to the
+    // narrowest scope filter below (e.g. target_cmdline -> LEVEL_PID).
+    repeated Level level = 1;
+
+    // Target filters. Multiple values of a given field are OR'd, and the
+    // filters in a scope are AND'd. If no filters are set, all cgroups are
+    // matched.
+
+    enum Group {
+      GROUP_UNSPECIFIED = 0;
+      // apps/
+      GROUP_APPS = 1;
+      // system/
+      GROUP_SYSTEM = 2;
+    }
+    // Matches the top-level groups.
+    repeated Group group = 2;
+
+    // Matches the uid cgroups of the given packages, resolved when the data
+    // source starts (packages installed later aren't matched). Note: a package
+    // matches in all users/profiles, e.g. both uid_10123 and uid_1010123 for a
+    // package with uid 10123.
+    repeated string package_name = 3;
+
+    // Matches the pid cgroups of processes whose /proc/<pid>/cmdline matches
+    // any of the patterns. The patterns follow the same rules as the
+    // |target_cmdline| of the profilers:
+    // * a pattern can contain a single wildcard (*).
+    // * if the pattern starts with a '/', it's matched against the first
+    //   segment of the cmdline (argv0). E.g. "/system/bin/surface*".
+    // * otherwise, it's matched against the binary name part of argv0. E.g.
+    //   "top" or "com.example.app:*".
+    repeated string target_cmdline = 4;
+
+    // Exact uid, without matching across users/profiles.
+    repeated uint32 uid = 5;
+
+    // Exact pid.
+    repeated uint32 pid = 6;
+  }
+
+  // Values to record, covering both single-valued files (such as
+  // memory.current) and keys within multi-valued files (such as memory.stat).
+  enum MemcgField {
+    MEMCG_UNSPECIFIED = 0;
+
+    // Single-valued files.
+    // memory.current
+    MEMCG_CURRENT = 1;
+    // memory.peak
+    MEMCG_PEAK = 2;
+    // memory.min
+    MEMCG_MIN = 3;
+    // memory.low
+    MEMCG_LOW = 4;
+    // memory.high
+    MEMCG_HIGH = 5;
+    // memory.max
+    MEMCG_MAX = 6;
+    // memory.swap.current
+    MEMCG_SWAP_CURRENT = 7;
+    // memory.swap.peak
+    MEMCG_SWAP_PEAK = 8;
+    // memory.swap.high
+    MEMCG_SWAP_HIGH = 9;
+    // memory.swap.max
+    MEMCG_SWAP_MAX = 10;
+    // memory.zswap.current
+    MEMCG_ZSWAP_CURRENT = 11;
+    // memory.zswap.max
+    MEMCG_ZSWAP_MAX = 12;
+
+    // memory.events (includes events of descendant cgroups).
+    // MEMCG_EVENTS_ALL is the same as listing all fields for the file.
+    MEMCG_EVENTS_ALL = 13;
+    MEMCG_EVENTS_LOW = 14;
+    MEMCG_EVENTS_HIGH = 15;
+    MEMCG_EVENTS_MAX = 16;
+    MEMCG_EVENTS_OOM = 17;
+    MEMCG_EVENTS_OOM_KILL = 18;
+    MEMCG_EVENTS_OOM_GROUP_KILL = 19;
+    MEMCG_EVENTS_SOCK_THROTTLED = 20;
+
+    // memory.events.local (this cgroup only).
+    // MEMCG_EVENTS_LOCAL_ALL is the same as listing all fields for the file.
+    MEMCG_EVENTS_LOCAL_ALL = 21;
+    MEMCG_EVENTS_LOCAL_LOW = 22;
+    MEMCG_EVENTS_LOCAL_HIGH = 23;
+    MEMCG_EVENTS_LOCAL_MAX = 24;
+    MEMCG_EVENTS_LOCAL_OOM = 25;
+    MEMCG_EVENTS_LOCAL_OOM_KILL = 26;
+    MEMCG_EVENTS_LOCAL_OOM_GROUP_KILL = 27;
+    MEMCG_EVENTS_LOCAL_SOCK_THROTTLED = 28;
+
+    // memory.swap.events
+    // MEMCG_SWAP_EVENTS_ALL is the same as listing all fields for the file.
+    MEMCG_SWAP_EVENTS_ALL = 29;
+    MEMCG_SWAP_EVENTS_HIGH = 30;
+    MEMCG_SWAP_EVENTS_MAX = 31;
+    MEMCG_SWAP_EVENTS_FAIL = 32;
+
+    // memory.stat (as of linux v7.3).
+    // MEMCG_STAT_ALL is the same as listing all fields for the file.
+    MEMCG_STAT_ALL = 33;
+    MEMCG_STAT_ANON = 34;
+    MEMCG_STAT_FILE = 35;
+    MEMCG_STAT_KERNEL = 36;
+    MEMCG_STAT_KERNEL_STACK = 37;
+    MEMCG_STAT_PAGETABLES = 38;
+    MEMCG_STAT_SEC_PAGETABLES = 39;
+    MEMCG_STAT_PERCPU = 40;
+    MEMCG_STAT_SOCK = 41;
+    MEMCG_STAT_VMALLOC = 42;
+    MEMCG_STAT_SHMEM = 43;
+    MEMCG_STAT_ZSWAP = 44;
+    MEMCG_STAT_ZSWAPPED = 45;
+    MEMCG_STAT_ZSWAP_INCOMP = 46;
+    MEMCG_STAT_FILE_MAPPED = 47;
+    MEMCG_STAT_FILE_DIRTY = 48;
+    MEMCG_STAT_FILE_WRITEBACK = 49;
+    MEMCG_STAT_SWAPCACHED = 50;
+    MEMCG_STAT_ANON_THP = 51;
+    MEMCG_STAT_FILE_THP = 52;
+    MEMCG_STAT_SHMEM_THP = 53;
+    MEMCG_STAT_INACTIVE_ANON = 54;
+    MEMCG_STAT_ACTIVE_ANON = 55;
+    MEMCG_STAT_INACTIVE_FILE = 56;
+    MEMCG_STAT_ACTIVE_FILE = 57;
+    MEMCG_STAT_UNEVICTABLE = 58;
+    MEMCG_STAT_SLAB_RECLAIMABLE = 59;
+    MEMCG_STAT_SLAB_UNRECLAIMABLE = 60;
+    MEMCG_STAT_SLAB = 61;
+    MEMCG_STAT_HUGETLB = 62;
+    MEMCG_STAT_WORKINGSET_REFAULT_ANON = 63;
+    MEMCG_STAT_WORKINGSET_REFAULT_FILE = 64;
+    MEMCG_STAT_WORKINGSET_ACTIVATE_ANON = 65;
+    MEMCG_STAT_WORKINGSET_ACTIVATE_FILE = 66;
+    MEMCG_STAT_WORKINGSET_RESTORE_ANON = 67;
+    MEMCG_STAT_WORKINGSET_RESTORE_FILE = 68;
+    MEMCG_STAT_WORKINGSET_NODERECLAIM = 69;
+    MEMCG_STAT_PGDEMOTE_KSWAPD = 70;
+    MEMCG_STAT_PGDEMOTE_DIRECT = 71;
+    MEMCG_STAT_PGDEMOTE_KHUGEPAGED = 72;
+    MEMCG_STAT_PGDEMOTE_PROACTIVE = 73;
+    MEMCG_STAT_PGSTEAL_KSWAPD = 74;
+    MEMCG_STAT_PGSTEAL_DIRECT = 75;
+    MEMCG_STAT_PGSTEAL_KHUGEPAGED = 76;
+    MEMCG_STAT_PGSTEAL_PROACTIVE = 77;
+    MEMCG_STAT_PGSCAN_KSWAPD = 78;
+    MEMCG_STAT_PGSCAN_DIRECT = 79;
+    MEMCG_STAT_PGSCAN_KHUGEPAGED = 80;
+    MEMCG_STAT_PGSCAN_PROACTIVE = 81;
+    MEMCG_STAT_PGREFILL = 82;
+    MEMCG_STAT_PGPROMOTE_SUCCESS = 83;
+    MEMCG_STAT_PGSCAN = 84;
+    MEMCG_STAT_PGSTEAL = 85;
+    MEMCG_STAT_PSWPIN = 86;
+    MEMCG_STAT_PSWPOUT = 87;
+    MEMCG_STAT_PGFAULT = 88;
+    MEMCG_STAT_PGMAJFAULT = 89;
+    MEMCG_STAT_PGACTIVATE = 90;
+    MEMCG_STAT_PGDEACTIVATE = 91;
+    MEMCG_STAT_PGLAZYFREE = 92;
+    MEMCG_STAT_PGLAZYFREED = 93;
+    MEMCG_STAT_SWPIN_ZERO = 94;
+    MEMCG_STAT_SWPOUT_ZERO = 95;
+    MEMCG_STAT_ZSWPIN = 96;
+    MEMCG_STAT_ZSWPOUT = 97;
+    MEMCG_STAT_ZSWPWB = 98;
+    MEMCG_STAT_THP_FAULT_ALLOC = 99;
+    MEMCG_STAT_THP_COLLAPSE_ALLOC = 100;
+    MEMCG_STAT_THP_SWPOUT = 101;
+    MEMCG_STAT_THP_SWPOUT_FALLBACK = 102;
+    MEMCG_STAT_NUMA_PAGES_MIGRATED = 103;
+    MEMCG_STAT_NUMA_PTE_UPDATES = 104;
+    MEMCG_STAT_NUMA_HINT_FAULTS = 105;
+  }
+}
+
+// End of protos/perfetto/config/linux/cgroup_config.proto
+
+// Begin of protos/perfetto/config/linux/journald_config.proto
+
+// Configuration for the "linux.systemd_journald" data source.
+// Next field id: 4
+message SystemdJournaldConfig {
+  // Minimum syslog priority level to capture (inclusive).
+  // 0=EMERG, 1=ALERT, 2=CRIT, 3=ERR, 4=WARNING, 5=NOTICE, 6=INFO, 7=DEBUG.
+  // Default (0 / unset): capture all priorities (equivalent to 7).
+  optional uint32 min_prio = 1;
+
+  // If non-empty, only capture journal entries whose SYSLOG_IDENTIFIER
+  // matches one of these strings.
+  repeated string filter_identifiers = 2;
+
+  // If non-empty, only capture journal entries from these systemd unit names.
+  repeated string filter_units = 3;
+}
+
+// End of protos/perfetto/config/linux/journald_config.proto
 
 // Begin of protos/perfetto/config/power/android_power_config.proto
 
@@ -2021,6 +2515,12 @@ message ProcessStatsConfig {
   // recognized.
   optional bool resolve_process_fds = 9;
 
+  // If true, do *not* write a ProcessTree::Thread message for the main thread
+  // of a process. This was the default behaviour before perfetto v58.
+  //
+  // Added in perfetto v58.
+  optional bool skip_main_thread_message = 14;
+
   // record_thread_time_in_state
   reserved 7;
   // thread_time_in_state_cache_size
@@ -2032,7 +2532,7 @@ message ProcessStatsConfig {
 // Begin of protos/perfetto/config/profiling/heapprofd_config.proto
 
 // Configuration for go/heapprofd.
-// Next id: 28
+// Next id: 29
 message HeapprofdConfig {
   message ContinuousDumpConfig {
     // ms to wait before first dump.
@@ -2072,13 +2572,26 @@ message HeapprofdConfig {
   // this value.
   optional uint64 adaptive_sampling_max_sampling_interval_bytes = 25;
 
-  // E.g. surfaceflinger, com.android.phone
+  // Names of process cmdlines to profile. The semantics before perfetto v57 are
+  // as the following section (A), and on newer versions are both (A) and (B):
+  //
+  // (A) E.g. surfaceflinger, com.android.phone
   // This input is normalized in the following way: if it contains slashes,
   // everything up to the last slash is discarded. If it contains "@",
   // everything after the first @ is discared.
   // E.g. /system/bin/surfaceflinger@1.0 normalizes to surfaceflinger.
   // This transformation is also applied to the processes' command lines when
   // matching.
+  //
+  // (B) Perfetto v57+: a pattern may also contain a wildcard ('*'), in which
+  // case it is matched against running processes' command lines using glob
+  // semantics. If the pattern starts with '/' it is matched against the full
+  // argv0 (e.g. "/system/bin/*"), otherwise it is matched against the binary
+  // name part of argv0 (e.g. "system_*"). Wildcard patterns are *not*
+  // normalized as described above.
+  // Wildcard patterns are supported only for profiling already-running
+  // processes. A config must set no_startup=true if using wildcards, or it will
+  // be rejected.
   repeated string process_cmdline = 2;
 
   // For watermark based triggering or local debugging.
@@ -2139,6 +2652,17 @@ message HeapprofdConfig {
   // Do not profile processes whose anon RSS + swap < given value.
   // Introduced in Android 11.
   optional uint32 min_anonymous_memory_kb = 15;
+
+  // Android: If true, do not profile already-started processes that are
+  // frozen (e.g. cached apps frozen by the Android app freezer). Such frozen
+  // processes are prevented from running, so enqueuing a profiling signal is
+  // often wasteful.
+  // This is an opt-in rather than the default to match legacy behaviour. One
+  // case where you might leave the option unset is when you're setting up
+  // profiling for a frozen app that is about to be unfrozen.
+  //
+  // Added in perfetto v59.
+  optional bool skip_frozen_processes = 28;
 
   // Stop profile if heapprofd memory usage goes beyond the given value.
   // Introduced in Android 11.
@@ -2216,6 +2740,167 @@ message HeapprofdConfig {
 
 // End of protos/perfetto/config/profiling/heapprofd_config.proto
 
+// Begin of protos/perfetto/config/profiling/smaps_config.proto
+
+// Config for the "linux.smaps" data source, describes one-shot or periodic
+// /proc/pid/smaps collection.
+//
+// A valid config must specify at least one |target_cmdline| or |target_uid|.
+// Example:
+//
+// data_sources {
+//   config {
+//     name: "linux.smaps"
+//     process_smaps_config {
+//       scope {
+//         target_cmdline: "top"
+//         target_cmdline: "tmux"
+//       }
+//     }
+//   }
+// }
+message ProcessSmapsConfig {
+  // Which fields to record per process.
+  // If unset, defaults to {size, rss, anon, swap}, aggregated by path name.
+  optional SmapsConfig smaps_config = 1;
+
+  // Which processes to record. At least one field must be set.
+  // Multiples of the same option (e.g. target_cmdline) are ORed.
+  // Different options are ANDed, skipping fields that are unset.
+  message Scope {
+    // Command line allowlist, matched against the /proc/<pid>/cmdline (not the
+    // comm string).
+    //
+    // This field can specify a single wildcard (*), and the profiler will
+    // attempt to match it in two possible ways:
+    // * if the pattern starts with a '/', then it is matched against the first
+    //   segment of the cmdline (i.e. argv0). For example "/bin/e*" would match
+    //   "/bin/echo".
+    // * otherwise the pattern is matched against the part of argv0
+    //   corresponding to the binary name (this is unrelated to /proc/pid/exe).
+    //   For example "echo" would match "/bin/echo".
+    //
+    // Implementation note: at most 511 characters of cmdline are considered.
+    repeated string target_cmdline = 1;
+
+    // Range of UIDs.
+    message UidRange {
+      // inclusive, must be set
+      optional uint32 min_uid = 1;
+      // inclusive, must be set
+      optional uint32 max_uid = 2;
+      // Android: if true, compare the UID modulo the per-user/profile offset
+      // (AID_USER_OFFSET, 100000).
+      optional bool android_match_across_profiles = 3;
+    }
+    repeated UidRange target_uid = 2;
+  }
+  optional Scope scope = 2;
+
+  // How often to recapture the smaps, including re-evaluating which processes
+  // match the |scope|. May be overridden by the implementation (at the time of
+  // writing, [1s, 24hr] range).
+  // If zero or unset, each process is captured only once at start.
+  optional uint32 read_period_ms = 3;
+
+  // Caps the number of processes handled per |read_period_ms|, or overall if
+  // the config is one-shot (period = 0). The immediate use case is to limit
+  // work if too many processes match the |scope|.
+  // Additionally, this option can be used for sampling, since the
+  // implementation inspects processes in a shuffled order (not in numeric pid
+  // order), and successive periods cover separate subsets of pids.
+  // So a config with scope=*, period=10s, and max_processes=5 would
+  // progressively scan all processes on the machine by parsing 5 processes at
+  // a time with 10s breaks in between.
+  // If zero or unset, there is no limit.
+  optional uint32 max_processes_per_period = 4;
+}
+
+// Describes what to record from /proc/pid/smaps.
+message SmapsConfig {
+  enum VmaField {
+    VMA_FIELD_UNKNOWN = 0;
+    VMA_FIELD_SIZE = 1;
+    VMA_FIELD_RSS = 2;
+    VMA_FIELD_ANONYMOUS = 3;
+    VMA_FIELD_SWAP = 4;
+    VMA_FIELD_SHARED_CLEAN = 5;
+    VMA_FIELD_SHARED_DIRTY = 6;
+    VMA_FIELD_PRIVATE_CLEAN = 7;
+    VMA_FIELD_PRIVATE_DIRTY = 8;
+    VMA_FIELD_LOCKED = 9;
+    VMA_FIELD_PSS = 10;
+    VMA_FIELD_PSS_DIRTY = 11;
+    VMA_FIELD_SWAP_PSS = 12;
+  }
+
+  // Set of fields to collect.
+  // If unset, defaults to: size, rss, anonymous, swap.
+  repeated VmaField vma_fields = 1;
+
+  // If false, mappings are aggregated by their path name.
+  // If true, each mapping is serialised separately.
+  optional bool unaggregated = 2;
+
+  // Optional ordered list of redaction rules for the name of the mapping.
+  // Note that all mappings will still be emitted, these rules only affect the
+  // emitted name.
+  // If unset, all names are written as is.
+  // If set, the first matching rule decides on the action.
+  // If no rules match, the name is written as is.
+  repeated RedactionRule name_redaction_rules = 3;
+}
+
+message RedactionRule {
+  // How to match |pattern| against the name of the mapping.
+  // Note for future extensions: unrecognised enums are treated as always
+  // matching.
+  enum MatchMode {
+    MATCH_MODE_UNKNOWN = 0;
+    // The pattern matches if it is a prefix of the mapping name.
+    MATCH_MODE_PREFIX = 1;
+    // The pattern is matched against the mapping name as a pathname glob
+    // (see "man 7 glob" and FNM_PATHNAME in "man 3 fnmatch").
+    // The key distinction is that path separators in the name are *not* matched
+    // against wildcards. So a pattern of the form "/usr/*/llvm" would match
+    // "/usr/lib/llvm" but not "/usr/lib/nested/llvm".
+    // Note: any "(deleted)" suffix is excluded before matching.
+    MATCH_MODE_GLOB_PATH = 2;
+    // The pattern is matched against the mapping name without special-casing
+    // path separators. So a pattern of the form "/usr/*/llvm" would match
+    // both "/usr/lib/llvm" and "/usr/lib/nested/llvm".
+    // Note: any "(deleted)" suffix is excluded before matching.
+    MATCH_MODE_GLOB_STRING = 3;
+  }
+
+  // The pattern to match against.
+  optional string pattern = 1;
+  optional MatchMode match_mode = 2;
+
+  // If the pattern matches, keep the entire name. In other words, do not
+  // redact. This option exists since the rules are evaluated in order, so a
+  // more specific allow rule with keep_full can match before a more general
+  // deny rule. This option is mutually exclusive with |keep_file_extension| and
+  // |keep_path_elements|.
+  optional bool keep_full = 3;
+
+  // If the pattern matches, replace the name with this string (defaulting to
+  // <pf_redacted> if unset). The final emitted name might be further augmented
+  // by the options below keeping parts of the original name.
+  optional string replacement_name = 4;
+
+  // If the pattern matches, keep the file extension, if any.
+  // Can be combined with |keep_path_elements|.
+  optional bool keep_file_extension = 5;
+
+  // If the pattern matches, keep the first N path elements (as separated by
+  // '/'). If the name is not a path, this option does nothing. Can be combined
+  // with |keep_file_extension|.
+  optional uint32 keep_path_elements = 6;
+}
+
+// End of protos/perfetto/config/profiling/smaps_config.proto
+
 // Begin of protos/perfetto/config/profiling/java_hprof_config.proto
 
 // Configuration for managed app heap graph snapshots.
@@ -2276,17 +2961,43 @@ message JavaHprofConfig {
   // Do not profile processes whose anon RSS + swap < given value.
   optional uint32 min_anonymous_memory_kb = 4;
 
+  // Do not profile processes whose Java heap size < given value.
+  optional uint32 min_java_heap_size_kb = 9;
+
+  // Android: If true, do not dump processes that are frozen (e.g. cached apps
+  // frozen by the Android app freezer). Such frozen processes are prevented
+  // from running, so enqueuing a dump signal is often wasteful. The state is
+  // checked right before each dump, so with continuous dumps, a process that
+  // gets unfrozen is still dumped at the next interval.
+  // This is an opt-in rather than the default to match legacy behaviour. One
+  // case where you might leave the option unset is when you're setting up a
+  // dump of a frozen app that is about to be unfrozen.
+  //
+  // Added in perfetto v59.
+  optional bool skip_frozen_processes = 11;
+
   // Include the process' /proc/self/smaps.
   // This only shows maps that:
   // * start with /system
   // * start with /vendor
   // * start with /data/app
   // * contain "extracted in memory from Y", where Y matches any of the above
+  //
+  // Superseded by |smaps_config| in perfetto v58+.
   optional bool dump_smaps = 5;
+
+  // If set, include /proc/self/smaps memory mappings.
+  //
+  // Added in perfetto v58.
+  optional SmapsConfig smaps_config = 8;
 
   // Exclude objects of the following types from the profile. This can be
   // useful if lots of uninteresting objects, e.g. "sun.misc.Cleaner".
   repeated string ignored_types = 6;
+
+  // Dump the callsite of the thread triggering the OutOfMemoryError.
+  // Only applicable to OutOfMemoryError heap dumps
+  optional bool dump_oome_callstack = 10;
 }
 
 // End of protos/perfetto/config/profiling/java_hprof_config.proto
@@ -2435,10 +3146,17 @@ message PerfEvents {
   // struct. Primarily for local use-cases, since the event availability and
   // encoding is hardware-specific.
   message RawEvent {
+    // Either |type| or |pmu_name| can be set.
     optional uint32 type = 1;
     optional uint64 config = 2;
     optional uint64 config1 = 3;
     optional uint64 config2 = 4;
+    // The name of a dynamic PMU under /sys/bus/event_source/devices
+    // (e.g. "armv8_pmuv3").
+    // If set, leave |type| unset.
+    // Android: the relevant sysfs paths are not allowlisted by default, so
+    // this option will require a rooted device with selinux disabled.
+    optional string pmu_name = 5;
   }
 
   // Subset of clocks that is supported by perf timestamping.
@@ -2698,8 +3416,7 @@ message PerfEventConfig {
     optional uint32 process_shard_count = 6;
   }
 
-  // Userspace unwinding mode. A possible future addition is kernel-unwound
-  // callchains for frame pointer based systems.
+  // Userspace unwinding mode.
   enum UnwindMode {
     UNWIND_UNKNOWN = 0;
     // Do not unwind userspace:
@@ -2708,6 +3425,14 @@ message PerfEventConfig {
     UNWIND_DWARF = 2;
     // Use userspace frame pointer unwinder:
     UNWIND_FRAME_POINTER = 3;
+    // Ask the kernel to unwind the userspace stack via frame pointers, using
+    // PERF_SAMPLE_CALLCHAIN. The user stack bytes are not copied into the
+    // sample, which avoids the per-sample copy cost and the depth limit
+    // imposed by PERF_SAMPLE_STACK_USER. Requires that the userspace code
+    // (including system libraries) is built with frame pointers - the kernel
+    // walks the chain and returns instruction addresses, which still need to
+    // be symbolized offline using the recorded process mappings.
+    UNWIND_KERNEL_FRAME_POINTER = 4;
   }
 }
 
@@ -3491,14 +4216,400 @@ enum AtomId {
   ATOM_NOTIFICATION_MEMORY_USE = 10174;
   ATOM_HDR_CAPABILITIES = 10175;
   ATOM_WS_FAVOURITE_WATCH_FACE_LIST_SNAPSHOT = 10176;
-  ATOM_ACCESSIBILITY_CHECK_RESULT_REPORTED = 910;
-  ATOM_ADAPTIVE_AUTH_UNLOCK_AFTER_LOCK_REPORTED = 820;
-  ATOM_THERMAL_STATUS_CALLED = 772;
-  ATOM_THERMAL_HEADROOM_CALLED = 773;
-  ATOM_THERMAL_HEADROOM_THRESHOLDS_CALLED = 774;
-  ATOM_ADPF_HINT_SESSION_TID_CLEANUP = 839;
-  ATOM_THERMAL_HEADROOM_THRESHOLDS = 10201;
-  ATOM_ADPF_SESSION_SNAPSHOT = 10218;
+  ATOM_WIFI_AWARE_NDP_REPORTED = 638;
+  ATOM_WIFI_AWARE_ATTACH_REPORTED = 639;
+  ATOM_WIFI_SELF_RECOVERY_TRIGGERED = 661;
+  ATOM_SOFT_AP_STARTED = 680;
+  ATOM_SOFT_AP_STOPPED = 681;
+  ATOM_WIFI_LOCK_RELEASED = 687;
+  ATOM_WIFI_LOCK_DEACTIVATED = 688;
+  ATOM_WIFI_CONFIG_SAVED = 689;
+  ATOM_WIFI_AWARE_RESOURCE_USING_CHANGED = 690;
+  ATOM_WIFI_AWARE_HAL_API_CALLED = 691;
+  ATOM_WIFI_LOCAL_ONLY_REQUEST_RECEIVED = 692;
+  ATOM_WIFI_LOCAL_ONLY_REQUEST_SCAN_TRIGGERED = 693;
+  ATOM_WIFI_THREAD_TASK_EXECUTED = 694;
+  ATOM_WIFI_STATE_CHANGED = 700;
+  ATOM_PNO_SCAN_STARTED = 719;
+  ATOM_PNO_SCAN_STOPPED = 720;
+  ATOM_WIFI_IS_UNUSABLE_REPORTED = 722;
+  ATOM_WIFI_AP_CAPABILITIES_REPORTED = 723;
+  ATOM_SOFT_AP_STATE_CHANGED = 805;
+  ATOM_SCORER_PREDICTION_RESULT_REPORTED = 884;
+  ATOM_WIFI_AWARE_CAPABILITIES = 10190;
+  ATOM_WIFI_MODULE_INFO = 10193;
+  ATOM_WIFI_SETTING_INFO = 10194;
+  ATOM_WIFI_COMPLEX_SETTING_INFO = 10195;
+  ATOM_WIFI_CONFIGURED_NETWORK_INFO = 10198;
+  ATOM_WEAR_POWER_MENU_OPENED = 731;
+  ATOM_WEAR_ASSISTANT_OPENED = 755;
+  ATOM_FIRST_OVERLAY_STATE_CHANGED = 917;
+  ATOM_WS_WEAR_TIME_SESSION = 610;
+  ATOM_WS_INCOMING_CALL_ACTION_REPORTED = 626;
+  ATOM_WS_CALL_DISCONNECTION_REPORTED = 627;
+  ATOM_WS_CALL_DURATION_REPORTED = 628;
+  ATOM_WS_CALL_USER_EXPERIENCE_LATENCY_REPORTED = 629;
+  ATOM_WS_CALL_INTERACTION_REPORTED = 630;
+  ATOM_WS_ON_BODY_STATE_CHANGED = 787;
+  ATOM_WS_WATCH_FACE_RESTRICTED_COMPLICATIONS_IMPACTED = 802;
+  ATOM_WS_WATCH_FACE_DEFAULT_RESTRICTED_COMPLICATIONS_REMOVED = 803;
+  ATOM_WS_COMPLICATIONS_IMPACTED_NOTIFICATION_EVENT_REPORTED = 804;
+  ATOM_WS_REMOTE_EVENT_USAGE_REPORTED = 920;
+  ATOM_WS_NOTIFICATION_MANAGED_DISMISSAL_SYNC = 941;
+  ATOM_WS_BUGREPORT_EVENT_REPORTED = 964;
+  ATOM_WS_STANDALONE_MODE_SNAPSHOT = 10197;
+  ATOM_WS_FAVORITE_WATCH_FACE_SNAPSHOT = 10206;
+  ATOM_WS_PHOTOS_WATCH_FACE_FEATURE_SNAPSHOT = 10225;
+  ATOM_WS_WATCH_FACE_CUSTOMIZATION_SNAPSHOT = 10227;
+  ATOM_WEAR_ADAPTIVE_SUSPEND_STATS_REPORTED = 619;
+  ATOM_WEAR_POWER_ANOMALY_SERVICE_OPERATIONAL_STATS_REPORTED = 620;
+  ATOM_WEAR_POWER_ANOMALY_SERVICE_EVENT_STATS_REPORTED = 621;
+  ATOM_WEAR_TIME_SYNC_REQUESTED = 911;
+  ATOM_WEAR_TIME_UPDATE_STARTED = 912;
+  ATOM_WEAR_TIME_SYNC_ATTEMPT_COMPLETED = 913;
+  ATOM_WEAR_TIME_CHANGED = 914;
+  ATOM_WEAR_SETUP_WIZARD_DEVICE_STATUS_REPORTED = 953;
+  ATOM_WEAR_SETUP_WIZARD_PAIRING_COMPLETED = 954;
+  ATOM_WEAR_SETUP_WIZARD_CONNECTION_ESTABLISHED = 955;
+  ATOM_WEAR_SETUP_WIZARD_CHECKIN_COMPLETED = 956;
+  ATOM_WEAR_SETUP_WIZARD_COMPANION_TIME_REPORTED = 957;
+  ATOM_WEAR_SETUP_WIZARD_STATUS_REPORTED = 958;
+  ATOM_WEAR_SETUP_WIZARD_HEARTBEAT_REPORTED = 959;
+  ATOM_WEAR_SETUP_WIZARD_FRP_TRIGGERED = 960;
+  ATOM_WEAR_SETUP_WIZARD_SYSTEM_UPDATE_TRIGGERED = 961;
+  ATOM_WEAR_SETUP_WIZARD_PHONE_SWITCH_TRIGGERED = 962;
+  ATOM_RENDERER_INITIALIZED = 736;
+  ATOM_SCHEMA_VERSION_RECEIVED = 737;
+  ATOM_LAYOUT_INSPECTED = 741;
+  ATOM_LAYOUT_EXPRESSION_INSPECTED = 742;
+  ATOM_LAYOUT_ANIMATIONS_INSPECTED = 743;
+  ATOM_MATERIAL_COMPONENTS_INSPECTED = 744;
+  ATOM_TILE_REQUESTED = 745;
+  ATOM_STATE_RESPONSE_RECEIVED = 746;
+  ATOM_TILE_RESPONSE_RECEIVED = 747;
+  ATOM_INFLATION_FINISHED = 748;
+  ATOM_INFLATION_FAILED = 749;
+  ATOM_IGNORED_INFLATION_FAILURES_REPORTED = 750;
+  ATOM_DRAWABLE_RENDERED = 751;
+  ATOM_WEAR_MODE_STATE_CHANGED = 715;
+  ATOM_MEDIA_ACTION_REPORTED = 608;
+  ATOM_MEDIA_CONTROLS_LAUNCHED = 609;
+  ATOM_MEDIA_SESSION_STATE_CHANGED = 677;
+  ATOM_MEDIA_CONTROL_API_USAGE_REPORTED = 966;
+  ATOM_MEDIA_SUBSCRIPTION_CHANGED = 990;
+  ATOM_WEAR_MEDIA_OUTPUT_SWITCHER_DEVICE_SCAN_API_LATENCY = 757;
+  ATOM_WEAR_MEDIA_OUTPUT_SWITCHER_SASS_DEVICE_UNAVAILABLE = 758;
+  ATOM_WEAR_MEDIA_OUTPUT_SWITCHER_FASTPAIR_API_TIMEOUT = 759;
+  ATOM_MEDIATOR_UPDATED = 721;
+  ATOM_SYSPROXY_BLUETOOTH_BYTES_TRANSFER = 10196;
+  ATOM_SYSPROXY_CONNECTION_UPDATED = 786;
+  ATOM_WEAR_COMPANION_CONNECTION_STATE = 921;
+  ATOM_SYSPROXY_SERVICE_STATE_UPDATED = 949;
+  ATOM_UWB_ACTIVITY_INFO = 10188;
+  ATOM_TEST_UPROBESTATS_ATOM_REPORTED = 915;
+  ATOM_TV_LOW_POWER_STANDBY_POLICY = 679;
+  ATOM_EXTERNAL_TV_INPUT_EVENT = 717;
+  ATOM_BOOT_INTEGRITY_INFO_REPORTED = 775;
+  ATOM_THREADNETWORK_TELEMETRY_DATA_REPORTED = 738;
+  ATOM_THREADNETWORK_TOPO_ENTRY_REPEATED = 739;
+  ATOM_THREADNETWORK_DEVICE_INFO_REPORTED = 740;
+  ATOM_CELLULAR_RADIO_POWER_STATE_CHANGED = 713;
+  ATOM_EMERGENCY_NUMBERS_INFO = 10180;
+  ATOM_DATA_NETWORK_VALIDATION = 10207;
+  ATOM_DATA_RAT_STATE_CHANGED = 854;
+  ATOM_CONNECTED_CHANNEL_CHANGED = 882;
+  ATOM_CELLULAR_IDENTIFIER_DISCLOSED = 800;
+  ATOM_SATELLITE_CONTROLLER = 10182;
+  ATOM_SATELLITE_SESSION = 10183;
+  ATOM_SATELLITE_INCOMING_DATAGRAM = 10184;
+  ATOM_SATELLITE_OUTGOING_DATAGRAM = 10185;
+  ATOM_SATELLITE_PROVISION = 10186;
+  ATOM_SATELLITE_SOS_MESSAGE_RECOMMENDER = 10187;
+  ATOM_CARRIER_ROAMING_SATELLITE_SESSION = 10211;
+  ATOM_CARRIER_ROAMING_SATELLITE_CONTROLLER_STATS = 10212;
+  ATOM_CONTROLLER_STATS_PER_PACKAGE = 10213;
+  ATOM_SATELLITE_ENTITLEMENT = 10214;
+  ATOM_SATELLITE_CONFIG_UPDATER = 10215;
+  ATOM_SATELLITE_ACCESS_CONTROLLER = 10219;
+  ATOM_QUALIFIED_RAT_LIST_CHANGED = 634;
+  ATOM_QNS_IMS_CALL_DROP_STATS = 635;
+  ATOM_QNS_FALLBACK_RESTRICTION_CHANGED = 636;
+  ATOM_QNS_RAT_PREFERENCE_MISMATCH_INFO = 10177;
+  ATOM_QNS_HANDOVER_TIME_MILLIS = 10178;
+  ATOM_QNS_HANDOVER_PINGPONG = 10179;
+  ATOM_IWLAN_UNDERLYING_NETWORK_VALIDATION_RESULT_REPORTED = 923;
+  ATOM_EMERGENCY_NUMBER_DIALED = 637;
+  ATOM_CALL_STATS = 10221;
+  ATOM_CALL_AUDIO_ROUTE_STATS = 10222;
+  ATOM_TELECOM_API_STATS = 10223;
+  ATOM_TELECOM_ERROR_STATS = 10224;
+  ATOM_LOCKSCREEN_SHORTCUT_SELECTED = 611;
+  ATOM_LOCKSCREEN_SHORTCUT_TRIGGERED = 612;
+  ATOM_LAUNCHER_IMPRESSION_EVENT_V2 = 716;
+  ATOM_DISPLAY_SWITCH_LATENCY_TRACKED = 753;
+  ATOM_NOTIFICATION_LISTENER_SERVICE = 829;
+  ATOM_NAV_HANDLE_TOUCH_POINTS = 869;
+  ATOM_COMMUNAL_HUB_WIDGET_EVENT_REPORTED = 908;
+  ATOM_PERIPHERAL_TUTORIAL_LAUNCHED = 942;
+  ATOM_CONTEXTUAL_EDUCATION_TRIGGERED = 971;
+  ATOM_COMMUNAL_HUB_SNAPSHOT = 10226;
+  ATOM_TEST_EXTENSION_ATOM_REPORTED = 660;
+  ATOM_TEST_RESTRICTED_ATOM_REPORTED = 672;
+  ATOM_STATS_SOCKET_LOSS_REPORTED = 752;
+  ATOM_SETTINGS_SPA_REPORTED = 622;
+  ATOM_SELINUX_AUDIT_LOG = 799;
+  ATOM_SANDBOX_API_CALLED = 488;
+  ATOM_SANDBOX_ACTIVITY_EVENT_OCCURRED = 735;
+  ATOM_SDK_SANDBOX_RESTRICTED_ACCESS_IN_SESSION = 796;
+  ATOM_SANDBOX_SDK_STORAGE = 10159;
+  ATOM_RKPD_POOL_STATS = 664;
+  ATOM_RKPD_CLIENT_OPERATION = 665;
+  ATOM_RANGING_SESSION_CONFIGURED = 993;
+  ATOM_RANGING_SESSION_STARTED = 994;
+  ATOM_RANGING_SESSION_CLOSED = 995;
+  ATOM_RANGING_TECHNOLOGY_STARTED = 996;
+  ATOM_RANGING_TECHNOLOGY_STOPPED = 997;
+  ATOM_MEDIA_PROVIDER_DATABASE_ROLLBACK_REPORTED = 784;
+  ATOM_BACKUP_SETUP_STATUS_REPORTED = 785;
+  ATOM_SCREEN_OFF_REPORTED = 776;
+  ATOM_SCREEN_TIMEOUT_OVERRIDE_REPORTED = 836;
+  ATOM_SCREEN_INTERACTIVE_SESSION_REPORTED = 837;
+  ATOM_SCREEN_DIM_REPORTED = 867;
+  ATOM_ATOM_9999 = 9999;
+  ATOM_ATOM_99999 = 99999;
+  ATOM_PHOTOPICKER_SESSION_INFO_REPORTED = 886;
+  ATOM_PHOTOPICKER_API_INFO_REPORTED = 887;
+  ATOM_PHOTOPICKER_UI_EVENT_LOGGED = 888;
+  ATOM_PHOTOPICKER_MEDIA_ITEM_STATUS_REPORTED = 889;
+  ATOM_PHOTOPICKER_PREVIEW_INFO_LOGGED = 890;
+  ATOM_PHOTOPICKER_MENU_INTERACTION_LOGGED = 891;
+  ATOM_PHOTOPICKER_BANNER_INTERACTION_LOGGED = 892;
+  ATOM_PHOTOPICKER_MEDIA_LIBRARY_INFO_LOGGED = 893;
+  ATOM_PHOTOPICKER_PAGE_INFO_LOGGED = 894;
+  ATOM_PHOTOPICKER_MEDIA_GRID_SYNC_INFO_REPORTED = 895;
+  ATOM_PHOTOPICKER_ALBUM_SYNC_INFO_REPORTED = 896;
+  ATOM_PHOTOPICKER_SEARCH_INFO_REPORTED = 897;
+  ATOM_SEARCH_DATA_EXTRACTION_DETAILS_REPORTED = 898;
+  ATOM_EMBEDDED_PHOTOPICKER_INFO_REPORTED = 899;
+  ATOM_PERMISSION_RATIONALE_DIALOG_VIEWED = 645;
+  ATOM_PERMISSION_RATIONALE_DIALOG_ACTION_REPORTED = 646;
+  ATOM_APP_DATA_SHARING_UPDATES_NOTIFICATION_INTERACTION = 647;
+  ATOM_APP_DATA_SHARING_UPDATES_FRAGMENT_VIEWED = 648;
+  ATOM_APP_DATA_SHARING_UPDATES_FRAGMENT_ACTION_REPORTED = 649;
+  ATOM_ENHANCED_CONFIRMATION_DIALOG_RESULT_REPORTED = 827;
+  ATOM_ENHANCED_CONFIRMATION_RESTRICTION_CLEARED = 828;
+  ATOM_PRESSURE_STALL_INFORMATION = 10229;
+  ATOM_PDF_LOAD_REPORTED = 859;
+  ATOM_PDF_API_USAGE_REPORTED = 860;
+  ATOM_PDF_SEARCH_REPORTED = 861;
+  ATOM_COMPONENT_STATE_CHANGED_REPORTED = 863;
+  ATOM_ONDEVICEPERSONALIZATION_API_CALLED = 711;
+  ATOM_ONDEVICEPERSONALIZATION_TRACE_EVENT = 952;
+  ATOM_NFC_OBSERVE_MODE_STATE_CHANGED = 855;
+  ATOM_NFC_FIELD_CHANGED = 856;
+  ATOM_NFC_POLLING_LOOP_NOTIFICATION_REPORTED = 857;
+  ATOM_NFC_PROPRIETARY_CAPABILITIES_REPORTED = 858;
+  ATOM_NFC_EXIT_FRAME_TABLE_CHANGED = 1036;
+  ATOM_NFC_AUTO_TRANSACT_REPORTED = 1038;
+  ATOM_MICROXR_DEVICE_BOOT_COMPLETE_REPORTED = 901;
+  ATOM_MTE_STATE = 10181;
+  ATOM_ZRAM_MAINTENANCE_EXECUTED = 1015;
+  ATOM_ZRAM_SETUP_EXECUTED = 1029;
+  ATOM_ZRAM_MM_STAT_MMD = 10232;
+  ATOM_ZRAM_BD_STAT_MMD = 10233;
+  ATOM_MEDIA_EDITING_ENDED_REPORTED = 798;
+  ATOM_MEDIA_CODEC_RECLAIM_REQUEST_COMPLETED = 600;
+  ATOM_MEDIA_CODEC_STARTED = 641;
+  ATOM_MEDIA_CODEC_STOPPED = 642;
+  ATOM_MEDIA_CODEC_RENDERED = 684;
+  ATOM_EMERGENCY_STATE_CHANGED = 633;
+  ATOM_CHRE_SIGNIFICANT_MOTION_STATE_CHANGED = 868;
+  ATOM_POPULATION_DENSITY_PROVIDER_LOADING_REPORTED = 1002;
+  ATOM_DENSITY_BASED_COARSE_LOCATIONS_USAGE_REPORTED = 1003;
+  ATOM_DENSITY_BASED_COARSE_LOCATIONS_PROVIDER_QUERY_REPORTED = 1004;
+  ATOM_KERNEL_OOM_KILL_OCCURRED = 754;
+  ATOM_KEYBOARD_CONFIGURED = 682;
+  ATOM_KEYBOARD_SYSTEMS_EVENT_REPORTED = 683;
+  ATOM_INPUTDEVICE_USAGE_REPORTED = 686;
+  ATOM_INPUT_EVENT_LATENCY_REPORTED = 932;
+  ATOM_TOUCHPAD_USAGE = 10191;
+  ATOM_IKE_SESSION_TERMINATED = 678;
+  ATOM_IKE_LIVENESS_CHECK_SESSION_VALIDATED = 760;
+  ATOM_NEGOTIATED_SECURITY_ASSOCIATION = 821;
+  ATOM_HOTWORD_EGRESS_SIZE_ATOM_REPORTED = 761;
+  ATOM_HEALTH_CONNECT_UI_IMPRESSION = 623;
+  ATOM_HEALTH_CONNECT_UI_INTERACTION = 624;
+  ATOM_HEALTH_CONNECT_APP_OPENED_REPORTED = 625;
+  ATOM_HEALTH_CONNECT_API_CALLED = 616;
+  ATOM_HEALTH_CONNECT_USAGE_STATS = 617;
+  ATOM_HEALTH_CONNECT_STORAGE_STATS = 618;
+  ATOM_HEALTH_CONNECT_API_INVOKED = 643;
+  ATOM_EXERCISE_ROUTE_API_CALLED = 654;
+  ATOM_HEALTH_CONNECT_EXPORT_INVOKED = 907;
+  ATOM_HEALTH_CONNECT_IMPORT_INVOKED = 918;
+  ATOM_HEALTH_CONNECT_EXPORT_IMPORT_STATS_REPORTED = 919;
+  ATOM_HEALTH_CONNECT_PERMISSION_STATS = 963;
+  ATOM_HEALTH_CONNECT_PHR_API_INVOKED = 980;
+  ATOM_HEALTH_CONNECT_PHR_USAGE_STATS = 981;
+  ATOM_HEALTH_CONNECT_PHR_STORAGE_STATS = 984;
+  ATOM_HEALTH_CONNECT_RESTRICTED_ECOSYSTEM_STATS = 985;
+  ATOM_HEALTH_CONNECT_ECOSYSTEM_STATS = 986;
+  ATOM_HDMI_EARC_STATUS_REPORTED = 701;
+  ATOM_HDMI_SOUNDBAR_MODE_STATUS_REPORTED = 724;
+  ATOM_HDMI_POWER_STATE_CHANGE_ON_ACTIVE_SOURCE_LOST_TOGGLED = 991;
+  ATOM_BATTERY_HEALTH = 10220;
+  ATOM_BIOMETRIC_UNENROLLED = 944;
+  ATOM_BIOMETRIC_ENUMERATED = 945;
+  ATOM_APPLICATION_GRAMMATICAL_INFLECTION_CHANGED = 584;
+  ATOM_SYSTEM_GRAMMATICAL_INFLECTION_CHANGED = 816;
+  ATOM_FULL_SCREEN_INTENT_LAUNCHED = 631;
+  ATOM_BAL_ALLOWED = 632;
+  ATOM_IN_TASK_ACTIVITY_STARTED = 685;
+  ATOM_DEVICE_ORIENTATION_CHANGED = 906;
+  ATOM_CACHED_APPS_HIGH_WATERMARK = 10189;
+  ATOM_STYLUS_PREDICTION_METRICS_REPORTED = 718;
+  ATOM_USER_RISK_EVENT_REPORTED = 725;
+  ATOM_MEDIA_PROJECTION_STATE_CHANGED = 729;
+  ATOM_MEDIA_PROJECTION_TARGET_CHANGED = 730;
+  ATOM_EXCESSIVE_BINDER_PROXY_COUNT_REPORTED = 853;
+  ATOM_PROXY_BYTES_TRANSFER_BY_FG_BG = 10200;
+  ATOM_MOBILE_BYTES_TRANSFER_BY_PROC_STATE = 10204;
+  ATOM_BIOMETRIC_FRR_NOTIFICATION = 817;
+  ATOM_SENSITIVE_CONTENT_MEDIA_PROJECTION_SESSION = 830;
+  ATOM_SENSITIVE_NOTIFICATION_APP_PROTECTION_SESSION = 831;
+  ATOM_SENSITIVE_NOTIFICATION_APP_PROTECTION_APPLIED = 832;
+  ATOM_SENSITIVE_NOTIFICATION_REDACTION = 833;
+  ATOM_SENSITIVE_CONTENT_APP_PROTECTION = 835;
+  ATOM_APP_RESTRICTION_STATE_CHANGED = 866;
+  ATOM_BATTERY_USAGE_STATS_PER_UID = 10209;
+  ATOM_POSTGC_MEMORY_SNAPSHOT = 924;
+  ATOM_POWER_SAVE_TEMP_ALLOWLIST_CHANGED = 926;
+  ATOM_APP_OP_ACCESS_TRACKED = 931;
+  ATOM_CONTENT_OR_FILE_URI_EVENT_REPORTED = 933;
+  ATOM_DEVICE_IDLE_TEMP_ALLOWLIST_UPDATED = 940;
+  ATOM_APP_OP_NOTE_OP_OR_CHECK_OP_BINDER_API_CALLED = 943;
+  ATOM_FRAMEWORK_WAKELOCK_INFO = 10230;
+  ATOM_JANK_FRAME_COUNT_BY_WIDGET_REPORTED = 950;
+  ATOM_INTENT_CREATOR_TOKEN_ADDED = 978;
+  ATOM_NOTIFICATION_CHANNEL_CLASSIFICATION = 983;
+  ATOM_CAMERA_STATUS_FOR_COMPATIBILITY_CHANGED = 999;
+  ATOM_FEDERATED_COMPUTE_API_CALLED = 712;
+  ATOM_FEDERATED_COMPUTE_TRAINING_EVENT_REPORTED = 771;
+  ATOM_EXAMPLE_ITERATOR_NEXT_LATENCY_REPORTED = 838;
+  ATOM_FEDERATED_COMPUTE_TRACE_EVENT_REPORTED = 992;
+  ATOM_EXPRESS_EVENT_REPORTED = 528;
+  ATOM_EXPRESS_HISTOGRAM_SAMPLE_REPORTED = 593;
+  ATOM_EXPRESS_UID_EVENT_REPORTED = 644;
+  ATOM_EXPRESS_UID_HISTOGRAM_SAMPLE_REPORTED = 658;
+  ATOM_DREAM_SETTING_CHANGED = 705;
+  ATOM_DREAM_SETTING_SNAPSHOT = 10192;
+  ATOM_DND_STATE_CHANGED = 657;
+  ATOM_EXTERNAL_DISPLAY_STATE_CHANGED = 806;
+  ATOM_DISPLAY_MODE_DIRECTOR_VOTE_CHANGED = 792;
+  ATOM_DEVICE_POLICY_MANAGEMENT_MODE = 10216;
+  ATOM_DEVICE_POLICY_STATE = 10217;
+  ATOM_DEVICE_LOCK_CHECK_IN_REQUEST_REPORTED = 726;
+  ATOM_DEVICE_LOCK_PROVISIONING_COMPLETE_REPORTED = 727;
+  ATOM_DEVICE_LOCK_KIOSK_APP_REQUEST_REPORTED = 728;
+  ATOM_DEVICE_LOCK_CHECK_IN_RETRY_REPORTED = 789;
+  ATOM_DEVICE_LOCK_PROVISION_FAILURE_REPORTED = 790;
+  ATOM_DEVICE_LOCK_LOCK_UNLOCK_DEVICE_FAILURE_REPORTED = 791;
+  ATOM_DESKTOP_MODE_UI_CHANGED = 818;
+  ATOM_DESKTOP_MODE_SESSION_TASK_UPDATE = 819;
+  ATOM_DESKTOP_MODE_TASK_SIZE_UPDATED = 935;
+  ATOM_CRONET_ENGINE_CREATED = 703;
+  ATOM_CRONET_TRAFFIC_REPORTED = 704;
+  ATOM_CRONET_ENGINE_BUILDER_INITIALIZED = 762;
+  ATOM_CRONET_HTTP_FLAGS_INITIALIZED = 763;
+  ATOM_CRONET_INITIALIZED = 764;
+  ATOM_CREDENTIAL_MANAGER_API_CALLED = 585;
+  ATOM_CREDENTIAL_MANAGER_INIT_PHASE_REPORTED = 651;
+  ATOM_CREDENTIAL_MANAGER_CANDIDATE_PHASE_REPORTED = 652;
+  ATOM_CREDENTIAL_MANAGER_FINAL_PHASE_REPORTED = 653;
+  ATOM_CREDENTIAL_MANAGER_TOTAL_REPORTED = 667;
+  ATOM_CREDENTIAL_MANAGER_FINALNOUID_REPORTED = 668;
+  ATOM_CREDENTIAL_MANAGER_GET_REPORTED = 669;
+  ATOM_CREDENTIAL_MANAGER_AUTH_CLICK_REPORTED = 670;
+  ATOM_CREDENTIAL_MANAGER_APIV2_CALLED = 671;
+  ATOM_CPU_POLICY = 10199;
+  ATOM_VPN_CONNECTION_STATE_CHANGED = 850;
+  ATOM_VPN_CONNECTION_REPORTED = 851;
+  ATOM_IP_CLIENT_RA_INFO_REPORTED = 778;
+  ATOM_APF_SESSION_INFO_REPORTED = 777;
+  ATOM_CORE_NETWORKING_TERRIBLE_ERROR_OCCURRED = 979;
+  ATOM_NETWORK_STATS_RECORDER_FILE_OPERATED = 783;
+  ATOM_DAILY_KEEPALIVE_INFO_REPORTED = 650;
+  ATOM_NETWORK_REQUEST_STATE_CHANGED = 779;
+  ATOM_TETHERING_ACTIVE_SESSIONS_REPORTED = 925;
+  ATOM_CERTIFICATE_TRANSPARENCY_LOG_LIST_UPDATE_STATE_CHANGED = 972;
+  ATOM_HARDWARE_RENDERER_EVENT = 946;
+  ATOM_TEXTURE_VIEW_EVENT = 947;
+  ATOM_SURFACE_CONTROL_EVENT = 948;
+  ATOM_IMAGE_DECODED = 977;
+  ATOM_CERTIFICATE_TRANSPARENCY_LOG_LIST_STATE_CHANGED = 934;
+  ATOM_CONSCRYPT_SERVICE_USED = 965;
+  ATOM_CERTIFICATE_TRANSPARENCY_VERIFICATION_REPORTED = 989;
+  ATOM_CAMERA_FEATURE_COMBINATION_QUERY_EVENT = 900;
+  ATOM_BROADCAST_SENT = 922;
+  ATOM_BLUETOOTH_HASHED_DEVICE_NAME_REPORTED = 613;
+  ATOM_BLUETOOTH_L2CAP_COC_CLIENT_CONNECTION = 614;
+  ATOM_BLUETOOTH_L2CAP_COC_SERVER_CONNECTION = 615;
+  ATOM_BLUETOOTH_LE_SESSION_CONNECTED = 656;
+  ATOM_RESTRICTED_BLUETOOTH_DEVICE_NAME_REPORTED = 666;
+  ATOM_BLUETOOTH_PROFILE_CONNECTION_ATTEMPTED = 696;
+  ATOM_BLUETOOTH_CONTENT_PROFILE_ERROR_REPORTED = 781;
+  ATOM_BLUETOOTH_RFCOMM_CONNECTION_ATTEMPTED = 782;
+  ATOM_REMOTE_DEVICE_INFORMATION_WITH_METRIC_ID = 862;
+  ATOM_LE_APP_SCAN_STATE_CHANGED = 870;
+  ATOM_LE_RADIO_SCAN_STOPPED = 871;
+  ATOM_LE_SCAN_RESULT_RECEIVED = 872;
+  ATOM_LE_SCAN_ABUSED = 873;
+  ATOM_LE_ADV_STATE_CHANGED = 874;
+  ATOM_LE_ADV_ERROR_REPORTED = 875;
+  ATOM_A2DP_SESSION_REPORTED = 904;
+  ATOM_BLUETOOTH_CROSS_LAYER_EVENT_REPORTED = 916;
+  ATOM_BROADCAST_AUDIO_SESSION_REPORTED = 927;
+  ATOM_BROADCAST_AUDIO_SYNC_REPORTED = 928;
+  ATOM_BLUETOOTH_RFCOMM_CONNECTION_REPORTED_AT_CLOSE = 982;
+  ATOM_BLUETOOTH_LE_CONNECTION = 988;
+  ATOM_HEARING_DEVICE_ACTIVE_EVENT_REPORTED = 1021;
+  ATOM_BACKPORTED_FIX_STATUS_REPORTED = 987;
+  ATOM_PLUGIN_INITIALIZED = 655;
+  ATOM_CAR_SYSTEM_UI_DATA_SUBSCRIPTION_EVENT_REPORTED = 974;
+  ATOM_CAR_SETTINGS_DATA_SUBSCRIPTION_EVENT_REPORTED = 975;
+  ATOM_CAR_QC_LIB_EVENT_REPORTED = 976;
+  ATOM_CAR_WAKEUP_FROM_SUSPEND_REPORTED = 852;
+  ATOM_CAR_RECENTS_EVENT_REPORTED = 770;
+  ATOM_CAR_CALM_MODE_EVENT_REPORTED = 797;
+  ATOM_AUTOFILL_UI_EVENT_REPORTED = 603;
+  ATOM_AUTOFILL_FILL_REQUEST_REPORTED = 604;
+  ATOM_AUTOFILL_FILL_RESPONSE_REPORTED = 605;
+  ATOM_AUTOFILL_SAVE_EVENT_REPORTED = 606;
+  ATOM_AUTOFILL_SESSION_COMMITTED = 607;
+  ATOM_AUTOFILL_FIELD_CLASSIFICATION_EVENT_REPORTED = 659;
+  ATOM_ODREFRESH_REPORTED = 366;
+  ATOM_ODSIGN_REPORTED = 548;
+  ATOM_BACKGROUND_DEXOPT_JOB_ENDED = 467;
+  ATOM_PREREBOOT_DEXOPT_JOB_ENDED = 883;
+  ATOM_ART_DATUM_REPORTED = 332;
+  ATOM_ART_DEVICE_DATUM_REPORTED = 550;
+  ATOM_ART_DATUM_DELTA_REPORTED = 565;
+  ATOM_ART_DEX2OAT_REPORTED = 929;
+  ATOM_ART_DEVICE_STATUS = 10205;
+  ATOM_APP_SEARCH_SET_SCHEMA_STATS_REPORTED = 385;
+  ATOM_APP_SEARCH_SCHEMA_MIGRATION_STATS_REPORTED = 579;
+  ATOM_APP_SEARCH_USAGE_SEARCH_INTENT_STATS_REPORTED = 825;
+  ATOM_APP_SEARCH_USAGE_SEARCH_INTENT_RAW_QUERY_STATS_REPORTED = 826;
+  ATOM_APP_SEARCH_APPS_INDEXER_STATS_REPORTED = 909;
+  ATOM_APP_FUNCTIONS_REQUEST_REPORTED = 998;
+  ATOM_APEX_INSTALLATION_REQUESTED = 732;
+  ATOM_APEX_INSTALLATION_STAGED = 733;
+  ATOM_APEX_INSTALLATION_ENDED = 734;
+  ATOM_AI_WALLPAPERS_BUTTON_PRESSED = 706;
+  ATOM_AI_WALLPAPERS_TEMPLATE_SELECTED = 707;
+  ATOM_AI_WALLPAPERS_TERM_SELECTED = 708;
+  ATOM_AI_WALLPAPERS_WALLPAPER_SET = 709;
+  ATOM_AI_WALLPAPERS_SESSION_SUMMARY = 710;
   ATOM_JSSCRIPTENGINE_LATENCY_REPORTED = 483;
   ATOM_AD_SERVICES_API_CALLED = 435;
   ATOM_AD_SERVICES_MESUREMENT_REPORTS_UPLOADED = 436;
@@ -3570,351 +4681,20 @@ enum AtomId {
   ATOM_AD_SERVICES_COBALT_PERIODIC_JOB_EVENT_REPORTED = 903;
   ATOM_UPDATE_SIGNALS_PROCESS_REPORTED = 905;
   ATOM_TOPICS_SCHEDULE_EPOCH_JOB_SETTING_REPORTED = 930;
-  ATOM_AI_WALLPAPERS_BUTTON_PRESSED = 706;
-  ATOM_AI_WALLPAPERS_TEMPLATE_SELECTED = 707;
-  ATOM_AI_WALLPAPERS_TERM_SELECTED = 708;
-  ATOM_AI_WALLPAPERS_WALLPAPER_SET = 709;
-  ATOM_AI_WALLPAPERS_SESSION_SUMMARY = 710;
-  ATOM_APEX_INSTALLATION_REQUESTED = 732;
-  ATOM_APEX_INSTALLATION_STAGED = 733;
-  ATOM_APEX_INSTALLATION_ENDED = 734;
-  ATOM_APP_SEARCH_SET_SCHEMA_STATS_REPORTED = 385;
-  ATOM_APP_SEARCH_SCHEMA_MIGRATION_STATS_REPORTED = 579;
-  ATOM_APP_SEARCH_USAGE_SEARCH_INTENT_STATS_REPORTED = 825;
-  ATOM_APP_SEARCH_USAGE_SEARCH_INTENT_RAW_QUERY_STATS_REPORTED = 826;
-  ATOM_APP_SEARCH_APPS_INDEXER_STATS_REPORTED = 909;
-  ATOM_ART_DATUM_REPORTED = 332;
-  ATOM_ART_DEVICE_DATUM_REPORTED = 550;
-  ATOM_ART_DATUM_DELTA_REPORTED = 565;
-  ATOM_ART_DEX2OAT_REPORTED = 929;
-  ATOM_ART_DEVICE_STATUS = 10205;
-  ATOM_BACKGROUND_DEXOPT_JOB_ENDED = 467;
-  ATOM_PREREBOOT_DEXOPT_JOB_ENDED = 883;
-  ATOM_ODREFRESH_REPORTED = 366;
-  ATOM_ODSIGN_REPORTED = 548;
-  ATOM_AUTOFILL_UI_EVENT_REPORTED = 603;
-  ATOM_AUTOFILL_FILL_REQUEST_REPORTED = 604;
-  ATOM_AUTOFILL_FILL_RESPONSE_REPORTED = 605;
-  ATOM_AUTOFILL_SAVE_EVENT_REPORTED = 606;
-  ATOM_AUTOFILL_SESSION_COMMITTED = 607;
-  ATOM_AUTOFILL_FIELD_CLASSIFICATION_EVENT_REPORTED = 659;
-  ATOM_CAR_RECENTS_EVENT_REPORTED = 770;
-  ATOM_CAR_CALM_MODE_EVENT_REPORTED = 797;
-  ATOM_CAR_WAKEUP_FROM_SUSPEND_REPORTED = 852;
-  ATOM_PLUGIN_INITIALIZED = 655;
-  ATOM_BLUETOOTH_HASHED_DEVICE_NAME_REPORTED = 613;
-  ATOM_BLUETOOTH_L2CAP_COC_CLIENT_CONNECTION = 614;
-  ATOM_BLUETOOTH_L2CAP_COC_SERVER_CONNECTION = 615;
-  ATOM_BLUETOOTH_LE_SESSION_CONNECTED = 656;
-  ATOM_RESTRICTED_BLUETOOTH_DEVICE_NAME_REPORTED = 666;
-  ATOM_BLUETOOTH_PROFILE_CONNECTION_ATTEMPTED = 696;
-  ATOM_BLUETOOTH_CONTENT_PROFILE_ERROR_REPORTED = 781;
-  ATOM_BLUETOOTH_RFCOMM_CONNECTION_ATTEMPTED = 782;
-  ATOM_REMOTE_DEVICE_INFORMATION_WITH_METRIC_ID = 862;
-  ATOM_LE_APP_SCAN_STATE_CHANGED = 870;
-  ATOM_LE_RADIO_SCAN_STOPPED = 871;
-  ATOM_LE_SCAN_RESULT_RECEIVED = 872;
-  ATOM_LE_SCAN_ABUSED = 873;
-  ATOM_LE_ADV_STATE_CHANGED = 874;
-  ATOM_LE_ADV_ERROR_REPORTED = 875;
-  ATOM_A2DP_SESSION_REPORTED = 904;
-  ATOM_BLUETOOTH_CROSS_LAYER_EVENT_REPORTED = 916;
-  ATOM_BROADCAST_AUDIO_SESSION_REPORTED = 927;
-  ATOM_BROADCAST_AUDIO_SYNC_REPORTED = 928;
-  ATOM_BLUETOOTH_RFCOMM_CONNECTION_REPORTED_AT_CLOSE = 982;
-  ATOM_BLUETOOTH_LE_CONNECTION = 988;
-  ATOM_BROADCAST_SENT = 922;
-  ATOM_CAMERA_FEATURE_COMBINATION_QUERY_EVENT = 900;
-  ATOM_CERTIFICATE_TRANSPARENCY_LOG_LIST_STATE_CHANGED = 934;
-  ATOM_CERTIFICATE_TRANSPARENCY_LOG_LIST_UPDATE_FAILED = 972;
-  ATOM_DAILY_KEEPALIVE_INFO_REPORTED = 650;
-  ATOM_NETWORK_REQUEST_STATE_CHANGED = 779;
-  ATOM_TETHERING_ACTIVE_SESSIONS_REPORTED = 925;
-  ATOM_NETWORK_STATS_RECORDER_FILE_OPERATED = 783;
-  ATOM_CORE_NETWORKING_TERRIBLE_ERROR_OCCURRED = 979;
-  ATOM_APF_SESSION_INFO_REPORTED = 777;
-  ATOM_IP_CLIENT_RA_INFO_REPORTED = 778;
-  ATOM_VPN_CONNECTION_STATE_CHANGED = 850;
-  ATOM_VPN_CONNECTION_REPORTED = 851;
-  ATOM_CPU_POLICY = 10199;
-  ATOM_CREDENTIAL_MANAGER_API_CALLED = 585;
-  ATOM_CREDENTIAL_MANAGER_INIT_PHASE_REPORTED = 651;
-  ATOM_CREDENTIAL_MANAGER_CANDIDATE_PHASE_REPORTED = 652;
-  ATOM_CREDENTIAL_MANAGER_FINAL_PHASE_REPORTED = 653;
-  ATOM_CREDENTIAL_MANAGER_TOTAL_REPORTED = 667;
-  ATOM_CREDENTIAL_MANAGER_FINALNOUID_REPORTED = 668;
-  ATOM_CREDENTIAL_MANAGER_GET_REPORTED = 669;
-  ATOM_CREDENTIAL_MANAGER_AUTH_CLICK_REPORTED = 670;
-  ATOM_CREDENTIAL_MANAGER_APIV2_CALLED = 671;
-  ATOM_CRONET_ENGINE_CREATED = 703;
-  ATOM_CRONET_TRAFFIC_REPORTED = 704;
-  ATOM_CRONET_ENGINE_BUILDER_INITIALIZED = 762;
-  ATOM_CRONET_HTTP_FLAGS_INITIALIZED = 763;
-  ATOM_CRONET_INITIALIZED = 764;
-  ATOM_DESKTOP_MODE_UI_CHANGED = 818;
-  ATOM_DESKTOP_MODE_SESSION_TASK_UPDATE = 819;
-  ATOM_DESKTOP_MODE_TASK_SIZE_UPDATED = 935;
-  ATOM_DEVICE_LOCK_CHECK_IN_REQUEST_REPORTED = 726;
-  ATOM_DEVICE_LOCK_PROVISIONING_COMPLETE_REPORTED = 727;
-  ATOM_DEVICE_LOCK_KIOSK_APP_REQUEST_REPORTED = 728;
-  ATOM_DEVICE_LOCK_CHECK_IN_RETRY_REPORTED = 789;
-  ATOM_DEVICE_LOCK_PROVISION_FAILURE_REPORTED = 790;
-  ATOM_DEVICE_LOCK_LOCK_UNLOCK_DEVICE_FAILURE_REPORTED = 791;
-  ATOM_DEVICE_POLICY_MANAGEMENT_MODE = 10216;
-  ATOM_DEVICE_POLICY_STATE = 10217;
-  ATOM_DISPLAY_MODE_DIRECTOR_VOTE_CHANGED = 792;
-  ATOM_EXTERNAL_DISPLAY_STATE_CHANGED = 806;
-  ATOM_DND_STATE_CHANGED = 657;
-  ATOM_DREAM_SETTING_CHANGED = 705;
-  ATOM_DREAM_SETTING_SNAPSHOT = 10192;
-  ATOM_EXPRESS_EVENT_REPORTED = 528;
-  ATOM_EXPRESS_HISTOGRAM_SAMPLE_REPORTED = 593;
-  ATOM_EXPRESS_UID_EVENT_REPORTED = 644;
-  ATOM_EXPRESS_UID_HISTOGRAM_SAMPLE_REPORTED = 658;
-  ATOM_FEDERATED_COMPUTE_API_CALLED = 712;
-  ATOM_FEDERATED_COMPUTE_TRAINING_EVENT_REPORTED = 771;
-  ATOM_EXAMPLE_ITERATOR_NEXT_LATENCY_REPORTED = 838;
-  ATOM_FULL_SCREEN_INTENT_LAUNCHED = 631;
-  ATOM_BAL_ALLOWED = 632;
-  ATOM_IN_TASK_ACTIVITY_STARTED = 685;
-  ATOM_DEVICE_ORIENTATION_CHANGED = 906;
-  ATOM_CACHED_APPS_HIGH_WATERMARK = 10189;
-  ATOM_STYLUS_PREDICTION_METRICS_REPORTED = 718;
-  ATOM_USER_RISK_EVENT_REPORTED = 725;
-  ATOM_MEDIA_PROJECTION_STATE_CHANGED = 729;
-  ATOM_MEDIA_PROJECTION_TARGET_CHANGED = 730;
-  ATOM_EXCESSIVE_BINDER_PROXY_COUNT_REPORTED = 853;
-  ATOM_PROXY_BYTES_TRANSFER_BY_FG_BG = 10200;
-  ATOM_MOBILE_BYTES_TRANSFER_BY_PROC_STATE = 10204;
-  ATOM_BIOMETRIC_FRR_NOTIFICATION = 817;
-  ATOM_SENSITIVE_CONTENT_MEDIA_PROJECTION_SESSION = 830;
-  ATOM_SENSITIVE_NOTIFICATION_APP_PROTECTION_SESSION = 831;
-  ATOM_SENSITIVE_NOTIFICATION_APP_PROTECTION_APPLIED = 832;
-  ATOM_SENSITIVE_NOTIFICATION_REDACTION = 833;
-  ATOM_SENSITIVE_CONTENT_APP_PROTECTION = 835;
-  ATOM_APP_RESTRICTION_STATE_CHANGED = 866;
-  ATOM_BATTERY_USAGE_STATS_PER_UID = 10209;
-  ATOM_POSTGC_MEMORY_SNAPSHOT = 924;
-  ATOM_POWER_SAVE_TEMP_ALLOWLIST_CHANGED = 926;
-  ATOM_APP_OP_ACCESS_TRACKED = 931;
-  ATOM_CONTENT_OR_FILE_URI_EVENT_REPORTED = 933;
-  ATOM_APPLICATION_GRAMMATICAL_INFLECTION_CHANGED = 584;
-  ATOM_SYSTEM_GRAMMATICAL_INFLECTION_CHANGED = 816;
-  ATOM_BATTERY_HEALTH = 10220;
-  ATOM_HDMI_EARC_STATUS_REPORTED = 701;
-  ATOM_HDMI_SOUNDBAR_MODE_STATUS_REPORTED = 724;
-  ATOM_HEALTH_CONNECT_API_CALLED = 616;
-  ATOM_HEALTH_CONNECT_USAGE_STATS = 617;
-  ATOM_HEALTH_CONNECT_STORAGE_STATS = 618;
-  ATOM_HEALTH_CONNECT_API_INVOKED = 643;
-  ATOM_EXERCISE_ROUTE_API_CALLED = 654;
-  ATOM_HEALTH_CONNECT_EXPORT_INVOKED = 907;
-  ATOM_HEALTH_CONNECT_IMPORT_INVOKED = 918;
-  ATOM_HEALTH_CONNECT_EXPORT_IMPORT_STATS_REPORTED = 919;
-  ATOM_HEALTH_CONNECT_UI_IMPRESSION = 623;
-  ATOM_HEALTH_CONNECT_UI_INTERACTION = 624;
-  ATOM_HEALTH_CONNECT_APP_OPENED_REPORTED = 625;
-  ATOM_HOTWORD_EGRESS_SIZE_ATOM_REPORTED = 761;
-  ATOM_IKE_SESSION_TERMINATED = 678;
-  ATOM_IKE_LIVENESS_CHECK_SESSION_VALIDATED = 760;
-  ATOM_NEGOTIATED_SECURITY_ASSOCIATION = 821;
-  ATOM_KEYBOARD_CONFIGURED = 682;
-  ATOM_KEYBOARD_SYSTEMS_EVENT_REPORTED = 683;
-  ATOM_INPUTDEVICE_USAGE_REPORTED = 686;
-  ATOM_INPUT_EVENT_LATENCY_REPORTED = 932;
-  ATOM_TOUCHPAD_USAGE = 10191;
-  ATOM_KERNEL_OOM_KILL_OCCURRED = 754;
-  ATOM_EMERGENCY_STATE_CHANGED = 633;
-  ATOM_CHRE_SIGNIFICANT_MOTION_STATE_CHANGED = 868;
-  ATOM_POPULATION_DENSITY_PROVIDER_LOADING_REPORTED = 1002;
-  ATOM_DENSITY_BASED_COARSE_LOCATIONS_USAGE_REPORTED = 1003;
-  ATOM_DENSITY_BASED_COARSE_LOCATIONS_PROVIDER_QUERY_REPORTED = 1004;
-  ATOM_MEDIA_CODEC_RECLAIM_REQUEST_COMPLETED = 600;
-  ATOM_MEDIA_CODEC_STARTED = 641;
-  ATOM_MEDIA_CODEC_STOPPED = 642;
-  ATOM_MEDIA_CODEC_RENDERED = 684;
-  ATOM_MEDIA_EDITING_ENDED_REPORTED = 798;
-  ATOM_MTE_STATE = 10181;
-  ATOM_MICROXR_DEVICE_BOOT_COMPLETE_REPORTED = 901;
-  ATOM_NFC_OBSERVE_MODE_STATE_CHANGED = 855;
-  ATOM_NFC_FIELD_CHANGED = 856;
-  ATOM_NFC_POLLING_LOOP_NOTIFICATION_REPORTED = 857;
-  ATOM_NFC_PROPRIETARY_CAPABILITIES_REPORTED = 858;
-  ATOM_ONDEVICEPERSONALIZATION_API_CALLED = 711;
-  ATOM_COMPONENT_STATE_CHANGED_REPORTED = 863;
-  ATOM_PDF_LOAD_REPORTED = 859;
-  ATOM_PDF_API_USAGE_REPORTED = 860;
-  ATOM_PDF_SEARCH_REPORTED = 861;
-  ATOM_PRESSURE_STALL_INFORMATION = 10229;
-  ATOM_PERMISSION_RATIONALE_DIALOG_VIEWED = 645;
-  ATOM_PERMISSION_RATIONALE_DIALOG_ACTION_REPORTED = 646;
-  ATOM_APP_DATA_SHARING_UPDATES_NOTIFICATION_INTERACTION = 647;
-  ATOM_APP_DATA_SHARING_UPDATES_FRAGMENT_VIEWED = 648;
-  ATOM_APP_DATA_SHARING_UPDATES_FRAGMENT_ACTION_REPORTED = 649;
-  ATOM_ENHANCED_CONFIRMATION_DIALOG_RESULT_REPORTED = 827;
-  ATOM_ENHANCED_CONFIRMATION_RESTRICTION_CLEARED = 828;
-  ATOM_PHOTOPICKER_SESSION_INFO_REPORTED = 886;
-  ATOM_PHOTOPICKER_API_INFO_REPORTED = 887;
-  ATOM_PHOTOPICKER_UI_EVENT_LOGGED = 888;
-  ATOM_PHOTOPICKER_MEDIA_ITEM_STATUS_REPORTED = 889;
-  ATOM_PHOTOPICKER_PREVIEW_INFO_LOGGED = 890;
-  ATOM_PHOTOPICKER_MENU_INTERACTION_LOGGED = 891;
-  ATOM_PHOTOPICKER_BANNER_INTERACTION_LOGGED = 892;
-  ATOM_PHOTOPICKER_MEDIA_LIBRARY_INFO_LOGGED = 893;
-  ATOM_PHOTOPICKER_PAGE_INFO_LOGGED = 894;
-  ATOM_PHOTOPICKER_MEDIA_GRID_SYNC_INFO_REPORTED = 895;
-  ATOM_PHOTOPICKER_ALBUM_SYNC_INFO_REPORTED = 896;
-  ATOM_PHOTOPICKER_SEARCH_INFO_REPORTED = 897;
-  ATOM_SEARCH_DATA_EXTRACTION_DETAILS_REPORTED = 898;
-  ATOM_EMBEDDED_PHOTOPICKER_INFO_REPORTED = 899;
-  ATOM_ATOM_9999 = 9999;
-  ATOM_ATOM_99999 = 99999;
-  ATOM_SCREEN_OFF_REPORTED = 776;
-  ATOM_SCREEN_TIMEOUT_OVERRIDE_REPORTED = 836;
-  ATOM_SCREEN_INTERACTIVE_SESSION_REPORTED = 837;
-  ATOM_SCREEN_DIM_REPORTED = 867;
-  ATOM_MEDIA_PROVIDER_DATABASE_ROLLBACK_REPORTED = 784;
-  ATOM_BACKUP_SETUP_STATUS_REPORTED = 785;
-  ATOM_RANGING_SESSION_CONFIGURED = 993;
-  ATOM_RANGING_SESSION_STARTED = 994;
-  ATOM_RANGING_SESSION_CLOSED = 995;
-  ATOM_RANGING_TECHNOLOGY_STARTED = 996;
-  ATOM_RANGING_TECHNOLOGY_STOPPED = 997;
-  ATOM_RKPD_POOL_STATS = 664;
-  ATOM_RKPD_CLIENT_OPERATION = 665;
-  ATOM_SANDBOX_API_CALLED = 488;
-  ATOM_SANDBOX_ACTIVITY_EVENT_OCCURRED = 735;
-  ATOM_SDK_SANDBOX_RESTRICTED_ACCESS_IN_SESSION = 796;
-  ATOM_SANDBOX_SDK_STORAGE = 10159;
-  ATOM_SELINUX_AUDIT_LOG = 799;
-  ATOM_SETTINGS_SPA_REPORTED = 622;
-  ATOM_TEST_EXTENSION_ATOM_REPORTED = 660;
-  ATOM_TEST_RESTRICTED_ATOM_REPORTED = 672;
-  ATOM_STATS_SOCKET_LOSS_REPORTED = 752;
-  ATOM_LOCKSCREEN_SHORTCUT_SELECTED = 611;
-  ATOM_LOCKSCREEN_SHORTCUT_TRIGGERED = 612;
-  ATOM_LAUNCHER_IMPRESSION_EVENT_V2 = 716;
-  ATOM_DISPLAY_SWITCH_LATENCY_TRACKED = 753;
-  ATOM_NOTIFICATION_LISTENER_SERVICE = 829;
-  ATOM_NAV_HANDLE_TOUCH_POINTS = 869;
-  ATOM_COMMUNAL_HUB_WIDGET_EVENT_REPORTED = 908;
-  ATOM_COMMUNAL_HUB_SNAPSHOT = 10226;
-  ATOM_EMERGENCY_NUMBER_DIALED = 637;
-  ATOM_CALL_STATS = 10221;
-  ATOM_CALL_AUDIO_ROUTE_STATS = 10222;
-  ATOM_TELECOM_API_STATS = 10223;
-  ATOM_TELECOM_ERROR_STATS = 10224;
-  ATOM_CELLULAR_RADIO_POWER_STATE_CHANGED = 713;
-  ATOM_EMERGENCY_NUMBERS_INFO = 10180;
-  ATOM_DATA_NETWORK_VALIDATION = 10207;
-  ATOM_DATA_RAT_STATE_CHANGED = 854;
-  ATOM_CONNECTED_CHANNEL_CHANGED = 882;
-  ATOM_IWLAN_UNDERLYING_NETWORK_VALIDATION_RESULT_REPORTED = 923;
-  ATOM_QUALIFIED_RAT_LIST_CHANGED = 634;
-  ATOM_QNS_IMS_CALL_DROP_STATS = 635;
-  ATOM_QNS_FALLBACK_RESTRICTION_CHANGED = 636;
-  ATOM_QNS_RAT_PREFERENCE_MISMATCH_INFO = 10177;
-  ATOM_QNS_HANDOVER_TIME_MILLIS = 10178;
-  ATOM_QNS_HANDOVER_PINGPONG = 10179;
-  ATOM_SATELLITE_CONTROLLER = 10182;
-  ATOM_SATELLITE_SESSION = 10183;
-  ATOM_SATELLITE_INCOMING_DATAGRAM = 10184;
-  ATOM_SATELLITE_OUTGOING_DATAGRAM = 10185;
-  ATOM_SATELLITE_PROVISION = 10186;
-  ATOM_SATELLITE_SOS_MESSAGE_RECOMMENDER = 10187;
-  ATOM_CARRIER_ROAMING_SATELLITE_SESSION = 10211;
-  ATOM_CARRIER_ROAMING_SATELLITE_CONTROLLER_STATS = 10212;
-  ATOM_CONTROLLER_STATS_PER_PACKAGE = 10213;
-  ATOM_SATELLITE_ENTITLEMENT = 10214;
-  ATOM_SATELLITE_CONFIG_UPDATER = 10215;
-  ATOM_SATELLITE_ACCESS_CONTROLLER = 10219;
-  ATOM_CELLULAR_IDENTIFIER_DISCLOSED = 800;
-  ATOM_THREADNETWORK_TELEMETRY_DATA_REPORTED = 738;
-  ATOM_THREADNETWORK_TOPO_ENTRY_REPEATED = 739;
-  ATOM_THREADNETWORK_DEVICE_INFO_REPORTED = 740;
-  ATOM_BOOT_INTEGRITY_INFO_REPORTED = 775;
-  ATOM_TV_LOW_POWER_STANDBY_POLICY = 679;
-  ATOM_EXTERNAL_TV_INPUT_EVENT = 717;
-  ATOM_TEST_UPROBESTATS_ATOM_REPORTED = 915;
-  ATOM_UWB_ACTIVITY_INFO = 10188;
-  ATOM_MEDIATOR_UPDATED = 721;
-  ATOM_SYSPROXY_BLUETOOTH_BYTES_TRANSFER = 10196;
-  ATOM_SYSPROXY_CONNECTION_UPDATED = 786;
-  ATOM_WEAR_COMPANION_CONNECTION_STATE = 921;
-  ATOM_MEDIA_ACTION_REPORTED = 608;
-  ATOM_MEDIA_CONTROLS_LAUNCHED = 609;
-  ATOM_MEDIA_SESSION_STATE_CHANGED = 677;
-  ATOM_WEAR_MEDIA_OUTPUT_SWITCHER_DEVICE_SCAN_API_LATENCY = 757;
-  ATOM_WEAR_MEDIA_OUTPUT_SWITCHER_SASS_DEVICE_UNAVAILABLE = 758;
-  ATOM_WEAR_MEDIA_OUTPUT_SWITCHER_FASTPAIR_API_TIMEOUT = 759;
-  ATOM_WEAR_MODE_STATE_CHANGED = 715;
-  ATOM_RENDERER_INITIALIZED = 736;
-  ATOM_SCHEMA_VERSION_RECEIVED = 737;
-  ATOM_LAYOUT_INSPECTED = 741;
-  ATOM_LAYOUT_EXPRESSION_INSPECTED = 742;
-  ATOM_LAYOUT_ANIMATIONS_INSPECTED = 743;
-  ATOM_MATERIAL_COMPONENTS_INSPECTED = 744;
-  ATOM_TILE_REQUESTED = 745;
-  ATOM_STATE_RESPONSE_RECEIVED = 746;
-  ATOM_TILE_RESPONSE_RECEIVED = 747;
-  ATOM_INFLATION_FINISHED = 748;
-  ATOM_INFLATION_FAILED = 749;
-  ATOM_IGNORED_INFLATION_FAILURES_REPORTED = 750;
-  ATOM_DRAWABLE_RENDERED = 751;
-  ATOM_WEAR_TIME_SYNC_REQUESTED = 911;
-  ATOM_WEAR_TIME_UPDATE_STARTED = 912;
-  ATOM_WEAR_TIME_SYNC_ATTEMPT_COMPLETED = 913;
-  ATOM_WEAR_TIME_CHANGED = 914;
-  ATOM_WEAR_ADAPTIVE_SUSPEND_STATS_REPORTED = 619;
-  ATOM_WEAR_POWER_ANOMALY_SERVICE_OPERATIONAL_STATS_REPORTED = 620;
-  ATOM_WEAR_POWER_ANOMALY_SERVICE_EVENT_STATS_REPORTED = 621;
-  ATOM_WS_WEAR_TIME_SESSION = 610;
-  ATOM_WS_INCOMING_CALL_ACTION_REPORTED = 626;
-  ATOM_WS_CALL_DISCONNECTION_REPORTED = 627;
-  ATOM_WS_CALL_DURATION_REPORTED = 628;
-  ATOM_WS_CALL_USER_EXPERIENCE_LATENCY_REPORTED = 629;
-  ATOM_WS_CALL_INTERACTION_REPORTED = 630;
-  ATOM_WS_ON_BODY_STATE_CHANGED = 787;
-  ATOM_WS_WATCH_FACE_RESTRICTED_COMPLICATIONS_IMPACTED = 802;
-  ATOM_WS_WATCH_FACE_DEFAULT_RESTRICTED_COMPLICATIONS_REMOVED = 803;
-  ATOM_WS_COMPLICATIONS_IMPACTED_NOTIFICATION_EVENT_REPORTED = 804;
-  ATOM_WS_REMOTE_EVENT_USAGE_REPORTED = 920;
-  ATOM_WS_BUGREPORT_REQUESTED = 936;
-  ATOM_WS_BUGREPORT_TRIGGERED = 937;
-  ATOM_WS_BUGREPORT_FINISHED = 938;
-  ATOM_WS_BUGREPORT_RESULT_RECEIVED = 939;
-  ATOM_WS_STANDALONE_MODE_SNAPSHOT = 10197;
-  ATOM_WS_FAVORITE_WATCH_FACE_SNAPSHOT = 10206;
-  ATOM_WS_PHOTOS_WATCH_FACE_FEATURE_SNAPSHOT = 10225;
-  ATOM_WS_WATCH_FACE_CUSTOMIZATION_SNAPSHOT = 10227;
-  ATOM_WEAR_POWER_MENU_OPENED = 731;
-  ATOM_WEAR_ASSISTANT_OPENED = 755;
-  ATOM_FIRST_OVERLAY_STATE_CHANGED = 917;
-  ATOM_WIFI_AWARE_NDP_REPORTED = 638;
-  ATOM_WIFI_AWARE_ATTACH_REPORTED = 639;
-  ATOM_WIFI_SELF_RECOVERY_TRIGGERED = 661;
-  ATOM_SOFT_AP_STARTED = 680;
-  ATOM_SOFT_AP_STOPPED = 681;
-  ATOM_WIFI_LOCK_RELEASED = 687;
-  ATOM_WIFI_LOCK_DEACTIVATED = 688;
-  ATOM_WIFI_CONFIG_SAVED = 689;
-  ATOM_WIFI_AWARE_RESOURCE_USING_CHANGED = 690;
-  ATOM_WIFI_AWARE_HAL_API_CALLED = 691;
-  ATOM_WIFI_LOCAL_ONLY_REQUEST_RECEIVED = 692;
-  ATOM_WIFI_LOCAL_ONLY_REQUEST_SCAN_TRIGGERED = 693;
-  ATOM_WIFI_THREAD_TASK_EXECUTED = 694;
-  ATOM_WIFI_STATE_CHANGED = 700;
-  ATOM_PNO_SCAN_STARTED = 719;
-  ATOM_PNO_SCAN_STOPPED = 720;
-  ATOM_WIFI_IS_UNUSABLE_REPORTED = 722;
-  ATOM_WIFI_AP_CAPABILITIES_REPORTED = 723;
-  ATOM_SOFT_AP_STATE_CHANGED = 805;
-  ATOM_SCORER_PREDICTION_RESULT_REPORTED = 884;
-  ATOM_WIFI_AWARE_CAPABILITIES = 10190;
-  ATOM_WIFI_MODULE_INFO = 10193;
-  ATOM_WIFI_SETTING_INFO = 10194;
-  ATOM_WIFI_COMPLEX_SETTING_INFO = 10195;
-  ATOM_WIFI_CONFIGURED_NETWORK_INFO = 10198;
+  ATOM_SCHEDULED_CUSTOM_AUDIENCE_UPDATE_SCHEDULE_ATTEMPTED = 967;
+  ATOM_SCHEDULED_CUSTOM_AUDIENCE_UPDATE_PERFORMED = 968;
+  ATOM_SCHEDULED_CUSTOM_AUDIENCE_UPDATE_PERFORMED_ATTEMPTED_FAILURE_REPORTED =
+      969;
+  ATOM_SCHEDULED_CUSTOM_AUDIENCE_UPDATE_BACKGROUND_JOB_RAN = 970;
+  ATOM_THERMAL_STATUS_CALLED = 772;
+  ATOM_THERMAL_HEADROOM_CALLED = 773;
+  ATOM_THERMAL_HEADROOM_THRESHOLDS_CALLED = 774;
+  ATOM_ADPF_HINT_SESSION_TID_CLEANUP = 839;
+  ATOM_THERMAL_HEADROOM_THRESHOLDS = 10201;
+  ATOM_ADPF_SESSION_SNAPSHOT = 10218;
+  ATOM_ADAPTIVE_AUTH_UNLOCK_AFTER_LOCK_REPORTED = 820;
+  ATOM_ACCOUNT_MANAGER_EVENT = 951;
+  ATOM_ACCESSIBILITY_CHECK_RESULT_REPORTED = 910;
 }
 // End of protos/perfetto/config/statsd/atom_ids.proto
 
@@ -3949,7 +4729,7 @@ message StatsdPullAtomConfig {
 
 // When editing entries here remember also to update "sys_stats_counters.h" with
 // the corresponding string definitions for the actual /proc files parser.
-
+//
 // Counter definitions for Linux's /proc/meminfo.
 enum MeminfoCounters {
   MEMINFO_UNSPECIFIED = 0;
@@ -4261,6 +5041,10 @@ message SysStatsConfig {
   // Polls device-specific GPU frequency info every X ms, if non-zero.
   // This is required to be > 10ms to avoid excessive CPU usage.
   optional uint32 gpufreq_period_ms = 14;
+
+  // Polls /proc/slabinfo every X ms, if non-zero.
+  // This is required to be > 10ms to avoid excessive CPU usage.
+  optional uint32 slab_period_ms = 15;
 }
 
 // End of protos/perfetto/config/sys_stats/sys_stats_config.proto
@@ -4273,7 +5057,11 @@ message SysStatsConfig {
 // - Values of
 // /sys/devices/system/cpu/cpu*/cpufreq/scaling_available_frequencies This
 // datasource has no configuration options at present.
-message SystemInfoConfig {}
+message SystemInfoConfig {
+  // If true, records hardware interrupt ID-to-name mappings from
+  // /proc/interrupts.
+  optional bool irq_names = 1;
+}
 
 // End of protos/perfetto/config/system_info/system_info_config.proto
 
@@ -4327,45 +5115,44 @@ message TestConfig {
 
 // Begin of protos/perfetto/config/track_event/track_event_config.proto
 
+// The following fields define the set of enabled trace categories. Each list
+// item is a glob.
+//
+// To determine if category is enabled, it is checked against the filters in
+// the following order:
+//
+//   1. Exact matches in enabled categories.
+//   2. Exact matches in enabled tags.
+//   3. Exact matches in disabled categories.
+//   4. Exact matches in disabled tags.
+//   5. Pattern matches in enabled categories.
+//   6. Pattern matches in enabled tags.
+//   7. Pattern matches in disabled categories.
+//   8. Pattern matches in disabled tags.
+//
+// If none of the steps produced a match:
+//  - In the C++ SDK (`perfetto::Category`), categories are enabled by
+//  default.
+//  - In the C SDK (`PerfettoTeCategory`), categories are disabled by default.
+//
+// Examples:
+//
+//  - To enable all non-slow/debug categories:
+//
+//       enabled_categories: "*"
+//
+//  - To enable specific categories:
+//
+//       disabled_categories: "*"
+//       enabled_categories: "my_category"
+//       enabled_categories: "my_category2"
+//
+//  - To enable only categories with a specific tag:
+//
+//       disabled_tags: "*"
+//       enabled_tags: "my_tag"
+//
 message TrackEventConfig {
-  // The following fields define the set of enabled trace categories. Each list
-  // item is a glob.
-  //
-  // To determine if category is enabled, it is checked against the filters in
-  // the following order:
-  //
-  //   1. Exact matches in enabled categories.
-  //   2. Exact matches in enabled tags.
-  //   3. Exact matches in disabled categories.
-  //   4. Exact matches in disabled tags.
-  //   5. Pattern matches in enabled categories.
-  //   6. Pattern matches in enabled tags.
-  //   7. Pattern matches in disabled categories.
-  //   8. Pattern matches in disabled tags.
-  //
-  // If none of the steps produced a match:
-  //  - In the C++ SDK (`perfetto::Category`), categories are enabled by
-  //  default.
-  //  - In the C SDK (`PerfettoTeCategory`), categories are disabled by default.
-  //
-  // Examples:
-  //
-  //  - To enable all non-slow/debug categories:
-  //
-  //       enabled_categories: "*"
-  //
-  //  - To enable specific categories:
-  //
-  //       disabled_categories: "*"
-  //       enabled_categories: "my_category"
-  //       enabled_categories: "my_category2"
-  //
-  //  - To enable only categories with a specific tag:
-  //
-  //       disabled_tags: "*"
-  //       enabled_tags: "my_tag"
-  //
-
   // Default: []
   repeated string disabled_categories = 1;
 
@@ -4413,6 +5200,17 @@ message TrackEventConfig {
   // When true, event_names wrapped in perfetto::DynamicString will be filtered
   // out.
   optional bool filter_dynamic_event_names = 9;
+
+  // Experimental.
+  // TODO(b/590770202): remove once the Java SDK migration is complete.
+  //
+  // When true, SDK language bindings (today, the Android Java SDK) send this
+  // session events as raw serialized TrackEvent protobuf fields with inline
+  // names. When false or absent, they use the extras path, which interns names.
+  // Does not affect C or C++ events, and is independent of the trace writer
+  // version.
+  // Introduced in: perfetto v60.
+  optional bool experimental_raw_proto_events = 11;
 }
 
 // End of protos/perfetto/config/track_event/track_event_config.proto
@@ -4420,7 +5218,16 @@ message TrackEventConfig {
 // Begin of protos/perfetto/config/data_source_config.proto
 
 // The configuration that is passed to each data source when starting tracing.
-// Next id: 141
+//
+// Keep the lower IDs (up to 99) for fields that are *not* specific to
+// data-sources and needs to be processed by the traced daemon.
+//
+// All data source config fields must be marked as [lazy=true]. This prevents
+// the proto-to-cpp generator from recursing into those when generating the
+// cpp classes and polluting tracing/core with data-source-specific classes.
+// Instead they are treated as opaque strings containing raw proto bytes.
+//
+// Next id: 152
 message DataSourceConfig {
   enum SessionInitiator {
     SESSION_INITIATOR_UNSPECIFIED = 0;
@@ -4517,7 +5324,7 @@ message DataSourceConfig {
   // overwritten packets (patches) using a ProtoVM instance with this config.
   // The ProtoVM program is specified at data source registration time through
   // the descriptor.
-
+  //
   // TODO(primiano): today when we enable a protovm_config, we actually accept
   // that if N producers advertise M different versions of the same program we
   // will create M instances of that program.
@@ -4527,13 +5334,65 @@ message DataSourceConfig {
   // onto that.
   optional ProtoVmConfig protovm_config = 12;
 
-  // Keep the lower IDs (up to 99) for fields that are *not* specific to
-  // data-sources and needs to be processed by the traced daemon.
+  // Set by the service to indicate that this data source can write to its
+  // target buffer through the tracing v2 ring buffer. True only if:
+  // - v2 is in the connection's common ProtocolAbiVersion mask, and
+  // - the target buffer is a TraceBufferV2.
+  // Absent means false. True permits v2 but does not select it. The producer
+  // can select v1 only if v1 is also in the common mask. If no common version
+  // is permitted by the config and target buffer, the instance cannot run.
+  // One buffer can hold both formats. Each writer sequence uses one format.
+  //
+  // Not supported: a ProtoVM data source on the same buffer.
+  // DO NOT SET in consumer as this will be overridden by the service.
+  optional bool supports_tracing_v2 = 147;
 
-  // All data source config fields must be marked as [lazy=true]. This prevents
-  // the proto-to-cpp generator from recursing into those when generating the
-  // cpp classes and polluting tracing/core with data-source-specific classes.
-  // Instead they are treated as opaque strings containing raw proto bytes.
+  // Experimental.
+  // Lets the producer write this data source through the tracing v2 ring
+  // buffer.
+  // - Selecting v2 requires a TRACE_BUFFER_V2 target buffer and support from
+  //   the producer and data source.
+  // - Instances that do not select v2 use v1 only if the connection permits it.
+  //   If neither transport is available, writers discard their data.
+  // - If the producer cannot create or attach the ring buffer, selected
+  //   instances discard their data and do not fall back to v1.
+  message ExperimentalTracingV2Config {
+    // Percent of instances that use v2, from 0 (the default) to 100.
+    // The service rejects a nonzero use_v2_probability_percent and a
+    // ProtoVM data source on the same buffer.
+    optional uint32 use_v2_probability_percent = 1;
+
+    // One chunk size that the producer can choose for the ring buffer.
+    message ChunkSizeOption {
+      // Bytes per chunk, from 256 to 65536, and a multiple of 4.
+      // The service rejects other values.
+      optional uint32 size_bytes = 1;
+      // The chance of this option, relative to the other options.
+      // Absent means 1, and 0 means never.
+      optional uint32 weight = 2;
+    }
+    // The producer chooses one option at random, by weight, when it creates
+    // the ring buffer.
+    // With no option, or with all weights 0, it uses 256 bytes.
+    //
+    // The first instance that selects v2 chooses the size for the connection,
+    // and the options of later instances have no effect.
+    repeated ChunkSizeOption chunk_size_options = 2;
+
+    // When the writers ask the service to drain the ring buffer.
+    // After each publication, a writer counts the ring buffer positions that
+    // wait for the reader, and asks for a drain when the count reaches:
+    // - 0 or absent: 25% of the positions.
+    // - 1 to 100: this percent of the positions, and at least one.
+    // - -1: one position, so it asks after every publication.
+    // Flushes and full ring buffers still ask for a drain at once.
+    // The service rejects other values.
+    //
+    // As for chunk_size_options, the first instance that selects v2 sets it
+    // for the connection, and the values of later instances have no effect.
+    optional int32 drain_occupancy_percent = 3;
+  }
+  optional ExperimentalTracingV2Config experimental_tracing_v2 = 148;
 
   // Data source name: linux.ftrace
   optional FtraceConfig ftrace_config = 100 [lazy = true];
@@ -4661,8 +5520,32 @@ message DataSourceConfig {
   // Data source name: android.aflags
   optional AndroidAflagsConfig android_aflags_config = 140 [lazy = true];
 
+  // Data source name: linux.systemd_journald
+  optional SystemdJournaldConfig journald_config = 141 [lazy = true];
+
+  // Data source name: android.display.video
+  optional DisplayVideoConfig display_video_config = 142 [lazy = true];
+
+  // Data source name: org.chromium.sampler_profiler
+  optional ChromiumStackSamplingProfilerConfig
+      chromium_stack_sampling_profiler = 143 [lazy = true];
+
+  // Data source name: org.chromium.native_heap_profiler
+  optional ChromiumSamplingHeapProfilerConfig chromium_sampling_heap_profiler =
+      144 [lazy = true];
+
+  // Data source name: android.process_state
+  optional AndroidProcessStateConfig android_process_state_config = 145
+      [lazy = true];
+
+  // Data source name: linux.smaps
+  optional ProcessSmapsConfig process_smaps_config = 146 [lazy = true];
+
   // Data source name: qnx.kernel
   optional QnxConfig qnx_config = 150 [lazy = true];
+
+  // Data source name: linux.cgroup
+  optional CgroupConfig cgroup_config = 151 [lazy = true];
 
   // This is a fallback mechanism to send a free-form text config to the
   // producer. In theory this should never be needed. All the code that
@@ -4689,8 +5572,9 @@ message DataSourceConfig {
 // It contains the general config for the logging buffer(s) and the configs for
 // all the data source being enabled.
 //
-// Next id: 47.
+// Next id: 51.
 message TraceConfig {
+  // Next id: 10.
   message BufferConfig {
     optional uint32 size_kb = 1;
 
@@ -4738,9 +5622,11 @@ message TraceConfig {
     // configure which buffer a data source writes to.
     optional string name = 7;
 
-    // When true, uses the experimental TraceBufferV2 implementation for this
-    // buffer. This is for testing purposes only and may be removed in future
-    // versions.
+    // Deprecated: use |buffer_type| instead.
+    // Kept for backwards compatibility because older builds do not understand
+    // |buffer_type| and field configs use it to validate TRACE_BUFFER_V2. Set
+    // it alongside |buffer_type| to select the buffer type on older builds.
+    // TODO(sashwinbalaji): Remove this in 27Q2.
     enum ExperimentalMode {
       // Use the default V1 implementation.
       MODE_UNSPECIFIED = 0;
@@ -4748,14 +5634,43 @@ message TraceConfig {
       // Use TraceBufferV2.
       TRACE_BUFFER_V2 = 1;
 
-      // Use both V1 and V2 in shadow mode. Data is written to both buffers,
-      // but only V1 data is returned. Comparison stats are reported to
-      // validate V2 returns equivalent data.
-      TRACE_BUFFER_V2_SHADOW_MODE = 2;
+      // Was TRACE_BUFFER_V2_SHADOW_MODE, a testing-only mode used to validate
+      // V2 against V1.
+      reserved 2;
     }
-    optional ExperimentalMode experimental_mode = 8;
+    optional ExperimentalMode experimental_mode = 8 [deprecated = true];
+
+    // Selects the trace buffer implementation, ignoring |experimental_mode|.
+    // The service picks the supported type with the highest field number, or V1
+    // if none is supported.
+    // If allocating the picked type fails, tracing fails without a fallback.
+    //
+    // Introduced in: perfetto v60.
+    // Supported on: Android 27Q1+.
+    message BufferTypeConfig {
+      message V1 {}
+      message V2 {}
+
+      // Stages chunks in a TraceBufferV2, then moves complete packets into
+      // compressed bundles in a second buffer.
+      // Design: RFC 0050, https://github.com/google/perfetto/discussions/7838.
+      message V3 {}
+
+      optional V1 v1 = 1;
+      optional V2 v2 = 2;
+      optional V3 v3 = 3;
+    }
+    optional BufferTypeConfig buffer_type = 9;
   }
   repeated BufferConfig buffers = 1;
+
+  // Deprecated. Compaction after reads now runs by default for TraceBufferV2
+  // buffers, so the service ignores this field.
+  // Kept for backwards compatibility with existing trace configs and older
+  // builds (v59 / Android 26Q4) that still check it.
+  // TODO(b/587942033): Remove this in 27Q2.
+  optional bool experimental_trace_buffer_v2_compaction = 50
+      [deprecated = true];
 
   message DataSource {
     // Filters and data-source specific config. It contains also the unique name
@@ -4836,6 +5751,12 @@ message TraceConfig {
 
     // Disable emitting extension descriptors into the trace.
     optional bool disable_extension_descriptors = 9;
+
+    // Emit state changes of other tracing sessions running concurrently
+    // with this one (see ConcurrentSessionEvent).
+    //
+    // Introduced in v58 / Android 26Q3+.
+    optional bool enable_concurrent_session_events = 10;
   }
   optional BuiltinDataSource builtin_data_sources = 20;
 
@@ -5045,11 +5966,11 @@ message TraceConfig {
       // consumer is supposed to call CloneSession() itself after the event.
       // Use use_clone_snapshot_if_available=true when targeting older versions
       // of perfetto.
-      CLONE_SNAPSHOT = 4;
-
+      //
       // NOTE: CLONE_SNAPSHOT should be used only when we targeting Android V+
       // (15+) / Perfetto v38+. A bug in older versions of the tracing service
       // might cause indefinitely long tracing sessions (see b/274931668).
+      CLONE_SNAPSHOT = 4;
     }
     optional TriggerMode trigger_mode = 1;
 
@@ -5149,12 +6070,39 @@ message TraceConfig {
   // with this key.
   optional string unique_session_name = 22;
 
-  // Compress trace with the given method. Best effort.
+  // Deprecated: use |compression| (CompressionConfig) instead. Legacy selector
+  // that only ever selects deflate. Kept for backwards compatibility with
+  // Perfetto <= v57, whose services predate |compression|. Best effort.
   enum CompressionType {
     COMPRESSION_TYPE_UNSPECIFIED = 0;
     COMPRESSION_TYPE_DEFLATE = 1;
   }
-  optional CompressionType compression_type = 24;
+  optional CompressionType compression_type = 24 [deprecated = true];
+
+  // Selects and configures the compression codec, superseding
+  // |compression_type|. The codec is chosen by which sub-message is set; when
+  // several are set the service picks the highest-numbered one it supports and
+  // ignores codecs it doesn't know, so a single config can target old and new
+  // services. Falls back to |compression_type| (deflate-only), if given.
+  //
+  // Introduced in: perfetto v58.
+  // Supported on: Android 26Q3+.
+  message CompressionConfig {
+    // Deflate (zlib), equivalent to the legacy `COMPRESSION_TYPE_DEFLATE`.
+    message Deflate {}
+    message Zstd {
+      // Compression level, 1 (fast) to 22 (smallest); 0/unset uses zstd's
+      // default (3). Levels above the max are clamped; negatives are valid
+      // faster, lower-ratio modes.
+      optional int32 level = 1;
+    }
+    // If a config sets more than one of these, the service picks the one with
+    // the highest field number (see the rule above): e.g. with deflate (1) and
+    // zstd (2) both set, zstd wins.
+    optional Deflate deflate = 1;
+    optional Zstd zstd = 2;
+  }
+  optional CompressionConfig compression = 47;
 
   // DEPRECATED, was compress_from_cli.
   reserved 37;
@@ -5163,12 +6111,11 @@ message TraceConfig {
   // incident. This field is read by perfetto_cmd, rather than the tracing
   // service. This field must be set when passing the --upload flag to
   // perfetto_cmd.
+  // In this message, either:
+  //  * all of |destination_package|, |destination_class| and |privacy_level|
+  //    must be set.
+  //  * |skip_incidentd| must be explicitly set to true.
   message IncidentReportConfig {
-    // In this message, either:
-    //  * all of |destination_package|, |destination_class| and |privacy_level|
-    //    must be set.
-    //  * |skip_incidentd| must be explicitly set to true.
-
     optional string destination_package = 1;
     optional string destination_class = 2;
     // Level of filtering in the requested incident. See |Destination| in
@@ -5227,6 +6174,15 @@ message TraceConfig {
   // Introduced in Android S, but it was broken (b/195065199). Reintroduced in
   // Android T with a different field number. Updated in Android U with a new
   // bytecode version which supports string filtering.
+  //
+  // The principles and terminology of string filtering is heavily inspired by
+  // iptables. A "rule" decide how strings should be filtered. Each rule
+  // contains a "policy" which indicates the algorithm to use for filtering.
+  // A "chain" is a list of rules which will be sequentially checked against
+  // each string.
+  //
+  // The first rule which applies to the string terminates filtering for that
+  // string. If no rules apply, the string is left unchanged.
   message TraceFilter {
     // =========================
     // Filter bytecode.
@@ -5242,15 +6198,6 @@ message TraceConfig {
     // =========================
     // String filtering
     // =========================
-
-    // The principles and terminology of string filtering is heavily inspired by
-    // iptables. A "rule" decide how strings should be filtered. Each rule
-    // contains a "policy" which indicates the algorithm to use for filtering.
-    // A "chain" is a list of rules which will be sequentially checked against
-    // each string.
-    //
-    // The first rule which applies to the string terminates filtering for that
-    // string. If no rules apply, the string is left unchanged.
 
     // A policy specifies which algorithm should be used for filtering the
     // string.
@@ -5401,11 +6348,10 @@ message TraceConfig {
   // Android framework. This field is read by perfetto_cmd, rather than the
   // tracing service. This field must be set when passing the --upload flag to
   // perfetto_cmd.
+  // In this message, either:
+  //  * |reporter_service_package| and |reporter_service_class| must be set.
+  //  * |skip_reporting| must be explicitly set to true.
   message AndroidReportConfig {
-    // In this message, either:
-    //  * |reporter_service_package| and |reporter_service_class| must be set.
-    //  * |skip_reporting| must be explicitly set to true.
-
     optional string reporter_service_package = 1;
     optional string reporter_service_class = 2;
 
@@ -5442,6 +6388,10 @@ message TraceConfig {
     // pass to a non-priv app (note that the framework will still check
     // manifest permissions even though SELinux permissions are worked around).
     optional bool use_pipe_in_framework_for_testing = 4;
+
+    // Reserved for Google-internal extensions.
+    // 1000: TracePriority trace_priority
+    extensions 1000 to 1099;
   }
   optional AndroidReportConfig android_report_config = 34;
 
@@ -5542,7 +6492,7 @@ message TraceConfig {
 
     // The following modes are intended for advanced usage and not recommended
     // for general use.
-
+    //
     // Do not flush buffers before periodic writes into the file.
     // Use this mode if you want to minimize the performance impact of flushes
     // and can tolerate potentially missing the most recent data in the trace
@@ -5604,14 +6554,26 @@ message TraceConfig {
   // Introduced in: perfetto v54.
   optional bool trace_all_machines = 43;
 
-  // Allow key, value pairs to save arbitrary data about trace.
-  message Note {
-    // Required.
-    optional string key = 1;
-    // Required.
-    optional string value = 2;
-  }
-  repeated Note notes = 46;
+  // |notes|, replaced by |trace_attributes|.
+  reserved 46;
+  reserved "notes";
+
+  // Trace attributes: arbitrary key/value pairs describing the trace, saved
+  // into it and surfaced by trace_processor in the `metadata` table (see
+  // common/trace_attributes.proto). Typically set via
+  // `perfetto --add-attribute key=value`.
+  //
+  // Introduced in: perfetto v58.
+  optional TraceAttributes trace_attributes = 48;
+
+  // Android-only. Not for general use. If set to true, writes trace chunks to a
+  // persistent file
+  // (/data/misc/perfetto-traces/persistent/$unique_session_name.tmp) that
+  // survives device reboots (e.g. during OTA updates or battery depletion).
+  //
+  // Introduced in: perfetto v59.
+  // Supported on: Android 26Q4+.
+  optional bool persist_trace_across_reboots = 49;
 }
 
 // End of protos/perfetto/config/trace_config.proto

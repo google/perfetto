@@ -521,6 +521,46 @@ class JsonParser(TestSuite):
           970000,10000,"NoPidNoTidEvent","[NULL]",0,"[NULL]",0,"[NULL]","[NULL]","[NULL]","[NULL]"
         """))
 
+  # Regression test for https://github.com/google/perfetto/issues/595: the
+  # top-level "metadata" dictionary of a Chrome/DevTools JSON trace should be
+  # exposed in the metadata table under the "json_metadata." prefix.
+  def test_json_trace_metadata(self):
+    return DiffTestBlueprint(
+        trace=Json('''
+          {
+            "metadata": {
+              "source": "DevTools",
+              "startTime": "2023-09-21T21:04:15.706Z",
+              "cpuThrottling": 1,
+              "networkThrottling": "No throttling",
+              "hardwareConcurrency": 12
+            },
+            "traceEvents": [{
+              "pid": 1,
+              "tid": 1,
+              "ts": 0,
+              "dur": 10,
+              "name": "slice",
+              "ph": "X",
+              "cat": "cat"
+            }]
+          }
+        '''),
+        query="""
+          SELECT name, int_value, str_value
+          FROM metadata
+          WHERE name GLOB 'json_metadata.*'
+          ORDER BY name
+        """,
+        out=Csv("""
+          "name","int_value","str_value"
+          "json_metadata.cpuThrottling",1,"[NULL]"
+          "json_metadata.hardwareConcurrency",12,"[NULL]"
+          "json_metadata.networkThrottling","[NULL]","No throttling"
+          "json_metadata.source","[NULL]","DevTools"
+          "json_metadata.startTime","[NULL]","2023-09-21T21:04:15.706Z"
+        """))
+
   def test_json_extreme_vals(self):
     return DiffTestBlueprint(
         trace=Json('''
@@ -1619,6 +1659,63 @@ class JsonParser(TestSuite):
           "Routine Identifier",2000,2000
         """))
 
+  def test_json_explicit_tid_zero_nonzero_pid(self):
+    return DiffTestBlueprint(
+        trace=Json('''
+          [
+            {"name":"thread_name","ph":"M","pid":1,"tid":0,"args":{"name":"T0"}},
+            {"name":"thread_name","ph":"M","pid":1,"tid":1,"args":{"name":"T1"}},
+            {"name":"thread_name","ph":"M","pid":1,"tid":2,"args":{"name":"T2"}},
+            {"name":"OnTid0","ph":"X","pid":1,"tid":0,"ts":10,"dur":5},
+            {"name":"OnTid1","ph":"X","pid":1,"tid":1,"ts":20,"dur":5},
+            {"name":"OnTid2","ph":"X","pid":1,"tid":2,"ts":30,"dur":5},
+            {"name":"NoTid","ph":"X","pid":1,"ts":40,"dur":5}
+          ]
+        '''),
+        query='''
+          SELECT s.name, t.tid, t.name AS thread_name, p.pid
+          FROM slice s
+          JOIN thread_track tt ON s.track_id = tt.id
+          JOIN thread t USING (utid)
+          JOIN process p USING (upid)
+          ORDER BY s.ts
+        ''',
+        out=Csv("""
+          "name","tid","thread_name","pid"
+          "OnTid0",0,"T0",1
+          "OnTid1",1,"T1",1
+          "OnTid2",2,"T2",1
+          "NoTid",1,"T1",1
+        """))
+
+  def test_json_tid_zero_process_events(self):
+    return DiffTestBlueprint(
+        trace=Json('''
+          [
+            {"name":"process_name","ph":"M","pid":1,"tid":0,"args":{"name":"P1"}},
+            {"name":"Async","cat":"c","ph":"b","id":"1","pid":1,"tid":0,"ts":10},
+            {"name":"Async","cat":"c","ph":"e","id":"1","pid":1,"tid":0,"ts":20},
+            {"name":"Ctr","ph":"C","pid":1,"tid":0,"ts":30,"args":{"value":5}}
+          ]
+        '''),
+        query='''
+          SELECT
+            (SELECT count(*)
+             FROM thread t
+             JOIN process p USING (upid)
+             WHERE t.tid = 0 AND p.pid = 1) AS tid_zero_threads,
+            (SELECT name FROM process WHERE pid = 1) AS process_name,
+            (SELECT count(*) FROM slice WHERE name = 'Async') AS async_slices,
+            (SELECT t.name
+             FROM process_counter_track t
+             JOIN process p USING (upid)
+             WHERE p.pid = 1) AS counter_track
+        ''',
+        out=Csv("""
+          "tid_zero_threads","process_name","async_slices","counter_track"
+          0,"P1",1,"Ctr value"
+        """))
+
   def test_json_thread_state(self):
     return DiffTestBlueprint(
         trace=Json('''
@@ -1831,4 +1928,129 @@ class JsonParser(TestSuite):
           100,"MissingTs"
           101,"NullTs"
           102,"InvalidTs"
+        """))
+
+  def test_trailing_empty_event(self):
+    # Regression test for https://github.com/google/perfetto/issues/6251.
+    # Producers (e.g. the JAX/XLA profiler) commonly terminate the traceEvents
+    # array with an empty object "{}". This is benign and must not be reported
+    # as a json_tokenizer_failure, while the preceding valid event still
+    # imports.
+    return DiffTestBlueprint(
+        trace=Json('''
+          {
+            "traceEvents": [
+              {
+                "ph": "X",
+                "ts": 1,
+                "dur": 2,
+                "pid": 1,
+                "tid": 1,
+                "name": "real_event"
+              },
+              {}
+            ]
+          }
+        '''),
+        query='''
+          SELECT
+            (SELECT value FROM stats WHERE name = 'json_tokenizer_failure')
+              AS tokenizer_failures,
+            (SELECT COUNT(*) FROM slice) AS slice_count
+        ''',
+        out=Csv("""
+          "tokenizer_failures","slice_count"
+          0,1
+        """))
+
+  def test_overlapping_complete_event_import_log(self):
+    # Two complete ('X') events on the same thread partially overlap: "inner"
+    # [150, 250) starts inside "outer" [100, 200) but ends after it. This is
+    # ambiguous stacking, so "inner" is spilled onto an overflow track and the
+    # offending overlap is recorded in the import logs with enough context to
+    # find the events. This verifies the OverlapInfo reported by SliceTracker
+    # (overlap_start/end and the conflicting slice's name/ts/dur), plus the
+    # event_name/event_phase added by the JSON parser.
+    return DiffTestBlueprint(
+        trace=Json('''
+          {
+            "traceEvents": [
+              {
+                "ph": "X",
+                "ts": 100,
+                "dur": 100,
+                "pid": 1,
+                "tid": 1,
+                "name": "outer"
+              },
+              {
+                "ph": "X",
+                "ts": 150,
+                "dur": 100,
+                "pid": 1,
+                "tid": 1,
+                "name": "inner"
+              }
+            ]
+          }
+        '''),
+        query='''
+          SELECT l.ts, l.severity, a.key, a.display_value
+          FROM _trace_import_logs AS l
+          JOIN args AS a USING (arg_set_id)
+          WHERE l.name = 'slice_spill_overlapping_complete_event'
+          ORDER BY a.key;
+        ''',
+        out=Csv("""
+          "ts","severity","key","display_value"
+          150000,"error","conflicting_slice_dur","100000"
+          150000,"error","conflicting_slice_name","outer"
+          150000,"error","conflicting_slice_ts","100000"
+          150000,"error","event_name","inner"
+          150000,"error","event_phase","X"
+          150000,"error","overlap_end","200000"
+          150000,"error","overlap_start","150000"
+        """))
+
+  def test_overlapping_complete_event_recovered(self):
+    # Companion to the import-log test above: the overlapping 'inner' event is
+    # not dropped. Both slices survive (spilled onto an overflow track) and the
+    # spill is counted exactly once, so the detailed log corresponds to a real
+    # recovered event rather than data loss.
+    return DiffTestBlueprint(
+        trace=Json('''
+          {
+            "traceEvents": [
+              {
+                "ph": "X",
+                "ts": 100,
+                "dur": 100,
+                "pid": 1,
+                "tid": 1,
+                "name": "outer"
+              },
+              {
+                "ph": "X",
+                "ts": 150,
+                "dur": 100,
+                "pid": 1,
+                "tid": 1,
+                "name": "inner"
+              }
+            ]
+          }
+        '''),
+        query='''
+          SELECT
+            (SELECT COUNT(*) FROM slice) AS slice_count,
+            (SELECT value FROM stats
+             WHERE name = 'slice_spill_overlapping_complete_event')
+              AS spill_count,
+            (SELECT value FROM stats
+             WHERE name = 'slice_drop_overlapping_complete_event')
+              AS drop_count
+        ''',
+        out=Csv("""
+          "slice_count","spill_count","drop_count"
+          2,1,0
         """))

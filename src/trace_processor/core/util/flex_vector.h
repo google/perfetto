@@ -22,8 +22,10 @@
 #include <cstdint>
 #include <cstring>
 #include <type_traits>
+#include <utility>
 
 #include "perfetto/base/logging.h"
+#include "perfetto/ext/base/span.h"
 #include "perfetto/ext/base/utils.h"
 #include "perfetto/public/compiler.h"
 #include "src/trace_processor/core/util/slab.h"
@@ -100,6 +102,13 @@ class FlexVector {
     return FlexVector(base::AlignUp(size, kCapacityMultiple), size);
   }
 
+  // Allocates a new FlexVector with `size` elements, all set to `value`.
+  static FlexVector<T> CreateFilled(uint64_t size, T value) {
+    FlexVector<T> v = CreateWithSize(size);
+    std::fill_n(v.data(), size, value);
+    return v;
+  }
+
   // Adds `value` to the end of the vector.
   PERFETTO_ALWAYS_INLINE void push_back(T value) {
     PERFETTO_DCHECK(capacity() % kCapacityMultiple == 0);
@@ -117,10 +126,11 @@ class FlexVector {
     while (PERFETTO_UNLIKELY(size_ + count > capacity())) {
       IncreaseCapacity();
     }
-    uint64_t end = size_ + count;
-    for (; size_ < end; ++size_) {
-      slab_[size_] = value;
-    }
+    // Filled through a local pointer and size: a store through `slab_` could
+    // alias `size_`, which would otherwise be written back every element.
+    T* begin = slab_.data() + size_;
+    std::fill(begin, begin + count, value);
+    size_ += count;
   }
 
   // Removes the last element from the vector. Should not be called on an
@@ -144,23 +154,37 @@ class FlexVector {
   // Clears the vector, resetting its size to zero.
   void clear() { size_ = 0; }
 
-  // Resizes the vector to the specified size. If growing, new elements are
-  // uninitialized.
-  void resize(uint64_t new_size) {
-    if (new_size > capacity()) {
-      Slab<T> new_slab =
-          Slab<T>::Alloc(base::AlignUp(new_size, kCapacityMultiple));
-      if (size_ > 0) {
-        memcpy(new_slab.data(), slab_.data(), size_ * sizeof(T));
-      }
-      slab_ = std::move(new_slab);
+  // Ensures capacity for at least `new_capacity` elements. Growth stays
+  // amortized: when reallocating, the capacity at least multiplies by
+  // `kGrowthFactor`, so interleaving reserve calls with push_backs cannot
+  // degrade to quadratic copying.
+  void reserve(uint64_t new_capacity) {
+    if (new_capacity <= capacity()) {
+      return;
     }
+    uint64_t target = std::max(
+        new_capacity,
+        static_cast<uint64_t>(static_cast<double>(capacity()) * kGrowthFactor));
+    Slab<T> new_slab = Slab<T>::Alloc(base::AlignUp(target, kCapacityMultiple));
+    if (size_ > 0) {
+      memcpy(new_slab.data(), slab_.data(), size_ * sizeof(T));
+    }
+    slab_ = std::move(new_slab);
+  }
+
+  // Resizes the vector to the specified size. If growing, new elements are
+  // uninitialized. Capacity grows as with reserve().
+  void resize(uint64_t new_size) {
+    reserve(new_size);
     size_ = new_size;
   }
 
   // Shrinks the memory allocated by the vector to be as small as possible while
   // still maintaining the invariants of the class.
   void shrink_to_fit() {
+    if (base::AlignUp(size_, kCapacityMultiple) == capacity()) {
+      return;
+    }
     if (size_ == 0) {
       slab_ = Slab<T>::Alloc(0);
     } else {
@@ -176,6 +200,12 @@ class FlexVector {
   PERFETTO_ALWAYS_INLINE const T* data() const { return slab_.data(); }
   PERFETTO_ALWAYS_INLINE uint64_t size() const { return size_; }
   PERFETTO_ALWAYS_INLINE bool empty() const { return size() == 0; }
+  PERFETTO_ALWAYS_INLINE base::Span<T> mutable_span() {
+    return base::Span<T>(data(), data() + size());
+  }
+  PERFETTO_ALWAYS_INLINE base::Span<const T> span() const {
+    return base::Span<const T>(data(), data() + size());
+  }
 
   // Iterators for range-based for loops.
   PERFETTO_ALWAYS_INLINE const T* begin() const { return slab_.data(); }
@@ -194,6 +224,14 @@ class FlexVector {
 
   // Returns the current capacity (maximum size without reallocation).
   PERFETTO_ALWAYS_INLINE uint64_t capacity() const { return slab_.size(); }
+
+  // Transfers the backing allocation with its logical size. Any spare capacity
+  // remains allocated but is no longer part of the returned slab's size.
+  Slab<T> TakeSlab() && {
+    slab_.Truncate(size_);
+    size_ = 0;
+    return std::move(slab_);
+  }
 
  private:
   // Constructor used by Alloc.

@@ -23,9 +23,13 @@
 
 #include "src/trace_processor/importers/common/args_tracker.h"
 #include "src/trace_processor/importers/common/args_translation_table.h"
+#include "src/trace_processor/importers/common/global_stats_tracker.h"
+#include "src/trace_processor/importers/common/import_logs_tracker.h"
 #include "src/trace_processor/importers/common/machine_tracker.h"
 #include "src/trace_processor/importers/common/slice_tracker.h"
 #include "src/trace_processor/importers/common/slice_translation_table.h"
+#include "src/trace_processor/importers/common/stats_tracker.h"
+#include "src/trace_processor/storage/stats.h"
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/tables/slice_tables_py.h"
 #include "src/trace_processor/types/trace_processor_context.h"
@@ -63,14 +67,22 @@ class SliceTrackerTest : public ::testing::Test {
  public:
   SliceTrackerTest() {
     context_.storage = std::make_unique<TraceStorage>();
-    context_.global_args_tracker =
-        std::make_unique<GlobalArgsTracker>(context_.storage.get());
+    context_.args_tracker =
+        std::make_unique<ArgsTracker>(context_.storage.get());
+    context_.global_stats_tracker =
+        std::make_unique<GlobalStatsTracker>(context_.storage.get());
     context_.machine_tracker =
         std::make_unique<MachineTracker>(&context_, kDefaultMachineId);
     context_.args_translation_table =
         std::make_unique<ArgsTranslationTable>(context_.storage.get());
     context_.slice_translation_table =
         std::make_unique<SliceTranslationTable>(context_.storage.get());
+    context_.trace_state =
+        TraceProcessorContextPtr<TraceProcessorContext::TraceState>::MakeRoot(
+            TraceProcessorContext::TraceState{TraceId{0}});
+    context_.stats_tracker = std::make_unique<StatsTracker>(&context_);
+    context_.import_logs_tracker = std::make_unique<ImportLogsTracker>(
+        &context_, tables::TraceFileTable::Id{0});
   }
 
  protected:
@@ -148,18 +160,16 @@ TEST_F(SliceTrackerTest, OneSliceWithArgs) {
 
   constexpr TrackId track{22u};
   tracker.Begin(2 /*ts*/, track, kNullStringId /*cat*/,
-                StringId::Raw(1) /*name*/,
-                [](ArgsTracker::BoundInserter* inserter) {
-                  inserter->AddArg(/*flat_key=*/StringId::Raw(1),
-                                   /*key=*/StringId::Raw(2),
-                                   /*v=*/Variadic::Integer(10));
+                StringId::Raw(1) /*name*/, [](ArgsInserter& inserter) {
+                  inserter.AddArg(/*flat_key=*/StringId::Raw(1),
+                                  /*key=*/StringId::Raw(2),
+                                  /*v=*/Variadic::Integer(10));
                 });
   tracker.End(10 /*ts*/, track, kNullStringId /*cat*/,
-              StringId::Raw(1) /*name*/,
-              [](ArgsTracker::BoundInserter* inserter) {
-                inserter->AddArg(/*flat_key=*/StringId::Raw(3),
-                                 /*key=*/StringId::Raw(4),
-                                 /*v=*/Variadic::Integer(20));
+              StringId::Raw(1) /*name*/, [](ArgsInserter& inserter) {
+                inserter.AddArg(/*flat_key=*/StringId::Raw(3),
+                                /*key=*/StringId::Raw(4),
+                                /*v=*/Variadic::Integer(20));
               });
 
   const auto& slices = context_.storage->slice_table();
@@ -197,16 +207,16 @@ TEST_F(SliceTrackerTest, OneSliceWithArgsWithTranslatedName) {
 
   constexpr TrackId track{22u};
   tracker.Begin(2 /*ts*/, track, kNullStringId /*cat*/, raw_name /*name*/,
-                [](ArgsTracker::BoundInserter* inserter) {
-                  inserter->AddArg(/*flat_key=*/StringId::Raw(1),
-                                   /*key=*/StringId::Raw(2),
-                                   /*v=*/Variadic::Integer(10));
+                [](ArgsInserter& inserter) {
+                  inserter.AddArg(/*flat_key=*/StringId::Raw(1),
+                                  /*key=*/StringId::Raw(2),
+                                  /*v=*/Variadic::Integer(10));
                 });
   tracker.End(10 /*ts*/, track, kNullStringId /*cat*/, raw_name /*name*/,
-              [](ArgsTracker::BoundInserter* inserter) {
-                inserter->AddArg(/*flat_key=*/StringId::Raw(3),
-                                 /*key=*/StringId::Raw(4),
-                                 /*v=*/Variadic::Integer(20));
+              [](ArgsInserter& inserter) {
+                inserter.AddArg(/*flat_key=*/StringId::Raw(3),
+                                /*key=*/StringId::Raw(4),
+                                /*v=*/Variadic::Integer(20));
               });
 
   const auto& slices = context_.storage->slice_table();
@@ -386,37 +396,40 @@ TEST_F(SliceTrackerTest, DifferentTracks) {
 TEST_F(SliceTrackerTest, EndEventOutOfOrder) {
   SliceTracker tracker(&context_);
 
+  // Intern real strings rather than passing raw StringIds: this test
+  // exercises the out-of-order branch in MaybeCloseStack which DLOGs the
+  // slice name through TraceStorage::GetString. Raw / unregistered ids
+  // trip the NullTermStringView CHECK in debug builds because
+  // StringPool::Get returns a view into arbitrary arena memory.
+  const StringId cat_a = context_.storage->InternString("cat_a");
+  const StringId cat_b = context_.storage->InternString("cat_b");
+  const StringId cat_c = context_.storage->InternString("cat_c");
+  const StringId name_a = context_.storage->InternString("name_a");
+  const StringId name_b = context_.storage->InternString("name_b");
+  const StringId name_c = context_.storage->InternString("name_c");
+
   constexpr TrackId track{22u};
-  tracker.Scoped(50 /*ts*/, track, StringId::Raw(11) /*cat*/,
-                 StringId::Raw(21) /*name*/, 100 /*dur*/);
-  tracker.Begin(100 /*ts*/, track, StringId::Raw(12) /*cat*/,
-                StringId::Raw(22) /*name*/);
+  tracker.Scoped(50 /*ts*/, track, cat_a, name_a, 100 /*dur*/);
+  tracker.Begin(100 /*ts*/, track, cat_b, name_b);
 
   // This slice should now have depth 0.
-  tracker.Scoped(450 /*ts*/, track, StringId::Raw(12) /*cat*/,
-                 StringId::Raw(22) /*name*/, 100 /*dur*/);
+  tracker.Scoped(450 /*ts*/, track, cat_b, name_b, 100 /*dur*/);
 
   // This slice should be ignored.
-  tracker.End(500 /*ts*/, track, StringId::Raw(12) /*cat*/,
-              StringId::Raw(22) /*name*/);
+  tracker.End(500 /*ts*/, track, cat_b, name_b);
 
-  tracker.Begin(800 /*ts*/, track, StringId::Raw(13) /*cat*/,
-                StringId::Raw(23) /*name*/);
+  tracker.Begin(800 /*ts*/, track, cat_c, name_c);
   // Null cat and name matches everything.
   tracker.End(1000 /*ts*/, track, kNullStringId /*cat*/,
               kNullStringId /*name*/);
 
   // Slice will not close if category is different.
-  tracker.Begin(1100 /*ts*/, track, StringId::Raw(11) /*cat*/,
-                StringId::Raw(21) /*name*/);
-  tracker.End(1200 /*ts*/, track, StringId::Raw(12) /*cat*/,
-              StringId::Raw(21) /*name*/);
+  tracker.Begin(1100 /*ts*/, track, cat_a, name_a);
+  tracker.End(1200 /*ts*/, track, cat_b, name_a);
 
   // Slice will not close if name is different.
-  tracker.Begin(1300 /*ts*/, track, StringId::Raw(11) /*cat*/,
-                StringId::Raw(21) /*name*/);
-  tracker.End(1400 /*ts*/, track, StringId::Raw(11) /*cat*/,
-              StringId::Raw(22) /*name*/);
+  tracker.Begin(1300 /*ts*/, track, cat_a, name_a);
+  tracker.End(1400 /*ts*/, track, cat_a, name_b);
 
   tracker.FlushPendingSlices();
 
@@ -492,6 +505,53 @@ TEST_F(SliceTrackerTest, OnSliceBeginCallback) {
   EXPECT_THAT(track_records,
               ElementsAre(TrackId{1u}, TrackId{2u}, TrackId{1u}));
   EXPECT_THAT(slice_records, ElementsAre(slice1, slice2, slice3));
+}
+
+TEST_F(SliceTrackerTest, MaxDepthExceeded) {
+  SliceTracker tracker(&context_);
+
+  constexpr TrackId track{1u};
+  StringId parent_name_id = context_.storage->InternString("parent_slice");
+  StringId current_name_id = context_.storage->InternString("current_slice");
+  StringId parent_key = context_.storage->InternString("parent_slice_name");
+  StringId current_key = context_.storage->InternString("current_slice_name");
+
+  for (uint32_t i = 0; i < SliceTracker::kMaxDepth; ++i) {
+    tracker.Begin(100 + i, track, kNullStringId, parent_name_id);
+  }
+
+  EXPECT_EQ(context_.storage->slice_table().row_count(),
+            SliceTracker::kMaxDepth);
+  EXPECT_EQ(context_.stats_tracker->GetStats(stats::slice_max_depth_exceeded),
+            0);
+
+  // (kMaxDepth + 1)th slice exceeds kMaxDepth
+  tracker.Begin(1000, track, kNullStringId, current_name_id);
+
+  // Exceeded slice should be dropped, row count remains kMaxDepth
+  EXPECT_EQ(context_.storage->slice_table().row_count(),
+            SliceTracker::kMaxDepth);
+  EXPECT_EQ(context_.stats_tracker->GetStats(stats::slice_max_depth_exceeded),
+            1);
+
+  // Verify import logs and args
+  const auto& logs = context_.storage->trace_import_logs_table();
+  EXPECT_EQ(logs.row_count(), 1u);
+  EXPECT_TRUE(logs[0].arg_set_id().has_value());
+
+  bool found_parent = false;
+  bool found_current = false;
+  const auto& args = context_.storage->arg_table();
+  for (auto it = args.IterateRows(); it; ++it) {
+    if (it.key() == parent_key && it.string_value() == parent_name_id) {
+      found_parent = true;
+    }
+    if (it.key() == current_key && it.string_value() == current_name_id) {
+      found_current = true;
+    }
+  }
+  EXPECT_TRUE(found_parent);
+  EXPECT_TRUE(found_current);
 }
 
 }  // namespace

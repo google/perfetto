@@ -15,8 +15,11 @@
 -- 'ScrollJankV4' slice ID in `scroll_jank_v4_slice`.
 CREATE PERFETTO MACRO _chrome_scroll_jank_v4_sub_slice(
     -- Table which contains slice `id`s and `result_id`s (NULL if not available)
-    -- of 'SliceJankV4' slices.
+    -- of 'ScrollJankV4' slices.
     scroll_jank_v4_slice TableOrSubquery,
+    -- Table of candidate sub-slices with pre-extracted `result_id`s. Empty if
+    -- `scroll_jank_v4.result_id` arguments are not available in the trace.
+    sub_slices_with_result_id TableOrSubquery,
     -- Table which indicates whether `scroll_jank_v4.result_id` arguments are
     -- available in the trace. Non-empty if they're available. Empty if they're
     -- not available.
@@ -31,27 +34,14 @@ RETURNS TableOrSubquery AS
       -- Main logic (newer Chrome versions): Associate sub-slices with the main
       -- slice based on the `scroll_jank_v4.result_id` argument.
       SELECT
-        *
-      FROM (
-        SELECT
-          main_slice.id,
-          sub_slice.ts,
-          sub_slice.dur
-        FROM $scroll_jank_v4_slice AS main_slice
-        JOIN args AS result_id_arg
-          ON result_id_arg.int_value = main_slice.result_id
-          AND result_id_arg.key = 'scroll_jank_v4.result_id'
-        JOIN slice AS sub_slice
-          ON sub_slice.arg_set_id = result_id_arg.arg_set_id
-          AND sub_slice.id != main_slice.id
-          AND sub_slice.name IN $sub_slice_names
-      )
-      WHERE
-        EXISTS(
-          SELECT
-            1
-          FROM $has_result_id
-        )
+        main_slice.id,
+        sub_slice.ts,
+        sub_slice.dur
+      FROM $scroll_jank_v4_slice AS main_slice
+      JOIN $sub_slices_with_result_id AS sub_slice
+        ON sub_slice.result_id = main_slice.result_id
+        AND sub_slice.id != main_slice.id
+        AND sub_slice.name IN $sub_slice_names
       UNION ALL
       -- Fallback logic (older Chrome versions): Associate sub-slices with the
       -- main slice based on the `descendant_slice` operator. This usually
@@ -158,6 +148,10 @@ CREATE PERFETTO TABLE chrome_scroll_jank_v4_results (
   -- included in this frame (in pixels). NULL if this frame contains no real
   -- scroll updates.
   real_abs_total_raw_delta_pixels DOUBLE,
+  -- The total raw (unpredicted) delta of all real scroll updates included in
+  -- this frame (in pixels). NULL if this frame contains no real scroll
+  -- updates, or if the trace was recorded before the field was added.
+  real_total_raw_delta_pixels DOUBLE,
   -- The maximum absolute raw (unpredicted) delta out of all inertial (fling)
   -- scroll updates included in this frame (in pixels). NULL if there were no
   -- inertial scroll updates in this frame.
@@ -300,7 +294,7 @@ CREATE PERFETTO TABLE chrome_scroll_jank_v4_results (
   presentation_ts TIMESTAMP
 ) AS
 WITH
-  scroll_jank_v4_slice AS (
+  scroll_jank_v4_slice AS MATERIALIZED (
     SELECT
       id,
       name,
@@ -314,6 +308,7 @@ WITH
       extract_arg(arg_set_id, 'scroll_jank_v4.current_delivery_cutoff_us') AS current_delivery_cutoff,
       extract_arg(arg_set_id, 'scroll_jank_v4.updates.real.first_event_latency_id') AS real_first_event_latency_id,
       extract_arg(arg_set_id, 'scroll_jank_v4.updates.real.abs_total_raw_delta_pixels') AS real_abs_total_raw_delta_pixels,
+      extract_arg(arg_set_id, 'scroll_jank_v4.updates.real.total_raw_delta_pixels') AS real_total_raw_delta_pixels,
       extract_arg(arg_set_id, 'scroll_jank_v4.updates.real.max_abs_inertial_raw_delta_pixels') AS real_max_abs_inertial_raw_delta_pixels,
       extract_arg(arg_set_id, 'scroll_jank_v4.updates.synthetic.first_event_latency_id') AS synthetic_first_event_latency_id,
       extract_arg(arg_set_id, 'scroll_jank_v4.updates.first_scroll_update_type') AS first_scroll_update_type,
@@ -323,13 +318,38 @@ WITH
     WHERE
       name = 'ScrollJankV4'
   ),
-  has_result_id AS (
+  has_result_id AS MATERIALIZED (
     SELECT
       1
     FROM scroll_jank_v4_slice
     WHERE
       result_id IS NOT NULL
     LIMIT 1
+  ),
+  -- Scan `slice` once for all relevant sub-slice names and pre-extract
+  -- `scroll_jank_v4.result_id` instead of joining `args` and `slice` in
+  -- each `_chrome_scroll_jank_v4_sub_slice` invocation below.
+  sub_slices_with_result_id AS MATERIALIZED (
+    SELECT
+      sub_slice.id,
+      extract_arg(sub_slice.arg_set_id, 'scroll_jank_v4.result_id') AS result_id,
+      sub_slice.name,
+      sub_slice.ts,
+      sub_slice.dur
+    FROM has_result_id
+    CROSS JOIN slice AS sub_slice
+    WHERE
+      /* LINT.IfChange(sub_slice_names) */
+      sub_slice.name IN (
+        'Real scroll update input generation',
+        'Extrapolated first synthetic scroll update input generation',
+        'First synthetic scroll update original begin frame',
+        'Begin frame',
+        'Presentation',
+        'Extrapolated presentation'
+      )
+      /* LINT.ThenChange(:sub_slice_joins) */
+      AND result_id IS NOT NULL
   )
 SELECT
   scroll_jank_v4_slice.id,
@@ -345,7 +365,8 @@ SELECT
   scroll_jank_v4_slice.real_first_event_latency_id,
   real_input_generation_slice.ts AS real_first_input_generation_ts,
   real_input_generation_slice.ts + real_input_generation_slice.dur AS real_last_input_generation_ts,
-  scroll_jank_v4_slice.real_abs_total_raw_delta_pixels,
+  coalesce(scroll_jank_v4_slice.real_abs_total_raw_delta_pixels, abs(scroll_jank_v4_slice.real_total_raw_delta_pixels)) AS real_abs_total_raw_delta_pixels,
+  scroll_jank_v4_slice.real_total_raw_delta_pixels,
   scroll_jank_v4_slice.real_max_abs_inertial_raw_delta_pixels,
   scroll_jank_v4_slice.synthetic_first_event_latency_id,
   synthetic_first_extrapolated_input_generation_slice.ts AS synthetic_first_extrapolated_input_generation_ts,
@@ -365,16 +386,18 @@ SELECT
   begin_frame_slice.ts AS begin_frame_ts,
   presentation_slice.ts AS presentation_ts
 FROM scroll_jank_v4_slice
-LEFT JOIN _chrome_scroll_jank_v4_sub_slice!(scroll_jank_v4_slice, has_result_id, ('Real scroll update input generation')) AS real_input_generation_slice
+/* LINT.IfChange(sub_slice_joins) */
+LEFT JOIN _chrome_scroll_jank_v4_sub_slice!(scroll_jank_v4_slice, sub_slices_with_result_id, has_result_id, ('Real scroll update input generation')) AS real_input_generation_slice
   USING (id)
-LEFT JOIN _chrome_scroll_jank_v4_sub_slice!(scroll_jank_v4_slice, has_result_id, ('Extrapolated first synthetic scroll update input generation')) AS synthetic_first_extrapolated_input_generation_slice
+LEFT JOIN _chrome_scroll_jank_v4_sub_slice!(scroll_jank_v4_slice, sub_slices_with_result_id, has_result_id, ('Extrapolated first synthetic scroll update input generation')) AS synthetic_first_extrapolated_input_generation_slice
   USING (id)
-LEFT JOIN _chrome_scroll_jank_v4_sub_slice!(scroll_jank_v4_slice, has_result_id, ('First synthetic scroll update original begin frame')) AS synthetic_first_original_begin_frame_slice
+LEFT JOIN _chrome_scroll_jank_v4_sub_slice!(scroll_jank_v4_slice, sub_slices_with_result_id, has_result_id, ('First synthetic scroll update original begin frame')) AS synthetic_first_original_begin_frame_slice
   USING (id)
-LEFT JOIN _chrome_scroll_jank_v4_sub_slice!(scroll_jank_v4_slice, has_result_id, ('Begin frame')) AS begin_frame_slice
+LEFT JOIN _chrome_scroll_jank_v4_sub_slice!(scroll_jank_v4_slice, sub_slices_with_result_id, has_result_id, ('Begin frame')) AS begin_frame_slice
   USING (id)
-LEFT JOIN _chrome_scroll_jank_v4_sub_slice!(scroll_jank_v4_slice, has_result_id, ('Presentation', 'Extrapolated presentation')) AS presentation_slice
+LEFT JOIN _chrome_scroll_jank_v4_sub_slice!(scroll_jank_v4_slice, sub_slices_with_result_id, has_result_id, ('Presentation', 'Extrapolated presentation')) AS presentation_slice
   USING (id)
+/* LINT.ThenChange(:sub_slice_names) */
 ORDER BY
   scroll_jank_v4_slice.ts ASC;
 

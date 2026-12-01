@@ -33,10 +33,11 @@
 #include "perfetto/ext/base/string_utils.h"
 #include "perfetto/ext/base/string_view.h"
 #include "perfetto/trace_processor/trace_blob_view.h"
-#include "protos/perfetto/common/builtin_clock.pbzero.h"
 #include "src/trace_processor/forwarding_trace_parser.h"
+#include "src/trace_processor/importers/common/builtin_trace_importers.h"
 #include "src/trace_processor/importers/common/clock_tracker.h"
 #include "src/trace_processor/importers/common/process_tracker.h"
+#include "src/trace_processor/importers/common/stats_tracker.h"
 #include "src/trace_processor/importers/systrace/systrace_line.h"
 #include "src/trace_processor/importers/systrace/systrace_line_parser.h"
 #include "src/trace_processor/sorter/trace_sorter.h"
@@ -155,6 +156,8 @@ base::Status SystraceTraceParser::Parse(TraceBlobView blob) {
   // good to also parse the process dump section.
   const char kTraceDataSection[] =
       R"(<script class="trace-data" type="application/text">)";
+  // catapult's trace2html instead embeds traces as base64 in these blocks.
+  const char kViewerDataSection[] = R"(<script id="viewer-data")";
   auto start_it = partial_buf_.begin();
   for (;;) {
     auto line_it = std::find(start_it, partial_buf_.end(), '\n');
@@ -166,6 +169,13 @@ base::Status SystraceTraceParser::Parse(TraceBlobView blob) {
     if (state_ == ParseState::kHtmlBeforeSystrace) {
       if (base::Contains(buffer, kTraceDataSection)) {
         state_ = ParseState::kTraceDataSection;
+      } else if (base::StartsWith(buffer, kViewerDataSection)) {
+        return base::ErrStatus(
+            "HTML traces written by catapult's trace2html (e.g. from "
+            "chromeperf) are not supported. Open the file with \"Open with "
+            "legacy UI\" in the Perfetto UI, or extract its traces with "
+            "catapult's html2trace. Comment on "
+            "https://github.com/google/perfetto/issues/8367 if you need this.");
       }
     } else if (state_ == ParseState::kTraceDataSection) {
       if (base::StartsWith(buffer, "#") && base::Contains(buffer, "TASK-PID")) {
@@ -186,14 +196,17 @@ base::Status SystraceTraceParser::Parse(TraceBlobView blob) {
         SystraceLine line;
         base::Status status = line_tokenizer_.Tokenize(buffer, &line);
         if (status.ok()) {
-          auto trace_ts = ctx_->clock_tracker->ToTraceTime(
-              ClockId::Machine(protos::pbzero::BUILTIN_CLOCK_MONOTONIC),
-              line.ts);
+          auto trace_ts =
+              ctx_->clock_tracker->ConvertDefaultClockToTraceTime(line.ts);
           if (trace_ts) {
+            // The converted timestamp is both the sorting key and the value
+            // the parser stage reads: SystraceLineParser populates tables
+            // from line.ts, so the conversion must be written back.
+            line.ts = *trace_ts;
             stream_->Push(*trace_ts, std::move(line));
           }
         } else {
-          ctx_->storage->IncrementStats(stats::systrace_parse_failure);
+          ctx_->stats_tracker->IncrementStats(stats::systrace_parse_failure);
         }
       }
     } else if (state_ == ParseState::kProcessDumpLong ||
@@ -229,8 +242,7 @@ base::Status SystraceTraceParser::Parse(TraceBlobView blob) {
               ctx_->process_tracker->GetOrCreateProcess(ppid.value());
           UniquePid upid =
               ctx_->process_tracker->GetOrCreateProcess(pid.value());
-          upid =
-              ctx_->process_tracker->UpdateProcessWithParent(upid, pupid, true);
+          ctx_->process_tracker->SetProcessParent(upid, pupid);
           ctx_->process_tracker->SetProcessMetadata(upid, name,
                                                     base::StringView());
         } else if (state_ == ParseState::kProcessDumpShort &&
@@ -272,6 +284,56 @@ base::Status SystraceTraceParser::Parse(TraceBlobView blob) {
     partial_buf_.erase(partial_buf_.begin(), start_it);
   }
   return base::OkStatus();
+}
+
+namespace {
+
+// Systrace / atrace text format. Runs after ctrace so a compressed atrace
+// ("TRACE:\n\x78\x9c") is claimed by ctrace before the bare "TRACE:\n" check.
+class SystraceImporter : public TraceImporter<SystraceImporter> {
+ public:
+  SystraceImporter() : TraceImporter(MakeDescriptor()) {}
+  ~SystraceImporter() override;
+
+  SniffResult Sniff(const uint8_t* data, size_t size) const override {
+    std::string start(reinterpret_cast<const char*>(data),
+                      std::min<size_t>(size, kGuessTraceMaxLookahead));
+    if (base::Contains(start, "# tracer")) {
+      return {true};
+    }
+    std::string lower = base::ToLower(start);
+    if (base::StartsWith(lower, "<!doctype html>") ||
+        base::StartsWith(lower, "<html>")) {
+      return {true};
+    }
+    return {base::Contains(start, "TRACE:\n") ||
+            base::StartsWith(start, "cpus=") || base::StartsWith(start, " ")};
+  }
+
+  base::StatusOr<std::unique_ptr<ChunkedTraceReader>> CreateReader(
+      TraceProcessorContext* context,
+      uint32_t) const override {
+    return std::unique_ptr<ChunkedTraceReader>(
+        std::make_unique<SystraceTraceParser>(context));
+  }
+
+ private:
+  static TraceTypeDescriptor MakeDescriptor() {
+    TraceTypeDescriptor d;
+    d.name = "systrace";
+    d.clock_policy = TraceClockPolicy::kMonotonic;
+    d.pid_zero_is_idle = true;
+    d.detection_priority = 200;
+    return d;
+  }
+};
+
+SystraceImporter::~SystraceImporter() = default;
+
+}  // namespace
+
+std::unique_ptr<TraceImporterBase> CreateSystraceImporter() {
+  return std::make_unique<SystraceImporter>();
 }
 
 }  // namespace perfetto::trace_processor

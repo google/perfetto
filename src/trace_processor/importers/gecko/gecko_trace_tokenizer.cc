@@ -16,8 +16,11 @@
 
 #include "src/trace_processor/importers/gecko/gecko_trace_tokenizer.h"
 
+#include <algorithm>
+#include <cctype>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <optional>
 #include <string>
@@ -33,7 +36,9 @@
 #include "perfetto/ext/base/string_utils.h"
 #include "perfetto/ext/base/string_view.h"
 #include "perfetto/trace_processor/trace_blob_view.h"
+#include "src/trace_processor/importers/common/builtin_trace_importers.h"
 #include "src/trace_processor/importers/common/clock_tracker.h"
+#include "src/trace_processor/importers/common/create_mapping_params.h"
 #include "src/trace_processor/importers/common/mapping_tracker.h"
 #include "src/trace_processor/importers/common/stack_profile_tracker.h"
 #include "src/trace_processor/importers/common/virtual_memory_mapping.h"
@@ -41,8 +46,10 @@
 #include "src/trace_processor/importers/gecko/gecko_trace_parser.h"
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/types/trace_processor_context.h"
+#include "src/trace_processor/util/build_id.h"
 #include "src/trace_processor/util/clock_synchronizer.h"
 #include "src/trace_processor/util/simple_json_parser.h"
+#include "src/trace_processor/util/trace_type.h"
 
 namespace perfetto::trace_processor::gecko_importer {
 
@@ -79,20 +86,34 @@ struct GeckoThread {
   // Preprocessed format: flat arrays.
   std::vector<uint32_t> frame_func_indices;
   std::vector<uint32_t> func_names;
+  // -1 means no value.
+  std::vector<int64_t> frame_addresses;
+  std::vector<int64_t> func_resources;
+  std::vector<int64_t> resource_libs;
   std::vector<std::optional<uint32_t>> stack_prefixes;
   std::vector<uint32_t> stack_frames;
   std::vector<std::optional<uint32_t>> sample_stacks;
   std::vector<double> sample_times;
 
+  // Markers (preprocessed format only). Length is the minimum of the array
+  // sizes below.
+  std::vector<uint32_t> marker_names;      // Index into `strings`.
+  std::vector<double> marker_start_times;  // Milliseconds.
+  std::vector<double> marker_end_times;    // Milliseconds.
+  std::vector<uint8_t> marker_phases;  // 0=Instant, 1=Interval, 2=Start, 3=End.
+  std::vector<uint32_t> marker_categories;  // Index into profile categories.
+  std::vector<std::string> marker_data;  // Raw JSON for `data`; empty for null.
+
   bool is_preprocessed = false;
 };
 
-namespace {
-
-struct Callsite {
-  CallsiteId id;
-  uint32_t depth;
+struct GeckoLib {
+  std::string name;
+  std::string path;
+  std::string code_id;
 };
+
+namespace {
 
 // Parse a schema object: {"field1": index1, "field2": index2, ...}
 base::Status ParseSchema(json::SimpleJsonParser& reader,
@@ -146,7 +167,208 @@ base::Status ParseOptionalUint32Array(
   });
 }
 
-// Parse a single thread object.
+// Maps null to -1.
+base::Status ParseNullableInt64Array(json::SimpleJsonParser& reader,
+                                     std::vector<int64_t>& out) {
+  return reader.ForEachArrayElement([&]() {
+    out.push_back(reader.IsNull() ? -1 : reader.GetInt64().value_or(-1));
+    return base::OkStatus();
+  });
+}
+
+// Reads a uint that may have been emitted as either a JSON number or a numeric
+// string (Gecko sometimes serializes pids/tids as strings).
+uint32_t ReadUint32OrStringifiedUint32(json::SimpleJsonParser& reader) {
+  if (auto v = reader.GetUint32()) {
+    return *v;
+  }
+  if (auto s = reader.GetString()) {
+    return base::CStringToUInt32(std::string(*s).c_str()).value_or(0);
+  }
+  return 0;
+}
+
+// Parses `frameTable`, which has two on-the-wire shapes:
+//   - Legacy:       { "schema": {...}, "data": [[...], ...] }
+//   - Preprocessed: { "func": [...], ... }
+base::Status ParseFrameTable(json::SimpleJsonParser& reader, GeckoThread& t) {
+  return reader.ForEachField([&](std::string_view key) -> json::FieldResult {
+    if (key == "schema" && reader.IsObject()) {
+      RETURN_IF_ERROR(ParseSchema(reader, t.frame_table.schema_keys,
+                                  t.frame_table.schema_values));
+      return json::FieldResult::Handled{};
+    }
+    if (key == "data" && reader.IsArray()) {
+      RETURN_IF_ERROR(ParseDataArray(reader, t.frame_table.data));
+      return json::FieldResult::Handled{};
+    }
+    if (key == "func" && reader.IsArray()) {
+      t.is_preprocessed = true;
+      if (auto r = reader.CollectUint32Array(); r.ok()) {
+        t.frame_func_indices = std::move(*r);
+      }
+      return json::FieldResult::Handled{};
+    }
+    if (key == "address" && reader.IsArray()) {
+      RETURN_IF_ERROR(ParseNullableInt64Array(reader, t.frame_addresses));
+      return json::FieldResult::Handled{};
+    }
+    return json::FieldResult::Skip{};
+  });
+}
+
+// Parses the preprocessed `funcTable` (`name` and `resource` arrays).
+base::Status ParseFuncTable(json::SimpleJsonParser& reader, GeckoThread& t) {
+  return reader.ForEachField([&](std::string_view key) -> json::FieldResult {
+    if (key == "name" && reader.IsArray()) {
+      if (auto r = reader.CollectUint32Array(); r.ok()) {
+        t.func_names = std::move(*r);
+      }
+      return json::FieldResult::Handled{};
+    }
+    if (key == "resource" && reader.IsArray()) {
+      RETURN_IF_ERROR(ParseNullableInt64Array(reader, t.func_resources));
+      return json::FieldResult::Handled{};
+    }
+    return json::FieldResult::Skip{};
+  });
+}
+
+base::Status ParseResourceTable(json::SimpleJsonParser& reader,
+                                GeckoThread& t) {
+  return reader.ForEachField([&](std::string_view key) -> json::FieldResult {
+    if (key == "lib" && reader.IsArray()) {
+      RETURN_IF_ERROR(ParseNullableInt64Array(reader, t.resource_libs));
+      return json::FieldResult::Handled{};
+    }
+    return json::FieldResult::Skip{};
+  });
+}
+
+// Parses `stackTable`, which has two on-the-wire shapes:
+//   - Legacy:       { "schema": {...}, "data": [[...], ...] }
+//   - Preprocessed: { "prefix": [...], "frame": [...] }
+base::Status ParseStackTable(json::SimpleJsonParser& reader, GeckoThread& t) {
+  return reader.ForEachField([&](std::string_view key) -> json::FieldResult {
+    if (key == "schema" && reader.IsObject()) {
+      RETURN_IF_ERROR(ParseSchema(reader, t.stack_table.schema_keys,
+                                  t.stack_table.schema_values));
+      return json::FieldResult::Handled{};
+    }
+    if (key == "data" && reader.IsArray()) {
+      RETURN_IF_ERROR(ParseDataArray(reader, t.stack_table.data));
+      return json::FieldResult::Handled{};
+    }
+    if (key == "prefix" && reader.IsArray()) {
+      t.is_preprocessed = true;
+      RETURN_IF_ERROR(ParseOptionalUint32Array(reader, t.stack_prefixes));
+      return json::FieldResult::Handled{};
+    }
+    if (key == "frame" && reader.IsArray()) {
+      if (auto r = reader.CollectUint32Array(); r.ok()) {
+        t.stack_frames = std::move(*r);
+      }
+      return json::FieldResult::Handled{};
+    }
+    return json::FieldResult::Skip{};
+  });
+}
+
+// Parses `samples`, which has two on-the-wire shapes:
+//   - Legacy:       { "schema": {...}, "data": [[...], ...] }
+//   - Preprocessed: { "stack": [...], "time": [...] }
+base::Status ParseSamplesTable(json::SimpleJsonParser& reader, GeckoThread& t) {
+  return reader.ForEachField([&](std::string_view key) -> json::FieldResult {
+    if (key == "schema" && reader.IsObject()) {
+      RETURN_IF_ERROR(
+          ParseSchema(reader, t.samples.schema_keys, t.samples.schema_values));
+      return json::FieldResult::Handled{};
+    }
+    if (key == "data" && reader.IsArray()) {
+      RETURN_IF_ERROR(ParseDataArray(reader, t.samples.data));
+      return json::FieldResult::Handled{};
+    }
+    if (key == "stack" && reader.IsArray()) {
+      t.is_preprocessed = true;
+      RETURN_IF_ERROR(ParseOptionalUint32Array(reader, t.sample_stacks));
+      return json::FieldResult::Handled{};
+    }
+    if (key == "time" && reader.IsArray()) {
+      if (auto r = reader.CollectDoubleArray(); r.ok()) {
+        t.sample_times = std::move(*r);
+      }
+      return json::FieldResult::Handled{};
+    }
+    return json::FieldResult::Skip{};
+  });
+}
+
+// Captures the raw JSON bytes of each element in the marker `data` array.
+// Primitives and nulls are stored as the empty string and skipped at parse
+// time; objects/arrays are kept verbatim for later flattening into args.
+base::Status ParseMarkerDataArray(json::SimpleJsonParser& reader,
+                                  std::vector<std::string>& out) {
+  return reader.ForEachArrayElement([&]() {
+    if (reader.IsObject() || reader.IsArray()) {
+      auto raw = reader.CollectRawObjectOrArray();
+      if (!raw.ok()) {
+        return raw.status();
+      }
+      out.emplace_back(*raw);
+    } else {
+      out.emplace_back();
+    }
+    return base::OkStatus();
+  });
+}
+
+// Parses the preprocessed `markers` table. The legacy format is not handled —
+// markers were not part of legacy gecko traces in practice.
+base::Status ParseMarkersTable(json::SimpleJsonParser& reader, GeckoThread& t) {
+  return reader.ForEachField([&](std::string_view key) -> json::FieldResult {
+    if (key == "name" && reader.IsArray()) {
+      if (auto r = reader.CollectUint32Array(); r.ok()) {
+        t.marker_names = std::move(*r);
+      }
+      return json::FieldResult::Handled{};
+    }
+    if (key == "startTime" && reader.IsArray()) {
+      if (auto r = reader.CollectDoubleArray(); r.ok()) {
+        t.marker_start_times = std::move(*r);
+      }
+      return json::FieldResult::Handled{};
+    }
+    if (key == "endTime" && reader.IsArray()) {
+      if (auto r = reader.CollectDoubleArray(); r.ok()) {
+        t.marker_end_times = std::move(*r);
+      }
+      return json::FieldResult::Handled{};
+    }
+    if (key == "phase" && reader.IsArray()) {
+      if (auto r = reader.CollectUint32Array(); r.ok()) {
+        t.marker_phases.reserve(r->size());
+        for (uint32_t p : *r) {
+          t.marker_phases.push_back(static_cast<uint8_t>(p));
+        }
+      }
+      return json::FieldResult::Handled{};
+    }
+    if (key == "category" && reader.IsArray()) {
+      if (auto r = reader.CollectUint32Array(); r.ok()) {
+        t.marker_categories = std::move(*r);
+      }
+      return json::FieldResult::Handled{};
+    }
+    if (key == "data" && reader.IsArray()) {
+      RETURN_IF_ERROR(ParseMarkerDataArray(reader, t.marker_data));
+      return json::FieldResult::Handled{};
+    }
+    return json::FieldResult::Skip{};
+  });
+}
+
+// Parse a single thread object. Used for both real threads under `threads` and
+// the synthetic thread under `shared`.
 base::Status ParseThread(json::SimpleJsonParser& reader, GeckoThread& t) {
   return reader.ForEachField([&](std::string_view key) -> json::FieldResult {
     if (key == "name") {
@@ -154,165 +376,208 @@ base::Status ParseThread(json::SimpleJsonParser& reader, GeckoThread& t) {
       return json::FieldResult::Handled{};
     }
     if (key == "tid") {
-      if (auto v = reader.GetUint32()) {
-        t.tid = *v;
-      } else if (auto s = reader.GetString()) {
-        t.tid = base::CStringToUInt32(std::string(*s).c_str()).value_or(0);
-      }
+      t.tid = ReadUint32OrStringifiedUint32(reader);
       return json::FieldResult::Handled{};
     }
     if (key == "pid") {
-      if (auto v = reader.GetUint32()) {
-        t.pid = *v;
-      } else if (auto s = reader.GetString()) {
-        t.pid = base::CStringToUInt32(std::string(*s).c_str()).value_or(0);
-      }
+      t.pid = ReadUint32OrStringifiedUint32(reader);
       return json::FieldResult::Handled{};
     }
     if (key == "stringTable" && reader.IsArray()) {
-      // Legacy format string table.
-      auto result = reader.CollectStringArray();
-      if (result.ok()) {
-        t.strings = std::move(*result);
+      if (auto r = reader.CollectStringArray(); r.ok()) {
+        t.strings = std::move(*r);
       }
       return json::FieldResult::Handled{};
     }
     if (key == "stringArray" && reader.IsArray()) {
-      // Preprocessed format string array.
       t.is_preprocessed = true;
-      auto result = reader.CollectStringArray();
-      if (result.ok()) {
-        t.strings = std::move(*result);
+      if (auto r = reader.CollectStringArray(); r.ok()) {
+        t.strings = std::move(*r);
       }
       return json::FieldResult::Handled{};
     }
     if (key == "frameTable" && reader.IsObject()) {
-      // Check if this is preprocessed (has "func" array) or legacy (has
-      // "schema").
-      RETURN_IF_ERROR(
-          reader.ForEachField([&](std::string_view fkey) -> json::FieldResult {
-            if (fkey == "schema" && reader.IsObject()) {
-              RETURN_IF_ERROR(ParseSchema(reader, t.frame_table.schema_keys,
-                                          t.frame_table.schema_values));
-              return json::FieldResult::Handled{};
-            }
-            if (fkey == "data" && reader.IsArray()) {
-              RETURN_IF_ERROR(ParseDataArray(reader, t.frame_table.data));
-              return json::FieldResult::Handled{};
-            }
-            if (fkey == "func" && reader.IsArray()) {
-              t.is_preprocessed = true;
-              auto result = reader.CollectUint32Array();
-              if (result.ok()) {
-                t.frame_func_indices = std::move(*result);
-              }
-              return json::FieldResult::Handled{};
-            }
-            return json::FieldResult::Skip{};
-          }));
+      RETURN_IF_ERROR(ParseFrameTable(reader, t));
       return json::FieldResult::Handled{};
     }
     if (key == "funcTable" && reader.IsObject()) {
-      // Preprocessed format function table.
-      RETURN_IF_ERROR(
-          reader.ForEachField([&](std::string_view fkey) -> json::FieldResult {
-            if (fkey == "name" && reader.IsArray()) {
-              auto result = reader.CollectUint32Array();
-              if (result.ok()) {
-                t.func_names = std::move(*result);
-              }
-              return json::FieldResult::Handled{};
-            }
-            return json::FieldResult::Skip{};
-          }));
+      RETURN_IF_ERROR(ParseFuncTable(reader, t));
+      return json::FieldResult::Handled{};
+    }
+    if (key == "resourceTable" && reader.IsObject()) {
+      RETURN_IF_ERROR(ParseResourceTable(reader, t));
       return json::FieldResult::Handled{};
     }
     if (key == "stackTable" && reader.IsObject()) {
-      RETURN_IF_ERROR(
-          reader.ForEachField([&](std::string_view skey) -> json::FieldResult {
-            if (skey == "schema" && reader.IsObject()) {
-              RETURN_IF_ERROR(ParseSchema(reader, t.stack_table.schema_keys,
-                                          t.stack_table.schema_values));
-              return json::FieldResult::Handled{};
-            }
-            if (skey == "data" && reader.IsArray()) {
-              RETURN_IF_ERROR(ParseDataArray(reader, t.stack_table.data));
-              return json::FieldResult::Handled{};
-            }
-            if (skey == "prefix" && reader.IsArray()) {
-              t.is_preprocessed = true;
-              RETURN_IF_ERROR(
-                  ParseOptionalUint32Array(reader, t.stack_prefixes));
-              return json::FieldResult::Handled{};
-            }
-            if (skey == "frame" && reader.IsArray()) {
-              auto result = reader.CollectUint32Array();
-              if (result.ok()) {
-                t.stack_frames = std::move(*result);
-              }
-              return json::FieldResult::Handled{};
-            }
-            return json::FieldResult::Skip{};
-          }));
+      RETURN_IF_ERROR(ParseStackTable(reader, t));
+      return json::FieldResult::Handled{};
+    }
+    if (key == "markers" && reader.IsObject()) {
+      RETURN_IF_ERROR(ParseMarkersTable(reader, t));
       return json::FieldResult::Handled{};
     }
     if (key == "samples" && reader.IsObject()) {
-      RETURN_IF_ERROR(
-          reader.ForEachField([&](std::string_view skey) -> json::FieldResult {
-            if (skey == "schema" && reader.IsObject()) {
-              RETURN_IF_ERROR(ParseSchema(reader, t.samples.schema_keys,
-                                          t.samples.schema_values));
-              return json::FieldResult::Handled{};
-            }
-            if (skey == "data" && reader.IsArray()) {
-              RETURN_IF_ERROR(ParseDataArray(reader, t.samples.data));
-              return json::FieldResult::Handled{};
-            }
-            if (skey == "stack" && reader.IsArray()) {
-              t.is_preprocessed = true;
-              RETURN_IF_ERROR(
-                  ParseOptionalUint32Array(reader, t.sample_stacks));
-              return json::FieldResult::Handled{};
-            }
-            if (skey == "time" && reader.IsArray()) {
-              auto result = reader.CollectDoubleArray();
-              if (result.ok()) {
-                t.sample_times = std::move(*result);
-              }
-              return json::FieldResult::Handled{};
-            }
-            return json::FieldResult::Skip{};
-          }));
+      RETURN_IF_ERROR(ParseSamplesTable(reader, t));
       return json::FieldResult::Handled{};
     }
     return json::FieldResult::Skip{};
   });
 }
 
-// Parse the root gecko profile object.
-base::StatusOr<std::vector<GeckoThread>> ParseGeckoProfile(
-    std::string_view json) {
+struct GeckoProfile {
   std::vector<GeckoThread> threads;
+  std::optional<GeckoThread> shared;
+  // `name` field of each entry in `meta.categories`. Used to resolve marker
+  // category indices to a human-readable string.
+  std::vector<std::string> category_names;
+  std::vector<GeckoLib> libs;
+};
+
+// Parses `meta.categories`. Each entry is `{name, color, subcategories}`; we
+// only keep the `name`.
+base::Status ParseMetaCategories(json::SimpleJsonParser& reader,
+                                 std::vector<std::string>& out) {
+  return reader.ForEachArrayElement([&]() {
+    if (!reader.IsObject()) {
+      return base::OkStatus();
+    }
+    std::string name;
+    RETURN_IF_ERROR(
+        reader.ForEachField([&](std::string_view key) -> json::FieldResult {
+          if (key == "name") {
+            name = std::string(reader.GetString().value_or(""));
+            return json::FieldResult::Handled{};
+          }
+          return json::FieldResult::Skip{};
+        }));
+    out.push_back(std::move(name));
+    return base::OkStatus();
+  });
+}
+
+// Parses the `meta` object. We currently only consume `categories`.
+base::Status ParseMeta(json::SimpleJsonParser& reader, GeckoProfile& profile) {
+  return reader.ForEachField([&](std::string_view key) -> json::FieldResult {
+    if (key == "categories" && reader.IsArray()) {
+      RETURN_IF_ERROR(ParseMetaCategories(reader, profile.category_names));
+      return json::FieldResult::Handled{};
+    }
+    return json::FieldResult::Skip{};
+  });
+}
+
+base::Status ParseLibs(json::SimpleJsonParser& reader,
+                       std::vector<GeckoLib>& out) {
+  return reader.ForEachArrayElement([&]() {
+    GeckoLib lib;
+    if (reader.IsObject()) {
+      RETURN_IF_ERROR(
+          reader.ForEachField([&](std::string_view key) -> json::FieldResult {
+            if (key == "name") {
+              lib.name = std::string(reader.GetString().value_or(""));
+              return json::FieldResult::Handled{};
+            }
+            if (key == "path") {
+              lib.path = std::string(reader.GetString().value_or(""));
+              return json::FieldResult::Handled{};
+            }
+            if (key == "codeId") {
+              lib.code_id = std::string(reader.GetString().value_or(""));
+              return json::FieldResult::Handled{};
+            }
+            return json::FieldResult::Skip{};
+          }));
+    }
+    out.push_back(std::move(lib));
+    return base::OkStatus();
+  });
+}
+
+bool IsHexBuildId(const std::string& id) {
+  return !id.empty() && id.size() % 2 == 0 &&
+         std::all_of(id.begin(), id.end(),
+                     [](char c) { return std::isxdigit(c) != 0; });
+}
+
+// Returns the library index of an unsymbolicated frame, if it can be
+// symbolized.
+std::optional<size_t> GetLibIndexForUnsymbolizedFrame(
+    const GeckoThread& t,
+    size_t frame_idx,
+    uint32_t func_idx,
+    const std::vector<GeckoLib>& libs,
+    base::StringView name) {
+  // Unsymbolicated frames are named by their address.
+  if (!base::StartsWith(name, base::StringView("0x"))) {
+    return std::nullopt;
+  }
+  if (frame_idx >= t.frame_addresses.size() ||
+      t.frame_addresses[frame_idx] < 0 || func_idx >= t.func_resources.size()) {
+    return std::nullopt;
+  }
+  int64_t resource = t.func_resources[func_idx];
+  if (resource < 0 || static_cast<size_t>(resource) >= t.resource_libs.size()) {
+    return std::nullopt;
+  }
+  int64_t lib = t.resource_libs[static_cast<size_t>(resource)];
+  if (lib < 0 || static_cast<size_t>(lib) >= libs.size() ||
+      !IsHexBuildId(libs[static_cast<size_t>(lib)].code_id)) {
+    return std::nullopt;
+  }
+  return static_cast<size_t>(lib);
+}
+
+VirtualMemoryMapping& InternLibMapping(TraceProcessorContext* context,
+                                       const GeckoLib& lib) {
+  CreateMappingParams params;
+  params.name = lib.path.empty() ? lib.name : lib.path;
+  params.build_id = BuildId::FromHex(base::StringView(lib.code_id));
+  return context->mapping_tracker->InternMemoryMapping(std::move(params));
+}
+
+// Parses the `threads` array.
+base::Status ParseThreads(json::SimpleJsonParser& reader,
+                          std::vector<GeckoThread>& out) {
+  return reader.ForEachArrayElement([&]() {
+    if (!reader.IsObject()) {
+      return base::OkStatus();
+    }
+    GeckoThread t;
+    RETURN_IF_ERROR(ParseThread(reader, t));
+    out.push_back(std::move(t));
+    return base::OkStatus();
+  });
+}
+
+// Parse the root gecko profile object.
+base::StatusOr<GeckoProfile> ParseGeckoProfile(std::string_view json) {
+  GeckoProfile profile;
   json::SimpleJsonParser reader(json);
   RETURN_IF_ERROR(reader.Parse());
 
   RETURN_IF_ERROR(
       reader.ForEachField([&](std::string_view key) -> json::FieldResult {
+        if (key == "meta" && reader.IsObject()) {
+          RETURN_IF_ERROR(ParseMeta(reader, profile));
+          return json::FieldResult::Handled{};
+        }
+        if (key == "shared" && reader.IsObject()) {
+          profile.shared.emplace();
+          RETURN_IF_ERROR(ParseThread(reader, *profile.shared));
+          return json::FieldResult::Handled{};
+        }
         if (key == "threads" && reader.IsArray()) {
-          RETURN_IF_ERROR(reader.ForEachArrayElement([&]() {
-            if (reader.IsObject()) {
-              GeckoThread t;
-              RETURN_IF_ERROR(ParseThread(reader, t));
-              threads.push_back(std::move(t));
-            }
-            return base::OkStatus();
-          }));
+          RETURN_IF_ERROR(ParseThreads(reader, profile.threads));
+          return json::FieldResult::Handled{};
+        }
+        if (key == "libs" && reader.IsArray()) {
+          RETURN_IF_ERROR(ParseLibs(reader, profile.libs));
           return json::FieldResult::Handled{};
         }
         return json::FieldResult::Skip{};
       }));
 
-  return threads;
+  return profile;
 }
 
 }  // namespace
@@ -320,8 +585,7 @@ base::StatusOr<std::vector<GeckoThread>> ParseGeckoProfile(
 GeckoTraceTokenizer::GeckoTraceTokenizer(TraceProcessorContext* ctx)
     : context_(ctx),
       stream_(
-          ctx->sorter->CreateStream(std::make_unique<GeckoTraceParser>(ctx))),
-      trace_file_clock_(ClockId::TraceFile(ctx->trace_id().value)) {}
+          ctx->sorter->CreateStream(std::make_unique<GeckoTraceParser>(ctx))) {}
 GeckoTraceTokenizer::~GeckoTraceTokenizer() = default;
 
 base::Status GeckoTraceTokenizer::Parse(TraceBlobView blob) {
@@ -330,37 +594,98 @@ base::Status GeckoTraceTokenizer::Parse(TraceBlobView blob) {
 }
 
 base::Status GeckoTraceTokenizer::OnPushDataToSorter() {
-  auto threads_or = ParseGeckoProfile(pending_json_);
-  if (!threads_or.ok()) {
+  auto profile_or = ParseGeckoProfile(pending_json_);
+  if (!profile_or.ok()) {
     return base::ErrStatus(
         "Syntactic error while parsing Gecko trace: %s; please use an external "
         "JSON tool (e.g. jq) to understand the source of the error.",
-        threads_or.status().message().c_str());
+        profile_or.status().message().c_str());
   }
 
-  for (const auto& t : *threads_or) {
-    if (t.is_preprocessed) {
-      ProcessPreprocessedThread(t);
+  // The `shared` block may carry the string table only, frame+stack tables
+  // only, or both. Resolve each of those independently rather than tying them
+  // to a single boolean.
+  const std::vector<std::string>* shared_strings =
+      profile_or->shared ? &profile_or->shared->strings : nullptr;
+  const bool shared_has_frames =
+      profile_or->shared && (!profile_or->shared->frame_func_indices.empty() ||
+                             !profile_or->shared->frame_table.data.empty());
+
+  // Pre-build shared callsites once (reused across threads) when present.
+  std::optional<std::vector<Callsite>> shared_callsites;
+  if (shared_has_frames) {
+    const auto& s = *profile_or->shared;
+    shared_callsites =
+        s.is_preprocessed
+            ? ProcessPreprocessedFramesAndStacks(s, s.strings, profile_or->libs)
+            : ProcessLegacyFramesAndStacks(s, s.strings);
+  }
+
+  for (const auto& t : profile_or->threads) {
+    // Frame names are resolved against the thread's strings if it has them,
+    // otherwise the shared strings (or an empty vector if neither exists).
+    const std::vector<std::string>& strings =
+        !t.strings.empty() || shared_strings == nullptr ? t.strings
+                                                        : *shared_strings;
+
+    if (shared_callsites) {
+      if (t.is_preprocessed || profile_or->shared->is_preprocessed) {
+        ProcessSamples(t, *shared_callsites);
+      } else {
+        ProcessLegacySamples(t, *shared_callsites);
+      }
+    } else if (t.is_preprocessed) {
+      auto callsites =
+          ProcessPreprocessedFramesAndStacks(t, strings, profile_or->libs);
+      ProcessSamples(t, callsites);
     } else {
-      ProcessLegacyThread(t);
+      auto callsites = ProcessLegacyFramesAndStacks(t, strings);
+      ProcessLegacySamples(t, callsites);
     }
+
+    ProcessMarkers(t, strings, profile_or->category_names);
   }
   return base::OkStatus();
 }
 
-void GeckoTraceTokenizer::ProcessLegacyThread(const GeckoThread& t) {
+FrameId GeckoTraceTokenizer::InternFrame(base::StringView name) {
+  constexpr std::string_view kMappingStart = " (in ";
+  size_t mapping_meta_start =
+      name.find(base::StringView(kMappingStart.data(), kMappingStart.size()));
+  if (mapping_meta_start == base::StringView::npos) {
+    if (!dummy_mapping_) {
+      dummy_mapping_ = &context_->mapping_tracker->CreateDummyMapping("gecko");
+    }
+    return dummy_mapping_->InternDummyFrame(name, base::StringView());
+  }
+
+  DummyMemoryMapping* mapping;
+  size_t mapping_start = mapping_meta_start + kMappingStart.size();
+  size_t mapping_end = name.find(')', mapping_start);
+  std::string mapping_name =
+      name.substr(mapping_start, mapping_end - mapping_start).ToStdString();
+  if (auto* mapping_ptr = mappings_.Find(mapping_name); mapping_ptr) {
+    mapping = *mapping_ptr;
+  } else {
+    mapping = &context_->mapping_tracker->CreateDummyMapping(mapping_name);
+    mappings_.Insert(mapping_name, mapping);
+  }
+  return mapping->InternDummyFrame(name.substr(0, mapping_meta_start),
+                                   base::StringView());
+}
+
+std::vector<Callsite> GeckoTraceTokenizer::ProcessLegacyFramesAndStacks(
+    const GeckoThread& t,
+    const std::vector<std::string>& strings) {
   std::vector<FrameId> frame_ids;
   std::vector<Callsite> callsites;
 
-  // Get schema indices.
   auto location_idx = t.frame_table.GetSchemaIndex("location");
   auto prefix_idx = t.stack_table.GetSchemaIndex("prefix");
   auto frame_idx = t.stack_table.GetSchemaIndex("frame");
-  auto stack_idx = t.samples.GetSchemaIndex("stack");
-  auto time_idx = t.samples.GetSchemaIndex("time");
 
-  if (!location_idx || !prefix_idx || !frame_idx || !stack_idx || !time_idx) {
-    return;
+  if (!location_idx || !prefix_idx || !frame_idx) {
+    return callsites;
   }
 
   // Process frames.
@@ -369,38 +694,10 @@ void GeckoTraceTokenizer::ProcessLegacyThread(const GeckoThread& t) {
       continue;
     }
     const auto* loc_val = std::get_if<uint32_t>(&frame[*location_idx]);
-    if (!loc_val || *loc_val >= t.strings.size()) {
+    if (!loc_val || *loc_val >= strings.size()) {
       continue;
     }
-    base::StringView name(t.strings[*loc_val]);
-
-    constexpr std::string_view kMappingStart = " (in ";
-    size_t mapping_meta_start =
-        name.find(base::StringView(kMappingStart.data(), kMappingStart.size()));
-    if (mapping_meta_start == base::StringView::npos && !name.empty() &&
-        name.data()[name.size() - 1] == ')') {
-      if (!dummy_mapping_) {
-        dummy_mapping_ =
-            &context_->mapping_tracker->CreateDummyMapping("gecko");
-      }
-      frame_ids.push_back(
-          dummy_mapping_->InternDummyFrame(name, base::StringView()));
-      continue;
-    }
-
-    DummyMemoryMapping* mapping;
-    size_t mapping_start = mapping_meta_start + kMappingStart.size();
-    size_t mapping_end = name.find(')', mapping_start);
-    std::string mapping_name =
-        name.substr(mapping_start, mapping_end - mapping_start).ToStdString();
-    if (auto* mapping_ptr = mappings_.Find(mapping_name); mapping_ptr) {
-      mapping = *mapping_ptr;
-    } else {
-      mapping = &context_->mapping_tracker->CreateDummyMapping(mapping_name);
-      mappings_.Insert(mapping_name, mapping);
-    }
-    frame_ids.push_back(mapping->InternDummyFrame(
-        name.substr(0, mapping_meta_start), base::StringView()));
+    frame_ids.push_back(InternFrame(base::StringView(strings[*loc_val])));
   }
 
   // Process stacks.
@@ -412,7 +709,6 @@ void GeckoTraceTokenizer::ProcessLegacyThread(const GeckoThread& t) {
     std::optional<CallsiteId> prefix_id;
     uint32_t depth = 0;
 
-    // Check if prefix is not null.
     if (const auto* prefix_val = std::get_if<uint32_t>(&stack[*prefix_idx])) {
       if (*prefix_val < callsites.size()) {
         const auto& c = callsites[*prefix_val];
@@ -431,7 +727,19 @@ void GeckoTraceTokenizer::ProcessLegacyThread(const GeckoThread& t) {
     callsites.push_back({cid, depth});
   }
 
-  // Process samples.
+  return callsites;
+}
+
+void GeckoTraceTokenizer::ProcessLegacySamples(
+    const GeckoThread& t,
+    const std::vector<Callsite>& callsites) {
+  auto stack_idx = t.samples.GetSchemaIndex("stack");
+  auto time_idx = t.samples.GetSchemaIndex("time");
+
+  if (!stack_idx || !time_idx) {
+    return;
+  }
+
   bool added_metadata = false;
   for (const auto& sample : t.samples.data) {
     if (*stack_idx >= sample.size() || *time_idx >= sample.size()) {
@@ -452,7 +760,7 @@ void GeckoTraceTokenizer::ProcessLegacyThread(const GeckoThread& t) {
 
     auto ts = static_cast<int64_t>(time_val * 1000 * 1000);
     std::optional<int64_t> converted =
-        context_->clock_tracker->ToTraceTime(trace_file_clock_, ts);
+        context_->clock_tracker->ConvertDefaultClockToTraceTime(ts);
     if (!converted) {
       continue;
     }
@@ -469,47 +777,37 @@ void GeckoTraceTokenizer::ProcessLegacyThread(const GeckoThread& t) {
   }
 }
 
-void GeckoTraceTokenizer::ProcessPreprocessedThread(const GeckoThread& t) {
+std::vector<Callsite> GeckoTraceTokenizer::ProcessPreprocessedFramesAndStacks(
+    const GeckoThread& t,
+    const std::vector<std::string>& strings,
+    const std::vector<GeckoLib>& libs) {
   std::vector<FrameId> frame_ids;
   std::vector<Callsite> callsites;
+  std::vector<VirtualMemoryMapping*> lib_mappings(libs.size());
 
   // Process frames using func table indirection.
-  for (uint32_t func_idx : t.frame_func_indices) {
+  for (size_t i = 0; i < t.frame_func_indices.size(); ++i) {
+    uint32_t func_idx = t.frame_func_indices[i];
     if (func_idx >= t.func_names.size()) {
       continue;
     }
     uint32_t name_str_idx = t.func_names[func_idx];
-    if (name_str_idx >= t.strings.size()) {
+    if (name_str_idx >= strings.size()) {
       continue;
     }
-    base::StringView name(t.strings[name_str_idx]);
-
-    constexpr std::string_view kMappingStart = " (in ";
-    size_t mapping_meta_start =
-        name.find(base::StringView(kMappingStart.data(), kMappingStart.size()));
-    if (mapping_meta_start == base::StringView::npos) {
-      if (!dummy_mapping_) {
-        dummy_mapping_ =
-            &context_->mapping_tracker->CreateDummyMapping("gecko");
-      }
-      frame_ids.push_back(
-          dummy_mapping_->InternDummyFrame(name, base::StringView()));
+    base::StringView name(strings[name_str_idx]);
+    std::optional<size_t> lib_idx =
+        GetLibIndexForUnsymbolizedFrame(t, i, func_idx, libs, name);
+    if (!lib_idx) {
+      frame_ids.push_back(InternFrame(name));
       continue;
     }
-
-    DummyMemoryMapping* mapping;
-    size_t mapping_start = mapping_meta_start + kMappingStart.size();
-    size_t mapping_end = name.find(')', mapping_start);
-    std::string mapping_name =
-        name.substr(mapping_start, mapping_end - mapping_start).ToStdString();
-    if (auto* mapping_ptr = mappings_.Find(mapping_name); mapping_ptr) {
-      mapping = *mapping_ptr;
-    } else {
-      mapping = &context_->mapping_tracker->CreateDummyMapping(mapping_name);
-      mappings_.Insert(mapping_name, mapping);
+    VirtualMemoryMapping*& mapping = lib_mappings[*lib_idx];
+    if (!mapping) {
+      mapping = &InternLibMapping(context_, libs[*lib_idx]);
     }
-    frame_ids.push_back(mapping->InternDummyFrame(
-        name.substr(0, mapping_meta_start), base::StringView()));
+    frame_ids.push_back(mapping->InternFrame(
+        static_cast<uint64_t>(t.frame_addresses[i]), name));
   }
 
   // Process stacks using separate prefix/frame arrays.
@@ -537,11 +835,15 @@ void GeckoTraceTokenizer::ProcessPreprocessedThread(const GeckoThread& t) {
     callsites.push_back({cid, depth});
   }
 
-  // Process samples using separate stack/time arrays.
+  return callsites;
+}
+
+void GeckoTraceTokenizer::ProcessSamples(
+    const GeckoThread& t,
+    const std::vector<Callsite>& callsites) {
   bool added_metadata = false;
   for (size_t i = 0; i < t.sample_stacks.size() && i < t.sample_times.size();
        ++i) {
-    // Stack can be null in preprocessed format.
     if (!t.sample_stacks[i].has_value()) {
       continue;
     }
@@ -552,7 +854,7 @@ void GeckoTraceTokenizer::ProcessPreprocessedThread(const GeckoThread& t) {
 
     auto ts = static_cast<int64_t>(t.sample_times[i] * 1000 * 1000);
     std::optional<int64_t> converted =
-        context_->clock_tracker->ToTraceTime(trace_file_clock_, ts);
+        context_->clock_tracker->ConvertDefaultClockToTraceTime(ts);
     if (!converted) {
       continue;
     }
@@ -569,4 +871,134 @@ void GeckoTraceTokenizer::ProcessPreprocessedThread(const GeckoThread& t) {
   }
 }
 
+namespace {
+
+// Returns the timestamp (in nanoseconds, in trace-file clock space) at which a
+// marker with the given phase should be emitted. IntervalEnd uses `endTime`;
+// everything else uses `startTime`.
+int64_t MarkerEventTimeNs(GeckoEvent::MarkerPhase phase,
+                          double start_ms,
+                          double end_ms) {
+  double ms =
+      phase == GeckoEvent::MarkerPhase::kIntervalEnd ? end_ms : start_ms;
+  return static_cast<int64_t>(ms * 1000 * 1000);
+}
+
+}  // namespace
+
+void GeckoTraceTokenizer::ProcessMarkers(
+    const GeckoThread& t,
+    const std::vector<std::string>& strings_for_names,
+    const std::vector<std::string>& category_names) {
+  // All marker arrays must be index-aligned. Iterate up to the smallest size
+  // to ignore any partially-populated tail rows.
+  const size_t n = std::min({t.marker_names.size(), t.marker_start_times.size(),
+                             t.marker_end_times.size(), t.marker_phases.size(),
+                             t.marker_categories.size()});
+  if (n == 0) {
+    return;
+  }
+
+  bool added_metadata = false;
+  for (size_t i = 0; i < n; ++i) {
+    uint32_t name_idx = t.marker_names[i];
+    if (name_idx >= strings_for_names.size()) {
+      continue;
+    }
+    StringPool::Id name_id = context_->storage->InternString(
+        base::StringView(strings_for_names[name_idx]));
+
+    StringPool::Id cat_id = StringPool::Id::Null();
+    uint32_t cat_idx = t.marker_categories[i];
+    if (cat_idx < category_names.size()) {
+      cat_id = context_->storage->InternString(
+          base::StringView(category_names[cat_idx]));
+    }
+
+    auto phase = static_cast<GeckoEvent::MarkerPhase>(t.marker_phases[i]);
+    double start_ms = t.marker_start_times[i];
+    double end_ms = t.marker_end_times[i];
+    int64_t ts = MarkerEventTimeNs(phase, start_ms, end_ms);
+    std::optional<int64_t> converted =
+        context_->clock_tracker->ConvertDefaultClockToTraceTime(ts);
+    if (!converted) {
+      continue;
+    }
+
+    int64_t dur = phase == GeckoEvent::MarkerPhase::kInterval
+                      ? static_cast<int64_t>((end_ms - start_ms) * 1000 * 1000)
+                      : 0;
+
+    GeckoEvent::Marker m;
+    m.tid = t.tid;
+    m.phase = phase;
+    m.name = name_id;
+    m.category = cat_id;
+    m.dur = std::max<int64_t>(0, dur);
+    if (i < t.marker_data.size() && !t.marker_data[i].empty()) {
+      const auto& s = t.marker_data[i];
+      m.data_json = std::make_unique<char[]>(s.size());
+      memcpy(m.data_json.get(), s.data(), s.size());
+      m.data_json_size = static_cast<uint32_t>(s.size());
+    } else {
+      m.data_json_size = 0;
+    }
+
+    if (!added_metadata) {
+      stream_->Push(
+          *converted,
+          GeckoEvent{GeckoEvent::ThreadMetadata{
+              t.tid, t.pid,
+              context_->storage->InternString(base::StringView(t.name))}});
+      added_metadata = true;
+    }
+    stream_->Push(*converted, GeckoEvent{std::move(m)});
+  }
+}
+
 }  // namespace perfetto::trace_processor::gecko_importer
+
+namespace perfetto::trace_processor {
+namespace {
+
+// Firefox Gecko / simpleperf-to-gecko JSON profile.
+class GeckoImporter : public TraceImporter<GeckoImporter> {
+ public:
+  GeckoImporter() : TraceImporter(MakeDescriptor()) {}
+  ~GeckoImporter() override;
+
+  SniffResult Sniff(const uint8_t* data, size_t size) const override {
+    std::string start(reinterpret_cast<const char*>(data),
+                      std::min<size_t>(size, kGuessTraceMaxLookahead));
+    start.erase(std::remove_if(start.begin(), start.end(), base::IsSpace),
+                start.end());
+    return {base::StartsWith(start, "{\"meta\"") ||
+            base::StartsWith(start, "{\"libs\"")};
+  }
+
+  base::StatusOr<std::unique_ptr<ChunkedTraceReader>> CreateReader(
+      TraceProcessorContext* context,
+      uint32_t) const override {
+    return std::unique_ptr<ChunkedTraceReader>(
+        std::make_unique<gecko_importer::GeckoTraceTokenizer>(context));
+  }
+
+ private:
+  static TraceTypeDescriptor MakeDescriptor() {
+    TraceTypeDescriptor d;
+    d.name = "gecko";
+    d.clock_policy = TraceClockPolicy::kTraceFile;
+    d.detection_priority = 100;
+    return d;
+  }
+};
+
+GeckoImporter::~GeckoImporter() = default;
+
+}  // namespace
+
+std::unique_ptr<TraceImporterBase> CreateGeckoImporter() {
+  return std::make_unique<GeckoImporter>();
+}
+
+}  // namespace perfetto::trace_processor

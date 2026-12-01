@@ -152,6 +152,8 @@ enum PerfettoTeHlExtraType {
   PERFETTO_TE_HL_EXTRA_TYPE_PROTO_FIELDS = 17,
   PERFETTO_TE_HL_EXTRA_TYPE_PROTO_TRACK = 18,
   PERFETTO_TE_HL_EXTRA_TYPE_NESTED_TRACKS = 19,
+  PERFETTO_TE_HL_EXTRA_TYPE_CORRELATION_ID = 20,
+  PERFETTO_TE_HL_EXTRA_TYPE_CORRELATION_ID_STR = 21,
 };
 
 // An extra event parameter. Each type of parameter should embed this as its
@@ -287,6 +289,29 @@ struct PerfettoTeHlExtraFlow {
   uint64_t id;
 };
 
+// PERFETTO_TE_HL_EXTRA_TYPE_CORRELATION_ID
+struct PerfettoTeHlExtraCorrelationId {
+  struct PerfettoTeHlExtra header;
+  // Opaque id correlating this event with other events that are part of the
+  // same logical operation. Emitted as TrackEvent's `correlation_id`.
+  uint64_t id;
+};
+
+// PERFETTO_TE_HL_EXTRA_TYPE_CORRELATION_ID_STR
+struct PerfettoTeHlExtraCorrelationIdStr {
+  struct PerfettoTeHlExtra header;
+  // Null terminated string correlating this event with other events that are
+  // part of the same logical operation. Emitted as TrackEvent's
+  // `correlation_id_str`.
+  const char* str;
+};
+
+// Union over all possible correlation id types.
+union PerfettoTeHlExtraCorrelationIdUnion {
+  struct PerfettoTeHlExtraCorrelationId correlation_id;
+  struct PerfettoTeHlExtraCorrelationIdStr correlation_id_str;
+};
+
 // PERFETTO_TE_HL_EXTRA_TYPE_PROTO_FIELDS
 struct PerfettoTeHlExtraProtoFields {
   struct PerfettoTeHlExtra header;
@@ -316,12 +341,51 @@ struct PerfettoTeHlNestedTrack {
   uint32_t type;
 };
 
+// How a track orders its direct children. Values mirror
+// TrackDescriptor.ChildTracksOrdering; UNKNOWN (0) leaves it unset.
+enum PerfettoTeHlChildOrdering {
+  PERFETTO_TE_HL_CHILD_ORDERING_UNKNOWN = 0,
+  PERFETTO_TE_HL_CHILD_ORDERING_LEXICOGRAPHIC = 1,
+  PERFETTO_TE_HL_CHILD_ORDERING_CHRONOLOGICAL = 2,
+  PERFETTO_TE_HL_CHILD_ORDERING_EXPLICIT = 3,
+};
+
+// How analysis tools merge a track with its eligible siblings. Values mirror
+// TrackDescriptor.SiblingMergeBehavior; UNSPECIFIED (0) leaves it unset.
+enum PerfettoTeHlSiblingMergeBehavior {
+  PERFETTO_TE_HL_SIBLING_MERGE_BEHAVIOR_UNSPECIFIED = 0,
+  PERFETTO_TE_HL_SIBLING_MERGE_BEHAVIOR_BY_TRACK_NAME = 1,
+  PERFETTO_TE_HL_SIBLING_MERGE_BEHAVIOR_NONE = 2,
+  PERFETTO_TE_HL_SIBLING_MERGE_BEHAVIOR_BY_SIBLING_MERGE_KEY = 3,
+};
+
 // PERFETTO_TE_HL_NESTED_TRACK_TYPE_NAMED
 struct PerfettoTeHlNestedTrackNamed {
   struct PerfettoTeHlNestedTrack header;
   const char* name;
   // Partially identifies the track, along `name` and the parent hierarchy.
   uint64_t id;
+  // If true, `name` is a compile-time constant and is emitted as static_name.
+  bool is_name_static;
+  // This track's rank among its siblings (lower sorts first). Honored only
+  // when the parent's `child_ordering` is EXPLICIT. 0 leaves it unset.
+  int32_t sibling_order_rank;
+  // enum PerfettoTeHlChildOrdering. How this track orders its own children;
+  // UNKNOWN (0) leaves it unset.
+  uint32_t child_ordering;
+  // enum PerfettoTeHlSiblingMergeBehavior. How this track is merged with
+  // eligible siblings; UNSPECIFIED (0) leaves it unset.
+  uint32_t sibling_merge_behavior;
+  // Null terminated string key selecting which siblings this track is merged
+  // with. Only meaningful when `sibling_merge_behavior` is
+  // BY_SIBLING_MERGE_KEY; emitted as the TrackDescriptor `sibling_merge_key`.
+  // NULL leaves it unset, in which case `sibling_merge_key_int` is emitted
+  // instead (the two map onto a protobuf oneof).
+  const char* sibling_merge_key_str;
+  // Integer key selecting which siblings this track is merged with. Only
+  // emitted (as `sibling_merge_key_int`) when `sibling_merge_behavior` is
+  // BY_SIBLING_MERGE_KEY and `sibling_merge_key_str` is NULL.
+  uint64_t sibling_merge_key_int;
 };
 
 struct PerfettoTeHlNestedTrackProto {
@@ -353,8 +417,9 @@ struct PerfettoTeHlExtraNestedTracks {
 //          `perfetto_te_all_categories` for dynamic categories.
 // * `type`: the event type (slice begin, slice end, ...). See `enum
 //           PerfettoTeType`.
-// * `name`: All events (except when PERFETTO_TE_TYPE_SLICE_END) can have an
-//           associated name. It can be nullptr.
+// * `name`: All events (except when PERFETTO_TE_TYPE_SLICE_END or
+//           PERFETTO_TE_TYPE_COUNTER) can have an associated name. It can be
+//           nullptr.
 // * `extra_data`: Optional parameters associated with the events. Array of
 // pointers to each event. The last pointer should be NULL.
 PERFETTO_SDK_EXPORT void PerfettoTeHlEmitImpl(
@@ -362,6 +427,61 @@ PERFETTO_SDK_EXPORT void PerfettoTeHlEmitImpl(
     int32_t type,
     const char* name,
     struct PerfettoTeHlExtra* const* extra_data);
+
+// EXPERIMENTAL (not ABI-stable), for Perfetto language bindings.
+// Raw-proto events carry caller-serialized TrackEvent protobuf fields (without
+// an outer tag or length) with inline strings.
+// The C SDK writes the TracePacket, timestamp, type, category, name and track,
+// then appends those bytes unchanged.
+// Events needing interned fields must keep using PerfettoTeHlEmitImpl().
+// Both emit functions below are synchronous and do not retain caller pointers.
+
+// Maximum `raw_proto_fields_size + name_size`, in bytes.
+#define PERFETTO_TE_HL_MAX_RAW_PROTO_EVENT_SIZE (1024u * 1024u)
+
+// Checked multi-format emit path.
+// Validates inputs and writes each active session in its selected format with
+// a shared timestamp. Returns false without emitting on invalid input.
+// * `cat`: registered category (non-NULL).
+// * `type`: `enum PerfettoTeType`.
+// * `name`, `name_size`: event name bytes without NUL (NULL only if size is 0).
+//   Ignored for slice ends and counters.
+// * `formats`: PERFETTO_TE_EVENT_FORMAT_* bits built by the caller.
+//   Sessions whose format is absent skip the event.
+// * `extras`: NULL-terminated EXTRAS array (NULL means empty).
+//   Read only if `formats` includes EXTRAS.
+// * `raw_proto_fields`, `raw_proto_fields_size`: serialized TrackEvent fields
+//   (NULL only if size is 0). Read only if `formats` includes RAW_PROTO.
+// * `track`: NULL (default track) or one track extra for RAW_PROTO sessions.
+//   EXTRAS reads its track from `extras`.
+PERFETTO_SDK_EXPORT bool PerfettoTeHlEmitWithFormatsImpl(
+    struct PerfettoTeCategoryImpl* cat,
+    int32_t type,
+    const char* name,
+    size_t name_size,
+    uint32_t formats,
+    struct PerfettoTeHlExtra* const* extras,
+    const void* raw_proto_fields,
+    size_t raw_proto_fields_size,
+    const struct PerfettoTeHlExtra* track);
+
+// Fast path for RAW_PROTO-only events from trusted callers which emits only to
+// RAW_PROTO sessions.
+// Release builds skip all other validation (debug builds check with DCHECK) and
+// so malformed `raw_proto_fields` stay inside the TrackEvent submessage, so
+// only that event is corrupted.
+// RAW_PROTO-only events cannot set a custom timestamp or clock, request a flush
+// or use a dynamic category.
+// Returns early without emitting if `cat` is NULL or has no descriptor (such as
+// `perfetto_te_any_categories`).
+PERFETTO_SDK_EXPORT void PerfettoTeHlEmitRawProtoImpl(
+    struct PerfettoTeCategoryImpl* cat,
+    int32_t type,
+    const char* name,
+    size_t name_size,
+    const void* raw_proto_fields,
+    size_t raw_proto_fields_size,
+    const struct PerfettoTeHlExtra* track);
 
 #ifdef __cplusplus
 }

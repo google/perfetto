@@ -182,9 +182,13 @@ TraceWriterImpl::TracePacketHandle TraceWriterImpl::NewTracePacket() {
 
     if (PERFETTO_UNLIKELY(was_dropping_packets)) {
       // We've succeeded to get a new chunk from the SMB after we entered
-      // drop_packets_ mode. Record a marker into the new packet to indicate the
-      // data loss.
-      cur_packet_->set_previous_packet_dropped(true);
+      // drop_packets_ mode. We only enter that mode when the SMB was full and
+      // we couldn't acquire a chunk, so attribute the loss to
+      // DATA_LOSS_SMB_FULL (OR-ed with DATA_LOSS_PRESENT, which every loss
+      // carries).
+      cur_packet_->set_previous_packet_dropped(
+          protos::pbzero::TracePacket::DATA_LOSS_PRESENT |
+          protos::pbzero::TracePacket::DATA_LOSS_SMB_FULL);
     }
   }
 
@@ -411,8 +415,11 @@ void TraceWriterImpl::FinishTracePacket() {
 
   FinalizeFragmentIfRequired();
 
-  cur_packet_->Reset(&protobuf_stream_writer_);
-  cur_packet_->Finalize();  // To avoid the CHECK in NewTracePacket().
+  // When called from OnMessageFinalized() the packet is already finalized.
+  if (!cur_packet_->is_finalized()) {
+    cur_packet_->Reset(&protobuf_stream_writer_);
+    cur_packet_->Finalize();  // To avoid the CHECK in NewTracePacket().
+  }
 
   // cur_chunk_packet_count_inflated_ can be true if FinishTracePacket() is
   // called multiple times.

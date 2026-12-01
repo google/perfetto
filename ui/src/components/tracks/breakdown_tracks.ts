@@ -12,24 +12,23 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import {assertUnreachable} from '../../base/assert';
 import {sqliteString} from '../../base/string_utils';
 import {uuidv4} from '../../base/uuid';
 import {SliceTrack} from './slice_track';
 import {CounterTrack} from './counter_track';
-import {Trace} from '../../public/trace';
+import type {Trace} from '../../public/trace';
 import {TrackNode} from '../../public/workspace';
 import {SourceDataset} from '../../trace_processor/dataset';
 import {
-  SqlValue,
+  type SqlValue,
   LONG,
-  NUM_NULL,
   STR,
-  LONG_NULL,
-  QueryResult,
+  type QueryResult,
   NUM,
 } from '../../trace_processor/query_result';
-import {TrackRenderer} from '../../public/track';
-import {TrackEventDetailsPanel} from '../../public/details_panel';
+import type {TrackRenderer} from '../../public/track';
+import type {TrackEventDetailsPanel} from '../../public/details_panel';
 
 /**
  * Aggregation types for the BreakdownTracks.
@@ -39,18 +38,6 @@ export enum BreakdownTrackAggType {
   COUNT = 'COUNT',
   MAX = 'MAX',
   SUM = 'SUM',
-}
-
-/**
- * Breakdown Tracks will always be shown first as
- * a counter track with the aggregation.
- *
- * Slice and pivot tracks will be slice tracks.
- */
-enum BreakdownTrackType {
-  AGGREGATION,
-  SLICE,
-  PIVOT,
 }
 
 interface BreakdownTrackSqlInfo {
@@ -65,7 +52,8 @@ interface BreakdownTrackSqlInfo {
   tableName: string;
   /**
    * This is the value that should be displayed in the
-   * aggregation counter track.
+   * aggregation counter track. Required for MAX / SUM aggregation; ignored for
+   * COUNT. Must be an integer column.
    */
   valueCol?: string;
   /**
@@ -155,6 +143,10 @@ export interface BreakdownTrackProps {
    * Optional custom details panel for the slice tracks.
    */
   detailsPanel?: (trace: Trace) => TrackEventDetailsPanel;
+  /**
+   * Optional description for the root track.
+   */
+  description?: string;
 }
 
 interface Filter {
@@ -162,141 +154,281 @@ interface Filter {
   value?: string;
 }
 
+/**
+ * BreakdownTracks builds a hierarchy of tracks from a single interval table:
+ *
+ *   aggregation columns  -> counter tracks   (overlap COUNT / MAX / SUM)
+ *   slice columns        -> slice tracks
+ *   pivot columns        -> slice tracks (sourced via an optional join)
+ *
+ * All counters are driven by ONE shared `INTERVAL FLATTEN` segments table built
+ * once per instance, holding the atomic overlap segments of every hierarchy
+ * level, so the expensive overlap computation is paid a single time instead of
+ * once per node. The per-node counter query is then a cheap filter over those
+ * segments, and the counter renderers are lazy
+ * (CounterTrack.create), so the work scales with what the user views rather
+ * than with the size of the hierarchy.
+ */
 export class BreakdownTracks {
-  private readonly props;
-  private uri: string;
-  private modulesClause: string;
-  private sliceJoinClause?: string;
-  private pivotJoinClause?: string;
+  private readonly props: BreakdownTrackProps;
+  private readonly uri: string;
+
+  // Precomputed SQL fragments, assembled once in the constructor: the
+  // `INCLUDE PERFETTO MODULE` preamble, and the LEFT JOIN clauses attaching the
+  // slice / pivot tables to the projection (each empty when not configured).
+  private readonly modulesClause: string;
+  private readonly sliceJoinClause: string;
+  private readonly pivotJoinClause: string;
+
+  // The tables built once per BreakdownTracks instance (see buildTables);
+  // each name gets a UUID suffix so independent grids — e.g. the binder server
+  // and client trees — never collide on a table name:
+  //   intervals  one row per source interval (no joins).
+  //   segments   INTERVAL FLATTEN output: the atomic overlap segments of every
+  //              level, tagged with their level.
+  //   projected  source rows + slice/pivot joins (may fan out 1:N) + ts/dur.
+  private readonly intervalsTableName: string;
+  private readonly segmentsTableName: string;
+  private readonly projectedTableName: string;
+  // Counter node peaks for sortTracks, see loadPeaks.
+  private readonly peaks = new Map<string, number>();
+
+  // The breakdown / slice / pivot columns the caller supplies are arbitrary SQL
+  // *expressions* (e.g. `IFNULL(interface, 'unknown')`). We evaluate each once
+  // when building the tables and alias it to a stable plain column name, so
+  // every later GROUP BY / filter is a cheap raw-column reference (k0 = 'x')
+  // rather than re-evaluating the whole expression each time. k* are the
+  // breakdown (aggregation) columns, s* the slice columns, p* the pivot columns.
+  private readonly aggColNames: readonly string[]; // k0..kN
+  private readonly sliceColNames: readonly string[]; // s0..sM
+  private readonly pivotColNames: readonly string[]; // p0..pP
 
   constructor(props: BreakdownTrackProps) {
+    if (
+      props.aggregationType !== BreakdownTrackAggType.COUNT &&
+      props.aggregation.valueCol === undefined
+    ) {
+      throw new Error(
+        `BreakdownTracks: aggregation.valueCol is required for ` +
+          `${props.aggregationType} aggregation`,
+      );
+    }
+
     this.props = props;
-    this.uri = `/breakdown_tracks_${this.props.aggregation.tableName}`;
+    this.uri = `/breakdown_tracks_${props.aggregation.tableName}`;
 
-    this.modulesClause = props.modules
-      ? props.modules.map((m) => `INCLUDE PERFETTO MODULE ${m};`).join('\n')
+    const unique = uuidv4().replace(/-/g, '_');
+    this.intervalsTableName = `_breakdown_intervals_${unique}`;
+    this.segmentsTableName = `_breakdown_segments_${unique}`;
+    this.projectedTableName = `_breakdown_projected_${unique}`;
+
+    this.aggColNames = props.aggregation.columns.map((_, i) => `k${i}`);
+    this.sliceColNames = (props.slice?.columns ?? []).map((_, i) => `s${i}`);
+    this.pivotColNames = (props.pivots?.columns ?? []).map((_, i) => `p${i}`);
+
+    this.modulesClause = (props.modules ?? [])
+      .map((m) => `INCLUDE PERFETTO MODULE ${m};`)
+      .join('\n');
+
+    this.sliceJoinClause = props.slice?.joins
+      ? this.getJoinClause(props.slice.joins)
       : '';
-
-    if (this.props.aggregationType === BreakdownTrackAggType.COUNT) {
-      this.modulesClause += `\nINCLUDE PERFETTO MODULE intervals.overlap;`;
-    }
-
-    if (this.props.slice?.joins !== undefined) {
-      this.sliceJoinClause = this.getJoinClause(this.props.slice.joins);
-    }
-
-    if (this.props.pivots?.joins !== undefined) {
-      this.pivotJoinClause = this.getJoinClause(this.props.pivots.joins);
-    }
+    this.pivotJoinClause = props.pivots?.joins
+      ? this.getJoinClause(props.pivots.joins)
+      : '';
   }
 
-  private getAggregationQuery(filtersClause: string) {
-    if (this.props.aggregationType === BreakdownTrackAggType.COUNT) {
-      return `
-        intervals_overlap_count
-        !((
-            SELECT ${this.props.aggregation.tsCol} AS ts,
-            ${this.props.aggregation.durCol} AS dur
-            FROM ${this.props.aggregation.tableName}
-            ${filtersClause}
-        ), ts, dur)
-      `;
+  // The INTERVAL FLATTEN aggregate evaluated over each atomic segment's active
+  // intervals.
+  private aggExpr(): string {
+    switch (this.props.aggregationType) {
+      case BreakdownTrackAggType.MAX:
+        return 'MAX(agg_value)';
+      case BreakdownTrackAggType.SUM:
+        return 'SUM(agg_value)';
+      case BreakdownTrackAggType.COUNT:
+        return 'COUNT(*)';
     }
+    assertUnreachable(this.props.aggregationType);
+  }
 
+  private getAggregationQuery(filtersClause: string): string {
+    // One row per atomic segment of this node; filters are raw equality on the
+    // level and the pre-projected k* columns. FLATTEN emits nothing where no
+    // interval is active, so a 0 is added at the end of every run of segments
+    // to make the counter drop there.
     return `
-      SELECT
-      ${this.props.aggregation.tsCol} AS ts,
-      ${this.props.aggregation.durCol} dur,
-      ${this.props.aggregationType}(${this.props.aggregation.valueCol}) AS value
-      FROM _ui_dev_perfetto_breakdown_tracks_intervals
-      ${filtersClause}
-      GROUP BY ${this.props.aggregation.tsCol}
+      WITH s AS (
+        SELECT ts, dur, value, LEAD(ts) OVER (ORDER BY ts) AS next_ts
+        FROM ${this.segmentsTableName}
+        ${filtersClause}
+      )
+      SELECT ts, value FROM s
+      UNION ALL
+      SELECT ts + dur AS ts, 0 AS value FROM s
+      WHERE next_ts IS NULL OR next_ts > ts + dur
+      ORDER BY ts
     `;
   }
 
-  // TODO: Modify this to use self_interval_intersect when it is available.
-  private getIntervals() {
-    const {tsCol, durCol, valueCol, columns, tableName} =
-      this.props.aggregation;
-
-    return `
-      CREATE OR REPLACE PERFETTO TABLE _ui_dev_perfetto_breakdown_tracks_intervals
-      AS
-      WITH
-        x AS (
-          SELECT overlap.*,
-          lead(${tsCol}) OVER (PARTITION BY group_name ORDER BY ${tsCol}) - ${tsCol} AS dur
-          FROM intervals_overlap_count_by_group!(${tableName}, ${tsCol}, ${durCol}, ${columns[columns.length - 1]}) overlap
-        )
-      SELECT x.ts, x.dur,
-        ${columns.map((col) => `${tableName}.${col}`).join(', ')},
-        ${tableName}.${valueCol}
-      FROM x
-      JOIN ${tableName}
-        ON
-          ${tableName}.${columns[columns.length - 1]} = x.group_name
-          AND _ui_dev_perfetto_breakdown_tracks_is_spans_overlapping(x.ts, x.ts + x.dur, ${tableName}.${tsCol}, ${tableName}.${tsCol} + ${tableName}.${durCol});
-    `;
-  }
-
-  private getJoinClause(joins: BreakdownTrackJoins[]) {
+  private getJoinClause(joins: BreakdownTrackJoins[]): string {
+    // LEFT join so source rows with no join match (e.g. a binder txn with no
+    // breakdown row) are kept: the counter (sourced from the un-joined
+    // intervals table) and the slice tracks must still see them. A pivot track
+    // filters on its own column value, so the NULL-valued unmatched rows are
+    // naturally excluded from pivots.
     return joins
       .map(
         ({joinTableName, joinColumns}) =>
-          `JOIN ${joinTableName} USING(${joinColumns.join(', ')})`,
+          `LEFT JOIN ${joinTableName} USING(${joinColumns.join(', ')})`,
       )
       .join('\n');
   }
 
-  async createTracks() {
-    if (this.modulesClause !== '') {
-      await this.props.trace.engine.query(this.modulesClause);
-    }
+  // Projects a column group's (slice or pivot) ts/dur plus its column
+  // expressions into stable names (e.g. slice_ts, slice_dur, s0..). Empty when
+  // the column group is absent.
+  private projectColumnGroup(
+    info: BreakdownTrackSqlInfo | undefined,
+    tsAlias: string,
+    colPrefix: string,
+  ): string[] {
+    if (info === undefined) return [];
+    return [
+      `${info.tsCol ?? 'ts'} AS ${tsAlias}_ts`,
+      `${info.durCol ?? 'dur'} AS ${tsAlias}_dur`,
+      ...info.columns.map((col, i) => `${col} AS ${colPrefix}${i}`),
+    ];
+  }
 
-    if (this.props.aggregationType !== BreakdownTrackAggType.COUNT) {
-      await this.props.trace.engine.query(`
-        CREATE OR REPLACE PERFETTO FUNCTION _ui_dev_perfetto_breakdown_tracks_is_spans_overlapping(
-          ts1 LONG,
-          ts_end1 LONG,
-          ts2 LONG,
-          ts_end2 LONG)
-        RETURNS BOOL
-        AS
-        SELECT (IIF($ts1 < $ts2, $ts2, $ts1) < IIF($ts_end1 < $ts_end2, $ts_end1, $ts_end2));
+  // Builds the tables that drive every track:
+  //   _breakdown_intervals: one row per source interval (ts, dur, the
+  //     breakdown columns, [agg_value]) from the aggregation table ONLY — no
+  //     slice/pivot joins, so the overlap count is never inflated by a 1:N join.
+  //   _breakdown_segments: INTERVAL FLATTEN over the intervals, once per
+  //     hierarchy level (level i partitioned by the first i breakdown columns,
+  //     level 0 the unpartitioned root): one row per atomic segment with its
+  //     level and aggregate, so per-node counter queries are a plain filter.
+  //   _breakdown_projected: one row per source row WITH the slice/pivot joins
+  //     applied (so it may fan out 1:N) plus the slice/pivot ts/dur. Drives the
+  //     hierarchy enumeration and the slice/pivot tracks.
+  private async buildTables(): Promise<void> {
+    const agg = this.props.aggregation;
+    const aggTs = agg.tsCol ?? 'ts';
+    const aggDur = agg.durCol ?? 'dur';
+    const hasValue = agg.valueCol !== undefined;
 
-        ${this.getIntervals()}
-      `);
+    const intervalCols = [
+      `${aggTs} AS ts`,
+      `${aggDur} AS dur`,
+      ...agg.columns.map((col, i) => `${col} AS k${i}`),
+      ...(hasValue ? [`${agg.valueCol} AS agg_value`] : []),
+    ].join(', ');
+
+    // Drop intervals that can't carry a count: a NULL id (e.g. binder_reply_id
+    // on oneway transactions), a NULL or negative ts (FLATTEN rejects ts < 0),
+    // a negative dur (dur = -1 marks an incomplete slice) or a zero dur (an
+    // instant, which FLATTEN would otherwise count over a zero-width segment).
+    // ROW_NUMBER ids are never NULL, so the id check is only emitted when a
+    // real id column was supplied.
+    const idCheck = this.props.sliceIdColumn
+      ? `${this.props.sliceIdColumn} IS NOT NULL AND `
+      : '';
+
+    // One FLATTEN input row per interval and level, keyed by the level and the
+    // breakdown columns above it (the deeper ones NULL). `level` must be a PER
+    // column: a real key can itself be NULL, so without it level 0 and level 1
+    // with a NULL k0 would share a group. With it, one FLATTEN computes every
+    // level's segments in a single pass.
+    const levelRows = Array.from(
+      {length: this.aggColNames.length + 1},
+      (_, level) => {
+        const cols = [
+          `${level} AS level`,
+          'ts',
+          'dur',
+          ...this.aggColNames.map((k, i) => (i < level ? k : `NULL AS ${k}`)),
+          ...(hasValue ? ['agg_value'] : []),
+        ];
+        return `SELECT ${cols.join(', ')} FROM ${this.intervalsTableName}`;
+      },
+    ).join('\n        UNION ALL ');
+    const perCols = ['level', ...this.aggColNames].join(', ');
+
+    // The projection applies the slice/pivot joins, so a plain id column would
+    // be ambiguous if a join table shares the name — e.g. the binder breakdown
+    // tables also carry binder_reply_id, which the client perspective uses as
+    // its id. Qualify it with the base table. The ROW_NUMBER fallback needs no
+    // qualification and can't be ambiguous.
+    const projectedIdExpr = this.props.sliceIdColumn
+      ? `${agg.tableName}.${this.props.sliceIdColumn}`
+      : 'ROW_NUMBER() OVER ()';
+
+    const projectedCols = [
+      `${projectedIdExpr} AS id`,
+      ...agg.columns.map((col, i) => `${col} AS k${i}`),
+      ...this.projectColumnGroup(this.props.slice, 'slice', 's'),
+      ...this.projectColumnGroup(this.props.pivots, 'pivot', 'p'),
+    ].join(', ');
+
+    await this.props.trace.engine.query(`
+      ${this.modulesClause}
+
+      CREATE PERFETTO TABLE ${this.intervalsTableName} AS
+      SELECT ${intervalCols}
+      FROM ${agg.tableName}
+      WHERE ${idCheck}${aggTs} >= 0 AND ${aggDur} > 0;
+
+      CREATE PERFETTO TABLE ${this.segmentsTableName} AS
+      FROM (
+        ${levelRows}
+      )
+      |> INTERVAL FLATTEN PER ${perCols} AGGREGATE ${this.aggExpr()} AS value;
+
+      -- Per-node queries filter on exactly these columns; without the index
+      -- each one scans every level's segments.
+      CREATE PERFETTO INDEX ${this.segmentsTableName}_idx
+      ON ${this.segmentsTableName}(${perCols});
+
+      CREATE PERFETTO TABLE ${this.projectedTableName} AS
+      SELECT ${projectedCols}
+      FROM ${agg.tableName}
+      ${this.sliceJoinClause}
+      ${this.pivotJoinClause};
+    `);
+  }
+
+  async createTracks(): Promise<TrackNode> {
+    await this.buildTables();
+    if (this.props.sortTracks) {
+      await this.loadPeaks();
     }
 
     const rootTrackNode = await this.createCounterTrackNode(
-      `${this.props.trackTitle}`,
+      this.props.trackTitle,
       [],
     );
 
-    const aggColNames = this.props.aggregation.columns;
-    const sliceColNames = this.props.slice?.columns ?? [];
-    const pivotColNames = this.props.pivots?.columns ?? [];
-
-    const allColNames = [];
-    allColNames.push(...aggColNames);
-    allColNames.push(...sliceColNames);
-    allColNames.push(...pivotColNames);
-
-    const query = `
+    // Enumerate the distinct (k*, s*, p*) tuples in one query and build the tree
+    // in memory. Reads from the (possibly fanned) projection so distinct pivot
+    // values are enumerated; the GROUP BY collapses the fan-out.
+    const allColNames = [
+      ...this.aggColNames,
+      ...this.sliceColNames,
+      ...this.pivotColNames,
+    ];
+    const res = await this.props.trace.engine.query(`
       SELECT ${allColNames.join(', ')}
-      FROM ${this.props.aggregation.tableName}
-      ${this.sliceJoinClause ?? ''}
-      ${this.pivotJoinClause ?? ''}
+      FROM ${this.projectedTableName}
       GROUP BY ${allColNames.join(', ')}
-    `;
-    const res = await this.props.trace.engine.query(query);
+    `);
 
     await this.createBreakdownHierarchy(
       rootTrackNode,
       res,
-      aggColNames,
-      sliceColNames,
-      pivotColNames,
+      this.aggColNames,
+      this.sliceColNames,
+      this.pivotColNames,
     );
 
     return rootTrackNode;
@@ -305,10 +437,10 @@ export class BreakdownTracks {
   private async createBreakdownHierarchy(
     rootNode: TrackNode,
     queryResult: QueryResult,
-    aggColumns: string[],
-    sliceColumns: string[],
-    pivotColumns: string[],
-  ) {
+    aggColumns: ReadonlyArray<string>,
+    sliceColumns: ReadonlyArray<string>,
+    pivotColumns: ReadonlyArray<string>,
+  ): Promise<void> {
     const cache: Map<string, Map<string, TrackNode>> = new Map();
     if (rootNode.uri) {
       cache.set(rootNode.uri, new Map<string, TrackNode>());
@@ -335,13 +467,7 @@ export class BreakdownTracks {
         sliceColumns,
         cache,
         (name, filters, colIndex) =>
-          this.createSliceTrackNode(
-            name,
-            filters,
-            colIndex,
-            this.props.slice!,
-            BreakdownTrackType.SLICE,
-          ),
+          this.createSliceTrackNode(name, filters, colIndex, false),
       );
 
       state = await this.processRowForColumns(
@@ -350,13 +476,7 @@ export class BreakdownTracks {
         pivotColumns,
         cache,
         (name, filters, colIndex) =>
-          this.createSliceTrackNode(
-            name,
-            filters,
-            colIndex,
-            this.props.pivots!,
-            BreakdownTrackType.PIVOT,
-          ),
+          this.createSliceTrackNode(name, filters, colIndex, true),
       );
     }
   }
@@ -367,7 +487,7 @@ export class BreakdownTracks {
       currentNode,
       currentFilters,
     }: {currentNode: TrackNode; currentFilters: Filter[]},
-    columns: string[],
+    columns: ReadonlyArray<string>,
     cache: Map<string, Map<string, TrackNode>>,
     createNode: (
       name: string,
@@ -381,7 +501,7 @@ export class BreakdownTracks {
         children = new Map<string, TrackNode>();
         cache.set(currentNode.uri!, children);
       }
-      const colName = columns[colIndex];
+      const colName = columns[colIndex]!;
       const colResRaw = iter.get(colName);
       const childName = colResRaw === null ? 'NULL' : colResRaw.toString();
 
@@ -405,98 +525,130 @@ export class BreakdownTracks {
     title: string,
     newFilters: Filter[],
     columnIndex: number,
-    sqlInfo: BreakdownTrackSqlInfo,
-    trackType: BreakdownTrackType,
-  ) {
-    let joinClause = '';
-
-    if (this.sliceJoinClause && trackType === BreakdownTrackType.SLICE) {
-      joinClause = this.sliceJoinClause;
-    } else if (this.pivotJoinClause && trackType === BreakdownTrackType.PIVOT) {
-      joinClause = this.pivotJoinClause;
-    }
-
-    return await this.createTrackNode(
-      title,
-      newFilters,
-      async (uri: string, filtersClause: string) => {
-        return SliceTrack.create({
-          trace: this.props.trace,
-          uri,
-          dataset: new SourceDataset({
-            schema: {
-              id: NUM,
-              ts: LONG,
-              dur: LONG_NULL,
-              name: STR,
-            },
-            src: `
-              SELECT
-                ${this.props.sliceIdColumn ? this.props.sliceIdColumn : 'ROW_NUMBER() OVER()'} AS id,
-                ${sqlInfo.tsCol} AS ts,
-                ${sqlInfo.durCol} AS dur,
-                ${sqlInfo.columns[columnIndex]} AS name
-              FROM ${this.props.aggregation.tableName}
-              ${joinClause}
+    isPivot: boolean,
+  ): Promise<TrackNode> {
+    return this.createTrackNode(title, newFilters, (uri, filtersClause) => {
+      // Pivot tracks render the joined sub-intervals (one slice per joined row)
+      // on the pivot's own timeline; each fanned row is a distinct slice, so a
+      // synthetic row id is used. Slice tracks render the source intervals once,
+      // collapsing the pivot join's fan-out in the shared projection. When a real
+      // sliceIdColumn is supplied the fan-out collapses via DISTINCT keyed on
+      // that id (kept so the details panel can resolve the slice); otherwise the
+      // id is a per-row ROW_NUMBER that would defeat DISTINCT, so dedupe on the
+      // displayed columns and assign the synthetic id afterwards.
+      const sliceCol = this.sliceColNames[columnIndex];
+      const src = isPivot
+        ? `
+            SELECT ROW_NUMBER() OVER () AS id, pivot_ts AS ts, pivot_dur AS dur,
+                   ${this.pivotColNames[columnIndex]} AS name
+            FROM ${this.projectedTableName}
+            ${filtersClause}
+          `
+        : this.props.sliceIdColumn !== undefined
+          ? `
+              SELECT DISTINCT id, slice_ts AS ts, slice_dur AS dur,
+                     ${sliceCol} AS name
+              FROM ${this.projectedTableName}
               ${filtersClause}
-            `,
-          }),
-          detailsPanel: this.props.detailsPanel
-            ? () => this.props.detailsPanel!(this.props.trace)
-            : undefined,
-        });
-      },
-    );
+            `
+          : `
+              SELECT ROW_NUMBER() OVER () AS id, ts, dur, name
+              FROM (
+                SELECT DISTINCT slice_ts AS ts, slice_dur AS dur,
+                       ${sliceCol} AS name
+                FROM ${this.projectedTableName}
+                ${filtersClause}
+              )
+            `;
+      return SliceTrack.create({
+        trace: this.props.trace,
+        uri,
+        dataset: new SourceDataset({
+          schema: {
+            id: NUM,
+            ts: LONG,
+            dur: LONG,
+            name: STR,
+          },
+          src,
+        }),
+        detailsPanel: this.props.detailsPanel
+          ? () => this.props.detailsPanel!(this.props.trace)
+          : undefined,
+      });
+    });
   }
 
-  private async getCounterTrackSortOrder(filtersClause: string) {
-    const aggregationQuery = this.getAggregationQuery(filtersClause);
-    const result = await this.props.trace.engine.query(`
-      SELECT MAX(value) as max_value FROM (${aggregationQuery})
+  // Peak value of every counter node in one query, keyed like the node's
+  // filters (level, then its breakdown keys). One per-node MAX query instead
+  // was round-trip bound with tens of thousands of nodes.
+  private async loadPeaks(): Promise<void> {
+    const cols = ['level', ...this.aggColNames].join(', ');
+    const res = await this.props.trace.engine.query(`
+      FROM ${this.segmentsTableName}
+      |> AGGREGATE MAX(value) AS peak GROUP BY ${cols}
     `);
-    const maxValue = result.firstRow({max_value: NUM_NULL}).max_value;
-    return maxValue === null ? 0 : maxValue;
+    for (const it = res.iter({level: NUM, peak: NUM}); it.valid(); it.next()) {
+      const keys = this.aggColNames.slice(0, it.level).map((k) => {
+        const v = it.get(k);
+        return v === null ? 'NULL' : v.toString();
+      });
+      this.peaks.set([`${it.level}`, ...keys].join('\0'), it.peak);
+    }
   }
 
-  private async createCounterTrackNode(name: string, newFilters: Filter[]) {
-    return await this.createTrackNode(
+  private async createCounterTrackNode(
+    name: string,
+    newFilters: Filter[],
+  ): Promise<TrackNode> {
+    // A counter node's filters are exactly the breakdown columns above it, so
+    // its level in the hierarchy is the number of filters; the level selects
+    // its segments in the shared segments table.
+    const filters: Filter[] = [
+      {columnName: 'level', value: `${newFilters.length}`},
+      ...newFilters,
+    ];
+    const sortOrder = this.props.sortTracks
+      ? (this.peaks.get(filters.map((f) => f.value).join('\0')) ?? 0)
+      : undefined;
+    return this.createTrackNode(
       name,
-      newFilters,
-      (uri: string, filtersClause: string) => {
-        return CounterTrack.createMaterialized({
+      filters,
+      (uri, filtersClause) =>
+        // Lazy: getAggregationQuery is a cheap filter over the shared segments
+        // table, and CounterTrack's useData fires it only on render — nothing is
+        // materialized per node at trace load.
+        CounterTrack.create({
           trace: this.props.trace,
           uri,
           sqlSource: `
             SELECT ts, value
             FROM (${this.getAggregationQuery(filtersClause)})
           `,
-        });
-      },
-      (filterClause) => this.getCounterTrackSortOrder(filterClause),
+        }),
+      sortOrder,
+      newFilters.length === 0 ? this.props.description : undefined,
     );
   }
 
   private async createTrackNode(
     name: string,
     filters: Filter[],
-    createTrack: (uri: string, filtersClause: string) => Promise<TrackRenderer>,
-    getSortOrder?: (filterClause: string) => Promise<number>,
-  ) {
+    createTrack: (uri: string, filtersClause: string) => TrackRenderer,
+    sortOrder?: number,
+    description?: string,
+  ): Promise<TrackNode> {
     const filtersClause =
       filters.length > 0 ? `\nWHERE ${buildFilterSqlClause(filters)}` : '';
     const uri = `${this.uri}_${uuidv4()}`;
 
-    const renderer = await createTrack(uri, filtersClause);
+    const renderer = createTrack(uri, filtersClause);
 
     this.props.trace.tracks.registerTrack({
       uri,
       renderer,
+      ...(description && {description}),
     });
-
-    let sortOrder: number | undefined;
-    if (this.props.sortTracks) {
-      sortOrder = await getSortOrder?.(filtersClause);
-    }
 
     return new TrackNode({
       name,
@@ -518,7 +670,7 @@ function filterToSql(filter: Filter) {
 }
 
 function toSqlValue(input: string | undefined): string | number | bigint {
-  if (input === undefined || !input.trim()) {
+  if (input === undefined) {
     return '';
   }
 

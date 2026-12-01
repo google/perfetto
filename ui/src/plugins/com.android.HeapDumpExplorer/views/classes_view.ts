@@ -17,112 +17,172 @@ import type {Engine} from '../../../trace_processor/engine';
 import type {SqlValue} from '../../../trace_processor/query_result';
 import {DataGrid} from '../../../components/widgets/datagrid/datagrid';
 import {SQLDataSource} from '../../../components/widgets/datagrid/sql_data_source';
-import {createSimpleSchema} from '../../../components/widgets/datagrid/sql_schema';
-import type {SchemaRegistry} from '../../../components/widgets/datagrid/datagrid_schema';
+import type {Filter} from '../../../components/widgets/datagrid/model';
 import {
   type NavFn,
   sizeRenderer,
   countRenderer,
   RowCounter,
+  rowCountHeading,
+  COL_INFO,
+  colHeader,
 } from '../components';
+import * as queries from '../queries';
+import {dumpFilterSql} from '../queries';
+import type {HeapDump} from '../types';
+import type {ColumnSchema} from '../../../components/widgets/datagrid/datagrid_schema';
+import {Anchor} from '../../../widgets/anchor';
+import {DetailsShell} from '../../../widgets/details_shell';
+import {ClassNameWithWarning} from '../../../components/merged_class_warning';
 
 interface ClassesViewAttrs {
   readonly engine: Engine;
+  readonly activeDump: HeapDump;
   readonly navigate: NavFn;
+  readonly clearNavParam: (key: string) => void;
+  readonly initialRootClass?: string;
+  readonly potentiallyMergedClasses: ReadonlySet<string>;
 }
 
 const PREAMBLE =
   'INCLUDE PERFETTO MODULE android.memory.heap_graph.heap_graph_class_aggregation';
 
-const QUERY = `
-  SELECT
-    type_name AS cls,
-    reachable_obj_count AS cnt,
-    reachable_size_bytes AS shallow,
-    reachable_native_size_bytes AS native_shallow,
-    dominated_size_bytes AS retained,
-    dominated_native_size_bytes AS retained_native,
-    dominated_obj_count AS retained_count
-  FROM android_heap_graph_class_aggregation
-  WHERE reachable_obj_count > 0
-`;
+function buildQuery(activeDump: HeapDump): string {
+  return `
+    SELECT
+      type_name AS cls,
+      reachable_obj_count AS cnt,
+      reachable_size_bytes AS shallow,
+      reachable_native_size_bytes AS native_shallow,
+      dominated_size_bytes AS retained,
+      dominated_native_size_bytes AS retained_native,
+      dominated_obj_count AS retained_count
+    FROM android_heap_graph_class_aggregation a
+    WHERE a.reachable_obj_count > 0 AND ${dumpFilterSql(activeDump, 'a')}
+  `;
+}
 
-function makeUiSchema(navigate: NavFn): SchemaRegistry {
+function makeUiSchema(
+  navigate: NavFn,
+  potentiallyMergedClasses: ReadonlySet<string>,
+): ColumnSchema {
   return {
-    query: {
-      cls: {
-        title: 'Class',
-        columnType: 'text',
-        cellRenderer: (value: SqlValue) =>
-          m(
-            'button',
+    cls: {
+      title: 'Class',
+      columnType: 'text',
+      cellRenderer: (value: SqlValue) =>
+        m(ClassNameWithWarning, {
+          name: m(
+            Anchor,
             {
-              class: 'ah-link',
               onclick: () => navigate('objects', {cls: String(value)}),
             },
             String(value),
           ),
-      },
-      cnt: {
-        title: 'Count',
-        columnType: 'quantitative',
-        cellRenderer: countRenderer,
-      },
-      shallow: {
-        title: 'Shallow',
-        columnType: 'quantitative',
-        cellRenderer: sizeRenderer,
-      },
-      native_shallow: {
-        title: 'Shallow Native',
-        columnType: 'quantitative',
-        cellRenderer: sizeRenderer,
-      },
-      retained: {
-        title: 'Retained',
-        columnType: 'quantitative',
-        cellRenderer: sizeRenderer,
-      },
-      retained_native: {
-        title: 'Retained Native',
-        columnType: 'quantitative',
-        cellRenderer: sizeRenderer,
-      },
-      retained_count: {
-        title: 'Retained #',
-        columnType: 'quantitative',
-        cellRenderer: countRenderer,
-      },
+          potentiallyMerged: potentiallyMergedClasses.has(String(value)),
+        }),
+    },
+    cnt: {
+      title: 'Count',
+      columnType: 'quantitative',
+      cellRenderer: countRenderer,
+    },
+    shallow: {
+      title: colHeader('Shallow', COL_INFO.shallow),
+      titleString: 'Shallow',
+      columnType: 'quantitative',
+      cellRenderer: sizeRenderer,
+    },
+    native_shallow: {
+      title: colHeader('Shallow Native', COL_INFO.shallowNative),
+      titleString: 'Shallow Native',
+      columnType: 'quantitative',
+      cellRenderer: sizeRenderer,
+    },
+    retained: {
+      title: colHeader('Retained', COL_INFO.retained),
+      titleString: 'Retained',
+      columnType: 'quantitative',
+      cellRenderer: sizeRenderer,
+    },
+    retained_native: {
+      title: colHeader('Retained Native', COL_INFO.retainedNative),
+      titleString: 'Retained Native',
+      columnType: 'quantitative',
+      cellRenderer: sizeRenderer,
+    },
+    retained_count: {
+      title: colHeader('Retained #', COL_INFO.retainedCount),
+      titleString: 'Retained #',
+      columnType: 'quantitative',
+      cellRenderer: countRenderer,
     },
   };
 }
 
-function ClassesView(): m.Component<ClassesViewAttrs> {
-  let dataSource: SQLDataSource | null = null;
+export function ClassesView({
+  attrs: {engine, activeDump},
+}: m.Vnode<ClassesViewAttrs>): m.Component<ClassesViewAttrs> {
+  const query = buildQuery(activeDump);
+  const datasource = new SQLDataSource({
+    engine,
+    tableOrSubquery: query,
+    preamble: PREAMBLE,
+  });
+  let alive = true;
   const counter = new RowCounter();
+  let filters: Filter[] = [];
+
+  async function applyNavFilter(
+    engine: Engine,
+    activeDump: HeapDump,
+    root: string | undefined,
+    clearNavParam: (key: string) => void,
+  ) {
+    if (!root) return;
+    clearNavParam('rootClass');
+    const names = await queries.getSubclassNames(engine, activeDump, root);
+    if (!alive || names.length === 0) return;
+    filters = [{field: 'cls', op: 'in' as const, value: names}];
+  }
 
   return {
-    oninit(vnode) {
-      const {engine} = vnode.attrs;
-      dataSource = new SQLDataSource({
-        engine,
-        sqlSchema: createSimpleSchema(QUERY),
-        rootSchemaName: 'query',
-        preamble: PREAMBLE,
-      });
-      counter.init(engine, QUERY, PREAMBLE);
+    oninit({attrs}) {
+      applyNavFilter(
+        attrs.engine,
+        attrs.activeDump,
+        attrs.initialRootClass,
+        attrs.clearNavParam,
+      ).catch(console.error);
+    },
+    onupdate({attrs}) {
+      applyNavFilter(
+        attrs.engine,
+        attrs.activeDump,
+        attrs.initialRootClass,
+        attrs.clearNavParam,
+      ).catch(console.error);
+    },
+    onremove() {
+      alive = false;
+      datasource.dispose();
+      counter.dispose();
     },
     view(vnode) {
-      const {navigate} = vnode.attrs;
+      const {navigate, potentiallyMergedClasses} = vnode.attrs;
 
-      if (!dataSource) return null;
-
-      return m('div', {class: 'ah-view-content'}, [
-        m('h2', {class: 'ah-view-heading'}, counter.heading('Classes')),
+      return m(
+        DetailsShell,
+        {
+          title: rowCountHeading(
+            'Classes',
+            counter.use({engine, query, preamble: PREAMBLE, filters}),
+          ),
+          fillHeight: true,
+        },
         m(DataGrid, {
-          schema: makeUiSchema(navigate),
-          rootSchema: 'query',
-          data: dataSource,
+          schema: makeUiSchema(navigate, potentiallyMergedClasses),
+          data: datasource,
           fillHeight: true,
           initialColumns: [
             {id: 'cls', field: 'cls'},
@@ -133,12 +193,13 @@ function ClassesView(): m.Component<ClassesViewAttrs> {
             {id: 'retained_native', field: 'retained_native'},
             {id: 'retained_count', field: 'retained_count'},
           ],
+          filters,
           showExportButton: true,
-          onFiltersChanged: counter.onFiltersChanged,
+          onFiltersChanged: (f) => {
+            filters = [...f];
+          },
         }),
-      ]);
+      );
     },
   };
 }
-
-export default ClassesView;

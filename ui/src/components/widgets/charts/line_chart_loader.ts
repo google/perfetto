@@ -12,21 +12,25 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {Engine} from '../../../trace_processor/engine';
+import type {Engine} from '../../../trace_processor/engine';
 import {
   NUM,
   STR_NULL,
-  QueryResult,
+  type QueryResult,
 } from '../../../trace_processor/query_result';
 import {
   ChartSource,
   SQLChartLoader,
-  QueryConfig,
-  ChartLoaderResult,
-  PointColumnSpec,
+  type QueryConfig,
+  type ChartLoaderResult,
+  type PointColumnSpec,
   rangeFilters,
 } from './chart_sql_source';
-import {LineChartData, LineChartPoint, LineChartSeries} from './line_chart';
+import type {
+  LineChartData,
+  LineChartPoint,
+  LineChartSeries,
+} from './line_chart';
 
 /**
  * Configuration for SQLLineChartLoader.
@@ -177,13 +181,13 @@ function downsample(
 ): LineChartPoint[] {
   if (points.length <= maxPoints) return [...points];
   if (maxPoints <= 2) {
-    return [points[0], points[points.length - 1]];
+    return [points[0]!, points[points.length - 1]!];
   }
-  const result: LineChartPoint[] = [points[0]];
+  const result: LineChartPoint[] = [points[0]!];
   const step = (points.length - 1) / (maxPoints - 1);
   for (let i = 1; i < maxPoints - 1; i++) {
-    result.push(points[Math.round(i * step)]);
+    result.push(points[Math.round(i * step)]!);
   }
-  result.push(points[points.length - 1]);
+  result.push(points[points.length - 1]!);
   return result;
 }

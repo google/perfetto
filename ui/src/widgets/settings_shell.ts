@@ -12,9 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import './settings_shell.scss';
 import m from 'mithril';
-import {classForIntent, HTMLAttrs, Intent} from './common';
-import {assertExists} from '../base/assert';
+import {classForIntent, type HTMLAttrs, type Intent} from './common';
+import {ensureExists} from '../base/assert';
 import {Card} from './card';
 import {classNames} from '../base/classnames';
 import {Anchor} from './anchor';
@@ -53,10 +54,10 @@ export class SettingsShell implements m.ClassComponent<SettingsShellAttrs> {
   }
 
   oncreate(vnode: m.VnodeDOM<SettingsShellAttrs, this>) {
-    const canary = assertExists(
+    const canary = ensureExists(
       vnode.dom.querySelector('.pf-settings-shell__title'),
     );
-    const header = assertExists(
+    const header = ensureExists(
       vnode.dom.querySelector('.pf-settings-shell__header'),
     );
 
@@ -64,7 +65,7 @@ export class SettingsShell implements m.ClassComponent<SettingsShellAttrs> {
       ([entry]) => {
         header.classList.toggle(
           'pf-settings-shell__header--stuck',
-          !entry.isIntersecting,
+          !entry!.isIntersecting,
         );
       },
       {threshold: [0]},
@@ -78,9 +79,10 @@ export class SettingsShell implements m.ClassComponent<SettingsShellAttrs> {
   }
 }
 
-export interface SettingsCardAttrs extends HTMLAttrs {
+export interface SettingsCardAttrs {
+  readonly className?: string;
   readonly id?: string;
-  readonly title: string;
+  readonly title: m.Children;
   readonly controls: m.Children;
   readonly focused?: boolean;
   readonly description?: m.Children;
@@ -89,10 +91,21 @@ export interface SettingsCardAttrs extends HTMLAttrs {
 }
 
 export class SettingsCard implements m.ClassComponent<SettingsCardAttrs> {
+  private wasFocused = false;
+
   oncreate(vnode: m.VnodeDOM<SettingsCardAttrs>) {
+    this.wasFocused = vnode.attrs.focused ?? false;
     if (vnode.attrs.focused) {
       vnode.dom.scrollIntoView({behavior: 'smooth', block: 'center'});
     }
+  }
+
+  onupdate(vnode: m.VnodeDOM<SettingsCardAttrs>) {
+    const focused = vnode.attrs.focused ?? false;
+    if (focused && !this.wasFocused) {
+      vnode.dom.scrollIntoView({behavior: 'smooth', block: 'center'});
+    }
+    this.wasFocused = focused;
   }
 
   view(vnode: m.Vnode<SettingsCardAttrs>) {

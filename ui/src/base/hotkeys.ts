@@ -91,7 +91,20 @@ type Special =
   | ']'
   | ','
   | '.';
-export type Key = Alphabet | Number | Special;
+type FunctionsKeys =
+  | 'F1'
+  | 'F2'
+  | 'F3'
+  | 'F4'
+  | 'F5'
+  | 'F6'
+  | 'F7'
+  | 'F8'
+  | 'F9'
+  | 'F10'
+  | 'F11'
+  | 'F12';
+export type Key = Alphabet | Number | Special | FunctionsKeys;
 export type Modifier =
   | ''
   | 'Mod+'
@@ -237,7 +250,9 @@ export function checkHotkey(
 
 // Return true if |key| matches the event's key.
 function compareKeys(e: KeyboardEventLike, key: Key): boolean {
-  return e.key.toLowerCase() === key.toLowerCase();
+  // The space bar reports ' ' rather than its name.
+  const eventKey = e.key === ' ' ? 'Space' : e.key;
+  return eventKey.toLowerCase() === key.toLowerCase();
 }
 
 // Return true if modifiers specified in |mods| match those in the event.

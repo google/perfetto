@@ -28,7 +28,6 @@
 #include <utility>
 #include <vector>
 
-#include "perfetto/ext/base/circular_queue.h"
 #include "perfetto/ext/base/flat_hash_map.h"
 #include "perfetto/ext/base/string_view.h"
 #include "src/trace_processor/storage/trace_storage.h"
@@ -36,31 +35,17 @@
 #include "src/trace_processor/types/destructible.h"
 #include "src/trace_processor/types/trace_processor_context.h"
 
-#include "protos/perfetto/trace/profiling/heap_graph.pbzero.h"
+#include "protos/third_party/android/art/heap_graph.pbzero.h"
 
 namespace perfetto::trace_processor {
 
+class GlobalStatsTracker;
 class TraceProcessorContext;
 
 struct NormalizedType {
   base::StringView name;
   bool is_static_class;
   size_t number_of_arrays;
-};
-
-struct PathFromRoot {
-  static constexpr size_t kRoot = 0;
-  struct Node {
-    uint32_t depth = 0;
-    // Invariant: parent_id < id of this node.
-    size_t parent_id = 0;
-    int64_t size = 0;
-    int64_t count = 0;
-    StringId class_name_id = {};
-    std::map<StringId, size_t> children;
-  };
-  std::vector<Node> nodes{Node{}};
-  std::set<tables::HeapGraphObjectTable::Id> visited;
 };
 
 std::optional<base::StringView> GetStaticClassTypeName(base::StringView type);
@@ -70,6 +55,14 @@ base::StringView NormalizeTypeName(base::StringView type);
 std::string DenormalizeTypeName(NormalizedType normalized,
                                 base::StringView deobfuscated_type_name);
 
+// Extract the size from `nar_size`, which is the value of a
+// libcore.util.NativeAllocationRegistry.size field: it encodes the size, but
+// uses the least significant bit to represent the source of the allocation.
+inline int64_t GetSizeFromNativeAllocationRegistry(int64_t nar_size) {
+  constexpr uint64_t kIsMalloced = 1;
+  return static_cast<int64_t>(static_cast<uint64_t>(nar_size) & ~kIsMalloced);
+}
+
 class HeapGraphTracker : public Destructible {
  public:
   struct SourceObject {
@@ -78,8 +71,9 @@ class HeapGraphTracker : public Destructible {
     uint64_t object_id = 0;
     uint64_t self_size = 0;
     uint64_t type_id = 0;
-    protos::pbzero::HeapGraphObject::HeapType heap_type =
-        protos::pbzero::HeapGraphObject::HEAP_TYPE_UNKNOWN;
+    ::com::android::art::tracing::pbzero::HeapGraphObject::HeapType heap_type =
+        ::com::android::art::tracing::pbzero::HeapGraphObject::
+            HEAP_TYPE_UNKNOWN;
 
     std::vector<uint64_t> field_name_ids;
     std::vector<uint64_t> referred_objects;
@@ -88,31 +82,48 @@ class HeapGraphTracker : public Destructible {
     // If this object is an instance of `libcore.util.NativeAllocationRegistry`,
     // this is the value of its `size` field.
     std::optional<int64_t> native_allocation_registry_size;
+
+    // Bitmap-specific fields
+    std::optional<int64_t> bitmap_id;
+    std::optional<int64_t> bitmap_source_id;
+    std::optional<uint32_t> bitmap_width;
+    std::optional<uint32_t> bitmap_height;
   };
 
   struct SourceRoot {
-    protos::pbzero::HeapGraphRoot::Type root_type;
+    ::com::android::art::tracing::pbzero::HeapGraphRoot::Type root_type;
     std::vector<uint64_t> object_ids;
   };
 
-  explicit HeapGraphTracker(TraceStorage* storage);
+  HeapGraphTracker(TraceStorage* storage, GlobalStatsTracker* stats_tracker);
 
   static HeapGraphTracker* Get(TraceProcessorContext* context) {
     return static_cast<HeapGraphTracker*>(context->heap_graph_tracker.get());
   }
 
+  // Shared by proto and HPROF importers. Named rows are also indexed for
+  // deobfuscation; proto rows can receive their names after insertion.
+  tables::HeapGraphClassTable::IdAndRow InsertClass(
+      const tables::HeapGraphClassTable::Row& row);
+  // Skip indexing for unnamed references and synthetic edges (array elements
+  // and runtime-internal references), which cannot match a field mapping.
+  tables::HeapGraphReferenceTable::IdAndRow InsertReference(
+      const tables::HeapGraphReferenceTable::Row& row,
+      bool index_field = true);
+
   void AddRoot(uint32_t seq_id, UniquePid upid, int64_t ts, SourceRoot root);
   void AddObject(uint32_t seq_id, UniquePid upid, int64_t ts, SourceObject obj);
-  void AddInternedType(uint32_t seq_id,
-                       uint64_t intern_id,
-                       StringId strid,
-                       std::optional<uint64_t> location_id,
-                       uint64_t object_size,
-                       std::vector<uint64_t> field_name_ids,
-                       uint64_t superclass_id,
-                       uint64_t classloader_id,
-                       bool no_fields,
-                       protos::pbzero::HeapGraphType::Kind kind);
+  void AddInternedType(
+      uint32_t seq_id,
+      uint64_t intern_id,
+      StringId strid,
+      std::optional<uint64_t> location_id,
+      uint64_t object_size,
+      std::vector<uint64_t> field_name_ids,
+      uint64_t superclass_id,
+      uint64_t classloader_id,
+      bool no_fields,
+      ::com::android::art::tracing::pbzero::HeapGraphType::Kind kind);
   void AddInternedFieldName(uint32_t seq_id,
                             uint64_t intern_id,
                             base::StringView str);
@@ -122,16 +133,21 @@ class HeapGraphTracker : public Destructible {
   void FinalizeProfile(uint32_t seq);
   void FinalizeAllProfiles();
   void SetPacketIndex(uint32_t seq_id, uint64_t index);
+  void SetHeapSize(uint32_t seq_id, int64_t heap_size);
 
   ~HeapGraphTracker() override;
 
-  const std::vector<tables::HeapGraphClassTable::RowNumber>* RowsForType(
-      std::optional<StringId> package_name,
-      StringId type_name) const {
-    auto it = class_to_rows_.find(std::make_pair(package_name, type_name));
-    if (it == class_to_rows_.end())
-      return nullptr;
-    return &it->second;
+  // Class rows for one type name in one package. A missing package means the
+  // class had no location information.
+  struct ClassRows {
+    std::optional<StringId> package;
+    std::vector<tables::HeapGraphClassTable::RowNumber> rows;
+  };
+
+  // Returns the rows for |type_name| grouped by package, or nullptr if no
+  // class has that name.
+  const std::vector<ClassRows>* RowsForType(StringId type_name) const {
+    return class_to_rows_.Find(type_name);
   }
 
   const std::vector<tables::HeapGraphReferenceTable::RowNumber>* RowsForField(
@@ -139,20 +155,23 @@ class HeapGraphTracker : public Destructible {
     return field_to_rows_.Find(field_name);
   }
 
-  std::unique_ptr<tables::ExperimentalFlamegraphTable> BuildFlamegraph(
-      int64_t current_ts,
-      UniquePid current_upid);
-
   uint64_t GetLastObjectId(uint32_t seq_id) {
     return GetOrCreateSequence(seq_id).last_object_id;
   }
 
-  perfetto::protos::pbzero::HeapGraphObject::HeapType GetLastObjectHeapType(
-      uint32_t seq_id) {
+  ::com::android::art::tracing::pbzero::HeapGraphObject::HeapType
+  GetLastObjectHeapType(uint32_t seq_id) {
     return GetOrCreateSequence(seq_id).last_heap_type;
   }
 
  private:
+  // Index names when they become available without rewriting stored columns.
+  void IndexClassName(tables::HeapGraphClassTable::RowNumber row,
+                      StringId name,
+                      std::optional<StringId> package);
+  void IndexReferenceField(tables::HeapGraphReferenceTable::RowNumber row,
+                           StringId name);
+
   struct InternedField {
     StringId name;
     StringId type_name;
@@ -165,14 +184,15 @@ class HeapGraphTracker : public Destructible {
     uint64_t superclass_id;
     bool no_fields;
     uint64_t classloader_id;
-    protos::pbzero::HeapGraphType::Kind kind;
+    ::com::android::art::tracing::pbzero::HeapGraphType::Kind kind;
   };
   struct SequenceState {
     UniquePid current_upid = 0;
     int64_t current_ts = 0;
     uint64_t last_object_id = 0;
-    protos::pbzero::HeapGraphObject::HeapType last_heap_type =
-        protos::pbzero::HeapGraphObject::HEAP_TYPE_UNKNOWN;
+    ::com::android::art::tracing::pbzero::HeapGraphObject::HeapType
+        last_heap_type = ::com::android::art::tracing::pbzero::HeapGraphObject::
+            HEAP_TYPE_UNKNOWN;
     std::vector<SourceRoot> current_roots;
     std::vector<uint64_t> internal_vm_roots;
 
@@ -210,6 +230,7 @@ class HeapGraphTracker : public Destructible {
     // "libcore.util.NativeAllocationRegistry" object.
     std::map<tables::HeapGraphObjectTable::Id, int64_t> nar_size_by_obj_id;
     bool truncated = false;
+    std::optional<int64_t> heap_size;
   };
 
   SequenceState& GetOrCreateSequence(uint32_t seq_id);
@@ -223,9 +244,10 @@ class HeapGraphTracker : public Destructible {
   void PopulateSuperClasses(const SequenceState& seq);
   InternedType* GetSuperClass(SequenceState* sequence_state,
                               const InternedType* current_type);
-  bool IsTruncated(UniquePid upid, int64_t ts);
-  StringId InternRootTypeString(protos::pbzero::HeapGraphRoot::Type);
-  StringId InternTypeKindString(protos::pbzero::HeapGraphType::Kind);
+  StringId InternRootTypeString(
+      ::com::android::art::tracing::pbzero::HeapGraphRoot::Type);
+  StringId InternTypeKindString(
+      ::com::android::art::tracing::pbzero::HeapGraphType::Kind);
 
   // Returns the object pointed to by `field` in `obj`.
   std::optional<tables::HeapGraphObjectTable::Id> GetReferenceByFieldName(
@@ -241,16 +263,11 @@ class HeapGraphTracker : public Destructible {
 
   void GetChildren(tables::HeapGraphObjectTable::RowReference,
                    std::vector<tables::HeapGraphObjectTable::Id>&);
-  void MarkRoot(tables::HeapGraphObjectTable::RowReference, StringId type);
+  void MarkReachableObjects(const SequenceState& sequence_state);
   size_t RankRoot(StringId type);
-  void UpdateShortestPaths(
-      base::CircularQueue<
-          std::pair<int32_t, tables::HeapGraphObjectTable::RowReference>>&,
-      tables::HeapGraphObjectTable::RowReference row_ref);
-  void FindPathFromRoot(tables::HeapGraphObjectTable::RowReference,
-                        PathFromRoot* path);
 
   TraceStorage* const storage_;
+  GlobalStatsTracker* const global_stats_tracker_;
   std::map<uint32_t, SequenceState> sequence_state_;
 
   tables::HeapGraphClassTable::Cursor class_cursor_;
@@ -258,18 +275,12 @@ class HeapGraphTracker : public Destructible {
   tables::HeapGraphObjectTable::Cursor superclass_cursor_;
   tables::HeapGraphReferenceTable::Cursor reference_cursor_;
   tables::HeapGraphReferenceTable::Cursor referred_cursor_;
+  tables::HeapGraphTable::Cursor heap_graph_cursor_;
 
-  std::map<std::pair<std::optional<StringId>, StringId>,
-           std::vector<tables::HeapGraphClassTable::RowNumber>>
-      class_to_rows_;
+  base::FlatHashMap<StringId, std::vector<ClassRows>> class_to_rows_;
   base::FlatHashMap<StringId,
                     std::vector<tables::HeapGraphReferenceTable::RowNumber>>
       field_to_rows_;
-
-  std::map<std::pair<UniquePid, int64_t>,
-           std::set<tables::HeapGraphObjectTable::RowNumber>>
-      roots_;
-  std::set<std::pair<UniquePid, int64_t>> truncated_graphs_;
 
   StringId cleaner_thunk_str_id_;
   StringId referent_str_id_;
@@ -278,13 +289,17 @@ class HeapGraphTracker : public Destructible {
   StringId cleaner_next_str_id_;
 
   std::array<StringId, 15> root_type_string_ids_ = {};
-  static_assert(protos::pbzero::HeapGraphRoot_Type_MIN == 0);
-  static_assert(protos::pbzero::HeapGraphRoot_Type_MAX + 1 ==
+  static_assert(::com::android::art::tracing::pbzero::HeapGraphRoot_Type_MIN ==
+                0);
+  static_assert(::com::android::art::tracing::pbzero::HeapGraphRoot_Type_MAX +
+                    1 ==
                 std::tuple_size<decltype(root_type_string_ids_)>{});
 
   std::array<StringId, 12> type_kind_string_ids_ = {};
-  static_assert(protos::pbzero::HeapGraphType_Kind_MIN == 0);
-  static_assert(protos::pbzero::HeapGraphType_Kind_MAX + 1 ==
+  static_assert(::com::android::art::tracing::pbzero::HeapGraphType_Kind_MIN ==
+                0);
+  static_assert(::com::android::art::tracing::pbzero::HeapGraphType_Kind_MAX +
+                    1 ==
                 std::tuple_size<decltype(type_kind_string_ids_)>{});
 };
 

@@ -19,6 +19,9 @@
 #include "src/protozero/filtering/message_filter.h"
 #include "src/tracing/service/trace_buffer.h"
 #include "src/tracing/service/tracing_service_endpoints_impl.h"
+#if PERFETTO_BUILDFLAG(PERFETTO_ZSTD)
+#include "src/tracing/service/zstd_compressor.h"
+#endif
 
 namespace perfetto::tracing_service {
 
@@ -41,6 +44,14 @@ TracingSession::TracingSession(TracingSessionID session_id,
   lifecycle_events.emplace_back(
       protos::pbzero::TracingServiceEvent::kFlushStartedFieldNumber,
       64 /* max_size */);
+}
+
+TracingSession::~TracingSession() = default;
+
+void TracingSession::FreeCompressor() {
+#if PERFETTO_BUILDFLAG(PERFETTO_ZSTD)
+  zstd_compressor.reset();
+#endif
 }
 
 bool TracingSession::IsCloneAllowed(uid_t clone_uid) const {
@@ -100,6 +111,24 @@ bool TracingSession::AllDataSourceInstancesStopped() {
                      [](decltype(data_source_instances)::const_reference x) {
                        return x.second.state == DataSourceInstance::STOPPED;
                      });
+}
+
+void TracingSession::AddConcurrentSessionEventWithLimit(
+    const TracingSession& src) {
+  static constexpr size_t kMaxConcurrentSessionEvents = 4096;
+
+  if (concurrent_session_events.size() >= kMaxConcurrentSessionEvents)
+    return;
+
+  ConcurrentSessionEvent event{};
+  event.timestamp = src.current_state_start_ns;
+  event.session_id = src.id;
+  event.state = src.state;
+  event.consumer_uid = src.consumer_uid;
+  event.num_data_sources =
+      static_cast<uint32_t>(src.data_source_instances.size());
+  event.name = src.config.unique_session_name();
+  concurrent_session_events.emplace_back(std::move(event));
 }
 
 }  // namespace perfetto::tracing_service

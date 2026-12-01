@@ -14,8 +14,8 @@
 
 import protos from '../../../protos';
 import {ADV_FTRACE_PROBE_ID, ADV_PROC_ASSOC_PROBE_ID} from './advanced';
-import {RecordSubpage, RecordProbe} from '../config/config_interfaces';
-import {TraceConfigBuilder} from '../config/trace_config_builder';
+import type {RecordSubpage, RecordProbe} from '../config/config_interfaces';
+import type {TraceConfigBuilder} from '../config/trace_config_builder';
 import {POLL_INTERVAL_SLIDER, Slider} from './widgets/slider';
 
 const PROC_POLL_DS = 'linux.sys_stats';
@@ -65,6 +65,7 @@ function sched(): RecordProbe {
     dependencies: [ADV_FTRACE_PROBE_ID, ADV_PROC_ASSOC_PROBE_ID],
     description: 'Enables high-detailed tracking of scheduling events',
     genConfig: function (tc: TraceConfigBuilder) {
+      tc.addDataSource('linux.system_info');
       tc.addFtraceEvents(
         'sched/sched_switch',
         'power/suspend_resume',
@@ -92,6 +93,7 @@ function cpuFreq(): RecordProbe {
     supportedPlatforms: ['ANDROID', 'LINUX', 'CHROME_OS'],
     settings,
     genConfig: function (tc: TraceConfigBuilder) {
+      tc.addDataSource('linux.system_info');
       const cfg = tc.addDataSource(PROC_POLL_DS);
       cfg.sysStatsConfig ??= {};
       cfg.sysStatsConfig.cpufreqPeriodMs = settings.pollMs.value;
@@ -99,6 +101,8 @@ function cpuFreq(): RecordProbe {
         'power/cpu_frequency',
         'power/cpu_idle',
         'power/suspend_resume',
+        'power/psci_domain_idle_enter',
+        'power/psci_domain_idle_exit',
       );
     },
   };

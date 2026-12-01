@@ -237,21 +237,29 @@ struct DefaultDataSourceTraits {
   static bool ClearIncrementalState(IncrementalStateType*) { return false; }
 };
 
-// Holds the type for a DataSource. Accessed by the static Trace() method
-// fastpaths. This allows redefinitions under a component where a component
-// specific export macro is used.
-// Due to C2086 (redefinition) error on MSVC/clang-cl, internal::DataSourceType
-// can't be a static data member. To avoid explicit specialization after
-// instantiation error, type() needs to be in a template helper class that's
-// instantiated independently from DataSource. See b/280777748.
+// Holds the DataSourceType for a DataSource, accessed by Trace()'s fastpaths.
+// Lives on a separate helper (not as a static member on DataSource) so
+// per-component export macros can redefine it, and because MSVC/clang-cl reject
+// the static-data-member design with a redefinition error (C2086) and an
+// explicit-specialization-after-instantiation error. See b/280777748.
+//
+// type() must be defined out-of-line: defining it in the class body makes it
+// implicitly inline ([dcl.inline]/4), which MSVC then propagates to every
+// explicit specialization from PERFETTO_DEFINE_DATA_SOURCE_STATIC_MEMBERS and
+// silently drops the body (C4506), so callers fail to link with an unresolved
+// external symbol (LNK2019). GCC/Clang are unaffected.
 template <typename DerivedDataSource,
           typename DataSourceTraits = DefaultDataSourceTraits>
 struct DataSourceHelper {
-  static internal::DataSourceType& type() {
-    static perfetto::internal::DataSourceType type_;
-    return type_;
-  }
+  static internal::DataSourceType& type();
 };
+
+template <typename DerivedDataSource, typename DataSourceTraits>
+internal::DataSourceType&
+DataSourceHelper<DerivedDataSource, DataSourceTraits>::type() {
+  static perfetto::internal::DataSourceType type_;
+  return type_;
+}
 
 // Templated base class meant to be derived by embedders to create a custom data
 // source. DerivedDataSource must be the type of the derived class itself, e.g.:
@@ -271,6 +279,12 @@ class DataSource : public DataSourceBase {
   // drop data on shared memory overruns.
   constexpr static BufferExhaustedPolicy kBufferExhaustedPolicy =
       BufferExhaustedPolicy::kDrop;
+
+  // Returns the effective buffer exhausted policy. Derived classes can
+  // override this to provide a runtime value (e.g. from TracingInitArgs).
+  static BufferExhaustedPolicy GetDefaultBufferExhaustedPolicy() {
+    return DerivedDataSource::kBufferExhaustedPolicy;
+  }
 
   // Whether the kBufferExhaustedPolicy policy above is overridable via config.
   constexpr static bool kBufferExhaustedPolicyConfigurable = false;
@@ -344,6 +358,15 @@ class DataSource : public DataSourceBase {
     // data-source since its creation.
     // This can be useful for splitting protos that might grow very large.
     uint64_t written() { return tls_inst_->trace_writer->written(); }
+
+    // Returns the number of times the trace writer for the current thread and
+    // data source instance entered a mode in which it started dropping data
+    // (e.g. because the shared memory buffer was exhausted and the buffer
+    // exhausted policy is kDrop). Note that this does *not* necessarily
+    // correspond to the number of dropped packets, as multiple packets can be
+    // dropped on each entry into the drop mode. A non-zero (or increased)
+    // value indicates that some data written on this thread was lost.
+    uint64_t drop_count() { return tls_inst_->trace_writer->drop_count(); }
 
     // Returns a RAII handle to access the data source instance, guaranteeing
     // that it won't be deleted on another thread (because of trace stopping)
@@ -498,9 +521,10 @@ class DataSource : public DataSourceBase {
     params.supports_multiple_instances =
         DerivedDataSource::kSupportsMultipleInstances;
     params.default_buffer_exhausted_policy =
-        DerivedDataSource::kBufferExhaustedPolicy;
+        DerivedDataSource::GetDefaultBufferExhaustedPolicy();
     params.buffer_exhausted_policy_configurable =
         DerivedDataSource::kBufferExhaustedPolicyConfigurable;
+    params.supports_tracing_v2 = true;
     return Helper::type().Register(
         descriptor, factory, params, no_flush,
         GetCreateTlsFn(

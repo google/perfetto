@@ -15,21 +15,21 @@
 import m from 'mithril';
 import {Icons} from '../../../../../base/semantic_icons';
 import {MenuItem} from '../../../../../widgets/menu';
-import {
+import type {
   TableColumn,
   RenderedCell,
   RenderCellContext,
   ListColumnsContext,
 } from '../table_column';
-import {SqlTableState} from '../state';
+import type {SqlTableState} from '../state';
 import {
-  PerfettoSqlType,
+  type PerfettoSqlType,
   PerfettoSqlTypes,
   typesEqual,
   underlyingSqlType,
 } from '../../../../../trace_processor/perfetto_sql_type';
-import {SqlColumn, sqlColumnId, SqlExpression} from '../sql_column';
-import {SqlValue} from '../../../../../trace_processor/query_result';
+import {type SqlColumn, sqlColumnId, SqlExpression} from '../sql_column';
+import type {SqlValue} from '../../../../../trace_processor/query_result';
 import {createTableColumn} from '../columns';
 
 type CastParams = {
@@ -147,10 +147,10 @@ export function renderCastColumnMenu(
                 underlyingSqlType(params.type)
             ) {
               // If the underlying types are the same, there is no need for a SQL cast, we only need to reinterpret the data.
-              return (cols: string[]) => cols[0];
+              return (cols: string[]) => cols[0]!;
             }
             return (cols: string[]) =>
-              `CAST(${cols[0]} AS ${underlyingSqlType(params.type)})`;
+              `CAST(${cols[0]!} AS ${underlyingSqlType(params.type)})`;
           })();
 
           // Create a CastColumn wrapping the source column

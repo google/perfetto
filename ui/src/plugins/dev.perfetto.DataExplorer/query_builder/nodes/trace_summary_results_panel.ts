@@ -14,16 +14,16 @@
 
 import m from 'mithril';
 import protos from '../../../../protos';
-import {TraceSummaryNode} from './trace_summary_node';
-import {Trace} from '../../../../public/trace';
+import type {TraceSummaryNode} from './trace_summary_node';
+import type {Trace} from '../../../../public/trace';
 import {DetailsShell} from '../../../../widgets/details_shell';
 import {Button, ButtonVariant} from '../../../../widgets/button';
 import {Spinner} from '../../../../widgets/spinner';
 import {Switch} from '../../../../widgets/switch';
 import {Intent} from '../../../../widgets/common';
 import {DataGrid} from '../../../../components/widgets/datagrid/datagrid';
-import {SchemaRegistry} from '../../../../components/widgets/datagrid/datagrid_schema';
-import {Row} from '../../../../trace_processor/query_result';
+import type {ColumnSchema} from '../../../../components/widgets/datagrid/datagrid_schema';
+import type {Row} from '../../../../trace_processor/query_result';
 import {Tabs} from '../../../../widgets/tabs';
 import {
   getStructuredQueries,
@@ -76,7 +76,7 @@ function extractDimensionNames(
 
 interface MetricBundleResult {
   metricId: string;
-  schema: SchemaRegistry;
+  schema: ColumnSchema;
   rows: Row[];
 }
 
@@ -100,7 +100,7 @@ function parseTraceSummaryProto(data: Uint8Array): MetricBundleResult[] {
       });
     } else {
       for (let i = 0; i < specs.length; i++) {
-        const spec = specs[i];
+        const spec = specs[i]!;
         metrics.push({
           metricId: spec.id ?? `${bundle.bundleId ?? 'unknown'}_${i}`,
           valueName: spec.value ?? 'value',
@@ -111,26 +111,24 @@ function parseTraceSummaryProto(data: Uint8Array): MetricBundleResult[] {
 
     // Build one MetricBundleResult per metric (each gets its own tab).
     for (const {metricId, valueName, valueIndex} of metrics) {
-      const schemaColumns: Record<
+      const schema: Record<
         string,
         {title: string; columnType: 'text' | 'quantitative'}
       > = {};
       for (const dimName of dimensionNames) {
-        schemaColumns[dimName] = {title: dimName, columnType: 'text'};
+        schema[dimName] = {title: dimName, columnType: 'text'};
       }
-      schemaColumns[valueName] = {
+      schema[valueName] = {
         title: valueName,
         columnType: 'quantitative',
       };
-
-      const schema: SchemaRegistry = {[metricId]: schemaColumns};
 
       const rows: Row[] = [];
       for (const row of bundle.row ?? []) {
         const rowData: Row = {};
         for (let i = 0; i < dimensionNames.length; i++) {
           const dimValue = row.dimension?.[i];
-          rowData[dimensionNames[i]] =
+          rowData[dimensionNames[i]!] =
             dimValue !== undefined && dimValue !== null
               ? parseDimensionValue(dimValue)
               : null;
@@ -168,16 +166,14 @@ export interface TraceSummaryResultsPanelAttrs {
   readonly onchange?: () => void;
 }
 
-export class TraceSummaryResultsPanel
-  implements m.ClassComponent<TraceSummaryResultsPanelAttrs>
-{
+export class TraceSummaryResultsPanel implements m.ClassComponent<TraceSummaryResultsPanelAttrs> {
   private executionState: ExecutionState = {kind: 'idle'};
   private activeTab?: string;
   private prevSpecHash?: string;
 
   view({attrs}: m.CVnode<TraceSummaryResultsPanelAttrs>) {
     const {node} = attrs;
-    const autoExecute = node.state.autoExecute ?? true;
+    const autoExecute = node.context.autoExecute ?? true;
 
     // Auto-execute when spec changes.
     if (autoExecute && node.validate()) {
@@ -202,17 +198,17 @@ export class TraceSummaryResultsPanel
   private computeSpecHash(node: TraceSummaryNode): string {
     const metricsNodes = node.getAllMetricsNodes();
     const parts = metricsNodes.map((mn) => {
-      const values = mn.state.valueColumns
+      const values = mn.attrs.valueColumns
         .map((v) => `${v.column}/${v.unit}/${v.customUnit ?? ''}/${v.polarity}`)
         .join(',');
       const dims = mn.getDimensions().join(',');
-      return `${mn.nodeId}:${mn.state.metricIdPrefix}:${mn.state.dimensionUniqueness}:${dims}:${values}`;
+      return `${mn.nodeId}:${mn.attrs.metricIdPrefix}:${mn.attrs.dimensionUniqueness}:${dims}:${values}`;
     });
     return parts.join('|');
   }
 
   private renderMenu(attrs: TraceSummaryResultsPanelAttrs): m.Children {
-    const autoExecute = attrs.node.state.autoExecute ?? true;
+    const autoExecute = attrs.node.context.autoExecute ?? true;
     const isLoading = this.executionState.kind === 'loading';
     const isStale = this.prevSpecHash !== this.computeSpecHash(attrs.node);
 
@@ -238,7 +234,7 @@ export class TraceSummaryResultsPanel
       checked: autoExecute,
       onchange: (e: Event) => {
         const target = e.target as HTMLInputElement;
-        attrs.node.state.autoExecute = target.checked;
+        attrs.node.context.autoExecute = target.checked;
         attrs.onchange?.();
         if (target.checked && attrs.node.validate()) {
           this.prevSpecHash = this.computeSpecHash(attrs.node);
@@ -285,7 +281,7 @@ export class TraceSummaryResultsPanel
       return m(ResultsPanelEmptyState, {
         icon: 'warning',
         title:
-          attrs.node.state.issues?.queryError?.message ??
+          attrs.node.context.issues?.queryError?.message ??
           'Node validation failed',
       });
     }
@@ -312,11 +308,10 @@ export class TraceSummaryResultsPanel
           });
         }
         if (bundles.length === 1) {
-          const bundle = bundles[0];
+          const bundle = bundles[0]!;
           return m(DataGrid, {
             data: bundle.rows,
             schema: bundle.schema,
-            rootSchema: bundle.metricId,
             fillHeight: true,
           });
         }
@@ -331,7 +326,6 @@ export class TraceSummaryResultsPanel
             content: m(DataGrid, {
               data: bundle.rows,
               schema: bundle.schema,
-              rootSchema: bundle.metricId,
               fillHeight: true,
             }),
           })),
@@ -347,7 +341,7 @@ export class TraceSummaryResultsPanel
     // Guard against concurrent executions (e.g. re-renders during loading).
     if (this.executionState.kind === 'loading') return;
 
-    const engine = node.state.trace?.engine;
+    const engine = node.context.trace?.engine;
     if (engine === undefined) {
       this.executionState = {
         kind: 'error',
@@ -410,7 +404,7 @@ export class TraceSummaryResultsPanel
         const bundles = parseTraceSummaryProto(result.protoSummary);
         this.executionState = {kind: 'done', bundles, durationMs};
         if (bundles.length > 0) {
-          this.activeTab ??= bundles[0].metricId;
+          this.activeTab ??= bundles[0]!.metricId;
         }
       } else {
         this.executionState = {kind: 'error', message: 'No results returned'};

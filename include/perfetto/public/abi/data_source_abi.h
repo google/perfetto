@@ -22,7 +22,7 @@
 
 #include "perfetto/public/abi/atomic.h"
 #include "perfetto/public/abi/export.h"
-#include "perfetto/public/abi/stream_writer_abi.h"
+#include "perfetto/public/abi/pb_msg_writer_abi.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -127,6 +127,7 @@ typedef void (*PerfettoDsOnDestroyCb)(struct PerfettoDsImpl*,
                                       void* inst_ctx);
 
 // Opaque handle used to perform operations from the OnFlush callback.
+// Pointers to this struct are valid only during the OnFlush callback.
 struct PerfettoDsOnFlushArgs;
 
 // Opaque handle used to signal when the data source flush operation is
@@ -144,6 +145,37 @@ PerfettoDsOnFlushArgsPostpone(struct PerfettoDsOnFlushArgs*);
 // PerfettoDsOnFlushArgsPostpone).
 PERFETTO_SDK_EXPORT void PerfettoDsFlushDone(struct PerfettoDsAsyncFlusher*);
 
+// Reason for the flush operation.
+// Mirrors `perfetto::FlushFlags::Reason` in
+// `perfetto/tracing/core/flush_flags.h`. Keep this enum aligned with it.
+enum PerfettoDsFlushReason {
+  PERFETTO_DS_FLUSH_REASON_UNKNOWN = 0,
+  PERFETTO_DS_FLUSH_REASON_PERIODIC = 1,
+  PERFETTO_DS_FLUSH_REASON_TRACE_STOP = 2,
+  PERFETTO_DS_FLUSH_REASON_TRACE_CLONE = 3,
+  PERFETTO_DS_FLUSH_REASON_EXPLICIT = 4,
+};
+
+// Returns the reason for the flush operation (see enum PerfettoDsFlushReason).
+// `args` is valid only during the OnFlush callback.
+PERFETTO_SDK_EXPORT uint64_t
+PerfettoDsOnFlushArgsGetReason(struct PerfettoDsOnFlushArgs* args);
+
+// Target of a trace clone operation when the flush reason is
+// PERFETTO_DS_FLUSH_REASON_TRACE_CLONE.
+// Mirrors `perfetto::FlushFlags::CloneTarget` in
+// `perfetto/tracing/core/flush_flags.h`. Keep this enum aligned with it.
+enum PerfettoDsFlushCloneTarget {
+  PERFETTO_DS_FLUSH_CLONE_TARGET_UNKNOWN = 0,
+  PERFETTO_DS_FLUSH_CLONE_TARGET_BUGREPORT = 1,
+};
+
+// Returns the clone target for the flush operation (see enum
+// PerfettoDsFlushCloneTarget).
+// `args` is valid only during the OnFlush callback.
+PERFETTO_SDK_EXPORT uint64_t
+PerfettoDsOnFlushArgsGetCloneTarget(struct PerfettoDsOnFlushArgs* args);
+
 // Called when the tracing service requires all the pending tracing data to be
 // flushed for a data source instance. `user_arg` is the value passed to
 // PerfettoDsSetCbUserArg(). `inst_ctx` is the return value of
@@ -158,6 +190,27 @@ typedef void (*PerfettoDsOnFlushCb)(struct PerfettoDsImpl*,
                                     void* user_arg,
                                     void* inst_ctx,
                                     struct PerfettoDsOnFlushArgs* args);
+
+// Opaque handle used to perform operations from the
+// PerfettoDsWillClearIncrementalStateCb callback.
+struct PerfettoDsWillClearIncrementalStateArgs;
+
+// Called when the tracing service requests clearing incremental state for a
+// data source instance (e.g. periodically via
+// TraceConfig.incremental_state_config.clear_period_ms). `user_arg` is the
+// value passed to PerfettoDsSetCbUserArg(). `inst_ctx` is the return value of
+// PerfettoDsOnSetupCb. `args` is currently unused (nullptr) and reserved for
+// future extensions.
+//
+// Can be called from any thread (outside a trace point, so emitting trace
+// packets from this callback is allowed). Blocking this for too long is not a
+// good idea and can cause deadlocks.
+typedef void (*PerfettoDsWillClearIncrementalStateCb)(
+    struct PerfettoDsImpl*,
+    PerfettoDsInstanceIndex inst_id,
+    void* user_arg,
+    void* inst_ctx,
+    struct PerfettoDsWillClearIncrementalStateArgs* args);
 
 // Creates custom state (either thread local state or incremental state) for
 // instance `inst_id`. `user_arg` is the value passed to
@@ -193,6 +246,10 @@ PERFETTO_SDK_EXPORT void PerfettoDsSetOnDestroyCallback(struct PerfettoDsImpl*,
 
 PERFETTO_SDK_EXPORT void PerfettoDsSetOnFlushCallback(struct PerfettoDsImpl*,
                                                       PerfettoDsOnFlushCb);
+
+PERFETTO_SDK_EXPORT void PerfettoDsSetWillClearIncrementalStateCallback(
+    struct PerfettoDsImpl*,
+    PerfettoDsWillClearIncrementalStateCb);
 
 // Callbacks for custom per instance thread local state.
 //
@@ -258,6 +315,17 @@ PERFETTO_SDK_EXPORT bool PerfettoDsSetBufferExhaustedPolicy(
 PERFETTO_SDK_EXPORT bool PerfettoDsSetBufferExhaustedPolicyConfigurable(
     struct PerfettoDsImpl*,
     bool configurable);
+
+// If `supports` is true (false by default), an instance of the data source
+// gets a tracing v2 writer when its config selects v2.
+// The data source must then start the root message of every packet with the
+// encoding that PerfettoDsTracerImplPacketBegin() returns.
+//
+// Should not be called after PerfettoDsImplRegister().
+//
+// Returns true if successful, false otherwise.
+PERFETTO_SDK_EXPORT bool PerfettoDsSetSupportsTracingV2(struct PerfettoDsImpl*,
+                                                        bool supports);
 
 // Registers the `*ds_impl` data source type.
 //
@@ -356,23 +424,50 @@ PERFETTO_SDK_EXPORT void PerfettoDsImplTraceIterateBreak(
     struct PerfettoDsImpl* ds_impl,
     struct PerfettoDsImplTracerIterator* iterator);
 
-// Creates a new trace packet on `tracer`. Returns a stream writer that can be
-// used to write data to the packet. The caller must use
-// PerfettoDsTracerImplPacketEnd() when done.
-PERFETTO_SDK_EXPORT struct PerfettoStreamWriter PerfettoDsTracerImplPacketBegin(
-    struct PerfettoDsTracerImpl* tracer);
-
-// Signals that the trace packets created previously on `tracer` with
-// PerfettoDsTracerImplBeginPacket(), has been fully written.
+// Creates a new trace packet on `tracer`. Fills `writer` with the stream
+// writer for the packet and the encoding of its root message.
 //
-// `writer` should point to the writer returned by
-// PerfettoDsTracerImplBeginPacket() and cannot be used anymore after this call.
+// The trace writer picks the encoding. A tracing v2 writer uses the
+// append-only format and a v1 writer uses standard protobuf.
+// PerfettoPbMsgInit() reads it from `writer` for the root message, and nested
+// messages take it from the root.
+//
+// The caller must use PerfettoDsTracerImplPacketEnd() when done.
+PERFETTO_SDK_EXPORT void PerfettoDsTracerImplPacketBegin(
+    struct PerfettoDsTracerImpl* tracer,
+    struct PerfettoPbMsgWriter* writer);
+
+// Signals that the packet created on `tracer` with
+// PerfettoDsTracerImplPacketBegin() has been fully written.
+//
+// `writer` should point to the writer that PerfettoDsTracerImplPacketBegin()
+// filled. It cannot be used anymore after this call.
 PERFETTO_SDK_EXPORT void PerfettoDsTracerImplPacketEnd(
     struct PerfettoDsTracerImpl* tracer,
-    struct PerfettoStreamWriter* writer);
+    struct PerfettoPbMsgWriter* writer);
 
 // Called when a flush request is complete.
 typedef void (*PerfettoDsTracerOnFlushCb)(void* user_arg);
+
+enum PerfettoDsClockId {
+  // Builtin clock ids (see perfetto.common.BuiltinClock).
+  PERFETTO_DS_CLOCK_MONOTONIC = 3,
+  PERFETTO_DS_CLOCK_BOOTTIME = 6,
+};
+
+// Returns the clock id for the default trace clock.
+PERFETTO_SDK_EXPORT uint32_t PerfettoDsGetDefaultClockId(void);
+
+struct PerfettoDsTimestamp {
+  // PerfettoDsClockId
+  uint32_t clock_id;
+  uint64_t value;
+};
+
+// Returns the current timestamp in the preferred trace clock. The returned
+// clock_id indicates which clock was used and should be set on
+// TracePacket.timestamp_clock_id.
+PERFETTO_SDK_EXPORT struct PerfettoDsTimestamp PerfettoDsGetTimestamp(void);
 
 // Forces a commit of the thread-local tracing data written so far to the
 // service.
@@ -387,6 +482,17 @@ PERFETTO_SDK_EXPORT void PerfettoDsTracerImplFlush(
     struct PerfettoDsTracerImpl* tracer,
     PerfettoDsTracerOnFlushCb cb,
     void* user_arg);
+
+// Returns the number of times `tracer` entered a mode in which it started
+// dropping data (e.g. because the shared memory buffer was exhausted and the
+// buffer exhausted policy is PERFETTO_DS_BUFFER_EXHAUSTED_POLICY_DROP).
+//
+// Note that this does *not* necessarily correspond to the number of dropped
+// packets, as multiple packets can be dropped on each entry into the drop
+// mode. A non-zero (or increased) value indicates that some data written on
+// this tracer was lost.
+PERFETTO_SDK_EXPORT uint64_t
+PerfettoDsTracerImplGetDropCount(struct PerfettoDsTracerImpl* tracer);
 
 #ifdef __cplusplus
 }

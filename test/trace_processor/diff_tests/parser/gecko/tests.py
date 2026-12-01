@@ -16,6 +16,7 @@
 from python.generators.diff_tests.testing import DataPath
 from python.generators.diff_tests.testing import Csv
 from python.generators.diff_tests.testing import DiffTestBlueprint
+from python.generators.diff_tests.testing import Json
 from python.generators.diff_tests.testing import TestSuite
 
 
@@ -93,4 +94,163 @@ class GeckoParser(TestSuite):
           "dav1d_decode_frame_main","gecko",6,54419
           "dav1d_decode_tile_sbrow","gecko",32,40172
           "decode_sb","gecko",13,40088
+        '''))
+
+  def test_gecko_shared_resources(self):
+    return DiffTestBlueprint(
+        trace=DataPath('gecko_shared_resources.json.gz'),
+        query="""
+          INCLUDE PERFETTO MODULE stacks.cpu_profiling;
+
+          SELECT
+            t.name as thread_name,
+            count(*) as sample_count
+          FROM cpu_profile_stack_sample s
+          JOIN thread t USING(utid)
+          GROUP BY t.name
+          ORDER BY sample_count desc
+        """,
+        out=Csv('''
+          "thread_name","sample_count"
+          "benches",863
+          "cargo",56
+          "tokio-runtime-worker",16
+          "Thread <27885288>",5
+          "Thread <27885276>",3
+          "Thread <27885290>",2
+          "Thread <27885289>",2
+          "Thread <27885277>",2
+        '''))
+
+  # Hand-crafted minimal preprocessed-format profile exercising all four
+  # Firefox marker phases on a single thread:
+  #  - phase 0 (Instant)         => zero-duration slice
+  #  - phase 1 (Interval)        => slice with computed duration
+  #  - phase 2/3 (Start/End pair) => single slice spanning [startTime, endTime]
+  # Also verifies category resolution from `meta.categories` and that the
+  # `data` payload is flattened into `data.*` args.
+  def test_gecko_markers(self):
+    return DiffTestBlueprint(
+        trace=Json(contents="""{
+          "meta": {
+            "categories": [
+              {"name": "Other", "color": "grey", "subcategories": ["Other"]},
+              {"name": "DOM", "color": "blue", "subcategories": ["Other"]}
+            ]
+          },
+          "threads": [
+            {
+              "name": "main",
+              "tid": 100,
+              "pid": 100,
+              "stringArray": ["Click", "Boot", "DOMEvent"],
+              "frameTable": {"func": []},
+              "funcTable": {"name": []},
+              "stackTable": {"prefix": [], "frame": []},
+              "samples": {"stack": [], "time": []},
+              "markers": {
+                "name":      [0,    1,    2,    2],
+                "startTime": [10.0, 20.0, 30.0, 0.0],
+                "endTime":   [10.0, 25.0, 0.0,  35.0],
+                "phase":     [0,    1,    2,    3],
+                "category":  [0,    0,    1,    1],
+                "data":      [{"flow": 7}, null, {"target": "btn"}, null],
+                "length":    4
+              }
+            }
+          ]
+        }"""),
+        query="""
+          SELECT
+            thread.name AS thread_name,
+            slice.name,
+            slice.ts,
+            slice.dur,
+            slice.category,
+            IFNULL(EXTRACT_ARG(slice.arg_set_id, 'data.flow'), '') AS data_flow,
+            IFNULL(EXTRACT_ARG(slice.arg_set_id, 'data.target'), '') AS data_target
+          FROM slice
+          JOIN thread_track ON slice.track_id = thread_track.id
+          JOIN thread USING(utid)
+          ORDER BY slice.ts
+        """,
+        out=Csv('''
+          "thread_name","name","ts","dur","category","data_flow","data_target"
+          "main","Click",10000000,0,"Other",7,""
+          "main","Boot",20000000,5000000,"Other","",""
+          "main","DOMEvent",30000000,5000000,"DOM","","btn"
+        '''))
+
+  def test_gecko_unsymbolicated_native_frames(self):
+    return DiffTestBlueprint(
+        trace=Json(contents="""{
+          "meta": {
+            "categories": [
+              {"name": "Other", "color": "grey", "subcategories": ["Other"]}
+            ],
+            "symbolicated": false
+          },
+          "libs": [
+            {
+              "name": "busy",
+              "path": "/home/user/busy",
+              "debugName": "busy",
+              "codeId": "2c942a16f8e09a74dd783d537f2f36d98c740484"
+            },
+            {
+              "name": "bad",
+              "path": "/home/user/bad",
+              "codeId": "not-a-build-id"
+            }
+          ],
+          "threads": [
+            {
+              "name": "busy",
+              "tid": 100,
+              "pid": 100,
+              "stringArray": ["0x4b2", "0x4fa", "main", "0x10"],
+              "frameTable": {
+                "func":    [0, 1, 2, 3],
+                "address": [1202, 1274, -1, 16],
+                "length": 4
+              },
+              "funcTable": {
+                "name":     [0, 1, 2, 3],
+                "resource": [0, 0, -1, 1],
+                "length": 4
+              },
+              "resourceTable": {
+                "lib":  [0, 1],
+                "name": [0, 0],
+                "length": 2
+              },
+              "stackTable": {
+                "prefix": [null, 0, 1, 1],
+                "frame":  [2, 1, 0, 3],
+                "length": 4
+              },
+              "samples": {
+                "stack": [2, 3],
+                "time":  [1.0, 2.0],
+                "length": 2
+              }
+            }
+          ]
+        }"""),
+        query="""
+          SELECT
+            f.name,
+            printf('0x%x', f.rel_pc) AS rel_pc,
+            m.name AS mapping,
+            m.build_id
+          FROM stack_profile_frame f
+          JOIN stack_profile_mapping m ON f.mapping = m.id
+          ORDER BY f.name
+        """,
+        out=Csv('''
+          "name","rel_pc","mapping","build_id"
+          "0x10","0x0","gecko",""
+          "0x4b2","0x4b2","/home/user/busy","2c942a16f8e09a74dd783d537f2f36d98c740484"
+          "0x4fa","0x4fa","/home/user/busy","2c942a16f8e09a74dd783d537f2f36d98c740484"
+          "main","0x0","gecko",""
         '''))

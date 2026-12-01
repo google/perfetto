@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {errResult, okResult, Result} from '../base/result';
+import {errResult, okResult, type Result} from '../base/result';
 
 // Representation of a PerfettoSQL type:
 // https://perfetto.dev/docs/analysis/perfetto-sql-syntax#types
@@ -173,8 +173,8 @@ export function parsePerfettoSqlTypeFromString(args: {
       return okResult({
         kind: 'joinid',
         source: {
-          table: match[1],
-          column: match[2],
+          table: match[1]!,
+          column: match[2]!,
         },
       });
     }
@@ -186,8 +186,8 @@ export function parsePerfettoSqlTypeFromString(args: {
       return okResult({
         kind: 'id',
         source: {
-          table: match[1],
-          column: match[2],
+          table: match[1]!,
+          column: match[2]!,
         },
       });
     }

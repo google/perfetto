@@ -18,11 +18,17 @@
 
 #include <jni.h>
 #include "src/android_sdk/jni/macros.h"
+#include "src/android_sdk/jni/register_natives.h"
 #include "src/android_sdk/nativehelper/JNIHelp.h"
 #include "src/android_sdk/nativehelper/scoped_utf_chars.h"
 #include "src/android_sdk/perfetto_sdk_for_jni/tracing_sdk.h"
 
+#include <algorithm>
+#include <array>
+#include <cstring>
 #include <list>
+#include <utility>
+#include <vector>
 
 namespace perfetto {
 namespace jni {
@@ -173,18 +179,19 @@ static jlong dev_perfetto_sdk_PerfettoTrackEventExtraArg_init(JNIEnv* env,
       StringBuffer::utf16_to_ascii(env, name).data()));
 }
 
-static jlong dev_perfetto_sdk_PerfettoTrackEventExtraArg_delete() {
+static jlong dev_perfetto_sdk_PerfettoTrackEventExtraArg_delete(
+    PERFETTO_JNI_HOST_PARAMS) {
   return toJLong(&sdk_for_jni::DebugArg::delete_arg);
 }
 
 static jlong dev_perfetto_sdk_PerfettoTrackEventExtraArg_get_extra_ptr(
-    jlong ptr) {
+    PERFETTO_JNI_HOST_PARAMS_COMMA jlong ptr) {
   sdk_for_jni::DebugArg* arg = toPointer<sdk_for_jni::DebugArg>(ptr);
   return toJLong(arg->get());
 }
 
 static void dev_perfetto_sdk_PerfettoTrackEventExtraArg_set_value_int64(
-    jlong ptr,
+    PERFETTO_JNI_HOST_PARAMS_COMMA jlong ptr,
     jlong val) {
   sdk_for_jni::DebugArg* arg = toPointer<sdk_for_jni::DebugArg>(ptr);
   auto& arg_int64 = arg->get()->arg_int64;
@@ -194,7 +201,7 @@ static void dev_perfetto_sdk_PerfettoTrackEventExtraArg_set_value_int64(
 }
 
 static void dev_perfetto_sdk_PerfettoTrackEventExtraArg_set_value_bool(
-    jlong ptr,
+    PERFETTO_JNI_HOST_PARAMS_COMMA jlong ptr,
     jboolean val) {
   sdk_for_jni::DebugArg* arg = toPointer<sdk_for_jni::DebugArg>(ptr);
   auto& arg_bool = arg->get()->arg_bool;
@@ -204,7 +211,7 @@ static void dev_perfetto_sdk_PerfettoTrackEventExtraArg_set_value_bool(
 }
 
 static void dev_perfetto_sdk_PerfettoTrackEventExtraArg_set_value_double(
-    jlong ptr,
+    PERFETTO_JNI_HOST_PARAMS_COMMA jlong ptr,
     jdouble val) {
   sdk_for_jni::DebugArg* arg = toPointer<sdk_for_jni::DebugArg>(ptr);
   auto& arg_double = arg->get()->arg_double;
@@ -222,40 +229,44 @@ static void dev_perfetto_sdk_PerfettoTrackEventExtraArg_set_value_string(
   auto& arg_string = arg->get()->arg_string;
   arg_string.header.type = PERFETTO_TE_HL_EXTRA_TYPE_DEBUG_ARG_STRING;
   arg_string.name = arg->name();
-  arg_string.value = StringBuffer::utf16_to_ascii(env, val).data();
+  arg_string.value = arg->set_value(StringBuffer::utf16_to_ascii(env, val));
 }
 
-static jlong dev_perfetto_sdk_PerfettoTrackEventExtraField_init() {
+static jlong dev_perfetto_sdk_PerfettoTrackEventExtraField_init(
+    PERFETTO_JNI_HOST_PARAMS) {
   return toJLong(new sdk_for_jni::ProtoField());
 }
 
-static jlong dev_perfetto_sdk_PerfettoTrackEventExtraFieldNested_init() {
+static jlong dev_perfetto_sdk_PerfettoTrackEventExtraFieldNested_init(
+    PERFETTO_JNI_HOST_PARAMS) {
   return toJLong(new sdk_for_jni::ProtoFieldNested());
 }
 
-static jlong dev_perfetto_sdk_PerfettoTrackEventExtraField_delete() {
+static jlong dev_perfetto_sdk_PerfettoTrackEventExtraField_delete(
+    PERFETTO_JNI_HOST_PARAMS) {
   return toJLong(&sdk_for_jni::ProtoField::delete_field);
 }
 
-static jlong dev_perfetto_sdk_PerfettoTrackEventExtraFieldNested_delete() {
+static jlong dev_perfetto_sdk_PerfettoTrackEventExtraFieldNested_delete(
+    PERFETTO_JNI_HOST_PARAMS) {
   return toJLong(&sdk_for_jni::ProtoFieldNested::delete_field);
 }
 
 static jlong dev_perfetto_sdk_PerfettoTrackEventExtraField_get_extra_ptr(
-    jlong ptr) {
+    PERFETTO_JNI_HOST_PARAMS_COMMA jlong ptr) {
   sdk_for_jni::ProtoField* field = toPointer<sdk_for_jni::ProtoField>(ptr);
   return toJLong(field->get());
 }
 
 static jlong dev_perfetto_sdk_PerfettoTrackEventExtraFieldNested_get_extra_ptr(
-    jlong ptr) {
+    PERFETTO_JNI_HOST_PARAMS_COMMA jlong ptr) {
   sdk_for_jni::ProtoFieldNested* field =
       toPointer<sdk_for_jni::ProtoFieldNested>(ptr);
   return toJLong(field->get());
 }
 
 static void dev_perfetto_sdk_PerfettoTrackEventExtraField_set_value_int64(
-    jlong ptr,
+    PERFETTO_JNI_HOST_PARAMS_COMMA jlong ptr,
     jlong id,
     jlong val) {
   sdk_for_jni::ProtoField* field = toPointer<sdk_for_jni::ProtoField>(ptr);
@@ -266,7 +277,7 @@ static void dev_perfetto_sdk_PerfettoTrackEventExtraField_set_value_int64(
 }
 
 static void dev_perfetto_sdk_PerfettoTrackEventExtraField_set_value_double(
-    jlong ptr,
+    PERFETTO_JNI_HOST_PARAMS_COMMA jlong ptr,
     jlong id,
     jdouble val) {
   sdk_for_jni::ProtoField* field = toPointer<sdk_for_jni::ProtoField>(ptr);
@@ -286,7 +297,28 @@ static void dev_perfetto_sdk_PerfettoTrackEventExtraField_set_value_string(
   auto& field_cstr = field->get()->field_cstr;
   field_cstr.header.type = PERFETTO_TE_HL_PROTO_TYPE_CSTR;
   field_cstr.header.id = static_cast<uint32_t>(id);
-  field_cstr.str = StringBuffer::utf16_to_ascii(env, val).data();
+  field_cstr.str = field->set_str(StringBuffer::utf16_to_ascii(env, val));
+}
+
+static void dev_perfetto_sdk_PerfettoTrackEventExtraField_set_value_bytes(
+    JNIEnv* env,
+    jclass,
+    jlong ptr,
+    jlong id,
+    jbyteArray val) {
+  sdk_for_jni::ProtoField* field = toPointer<sdk_for_jni::ProtoField>(ptr);
+  const jsize len = val ? env->GetArrayLength(val) : 0;
+  uint8_t* dst =
+      field->set_bytes(static_cast<uint32_t>(id), static_cast<size_t>(len));
+  if (dst) {
+    env->GetByteArrayRegion(val, 0, len, reinterpret_cast<jbyte*>(dst));
+  }
+}
+
+static void dev_perfetto_sdk_PerfettoTrackEventExtraField_release_bytes(
+    PERFETTO_JNI_HOST_PARAMS_COMMA jlong ptr) {
+  sdk_for_jni::ProtoField* field = toPointer<sdk_for_jni::ProtoField>(ptr);
+  field->release_bytes();
 }
 
 static void
@@ -301,12 +333,12 @@ dev_perfetto_sdk_PerfettoTrackEventExtraField_set_value_with_interning(
   auto& field_cstr = field->get()->field_cstr_interned;
   field_cstr.header.type = PERFETTO_TE_HL_PROTO_TYPE_CSTR_INTERNED;
   field_cstr.header.id = static_cast<uint32_t>(id);
-  field_cstr.str = StringBuffer::utf16_to_ascii(env, val).data();
+  field_cstr.str = field->set_str(StringBuffer::utf16_to_ascii(env, val));
   field_cstr.interned_type_id = static_cast<uint32_t>(interned_type_id);
 }
 
 static void dev_perfetto_sdk_PerfettoTrackEventExtraFieldNested_add_field(
-    jlong field_ptr,
+    PERFETTO_JNI_HOST_PARAMS_COMMA jlong field_ptr,
     jlong arg_ptr) {
   sdk_for_jni::ProtoFieldNested* field =
       toPointer<sdk_for_jni::ProtoFieldNested>(field_ptr);
@@ -314,19 +346,20 @@ static void dev_perfetto_sdk_PerfettoTrackEventExtraFieldNested_add_field(
 }
 
 static void dev_perfetto_sdk_PerfettoTrackEventExtraFieldNested_set_id(
-    jlong ptr,
+    PERFETTO_JNI_HOST_PARAMS_COMMA jlong ptr,
     jlong id) {
   sdk_for_jni::ProtoFieldNested* field =
       toPointer<sdk_for_jni::ProtoFieldNested>(ptr);
   field->set_id(id);
 }
 
-static jlong dev_perfetto_sdk_PerfettoTrackEventExtraFlow_init() {
+static jlong dev_perfetto_sdk_PerfettoTrackEventExtraFlow_init(
+    PERFETTO_JNI_HOST_PARAMS) {
   return toJLong(new sdk_for_jni::Flow());
 }
 
 static void dev_perfetto_sdk_PerfettoTrackEventExtraFlow_set_process_flow(
-    jlong ptr,
+    PERFETTO_JNI_HOST_PARAMS_COMMA jlong ptr,
     jlong id) {
   sdk_for_jni::Flow* flow = toPointer<sdk_for_jni::Flow>(ptr);
   flow->set_process_flow(id);
@@ -334,18 +367,19 @@ static void dev_perfetto_sdk_PerfettoTrackEventExtraFlow_set_process_flow(
 
 static void
 dev_perfetto_sdk_PerfettoTrackEventExtraFlow_set_process_terminating_flow(
-    jlong ptr,
+    PERFETTO_JNI_HOST_PARAMS_COMMA jlong ptr,
     jlong id) {
   sdk_for_jni::Flow* flow = toPointer<sdk_for_jni::Flow>(ptr);
   flow->set_process_terminating_flow(id);
 }
 
-static jlong dev_perfetto_sdk_PerfettoTrackEventExtraFlow_delete() {
+static jlong dev_perfetto_sdk_PerfettoTrackEventExtraFlow_delete(
+    PERFETTO_JNI_HOST_PARAMS) {
   return toJLong(&sdk_for_jni::Flow::delete_flow);
 }
 
 static jlong dev_perfetto_sdk_PerfettoTrackEventExtraFlow_get_extra_ptr(
-    jlong ptr) {
+    PERFETTO_JNI_HOST_PARAMS_COMMA jlong ptr) {
   sdk_for_jni::Flow* flow = toPointer<sdk_for_jni::Flow>(ptr);
   return toJLong(flow->get());
 }
@@ -362,13 +396,98 @@ static jlong dev_perfetto_sdk_PerfettoTrackEventExtraNamedTrack_init(
       is_name_static));
 }
 
-static jlong dev_perfetto_sdk_PerfettoTrackEventExtraNamedTrack_delete() {
+static jlong dev_perfetto_sdk_PerfettoTrackEventExtraNamedTrack_delete(
+    PERFETTO_JNI_HOST_PARAMS) {
   return toJLong(&sdk_for_jni::NamedTrack::delete_track);
 }
 
 static jlong dev_perfetto_sdk_PerfettoTrackEventExtraNamedTrack_get_extra_ptr(
-    jlong ptr) {
+    PERFETTO_JNI_HOST_PARAMS_COMMA jlong ptr) {
   sdk_for_jni::NamedTrack* track = toPointer<sdk_for_jni::NamedTrack>(ptr);
+  return toJLong(track->get());
+}
+
+static jlong dev_perfetto_sdk_PerfettoTrackEventExtraNestedTracks_init(
+    JNIEnv* env,
+    jclass,
+    jint root_type,
+    jobjectArray names,
+    jlongArray ids,
+    jintArray sibling_order_ranks,
+    jintArray child_orderings,
+    jintArray sibling_merge_behaviors,
+    jobjectArray merge_keys_str,
+    jlongArray merge_keys_int) {
+  const jsize num_names = env->GetArrayLength(names);
+  // All the arrays are built in lockstep by PerfettoTrack, so the lengths
+  // should match. Tracing must never crash the caller, so on a mismatch just
+  // log and use the shortest length rather than over-reading.
+  jsize n = num_names;
+  const jsize lengths[] = {env->GetArrayLength(ids),
+                           env->GetArrayLength(sibling_order_ranks),
+                           env->GetArrayLength(child_orderings),
+                           env->GetArrayLength(sibling_merge_behaviors),
+                           env->GetArrayLength(merge_keys_str),
+                           env->GetArrayLength(merge_keys_int)};
+  for (jsize length : lengths) {
+    if (length != num_names) {
+      __android_log_print(ANDROID_LOG_ERROR, "PerfettoJNI",
+                          "nested track parallel array length mismatch "
+                          "(names %d vs %d)",
+                          num_names, length);
+      n = n < length ? n : length;
+    }
+  }
+  // Bulk-copy the primitive arrays, then assemble one NestedLevel per level.
+  // The name and merge key (object arrays) have no region accessor, so they are
+  // read per element.
+  std::vector<uint64_t> ids_vec(static_cast<size_t>(n));
+  env->GetLongArrayRegion(ids, 0, n, reinterpret_cast<jlong*>(ids_vec.data()));
+  std::vector<int32_t> ranks_vec(static_cast<size_t>(n));
+  env->GetIntArrayRegion(sibling_order_ranks, 0, n,
+                         reinterpret_cast<jint*>(ranks_vec.data()));
+  std::vector<uint32_t> orderings_vec(static_cast<size_t>(n));
+  env->GetIntArrayRegion(child_orderings, 0, n,
+                         reinterpret_cast<jint*>(orderings_vec.data()));
+  std::vector<uint32_t> merge_behaviors_vec(static_cast<size_t>(n));
+  env->GetIntArrayRegion(sibling_merge_behaviors, 0, n,
+                         reinterpret_cast<jint*>(merge_behaviors_vec.data()));
+  std::vector<uint64_t> merge_keys_int_vec(static_cast<size_t>(n));
+  env->GetLongArrayRegion(merge_keys_int, 0, n,
+                          reinterpret_cast<jlong*>(merge_keys_int_vec.data()));
+
+  std::vector<sdk_for_jni::NestedLevel> levels(static_cast<size_t>(n));
+  for (jsize i = 0; i < n; i++) {
+    sdk_for_jni::NestedLevel& level = levels[static_cast<size_t>(i)];
+    jstring s = static_cast<jstring>(env->GetObjectArrayElement(names, i));
+    level.name = StringBuffer::utf16_to_ascii(env, s);
+    env->DeleteLocalRef(s);
+    level.id = ids_vec[static_cast<size_t>(i)];
+    level.sibling_order_rank = ranks_vec[static_cast<size_t>(i)];
+    level.child_ordering = orderings_vec[static_cast<size_t>(i)];
+    level.sibling_merge_behavior = merge_behaviors_vec[static_cast<size_t>(i)];
+    jstring key =
+        static_cast<jstring>(env->GetObjectArrayElement(merge_keys_str, i));
+    if (key == nullptr) {
+      level.sibling_merge_key_str = std::nullopt;
+    } else {
+      level.sibling_merge_key_str = StringBuffer::utf16_to_ascii(env, key);
+      env->DeleteLocalRef(key);
+    }
+    level.sibling_merge_key_int = merge_keys_int_vec[static_cast<size_t>(i)];
+  }
+  return toJLong(new sdk_for_jni::NestedTracks(
+      static_cast<sdk_for_jni::RootType>(root_type), std::move(levels)));
+}
+
+static jlong dev_perfetto_sdk_PerfettoTrackEventExtraNestedTracks_delete(
+    PERFETTO_JNI_HOST_PARAMS) {
+  return toJLong(&sdk_for_jni::NestedTracks::delete_track);
+}
+
+static jlong dev_perfetto_sdk_PerfettoTrackEventExtraNestedTracks_get_extra_ptr(
+    PERFETTO_JNI_HOST_PARAMS_COMMA jlong ptr) {
+  sdk_for_jni::NestedTracks* track = toPointer<sdk_for_jni::NestedTracks>(ptr);
   return toJLong(track->get());
 }
 
@@ -379,37 +498,107 @@ static jlong dev_perfetto_sdk_PerfettoTrackEventExtraCounterTrack_init(
     jlong parent_uuid,
     jboolean is_name_static) {
   return toJLong(new sdk_for_jni::RegisteredTrack(
-      1, parent_uuid, StringBuffer::utf16_to_ascii(env, name).data(), true,
-      is_name_static));
+      // id disambiguates same-named named-tracks; unused for counter/state.
+      /*id=*/0, parent_uuid, StringBuffer::utf16_to_ascii(env, name).data(),
+      /*is_counter=*/true, is_name_static, /*is_state=*/false));
 }
 
-static jlong dev_perfetto_sdk_PerfettoTrackEventExtraCounterTrack_delete() {
+static jlong dev_perfetto_sdk_PerfettoTrackEventExtraCounterTrack_delete(
+    PERFETTO_JNI_HOST_PARAMS) {
   return toJLong(&sdk_for_jni::RegisteredTrack::delete_track);
 }
 
 static jlong dev_perfetto_sdk_PerfettoTrackEventExtraCounterTrack_get_extra_ptr(
-    jlong ptr) {
+    PERFETTO_JNI_HOST_PARAMS_COMMA jlong ptr) {
   sdk_for_jni::RegisteredTrack* track =
       toPointer<sdk_for_jni::RegisteredTrack>(ptr);
   return toJLong(track->get());
 }
 
-static jlong dev_perfetto_sdk_PerfettoTrackEventExtraCounter_init() {
+static jlong dev_perfetto_sdk_PerfettoTrackEventExtraStateTrack_init(
+    JNIEnv* env,
+    jclass,
+    jstring name,
+    jlong parent_uuid,
+    jboolean is_name_static) {
+  return toJLong(new sdk_for_jni::RegisteredTrack(
+      // id disambiguates same-named named-tracks; unused for counter/state.
+      /*id=*/0, parent_uuid, StringBuffer::utf16_to_ascii(env, name).data(),
+      /*is_counter=*/false, is_name_static, /*is_state=*/true));
+}
+
+static jlong dev_perfetto_sdk_PerfettoTrackEventExtraStateTrack_delete(
+    PERFETTO_JNI_HOST_PARAMS) {
+  return toJLong(&sdk_for_jni::RegisteredTrack::delete_track);
+}
+
+static jlong dev_perfetto_sdk_PerfettoTrackEventExtraStateTrack_get_extra_ptr(
+    PERFETTO_JNI_HOST_PARAMS_COMMA jlong ptr) {
+  sdk_for_jni::RegisteredTrack* track =
+      toPointer<sdk_for_jni::RegisteredTrack>(ptr);
+  return toJLong(track->get());
+}
+
+static jlong dev_perfetto_sdk_PerfettoTrackEventExtraCorrelationId_init(
+    PERFETTO_JNI_HOST_PARAMS) {
+  return toJLong(new sdk_for_jni::CorrelationId());
+}
+
+static jlong dev_perfetto_sdk_PerfettoTrackEventExtraCorrelationId_delete(
+    PERFETTO_JNI_HOST_PARAMS) {
+  return toJLong(&sdk_for_jni::CorrelationId::delete_correlation_id);
+}
+
+static jlong
+dev_perfetto_sdk_PerfettoTrackEventExtraCorrelationId_get_extra_ptr(
+    PERFETTO_JNI_HOST_PARAMS_COMMA jlong ptr) {
+  sdk_for_jni::CorrelationId* correlation_id =
+      toPointer<sdk_for_jni::CorrelationId>(ptr);
+  return toJLong(correlation_id->get());
+}
+
+static void
+dev_perfetto_sdk_PerfettoTrackEventExtraCorrelationId_set_value_int64(
+    PERFETTO_JNI_HOST_PARAMS_COMMA jlong ptr,
+    jlong val) {
+  sdk_for_jni::CorrelationId* correlation_id =
+      toPointer<sdk_for_jni::CorrelationId>(ptr);
+  auto& id = correlation_id->get()->correlation_id;
+  id.header.type = PERFETTO_TE_HL_EXTRA_TYPE_CORRELATION_ID;
+  id.id = static_cast<uint64_t>(val);
+}
+
+static void
+dev_perfetto_sdk_PerfettoTrackEventExtraCorrelationId_set_value_string(
+    JNIEnv* env,
+    jclass,
+    jlong ptr,
+    jstring val) {
+  sdk_for_jni::CorrelationId* correlation_id =
+      toPointer<sdk_for_jni::CorrelationId>(ptr);
+  auto& id_str = correlation_id->get()->correlation_id_str;
+  id_str.header.type = PERFETTO_TE_HL_EXTRA_TYPE_CORRELATION_ID_STR;
+  id_str.str = correlation_id->set_str(StringBuffer::utf16_to_ascii(env, val));
+}
+
+static jlong dev_perfetto_sdk_PerfettoTrackEventExtraCounter_init(
+    PERFETTO_JNI_HOST_PARAMS) {
   return toJLong(new sdk_for_jni::Counter());
 }
 
-static jlong dev_perfetto_sdk_PerfettoTrackEventExtraCounter_delete() {
+static jlong dev_perfetto_sdk_PerfettoTrackEventExtraCounter_delete(
+    PERFETTO_JNI_HOST_PARAMS) {
   return toJLong(&sdk_for_jni::Counter::delete_counter);
 }
 
 static jlong dev_perfetto_sdk_PerfettoTrackEventExtraCounter_get_extra_ptr(
-    jlong ptr) {
+    PERFETTO_JNI_HOST_PARAMS_COMMA jlong ptr) {
   sdk_for_jni::Counter* counter = toPointer<sdk_for_jni::Counter>(ptr);
   return toJLong(counter->get());
 }
 
 static void dev_perfetto_sdk_PerfettoTrackEventExtraCounter_set_value_int64(
-    jlong ptr,
+    PERFETTO_JNI_HOST_PARAMS_COMMA jlong ptr,
     jlong val) {
   sdk_for_jni::Counter* counter = toPointer<sdk_for_jni::Counter>(ptr);
   auto& counter_int64 = counter->get()->counter_int64;
@@ -418,7 +607,7 @@ static void dev_perfetto_sdk_PerfettoTrackEventExtraCounter_set_value_int64(
 }
 
 static void dev_perfetto_sdk_PerfettoTrackEventExtraCounter_set_value_double(
-    jlong ptr,
+    PERFETTO_JNI_HOST_PARAMS_COMMA jlong ptr,
     jdouble val) {
   sdk_for_jni::Counter* counter = toPointer<sdk_for_jni::Counter>(ptr);
   auto& counter_double = counter->get()->counter_double;
@@ -426,21 +615,25 @@ static void dev_perfetto_sdk_PerfettoTrackEventExtraCounter_set_value_double(
   counter_double.value = val;
 }
 
-static jlong dev_perfetto_sdk_PerfettoTrackEventExtra_init() {
+static jlong dev_perfetto_sdk_PerfettoTrackEventExtra_init(
+    PERFETTO_JNI_HOST_PARAMS) {
   return toJLong(new sdk_for_jni::Extra());
 }
 
-static jlong dev_perfetto_sdk_PerfettoTrackEventExtra_delete() {
+static jlong dev_perfetto_sdk_PerfettoTrackEventExtra_delete(
+    PERFETTO_JNI_HOST_PARAMS) {
   return toJLong(&sdk_for_jni::Extra::delete_extra);
 }
 
-static void dev_perfetto_sdk_PerfettoTrackEventExtra_add_arg(jlong extra_ptr,
-                                                             jlong arg_ptr) {
+static void dev_perfetto_sdk_PerfettoTrackEventExtra_add_arg(
+    PERFETTO_JNI_HOST_PARAMS_COMMA jlong extra_ptr,
+    jlong arg_ptr) {
   sdk_for_jni::Extra* extra = toPointer<sdk_for_jni::Extra>(extra_ptr);
   extra->push_extra(toPointer<PerfettoTeHlExtra>(arg_ptr));
 }
 
-static void dev_perfetto_sdk_PerfettoTrackEventExtra_clear_args(jlong ptr) {
+static void dev_perfetto_sdk_PerfettoTrackEventExtra_clear_args(
+    PERFETTO_JNI_HOST_PARAMS_COMMA jlong ptr) {
   sdk_for_jni::Extra* extra = toPointer<sdk_for_jni::Extra>(ptr);
   extra->clear_extras();
 }
@@ -458,29 +651,136 @@ static void dev_perfetto_sdk_PerfettoTrackEventExtra_emit(JNIEnv* env,
   StringBuffer::reset();
 }
 
-static jlong dev_perfetto_sdk_PerfettoTrackEventExtraProto_init() {
+// Raw-proto layout (see PerfettoRawProtoEvent): [0, fields_size) are serialized
+// TrackEvent fields, followed by name_size event name bytes.
+constexpr size_t kMaxJavaEventSize = PERFETTO_TE_HL_MAX_RAW_PROTO_EVENT_SIZE;
+constexpr size_t kStackEventBytes = 1024;
+constexpr size_t kMaxKeptEventBytes = 16 * 1024;
+constexpr uint8_t kEmptyJavaEventByte = 0;
+
+// Reused per thread for copies of events larger than kStackEventBytes.
+static std::vector<uint8_t>& LargeEventBytes() {
+  static thread_local std::vector<uint8_t> bytes;
+  return bytes;
+}
+
+// RAW_PROTO-only fast path (@CriticalNative on device, no JNI copy).
+// `address` points to a non-movable byte[] kept reachable by Java until this
+// returns, with bounds checked in Java against fields_size + name_size.
+static void dev_perfetto_sdk_PerfettoTrackEventExtra_emit_raw_proto(
+    PERFETTO_JNI_HOST_PARAMS_COMMA jint type,
+    jlong cat_ptr,
+    jlong track_ptr,
+    jlong address,
+    jint fields_size,
+    jint name_size) {
+  auto* category = toPointer<sdk_for_jni::Category>(cat_ptr);
+  if (!category->get()->impl)
+    return;
+  const auto* bytes = toPointer<const uint8_t>(address);
+  sdk_for_jni::trace_event_raw_proto(
+      type, category->get(), reinterpret_cast<const char*>(bytes + fields_size),
+      static_cast<size_t>(name_size), bytes, static_cast<size_t>(fields_size),
+      toPointer<PerfettoTeHlExtra>(track_ptr));
+}
+
+// Checked path (@FastNative) for copied buffers (apps, host, Ravenwood, events
+// over 16 KiB) and mixed EXTRAS + RAW_PROTO events (extras_ptr != 0).
+// Avoids JVM critical-array pinning because trace writers may allocate or lock.
+// Returns false without emitting or throwing on invalid input.
+static jboolean dev_perfetto_sdk_PerfettoTrackEventExtra_emit_with_formats(
+    JNIEnv* env,
+    jclass,
+    jint type,
+    jlong cat_ptr,
+    jint formats,
+    jlong extras_ptr,
+    jlong track_ptr,
+    jbyteArray buffer,
+    jlong address,
+    jint fields_size,
+    jint name_size,
+    jint size) {
+  const bool valid_layout =
+      fields_size >= 0 && name_size >= 0 &&
+      static_cast<size_t>(size) <= kMaxJavaEventSize &&
+      static_cast<int64_t>(fields_size) + name_size <= size;
+  if (!valid_layout ||
+      (size && !address && (!buffer || size > env->GetArrayLength(buffer)))) {
+    return false;
+  }
+
+  const uint8_t* bytes = &kEmptyJavaEventByte;
+  // GetByteArrayRegion writes [0, size) and nothing reads past size.
+  PERFETTO_JNI_NO_AUTO_INIT std::array<uint8_t, kStackEventBytes> stack_bytes;
+  std::vector<uint8_t>* large_bytes = nullptr;
+
+  if (address) {
+    // Non-movable Java array: read in place without copying.
+    bytes = toPointer<const uint8_t>(address);
+  } else if (size) {
+    // Copy Java bytes into the stack buffer, or a thread-local vector if larger
+    // than kStackEventBytes.
+    uint8_t* copy = stack_bytes.data();
+    if (static_cast<size_t>(size) > stack_bytes.size()) {
+      large_bytes = &LargeEventBytes();
+      large_bytes->resize(static_cast<size_t>(size));
+      copy = large_bytes->data();
+    }
+    env->GetByteArrayRegion(buffer, 0, size, reinterpret_cast<jbyte*>(copy));
+    bytes = copy;
+  }
+
+  bool ok = true;
+  auto* category = toPointer<sdk_for_jni::Category>(cat_ptr);
+  if (category->get()->impl) {
+    ok = sdk_for_jni::trace_event_with_formats(
+        type, category->get(),
+        reinterpret_cast<const char*>(bytes + fields_size),
+        static_cast<size_t>(name_size), static_cast<uint32_t>(formats),
+        toPointer<sdk_for_jni::Extra>(extras_ptr), bytes,
+        static_cast<size_t>(fields_size),
+        toPointer<PerfettoTeHlExtra>(track_ptr));
+  }
+
+  if (extras_ptr) {
+    // EXTRAS payloads may hold strings converted via StringBuffer.
+    StringBuffer::reset();
+  }
+
+  // Free oversized thread-local buffers so a single large event (up to 1 MiB)
+  // does not pin memory on this thread indefinitely.
+  if (large_bytes && large_bytes->capacity() > kMaxKeptEventBytes) {
+    std::vector<uint8_t>().swap(*large_bytes);
+  }
+  return ok;
+}
+
+static jlong dev_perfetto_sdk_PerfettoTrackEventExtraProto_init(
+    PERFETTO_JNI_HOST_PARAMS) {
   return toJLong(new sdk_for_jni::Proto());
 }
 
-static jlong dev_perfetto_sdk_PerfettoTrackEventExtraProto_delete() {
+static jlong dev_perfetto_sdk_PerfettoTrackEventExtraProto_delete(
+    PERFETTO_JNI_HOST_PARAMS) {
   return toJLong(&sdk_for_jni::Proto::delete_proto);
 }
 
 static jlong dev_perfetto_sdk_PerfettoTrackEventExtraProto_get_extra_ptr(
-    jlong ptr) {
+    PERFETTO_JNI_HOST_PARAMS_COMMA jlong ptr) {
   sdk_for_jni::Proto* proto = toPointer<sdk_for_jni::Proto>(ptr);
   return toJLong(proto->get());
 }
 
 static void dev_perfetto_sdk_PerfettoTrackEventExtraProto_add_field(
-    long proto_ptr,
+    PERFETTO_JNI_HOST_PARAMS_COMMA jlong proto_ptr,
     jlong arg_ptr) {
   sdk_for_jni::Proto* proto = toPointer<sdk_for_jni::Proto>(proto_ptr);
   proto->add_field(toPointer<PerfettoTeHlProtoField>(arg_ptr));
 }
 
 static void dev_perfetto_sdk_PerfettoTrackEventExtraProto_clear_fields(
-    jlong ptr) {
+    PERFETTO_JNI_HOST_PARAMS_COMMA jlong ptr) {
   sdk_for_jni::Proto* proto = toPointer<sdk_for_jni::Proto>(ptr);
   proto->clear_fields();
 }
@@ -495,7 +795,11 @@ static const JNINativeMethod gExtraMethods[] = {
     {"native_clear_args", "(J)V",
      (void*)dev_perfetto_sdk_PerfettoTrackEventExtra_clear_args},
     {"native_emit", "(IJLjava/lang/String;J)V",
-     (void*)dev_perfetto_sdk_PerfettoTrackEventExtra_emit}};
+     (void*)dev_perfetto_sdk_PerfettoTrackEventExtra_emit},
+    {"native_emit_raw_proto", "(IJJJII)V",
+     (void*)dev_perfetto_sdk_PerfettoTrackEventExtra_emit_raw_proto},
+    {"native_emit_with_formats", "(IJIJJ[BJIII)Z",
+     (void*)dev_perfetto_sdk_PerfettoTrackEventExtra_emit_with_formats}};
 
 static const JNINativeMethod gProtoMethods[] = {
     {"native_init", "()J",
@@ -539,6 +843,10 @@ static const JNINativeMethod gFieldMethods[] = {
      (void*)dev_perfetto_sdk_PerfettoTrackEventExtraField_set_value_double},
     {"native_set_value_string", "(JJLjava/lang/String;)V",
      (void*)dev_perfetto_sdk_PerfettoTrackEventExtraField_set_value_string},
+    {"native_set_value_bytes", "(JJ[B)V",
+     (void*)dev_perfetto_sdk_PerfettoTrackEventExtraField_set_value_bytes},
+    {"native_release_bytes", "(J)V",
+     (void*)dev_perfetto_sdk_PerfettoTrackEventExtraField_release_bytes},
     {"native_set_value_with_interning", "(JJLjava/lang/String;J)V",
      (void*)
          dev_perfetto_sdk_PerfettoTrackEventExtraField_set_value_with_interning},
@@ -579,6 +887,15 @@ static const JNINativeMethod gNamedTrackMethods[] = {
      (void*)dev_perfetto_sdk_PerfettoTrackEventExtraNamedTrack_get_extra_ptr},
 };
 
+static const JNINativeMethod gNestedTracksMethods[] = {
+    {"native_init", "(I[Ljava/lang/String;[J[I[I[I[Ljava/lang/String;[J)J",
+     (void*)dev_perfetto_sdk_PerfettoTrackEventExtraNestedTracks_init},
+    {"native_delete", "()J",
+     (void*)dev_perfetto_sdk_PerfettoTrackEventExtraNestedTracks_delete},
+    {"native_get_extra_ptr", "(J)J",
+     (void*)dev_perfetto_sdk_PerfettoTrackEventExtraNestedTracks_get_extra_ptr},
+};
+
 static const JNINativeMethod gCounterTrackMethods[] = {
     {"native_init", "(Ljava/lang/String;JZ)J",
      (void*)dev_perfetto_sdk_PerfettoTrackEventExtraCounterTrack_init},
@@ -587,6 +904,29 @@ static const JNINativeMethod gCounterTrackMethods[] = {
     {"native_get_extra_ptr", "(J)J",
      (void*)
          dev_perfetto_sdk_PerfettoTrackEventExtraCounterTrack_get_extra_ptr}};
+
+static const JNINativeMethod gStateTrackMethods[] = {
+    {"native_init", "(Ljava/lang/String;JZ)J",
+     (void*)dev_perfetto_sdk_PerfettoTrackEventExtraStateTrack_init},
+    {"native_delete", "()J",
+     (void*)dev_perfetto_sdk_PerfettoTrackEventExtraStateTrack_delete},
+    {"native_get_extra_ptr", "(J)J",
+     (void*)dev_perfetto_sdk_PerfettoTrackEventExtraStateTrack_get_extra_ptr}};
+
+static const JNINativeMethod gCorrelationIdMethods[] = {
+    {"native_init", "()J",
+     (void*)dev_perfetto_sdk_PerfettoTrackEventExtraCorrelationId_init},
+    {"native_delete", "()J",
+     (void*)dev_perfetto_sdk_PerfettoTrackEventExtraCorrelationId_delete},
+    {"native_get_extra_ptr", "(J)J",
+     (void*)
+         dev_perfetto_sdk_PerfettoTrackEventExtraCorrelationId_get_extra_ptr},
+    {"native_set_value_int64", "(JJ)V",
+     (void*)
+         dev_perfetto_sdk_PerfettoTrackEventExtraCorrelationId_set_value_int64},
+    {"native_set_value_string", "(JLjava/lang/String;)V",
+     (void*)
+         dev_perfetto_sdk_PerfettoTrackEventExtraCorrelationId_set_value_string}};
 
 static const JNINativeMethod gCounterMethods[] = {
     {"native_init", "()J",
@@ -600,73 +940,50 @@ static const JNINativeMethod gCounterMethods[] = {
     {"native_set_value_double", "(JD)V",
      (void*)dev_perfetto_sdk_PerfettoTrackEventExtraCounter_set_value_double}};
 
-int register_dev_perfetto_sdk_PerfettoTrackEventExtra(JNIEnv* env) {
-  int res = jniRegisterNativeMethods(
-      env,
-      TO_MAYBE_JAR_JAR_CLASS_NAME(
-          "dev/perfetto/sdk/PerfettoTrackEventExtra$Arg"),
-      gArgMethods, NELEM(gArgMethods));
-  LOG_ALWAYS_FATAL_IF(res < 0, "Unable to register arg native methods.");
+static const NativeClass kExtraClasses[] = {
+    {TO_MAYBE_JAR_JAR_CLASS_NAME(
+         "dev/perfetto/sdk/PerfettoTrackEventExtra$Arg"),
+     gArgMethods, NELEM(gArgMethods)},
+    {TO_MAYBE_JAR_JAR_CLASS_NAME(
+         "dev/perfetto/sdk/PerfettoTrackEventExtra$Field"),
+     gFieldMethods, NELEM(gFieldMethods)},
+    {TO_MAYBE_JAR_JAR_CLASS_NAME(
+         "dev/perfetto/sdk/PerfettoTrackEventExtra$FieldNested"),
+     gFieldNestedMethods, NELEM(gFieldNestedMethods)},
+    {TO_MAYBE_JAR_JAR_CLASS_NAME("dev/perfetto/sdk/PerfettoTrackEventExtra"),
+     gExtraMethods, NELEM(gExtraMethods)},
+    {TO_MAYBE_JAR_JAR_CLASS_NAME(
+         "dev/perfetto/sdk/PerfettoTrackEventExtra$Proto"),
+     gProtoMethods, NELEM(gProtoMethods)},
+    {TO_MAYBE_JAR_JAR_CLASS_NAME(
+         "dev/perfetto/sdk/PerfettoTrackEventExtra$Flow"),
+     gFlowMethods, NELEM(gFlowMethods)},
+    {TO_MAYBE_JAR_JAR_CLASS_NAME(
+         "dev/perfetto/sdk/PerfettoTrackEventExtra$NamedTrack"),
+     gNamedTrackMethods, NELEM(gNamedTrackMethods)},
+    {TO_MAYBE_JAR_JAR_CLASS_NAME(
+         "dev/perfetto/sdk/PerfettoTrackEventExtra$NestedTracks"),
+     gNestedTracksMethods, NELEM(gNestedTracksMethods)},
+    {TO_MAYBE_JAR_JAR_CLASS_NAME(
+         "dev/perfetto/sdk/PerfettoTrackEventExtra$CounterTrack"),
+     gCounterTrackMethods, NELEM(gCounterTrackMethods)},
+    {TO_MAYBE_JAR_JAR_CLASS_NAME(
+         "dev/perfetto/sdk/PerfettoTrackEventExtra$StateTrack"),
+     gStateTrackMethods, NELEM(gStateTrackMethods)},
+    {TO_MAYBE_JAR_JAR_CLASS_NAME(
+         "dev/perfetto/sdk/PerfettoTrackEventExtra$Counter"),
+     gCounterMethods, NELEM(gCounterMethods)},
+    {TO_MAYBE_JAR_JAR_CLASS_NAME(
+         "dev/perfetto/sdk/PerfettoTrackEventExtra$CorrelationId"),
+     gCorrelationIdMethods, NELEM(gCorrelationIdMethods)},
+};
 
-  res = jniRegisterNativeMethods(
-      env,
-      TO_MAYBE_JAR_JAR_CLASS_NAME(
-          "dev/perfetto/sdk/PerfettoTrackEventExtra$Field"),
-      gFieldMethods, NELEM(gFieldMethods));
-  LOG_ALWAYS_FATAL_IF(res < 0, "Unable to register field native methods.");
+bool register_dev_perfetto_sdk_PerfettoTrackEventExtra(JNIEnv* env) {
+  return RegisterNativeClassesMayFail(env, kExtraClasses, NELEM(kExtraClasses));
+}
 
-  res = jniRegisterNativeMethods(
-      env,
-      TO_MAYBE_JAR_JAR_CLASS_NAME(
-          "dev/perfetto/sdk/PerfettoTrackEventExtra$FieldNested"),
-      gFieldNestedMethods, NELEM(gFieldNestedMethods));
-  LOG_ALWAYS_FATAL_IF(res < 0,
-                      "Unable to register field nested native methods.");
-
-  res = jniRegisterNativeMethods(
-      env,
-      TO_MAYBE_JAR_JAR_CLASS_NAME("dev/perfetto/sdk/PerfettoTrackEventExtra"),
-      gExtraMethods, NELEM(gExtraMethods));
-  LOG_ALWAYS_FATAL_IF(res < 0, "Unable to register extra native methods.");
-
-  res = jniRegisterNativeMethods(
-      env,
-      TO_MAYBE_JAR_JAR_CLASS_NAME(
-          "dev/perfetto/sdk/PerfettoTrackEventExtra$Proto"),
-      gProtoMethods, NELEM(gProtoMethods));
-  LOG_ALWAYS_FATAL_IF(res < 0, "Unable to register proto native methods.");
-
-  res = jniRegisterNativeMethods(
-      env,
-      TO_MAYBE_JAR_JAR_CLASS_NAME(
-          "dev/perfetto/sdk/PerfettoTrackEventExtra$Flow"),
-      gFlowMethods, NELEM(gFlowMethods));
-  LOG_ALWAYS_FATAL_IF(res < 0, "Unable to register flow native methods.");
-
-  res = jniRegisterNativeMethods(
-      env,
-      TO_MAYBE_JAR_JAR_CLASS_NAME(
-          "dev/perfetto/sdk/PerfettoTrackEventExtra$NamedTrack"),
-      gNamedTrackMethods, NELEM(gNamedTrackMethods));
-  LOG_ALWAYS_FATAL_IF(res < 0,
-                      "Unable to register named track native methods.");
-
-  res = jniRegisterNativeMethods(
-      env,
-      TO_MAYBE_JAR_JAR_CLASS_NAME(
-          "dev/perfetto/sdk/PerfettoTrackEventExtra$CounterTrack"),
-      gCounterTrackMethods, NELEM(gCounterTrackMethods));
-  LOG_ALWAYS_FATAL_IF(res < 0,
-                      "Unable to register counter track native methods.");
-
-  res = jniRegisterNativeMethods(
-      env,
-      TO_MAYBE_JAR_JAR_CLASS_NAME(
-          "dev/perfetto/sdk/PerfettoTrackEventExtra$Counter"),
-      gCounterMethods, NELEM(gCounterMethods));
-  LOG_ALWAYS_FATAL_IF(res < 0, "Unable to register counter native methods.");
-
-  return 0;
+void unregister_dev_perfetto_sdk_PerfettoTrackEventExtra(JNIEnv* env) {
+  UnregisterNativeClasses(env, kExtraClasses, NELEM(kExtraClasses));
 }
 
 }  // namespace jni

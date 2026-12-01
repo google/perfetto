@@ -13,16 +13,16 @@
 // limitations under the License.
 
 import z from 'zod';
-import {Trace} from '../../public/trace';
-import {PerfettoPlugin} from '../../public/plugin';
+import type {Trace} from '../../public/trace';
+import type {PerfettoPlugin} from '../../public/plugin';
 import {AppImpl} from '../../core/app_impl';
-import {TraceImpl} from '../../core/trace_impl';
+import type {TraceImpl} from '../../core/trace_impl';
 import {getTimeSpanOfSelectionOrVisibleWindow} from '../../public/utils';
-import {exists, RequiredField} from '../../base/utils';
+import {exists, type RequiredField} from '../../base/utils';
 import {LONG, NUM, NUM_NULL} from '../../trace_processor/query_result';
-import {TrackNode, Workspace} from '../../public/workspace';
-import {App} from '../../public/app';
-import {Setting} from '../../public/settings';
+import type {TrackNode, Workspace} from '../../public/workspace';
+import type {App} from '../../public/app';
+import type {Setting} from '../../public/settings';
 import {Time} from '../../base/time';
 
 export default class TrackUtilsPlugin implements PerfettoPlugin {
@@ -149,8 +149,10 @@ export default class TrackUtilsPlugin implements PerfettoPlugin {
         );
         if (!regex) return;
 
-        const matchingTracks = ctx.currentWorkspace.flatTracks.filter((track) =>
-          testTrackWithRegex(track, regex, nameOrPath),
+        const matchingTracks = findTracksMatchingRegex(
+          ctx.currentWorkspace,
+          regex,
+          nameOrPath,
         );
         matchingTracks.forEach((track) => track.pin());
       },
@@ -189,8 +191,10 @@ export default class TrackUtilsPlugin implements PerfettoPlugin {
         );
         if (!regex) return;
 
-        const matchingTracks = ctx.currentWorkspace.flatTracks.filter((track) =>
-          testTrackWithRegex(track, regex, nameOrPath),
+        const matchingTracks = findTracksMatchingRegex(
+          ctx.currentWorkspace,
+          regex,
+          nameOrPath,
         );
         matchingTracks.forEach((track) => track.expand());
       },
@@ -213,8 +217,10 @@ export default class TrackUtilsPlugin implements PerfettoPlugin {
         );
         if (!regex) return;
 
-        const matchingTracks = ctx.currentWorkspace.flatTracks.filter((track) =>
-          testTrackWithRegex(track, regex, nameOrPath),
+        const matchingTracks = findTracksMatchingRegex(
+          ctx.currentWorkspace,
+          regex,
+          nameOrPath,
         );
         matchingTracks.forEach((track) => track.collapse());
       },
@@ -253,8 +259,10 @@ export default class TrackUtilsPlugin implements PerfettoPlugin {
           ctx.workspaces.createEmptyWorkspace(workspaceName);
 
         // Find matching tracks from current workspace
-        const matchingTracks = ctx.currentWorkspace.flatTracks.filter((track) =>
-          testTrackWithRegex(track, regex, nameOrPath),
+        const matchingTracks = findTracksMatchingRegex(
+          ctx.currentWorkspace,
+          regex,
+          nameOrPath,
         );
 
         // Copy matching tracks to target workspace
@@ -329,8 +337,10 @@ export default class TrackUtilsPlugin implements PerfettoPlugin {
           ctx.workspaces.createEmptyWorkspace(workspaceName);
 
         // Find matching tracks from current workspace
-        const matchingTracks = ctx.currentWorkspace.flatTracks.filter((track) =>
-          testTrackWithRegex(track, regex, nameOrPath),
+        const matchingTracks = findTracksMatchingRegex(
+          ctx.currentWorkspace,
+          regex,
+          nameOrPath,
         );
 
         // Copy matching tracks with their ancestors to target workspace
@@ -365,6 +375,18 @@ export default class TrackUtilsPlugin implements PerfettoPlugin {
 
         // Copy matching tracks with their ancestors to target workspace
         copyTracksWithAncestors(matchingTracks, targetWorkspace);
+      },
+    });
+
+    ctx.commands.registerCommand({
+      id: 'dev.perfetto.CopyMainThreadTracksToWorkspace',
+      name: 'Copy main thread tracks to workspace',
+      callback: (workspaceNameArg: unknown) => {
+        const workspaceName =
+          typeof workspaceNameArg === 'string'
+            ? workspaceNameArg
+            : 'Main threads';
+        copyMainThreadTracksToWorkspace(ctx, workspaceName);
       },
     });
 
@@ -557,17 +579,27 @@ async function getQueryFromArgOrPrompt(
   return queryStr || null;
 }
 
-// Tests if a track matches the given regex pattern based on nameOrPath setting.
-// Returns true if the track name (when nameOrPath is 'name') or full path
-// (when nameOrPath is 'path') matches the regex pattern.
-function testTrackWithRegex(
-  track: TrackNode,
+// DFS the workspace, returning all tracks matching the regex against `name` or
+// full `path`. Headless nodes are never returned as matches: they have no
+// header in the rendered tree and no `uri`, so operating on one directly (e.g.
+// pinning it) does nothing useful. We still recurse into their children so the
+// real tracks nested inside a matching headless container get picked up.
+function findTracksMatchingRegex(
+  workspace: Workspace,
   regex: RegExp,
   nameOrPath: 'name' | 'path',
-): boolean {
-  const testString =
-    nameOrPath === 'path' ? track.fullPath.join(' > ') : track.name;
-  return regex.test(testString);
+): TrackNode[] {
+  const matches: TrackNode[] = [];
+  const visit = (node: TrackNode): void => {
+    const target =
+      nameOrPath === 'path' ? node.fullPath.join(' > ') : node.name;
+    if (!node.headless && regex.test(target)) {
+      matches.push(node);
+    }
+    node.children.forEach(visit);
+  };
+  workspace.tracks.children.forEach(visit);
+  return matches;
 }
 
 // Copy tracks with their ancestor hierarchy preserved
@@ -652,4 +684,22 @@ async function resolveTracksFromSliceQuery(
   return resolved
     .map((event) => ctx.currentWorkspace.getTrackByUri(event.trackUri))
     .filter((track) => track !== undefined);
+}
+
+function copyMainThreadTracksToWorkspace(
+  ctx: Trace,
+  workspaceName: string,
+): void {
+  const tracks = ctx.tracks
+    .getAllTracks()
+    .filter((track) => track.tags?.isMainThread === true)
+    .map((track) => ctx.currentWorkspace.getTrackByUri(track.uri))
+    .filter(exists);
+
+  const targetWorkspace =
+    ctx.workspaces.all.find((ws) => ws.title === workspaceName) ??
+    ctx.workspaces.createEmptyWorkspace(workspaceName);
+
+  copyTracksWithAncestors(tracks, targetWorkspace);
+  ctx.workspaces.switchWorkspace(targetWorkspace);
 }

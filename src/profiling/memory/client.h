@@ -21,19 +21,13 @@
 #include <sys/types.h>
 
 #include <atomic>
-#include <condition_variable>
-#include <mutex>
-#include <vector>
 
-#include <unwindstack/Arch.h>
-
-#include "perfetto/base/build_config.h"
 #include "perfetto/base/compiler.h"
 #include "perfetto/ext/base/unix_socket.h"
-#include "src/profiling/memory/sampler.h"
 #include "src/profiling/memory/shared_ring_buffer.h"
 #include "src/profiling/memory/unhooked_allocator.h"
 #include "src/profiling/memory/wire_protocol.h"
+#include "src/profiling/unwind/cpu_registers.h"
 
 namespace perfetto {
 namespace profiling {
@@ -118,15 +112,8 @@ class Client {
   bool IsConnected();
 
  private:
-#if PERFETTO_BUILDFLAG(PERFETTO_ARCH_CPU_RISCV) && \
-    !PERFETTO_HAS_BUILTIN_STACK_ADDRESS()
-  // For specific architectures, such as riscv, different calling conventions
-  // make a difference in the meaning of the frame pointer. (see comments in
-  // client.cc) So, we want to use other method to get the stack address for
-  // specific architectures such as riscv.
-  ssize_t GetStackRegister(unwindstack::ArchEnum arch);
-  uintptr_t GetStackAddress(char* reg_data, unwindstack::ArchEnum arch);
-#endif
+  ssize_t GetStackRegister(CpuArch arch);
+  uintptr_t GetStackAddress(const char* reg_data, CpuArch arch);
   const char* GetStackEnd(const char* stacktop);
   bool SendControlSocketByte() PERFETTO_WARN_UNUSED_RESULT;
   int64_t SendWireMessageWithRetriesIfBlocking(const WireMessage&)

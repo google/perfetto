@@ -13,12 +13,12 @@
 // limitations under the License.
 
 import {
-  UIFilter,
+  type UIFilter,
   createFiltersProto,
   createExperimentalFiltersProto,
   createAutoGroupedFiltersProto,
 } from './filter';
-import {ColumnInfo} from '../column_info';
+import type {ColumnInfo} from '../column_info';
 import protos from '../../../../protos';
 
 describe('filter operations', () => {
@@ -39,22 +39,22 @@ describe('filter operations', () => {
       {
         name: 'id',
         checked: false,
-        column: {name: 'id', type: {kind: 'int'}},
+        type: {kind: 'int'},
       },
       {
         name: 'name',
         checked: false,
-        column: {name: 'name', type: {kind: 'string'}},
+        type: {kind: 'string'},
       },
       {
         name: 'age',
         checked: false,
-        column: {name: 'age', type: {kind: 'int'}},
+        type: {kind: 'int'},
       },
       {
         name: 'status',
         checked: false,
-        column: {name: 'status', type: {kind: 'string'}},
+        type: {kind: 'string'},
       },
     ];
 
@@ -79,8 +79,8 @@ describe('filter operations', () => {
         const result = createFiltersProto(filters, sourceCols);
 
         expect(result).toHaveLength(2);
-        expect(result![0].columnName).toBe('id');
-        expect(result![1].columnName).toBe('age');
+        expect(result![0]!.columnName).toBe('id');
+        expect(result![1]!.columnName).toBe('age');
       });
 
       it('should return undefined if all filters are disabled', () => {
@@ -100,8 +100,8 @@ describe('filter operations', () => {
         const result = createFiltersProto(filters, sourceCols);
 
         expect(result).toHaveLength(1);
-        expect(result![0].columnName).toBe('name');
-        expect(result![0].stringRhs).toEqual(['test']);
+        expect(result![0]!.columnName).toBe('name');
+        expect(result![0]!.stringRhs).toEqual(['test']);
       });
 
       it('should create proto for number filter', () => {
@@ -110,8 +110,8 @@ describe('filter operations', () => {
         const result = createFiltersProto(filters, sourceCols);
 
         expect(result).toHaveLength(1);
-        expect(result![0].columnName).toBe('id');
-        expect(result![0].int64Rhs).toEqual([42]);
+        expect(result![0]!.columnName).toBe('id');
+        expect(result![0]!.int64Rhs).toEqual([42]);
       });
 
       it('should handle multiple filters', () => {
@@ -124,9 +124,9 @@ describe('filter operations', () => {
         const result = createFiltersProto(filters, sourceCols);
 
         expect(result).toHaveLength(3);
-        expect(result![0].columnName).toBe('id');
-        expect(result![1].columnName).toBe('name');
-        expect(result![2].columnName).toBe('age');
+        expect(result![0]!.columnName).toBe('id');
+        expect(result![1]!.columnName).toBe('name');
+        expect(result![2]!.columnName).toBe('age');
       });
     });
 

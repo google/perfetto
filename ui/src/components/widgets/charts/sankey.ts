@@ -15,8 +15,13 @@
 import m from 'mithril';
 import type {EChartsCoreOption} from 'echarts/core';
 import {formatNumber} from './chart_utils';
-import {EChartView, EChartEventHandler, EChartClickParams} from './echart_view';
-import {buildTooltipOption} from './chart_option_builder';
+import {
+  type ThemeColors,
+  EChartView,
+  type EChartEventHandler,
+  type EChartClickParams,
+} from './echart_view';
+import {buildTooltipOption, renderTooltip} from './chart_option_builder';
 
 export interface SankeyNode {
   readonly name: string;
@@ -63,6 +68,7 @@ export class Sankey implements m.ClassComponent<SankeyChartAttrs> {
       className,
       empty: isEmpty,
       eventHandlers: buildSankeyEventHandlers(attrs, data),
+      resolveOption: applySankeyTheme,
     });
   }
 }
@@ -95,16 +101,16 @@ function buildSankeyOption(
           const total = outflow.get(d.source ?? '') ?? 0;
           const pct =
             total > 0 ? (((d.value ?? 0) / total) * 100).toFixed(1) : '0';
-          return [
-            `${d.source} → ${d.target}`,
-            `${formatValue(d.value ?? 0)}`,
-            `${pct}% of ${d.source}`,
-          ].join('<br>');
+          return renderTooltip([
+            m('div', `${d.source} → ${d.target}`),
+            m('div', formatValue(d.value ?? 0)),
+            m('div', `${pct}% of ${d.source}`),
+          ]);
         }
         // Node tooltip.
         const name = params.name ?? '';
         const value = params.value ?? 0;
-        return `${name}<br>${formatValue(value)}`;
+        return renderTooltip([m('div', name), m('div', formatValue(value))]);
       },
     }),
     series: [
@@ -131,6 +137,7 @@ function buildSankeyOption(
         emphasis: {
           focus: 'adjacency',
         },
+        draggable: false,
         nodeWidth: 24,
         nodeGap: 16,
         layoutIterations: 0,
@@ -141,6 +148,28 @@ function buildSankeyOption(
       },
     ],
   };
+}
+
+interface SankeySeries {
+  type?: string;
+  label?: {color?: unknown};
+}
+
+function applySankeyTheme(
+  option: EChartsCoreOption,
+  colors: ThemeColors,
+): EChartsCoreOption {
+  const series = (option as {series?: unknown[]}).series;
+  if (!Array.isArray(series) || series.length === 0) return option;
+
+  const sankey = series[0] as SankeySeries;
+  if (sankey.type !== 'sankey') return option;
+
+  if (sankey.label) {
+    sankey.label.color = colors.textColor;
+  }
+
+  return option;
 }
 
 function buildSankeyEventHandlers(

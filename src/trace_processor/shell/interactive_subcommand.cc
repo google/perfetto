@@ -58,30 +58,25 @@ This is the default when no subcommand is specified.)";
 
 std::vector<FlagSpec> InteractiveSubcommand::GetFlags() {
   return {
-      BoolFlag("wide", 'W', "Double column width for output.", &wide_),
+      RetiredWideFlag(),
   };
 }
 
 base::Status InteractiveSubcommand::Run(const SubcommandContext& ctx) {
-  if (ctx.positional_args.empty()) {
-    return base::ErrStatus("interactive: trace file is required");
-  }
-  std::string trace_file = ctx.positional_args[0];
+  std::string trace_file;
+  RETURN_IF_ERROR(
+      ResolveTraceFileArg(ctx, "interactive", &trace_file, nullptr));
 
-  auto config = BuildConfig(*ctx.global, ctx.platform);
-  ASSIGN_OR_RETURN(auto tp,
-                   SetupTraceProcessor(*ctx.global, config, ctx.platform));
-  RETURN_IF_ERROR(LoadTraceFile(tp.get(), ctx.platform, trace_file).status());
+  ASSIGN_OR_RETURN(auto tp, CreateTraceProcessor(*ctx.global, ctx.platform,
+                                                 trace_file, nullptr));
 
 #if PERFETTO_HAS_SIGNAL_H()
   static TraceProcessor* g_tp_for_signal_handler = tp.get();
   signal(SIGINT, [](int) { g_tp_for_signal_handler->InterruptQuery(); });
 #endif
 
-  RETURN_IF_ERROR(StartInteractiveShell(
-      tp.get(),
-      InteractiveOptions{
-          wide_ ? 40u : 20u, MetricV1OutputFormat::kNone, {}, {}, nullptr}));
+  RETURN_IF_ERROR(
+      StartInteractiveShell(tp.get(), InteractiveOptions{ctx.global->quiet}));
 
   RETURN_IF_ERROR(MaybeWriteMetatrace(tp.get(), ctx.global->metatrace_path));
   return base::OkStatus();

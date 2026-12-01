@@ -78,7 +78,9 @@ export function encodeAdbMsg(
   return buf;
 }
 
-export function encodeAdbData(data?: Uint8Array | string): Uint8Array {
+export function encodeAdbData(
+  data?: Uint8Array<ArrayBuffer> | string,
+): Uint8Array<ArrayBuffer> {
   if (data === undefined) return new Uint8Array([]);
   if (isString(data)) return utf8Encode(data + '\0');
   return data;
@@ -86,7 +88,7 @@ export function encodeAdbData(data?: Uint8Array | string): Uint8Array {
 
 function generateChecksum(data: Uint8Array): number {
   let res = 0;
-  for (let i = 0; i < data.byteLength; i++) res += data[i];
+  for (let i = 0; i < data.byteLength; i++) res += data[i]!;
   return res & 0xffffffff;
 }
 

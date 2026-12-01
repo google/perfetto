@@ -68,6 +68,9 @@ class StopArgsImpl : public DataSourceBase::StopArgs {
 // perfetto.protos.ClockSnapshot. However, custom clock IDs (>=64) are
 // reserved for internal use by the SDK for the time being.
 // The timestamp value should be in nanoseconds regardless of the clock domain.
+//
+// See the "Custom timestamps and clocks" section in
+// docs/instrumentation/track-events.md for a worked example.
 template <typename T>
 struct TraceTimestampTraits;
 
@@ -246,6 +249,10 @@ class PERFETTO_EXPORT_COMPONENT TrackEventDataSource
  public:
   static constexpr bool kRequiresCallbacksUnderLock = false;
 
+  static BufferExhaustedPolicy GetDefaultBufferExhaustedPolicy() {
+    return TrackEventInternal::GetBufferExhaustedPolicy();
+  }
+
   // DataSource implementation.
   void OnSetup(const DataSourceBase::SetupArgs& args) override {
     auto config_raw = args.config->track_event_config_raw();
@@ -362,6 +369,8 @@ class PERFETTO_EXPORT_COMPONENT TrackEventDataSource
 
   static void ResetForTesting() {
     TrackEventInternal::GetInstance().ResetRegistriesForTesting();
+    TrackEventInternal::SetBufferExhaustedPolicy(
+        GetDefaultBufferExhaustedPolicy());
   }
 
  private:
@@ -373,6 +382,7 @@ template <const TrackEventCategoryRegistry* Registry>
 class TrackEvent {
  public:
   using TraceContext = TrackEventDataSource::TraceContext;
+
   static bool Register() { return TrackEventDataSource::AddRegistry(Registry); }
 
   // Add or remove a session observer for this track event data source. The
@@ -470,11 +480,32 @@ class TrackEvent {
             typename... Arguments>
   static void TraceForCategory(uint32_t instances,
                                const CategoryType& category,
-                               const EventNameType& name,
+                               EventNameType&& name,
                                perfetto::protos::pbzero::TrackEvent::Type type,
                                Arguments&&... args) PERFETTO_ALWAYS_INLINE {
-    TraceForCategoryBody(instances, DecayStrType(category), DecayStrType(name),
-                         type, DecayArgType(args)...);
+    internal::ValidateEventNameType<EventNameType>();
+    TraceForCategoryBody(
+        instances, DecayStrType(category),
+        internal::DecayEventNameType(std::forward<EventNameType>(name)), type,
+        DecayArgType(args)...);
+  }
+
+  // TraceState overloads
+  template <
+      typename CategoryType,
+      typename StateValueType,
+      typename... Args,
+      std::enable_if_t<internal::IsValidEventNameType<StateValueType>, int> = 0>
+  static void TraceState(uint32_t instances,
+                         const CategoryType& category,
+                         StateValueType&& state_value,
+                         const StateTrack& track,
+                         Args&&... args) PERFETTO_ALWAYS_INLINE {
+    TraceForCategoryImplNoTimestamp(
+        instances, DecayStrType(category),
+        DecayEventNameType(std::forward<StateValueType>(state_value)),
+        protos::pbzero::TrackEvent::TYPE_STATE, track,
+        std::forward<Args>(args)...);
   }
 
 #if PERFETTO_ENABLE_LEGACY_TRACE_EVENTS
@@ -487,15 +518,17 @@ class TrackEvent {
   static void TraceForCategoryLegacy(
       uint32_t instances,
       const CategoryType& category,
-      const EventNameType& event_name,
+      EventNameType&& event_name,
       perfetto::protos::pbzero::TrackEvent::Type type,
       TrackType&& track,
       char phase,
       uint32_t flags,
       Arguments&&... args) PERFETTO_ALWAYS_INLINE {
-    TraceForCategoryLegacyBody(instances, DecayStrType(category),
-                               DecayStrType(event_name), type, track, phase,
-                               flags, DecayArgType(args)...);
+    internal::ValidateEventNameType<EventNameType>();
+    TraceForCategoryLegacyBody(
+        instances, DecayStrType(category),
+        internal::DecayEventNameType(std::forward<EventNameType>(event_name)),
+        type, track, phase, flags, DecayArgType(args)...);
   }
 
   template <typename TrackType,
@@ -510,16 +543,18 @@ class TrackEvent {
   static void TraceForCategoryLegacy(
       uint32_t instances,
       const CategoryType& category,
-      const EventNameType& event_name,
+      EventNameType&& event_name,
       perfetto::protos::pbzero::TrackEvent::Type type,
       TrackType&& track,
       char phase,
       uint32_t flags,
       TimestampType&& timestamp,
       Arguments&&... args) PERFETTO_ALWAYS_INLINE {
-    TraceForCategoryLegacyBody(instances, DecayStrType(category),
-                               DecayStrType(event_name), type, track, phase,
-                               flags, timestamp, DecayArgType(args)...);
+    internal::ValidateEventNameType<EventNameType>();
+    TraceForCategoryLegacyBody(
+        instances, DecayStrType(category),
+        internal::DecayEventNameType(std::forward<EventNameType>(event_name)),
+        type, track, phase, flags, timestamp, DecayArgType(args)...);
   }
 
   template <typename TrackType,
@@ -533,7 +568,7 @@ class TrackEvent {
   static void TraceForCategoryLegacyWithId(
       uint32_t instances,
       const CategoryType& category,
-      const EventNameType& event_name,
+      EventNameType&& event_name,
       perfetto::protos::pbzero::TrackEvent::Type type,
       TrackType&& track,
       char phase,
@@ -541,9 +576,11 @@ class TrackEvent {
       ThreadIdType thread_id,
       LegacyIdType legacy_id,
       Arguments&&... args) PERFETTO_ALWAYS_INLINE {
+    internal::ValidateEventNameType<EventNameType>();
     TraceForCategoryLegacyWithIdBody(
-        instances, DecayStrType(category), DecayStrType(event_name), type,
-        track, phase, flags, thread_id, legacy_id, DecayArgType(args)...);
+        instances, DecayStrType(category),
+        internal::DecayEventNameType(std::forward<EventNameType>(event_name)),
+        type, track, phase, flags, thread_id, legacy_id, DecayArgType(args)...);
   }
 
   template <typename TrackType,
@@ -560,7 +597,7 @@ class TrackEvent {
   static void TraceForCategoryLegacyWithId(
       uint32_t instances,
       const CategoryType& category,
-      const EventNameType& event_name,
+      EventNameType&& event_name,
       perfetto::protos::pbzero::TrackEvent::Type type,
       TrackType&& track,
       char phase,
@@ -569,10 +606,12 @@ class TrackEvent {
       LegacyIdType legacy_id,
       TimestampType&& timestamp,
       Arguments&&... args) PERFETTO_ALWAYS_INLINE {
-    TraceForCategoryLegacyWithIdBody(instances, DecayStrType(category),
-                                     DecayStrType(event_name), type, track,
-                                     phase, flags, thread_id, legacy_id,
-                                     timestamp, DecayArgType(args)...);
+    internal::ValidateEventNameType<EventNameType>();
+    TraceForCategoryLegacyWithIdBody(
+        instances, DecayStrType(category),
+        internal::DecayEventNameType(std::forward<EventNameType>(event_name)),
+        type, track, phase, flags, thread_id, legacy_id, timestamp,
+        DecayArgType(args)...);
   }
 #endif
 
@@ -582,8 +621,14 @@ class TrackEvent {
     PERFETTO_DCHECK(track.uuid == desc.uuid());
     TrackRegistry::Get()->UpdateTrack(track, desc.SerializeAsString());
     Trace([&](TrackEventDataSource::TraceContext ctx) {
+      auto* incr_state = ctx.GetIncrementalState();
+      // Defer writing the track descriptor until the track actually emits its
+      // first event to avoid polluting the buffer with idle tracks.
+      if (incr_state->seen_tracks.count(track.uuid) == 0) {
+        return;
+      }
       TrackEventInternal::WriteTrackDescriptor(
-          track, ctx.tls_inst_->trace_writer.get(), ctx.GetIncrementalState(),
+          track, ctx.tls_inst_->trace_writer.get(), incr_state,
           *ctx.GetCustomTlsState(), TrackEventInternal::GetTraceTime());
     });
   }

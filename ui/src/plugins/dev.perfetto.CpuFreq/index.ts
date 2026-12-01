@@ -13,20 +13,25 @@
 // limitations under the License.
 
 import m from 'mithril';
-import {PerfettoPlugin} from '../../public/plugin';
-import {Trace} from '../../public/trace';
+import type {PerfettoPlugin} from '../../public/plugin';
+import type {Trace} from '../../public/trace';
 import {TrackNode} from '../../public/workspace';
-import {NUM, NUM_NULL} from '../../trace_processor/query_result';
+import {NUM, NUM_NULL, STR_NULL} from '../../trace_processor/query_result';
 import {CpuFreqTrack} from './cpu_freq_track';
 import {Anchor} from '../../widgets/anchor';
 import {Icons} from '../../base/semantic_icons';
 import {Cpu} from '../../components/cpu';
+import {getMachineCount} from '../../public/utils';
 
 export default class implements PerfettoPlugin {
   static readonly id = 'dev.perfetto.CpuFreq';
 
   async onTraceLoad(ctx: Trace): Promise<void> {
     const {engine} = ctx;
+    const numMachines = await getMachineCount(engine);
+    await engine.query(`
+      INCLUDE PERFETTO MODULE android.cpu.cluster_type;
+    `);
 
     // Find the list of CPU frequency track ids and their corresponding CPU idle
     // track ids if they exist
@@ -36,15 +41,22 @@ export default class implements PerfettoPlugin {
         t2.id AS idleTrackId,
         cpu.ucpu AS ucpu,
         track.machine_id AS machineId,
-        track.cpu AS cpu
+        machine.name AS machineName,
+        machine.label_index AS machineLabelIndex,
+        track.cpu AS cpu,
+        cluster.cluster_type AS clusterType
       FROM cpu_counter_track track
       JOIN cpu
         ON track.cpu = cpu.cpu
        AND track.machine_id = cpu.machine_id
+      LEFT JOIN android_cpu_cluster_mapping cluster
+        ON cpu.ucpu = cluster.ucpu
       LEFT JOIN cpu_counter_track t2
         ON track.cpu = t2.cpu
        AND track.machine_id = t2.machine_id
        AND t2.type = 'cpu_idle'
+      LEFT JOIN machine
+        ON machine.id = track.machine_id
       WHERE
         track.type = 'cpu_frequency'
       ORDER BY ucpu
@@ -72,14 +84,26 @@ export default class implements PerfettoPlugin {
       const it = tracksResult.iter({
         freqTrackId: NUM,
         machineId: NUM,
+        machineName: STR_NULL,
+        machineLabelIndex: NUM_NULL,
         cpu: NUM,
         ucpu: NUM,
         idleTrackId: NUM_NULL,
+        clusterType: STR_NULL,
       });
       it.valid();
       it.next()
     ) {
-      const {freqTrackId, idleTrackId, machineId, cpu, ucpu} = it;
+      const {
+        freqTrackId,
+        idleTrackId,
+        machineId,
+        machineName,
+        machineLabelIndex,
+        cpu,
+        ucpu,
+        clusterType,
+      } = it;
       const uri = `/cpu_freq_cpu${ucpu}`;
 
       ctx.tracks.registerTrack({
@@ -114,9 +138,10 @@ export default class implements PerfettoPlugin {
         },
       });
 
+      const sizeStr = clusterType === null ? '' : ` (${clusterType})`;
       const trackNode = new TrackNode({
         uri,
-        name: `CPU ${new Cpu(ucpu, cpu, machineId).toString()} Frequency`,
+        name: `CPU ${new Cpu(ucpu, cpu, machineId, machineName ?? undefined, machineLabelIndex ?? undefined, numMachines).toString()} Frequency${sizeStr}`,
       });
 
       group.addChildInOrder(trackNode);

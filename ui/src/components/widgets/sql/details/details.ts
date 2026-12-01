@@ -13,14 +13,14 @@
 // limitations under the License.
 
 import m from 'mithril';
-import {Brand} from '../../../../base/brand';
+import type {Brand} from '../../../../base/brand';
 import {Time} from '../../../../base/time';
 import {exists} from '../../../../base/utils';
 import {raf} from '../../../../core/raf_scheduler';
-import {Engine} from '../../../../trace_processor/engine';
-import {Row, SqlValue} from '../../../../trace_processor/query_result';
+import type {Engine} from '../../../../trace_processor/engine';
+import type {Row, SqlValue} from '../../../../trace_processor/query_result';
 import {sqlValueToReadableString} from '../../../../trace_processor/sql_utils';
-import {ArgsDict, getArgs} from '../../../sql_utils/args';
+import {type ArgsDict, getArgs} from '../../../sql_utils/args';
 import {asArgSetId} from '../../../sql_utils/core_types';
 import {Anchor} from '../../../../widgets/anchor';
 import {renderError} from '../../../../widgets/error';
@@ -30,7 +30,7 @@ import {hasArgs} from '../../../details/args';
 import {DurationWidget} from '../../../widgets/duration';
 import {Timestamp as TimestampWidget} from '../../../widgets/timestamp';
 import {sqlIdRegistry} from './sql_ref_renderer_registry';
-import {Trace} from '../../../../public/trace';
+import type {Trace} from '../../../../public/trace';
 import {renderSliceArguments} from '../../../details/slice_args';
 
 // This file contains the helper to render the details tree (based on Tree
@@ -336,12 +336,7 @@ type ResolvedArray = {
 class ScalarValueSchema {
   constructor(
     public kind:
-      | 'timestamp'
-      | 'duration'
-      | 'arg_set_id'
-      | 'value'
-      | 'url'
-      | 'boolean',
+      'timestamp' | 'duration' | 'arg_set_id' | 'value' | 'url' | 'boolean',
     public sourceExpression: string,
     public params?: ScalarValueParams,
   ) {}
@@ -477,11 +472,11 @@ class DataController {
     const data: Data = {
       valueExpressions: this.expressions,
       values: [],
-      argSetExpressions: this.argSets.map((index) => this.expressions[index]),
+      argSetExpressions: this.argSets.map((index) => this.expressions[index]!),
       argSets: [],
       sqlIdRefs: this.sqlIdRefs.map((ref) => ({
         tableName: ref.tableName,
-        idExpression: this.expressions[ref.id],
+        idExpression: this.expressions[ref.id]!,
       })),
       sqlIdRefData: [],
     };
@@ -501,7 +496,7 @@ class DataController {
     `)
     ).firstRow({});
     for (let i = 0; i < this.expressions.length; ++i) {
-      data.values.push(row[label(i)]);
+      data.values.push(row[label(i)]!);
     }
 
     // Fetch the arg sets based on the fetched arg set ids.
@@ -772,8 +767,8 @@ function renderValue(
       });
     }
     case 'sql_id_ref':
-      const ref = data.sqlIdRefs[value.ref];
-      const refData = data.sqlIdRefData[value.ref];
+      const ref = data.sqlIdRefs[value.ref]!;
+      const refData = data.sqlIdRefData[value.ref]!;
       let rhs: m.Children;
       let children: m.Children;
       if (refData instanceof Err) {

@@ -13,9 +13,9 @@
 // limitations under the License.
 
 import m from 'mithril';
-import {Trace} from '../../public/trace';
-import {TrackEventSelection} from '../../public/selection';
-import {TrackEventDetailsPanelSection} from '../../components/details/thread_slice_details_tab';
+import type {Trace} from '../../public/trace';
+import type {TrackEventSelection} from '../../public/selection';
+import type {TrackEventDetailsPanelSection} from '../../components/details/thread_slice_details_tab';
 import {Section} from '../../widgets/section';
 import {Tree, TreeNode} from '../../widgets/tree';
 import {STR_NULL, NUM_NULL} from '../../trace_processor/query_result';
@@ -64,6 +64,7 @@ export class CallstackDetailsSection implements TrackEventDetailsPanelSection {
       argKey === 'callsite_id' ? 'callsite_id' : 'end_callsite_id';
     const result = await this.trace.engine.query(`
       INCLUDE PERFETTO MODULE callstacks.stack_profile;
+      INCLUDE PERFETTO MODULE graphs.scan;
 
       WITH callstack AS MATERIALIZED (
         SELECT
@@ -120,7 +121,7 @@ export class CallstackDetailsSection implements TrackEventDetailsPanelSection {
           const location =
             frame.sourceFile && frame.lineNumber !== undefined
               ? `${frame.sourceFile}:${frame.lineNumber}`
-              : frame.sourceFile ?? '';
+              : (frame.sourceFile ?? '');
 
           return m(TreeNode, {
             left: `#${index}`,

@@ -15,8 +15,8 @@
 import m from 'mithril';
 import {assetSrc} from '../../base/assets';
 import {showModal} from '../../widgets/modal';
-import {Trace} from '../../public/trace';
-import {QueryNode} from './query_node';
+import type {Trace} from '../../public/trace';
+import type {QueryNode} from './query_node';
 import {
   serializeState,
   exportStateAsJson,
@@ -30,12 +30,12 @@ import {
   showExportWarning,
 } from './query_builder/widgets';
 import {recentGraphsStorage} from './recent_graphs';
-import {DataExplorerState, DashboardTabState} from './data_explorer';
+import type {DataExplorerState, DashboardTabState} from './data_explorer';
 import type {DataExplorerTab} from './data_explorer';
 import {parsePbtxtToState} from './pbtxt_import';
 import {
   serializeDashboardsForTab,
-  SerializedDashboard,
+  type SerializedDashboard,
 } from './data_explorer_tabs_storage';
 import {
   validateDashboardItems,
@@ -105,7 +105,7 @@ export async function importGraph(
   input.onchange = async (event) => {
     const files = (event.target as HTMLInputElement).files;
     if (files && files.length > 0) {
-      const file = files[0];
+      const file = files[0]!;
       const reader = new FileReader();
       reader.onload = async (e) => {
         const text = e.target?.result as string;
@@ -195,8 +195,11 @@ export async function createDataExplorerGraph(
         }
 
         const tableNode = tableDescriptor.factory(
-          {sqlTable, sqlModules, trace},
-          {allNodes: [...coreNodes, ...rightNodes]},
+          {sqlTable: sqlTable.name},
+          {
+            allNodes: [...coreNodes, ...rightNodes],
+            context: {sqlModules, trace},
+          },
         );
         target.push(tableNode);
       } catch (error) {
@@ -213,7 +216,7 @@ export async function createDataExplorerGraph(
 
   // Create slices source node (right side), only if slice data exists
   if (!isTableEffectivelyDisabled(sqlModules, 'slice')) {
-    const slicesNode = new SlicesSourceNode({sqlModules, trace});
+    const slicesNode = new SlicesSourceNode({}, {sqlModules, trace});
     rightNodes.push(slicesNode);
   }
 
@@ -296,7 +299,7 @@ export async function createDataExplorerGraph(
       ...currentState,
       rootNodes: allNodes,
       nodeLayouts: newNodeLayouts,
-      selectedNodes: new Set([allNodes[0].nodeId]),
+      selectedNodes: new Set([allNodes[0]!.nodeId]),
       labels,
       loadGeneration: (currentState.loadGeneration ?? 0) + 1,
     }));
@@ -388,7 +391,7 @@ export function importTab(
   input.onchange = (event) => {
     const files = (event.target as HTMLInputElement).files;
     if (files === null || files.length === 0) return;
-    const file = files[0];
+    const file = files[0]!;
     const reader = new FileReader();
     reader.onload = async (e) => {
       const text = e.target?.result;

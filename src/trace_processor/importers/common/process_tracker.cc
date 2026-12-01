@@ -26,6 +26,8 @@
 #include "perfetto/ext/base/string_view.h"
 #include "perfetto/public/compiler.h"
 #include "src/trace_processor/importers/common/args_tracker.h"
+#include "src/trace_processor/importers/common/import_logs_tracker.h"
+#include "src/trace_processor/importers/common/stats_tracker.h"
 #include "src/trace_processor/storage/stats.h"
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/tables/metadata_tables_py.h"
@@ -34,7 +36,7 @@
 namespace perfetto::trace_processor {
 
 ProcessTracker::ProcessTracker(TraceProcessorContext* context)
-    : context_(context), args_tracker_(context) {
+    : context_(context) {
   // Reserve utid/upid 0. These are special as embedders (e.g. Perfetto UI)
   // exclude them from certain views (e.g. thread state) under the assumption
   // that they correspond to the idle (swapper) process. When parsing Linux
@@ -62,6 +64,7 @@ ProcessTracker::ProcessTracker(TraceProcessorContext* context)
 
   swapper_upid_ = upid;
   swapper_utid_ = utid;
+  process_threads_[swapper_upid_].push_back(swapper_utid_);
 
   // An element to match the reserved tid = 0.
   thread_name_priorities_.push_back(ThreadNamePriority::kOther);
@@ -114,8 +117,7 @@ void ProcessTracker::EndThread(int64_t timestamp, int64_t tid) {
 
   // Remove the thread from the list of threads being tracked as any event after
   // this one should be ignored.
-  auto& vector = tids_[tid];
-  vector.erase(std::remove(vector.begin(), vector.end(), utid), vector.end());
+  EraseFromTids(tid, utid);
 
   auto opt_upid = td.upid();
   if (!opt_upid) {
@@ -128,13 +130,25 @@ void ProcessTracker::EndThread(int64_t timestamp, int64_t tid) {
 
   // If the process pid and thread tid are equal then, as is the main thread
   // of the process, we should also finish the process itself.
+  // Note: this works on linux because even if the leader thread exits before
+  // the rest of the thread-group, the kernel keeps the leader in a zombie state
+  // until the last group member exits. So sched_process_free for the main
+  // thread is deferred until the thread-group is fully dead (see
+  // delay_group_leader() in kernel sources).
   PERFETTO_DCHECK(*td.is_main_thread());
   ps.set_end_ts(timestamp);
   pids_.Erase(tid);
+  InvalidateProcessThreads(*opt_upid);
 }
 
 std::optional<UniqueTid> ProcessTracker::GetThreadOrNull(int64_t tid) {
-  return GetThreadOrNull(tid, std::nullopt);
+  auto* vec = tids_.Find(tid);
+  if (!vec) {
+    return std::nullopt;
+  }
+  PERFETTO_DCHECK(!vec->empty());
+  PERFETTO_DCHECK(IsThreadAlive(vec->back()));
+  return vec->back();
 }
 
 UniqueTid ProcessTracker::GetOrCreateThread(int64_t tid) {
@@ -148,11 +162,34 @@ UniqueTid ProcessTracker::GetOrCreateThreadWithParentInternal(
     bool is_main_thread,
     bool associate_main_threads) {
   auto& thread_table = *context_->storage->mutable_thread_table();
-  auto& process_table = *context_->storage->mutable_process_table();
+  PERFETTO_DCHECK(IsProcessAlive(upid));
 
-  auto ps = process_table[upid];
+  // Iterate backwards through the live incarnations of |tid| so ones seen more
+  // recently are preferred.
+  std::optional<UniqueTid> opt_utid;
+  if (auto* vec = tids_.Find(tid); vec) {
+    for (size_t i = vec->size(); i > 0; --i) {
+      UniqueTid current_utid = (*vec)[i - 1];
+      auto rr = thread_table[current_utid];
+      PERFETTO_DCHECK(rr.tid() == tid);
+      PERFETTO_DCHECK(rr.machine_id() == context_->machine_id());
+      PERFETTO_DCHECK(IsThreadAlive(current_utid));
 
-  auto opt_utid = GetThreadOrNull(tid, ps.pid());
+      // If the thread has no parent process yet, or already belongs to |upid|,
+      // select it and move it to the back of |tids_| so subsequent bare lookups
+      // resolve to this active thread.
+      auto opt_current_upid = rr.upid();
+      if (!opt_current_upid || *opt_current_upid == upid) {
+        opt_utid = current_utid;
+        if (i != vec->size()) {
+          std::rotate(vec->begin() + static_cast<ptrdiff_t>(i - 1),
+                      vec->begin() + static_cast<ptrdiff_t>(i), vec->end());
+        }
+        break;
+      }
+    }
+  }
+
   UniqueTid utid = opt_utid ? *opt_utid : StartNewThread(std::nullopt, tid);
 
   auto td = thread_table[utid];
@@ -162,8 +199,8 @@ UniqueTid ProcessTracker::GetOrCreateThreadWithParentInternal(
 
   if (!td.upid().has_value()) {
     AssociateThreadToProcessInternal(utid, upid, is_main_thread);
+    ResolvePendingAssociations(utid, upid, associate_main_threads);
   }
-  ResolvePendingAssociations(utid, *td.upid(), associate_main_threads);
 
   return utid;
 }
@@ -198,7 +235,6 @@ void ProcessTracker::UpdateThreadName(UniqueTid utid,
 
 bool ProcessTracker::IsThreadAlive(UniqueTid utid) {
   auto& threads = *context_->storage->mutable_thread_table();
-  auto& processes = *context_->storage->mutable_process_table();
 
   // If the thread has an end ts, it's certainly dead.
   auto rr = threads[utid];
@@ -210,59 +246,43 @@ bool ProcessTracker::IsThreadAlive(UniqueTid utid) {
   if (!opt_current_upid)
     return true;
 
-  // If the process is already dead, the thread can't be alive.
-  UniquePid current_upid = *opt_current_upid;
-  auto prr = processes[current_upid];
+  // If the process is dead, the thread can't be alive.
+  return IsProcessAlive(*opt_current_upid);
+}
+
+bool ProcessTracker::IsProcessAlive(UniquePid upid) {
+  auto prr = (*context_->storage->mutable_process_table())[upid];
   if (prr.end_ts().has_value())
     return false;
 
-  // If the process has been replaced in |pids_|, this thread is dead.
-  int64_t current_pid = prr.pid();
-  auto* pid_it = pids_.Find(current_pid);
-  return !pid_it || *pid_it == current_upid;
+  // If the process has been replaced in |pids_|, it's dead.
+  auto* pid_it = pids_.Find(prr.pid());
+  return !pid_it || *pid_it == upid;
 }
 
-std::optional<UniqueTid> ProcessTracker::GetThreadOrNull(
-    int64_t tid,
-    std::optional<int64_t> pid) {
-  auto& threads = *context_->storage->mutable_thread_table();
-  auto& processes = *context_->storage->mutable_process_table();
-
-  auto* vector_it = tids_.Find(tid);
-  if (!vector_it)
-    return std::nullopt;
-
-  // Iterate backwards through the threads so ones later in the trace are more
-  // likely to be picked.
-  const auto& vector = *vector_it;
-  for (auto it = vector.rbegin(); it != vector.rend(); it++) {
-    UniqueTid current_utid = *it;
-    auto rr = threads[current_utid];
-
-    // Ensure that the tid matches the tid we were looking for.
-    PERFETTO_DCHECK(rr.tid() == tid);
-    // Ensure that the thread's machine ID matches the context's machine ID.
-    PERFETTO_DCHECK(rr.machine_id() == context_->machine_id());
-    // If we finished this thread, we should have removed it from the vector
-    // entirely.
-    PERFETTO_DCHECK(!rr.end_ts().has_value());
-
-    // If the thread is dead, ignore it.
-    if (!IsThreadAlive(current_utid))
-      continue;
-
-    // If we don't know the parent process, we have to choose this thread.
-    auto opt_current_upid = rr.upid();
-    if (!opt_current_upid)
-      return current_utid;
-
-    // We found a thread that matches both the tid and its parent pid.
-    auto prr = processes[*opt_current_upid];
-    int64_t current_pid = prr.pid();
-    if (!pid || current_pid == *pid)
-      return current_utid;
+void ProcessTracker::EraseFromTids(int64_t tid, UniqueTid utid) {
+  auto* vec = tids_.Find(tid);
+  if (!vec) {
+    return;
   }
-  return std::nullopt;
+  auto* it = std::remove(vec->begin(), vec->end(), utid);
+  if (it != vec->end()) {
+    vec->pop_back();
+  }
+  if (vec->empty()) {
+    tids_.Erase(tid);
+  }
+}
+
+void ProcessTracker::InvalidateProcessThreads(UniquePid upid) {
+  auto* threads = process_threads_.Find(upid);
+  if (!threads)
+    return;
+  auto& thread_table = *context_->storage->mutable_thread_table();
+  for (UniqueTid utid : *threads) {
+    EraseFromTids(thread_table[utid].tid(), utid);
+  }
+  process_threads_.Erase(upid);
 }
 
 UniqueTid ProcessTracker::UpdateThread(int64_t tid, int64_t pid) {
@@ -320,10 +340,15 @@ UniquePid ProcessTracker::StartNewProcessInternal(
     StringId process_name,
     ThreadNamePriority priority,
     bool associate_main_thread) {
-  pids_.Erase(pid);
+  // Any process previously mapped to |pid| is superseded; remove its threads
+  // from |tids_| and |process_threads_|.
+  if (auto* prev = pids_.Find(pid); prev) {
+    InvalidateProcessThreads(*prev);
+    pids_.Erase(pid);
+  }
 
   // Same pid is never used concurrently by multiple processes, therefore remove
-  // the tid completely
+  // the tid completely.
   tids_.Erase(pid);
 
   // Note that we erased the pid above so this should always return a new
@@ -351,6 +376,7 @@ UniquePid ProcessTracker::StartNewProcessInternal(
   if (parent_upid) {
     prr.set_parent_upid(*parent_upid);
   }
+
   return upid;
 }
 
@@ -389,24 +415,28 @@ void ProcessTracker::AssociateCreatedProcessToParentThread(
   }
 }
 
-UniquePid ProcessTracker::UpdateProcessWithParent(UniquePid upid,
-                                                  UniquePid pupid,
-                                                  bool associate_main_thread) {
+void ProcessTracker::SetProcessParent(UniquePid upid,
+                                      UniquePid pupid,
+                                      std::optional<int64_t> timestamp) {
   auto& process_table = *context_->storage->mutable_process_table();
-
   auto prr = process_table[upid];
 
-  // If the previous and new parent pid don't match, the process must have
-  // died and the pid reused. Create a new process.
+  // A changed parent pid is treated as process reparenting, and we keep the
+  // original parent as that is usually more informative.
+  // Before perfetto v58, a changed parent pid was instead treated as a case of
+  // pid reuse.
   std::optional<UniquePid> prev_parent_upid = prr.parent_upid();
-  if (prev_parent_upid && *prev_parent_upid != pupid) {
-    upid = StartNewProcessInternal(std::nullopt, pupid, prr.pid(),
-                                   kNullStringId, ThreadNamePriority::kOther,
-                                   associate_main_thread);
-  } else {
+  if (!prev_parent_upid) {
     prr.set_parent_upid(pupid);
+  } else if (*prev_parent_upid != pupid) {
+    if (timestamp) {
+      context_->import_logs_tracker->RecordParserLog(
+          stats::process_tracker_parent_pid_changed, *timestamp);
+    } else {
+      context_->import_logs_tracker->RecordAnalysisLog(
+          stats::process_tracker_parent_pid_changed, {});
+    }
   }
-  return upid;
 }
 
 void ProcessTracker::SetProcessMetadata(UniquePid upid,
@@ -428,6 +458,24 @@ void ProcessTracker::SetProcessUid(UniquePid upid, uint32_t uid) {
   // frameworks/base/core/java/android/os/UserHandle.java
   rr.set_android_appid(uid % 100000);
   rr.set_android_user_id(uid / 100000);
+}
+
+void ProcessTracker::SetProcessSortIndex(UniquePid upid,
+                                         int32_t sort_index,
+                                         SortIndexPriority priority) {
+  auto* current = process_sort_indexes_.Find(upid);
+  if (!current || priority >= current->priority) {
+    process_sort_indexes_.Insert(upid, {sort_index, priority});
+  }
+}
+
+void ProcessTracker::SetThreadSortIndex(UniqueTid utid,
+                                        int32_t sort_index,
+                                        SortIndexPriority priority) {
+  auto* current = thread_sort_indexes_.Find(utid);
+  if (!current || priority >= current->priority) {
+    thread_sort_indexes_.Insert(utid, {sort_index, priority});
+  }
 }
 
 void ProcessTracker::UpdateProcessName(UniquePid upid,
@@ -547,7 +595,7 @@ void ProcessTracker::AssociateThreads(UniqueTid utid1,
     // Cannot associate two threads that belong to two different processes.
     PERFETTO_ELOG("Process tracker failure. Cannot associate threads %ld, %ld",
                   static_cast<long>(rr1.tid()), static_cast<long>(rr2.tid()));
-    context_->storage->IncrementStats(stats::process_tracker_errors);
+    context_->stats_tracker->IncrementStats(stats::process_tracker_errors);
     return;
   }
 
@@ -638,6 +686,7 @@ void ProcessTracker::AssociateThreadToProcessInternal(UniqueTid utid,
   auto trr = thread_table[utid];
   trr.set_upid(upid);
   trr.set_is_main_thread(is_main_thread);
+  process_threads_[upid].push_back(utid);
 }
 
 void ProcessTracker::SetMainThread(UniqueTid utid, bool is_main_thread) {
@@ -655,9 +704,14 @@ void ProcessTracker::SetIdleThread(UniqueTid utid, bool is_idle) {
 }
 
 void ProcessTracker::SetPidZeroIsUpidZeroIdleProcess() {
-  // Create a mapping from (t|p)id 0 -> u(t|p)id for the idle process.
-  tids_.Insert(0, std::vector<UniqueTid>{swapper_utid_});
-  pids_.Insert(0, swapper_upid_);
+  // Create a mapping from (t|p)id 0 -> u(t|p)id for the idle process,
+  // replacing any pid 0 seen in an earlier file on this machine.
+  if (auto* prev = pids_.Find(0); prev && *prev != swapper_upid_) {
+    InvalidateProcessThreads(*prev);
+  }
+  pids_[0] = swapper_upid_;
+  EraseFromTids(0, swapper_utid_);
+  tids_[0].emplace_back(swapper_utid_);
 
   auto swapper_id = context_->storage->InternString("swapper");
   auto utid = GetOrCreateThread(0);
@@ -665,22 +719,46 @@ void ProcessTracker::SetPidZeroIsUpidZeroIdleProcess() {
                    ThreadNamePriority::kTraceProcessorConstant);
 }
 
-ArgsTracker::BoundInserter ProcessTracker::AddArgsToProcess(UniquePid upid) {
-  return args_tracker_.AddArgsToProcess(upid);
+ArgsInserter& ProcessTracker::AddArgsToProcess(UniquePid upid) {
+  auto [it, inserted] = process_args_.Insert(upid, ArgsInserter());
+  if (PERFETTO_UNLIKELY(inserted))
+    *it = context_->args_tracker->AddArgsToProcess(upid);
+  return *it;
 }
 
-ArgsTracker::BoundInserter ProcessTracker::AddArgsToThread(UniqueTid utid) {
-  return args_tracker_.AddArgsToThread(utid);
+ArgsInserter& ProcessTracker::AddArgsToThread(UniqueTid utid) {
+  auto [it, inserted] = thread_args_.Insert(utid, ArgsInserter());
+  if (PERFETTO_UNLIKELY(inserted))
+    *it = context_->args_tracker->AddArgsToThread(utid);
+  return *it;
 }
 
 void ProcessTracker::OnEventsFullyExtracted() {
-  args_tracker_.Flush();
+  for (auto it = process_sort_indexes_.GetIterator(); it; ++it) {
+    AddArgsToProcess(it.key()).AddArg(
+        context_->storage->InternString("process_sort_index_hint"),
+        Variadic::Integer(it.value().value));
+  }
+  for (auto it = thread_sort_indexes_.GetIterator(); it; ++it) {
+    AddArgsToThread(it.key()).AddArg(
+        context_->storage->InternString("thread_sort_index_hint"),
+        Variadic::Integer(it.value().value));
+  }
+
+  // Trace fully loaded: commit the merged process/thread args by destroying the
+  // inserters.
+  process_args_.Clear();
+  thread_args_.Clear();
+
   tids_.Clear();
+  process_threads_.Clear();
   pids_.Clear();
   pending_assocs_.clear();
   pending_parent_assocs_.clear();
   thread_name_priorities_.clear();
   process_name_priorities_.clear();
+  process_sort_indexes_.Clear();
+  thread_sort_indexes_.Clear();
   trusted_pids_.clear();
   namespaced_threads_.clear();
   namespaced_processes_.clear();

@@ -25,12 +25,15 @@
 #include "src/trace_processor/importers/common/tracks.h"
 #include "src/trace_processor/importers/common/tracks_common.h"
 #include "src/trace_processor/storage/trace_storage.h"
+#include "src/trace_processor/tables/counter_tables_py.h"
+#include "src/trace_processor/tables/metadata_tables_py.h"
 #include "src/trace_processor/types/trace_processor_context.h"
 
 namespace perfetto::trace_processor {
 
 EventTracker::EventTracker(TraceProcessorContext* context)
-    : context_(context) {}
+    : context_(context),
+      thread_arg_key_(context->storage->InternString("utid")) {}
 
 EventTracker::~EventTracker() = default;
 
@@ -39,10 +42,13 @@ void EventTracker::PushProcessCounterForThread(ProcessCounterForThread pcounter,
                                                double value,
                                                UniqueTid utid) {
   const auto& counter = context_->storage->counter_table();
-  auto opt_id = PushCounter(timestamp, value, kInvalidTrackId);
+  auto opt_id = PushCounter(
+      timestamp, value, kInvalidTrackId, [this, utid](ArgsInserter& inserter) {
+        inserter.AddArg(thread_arg_key_, Variadic::UnsignedInteger(utid));
+      });
   if (opt_id) {
     PendingUpidResolutionCounter pending;
-    pending.row = counter.FindById(*opt_id)->ToRowNumber().row_number();
+    pending.row = counter[*opt_id].ToRowNumber().row_number();
     pending.utid = utid;
     pending.counter = pcounter;
     pending_upid_resolution_counter_.emplace_back(pending);
@@ -63,9 +69,8 @@ std::optional<CounterId> EventTracker::PushCounter(
     const SetArgsCallback& args_callback) {
   auto maybe_counter_id = PushCounter(timestamp, value, track_id);
   if (maybe_counter_id) {
-    ArgsTracker args_tracker(context_);
-    auto inserter = args_tracker.AddArgsTo(*maybe_counter_id);
-    args_callback(&inserter);
+    auto inserter = context_->args_tracker->AddArgsTo(*maybe_counter_id);
+    args_callback(inserter);
   }
   return maybe_counter_id;
 }
