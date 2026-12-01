@@ -29,8 +29,8 @@
 #include "src/trace_processor/core/exec/dataframe_windows.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
-#include "src/trace_processor/core/exec/run_held.h"
 #include "src/trace_processor/core/exec/sorted_scan.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/core/util/slab.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -63,7 +63,7 @@ class IndexScan final : public Source {
             const StringPool* pool);
   ~IndexScan() override;
 
-  std::unique_ptr<OperatorState> MakeState(Context& context) const override;
+  OperatorState* MakeState(Context& context) const override;
   bool GetData(RowBatch& out, OperatorState& state) const override;
   void Rewind(OperatorState& state) const override;
 
@@ -71,7 +71,7 @@ class IndexScan final : public Source {
   friend class PipelineFormatter;
 
   struct State : OperatorState {
-    ~State() override;
+    using OperatorState::OperatorState;
     RowListReader reader;
     const Context* context = nullptr;
     // By equality: prefix popcounts of sparse null columns.
@@ -79,7 +79,7 @@ class IndexScan final : public Source {
     // By equality: the column as filter::SearchIndexEqual takes it.
     std::vector<filter::IndexColumn> columns;
     // The entries in the sorted searches' range, when they can't be cut.
-    Held<std::vector<uint32_t>> in_range{this};
+    FlexVector<uint32_t>& in_range = NewForRun<FlexVector<uint32_t>>();
     bool searched = false;
   };
 

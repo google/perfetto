@@ -52,8 +52,8 @@ class KeyedRows final : public Source {
         keys_(std::move(keys)),
         chunk_rows_(chunk_rows) {}
 
-  std::unique_ptr<OperatorState> MakeState(Context& context) const override {
-    auto state = std::make_unique<State>();
+  OperatorState* MakeState(Context& context) const override {
+    auto state = context.NewState<State>();
     state->context = &context;
     return state;
   }
@@ -92,7 +92,7 @@ class KeyedRows final : public Source {
 
  private:
   struct State : OperatorState {
-    ~State() override;
+    using OperatorState::OperatorState;
     Context* context = nullptr;
     uint32_t offset = 0;
     std::vector<int64_t> ids;
@@ -105,8 +105,6 @@ class KeyedRows final : public Source {
   std::vector<int64_t> keys_;
   uint32_t chunk_rows_;
 };
-
-KeyedRows::State::~State() = default;
 
 struct Paths {
   std::vector<int64_t> keys;
@@ -124,7 +122,7 @@ Paths KeyPaths(const std::vector<int64_t>& parents,
   Pipeline pipeline(source, std::move(ops));
 
   Context context;
-  std::unique_ptr<OperatorState> state = pipeline.MakeState(context);
+  OperatorState* state = pipeline.MakeState(context);
   RowBatch batch;
   Paths result;
   result.keys.assign(parents.size(), -1);
@@ -144,8 +142,8 @@ Paths KeyPaths(const std::vector<int64_t>& parents,
       }
     }
   }
-  EXPECT_TRUE(pipeline.status(*state).ok())
-      << pipeline.status(*state).message();
+  EXPECT_TRUE(state->context().error().ok())
+      << state->context().error().message();
   return result;
 }
 

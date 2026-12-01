@@ -73,10 +73,9 @@ IndexScan::IndexScan(
 }
 
 IndexScan::~IndexScan() = default;
-IndexScan::State::~State() = default;
 
-std::unique_ptr<OperatorState> IndexScan::MakeState(Context& context) const {
-  auto state = std::make_unique<State>();
+OperatorState* IndexScan::MakeState(Context& context) const {
+  auto state = context.NewState<State>();
   state->reader.Init(columns_, &context);
   state->context = &context;
   state->popcounts.resize(equalities_.size());

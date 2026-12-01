@@ -19,7 +19,6 @@
 
 #include <cstdint>
 #include <limits>
-#include <memory>
 #include <utility>
 
 #include "perfetto/base/status.h"
@@ -27,7 +26,6 @@
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
-#include "src/trace_processor/core/exec/run_held.h"
 #include "src/trace_processor/core/exec/variant.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
@@ -60,9 +58,8 @@ class TreeNumberNodes final : public Transform {
   TreeNumberNodes(uint32_t id_column, uint32_t parent_column);
   ~TreeNumberNodes() override;
 
-  std::unique_ptr<OperatorState> MakeState(Context&) const override;
+  OperatorState* MakeState(Context& context) const override;
   bool Process(RowBatch&, OperatorState&) const override;
-  base::Status status(const OperatorState&) const override;
 
   // Whether every id seen so far was already its own node number.
   bool IsDenseForTesting(const OperatorState&) const;
@@ -88,26 +85,24 @@ class TreeNumberNodes final : public Transform {
     uint32_t* parent_nodes;
   };
   struct State : OperatorState {
-    explicit State(Context& c) : context(&c) {}
-    ~State() override;
+    explicit State(Context& c) : OperatorState(c), context(&c) {}
     // What the numbers are written in.
     Context* context;
-
-    Held<base::Status> status{this};
 
     // The number of each id seen.
     // While the ids arriving are 0, 1, 2, ... they are already node numbers,
     // so the map stays empty.
-    RunValue<bool> dense{this, true};
-    RunValue<uint32_t> numbered{this};
-    Held<base::FlatHashMap<Key, uint32_t>> numbers{this};
+    bool& dense = NewValue<bool>(true);
+    uint32_t& numbered = NewValue<uint32_t>();
+    base::FlatHashMapV2<Key, uint32_t>& numbers =
+        NewForRun<base::FlatHashMapV2<Key, uint32_t>>();
     // Which nodes have had a row of their own, to catch an id used twice.
-    Held<BitVector> has_row{this};
+    BitVector& has_row = NewForRun<BitVector>();
 
     // Scratch for one call: the batch's ids and parent ids, whatever type
     // they arrived as.
-    CallScratch<FlexVector<Variant>> ids;
-    CallScratch<FlexVector<Variant>> parents;
+    FlexVector<Variant>& ids = NewScratch<FlexVector<Variant>>();
+    FlexVector<Variant>& parents = NewScratch<FlexVector<Variant>>();
   };
 
   // Numbers a batch of a table scanned in row order whose parents all point

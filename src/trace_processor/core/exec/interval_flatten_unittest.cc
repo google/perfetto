@@ -90,7 +90,7 @@ TEST(IntervalFlattenTest, StreamsAcrossInputAndOutputBoundaries) {
   // this.
   for (uint32_t chunk : {1u, 17u, kMaxBatchRows}) {
     SCOPED_TRACE(chunk);
-    state->EndRun();
+    test::NewRun(state->context());
     std::vector<int64_t> ts(chunk), dur(chunk), key(chunk), weight(chunk);
     std::vector<uint32_t> groups(chunk);
     auto key_valid = BitVector::CreateWithSize(chunk);
@@ -132,7 +132,8 @@ TEST(IntervalFlattenTest, StreamsAcrossInputAndOutputBoundaries) {
       do {
         ASSERT_LT(calls++, expected.size());
         result = op.Execute(in, out, *state);
-        ASSERT_NE(result, OpResult::kError) << op.status(*state).message();
+        ASSERT_NE(result, OpResult::kError)
+            << state->context().error().message();
         if (out.size())
           collect();
       } while (result == OpResult::kHaveMoreOutput);
@@ -143,7 +144,7 @@ TEST(IntervalFlattenTest, StreamsAcrossInputAndOutputBoundaries) {
     do {
       ASSERT_LT(calls++, expected.size());
       result = op.Finish(out, *state);
-      ASSERT_NE(result, OpResult::kError) << op.status(*state).message();
+      ASSERT_NE(result, OpResult::kError) << state->context().error().message();
       if (out.size())
         collect();
     } while (result == OpResult::kHaveMoreOutput);
@@ -173,7 +174,7 @@ TEST(IntervalFlattenTest, ErrorLeavesNoRowsForTheNextRun) {
   // The second row's negative duration fails with the first still unaggregated.
   fill({0, 1}, {10, -1});
   ASSERT_EQ(op.Execute(in, out, *state), OpResult::kError);
-  state->EndRun();
+  test::NewRun(state->context());
 
   fill({0}, {10});
   ASSERT_NE(op.Execute(in, out, *state), OpResult::kError);
@@ -277,12 +278,12 @@ TEST(IntervalFlattenTest, ResumingAnInputDoesNotAddItsRowsAgain) {
   OpResult result;
   do {
     result = op.Execute(in, out, *state);
-    ASSERT_NE(result, OpResult::kError) << op.status(*state).message();
+    ASSERT_NE(result, OpResult::kError) << state->context().error().message();
     collect();
   } while (result == OpResult::kHaveMoreOutput);
   do {
     result = op.Finish(out, *state);
-    ASSERT_NE(result, OpResult::kError) << op.status(*state).message();
+    ASSERT_NE(result, OpResult::kError) << state->context().error().message();
     collect();
   } while (result == OpResult::kHaveMoreOutput);
   ASSERT_EQ(sums.size(), 3 * kPairs);

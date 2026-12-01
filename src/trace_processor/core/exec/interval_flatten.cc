@@ -20,7 +20,6 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
-#include <memory>
 #include <utility>
 #include <vector>
 
@@ -86,14 +85,14 @@ IntervalFlatten::IntervalFlatten(IntervalFlattenSpec spec)
 }
 
 IntervalFlatten::~IntervalFlatten() = default;
-IntervalFlatten::State::~State() = default;
 
-std::unique_ptr<OperatorState> IntervalFlatten::MakeState(
-    Context& context) const {
-  auto state = std::make_unique<State>(spec_.lanes);
+OperatorState* IntervalFlatten::MakeState(Context& context) const {
+  auto state = context.NewState<State>(spec_.lanes);
   state->context = &context;
-  state->seen_bytes.resize(functions_.size());
-  state->outputs.resize(functions_.size());
+  for (size_t i = 0; i < functions_.size(); ++i) {
+    state->seen_bytes.push_back(&state->NewForRun<SeenBytes>());
+    state->outputs.push_back(&state->NewForRun<ColumnBuffer>());
+  }
   state->stride = stride_;
   state->states.first = uint64_t{kFirstSlot} * stride_;
   state->states.resize(state->states.first);
@@ -106,7 +105,7 @@ OpResult IntervalFlatten::Execute(const RowBatch& in,
   auto& s = static_cast<State&>(state);
   out.Reset();
   s.segments = 0;
-  if (!s.status.ok()) {
+  if (s.failed()) {
     return OpResult::kError;
   }
   LaneBatch lanes(in, spec_.lanes);
@@ -114,12 +113,12 @@ OpResult IntervalFlatten::Execute(const RowBatch& in,
   // keys in place until all rows have been consumed.
   if (!s.input_pending) {
     if (keyed_) {
-      s.status = s.keys.Hold(in, *s.context);
+      s.Fail(s.keys.Hold(in, *s.context));
       s.key_row = LaneKeys::kCarried;
     }
     s.input_pending = true;
   }
-  if (!s.status.ok()) {
+  if (s.failed()) {
     return OpResult::kError;
   }
   uint32_t rows = in.size();
@@ -133,7 +132,7 @@ OpResult IntervalFlatten::Execute(const RowBatch& in,
       if (result == LaneBatch::Result::kSkip) {
         continue;
       }
-      s.status = lanes.Error(result, {"INTERVAL FLATTEN", "the input"});
+      s.Fail(lanes.Error(result, {"INTERVAL FLATTEN", "the input"}));
       return OpResult::kError;
     }
     uint32_t group = lanes.lane(row);
@@ -335,7 +334,7 @@ bool IntervalFlatten::Apply(State& s, const RowBatch* in) const {
   s.rows.clear();
   s.row_slots.clear();
   if (overflow) {
-    s.status = base::ErrStatus("INTERVAL FLATTEN: integer overflow");
+    s.Fail(base::ErrStatus("INTERVAL FLATTEN: integer overflow"));
     return false;
   }
   return true;
@@ -346,7 +345,7 @@ bool IntervalFlatten::Apply(State& s, const RowBatch* in) const {
 GroupStates IntervalFlatten::States(State& s, uint32_t i, bool nulls) const {
   GroupStates states{s.states.data() + offsets_[i], stride_};
   if (functions_[i]->tracks_seen()) {
-    states.seen = s.seen_bytes[i].For(kFirstSlot + s.slots, nulls);
+    states.seen = s.seen_bytes[i]->For(kFirstSlot + s.slots, nulls);
   }
   return states;
 }
@@ -383,8 +382,8 @@ bool IntervalFlatten::AggregateDeltas(State& s) const {
   }
   const uint32_t* groups = GroupsUpTo(s.groups, count);
   for (uint32_t i = 0; i < functions_.size(); ++i) {
-    s.outputs[i] = FinalizeToBuffer(*s.context, *functions_[i],
-                                    States(s, i, false), groups, count);
+    *s.outputs[i] = FinalizeToBuffer(*s.context, *functions_[i],
+                                     States(s, i, false), groups, count);
   }
   return true;
 }
@@ -432,7 +431,7 @@ void IntervalFlatten::AggregateTree(State& s, bool* overflow) const {
     function.Combine(s.merges.data(), static_cast<uint32_t>(s.merges.size()),
                      states, overflow);
     function.Combine(s.pushes.data(), 2 * leaves - 2, states, overflow);
-    s.outputs[i] =
+    *s.outputs[i] =
         FinalizeToBuffer(*s.context, function, states, leaf_groups, count);
   }
 }
@@ -441,7 +440,7 @@ OpResult IntervalFlatten::Finish(RowBatch& out, OperatorState& state) const {
   auto& s = static_cast<State&>(state);
   out.Reset();
   s.segments = 0;
-  if (s.status.ok() && s.in_group &&
+  if (!s.failed() && s.in_group &&
       Advance(s, std::numeric_limits<int64_t>::max())) {
     s.in_group = false;
   }
@@ -454,7 +453,7 @@ OpResult IntervalFlatten::Yield(RowBatch& out,
                                 State& s,
                                 OpResult result,
                                 const RowBatch* in) const {
-  if (!s.status.ok() || !Apply(s, in)) {
+  if (s.failed() || !Apply(s, in)) {
     return OpResult::kError;
   }
   uint32_t count = s.segments;
@@ -471,7 +470,8 @@ OpResult IntervalFlatten::Yield(RowBatch& out,
       out.AddColumn(s.served_keys.column(k), s.served_keys.buffer(k));
     }
   }
-  for (ColumnBuffer& buffer : s.outputs) {
+  for (ColumnBuffer* output : s.outputs) {
+    ColumnBuffer& buffer = *output;
     // Take the view before moving the buffer, since argument evaluation order
     // is unspecified.
     ColumnView view = ResultView(buffer);
@@ -481,10 +481,6 @@ OpResult IntervalFlatten::Yield(RowBatch& out,
                 std::move(s.group_buffer));
   out.SetRowCount(count);
   return result;
-}
-
-base::Status IntervalFlatten::status(const OperatorState& state) const {
-  return static_cast<const State&>(state).status;
 }
 
 }  // namespace perfetto::trace_processor::core::exec

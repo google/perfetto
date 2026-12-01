@@ -19,11 +19,15 @@
 
 #include <cstdint>
 #include <memory>
+#include <utility>
 
+#include "perfetto/base/status.h"
 #include "perfetto/ext/base/span.h"
 #include "perfetto/ext/base/status_or.h"
 #include "src/trace_processor/core/exec/buffer_pool.h"
 #include "src/trace_processor/core/exec/column_chunk.h"
+#include "src/trace_processor/core/exec/run_memory.h"
+#include "src/trace_processor/core/util/object_arena.h"
 
 namespace perfetto::trace_processor::core::exec {
 
@@ -33,9 +37,14 @@ class RowBatch;
 class Pipelines;
 
 // What one execution of a plan shares as it runs: the storage the batches'
-// own columns are in. A step takes a buffer for each column it fills, sized
-// for the column's values, and hands it to the batch; once no batch holds it,
-// the buffer comes back to be taken again (see BufferPool).
+// own columns are in, the states of its steps, what each pipeline's run holds,
+// and the run's first failure.
+//
+// A step takes a buffer for each column it fills, sized for the column's
+// values, and hands it to the batch; once no batch holds it, the buffer comes
+// back to be taken again (see BufferPool). States are made once and kept for
+// every run (see OperatorState); each pipeline has its own RunMemory, which
+// ending its run clears.
 //
 // Must outlive every batch holding one of its buffers.
 class Context {
@@ -75,30 +84,69 @@ class Context {
   OperatorState* IfBuilt(uint32_t id) const;
 
   // The next batch of pipeline `id`, streamed, started the first time it is
-  // asked for in a run. Null at its end or on failure, which
-  // PipelineStatus() then says.
+  // asked for in a run. Null at its end or on failure (see failed()).
   RowBatch* NextBatch(uint32_t id);
-  base::Status PipelineStatus(uint32_t id) const;
 
-  // Ends the run of pipeline `id` and of what its sink built (see Held),
-  // so the next asks for them afresh.
+  // Ends the run of pipeline `id` and of what its sink built, so the next asks
+  // for them afresh.
   void EndPipelineRun(uint32_t id);
+
+  // Ends the run of the plan's main pipeline: clears its RunMemory and ends
+  // the runs of the pipelines it used, once a run. The failure stays until
+  // the next run starts (see StartRun()).
+  void EndRun() {
+    if (!main_ended_) {
+      main_ended_ = true;
+      if (!main_.empty()) {
+        EndRun(main_);
+      }
+    }
+  }
+
+  // Starts a run of the plan's main pipeline, whose last run has ended.
+  void StartRun() {
+    main_ended_ = false;
+    ClearFailure();
+  }
+
+  // Records why the run failed. Only the first failure is kept.
+  void Fail(base::Status status);
+  void ClearFailure() {
+    if (!error_.ok()) {
+      error_ = base::OkStatus();
+    }
+  }
+  // The run's first failure, or ok.
+  const base::Status& error() const { return error_; }
+  bool failed() const { return !error_.ok(); }
+
+  // Makes a step's state, passing `this` first. It lives as long as the
+  // context.
+  template <typename T, typename... Args>
+  T* NewState(Args&&... args) {
+    return states_.New<T>(*this, std::forward<Args>(args)...);
+  }
+
+  // The run memory of the pipeline whose states are being made.
+  RunMemory& making() { return *making_; }
+
+  // Where states, and what they keep for as long as they live, are made.
+  ObjectArena& states() { return states_; }
 
  private:
   // A pipeline's states, made the first time it runs and kept for the next
   // runs, which end them instead.
   struct Slot {
-    Slot();
-    ~Slot();
-
-    std::unique_ptr<OperatorState> pipeline;
-    std::unique_ptr<OperatorState> state;
+    OperatorState* pipeline = nullptr;
+    OperatorState* state = nullptr;
+    RunMemory memory;
     bool running = false;
     bool built = false;
   };
 
   // Starts a run of pipeline `id`.
   Slot& Start(uint32_t id);
+  void EndRun(RunMemory& memory);
 
   // Declared before `nulls_` and the pipelines' states, so it outlives them.
   BufferPool buffers_;
@@ -108,6 +156,13 @@ class Context {
   // By pipeline, sized once, as running a pipeline can run another within it.
   std::unique_ptr<Slot[]> slots_;
   uint32_t slot_count_ = 0;
+  base::Status error_;
+  // Declared after `buffers_` and `nulls_`, so what holds their buffers goes
+  // first.
+  RunMemory main_;
+  bool main_ended_ = false;
+  RunMemory* making_ = &main_;
+  ObjectArena states_;
 };
 
 }  // namespace perfetto::trace_processor::core::exec

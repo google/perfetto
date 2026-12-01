@@ -26,7 +26,6 @@
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
-#include "src/trace_processor/core/exec/run_held.h"
 
 namespace perfetto::trace_processor::core::exec {
 
@@ -43,54 +42,42 @@ uint32_t Pipelines::Add(std::unique_ptr<Source> input,
   return id;
 }
 
-PipelineUse::PipelineUse(OperatorState* owner, uint32_t id) : id_(id) {
-  owner->AddHeld(this, &EndRun);
+PipelineUse::PipelineUse(OperatorState& owner, uint32_t id)
+    : context_(&owner.context()), id_(id) {
+  owner.memory().uses.push_back(id);
 }
 
-base::StatusOr<OperatorState*> PipelineUse::Built(Context& context) {
-  context_ = &context;
-  return context.BuildSink(id_);
+base::StatusOr<OperatorState*> PipelineUse::Built() {
+  return context_->BuildSink(id_);
 }
 
-RowBatch* PipelineUse::Next(Context& context) {
-  context_ = &context;
-  return context.NextBatch(id_);
+RowBatch* PipelineUse::Next() {
+  return context_->NextBatch(id_);
 }
 
 OperatorState* PipelineUse::IfBuilt() const {
-  return context_ ? context_->IfBuilt(id_) : nullptr;
+  return context_->IfBuilt(id_);
 }
 
-base::Status PipelineUse::status() const {
-  return context_ ? context_->PipelineStatus(id_) : base::OkStatus();
-}
-
-void PipelineUse::EndRun() {
-  if (context_) {
-    context_->EndPipelineRun(id_);
-    context_ = nullptr;
-  }
+void PipelineUse::End() {
+  context_->EndPipelineRun(id_);
 }
 
 struct Served::State : OperatorState {
-  State(Context& c, uint32_t id) : context(&c), use(this, id) {}
-  ~State() override;
+  State(Context& c, uint32_t id) : OperatorState(c), use(*this, id) {}
 
-  Context* context;
   PipelineUse use;
-  RunValue<bool> done{this, false};
-  Held<base::Status> status{this};
+  // Reset by Rewind().
+  bool done = false;
 };
-
-Served::State::~State() = default;
 
 Served::Served(uint32_t id, const Breaker& breaker)
     : id_(id), breaker_(breaker) {}
 
 Served::~Served() = default;
 
-std::unique_ptr<OperatorState> Served::MakeState(Context& context) const {
-  return std::make_unique<State>(context, id_);
+OperatorState* Served::MakeState(Context& context) const {
+  return context.NewState<State>(id_);
 }
 
 bool Served::GetData(RowBatch& out, OperatorState& state) const {
@@ -100,26 +87,23 @@ bool Served::GetData(RowBatch& out, OperatorState& state) const {
     return false;
   }
   // Built the first time, and then only looked up.
-  base::StatusOr<OperatorState*> sink = s.use.Built(*s.context);
+  base::StatusOr<OperatorState*> sink = s.use.Built();
   if (!sink.ok()) {
-    s.status = sink.status();
+    s.context().Fail(sink.status());
     s.done = true;
     return false;
   }
-  auto& built = (*sink)->Cast<Breaker::State>();
-  if (breaker_.Serve(out, built)) {
+  if (breaker_.Serve(out, (*sink)->Cast<Breaker::State>())) {
     return true;
   }
   // Served whole: what the breaker holds goes now, not when the run ends.
-  base::Status status = built.status;
   s.done = true;
-  s.use.EndRun();
-  s.status = std::move(status);
+  s.use.End();
   return false;
 }
 
-base::Status Served::status(const OperatorState& state) const {
-  return state.Cast<const State>().status;
+void Served::Rewind(OperatorState& state) const {
+  state.Cast<State>().done = false;
 }
 
 const RowsInPlace* Served::InPlace(const OperatorState& state) const {
