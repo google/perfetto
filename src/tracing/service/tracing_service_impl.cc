@@ -204,24 +204,22 @@ struct iovec {
 // guarantees of a real writev, but we don't depend on these (we aren't writing
 // to the same file from another thread).
 ssize_t writev(int fd, const struct iovec* iov, int iovcnt) {
-  constexpr size_t kMaxBufferSize = 1024 * 1024;
-  size_t total_size = 0;
-  for (int i = 0; i < iovcnt; ++i)
-    total_size += iov[i].iov_len;
-  const size_t buffer_size = std::min(total_size, kMaxBufferSize);
-  std::unique_ptr<char[]> buffer(new char[buffer_size]);
+  constexpr size_t kBufferSize = 1024 * 1024;
+  std::unique_ptr<char[]> buffer(new char[kBufferSize]);
   size_t used = 0;
+  size_t total_size = 0;
   auto write_all = [fd](const void* data, size_t size) {
     return base::WriteAll(fd, data, size) == static_cast<ssize_t>(size);
   };
   for (int i = 0; i < iovcnt; ++i) {
     const size_t size = iov[i].iov_len;
-    if (used + size > buffer_size) {
+    total_size += size;
+    if (used + size > kBufferSize) {
       if (used > 0 && !write_all(buffer.get(), used))
         return -1;
       used = 0;
     }
-    if (size > buffer_size) {
+    if (size > kBufferSize) {
       if (!write_all(iov[i].iov_base, size))
         return -1;
       continue;
