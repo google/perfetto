@@ -862,11 +862,17 @@ TEST_F(TracingServiceImplTest, InProcessRingBufferIsExplicitAndReused) {
     EXPECT_NE(writer->writer_id(), 0u);
     const std::string payload = "session " + std::to_string(session);
     writer->NewTracePacket()->set_for_testing()->set_str(payload);
-    // The first drain percentage (-1) requests a drain for each publication,
-    // including in the second session, without an explicit flush.
+    // Both sessions use the first session's drain percentage, -1. So a
+    // writer asks for a drain before every new chunk. The first packet of
+    // |other| needs a new chunk, so the service reads |payload| without a
+    // flush.
+    auto other =
+        endpoint->CreateTraceWriterV2(target, BufferExhaustedPolicy::kDrop);
+    other->NewTracePacket()->set_for_testing()->set_str("next chunk");
     task_runner.RunUntilIdle();
     EXPECT_THAT(TestPayloads(consumer->ReadBuffers()), ElementsAre(payload));
 
+    other.reset();
     writer.reset();
     consumer->DisableTracing();
     consumer->WaitForTracingDisabled();

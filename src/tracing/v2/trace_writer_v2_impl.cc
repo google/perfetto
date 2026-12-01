@@ -248,16 +248,13 @@ inline void TraceWriterV2Impl::EndPacketFragment(bool continues_on_next) {
   // until the policy lets the writer try again or drop it.
   const SharedRingBufferWriter::EndFragmentResult result =
       ring_buffer_writer_.EndFragment(used, continues_on_next);
-  if (PERFETTO_UNLIKELY(
-          result != SharedRingBufferWriter::EndFragmentResult::kSuccess &&
-          !RetryEndPacketFragment(result))) {
-    return;
+  if (PERFETTO_UNLIKELY(result !=
+                        SharedRingBufferWriter::EndFragmentResult::kSuccess)) {
+    RetryEndPacketFragment(result);
   }
-
-  ring_buffer_arbiter_->MaybeRequestDrain();
 }
 
-bool TraceWriterV2Impl::RetryEndPacketFragment(
+void TraceWriterV2Impl::RetryEndPacketFragment(
     SharedRingBufferWriter::EndFragmentResult result) {
   // The stall deadline of the current replacement acquisition. It starts at
   // the first wait after EndFragment() returns.
@@ -269,7 +266,7 @@ bool TraceWriterV2Impl::RetryEndPacketFragment(
       // Discard the saved fragment and the rest of the packet.
       ring_buffer_writer_.DropRelocation();
       EnterDropMode();
-      return false;
+      return;
     }
     const auto retry = ring_buffer_writer_.RetryRelocation();
     // A claimed replacement ends the current acquisition, even if the reader
@@ -279,7 +276,6 @@ bool TraceWriterV2Impl::RetryEndPacketFragment(
       stall_deadline.reset();
     result = retry.result;
   }
-  return true;
 }
 
 bool TraceWriterV2Impl::TryStallForSpace(

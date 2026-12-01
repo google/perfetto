@@ -97,6 +97,7 @@ SharedRingBufferWriter::BeginFragmentSlowPath(uint32_t min_size,
 SharedRingBufferWriter::BeginFragmentResult
 SharedRingBufferWriter::AcquireNewChunk(uint32_t continuation_flags) {
   PERFETTO_DCHECK(!cur_chunk_);
+  ring_buffer_arbiter_->MaybeRequestDrain();
 
   // A new chunk must preserve loss from either source:
   // - data_loss_pending_: this writer has a loss to report.
