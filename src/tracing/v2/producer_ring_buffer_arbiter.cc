@@ -143,28 +143,43 @@ ProducerRingBufferArbiter::Create(
   const uint32_t drain_occupancy_threshold = ComputeDrainOccupancyThreshold(
       num_chunks, config.experimental_tracing_v2().drain_occupancy_percent());
 
+  SharedMemoryArbiter* shared_memory_arbiter =
+      endpoint->MaybeSharedMemoryArbiter();
+  PERFETTO_CHECK(shared_memory_arbiter);
+
   return std::unique_ptr<ProducerRingBufferArbiter>(
-      new ProducerRingBufferArbiter(task_runner, endpoint, std::move(memory),
-                                    chunk_size_bytes,
-                                    drain_occupancy_threshold));
+      new ProducerRingBufferArbiter(
+          task_runner, endpoint, shared_memory_arbiter, std::move(memory),
+          chunk_size_bytes, drain_occupancy_threshold));
+}
+
+// static
+std::unique_ptr<ProducerRingBufferArbiter>
+ProducerRingBufferArbiter::CreateForTesting(
+    std::shared_ptr<SharedMemory> memory,
+    uint32_t chunk_size) {
+  return std::unique_ptr<ProducerRingBufferArbiter>(
+      new ProducerRingBufferArbiter(
+          /*task_runner=*/nullptr, /*endpoint=*/nullptr,
+          /*shared_memory_arbiter=*/nullptr, std::move(memory), chunk_size,
+          /*drain_occupancy_threshold=*/UINT32_MAX));
 }
 
 ProducerRingBufferArbiter::ProducerRingBufferArbiter(
     base::TaskRunner* task_runner,
     ProducerEndpoint* endpoint,
+    SharedMemoryArbiter* shared_memory_arbiter,
     std::shared_ptr<SharedMemory> memory,
     uint32_t chunk_size,
     uint32_t drain_occupancy_threshold)
     : task_runner_(task_runner),
       endpoint_(endpoint),
-      shared_memory_arbiter_(endpoint->MaybeSharedMemoryArbiter()),
+      shared_memory_arbiter_(shared_memory_arbiter),
       memory_(std::move(memory)),
       ring_buffer_(static_cast<uint8_t*>(memory_->start()),
                    memory_->size(),
                    chunk_size),
-      drain_occupancy_threshold_(drain_occupancy_threshold) {
-  PERFETTO_CHECK(shared_memory_arbiter_);
-}
+      drain_occupancy_threshold_(drain_occupancy_threshold) {}
 
 void ProducerRingBufferArbiter::DetachReader() {
   PERFETTO_DCHECK_THREAD(thread_checker_);
@@ -174,6 +189,7 @@ void ProducerRingBufferArbiter::DetachReader() {
 std::unique_ptr<TraceWriter> ProducerRingBufferArbiter::CreateTraceWriter(
     BufferID target_buffer,
     BufferExhaustedPolicy policy) {
+  PERFETTO_CHECK(task_runner_ && endpoint_);
   if (PERFETTO_UNLIKELY(IsReaderDetached()))
     return std::make_unique<NullTraceWriter>();
 
@@ -201,6 +217,7 @@ void ProducerRingBufferArbiter::OnWriterDestroyed(WriterID id) {
 }
 
 void ProducerRingBufferArbiter::RequestDrain() {
+  PERFETTO_CHECK(task_runner_ && endpoint_);
   if (task_runner_->RunsTasksOnCurrentThread()) {
     SendDrainRequest();
     return;
@@ -209,6 +226,8 @@ void ProducerRingBufferArbiter::RequestDrain() {
 }
 
 void ProducerRingBufferArbiter::Flush(std::function<void()> callback) {
+  PERFETTO_CHECK(task_runner_ && endpoint_);
+
   // Set force=true to queue our own drain task before the callback. The
   // endpoint thread then sends the drain request before it runs the callback.
   //
