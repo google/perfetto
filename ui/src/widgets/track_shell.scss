@@ -71,8 +71,6 @@
     &--summary {
       > .pf-track__shell {
         background-color: var(--pf-color-track-summary-collapsed);
-        color: var(--pf-color-text);
-        font-weight: 500;
         border-bottom-color: var(--pf-color-border);
         box-shadow: inset 0 1px 0 var(--pf-color-track-bevel-highlight);
       }
@@ -108,13 +106,10 @@
       position: sticky;
       top: calc(var(--sticky-top) * 1px);
       z-index: calc(16 - var(--depth));
-      color: var(--pf-color-track-summary-expanded-text);
       box-shadow: var(--pf-shadow-track-sticky);
 
       > .pf-track__shell {
         background-color: var(--pf-color-track-summary-expanded);
-        color: var(--pf-color-track-summary-expanded-text);
-        font-weight: 500;
         border-bottom-color: var(--pf-color-border-strong);
         box-shadow:
           inset 3px 0 0 var(--pf-color-accent),
