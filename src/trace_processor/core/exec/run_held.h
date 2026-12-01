@@ -33,6 +33,7 @@
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
+#include "src/trace_processor/core/util/object_arena.h"
 
 // What a step's state holds for one run (see OperatorState): a Held<T> for
 // anything with storage, a RunValue<T> for a plain value. Each registers with
@@ -41,32 +42,12 @@
 
 namespace perfetto::trace_processor::core::exec {
 
-// Storage of up to this many bytes is kept across runs, so a pipeline run
-// over and over on small inputs allocates nothing after its first run.
-// Anything larger is given back as soon as the run ends.
-inline constexpr uint64_t kRunKeptBytes = 64 * 1024;
-
-template <typename T>
-void EndRunOf(FlexVector<T>* v) {
-  if (v->capacity() * sizeof(T) > kRunKeptBytes) {
-    *v = FlexVector<T>();
-  } else {
-    v->clear();
-  }
-}
+using core::EndRunOf;
 
 template <typename T>
 void EndRunOf(std::vector<T>* v) {
   if (v->capacity() * sizeof(T) > kRunKeptBytes) {
     std::vector<T>().swap(*v);
-  } else {
-    v->clear();
-  }
-}
-
-inline void EndRunOf(BitVector* v) {
-  if (v->size() / 8 > kRunKeptBytes) {
-    *v = BitVector();
   } else {
     v->clear();
   }

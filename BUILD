@@ -2796,6 +2796,8 @@ perfetto_filegroup(
         "src/trace_processor/core/util/flex_vector.h",
         "src/trace_processor/core/util/heap.h",
         "src/trace_processor/core/util/interval_gaps.h",
+        "src/trace_processor/core/util/object_arena.cc",
+        "src/trace_processor/core/util/object_arena.h",
         "src/trace_processor/core/util/ops.cc",
         "src/trace_processor/core/util/ops.h",
         "src/trace_processor/core/util/range.h",

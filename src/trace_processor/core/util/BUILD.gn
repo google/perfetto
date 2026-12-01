@@ -21,6 +21,8 @@ source_set("util") {
     "flex_vector.h",
     "heap.h",
     "interval_gaps.h",
+    "object_arena.cc",
+    "object_arena.h",
     "ops.cc",
     "ops.h",
     "range.h",
@@ -43,6 +45,7 @@ perfetto_unittest_source_set("unittests") {
     "flex_vector_unittest.cc",
     "heap_unittest.cc",
     "interval_gaps_unittest.cc",
+    "object_arena_unittest.cc",
     "ops_unittest.cc",
     "slab_unittest.cc",
   ]
