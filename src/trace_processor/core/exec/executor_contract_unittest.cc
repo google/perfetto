@@ -34,6 +34,8 @@
 #include "src/trace_processor/core/exec/row_store.h"
 #include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/exec/test_utils.h"
+#include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "test/gtest_and_gmock.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -384,7 +386,7 @@ TEST_P(ExecutorBoundaryContractTest, FilteringIsIndependentOfBatchBoundaries) {
   }
   chunks.emplace_back();
   ContractSource source(std::move(chunks));
-  std::vector<Pipeline::Step> ops;
+  FlexVector<Pipeline::Step> ops;
   ops.push_back(arena.New<ContractFilter>());
   Pipeline pipeline(source, std::move(ops));
   RowCursor cursor(pipeline);
@@ -417,7 +419,7 @@ TEST(ExecutorContractTest, FirstSurvivorDoesNotTriggerLookahead) {
   ContractSource source({{-1, -2}, {9, 10}, {11}});
   auto filter = arena.New<ContractFilter>();
   auto* observed = filter;
-  std::vector<Pipeline::Step> ops;
+  FlexVector<Pipeline::Step> ops;
   ops.push_back(std::move(filter));
   Pipeline pipeline(source, std::move(ops));
   {
@@ -437,7 +439,7 @@ TEST(ExecutorContractTest, SourceFailureDoesNotFinalizeBufferedOperators) {
   ContractSource source({{11}}, true);
   auto probe = arena.New<FinishProbe>();
   auto* observed = probe;
-  std::vector<Pipeline::Step> ops;
+  FlexVector<Pipeline::Step> ops;
   ops.push_back(std::move(probe));
   Pipeline pipeline(source, std::move(ops));
   RowCursor cursor(pipeline);
@@ -455,7 +457,7 @@ TEST(ExecutorContractTest, SourceFailureDoesNotFinalizeBufferedOperators) {
 TEST(ExecutorContractTest, EmptySourceFinishesOperators) {
   ObjectArena arena;
   EmptySource source;
-  std::vector<Pipeline::Step> ops;
+  FlexVector<Pipeline::Step> ops;
   auto probe = arena.New<FinishProbe>();
   FinishProbe* observed = probe;
   ops.push_back(std::move(probe));
@@ -485,7 +487,7 @@ TEST(ExecutorContractTest, LastBatchEndsTheRunWithoutAnotherPull) {
 TEST(ExecutorContractTest, EmptiedLastBatchEndsTheRunWithoutAnotherPull) {
   ObjectArena arena;
   ContractSource source({{1}, {-1, -2}}, false, true);
-  std::vector<Pipeline::Step> steps;
+  FlexVector<Pipeline::Step> steps;
   steps.push_back(arena.New<KeepNonNegative>(false));
   Pipeline pipeline(source, std::move(steps));
   RowCursor cursor(pipeline);
@@ -503,7 +505,7 @@ TEST(ExecutorContractTest, LastBatchStillEndsTheRunsOfHoldingSteps) {
   ContractSource source({{1}, {2, -1}}, false, true);
   auto keep = arena.New<KeepNonNegative>(true);
   const KeepNonNegative* observed = keep;
-  std::vector<Pipeline::Step> steps;
+  FlexVector<Pipeline::Step> steps;
   steps.push_back(std::move(keep));
   Pipeline pipeline(source, std::move(steps));
   RowCursor cursor(pipeline);
@@ -522,7 +524,7 @@ TEST(ExecutorContractTest, LastBatchStillFinishesOperators) {
   ContractSource source({{1}, {2}}, false, true);
   auto probe = arena.New<FinishProbe>();
   FinishProbe* observed = probe;
-  std::vector<Pipeline::Step> ops;
+  FlexVector<Pipeline::Step> ops;
   ops.push_back(std::move(probe));
   Pipeline pipeline(source, std::move(ops));
   RowCursor cursor(pipeline);
@@ -535,7 +537,7 @@ TEST(ExecutorContractTest, LastBatchStillFinishesOperators) {
 TEST(ExecutorContractTest, CombineBatchesKeepsOrder) {
   ObjectArena arena;
   ContractSource source({{}, {1}, {2}, {3}, {4}, {5}});
-  std::vector<Pipeline::Step> ops;
+  FlexVector<Pipeline::Step> ops;
   ops.push_back(arena.New<CombineBatches>());
   Pipeline pipeline(source, std::move(ops));
   Context context;

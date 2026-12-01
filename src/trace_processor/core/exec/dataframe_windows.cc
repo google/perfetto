@@ -192,7 +192,7 @@ void DataframeWindows::Gather(base::Span<const uint32_t> rows,
     gathered_[i] =
         ColumnView::Reference(view.type(), chunk.Values<uint8_t>(), kept);
   }
-  out.SetColumns(gathered_, gathered_buffers_);
+  out.SetColumns(gathered_.span(), gathered_buffers_);
   out.SetRowCount(static_cast<uint32_t>(rows.size()));
 }
 

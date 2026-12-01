@@ -20,11 +20,12 @@
 #include <cstdint>
 #include <cstring>
 #include <utility>
-#include <vector>
 
 #include "perfetto/base/status.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/run_memory.h"
+#include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/core/util/object_arena.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -48,12 +49,12 @@ struct StepColumns {
   // The columns the step adds.
   uint32_t added = 0;
   // Every column of its input the step reads.
-  std::vector<uint32_t> reads;
+  FlexVector<uint32_t> reads;
   // Columns it reads back from rows it holds, so must hold even if unread.
-  std::vector<uint32_t> held_reads;
+  FlexVector<uint32_t> held_reads;
   // The columns of `reads` the step reads as a scan lends them, sparse (see
   // ColumnView::Kind::kSparse), so that they need no Expand before it.
-  std::vector<uint32_t> reads_sparse;
+  FlexVector<uint32_t> reads_sparse;
   // Whether an operator holds the columns a scan lends sparse as they are, so
   // that only those it reads otherwise need an Expand before it.
   bool keeps_sparse = false;
@@ -258,7 +259,7 @@ class Operator {
   // Tells an operator which holds rows which columns of its input no later
   // step reads, by column, so it need not hold them. Called by the planner
   // before the plan runs; an operator holding nothing ignores it.
-  virtual void SetUnreadColumns(std::vector<bool>) {}
+  virtual void SetUnreadColumns(BitVector) {}
 
   virtual OperatorState* MakeState(Context& context) const;
 

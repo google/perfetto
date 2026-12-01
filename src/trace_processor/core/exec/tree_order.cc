@@ -51,7 +51,7 @@ TreeChildFirst::TreeChildFirst(uint32_t node_column, uint32_t parent_column)
 
 Breaker::State* TreeChildFirst::CreateState(Context& context) const {
   auto state = context.NewState<State>();
-  state->rows.SetUnread(unread_);
+  state->rows.SetUnread(&unread_);
   return state;
 }
 
@@ -250,7 +250,7 @@ void TreeParentFirst::State::Waiting::Clear() {
 
 OperatorState* TreeParentFirst::MakeState(Context& context) const {
   auto state = context.NewState<State>();
-  state->held.rows.SetUnread(unread_);
+  state->held.rows.SetUnread(&unread_);
   return state;
 }
 

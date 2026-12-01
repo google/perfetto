@@ -19,13 +19,13 @@
 
 #include <cstdint>
 #include <utility>
-#include <vector>
 
 #include "src/trace_processor/core/exec/breaker.h"
 #include "src/trace_processor/core/exec/group_table.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/sorted_rows.h"
+#include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -34,10 +34,10 @@ struct GroupedSortSpec {
   // The columns to group by, as in GROUP BY. Nulls are equal to each other.
   // Each column must be Uint32, Int32, Int64, Double or String. There must
   // be at least one.
-  std::vector<uint32_t> groups;
+  FlexVector<uint32_t> groups;
   // The keys to sort each group by. With no keys, each group keeps the input
   // order of its rows. The planner relies on this.
-  std::vector<SortKey> keys;
+  FlexVector<SortKey> keys;
 };
 
 // Groups rows by the group columns and stably sorts each group by the keys.
@@ -54,14 +54,14 @@ class GroupedSort final : public Breaker {
   static constexpr char kType = 0;
   const void* type() const override { return &kType; }
   void DescribeColumns(StepColumns* out) const override {
-    out->reads = spec_.groups;
+    out->reads = FlexVector<uint32_t>::CopyOf(spec_.groups);
     for (const SortKey& key : spec_.keys) {
       out->reads.push_back(key.column);
     }
     // Each row's group number.
     out->added = 1;
   }
-  void SetUnreadColumns(std::vector<bool> unread) override {
+  void SetUnreadColumns(BitVector unread) override {
     unread_ = std::move(unread);
   }
 
@@ -96,7 +96,7 @@ class GroupedSort final : public Breaker {
 
   GroupedSortSpec spec_;
   // Input columns no later step reads (see Operator::SetUnreadColumns).
-  std::vector<bool> unread_;
+  BitVector unread_;
 };
 
 }  // namespace perfetto::trace_processor::core::exec

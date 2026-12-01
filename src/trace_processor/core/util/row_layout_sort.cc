@@ -19,7 +19,6 @@
 #include <cstdint>
 #include <cstring>
 #include <utility>
-#include <vector>
 
 #include "perfetto/base/endian.h"
 #include "perfetto/base/logging.h"
@@ -61,10 +60,10 @@ struct Rows {
 struct Scratch {
   FlexVector<KeyedIndex> tokens;
   FlexVector<KeyedIndex> spare;
-  std::vector<uint64_t> first_words;
-  std::vector<uint64_t> differing_bits;
-  std::vector<uint8_t> differs;
-  std::vector<uint32_t> varying;
+  FlexVector<uint64_t> first_words;
+  FlexVector<uint64_t> differing_bits;
+  FlexVector<uint8_t> differs;
+  FlexVector<uint32_t> varying;
 };
 
 // Resizes `v` to `size` elements and returns them.
@@ -138,7 +137,7 @@ ExistingOrder FindExistingOrder(const Rows& rows) {
 // Sets `scratch.varying` to the positions of the bytes which differ between
 // any two rows.
 void FindVaryingBytes(const Rows& rows, Scratch& scratch) {
-  std::vector<uint8_t>& differs = scratch.differs;
+  FlexVector<uint8_t>& differs = scratch.differs;
   differs.assign(rows.stride, 0);
   if (rows.stride >= 8) {
     // A word at a time, the last of which may overlap the one before it.
@@ -146,8 +145,8 @@ void FindVaryingBytes(const Rows& rows, Scratch& scratch) {
     auto word_at = [&rows](uint32_t w) {
       return std::min(w * 8, rows.stride - 8);
     };
-    std::vector<uint64_t>& first = scratch.first_words;
-    std::vector<uint64_t>& diff = scratch.differing_bits;
+    FlexVector<uint64_t>& first = scratch.first_words;
+    FlexVector<uint64_t>& diff = scratch.differing_bits;
     first.resize(words);
     diff.assign(words, 0);
     for (uint32_t w = 0; w < words; ++w) {
@@ -341,7 +340,8 @@ void SortRowLayout(base::Span<const uint8_t> row_layout,
     // Whichever buffer the sort did not leave its result in is free.
     KeyedIndex* free_buffer =
         sorted == tokens ? Resize(scratch.spare, count) : tokens;
-    SortTies(sorted, count, rows, scratch.varying, kMaxKeyBytes, free_buffer);
+    SortTies(sorted, count, rows, scratch.varying.span(), kMaxKeyBytes,
+             free_buffer);
   }
   for (uint32_t r = 0; r < count; ++r) {
     indices->b[r] = sorted[r].value;

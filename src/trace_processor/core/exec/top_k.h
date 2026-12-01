@@ -21,19 +21,19 @@
 #include <memory>
 #include <optional>
 #include <utility>
-#include <vector>
 
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/exec/breaker.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/sorted_rows.h"
+#include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::core::exec {
 
 struct TopKSpec {
-  std::vector<SortKey> keys;
+  FlexVector<SortKey> keys;
   // Holds the strings of the string keys, as for SortSpec.
   const StringPool* pool = nullptr;
   // How many rows to output.
@@ -58,7 +58,7 @@ class TopK final : public Breaker {
       out->held_reads.push_back(key.column);
     }
   }
-  void SetUnreadColumns(std::vector<bool> unread) override {
+  void SetUnreadColumns(BitVector unread) override {
     unread_ = std::move(unread);
   }
 
@@ -79,16 +79,15 @@ class TopK final : public Breaker {
     // key. Set once the rows are first pruned, and only read after.
     bool& has_cutoff = NewValue<bool>();
     FlexVector<uint8_t>& cutoff = NewForRun<FlexVector<uint8_t>>();
-    std::vector<std::optional<StringPool::Id>>& cutoff_strings =
-        NewForState<std::vector<std::optional<StringPool::Id>>>();
+    FlexVector<std::optional<StringPool::Id>>& cutoff_strings =
+        NewForRun<FlexVector<std::optional<StringPool::Id>>>();
 
     // The keys of a batch, and the rows of it which come before the cutoff.
     FlexVector<uint8_t>& keys = NewScratch<FlexVector<uint8_t>>();
     FlexVector<uint32_t>& passing = NewScratch<FlexVector<uint32_t>>();
     RowBatch& passed = NewScratch<RowBatch>();
-    // Cleared by every call before it is filled.
-    std::vector<FlatColumnReader<StringPool::Id>>& strings =
-        NewForState<std::vector<FlatColumnReader<StringPool::Id>>>();
+    FlexVector<FlatColumnReader<StringPool::Id>>& strings =
+        NewScratch<FlexVector<FlatColumnReader<StringPool::Id>>>();
 
     uint32_t& emitted = NewValue<uint32_t>();
   };
@@ -108,7 +107,7 @@ class TopK final : public Breaker {
 
   TopKSpec spec_;
   // Input columns no later step reads (see Operator::SetUnreadColumns).
-  std::vector<bool> unread_;
+  BitVector unread_;
 };
 
 }  // namespace perfetto::trace_processor::core::exec

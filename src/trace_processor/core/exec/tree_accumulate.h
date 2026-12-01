@@ -19,12 +19,12 @@
 
 #include <cstdint>
 #include <memory>
-#include <vector>
 
 #include "perfetto/base/status.h"
 #include "src/trace_processor/core/exec/aggregate_function.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::core::exec {
 
@@ -33,7 +33,7 @@ namespace perfetto::trace_processor::core::exec {
 struct TreeAccumulateSpec {
   uint32_t node_column = 0;
   uint32_t parent_column = 1;
-  std::vector<AggregateCall> aggregates;
+  FlexVector<AggregateCall> aggregates;
 };
 
 // Aggregates each node's row with the rows of everything below it.
@@ -61,7 +61,7 @@ class TreeAccumulateUp final : public Transform {
   friend class PipelineFormatter;
 
   TreeAccumulateSpec spec_;
-  std::vector<const AggregateFunction*> functions_;
+  FlexVector<const AggregateFunction*> functions_;
 };
 
 // Aggregates each node's row with the rows of everything above it.
@@ -88,7 +88,7 @@ class TreeAccumulateDown final : public Transform {
   friend class PipelineFormatter;
 
   TreeAccumulateSpec spec_;
-  std::vector<const AggregateFunction*> functions_;
+  FlexVector<const AggregateFunction*> functions_;
 };
 
 }  // namespace perfetto::trace_processor::core::exec

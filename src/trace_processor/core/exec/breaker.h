@@ -17,12 +17,11 @@
 #ifndef SRC_TRACE_PROCESSOR_CORE_EXEC_BREAKER_H_
 #define SRC_TRACE_PROCESSOR_CORE_EXEC_BREAKER_H_
 
-#include <vector>
-
 #include "perfetto/base/status.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/sink.h"
+#include "src/trace_processor/core/util/bit_vector.h"
 
 namespace perfetto::trace_processor::core::exec {
 
@@ -39,7 +38,7 @@ class Breaker : public Sink {
   virtual void DescribeColumns(StepColumns* out) const = 0;
 
   // Same as Operator::SetUnreadColumns().
-  virtual void SetUnreadColumns(std::vector<bool>) {}
+  virtual void SetUnreadColumns(BitVector) {}
 
   // Fills `out` from what was consumed, or returns false when nothing is
   // left or on failure (see Context::failed()).

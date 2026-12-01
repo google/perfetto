@@ -31,6 +31,7 @@
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/selection.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::core::exec {
 namespace {
@@ -40,7 +41,7 @@ constexpr size_t kTransformStep =
 
 }  // namespace
 
-Pipeline::Pipeline(const Source& source, std::vector<Step> steps)
+Pipeline::Pipeline(const Source& source, FlexVector<Step> steps)
     : source_(source), steps_(std::move(steps)) {
   segments_.push_back({-1, nullptr, 0, 0});
   for (uint32_t i = 0; i < steps_.size(); ++i) {
@@ -164,7 +165,7 @@ PERFETTO_NO_INLINE RowBatch* Pipeline::NextSlow(State& s) const {
 PERFETTO_ALWAYS_INLINE RowBatch* Pipeline::SegmentNext(uint32_t segment,
                                                        RowBatch& scratch,
                                                        State& s) const {
-  const std::vector<State::Link>& links =
+  const FlexVector<State::Link>& links =
       segment == 0 ? s.source_links : s.starts[segment].links;
   for (;;) {
     RowBatch* batch;

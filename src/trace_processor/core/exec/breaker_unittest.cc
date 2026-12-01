@@ -34,6 +34,7 @@
 #include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/exec/sink.h"
 #include "src/trace_processor/core/exec/test_utils.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "test/gtest_and_gmock.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -120,7 +121,7 @@ const Served* EndIn(ObjectArena& arena,
                     const Source& input,
                     const Breaker* breaker) {
   uint32_t id = pipelines.Add(
-      arena.New<Pipeline>(input, std::vector<Pipeline::Step>()), breaker);
+      arena.New<Pipeline>(input, FlexVector<Pipeline::Step>()), breaker);
   return arena.New<Served>(id, *breaker);
 }
 
@@ -244,10 +245,10 @@ TEST(SinkTest, BuildsOnceARunWhenFirstRead) {
   ArraySource summed(Sequence(kMaxBatchRows + 4));
   Pipelines pipelines;
   uint32_t total =
-      pipelines.Add(arena.New<Pipeline>(summed, std::vector<Pipeline::Step>()),
+      pipelines.Add(arena.New<Pipeline>(summed, FlexVector<Pipeline::Step>()),
                     arena.New<Total>(&builds));
   ArraySource rows(Sequence(kMaxBatchRows * 2));
-  std::vector<Pipeline::Step> steps;
+  FlexVector<Pipeline::Step> steps;
   steps.push_back(arena.New<WithTotal>(total));
   Pipeline reads(rows, std::move(steps));
 
@@ -266,7 +267,7 @@ TEST(SinkTest, BuildsOnceARunWhenFirstRead) {
 
   // A step given no rows never reads it, so it is not built.
   ArraySource none(std::vector<int64_t>{});
-  std::vector<Pipeline::Step> empty_steps;
+  FlexVector<Pipeline::Step> empty_steps;
   empty_steps.push_back(arena.New<WithTotal>(total));
   Pipeline empty(none, std::move(empty_steps));
   RowCursor empty_cursor(empty, pipelines);
@@ -308,7 +309,7 @@ TEST(SinkTest, EndPipelineRunEndsItsStepsRunsOnce) {
   ObjectArena arena;
   uint32_t ends = 0;
   ArraySource rows(Sequence(kMaxBatchRows * 2));
-  std::vector<Pipeline::Step> steps;
+  FlexVector<Pipeline::Step> steps;
   steps.push_back(arena.New<CountEndRuns>(&ends));
   Pipelines pipelines;
   uint32_t id =

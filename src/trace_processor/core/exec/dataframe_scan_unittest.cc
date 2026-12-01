@@ -37,6 +37,7 @@
 #include "src/trace_processor/core/exec/param_value.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/test_utils.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "test/gtest_and_gmock.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -71,7 +72,7 @@ class DataframeScanTest : public ::testing::Test {
   // Lays out every sparse column of `batch`, as the Expand lowering puts after
   // a scan would.
   void ExpandSparse(RowBatch& batch) {
-    std::vector<uint32_t> sparse;
+    FlexVector<uint32_t> sparse;
     for (uint32_t c = 0; c < batch.column_count(); ++c) {
       if (batch.column(c).kind() == ColumnView::Kind::kSparse) {
         sparse.push_back(c);

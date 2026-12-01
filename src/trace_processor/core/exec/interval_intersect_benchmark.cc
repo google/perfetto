@@ -102,8 +102,10 @@ void Run(benchmark::State& state, uint32_t rows) {
   Intervals a(rows);
   Intervals b(rows);
   Pipelines pipelines;
-  IntervalIntersect intersect(
-      {Operand(arena, pipelines, a), Operand(arena, pipelines, b)});
+  std::vector<CollectedInputSpec> operands;
+  operands.push_back(Operand(arena, pipelines, a));
+  operands.push_back(Operand(arena, pipelines, b));
+  IntervalIntersect intersect(std::move(operands));
   // Before every batch and state, which hold its buffers.
   Context context;
   context.SetPipelines(&pipelines);

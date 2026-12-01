@@ -19,7 +19,6 @@
 
 #include <cstdint>
 #include <memory>
-#include <vector>
 
 #include "perfetto/base/status.h"
 #include "src/trace_processor/core/exec/aggregate_function.h"
@@ -35,7 +34,7 @@ namespace perfetto::trace_processor::core::exec {
 
 struct IntervalFlattenSpec {
   IntervalLaneSpec lanes;
-  std::vector<AggregateCall> aggregates;
+  FlexVector<AggregateCall> aggregates;
 };
 
 // INTERVAL FLATTEN. The input must be grouped by the keys and ordered by ts
@@ -190,8 +189,8 @@ class IntervalFlatten final : public Operator {
   // Whether the input has PER columns.
   bool keyed_;
   // By aggregate of the spec.
-  std::vector<const AggregateFunction*> functions_;
-  std::vector<uint32_t> offsets_;
+  FlexVector<const AggregateFunction*> functions_;
+  FlexVector<uint32_t> offsets_;
   uint32_t stride_ = 0;
   // Whether every function can subtract, so AggregateDeltas may be used.
   bool subtract_ = false;
