@@ -12,7 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from typing import List
 from typing import Optional
 from typing import Union
 
@@ -66,7 +65,7 @@ class TraceProcessorRpc(TraceProcessorBackend):
       if result.batch and result.batch[-1].is_last_batch:
         return result
 
-  def compute_metric(self, metrics: List[str]):
+  def compute_metric(self, metrics: list[str]):
     """Computes `metrics` and returns a ComputeMetricResult."""
     stream = self.protos.TraceProcessorRpcStream()
     request = self._add_request(
@@ -82,8 +81,8 @@ class TraceProcessorRpc(TraceProcessorBackend):
     return rpc_message.metric_result
 
   def trace_summary(self,
-                    specs: List[Union[str, bytes]],
-                    metric_ids: Optional[List[str]] = None,
+                    specs: list[Union[str, bytes]],
+                    metric_ids: Optional[list[str]] = None,
                     metadata_query_id: Optional[str] = None):
     """Computes a summary of the trace and returns a TraceSummaryResult."""
     stream = self.protos.TraceProcessorRpcStream()

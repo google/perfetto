@@ -16,10 +16,9 @@
 
 import json
 import subprocess
-from typing import List
 
 
-def parse_modules(stdlib_path: str, pfsql_binary: str) -> List[dict]:
+def parse_modules(stdlib_path: str, pfsql_binary: str) -> list[dict]:
   """Returns the modules of `pfsql parse` over a stdlib tree."""
   out = subprocess.check_output([pfsql_binary, 'parse', stdlib_path], text=True)
   return json.loads(out)['modules']

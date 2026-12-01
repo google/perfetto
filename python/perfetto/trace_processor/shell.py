@@ -19,7 +19,7 @@ import sys
 import tempfile
 import time
 import shutil
-from typing import List, Optional, Union
+from typing import Optional, Union
 from urllib import request, error
 
 from perfetto.common.exceptions import PerfettoException
@@ -47,8 +47,8 @@ def load_shell(
     enable_dev_features: bool,
     platform_delegate: PlatformDelegate,
     load_timeout: int = 30,
-    extra_flags: Optional[List[str]] = None,
-    add_sql_packages: Optional[List[Union[str, 'SqlPackage']]] = None,
+    extra_flags: Optional[list[str]] = None,
+    add_sql_packages: Optional[list[Union[str, 'SqlPackage']]] = None,
     fetch_latest_trace_processor: bool = False,
     enable_sql_file_access: bool = False,
 ):

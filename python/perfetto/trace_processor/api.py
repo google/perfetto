@@ -13,7 +13,7 @@
 # limitations under the License.
 
 import dataclasses as dc
-from typing import Any, Dict, List, Optional, Union, cast
+from typing import Optional, Union, cast
 
 from perfetto.common.exceptions import PerfettoException
 from perfetto.common.query_result_iterator import QueryResultIterator
@@ -97,14 +97,14 @@ class TraceProcessorConfig:
 
   # Any extra flags to pass to the trace processor binary.
   # Warning: this is a low-level option and should be used with caution.
-  extra_flags: Optional[List[str]] = None
+  extra_flags: Optional[list[str]] = None
 
   # Optional list of PerfettoSQL packages to load. Each element can be:
   # - A string path: The directory name becomes the package name.
   # - A SqlPackage object: Allows specifying a custom package name.
   # All SQL modules inside these packages will be available to include using
   # `INCLUDE PERFETTO MODULE` PerfettoSQL statements.
-  add_sql_packages: Optional[List[Union[str, SqlPackage]]] = None
+  add_sql_packages: Optional[list[Union[str, SqlPackage]]] = None
 
   # If True, SQL functions may access files visible to a locally launched
   # Trace Processor shell. Do not enable this when executing untrusted SQL.
@@ -121,8 +121,8 @@ class TraceProcessorConfig:
       enable_dev_features=False,
       resolver_registry: Optional[ResolverRegistry] = None,
       load_timeout: int = 30,
-      extra_flags: Optional[List[str]] = None,
-      add_sql_packages: Optional[List[Union[str, SqlPackage]]] = None,
+      extra_flags: Optional[list[str]] = None,
+      add_sql_packages: Optional[list[Union[str, SqlPackage]]] = None,
       fetch_latest_trace_processor: bool = False,
       enable_sql_file_access: bool = False,
   ):
@@ -148,7 +148,7 @@ class TraceProcessor:
                addr: Optional[str] = None,
                config: TraceProcessorConfig = TraceProcessorConfig(),
                file_path: Optional[str] = None,
-               metadata: Optional[Dict[str, str]] = None,
+               metadata: Optional[dict[str, str]] = None,
                remote: Optional[str] = None):
     """Create a trace processor instance.
 
@@ -200,7 +200,7 @@ class TraceProcessor:
           "--allow-sql-file-access.")
 
     self.config = config
-    self._metadata: Dict[str, str] = {}
+    self._metadata: dict[str, str] = {}
     self.platform_delegate = PLATFORM_DELEGATE()
     self.protos = ProtoFactory(self.platform_delegate)
     self.resolver_registry = config.resolver_registry or \
@@ -240,8 +240,8 @@ class TraceProcessor:
                                               response.batch)
 
   def trace_summary(self,
-                    specs: List[Union[str, bytes]],
-                    metric_ids: Optional[List[str]] = None,
+                    specs: list[Union[str, bytes]],
+                    metric_ids: Optional[list[str]] = None,
                     metadata_query_id: Optional[str] = None):
     """Computes a structuted summary of the trace.
 
@@ -290,7 +290,7 @@ class TraceProcessor:
 
     return response.metatrace
 
-  def metric(self, metrics: List[str]):
+  def metric(self, metrics: list[str]):
     """Returns the metrics data corresponding to the passed in trace metric.
     Raises TraceProcessorException if the response returns with an error.
 
@@ -339,7 +339,7 @@ class TraceProcessor:
       self._backend.export(f, export_format)
 
   @property
-  def metadata(self) -> Dict[str, str]:
+  def metadata(self) -> dict[str, str]:
     """Returns metadata associated with this trace.
 
     Metadata is provided by trace URI resolvers during trace resolution.

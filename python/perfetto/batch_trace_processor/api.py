@@ -19,7 +19,8 @@ import dataclasses as dc
 import time
 from enum import Enum
 import multiprocessing
-from typing import Any, Callable, Dict, Tuple, List, Optional, final
+from collections.abc import Callable
+from typing import Any, Optional, final
 
 import pandas as pd
 
@@ -49,7 +50,7 @@ from perfetto.trace_uri_resolver.resolver import TraceUriResolver
 PLATFORM_DELEGATE = PlatformDelegate
 
 TraceListReference = registry.TraceListReference
-Metadata = Dict[str, str]
+Metadata = dict[str, str]
 
 MAX_LOAD_WORKERS = 32
 
@@ -208,7 +209,7 @@ class BatchTraceProcessor:
         x for x in load_executor.map(self._create_tp, resolved) if x is not None
     ]
 
-  def metric(self, metrics: List[str]):
+  def metric(self, metrics: list[str]):
     """Computes the provided metrics.
 
     The computation happens in parallel across all the traces.
@@ -351,7 +352,7 @@ class BatchTraceProcessor:
 
     return self.execute(query_single_result_inner)
 
-  def execute(self, fn: Callable[[TraceProcessor], Any]) -> List[Any]:
+  def execute(self, fn: Callable[[TraceProcessor], Any]) -> list[Any]:
     """Executes the provided function.
 
     The execution happens in parallel across all the trace processor instances
@@ -365,7 +366,7 @@ class BatchTraceProcessor:
       trace).
     """
 
-    def wrapped(pair: Tuple[TraceProcessor, Metadata]):
+    def wrapped(pair: tuple[TraceProcessor, Metadata]):
       (tp, metadata) = pair
       return self._execute_handling_failure(fn, tp, metadata)
 
@@ -389,7 +390,7 @@ class BatchTraceProcessor:
       be added to the dataframe (see |query_and_flatten| for details).
     """
 
-    def wrapped(pair: Tuple[TraceProcessor, Metadata]):
+    def wrapped(pair: tuple[TraceProcessor, Metadata]):
       (tp, metadata) = pair
       start = time.time()
       df = self._execute_handling_failure(fn, tp, metadata)
@@ -429,7 +430,7 @@ class BatchTraceProcessor:
       raise PerfettoException(
           'polars dependency missing. Please run `pip3 install polars`')
 
-    def wrapped(pair: Tuple[TraceProcessor, Metadata]):
+    def wrapped(pair: tuple[TraceProcessor, Metadata]):
       (tp, metadata) = pair
       start = time.time()
       df = self._execute_handling_failure(
@@ -474,7 +475,7 @@ class BatchTraceProcessor:
 
   def _create_tp(
       self, trace: ResolverRegistry.Result
-  ) -> Optional[Tuple[TraceProcessor, Metadata]]:
+  ) -> Optional[tuple[TraceProcessor, Metadata]]:
     try:
 
       class BtpToTpResolver(TraceUriResolver):
@@ -482,7 +483,7 @@ class BatchTraceProcessor:
         def __init__(self, result: TraceUriResolver.Result):
           self.result = result
 
-        def resolve(self) -> List['TraceUriResolver.Result']:
+        def resolve(self) -> list['TraceUriResolver.Result']:
           return [self.result]
 
       return TraceProcessor(
