@@ -20,10 +20,10 @@
 #include <cstdint>
 #include <memory>
 #include <variant>
-#include <vector>
 
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/exec/batch_buffer.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
@@ -102,17 +102,20 @@ class Pipeline final : public Source {
       OperatorState* state;
     };
 
-    // What Next() reads on its fast path, together.
+    // What Next() reads on its fast path, together in one cache line.
     uint8_t flags = 0;
-    Context* context = nullptr;
+    uint32_t output_link_count = 0;
     const Source* source = nullptr;
     OperatorState* source_state = nullptr;
+    // The batch returned to the caller.
+    RowBatch* output = nullptr;
     // The last segment's transforms, whichever segment that is.
-    const FlexVector<Link>* output_links = nullptr;
-    FlexVector<Link> source_links;
+    const Link* output_links = nullptr;
+
+    base::Span<const Link> source_links;
 
     // The steps' states, by step: made once and kept for every run.
-    FlexVector<OperatorState*> operators;
+    base::Span<OperatorState* const> operators;
 
     // The segments starting with an operator, by segment.
     struct Start {
@@ -127,11 +130,9 @@ class Pipeline final : public Source {
       // The run this was last used in; reset on first use in a new one.
       uint64_t run = 0;
     };
-    std::vector<Start> starts;
+    // In the state's arena, as are the lists the spans above point into.
+    base::Span<Start> starts;
     uint64_t run = 0;
-
-    // The batch returned to the caller.
-    RowBatch output;
   };
 
   // Makes every step's state, and points the links at them.

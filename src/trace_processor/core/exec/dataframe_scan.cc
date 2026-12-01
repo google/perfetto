@@ -38,7 +38,7 @@ DataframeScan::DataframeScan(FlexVector<const dataframe::Column*> columns,
 
 OperatorState* DataframeScan::MakeState(Context& context) const {
   auto state = context.NewState<State>();
-  state->reader.Init(columns_);
+  state->reader.Init(columns_, context.states());
   state->reader.Start({0, row_count_}, direction_);
   return state;
 }
