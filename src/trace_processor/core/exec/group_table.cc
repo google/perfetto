@@ -30,7 +30,6 @@
 #include "perfetto/ext/base/utils.h"
 #include "perfetto/public/compiler.h"
 #include "src/trace_processor/core/common/storage_types.h"
-#include "src/trace_processor/core/exec/run_held.h"
 #include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 
@@ -356,9 +355,9 @@ void GroupTable::Grow(uint32_t groups) {
 
 void GroupTable::EndRun() {
   Clear();
-  EndRunOf(&slots_);
-  EndRunOf(&hashes_);
-  EndRunOf(&group_rows_);
+  Empty(&slots_, kRunKeptBytes);
+  Empty(&hashes_, kRunKeptBytes);
+  Empty(&group_rows_, kRunKeptBytes);
 }
 
 void GroupTable::Clear() {

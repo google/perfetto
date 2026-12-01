@@ -40,7 +40,7 @@ class Sink {
   Sink(const Sink&) = delete;
   Sink& operator=(const Sink&) = delete;
 
-  virtual std::unique_ptr<OperatorState> MakeSinkState(Context&) const = 0;
+  virtual OperatorState* MakeSinkState(Context& context) const = 0;
   virtual base::Status ConsumeBatch(const RowBatch& in,
                                     OperatorState& state) const = 0;
 
@@ -93,33 +93,31 @@ class Pipelines {
   std::vector<Entry> entries_;
 };
 
-// A step's use of one of the plan's Pipelines in one run, through the run's
-// Context: what its sink built, or its batches as they stream in. The run of
-// what it uses ends with the step's (see Held).
+// A step's use of one of the plan's Pipelines, through the run's Context:
+// what its sink built, or its batches as they stream in. The run of what it
+// uses ends with the run of the step's own pipeline.
 class PipelineUse final {
  public:
-  PipelineUse(OperatorState* owner, uint32_t id);
+  PipelineUse(OperatorState& owner, uint32_t id);
   PipelineUse(const PipelineUse&) = delete;
   PipelineUse& operator=(const PipelineUse&) = delete;
 
   // What the pipeline's sink built, built first if it is not yet.
-  base::StatusOr<OperatorState*> Built(Context& context);
+  base::StatusOr<OperatorState*> Built();
 
   // What the pipeline's sink built, or null if it is not built.
   OperatorState* IfBuilt() const;
 
-  // The pipeline's next batch, or null at its end or on failure, which
-  // status() then says.
-  RowBatch* Next(Context& context);
-  base::Status status() const;
+  // The pipeline's next batch, or null at its end or on failure (see
+  // Context::failed()).
+  RowBatch* Next();
 
-  void EndRun();
+  // Ends the run of the pipeline used now, rather than with the step's.
+  void End();
 
  private:
-  static void EndRun(void* held) { static_cast<PipelineUse*>(held)->EndRun(); }
-
+  Context* context_;
   uint32_t id_;
-  Context* context_ = nullptr;
 };
 
 // The source of the pipeline after a breaker, which serves what the breaker
@@ -133,10 +131,9 @@ class Served final : public Source {
   Served(uint32_t id, const Breaker& breaker);
   ~Served() override;
 
-  std::unique_ptr<OperatorState> MakeState(Context&) const override;
+  OperatorState* MakeState(Context& context) const override;
   bool GetData(RowBatch& out, OperatorState& state) const override;
-  void Rewind(OperatorState&) const override {}
-  base::Status status(const OperatorState& state) const override;
+  void Rewind(OperatorState& state) const override;
   const RowsInPlace* InPlace(const OperatorState& state) const override;
   bool HasInPlace() const override { return true; }
 

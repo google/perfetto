@@ -19,7 +19,6 @@
 #include <algorithm>
 #include <cinttypes>
 #include <cstdint>
-#include <memory>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -36,9 +35,9 @@
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/row_store.h"
-#include "src/trace_processor/core/exec/run_held.h"
 #include "src/trace_processor/core/exec/sink.h"
 #include "src/trace_processor/core/exec/tree_number_nodes.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/util/graph.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -65,7 +64,7 @@ class NodeIndex {
  public:
   // Numbers each of `ids` by its place. Returns an id which appears twice, if
   // any.
-  std::optional<int64_t> Build(const std::vector<int64_t>& ids) {
+  std::optional<int64_t> Build(base::Span<const int64_t> ids) {
     if (ids.empty()) {
       return std::nullopt;
     }
@@ -117,18 +116,17 @@ class NodeIndex {
 }  // namespace
 
 struct GraphTree::State : OperatorState {
-  ~State() override;
-
   struct Tree : util::GraphTree {
     using util::GraphTree::operator=;
     void EndRun() { static_cast<util::GraphTree&>(*this) = {}; }
   };
 
   State(Context& c, const GraphTreeSpec& spec)
-      : context(&c),
-        nodes(this, spec.nodes),
-        edges(this, spec.edges),
-        seeds(this, spec.seeds) {}
+      : OperatorState(c),
+        context(&c),
+        nodes(*this, spec.nodes),
+        edges(*this, spec.edges),
+        seeds(*this, spec.seeds) {}
 
   Context* context;
   // The inputs, streamed in through the run's Context.
@@ -136,48 +134,40 @@ struct GraphTree::State : OperatorState {
   PipelineUse edges;
   PipelineUse seeds;
 
-  Held<base::Status> status{this};
-
   // The inputs, read in full: the retained columns of every node row, in the
   // order they arrived.
-  Held<RowBatch> retained{this};
-  Held<RowStore> rows{this};
+  RowBatch& retained = NewForRun<RowBatch>();
+  RowStore& rows = NewForRun<RowStore>();
   // Nodes are numbered in the order they arrived, so a node's number is also
   // its row in `rows`.
-  Held<std::vector<int64_t>> id_of_node{this};
+  FlexVector<int64_t>& id_of_node = NewForRun<FlexVector<int64_t>>();
 
   // The tree, computed once.
-  RunValue<bool> computed{this, false};
-  Held<Tree> tree{this};
+  bool& computed = NewValue<bool>(false);
+  Tree& tree = NewForRun<Tree>();
   // By node, its row's place in the output.
-  Held<std::vector<uint32_t>> position{this};
+  FlexVector<uint32_t>& position = NewForRun<FlexVector<uint32_t>>();
 
   // The rows served.
-  RunValue<uint32_t> served{this};
-  Held<RowBatch> gathered{this};
-  CallScratch<std::vector<uint32_t>> gather_rows;
+  uint32_t& served = NewValue<uint32_t>();
+  RowBatch& gathered = NewForRun<RowBatch>();
+  FlexVector<uint32_t>& gather_rows = NewScratch<FlexVector<uint32_t>>();
 };
-
-GraphTree::State::~State() = default;
 
 GraphTree::GraphTree(GraphTreeSpec spec) : spec_(std::move(spec)) {}
 
 GraphTree::~GraphTree() = default;
 
-std::unique_ptr<OperatorState> GraphTree::MakeState(Context& context) const {
-  return std::make_unique<State>(context, spec_);
+OperatorState* GraphTree::MakeState(Context& context) const {
+  return context.NewState<State>(spec_);
 }
 
 void GraphTree::Rewind(OperatorState&) const {}
 
-base::Status GraphTree::status(const OperatorState& state) const {
-  return state.Cast<const State>().status;
-}
-
 base::Status GraphTree::Build(State& s) const {
   const char* name = Name(spec_.kind);
 
-  while (RowBatch* batch = s.nodes.Next(*s.context)) {
+  while (RowBatch* batch = s.nodes.Next()) {
     FlatColumnReader<int64_t> ids(*batch, spec_.node_column);
     uint32_t n = batch->size();
     size_t first = s.id_of_node.size();
@@ -191,16 +181,16 @@ base::Status GraphTree::Build(State& s) const {
     s.retained.Project(*batch, spec_.retained_columns);
     RETURN_IF_ERROR(s.rows.Append(s.retained, *s.context));
   }
-  RETURN_IF_ERROR(s.nodes.status());
+  RETURN_IF_ERROR(s.context->error());
 
   auto node_count = static_cast<uint32_t>(s.id_of_node.size());
   NodeIndex index;
-  if (std::optional<int64_t> twice = index.Build(s.id_of_node)) {
+  if (std::optional<int64_t> twice = index.Build(s.id_of_node.span())) {
     return base::ErrStatus("%s: two nodes have the id %" PRId64, name, *twice);
   }
 
   std::vector<uint32_t> seeds;
-  while (RowBatch* batch = s.seeds.Next(*s.context)) {
+  while (RowBatch* batch = s.seeds.Next()) {
     FlatColumnReader<int64_t> ids(*batch, spec_.seed_column);
     uint32_t n = batch->size();
     // Not push_back: a call in the loop would reload the index every row.
@@ -218,7 +208,7 @@ base::Status GraphTree::Build(State& s) const {
     }
     seeds.resize(found);
   }
-  RETURN_IF_ERROR(s.seeds.status());
+  RETURN_IF_ERROR(s.context->error());
 
   // A dominator tree has one root, so it grows from an extra node with an
   // edge to every seed.
@@ -226,7 +216,7 @@ base::Status GraphTree::Build(State& s) const {
   uint32_t graph_nodes = node_count + (dominator ? 1 : 0);
   std::vector<uint32_t> sources;
   std::vector<uint32_t> targets;
-  while (RowBatch* batch = s.edges.Next(*s.context)) {
+  while (RowBatch* batch = s.edges.Next()) {
     FlatColumnReader<int64_t> from(*batch, spec_.source_column);
     FlatColumnReader<int64_t> to(*batch, spec_.target_column);
     uint32_t n = batch->size();
@@ -251,7 +241,7 @@ base::Status GraphTree::Build(State& s) const {
     sources.resize(found);
     targets.resize(found);
   }
-  RETURN_IF_ERROR(s.edges.status());
+  RETURN_IF_ERROR(s.context->error());
   if (dominator) {
     for (uint32_t seed : seeds) {
       sources.push_back(node_count);
@@ -280,7 +270,8 @@ base::Status GraphTree::Build(State& s) const {
       break;
   }
 
-  s.position.assign(node_count, kNoNode);
+  s.position.clear();
+  s.position.push_back_multiple(kNoNode, node_count);
   for (uint32_t i = 0; i < s.tree.order.size(); ++i) {
     s.position[s.tree.order[i]] = i;
   }
@@ -290,8 +281,8 @@ base::Status GraphTree::Build(State& s) const {
 bool GraphTree::GetData(RowBatch& out, OperatorState& state) const {
   State& s = state.Cast<State>();
   if (!s.computed) {
-    s.status = Build(s);
-    if (!s.status.ok()) {
+    s.Fail(Build(s));
+    if (s.failed()) {
       return false;
     }
     s.computed = true;

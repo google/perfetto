@@ -32,7 +32,6 @@
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/row_cursor.h"
 #include "src/trace_processor/core/exec/row_store.h"
-#include "src/trace_processor/core/exec/run_held.h"
 #include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/exec/test_utils.h"
 #include "test/gtest_and_gmock.h"
@@ -230,11 +229,12 @@ class ContractSource final : public Source {
                  bool mark_last = false)
       : chunks_(std::move(chunks)), fail_(fail), mark_last_(mark_last) {}
   struct State : OperatorState {
+    using OperatorState::OperatorState;
     size_t next = 0;
     bool failed = false;
   };
-  std::unique_ptr<OperatorState> MakeState(Context&) const override {
-    return std::make_unique<State>();
+  OperatorState* MakeState(Context& context) const override {
+    return context.NewState<State>();
   }
   void Rewind(OperatorState& state) const override {
     state.Cast<State>().next = 0;
@@ -246,6 +246,9 @@ class ContractSource final : public Source {
     out.Reset();
     if (s.next == chunks_.size()) {
       s.failed = fail_;
+      if (fail_) {
+        s.Fail(base::ErrStatus("source failed"));
+      }
       return false;
     }
     const auto& values = chunks_[s.next++];
@@ -254,10 +257,6 @@ class ContractSource final : public Source {
     out.SetRowCount(static_cast<uint32_t>(values.size()));
     out.SetLast(mark_last_ && s.next == chunks_.size());
     return true;
-  }
-  base::Status status(const OperatorState& state) const override {
-    return state.Cast<const State>().failed ? base::ErrStatus("source failed")
-                                            : base::OkStatus();
   }
   mutable uint32_t pulls = 0;
 
@@ -274,10 +273,11 @@ class ContractFilter final : public Operator {
   void DescribeColumns(StepColumns*) const override {}
 
   struct State : OperatorState {
+    using OperatorState::OperatorState;
     std::vector<uint32_t> selected;
   };
-  std::unique_ptr<OperatorState> MakeState(Context&) const override {
-    return std::make_unique<State>();
+  OperatorState* MakeState(Context& context) const override {
+    return context.NewState<State>();
   }
   OpResult Execute(const RowBatch& in,
                    RowBatch& out,
@@ -327,14 +327,15 @@ class KeepNonNegative final : public Transform {
   explicit KeepNonNegative(bool hold) : hold_(hold) {}
 
   struct State : OperatorState {
+    using OperatorState::OperatorState;
     std::vector<uint32_t> selected;
-    std::optional<Held<std::vector<int64_t>>> seen;
+    FlexVector<int64_t>* seen = nullptr;
   };
-  std::unique_ptr<OperatorState> MakeState(Context&) const override {
-    auto state = std::make_unique<State>();
+  OperatorState* MakeState(Context& context) const override {
+    auto state = context.NewState<State>();
     if (hold_) {
-      state->seen.emplace(state.get());
-      seen = &*state->seen;
+      state->seen = &state->template NewForRun<FlexVector<int64_t>>();
+      seen = state->seen;
     }
     return state;
   }
@@ -352,7 +353,7 @@ class KeepNonNegative final : public Transform {
     batch.mutable_selection().Keep(s.selected);
     return true;
   }
-  mutable const std::vector<int64_t>* seen = nullptr;
+  mutable const FlexVector<int64_t>* seen = nullptr;
 
  private:
   bool hold_;
@@ -490,8 +491,8 @@ TEST(ExecutorContractTest, EmptiedLastBatchEndsTheRunWithoutAnotherPull) {
   }
 }
 
-// A step holding state for the run still has it ended when the rows end,
-// which takes the pull finding the end.
+// A step holding state for the run has it ended when the rows end, without
+// another pull when the last batch says it is the last.
 TEST(ExecutorContractTest, LastBatchStillEndsTheRunsOfHoldingSteps) {
   ContractSource source({{1}, {2, -1}}, false, true);
   auto keep = std::make_unique<KeepNonNegative>(true);
@@ -506,7 +507,7 @@ TEST(ExecutorContractTest, LastBatchStillEndsTheRunsOfHoldingSteps) {
   EXPECT_EQ(observed->seen->size(), 3u);
   EXPECT_FALSE(cursor.Next());
   EXPECT_TRUE(observed->seen->empty());
-  EXPECT_EQ(source.pulls, 3u);
+  EXPECT_EQ(source.pulls, 2u);
 }
 
 // Operators after the source are finished even when its last batch is marked.
@@ -535,7 +536,7 @@ TEST(ExecutorContractTest, CombineBatchesKeepsOrder) {
   ASSERT_TRUE(pipeline.GetData(out, *state));
   EXPECT_THAT(test::ReadColumn<int64_t>(out, 0), ElementsAre(1, 2, 3, 4, 5));
   EXPECT_FALSE(pipeline.GetData(out, *state));
-  EXPECT_TRUE(pipeline.status(*state).ok());
+  EXPECT_TRUE(state->context().error().ok());
 }
 
 }  // namespace

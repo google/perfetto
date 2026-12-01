@@ -48,7 +48,8 @@ namespace perfetto::trace_processor::core {
 inline constexpr uint64_t kRunKeptBytes = 64 * 1024;
 
 // Empties a container, keeping its memory only if that is at most `kept`
-// bytes. Each container type a RunArena or ScratchArena holds has one.
+// bytes. Each container type a RunArena or ScratchArena holds has one, unless
+// it empties itself with an EndRun() of its own.
 template <typename T>
 void Empty(FlexVector<T>* v, uint64_t kept) {
   if (v->capacity() * sizeof(T) > kept) {
@@ -88,6 +89,9 @@ class EmptiedArena {
     return object;
   }
 
+  // Whether nothing was made in the arena.
+  bool empty() const { return entries_.empty(); }
+
   // Empties every container, oldest first.
   void Clear() {
     for (const Entry& entry : entries_) {
@@ -103,7 +107,20 @@ class EmptiedArena {
 
   template <typename T>
   static void EmptyOne(void* object) {
-    Empty(static_cast<T*>(object), kKept);
+    if constexpr (HasEndRun<T>(0)) {
+      static_cast<T*>(object)->EndRun();
+    } else {
+      Empty(static_cast<T*>(object), kKept);
+    }
+  }
+  template <typename T>
+  static constexpr auto HasEndRun(int)
+      -> decltype(std::declval<T&>().EndRun(), bool()) {
+    return true;
+  }
+  template <typename T>
+  static constexpr bool HasEndRun(...) {
+    return false;
   }
 
   ObjectArena objects_;
@@ -141,6 +158,9 @@ class ValueArena {
     memcpy(slot.initial, &initial, sizeof(T));
     return static_cast<T*>(slot.value);
   }
+
+  // Whether no value was made in the arena.
+  bool empty() const { return chunks_.empty(); }
 
   // Puts every value back to the value it was made with.
   void Clear();
