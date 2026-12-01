@@ -25,6 +25,7 @@
 #include "perfetto/base/logging.h"
 #include "perfetto/base/time.h"
 #include "perfetto/ext/tracing/core/basic_types.h"
+#include "src/tracing/v2/producer_ring_buffer_arbiter.h"
 #include "src/tracing/v2/shared_ring_buffer.h"
 #include "src/tracing/v2/shared_ring_buffer_abi.h"
 
@@ -36,13 +37,15 @@ constexpr uint32_t kMaxFallbackSleepUs = 100000;
 
 }  // namespace
 
-SharedRingBufferWriter::SharedRingBufferWriter(SharedRingBuffer* ring,
-                                               WriterID writer_id,
-                                               BufferID target_buffer)
-    : ring_(ring),
+SharedRingBufferWriter::SharedRingBufferWriter(
+    ProducerRingBufferArbiter* ring_buffer_arbiter,
+    WriterID writer_id,
+    BufferID target_buffer)
+    : ring_buffer_arbiter_(ring_buffer_arbiter),
+      ring_(ring_buffer_arbiter_->ring_buffer()),
       writer_id_(writer_id),
       target_buffer_(target_buffer),
-      chunk_size_(ring->chunk_size()),
+      chunk_size_(ring_->chunk_size()),
       max_fragment_size_(MaxFragmentSizeForEmptyChunk(chunk_size_)) {
   // The WriterID goes into every chunk that this writer claims. The caller
   // controls its lifetime.

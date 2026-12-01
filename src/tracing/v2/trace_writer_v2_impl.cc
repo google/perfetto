@@ -79,9 +79,7 @@ TraceWriterV2Impl::TraceWriterV2Impl(
     BufferID target_buffer,
     BufferExhaustedPolicy policy)
     : ring_buffer_arbiter_(ring_buffer_arbiter),
-      ring_buffer_writer_(ring_buffer_arbiter->ring_buffer(),
-                          id,
-                          target_buffer),
+      ring_buffer_writer_(ring_buffer_arbiter, id, target_buffer),
       buffer_exhausted_policy_(policy),
       process_id_(base::GetProcessId()),
       stream_writer_(this),

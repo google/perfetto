@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "perfetto/base/time.h"
+#include "src/tracing/v2/producer_ring_buffer_arbiter.h"
 #include "src/tracing/v2/shared_ring_buffer.h"
 #include "src/tracing/v2/shared_ring_buffer_abi.h"
 #include "src/tracing/v2/shared_ring_buffer_test_utils.h"
@@ -110,9 +111,10 @@ void ReleaseChunkAtReadPos(SharedRingBuffer* ring) {
 
 // Publishes one fragment in each chunk. The ring buffer then stays full until
 // the reader releases a chunk.
-void FillRingBuffer(SharedRingBuffer* ring) {
-  SharedRingBufferWriter filler(ring, kWriterA, kBuffer);
-  for (uint32_t i = 0; i < ring->num_chunks(); ++i) {
+void FillRingBuffer(ProducerRingBufferArbiter* ring_buffer_arbiter) {
+  SharedRingBufferWriter filler(ring_buffer_arbiter, kWriterA, kBuffer);
+  for (uint32_t i = 0; i < ring_buffer_arbiter->ring_buffer()->num_chunks();
+       ++i) {
     ASSERT_TRUE(WriteFragment(&filler, "filler"));
     filler.FinishCurrentChunk();
   }
@@ -125,7 +127,7 @@ void FillRingBuffer(SharedRingBuffer* ring) {
 TEST(SharedRingBufferWriterTest, PayloadUpSizesDown) {
   // Payload grows up from the header. Sizes grow down from the end.
   test::SharedRingBufferForTesting ring(4, 256);
-  SharedRingBufferWriter writer = MakeWriter(ring.get(), kWriterA, kBuffer);
+  SharedRingBufferWriter writer = MakeWriter(ring.arbiter(), kWriterA, kBuffer);
 
   ASSERT_TRUE(WriteFragment(&writer, std::string(5, 'a')));
   ASSERT_TRUE(WriteFragment(&writer, std::string(200, 'b')));
@@ -151,7 +153,7 @@ TEST(SharedRingBufferWriterTest, PayloadUpSizesDown) {
 TEST(SharedRingBufferWriterTest, FragmentSizeBoundaries) {
   // These sizes straddle the one- and two-byte varint boundary.
   test::SharedRingBufferForTesting ring(8, 512);
-  SharedRingBufferWriter writer = MakeWriter(ring.get(), kWriterA, kBuffer);
+  SharedRingBufferWriter writer = MakeWriter(ring.arbiter(), kWriterA, kBuffer);
 
   const uint32_t kSizes[] = {0, 1, 127, 128, 255, 256};
   std::vector<std::string> expected;
@@ -179,7 +181,7 @@ TEST(SharedRingBufferWriterTest, LargestFragment) {
   // 256 - 6 header bytes - varint(248), which takes two bytes.
   constexpr uint32_t kLargest = 248;
 
-  SharedRingBufferWriter writer = MakeWriter(ring.get(), kWriterA, kBuffer);
+  SharedRingBufferWriter writer = MakeWriter(ring.arbiter(), kWriterA, kBuffer);
   const auto range = writer.BeginFragment(kLargest, false);
   ASSERT_EQ(range.result, BeginFragmentResult::kSuccess);
   EXPECT_EQ(static_cast<uint32_t>(range.end - range.begin), kLargest);
@@ -192,7 +194,7 @@ TEST(SharedRingBufferWriterTest, LargestFragment) {
 
   // One byte more than any chunk of this size could ever hold is a caller
   // bug, not backpressure, and says so.
-  SharedRingBufferWriter other = MakeWriter(ring.get(), kWriterB, kBuffer);
+  SharedRingBufferWriter other = MakeWriter(ring.arbiter(), kWriterB, kBuffer);
   EXPECT_EQ(other.BeginFragment(kLargest + 1, false).result,
             BeginFragmentResult::kTooLarge);
 }
@@ -200,7 +202,7 @@ TEST(SharedRingBufferWriterTest, LargestFragment) {
 TEST(SharedRingBufferWriterTest, MaxFragmentsPerChunk) {
   // A chunk closes at 255 fragments even with payload space left.
   test::SharedRingBufferForTesting ring(4, 32768);
-  SharedRingBufferWriter writer = MakeWriter(ring.get(), kWriterA, kBuffer);
+  SharedRingBufferWriter writer = MakeWriter(ring.arbiter(), kWriterA, kBuffer);
 
   for (uint32_t i = 0; i < kMaxFragmentsPerChunk; ++i)
     ASSERT_TRUE(WriteFragment(&writer, "")) << i;
@@ -219,7 +221,7 @@ TEST(SharedRingBufferWriterTest, LargeFragment) {
   constexpr uint32_t kBigChunk = kMaxChunkSize;
   constexpr uint32_t kLargest = kBigChunk - 9;
   test::SharedRingBufferForTesting ring(2, kBigChunk);
-  SharedRingBufferWriter writer = MakeWriter(ring.get(), kWriterA, kBuffer);
+  SharedRingBufferWriter writer = MakeWriter(ring.arbiter(), kWriterA, kBuffer);
 
   EXPECT_EQ(writer.BeginFragment(kLargest + 1, false).result,
             BeginFragmentResult::kTooLarge);
@@ -245,7 +247,8 @@ TEST(SharedRingBufferWriterTest, ResidualSpaceBoundary) {
   for (uint32_t residual : {0u, 1u, 2u}) {
     SCOPED_TRACE(residual);
     test::SharedRingBufferForTesting ring(4, 256);
-    SharedRingBufferWriter writer = MakeWriter(ring.get(), kWriterA, kBuffer);
+    SharedRingBufferWriter writer =
+        MakeWriter(ring.arbiter(), kWriterA, kBuffer);
 
     // 256 - 6 header bytes leaves 250. A fragment of 128 bytes or more takes
     // a two-byte size, so 248 - size bytes remain after it.
@@ -270,7 +273,7 @@ TEST(SharedRingBufferWriterTest, ResidualSpaceBoundary) {
 // An aligned, non-power-of-two chunk size, end to end through the writer.
 TEST(SharedRingBufferWriterTest, NonPowerOfTwoChunkSize) {
   test::SharedRingBufferForTesting ring(4, 260);
-  SharedRingBufferWriter writer = MakeWriter(ring.get(), kWriterA, kBuffer);
+  SharedRingBufferWriter writer = MakeWriter(ring.arbiter(), kWriterA, kBuffer);
 
   // 260 - 6 header bytes - the two-byte varint for 252.
   constexpr uint32_t kLargest = 252;
@@ -294,7 +297,7 @@ TEST(SharedRingBufferWriterTest, NonPowerOfTwoChunkSize) {
 TEST(SharedRingBufferWriterTest, ReusesCompleteChunk) {
   // The writer reuses its own Complete chunk while it has room.
   test::SharedRingBufferForTesting ring(4, 512);
-  SharedRingBufferWriter writer = MakeWriter(ring.get(), kWriterA, kBuffer);
+  SharedRingBufferWriter writer = MakeWriter(ring.arbiter(), kWriterA, kBuffer);
 
   ASSERT_TRUE(WriteFragment(&writer, "one"));
   ASSERT_TRUE(WriteFragment(&writer, "two"));
@@ -314,7 +317,7 @@ TEST(SharedRingBufferWriterTest, ReusesCompleteChunk) {
 TEST(SharedRingBufferWriterTest, ReuseLosesToReclaim) {
   // Reuse loses to the reader reclaiming the chunk first.
   test::SharedRingBufferForTesting ring(4, 512);
-  SharedRingBufferWriter writer = MakeWriter(ring.get(), kWriterA, kBuffer);
+  SharedRingBufferWriter writer = MakeWriter(ring.arbiter(), kWriterA, kBuffer);
 
   ASSERT_TRUE(WriteFragment(&writer, "one"));
 
@@ -340,7 +343,7 @@ TEST(SharedRingBufferWriterTest, ReuseLosesToReclaim) {
 // of a packet.
 TEST(SharedRingBufferWriterTest, ContinuesOnNextNotReused) {
   test::SharedRingBufferForTesting ring(4, 512);
-  SharedRingBufferWriter writer = MakeWriter(ring.get(), kWriterA, kBuffer);
+  SharedRingBufferWriter writer = MakeWriter(ring.arbiter(), kWriterA, kBuffer);
 
   ASSERT_TRUE(WriteFragment(&writer, "head", /*continues_from_prev=*/false,
                             /*continues_on_next=*/true));
@@ -361,7 +364,7 @@ TEST(SharedRingBufferWriterTest, ContinuesOnNextNotReused) {
 TEST(SharedRingBufferWriterTest, DataLossOnNextChunk) {
   // A loss is reported on the next chunk, and only once.
   test::SharedRingBufferForTesting ring(4, 512);
-  SharedRingBufferWriter writer = MakeWriter(ring.get(), kWriterA, kBuffer);
+  SharedRingBufferWriter writer = MakeWriter(ring.arbiter(), kWriterA, kBuffer);
 
   writer.RecordDataLoss();
   ASSERT_TRUE(WriteFragment(&writer, "after the gap"));
@@ -376,8 +379,9 @@ TEST(SharedRingBufferWriterTest, DataLossOnNextChunk) {
 // Pending loss must not force a new reservation while cached space is usable.
 TEST(SharedRingBufferWriterTest, DataLossReusesCachedChunkWhenFull) {
   test::SharedRingBufferForTesting ring(2, 512);
-  SharedRingBufferWriter writer = MakeWriter(ring.get(), kWriterA, kBuffer);
-  SharedRingBufferWriter blocker = MakeWriter(ring.get(), kWriterB, kBuffer);
+  SharedRingBufferWriter writer = MakeWriter(ring.arbiter(), kWriterA, kBuffer);
+  SharedRingBufferWriter blocker =
+      MakeWriter(ring.arbiter(), kWriterB, kBuffer);
   ASSERT_TRUE(WriteFragment(&writer, "before"));
   ASSERT_TRUE(WriteFragment(&blocker, "occupied"));
   ASSERT_EQ(ring->LoadRwPositionsRelaxed().second, 2u);
@@ -398,8 +402,9 @@ TEST(SharedRingBufferWriterTest, DataLossReusesCachedChunkWhenFull) {
 
 TEST(SharedRingBufferWriterTest, PendingLossSurvivesRepeatedFullBuffer) {
   test::SharedRingBufferForTesting ring(2, 512);
-  SharedRingBufferWriter writer = MakeWriter(ring.get(), kWriterA, kBuffer);
-  SharedRingBufferWriter blocker = MakeWriter(ring.get(), kWriterB, kBuffer);
+  SharedRingBufferWriter writer = MakeWriter(ring.arbiter(), kWriterA, kBuffer);
+  SharedRingBufferWriter blocker =
+      MakeWriter(ring.arbiter(), kWriterB, kBuffer);
   ASSERT_TRUE(WriteFragment(&writer, "before"));
   ASSERT_TRUE(WriteFragment(&blocker, "occupied"));
   ASSERT_EQ(blocker.FinishCurrentChunk(), EndFragmentResult::kSuccess);
@@ -442,14 +447,14 @@ TEST(SharedRingBufferWriterTest, PendingLossSurvivesRepeatedFullBuffer) {
 TEST(SharedRingBufferWriterTest, FullRingBufferReturnsAtOnce) {
   // A full ring buffer returns kFull without a wait or a reservation.
   test::SharedRingBufferForTesting ring(2, 256);
-  SharedRingBufferWriter a = MakeWriter(ring.get(), kWriterA, kBuffer);
-  SharedRingBufferWriter b = MakeWriter(ring.get(), kWriterB, kBuffer);
+  SharedRingBufferWriter a = MakeWriter(ring.arbiter(), kWriterA, kBuffer);
+  SharedRingBufferWriter b = MakeWriter(ring.arbiter(), kWriterB, kBuffer);
 
   // Two writers hold both chunks, so the ring buffer is structurally full.
   ASSERT_EQ(a.BeginFragment(1, false).result, BeginFragmentResult::kSuccess);
   ASSERT_EQ(b.BeginFragment(1, false).result, BeginFragmentResult::kSuccess);
 
-  SharedRingBufferWriter c = MakeWriter(ring.get(), 11, kBuffer);
+  SharedRingBufferWriter c = MakeWriter(ring.arbiter(), 11, kBuffer);
   EXPECT_EQ(c.BeginFragment(1, false).result, BeginFragmentResult::kFull);
   // Nothing was reserved, so a full ring buffer costs no position.
   EXPECT_EQ(ring->LoadRwPositionsRelaxed().second, 2u);
@@ -464,9 +469,10 @@ TEST(SharedRingBufferWriterTest, WaitReturnsAfterEarlierReaderProgress) {
   for (bool use_futex : {true, false}) {
     SCOPED_TRACE(use_futex);
     test::SharedRingBufferForTesting ring(2, 256);
-    FillRingBuffer(ring.get());
+    FillRingBuffer(ring.arbiter());
 
-    SharedRingBufferWriter writer = MakeWriter(ring.get(), kWriterB, kBuffer);
+    SharedRingBufferWriter writer =
+        MakeWriter(ring.arbiter(), kWriterB, kBuffer);
     if (!use_futex)
       Internals::DisableWriterFutex(&writer);
     ASSERT_EQ(writer.BeginFragment(1, false).result,
@@ -489,9 +495,9 @@ TEST(SharedRingBufferWriterTest, WaitReturnsAfterEarlierReaderProgress) {
 // Each sleep is also limited by the timeout, so this test stays fast.
 TEST(SharedRingBufferWriterTest, SleepFallbackBackoffIsCapped) {
   test::SharedRingBufferForTesting ring(2, 256);
-  FillRingBuffer(ring.get());
+  FillRingBuffer(ring.arbiter());
 
-  SharedRingBufferWriter writer = MakeWriter(ring.get(), kWriterB, kBuffer);
+  SharedRingBufferWriter writer = MakeWriter(ring.arbiter(), kWriterB, kBuffer);
   Internals::DisableWriterFutex(&writer);
   // Steps: 0, 8, 72, 584, 4680, 37448 us, then the 100 ms cap.
   for (int i = 0; i < 8; ++i) {
@@ -511,9 +517,9 @@ TEST(SharedRingBufferWriterTest, SleepFallbackBackoffIsCapped) {
 // fire, so it is short.
 TEST(SharedRingBufferWriterTest, WaitEndsAtTimeout) {
   test::SharedRingBufferForTesting ring(2, 256);
-  FillRingBuffer(ring.get());
+  FillRingBuffer(ring.arbiter());
 
-  SharedRingBufferWriter writer = MakeWriter(ring.get(), kWriterB, kBuffer);
+  SharedRingBufferWriter writer = MakeWriter(ring.arbiter(), kWriterB, kBuffer);
   ASSERT_EQ(writer.BeginFragment(1, false).result, BeginFragmentResult::kFull);
   writer.WaitForReadPosChange(/*timeout_ms=*/1);
   EXPECT_EQ(Internals::GetNumWritersWaiting(ring.get()), 0u);
@@ -525,9 +531,9 @@ TEST(SharedRingBufferWriterTest, WaitEndsAtTimeout) {
 // kStallThenDrop from stalling again in a drop episode.
 TEST(SharedRingBufferWriterTest, PendingDataLossUntilChunkClaimed) {
   test::SharedRingBufferForTesting ring(2, 256);
-  FillRingBuffer(ring.get());
+  FillRingBuffer(ring.arbiter());
 
-  SharedRingBufferWriter writer = MakeWriter(ring.get(), kWriterB, kBuffer);
+  SharedRingBufferWriter writer = MakeWriter(ring.arbiter(), kWriterB, kBuffer);
   EXPECT_FALSE(writer.has_pending_data_loss());
   writer.RecordDataLoss();
   EXPECT_TRUE(writer.has_pending_data_loss());
@@ -554,7 +560,7 @@ TEST(SharedRingBufferWriterTest, PinnedChunks) {
   ASSERT_TRUE(PinAllChunks(ring.get(), kWriterB));
   ASSERT_EQ(ring->LoadRwPositionsRelaxed().second, 0u);
 
-  SharedRingBufferWriter writer = MakeWriter(ring.get(), kWriterA, kBuffer);
+  SharedRingBufferWriter writer = MakeWriter(ring.arbiter(), kWriterA, kBuffer);
   EXPECT_EQ(writer.BeginFragment(1, false).result,
             BeginFragmentResult::kClaimFailed);
   EXPECT_EQ(writer.GetStats().failed_claims, ring->num_chunks());
@@ -568,7 +574,7 @@ TEST(SharedRingBufferWriterTest, EachCallGetsFullRoundOfClaims) {
   ASSERT_TRUE(PinAllChunks(ring.get(), kWriterB));
   ASSERT_EQ(ring->LoadRwPositionsRelaxed().second, 0u);
 
-  SharedRingBufferWriter writer = MakeWriter(ring.get(), kWriterA, kBuffer);
+  SharedRingBufferWriter writer = MakeWriter(ring.arbiter(), kWriterA, kBuffer);
   for (uint32_t round = 1; round <= 3; ++round) {
     SCOPED_TRACE(round);
     EXPECT_EQ(writer.BeginFragment(1, false).result,
@@ -588,7 +594,7 @@ TEST(SharedRingBufferWriterTest, RelocatesUnpublishedFragment) {
   // A scrape moves only the unpublished fragment. The first scrape also
   // allocates the relocation scratch. The second one below reuses it.
   test::SharedRingBufferForTesting ring(4, 512);
-  SharedRingBufferWriter writer = MakeWriter(ring.get(), kWriterA, kBuffer);
+  SharedRingBufferWriter writer = MakeWriter(ring.arbiter(), kWriterA, kBuffer);
 
   const std::vector<std::string> published_fragments = {
       "one", "", std::string(128, 'x'), "three", "four"};
@@ -646,7 +652,7 @@ TEST(SharedRingBufferWriterTest, RelocatesUnpublishedFragment) {
 TEST(SharedRingBufferWriterTest, RelocationKeepsFlags) {
   // A scrape with no published fragments carries the flags along.
   test::SharedRingBufferForTesting ring(4, 512);
-  SharedRingBufferWriter writer = MakeWriter(ring.get(), kWriterA, kBuffer);
+  SharedRingBufferWriter writer = MakeWriter(ring.arbiter(), kWriterA, kBuffer);
   writer.RecordDataLoss();
 
   const auto range = writer.BeginFragment(4, /*continues_from_prev=*/true);
@@ -671,7 +677,8 @@ TEST(SharedRingBufferWriterTest, RelocatesZeroLengthFragment) {
   for (bool has_published_fragment : {false, true}) {
     SCOPED_TRACE(has_published_fragment);
     test::SharedRingBufferForTesting ring(4, 512);
-    SharedRingBufferWriter writer = MakeWriter(ring.get(), kWriterA, kBuffer);
+    SharedRingBufferWriter writer =
+        MakeWriter(ring.arbiter(), kWriterA, kBuffer);
     writer.RecordDataLoss();
     if (has_published_fragment) {
       ASSERT_TRUE(WriteFragment(&writer, "prefix"));
@@ -702,13 +709,14 @@ TEST(SharedRingBufferWriterTest, RelocatesZeroLengthFragment) {
 // for a relocation that succeeds at once.
 TEST(SharedRingBufferWriterTest, RetryRelocationAfterReaderFreesChunk) {
   test::SharedRingBufferForTesting ring(2, 512);
-  SharedRingBufferWriter writer = MakeWriter(ring.get(), kWriterA, kBuffer);
+  SharedRingBufferWriter writer = MakeWriter(ring.arbiter(), kWriterA, kBuffer);
   const auto range = writer.BeginFragment(4, /*continues_from_prev=*/true);
   ASSERT_EQ(range.result, BeginFragmentResult::kSuccess);
   memcpy(range.begin, "tail", 4);
 
   // Occupy the ring buffer's only other chunk so no replacement can be had.
-  SharedRingBufferWriter blocker = MakeWriter(ring.get(), kWriterB, kBuffer);
+  SharedRingBufferWriter blocker =
+      MakeWriter(ring.arbiter(), kWriterB, kBuffer);
   ASSERT_EQ(blocker.BeginFragment(1, false).result,
             BeginFragmentResult::kSuccess);
 
@@ -737,13 +745,14 @@ TEST(SharedRingBufferWriterTest, RetryRelocationAfterReaderFreesChunk) {
 // because the claim ended one acquisition.
 TEST(SharedRingBufferWriterTest, RetryRelocationReportsClaimLostToRewrite) {
   test::SharedRingBufferForTesting ring(2, 512);
-  SharedRingBufferWriter writer = MakeWriter(ring.get(), kWriterA, kBuffer);
+  SharedRingBufferWriter writer = MakeWriter(ring.arbiter(), kWriterA, kBuffer);
   const auto range = writer.BeginFragment(4, false);
   ASSERT_EQ(range.result, BeginFragmentResult::kSuccess);
   memcpy(range.begin, "tail", 4);
 
   // Occupy the ring buffer's only other chunk so no replacement can be had.
-  SharedRingBufferWriter blocker = MakeWriter(ring.get(), kWriterB, kBuffer);
+  SharedRingBufferWriter blocker =
+      MakeWriter(ring.arbiter(), kWriterB, kBuffer);
   ASSERT_EQ(blocker.BeginFragment(1, false).result,
             BeginFragmentResult::kSuccess);
   EXPECT_EQ(MarkForRewrite(ring.get(), ChunkIndex::FromIndex(0)), 0u);
@@ -784,7 +793,7 @@ TEST(SharedRingBufferWriterTest, RetryRelocationReportsClaimLostToRewrite) {
 // does not start another stall.
 TEST(SharedRingBufferWriterTest, PendingRelocationKeepsUnreportedLoss) {
   test::SharedRingBufferForTesting ring(2, 512);
-  SharedRingBufferWriter writer = MakeWriter(ring.get(), kWriterA, kBuffer);
+  SharedRingBufferWriter writer = MakeWriter(ring.arbiter(), kWriterA, kBuffer);
 
   // The loss goes into chunk 0's flags when the writer claims it.
   writer.RecordDataLoss();
@@ -794,7 +803,8 @@ TEST(SharedRingBufferWriterTest, PendingRelocationKeepsUnreportedLoss) {
   EXPECT_FALSE(writer.has_pending_data_loss());
 
   // Occupy the ring buffer's only other chunk so no replacement can be had.
-  SharedRingBufferWriter blocker = MakeWriter(ring.get(), kWriterB, kBuffer);
+  SharedRingBufferWriter blocker =
+      MakeWriter(ring.arbiter(), kWriterB, kBuffer);
   ASSERT_EQ(blocker.BeginFragment(1, false).result,
             BeginFragmentResult::kSuccess);
 
@@ -819,7 +829,7 @@ TEST(SharedRingBufferWriterTest, PendingRelocationKeepsUnreportedLoss) {
 TEST(SharedRingBufferWriterTest, RewriteWithoutUnpublishedFragment) {
   // A scrape with nothing unpublished just acknowledges.
   test::SharedRingBufferForTesting ring(4, 512);
-  SharedRingBufferWriter writer = MakeWriter(ring.get(), kWriterA, kBuffer);
+  SharedRingBufferWriter writer = MakeWriter(ring.arbiter(), kWriterA, kBuffer);
 
   ASSERT_TRUE(WriteFragment(&writer, "only"));
   // Take the chunk back but add nothing, then let the reader scrape it.
@@ -842,7 +852,7 @@ TEST(SharedRingBufferWriterTest, NoFragmentToRelocateKeepsDataLossPending) {
   // A scrape that takes nothing, followed by nothing to relocate, leaves the
   // loss flag with the writer for its next chunk.
   test::SharedRingBufferForTesting ring(4, 512);
-  SharedRingBufferWriter writer = MakeWriter(ring.get(), kWriterA, kBuffer);
+  SharedRingBufferWriter writer = MakeWriter(ring.arbiter(), kWriterA, kBuffer);
   writer.RecordDataLoss();
 
   ASSERT_EQ(writer.BeginFragment(4, false).result,
@@ -868,12 +878,14 @@ TEST(SharedRingBufferWriterTest, RelocationDrop) {
        {std::string("lost"), std::string()}) {
     SCOPED_TRACE(unpublished_fragment);
     test::SharedRingBufferForTesting ring(2, 512);
-    SharedRingBufferWriter writer = MakeWriter(ring.get(), kWriterA, kBuffer);
+    SharedRingBufferWriter writer =
+        MakeWriter(ring.arbiter(), kWriterA, kBuffer);
 
     ASSERT_TRUE(WriteFragment(&writer, "published"));
 
     // Occupy the ring buffer's only other chunk so no replacement can be had.
-    SharedRingBufferWriter blocker = MakeWriter(ring.get(), kWriterB, kBuffer);
+    SharedRingBufferWriter blocker =
+        MakeWriter(ring.arbiter(), kWriterB, kBuffer);
     ASSERT_EQ(blocker.BeginFragment(1, false).result,
               BeginFragmentResult::kSuccess);
 
@@ -916,7 +928,8 @@ TEST(SharedRingBufferWriterTest, FinishForgetsPublishedChunk) {
   for (bool abandon_open_fragment : {false, true}) {
     SCOPED_TRACE(abandon_open_fragment);
     test::SharedRingBufferForTesting ring(4, 512);
-    SharedRingBufferWriter writer = MakeWriter(ring.get(), kWriterA, kBuffer);
+    SharedRingBufferWriter writer =
+        MakeWriter(ring.arbiter(), kWriterA, kBuffer);
     ASSERT_TRUE(WriteFragment(&writer, "before"));
     if (abandon_open_fragment) {
       ASSERT_EQ(writer.BeginFragment(1, false).result,
@@ -936,7 +949,8 @@ TEST(SharedRingBufferWriterTest, DestructorPublishes) {
   // The destructor publishes whatever is held.
   test::SharedRingBufferForTesting ring(4, 512);
   {
-    SharedRingBufferWriter writer = MakeWriter(ring.get(), kWriterA, kBuffer);
+    SharedRingBufferWriter writer =
+        MakeWriter(ring.arbiter(), kWriterA, kBuffer);
     const auto range = writer.BeginFragment(4, false);
     ASSERT_EQ(range.result, BeginFragmentResult::kSuccess);
     memcpy(range.begin, "kept", 4);

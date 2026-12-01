@@ -686,7 +686,7 @@ TEST_F(TraceWriterV2ImplTest, RelocationDeadlineRestartsAfterReplacementClaim) {
         EXPECT_TRUE(
             reader_ring_buffer_->TryRequestRewrite(replacement_idx, &observed));
         blocker = std::make_unique<SharedRingBufferWriter>(
-            reader_ring_buffer_.get(), /*writer_id=*/98, kTargetBuffer);
+            arbiter_.get(), /*writer_id=*/98, kTargetBuffer);
         EXPECT_EQ(blocker->BeginFragment(1, false).result,
                   SharedRingBufferWriter::BeginFragmentResult::kSuccess);
       });
