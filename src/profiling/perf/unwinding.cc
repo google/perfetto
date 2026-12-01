@@ -358,10 +358,8 @@ CompletedSample Unwinder::UnwindSample(const ParsedSample& sample,
   CompletedSample ret;
   ret.common = sample.common;
 
-  // Kernel callchain symbolization is shared by all modes (the kernel
-  // section has no build_id, hence the empty-string fill).
+  // Kernel callchain symbolization is shared by all modes.
   ret.frames = SymbolizeKernelCallchain(sample);
-  ret.build_ids.resize(ret.frames.size(), "");
 
   // |kKernelFramePointer|: the kernel also walked the userspace frame
   // pointer chain on our behalf, so the user IPs sit in the same callchain.
@@ -371,10 +369,7 @@ CompletedSample Unwinder::UnwindSample(const ParsedSample& sample,
     std::vector<FrameData> user_frames =
         SymbolizeKernelSuppliedUserFrames(sample, opt_user_state);
     ret.frames.reserve(ret.frames.size() + user_frames.size());
-    ret.build_ids.reserve(ret.build_ids.size() + user_frames.size());
     for (FrameData& frame : user_frames) {
-      ret.build_ids.emplace_back(
-          frame.map_info != nullptr ? frame.map_info->build_id : "");
       ret.frames.emplace_back(std::move(frame));
     }
     return ret;
@@ -454,11 +449,6 @@ CompletedSample Unwinder::UnwindSample(const ParsedSample& sample,
     unwind = attempt_unwind();
   }
 
-  ret.build_ids.reserve(ret.frames.size() + frames.size());
-  for (const FrameData& frame : frames) {
-    ret.build_ids.emplace_back(
-        frame.map_info != nullptr ? frame.map_info->build_id : "");
-  }
   // Common case (no kernel frames): avoid moving FrameData elements.
   if (ret.frames.empty()) {
     ret.frames = std::move(frames);
@@ -479,11 +469,9 @@ CompletedSample Unwinder::UnwindSample(const ParsedSample& sample,
     frame_data.function_name = std::make_shared<const std::string>(
         std::string("ERROR ") + StringifyUnwindError(unwind.error_code));
     ret.frames.emplace_back(std::move(frame_data));
-    ret.build_ids.emplace_back("");
     ret.unwind_error = unwind.error_code;
   }
 
-  PERFETTO_CHECK(ret.build_ids.size() == ret.frames.size());
   return ret;
 }
 
