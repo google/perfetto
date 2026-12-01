@@ -126,8 +126,6 @@ IntervalFillGaps::IntervalFillGaps(IntervalFillGapsSpec spec)
   }
 }
 
-IntervalFillGaps::~IntervalFillGaps() = default;
-
 OperatorState* IntervalFillGaps::MakeState(Context& context) const {
   return context.NewState<State>(spec_);
 }

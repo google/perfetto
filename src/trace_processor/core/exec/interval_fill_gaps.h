@@ -75,7 +75,7 @@ struct IntervalFillGapsSpec {
 //
 // Background rows in the same lane may not overlap. Fillers never have zero
 // duration. Output rows are in no particular order.
-class IntervalFillGaps : public Operator {
+class IntervalFillGaps final : public Operator {
  public:
   static constexpr char kType = 0;
   const void* type() const override { return &kType; }
@@ -88,7 +88,6 @@ class IntervalFillGaps : public Operator {
   }
 
   explicit IntervalFillGaps(IntervalFillGapsSpec);
-  ~IntervalFillGaps() override;
 
   OperatorState* MakeState(Context& context) const override;
   OpResult Execute(const RowBatch&, RowBatch&, OperatorState&) const override;

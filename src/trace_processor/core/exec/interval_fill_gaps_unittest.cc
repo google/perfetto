@@ -116,7 +116,7 @@ IntervalFillGapsSpec MakeSpec(uint32_t background, bool keyed) {
 class Fill {
  public:
   Fill(const Source& background, bool keyed)
-      : op_(MakeSpec(test::AddStream(pipelines_, background), keyed)) {
+      : op_(MakeSpec(test::AddStream(arena_, pipelines_, background), keyed)) {
     context_.SetPipelines(&pipelines_);
   }
 
@@ -124,6 +124,7 @@ class Fill {
   Context& context() { return context_; }
 
  private:
+  ObjectArena arena_;
   Pipelines pipelines_;
   IntervalFillGaps op_;
   Context context_;

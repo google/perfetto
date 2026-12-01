@@ -35,7 +35,6 @@ class Expand final : public Transform {
   const void* type() const override { return &kType; }
 
   explicit Expand(std::vector<uint32_t> columns);
-  ~Expand() override;
 
   void DescribeColumns(StepColumns* out) const override;
   OperatorState* MakeState(Context& context) const override;

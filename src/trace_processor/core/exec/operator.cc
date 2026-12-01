@@ -52,8 +52,9 @@ void Restart(const Source& source, OperatorState& state) {
   source.Rewind(state);
 }
 
-Operator::~Operator() = default;
-Source::~Source() = default;
-Transform::~Transform() = default;
+// Defined out of line so that Source's vtable is emitted in one object file.
+bool Source::HasInPlace() const {
+  return false;
+}
 
 }  // namespace perfetto::trace_processor::core::exec

@@ -112,7 +112,6 @@ class Compute final : public Transform {
 
   // `pool` holds the strings the programs read, and must outlive this.
   Compute(std::vector<ExprProgram> programs, const StringPool* pool);
-  ~Compute() override;
 
   OperatorState* MakeState(Context& context) const override;
   bool Process(RowBatch& batch, OperatorState& state) const override;

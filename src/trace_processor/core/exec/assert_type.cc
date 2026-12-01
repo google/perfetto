@@ -179,8 +179,6 @@ AssertType::AssertType(uint32_t column, AssertTypeTarget type, std::string name)
       type_(type.Upcast<StorageType>()),
       name_(std::move(name)) {}
 
-AssertType::~AssertType() = default;
-
 OperatorState* AssertType::MakeState(Context& context) const {
   return context.NewState<State>();
 }
@@ -313,8 +311,6 @@ bool AssertType::Process(RowBatch& batch, OperatorState& state) const {
 
 NullColumn::NullColumn(uint32_t column, StorageType type)
     : column_(column), type_(type) {}
-
-NullColumn::~NullColumn() = default;
 
 OperatorState* NullColumn::MakeState(Context& context) const {
   return context.NewState<State>();

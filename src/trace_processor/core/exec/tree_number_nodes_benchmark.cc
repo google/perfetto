@@ -70,7 +70,7 @@ void RunTreeNumberNodes(benchmark::State& state,
                         const dataframe::Dataframe& df) {
   // Before every batch and state, which hold its buffers.
   Context context;
-  DataframeScan scan({df.shared_column(0), df.shared_column(1)}, df.row_count(),
+  DataframeScan scan({&df.column(0), &df.column(1)}, df.row_count(),
                      ReadDirection::kForwards);
   OperatorState* scan_state = scan.MakeState(context);
   TreeNumberNodes op(0, 1);
@@ -111,7 +111,7 @@ void BM_TreeNumberNodesScanOnly(benchmark::State& state) {
   StringPool pool;
   dataframe::Dataframe df =
       BuildIdColumn(static_cast<uint32_t>(state.range(0)), &pool);
-  DataframeScan scan({df.shared_column(0), df.shared_column(1)}, df.row_count(),
+  DataframeScan scan({&df.column(0), &df.column(1)}, df.row_count(),
                      ReadDirection::kForwards);
   OperatorState* scan_state = scan.MakeState(context);
   RowBatch in;

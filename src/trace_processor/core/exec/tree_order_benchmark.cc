@@ -108,51 +108,53 @@ void Run(benchmark::State& state,
 
 // Numbering alone, to compare the ordering against.
 void BM_TreeOrderNumberOnly(benchmark::State& state) {
+  ObjectArena arena;
   StringPool pool;
   auto rows = static_cast<uint32_t>(state.range(0));
   dataframe::Dataframe df =
       BuildTree(rows, static_cast<Arrival>(state.range(1)), &pool);
-  DataframeScan scan({df.shared_column(0), df.shared_column(1)}, df.row_count(),
+  DataframeScan scan({&df.column(0), &df.column(1)}, df.row_count(),
                      ReadDirection::kForwards);
   std::vector<Pipeline::Step> ops;
-  ops.push_back(std::make_unique<Expand>(std::vector<uint32_t>{1}));
-  ops.push_back(std::make_unique<TreeNumberNodes>(0, 1));
+  ops.push_back(arena.New<Expand>(std::vector<uint32_t>{1}));
+  ops.push_back(arena.New<TreeNumberNodes>(0u, 1u));
   Pipeline pipeline(scan, std::move(ops));
   Run(state, pipeline, rows, nullptr);
 }
 
 void BM_TreeParentFirst(benchmark::State& state) {
+  ObjectArena arena;
   StringPool pool;
   auto rows = static_cast<uint32_t>(state.range(0));
   dataframe::Dataframe df =
       BuildTree(rows, static_cast<Arrival>(state.range(1)), &pool);
-  DataframeScan scan({df.shared_column(0), df.shared_column(1)}, df.row_count(),
+  DataframeScan scan({&df.column(0), &df.column(1)}, df.row_count(),
                      ReadDirection::kForwards);
   std::vector<Pipeline::Step> ops;
-  ops.push_back(std::make_unique<Expand>(std::vector<uint32_t>{1}));
-  ops.push_back(std::make_unique<TreeNumberNodes>(0, 1));
-  ops.push_back(std::make_unique<TreeParentFirst>(2, 3));
+  ops.push_back(arena.New<Expand>(std::vector<uint32_t>{1}));
+  ops.push_back(arena.New<TreeNumberNodes>(0u, 1u));
+  ops.push_back(arena.New<TreeParentFirst>(2u, 3u));
   Pipeline pipeline(scan, std::move(ops));
   Run(state, pipeline, rows, nullptr);
 }
 
 void BM_TreeChildFirst(benchmark::State& state) {
+  ObjectArena arena;
   StringPool pool;
   auto rows = static_cast<uint32_t>(state.range(0));
   dataframe::Dataframe df =
       BuildTree(rows, static_cast<Arrival>(state.range(1)), &pool);
-  DataframeScan scan({df.shared_column(0), df.shared_column(1)}, df.row_count(),
+  DataframeScan scan({&df.column(0), &df.column(1)}, df.row_count(),
                      ReadDirection::kForwards);
   std::vector<Pipeline::Step> ops;
-  ops.push_back(std::make_unique<Expand>(std::vector<uint32_t>{1}));
-  ops.push_back(std::make_unique<TreeNumberNodes>(0, 1));
+  ops.push_back(arena.New<Expand>(std::vector<uint32_t>{1}));
+  ops.push_back(arena.New<TreeNumberNodes>(0u, 1u));
   // A plan ends the pipeline in the breaker, and serves it to the next.
   Pipelines pipelines;
-  auto child_first = std::make_unique<TreeChildFirst>(2, 3);
+  auto child_first = arena.New<TreeChildFirst>(2u, 3u);
   const TreeChildFirst& breaker = *child_first;
-  uint32_t id =
-      pipelines.Add(nullptr, std::make_unique<Pipeline>(scan, std::move(ops)),
-                    std::move(child_first));
+  uint32_t id = pipelines.Add(arena.New<Pipeline>(scan, std::move(ops)),
+                              std::move(child_first));
   Served order(id, breaker);
   Run(state, order, rows, &pipelines);
 }
