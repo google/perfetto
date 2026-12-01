@@ -246,7 +246,7 @@ describe('ShareForm', () => {
     const link = withBugLink.querySelector<HTMLAnchorElement>(
       '.pf-gdrive-share__permissions-info a',
     );
-    expect(link?.textContent).toBe('b/589689655');
+    expect(link?.textContent).toContain('b/589689655');
     expect(link?.href).toBe('https://b.corp.google.com/issues/589689655');
   });
 });

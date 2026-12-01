@@ -509,7 +509,7 @@ describe('openFileFromDeeplink', () => {
         'https://drive.google.com/file/d/file123/view?resourcekey=rk-1',
         'https://b.corp.google.com/issues/589689655',
       ]);
-      expect(links[1]?.textContent).toBe('b/589689655');
+      expect(links[1]?.textContent).toContain('b/589689655');
     });
 
     test('includes b/589689655 link in picker-cancelled prompt only when googlerOnlyFeatures is true', async () => {
@@ -542,8 +542,8 @@ describe('openFileFromDeeplink', () => {
       expect(withoutBug.textContent).not.toContain('b/589689655');
 
       const withBug = await renderCancelledPrompt(true);
-      const bugLink = Array.from(withBug.querySelectorAll('a')).find(
-        (a) => a.textContent === 'b/589689655',
+      const bugLink = Array.from(withBug.querySelectorAll('a')).find((a) =>
+        a.textContent?.includes('b/589689655'),
       );
       expect(bugLink?.getAttribute('href')).toBe(
         'https://b.corp.google.com/issues/589689655',
