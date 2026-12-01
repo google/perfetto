@@ -400,6 +400,7 @@ TracingServiceImpl::TracingServiceImpl(
       shm_factory_(std::move(shm_factory)),
       uid_(base::GetCurrentUserId()),
       buffer_ids_(kMaxTraceBufferID),
+      trace_buffer_factory_(clock_.get()),
       weak_runner_(task_runner) {
   PERFETTO_DCHECK(task_runner);
 }
@@ -3294,8 +3295,9 @@ void TracingServiceImpl::MaybeSetUpProtoVm(
   TraceBufferProtoVms* protovms = it->second->protovms();
   if (!protovms) {
     PERFETTO_ELOG(
-        "Data source %s is configured to run a ProtoVM, but the corresponding "
-        "buffer is of type V1, which cannot run one.",
+        "Data source %s is configured to run a ProtoVM, but its buffer cannot "
+        "run one. TraceBufferV1 and a TraceBufferV3 with "
+        "experimental_max_retention_ms don't support ProtoVMs.",
         ds_config.name().c_str());
     return;
   }

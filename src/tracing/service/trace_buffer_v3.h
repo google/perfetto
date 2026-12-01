@@ -25,9 +25,11 @@
 #include <stdint.h>
 
 #include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
+#include "perfetto/base/time.h"
 #include "perfetto/ext/base/flat_hash_map.h"
 #include "perfetto/ext/base/paged_memory.h"
 #include "perfetto/ext/tracing/core/basic_types.h"
@@ -46,6 +48,10 @@ namespace perfetto {
 
 class ZstdFrameCodec;
 
+namespace tracing_service {
+class Clock;
+}  // namespace tracing_service
+
 namespace internal {
 
 // +---------------------------------------------------------------------------+
@@ -63,13 +69,15 @@ namespace internal {
 //   +---------------+------------------------+
 //   |<-------------- bundle_size ----------->|
 //
-// - |bundle_header| has four uint32_t fields.
+// - |bundle_header| has five uint32_t fields.
 //   - |bundle_size| is the size of the whole bundle, including this header.
 //   - |bundle_id| uniquely identifies the bundle among stored bundles.
 //   - |num_sequences| counts the sequences with packets in the bundle.
 //     The sequences live in the SequenceStateMap. This is the upper bound for
 //     looking them up, so an overwrite doesn't have to decompress the bundle.
 //   - |uncompressed_packets_size| is the size of |packet_data| below.
+//   - |write_time_ms| is when staging last got a copy before this bundle was
+//     built, in ms since the buffer was created. 0 without a retention cap.
 // - |compressed_packet_data| is one zstd frame.
 //   It decompresses to |packet_data|, a sequence of packets with their headers.
 //
@@ -89,6 +97,7 @@ struct BundleHeader {
   uint32_t bundle_id = 0;
   uint32_t num_sequences = 0;
   uint32_t uncompressed_packets_size = 0;
+  uint32_t write_time_ms = 0;
 };
 
 class BundleBuffer {
@@ -108,7 +117,8 @@ class BundleBuffer {
   // The bundle must fit in free_size().
   void PushBack(uint32_t num_sequences,
                 uint32_t uncompressed_packets_size,
-                protozero::ConstBytes compressed_packet_data);
+                protozero::ConstBytes compressed_packet_data,
+                uint32_t write_time_ms = 0);
 
   BundleHeader PeekFrontHeader() const;
 
@@ -205,12 +215,17 @@ class BundleBuffer {
 // Once no decoded or stored bundle is left, ReadNextTracePacket() returns
 // packets straight from staging, with slices into its chunks.
 //
-// We bundle packets out of staging with BundleStaging() in two places.
+// We bundle packets out of staging with BundleStaging() in three places.
 // - Checkpoint pass: OnWriteCheckpoint(), at a write cycle's end, once at least
 //   |target_packet_data_size_| bytes have been written to staging since it was
 //   last drained.
 // - Space pass: MaybeFreeStagingSpace(), before a copy that might wrap or
 //   overwrite staging. We bundle all readable packets to make space.
+// - Age pass: MaybeBundleAgedStaging(), before a copy, once staging has waited
+//   a fraction of the retention cap.
+//
+// The optional retention cap drops bundles older than |max_retention_ns_|,
+// using only their headers.
 //
 // See RFC 0050 at https://github.com/google/perfetto/discussions/7838.
 class TraceBufferV3 : public TraceBuffer {
@@ -222,11 +237,15 @@ class TraceBufferV3 : public TraceBuffer {
 
   // Reserves |size_in_bytes| each for |bundle_buf_| and the staging
   // TraceBufferV2, and compresses bundles with |codec|.
+  // A nonzero |max_retention| turns on the retention cap. It needs kOverwrite
+  // and a |clock| that outlives the buffer.
   // Returns nullptr if memory allocation fails.
   static std::unique_ptr<TraceBufferV3> Create(
       size_t size_in_bytes,
       OverwritePolicy,
-      std::shared_ptr<ZstdFrameCodec> codec);
+      std::shared_ptr<ZstdFrameCodec> codec,
+      base::TimeMillis max_retention = base::TimeMillis(0),
+      tracing_service::Clock* clock = nullptr);
 
   ~TraceBufferV3() override;
 
@@ -270,6 +289,7 @@ class TraceBufferV3 : public TraceBuffer {
   void OnWriteCheckpoint() override;
 
   // Invalidates earlier slices but keeps the unread part of the decoded bundle.
+  // With the retention cap, a live buffer also drops expired bundles.
   void BeginRead() override;
 
   // Returns the next packet from these sources, in order.
@@ -277,6 +297,7 @@ class TraceBufferV3 : public TraceBuffer {
   // 2. Bundles in |bundle_buf_|, oldest first.
   // 3. Remaining packets in |staging_buf_|, read directly.
   // Returns false if no packet is readable.
+  // With the retention cap, skips staging once its newest copy has expired.
   // Returned slices are valid until the next write, BeginRead() or
   // MaybeCompact().
   bool ReadNextTracePacket(
@@ -294,12 +315,16 @@ class TraceBufferV3 : public TraceBuffer {
   //   kept after a burst, if they hold no entries.
   void MaybeCompact() override;
 
+  // With the retention cap, the clone drops expired bundles and freezes its
+  // cutoff.
   std::unique_ptr<TraceBuffer> CloneReadOnly() const override;
 
+  // Returns nullptr with the retention cap, which doesn't support ProtoVMs.
   TraceBufferProtoVms* protovms() override;
 
   // Later writes, patches and loss reports fail a CHECK, but reads can still
   // return the packets left in staging.
+  // With the retention cap, drops expired bundles and freezes the cutoff.
   void set_read_only() override;
 
   const TraceStats::BufferStats& stats() const override;
@@ -327,10 +352,14 @@ class TraceBufferV3 : public TraceBuffer {
       size_t size_in_bytes,
       OverwritePolicy,
       size_t target_packet_data_size,
-      std::shared_ptr<ZstdFrameCodec> codec);
+      std::shared_ptr<ZstdFrameCodec> codec,
+      base::TimeMillis max_retention = base::TimeMillis(0),
+      tracing_service::Clock* clock = nullptr);
 
   TraceBufferV3(size_t target_packet_data_size,
-                std::shared_ptr<ZstdFrameCodec> codec);
+                std::shared_ptr<ZstdFrameCodec> codec,
+                int64_t max_retention_ns,
+                tracing_service::Clock* clock);
   TraceBufferV3(const TraceBufferV3&) = delete;
   TraceBufferV3& operator=(const TraceBufferV3&) = delete;
 
@@ -340,8 +369,22 @@ class TraceBufferV3 : public TraceBuffer {
   // packets first to free their space.
   void MaybeFreeStagingSpace(size_t max_payload_size);
 
+  // With the retention cap, bundles staging if it has waited too long, so a
+  // trickle of writes can't keep old packets alive. Then records this copy's
+  // time. Runs after MaybeFreeStagingSpace(), which would reset the wait.
+  void MaybeBundleAgedStaging();
+
+  // Returns now minus the cap, or nullopt if the cap is off.
+  std::optional<int64_t> ComputeCutoffNs() const;
+
+  // Pops bundles older than |cutoff_ns_| from the front of |bundle_buf_|.
+  void MaybeDropExpiredBundles();
+
   // True once kDiscard has stopped accepting writes.
   bool discard_writes() const { return staging_buf_->discard_writes_; }
+
+  // True for a clone and after set_read_only().
+  bool read_only() const { return staging_buf_->read_only_; }
 
   // Under kDiscard, stops new writes and bundling from write calls.
   // Existing chunks in |staging_buf_| can still be patched and read.
@@ -399,11 +442,18 @@ class TraceBufferV3 : public TraceBuffer {
   // A dropped bundle's loss goes on the next packet from |staging_buf_|.
   void FinalizeNextBundle();
 
+  // Why PopFrontBundle() removes a bundle. This picks the stats and the loss
+  // its sequences report.
+  enum class PopReason {
+    kOverwrite,  // A new bundle needs the space. Reports DATA_LOSS_OVERWRITE.
+    kExpired,    // The retention cap expired it. Reports DATA_LOSS_PRESENT.
+  };
+
   // Passes the front bundle to |protovms_|, then removes it from |bundle_buf_|.
   // Decodes it only if a producer in the bundle has a ProtoVM.
-  // Its sequences report DATA_LOSS_OVERWRITE and the bundle's recorded loss
+  // Its sequences report the loss for |reason| and the bundle's recorded loss
   // on their next packet after this bundle.
-  void PopFrontBundle();
+  void PopFrontBundle(PopReason reason);
 
   // Decompresses the front bundle's packet data into |dst|.
   void DecompressFrontBundle(uint8_t* dst, size_t dst_size);
@@ -502,6 +552,30 @@ class TraceBufferV3 : public TraceBuffer {
     size_t read_offset = 0;
   };
   DecodedBundle decoded_bundle_;
+
+  // The retention cap. 0 turns it off, and then we never read the clock.
+  const int64_t max_retention_ns_;
+
+  // Not owned. Non-null if the cap is on. The times below are CLOCK_BOOTTIME
+  // from it.
+  tracing_service::Clock* const clock_;
+
+  // When the buffer was created, or 0 without the cap. Bundle headers store
+  // their time in ms since then, so it fits in 32 bits.
+  int64_t epoch_ns_ = 0;
+
+  // Packets copied before this have expired. Empty without the cap.
+  // A live buffer moves it on each read and bundling pass. A read-only buffer
+  // keeps it fixed.
+  std::optional<int64_t> cutoff_ns_;
+
+  // Time of the first copy into staging since it was last drained. The staging
+  // wait is measured from here.
+  std::optional<int64_t> staging_oldest_write_ns_;
+
+  // Time of the last copy into staging. Every staged packet was copied at or
+  // before it, so new bundles take this time.
+  int64_t staging_newest_write_ns_ = 0;
 
   // Bundle counters and maximum bundling time.
   TraceStats::BufferStats::ExperimentalV3Stats v3_stats_;

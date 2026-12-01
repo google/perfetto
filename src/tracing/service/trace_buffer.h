@@ -187,9 +187,9 @@ class TraceBuffer {
   // new buffer will be reset, as if no Read() had been called.
   virtual std::unique_ptr<TraceBuffer> CloneReadOnly() const = 0;
 
-  // Returns the ProtoVM state owned by this buffer, or nullptr if the
-  // implementation cannot run a ProtoVM. The pointer remains valid until the
-  // buffer is destroyed.
+  // Returns the ProtoVM state owned by this buffer, or nullptr if this buffer
+  // cannot run a ProtoVM. The pointer remains valid until the buffer is
+  // destroyed.
   // The service uses it to set up VMs and emit their state. The buffer feeds
   // packets to the VMs before overwriting them.
   virtual TraceBufferProtoVms* protovms() = 0;

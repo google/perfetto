@@ -40,6 +40,7 @@
 #include "perfetto/protozero/proto_utils.h"
 #include "perfetto/protozero/scattered_heap_buffer.h"
 #include "src/protovm/vm.h"
+#include "src/tracing/service/clock.h"
 #include "src/tracing/service/sequence_state_map.h"
 #include "src/tracing/service/trace_buffer_v2.h"
 #include "src/tracing/service/tracing_service_impl.h"
@@ -198,6 +199,21 @@ protos::gen::TestEvent::ProtoVmIncrementalState ProtoVmState(TraceBuffer* buf) {
   return proto.for_testing().protovm_incremental_state();
 }
 
+// A clock that moves only when a test advances it, and counts boot time reads.
+class FakeClock : public tracing_service::Clock {
+ public:
+  base::TimeNanos GetBootTimeNs() override {
+    boot_time_reads++;
+    return now;
+  }
+  base::TimeNanos GetWallTimeNs() override { return now; }
+
+  void AdvanceSeconds(int64_t seconds) { now += base::TimeSeconds(seconds); }
+
+  base::TimeNanos now = base::TimeSeconds(1000);
+  uint32_t boot_time_reads = 0;
+};
+
 // Returns the size of a bundle holding |compressed_packet_data|.
 size_t StoredBundleSize(protozero::ConstBytes compressed_packet_data) {
   BundleBuffer buf;
@@ -225,6 +241,16 @@ class TraceBufferV3Test : public testing::Test {
       TraceBuffer::OverwritePolicy policy = TraceBuffer::kOverwrite) {
     trace_buffer_ = TraceBufferV3::CreateInternal(
         size, policy, target_packet_data_size, CreateCodec());
+    ASSERT_TRUE(trace_buffer_);
+  }
+
+  // Like ResetBuffer(), with a retention cap that reads |clock_|.
+  void ResetBufferWithRetention(size_t size,
+                                size_t target_packet_data_size,
+                                base::TimeMillis max_retention) {
+    trace_buffer_ = TraceBufferV3::CreateInternal(
+        size, TraceBuffer::kOverwrite, target_packet_data_size, CreateCodec(),
+        max_retention, &clock_);
     ASSERT_TRUE(trace_buffer_);
   }
 
@@ -386,6 +412,8 @@ class TraceBufferV3Test : public testing::Test {
   }
 
  protected:
+  // Declared before |trace_buffer_|, which reads it.
+  FakeClock clock_;
   std::unique_ptr<TraceBufferV3> trace_buffer_;
   ChunkID next_chunk_id_ = 0;
 };
@@ -2107,6 +2135,178 @@ TEST_F(TraceBufferV3Test, SetReadOnly) {
   EXPECT_GT(staging()->used_size(), 0u);
   trace_buffer_->MaybeCompact();
   EXPECT_THAT(ReadAll(), IsEmpty());
+}
+
+// ---------------------------------------------------------------------------
+// Retention cap
+// ---------------------------------------------------------------------------
+
+// A bundling pass drops expired bundles without decoding them. The sequence's
+// next packet reports the loss.
+TEST_F(TraceBufferV3Test, RetentionDropsExpiredBundlesWithoutDecoding) {
+  ResetBufferWithRetention(4096, kOneBundlePerPacket, base::TimeMillis(30000));
+  WriteBatch(Packet("old"));
+  clock_.AdvanceSeconds(20);
+  WriteBatch(Packet("new"));
+  ASSERT_EQ(v3_stats().bundles_written(), 2u);
+
+  // "old" is now 40 s old and "new" 20 s, so this pass drops only "old".
+  clock_.AdvanceSeconds(20);
+  WriteBatch(Packet("newest"));
+  EXPECT_EQ(v3_stats().bundles_expired(), 1u);
+  EXPECT_EQ(v3_stats().uncompressed_bytes_expired(),
+            EncodeBundlePacket(0, Packet("old")).size());
+  EXPECT_EQ(v3_stats().bundles_overwritten(), 0u);
+  EXPECT_EQ(decode_memory_bytes(), 0u);
+
+  const std::vector<TestPacket> packets = ReadAll();
+  ASSERT_THAT(Strs(packets), ElementsAre("new", "newest"));
+  EXPECT_EQ(packets[0].loss, kLossPresent);
+  EXPECT_EQ(packets[1].loss, 0u);
+}
+
+// Bundles take the time of the last copy, so a trickle of writes could keep old
+// staged packets alive. A write bundles staging once it has waited too long.
+TEST_F(TraceBufferV3Test, RetentionBundlesAgedStaging) {
+  ResetBufferWithRetention(4096, kBundleOnlyOnRead, base::TimeMillis(30000));
+  WriteBatch(Packet("a"));
+  clock_.AdvanceSeconds(1);
+  WriteBatch(Packet("b"));
+  ASSERT_EQ(v3_stats().bundles_written(), 0u);
+
+  // "a" has waited too long, so this write bundles "a" and "b" with the time of
+  // "b", 1 s after the buffer was created.
+  clock_.AdvanceSeconds(9);
+  WriteBatch(Packet("c"));
+  ASSERT_EQ(v3_stats().bundles_written(), 1u);
+  EXPECT_EQ(FrontBundleHeader().write_time_ms, 1000u);
+
+  // The cutoff is now exactly at "c", which stays. Only older packets expire.
+  clock_.AdvanceSeconds(30);
+  const std::vector<TestPacket> packets = ReadAll();
+  ASSERT_THAT(Strs(packets), ElementsAre("c"));
+  EXPECT_EQ(packets[0].loss, kLossPresent);
+  EXPECT_EQ(v3_stats().bundles_expired(), 1u);
+}
+
+// Committing a chunk that a scrape already copied rewrites it in place. The new
+// packets must still get the commit's time, or they expire early.
+TEST_F(TraceBufferV3Test, RetentionTimesInPlaceRecommit) {
+  ResetBufferWithRetention(4096, kBundleOnlyOnRead, base::TimeMillis(30000));
+  CreateChunk(1, 1, 0)
+      .AddFragment(Packet("first"))
+      .AddFragment(Packet("unfinished"))
+      .PadTo(256)
+      .CopyIntoTraceBuffer(/*chunk_complete=*/false);
+
+  // The producer commits the chunk with "second", before staging waits too
+  // long.
+  clock_.AdvanceSeconds(1);
+  CreateChunk(1, 1, 0)
+      .AddFragment(Packet("first"))
+      .AddFragment(Packet("second"))
+      .CopyIntoTraceBuffer();
+  ASSERT_EQ(stats().chunks_rewritten(), 1u);
+
+  // The cutoff is now exactly at the commit, so staging stays.
+  clock_.AdvanceSeconds(30);
+  std::unique_ptr<TraceBuffer> clone = trace_buffer_->CloneReadOnly();
+  ASSERT_TRUE(clone);
+  EXPECT_THAT(Strs(perfetto::ReadAll(clone.get())),
+              ElementsAre("first", "second"));
+}
+
+// With no write to bundle them, for example across a suspend, staged packets
+// can outlive the cap. A clone skips them. The next write bundles them and the
+// next read drops them.
+TEST_F(TraceBufferV3Test, RetentionExpiresStagingAfterSuspend) {
+  ResetBufferWithRetention(4096, kBundleOnlyOnRead, base::TimeMillis(30000));
+  WriteBatch(Packet("before-suspend"));
+  clock_.AdvanceSeconds(60);
+
+  std::unique_ptr<TraceBuffer> clone = trace_buffer_->CloneReadOnly();
+  ASSERT_TRUE(clone);
+  EXPECT_THAT(perfetto::ReadAll(clone.get()), IsEmpty());
+
+  WriteBatch(Packet("after-suspend"));
+  EXPECT_EQ(v3_stats().bundles_written(), 1u);
+  EXPECT_EQ(v3_stats().bundles_expired(), 0u);
+  const std::vector<TestPacket> packets = ReadAll();
+  ASSERT_THAT(Strs(packets), ElementsAre("after-suspend"));
+  EXPECT_EQ(packets[0].loss, kLossPresent);
+  EXPECT_EQ(v3_stats().bundles_expired(), 1u);
+}
+
+// A clone and a read-only buffer freeze their cutoff. They don't expire more as
+// time passes, and don't read the clock again.
+TEST_F(TraceBufferV3Test, RetentionCutoffIsAnchoredWhenReadOnly) {
+  ResetBufferWithRetention(4096, kOneBundlePerPacket, base::TimeMillis(30000));
+  WriteBatch(Packet("a"));
+  clock_.AdvanceSeconds(20);
+  WriteBatch(Packet("b"));
+  clock_.AdvanceSeconds(15);
+
+  // "a" is 35 s old and "b" 15 s, so both drop only "a".
+  std::unique_ptr<TraceBuffer> clone = trace_buffer_->CloneReadOnly();
+  ASSERT_TRUE(clone);
+  trace_buffer_->set_read_only();
+  const uint32_t boot_time_reads = clock_.boot_time_reads;
+
+  // A live buffer would drop "b" now.
+  clock_.AdvanceSeconds(60);
+  std::unique_ptr<TraceBuffer> clone_of_read_only =
+      trace_buffer_->CloneReadOnly();
+  ASSERT_TRUE(clone_of_read_only);
+  for (TraceBuffer* buffer : {clone.get(), clone_of_read_only.get(),
+                              static_cast<TraceBuffer*>(trace_buffer_.get())}) {
+    const std::vector<TestPacket> packets = perfetto::ReadAll(buffer);
+    ASSERT_THAT(Strs(packets), ElementsAre("b"));
+    EXPECT_EQ(packets[0].loss, kLossPresent);
+  }
+  EXPECT_EQ(clock_.boot_time_reads, boot_time_reads);
+}
+
+// SMB v2 writes expire like SMB v1 ones.
+TEST_F(TraceBufferV3Test, RetentionAgesSmbV2Writes) {
+  ResetBufferWithRetention(4096, kBundleOnlyOnRead, base::TimeMillis(30000));
+  clock_.AdvanceSeconds(1);
+  ASSERT_TRUE(CopyChunkV2(1, 1, {PacketV2("old")}));
+
+  // "old" has waited too long, so this write bundles it with its own time, 1 s
+  // after the buffer was created.
+  clock_.AdvanceSeconds(20);
+  ASSERT_TRUE(CopyChunkV2(1, 1, {PacketV2("new")}));
+  ASSERT_EQ(v3_stats().bundles_written(), 1u);
+  EXPECT_EQ(FrontBundleHeader().write_time_ms, 1000u);
+
+  // "old" is now 40 s old and "new" 20 s, so the read drops only "old".
+  clock_.AdvanceSeconds(20);
+  const std::vector<TestPacket> packets = ReadAll();
+  ASSERT_THAT(Strs(packets), ElementsAre("new"));
+  EXPECT_EQ(packets[0].loss, kLossPresent);
+  EXPECT_EQ(v3_stats().bundles_expired(), 1u);
+}
+
+// Expiry can't keep ProtoVM state complete, so a buffer with the cap runs none.
+TEST_F(TraceBufferV3Test, RetentionDisablesProtoVms) {
+  ResetBuffer(4096, kOneBundlePerPacket);
+  EXPECT_NE(trace_buffer_->protovms(), nullptr);
+  ResetBufferWithRetention(4096, kOneBundlePerPacket, base::TimeMillis(30000));
+  EXPECT_EQ(trace_buffer_->protovms(), nullptr);
+}
+
+// Without a cap, writes, bundling, reads and clones never read the clock.
+TEST_F(TraceBufferV3Test, NoClockReadsWithoutRetention) {
+  ResetBufferWithRetention(4096, kOneBundlePerPacket, base::TimeMillis(0));
+  WriteBatch(Packet("bundled"));
+  CopyChunkV2(1, 2, {PacketV2("staged")});
+  std::unique_ptr<TraceBuffer> clone = trace_buffer_->CloneReadOnly();
+  ASSERT_TRUE(clone);
+  EXPECT_THAT(Strs(perfetto::ReadAll(clone.get())),
+              ElementsAre("bundled", "staged"));
+  EXPECT_THAT(Strs(ReadAll()), ElementsAre("bundled", "staged"));
+  trace_buffer_->set_read_only();
+  EXPECT_EQ(clock_.boot_time_reads, 0u);
 }
 
 // ---------------------------------------------------------------------------

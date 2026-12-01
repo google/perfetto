@@ -24,6 +24,7 @@
 
 #include "perfetto/base/build_config.h"
 #include "perfetto/base/status.h"
+#include "perfetto/base/time.h"
 #include "perfetto/tracing/core/trace_config.h"
 #include "src/tracing/service/trace_buffer_v1.h"
 #include "src/tracing/service/trace_buffer_v2.h"
@@ -35,7 +36,8 @@
 
 namespace perfetto {
 
-TraceBufferFactory::TraceBufferFactory() = default;
+TraceBufferFactory::TraceBufferFactory(tracing_service::Clock* clock)
+    : clock_(clock) {}
 TraceBufferFactory::~TraceBufferFactory() = default;
 
 base::StatusOr<std::unique_ptr<TraceBuffer>> TraceBufferFactory::Create(
@@ -56,6 +58,14 @@ base::StatusOr<std::unique_ptr<TraceBuffer>> TraceBufferFactory::Create(
       config.fill_policy() == TraceConfig::BufferConfig::DISCARD
           ? TraceBuffer::kDiscard
           : TraceBuffer::kOverwrite;
+
+  // Expiry drops the oldest bundles like a ring buffer overwrite, which a
+  // DISCARD buffer never does.
+  if (config.buffer_type().v3().experimental_max_retention_ms() > 0 &&
+      policy == TraceBuffer::kDiscard) {
+    return base::ErrStatus(
+        "experimental_max_retention_ms requires fill_policy RING_BUFFER");
+  }
 
   std::unique_ptr<TraceBuffer> buffer;
   const auto mode = config.experimental_mode();
@@ -107,7 +117,9 @@ std::unique_ptr<TraceBuffer> TraceBufferFactory::CreateLatestSupportedVersion(
       codec.reset(new ZstdFrameCodec(TraceBufferV3::kMaxBundleTargetSize));
       v3_codec_ = codec;
     }
-    return TraceBufferV3::Create(size_in_bytes, policy, std::move(codec));
+    return TraceBufferV3::Create(
+        size_in_bytes, policy, std::move(codec),
+        base::TimeMillis(types.v3().experimental_max_retention_ms()), clock_);
   }
 #endif
   if (types.has_v2())

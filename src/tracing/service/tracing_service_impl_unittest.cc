@@ -6613,6 +6613,61 @@ TEST_F(TracingServiceImplTest, TraceBufferV3CloneSession) {
   producer->WaitForDataSourceStop("ds_2");
   consumer->WaitForTracingDisabled();
 }
+
+// A CLONE_SNAPSHOT session with a retention cap. The buffer uses the service's
+// clock, so once that moves past the cap, the clone drops "old".
+TEST_F(TracingServiceImplTest, TraceBufferV3MaxRetentionOnCloneSnapshot) {
+  std::unique_ptr<MockConsumer> consumer = CreateMockConsumer();
+  consumer->Connect(svc.get());
+  std::unique_ptr<MockProducer> producer = CreateMockProducer();
+  producer->Connect(svc.get(), "mock_producer");
+  producer->RegisterDataSource("data_source");
+
+  TraceConfig trace_config;
+  auto* buffer = trace_config.add_buffers();
+  buffer->set_size_kb(256);
+  buffer->mutable_buffer_type()
+      ->mutable_v3()
+      ->set_experimental_max_retention_ms(10 * 60 * 1000);
+  trace_config.add_data_sources()->mutable_config()->set_name("data_source");
+  auto* trigger_config = trace_config.mutable_trigger_config();
+  trigger_config->set_trigger_mode(TraceConfig::TriggerConfig::CLONE_SNAPSHOT);
+  trigger_config->set_trigger_timeout_ms(86400000);
+  consumer->EnableTracing(trace_config);
+  producer->WaitForTracingSetup();
+  producer->WaitForDataSourceSetup("data_source");
+  producer->WaitForDataSourceStart("data_source");
+  std::unique_ptr<TraceWriter> writer =
+      producer->CreateTraceWriter("data_source");
+
+  writer->NewTracePacket()->set_for_testing()->set_str("old");
+  writer->Flush();
+  task_runner.RunUntilIdle();
+  AdvanceTimeAndRunUntilIdle(20 * 60 * 1000);
+  writer->NewTracePacket()->set_for_testing()->set_str("new");
+  writer->Flush();
+  task_runner.RunUntilIdle();
+
+  std::unique_ptr<MockConsumer> clone_consumer = CreateMockConsumer();
+  clone_consumer->Connect(svc.get());
+  auto clone_done = task_runner.CreateCheckpoint("clone_done");
+  EXPECT_CALL(*clone_consumer, OnSessionCloned(_)).WillOnce(clone_done);
+  clone_consumer->CloneSession(1);
+  producer->ExpectFlush(writer.get());
+  task_runner.RunUntilCheckpoint("clone_done");
+
+  EXPECT_THAT(GetForTestingStrings(clone_consumer->ReadBuffers()),
+              ElementsAre("new"));
+  clone_consumer->GetTraceStats();
+  const TraceStats stats = clone_consumer->WaitForTraceStats(true);
+  const auto& v3_stats = stats.buffer_stats()[0].experimental_v3_stats();
+  EXPECT_EQ(v3_stats.bundles_expired(), 1u);
+  EXPECT_EQ(v3_stats.bundles_overwritten(), 0u);
+
+  consumer->DisableTracing();
+  producer->WaitForDataSourceStop("data_source");
+  consumer->WaitForTracingDisabled();
+}
 #endif  // PERFETTO_BUILDFLAG(PERFETTO_ZSTD)
 
 TEST_F(TracingServiceImplTest, TraceWriterStats) {

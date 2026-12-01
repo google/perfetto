@@ -20,13 +20,15 @@
 
 #include "perfetto/base/build_config.h"
 #include "perfetto/tracing/core/trace_config.h"
+#include "src/tracing/service/clock.h"
 #include "test/gtest_and_gmock.h"
 
 namespace perfetto {
 namespace {
 
 TEST(TraceBufferFactoryTest, CreatesRequestedImplementation) {
-  TraceBufferFactory factory;
+  tracing_service::ClockImpl clock;
+  TraceBufferFactory factory(&clock);
   const TraceBuffer::BufType types[] = {
       TraceBuffer::kV1,
       TraceBuffer::kV2,
@@ -68,7 +70,8 @@ TEST(TraceBufferFactoryTest, CreatesRequestedImplementation) {
 // The factory counts the codec once for all TraceBufferV3s and their clones,
 // and the last of them frees it.
 TEST(TraceBufferFactoryTest, TraceBufferV3sShareCodec) {
-  TraceBufferFactory factory;
+  tracing_service::ClockImpl clock;
+  TraceBufferFactory factory(&clock);
   TraceConfig::BufferConfig config;
   config.set_size_kb(128);
   config.mutable_buffer_type()->mutable_v3();
@@ -90,6 +93,28 @@ TEST(TraceBufferFactoryTest, TraceBufferV3sShareCodec) {
   EXPECT_EQ(factory.GetMemoryUsageBytes(), codec_memory);
   clone.reset();
   EXPECT_EQ(factory.GetMemoryUsageBytes(), 0u);
+}
+
+// Expiry drops the oldest bundles like an overwrite, so the retention cap
+// needs a ring buffer.
+TEST(TraceBufferFactoryTest, MaxRetentionRequiresRingBuffer) {
+  tracing_service::ClockImpl clock;
+  TraceBufferFactory factory(&clock);
+  TraceConfig::BufferConfig config;
+  config.set_size_kb(128);
+  config.mutable_buffer_type()->mutable_v3()->set_experimental_max_retention_ms(
+      30000);
+
+  config.set_fill_policy(TraceConfig::BufferConfig::DISCARD);
+  auto rejected = factory.Create(config);
+  ASSERT_FALSE(rejected.ok());
+  EXPECT_THAT(rejected.status().message(),
+              testing::HasSubstr("experimental_max_retention_ms"));
+
+  config.set_fill_policy(TraceConfig::BufferConfig::RING_BUFFER);
+  auto created = factory.Create(config);
+  ASSERT_TRUE(created.ok()) << created.status().message();
+  EXPECT_EQ((*created)->buf_type(), TraceBuffer::kV3);
 }
 #endif  // PERFETTO_BUILDFLAG(PERFETTO_ZSTD)
 

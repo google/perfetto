@@ -35,10 +35,16 @@ class TraceConfig_BufferConfig_BufferTypeConfig;
 
 class ZstdFrameCodec;
 
+namespace tracing_service {
+class Clock;
+}  // namespace tracing_service
+
 // Creates trace buffers and tracks the state they share.
 class TraceBufferFactory {
  public:
-  TraceBufferFactory();
+  // TraceBufferV3s with a retention cap read CLOCK_BOOTTIME from |clock|,
+  // which must outlive them.
+  explicit TraceBufferFactory(tracing_service::Clock* clock);
   ~TraceBufferFactory();
 
   TraceBufferFactory(const TraceBufferFactory&) = delete;
@@ -63,6 +69,10 @@ class TraceBufferFactory {
       const protos::gen::TraceConfig_BufferConfig_BufferTypeConfig& types,
       size_t size_in_bytes,
       TraceBuffer::OverwritePolicy policy);
+
+  // Not owned. Only TraceBufferV3 takes it, so builds without zstd never read
+  // it.
+  [[maybe_unused]] tracing_service::Clock* const clock_;
 
   // The codec shared by this factory's TraceBufferV3s and their clones.
   // A weak_ptr, so the codec is freed with the last of them.

@@ -36,6 +36,7 @@
 #include "perfetto/protozero/field.h"
 #include "perfetto/protozero/proto_utils.h"
 #include "perfetto/public/pb_utils.h"
+#include "src/tracing/service/clock.h"
 #include "src/tracing/service/trace_buffer_v2.h"
 #include "src/tracing/service/zstd_frame_codec.h"
 
@@ -52,6 +53,11 @@ namespace {
 // Create() divides the buffer capacity by this value to set
 // |target_packet_data_size_|, capped at kMaxBundleTargetSize.
 constexpr size_t kBundleTargetSizeDivisor = 8;
+
+// MaybeBundleAgedStaging() bundles staging once it has waited the retention cap
+// divided by this. Bundles take the time of the last copy, so this is also how
+// long a packet can outlive the cap.
+constexpr int64_t kStagingWaitDivisor = 16;
 
 // ReadNextTracePacket() splits each packet into slices of at most this size,
 // because the consumer IPC CHECKs that each slice fits in one IPC buffer.
@@ -136,7 +142,7 @@ namespace internal {
 // PushBack() and PeekFrontHeader() copy this as raw bytes, so it must be
 // trivially copyable and have no padding.
 static_assert(std::is_trivially_copyable_v<BundleHeader>);
-static_assert(sizeof(BundleHeader) == 16);
+static_assert(sizeof(BundleHeader) == 20);
 
 bool BundleBuffer::Initialize(size_t capacity) {
   PERFETTO_CHECK(capacity > 0 &&
@@ -165,7 +171,8 @@ bool BundleBuffer::CloneFrom(const BundleBuffer& src) {
 
 void BundleBuffer::PushBack(uint32_t num_sequences,
                             uint32_t uncompressed_packets_size,
-                            protozero::ConstBytes compressed_packet_data) {
+                            protozero::ConstBytes compressed_packet_data,
+                            uint32_t write_time_ms) {
   const size_t bundle_size = sizeof(BundleHeader) + compressed_packet_data.size;
   PERFETTO_CHECK(bundle_size <= free_size());
   BundleHeader header{};
@@ -173,6 +180,7 @@ void BundleBuffer::PushBack(uint32_t num_sequences,
   header.bundle_id = next_bundle_id_++;
   header.num_sequences = num_sequences;
   header.uncompressed_packets_size = uncompressed_packets_size;
+  header.write_time_ms = write_time_ms;
   AppendBytes(&header, sizeof(header));
   AppendBytes(compressed_packet_data.data, compressed_packet_data.size);
 }
@@ -291,13 +299,15 @@ size_t BundleBuffer::OffsetOf(uint64_t position) const {
 std::unique_ptr<TraceBufferV3> TraceBufferV3::Create(
     size_t size_in_bytes,
     OverwritePolicy policy,
-    std::shared_ptr<ZstdFrameCodec> codec) {
+    std::shared_ptr<ZstdFrameCodec> codec,
+    base::TimeMillis max_retention,
+    tracing_service::Clock* clock) {
   const size_t capacity =
       base::AlignUp(std::max(size_in_bytes, size_t(1)), 4096);
   return CreateInternal(
       capacity, policy,
       std::min(capacity / kBundleTargetSizeDivisor, kMaxBundleTargetSize),
-      std::move(codec));
+      std::move(codec), max_retention, clock);
 }
 
 // static
@@ -305,9 +315,17 @@ std::unique_ptr<TraceBufferV3> TraceBufferV3::CreateInternal(
     size_t size_in_bytes,
     OverwritePolicy policy,
     size_t target_packet_data_size,
-    std::shared_ptr<ZstdFrameCodec> codec) {
-  std::unique_ptr<TraceBufferV3> buf(
-      new TraceBufferV3(target_packet_data_size, std::move(codec)));
+    std::shared_ptr<ZstdFrameCodec> codec,
+    base::TimeMillis max_retention,
+    tracing_service::Clock* clock) {
+  // Expiry pops bundles from the front like an overwrite, so kDiscard can't
+  // support the cap. TraceBufferFactory rejects that config.
+  PERFETTO_CHECK(max_retention.count() == 0 || (policy == kOverwrite && clock));
+  const int64_t max_retention_ns = base::TimeNanos(max_retention).count();
+  std::unique_ptr<TraceBufferV3> buf(new TraceBufferV3(
+      target_packet_data_size, std::move(codec), max_retention_ns, clock));
+  if (max_retention_ns > 0)
+    buf->epoch_ns_ = clock->GetBootTimeNs().count();
   buf->staging_buf_ = TraceBufferV2::Create(size_in_bytes, policy);
   if (PERFETTO_UNLIKELY(!buf->staging_buf_ ||
                         !buf->bundle_buf_.Initialize(size_in_bytes))) {
@@ -317,13 +335,17 @@ std::unique_ptr<TraceBufferV3> TraceBufferV3::CreateInternal(
 }
 
 TraceBufferV3::TraceBufferV3(size_t target_packet_data_size,
-                             std::shared_ptr<ZstdFrameCodec> codec)
+                             std::shared_ptr<ZstdFrameCodec> codec,
+                             int64_t max_retention_ns,
+                             tracing_service::Clock* clock)
     : target_packet_data_size_(target_packet_data_size),
       codec_(std::move(codec)),
       // A bundle can overshoot the target by its last packet and header, so
       // twice the target fits it unless that packet is larger than the target.
       packet_data_allocator_(
-          std::max(kMaxBundleTargetSize, 2 * target_packet_data_size)) {}
+          std::max(kMaxBundleTargetSize, 2 * target_packet_data_size)),
+      max_retention_ns_(max_retention_ns),
+      clock_(clock) {}
 
 TraceBufferV3::~TraceBufferV3() = default;
 
@@ -339,6 +361,7 @@ void TraceBufferV3::CopyChunkUntrusted(
     size_t size) {
   // A chunk can store at most |size| bytes, whatever its fragments hold.
   MaybeFreeStagingSpace(size);
+  MaybeBundleAgedStaging();
   staging_buf_->CopyChunkUntrusted(producer_id_trusted, client_identity_trusted,
                                    writer_id, chunk_id, num_fragments,
                                    chunk_flags, chunk_complete, src, size);
@@ -371,6 +394,7 @@ bool TraceBufferV3::CopyChunkV2Untrusted(
     max_payload_size += fragments[i].size + 3;
   }
   MaybeFreeStagingSpace(max_payload_size);
+  MaybeBundleAgedStaging();
 
   return staging_buf_->CopyChunkV2Untrusted(sequence, fragments, num_fragments,
                                             first_continues_from_prev,
@@ -421,8 +445,50 @@ void TraceBufferV3::OnWriteCheckpoint() {
   }
 }
 
+void TraceBufferV3::MaybeBundleAgedStaging() {
+  if (max_retention_ns_ == 0)
+    return;
+  const int64_t now_ns = clock_->GetBootTimeNs().count();
+  if (staging_oldest_write_ns_ && now_ns - *staging_oldest_write_ns_ >=
+                                      max_retention_ns_ / kStagingWaitDivisor) {
+    // Like a space pass, this can split a write cycle. See
+    // MaybeFreeStagingSpace().
+    BundleStaging();
+  }
+  // Record every copy, even one that staging rejects or rewrites in place,
+  // because we can't tell afterwards whether it added packets. Recording too
+  // often only makes staged packets look a little newer.
+  if (!staging_oldest_write_ns_)
+    staging_oldest_write_ns_ = now_ns;
+  staging_newest_write_ns_ = now_ns;
+}
+
+std::optional<int64_t> TraceBufferV3::ComputeCutoffNs() const {
+  if (max_retention_ns_ == 0)
+    return std::nullopt;
+  PERFETTO_DCHECK(!read_only());
+  return clock_->GetBootTimeNs().count() - max_retention_ns_;
+}
+
+void TraceBufferV3::MaybeDropExpiredBundles() {
+  if (!cutoff_ns_)
+    return;
+  while (!bundle_buf_.empty()) {
+    const uint32_t write_time_ms = bundle_buf_.PeekFrontHeader().write_time_ms;
+    const int64_t write_time_ns = epoch_ns_ + int64_t{write_time_ms} * 1000000;
+    // Only strictly older bundles expire.
+    if (write_time_ns >= *cutoff_ns_)
+      break;
+    PopFrontBundle(PopReason::kExpired);
+  }
+}
+
 void TraceBufferV3::BundleStaging() {
   const base::TimeNanos start = base::GetWallTimeNs();
+
+  // Drop expired bundles first, so new bundles can reuse their space.
+  cutoff_ns_ = ComputeCutoffNs();
+  MaybeDropExpiredBundles();
 
   staging_buf_->BeginRead();
 
@@ -465,6 +531,8 @@ bool TraceBufferV3::ReadNextStagedPacket(
       // new writes instead of counting already-read or stuck chunks.
       staging_bytes_written_at_last_drain_ =
           staging_buf_->stats().bytes_written();
+      // The next copy starts a new staging wait.
+      staging_oldest_write_ns_.reset();
       return false;
     }
 
@@ -589,7 +657,7 @@ void TraceBufferV3::FinalizeNextBundle() {
     }
 
     while (bundle_size > bundle_buf_.free_size())
-      PopFrontBundle();
+      PopFrontBundle(PopReason::kOverwrite);
   }
 
   const uint32_t packet_data_size =
@@ -607,18 +675,38 @@ void TraceBufferV3::FinalizeNextBundle() {
     StopAcceptingWrites();
   }
 
-  bundle_buf_.PushBack(num_sequences, packet_data_size, compressed_packet_data);
+  // Use the last copy's time, not now, so packets that sat in staging still
+  // expire. Past about 49 days the time clamps and new bundles expire early.
+  const int64_t write_time_ms =
+      std::min<int64_t>((staging_newest_write_ns_ - epoch_ns_) / 1000000,
+                        std::numeric_limits<uint32_t>::max());
+  bundle_buf_.PushBack(num_sequences, packet_data_size, compressed_packet_data,
+                       static_cast<uint32_t>(write_time_ms));
 }
 
-void TraceBufferV3::PopFrontBundle() {
+void TraceBufferV3::PopFrontBundle(PopReason reason) {
   PERFETTO_DCHECK(overwrite_policy() == kOverwrite);
   const internal::BundleHeader header = bundle_buf_.PeekFrontHeader();
   const uint32_t bundle_id = header.bundle_id;
 
-  v3_stats_.set_bundles_overwritten(v3_stats_.bundles_overwritten() + 1);
-  v3_stats_.set_uncompressed_bytes_overwritten(
-      v3_stats_.uncompressed_bytes_overwritten() +
-      header.uncompressed_packets_size);
+  uint32_t pop_loss = 0;
+  switch (reason) {
+    case PopReason::kOverwrite:
+      v3_stats_.set_bundles_overwritten(v3_stats_.bundles_overwritten() + 1);
+      v3_stats_.set_uncompressed_bytes_overwritten(
+          v3_stats_.uncompressed_bytes_overwritten() +
+          header.uncompressed_packets_size);
+      pop_loss = DataLossReason::DATA_LOSS_OVERWRITE;
+      break;
+    case PopReason::kExpired:
+      v3_stats_.set_bundles_expired(v3_stats_.bundles_expired() + 1);
+      v3_stats_.set_uncompressed_bytes_expired(
+          v3_stats_.uncompressed_bytes_expired() +
+          header.uncompressed_packets_size);
+      // The cap is experimental, so it gets no wire value of its own.
+      pop_loss = DataLossReason::DATA_LOSS_PRESENT;
+      break;
+  }
 
   // Each sequence's producer, indexed by |sequence_index|.
   std::vector<ProducerID> producer_ids;
@@ -655,8 +743,7 @@ void TraceBufferV3::PopFrontBundle() {
 
   for (uint32_t i = 0; i < header.num_sequences; ++i) {
     BundleSequence& entry = GetBundleSequence(bundle_id, i);
-    entry.lease->AddBundleLoss(entry.loss_reasons |
-                               DataLossReason::DATA_LOSS_OVERWRITE);
+    entry.lease->AddBundleLoss(entry.loss_reasons | pop_loss);
     // Erasing the entry ends its lease, so this loss reaches the sequence's
     // next packet, whether that packet is in a later bundle or in staging.
     bundle_sequences_.Erase(BundleSequenceKey{bundle_id, i});
@@ -679,6 +766,11 @@ void TraceBufferV3::BeginRead() {
   // Packets returned by earlier reads are no longer needed.
   returned_packet_data_.clear();
   staging_buf_->BeginRead();
+  // A read-only buffer froze its cutoff and dropped what had expired then.
+  if (!read_only()) {
+    cutoff_ns_ = ComputeCutoffNs();
+    MaybeDropExpiredBundles();
+  }
 }
 
 bool TraceBufferV3::ReadNextTracePacket(
@@ -695,6 +787,12 @@ bool TraceBufferV3::ReadNextTracePacket(
       // Staging only holds packets newer than every bundle, so read it once no
       // bundle is left.
       PERFETTO_DCHECK(bundle_sequences_.size() == 0);
+      // If the last copy has expired, all of staging has. This happens when no
+      // write came to bundle and drop it, for example across a suspend.
+      if (PERFETTO_UNLIKELY(cutoff_ns_ &&
+                            staging_newest_write_ns_ < *cutoff_ns_)) {
+        return false;
+      }
       return ReadNextStagedPacket(packet, sequence_properties,
                                   previous_packet_on_sequence_dropped);
     }
@@ -775,8 +873,8 @@ void TraceBufferV3::MaybeCompact() {
 }
 
 std::unique_ptr<TraceBuffer> TraceBufferV3::CloneReadOnly() const {
-  std::unique_ptr<TraceBufferV3> clone(
-      new TraceBufferV3(target_packet_data_size_, codec_));
+  std::unique_ptr<TraceBufferV3> clone(new TraceBufferV3(
+      target_packet_data_size_, codec_, max_retention_ns_, clock_));
   clone->staging_buf_.reset(
       static_cast<TraceBufferV2*>(staging_buf_->CloneReadOnly().release()));
   if (PERFETTO_UNLIKELY(!clone->staging_buf_))
@@ -799,6 +897,12 @@ std::unique_ptr<TraceBuffer> TraceBufferV3::CloneReadOnly() const {
   clone->v3_stats_ = v3_stats_;
   clone->bundling_time_us_histogram_ = bundling_time_us_histogram_;
 
+  // Freeze the clone's cutoff at now, or reuse ours if we're already read-only.
+  clone->cutoff_ns_ = read_only() ? cutoff_ns_ : ComputeCutoffNs();
+  clone->epoch_ns_ = epoch_ns_;
+  clone->staging_newest_write_ns_ = staging_newest_write_ns_;
+  clone->MaybeDropExpiredBundles();
+
   DecodedBundle& decoded = clone->decoded_bundle_;
   decoded.sequences = decoded_bundle_.sequences;
   if (decoded_bundle_.packet_data) {
@@ -812,10 +916,17 @@ std::unique_ptr<TraceBuffer> TraceBufferV3::CloneReadOnly() const {
 }
 
 TraceBufferProtoVms* TraceBufferV3::protovms() {
-  return &protovms_;
+  // Expiry doesn't keep ProtoVM state complete yet.
+  return max_retention_ns_ == 0 ? &protovms_ : nullptr;
 }
 
 void TraceBufferV3::set_read_only() {
+  // A clone froze its cutoff in CloneReadOnly().
+  if (read_only())
+    return;
+  // Freeze the cutoff, so reads after transfer_on_clone don't expire more.
+  cutoff_ns_ = ComputeCutoffNs();
+  MaybeDropExpiredBundles();
   staging_buf_->set_read_only();
 }
 
