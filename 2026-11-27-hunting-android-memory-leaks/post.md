@@ -13,7 +13,7 @@ At Google, I work on Android platform system health. To keep our own application
 
 In this post, I will walk through how to hunt down Android memory leaks across four complementary layers of the Perfetto ecosystem:
 
-1. **Capturing heap profiles** locally with zero app code changes, or automatically from production crashes with Firebase Crashlytics.
+1. **Capturing heap profiles** locally on any Android device with zero app code changes, or automatically from production crashes with Firebase Crashlytics.
 2. **Interactive visual forensics** in the Perfetto Web UI using the Heap Dump Explorer, dominator flamegraphs, and bitmap metadata inspectors.
 3. **Programmatic analysis with PerfettoSQL**, from ad-hoc queries in the browser to automated local CI checks with `trace_processor` and fleet-wide analysis across thousands of traces with **BigTrace**.
 4. **Agentic root-cause analysis** using the open-source **Perfetto AI Skill**, where coding agents combine heap graph queries with repository-wide code search and automated test generation to diagnose, fix, and verify memory leaks end to end.
@@ -230,9 +230,9 @@ chmod +x record_android_trace
 ./record_android_trace -c memory_config.pftxt -o combined_memory.perfetto-trace
 ```
 
-### Field capture on Android 17+ with Firebase Crashlytics (Preview)
+### Field heap dumps with Firebase Crashlytics (Preview)
 
-Many memory crashes only surface in production, where you cannot attach a device over USB. On Android 17 (API level 37) and higher, [Firebase Crashlytics automated heap dump collection](https://firebase.google.com/docs/crashlytics/debug-oom-and-memory-limiter-errors#android-heap-dumps) (Preview) integrates with [`ProfilingManager`](https://developer.android.com/reference/android/os/ProfilingManager) via the Crashlytics Android SDK (`v21.1.0+`) to capture Java/Kotlin heap dumps when an app terminates from an `OutOfMemoryError` or an OS Memory Limiter kill. Crashlytics uploads and deobfuscates each snapshot using your R8/ProGuard mappings, then delivers the `.perfetto` archive to your Google Cloud Storage bucket.
+Many memory crashes only surface in production, where you cannot attach a device over USB. On Android 17 (API level 37) and higher, [Firebase Crashlytics automated heap dump collection](https://firebase.google.com/docs/crashlytics/debug-oom-and-memory-limiter-errors#android-heap-dumps) integrates with [`ProfilingManager`](https://developer.android.com/reference/android/os/ProfilingManager) via the Crashlytics Android SDK (`v21.1.0+`) to capture Java/Kotlin heap dumps when an app terminates from an `OutOfMemoryError` or an OS Memory Limiter kill. Crashlytics uploads and deobfuscates each snapshot using your R8/ProGuard mappings, then delivers the `.perfetto` archive to your Google Cloud Storage bucket.
 
 Click **Analyze in Perfetto UI** in the Crashlytics dashboard to stream traces directly into `ui.perfetto.dev`, or pull them via the [Android CLI](https://developer.android.com/tools/agents/android-cli/commands/signals_heaps) to inspect with `trace_processor` (`v58.3+`) or an AI coding agent:
 
@@ -589,9 +589,9 @@ When triaging a batch of heap dumps from a test lab or beta dogfood population, 
 
 Whether you are tracking down a single elusive `OutOfMemoryError` on your local device, building automated memory gates into CI, or analyzing thousands of traces across a fleet, Perfetto gives you an open, end-to-end toolkit that scales with your engineering needs:
 
-* **Collect from production:** Enable [Firebase Crashlytics heap dump collection](https://firebase.google.com/docs/crashlytics/debug-oom-and-memory-limiter-errors#android-heap-dumps) (Preview, Android 17+) to capture, R8-deobfuscate, and deliver OOM and Memory Limiter heap dumps to your GCS bucket.
 * **Explore interactively:** Capture a heap snapshot with `./java_heap_dump` (or live via [Memscope](https://perfetto.dev/docs/visualization/memscope)) and inspect it in the [Heap Dump Explorer](https://perfetto.dev/docs/visualization/heap-dump-explorer) at [ui.perfetto.dev](https://ui.perfetto.dev).
 * **Query programmatically:** Use the `android.memory.heap_graph.*` modules in [PerfettoSQL](https://perfetto.dev/docs/analysis/perfetto-sql-getting-started), the [Trace Processor Python API](https://perfetto.dev/docs/analysis/trace-processor-python), and distributed [BigTrace](https://perfetto.dev/docs/deployment/deploying-bigtrace-on-kubernetes).
+* **Collect from production:** Enable [Firebase Crashlytics heap dump collection](https://firebase.google.com/docs/crashlytics/debug-oom-and-memory-limiter-errors#android-heap-dumps) (Preview, Android 17+) to capture, R8-deobfuscate, and deliver OOM and Memory Limiter heap dumps to your GCS bucket.
 * **Automate with AI:** Install the [Perfetto AI Skill](https://perfetto.dev/docs/getting-started/using-ai) in your favorite coding agent and let it connect trace dominator trees directly to your source code and test suite.
 
 If you uncover an interesting leak pattern or build a new PerfettoSQL memory recipe, share it with the community on the [Perfetto GitHub Discussions](https://github.com/google/perfetto/discussions)!
