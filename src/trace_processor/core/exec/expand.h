@@ -18,7 +18,6 @@
 #define SRC_TRACE_PROCESSOR_CORE_EXEC_EXPAND_H_
 
 #include <cstdint>
-#include <memory>
 #include <vector>
 
 #include "src/trace_processor/core/exec/context.h"
@@ -39,15 +38,14 @@ class Expand final : public Transform {
   ~Expand() override;
 
   void DescribeColumns(StepColumns* out) const override;
-  std::unique_ptr<OperatorState> MakeState(Context&) const override;
+  OperatorState* MakeState(Context& context) const override;
   bool Process(RowBatch& batch, OperatorState& state) const override;
 
  private:
   friend class PipelineFormatter;
 
   struct State : OperatorState {
-    explicit State(Context& c) : context(&c) {}
-    ~State() override;
+    explicit State(Context& c) : OperatorState(c), context(&c) {}
     Context* context;
   };
 

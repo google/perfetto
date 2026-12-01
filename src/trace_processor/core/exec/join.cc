@@ -17,7 +17,6 @@
 #include "src/trace_processor/core/exec/join.h"
 
 #include <cstdint>
-#include <memory>
 #include <utility>
 #include <vector>
 
@@ -31,7 +30,6 @@
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/row_store.h"
-#include "src/trace_processor/core/exec/run_held.h"
 #include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/exec/sink.h"
 #include "src/trace_processor/core/util/bit_vector.h"
@@ -140,27 +138,23 @@ void AddNullColumns(const JoinSpec& spec,
 // JoinBuild
 
 struct JoinBuild::Built : OperatorState {
-  ~Built() override;
+  explicit Built(Context& c) : OperatorState(c), context(&c) {}
 
-  Context* context = nullptr;
-  Held<RowStore> rows{this};
+  Context* context;
+  RowStore& rows = NewForRun<RowStore>();
   // The first build key, and whether each key so far is one more than the
   // one before it.
-  RunValue<int64_t> first{this, 0};
-  RunValue<bool> sequence{this, true};
+  int64_t& first = NewValue<int64_t>(0);
+  bool& sequence = NewValue<bool>(true);
 };
-
-JoinBuild::Built::~Built() = default;
 
 JoinBuild::JoinBuild(uint32_t key, std::vector<bool> unread)
     : key_(key), unread_(std::move(unread)) {}
 
 JoinBuild::~JoinBuild() = default;
 
-std::unique_ptr<OperatorState> JoinBuild::MakeSinkState(
-    Context& context) const {
-  auto built = std::make_unique<Built>();
-  built->context = &context;
+OperatorState* JoinBuild::MakeSinkState(Context& context) const {
+  auto* built = context.NewState<Built>();
   built->rows.SetUnread(unread_);
   return built;
 }
@@ -180,7 +174,7 @@ base::Status JoinBuild::ConsumeBatch(const RowBatch& in,
       b.first = keys[selection[0]];
     }
     if (all) {
-      auto expected = static_cast<uint64_t>(*b.first) + count;
+      auto expected = static_cast<uint64_t>(b.first) + count;
       PERFETTO_NO_VECTORIZE_LOOP
       for (uint32_t i = 0; i < in.size(); ++i) {
         uint32_t row = selection[i];
@@ -205,21 +199,18 @@ base::Status JoinBuild::FinalizeSink(OperatorState& state) const {
 // Join
 
 struct Join::State : OperatorState {
-  State(Context& c, uint32_t build) : context(&c), build_use(this, build) {}
-  ~State() override;
+  State(Context& c, uint32_t build)
+      : OperatorState(c), context(&c), build_use(*this, build) {}
 
   Context* context;
   PipelineUse build_use;
-  Held<base::Status> status{this};
-  Held<RowBatch> gathered{this};
+  RowBatch& gathered = NewForRun<RowBatch>();
   // Set for a left join when some rows didn't match. The next call outputs
   // those rows, reading `paired` from this call.
-  RunValue<bool> unmatched{this, false};
+  bool& unmatched = NewValue<bool>(false);
   // For each input row, its build row or kNoBuildRow.
   uint32_t paired[kMaxBatchRows];
 };
-
-Join::State::~State() = default;
 
 Join::Join(JoinSpec spec) : spec_(std::move(spec)) {}
 
@@ -233,21 +224,17 @@ void Join::DescribeColumns(StepColumns* out) const {
   out->keeps_sparse = true;
 }
 
-std::unique_ptr<OperatorState> Join::MakeState(Context& context) const {
-  return std::make_unique<State>(context, spec_.build);
-}
-
-base::Status Join::status(const OperatorState& state) const {
-  return state.Cast<const State>().status;
+OperatorState* Join::MakeState(Context& context) const {
+  return context.NewState<State>(spec_.build);
 }
 
 OpResult Join::Execute(const RowBatch& in,
                        RowBatch& out,
                        OperatorState& state) const {
   State& s = state.Cast<State>();
-  base::StatusOr<OperatorState*> built = s.build_use.Built(*s.context);
+  base::StatusOr<OperatorState*> built = s.build_use.Built();
   if (!built.ok()) {
-    s.status = std::move(built).status();
+    s.Fail(std::move(built).status());
     return OpResult::kError;
   }
   auto& b = (*built)->Cast<JoinBuild::Built>();
@@ -260,7 +247,7 @@ OpResult Join::Execute(const RowBatch& in,
   if (key.kind() != ColumnView::Kind::kSequence &&
       (key.kind() != ColumnView::Kind::kFlat ||
        !key.type().IsAnyOf<IntegerType>())) {
-    s.status = base::ErrStatus("JOIN: the key is not an integer");
+    s.Fail(base::ErrStatus("JOIN: the key is not an integer"));
     return OpResult::kError;
   }
   OutputMatched(in, b, out, s);
@@ -271,7 +258,7 @@ void Join::OutputMatched(const RowBatch& in,
                          JoinBuild::Built& b,
                          RowBatch& out,
                          State& s) const {
-  if (PairKey(in, spec_.probe_key, static_cast<uint64_t>(*b.first),
+  if (PairKey(in, spec_.probe_key, static_cast<uint64_t>(b.first),
               b.rows.size(), s.paired)) {
     out.mutable_selection().KeepMatching(s.paired, kNoBuildRow,
                                          /*equal=*/false);

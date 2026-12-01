@@ -91,10 +91,9 @@ SortedScan::SortedScan(
       direction_(direction) {}
 
 SortedScan::~SortedScan() = default;
-SortedScan::State::~State() = default;
 
-std::unique_ptr<OperatorState> SortedScan::MakeState(Context& context) const {
-  auto state = std::make_unique<State>();
+OperatorState* SortedScan::MakeState(Context& context) const {
+  auto state = context.NewState<State>();
   state->reader.Init(columns_);
   state->context = &context;
   return state;

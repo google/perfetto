@@ -39,12 +39,9 @@ namespace perfetto::trace_processor::core::exec {
 
 TopK::TopK(TopKSpec spec) : spec_(std::move(spec)) {}
 TopK::~TopK() = default;
-TopK::State::~State() = default;
 
-std::unique_ptr<Breaker::State> TopK::CreateState() const {
-  auto state = std::make_unique<State>();
-  state->rows = std::make_unique<SortedRows>();
-  state->spare = std::make_unique<SortedRows>();
+Breaker::State* TopK::CreateState(Context& context) const {
+  auto state = context.NewState<State>();
   state->rows->SetUnread(unread_);
   state->spare->SetUnread(unread_);
   return state;
@@ -61,7 +58,7 @@ bool TopK::Consume(const RowBatch& in, Breaker::State& state) const {
     status = Add(in, s);
   }
   if (!status.ok()) {
-    s.status = base::ErrStatus("SORT: %s", status.c_message());
+    s.Fail(base::ErrStatus("SORT: %s", status.c_message()));
     return false;
   }
   return true;
@@ -160,7 +157,7 @@ base::Status TopK::Prune(State& s) const {
     RETURN_IF_ERROR(s.spare->Append(first, spec_.keys, spec_.pool, *s.context));
   }
   rows.Clear();
-  s.rows.swap(s.spare);
+  std::swap(s.rows, s.spare);
 
   const SortedRows& kept = *s.rows;
   uint32_t last = spec_.count - 1;

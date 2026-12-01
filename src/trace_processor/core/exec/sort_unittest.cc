@@ -231,8 +231,8 @@ class SparseSource final : public Source {
                    valid_.clear(4),
                    valid_.PrefixPopcountFlexVector())) {}
 
-  std::unique_ptr<OperatorState> MakeState(Context&) const override {
-    return std::make_unique<State>();
+  OperatorState* MakeState(Context& context) const override {
+    return context.NewState<State>();
   }
   void Rewind(OperatorState& state) const override {
     state.Cast<State>().emitted = 0;
@@ -266,6 +266,7 @@ class SparseSource final : public Source {
 
  private:
   struct State : OperatorState {
+    using OperatorState::OperatorState;
     uint32_t emitted = 0;
   };
 

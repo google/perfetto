@@ -30,7 +30,6 @@
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
-#include "src/trace_processor/core/exec/run_held.h"
 #include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/exec/tree_number_nodes.h"
 #include "src/trace_processor/core/util/bit_vector.h"
@@ -46,46 +45,41 @@ class AccumulateState : public OperatorState {
   AccumulateState(
       Context& c,
       base::Span<const std::unique_ptr<AggregateFunction>> functions)
-      : context(&c) {
-    seen.resize(functions.size());
+      : OperatorState(c), context(&c) {
     for (const auto& function : functions) {
+      seen.push_back(&NewForRun<SeenBytes>());
       stride += function->state_words();
     }
   }
-  ~AccumulateState() override;
 
   // What each batch's columns are written in.
   Context* context;
   // Words of state per node.
   uint32_t stride = 0;
 
-  Held<base::Status> status{this};
-
   // The aggregates' state of every node seen.
   // By node, `stride` words apart: each aggregate's state in turn.
-  Held<FlexVector<int64_t>> states{this};
+  FlexVector<int64_t>& states = NewForRun<FlexVector<int64_t>>();
   // By aggregate: see GroupStates::seen.
-  Held<RunEach<SeenBytes>> seen{this};
+  FlexVector<SeenBytes*>& seen = NewForState<FlexVector<SeenBytes*>>();
 
   // Scratch for one call.
   // The batch's nodes and parents, flattened.
-  CallScratch<std::vector<uint32_t>> node_scratch;
-  CallScratch<std::vector<uint32_t>> parent_scratch;
+  FlexVector<uint32_t>& node_scratch = NewScratch<FlexVector<uint32_t>>();
+  FlexVector<uint32_t>& parent_scratch = NewScratch<FlexVector<uint32_t>>();
   // The edges of the batch's rows with a parent, in row order.
-  CallScratch<FlexVector<GroupMerge>> merges;
-  CallScratch<AggregateInputLoader> input;
+  FlexVector<GroupMerge>& merges = NewScratch<FlexVector<GroupMerge>>();
+  AggregateInputLoader& input = NewScratch<AggregateInputLoader>();
   // The rows kept's results, before they're written at the batch's rows.
-  CallScratch<FlexVector<int64_t>> values;
-  CallScratch<BitVector> valid;
+  FlexVector<int64_t>& values = NewScratch<FlexVector<int64_t>>();
+  BitVector& valid = NewScratch<BitVector>();
 };
-
-AccumulateState::~AccumulateState() = default;
 
 // The column's values at the rows kept, laid out flat, gathering once unless
 // the rows kept are the first ones.
 const uint32_t* Flatten(const ColumnView& column,
                         const Selection& selection,
-                        std::vector<uint32_t>* scratch) {
+                        FlexVector<uint32_t>* scratch) {
   const auto* data =
       static_cast<const uint32_t*>(column.data()) + column.start();
   if (selection.prefix()) {
@@ -158,8 +152,8 @@ bool Accumulate(const TreeAccumulateSpec& spec,
     GroupStates states{s.states.data() + offset, stride};
     offset += function.state_words();
     if (function.tracks_seen()) {
-      states.seen = s.seen[a].For(static_cast<uint32_t>(nodes_needed),
-                                  input.valid != nullptr);
+      states.seen = s.seen[a]->For(static_cast<uint32_t>(nodes_needed),
+                                   input.valid != nullptr);
     }
     function.Update(input, nodes, states, &overflow);
     function.Combine(s.merges.data(), static_cast<uint32_t>(s.merges.size()),
@@ -188,7 +182,7 @@ bool Accumulate(const TreeAccumulateSpec& spec,
         std::move(buffer));
   }
   if (overflow) {
-    s.status = base::ErrStatus("TREE ACCUMULATE: integer overflow");
+    s.Fail(base::ErrStatus("TREE ACCUMULATE: integer overflow"));
     return false;
   }
   return true;
@@ -204,20 +198,11 @@ TreeAccumulateDown::TreeAccumulateDown(TreeAccumulateSpec spec)
     : spec_(std::move(spec)), functions_(MakeFunctions(spec_)) {}
 TreeAccumulateDown::~TreeAccumulateDown() = default;
 
-std::unique_ptr<OperatorState> TreeAccumulateUp::MakeState(
-    Context& context) const {
-  return std::make_unique<AccumulateState>(context, functions_);
+OperatorState* TreeAccumulateUp::MakeState(Context& context) const {
+  return context.NewState<AccumulateState>(functions_);
 }
-std::unique_ptr<OperatorState> TreeAccumulateDown::MakeState(
-    Context& context) const {
-  return std::make_unique<AccumulateState>(context, functions_);
-}
-
-base::Status TreeAccumulateUp::status(const OperatorState& state) const {
-  return state.Cast<const AccumulateState>().status;
-}
-base::Status TreeAccumulateDown::status(const OperatorState& state) const {
-  return state.Cast<const AccumulateState>().status;
+OperatorState* TreeAccumulateDown::MakeState(Context& context) const {
+  return context.NewState<AccumulateState>(functions_);
 }
 
 bool TreeAccumulateUp::Process(RowBatch& batch, OperatorState& state) const {

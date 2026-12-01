@@ -18,12 +18,10 @@
 #define SRC_TRACE_PROCESSOR_CORE_EXEC_LIMIT_H_
 
 #include <cstdint>
-#include <memory>
 #include <optional>
 
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
-#include "src/trace_processor/core/exec/run_held.h"
 
 namespace perfetto::trace_processor::core::exec {
 
@@ -45,7 +43,7 @@ class Limit final : public Operator {
   Limit(std::optional<uint32_t> limit, uint32_t offset);
   ~Limit() override;
 
-  std::unique_ptr<OperatorState> MakeState(Context&) const override;
+  OperatorState* MakeState(Context& context) const override;
   OpResult Execute(const RowBatch& in,
                    RowBatch& out,
                    OperatorState& state) const override;
@@ -54,12 +52,11 @@ class Limit final : public Operator {
   friend class PipelineFormatter;
 
   struct State : OperatorState {
-    State() = default;
-    ~State() override;
+    explicit State(Context& c) : OperatorState(c) {}
 
     // How many rows of the offset are dropped, and how many are kept.
-    RunValue<uint32_t> skipped{this};
-    RunValue<uint32_t> kept{this};
+    uint32_t& skipped = NewValue<uint32_t>();
+    uint32_t& kept = NewValue<uint32_t>();
   };
 
   std::optional<uint32_t> limit_;

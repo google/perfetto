@@ -27,6 +27,7 @@
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/variant.h"
+#include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/selection.h"
@@ -57,14 +58,12 @@ Pipeline::Pipeline(const Source& source, std::vector<Step> steps)
   }
 }
 Pipeline::~Pipeline() = default;
-Pipeline::State::~State() = default;
 
-std::unique_ptr<OperatorState> Pipeline::MakeState(Context& context) const {
-  auto state = std::make_unique<State>();
+OperatorState* Pipeline::MakeState(Context& context) const {
+  auto state = context.NewState<State>();
   state->context = &context;
-  state->owned_source_state = source_.MakeState(context);
   state->source = &source_;
-  state->source_state = state->owned_source_state.get();
+  state->source_state = source_.MakeState(context);
   // Built at its size, the vector needs no code to grow.
   state->starts = std::vector<State::Start>(segments_.size());
   MakeStepStates(*state);
@@ -91,46 +90,15 @@ void Pipeline::MakeStepStates(State& s) const {
     for (uint32_t t = segment.first; t < segment.end; ++t) {
       links.push_back(
           {base::unchecked_get<std::unique_ptr<Transform>>(steps_[t]).get(),
-           s.operators[t].get()});
+           s.operators[t]});
     }
-  }
-  s.source_holds = s.source_state->holds();
-  s.held.resize(segments_.size());
-  auto add = [&s](const OperatorState& state, OperatorState::Registry* into) {
-    if (const OperatorState::Registry* r = state.held_.get()) {
-      into->held.insert(into->held.end(), r->held.begin(), r->held.end());
-      into->values.insert(into->values.end(), r->values.begin(),
-                          r->values.end());
-      into->statuses.insert(into->statuses.end(), r->statuses.begin(),
-                            r->statuses.end());
-      s.holds_any = true;
-    }
-  };
-  for (size_t seg = 0; seg < segments_.size(); ++seg) {
-    const Segment& segment = segments_[seg];
-    if (segment.start < 0) {
-      add(*s.source_state, &s.held[seg]);
-    }
-    for (auto t = static_cast<uint32_t>(std::max(segment.start, 0));
-         t < segment.end; ++t) {
-      add(*s.operators[t], &s.held[seg]);
-    }
-  }
-  if (s.holds_any) {
-    s.AddHeld(&s, &Pipeline::EndStateRun);
   }
 }
 
 void Pipeline::Rewind(OperatorState& state) const {
   auto& s = state.Cast<State>();
   ++s.run;
-  if (s.flags & State::kFailed) {
-    s.status = base::OkStatus();
-  }
   s.flags = plan_flags_;
-  // Whatever the last run left, if it stopped before its streams ended.
-  EndUpTo(last_segment_, s);
-  s.ended_segments = 0;
   source_.Rewind(*s.source_state);
 }
 
@@ -150,8 +118,7 @@ PERFETTO_NO_INLINE RowBatch* Pipeline::Next(OperatorState& state) const {
   }
   RowBatch* batch;
   if (!(flags & State::kSegmented)) {
-    // Holding nothing, the run ends with its source: nothing to stop, and its
-    // status is read only when asked for.
+    // Holding nothing, the run ends with its source: nothing to stop.
     if (PERFETTO_UNLIKELY(flags & State::kSourceDone)) {
       return nullptr;
     }
@@ -169,23 +136,19 @@ PERFETTO_NO_INLINE RowBatch* Pipeline::Next(OperatorState& state) const {
   }
   for (const State::Link& link : *s.output_links) {
     if (PERFETTO_UNLIKELY(!link.op->Process(*batch, *link.state))) {
-      TransformFailed(link, s);
+      StepFailed(s);
       return nullptr;
     }
     // A batch with no rows left has nothing for later transforms to do.
     if (PERFETTO_UNLIKELY(!batch->size())) {
       // Nor is there a next batch to pull, if the source said this was its
-      // last and nothing needs its run ended.
-      if (batch->last() && !(flags & State::kSegmented) && !s.holds_any) {
+      // last.
+      if (batch->last() && !(flags & State::kSegmented)) {
         SourceDone(s);
         return nullptr;
       }
       return NextSlow(s);
     }
-  }
-  // Whatever holds state must see the pull which finds the end.
-  if (PERFETTO_UNLIKELY(s.holds_any)) {
-    batch->SetLast(false);
   }
   return batch;
 }
@@ -196,8 +159,8 @@ PERFETTO_NO_INLINE RowBatch* Pipeline::NextSlow(State& s) const {
   if (!batch) {
     Stop(s);
   } else {
-    // The slow path may be ending runs or holding rows, which only a pull
-    // finding the end stops.
+    // The slow path may be holding rows, which only a pull finding the end
+    // stops.
     batch->SetLast(false);
   }
   return batch;
@@ -224,7 +187,7 @@ PERFETTO_ALWAYS_INLINE RowBatch* Pipeline::SegmentNext(uint32_t segment,
     }
     for (const State::Link& link : links) {
       if (PERFETTO_UNLIKELY(!link.op->Process(*batch, *link.state))) {
-        TransformFailed(link, s);
+        StepFailed(s);
         return nullptr;
       }
       // A batch with no rows left has nothing for later transforms to do.
@@ -271,10 +234,6 @@ RowBatch* Pipeline::StartNext(uint32_t segment, State& s) const {
   OperatorState& op_state = *s.operators[index];
   for (;;) {
     if (!CanContinue(s) || start.finished) {
-      if (start.finished) {
-        // Its last batch has been through the segment's transforms by now.
-        EndUpTo(segment, s);
-      }
       return nullptr;
     }
     bool has_input = start.continuation;
@@ -293,7 +252,7 @@ RowBatch* Pipeline::StartNext(uint32_t segment, State& s) const {
                           ? op.Execute(*start.current, start.out, op_state)
                           : op.Finish(start.out, op_state);
     if (result == OpResult::kError) {
-      StepFailed(op.status(op_state), s);
+      StepFailed(s);
       return nullptr;
     }
     start.continuation = has_input && result == OpResult::kHaveMoreOutput;
@@ -305,7 +264,6 @@ RowBatch* Pipeline::StartNext(uint32_t segment, State& s) const {
       return &start.out;
     }
     if (start.finished) {
-      EndUpTo(segment, s);
       return nullptr;
     }
   }
@@ -325,15 +283,6 @@ bool Pipeline::GetData(RowBatch& out, OperatorState& state) const {
   return true;
 }
 
-base::Status Pipeline::status(const OperatorState& state) const {
-  const auto& s = state.Cast<const State>();
-  if (!(s.flags & (State::kHolds | State::kFailed)) &&
-      (s.flags & State::kSourceDone) && !s.source_holds) {
-    return source_.status(*s.source_state);
-  }
-  return s.status;
-}
-
 PERFETTO_ALWAYS_INLINE bool Pipeline::CanContinue(State& state) const {
   return PERFETTO_LIKELY(!(state.flags & (State::kStopped | State::kFailed)));
 }
@@ -347,44 +296,16 @@ PERFETTO_NO_INLINE void Pipeline::Stop(State& state) const {
 
 PERFETTO_NO_INLINE void Pipeline::SourceDone(State& s) const {
   s.flags |= State::kSourceDone;
-  // Read now if ending the run resets it, or the pipeline holds rows and must
-  // stop at once; otherwise status() reads it only if asked.
-  if (s.source_holds || (s.flags & State::kHolds)) {
-    Fail(s, source_.status(*s.source_state));
-  }
-  EndUpTo(0, s);
-}
-
-PERFETTO_NO_INLINE void Pipeline::EndRunsUpTo(uint32_t segment, State& s) {
-  for (uint32_t seg = s.ended_segments; seg <= segment; ++seg) {
-    OperatorState::EndRuns(s.held[seg]);
-  }
-  s.ended_segments = segment + 1;
-}
-
-void Pipeline::EndStateRun(void* state) {
-  auto& s = *static_cast<State*>(state);
-  auto last = static_cast<uint32_t>(s.held.size() - 1);
-  if (s.ended_segments <= last) {
-    EndRunsUpTo(last, s);
+  if (s.context->failed()) {
+    s.flags |= State::kFailed;
   }
 }
 
-void Pipeline::Fail(State& state, base::Status status) {
-  if (!status.ok()) {
-    state.status = std::move(status);
-    state.flags |= State::kFailed;
+PERFETTO_NO_INLINE void Pipeline::StepFailed(State& s) {
+  s.flags |= State::kFailed;
+  if (!s.context->failed()) {
+    s.context->Fail(base::ErrStatus("a step failed without saying why"));
   }
-}
-
-void Pipeline::StepFailed(base::Status status, State& state) {
-  Fail(state, status.ok() ? base::ErrStatus("operator failed without status")
-                          : std::move(status));
-}
-
-PERFETTO_NO_INLINE void Pipeline::TransformFailed(const State::Link& link,
-                                                  State& state) {
-  StepFailed(link.op->status(*link.state), state);
 }
 
 bool Pipeline::HasInPlace() const {

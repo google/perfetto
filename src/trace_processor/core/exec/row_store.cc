@@ -32,7 +32,6 @@
 #include "src/trace_processor/core/exec/column_view.h"
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/row_batch.h"
-#include "src/trace_processor/core/exec/run_held.h"
 #include "src/trace_processor/core/exec/selection.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -206,12 +205,12 @@ void RowStore::Clear() {
 
 void RowStore::EndRun() {
   Clear();
-  EndRunOf(&ends_);
-  EndRunOf(&places_);
-  EndRunOf(&nullable_);
-  EndRunOf(&sequence_);
+  Empty(&ends_, kRunKeptBytes);
+  Empty(&places_, kRunKeptBytes);
+  Empty(&nullable_, kRunKeptBytes);
+  Empty(&sequence_, kRunKeptBytes);
   for (FlexVector<GatherSource>& sources : sources_) {
-    EndRunOf(&sources);
+    Empty(&sources, kRunKeptBytes);
   }
   // The batches kept for reuse take a few KB each.
   size_t keep = kRunKeptBytes / sizeof(RowBatch);
