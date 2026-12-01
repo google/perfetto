@@ -111,6 +111,11 @@ class RowBatch {
     const ColumnBuffer& nulls = context.NullBuffer();
     AddColumn(NullView(type, nulls), nulls);
   }
+  // Adds a column where every row is null. It has the kind and type of `like`,
+  // or the type `fallback` if `like` is null.
+  void AddNullColumnLike(const ColumnShape* like,
+                         StorageType fallback,
+                         Context& context);
   // Replaces all columns with `views`. `buffers[i]` is the buffer of
   // `views[i]`, or null if it borrows its storage. Nothing is copied, so the
   // caller must keep both alive and unchanged until the batch is next filled.
@@ -133,10 +138,7 @@ class RowBatch {
 
  private:
   static ColumnView NullView(StorageType type, const ColumnBuffer& nulls) {
-    // An Id column has no storage for nulls, so use Uint32, which holds the
-    // same values.
-    StorageType stored = type.Is<Id>() ? StorageType{Uint32{}} : type;
-    return ColumnView::Reference(stored, nulls.chunk().storage.data(),
+    return ColumnView::Reference(type, nulls.chunk().storage.data(),
                                  &nulls.chunk().validity);
   }
 
@@ -188,14 +190,14 @@ class FlatColumnReader {
       : data_(static_cast<const T*>(column.data())),
         start_(column.start()),
         validity_(column.validity()),
-        selection_(&selection) {
+        indices_(selection.prefix() ? nullptr : selection.indices()) {
     PERFETTO_DCHECK(column.kind() == ColumnView::Kind::kFlat);
     PERFETTO_DCHECK(column.type().Is<typename TypeTagFor<T>::type>());
   }
 
   // False if the `row`th row kept holds no value.
   PERFETTO_ALWAYS_INLINE bool Read(uint32_t row, T* out) const {
-    uint32_t index = start_ + (*selection_)[row];
+    uint32_t index = start_ + (indices_ ? indices_[row] : row);
     if (validity_ && !validity_->is_set(index)) {
       return false;
     }
@@ -207,7 +209,9 @@ class FlatColumnReader {
   const T* data_;
   uint32_t start_;
   const BitVector* validity_;
-  const Selection* selection_;
+  // The selection's rows, or null when they are its first: read once, not
+  // through the selection for every row.
+  const uint16_t* indices_;
 };
 
 }  // namespace perfetto::trace_processor::core::exec

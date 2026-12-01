@@ -19,6 +19,8 @@
 #include <stdint.h>
 
 #include <algorithm>
+#include <atomic>
+#include <tuple>
 #include <utility>
 
 #include "perfetto/base/logging.h"
@@ -164,45 +166,15 @@ ProducerRingBufferArbiter::ProducerRingBufferArbiter(
   PERFETTO_CHECK(shared_memory_arbiter_);
 }
 
-ProducerRingBufferArbiter::~ProducerRingBufferArbiter() {
-  Disconnect();
-}
-
-void ProducerRingBufferArbiter::OnReaderAttachReply(bool reader_attached) {
+void ProducerRingBufferArbiter::DetachReader() {
   PERFETTO_DCHECK_THREAD(thread_checker_);
-  // The attach reply can arrive after Disconnect().
-  if (reader_state_.load() == ReaderState::kDetached)
-    return;
-  if (!reader_attached) {
-    PERFETTO_ELOG("tracing v2: ring buffer attachment failed");
-    Disconnect();
-    return;
-  }
-  SetReaderState(ReaderState::kAttached);
-}
-
-bool ProducerRingBufferArbiter::IsReaderAttached() const {
-  return reader_state_.load() == ReaderState::kAttached;
-}
-
-void ProducerRingBufferArbiter::Disconnect() {
-  PERFETTO_DCHECK_THREAD(thread_checker_);
-  SetReaderState(ReaderState::kDetached);
-}
-
-void ProducerRingBufferArbiter::SetReaderState(ReaderState next) {
-  PERFETTO_DCHECK_THREAD(thread_checker_);
-  const ReaderState current = reader_state_.load();
-  PERFETTO_CHECK(
-      next == ReaderState::kDetached ||
-      (current == ReaderState::kPending && next == ReaderState::kAttached));
-  reader_state_.store(next);
+  reader_detached_.store(true);
 }
 
 std::unique_ptr<TraceWriter> ProducerRingBufferArbiter::CreateTraceWriter(
     BufferID target_buffer,
     BufferExhaustedPolicy policy) {
-  if (PERFETTO_UNLIKELY(reader_state_.load() == ReaderState::kDetached))
+  if (PERFETTO_UNLIKELY(IsReaderDetached()))
     return std::make_unique<NullTraceWriter>();
 
   const WriterID writer_id =
@@ -228,11 +200,9 @@ void ProducerRingBufferArbiter::OnWriterDestroyed(WriterID id) {
   shared_memory_arbiter_->ReleaseTracingV2WriterID(id);
 }
 
-void ProducerRingBufferArbiter::RequestDrain(DrainUrgency urgency) {
-  // See DrainUrgency::kUrgent.
-  if (urgency == DrainUrgency::kUrgent &&
-      task_runner_->RunsTasksOnCurrentThread()) {
-    endpoint_->DrainV2RingBuffer();
+void ProducerRingBufferArbiter::RequestDrain() {
+  if (task_runner_->RunsTasksOnCurrentThread()) {
+    SendDrainRequest();
     return;
   }
   PostDrainTask(/*force=*/false);
@@ -284,12 +254,19 @@ void ProducerRingBufferArbiter::PostDrainTask(bool force) {
   task_runner_->PostTask([weak_this = weak_factory_.GetWeakPtr()] {
     if (!weak_this)
       return;
-    PERFETTO_DCHECK_THREAD(weak_this->thread_checker_);
     // E1, then E2. Clearing the flag first lets a later request post another
     // task. E1 must be a read-modify-write: see above.
     weak_this->drain_task_pending_.exchange(0);
-    weak_this->endpoint_->DrainV2RingBuffer();
+    weak_this->SendDrainRequest();
   });
+}
+
+void ProducerRingBufferArbiter::SendDrainRequest() {
+  PERFETTO_DCHECK_THREAD(thread_checker_);
+  uint32_t write_pos = 0;
+  std::tie(std::ignore, write_pos) = ring_buffer_.LoadRwPositionsRelaxed();
+  last_drain_request_write_pos_.store(write_pos, std::memory_order_relaxed);
+  endpoint_->DrainV2RingBuffer();
 }
 
 }  // namespace perfetto::tracing_v2

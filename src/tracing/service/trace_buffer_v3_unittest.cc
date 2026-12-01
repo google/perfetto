@@ -378,6 +378,13 @@ class TraceBufferV3Test : public testing::Test {
     return stats().experimental_v3_stats();
   }
 
+  uint64_t num_bundling_passes() {
+    uint64_t passes = 0;
+    for (uint64_t count : v3_stats().bundling_time_us_histogram_counts())
+      passes += count;
+    return passes;
+  }
+
  protected:
   std::unique_ptr<TraceBufferV3> trace_buffer_;
   ChunkID next_chunk_id_ = 0;
@@ -579,6 +586,79 @@ TEST_F(TraceBufferV3Test, OnWriteCheckpointBundlesAfterEnoughStagingBytes) {
   EXPECT_THAT(Strs(ReadAll()),
               ElementsAre(std::string(40, 'a'), std::string(40, 'b'),
                           std::string(40, 'c')));
+}
+
+// Stuck chunks left in staging after a pass can keep staging->used_size()
+// above the target, so later checkpoints must wait for new staging bytes
+// instead of running a bundling pass on every commit.
+TEST_F(TraceBufferV3Test, OnWriteCheckpointIgnoresStuckStagingChunks) {
+  ResetBuffer(64 * 1024, 512);
+
+  // Two 1 KiB split packets whose continuations have not arrived exceed the
+  // 512-byte target and survive compaction after the first pass.
+  WriteStartOfSplitPacket(10);
+  WriteStartOfSplitPacket(11);
+  trace_buffer_->OnWriteCheckpoint();
+  ASSERT_EQ(staging()->used_size(), 2u * 1024);
+  ASSERT_EQ(v3_stats().bundles_written(), 0u);
+  const uint64_t passes_before = num_bundling_passes();
+  const uint64_t compactions_before = stats().compactions();
+
+  // Seven 64-byte chunks (448 bytes) stay below the target despite the 2 KiB
+  // already in staging.
+  const std::string payload(40, 'a');
+  for (ChunkID id = 0; id < 7; ++id) {
+    ASSERT_EQ(WriteChunk(1, 1, id, {Packet(payload)}), 64u);
+    trace_buffer_->OnWriteCheckpoint();
+    EXPECT_EQ(num_bundling_passes(), passes_before);
+    EXPECT_EQ(stats().compactions(), compactions_before);
+    EXPECT_EQ(v3_stats().bundles_written(), 0u);
+  }
+
+  // The eighth chunk reaches 512 new bytes and bundles all eight packets in
+  // one pass.
+  ASSERT_EQ(WriteChunk(1, 1, 7, {Packet(payload)}), 64u);
+  trace_buffer_->OnWriteCheckpoint();
+  EXPECT_EQ(num_bundling_passes(), passes_before + 1);
+  EXPECT_EQ(v3_stats().bundles_written(), 1u);
+
+  // Completing the stuck packets still delivers them after the bundled ones.
+  WriteEndOfSplitPacket(10);
+  WriteEndOfSplitPacket(11);
+  const std::vector<TestPacket> packets = ReadAll();
+  ASSERT_EQ(packets.size(), 10u);
+  for (size_t i = 0; i < 8; ++i)
+    EXPECT_EQ(packets[i].str, payload);
+  for (size_t i = 8; i < 10; ++i)
+    EXPECT_EQ(packets[i].str, std::string(1100, 'a'));
+}
+
+// Direct reads from staging consume unbundled chunks, so later writes below
+// the target must not trigger a premature bundle.
+TEST_F(TraceBufferV3Test, OnWriteCheckpointCountsOnlyBytesAfterDirectRead) {
+  ResetBuffer(4096, 128);
+  const std::string a(40, 'a');
+  const std::string b(40, 'b');
+  const std::string c(40, 'c');
+
+  // ReadAll() takes the chunk straight from staging without compacting it, so
+  // staging->used_size() stays at 64. The next 64-byte write brings used_size()
+  // to the 128-byte target, but only 64 bytes were written since ReadAll()
+  // drained staging, so the checkpoint must not bundle.
+  ASSERT_EQ(WriteChunk(1, 1, 0, {Packet(a)}), 64u);
+  trace_buffer_->OnWriteCheckpoint();
+  EXPECT_EQ(v3_stats().bundles_written(), 0u);
+  EXPECT_THAT(Strs(ReadAll()), ElementsAre(a));
+
+  ASSERT_EQ(WriteChunk(1, 1, 1, {Packet(b)}), 64u);
+  trace_buffer_->OnWriteCheckpoint();
+  EXPECT_EQ(v3_stats().bundles_written(), 0u);
+
+  // Another 64 bytes reaches the 128-byte target since the read and bundles.
+  ASSERT_EQ(WriteChunk(1, 1, 2, {Packet(c)}), 64u);
+  trace_buffer_->OnWriteCheckpoint();
+  EXPECT_EQ(v3_stats().bundles_written(), 1u);
+  EXPECT_THAT(Strs(ReadAll()), ElementsAre(b, c));
 }
 
 // A scrape copies chunk 2 (packet '7') before chunk 1 (packet '6').
@@ -1420,12 +1500,9 @@ TEST_F(TraceBufferV3Test, SpacePassPreservesPackets) {
   trace_buffer_->OnWriteCheckpoint();
   EXPECT_EQ(stats().chunks_overwritten(), 0u);
   EXPECT_EQ(v3_stats().bundles_overwritten(), 0u);
-  uint64_t passes = 0;
-  for (uint64_t count : v3_stats().bundling_time_us_histogram_counts())
-    passes += count;
   // The first checkpoint, one space pass and the final checkpoint.
   // The 6 bundles built inside those passes are not separate samples.
-  EXPECT_EQ(passes, 3u);
+  EXPECT_EQ(num_bundling_passes(), 3u);
   EXPECT_EQ(v3_stats().staging_space_passes(), 1u);
   EXPECT_EQ(stats().compactions_skipped(), 0u);
 
@@ -1698,12 +1775,16 @@ TEST_F(TraceBufferV3Test, SpacePassAccountsInputOnce) {
     const auto packets = ReadAll();
     ASSERT_EQ(packets.size(), 65u);
     EXPECT_EQ(packets.back().str, "valid-prefix");
-    // Accounting an abort before the drain would put its loss on an older
-    // packet, even though the incoming write has not been accepted yet.
-    for (size_t i = 0; i < 64; ++i)
+    // All 65 packets precede the abort, so none of them reports a loss.
+    for (size_t i = 0; i < 65; ++i)
       EXPECT_EQ(packets[i].loss, 0u);
+
+    WriteChunk(1, 1, 65, {Packet("after-abort")});
+    const auto next_packets = ReadAll();
+    ASSERT_EQ(next_packets.size(), 1u);
+    EXPECT_EQ(next_packets[0].str, "after-abort");
     EXPECT_EQ(
-        packets.back().loss,
+        next_packets[0].loss,
         writer_abort
             ? kLossPresent | protos::pbzero::TracePacket::DATA_LOSS_WRITER_ABORT
             : 0u);

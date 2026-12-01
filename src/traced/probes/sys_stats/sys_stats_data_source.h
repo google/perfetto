@@ -17,13 +17,12 @@
 #ifndef SRC_TRACED_PROBES_SYS_STATS_SYS_STATS_DATA_SOURCE_H_
 #define SRC_TRACED_PROBES_SYS_STATS_SYS_STATS_DATA_SOURCE_H_
 
-#include <string.h>
-
-#include <map>
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 
+#include "perfetto/ext/base/flat_hash_map.h"
 #include "perfetto/ext/base/paged_memory.h"
 #include "perfetto/ext/base/scoped_file.h"
 #include "perfetto/ext/base/weak_ptr.h"
@@ -81,12 +80,6 @@ class SysStatsDataSource : public ProbesDataSource {
   bool cpuidle_error_logged_ = false;
 
  private:
-  struct CStrCmp {
-    bool operator()(const char* a, const char* b) const {
-      return strcmp(a, b) < 0;
-    }
-  };
-
   static void Tick(base::WeakPtr<SysStatsDataSource>);
 
   SysStatsDataSource(const SysStatsDataSource&) = delete;
@@ -121,8 +114,8 @@ class SysStatsDataSource : public ProbesDataSource {
   base::ScopedFile slab_fd_;
   base::PagedMemory read_buf_;
   TraceWriter::TracePacketHandle cur_packet_;
-  std::map<const char*, int, CStrCmp> meminfo_counters_;
-  std::map<const char*, int, CStrCmp> vmstat_counters_;
+  base::FlatHashMap<std::string_view, int> meminfo_counters_;
+  base::FlatHashMap<std::string_view, int> vmstat_counters_;
   uint64_t ns_per_user_hz_ = 0;
   uint32_t tick_ = 0;
   uint32_t tick_period_ms_ = 0;

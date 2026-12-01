@@ -95,20 +95,35 @@ class TraceWriterV2ImplTest : public ProducerRingBufferTest {
     TraceWriterV2ImplTestPeer::SetClock(writer, &FakeNow);
   }
 
+  // Fills the ring buffer from another thread, one 200-byte packet per chunk.
+  void FillRingBufferOnOtherThread() {
+    RunOnOtherThread([this] {
+      auto filler = CreateWriter();
+      for (uint32_t i = 0; i < reader_ring_buffer_->num_chunks(); ++i)
+        WritePacket(filler.get(), std::string(200, 'f'));
+    });
+  }
+
+  // How many times writers waited for space, from the ring buffer header.
+  uint64_t NumStalls() const {
+    return reader_ring_buffer_->LoadRingBufferFullStatsRelaxed().stalls;
+  }
+
   // Leaves a packet open whose relocation finds no free chunk. Needs a ring
   // buffer of 2 chunks:
   // 1. |writer| publishes a packet in chunk 0. Another writer fills chunk 1.
+  //    Both write on another thread, so the service does not read them.
   // 2. |writer| opens a packet in its cached chunk 0.
   // 3. The reader copies chunk 0 and requests a rewrite.
   // Closing the open fragment then needs a new chunk:
   // - Chunk 1 waits for the reader.
   // - The claim of chunk 0 fails until the reader releases it.
   TraceWriter::TracePacketHandle OpenPacketInScrapedChunk(TraceWriter* writer) {
-    WritePacket(writer, std::string(200, 'a'));
-    {
+    RunOnOtherThread([this, writer] {
+      WritePacket(writer, std::string(200, 'a'));
       auto other = CreateWriter();
       WritePacket(other.get(), std::string(200, 'b'));
-    }
+    });
     auto packet = writer->NewTracePacket();
     packet->set_for_testing()->set_str("relocated");
     reader_->Drain(/*max_positions=*/1);
@@ -217,12 +232,12 @@ TEST_F(TraceWriterV2ImplTest, FlushReleasesCachedChunk) {
   auto writer = CreateWriter();
   WritePacket(writer.get(), "a");
   WritePacket(writer.get(), "b");
-  EXPECT_EQ(reader_ring_buffer_->LoadWritePosRelaxed(), 1u);
+  EXPECT_EQ(reader_ring_buffer_->LoadRwPositionsRelaxed().second, 1u);
 
   writer->Flush();
   task_runner_.RunUntilIdle();
   WritePacket(writer.get(), "c");
-  EXPECT_EQ(reader_ring_buffer_->LoadWritePosRelaxed(), 2u);
+  EXPECT_EQ(reader_ring_buffer_->LoadRwPositionsRelaxed().second, 2u);
 
   writer.reset();
   AttachReader();
@@ -232,24 +247,50 @@ TEST_F(TraceWriterV2ImplTest, FlushReleasesCachedChunk) {
 
 // --- Drain threshold ---
 
-// With 8 chunks, the threshold is 2 outstanding positions. Publications below
-// it stay buffered. Once it is reached, further requests share the pending
-// drain task.
+// With 8 chunks, the threshold is 2. While the service is busy, this writer
+// on the endpoint thread asks once per 2 new positions, not after every
+// publication.
 TEST_F(TraceWriterV2ImplTest, DrainRequestsAreCoalescedAtOccupancyThreshold) {
   CreateRingBufferArbiterWithReader(/*num_chunks=*/8);
+  // A busy service gets the requests but does not read the ring buffer yet.
+  ON_CALL(endpoint_, DrainV2RingBuffer()).WillByDefault([this] {
+    ++num_drain_requests_;
+  });
   auto writer = CreateWriter();
   // Two of these packets do not fit one 256-byte chunk.
   const std::string large(200, 'x');
 
   WritePacket(writer.get(), large);
-  task_runner_.RunUntilIdle();
   EXPECT_EQ(num_drain_requests_, 0u);  // 1 of 8 positions waits.
-
-  WritePacket(writer.get(), large);  // 2 of 8: asks for a drain.
-  WritePacket(writer.get(), large);  // Merged into the pending task.
-  task_runner_.RunUntilIdle();
+  WritePacket(writer.get(), large);    // 2 of 8: asks for a drain.
   EXPECT_EQ(num_drain_requests_, 1u);
-  EXPECT_EQ(ReadPackets().size(), 3u);
+  WritePacket(writer.get(), large);  // 3 of 8: 1 since the last request.
+  EXPECT_EQ(num_drain_requests_, 1u);
+  WritePacket(writer.get(), large);  // 4 of 8: 2 since the last request.
+  EXPECT_EQ(num_drain_requests_, 2u);
+
+  Drain();
+  EXPECT_EQ(ReadPackets().size(), 4u);
+}
+
+// Like traced_probes, this writer keeps writing on the endpoint thread
+// without going back to the task runner. Its drain requests must still go
+// out, or each refill of the ring buffer would stall it.
+TEST_F(TraceWriterV2ImplTest, EndpointThreadWriterDrainsWithoutStalls) {
+  CreateRingBufferArbiterWithReader(/*num_chunks=*/8);
+  auto writer = CreateWriter(BufferExhaustedPolicy::kStall);
+
+  // No task runs. Each 200-byte packet needs its own chunk, so this fills the
+  // ring buffer four times.
+  const std::string payload(200, 'e');
+  for (int i = 0; i < 32; ++i)
+    WritePacket(writer.get(), payload);
+  EXPECT_EQ(NumStalls(), 0u);
+  EXPECT_EQ(writer->drop_count(), 0u);
+
+  writer.reset();
+  task_runner_.RunUntilIdle();
+  EXPECT_EQ(ReadPackets().size(), 32u);
 }
 
 // A publication after a relocation also checks the threshold.
@@ -269,8 +310,6 @@ TEST_F(TraceWriterV2ImplTest, RelocatedPublicationAppliesDrainThreshold) {
   }  // The relocation publishes at position 2: 2 of 8.
   EXPECT_EQ(reader_->GetStats().rewrite_requests, 1u);
   EXPECT_EQ(writer->drop_count(), 0u);
-
-  task_runner_.RunUntilIdle();
   EXPECT_EQ(num_drain_requests_, 1u);
   EXPECT_THAT(StringsOf(ReadPackets()),
               UnorderedElementsAre("first", "other", "relocated"));
@@ -304,7 +343,6 @@ TEST_P(TraceWriterV2DrainThresholdTest,
 
   writers.push_back(CreateWriter());
   WritePacket(writers.back().get(), "at threshold");
-  task_runner_.RunUntilIdle();
   EXPECT_EQ(num_drain_requests_, 1u);
   EXPECT_EQ(ReadPackets().size(), param.threshold);
 }
@@ -330,11 +368,13 @@ TEST_F(TraceWriterV2ImplTest, DropWhenFullThenReportLoss) {
   // Nothing drains until the tasks run. Each 200-byte packet needs its own
   // chunk, so the fifth packet finds the ring buffer full.
   const std::string payload(200, 'd');
-  for (int i = 0; i < 8 && writer->drop_count() == 0; ++i)
-    WritePacket(writer.get(), payload);
+  RunOnOtherThread([&] {
+    for (int i = 0; i < 8 && writer->drop_count() == 0; ++i)
+      WritePacket(writer.get(), payload);
+  });
   ASSERT_GT(writer->drop_count(), 0u);
-  // kDrop does not wait, so it sends no request from this thread.
-  EXPECT_EQ(num_drain_requests_, 0u);
+  // kDrop does not wait.
+  EXPECT_EQ(NumStalls(), 0u);
   task_runner_.RunUntilIdle();
   ReadPackets();
 
@@ -363,37 +403,56 @@ TEST_F(TraceWriterV2ImplTest, DropAfterFailedClaimsRequestsDrain) {
   auto writer = CreateWriter(BufferExhaustedPolicy::kDrop);
   WritePacket(writer.get(), "dropped");
   EXPECT_EQ(writer->drop_count(), 1u);
-  EXPECT_EQ(reader_ring_buffer_->LoadWritePosRelaxed(), 4u);
-  task_runner_.RunUntilIdle();
+  EXPECT_EQ(reader_ring_buffer_->LoadRwPositionsRelaxed().second, 4u);
+  // On the endpoint thread, the drop sends the request right away.
   EXPECT_EQ(num_drain_requests_, 1u);
 }
 
-TEST_F(TraceWriterV2ImplTest, WriterDoesNotWaitBeforeReaderAttached) {
+// A kStall writer waits even before the service attaches the ring buffer. Here
+// the service attaches it on the second drain request, as if traced were busy
+// during the first wait. So the writer stalls twice and drops nothing.
+TEST_F(TraceWriterV2ImplTest, StallWaitsForReaderThatAttachesLate) {
   CreateRingBufferArbiter(/*num_chunks=*/4);
+  ON_CALL(endpoint_, DrainV2RingBuffer()).WillByDefault([this] {
+    if (++num_drain_requests_ == 2)
+      AttachReader();
+    if (service_reader_attached_)
+      Drain();
+  });
+  FillRingBufferOnOtherThread();
   auto writer = CreateWriter(BufferExhaustedPolicy::kStall);
-  const std::string payload(200, 'o');
-  for (int i = 0; i < 8 && writer->drop_count() == 0; ++i)
-    WritePacket(writer.get(), payload);
-  EXPECT_GT(writer->drop_count(), 0u);
-  EXPECT_EQ(num_drain_requests_, 0u);
+
+  const std::string payload(200, 's');
+  WritePacket(writer.get(), payload);
+  EXPECT_EQ(writer->drop_count(), 0u);
+  // The first wait times out. The reader ends the second one.
+  EXPECT_EQ(NumStalls(), 2u);
+
+  writer.reset();
+  task_runner_.RunUntilIdle();
+  const std::string filler(200, 'f');
+  EXPECT_THAT(StringsOf(ReadPackets()),
+              UnorderedElementsAre(filler, filler, filler, filler, payload));
 }
 
 TEST_F(TraceWriterV2ImplTest, StalledWriterDrainsOnEndpointThread) {
   CreateRingBufferArbiterWithReader(/*num_chunks=*/4);
+  FillRingBufferOnOtherThread();
   auto writer = CreateWriter(BufferExhaustedPolicy::kStall);
 
-  // No task runs here. The writer runs on the endpoint thread, so each wait
-  // for space sends the drain request at once, through
-  // RequestDrain(kUrgent).
+  // No task runs here. The first wait sends its drain request right away.
+  // After that, the requests after each publication keep the ring buffer from
+  // filling again.
   const std::string payload(200, 's');
   for (int i = 0; i < 12; ++i)
     WritePacket(writer.get(), payload);
   EXPECT_EQ(writer->drop_count(), 0u);
-  EXPECT_GT(num_drain_requests_, 0u);
+  EXPECT_EQ(NumStalls(), 1u);
   writer.reset();
   task_runner_.RunUntilIdle();
 
-  EXPECT_EQ(ReadPackets().size(), 12u);
+  // The 4 packets of the filler and these 12.
+  EXPECT_EQ(ReadPackets().size(), 16u);
 }
 
 // On another thread, a stalled writer posts its drain request. The endpoint
@@ -432,89 +491,105 @@ TEST_F(TraceWriterV2ImplTest, StallEndsWhenReaderDetaches) {
   // The service rejects the ring buffer instead of draining it.
   ON_CALL(endpoint_, DrainV2RingBuffer()).WillByDefault([this] {
     ++num_drain_requests_;
-    arbiter_->Disconnect();
+    arbiter_->DetachReader();
   });
   auto writer = CreateWriter(BufferExhaustedPolicy::kStall);
 
-  // Each 200-byte packet needs its own chunk. No task runs, so the fifth
-  // packet finds the ring buffer full and stalls on the endpoint thread.
-  const std::string payload(200, 's');
-  for (int i = 0; i < 8 && writer->drop_count() == 0; ++i)
-    WritePacket(writer.get(), payload);
+  // No task runs, so the ring buffer stays full. The first packet of |writer|
+  // stalls on the endpoint thread.
+  FillRingBufferOnOtherThread();
+  WritePacket(writer.get(), std::string(200, 's'));
   EXPECT_EQ(writer->drop_count(), 1u);
-  // One stall, one direct drain request. The writer then saw kDetached.
+  // One stall, one direct drain request. The writer then saw the detached
+  // reader.
+  EXPECT_EQ(NumStalls(), 1u);
   EXPECT_EQ(num_drain_requests_, 1u);
 }
 
 // After a drop, kStallThenDrop does not stall until a chunk carries the loss.
 // Otherwise each dropped packet could cost another full timeout.
 TEST_F(TraceWriterV2ImplTest, StallThenDropDoesNotStallWithPendingLoss) {
-  // Without a reader, the writer drops without a stall.
-  CreateRingBufferArbiter(/*num_chunks=*/4);
+  CreateRingBufferArbiterWithReader(/*num_chunks=*/4);
+  // The first request reaches the stall deadline without a drain. Later
+  // requests drain.
+  ON_CALL(endpoint_, DrainV2RingBuffer()).WillByDefault([this] {
+    if (++num_drain_requests_ == 1) {
+      g_fake_now += kStallTimeout;
+      return;
+    }
+    Drain();
+  });
   auto writer = CreateWriter(BufferExhaustedPolicy::kStallThenDrop);
+  UseFakeClock(writer.get());
   // Each 200-byte packet needs its own chunk.
   const std::string payload(200, 'd');
-  for (int i = 0; i < 8 && writer->drop_count() == 0; ++i)
-    WritePacket(writer.get(), payload);
-  ASSERT_EQ(writer->drop_count(), 1u);
 
-  // The reader attaches, but the ring buffer stays full until the tasks run.
-  // A stall would send a drain request at once, from this thread.
-  AttachReader();
+  // No task runs, so the ring buffer stays full. The first wait reaches the
+  // deadline, so the writer drops.
+  FillRingBufferOnOtherThread();
+  WritePacket(writer.get(), payload);
+  ASSERT_EQ(writer->drop_count(), 1u);
+  ASSERT_EQ(NumStalls(), 1u);
+
+  // While the loss waits for its report, a full ring buffer drops at once.
   WritePacket(writer.get(), payload);
   EXPECT_EQ(writer->drop_count(), 1u);
-  EXPECT_EQ(num_drain_requests_, 0u);
+  EXPECT_EQ(NumStalls(), 1u);
 
   // The posted drain empties the ring buffer. The next chunk carries the loss.
   task_runner_.RunUntilIdle();
   WritePacket(writer.get(), "carries the loss");
-  const uint32_t drain_requests_before = num_drain_requests_;
 
   // Without a pending loss, a full ring buffer stalls again. The stall drains
-  // the ring buffer at once, so no packet is dropped.
-  for (int i = 0; i < 8; ++i)
-    WritePacket(writer.get(), payload);
+  // the ring buffer right away, so no packet is dropped.
+  FillRingBufferOnOtherThread();
+  WritePacket(writer.get(), payload);
   EXPECT_EQ(writer->drop_count(), 1u);
-  EXPECT_GT(num_drain_requests_, drain_requests_before);
+  EXPECT_EQ(NumStalls(), 2u);
 }
 
 // A rewrite of BeingWritten(0) moves the chunk's unreported loss flag to the
 // relocated fragment. kStallThenDrop must see that loss too, and drop.
 TEST_F(TraceWriterV2ImplTest, StallThenDropSeesLossInheritedByRelocation) {
-  // Without a reader, the first full ring buffer drops without a stall.
   CreateRingBufferArbiter(/*num_chunks=*/2);
+  // The service does not drain. Each request moves the clock past the stall
+  // deadline, so the first full ring buffer drops after one wait.
+  ON_CALL(endpoint_, DrainV2RingBuffer()).WillByDefault([this] {
+    ++num_drain_requests_;
+    g_fake_now += kStallTimeout;
+  });
   auto writer = CreateWriter(BufferExhaustedPolicy::kStallThenDrop);
+  UseFakeClock(writer.get());
   const std::string payload(200, 'd');
   for (int i = 0; i < 4 && writer->drop_count() == 0; ++i)
     WritePacket(writer.get(), payload);
   ASSERT_EQ(writer->drop_count(), 1u);
+  ASSERT_EQ(NumStalls(), 1u);
 
-  // The posted drain empties the ring buffer.
-  AttachReader();
-  task_runner_.RunUntilIdle();
-  const uint32_t drain_requests_before = num_drain_requests_;
+  Drain();
 
   {
     // The claim puts the pending loss into the new chunk, as BeingWritten(0).
     auto packet = writer->NewTracePacket();
     packet->set_for_testing()->set_str("open");
-    {
+    RunOnOtherThread([&] {
       auto other = CreateWriter();
       WritePacket(other.get(), payload);  // Fills the other chunk.
-    }
+    });
     // The reader takes no fragment, so the flag moves with the relocation.
     reader_->Drain(/*max_positions=*/1);
   }  // Closing the fragment needs a new chunk. None is free.
 
   EXPECT_EQ(writer->drop_count(), 2u);
-  // A stall would have sent a request at once, from this thread.
-  EXPECT_EQ(num_drain_requests_, drain_requests_before);
+  // Only the first full ring buffer stalled.
+  EXPECT_EQ(NumStalls(), 1u);
 }
 
 // --- Stall deadline ---
 //
 // These tests use the fake clock g_fake_now. Each one checks the exact number
-// of drain requests, which does not change with spurious wakes or slow waits.
+// of drain requests or waits. Neither changes with spurious wakes or slow
+// waits.
 
 // Failed retries keep the deadline of their acquisition. Each request moves
 // the clock by a third of the timeout. So the writer drops after the third
@@ -533,11 +608,9 @@ TEST_F(TraceWriterV2ImplTest, StallDeadlineCoversAllRetries) {
   auto writer = CreateWriter(BufferExhaustedPolicy::kStallThenDrop);
   UseFakeClock(writer.get());
 
-  // Each 200-byte packet needs its own chunk. No task runs, so the fifth
-  // packet stalls.
-  const std::string payload(200, 'd');
-  for (int i = 0; i < 8 && writer->drop_count() == 0; ++i)
-    WritePacket(writer.get(), payload);
+  // No task runs, so the first packet of |writer| stalls.
+  FillRingBufferOnOtherThread();
+  WritePacket(writer.get(), std::string(200, 'd'));
 
   EXPECT_EQ(writer->drop_count(), 1u);
   EXPECT_EQ(num_drain_requests_, 3u);
@@ -624,7 +697,7 @@ TEST_F(TraceWriterV2ImplTest, RelocationDeadlineRestartsAfterReplacementClaim) {
 
   EXPECT_FALSE(rewrite_replacement);
   EXPECT_EQ(writer->drop_count(), 0u);
-  EXPECT_EQ(num_drain_requests_, 3u);
+  EXPECT_EQ(NumStalls(), 3u);
 
   // Read the rest directly. The endpoint above does not drain every request.
   writer.reset();
@@ -653,10 +726,7 @@ TEST_F(TraceWriterV2ImplTest, DeadlineDropAfterFailedClaimsRequestsDrain) {
 
   WritePacket(writer.get(), "dropped");
   EXPECT_EQ(writer->drop_count(), 1u);
-  EXPECT_EQ(num_drain_requests_, 1u);
-
-  // The drop posted one more request for the positions of the last round.
-  task_runner_.RunUntilIdle();
+  // The stall sent one request. The drop sent one more, right away.
   EXPECT_EQ(num_drain_requests_, 2u);
 }
 
@@ -690,9 +760,9 @@ TEST_F(TraceWriterV2ImplTest, RelocationWaitsForSpaceThenPublishes) {
   {
     auto packet = OpenPacketInScrapedChunk(writer.get());
     EXPECT_EQ(num_drain_requests_, 0u);
-  }  // Closing the fragment stalls once. The stall drains at once.
+  }  // Closing the fragment stalls once. The stall drains right away.
 
-  EXPECT_EQ(num_drain_requests_, 1u);
+  EXPECT_EQ(NumStalls(), 1u);
   EXPECT_EQ(writer->drop_count(), 0u);
   writer.reset();
   task_runner_.RunUntilIdle();
@@ -719,12 +789,12 @@ TEST_F(TraceWriterV2ImplTest, RelocationDropDiscardsPacketAndReportsLoss) {
     packet->set_for_testing()->set_str(std::string(300, 'x'));
     EXPECT_EQ(writer->drop_count(), 1u);
   }
-  // kDrop does not wait, so it sends no request from this thread.
-  EXPECT_EQ(num_drain_requests_, 0u);
+  // kDrop does not wait, and the drop asked for a drain right away.
+  EXPECT_EQ(num_drain_requests_, 1u);
+  EXPECT_EQ(NumStalls(), 0u);
 
-  // The posted drain frees the ring buffer. The first chunk after the loss
-  // carries kFlagDataLoss. The reader discards all of its fragments.
-  task_runner_.RunUntilIdle();
+  // The drain freed the ring buffer. The first chunk after the loss carries
+  // kFlagDataLoss. The reader discards all of its fragments.
   WritePacket(writer.get(), "in flagged chunk");
   writer->Flush();
   WritePacket(writer.get(), "recovered");
@@ -771,8 +841,11 @@ TEST_F(TraceWriterV2ImplTest, DropCountCountsEachLossOnce) {
   WritePacket(writer.get(), "fits");
   EXPECT_EQ(writer->drop_count(), 1u);
 
-  for (int i = 0; i < 8 && writer->drop_count() == 1; ++i)
-    WritePacket(writer.get(), payload);
+  // Fill it again from another thread, whose drain requests wait in tasks.
+  RunOnOtherThread([&] {
+    for (int i = 0; i < 8 && writer->drop_count() == 1; ++i)
+      WritePacket(writer.get(), payload);
+  });
   EXPECT_EQ(writer->drop_count(), 2u);
 }
 

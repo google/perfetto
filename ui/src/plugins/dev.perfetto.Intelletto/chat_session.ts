@@ -13,11 +13,14 @@
 // limitations under the License.
 
 import m from 'mithril';
+import {uuidv4} from '../../base/uuid';
 import type {LlmGateway, ModelPath} from '../dev.perfetto.Llm/gateway';
-import {Agent} from './agent';
+import {Agent, type AgentEvent} from './agent';
 import type {ContextRegistry} from './context';
+import type {ConversationStore, StoredConversation} from './conversation_store';
 import type {ToolRegistry} from './tools';
-import {SYSTEM_PROMPT} from './system_prompt';
+
+const CANCELLED_TEXT = '(turn cancelled)';
 
 /** A single line in the conversation transcript. */
 export interface ChatLine {
@@ -40,16 +43,14 @@ export interface ChatLine {
  * The UI renders from this and calls its methods; there is no other state.
  */
 export class ChatSession {
-  /**
-   * The assembled system prompt in use for this conversation - kept so the
-   * "show system prompt" inspector displays exactly what the agent sends.
-   */
-  readonly systemPrompt: string;
-
+  /** Stable id of this conversation, used as its key in the store. */
+  readonly id: string;
+  /** When this conversation was started (ms since epoch). */
+  readonly createdAt: number;
+  /** The model this conversation is using, if one has been picked. */
+  model?: ModelPath;
   /** The conversation transcript, in display order. */
   lines: ChatLine[] = [];
-  /** The current (uncommitted) text in the input box. */
-  input = '';
   /** True while a turn is in flight. */
   loading = false;
   /** Total tokens reported by the most recent turn, if any. */
@@ -64,48 +65,184 @@ export class ChatSession {
   // of each tool-use round; anything still queued when the turn ends starts a
   // fresh turn. Cancelling drops the queue.
   private pendingFollowUps: string[] = [];
+  // A user-chosen name, overriding the title derived from the first message.
+  private customTitle?: string;
 
-  /**
-   * @param gateway - The LLM gateway used to drive the agent.
-   * @param tools - The registry of tools available to the agent.
-   * @param context - The registry supplying per-turn context items and, at
-   *     construction, the payload-format descriptions folded into the system
-   *     prompt.
-   */
-  constructor(
-    gateway: LlmGateway,
-    tools: ToolRegistry,
-    private readonly context: ContextRegistry,
-  ) {
-    // The context providers' invariant payload-format descriptions are folded
-    // into the system prompt here, once per conversation - per-turn payloads
-    // stay data-only.
-    this.systemPrompt = assembleSystemPrompt(context);
-    this.agent = new Agent(gateway, tools, this.systemPrompt);
-    this.lines = [];
+  /** Follow-up messages queued while a turn is in flight, in FIFO order. */
+  get queuedFollowUps(): readonly string[] {
+    return this.pendingFollowUps;
+  }
+
+  /** Remove a queued follow-up at the given index. */
+  removeQueuedFollowUp(index: number): void {
+    if (index < 0 || index >= this.pendingFollowUps.length) return;
+    this.pendingFollowUps.splice(index, 1);
   }
 
   /**
-   * Submit the current input. If a turn is already running the text is queued
-   * as a follow-up; otherwise it starts a new turn (and drains any follow-ups
-   * queued while it runs). No-op on empty input.
+   * Promote a queued follow-up to the front of the queue and interrupt the
+   * in-flight turn so it runs immediately.
    */
-  async send(model: ModelPath): Promise<void> {
-    const text = this.input.trim();
+  sendQueuedFollowUpNow(index: number, model: ModelPath): void {
+    const [text] = this.pendingFollowUps.splice(index, 1);
+    if (text === undefined) return;
+    if (this.loading) {
+      this.pendingFollowUps.unshift(text);
+      this.abort?.abort();
+    } else {
+      void this.send(text, model);
+    }
+  }
+
+  /** Toggle whether a context item is excluded from the next prompt. */
+  toggleContext(id: string): void {
+    if (this.excludedContext.has(id)) {
+      this.excludedContext.delete(id);
+    } else {
+      this.excludedContext.add(id);
+    }
+  }
+
+  /**
+   * @param gateway - The LLM gateway used to drive the agent.
+   * @param tools - The registry (or getter for the active registry) of tools
+   *     available to the agent.
+   * @param context - The registry (or getter for the active registry) supplying
+   *     per-turn context items.
+   * @param systemPrompt - The assembled system prompt (or getter) sent on every
+   *     request.
+   * @param store - Where the conversation is persisted after each change.
+   * @param init - Either a previously stored conversation to restore, or the
+   *     initial model for a fresh one.
+   */
+  constructor(
+    gateway: LlmGateway,
+    tools: ToolRegistry | (() => ToolRegistry),
+    private readonly context: ContextRegistry | (() => ContextRegistry),
+    systemPrompt: string | (() => string),
+    private readonly store: ConversationStore,
+    init: {readonly stored: StoredConversation} | {readonly model?: ModelPath},
+  ) {
+    this.agent = new Agent(gateway, tools, systemPrompt);
+    if ('stored' in init) {
+      const {stored} = init;
+      this.id = stored.id;
+      this.createdAt = stored.createdAt;
+      this.model = stored.model;
+      this.customTitle = stored.customTitle;
+      this.lines = stored.lines.map((l) => ({...l}));
+      this.totalTokens = stored.totalTokens;
+      this.agent.setHistory(stored.history);
+    } else {
+      this.id = uuidv4();
+      this.createdAt = Date.now();
+      this.model = init.model;
+      this.lines = [];
+    }
+  }
+
+  /**
+   * A short human-readable title for the conversation: the user-chosen name if
+   * set, else the first user message, truncated.
+   */
+  get title(): string {
+    if (this.customTitle !== undefined) return this.customTitle;
+    const first = this.lines.find((l) => l.role === 'user')?.text;
+    if (first === undefined) return 'New conversation';
+    const oneLine = first.replace(/\s+/g, ' ').trim();
+    return oneLine.length > 60 ? `${oneLine.slice(0, 60)}…` : oneLine;
+  }
+
+  /**
+   * Rename the conversation and persist. An empty name reverts to the title
+   * derived from the first message.
+   */
+  rename(name: string): void {
+    const trimmed = name.trim();
+    this.customTitle = trimmed === '' ? undefined : trimmed;
+    this.save();
+  }
+
+  /**
+   * Persist the conversation to the store. No-op until the conversation has
+   * some content, so empty conversations don't clutter the history.
+   */
+  save(): void {
+    if (this.lines.length === 0) return;
+    this.store.save({
+      id: this.id,
+      title: this.title,
+      customTitle: this.customTitle,
+      createdAt: this.createdAt,
+      updatedAt: Date.now(),
+      model: this.model,
+      lines: this.lines.map((l) => ({...l})),
+      history: [...this.agent.getHistory()],
+      totalTokens: this.totalTokens,
+    });
+  }
+
+  /**
+   * Submit a user message. If a turn is already running the text is queued as a
+   * follow-up; otherwise it starts a new turn (and drains any follow-ups queued
+   * while it runs). No-op on empty input.
+   */
+  async send(message: string, model: ModelPath): Promise<void> {
+    const text = message.trim();
     if (text === '') return;
 
-    this.input = '';
-    this.lines.push({role: 'user', text});
-
+    this.model = model;
     if (this.loading) {
-      // Typed mid-turn: queue it as a follow-up. The running turn picks it up
-      // at its next tool-use round, or the loop below starts a new turn with
-      // it once the current one finishes.
+      // Typed mid-turn: hold it in the follow-up queue until the running turn
+      // picks it up at its next tool-use round, or until the loop below starts
+      // a new turn with it once the current one finishes.
       this.pendingFollowUps.push(text);
       return;
     }
 
-    let next: string | undefined = text;
+    await this.drainTurns(text, model);
+  }
+
+  /**
+   * True when the most recent turn ended in an outright request failure (not
+   * a user cancellation) and the agent history can re-send that request.
+   */
+  get canRetry(): boolean {
+    if (this.loading || !this.agent.canRetry()) return false;
+    for (let i = this.lines.length - 1; i >= 0; i--) {
+      const line = this.lines[i];
+      if (line === undefined || line.role === 'spacer') continue;
+      return line.role === 'error' && line.text !== CANCELLED_TEXT;
+    }
+    return false;
+  }
+
+  /**
+   * Retry the latest failed turn without re-adding the user message. Drops the
+   * trailing error banner before re-sending. No-op if nothing failed or a turn
+   * is already running.
+   */
+  async retry(model: ModelPath): Promise<void> {
+    if (!this.canRetry) return;
+
+    while (this.lines[this.lines.length - 1]?.role === 'spacer') {
+      this.lines.pop();
+    }
+    if (this.lines[this.lines.length - 1]?.role === 'error') {
+      this.lines.pop();
+    }
+    this.model = model;
+    this.save();
+
+    await this.drainTurns(undefined, model);
+  }
+
+  private async drainTurns(
+    firstPrompt: string | undefined,
+    model: ModelPath,
+  ): Promise<void> {
+    await this.runTurn(firstPrompt, model);
+    let next = this.pendingFollowUps.shift();
     while (next !== undefined) {
       await this.runTurn(next, model);
       next = this.pendingFollowUps.shift();
@@ -119,7 +256,11 @@ export class ChatSession {
   cancel(): void {
     this.abort?.abort();
     this.pendingFollowUps = [];
-    this.lines.push({role: 'error', text: '(turn cancelled)'});
+    this.lines.push({role: 'error', text: CANCELLED_TEXT});
+  }
+
+  private getContext(): ContextRegistry {
+    return typeof this.context === 'function' ? this.context() : this.context;
   }
 
   private appendAi(text: string) {
@@ -131,29 +272,53 @@ export class ChatSession {
     }
   }
 
-  private async runTurn(text: string, model: ModelPath): Promise<void> {
-    // Fold in any non-excluded context as a preamble the model can see.
-    const context = this.context
-      .buildContextItems()
-      .filter((c) => !this.excludedContext.has(c.id));
-    const prompt =
-      context.length === 0
-        ? text
-        : `Context for this question:\n${context
-            .map((c) => `- ${c.label}: ${c.payload}`)
-            .join('\n')}\n\nQuestion: ${text}`;
+  private async runTurn(
+    text: string | undefined,
+    model: ModelPath,
+  ): Promise<void> {
+    const dequeueFollowUp = (): string | undefined => {
+      const followUp = this.pendingFollowUps.shift();
+      if (followUp !== undefined) {
+        this.lines.push({role: 'user', text: followUp});
+        this.save();
+        m.redraw();
+      }
+      return followUp;
+    };
 
+    let prompt: string | undefined;
+    if (text !== undefined) {
+      this.lines.push({role: 'user', text});
+      this.save();
+
+      // Fold in any non-excluded context as a preamble the model can see.
+      const context = this.getContext()
+        .buildContextItems()
+        .filter((c) => !this.excludedContext.has(c.id));
+      prompt =
+        context.length === 0
+          ? text
+          : `Context for this question:\n${context
+              .map((c) => `- ${c.label}: ${c.payload}`)
+              .join('\n')}\n\nQuestion: ${text}`;
+    }
+
+    const abort = new AbortController();
+    this.abort = abort;
     this.loading = true;
-    this.abort = new AbortController();
     m.redraw();
 
     try {
-      for await (const evt of this.agent.sendMessage(
-        prompt,
-        model,
-        this.abort.signal,
-        () => this.pendingFollowUps.shift(),
-      )) {
+      const stream: AsyncGenerator<AgentEvent, void, void> =
+        prompt === undefined
+          ? this.agent.retry(model, abort.signal, dequeueFollowUp)
+          : this.agent.sendMessage(
+              prompt,
+              model,
+              abort.signal,
+              dequeueFollowUp,
+            );
+      for await (const evt of stream) {
         switch (evt.type) {
           case 'text':
             this.appendAi(evt.text);
@@ -191,33 +356,24 @@ export class ChatSession {
             }
             break;
           case 'error':
-            this.lines.push({role: 'error', text: evt.message});
+            this.lines.push({
+              role: 'error',
+              text: evt.message || 'Unknown error',
+            });
             break;
         }
         m.redraw();
       }
       this.lines.push({role: 'spacer', text: ''});
     } catch (e) {
-      this.lines.push({role: 'error', text: `Something went wrong: ${e}`});
+      if (!abort.signal.aborted) {
+        this.lines.push({role: 'error', text: `Something went wrong: ${e}`});
+      }
     } finally {
       this.loading = false;
       this.abort = undefined;
+      this.save();
       m.redraw();
     }
   }
-}
-
-// The assembled system prompt: the application brief plus the context
-// providers' payload-format descriptions (already sorted by provider id, so
-// the result is byte-identical across turns and the cached prefix survives).
-// Sampled once per conversation; providers registered mid-conversation take
-// effect on the next one.
-function assembleSystemPrompt(context: ContextRegistry): string {
-  const descriptions = context.descriptions();
-  if (descriptions.length === 0) return SYSTEM_PROMPT;
-  return [
-    SYSTEM_PROMPT,
-    'Context payload formats (for the context preamble on user messages):',
-    ...descriptions,
-  ].join('\n\n');
 }

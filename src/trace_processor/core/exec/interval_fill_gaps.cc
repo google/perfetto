@@ -35,6 +35,7 @@
 #include "src/trace_processor/core/exec/group_table.h"
 #include "src/trace_processor/core/exec/interval_lanes.h"
 #include "src/trace_processor/core/exec/run_held.h"
+#include "src/trace_processor/core/exec/sink.h"
 #include "src/trace_processor/core/exec/variant.h"
 #include "src/trace_processor/core/util/interval_gaps.h"
 
@@ -43,27 +44,12 @@ namespace {
 
 constexpr char kName[] = "INTERVAL FILL GAPS";
 
-// Adds a null column of the same kind and type as `like`, or of `fallback` if
-// `like` is null.
-void AddNulls(const ColumnShape* like,
-              StorageType fallback,
-              Context& context,
-              RowBatch* out) {
-  if (like && like->kind == ColumnView::Kind::kVariant) {
-    // Zeroed, the null buffer's values are null Variants.
-    const ColumnBuffer& nulls = context.NullBuffer();
-    out->AddColumn(ColumnView::Variants(nulls.chunk().Values<Variant>()),
-                   nulls);
-    return;
-  }
-  out->AddNullColumn(like ? like->type : fallback, context);
-}
-
 }  // namespace
 
 struct IntervalFillGaps::State : OperatorState {
   State(const IntervalFillGapsSpec& spec, Context& c)
       : context(&c),
+        background_input(this, spec.background.pipeline),
         background(this,
                    spec.background,
                    IntervalInputName{kName, "the background"}),
@@ -72,7 +58,8 @@ struct IntervalFillGaps::State : OperatorState {
   ~State() override;
 
   Context* context;
-  std::unique_ptr<OperatorState> background_state;
+  // The background, streamed in through the run's Context.
+  PipelineUse background_input;
 
   Held<base::Status> status{this};
   // Numbers lanes by key on both sides, if both have PER columns.
@@ -143,9 +130,7 @@ IntervalFillGaps::~IntervalFillGaps() = default;
 
 std::unique_ptr<OperatorState> IntervalFillGaps::MakeState(
     Context& context) const {
-  auto state = std::make_unique<State>(spec_, context);
-  state->background_state = spec_.background.source->MakeState(context);
-  return state;
+  return std::make_unique<State>(spec_, context);
 }
 
 base::Status IntervalFillGaps::status(const OperatorState& state) const {
@@ -154,7 +139,6 @@ base::Status IntervalFillGaps::status(const OperatorState& state) const {
 
 bool IntervalFillGaps::EnsureBackgroundRead(State& s) const {
   if (!s.background_read) {
-    Restart(*spec_.background.source, *s.background_state);
     s.status = ReadBackground(s);
     s.background_read = true;
   }
@@ -162,8 +146,9 @@ bool IntervalFillGaps::EnsureBackgroundRead(State& s) const {
 }
 
 base::Status IntervalFillGaps::ReadBackground(State& s) const {
-  RETURN_IF_ERROR(s.background.Collect(*s.background_state, *s.context,
-                                       shared_ ? &s.lanes : nullptr));
+  RETURN_IF_ERROR(s.background.Collect(s.background_input, *s.context,
+                                       shared_ ? &s.lanes : nullptr,
+                                       std::numeric_limits<uint32_t>::max()));
   for (uint32_t i = 0; i < s.background.size(); ++i) {
     // Intervals are sorted by start, so only the previous one with width can
     // overlap. Zero-width intervals cover nothing.
@@ -208,7 +193,8 @@ base::Status IntervalFillGaps::Cover(const RowBatch& in, State& s) const {
     s.lane_key = LaneKeys::kCarried;
     s.gaps.set_lane(s.lane_key);
   }
-  for (uint32_t row = 0; row < in.size(); ++row) {
+  uint32_t n = in.size();
+  for (uint32_t row = 0; row < n; ++row) {
     uint32_t lane = lanes.lane(row);
     if (!s.gaps.in_lane() || lane != s.lane) {
       StartLane(lane, row, s);
@@ -334,8 +320,8 @@ OpResult IntervalFillGaps::ServeFillers(RowBatch& out, State& s) const {
                       s.gathered_keys.buffer(filler.index));
         break;
       case FillerSource::kNull:
-        AddNulls(s.shapes.empty() ? nullptr : &s.shapes[i],
-                 spec_.outputs[i].fallback, *s.context, &out);
+        out.AddNullColumnLike(s.shapes.empty() ? nullptr : &s.shapes[i],
+                              spec_.outputs[i].fallback, *s.context);
         break;
     }
   }
