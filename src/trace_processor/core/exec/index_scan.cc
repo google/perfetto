@@ -21,7 +21,6 @@
 #include <memory>
 #include <utility>
 #include <variant>
-#include <vector>
 
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/logging.h"
@@ -38,6 +37,7 @@
 #include "src/trace_processor/core/exec/param_value.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/core/util/range.h"
 #include "src/trace_processor/core/util/slab.h"
 
@@ -54,10 +54,10 @@ bool StoresNoValueForNulls(const dataframe::Column& column) {
 
 }  // namespace
 
-IndexScan::IndexScan(std::vector<const dataframe::Column*> columns,
+IndexScan::IndexScan(FlexVector<const dataframe::Column*> columns,
                      const dataframe::Index& index,
-                     std::vector<Equality> equalities,
-                     std::vector<SortedSearches::Search> searches,
+                     FlexVector<Equality> equalities,
+                     FlexVector<SortedSearches::Search> searches,
                      const StringPool* pool)
     : columns_(std::move(columns)),
       permutation_(index.permutation_vector().get()),
@@ -75,18 +75,18 @@ OperatorState* IndexScan::MakeState(Context& context) const {
   auto state = context.NewState<State>();
   state->reader.Init(columns_, &context);
   state->context = &context;
-  state->popcounts.resize(equalities_.size());
   for (uint32_t i = 0; i < equalities_.size(); ++i) {
     const dataframe::Column& column = *equalities_[i].column;
     const BitVector* nulls = column.null_storage.MaybeGetNullBitVector();
     // Built here rather than lazily in Find(), which runs far more often.
+    const uint32_t* popcount = nullptr;
     if (StoresNoValueForNulls(column)) {
-      state->popcounts[i] = nulls->PrefixPopcount();
+      popcount =
+          state->NewForState<Slab<uint32_t>>(nulls->PrefixPopcount()).data();
     }
-    state->columns.push_back({column.storage.type(),
-                              column.null_storage.nullability(),
-                              column.storage.untyped_data(), nulls,
-                              state->popcounts[i].data(), pool_});
+    state->columns.push_back(
+        {column.storage.type(), column.null_storage.nullability(),
+         column.storage.untyped_data(), nulls, popcount, pool_});
   }
   return state;
 }

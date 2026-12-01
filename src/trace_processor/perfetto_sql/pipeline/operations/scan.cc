@@ -15,6 +15,7 @@
  */
 
 #include "src/trace_processor/perfetto_sql/pipeline/operations/scan.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -492,7 +493,8 @@ void Scan::LowerSearch(Lowering* c,
   }
   const StringPool* pool = c->context().pool;
   // The column each searched condition is on, and its value for this run.
-  std::vector<const dataframe::Column*> kept = c->KeepColumns(data.columns);
+  core::FlexVector<const dataframe::Column*> kept =
+      c->KeepColumns(data.columns);
   std::vector<const dataframe::Column*> columns;
   std::vector<uint32_t> values;
   for (uint32_t i = 0; i < search_->predicates.size(); ++i) {
@@ -503,7 +505,7 @@ void Scan::LowerSearch(Lowering* c,
   uint32_t sorted = search_->kind == ScanSearch::Kind::kIndex
                         ? search_->sorted
                         : static_cast<uint32_t>(columns.size());
-  std::vector<ex::SortedScan::Search> searches;
+  core::FlexVector<ex::SortedScan::Search> searches;
   for (uint32_t i = 0; i < sorted; ++i) {
     ex::SortedScan::Search search;
     search.column = columns[i];
@@ -529,7 +531,7 @@ void Scan::LowerSearch(Lowering* c,
     // Rows are read in index order, so the table's order is lost.
     PERFETTO_DCHECK(c->QueryScanDirection(node) ==
                     ex::ReadDirection::kForwards);
-    std::vector<ex::IndexScan::Equality> equalities;
+    core::FlexVector<ex::IndexScan::Equality> equalities;
     for (uint32_t i = sorted; i < columns.size(); ++i) {
       equalities.push_back({columns[i], values[i]});
     }

@@ -29,7 +29,7 @@ Sort::Sort(SortSpec spec) : spec_(std::move(spec)) {}
 
 Breaker::State* Sort::CreateState(Context& context) const {
   auto state = context.NewState<State>();
-  state->rows.SetUnread(unread_);
+  state->rows.SetUnread(&unread_);
   return state;
 }
 

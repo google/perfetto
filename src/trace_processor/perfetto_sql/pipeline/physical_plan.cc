@@ -15,6 +15,8 @@
  */
 
 #include "src/trace_processor/perfetto_sql/pipeline/physical_plan.h"
+#include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -71,11 +73,11 @@ void PlaceExpands(core::ObjectArena& arena,
   }
   std::vector<LoweredStep> placed;
   for (LoweredStep& step : *steps) {
-    std::vector<uint32_t> expand;
+    core::FlexVector<uint32_t> expand;
     ex::StepColumns columns;
     Describe(step, &columns);
     if (Holds(step) && !columns.keeps_sparse) {
-      expand = std::move(sparse);
+      expand = core::FlexVector<uint32_t>::CopyOf(sparse);
       sparse.clear();
     } else {
       for (auto it = sparse.begin(); it != sparse.end();) {
@@ -101,7 +103,7 @@ void PlaceExpands(core::ObjectArena& arena,
     *steps = std::move(placed);
     return;
   }
-  std::vector<uint32_t> expand;
+  core::FlexVector<uint32_t> expand;
   for (uint32_t column : sparse) {
     if (!outputs ||
         std::find(outputs->begin(), outputs->end(), column) != outputs->end()) {
@@ -152,9 +154,11 @@ void SetUnreadColumns(uint32_t source_columns,
       read[column] = true;
     }
     if (Holds(held) && keeps_all) {
-      std::vector<bool> unread(widths[i]);
+      core::BitVector unread = core::BitVector::CreateWithSize(widths[i]);
       for (uint32_t c = 0; c < widths[i]; ++c) {
-        unread[c] = !read[c];
+        if (!read[c]) {
+          unread.set(c);
+        }
       }
       if (auto* op = std::get_if<ex::Operator*>(&held)) {
         (*op)->SetUnreadColumns(std::move(unread));
@@ -249,7 +253,7 @@ std::optional<uint32_t> Lowering::QuerySortKeep() const {
 }
 
 void Lowering::Apply(const input_step::Sort& step) {
-  std::vector<ex::SortKey> keys;
+  core::FlexVector<ex::SortKey> keys;
   for (const SortKey& key : step.keys) {
     keys.push_back({QueryPosition(key.column), key.descending});
   }
@@ -338,10 +342,10 @@ void Lowering::Keep(std::shared_ptr<const void> object) {
   plan_->out_->kept_.push_back(std::move(object));
 }
 
-std::vector<const core::dataframe::Column*> Lowering::KeepColumns(
+core::FlexVector<const core::dataframe::Column*> Lowering::KeepColumns(
     const std::vector<std::shared_ptr<const core::dataframe::Column>>&
         columns) {
-  std::vector<const core::dataframe::Column*> out;
+  core::FlexVector<const core::dataframe::Column*> out;
   out.reserve(columns.size());
   for (const auto& column : columns) {
     out.push_back(column.get());
@@ -437,14 +441,14 @@ const ex::Pipeline* Lowering::Build(const std::vector<uint32_t>* outputs) {
   ex::Pipelines& pipelines = plan_->out_->pipelines_;
   const ex::Source* input = input_;
   input_ = nullptr;
-  std::vector<ex::Pipeline::Step> steps;
+  core::FlexVector<ex::Pipeline::Step> steps;
   for (const LoweredStep& step : operators_) {
     if (auto* const* t = std::get_if<ex::Transform*>(&step)) {
-      steps.emplace_back(*t);
+      steps.push_back(ex::Pipeline::Step(*t));
       continue;
     }
     if (auto* const* op = std::get_if<ex::Operator*>(&step)) {
-      steps.emplace_back(*op);
+      steps.push_back(ex::Pipeline::Step(*op));
       continue;
     }
     auto* pipeline = arena.New<ex::Pipeline>(*input, std::move(steps));

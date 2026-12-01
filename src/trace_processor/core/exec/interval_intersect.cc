@@ -46,6 +46,7 @@
 #include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/exec/sink.h"
 #include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/util/sort.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -131,14 +132,14 @@ class IntersectState : public OperatorState {
     // the interval tree fills one.
     std::vector<Interval> overlaps;
     // Per operand, its lane of the key being narrowed.
-    std::vector<CollectedLanes::Lane> key_lanes;
+    FlexVector<CollectedLanes::Lane> key_lanes;
 
     void EndRun() {
       running.EndRun();
       narrowed.EndRun();
       Empty(&order, kRunKeptBytes);
       EmptyVector(&overlaps);
-      EmptyVector(&key_lanes);
+      Empty(&key_lanes, kRunKeptBytes);
     }
   };
   Scratch& scratch = NewForRun<Scratch>();
@@ -262,7 +263,7 @@ bool IntervalIntersect::GetData(RowBatch& out, OperatorState& state) const {
         fewest = i;
       }
     }
-    std::vector<CollectedLanes::Lane>& lanes = s.scratch.key_lanes;
+    FlexVector<CollectedLanes::Lane>& lanes = s.scratch.key_lanes;
     lanes.resize(count);
     const CollectedLanes& smallest = *s.lanes[fewest];
     for (uint32_t l = 0, n = smallest.size(); l < n; ++l) {
@@ -280,7 +281,7 @@ bool IntervalIntersect::GetData(RowBatch& out, OperatorState& state) const {
         }
       }
       if (everywhere) {
-        NarrowKey(lanes, s.scratch, s.regions);
+        NarrowKey(lanes.span(), s.scratch, s.regions);
       }
     }
     s.computed = true;

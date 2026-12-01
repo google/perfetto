@@ -110,8 +110,8 @@ class NodeIndex {
  private:
   bool dense_ = false;
   int64_t min_ = 0;
-  std::vector<uint32_t> node_of_offset_;
-  base::FlatHashMap<int64_t, uint32_t> node_of_id_;
+  FlexVector<uint32_t> node_of_offset_;
+  base::FlatHashMapV2<int64_t, uint32_t> node_of_id_;
 };
 
 }  // namespace

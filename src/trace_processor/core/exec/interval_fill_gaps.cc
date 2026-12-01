@@ -20,7 +20,6 @@
 #include <cstdint>
 #include <optional>
 #include <utility>
-#include <vector>
 
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/logging.h"
@@ -36,6 +35,7 @@
 #include "src/trace_processor/core/exec/sink.h"
 #include "src/trace_processor/core/exec/variant.h"
 #include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/core/util/interval_gaps.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -84,10 +84,7 @@ struct IntervalFillGaps::State : OperatorState {
   // The fillers served.
   // The shape of each output's input column, from the first input batch:
   // empty until then.
-  struct Shapes : std::vector<ColumnShape> {
-    void EndRun() { EmptyVector(this); }
-  };
-  std::vector<ColumnShape>& shapes = NewForRun<Shapes>();
+  FlexVector<ColumnShape>& shapes = NewForRun<FlexVector<ColumnShape>>();
   // How many gaps have been output, and whether the current input batch has
   // been output but its gaps have not.
   size_t& served = NewValue<size_t>();
@@ -260,7 +257,7 @@ OpResult IntervalFillGaps::Finish(RowBatch& out, OperatorState& state) const {
 }
 
 OpResult IntervalFillGaps::ServeFillers(RowBatch& out, State& s) const {
-  std::vector<IntervalGaps::Gap>& gaps = s.gaps.gaps();
+  FlexVector<IntervalGaps::Gap>& gaps = s.gaps.gaps();
   auto count = static_cast<uint32_t>(
       std::min<size_t>(gaps.size() - s.served, kMaxBatchRows));
   const IntervalGaps::Gap* fillers = gaps.data() + s.served;

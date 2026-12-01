@@ -30,6 +30,7 @@
 #include "src/trace_processor/core/exec/row_cursor.h"
 #include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/exec/test_utils.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "test/gtest_and_gmock.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -113,7 +114,7 @@ class Twice final : public Operator {
 TEST(OperatorTest, NarrowingAComposedViewKeepsIt) {
   ObjectArena arena;
   ArraySource source(Sequence(17));
-  std::vector<Pipeline::Step> ops;
+  FlexVector<Pipeline::Step> ops;
   for (int i = 0; i < 3; ++i) {
     ops.push_back(arena.New<DropOddRows>());
   }
@@ -300,7 +301,7 @@ TEST(StateTest, AStepsRunEndsWhenItsPipelineRestarts) {
   ObjectArena arena;
   ArraySource source({10, 20});
   const FlexVector<uint32_t>* seen = nullptr;
-  std::vector<Pipeline::Step> ops;
+  FlexVector<Pipeline::Step> ops;
   ops.push_back(arena.New<Recording>(&seen));
   ops.push_back(arena.New<Trailer>(99u, 2u));
   Pipeline pipeline(source, std::move(ops));
@@ -330,7 +331,7 @@ TEST(StateTest, AStepsRunEndsWhenItsPipelineRestarts) {
 TEST(OperatorTest, FanOutNestsInnermostFirst) {
   ObjectArena arena;
   ArraySource source({10, 20});
-  std::vector<Pipeline::Step> ops;
+  FlexVector<Pipeline::Step> ops;
   ops.push_back(arena.New<Twice>());
   ops.push_back(arena.New<Twice>());
   Pipeline pipeline(source, std::move(ops));
@@ -343,7 +344,7 @@ TEST(OperatorTest, FanOutNestsInnermostFirst) {
 TEST(FinishTest, RowsLetGoPassThroughTheOperatorsAbove) {
   ObjectArena arena;
   ArraySource source({10, 20});
-  std::vector<Pipeline::Step> ops;
+  FlexVector<Pipeline::Step> ops;
   ops.push_back(arena.New<Trailer>(99u, 1u));
   ops.push_back(arena.New<Twice>());
   Pipeline pipeline(source, std::move(ops));
@@ -356,7 +357,7 @@ TEST(FinishTest, RowsLetGoPassThroughTheOperatorsAbove) {
 TEST(FinishTest, OperatorsAreFinishedBottomUp) {
   ObjectArena arena;
   ArraySource source({10});
-  std::vector<Pipeline::Step> ops;
+  FlexVector<Pipeline::Step> ops;
   ops.push_back(arena.New<Trailer>(7u, 1u));
   ops.push_back(arena.New<Trailer>(8u, 1u));
   Pipeline pipeline(source, std::move(ops));
@@ -401,7 +402,7 @@ TEST(OperatorTest, TransformChangesTheBatchHandedOut) {
   ArraySource source({10, 20, 30, 40, 50});
   auto drop = arena.New<DropOddRowsInPlace>();
   const DropOddRowsInPlace* transform = drop;
-  std::vector<Pipeline::Step> steps;
+  FlexVector<Pipeline::Step> steps;
   steps.push_back(std::move(drop));
   Pipeline pipeline(source, std::move(steps));
 

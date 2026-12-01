@@ -20,7 +20,6 @@
 #include <cstdint>
 #include <memory>
 #include <utility>
-#include <vector>
 
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/span.h"
@@ -94,9 +93,9 @@ const uint32_t* Flatten(const ColumnView& column,
   return out;
 }
 
-std::vector<const AggregateFunction*> MakeFunctions(
+FlexVector<const AggregateFunction*> MakeFunctions(
     const TreeAccumulateSpec& spec) {
-  std::vector<const AggregateFunction*> functions;
+  FlexVector<const AggregateFunction*> functions;
   for (const AggregateCall& call : spec.aggregates) {
     functions.push_back(&GetAggregateFunction(call.function));
   }

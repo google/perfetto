@@ -15,6 +15,8 @@
  */
 
 #include "src/trace_processor/perfetto_sql/pipeline/operations/join.h"
+#include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -203,12 +205,13 @@ void Join::Lower(Lowering* c, const PlanNode& node) const {
   build.LowerInput(node, 1);
   uint32_t key = build.QueryPosition(build_key_);
   // The build side stores only the columns the join outputs.
-  std::vector<bool> unread(build.QueryRows().columns.size(), true);
-  // Sized up front: resize() would instantiate its own growth code.
-  std::vector<ex::JoinSpec::Output> outputs(outputs_.size());
+  core::BitVector unread =
+      core::BitVector::CreateWithSize(build.QueryRows().columns.size(), true);
+  auto outputs =
+      core::FlexVector<ex::JoinSpec::Output>::CreateWithSize(outputs_.size());
   for (size_t i = 0; i < outputs_.size(); ++i) {
     uint32_t position = build.QueryPosition(outputs_[i]);
-    unread[position] = false;
+    unread.clear(position);
     const PlanType& type = build.QueryRows().columns[position].type;
     outputs[i] = {position,
                   type.storage().value_or(core::StorageType{core::Int64{}})};
