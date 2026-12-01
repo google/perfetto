@@ -46,15 +46,14 @@ namespace perfetto::trace_processor::core::exec {
 // The scan holds shared ownership of the columns rather than a pointer to the
 // dataframe, so it keeps working if the table is replaced. The dataframe must
 // have been finalized before its columns were captured.
-class DataframeScan : public Source {
+class DataframeScan final : public Source {
  public:
   static constexpr char kType = 0;
   const void* type() const override { return &kType; }
 
-  DataframeScan(std::vector<std::shared_ptr<const dataframe::Column>> columns,
+  DataframeScan(std::vector<const dataframe::Column*> columns,
                 uint32_t row_count,
                 ReadDirection direction);
-  ~DataframeScan() override;
 
   OperatorState* MakeState(Context& context) const override;
   bool GetData(RowBatch& out, OperatorState& state) const override;
@@ -68,7 +67,7 @@ class DataframeScan : public Source {
     RangeReader reader;
   };
 
-  std::vector<std::shared_ptr<const dataframe::Column>> columns_;
+  std::vector<const dataframe::Column*> columns_;
   uint32_t row_count_;
   ReadDirection direction_;
 };

@@ -50,18 +50,17 @@ class IndexScan final : public Source {
 
   // = on one of the index's columns, given in index order.
   struct Equality {
-    std::shared_ptr<const dataframe::Column> column;
+    const dataframe::Column* column = nullptr;
     // Index into the run's params.
     uint32_t param = 0;
   };
 
-  // `pool` must outlive the scan.
-  IndexScan(std::vector<std::shared_ptr<const dataframe::Column>> columns,
+  // `columns`, `index`'s rows and `pool` must outlive the scan.
+  IndexScan(std::vector<const dataframe::Column*> columns,
             const dataframe::Index& index,
             std::vector<Equality> equalities,
             std::vector<SortedSearches::Search> searches,
             const StringPool* pool);
-  ~IndexScan() override;
 
   OperatorState* MakeState(Context& context) const override;
   bool GetData(RowBatch& out, OperatorState& state) const override;
@@ -86,8 +85,8 @@ class IndexScan final : public Source {
   // index.
   base::Span<const uint32_t> Find(State& s, bool* rows_outlive_run) const;
 
-  std::vector<std::shared_ptr<const dataframe::Column>> columns_;
-  std::shared_ptr<std::vector<uint32_t>> permutation_;
+  std::vector<const dataframe::Column*> columns_;
+  const std::vector<uint32_t>* permutation_;
   std::vector<Equality> equalities_;
   SortedSearches searches_;
   const StringPool* pool_;

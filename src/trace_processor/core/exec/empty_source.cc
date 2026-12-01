@@ -22,7 +22,6 @@
 namespace perfetto::trace_processor::core::exec {
 
 EmptySource::EmptySource() = default;
-EmptySource::~EmptySource() = default;
 
 OperatorState* EmptySource::MakeState(Context& context) const {
   return context.NewState<OperatorState>();

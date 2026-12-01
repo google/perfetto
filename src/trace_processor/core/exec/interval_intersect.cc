@@ -213,8 +213,6 @@ IntervalIntersect::IntervalIntersect(std::vector<CollectedInputSpec> operands)
   PERFETTO_CHECK(operands_.size() >= 2);
 }
 
-IntervalIntersect::~IntervalIntersect() = default;
-
 OperatorState* IntervalIntersect::MakeState(Context& context) const {
   auto state = context.NewState<IntersectState>();
   auto count = static_cast<uint32_t>(operands_.size());

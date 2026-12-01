@@ -111,10 +111,11 @@ class Twice final : public Operator {
 };
 
 TEST(OperatorTest, NarrowingAComposedViewKeepsIt) {
+  ObjectArena arena;
   ArraySource source(Sequence(17));
   std::vector<Pipeline::Step> ops;
   for (int i = 0; i < 3; ++i) {
-    ops.push_back(std::make_unique<DropOddRows>());
+    ops.push_back(arena.New<DropOddRows>());
   }
   Pipeline pipeline(source, std::move(ops));
 
@@ -296,11 +297,12 @@ class Recording final : public Operator {
 // What a step holds for a run is let go as soon as nothing more comes out of
 // the step, before the steps above it are done, and every run starts empty.
 TEST(StateTest, AStepsRunEndsWhenItsPipelineRestarts) {
+  ObjectArena arena;
   ArraySource source({10, 20});
   const FlexVector<uint32_t>* seen = nullptr;
   std::vector<Pipeline::Step> ops;
-  ops.push_back(std::make_unique<Recording>(&seen));
-  ops.push_back(std::make_unique<Trailer>(99, 2));
+  ops.push_back(arena.New<Recording>(&seen));
+  ops.push_back(arena.New<Trailer>(99u, 2u));
   Pipeline pipeline(source, std::move(ops));
   Context context;
   OperatorState* state = pipeline.MakeState(context);
@@ -326,10 +328,11 @@ TEST(StateTest, AStepsRunEndsWhenItsPipelineRestarts) {
 // The deepest operator with more output is drained before the one above it is
 // called again.
 TEST(OperatorTest, FanOutNestsInnermostFirst) {
+  ObjectArena arena;
   ArraySource source({10, 20});
   std::vector<Pipeline::Step> ops;
-  ops.push_back(std::make_unique<Twice>());
-  ops.push_back(std::make_unique<Twice>());
+  ops.push_back(arena.New<Twice>());
+  ops.push_back(arena.New<Twice>());
   Pipeline pipeline(source, std::move(ops));
 
   EXPECT_THAT(Drain(pipeline), ElementsAre(0, 1, 0, 1, 0, 1, 0, 1));
@@ -338,10 +341,11 @@ TEST(OperatorTest, FanOutNestsInnermostFirst) {
 // What an operator lets go at the end is pushed through the operators above
 // it, fan-out included.
 TEST(FinishTest, RowsLetGoPassThroughTheOperatorsAbove) {
+  ObjectArena arena;
   ArraySource source({10, 20});
   std::vector<Pipeline::Step> ops;
-  ops.push_back(std::make_unique<Trailer>(99, 1));
-  ops.push_back(std::make_unique<Twice>());
+  ops.push_back(arena.New<Trailer>(99u, 1u));
+  ops.push_back(arena.New<Twice>());
   Pipeline pipeline(source, std::move(ops));
 
   EXPECT_THAT(Drain(pipeline), ElementsAre(0, 1, 0, 1, 99, 99));
@@ -350,10 +354,11 @@ TEST(FinishTest, RowsLetGoPassThroughTheOperatorsAbove) {
 // An operator is only finished once everything below it has been, so the
 // rows the lower one lets go reach it as ordinary input first.
 TEST(FinishTest, OperatorsAreFinishedBottomUp) {
+  ObjectArena arena;
   ArraySource source({10});
   std::vector<Pipeline::Step> ops;
-  ops.push_back(std::make_unique<Trailer>(7, 1));
-  ops.push_back(std::make_unique<Trailer>(8, 1));
+  ops.push_back(arena.New<Trailer>(7u, 1u));
+  ops.push_back(arena.New<Trailer>(8u, 1u));
   Pipeline pipeline(source, std::move(ops));
 
   EXPECT_THAT(Drain(pipeline), ElementsAre(0, 7, 8));
@@ -392,9 +397,10 @@ class DropOddRowsInPlace final : public Transform {
 };
 
 TEST(OperatorTest, TransformChangesTheBatchHandedOut) {
+  ObjectArena arena;
   ArraySource source({10, 20, 30, 40, 50});
-  auto drop = std::make_unique<DropOddRowsInPlace>();
-  const DropOddRowsInPlace* transform = drop.get();
+  auto drop = arena.New<DropOddRowsInPlace>();
+  const DropOddRowsInPlace* transform = drop;
   std::vector<Pipeline::Step> steps;
   steps.push_back(std::move(drop));
   Pipeline pipeline(source, std::move(steps));

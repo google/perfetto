@@ -138,11 +138,12 @@ Table Collect(const IntervalIntersect& intersect,
 
 // Streams each operand in, as lowering plans them, and intersects them.
 Table Intersect(std::vector<Operand> operands, base::Status* status) {
+  ObjectArena arena;
   Pipelines pipelines;
   std::vector<CollectedInputSpec> specs;
   for (const Operand& operand : operands) {
     specs.push_back(operand.spec);
-    specs.back().pipeline = test::AddStream(pipelines, *operand.source);
+    specs.back().pipeline = test::AddStream(arena, pipelines, *operand.source);
   }
   IntervalIntersect intersect(std::move(specs));
   Context context;

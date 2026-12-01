@@ -79,7 +79,7 @@ void Distinct::Lower(Lowering* c, const PlanNode& node) const {
     positions.push_back(c->QueryPosition(column));
   }
   // Rows kept stay in their input order, so any known arrangement survives.
-  c->AddOperator(std::make_unique<ex::Distinct>(std::move(positions)));
+  c->AddOperator(c->New<ex::Distinct>(std::move(positions)));
 }
 
 const OperationRegistration& Distinct::registration() const {

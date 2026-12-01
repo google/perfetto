@@ -53,7 +53,6 @@ class TreeAccumulateUp final : public Transform {
   }
 
   explicit TreeAccumulateUp(TreeAccumulateSpec);
-  ~TreeAccumulateUp() override;
 
   OperatorState* MakeState(Context& context) const override;
   bool Process(RowBatch&, OperatorState&) const override;
@@ -62,7 +61,7 @@ class TreeAccumulateUp final : public Transform {
   friend class PipelineFormatter;
 
   TreeAccumulateSpec spec_;
-  std::vector<std::unique_ptr<AggregateFunction>> functions_;
+  std::vector<const AggregateFunction*> functions_;
 };
 
 // Aggregates each node's row with the rows of everything above it.
@@ -81,7 +80,6 @@ class TreeAccumulateDown final : public Transform {
   }
 
   explicit TreeAccumulateDown(TreeAccumulateSpec);
-  ~TreeAccumulateDown() override;
 
   OperatorState* MakeState(Context& context) const override;
   bool Process(RowBatch&, OperatorState&) const override;
@@ -90,7 +88,7 @@ class TreeAccumulateDown final : public Transform {
   friend class PipelineFormatter;
 
   TreeAccumulateSpec spec_;
-  std::vector<std::unique_ptr<AggregateFunction>> functions_;
+  std::vector<const AggregateFunction*> functions_;
 };
 
 }  // namespace perfetto::trace_processor::core::exec

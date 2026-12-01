@@ -173,9 +173,9 @@ Output Drain(const Source& source) {
   return Drain(&run);
 }
 
-std::vector<Pipeline::Step> Number() {
+std::vector<Pipeline::Step> Number(ObjectArena& arena) {
   std::vector<Pipeline::Step> ops;
-  ops.push_back(std::make_unique<TreeNumberNodes>(0, 1));
+  ops.push_back(arena.New<TreeNumberNodes>(0u, 1u));
   return ops;
 }
 
@@ -195,15 +195,16 @@ constexpr Direction kDirections[] = {Direction::kChildFirst,
 
 // Numbers the nodes of `input`, then orders the rows, and drains them.
 Output NumberAndOrder(const Source& input, Direction direction) {
+  ObjectArena arena;
   if (direction == Direction::kChildFirst) {
     // Child first holds every row, so ends the pipeline numbering them.
-    test::AfterBreaker run(input, Number(),
-                           std::make_unique<TreeChildFirst>(3u, 4u));
+    test::AfterBreaker run(input, Number(arena),
+                           arena.New<TreeChildFirst>(3u, 4u));
     Execution execution(run.pipeline(), run.pipelines());
     return Drain(&execution);
   }
-  std::vector<Pipeline::Step> ops = Number();
-  ops.push_back(std::make_unique<TreeParentFirst>(3, 4));
+  std::vector<Pipeline::Step> ops = Number(arena);
+  ops.push_back(arena.New<TreeParentFirst>(3u, 4u));
   Pipeline order(input, std::move(ops));
   return Drain(order);
 }
@@ -322,6 +323,7 @@ inline constexpr auto kIdTree = dataframe::CreateTypedDataframeSpec(
 // Passing rows keep an implicit id while released rows carry a gathered one,
 // so a consumer retaining both sees the id column change representation.
 TEST(TreeOrderTest, DownThenUpOverAnImplicitIdColumn) {
+  ObjectArena arena;
   StringPool pool;
   dataframe::Dataframe df =
       dataframe::Dataframe::CreateFromTypedSpec(kIdTree, &pool);
@@ -333,13 +335,12 @@ TEST(TreeOrderTest, DownThenUpOverAnImplicitIdColumn) {
                      int64_t{102});
   df.Finalize();
 
-  DataframeScan scan(
-      {df.shared_column(0), df.shared_column(1), df.shared_column(2)},
-      df.row_count(), ReadDirection::kForwards);
-  auto ops = Number();
-  ops.push_back(std::make_unique<TreeParentFirst>(3, 4));
+  DataframeScan scan({&df.column(0), &df.column(1), &df.column(2)},
+                     df.row_count(), ReadDirection::kForwards);
+  auto ops = Number(arena);
+  ops.push_back(arena.New<TreeParentFirst>(3u, 4u));
   test::AfterBreaker order(scan, std::move(ops),
-                           std::make_unique<TreeChildFirst>(3u, 4u));
+                           arena.New<TreeChildFirst>(3u, 4u));
 
   Execution run(order.pipeline(), order.pipelines());
   std::vector<uint32_t> ids;

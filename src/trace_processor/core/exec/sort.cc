@@ -26,7 +26,6 @@
 namespace perfetto::trace_processor::core::exec {
 
 Sort::Sort(SortSpec spec) : spec_(std::move(spec)) {}
-Sort::~Sort() = default;
 
 Breaker::State* Sort::CreateState(Context& context) const {
   auto state = context.NewState<State>();

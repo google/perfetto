@@ -80,12 +80,11 @@ ColumnView WriteKeys(const GroupTable& groups,
 
 HashAggregate::HashAggregate(HashAggregateSpec spec) : spec_(std::move(spec)) {
   for (const AggregateCall& call : spec_.aggregates) {
-    functions_.push_back(MakeAggregateFunction(call.function));
+    functions_.push_back(&GetAggregateFunction(call.function));
     offsets_.push_back(state_words_);
     state_words_ += functions_.back()->state_words();
   }
 }
-HashAggregate::~HashAggregate() = default;
 
 Breaker::State* HashAggregate::CreateState(Context& context) const {
   auto state = context.NewState<State>();

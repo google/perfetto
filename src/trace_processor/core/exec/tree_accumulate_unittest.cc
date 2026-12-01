@@ -162,16 +162,17 @@ Result Accumulate(const std::vector<int64_t>& parent,
                   bool up,
                   std::vector<uint32_t> order = {},
                   bool already_ordered = false) {
+  ObjectArena arena;
   RowSource source(parent, value, chunk_rows, std::move(order));
   // Ids become node numbers before anything else sees them.
   std::vector<Pipeline::Step> number;
-  number.push_back(std::make_unique<TreeNumberNodes>(0, 1));
+  number.push_back(arena.New<TreeNumberNodes>(0u, 1u));
   TreeAccumulateSpec spec{3, 4, {Sum(2)}};
   std::vector<Pipeline::Step> accumulate;
   if (up) {
-    accumulate.push_back(std::make_unique<TreeAccumulateUp>(spec));
+    accumulate.push_back(arena.New<TreeAccumulateUp>(spec));
   } else {
-    accumulate.push_back(std::make_unique<TreeAccumulateDown>(spec));
+    accumulate.push_back(arena.New<TreeAccumulateDown>(spec));
   }
   Result result;
   result.totals.assign(parent.size(), 0);
@@ -187,13 +188,13 @@ Result Accumulate(const std::vector<int64_t>& parent,
   if (up && !already_ordered) {
     // Child first holds every row, so ends the pipeline numbering them.
     test::AfterBreaker run(source, std::move(number),
-                           std::make_unique<TreeChildFirst>(3u, 4u),
+                           arena.New<TreeChildFirst>(3u, 4u),
                            std::move(accumulate));
     status = run.Drain(read);
   } else {
     std::vector<Pipeline::Step> ops = std::move(number);
     if (!already_ordered) {
-      ops.push_back(std::make_unique<TreeParentFirst>(3, 4));
+      ops.push_back(arena.New<TreeParentFirst>(3u, 4u));
     }
     for (auto& step : accumulate) {
       ops.push_back(std::move(step));

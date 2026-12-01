@@ -226,7 +226,7 @@ void IntervalIntersect::Lower(Lowering* c, const PlanNode& node) const {
     lowered.pipeline = side.FinishSide();
     inputs.push_back(std::move(lowered));
   }
-  c->SetSource(std::make_unique<ex::IntervalIntersect>(std::move(inputs)));
+  c->SetSource(c->New<ex::IntervalIntersect>(std::move(inputs)));
 }
 
 const OperationRegistration& IntervalIntersect::registration() const {

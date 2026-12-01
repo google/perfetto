@@ -123,8 +123,8 @@ void RunExecutor(benchmark::State& state,
   const Slices s;
   const dataframe::Dataframe& df = s.df();
   Filter filter({{1, op, 0}}, &s.pool());
-  DataframeScan scan({df.shared_column(kId), df.shared_column(column)},
-                     df.row_count(), ReadDirection::kForwards);
+  DataframeScan scan({&df.column(kId), &df.column(column)}, df.row_count(),
+                     ReadDirection::kForwards);
   ParamCaster<OneValue> caster =
       GetParamCaster<OneValue>(df.column_type(column), op);
   OneValue fetcher(value);

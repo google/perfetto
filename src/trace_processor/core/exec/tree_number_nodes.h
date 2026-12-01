@@ -56,7 +56,6 @@ class TreeNumberNodes final : public Transform {
   }
 
   TreeNumberNodes(uint32_t id_column, uint32_t parent_column);
-  ~TreeNumberNodes() override;
 
   OperatorState* MakeState(Context& context) const override;
   bool Process(RowBatch&, OperatorState&) const override;

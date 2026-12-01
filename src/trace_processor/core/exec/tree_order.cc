@@ -49,8 +49,6 @@ const uint32_t* FlatData(const ColumnView& column) {
 TreeChildFirst::TreeChildFirst(uint32_t node_column, uint32_t parent_column)
     : node_column_(node_column), parent_column_(parent_column) {}
 
-TreeChildFirst::~TreeChildFirst() = default;
-
 Breaker::State* TreeChildFirst::CreateState(Context& context) const {
   auto state = context.NewState<State>();
   state->rows.SetUnread(unread_);
@@ -226,8 +224,6 @@ bool TreeChildFirst::Serve(RowBatch& out, Breaker::State& state) const {
 
 TreeParentFirst::TreeParentFirst(uint32_t node_column, uint32_t parent_column)
     : node_column_(node_column), parent_column_(parent_column) {}
-
-TreeParentFirst::~TreeParentFirst() = default;
 
 PERFETTO_NO_INLINE void TreeParentFirst::State::Nodes::Grow(uint32_t count) {
   auto size = static_cast<uint32_t>(first_waiting.size());

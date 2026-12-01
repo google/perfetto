@@ -369,6 +369,7 @@ std::vector<int64_t> ReadAll(RowCursor& cursor) {
 class ExecutorBoundaryContractTest : public testing::TestWithParam<uint32_t> {};
 
 TEST_P(ExecutorBoundaryContractTest, FilteringIsIndependentOfBatchBoundaries) {
+  ObjectArena arena;
   std::vector<int64_t> expected;
   std::vector<std::vector<int64_t>> chunks(2);  // initial empty output
   for (uint32_t i = 0; i < 4103; ++i) {
@@ -384,7 +385,7 @@ TEST_P(ExecutorBoundaryContractTest, FilteringIsIndependentOfBatchBoundaries) {
   chunks.emplace_back();
   ContractSource source(std::move(chunks));
   std::vector<Pipeline::Step> ops;
-  ops.push_back(std::make_unique<ContractFilter>());
+  ops.push_back(arena.New<ContractFilter>());
   Pipeline pipeline(source, std::move(ops));
   RowCursor cursor(pipeline);
   for (uint32_t run = 0; run < 2; ++run) {
@@ -412,9 +413,10 @@ TEST(ExecutorContractTest, EmptySourceBatchesAreNotEofWithoutOperators) {
 }
 
 TEST(ExecutorContractTest, FirstSurvivorDoesNotTriggerLookahead) {
+  ObjectArena arena;
   ContractSource source({{-1, -2}, {9, 10}, {11}});
-  auto filter = std::make_unique<ContractFilter>();
-  auto* observed = filter.get();
+  auto filter = arena.New<ContractFilter>();
+  auto* observed = filter;
   std::vector<Pipeline::Step> ops;
   ops.push_back(std::move(filter));
   Pipeline pipeline(source, std::move(ops));
@@ -431,9 +433,10 @@ TEST(ExecutorContractTest, FirstSurvivorDoesNotTriggerLookahead) {
 }
 
 TEST(ExecutorContractTest, SourceFailureDoesNotFinalizeBufferedOperators) {
+  ObjectArena arena;
   ContractSource source({{11}}, true);
-  auto probe = std::make_unique<FinishProbe>();
-  auto* observed = probe.get();
+  auto probe = arena.New<FinishProbe>();
+  auto* observed = probe;
   std::vector<Pipeline::Step> ops;
   ops.push_back(std::move(probe));
   Pipeline pipeline(source, std::move(ops));
@@ -450,10 +453,11 @@ TEST(ExecutorContractTest, SourceFailureDoesNotFinalizeBufferedOperators) {
 
 // A plan known to return no rows still finishes its operators, every run.
 TEST(ExecutorContractTest, EmptySourceFinishesOperators) {
+  ObjectArena arena;
   EmptySource source;
   std::vector<Pipeline::Step> ops;
-  auto probe = std::make_unique<FinishProbe>();
-  FinishProbe* observed = probe.get();
+  auto probe = arena.New<FinishProbe>();
+  FinishProbe* observed = probe;
   ops.push_back(std::move(probe));
   Pipeline pipeline(source, std::move(ops));
   RowCursor cursor(pipeline);
@@ -479,9 +483,10 @@ TEST(ExecutorContractTest, LastBatchEndsTheRunWithoutAnotherPull) {
 
 // So does a last batch a transform keeps no rows of.
 TEST(ExecutorContractTest, EmptiedLastBatchEndsTheRunWithoutAnotherPull) {
+  ObjectArena arena;
   ContractSource source({{1}, {-1, -2}}, false, true);
   std::vector<Pipeline::Step> steps;
-  steps.push_back(std::make_unique<KeepNonNegative>(false));
+  steps.push_back(arena.New<KeepNonNegative>(false));
   Pipeline pipeline(source, std::move(steps));
   RowCursor cursor(pipeline);
   for (uint32_t run = 1; run <= 2; ++run) {
@@ -494,9 +499,10 @@ TEST(ExecutorContractTest, EmptiedLastBatchEndsTheRunWithoutAnotherPull) {
 // A step holding state for the run has it ended when the rows end, without
 // another pull when the last batch says it is the last.
 TEST(ExecutorContractTest, LastBatchStillEndsTheRunsOfHoldingSteps) {
+  ObjectArena arena;
   ContractSource source({{1}, {2, -1}}, false, true);
-  auto keep = std::make_unique<KeepNonNegative>(true);
-  const KeepNonNegative* observed = keep.get();
+  auto keep = arena.New<KeepNonNegative>(true);
+  const KeepNonNegative* observed = keep;
   std::vector<Pipeline::Step> steps;
   steps.push_back(std::move(keep));
   Pipeline pipeline(source, std::move(steps));
@@ -512,9 +518,10 @@ TEST(ExecutorContractTest, LastBatchStillEndsTheRunsOfHoldingSteps) {
 
 // Operators after the source are finished even when its last batch is marked.
 TEST(ExecutorContractTest, LastBatchStillFinishesOperators) {
+  ObjectArena arena;
   ContractSource source({{1}, {2}}, false, true);
-  auto probe = std::make_unique<FinishProbe>();
-  FinishProbe* observed = probe.get();
+  auto probe = arena.New<FinishProbe>();
+  FinishProbe* observed = probe;
   std::vector<Pipeline::Step> ops;
   ops.push_back(std::move(probe));
   Pipeline pipeline(source, std::move(ops));
@@ -526,9 +533,10 @@ TEST(ExecutorContractTest, LastBatchStillFinishesOperators) {
 }
 
 TEST(ExecutorContractTest, CombineBatchesKeepsOrder) {
+  ObjectArena arena;
   ContractSource source({{}, {1}, {2}, {3}, {4}, {5}});
   std::vector<Pipeline::Step> ops;
-  ops.push_back(std::make_unique<CombineBatches>());
+  ops.push_back(arena.New<CombineBatches>());
   Pipeline pipeline(source, std::move(ops));
   Context context;
   auto state = pipeline.MakeState(context);

@@ -79,18 +79,15 @@ Range SortedSearches::Find(const Context& context, Range rows) const {
   return only_id_eq_ ? FindIdEq(context, rows) : FindAll(context, rows);
 }
 
-SortedScan::SortedScan(
-    std::vector<std::shared_ptr<const dataframe::Column>> columns,
-    uint32_t row_count,
-    std::vector<Search> searches,
-    const StringPool* pool,
-    ReadDirection direction)
+SortedScan::SortedScan(std::vector<const dataframe::Column*> columns,
+                       uint32_t row_count,
+                       std::vector<Search> searches,
+                       const StringPool* pool,
+                       ReadDirection direction)
     : columns_(std::move(columns)),
       row_count_(row_count),
       searches_(std::move(searches), pool),
       direction_(direction) {}
-
-SortedScan::~SortedScan() = default;
 
 OperatorState* SortedScan::MakeState(Context& context) const {
   auto state = context.NewState<State>();
