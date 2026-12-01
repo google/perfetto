@@ -370,6 +370,24 @@ TEST_F(ProducerRingBufferArbiterTest, FlushDrainsWhileAnotherDrainIsNotPosted) {
   EXPECT_EQ(packets_at_callback[0].packet.for_testing().str(), "flushed");
 }
 
+// Repeated null-callback flushes share one posted drain task.
+TEST_F(ProducerRingBufferArbiterTest, NullCallbackFlushesShareOneDrainTask) {
+  // With 8 chunks, one packet does not reach the drain threshold.
+  CreateRingBufferArbiterWithReader(/*num_chunks=*/8);
+  auto writer = CreateWriter();
+  WritePacket(writer.get(), "flushed");
+
+  writer->Flush();
+  arbiter_->Flush({});
+  EXPECT_EQ(num_drain_requests_, 0u);
+  task_runner_.RunUntilIdle();
+  EXPECT_EQ(num_drain_requests_, 1u);
+
+  const auto packets = ReadPackets();
+  ASSERT_EQ(packets.size(), 1u);
+  EXPECT_EQ(packets[0].packet.for_testing().str(), "flushed");
+}
+
 // Before the service attaches its reader, it ignores drain requests. The data
 // stays in the ring buffer.
 TEST_F(ProducerRingBufferArbiterTest, FlushBeforeReaderAttachedKeepsData) {
