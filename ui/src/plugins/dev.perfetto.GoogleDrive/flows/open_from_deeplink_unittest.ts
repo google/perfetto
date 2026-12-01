@@ -472,6 +472,46 @@ describe('openFileFromDeeplink', () => {
       expectNoAlerts();
     });
 
+    test('warns about searchable access and includes b/589689655 link only when googlerOnlyFeatures is true in the authorize prompt', async () => {
+      const renderAuthPrompt = async (googlerOnlyFeatures: boolean) => {
+        vi.mocked(promptModal).mockClear();
+        const t = setup({
+          downloads: [ACCESS_DENIED],
+          prompts: {[AUTHORIZE_PROMPT]: 'cancel'},
+          googlerOnlyFeatures,
+        });
+        await t.run();
+        const authPrompt = vi
+          .mocked(promptModal)
+          .mock.calls.find(([args]) => args.key === AUTHORIZE_PROMPT)?.[0];
+        expect(authPrompt).toBeDefined();
+        const container = document.createElement('div');
+        const content = authPrompt!.content;
+        m.render(
+          container,
+          typeof content === 'function' ? content() : content,
+        );
+        return container;
+      };
+
+      const withoutBug = await renderAuthPrompt(false);
+      expect(withoutBug.textContent).toContain('link-only');
+      expect(withoutBug.textContent).not.toContain('b/589689655');
+      const driveLinks = Array.from(withoutBug.querySelectorAll('a'));
+      expect(driveLinks.map((a) => a.getAttribute('href'))).toEqual([
+        'https://drive.google.com/file/d/file123/view?resourcekey=rk-1',
+      ]);
+
+      const withBug = await renderAuthPrompt(true);
+      expect(withBug.textContent).toContain('link-only');
+      const links = Array.from(withBug.querySelectorAll('a'));
+      expect(links.map((a) => a.getAttribute('href'))).toEqual([
+        'https://drive.google.com/file/d/file123/view?resourcekey=rk-1',
+        'https://b.corp.google.com/issues/589689655',
+      ]);
+      expect(links[1]?.textContent).toContain('b/589689655');
+    });
+
     test('includes b/589689655 link in picker-cancelled prompt only when googlerOnlyFeatures is true', async () => {
       const renderCancelledPrompt = async (googlerOnlyFeatures: boolean) => {
         vi.mocked(promptModal).mockClear();
@@ -502,8 +542,8 @@ describe('openFileFromDeeplink', () => {
       expect(withoutBug.textContent).not.toContain('b/589689655');
 
       const withBug = await renderCancelledPrompt(true);
-      const bugLink = Array.from(withBug.querySelectorAll('a')).find(
-        (a) => a.textContent === 'b/589689655',
+      const bugLink = Array.from(withBug.querySelectorAll('a')).find((a) =>
+        a.textContent?.includes('b/589689655'),
       );
       expect(bugLink?.getAttribute('href')).toBe(
         'https://b.corp.google.com/issues/589689655',

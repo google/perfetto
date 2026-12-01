@@ -13,26 +13,24 @@
 // limitations under the License.
 
 import m from 'mithril';
-import {Icons} from '../../../base/semantic_icons';
 import type {App} from '../../../public/app';
 import {
   alertConnectFailed,
   alertDownloadFailed,
   alertPickerFailed,
-  renderSearchableBugLink,
 } from '../dialogs';
 import type {
   DriveClient,
   GDriveOpenFileRequest,
   PickerResult,
 } from '../google/drive_client';
-import {gdriveViewLink, parseGDriveStateParam} from '../google/drive_client';
+import {parseGDriveStateParam} from '../google/drive_client';
 import type {GoogleOAuthClient} from '../google/oauth_client';
-import {Anchor} from '../../../widgets/anchor';
 import {promptModal} from '../../../widgets/modal';
 import type {Setting} from '../../../public/settings';
-import {Checkbox} from '../../../widgets/checkbox';
 import {gdriveTraceArgs} from '../trace_args';
+import {AuthAccessContent} from '../views/auth_access_content';
+import {PickerCancelledContent} from '../views/picker_cancelled_content';
 import {makeGDriveTraceFileGetter} from './trace_file_getter';
 
 const DRIVE_FILE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
@@ -116,7 +114,12 @@ export async function openFileById(
   ) {
     // Explain to the user that the file needs authorization to be accessed and
     // that they are about to see a file picker.
-    const choice = await authAccessToFilePrompt(hideAuthDialogSetting);
+    const choice = await authAccessToFilePrompt(
+      hideAuthDialogSetting,
+      fileId,
+      knownResourceKey,
+      app.policy.googlerOnlyFeatures,
+    );
     if (choice !== 'authorize') return;
 
     // Show the file picker containing just the file that we are trying to
@@ -198,25 +201,26 @@ async function connectGoogleDrivePrompt() {
   });
 }
 
-async function authAccessToFilePrompt(hideAuthDialogSetting: Setting<boolean>) {
+async function authAccessToFilePrompt(
+  hideAuthDialogSetting: Setting<boolean>,
+  fileId: string,
+  resourceKey?: string,
+  googlerOnlyFeatures?: boolean,
+) {
   if (hideAuthDialogSetting.get()) {
     return 'authorize';
   }
   return await promptModal({
     key: 'GoogleDriveAuthNeeded',
     title: 'Authorize access to file',
-    content: () => [
-      m(
-        'p',
-        'The first time you open a Google Drive file in Perfetto, you need to authorize access to it via the Google Drive picker. Click Authorize File Access to open the picker.',
-      ),
-      m(Checkbox, {
-        label:
-          "Don't show this again (go straight to the file picker in future)",
-        checked: hideAuthDialogSetting.get(),
-        onchange: () => hideAuthDialogSetting.set(!hideAuthDialogSetting.get()),
+    content: () =>
+      m(AuthAccessContent, {
+        fileId,
+        resourceKey,
+        dontShowAgain: hideAuthDialogSetting.get(),
+        onDontShowAgainChange: (checked) => hideAuthDialogSetting.set(checked),
+        googlerOnlyFeatures,
       }),
-    ],
     buttons: [
       {text: 'Authorize File Access', value: 'authorize', primary: true},
       {text: 'Cancel', value: 'cancel'},
@@ -232,27 +236,11 @@ async function fileNotShownInPickerPrompt(
   return await promptModal({
     key: 'GoogleDrivePickerCancelled',
     title: "Didn't see the file in the picker?",
-    content: [
-      m(
-        'p',
-        'Google Drive hides link-shared files from the picker until you have opened them at least once (or if you do not yet have access to the file).',
-      ),
-      m('p', [
-        'Try ',
-        m(
-          Anchor,
-          {
-            href: gdriveViewLink(fileId, resourceKey),
-            target: '_blank',
-            rel: 'noopener',
-            icon: Icons.ExternalLink,
-          },
-          'opening this file in Google Drive',
-        ),
-        ' first, then click Try Again.',
-      ]),
-      renderSearchableBugLink(googlerOnlyFeatures),
-    ],
+    content: m(PickerCancelledContent, {
+      fileId,
+      resourceKey,
+      googlerOnlyFeatures,
+    }),
     buttons: [
       {text: 'Try Again', value: 'retry', primary: true},
       {text: 'Cancel', value: 'cancel'},

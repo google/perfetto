@@ -39,7 +39,6 @@ import {
   openGDriveSharingDialog,
   pickUploadFolder,
   refreshGDrivePermissions,
-  setGDriveDomainsSearchable,
   uploadTraceToGDrive,
 } from './share_to_gdrive';
 import {GDRIVE_PLUGIN_ID, parseGDriveTraceArgs} from './trace_args';
@@ -345,22 +344,6 @@ export default class GoogleDrivePlugin implements PerfettoPlugin {
           }
         };
 
-        const revertAutoMadeSearchable = async () => {
-          const reverted = await setGDriveDomainsSearchable(
-            oauth,
-            drive,
-            share,
-            false,
-            {
-              onPermissionsLoaded: savePermissionsDomains,
-              onlyDomains: new Set(autoMadeSearchableDomains),
-            },
-          );
-          if (reverted.length > 0) {
-            autoMadeSearchableDomains = [];
-          }
-        };
-
         if (
           isSavedToDrive(share) &&
           share.permissions === undefined &&
@@ -420,8 +403,6 @@ export default class GoogleDrivePlugin implements PerfettoPlugin {
               onDismissAutoMadeSearchable: () => {
                 autoMadeSearchableDomains = [];
               },
-              onRevertAutoMadeSearchable: () =>
-                redrawAfter(revertAutoMadeSearchable()),
               googlerOnlyFeatures: trace.policy.googlerOnlyFeatures,
             }),
         });

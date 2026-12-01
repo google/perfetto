@@ -117,8 +117,6 @@ export interface ShareFormAttrs {
   readonly autoMadeSearchable?: boolean;
   // Dismisses the auto-made-searchable info callout.
   readonly onDismissAutoMadeSearchable?: () => void;
-  // Reverts automatically made-searchable domain permissions back to link-only.
-  readonly onRevertAutoMadeSearchable?: () => void;
   // When true, includes internal Googler bug links in permission callouts.
   readonly googlerOnlyFeatures?: boolean;
 }
@@ -371,7 +369,6 @@ function renderPermissionsWarning(attrs: ShareFormAttrs): m.Children {
 
 function renderAutoMadeSearchableInfo(attrs: ShareFormAttrs): m.Children {
   if (!attrs.autoMadeSearchable) return undefined;
-  const {loadingPermissions} = attrs.state;
   return m('.pf-gdrive-share__permissions-info', [
     m(Icon, {
       icon: 'info',
@@ -385,16 +382,6 @@ function renderAutoMadeSearchableInfo(attrs: ShareFormAttrs): m.Children {
           'pf-gdrive-share__searchable-bug-text',
         ),
       ]),
-      attrs.onRevertAutoMadeSearchable &&
-        m(Button, {
-          className: 'pf-gdrive-share__info-action',
-          label: 'Change back to link-only',
-          icon: 'undo',
-          variant: ButtonVariant.Outlined,
-          loading: loadingPermissions,
-          disabled: loadingPermissions,
-          onclick: () => attrs.onRevertAutoMadeSearchable?.(),
-        }),
     ]),
     m(Button, {
       icon: 'close',
