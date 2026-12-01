@@ -48,6 +48,7 @@ void Arena::FreeBlocks() {
 }
 
 void* Arena::Allocate(size_t size, size_t align) {
+  PERFETTO_DCHECK(base::IsPowerOfTwo(align));
   if (size == 0) {
     return nullptr;
   }
@@ -55,6 +56,7 @@ void* Arena::Allocate(size_t size, size_t align) {
       static_cast<uintptr_t>(base::AlignUp(static_cast<size_t>(next_), align));
   if (PERFETTO_LIKELY(at <= end_ && size <= end_ - at)) {
     next_ = at + size;
+    PERFETTO_ASAN_UNPOISON(reinterpret_cast<void*>(at), size);
     return reinterpret_cast<void*>(at);
   }
   return AllocateBlock(size, align);
@@ -73,6 +75,8 @@ void* Arena::AllocateBlock(size_t size, size_t align) {
   size_t bytes = std::max(kBlockBytes, sizeof(Block) + size + align);
   auto* block = static_cast<Block*>(malloc(bytes));
   PERFETTO_CHECK(block);
+  // Only what is handed out is unpoisoned, so ASan catches overruns.
+  PERFETTO_ASAN_POISON(block + 1, bytes - sizeof(Block));
   uintptr_t block_end = reinterpret_cast<uintptr_t>(block) + bytes;
   uintptr_t at = static_cast<uintptr_t>(base::AlignUp(
       static_cast<size_t>(reinterpret_cast<uintptr_t>(block) + sizeof(Block)),
@@ -89,6 +93,7 @@ void* Arena::AllocateBlock(size_t size, size_t align) {
     next_ = block_next;
     end_ = block_end;
   }
+  PERFETTO_ASAN_UNPOISON(reinterpret_cast<void*>(at), size);
   return reinterpret_cast<void*>(at);
 }
 
