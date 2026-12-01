@@ -41,7 +41,6 @@ class Limit final : public Operator {
 
   // No `limit` keeps every row after the offset.
   Limit(std::optional<uint32_t> limit, uint32_t offset);
-  ~Limit() override;
 
   OperatorState* MakeState(Context& context) const override;
   OpResult Execute(const RowBatch& in,

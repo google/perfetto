@@ -157,8 +157,6 @@ struct GraphTree::State : OperatorState {
 
 GraphTree::GraphTree(GraphTreeSpec spec) : spec_(std::move(spec)) {}
 
-GraphTree::~GraphTree() = default;
-
 OperatorState* GraphTree::MakeState(Context& context) const {
   return context.NewState<State>(spec_);
 }

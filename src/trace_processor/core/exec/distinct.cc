@@ -34,8 +34,6 @@ Distinct::Distinct(std::vector<uint32_t> columns)
   PERFETTO_CHECK(!columns_.empty() && columns_.size() <= kMaxColumns);
 }
 
-Distinct::~Distinct() = default;
-
 OperatorState* Distinct::MakeState(Context& context) const {
   return context.NewState<State>();
 }

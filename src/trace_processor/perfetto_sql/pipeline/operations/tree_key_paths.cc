@@ -113,7 +113,7 @@ void TreeKeyPaths::Lower(Lowering* c, const PlanNode& node) const {
   for (ColumnId key : keys_) {
     spec.key_columns.push_back(c->QueryPosition(key));
   }
-  c->AddOperator(std::make_unique<ex::TreeKeyPaths>(std::move(spec)));
+  c->AddOperator(c->New<ex::TreeKeyPaths>(std::move(spec)));
 }
 
 const OperationRegistration& TreeKeyPaths::registration() const {

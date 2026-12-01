@@ -47,7 +47,7 @@ class SortedSearches {
       // = on a column with SmallValueEq storage.
       kSmallValueEq,
     };
-    std::shared_ptr<const dataframe::Column> column;
+    const dataframe::Column* column = nullptr;
     Kind kind = Kind::kBinarySearch;
     // One of =, <, <=, >, >=. Only = for kSetIdEq and kSmallValueEq.
     Op op{Eq{}};
@@ -94,13 +94,12 @@ class SortedScan final : public Source {
 
   using Search = SortedSearches::Search;
 
-  // `pool` must outlive the scan.
-  SortedScan(std::vector<std::shared_ptr<const dataframe::Column>> columns,
+  // `columns` and `pool` must outlive the scan.
+  SortedScan(std::vector<const dataframe::Column*> columns,
              uint32_t row_count,
              std::vector<Search> searches,
              const StringPool* pool,
              ReadDirection direction);
-  ~SortedScan() override;
 
   OperatorState* MakeState(Context& context) const override;
   bool GetData(RowBatch& out, OperatorState& state) const override;
@@ -116,7 +115,7 @@ class SortedScan final : public Source {
     bool searched = false;
   };
 
-  std::vector<std::shared_ptr<const dataframe::Column>> columns_;
+  std::vector<const dataframe::Column*> columns_;
   uint32_t row_count_;
   SortedSearches searches_;
   ReadDirection direction_;

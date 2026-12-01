@@ -48,9 +48,9 @@ using Columns = std::vector<std::vector<std::optional<int64_t>>>;
 Columns Aggregate(HashAggregateSpec spec,
                   std::vector<const RowBatch*> batches,
                   base::Status* status = nullptr) {
+  ObjectArena arena;
   test::BatchesSource source(std::move(batches));
-  test::AfterBreaker run(source, {},
-                         std::make_unique<HashAggregate>(std::move(spec)));
+  test::AfterBreaker run(source, {}, arena.New<HashAggregate>(std::move(spec)));
   Columns out;
   base::Status ended = run.Drain([&](const RowBatch& batch) {
     EXPECT_TRUE(out.empty());

@@ -43,12 +43,11 @@ class Pipeline final : public Source {
   static constexpr char kType = 0;
   const void* type() const override { return &kType; }
 
-  using Step =
-      std::variant<std::unique_ptr<Transform>, std::unique_ptr<Operator>>;
+  // A step, owned by whoever owns the plan, which must outlive the pipeline.
+  using Step = std::variant<const Transform*, const Operator*>;
 
   Pipeline(const Source&, std::vector<Step>);
   Pipeline(Source&&, std::vector<Step>) = delete;
-  ~Pipeline() override;
 
   OperatorState* MakeState(Context& context) const override;
   RowBatch* Next(RowBatch& scratch, OperatorState& state) const override;

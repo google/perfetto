@@ -125,8 +125,6 @@ struct GroupMerge {
 // a call costs once a batch rather than once a row.
 class AggregateFunction {
  public:
-  virtual ~AggregateFunction();
-
   // How many words of state each group keeps.
   virtual uint32_t state_words() const = 0;
   // Whether Update reads an input column (COUNT(*) doesn't).
@@ -168,10 +166,14 @@ class AggregateFunction {
                         uint32_t count,
                         int64_t* values,
                         BitVector* valid) const = 0;
+
+ protected:
+  AggregateFunction() = default;
+  ~AggregateFunction() = default;
 };
 
-std::unique_ptr<AggregateFunction> MakeAggregateFunction(
-    AggregateCall::Function);
+// The function `function` names. Functions hold nothing, so each is shared.
+const AggregateFunction& GetAggregateFunction(AggregateCall::Function function);
 
 // Writes `function`'s result for each of `groups` into a buffer from
 // `context` and returns it. Use ResultView to get a view of the buffer.

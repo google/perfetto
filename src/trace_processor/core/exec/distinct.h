@@ -48,7 +48,6 @@ class Distinct final : public Transform {
   static constexpr uint32_t kMaxColumns = 64;
 
   explicit Distinct(std::vector<uint32_t> columns);
-  ~Distinct() override;
 
   OperatorState* MakeState(Context& context) const override;
   bool Process(RowBatch&, OperatorState&) const override;

@@ -42,9 +42,8 @@ namespace {
 // node seen.
 class AccumulateState : public OperatorState {
  public:
-  AccumulateState(
-      Context& c,
-      base::Span<const std::unique_ptr<AggregateFunction>> functions)
+  AccumulateState(Context& c,
+                  base::Span<const AggregateFunction* const> functions)
       : OperatorState(c), context(&c) {
     for (const auto& function : functions) {
       seen.push_back(&NewForRun<SeenBytes>());
@@ -95,11 +94,11 @@ const uint32_t* Flatten(const ColumnView& column,
   return out;
 }
 
-std::vector<std::unique_ptr<AggregateFunction>> MakeFunctions(
+std::vector<const AggregateFunction*> MakeFunctions(
     const TreeAccumulateSpec& spec) {
-  std::vector<std::unique_ptr<AggregateFunction>> functions;
+  std::vector<const AggregateFunction*> functions;
   for (const AggregateCall& call : spec.aggregates) {
-    functions.push_back(MakeAggregateFunction(call.function));
+    functions.push_back(&GetAggregateFunction(call.function));
   }
   return functions;
 }
@@ -109,7 +108,7 @@ std::vector<std::unique_ptr<AggregateFunction>> MakeFunctions(
 // each parent's state into its node's, rows parent first. Either way every
 // row's node is complete by the time the batch is done.
 bool Accumulate(const TreeAccumulateSpec& spec,
-                base::Span<const std::unique_ptr<AggregateFunction>> functions,
+                base::Span<const AggregateFunction* const> functions,
                 bool up,
                 RowBatch& batch,
                 AccumulateState& s) {
@@ -192,11 +191,9 @@ bool Accumulate(const TreeAccumulateSpec& spec,
 
 TreeAccumulateUp::TreeAccumulateUp(TreeAccumulateSpec spec)
     : spec_(std::move(spec)), functions_(MakeFunctions(spec_)) {}
-TreeAccumulateUp::~TreeAccumulateUp() = default;
 
 TreeAccumulateDown::TreeAccumulateDown(TreeAccumulateSpec spec)
     : spec_(std::move(spec)), functions_(MakeFunctions(spec_)) {}
-TreeAccumulateDown::~TreeAccumulateDown() = default;
 
 OperatorState* TreeAccumulateUp::MakeState(Context& context) const {
   return context.NewState<AccumulateState>(functions_);

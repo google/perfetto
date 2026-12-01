@@ -93,12 +93,13 @@ class PassThroughTransform final : public Transform {
 
 template <typename Step>
 void Run(benchmark::State& state) {
+  ObjectArena arena;
   auto steps_count = static_cast<uint32_t>(state.range(0));
   auto batches = static_cast<uint32_t>(state.range(1));
   OneRowBatches source(batches);
   std::vector<Pipeline::Step> steps;
   for (uint32_t i = 0; i < steps_count; ++i) {
-    steps.push_back(std::make_unique<Step>());
+    steps.push_back(arena.New<Step>());
   }
   Pipeline pipeline(source, std::move(steps));
   RowCursor cursor(pipeline);

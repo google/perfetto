@@ -477,8 +477,9 @@ void Scan::Lower(Lowering* c, const PlanNode& node) const {
     LowerSearch(c, node, data);
     return;
   }
-  c->SetSource(std::make_unique<ex::DataframeScan>(
-      data.columns, data.row_count, c->QueryScanDirection(node)));
+  c->SetSource(c->New<ex::DataframeScan>(c->KeepColumns(data.columns),
+                                         data.row_count,
+                                         c->QueryScanDirection(node)));
   c->SetSparseColumns(SparseColumns(data));
 }
 
@@ -486,15 +487,16 @@ void Scan::LowerSearch(Lowering* c,
                        const PlanNode& node,
                        const Bindings::Dataframe& data) const {
   if (search_->kind == ScanSearch::Kind::kEmpty) {
-    c->SetSource(std::make_unique<ex::EmptySource>());
+    c->SetSource(c->New<ex::EmptySource>());
     return;
   }
   const StringPool* pool = c->context().pool;
   // The column each searched condition is on, and its value for this run.
-  std::vector<std::shared_ptr<const dataframe::Column>> columns;
+  std::vector<const dataframe::Column*> kept = c->KeepColumns(data.columns);
+  std::vector<const dataframe::Column*> columns;
   std::vector<uint32_t> values;
   for (uint32_t i = 0; i < search_->predicates.size(); ++i) {
-    columns.push_back(data.columns[Position(search_->predicates[i].column)]);
+    columns.push_back(kept[Position(search_->predicates[i].column)]);
     values.push_back(*c->TakeParam(node, i));
   }
   // The searches of sorted columns come first: all of them for kSorted.
@@ -531,15 +533,17 @@ void Scan::LowerSearch(Lowering* c,
     for (uint32_t i = sorted; i < columns.size(); ++i) {
       equalities.push_back({columns[i], values[i]});
     }
-    c->SetSource(std::make_unique<ex::IndexScan>(
-        data.columns, data.indexes[search_->index], std::move(equalities),
-        std::move(searches), pool));
+    const dataframe::Index& index = data.indexes[search_->index];
+    c->Keep(index.permutation_vector());
+    c->SetSource(c->New<ex::IndexScan>(std::move(kept), index,
+                                       std::move(equalities),
+                                       std::move(searches), pool));
     // It copies the rows it reads, so lends no sparse column.
     return;
   }
-  c->SetSource(std::make_unique<ex::SortedScan>(data.columns, data.row_count,
-                                                std::move(searches), pool,
-                                                c->QueryScanDirection(node)));
+  c->SetSource(c->New<ex::SortedScan>(std::move(kept), data.row_count,
+                                      std::move(searches), pool,
+                                      c->QueryScanDirection(node)));
   c->SetSparseColumns(SparseColumns(data));
 }
 
