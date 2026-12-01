@@ -84,6 +84,12 @@ ORDER BY
 
 -- Extended frame boundaries for distinct frames within completed jank CUJs.
 --
+-- A frame is a `Choreographer#doFrame` on the CUJ's UI thread that has an
+-- actual frame timeline slice, including frames that RenderThread did not draw
+-- (e.g. WM Shell animations that only apply SurfaceControl transactions).
+-- `Choreographer#doFrame` callbacks without an actual frame timeline slice are
+-- not frames here.
+--
 -- Each frame starts at the actual frame start timestamp and extends until the
 -- earliest of the next actual frame start or the next `Choreographer#doFrame`
 -- start in the CUJ, falling back to the actual frame end on the final frame.
@@ -102,7 +108,7 @@ CREATE PERFETTO TABLE android_cuj_frame_boundaries(
   layer_id LONG,
   -- UI thread utid.
   ui_thread_utid JOINID(thread.id),
-  -- RenderThread utid.
+  -- RenderThread utid. NULL if the frame has no RenderThread `DrawFrame` slice.
   render_thread_utid JOINID(thread.id),
   -- Start timestamp of the frame.
   ts TIMESTAMP,
