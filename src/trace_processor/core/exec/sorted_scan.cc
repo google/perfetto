@@ -91,7 +91,7 @@ SortedScan::SortedScan(FlexVector<const dataframe::Column*> columns,
 
 OperatorState* SortedScan::MakeState(Context& context) const {
   auto state = context.NewState<State>();
-  state->reader.Init(columns_);
+  state->reader.Init(columns_, context.states());
   state->context = &context;
   return state;
 }

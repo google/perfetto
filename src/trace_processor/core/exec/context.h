@@ -19,6 +19,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <type_traits>
 #include <utility>
 
 #include "perfetto/base/status.h"
@@ -124,6 +125,9 @@ class Context {
   // context.
   template <typename T, typename... Args>
   T* NewState(Args&&... args) {
+    static_assert(std::is_trivially_destructible_v<T>,
+                  "a state is plain data: anything with storage of its own "
+                  "lives in an arena");
     return states_.New<T>(*this, std::forward<Args>(args)...);
   }
 
