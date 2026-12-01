@@ -398,7 +398,8 @@ class Evaluator {
 
   const Register& result() const { return regs_.back(); }
 
-  // Ends a run (see Held): the registers let go of their buffers.
+  // Ends a run (see NewForRun()): the registers let go of their
+  // buffers.
   void EndRun() {
     for (Register& reg : regs_) {
       reg = Register();
@@ -783,11 +784,10 @@ class Evaluator {
 };
 
 struct ComputeState : OperatorState {
-  ~ComputeState() override;
-  Held<RunEach<Evaluator>> evaluators{this};
-  Held<base::Status> status{this};
+  using OperatorState::OperatorState;
+  RunEach<Evaluator>& evaluators = NewForRun<RunEach<Evaluator>>();
+  base::Status& status = NewForRun<base::Status>();
 };
-ComputeState::~ComputeState() = default;
 
 }  // namespace
 
@@ -806,8 +806,8 @@ Compute::Compute(std::vector<ExprProgram> programs, const StringPool* pool)
     : programs_(std::move(programs)), pool_(pool) {}
 Compute::~Compute() = default;
 
-std::unique_ptr<OperatorState> Compute::MakeState(Context& context) const {
-  auto state = std::make_unique<ComputeState>();
+OperatorState* Compute::MakeState(Context& context) const {
+  auto state = context.NewState<ComputeState>();
   state->evaluators.reserve(programs_.size());
   for (const ExprProgram& program : programs_) {
     state->evaluators.emplace_back(program, context, pool_);

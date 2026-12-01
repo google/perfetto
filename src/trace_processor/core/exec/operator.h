@@ -19,11 +19,12 @@
 
 #include <cstdint>
 #include <cstring>
-#include <memory>
+#include <utility>
 #include <vector>
 
 #include "perfetto/base/status.h"
 #include "src/trace_processor/core/exec/row_batch.h"
+#include "src/trace_processor/core/util/object_arena.h"
 
 namespace perfetto::trace_processor::core::exec {
 
@@ -66,7 +67,7 @@ struct StepColumns {
 //  2. Whatever a step needs only during one call is not kept past it.
 //  3. Whatever a step keeps across calls is either set when its state is
 //     made and never changed, scratch for one call kept for its capacity
-//     (CallScratch<T>), or held for the run (Held<T> or RunValue<T>, see
+//     (NewScratch()), or held for the run (NewForRun() or RunValue<T>, see
 //     run_held.h). The executor ends the run of everything
 //     held when the step's stream ends: the step has served its last batch,
 //     or no more will be pulled from it, and again before a source is
@@ -86,8 +87,8 @@ struct StepColumns {
 // dependencies must outlive each run.
 class OperatorState {
  public:
-  OperatorState() = default;
-  virtual ~OperatorState();
+  // Made by Context::NewState(), in `context`'s arena.
+  explicit OperatorState(Context& context);
 
   OperatorState(const OperatorState&) = delete;
   OperatorState& operator=(const OperatorState&) = delete;
@@ -102,83 +103,49 @@ class OperatorState {
     return static_cast<const T&>(*this);
   }
 
-  // Ends the run of everything the state holds (see Held). Called by the
-  // executor, never by the step.
+  // Ends the run of everything the state holds. Called by the executor, never
+  // by the step.
   void EndRun() {
-    if (held_) {
-      EndHeldRuns();
+    if (scope_) {
+      scope_->EndRun();
     }
   }
 
   // Whether the state holds anything for a run, which is settled once it is
   // made.
-  bool holds() const { return held_ != nullptr; }
+  bool holds() const { return scope_ != nullptr; }
+
+  // Makes a T, in the run's arena, which the state holds for each run: the
+  // executor empties it when the run ends (see EndRunOfAny()).
+  template <typename T, typename... Args>
+  T& NewForRun(Args&&... args) {
+    return *arena_->NewForRun<T>(run_scope(), std::forward<Args>(args)...);
+  }
+
+  // Makes a T, in the run's arena, which the state keeps for its capacity and
+  // never empties: scratch for one call (rule 3). A call must not depend on
+  // what an earlier call left in it, including that it is empty.
+  template <typename T, typename... Args>
+  T& NewScratch(Args&&... args) {
+    return *arena_->New<T>(std::forward<Args>(args)...);
+  }
+
+  // What ends with the state's run, made the first time it is asked for.
+  RunScope& run_scope() {
+    if (!scope_) {
+      MakeRunScope();
+    }
+    return *scope_;
+  }
 
  private:
   friend class Pipeline;
-  friend class PipelineUse;
-  template <typename T>
-  friend class RunValue;
-  template <typename T>
-  friend class Held;
 
-  // Something held for a run which ends it with a call made for its type
-  // (see Held).
-  struct HeldObject {
-    void* where;
-    void (*end_run)(void*);
-  };
-  // A plain value held for a run: where it is, and the bytes it starts each
-  // run with. Put back with a store, so ending a run calls nothing for it.
-  struct HeldValue {
-    void* where;
-    uint64_t initial;
-    uint32_t size;
-  };
-  // Everything the state holds for a run. Behind a pointer, made on the
-  // first registration, so a state holding nothing stays small.
-  struct Registry {
-    std::vector<HeldObject> held;
-    std::vector<HeldValue> values;
-    std::vector<base::Status*> statuses;
-  };
+  void MakeRunScope();
 
-  Registry& registry() {
-    if (!held_) {
-      held_ = std::make_unique<Registry>();
-    }
-    return *held_;
-  }
-  void EndHeldRuns();
-  void AddHeld(void* where, void (*end_run)(void*));
-  static void EndRuns(const Registry& registry);
-
-  std::unique_ptr<Registry> held_;
+  ObjectArena* arena_;
+  RunScope* scope_ = nullptr;
 };
-
-inline void OperatorState::EndRuns(const Registry& registry) {
-  for (const HeldValue& value : registry.values) {
-    switch (value.size) {
-      case 1:
-        memcpy(value.where, &value.initial, 1);
-        break;
-      case 4:
-        memcpy(value.where, &value.initial, 4);
-        break;
-      default:
-        memcpy(value.where, &value.initial, 8);
-        break;
-    }
-  }
-  for (base::Status* status : registry.statuses) {
-    if (!status->ok()) {
-      *status = base::OkStatus();
-    }
-  }
-  for (const HeldObject& held : registry.held) {
-    held.end_run(held.where);
-  }
-}
 
 // Produces the batches a plan runs over.
 class Source {
@@ -190,7 +157,7 @@ class Source {
   // A source wrapping another source creates that source's state too, so one
   // call builds the whole chain. Any column a run fills for a batch comes from
   // `context`, which outlives the state.
-  virtual std::unique_ptr<OperatorState> MakeState(Context& context) const = 0;
+  virtual OperatorState* MakeState(Context& context) const = 0;
 
   // Fills `out` and returns true, or returns false when no batches are left.
   // A column it computes is in a buffer from the run's Context; one it
@@ -236,7 +203,7 @@ class Source {
   Source() = default;
 };
 
-// Ends the run of `state` (see Held) and starts `source` again from its
+// Ends the run of `state` and starts `source` again from its
 // first batch. How every consumer restarts a source, so that nothing the last
 // run held survives into the next.
 inline void Restart(const Source& source, OperatorState& state) {
@@ -256,9 +223,7 @@ class Transform {
   // every column (StepColumns::Keeps::kAll).
   virtual void DescribeColumns(StepColumns* out) const = 0;
 
-  virtual std::unique_ptr<OperatorState> MakeState(Context&) const {
-    return std::make_unique<OperatorState>();
-  }
+  virtual OperatorState* MakeState(Context& context) const;
 
   // False on failure, with status() saying why.
   virtual bool Process(RowBatch& batch, OperatorState& state) const = 0;
@@ -317,9 +282,7 @@ class Operator {
   // before the plan runs; an operator holding nothing ignores it.
   virtual void SetUnreadColumns(std::vector<bool>) {}
 
-  virtual std::unique_ptr<OperatorState> MakeState(Context&) const {
-    return std::make_unique<OperatorState>();
-  }
+  virtual OperatorState* MakeState(Context& context) const;
 
   virtual OpResult Execute(const RowBatch& in,
                            RowBatch& out,

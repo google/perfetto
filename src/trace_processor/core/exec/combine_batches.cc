@@ -16,7 +16,6 @@
 
 #include "src/trace_processor/core/exec/combine_batches.h"
 
-#include <memory>
 
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/operator.h"
@@ -26,11 +25,9 @@ namespace perfetto::trace_processor::core::exec {
 
 CombineBatches::CombineBatches() = default;
 CombineBatches::~CombineBatches() = default;
-CombineBatches::State::~State() = default;
 
-std::unique_ptr<OperatorState> CombineBatches::MakeState(
-    Context& context) const {
-  return std::make_unique<State>(context);
+OperatorState* CombineBatches::MakeState(Context& context) const {
+  return context.NewState<State>();
 }
 
 OpResult CombineBatches::Execute(const RowBatch& in,

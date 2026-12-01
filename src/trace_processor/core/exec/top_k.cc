@@ -39,10 +39,9 @@ namespace perfetto::trace_processor::core::exec {
 
 TopK::TopK(TopKSpec spec) : spec_(std::move(spec)) {}
 TopK::~TopK() = default;
-TopK::State::~State() = default;
 
-std::unique_ptr<Breaker::State> TopK::CreateState() const {
-  auto state = std::make_unique<State>();
+Breaker::State* TopK::CreateState(Context& context) const {
+  auto state = context.NewState<State>();
   state->rows = std::make_unique<SortedRows>();
   state->spare = std::make_unique<SortedRows>();
   state->rows->SetUnread(unread_);

@@ -72,7 +72,7 @@ class AggregateInputLoader {
             uint32_t count,
             AggregateInput* out);
 
-  // Ends a run (see Held).
+  // Ends a run (see NewForRun()).
   void EndRun() {
     EndRunOf(&values_);
     EndRunOf(&valid_);
@@ -103,7 +103,8 @@ class SeenBytes {
   // groups in all, whose input holds nulls if `nulls`.
   uint8_t* For(uint32_t groups, bool nulls);
   void Clear();
-  // Clear(), keeping only small allocations for the next run (see Held).
+  // Clear(), keeping only small allocations for the next run (see
+  // OperatorState::NewForRun()).
   void EndRun();
 
  private:

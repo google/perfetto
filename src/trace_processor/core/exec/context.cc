@@ -36,9 +36,6 @@ namespace perfetto::trace_processor::core::exec {
 
 Context::Context() = default;
 
-Context::Slot::Slot() = default;
-Context::Slot::~Slot() = default;
-
 Context::~Context() {
   nulls_ = ColumnBuffer();
 }
@@ -80,7 +77,7 @@ Context::Slot& Context::Start(uint32_t id) {
 
 base::StatusOr<OperatorState*> Context::BuildSink(uint32_t id) {
   if (slots_[id].built) {
-    return slots_[id].state.get();
+    return slots_[id].state;
   }
   Slot& slot = Start(id);
   const Pipelines::Entry& entry = (*pipelines_)[id];
@@ -104,11 +101,11 @@ base::StatusOr<OperatorState*> Context::BuildSink(uint32_t id) {
     return status;
   }
   slot.built = true;
-  return slot.state.get();
+  return slot.state;
 }
 
 OperatorState* Context::IfBuilt(uint32_t id) const {
-  return slots_[id].built ? slots_[id].state.get() : nullptr;
+  return slots_[id].built ? slots_[id].state : nullptr;
 }
 
 RowBatch* Context::NextBatch(uint32_t id) {

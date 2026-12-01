@@ -17,7 +17,6 @@
 #ifndef SRC_TRACE_PROCESSOR_CORE_EXEC_BREAKER_H_
 #define SRC_TRACE_PROCESSOR_CORE_EXEC_BREAKER_H_
 
-#include <memory>
 #include <vector>
 
 #include "perfetto/base/status.h"
@@ -34,12 +33,11 @@ namespace perfetto::trace_processor::core::exec {
 class Breaker : public Sink {
  public:
   struct State : OperatorState {
-    State() = default;
-    ~State() override;
+    explicit State(Context& c) : OperatorState(c), context(&c) {}
 
     // What the columns served are filled in.
-    Context* context = nullptr;
-    Held<base::Status> status{this};
+    Context* context;
+    base::Status& status = NewForRun<base::Status>();
   };
 
   ~Breaker() override;
@@ -56,7 +54,7 @@ class Breaker : public Sink {
   }
 
   // Sink.
-  std::unique_ptr<OperatorState> MakeSinkState(Context&) const final;
+  OperatorState* MakeSinkState(Context& context) const final;
   base::Status ConsumeBatch(const RowBatch& in,
                             OperatorState& state) const final;
   base::Status FinalizeSink(OperatorState& state) const final;
@@ -68,7 +66,7 @@ class Breaker : public Sink {
   friend class Served;
 
   // Creates the state for the buffered data.
-  virtual std::unique_ptr<State> CreateState() const = 0;
+  virtual State* CreateState(Context& context) const = 0;
 
   // Each batch of the input goes into Consume(), then Finalize() runs once.
   // Both return false on failure, having set the status.

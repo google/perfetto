@@ -18,7 +18,6 @@
 #define SRC_TRACE_PROCESSOR_CORE_EXEC_ROW_CURSOR_H_
 
 #include <cstdint>
-#include <memory>
 
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/logging.h"
@@ -129,7 +128,7 @@ class RowCursor {
   const Source& source_;
   // Before the state and the batch, which hold its buffers.
   Context context_;
-  std::unique_ptr<OperatorState> state_;
+  OperatorState* state_ = nullptr;
   RowBatch scratch_;
   // The source's current batch, valid until the next pull.
   RowBatch* batch_ = nullptr;

@@ -70,28 +70,32 @@ class TopK : public Breaker {
   friend class PipelineFormatter;
 
   struct State : Breaker::State {
-    ~State() override;
+    using Breaker::State::State;
 
     // The rows held. Pruning appends the first of them to `spare`, which
     // then takes over.
-    Held<std::unique_ptr<SortedRows>> rows{this};
-    Held<std::unique_ptr<SortedRows>> spare{this};
+    std::unique_ptr<SortedRows>& rows =
+        NewForRun<std::unique_ptr<SortedRows>>();
+    std::unique_ptr<SortedRows>& spare =
+        NewForRun<std::unique_ptr<SortedRows>>();
     // The cutoff's keys, laid out, and the strings of its string keys, by
     // key. Set once the rows are first pruned.
     RunValue<bool> has_cutoff{this};
-    Held<FlexVector<uint8_t>> cutoff{this};
-    Held<std::vector<std::optional<StringPool::Id>>> cutoff_strings{this};
+    FlexVector<uint8_t>& cutoff = NewForRun<FlexVector<uint8_t>>();
+    std::vector<std::optional<StringPool::Id>>& cutoff_strings =
+        NewForRun<std::vector<std::optional<StringPool::Id>>>();
 
     // The keys of a batch, and the rows of it which come before the cutoff.
-    CallScratch<FlexVector<uint8_t>> keys;
-    CallScratch<FlexVector<uint32_t>> passing;
-    CallScratch<RowBatch> passed;
-    CallScratch<std::vector<FlatColumnReader<StringPool::Id>>> strings;
+    FlexVector<uint8_t>& keys = NewScratch<FlexVector<uint8_t>>();
+    FlexVector<uint32_t>& passing = NewScratch<FlexVector<uint32_t>>();
+    RowBatch& passed = NewScratch<RowBatch>();
+    std::vector<FlatColumnReader<StringPool::Id>>& strings =
+        NewScratch<std::vector<FlatColumnReader<StringPool::Id>>>();
 
     RunValue<uint32_t> emitted{this};
   };
 
-  std::unique_ptr<Breaker::State> CreateState() const override;
+  Breaker::State* CreateState(Context& context) const override;
   bool Consume(const RowBatch& in, Breaker::State& state) const override;
   bool Finalize(Breaker::State& state) const override;
   bool Serve(RowBatch& out, Breaker::State& state) const override;

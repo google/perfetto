@@ -43,8 +43,8 @@ class OneRowBatches final : public Source {
 
   explicit OneRowBatches(uint32_t batches) : batches_(batches) {}
 
-  std::unique_ptr<OperatorState> MakeState(Context&) const override {
-    return std::make_unique<State>();
+  OperatorState* MakeState(Context& context) const override {
+    return context.NewState<State>();
   }
   void Rewind(OperatorState& state) const override {
     state.Cast<State>().next = 0;
@@ -62,6 +62,7 @@ class OneRowBatches final : public Source {
 
  private:
   struct State : OperatorState {
+    using OperatorState::OperatorState;
     uint32_t next = 0;
   };
   uint32_t batches_;

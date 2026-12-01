@@ -18,7 +18,6 @@
 #define SRC_TRACE_PROCESSOR_CORE_EXEC_DISTINCT_H_
 
 #include <cstdint>
-#include <memory>
 #include <vector>
 
 #include "perfetto/base/status.h"
@@ -52,7 +51,7 @@ class Distinct final : public Transform {
   explicit Distinct(std::vector<uint32_t> columns);
   ~Distinct() override;
 
-  std::unique_ptr<OperatorState> MakeState(Context&) const override;
+  OperatorState* MakeState(Context& context) const override;
   bool Process(RowBatch&, OperatorState&) const override;
   base::Status status(const OperatorState&) const override;
 
@@ -60,18 +59,17 @@ class Distinct final : public Transform {
   friend class PipelineFormatter;
 
   struct State : OperatorState {
-    State() = default;
-    ~State() override;
+    explicit State(Context& c) : OperatorState(c) {}
 
-    Held<base::Status> status{this};
+    base::Status& status = NewForRun<base::Status>();
 
     // Every key seen so far, numbered in the order first seen.
-    Held<GroupTable> keys{this};
+    GroupTable& keys = NewForRun<GroupTable>();
 
     // Scratch for one call: the key number of each row, and the positions
     // of the rows kept.
-    CallScratch<FlexVector<uint32_t>> row_keys;
-    CallScratch<FlexVector<uint32_t>> kept;
+    FlexVector<uint32_t>& row_keys = NewScratch<FlexVector<uint32_t>>();
+    FlexVector<uint32_t>& kept = NewScratch<FlexVector<uint32_t>>();
   };
 
   std::vector<uint32_t> columns_;

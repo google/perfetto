@@ -19,7 +19,6 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
-#include <memory>
 #include <utility>
 #include <vector>
 
@@ -100,14 +99,13 @@ void ExpandColumn(const ColumnView& view,
 Expand::Expand(std::vector<uint32_t> columns) : columns_(std::move(columns)) {}
 
 Expand::~Expand() = default;
-Expand::State::~State() = default;
 
 void Expand::DescribeColumns(StepColumns* out) const {
   out->reads = columns_;
 }
 
-std::unique_ptr<OperatorState> Expand::MakeState(Context& context) const {
-  return std::make_unique<State>(context);
+OperatorState* Expand::MakeState(Context& context) const {
+  return context.NewState<State>();
 }
 
 bool Expand::Process(RowBatch& batch, OperatorState& state) const {

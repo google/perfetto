@@ -19,7 +19,6 @@
 
 #include <cstdint>
 #include <limits>
-#include <memory>
 #include <string>
 #include <vector>
 
@@ -91,7 +90,7 @@ class IntervalFillGaps : public Operator {
   explicit IntervalFillGaps(IntervalFillGapsSpec);
   ~IntervalFillGaps() override;
 
-  std::unique_ptr<OperatorState> MakeState(Context&) const override;
+  OperatorState* MakeState(Context& context) const override;
   OpResult Execute(const RowBatch&, RowBatch&, OperatorState&) const override;
   OpResult Finish(RowBatch&, OperatorState&) const override;
   base::Status status(const OperatorState&) const override;

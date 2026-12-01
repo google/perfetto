@@ -27,6 +27,7 @@
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/variant.h"
+#include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/selection.h"
@@ -57,14 +58,12 @@ Pipeline::Pipeline(const Source& source, std::vector<Step> steps)
   }
 }
 Pipeline::~Pipeline() = default;
-Pipeline::State::~State() = default;
 
-std::unique_ptr<OperatorState> Pipeline::MakeState(Context& context) const {
-  auto state = std::make_unique<State>();
+OperatorState* Pipeline::MakeState(Context& context) const {
+  auto state = context.NewState<State>();
   state->context = &context;
-  state->owned_source_state = source_.MakeState(context);
   state->source = &source_;
-  state->source_state = state->owned_source_state.get();
+  state->source_state = source_.MakeState(context);
   // Built at its size, the vector needs no code to grow.
   state->starts = std::vector<State::Start>(segments_.size());
   MakeStepStates(*state);
@@ -91,33 +90,32 @@ void Pipeline::MakeStepStates(State& s) const {
     for (uint32_t t = segment.first; t < segment.end; ++t) {
       links.push_back(
           {base::unchecked_get<std::unique_ptr<Transform>>(steps_[t]).get(),
-           s.operators[t].get()});
+           s.operators[t]});
     }
   }
   s.source_holds = s.source_state->holds();
   s.held.resize(segments_.size());
-  auto add = [&s](const OperatorState& state, OperatorState::Registry* into) {
-    if (const OperatorState::Registry* r = state.held_.get()) {
-      into->held.insert(into->held.end(), r->held.begin(), r->held.end());
-      into->values.insert(into->values.end(), r->values.begin(),
-                          r->values.end());
-      into->statuses.insert(into->statuses.end(), r->statuses.begin(),
-                            r->statuses.end());
+  auto add = [&s](const OperatorState& state, size_t seg) {
+    if (const RunScope* scope = state.scope_) {
+      if (!s.held[seg]) {
+        s.held[seg] = s.context->arena().New<RunScope>();
+      }
+      s.held[seg]->Append(*scope);
       s.holds_any = true;
     }
   };
   for (size_t seg = 0; seg < segments_.size(); ++seg) {
     const Segment& segment = segments_[seg];
     if (segment.start < 0) {
-      add(*s.source_state, &s.held[seg]);
+      add(*s.source_state, seg);
     }
     for (auto t = static_cast<uint32_t>(std::max(segment.start, 0));
          t < segment.end; ++t) {
-      add(*s.operators[t], &s.held[seg]);
+      add(*s.operators[t], seg);
     }
   }
   if (s.holds_any) {
-    s.AddHeld(&s, &Pipeline::EndStateRun);
+    s.run_scope().AddEndRun(&s, &Pipeline::EndStateRun);
   }
 }
 
@@ -357,7 +355,9 @@ PERFETTO_NO_INLINE void Pipeline::SourceDone(State& s) const {
 
 PERFETTO_NO_INLINE void Pipeline::EndRunsUpTo(uint32_t segment, State& s) {
   for (uint32_t seg = s.ended_segments; seg <= segment; ++seg) {
-    OperatorState::EndRuns(s.held[seg]);
+    if (s.held[seg]) {
+      s.held[seg]->EndRun();
+    }
   }
   s.ended_segments = segment + 1;
 }

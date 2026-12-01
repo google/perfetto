@@ -19,7 +19,6 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
-#include <memory>
 #include <optional>
 #include <utility>
 
@@ -33,10 +32,9 @@ namespace perfetto::trace_processor::core::exec {
 
 GroupedSort::GroupedSort(GroupedSortSpec spec) : spec_(std::move(spec)) {}
 GroupedSort::~GroupedSort() = default;
-GroupedSort::State::~State() = default;
 
-std::unique_ptr<Breaker::State> GroupedSort::CreateState() const {
-  auto state = std::make_unique<State>();
+Breaker::State* GroupedSort::CreateState(Context& context) const {
+  auto state = context.NewState<State>();
   state->rows.SetUnread(unread_);
   return state;
 }

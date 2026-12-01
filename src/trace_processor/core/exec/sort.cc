@@ -18,7 +18,6 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <memory>
 #include <utility>
 
 #include "perfetto/base/status.h"
@@ -28,10 +27,9 @@ namespace perfetto::trace_processor::core::exec {
 
 Sort::Sort(SortSpec spec) : spec_(std::move(spec)) {}
 Sort::~Sort() = default;
-Sort::State::~State() = default;
 
-std::unique_ptr<Breaker::State> Sort::CreateState() const {
-  auto state = std::make_unique<State>();
+Breaker::State* Sort::CreateState(Context& context) const {
+  auto state = context.NewState<State>();
   state->rows.SetUnread(unread_);
   return state;
 }

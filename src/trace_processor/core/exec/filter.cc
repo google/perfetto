@@ -20,7 +20,6 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
-#include <memory>
 #include <numeric>
 #include <type_traits>
 #include <utility>
@@ -433,10 +432,9 @@ Filter::Filter(std::vector<Condition> conditions, const StringPool* pool)
 }
 
 Filter::~Filter() = default;
-Filter::State::~State() = default;
 
-std::unique_ptr<OperatorState> Filter::MakeState(Context& context) const {
-  return std::make_unique<State>(context);
+OperatorState* Filter::MakeState(Context& context) const {
+  return context.NewState<State>();
 }
 
 bool Filter::Process(RowBatch& batch, OperatorState& state) const {

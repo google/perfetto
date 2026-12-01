@@ -18,7 +18,6 @@
 #define SRC_TRACE_PROCESSOR_CORE_EXEC_ASSERT_TYPE_H_
 
 #include <cstdint>
-#include <memory>
 #include <string>
 
 #include "perfetto/base/status.h"
@@ -54,7 +53,7 @@ class AssertType final : public Transform {
   AssertType(uint32_t column, AssertTypeTarget type, std::string name);
   ~AssertType() override;
 
-  std::unique_ptr<OperatorState> MakeState(Context&) const override;
+  OperatorState* MakeState(Context& context) const override;
   bool Process(RowBatch& batch, OperatorState&) const override;
   base::Status status(const OperatorState&) const override;
 
@@ -62,11 +61,10 @@ class AssertType final : public Transform {
   friend class PipelineFormatter;
 
   struct State : OperatorState {
-    explicit State(Context& c) : context(&c) {}
-    ~State() override;
+    explicit State(Context& c) : OperatorState(c), context(&c) {}
     // What the converted column is written in.
     Context* context;
-    Held<base::Status> status{this};
+    base::Status& status = NewForRun<base::Status>();
   };
 
   bool Widen(const ColumnView&, const Selection&, ColumnChunk&, State&) const;
@@ -93,15 +91,14 @@ class NullColumn final : public Transform {
   NullColumn(uint32_t column, StorageType type);
   ~NullColumn() override;
 
-  std::unique_ptr<OperatorState> MakeState(Context&) const override;
+  OperatorState* MakeState(Context& context) const override;
   bool Process(RowBatch& batch, OperatorState&) const override;
 
  private:
   friend class PipelineFormatter;
 
   struct State : OperatorState {
-    explicit State(Context& c) : context(&c) {}
-    ~State() override;
+    explicit State(Context& c) : OperatorState(c), context(&c) {}
     Context* context;
   };
 

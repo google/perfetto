@@ -17,7 +17,6 @@
 #include "src/trace_processor/core/exec/assert_type.h"
 
 #include <cstdint>
-#include <memory>
 #include <string>
 #include <utility>
 
@@ -182,10 +181,8 @@ AssertType::AssertType(uint32_t column, AssertTypeTarget type, std::string name)
 
 AssertType::~AssertType() = default;
 
-AssertType::State::~State() = default;
-
-std::unique_ptr<OperatorState> AssertType::MakeState(Context& context) const {
-  return std::make_unique<State>(context);
+OperatorState* AssertType::MakeState(Context& context) const {
+  return context.NewState<State>();
 }
 
 base::Status AssertType::status(const OperatorState& state) const {
@@ -323,10 +320,9 @@ NullColumn::NullColumn(uint32_t column, StorageType type)
     : column_(column), type_(type) {}
 
 NullColumn::~NullColumn() = default;
-NullColumn::State::~State() = default;
 
-std::unique_ptr<OperatorState> NullColumn::MakeState(Context& context) const {
-  return std::make_unique<State>(context);
+OperatorState* NullColumn::MakeState(Context& context) const {
+  return context.NewState<State>();
 }
 
 bool NullColumn::Process(RowBatch& batch, OperatorState& state) const {

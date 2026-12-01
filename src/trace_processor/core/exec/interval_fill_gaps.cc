@@ -18,7 +18,6 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <memory>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -47,57 +46,56 @@ constexpr char kName[] = "INTERVAL FILL GAPS";
 }  // namespace
 
 struct IntervalFillGaps::State : OperatorState {
-  State(const IntervalFillGapsSpec& spec, Context& c)
-      : context(&c),
+  State(Context& c, const IntervalFillGapsSpec& spec)
+      : OperatorState(c),
+        context(&c),
         background_input(this, spec.background.pipeline),
-        background(this,
-                   spec.background,
-                   IntervalInputName{kName, "the background"}),
-        input(this, spec.input, IntervalInputName{kName, "the input"}),
-        keys(this, spec.input.key_columns) {}
-  ~State() override;
+        background(NewForRun<CollectedLanes>(
+            spec.background,
+            IntervalInputName{kName, "the background"})),
+        input(NewForRun<LaneReader>(spec.input,
+                                    IntervalInputName{kName, "the input"})),
+        keys(NewForRun<LaneKeys>(spec.input.key_columns)) {}
 
   Context* context;
   // The background, streamed in through the run's Context.
   PipelineUse background_input;
 
-  Held<base::Status> status{this};
+  base::Status& status = NewForRun<base::Status>();
   // Numbers lanes by key on both sides, if both have PER columns.
-  Held<GroupTable> lanes{this};
+  GroupTable& lanes = NewForRun<GroupTable>();
 
   // The background, read in full before any input.
   RunValue<bool> background_read{this, false};
-  Held<CollectedLanes> background;
+  CollectedLanes& background;
   // Whether each background lane had any input.
-  Held<std::vector<bool>> visited{this};
+  std::vector<bool>& visited = NewForRun<std::vector<bool>>();
 
   // The input, a lane at a time.
   RunValue<bool> finished{this, false};
-  Held<LaneReader> input;
+  LaneReader& input;
   // If broadcasting, the PER values of the input batch's lanes, and the
   // handle of the current lane's.
-  Held<LaneKeys> keys;
+  LaneKeys& keys;
   RunValue<uint32_t> lane_key{this};
   // The current input lane.
   RunValue<uint32_t> lane{this};
-  Held<IntervalGaps> gaps{this};
+  IntervalGaps& gaps = NewForRun<IntervalGaps>();
 
   // The fillers served.
   // The shape of each output's input column, from the first input batch:
   // empty until then.
-  Held<std::vector<ColumnShape>> shapes{this};
+  std::vector<ColumnShape>& shapes = NewForRun<std::vector<ColumnShape>>();
   // How many gaps have been output, and whether the current input batch has
   // been output but its gaps have not.
   RunValue<size_t> served{this};
   RunValue<bool> serving{this, false};
-  Held<RowBatch> gathered{this};
-  Held<RowBatch> gathered_keys{this};
+  RowBatch& gathered = NewForRun<RowBatch>();
+  RowBatch& gathered_keys = NewForRun<RowBatch>();
 
   // Scratch for one call: the rows of a filler being gathered.
-  CallScratch<std::vector<uint32_t>> rows;
+  std::vector<uint32_t>& rows = NewScratch<std::vector<uint32_t>>();
 };
-
-IntervalFillGaps::State::~State() = default;
 
 IntervalFillGaps::IntervalFillGaps(IntervalFillGapsSpec spec)
     : spec_(std::move(spec)) {
@@ -128,9 +126,8 @@ IntervalFillGaps::IntervalFillGaps(IntervalFillGapsSpec spec)
 
 IntervalFillGaps::~IntervalFillGaps() = default;
 
-std::unique_ptr<OperatorState> IntervalFillGaps::MakeState(
-    Context& context) const {
-  return std::make_unique<State>(spec_, context);
+OperatorState* IntervalFillGaps::MakeState(Context& context) const {
+  return context.NewState<State>(spec_);
 }
 
 base::Status IntervalFillGaps::status(const OperatorState& state) const {

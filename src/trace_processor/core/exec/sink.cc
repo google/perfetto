@@ -44,7 +44,7 @@ uint32_t Pipelines::Add(std::unique_ptr<Source> input,
 }
 
 PipelineUse::PipelineUse(OperatorState* owner, uint32_t id) : id_(id) {
-  owner->AddHeld(this, &EndRun);
+  owner->run_scope().AddEndRun(this, &EndRun);
 }
 
 base::StatusOr<OperatorState*> PipelineUse::Built(Context& context) {
@@ -73,24 +73,22 @@ void PipelineUse::EndRun() {
 }
 
 struct Served::State : OperatorState {
-  State(Context& c, uint32_t id) : context(&c), use(this, id) {}
-  ~State() override;
+  State(Context& c, uint32_t id)
+      : OperatorState(c), context(&c), use(this, id) {}
 
   Context* context;
   PipelineUse use;
   RunValue<bool> done{this, false};
-  Held<base::Status> status{this};
+  base::Status& status = NewForRun<base::Status>();
 };
-
-Served::State::~State() = default;
 
 Served::Served(uint32_t id, const Breaker& breaker)
     : id_(id), breaker_(breaker) {}
 
 Served::~Served() = default;
 
-std::unique_ptr<OperatorState> Served::MakeState(Context& context) const {
-  return std::make_unique<State>(context, id_);
+OperatorState* Served::MakeState(Context& context) const {
+  return context.NewState<State>(id_);
 }
 
 bool Served::GetData(RowBatch& out, OperatorState& state) const {

@@ -18,7 +18,6 @@
 #define SRC_TRACE_PROCESSOR_CORE_EXEC_GROUPED_SORT_H_
 
 #include <cstdint>
-#include <memory>
 #include <utility>
 #include <vector>
 
@@ -74,25 +73,25 @@ class GroupedSort : public Breaker {
   friend class PipelineFormatter;
 
   struct State : Breaker::State {
-    ~State() override;
+    using Breaker::State::State;
 
     // The rows, as they arrive, and the group of each.
-    Held<SortedRows> rows{this};
-    Held<GroupTable> group_table{this};
+    SortedRows& rows = NewForRun<SortedRows>();
+    GroupTable& group_table = NewForRun<GroupTable>();
     // The group of each row, in input order.
-    Held<FlexVector<uint32_t>> groups{this};
+    FlexVector<uint32_t>& groups = NewForRun<FlexVector<uint32_t>>();
 
     // Grouping the sorted rows: where each group's rows go, and the rows in
     // group order.
-    Held<FlexVector<uint32_t>> next{this};
-    Held<FlexVector<uint32_t>> scratch{this};
+    FlexVector<uint32_t>& next = NewForRun<FlexVector<uint32_t>>();
+    FlexVector<uint32_t>& scratch = NewForRun<FlexVector<uint32_t>>();
 
     // The rows served, and the group of each, in output order.
-    Held<FlexVector<uint32_t>> ordered_groups{this};
+    FlexVector<uint32_t>& ordered_groups = NewForRun<FlexVector<uint32_t>>();
     RunValue<uint32_t> emitted{this};
   };
 
-  std::unique_ptr<Breaker::State> CreateState() const override;
+  Breaker::State* CreateState(Context& context) const override;
   bool Consume(const RowBatch& in, Breaker::State& state) const override;
   bool Finalize(Breaker::State& state) const override;
   bool Serve(RowBatch& out, Breaker::State& state) const override;

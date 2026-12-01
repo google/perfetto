@@ -40,7 +40,7 @@ class Sink {
   Sink(const Sink&) = delete;
   Sink& operator=(const Sink&) = delete;
 
-  virtual std::unique_ptr<OperatorState> MakeSinkState(Context&) const = 0;
+  virtual OperatorState* MakeSinkState(Context& context) const = 0;
   virtual base::Status ConsumeBatch(const RowBatch& in,
                                     OperatorState& state) const = 0;
 
@@ -95,7 +95,7 @@ class Pipelines {
 
 // A step's use of one of the plan's Pipelines in one run, through the run's
 // Context: what its sink built, or its batches as they stream in. The run of
-// what it uses ends with the step's (see Held).
+// what it uses ends with the step's.
 class PipelineUse final {
  public:
   PipelineUse(OperatorState* owner, uint32_t id);
@@ -133,7 +133,7 @@ class Served final : public Source {
   Served(uint32_t id, const Breaker& breaker);
   ~Served() override;
 
-  std::unique_ptr<OperatorState> MakeState(Context&) const override;
+  OperatorState* MakeState(Context& context) const override;
   bool GetData(RowBatch& out, OperatorState& state) const override;
   void Rewind(OperatorState&) const override {}
   base::Status status(const OperatorState& state) const override;

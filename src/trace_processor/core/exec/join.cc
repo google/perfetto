@@ -17,7 +17,6 @@
 #include "src/trace_processor/core/exec/join.h"
 
 #include <cstdint>
-#include <memory>
 #include <utility>
 #include <vector>
 
@@ -140,27 +139,23 @@ void AddNullColumns(const JoinSpec& spec,
 // JoinBuild
 
 struct JoinBuild::Built : OperatorState {
-  ~Built() override;
+  explicit Built(Context& c) : OperatorState(c), context(&c) {}
 
-  Context* context = nullptr;
-  Held<RowStore> rows{this};
+  Context* context;
+  RowStore& rows = NewForRun<RowStore>();
   // The first build key, and whether each key so far is one more than the
   // one before it.
   RunValue<int64_t> first{this, 0};
   RunValue<bool> sequence{this, true};
 };
 
-JoinBuild::Built::~Built() = default;
-
 JoinBuild::JoinBuild(uint32_t key, std::vector<bool> unread)
     : key_(key), unread_(std::move(unread)) {}
 
 JoinBuild::~JoinBuild() = default;
 
-std::unique_ptr<OperatorState> JoinBuild::MakeSinkState(
-    Context& context) const {
-  auto built = std::make_unique<Built>();
-  built->context = &context;
+OperatorState* JoinBuild::MakeSinkState(Context& context) const {
+  auto* built = context.NewState<Built>();
   built->rows.SetUnread(unread_);
   return built;
 }
@@ -205,21 +200,19 @@ base::Status JoinBuild::FinalizeSink(OperatorState& state) const {
 // Join
 
 struct Join::State : OperatorState {
-  State(Context& c, uint32_t build) : context(&c), build_use(this, build) {}
-  ~State() override;
+  State(Context& c, uint32_t build)
+      : OperatorState(c), context(&c), build_use(this, build) {}
 
   Context* context;
   PipelineUse build_use;
-  Held<base::Status> status{this};
-  Held<RowBatch> gathered{this};
+  base::Status& status = NewForRun<base::Status>();
+  RowBatch& gathered = NewForRun<RowBatch>();
   // Set for a left join when some rows didn't match. The next call outputs
   // those rows, reading `paired` from this call.
   RunValue<bool> unmatched{this, false};
   // For each input row, its build row or kNoBuildRow.
   uint32_t paired[kMaxBatchRows];
 };
-
-Join::State::~State() = default;
 
 Join::Join(JoinSpec spec) : spec_(std::move(spec)) {}
 
@@ -233,8 +226,8 @@ void Join::DescribeColumns(StepColumns* out) const {
   out->keeps_sparse = true;
 }
 
-std::unique_ptr<OperatorState> Join::MakeState(Context& context) const {
-  return std::make_unique<State>(context, spec_.build);
+OperatorState* Join::MakeState(Context& context) const {
+  return context.NewState<State>(spec_.build);
 }
 
 base::Status Join::status(const OperatorState& state) const {

@@ -92,7 +92,7 @@ struct Regions {
 
 class IntersectState : public OperatorState {
  public:
-  ~IntersectState() override;
+  using OperatorState::OperatorState;
 
   // Each operand, streamed in through the run's Context.
   std::vector<std::unique_ptr<PipelineUse>> operand_inputs;
@@ -100,22 +100,23 @@ class IntersectState : public OperatorState {
   // owns.
   Context* context = nullptr;
 
-  Held<base::Status> status{this};
+  base::Status& status = NewForRun<base::Status>();
 
   // The operands' intervals, read in full.
   // Shared by all operands, so a key has the same number in each of them.
   // This only works if their key types match.
-  Held<GroupTable> group_table{this};
+  GroupTable& group_table = NewForRun<GroupTable>();
   // Per operand, its intervals by lane. A key with no lane in some operand
   // covers nothing, so only keys every operand has produce regions.
-  Held<RunEach<std::unique_ptr<CollectedLanes>>> lanes{this};
+  RunEach<std::unique_ptr<CollectedLanes>>& lanes =
+      NewForRun<RunEach<std::unique_ptr<CollectedLanes>>>();
 
   // The regions, computed once and then served.
   RunValue<bool> computed{this, false};
-  Held<Regions> regions{this};
+  Regions& regions = NewForRun<Regions>();
   RunValue<uint32_t> served{this};
   // One gathered batch per operand.
-  Held<RunEach<RowBatch>> gathered{this};
+  RunEach<RowBatch>& gathered = NewForRun<RunEach<RowBatch>>();
 
   // Buffers reused across calls to avoid allocating: nothing in them outlives
   // the call which fills them.
@@ -143,10 +144,8 @@ class IntersectState : public OperatorState {
       EndRunOf(&key_lanes);
     }
   };
-  Held<Scratch> scratch{this};
+  Scratch& scratch = NewForRun<Scratch>();
 };
-
-IntersectState::~IntersectState() = default;
 
 // Narrows the regions of one key. If every operand is non-overlapping, runs a
 // fast k-pointer sweep. Otherwise, narrows through operands pairwise, smallest
@@ -223,9 +222,8 @@ IntervalIntersect::IntervalIntersect(std::vector<CollectedInputSpec> operands)
 
 IntervalIntersect::~IntervalIntersect() = default;
 
-std::unique_ptr<OperatorState> IntervalIntersect::MakeState(
-    Context& context) const {
-  auto state = std::make_unique<IntersectState>();
+OperatorState* IntervalIntersect::MakeState(Context& context) const {
+  auto state = context.NewState<IntersectState>();
   state->context = &context;
   auto count = static_cast<uint32_t>(operands_.size());
   for (uint32_t i = 0; i < count; ++i) {
@@ -237,7 +235,7 @@ std::unique_ptr<OperatorState> IntervalIntersect::MakeState(
   state->scratch.gather_rows.resize(count);
   for (const CollectedInputSpec& operand : operands_) {
     state->operand_inputs.push_back(
-        std::make_unique<PipelineUse>(state.get(), operand.pipeline));
+        std::make_unique<PipelineUse>(state, operand.pipeline));
   }
   return state;
 }

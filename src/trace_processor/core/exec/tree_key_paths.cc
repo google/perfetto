@@ -18,7 +18,6 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <memory>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -42,33 +41,31 @@ namespace {
 
 class KeyPathsState : public OperatorState {
  public:
-  explicit KeyPathsState(Context& c) : context(&c) {}
-  ~KeyPathsState() override;
+  explicit KeyPathsState(Context& c) : OperatorState(c), context(&c) {}
 
   Context* context;
 
-  Held<base::Status> status{this};
+  base::Status& status = NewForRun<base::Status>();
 
   // Numbers the distinct values of the key columns.
-  Held<GroupTable> values{this};
+  GroupTable& values = NewForRun<GroupTable>();
   // Numbers paths, by their parent's path and their number in `values`.
-  Held<base::FlatHashMap<uint64_t, uint32_t>> paths{this};
+  base::FlatHashMap<uint64_t, uint32_t>& paths =
+      NewForRun<base::FlatHashMap<uint64_t, uint32_t>>();
   // The path of every node seen.
-  Held<FlexVector<uint32_t>> node_paths{this};
+  FlexVector<uint32_t>& node_paths = NewForRun<FlexVector<uint32_t>>();
 
   // Each row's number in `values`.
-  CallScratch<FlexVector<uint32_t>> row_values;
+  FlexVector<uint32_t>& row_values = NewScratch<FlexVector<uint32_t>>();
 };
-
-KeyPathsState::~KeyPathsState() = default;
 
 }  // namespace
 
 TreeKeyPaths::TreeKeyPaths(TreeKeyPathsSpec spec) : spec_(std::move(spec)) {}
 TreeKeyPaths::~TreeKeyPaths() = default;
 
-std::unique_ptr<OperatorState> TreeKeyPaths::MakeState(Context& context) const {
-  return std::make_unique<KeyPathsState>(context);
+OperatorState* TreeKeyPaths::MakeState(Context& context) const {
+  return context.NewState<KeyPathsState>();
 }
 
 base::Status TreeKeyPaths::status(const OperatorState& state) const {

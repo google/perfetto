@@ -16,7 +16,6 @@
 
 #include "src/trace_processor/core/exec/breaker.h"
 
-#include <memory>
 
 #include "perfetto/base/status.h"
 #include "src/trace_processor/core/exec/operator.h"
@@ -25,12 +24,9 @@
 namespace perfetto::trace_processor::core::exec {
 
 Breaker::~Breaker() = default;
-Breaker::State::~State() = default;
 
-std::unique_ptr<OperatorState> Breaker::MakeSinkState(Context& context) const {
-  std::unique_ptr<State> state = CreateState();
-  state->context = &context;
-  return state;
+OperatorState* Breaker::MakeSinkState(Context& context) const {
+  return CreateState(context);
 }
 
 base::Status Breaker::ConsumeBatch(const RowBatch& in,

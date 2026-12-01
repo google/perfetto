@@ -17,13 +17,18 @@
 #ifndef SRC_TRACE_PROCESSOR_CORE_UTIL_OBJECT_ARENA_H_
 #define SRC_TRACE_PROCESSOR_CORE_UTIL_OBJECT_ARENA_H_
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <new>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 #include "perfetto/base/compiler.h"
+#include "perfetto/base/status.h"
+#include "perfetto/ext/base/flat_hash_map.h"
 #include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
@@ -52,23 +57,97 @@ inline void EndRunOf(BitVector* v) {
   }
 }
 
+template <typename T>
+void EndRunOf(std::vector<T>* v) {
+  if (v->capacity() * sizeof(T) > kRunKeptBytes) {
+    std::vector<T>().swap(*v);
+  } else {
+    v->clear();
+  }
+}
+
+template <typename K, typename V>
+void EndRunOf(base::FlatHashMap<K, V>* map) {
+  map->Clear();
+}
+
+template <typename T, size_t N>
+void EndRunOf(std::array<T, N>*) {}
+
+inline void EndRunOf(base::Status* status) {
+  if (!status->ok()) {
+    *status = base::OkStatus();
+  }
+}
+
+template <typename T>
+void EndRunOfAny(T* object);
+
+template <typename T>
+void EndRunOf(std::unique_ptr<T>* object) {
+  if (*object) {
+    EndRunOfAny(object->get());
+  }
+}
+
 namespace internal {
+
+template <typename T>
+constexpr auto HasEndRun(int) -> decltype(std::declval<T&>().EndRun(), bool()) {
+  return true;
+}
+template <typename T>
+constexpr bool HasEndRun(...) {
+  return false;
+}
+
 struct ArenaEntry {
   void* object;
   void (*fn)(void*);
 };
+
 }  // namespace internal
 
-// Objects which are emptied together when a run ends, such as those a step
-// fills during one run of it. Made with ObjectArena::NewForRun().
+// Ends the run of `object`: by its own EndRun() if it has one, else as
+// EndRunOf() says for its type.
+template <typename T>
+void EndRunOfAny(T* object) {
+  if constexpr (internal::HasEndRun<T>(0)) {
+    object->EndRun();
+  } else {
+    EndRunOf(object);
+  }
+}
+
+// What is emptied together when a run ends, such as what a step fills during
+// one run of it: objects made with ObjectArena::NewForRun(), and plain values
+// put back to what they were when added.
 class RunScope {
  public:
-  // Empties each object, oldest first: a container as EndRunOf() says, any
-  // other type by its own EndRun().
+  // Puts back each value, then empties each object, oldest first.
   void EndRun();
 
+  // Adds the plain value at `where`, `size` bytes, at most 8: each EndRun()
+  // puts back the bytes it has now.
+  void AddValue(void* where, uint32_t size);
+
+  // Adds an object which `end_run` ends.
+  void AddEndRun(void* object, void (*end_run)(void*)) {
+    entries_.push_back({object, end_run});
+  }
+
+  // Adds everything `other` ends, so this scope's run ends it too.
+  void Append(const RunScope& other);
+
  private:
+  struct Value {
+    void* where;
+    uint64_t initial;
+    uint32_t size;
+  };
+
   friend class ObjectArena;
+  FlexVector<Value> values_;
   FlexVector<internal::ArenaEntry> entries_;
 };
 
@@ -134,20 +213,7 @@ class ObjectArena {
   }
   template <typename T>
   static void EndRunThunk(void* object) {
-    if constexpr (HasEndRun<T>(0)) {
-      static_cast<T*>(object)->EndRun();
-    } else {
-      EndRunOf(static_cast<T*>(object));
-    }
-  }
-  template <typename T>
-  static constexpr auto HasEndRun(int)
-      -> decltype(std::declval<T&>().EndRun(), bool()) {
-    return true;
-  }
-  template <typename T>
-  static constexpr bool HasEndRun(...) {
-    return false;
+    EndRunOfAny(static_cast<T*>(object));
   }
 
   void* Allocate(size_t size, size_t align);

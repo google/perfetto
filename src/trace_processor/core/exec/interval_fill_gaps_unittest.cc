@@ -18,7 +18,6 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <memory>
 #include <optional>
 #include <tuple>
 #include <utility>
@@ -53,8 +52,8 @@ class RowsSource final : public Source {
     }
   }
 
-  std::unique_ptr<OperatorState> MakeState(Context&) const override {
-    return std::make_unique<State>();
+  OperatorState* MakeState(Context& context) const override {
+    return context.NewState<State>();
   }
   void Rewind(OperatorState& state) const override {
     state.Cast<State>().emitted = 0;
@@ -78,6 +77,7 @@ class RowsSource final : public Source {
 
  private:
   struct State : OperatorState {
+    using OperatorState::OperatorState;
     uint32_t emitted = 0;
   };
   std::vector<std::vector<int64_t>> rows_;

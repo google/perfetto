@@ -45,40 +45,37 @@ class AccumulateState : public OperatorState {
   AccumulateState(
       Context& c,
       const std::vector<std::unique_ptr<AggregateFunction>>& functions)
-      : context(&c) {
+      : OperatorState(c), context(&c) {
     seen.resize(functions.size());
     for (const auto& function : functions) {
       stride += function->state_words();
     }
   }
-  ~AccumulateState() override;
 
   // What each batch's columns are written in.
   Context* context;
   // Words of state per node.
   uint32_t stride = 0;
 
-  Held<base::Status> status{this};
+  base::Status& status = NewForRun<base::Status>();
 
   // The aggregates' state of every node seen.
   // By node, `stride` words apart: each aggregate's state in turn.
-  Held<FlexVector<int64_t>> states{this};
+  FlexVector<int64_t>& states = NewForRun<FlexVector<int64_t>>();
   // By aggregate: see GroupStates::seen.
-  Held<RunEach<SeenBytes>> seen{this};
+  RunEach<SeenBytes>& seen = NewForRun<RunEach<SeenBytes>>();
 
   // Scratch for one call.
   // The batch's nodes and parents, flattened.
-  CallScratch<std::vector<uint32_t>> node_scratch;
-  CallScratch<std::vector<uint32_t>> parent_scratch;
+  std::vector<uint32_t>& node_scratch = NewScratch<std::vector<uint32_t>>();
+  std::vector<uint32_t>& parent_scratch = NewScratch<std::vector<uint32_t>>();
   // The edges of the batch's rows with a parent, in row order.
-  CallScratch<FlexVector<GroupMerge>> merges;
-  CallScratch<AggregateInputLoader> input;
+  FlexVector<GroupMerge>& merges = NewScratch<FlexVector<GroupMerge>>();
+  AggregateInputLoader& input = NewScratch<AggregateInputLoader>();
   // The rows kept's results, before they're written at the batch's rows.
-  CallScratch<FlexVector<int64_t>> values;
-  CallScratch<BitVector> valid;
+  FlexVector<int64_t>& values = NewScratch<FlexVector<int64_t>>();
+  BitVector& valid = NewScratch<BitVector>();
 };
-
-AccumulateState::~AccumulateState() = default;
 
 // The column's values at the rows kept, laid out flat, gathering once unless
 // the rows kept are the first ones.
@@ -204,13 +201,11 @@ TreeAccumulateDown::TreeAccumulateDown(TreeAccumulateSpec spec)
     : spec_(std::move(spec)), functions_(MakeFunctions(spec_)) {}
 TreeAccumulateDown::~TreeAccumulateDown() = default;
 
-std::unique_ptr<OperatorState> TreeAccumulateUp::MakeState(
-    Context& context) const {
-  return std::make_unique<AccumulateState>(context, functions_);
+OperatorState* TreeAccumulateUp::MakeState(Context& context) const {
+  return context.NewState<AccumulateState>(functions_);
 }
-std::unique_ptr<OperatorState> TreeAccumulateDown::MakeState(
-    Context& context) const {
-  return std::make_unique<AccumulateState>(context, functions_);
+OperatorState* TreeAccumulateDown::MakeState(Context& context) const {
+  return context.NewState<AccumulateState>(functions_);
 }
 
 base::Status TreeAccumulateUp::status(const OperatorState& state) const {

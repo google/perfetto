@@ -18,7 +18,6 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <memory>
 
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/logging.h"
@@ -51,10 +50,9 @@ TreeChildFirst::TreeChildFirst(uint32_t node_column, uint32_t parent_column)
     : node_column_(node_column), parent_column_(parent_column) {}
 
 TreeChildFirst::~TreeChildFirst() = default;
-TreeChildFirst::State::~State() = default;
 
-std::unique_ptr<Breaker::State> TreeChildFirst::CreateState() const {
-  auto state = std::make_unique<State>();
+Breaker::State* TreeChildFirst::CreateState(Context& context) const {
+  auto state = context.NewState<State>();
   state->rows.SetUnread(unread_);
   return state;
 }
@@ -230,7 +228,6 @@ TreeParentFirst::TreeParentFirst(uint32_t node_column, uint32_t parent_column)
     : node_column_(node_column), parent_column_(parent_column) {}
 
 TreeParentFirst::~TreeParentFirst() = default;
-TreeParentFirst::State::~State() = default;
 
 PERFETTO_NO_INLINE void TreeParentFirst::State::Nodes::Grow(uint32_t count) {
   auto size = static_cast<uint32_t>(first_waiting.size());
@@ -267,9 +264,8 @@ void TreeParentFirst::State::Waiting::Clear() {
   let_go = 0;
 }
 
-std::unique_ptr<OperatorState> TreeParentFirst::MakeState(
-    Context& context) const {
-  auto state = std::make_unique<State>();
+OperatorState* TreeParentFirst::MakeState(Context& context) const {
+  auto state = context.NewState<State>();
   state->context = &context;
   state->held.rows.SetUnread(unread_);
   return state;

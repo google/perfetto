@@ -18,7 +18,6 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <memory>
 #include <vector>
 
 #include "src/trace_processor/core/common/storage_types.h"
@@ -75,7 +74,7 @@ void Run(benchmark::State& state, uint32_t rows, uint32_t rows_per_group = 0) {
     spec.lanes.group_column = 3;
   }
   IntervalFlatten op(spec);
-  std::unique_ptr<OperatorState> op_state = op.MakeState(context);
+  OperatorState* op_state = op.MakeState(context);
   RowBatch out;
   for (auto _ : state) {
     for (const RowBatch& batch : batches) {

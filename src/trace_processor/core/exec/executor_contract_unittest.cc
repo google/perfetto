@@ -230,11 +230,12 @@ class ContractSource final : public Source {
                  bool mark_last = false)
       : chunks_(std::move(chunks)), fail_(fail), mark_last_(mark_last) {}
   struct State : OperatorState {
+    using OperatorState::OperatorState;
     size_t next = 0;
     bool failed = false;
   };
-  std::unique_ptr<OperatorState> MakeState(Context&) const override {
-    return std::make_unique<State>();
+  OperatorState* MakeState(Context& context) const override {
+    return context.NewState<State>();
   }
   void Rewind(OperatorState& state) const override {
     state.Cast<State>().next = 0;
@@ -274,10 +275,11 @@ class ContractFilter final : public Operator {
   void DescribeColumns(StepColumns*) const override {}
 
   struct State : OperatorState {
+    using OperatorState::OperatorState;
     std::vector<uint32_t> selected;
   };
-  std::unique_ptr<OperatorState> MakeState(Context&) const override {
-    return std::make_unique<State>();
+  OperatorState* MakeState(Context& context) const override {
+    return context.NewState<State>();
   }
   OpResult Execute(const RowBatch& in,
                    RowBatch& out,
@@ -327,14 +329,15 @@ class KeepNonNegative final : public Transform {
   explicit KeepNonNegative(bool hold) : hold_(hold) {}
 
   struct State : OperatorState {
+    using OperatorState::OperatorState;
     std::vector<uint32_t> selected;
-    std::optional<Held<std::vector<int64_t>>> seen;
+    std::vector<int64_t>* seen = nullptr;
   };
-  std::unique_ptr<OperatorState> MakeState(Context&) const override {
-    auto state = std::make_unique<State>();
+  OperatorState* MakeState(Context& context) const override {
+    auto state = context.NewState<State>();
     if (hold_) {
-      state->seen.emplace(state.get());
-      seen = &*state->seen;
+      state->seen = &state->template NewForRun<std::vector<int64_t>>();
+      seen = state->seen;
     }
     return state;
   }

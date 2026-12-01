@@ -100,8 +100,8 @@ class ArraySource final : public Source {
   explicit ArraySource(std::vector<int64_t> values)
       : values_(std::move(values)) {}
 
-  std::unique_ptr<OperatorState> MakeState(Context&) const override {
-    return std::make_unique<State>();
+  OperatorState* MakeState(Context& context) const override {
+    return context.NewState<State>();
   }
   void Rewind(OperatorState& state) const override {
     state.Cast<State>().emitted = 0;
@@ -125,6 +125,7 @@ class ArraySource final : public Source {
 
  private:
   struct State : OperatorState {
+    using OperatorState::OperatorState;
     uint32_t emitted = 0;
   };
 
@@ -155,8 +156,8 @@ class FailingSource final : public Source {
   static constexpr char kType = 0;
   const void* type() const override { return &kType; }
 
-  std::unique_ptr<OperatorState> MakeState(Context&) const override {
-    return std::make_unique<State>();
+  OperatorState* MakeState(Context& context) const override {
+    return context.NewState<State>();
   }
   void Rewind(OperatorState& state) const override {
     state.Cast<State>().emitted = false;
@@ -180,6 +181,7 @@ class FailingSource final : public Source {
 
  private:
   struct State : OperatorState {
+    using OperatorState::OperatorState;
     bool emitted = false;
   };
   int64_t values_[2] = {1, 2};
@@ -202,8 +204,8 @@ class BatchesSource final : public Source {
   explicit BatchesSource(std::vector<const RowBatch*> batches)
       : batches_(std::move(batches)) {}
 
-  std::unique_ptr<OperatorState> MakeState(Context&) const override {
-    return std::make_unique<State>();
+  OperatorState* MakeState(Context& context) const override {
+    return context.NewState<State>();
   }
   void Rewind(OperatorState& state) const override {
     state.Cast<State>().next = 0;
@@ -219,6 +221,7 @@ class BatchesSource final : public Source {
 
  private:
   struct State : OperatorState {
+    using OperatorState::OperatorState;
     size_t next = 0;
   };
   std::vector<const RowBatch*> batches_;
@@ -249,7 +252,7 @@ class AfterBreaker {
   // Every batch it outputs, read by `read`, and how the run ended.
   template <typename Read>
   base::Status Drain(Read read) {
-    std::unique_ptr<OperatorState> state = pipeline_->MakeState(context_);
+    OperatorState* state = pipeline_->MakeState(context_);
     RowBatch batch;
     while (pipeline_->GetData(batch, *state)) {
       read(batch);
@@ -297,7 +300,7 @@ class BreakerRun {
 
   BatchesSource source_;
   AfterBreaker run_;
-  std::unique_ptr<OperatorState> state_;
+  OperatorState* state_;
   RowBatch out_;
 };
 

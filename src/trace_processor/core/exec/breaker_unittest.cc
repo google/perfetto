@@ -58,13 +58,13 @@ class Reverse final : public Breaker {
   uint32_t column_;
 
   struct State : Breaker::State {
-    ~State() override;
-    Held<std::vector<int64_t>> values{this};
+    using Breaker::State::State;
+    std::vector<int64_t>& values = NewForRun<std::vector<int64_t>>();
     RunValue<uint32_t> served{this};
   };
 
-  std::unique_ptr<Breaker::State> CreateState() const override {
-    return std::make_unique<State>();
+  Breaker::State* CreateState(Context& context) const override {
+    return context.NewState<State>();
   }
   bool Consume(const RowBatch& in, Breaker::State& state) const override {
     State& s = state.Cast<State>();
@@ -102,8 +102,6 @@ class Reverse final : public Breaker {
     return true;
   }
 };
-
-Reverse::State::~State() = default;
 
 std::vector<int64_t> DrainValues(const Source& source,
                                  const Pipelines& pipelines) {
@@ -182,12 +180,12 @@ class Total final : public Sink {
   explicit Total(uint32_t* builds) : builds_(builds) {}
 
   struct Sum : OperatorState {
-    ~Sum() override;
+    using OperatorState::OperatorState;
     RunValue<int64_t> value{this, 0};
   };
 
-  std::unique_ptr<OperatorState> MakeSinkState(Context&) const override {
-    return std::make_unique<Sum>();
+  OperatorState* MakeSinkState(Context& context) const override {
+    return context.NewState<Sum>();
   }
   base::Status ConsumeBatch(const RowBatch& in,
                             OperatorState& state) const override {
@@ -206,8 +204,6 @@ class Total final : public Sink {
   uint32_t* builds_;
 };
 
-Total::Sum::~Sum() = default;
-
 // Replaces column 1 of each batch with sink `total`'s sum.
 class WithTotal final : public Transform {
  public:
@@ -217,16 +213,16 @@ class WithTotal final : public Transform {
   explicit WithTotal(uint32_t total) : total_(total) {}
 
   struct State : OperatorState {
-    State(Context& c, uint32_t total) : context(&c), use(this, total) {}
-    ~State() override;
+    State(Context& c, uint32_t total)
+        : OperatorState(c), context(&c), use(this, total) {}
     Context* context;
     PipelineUse use;
     base::Status status;
   };
 
   void DescribeColumns(StepColumns* out) const override { out->reads = {1}; }
-  std::unique_ptr<OperatorState> MakeState(Context& context) const override {
-    return std::make_unique<State>(context, total_);
+  OperatorState* MakeState(Context& context) const override {
+    return context.NewState<State>(total_);
   }
   bool Process(RowBatch& batch, OperatorState& state) const override {
     State& s = state.Cast<State>();
@@ -249,8 +245,6 @@ class WithTotal final : public Transform {
  private:
   uint32_t total_;
 };
-
-WithTotal::State::~State() = default;
 
 TEST(SinkTest, BuildsOnceARunWhenFirstRead) {
   uint32_t builds = 0;
@@ -304,21 +298,19 @@ class CountEndRuns final : public Transform {
   };
 
   struct State : OperatorState {
-    explicit State(uint32_t* ends) : counter(this, ends) {}
-    ~State() override;
-    Held<Counter> counter;
+    State(Context& c, uint32_t* ends)
+        : OperatorState(c), counter(NewForRun<Counter>(ends)) {}
+    Counter& counter;
   };
 
-  std::unique_ptr<OperatorState> MakeState(Context&) const override {
-    return std::make_unique<State>(ends_);
+  OperatorState* MakeState(Context& context) const override {
+    return context.NewState<State>(ends_);
   }
   bool Process(RowBatch&, OperatorState&) const override { return true; }
 
  private:
   uint32_t* ends_;
 };
-
-CountEndRuns::State::~State() = default;
 
 TEST(SinkTest, EndPipelineRunEndsHeldStepsBeforeExhaustion) {
   uint32_t ends = 0;

@@ -19,11 +19,13 @@
 
 #include <cstdint>
 #include <memory>
+#include <utility>
 
 #include "perfetto/ext/base/span.h"
 #include "perfetto/ext/base/status_or.h"
 #include "src/trace_processor/core/exec/buffer_pool.h"
 #include "src/trace_processor/core/exec/column_chunk.h"
+#include "src/trace_processor/core/util/object_arena.h"
 
 namespace perfetto::trace_processor::core::exec {
 
@@ -80,19 +82,26 @@ class Context {
   RowBatch* NextBatch(uint32_t id);
   base::Status PipelineStatus(uint32_t id) const;
 
-  // Ends the run of pipeline `id` and of what its sink built (see Held),
-  // so the next asks for them afresh.
+  // Ends the run of pipeline `id` and of what its sink built, so the next asks
+  // for them afresh.
   void EndPipelineRun(uint32_t id);
+
+  // Makes a step's state, passing `this` first. It lives as long as the
+  // context, as does everything it makes for a run.
+  template <typename T, typename... Args>
+  T* NewState(Args&&... args) {
+    return arena_.New<T>(*this, std::forward<Args>(args)...);
+  }
+
+  // Where states, and what they hold, are made.
+  ObjectArena& arena() { return arena_; }
 
  private:
   // A pipeline's states, made the first time it runs and kept for the next
   // runs, which end them instead.
   struct Slot {
-    Slot();
-    ~Slot();
-
-    std::unique_ptr<OperatorState> pipeline;
-    std::unique_ptr<OperatorState> state;
+    OperatorState* pipeline = nullptr;
+    OperatorState* state = nullptr;
     bool running = false;
     bool built = false;
   };
@@ -108,6 +117,9 @@ class Context {
   // By pipeline, sized once, as running a pipeline can run another within it.
   std::unique_ptr<Slot[]> slots_;
   uint32_t slot_count_ = 0;
+  // Declared after `buffers_` and `nulls_`, so the states holding their
+  // buffers go first.
+  ObjectArena arena_;
 };
 
 }  // namespace perfetto::trace_processor::core::exec

@@ -120,7 +120,7 @@ void Run(benchmark::State& state,
     pipeline = std::move(first);
   }
   context.SetPipelines(&pipelines);
-  std::unique_ptr<OperatorState> run = pipeline->MakeState(context);
+  OperatorState* run = pipeline->MakeState(context);
   RowBatch scratch;
   for (auto _ : state) {
     Restart(*pipeline, *run);

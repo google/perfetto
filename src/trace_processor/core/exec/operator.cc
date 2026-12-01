@@ -16,16 +16,23 @@
 
 #include "src/trace_processor/core/exec/operator.h"
 
+#include "src/trace_processor/core/exec/context.h"
+#include "src/trace_processor/core/util/object_arena.h"
+
 namespace perfetto::trace_processor::core::exec {
 
-OperatorState::~OperatorState() = default;
+OperatorState::OperatorState(Context& context) : arena_(&context.arena()) {}
 
-void OperatorState::EndHeldRuns() {
-  EndRuns(*held_);
+void OperatorState::MakeRunScope() {
+  scope_ = arena_->New<RunScope>();
 }
 
-void OperatorState::AddHeld(void* where, void (*end_run)(void*)) {
-  registry().held.push_back({where, end_run});
+OperatorState* Transform::MakeState(Context& context) const {
+  return context.NewState<OperatorState>();
+}
+
+OperatorState* Operator::MakeState(Context& context) const {
+  return context.NewState<OperatorState>();
 }
 
 Operator::~Operator() = default;

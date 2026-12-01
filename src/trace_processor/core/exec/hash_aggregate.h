@@ -66,7 +66,7 @@ class HashAggregate : public Breaker {
   friend class PipelineFormatter;
 
   struct State : Breaker::State {
-    ~State() override;
+    using Breaker::State::State;
 
     // With no keys, the aggregate state of the single group: zero again once
     // a run ends.
@@ -75,13 +75,13 @@ class HashAggregate : public Breaker {
     };
 
     // The groups, and each one's aggregate states.
-    Held<GroupTable> groups{this};
-    Held<Total> total{this};
+    GroupTable& groups = NewForRun<GroupTable>();
+    Total& total = NewForRun<Total>();
     // The type of each key column, taken from the first batch. The key values
     // are stored in the group table.
-    Held<std::vector<StorageType>> key_types{this};
+    std::vector<StorageType>& key_types = NewForRun<std::vector<StorageType>>();
     // For each aggregate, which groups have seen a non-null value.
-    Held<RunEach<SeenBytes>> seen{this};
+    RunEach<SeenBytes>& seen = NewForRun<RunEach<SeenBytes>>();
     // Whether any input row was read.
     RunValue<bool> consumed{this, false};
 
@@ -90,12 +90,12 @@ class HashAggregate : public Breaker {
 
     // Scratch for one call: each input row's group, the aggregates' inputs,
     // and the groups served.
-    CallScratch<FlexVector<uint32_t>> row_groups;
-    CallScratch<AggregateInputLoader> input;
-    CallScratch<FlexVector<uint32_t>> served_rows;
+    FlexVector<uint32_t>& row_groups = NewScratch<FlexVector<uint32_t>>();
+    AggregateInputLoader& input = NewScratch<AggregateInputLoader>();
+    FlexVector<uint32_t>& served_rows = NewScratch<FlexVector<uint32_t>>();
   };
 
-  std::unique_ptr<Breaker::State> CreateState() const override;
+  Breaker::State* CreateState(Context& context) const override;
   bool Consume(const RowBatch& in, Breaker::State& state) const override;
   bool Finalize(Breaker::State& state) const override;
   bool Serve(RowBatch& out, Breaker::State& state) const override;

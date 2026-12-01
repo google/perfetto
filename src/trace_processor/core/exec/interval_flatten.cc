@@ -20,7 +20,6 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
-#include <memory>
 #include <utility>
 #include <vector>
 
@@ -86,11 +85,9 @@ IntervalFlatten::IntervalFlatten(IntervalFlattenSpec spec)
 }
 
 IntervalFlatten::~IntervalFlatten() = default;
-IntervalFlatten::State::~State() = default;
 
-std::unique_ptr<OperatorState> IntervalFlatten::MakeState(
-    Context& context) const {
-  auto state = std::make_unique<State>(spec_.lanes);
+OperatorState* IntervalFlatten::MakeState(Context& context) const {
+  auto state = context.NewState<State>(spec_.lanes);
   state->context = &context;
   state->seen_bytes.resize(functions_.size());
   state->outputs.resize(functions_.size());

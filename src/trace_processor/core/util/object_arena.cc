@@ -20,6 +20,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 
 #include "perfetto/base/logging.h"
 #include "perfetto/ext/base/utils.h"
@@ -48,8 +49,40 @@ ObjectArena::~ObjectArena() {
 }
 
 void RunScope::EndRun() {
+  for (const Value& value : values_) {
+    switch (value.size) {
+      case 1:
+        memcpy(value.where, &value.initial, 1);
+        break;
+      case 4:
+        memcpy(value.where, &value.initial, 4);
+        break;
+      case 8:
+        memcpy(value.where, &value.initial, 8);
+        break;
+      default:
+        memcpy(value.where, &value.initial, value.size);
+        break;
+    }
+  }
   for (const internal::ArenaEntry& entry : entries_) {
     entry.fn(entry.object);
+  }
+}
+
+void RunScope::AddValue(void* where, uint32_t size) {
+  PERFETTO_CHECK(size <= sizeof(uint64_t));
+  Value value{where, 0, size};
+  memcpy(&value.initial, where, size);
+  values_.push_back(value);
+}
+
+void RunScope::Append(const RunScope& other) {
+  for (const Value& value : other.values_) {
+    values_.push_back(value);
+  }
+  for (const internal::ArenaEntry& entry : other.entries_) {
+    entries_.push_back(entry);
   }
 }
 

@@ -64,7 +64,7 @@ class IntervalFlatten : public Operator {
   explicit IntervalFlatten(IntervalFlattenSpec);
   ~IntervalFlatten() override;
 
-  std::unique_ptr<OperatorState> MakeState(Context&) const override;
+  OperatorState* MakeState(Context& context) const override;
   OpResult Execute(const RowBatch&, RowBatch&, OperatorState&) const override;
   OpResult Finish(RowBatch&, OperatorState&) const override;
   base::Status status(const OperatorState&) const override;
@@ -87,9 +87,8 @@ class IntervalFlatten : public Operator {
   };
 
   struct State : OperatorState {
-    explicit State(const IntervalLaneSpec& lanes)
-        : keys(this, lanes.key_columns) {}
-    ~State() override;
+    State(Context& c, const IntervalLaneSpec& lanes)
+        : OperatorState(c), keys(NewForRun<LaneKeys>(lanes.key_columns)) {}
 
     // Every aggregate's states: the tree's first nodes are there from the
     // start of every run, and zeroed as used.
@@ -106,7 +105,7 @@ class IntervalFlatten : public Operator {
     // Words of state a group.
     uint32_t stride = 0;
 
-    Held<base::Status> status{this};
+    base::Status& status = NewForRun<base::Status>();
 
     // Where the input is up to.
     // The first unconsumed row when Execute yields a full output batch.
@@ -121,30 +120,30 @@ class IntervalFlatten : public Operator {
     RunValue<int64_t> cursor{this};
     RunValue<int64_t> input_ts{this};
     // The keys of the input batch's lanes, and the current lane's handle.
-    Held<LaneKeys> keys;
+    LaneKeys& keys;
     RunValue<uint32_t> key_row{this};
 
     // The live intervals.
     // How many intervals of width are live, and the points at input_ts.
     RunValue<int64_t> live{this};
-    Held<FlexVector<Live>> instants{this};
+    FlexVector<Live>& instants = NewForRun<FlexVector<Live>>();
     // A min-heap on end.
-    Held<FlexVector<Live>> ends{this};
+    FlexVector<Live>& ends = NewForRun<FlexVector<Live>>();
 
     // The aggregates' states.
     // `stride` words a group: the tree's nodes, then slots.
-    Held<TreeStates> states{this};
+    TreeStates& states = NewForRun<TreeStates>();
     RunValue<uint32_t> slots{this};
     // Free slots, zeroed.
-    Held<FlexVector<uint32_t>> free_slots{this};
+    FlexVector<uint32_t>& free_slots = NewForRun<FlexVector<uint32_t>>();
     // The intervals ended since the batch's last aggregation; then, while
     // aggregating, those still live.
-    Held<FlexVector<Range>> ranges{this};
+    FlexVector<Range>& ranges = NewForRun<FlexVector<Range>>();
     // The slots merged into the tree's nodes, or into and out of deltas.
-    Held<FlexVector<GroupMerge>> merges{this};
-    Held<FlexVector<GroupMerge>> subtracts{this};
+    FlexVector<GroupMerge>& merges = NewForRun<FlexVector<GroupMerge>>();
+    FlexVector<GroupMerge>& subtracts = NewForRun<FlexVector<GroupMerge>>();
     // By aggregate.
-    Held<RunEach<SeenBytes>> seen_bytes{this};
+    RunEach<SeenBytes>& seen_bytes = NewForRun<RunEach<SeenBytes>>();
 
     // The output segments.
     // At most kMaxBatchRows completed segments, reused after each yield.
@@ -153,24 +152,24 @@ class IntervalFlatten : public Operator {
     RunValue<uint32_t> segment_capacity{this};
     // The segments' columns, written straight into the buffers the batch
     // served holds: taken as its first segment is emitted.
-    Held<BoundsColumns> bounds{this};
-    Held<ColumnBuffer> group_buffer{this};
+    BoundsColumns& bounds = NewForRun<BoundsColumns>();
+    ColumnBuffer& group_buffer = NewForRun<ColumnBuffer>();
     RunValue<uint32_t*> segment_groups{this, nullptr};
-    Held<FlexVector<uint32_t>> segment_key_rows{this};
+    FlexVector<uint32_t>& segment_key_rows = NewForRun<FlexVector<uint32_t>>();
     // By aggregate, the buffer the batch being served has its values in.
-    Held<RunEach<ColumnBuffer>> outputs{this};
-    Held<RowBatch> served_keys{this};
+    RunEach<ColumnBuffer>& outputs = NewForRun<RunEach<ColumnBuffer>>();
+    RowBatch& served_keys = NewForRun<RowBatch>();
 
     // The input rows added since the last aggregation (all from the input of
     // this call), and their slots. An error can leave them unaggregated.
-    Held<FlexVector<uint32_t>> rows{this};
-    Held<FlexVector<uint32_t>> row_slots{this};
+    FlexVector<uint32_t>& rows = NewForRun<FlexVector<uint32_t>>();
+    FlexVector<uint32_t>& row_slots = NewForRun<FlexVector<uint32_t>>();
 
     // Scratch for one call.
-    CallScratch<AggregateInputLoader> input;
+    AggregateInputLoader& input = NewScratch<AggregateInputLoader>();
     // The tree's pushes and the groups finalized, written by each call.
-    CallScratch<FlexVector<GroupMerge>> pushes;
-    CallScratch<FlexVector<uint32_t>> groups;
+    FlexVector<GroupMerge>& pushes = NewScratch<FlexVector<GroupMerge>>();
+    FlexVector<uint32_t>& groups = NewScratch<FlexVector<uint32_t>>();
   };
 
   void AddInterval(State&, uint32_t row, int64_t start, int64_t end) const;

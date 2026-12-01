@@ -50,7 +50,7 @@ class Pipeline final : public Source {
   Pipeline(Source&&, std::vector<Step>) = delete;
   ~Pipeline() override;
 
-  std::unique_ptr<OperatorState> MakeState(Context&) const override;
+  OperatorState* MakeState(Context& context) const override;
   RowBatch* Next(RowBatch& scratch, OperatorState& state) const override;
 
   // As Next(): a pipeline outputs batches it holds, so needs no scratch.
@@ -81,7 +81,7 @@ class Pipeline final : public Source {
   };
 
   struct State : OperatorState {
-    ~State() override;
+    using OperatorState::OperatorState;
 
     // What a run has run into, and what the plan is, in one byte.
     enum Flag : uint8_t {
@@ -117,10 +117,9 @@ class Pipeline final : public Source {
     // Why the run failed, while kFailed is set.
     base::Status status = base::OkStatus();
 
-    // The source's state and the steps' states, by step: made once, with
-    // each run ended as soon as its stream ends.
-    std::unique_ptr<OperatorState> owned_source_state;
-    std::vector<std::unique_ptr<OperatorState>> operators;
+    // The steps' states, by step: made once, with each run ended as soon as
+    // its stream ends.
+    std::vector<OperatorState*> operators;
 
     // The segments starting with an operator, by segment.
     struct Start {
@@ -139,7 +138,7 @@ class Pipeline final : public Source {
     uint64_t run = 0;
     // Everything the source and the steps hold for a run, merged by segment:
     // all ending a segment's run touches.
-    std::vector<OperatorState::Registry> held;
+    std::vector<RunScope*> held;
     bool holds_any = false;
     bool source_holds = false;
     // How many segments, from the first, have had their runs ended.

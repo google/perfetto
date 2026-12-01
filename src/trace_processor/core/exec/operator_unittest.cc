@@ -48,8 +48,8 @@ class DropOddRows final : public Operator {
   const void* type() const override { return &kType; }
   void DescribeColumns(StepColumns*) const override {}
 
-  std::unique_ptr<OperatorState> MakeState(Context&) const override {
-    return std::make_unique<State>();
+  OperatorState* MakeState(Context& context) const override {
+    return context.NewState<State>();
   }
 
   OpResult Execute(const RowBatch& in,
@@ -68,12 +68,10 @@ class DropOddRows final : public Operator {
 
  private:
   struct State : OperatorState {
-    ~State() override;
+    using OperatorState::OperatorState;
     uint32_t selected[kMaxBatchRows];
   };
 };
-
-DropOddRows::State::~State() = default;
 
 // Reads a pipeline a row at a time, the way a consumer would.
 std::vector<uint32_t> Drain(const Pipeline& pipeline) {
@@ -93,8 +91,8 @@ class Twice final : public Operator {
   const void* type() const override { return &kType; }
   void DescribeColumns(StepColumns*) const override {}
 
-  std::unique_ptr<OperatorState> MakeState(Context&) const override {
-    return std::make_unique<State>();
+  OperatorState* MakeState(Context& context) const override {
+    return context.NewState<State>();
   }
 
   OpResult Execute(const RowBatch& in,
@@ -108,12 +106,10 @@ class Twice final : public Operator {
 
  private:
   struct State : OperatorState {
-    ~State() override;
+    using OperatorState::OperatorState;
     RunValue<bool> again{this, false};
   };
 };
-
-Twice::State::~State() = default;
 
 TEST(OperatorTest, NarrowingAComposedViewKeepsIt) {
   ArraySource source(Sequence(17));
@@ -158,8 +154,8 @@ TEST(SinkTest, ReadsColumnsWhichDoNotShareARowView) {
                   const std::vector<int64_t>* computed)
         : payload_(payload), computed_(computed) {}
 
-    std::unique_ptr<OperatorState> MakeState(Context&) const override {
-      return std::make_unique<State>();
+    OperatorState* MakeState(Context& context) const override {
+      return context.NewState<State>();
     }
     void Rewind(OperatorState& state) const override {
       state.Cast<State>().done = false;
@@ -183,6 +179,7 @@ TEST(SinkTest, ReadsColumnsWhichDoNotShareARowView) {
 
    private:
     struct State : OperatorState {
+      using OperatorState::OperatorState;
       bool done = false;
     };
     const std::vector<int64_t>* payload_;
@@ -227,8 +224,8 @@ class Trailer final : public Operator {
 
   Trailer(int64_t first, uint32_t count) : first_(first), count_(count) {}
 
-  std::unique_ptr<OperatorState> MakeState(Context&) const override {
-    return std::make_unique<State>();
+  OperatorState* MakeState(Context& context) const override {
+    return context.NewState<State>();
   }
   OpResult Execute(const RowBatch& in,
                    RowBatch& out,
@@ -257,16 +254,14 @@ class Trailer final : public Operator {
 
  private:
   struct State : OperatorState {
-    ~State() override;
+    using OperatorState::OperatorState;
     RunValue<uint32_t> let_go{this};
-    Held<base::Status> status{this};
+    base::Status& status = NewForRun<base::Status>();
   };
 
   int64_t first_;
   uint32_t count_;
 };
-
-Trailer::State::~State() = default;
 
 // Passes every batch through, holding the rows it has seen for the run in
 // a vector `seen` points at.
@@ -278,8 +273,8 @@ class Recording final : public Operator {
 
   explicit Recording(const std::vector<uint32_t>** seen) : seen_(seen) {}
 
-  std::unique_ptr<OperatorState> MakeState(Context&) const override {
-    auto state = std::make_unique<State>();
+  OperatorState* MakeState(Context& context) const override {
+    auto state = context.NewState<State>();
     *seen_ = &state->seen;
     return state;
   }
@@ -296,7 +291,8 @@ class Recording final : public Operator {
 
  private:
   struct State : OperatorState {
-    Held<std::vector<uint32_t>> seen{this};
+    using OperatorState::OperatorState;
+    std::vector<uint32_t>& seen = NewForRun<std::vector<uint32_t>>();
   };
 
   const std::vector<uint32_t>** seen_;
@@ -312,7 +308,7 @@ TEST(StateTest, AStepsRunEndsWithItsStream) {
   ops.push_back(std::make_unique<Trailer>(99, 2));
   Pipeline pipeline(source, std::move(ops));
   Context context;
-  std::unique_ptr<OperatorState> state = pipeline.MakeState(context);
+  OperatorState* state = pipeline.MakeState(context);
   for (uint32_t run = 0; run < 2; ++run) {
     if (run) {
       Restart(pipeline, *state);
@@ -375,8 +371,8 @@ class DropOddRowsInPlace final : public Transform {
   const void* type() const override { return &kType; }
   void DescribeColumns(StepColumns*) const override {}
 
-  std::unique_ptr<OperatorState> MakeState(Context&) const override {
-    return std::make_unique<State>();
+  OperatorState* MakeState(Context& context) const override {
+    return context.NewState<State>();
   }
 
   bool Process(RowBatch& batch, OperatorState& state) const override {
@@ -395,12 +391,10 @@ class DropOddRowsInPlace final : public Transform {
 
  private:
   struct State : OperatorState {
-    ~State() override;
+    using OperatorState::OperatorState;
     uint32_t selected[kMaxBatchRows];
   };
 };
-
-DropOddRowsInPlace::State::~State() = default;
 
 TEST(OperatorTest, TransformChangesTheBatchHandedOut) {
   ArraySource source({10, 20, 30, 40, 50});

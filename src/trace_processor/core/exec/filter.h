@@ -20,7 +20,6 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <memory>
 #include <string>
 #include <vector>
 
@@ -70,22 +69,23 @@ class Filter final : public Transform {
   Filter(std::vector<Condition> conditions, const StringPool* pool);
   ~Filter() override;
 
-  std::unique_ptr<OperatorState> MakeState(Context&) const override;
+  OperatorState* MakeState(Context& context) const override;
   bool Process(RowBatch& batch, OperatorState& state) const override;
 
  private:
   friend class PipelineFormatter;
 
   struct State : OperatorState {
-    explicit State(const Context& c) : context(&c) {}
-    ~State() override;
+    explicit State(Context& c) : OperatorState(c), context(&c) {}
     // Where the run's params are.
     const Context* context;
     // The batch rows still kept, increasing.
-    CallScratch<std::array<uint32_t, kMaxBatchRows>> rows;
+    std::array<uint32_t, kMaxBatchRows>& rows =
+        NewScratch<std::array<uint32_t, kMaxBatchRows>>();
     // By batch row, the values of a sparse column or a sequence at the rows
     // kept.
-    CallScratch<std::array<uint64_t, kMaxBatchRows>> sparse_values;
+    std::array<uint64_t, kMaxBatchRows>& sparse_values =
+        NewScratch<std::array<uint64_t, kMaxBatchRows>>();
   };
 
   std::vector<Condition> conditions_;

@@ -19,7 +19,6 @@
 #include <algorithm>
 #include <cinttypes>
 #include <cstdint>
-#include <memory>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -39,6 +38,7 @@
 #include "src/trace_processor/core/exec/run_held.h"
 #include "src/trace_processor/core/exec/sink.h"
 #include "src/trace_processor/core/exec/tree_number_nodes.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/util/graph.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -65,7 +65,7 @@ class NodeIndex {
  public:
   // Numbers each of `ids` by its place. Returns an id which appears twice, if
   // any.
-  std::optional<int64_t> Build(const std::vector<int64_t>& ids) {
+  std::optional<int64_t> Build(base::Span<const int64_t> ids) {
     if (ids.empty()) {
       return std::nullopt;
     }
@@ -117,15 +117,14 @@ class NodeIndex {
 }  // namespace
 
 struct GraphTree::State : OperatorState {
-  ~State() override;
-
   struct Tree : util::GraphTree {
     using util::GraphTree::operator=;
     void EndRun() { static_cast<util::GraphTree&>(*this) = {}; }
   };
 
   State(Context& c, const GraphTreeSpec& spec)
-      : context(&c),
+      : OperatorState(c),
+        context(&c),
         nodes(this, spec.nodes),
         edges(this, spec.edges),
         seeds(this, spec.seeds) {}
@@ -136,36 +135,34 @@ struct GraphTree::State : OperatorState {
   PipelineUse edges;
   PipelineUse seeds;
 
-  Held<base::Status> status{this};
+  base::Status& status = NewForRun<base::Status>();
 
   // The inputs, read in full: the retained columns of every node row, in the
   // order they arrived.
-  Held<RowBatch> retained{this};
-  Held<RowStore> rows{this};
+  RowBatch& retained = NewForRun<RowBatch>();
+  RowStore& rows = NewForRun<RowStore>();
   // Nodes are numbered in the order they arrived, so a node's number is also
   // its row in `rows`.
-  Held<std::vector<int64_t>> id_of_node{this};
+  FlexVector<int64_t>& id_of_node = NewForRun<FlexVector<int64_t>>();
 
   // The tree, computed once.
   RunValue<bool> computed{this, false};
-  Held<Tree> tree{this};
+  Tree& tree = NewForRun<Tree>();
   // By node, its row's place in the output.
-  Held<std::vector<uint32_t>> position{this};
+  FlexVector<uint32_t>& position = NewForRun<FlexVector<uint32_t>>();
 
   // The rows served.
   RunValue<uint32_t> served{this};
-  Held<RowBatch> gathered{this};
-  CallScratch<std::vector<uint32_t>> gather_rows;
+  RowBatch& gathered = NewForRun<RowBatch>();
+  std::vector<uint32_t>& gather_rows = NewScratch<std::vector<uint32_t>>();
 };
-
-GraphTree::State::~State() = default;
 
 GraphTree::GraphTree(GraphTreeSpec spec) : spec_(std::move(spec)) {}
 
 GraphTree::~GraphTree() = default;
 
-std::unique_ptr<OperatorState> GraphTree::MakeState(Context& context) const {
-  return std::make_unique<State>(context, spec_);
+OperatorState* GraphTree::MakeState(Context& context) const {
+  return context.NewState<State>(spec_);
 }
 
 void GraphTree::Rewind(OperatorState&) const {}
@@ -195,7 +192,7 @@ base::Status GraphTree::Build(State& s) const {
 
   auto node_count = static_cast<uint32_t>(s.id_of_node.size());
   NodeIndex index;
-  if (std::optional<int64_t> twice = index.Build(s.id_of_node)) {
+  if (std::optional<int64_t> twice = index.Build(s.id_of_node.span())) {
     return base::ErrStatus("%s: two nodes have the id %" PRId64, name, *twice);
   }
 
@@ -280,7 +277,8 @@ base::Status GraphTree::Build(State& s) const {
       break;
   }
 
-  s.position.assign(node_count, kNoNode);
+  s.position.clear();
+  s.position.push_back_multiple(kNoNode, node_count);
   for (uint32_t i = 0; i < s.tree.order.size(); ++i) {
     s.position[s.tree.order[i]] = i;
   }

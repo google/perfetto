@@ -18,7 +18,6 @@
 #define SRC_TRACE_PROCESSOR_CORE_EXEC_COMBINE_BATCHES_H_
 
 #include <cstdint>
-#include <memory>
 
 #include "src/trace_processor/core/exec/batch_buffer.h"
 #include "src/trace_processor/core/exec/operator.h"
@@ -46,7 +45,7 @@ class CombineBatches final : public Operator {
   CombineBatches();
   ~CombineBatches() override;
 
-  std::unique_ptr<OperatorState> MakeState(Context&) const override;
+  OperatorState* MakeState(Context& context) const override;
   OpResult Execute(const RowBatch& in,
                    RowBatch& out,
                    OperatorState& state) const override;
@@ -54,14 +53,13 @@ class CombineBatches final : public Operator {
 
  private:
   struct State : OperatorState {
-    explicit State(Context& c) : context(&c) {}
-    ~State() override;
+    explicit State(Context& c) : OperatorState(c), context(&c) {}
 
     // Provides the buffers combined rows are copied into.
     Context* context;
 
     // The buffered rows.
-    Held<BatchBuffer> buffered{this};
+    BatchBuffer& buffered = NewForRun<BatchBuffer>();
   };
 };
 

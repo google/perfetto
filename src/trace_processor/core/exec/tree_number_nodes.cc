@@ -17,7 +17,6 @@
 #include "src/trace_processor/core/exec/tree_number_nodes.h"
 
 #include <cstdint>
-#include <memory>
 
 #include "perfetto/base/status.h"
 #include "src/trace_processor/containers/string_pool.h"
@@ -172,11 +171,9 @@ TreeNumberNodes::TreeNumberNodes(uint32_t id_column, uint32_t parent_column)
     : id_column_(id_column), parent_column_(parent_column) {}
 
 TreeNumberNodes::~TreeNumberNodes() = default;
-TreeNumberNodes::State::~State() = default;
 
-std::unique_ptr<OperatorState> TreeNumberNodes::MakeState(
-    Context& context) const {
-  auto state = std::make_unique<State>(context);
+OperatorState* TreeNumberNodes::MakeState(Context& context) const {
+  auto state = context.NewState<State>();
   state->ids = FlexVector<Variant>::CreateWithSize(kMaxBatchRows);
   state->parents = FlexVector<Variant>::CreateWithSize(kMaxBatchRows);
   return state;

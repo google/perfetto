@@ -17,7 +17,6 @@
 #include "src/trace_processor/core/exec/distinct.h"
 
 #include <cstdint>
-#include <memory>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -37,10 +36,8 @@ Distinct::Distinct(std::vector<uint32_t> columns)
 
 Distinct::~Distinct() = default;
 
-Distinct::State::~State() = default;
-
-std::unique_ptr<OperatorState> Distinct::MakeState(Context&) const {
-  return std::make_unique<State>();
+OperatorState* Distinct::MakeState(Context& context) const {
+  return context.NewState<State>();
 }
 
 base::Status Distinct::status(const OperatorState& state) const {

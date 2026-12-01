@@ -17,46 +17,23 @@
 #ifndef SRC_TRACE_PROCESSOR_CORE_EXEC_RUN_HELD_H_
 #define SRC_TRACE_PROCESSOR_CORE_EXEC_RUN_HELD_H_
 
-#include <array>
-#include <cstddef>
 #include <cstdint>
-#include <cstring>
-#include <memory>
 #include <type_traits>
-#include <utility>
 #include <vector>
 
-#include "perfetto/base/status.h"
-#include "perfetto/ext/base/flat_hash_map.h"
 #include "src/trace_processor/core/exec/buffer_pool.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
-#include "src/trace_processor/core/util/bit_vector.h"
-#include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/core/util/object_arena.h"
 
-// What a step's state holds for one run (see OperatorState): a Held<T> for
-// anything with storage, a RunValue<T> for a plain value. Each registers with
-// the state it is in, so the executor ends its run when the step's stream
-// ends.
+// How the executor's own types end a run, and RunValue<T>: what a step's
+// state holds for one run besides the objects it makes with
+// OperatorState::NewForRun().
 
 namespace perfetto::trace_processor::core::exec {
 
 using core::EndRunOf;
-
-template <typename T>
-void EndRunOf(std::vector<T>* v) {
-  if (v->capacity() * sizeof(T) > kRunKeptBytes) {
-    std::vector<T>().swap(*v);
-  } else {
-    v->clear();
-  }
-}
-
-template <typename K, typename V>
-void EndRunOf(base::FlatHashMap<K, V>* map) {
-  map->Clear();
-}
+using core::kRunKeptBytes;
 
 inline void EndRunOf(RowBatch* batch) {
   batch->Reset();
@@ -66,25 +43,6 @@ inline void EndRunOf(ColumnBuffer* buffer) {
   *buffer = ColumnBuffer();
 }
 
-template <typename T, size_t N>
-void EndRunOf(std::array<T, N>*) {}
-
-template <typename T>
-void EndRunOf(std::unique_ptr<T>* held);
-
-// Any other type ends its own run.
-template <typename T>
-void EndRunOf(T* held) {
-  held->EndRun();
-}
-
-template <typename T>
-void EndRunOf(std::unique_ptr<T>* held) {
-  if (*held) {
-    EndRunOf(held->get());
-  }
-}
-
 // A list sized when a state is made, such as one entry for each aggregate:
 // each entry ends its own run, and the list keeps its size.
 template <typename T>
@@ -92,51 +50,9 @@ class RunEach : public std::vector<T> {
  public:
   void EndRun() {
     for (T& entry : *this) {
-      EndRunOf(&entry);
+      EndRunOfAny(&entry);
     }
   }
-};
-
-// A T held for one run. It registers itself with the state when made, so the
-// executor can end its run without the step's help: ending a run lets go of
-// what the run left, keeping only small allocations for the next run.
-template <typename T>
-class Held final : public T {
- public:
-  template <typename... Args>
-  explicit Held(OperatorState* owner, Args&&... args)
-      : T(std::forward<Args>(args)...) {
-    owner->AddHeld(static_cast<T*>(this), &EndRun);
-  }
-  Held(const Held&) = delete;
-  Held& operator=(const Held&) = delete;
-  using T::operator=;
-
- private:
-  static void EndRun(void* held) { EndRunOf(static_cast<T*>(held)); }
-};
-
-// A status is put back to ok by the state itself, with no call.
-template <>
-class Held<base::Status> final : public base::Status {
- public:
-  explicit Held(OperatorState* owner) {
-    owner->registry().statuses.push_back(this);
-  }
-  Held(const Held&) = delete;
-  Held& operator=(const Held&) = delete;
-  using base::Status::operator=;
-};
-
-// Storage a step uses within one call only, kept between calls for its
-// capacity alone (rule 2 of OperatorState), and never cleared for it, even by
-// a rewind. A call must not depend on what an earlier call left, including
-// that it is empty: write it, or clear it, before reading it.
-template <typename T>
-class CallScratch final : public T {
- public:
-  CallScratch() = default;
-  using T::operator=;
 };
 
 // A plain value held for one run: it is `initial` again once the run ends.
@@ -147,9 +63,7 @@ class RunValue final {
                 (sizeof(T) == 1 || sizeof(T) == 4 || sizeof(T) == 8));
 
   explicit RunValue(OperatorState* owner, T initial = T()) : value_(initial) {
-    OperatorState::HeldValue held{&value_, 0, sizeof(T)};
-    memcpy(&held.initial, &initial, sizeof(T));
-    owner->registry().values.push_back(held);
+    owner->run_scope().AddValue(&value_, sizeof(T));
   }
   RunValue(const RunValue&) = delete;
   RunValue& operator=(const RunValue&) = delete;

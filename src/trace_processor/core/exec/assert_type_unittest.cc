@@ -18,7 +18,6 @@
 
 #include <cstdint>
 #include <limits>
-#include <memory>
 #include <vector>
 
 #include "src/trace_processor/containers/string_pool.h"
@@ -63,7 +62,7 @@ struct Asserted {
 
   Context context;
   AssertType op;
-  std::unique_ptr<OperatorState> state;
+  OperatorState* state;
   std::vector<Variant> values;
   RowBatch input;
   // The batch converted in place.
@@ -127,7 +126,7 @@ TEST(AssertTypeTest, AValueTheTypeCannotHoldIsReported) {
             "an integer"},
        }) {
     AssertType op(0, c.type, "a");
-    std::unique_ptr<OperatorState> state = op.MakeState(context);
+    OperatorState* state = op.MakeState(context);
     RowBatch batch;
     batch.AddBorrowedColumn(ColumnView::Reference(c.stored, c.value));
     batch.SetRowCount(1);
@@ -142,7 +141,7 @@ TEST(AssertTypeTest, WideningASelectedFlatColumnRemapsValidity) {
   validity.set(1);
   Context context;
   AssertType op(0, AssertTypeTarget{Int64{}}, "a");
-  std::unique_ptr<OperatorState> state = op.MakeState(context);
+  OperatorState* state = op.MakeState(context);
   RowBatch batch;
   batch.AddBorrowedColumn(
       ColumnView::Reference(StorageType{Uint32{}}, values.data(), &validity));
