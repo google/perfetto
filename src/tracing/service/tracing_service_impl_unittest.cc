@@ -851,10 +851,10 @@ TEST_F(TracingServiceImplTest, InProcessRingBufferIsExplicitAndReused) {
                                                                      : 512);
     v2_config->set_drain_occupancy_percent(session == 0 ? -1 : 100);
     endpoint->InitializeV2RingBuffer(config);
-    // The default 128 KiB size hint fits 128 chunks of 768 bytes.
+    // The default 256 KiB size hint fits 256 chunks of 768 bytes.
     // Later initialization calls keep that layout.
     EXPECT_EQ(impl->ring_buffer_size_bytes(),
-              sizeof(tracing_v2::RingBufferHeader) + 128 * 768);
+              sizeof(tracing_v2::RingBufferHeader) + 256 * 768);
 
     // The service attaches one ring buffer for each producer, so it would
     // reject a second one, and its writers would discard their packets.
