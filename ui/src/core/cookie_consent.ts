@@ -15,7 +15,10 @@
 import './cookie_consent.scss';
 import m from 'mithril';
 import {AppImpl} from './app_impl';
-import {OWNER_ATTRIBUTE} from '../base/owner_attribute';
+import {
+  OWNER_ATTRIBUTE,
+  OWNER_IS_OVERLAY_ATTRIBUTE,
+} from '../base/owner_attribute';
 import {CORE_OWNER} from './ownership';
 
 const COOKIE_ACK_KEY = 'cookieAck';
@@ -37,7 +40,13 @@ export class CookieConsent implements m.ClassComponent {
     if (!this.showCookieConsent) return;
     return m(
       '.pf-cookie-consent',
-      {[OWNER_ATTRIBUTE]: CORE_OWNER},
+      {
+        [OWNER_ATTRIBUTE]: CORE_OWNER,
+        // The banner floats over the sidebar and the status bar, which come
+        // later in the page. Mark it as an overlay so ownership attribution
+        // treats it as on top.
+        [OWNER_IS_OVERLAY_ATTRIBUTE]: '',
+      },
       m(
         '.cookie-text',
         `This site uses cookies from Google to deliver its services and to
