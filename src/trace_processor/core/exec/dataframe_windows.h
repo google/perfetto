@@ -32,10 +32,31 @@
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/util/flex_vector.h"
+#include "src/trace_processor/core/util/object_arena.h"
 #include "src/trace_processor/core/util/range.h"
 #include "src/trace_processor/core/util/slab.h"
 
 namespace perfetto::trace_processor::core::exec {
+
+// The views of the windows a DataframeWindows lends, kept inline by a reader so
+// that filling a window reads nothing else. Points into the DataframeWindows.
+struct LentWindows {
+  // Points `out` at rows [from, from + count), all kept.
+  PERFETTO_ALWAYS_INLINE void Fill(uint32_t from,
+                                   uint32_t count,
+                                   RowBatch& out) const {
+    // Only the windows move: the views stay as they were lent.
+    for (ColumnView* view = views; view != views + columns; ++view) {
+      view->set_start(from);
+    }
+    out.SetColumns({views, views + columns}, {buffers, buffers + columns});
+    out.SetRowCount(count);
+  }
+
+  ColumnView* views = nullptr;
+  const ColumnBuffer* buffers = nullptr;
+  uint32_t columns = 0;
+};
 
 // Points batches at windows of a dataframe's rows, for the sources which read
 // a dataframe.
@@ -55,16 +76,9 @@ class DataframeWindows {
   // filled.
   void Init(base::Span<const dataframe::Column* const>);
 
-  // Points `out` at rows [from, from + count), all kept.
-  PERFETTO_ALWAYS_INLINE void Fill(uint32_t from,
-                                   uint32_t count,
-                                   RowBatch& out) {
-    // Only the windows move: the views stay as they were lent.
-    for (ColumnView& view : lent_) {
-      view.set_start(from);
-    }
-    out.SetColumns(lent_.span(), buffers_);
-    out.SetRowCount(count);
+  // The windows to fill, valid as long as this is.
+  LentWindows lent() {
+    return {lent_.data(), buffers_.data(), static_cast<uint32_t>(lent_.size())};
   }
 
   // Fills `out` with copies of the values at `rows`, in buffers taken from
@@ -102,7 +116,9 @@ enum class ReadDirection : uint8_t {
 // which find the rows they read as a range.
 class RangeReader {
  public:
-  void Init(base::Span<const dataframe::Column* const> columns);
+  // Makes the windows' storage in `arena`, which outlives this.
+  void Init(base::Span<const dataframe::Column* const> columns,
+            ObjectArena& arena);
 
   // Reads `range` in `direction`.
   void Start(Range range, ReadDirection direction) {
@@ -130,7 +146,7 @@ class RangeReader {
   // The window is filled as forwards, and a selection reverses its rows.
   bool ReadBackwards(RowBatch& out);
 
-  DataframeWindows windows_;
+  LentWindows windows_;
   Range range_{0, 0};
   uint32_t next_ = 0;
   ReadDirection direction_ = ReadDirection::kForwards;
@@ -141,10 +157,13 @@ class RangeReader {
 // selection keeping them, so nothing is copied.
 class RowListReader {
  public:
-  // `context` provides the buffers the rows are copied into.
+  // `context` provides the buffers the rows are copied into. Makes the
+  // windows' storage in `arena`, which outlives this.
   void Init(base::Span<const dataframe::Column* const> columns,
-            Context* context) {
-    windows_.Init(columns);
+            Context* context,
+            ObjectArena& arena) {
+    windows_ = arena.New<DataframeWindows>();
+    windows_->Init(columns);
     context_ = context;
   }
 
@@ -163,15 +182,15 @@ class RowListReader {
     }
     auto count =
         static_cast<uint32_t>(std::min<ptrdiff_t>(kMaxBatchRows, end_ - next_));
-    windows_.Gather(base::Span<const uint32_t>(next_, next_ + count),
-                    rows_outlive_run_, *context_, out);
+    windows_->Gather(base::Span<const uint32_t>(next_, next_ + count),
+                     rows_outlive_run_, *context_, out);
     next_ += count;
     out.SetLast(next_ == end_);
     return true;
   }
 
  private:
-  DataframeWindows windows_;
+  DataframeWindows* windows_ = nullptr;
   Context* context_ = nullptr;
   const uint32_t* next_ = nullptr;
   const uint32_t* end_ = nullptr;

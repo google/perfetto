@@ -77,14 +77,18 @@ inline void Empty(ColumnBuffer* buffer, uint64_t) {
 //  1. A plan is const once lowering ends: Sources, Transforms and Operators
 //     hold no values, and nothing the planner sets changes during a run.
 //  2. Whatever a step needs only during one call is not kept past it.
-//  3. Whatever a step keeps across calls is one of:
+//  3. A state is plain data, which Context::NewState() checks: anything
+//     with storage of its own lives in an arena and the state points at it.
+//     Whatever a step keeps across calls is one of:
 //     - inline in the state: set when it is made and never changed, reset by
 //       a Source in Rewind(), or valid across runs;
 //     - a plain value a run changes (NewValue()), put back when it ends;
 //     - a container a run fills (NewForRun()), emptied when it ends, keeping
 //       only small memory;
 //     - a container used within one call (NewScratch()), emptied when the
-//       run ends but keeping its memory.
+//       run ends but keeping its memory;
+//     - anything else the state keeps for as long as it lives
+//       (NewForState()), which runs leave alone.
 //     Runs end a pipeline at a time: when it is restarted (see Restart()), or
 //     when the run reading it ends. A step never clears its own state.
 //  4. A batch a step outputs never points into its state: its columns are in
