@@ -307,8 +307,8 @@ SharedRingBufferWriter::ReleaseCurrentChunkAsComplete(
     //   longer applies. The unpublished fragment starts a new packet because
     //   EndFragment(..., /*continues_on_next=*/true) prevents further fragments
     //   in the old chunk.
-    // - The reader handles the old loss. The delegate tracks that gap for the
-    //   next complete packet. Repeating the flag would discard the replacement.
+    // - A reused chunk never carries kFlagDataLoss, because OnChunkPublished()
+    //   discards the handle of a chunk published with the flag.
     //
     // kFlagContinuesOnNextChunk comes from this call's continues_on_next value.
     const uint32_t inherited_flags =
@@ -328,8 +328,8 @@ SharedRingBufferWriter::ReleaseCurrentChunkAsComplete(
       return EndFragmentResult::kSuccess;
     }
 
-    // AcquireNewChunk() also includes data_loss_pending_. A loss recorded after
-    // the old publication must survive even if the reader handled the old flag.
+    // AcquireNewChunk() also includes data_loss_pending_, so a loss recorded
+    // after the previous publication moves to the replacement chunk.
     const BeginFragmentResult claim = AcquireNewChunk(relocated_flags);
     if (claim != BeginFragmentResult::kSuccess) {
       // Keep the saved fragment. The caller retries or drops it.
