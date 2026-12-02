@@ -28,6 +28,7 @@
 #include "src/trace_processor/core/common/row_estimate.h"
 #include "src/trace_processor/core/dataframe/specs.h"
 #include "src/trace_processor/core/dataframe/types.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::core::dataframe {
 
@@ -196,12 +197,12 @@ struct LogicalPlan {
 // there are too few rows for one to help.
 struct BestIndex {
   uint32_t best_index_idx;
-  std::vector<uint32_t> best_index_specs;
+  FlexVector<uint32_t> best_index_specs;
 };
 std::optional<BestIndex> GetBestIndexForFilterSpecs(
     uint32_t max_row_count,
     const std::vector<FilterSpec>& all_specs,
-    const std::vector<uint8_t>& spec_already_handled,
+    base::Span<const uint8_t> spec_already_handled,
     const std::vector<Index>& indexes);
 
 // How `op` on `col` is answered by searching the column rather than testing

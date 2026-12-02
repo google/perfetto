@@ -37,6 +37,7 @@
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/dataframe/specs.h"
 #include "src/trace_processor/core/dataframe/types.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/util/sort.h"
 
 namespace perfetto::trace_processor::core::dataframe {
@@ -127,7 +128,7 @@ class Planner {
   bool TrySortedFilter(FilterSpec& spec);
   void AddIndexFilter(std::vector<FilterSpec>& specs,
                       uint32_t index_idx,
-                      const std::vector<uint32_t>& spec_idxs);
+                      base::Span<const uint32_t> spec_idxs);
   void AddNullFilter(const NullOp& op, FilterSpec& spec);
   void AddEmpty();
 
@@ -156,7 +157,7 @@ base::Status Planner::Filter(std::vector<FilterSpec>& specs) {
     return FilterPreference(fs, GetColumn(fs.col));
   });
 
-  std::vector<uint8_t> specs_handled(specs.size(), false);
+  auto specs_handled = FlexVector<uint8_t>::CreateFilled(specs.size(), false);
 
   // Phase 1: Handle sorted constraints first
   for (uint32_t i = 0; i < specs.size(); ++i) {
@@ -287,7 +288,7 @@ void Planner::AddFilter(FilterSpec& spec, logical::FilterStrategy strategy) {
 
 void Planner::AddIndexFilter(std::vector<FilterSpec>& specs,
                              uint32_t index_idx,
-                             const std::vector<uint32_t>& spec_idxs) {
+                             base::Span<const uint32_t> spec_idxs) {
   PERFETTO_CHECK(rows_are_range_);
   logical::IndexFilter idx;
   idx.index = index_idx;
@@ -625,17 +626,17 @@ std::string LogicalPlan::ToString() const {
 std::optional<BestIndex> GetBestIndexForFilterSpecs(
     uint32_t max_row_count,
     const std::vector<FilterSpec>& all_specs,
-    const std::vector<uint8_t>& spec_already_handled,
+    base::Span<const uint8_t> spec_already_handled,
     const std::vector<Index>& indexes) {
   // If we have very few rows, there's no point in using an index.
   if (max_row_count <= 1) {
     return std::nullopt;
   }
   uint32_t best_index_idx = std::numeric_limits<uint32_t>::max();
-  std::vector<uint32_t> best_index_specs;
+  FlexVector<uint32_t> best_index_specs;
   for (uint32_t i = 0; i < indexes.size(); ++i) {
     const Index& index = indexes[i];
-    std::vector<uint32_t> current_specs_for_this_index;
+    FlexVector<uint32_t> current_specs_for_this_index;
     for (uint32_t column : index.columns()) {
       bool found_spec_for_column = false;
       for (uint32_t spec_idx = 0; spec_idx < all_specs.size(); ++spec_idx) {
