@@ -1462,4 +1462,68 @@ TEST(TraceRedactorTest, MAYBE_RedactsOomScoreAdjUpdateEvents) {
   }
 }
 
+TEST(TraceRedactorTest,
+     PassSkippedWhenNoPrimitiveShouldExecuteAndRunsWhenActive) {
+  class ConditionalAugment final : public DummyAugmentTimestamp<200> {
+   public:
+    bool ShouldExecute(const Context& ctx) const override {
+      return ctx.synthetic_process != nullptr;
+    }
+  };
+
+  protos::gen::Trace trace;
+  {
+    auto* packet = trace.add_packet();
+    packet->set_timestamp(10);
+    packet->set_trusted_uid(500);
+  }
+  std::string serialized = trace.SerializeAsString();
+
+  auto make_redactor = []() {
+    auto redactor = std::make_unique<TraceRedactor>();
+    auto* pass1 = redactor->add_pass();
+    pass1->emplace_collect<DummyCollect>();
+    pass1->emplace_augment<DummyAugmentTimestamp<100>>();
+
+    auto* pass2 = redactor->add_pass();
+    pass2->emplace_augment<ConditionalAugment>();
+    return redactor;
+  };
+
+  // Case 1: synthetic_process is null -> Pass 2 has no active primitives and
+  // is skipped.
+  {
+    auto redactor = make_redactor();
+    Context context;
+    std::string output;
+    ASSERT_OK(redactor->RedactBuffer(serialized, &output, &context));
+
+    protos::pbzero::Trace::Decoder decoded(output);
+    std::vector<uint64_t> timestamps;
+    for (auto it = decoded.packet(); it; ++it) {
+      timestamps.push_back(
+          protos::pbzero::TracePacket::Decoder(it->as_bytes()).timestamp());
+    }
+    EXPECT_THAT(timestamps, testing::ElementsAre(10u, 100u));
+  }
+
+  // Case 2: synthetic_process is set -> Pass 2 runs ConditionalAugment.
+  {
+    auto redactor = make_redactor();
+    Context context;
+    context.synthetic_process = std::make_unique<SyntheticProcess>(
+        4194305, std::vector<int32_t>{4194306});
+    std::string output;
+    ASSERT_OK(redactor->RedactBuffer(serialized, &output, &context));
+
+    protos::pbzero::Trace::Decoder decoded(output);
+    std::vector<uint64_t> timestamps;
+    for (auto it = decoded.packet(); it; ++it) {
+      timestamps.push_back(
+          protos::pbzero::TracePacket::Decoder(it->as_bytes()).timestamp());
+    }
+    EXPECT_THAT(timestamps, testing::ElementsAre(10u, 100u, 200u));
+  }
+}
+
 }  // namespace perfetto::trace_redaction
