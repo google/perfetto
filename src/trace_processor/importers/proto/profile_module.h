@@ -30,6 +30,7 @@
 #include "src/trace_processor/importers/proto/proto_importer_module.h"
 #include "src/trace_processor/sorter/trace_sorter.h"
 
+#include "protos/perfetto/trace/profiling/smaps.pbzero.h"
 #include "protos/perfetto/trace/trace_packet.pbzero.h"
 
 namespace perfetto::trace_processor {
@@ -70,7 +71,10 @@ class ProfileModule : public ProtoImporterModule {
                           protozero::ConstBytes);
   void ParseModuleSymbols(protozero::ConstBytes);
   void ParseSmapsPacket(int64_t ts, protozero::ConstBytes);
-  void ParsePackedSmaps(int64_t ts, UniquePid upid, protozero::ConstBytes);
+  void ParsePackedSmaps(int64_t ts,
+                        UniquePid upid,
+                        protos::pbzero::SmapsPacket::RecordingType,
+                        protozero::ConstBytes);
 
   // Identifies a heap_profile row: a (process, dump end ts, heap) triple. The
   // heap name is absent for older producers that don't emit one.
