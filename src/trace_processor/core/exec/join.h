@@ -39,7 +39,6 @@ class JoinBuild final : public Sink {
   // `key` is the column holding the Int64 join keys. `unread[c]` is true for
   // each column the join doesn't output; those columns aren't stored.
   JoinBuild(uint32_t key, std::vector<bool> unread);
-  ~JoinBuild() override;
 
   OperatorState* MakeSinkState(Context& context) const override;
   base::Status ConsumeBatch(const RowBatch& in,
@@ -82,7 +81,6 @@ class Join final : public Operator {
   const void* type() const override { return &kType; }
 
   explicit Join(JoinSpec spec);
-  ~Join() override;
 
   void DescribeColumns(StepColumns* out) const override;
   OperatorState* MakeState(Context& context) const override;

@@ -32,10 +32,11 @@ namespace {
 
 using testing::ElementsAre;
 
-std::vector<Pipeline::Step> Limited(std::optional<uint32_t> limit,
+std::vector<Pipeline::Step> Limited(ObjectArena& arena,
+                                    std::optional<uint32_t> limit,
                                     uint32_t offset) {
   std::vector<Pipeline::Step> steps;
-  steps.push_back(std::make_unique<Limit>(limit, offset));
+  steps.push_back(arena.New<Limit>(limit, offset));
   return steps;
 }
 
@@ -49,8 +50,9 @@ std::vector<int64_t> Read(RowCursor& cursor) {
 
 // The rows kept span batches, and each run counts from the first row.
 TEST(LimitTest, KeepsTheRowsAfterTheOffset) {
+  ObjectArena arena;
   test::ArraySource source(test::Sequence(5000));
-  Pipeline pipeline(source, Limited(2000, 2047));
+  Pipeline pipeline(source, Limited(arena, 2000, 2047));
   RowCursor cursor(pipeline);
   for (uint32_t run = 0; run < 2; ++run) {
     std::vector<int64_t> values = Read(cursor);
@@ -64,13 +66,14 @@ TEST(LimitTest, KeepsTheRowsAfterTheOffset) {
 // Once it has its rows, nothing more is read: the source fails if asked for
 // a second batch.
 TEST(LimitTest, StopsReadingOnceItHasItsRows) {
+  ObjectArena arena;
   test::FailingSource source;
-  Pipeline enough(source, Limited(2, 0));
+  Pipeline enough(source, Limited(arena, 2, 0));
   RowCursor first(enough);
   EXPECT_THAT(Read(first), ElementsAre(1, 2));
   EXPECT_TRUE(first.status().ok());
 
-  Pipeline more(source, Limited(3, 0));
+  Pipeline more(source, Limited(arena, 3, 0));
   RowCursor second(more);
   Read(second);
   EXPECT_FALSE(second.status().ok());

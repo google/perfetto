@@ -50,7 +50,6 @@ class AssertType final : public Transform {
   }
 
   AssertType(uint32_t column, AssertTypeTarget type, std::string name);
-  ~AssertType() override;
 
   OperatorState* MakeState(Context& context) const override;
   bool Process(RowBatch& batch, OperatorState&) const override;
@@ -86,7 +85,6 @@ class NullColumn final : public Transform {
   }
 
   NullColumn(uint32_t column, StorageType type);
-  ~NullColumn() override;
 
   OperatorState* MakeState(Context& context) const override;
   bool Process(RowBatch& batch, OperatorState&) const override;

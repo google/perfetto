@@ -29,15 +29,12 @@
 
 namespace perfetto::trace_processor::core::exec {
 
-DataframeScan::DataframeScan(
-    std::vector<std::shared_ptr<const dataframe::Column>> columns,
-    uint32_t row_count,
-    ReadDirection direction)
+DataframeScan::DataframeScan(std::vector<const dataframe::Column*> columns,
+                             uint32_t row_count,
+                             ReadDirection direction)
     : columns_(std::move(columns)),
       row_count_(row_count),
       direction_(direction) {}
-
-DataframeScan::~DataframeScan() = default;
 
 OperatorState* DataframeScan::MakeState(Context& context) const {
   auto state = context.NewState<State>();

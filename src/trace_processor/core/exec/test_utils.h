@@ -36,6 +36,7 @@
 #include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/exec/sink.h"
 #include "src/trace_processor/core/util/flex_vector.h"
+#include "src/trace_processor/core/util/object_arena.h"
 
 namespace perfetto::trace_processor::core::exec::test {
 
@@ -191,11 +192,13 @@ class FailingSource final : public Source {
 };
 
 // Adds a pipeline streaming `input`, which must outlive `pipelines`, as a
-// plan adds a side pipeline, and returns its id.
-inline uint32_t AddStream(Pipelines& pipelines, const Source& input) {
+// plan adds a side pipeline, and returns its id. The pipeline is made in
+// `arena`.
+inline uint32_t AddStream(ObjectArena& arena,
+                          Pipelines& pipelines,
+                          const Source& input) {
   return pipelines.Add(
-      nullptr, std::make_unique<Pipeline>(input, std::vector<Pipeline::Step>()),
-      nullptr);
+      arena.New<Pipeline>(input, std::vector<Pipeline::Step>()), nullptr);
 }
 
 // Serves copies of `batches`, which must outlive it, in order.
@@ -235,17 +238,28 @@ class BatchesSource final : public Source {
 // starts with the source serving what it built. As pipitdb's after_breaker.
 class AfterBreaker {
  public:
+  // `breaker` and the steps must outlive it.
   AfterBreaker(const Source& input,
                std::vector<Pipeline::Step> before,
-               std::unique_ptr<Breaker> breaker,
+               const Breaker* breaker,
                std::vector<Pipeline::Step> after = {}) {
-    const Breaker& served = *breaker;
-    uint32_t id = pipelines_.Add(
-        nullptr, std::make_unique<Pipeline>(input, std::move(before)),
-        std::move(breaker));
-    served_ = std::make_unique<Served>(id, served);
-    pipeline_ = std::make_unique<Pipeline>(*served_, std::move(after));
+    uint32_t id =
+        pipelines_.Add(arena_.New<Pipeline>(input, std::move(before)), breaker);
+    const Served* served = arena_.New<Served>(id, *breaker);
+    pipeline_ = arena_.New<Pipeline>(*served, std::move(after));
     context_.SetPipelines(&pipelines_);
+  }
+  // As above, keeping `breaker` alive as long as this.
+  template <typename B>
+  AfterBreaker(const Source& input,
+               std::vector<Pipeline::Step> before,
+               std::unique_ptr<B> breaker,
+               std::vector<Pipeline::Step> after = {})
+      : AfterBreaker(input,
+                     std::move(before),
+                     breaker.get(),
+                     std::move(after)) {
+    owned_ = std::move(breaker);
   }
 
   const Pipeline& pipeline() const { return *pipeline_; }
@@ -265,9 +279,10 @@ class AfterBreaker {
   }
 
  private:
+  std::shared_ptr<const void> owned_;
+  ObjectArena arena_;
   Pipelines pipelines_;
-  std::unique_ptr<Served> served_;
-  std::unique_ptr<Pipeline> pipeline_;
+  const Pipeline* pipeline_ = nullptr;
   Context context_;
 };
 
@@ -275,11 +290,17 @@ class AfterBreaker {
 // Run() is called, as a plan runs it. For benchmarks.
 class BreakerRun {
  public:
-  BreakerRun(const std::vector<RowBatch>& batches,
-             std::unique_ptr<Breaker> breaker)
+  // `breaker` must outlive it.
+  BreakerRun(const std::vector<RowBatch>& batches, const Breaker* breaker)
       : source_(Pointers(batches)),
-        run_(source_, {}, std::move(breaker)),
+        run_(source_, {}, breaker),
         state_(run_.pipeline().MakeState(run_.context())) {}
+  // As above, keeping `breaker` alive as long as this.
+  template <typename B>
+  BreakerRun(const std::vector<RowBatch>& batches, std::unique_ptr<B> breaker)
+      : BreakerRun(batches, static_cast<const Breaker*>(breaker.get())) {
+    owned_ = std::move(breaker);
+  }
 
   // How many rows it output.
   uint64_t Run() {
@@ -302,6 +323,7 @@ class BreakerRun {
     return out;
   }
 
+  std::shared_ptr<const void> owned_;
   BatchesSource source_;
   AfterBreaker run_;
   OperatorState* state_;

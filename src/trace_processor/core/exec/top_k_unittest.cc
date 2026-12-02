@@ -41,9 +41,8 @@ namespace perfetto::trace_processor::core::exec {
 namespace {
 
 // The ids `breaker` outputs of `source`, run as a plan runs it.
-std::vector<uint32_t> RunOn(const Source& source,
-                            std::unique_ptr<Breaker> breaker) {
-  test::AfterBreaker run(source, {}, std::move(breaker));
+std::vector<uint32_t> RunOn(const Source& source, const Breaker* breaker) {
+  test::AfterBreaker run(source, {}, breaker);
   std::vector<uint32_t> ids;
   base::Status status = run.Drain([&](const RowBatch& batch) {
     for (uint32_t id : test::ReadColumn<uint32_t>(batch, 0)) {
@@ -57,13 +56,15 @@ std::vector<uint32_t> RunOn(const Source& source,
 std::vector<uint32_t> FirstSorted(const Source& source,
                                   std::vector<SortKey> keys,
                                   uint32_t count) {
+  ObjectArena arena;
   std::vector<uint32_t> ids =
-      RunOn(source, std::make_unique<Sort>(SortSpec{std::move(keys)}));
+      RunOn(source, arena.New<Sort>(SortSpec{std::move(keys)}));
   ids.resize(std::min<size_t>(count, ids.size()));
   return ids;
 }
 
 TEST(TopKTest, OutputsTheFirstRowsAsSortOrdersThem) {
+  ObjectArena arena;
   constexpr uint32_t kRows = kMaxBatchRows * 5 + 7;
   std::vector<int64_t> values(kRows);
   for (uint32_t i = 0; i < kRows; ++i) {
@@ -73,7 +74,7 @@ TEST(TopKTest, OutputsTheFirstRowsAsSortOrdersThem) {
   test::ArraySource source(values);
   for (uint32_t count : {0u, 1u, 3u, kMaxBatchRows + 5, kRows, kRows + 10}) {
     for (bool descending : {false, true}) {
-      EXPECT_EQ(RunOn(source, std::make_unique<TopK>(
+      EXPECT_EQ(RunOn(source, arena.New<TopK>(
                                   TopKSpec{{{1, descending}}, nullptr, count})),
                 FirstSorted(source, {{1, descending}}, count))
           << "count " << count << " descending " << descending;
@@ -84,14 +85,14 @@ TEST(TopKTest, OutputsTheFirstRowsAsSortOrdersThem) {
 // Every row of a descending input comes before the cutoff, so it prunes on
 // every batch.
 TEST(TopKTest, OutputsTheFirstRowsOfADescendingInput) {
+  ObjectArena arena;
   constexpr uint32_t kRows = kMaxBatchRows * 4;
   std::vector<int64_t> values(kRows);
   for (uint32_t i = 0; i < kRows; ++i) {
     values[i] = kRows - i;
   }
   test::ArraySource source(values);
-  EXPECT_EQ(RunOn(source,
-                  std::make_unique<TopK>(TopKSpec{{{1, false}}, nullptr, 10})),
+  EXPECT_EQ(RunOn(source, arena.New<TopK>(TopKSpec{{{1, false}}, nullptr, 10})),
             FirstSorted(source, {{1, false}}, 10));
 }
 
@@ -103,7 +104,7 @@ struct Column {
 
 // Adds to `ids` the ids `breaker` outputs from `rows` rows of an id column
 // then `columns`. Returns whether it succeeded.
-bool RunBatchesInto(std::unique_ptr<Breaker> breaker,
+bool RunBatchesInto(const Breaker* breaker,
                     uint32_t rows,
                     const std::vector<Column>& columns,
                     std::vector<uint32_t>* ids) {
@@ -120,7 +121,7 @@ bool RunBatchesInto(std::unique_ptr<Breaker> breaker,
     in.push_back(&batch);
   }
   test::BatchesSource source(std::move(in));
-  test::AfterBreaker run(source, {}, std::move(breaker));
+  test::AfterBreaker run(source, {}, breaker);
   return run
       .Drain([&](const RowBatch& batch) {
         for (uint32_t id : test::ReadColumn<uint32_t>(batch, 0)) {
@@ -130,11 +131,11 @@ bool RunBatchesInto(std::unique_ptr<Breaker> breaker,
       .ok();
 }
 
-std::vector<uint32_t> RunBatches(std::unique_ptr<Breaker> breaker,
+std::vector<uint32_t> RunBatches(const Breaker* breaker,
                                  uint32_t rows,
                                  const std::vector<Column>& columns) {
   std::vector<uint32_t> ids;
-  EXPECT_TRUE(RunBatchesInto(std::move(breaker), rows, columns, &ids));
+  EXPECT_TRUE(RunBatchesInto(breaker, rows, columns, &ids));
   return ids;
 }
 
@@ -159,6 +160,7 @@ std::vector<StringPool::Id> Strings(StringPool& pool,
 // String keys are compared to the cutoff by their contents, nulls first
 // ascending and last descending, as Sort orders them.
 TEST(TopKTest, OutputsTheFirstStrings) {
+  ObjectArena arena;
   StringPool pool;
   constexpr uint32_t kRows = kMaxBatchRows * 3;
   BitVector valid;
@@ -167,13 +169,11 @@ TEST(TopKTest, OutputsTheFirstStrings) {
       {StorageType{String{}}, strings.data(), &valid}};
   for (uint32_t count : {1u, 10u, 40u}) {
     for (bool descending : {false, true}) {
-      auto sort = std::make_unique<Sort>(SortSpec{{{1, descending}}, &pool});
-      std::vector<uint32_t> expected =
-          RunBatches(std::move(sort), kRows, columns);
+      auto sort = arena.New<Sort>(SortSpec{{{1, descending}}, &pool});
+      std::vector<uint32_t> expected = RunBatches(sort, kRows, columns);
       expected.resize(count);
-      auto top =
-          std::make_unique<TopK>(TopKSpec{{{1, descending}}, &pool, count});
-      EXPECT_EQ(RunBatches(std::move(top), kRows, columns), expected)
+      auto top = arena.New<TopK>(TopKSpec{{{1, descending}}, &pool, count});
+      EXPECT_EQ(RunBatches(top, kRows, columns), expected)
           << "count " << count << " descending " << descending;
     }
   }
@@ -182,6 +182,7 @@ TEST(TopKTest, OutputsTheFirstStrings) {
 // With a string key and a number key, each is compared to the cutoff's in
 // turn.
 TEST(TopKTest, OutputsTheFirstRowsByStringAndNumberKeys) {
+  ObjectArena arena;
   StringPool pool;
   constexpr uint32_t kRows = kMaxBatchRows * 6;
   BitVector valid;
@@ -198,12 +199,11 @@ TEST(TopKTest, OutputsTheFirstRowsByStringAndNumberKeys) {
                                               {{1, true}, {2, false}}};
   for (const std::vector<SortKey>& keys : orders) {
     for (uint32_t count : {1u, 50u, 3000u}) {
-      auto sort = std::make_unique<Sort>(SortSpec{keys, &pool});
-      std::vector<uint32_t> expected =
-          RunBatches(std::move(sort), kRows, columns);
+      auto sort = arena.New<Sort>(SortSpec{keys, &pool});
+      std::vector<uint32_t> expected = RunBatches(sort, kRows, columns);
       expected.resize(count);
-      auto top = std::make_unique<TopK>(TopKSpec{keys, &pool, count});
-      EXPECT_EQ(RunBatches(std::move(top), kRows, columns), expected)
+      auto top = arena.New<TopK>(TopKSpec{keys, &pool, count});
+      EXPECT_EQ(RunBatches(top, kRows, columns), expected)
           << "count " << count << " first key " << keys[0].column;
     }
   }
@@ -212,6 +212,7 @@ TEST(TopKTest, OutputsTheFirstRowsByStringAndNumberKeys) {
 // Pruning appends the rows kept again, with a column no later step reads
 // held as nulls.
 TEST(TopKTest, PrunesRowsWithAColumnNotHeld) {
+  ObjectArena arena;
   constexpr uint32_t kRows = kMaxBatchRows * 4;
   std::vector<int64_t> keys(kRows);
   for (uint32_t i = 0; i < kRows; ++i) {
@@ -219,23 +220,24 @@ TEST(TopKTest, PrunesRowsWithAColumnNotHeld) {
   }
   std::vector<Column> columns = {{StorageType{Int64{}}, keys.data()},
                                  {StorageType{Int64{}}, keys.data()}};
-  auto sort = std::make_unique<Sort>(SortSpec{{{1, false}}});
-  std::vector<uint32_t> expected = RunBatches(std::move(sort), kRows, columns);
+  auto sort = arena.New<Sort>(SortSpec{{{1, false}}});
+  std::vector<uint32_t> expected = RunBatches(sort, kRows, columns);
   expected.resize(5);
-  auto top = std::make_unique<TopK>(TopKSpec{{{1, false}}, nullptr, 5});
+  auto top = arena.New<TopK>(TopKSpec{{{1, false}}, nullptr, 5});
   top->SetUnreadColumns({false, false, true});
-  EXPECT_EQ(RunBatches(std::move(top), kRows, columns), expected);
+  EXPECT_EQ(RunBatches(top, kRows, columns), expected);
 }
 
 // No row is output, but a key which cannot be sorted by is still an error.
 TEST(TopKTest, ChecksTheKeysWhenOutputtingNoRows) {
+  ObjectArena arena;
   StringPool pool;
   std::vector<StringPool::Id> strings(4, pool.InternString("a"));
   // Without a pool, a string key cannot be sorted by.
-  auto top = std::make_unique<TopK>(TopKSpec{{{1, false}}, nullptr, 0});
+  auto top = arena.New<TopK>(TopKSpec{{{1, false}}, nullptr, 0});
   std::vector<uint32_t> ids;
-  EXPECT_FALSE(RunBatchesInto(std::move(top), 4,
-                              {{StorageType{String{}}, strings.data()}}, &ids));
+  EXPECT_FALSE(
+      RunBatchesInto(top, 4, {{StorageType{String{}}, strings.data()}}, &ids));
 }
 
 }  // namespace

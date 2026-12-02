@@ -38,7 +38,6 @@
 namespace perfetto::trace_processor::core::exec {
 
 TopK::TopK(TopKSpec spec) : spec_(std::move(spec)) {}
-TopK::~TopK() = default;
 
 Breaker::State* TopK::CreateState(Context& context) const {
   auto state = context.NewState<State>();

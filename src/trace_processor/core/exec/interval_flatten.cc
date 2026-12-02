@@ -77,14 +77,12 @@ IntervalFlatten::IntervalFlatten(IntervalFlattenSpec spec)
     : spec_(std::move(spec)), keyed_(!spec_.lanes.key_columns.empty()) {
   subtract_ = true;
   for (const AggregateCall& call : spec_.aggregates) {
-    functions_.push_back(MakeAggregateFunction(call.function));
+    functions_.push_back(&GetAggregateFunction(call.function));
     subtract_ &= functions_.back()->can_subtract();
     offsets_.push_back(stride_);
     stride_ += functions_.back()->state_words();
   }
 }
-
-IntervalFlatten::~IntervalFlatten() = default;
 
 OperatorState* IntervalFlatten::MakeState(Context& context) const {
   auto state = context.NewState<State>(spec_.lanes);

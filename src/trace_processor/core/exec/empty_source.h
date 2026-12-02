@@ -34,7 +34,6 @@ class EmptySource final : public Source {
   const void* type() const override { return &kType; }
 
   EmptySource();
-  ~EmptySource() override;
 
   OperatorState* MakeState(Context& context) const override;
   bool GetData(RowBatch& out, OperatorState&) const override;

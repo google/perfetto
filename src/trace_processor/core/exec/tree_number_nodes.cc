@@ -170,8 +170,6 @@ bool ParentsInOrder(const ColumnView& ids,
 TreeNumberNodes::TreeNumberNodes(uint32_t id_column, uint32_t parent_column)
     : id_column_(id_column), parent_column_(parent_column) {}
 
-TreeNumberNodes::~TreeNumberNodes() = default;
-
 OperatorState* TreeNumberNodes::MakeState(Context& context) const {
   auto state = context.NewState<State>();
   state->ids = FlexVector<Variant>::CreateWithSize(kMaxBatchRows);

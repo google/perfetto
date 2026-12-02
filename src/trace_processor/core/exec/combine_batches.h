@@ -42,7 +42,6 @@ class CombineBatches final : public Operator {
   static constexpr uint32_t kTargetBatchRows = kMaxBatchRows;
 
   CombineBatches();
-  ~CombineBatches() override;
 
   OperatorState* MakeState(Context& context) const override;
   OpResult Execute(const RowBatch& in,

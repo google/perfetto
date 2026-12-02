@@ -246,7 +246,7 @@ TEST(TreeNumberNodesTest, AScannedIdColumnIsItsOwnNumbering) {
   }
   df.Finalize();
 
-  DataframeScan scan({df.shared_column(0), df.shared_column(1)}, df.row_count(),
+  DataframeScan scan({&df.column(0), &df.column(1)}, df.row_count(),
                      ReadDirection::kForwards);
   Context context;
   OperatorState* scan_state = scan.MakeState(context);

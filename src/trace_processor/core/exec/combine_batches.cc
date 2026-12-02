@@ -23,7 +23,6 @@
 namespace perfetto::trace_processor::core::exec {
 
 CombineBatches::CombineBatches() = default;
-CombineBatches::~CombineBatches() = default;
 
 OperatorState* CombineBatches::MakeState(Context& context) const {
   return context.NewState<State>();
