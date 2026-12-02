@@ -68,6 +68,7 @@ function derivePolicy(isInternalUser: boolean): Policy {
       : 'https://github.com/google/perfetto/issues/new',
     googlerOnlyFeatures: isInternalUser,
     defaultPlugins: isInternalUser ? ['dev.perfetto.GoogleDrive'] : [],
+    useAdvancedAnalytics: isInternalUser,
   };
 }
 
@@ -191,6 +192,7 @@ export class AppImpl implements App {
       this.embeddedMode,
       initArgs.analyticsSetting.get(),
       this.embedder.analyticsId,
+      () => this.policy,
     );
     this.pages = new PageManagerImpl(this.analytics);
   }
