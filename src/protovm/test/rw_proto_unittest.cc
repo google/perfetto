@@ -629,6 +629,9 @@ TEST_F(RwProtoTest, Delete_RootMessage_FreesMemory) {
   ASSERT_EQ(allocator_.GetMemoryUsageBytes(), 0u);
 }
 
+// TODO(keanmariotti): abort when Delete() runs on a cursor from
+// RepeatedFieldIterator::GetCursor(). ProtoVM should not support deleting
+// elements during iteration.
 TEST_F(RwProtoTest, Delete_RepeatedFieldElementWhileIterating_FreesMemory) {
   auto cursor = data_trace_entry_with_two_elements_.GetRoot();
   auto it =

@@ -47,6 +47,9 @@ void RwProto::Serialize(protozero::Message* proto) const {
   // A program can leave a scalar at the root, e.g. "select SRC [1] { set }".
   // This used to be only a DCHECK, which is compiled out in release, so the
   // loop below would dereference a null pointer.
+  // TODO(keanmariotti): Abort early in SetScalar if called on the root.
+  // Implement this once we can distinguish between an iterator cursor and the
+  // root.
   if (!message)
     return;
 
