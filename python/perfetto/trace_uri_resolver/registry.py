@@ -39,16 +39,15 @@ class ResolverRegistry:
     for resolver in resolvers:
       self.register(resolver)
 
-  def register(self, provider: type[TraceUriResolver]):
+  def register(self, provider: type[TraceUriResolver]) -> None:
     self.registry[provider.PREFIX] = provider
 
-  def resolve(self, ref: TraceListReference) -> list['ResolverRegistry.Result']:
+  def resolve(self, ref: TraceListReference) -> list[Result]:
     if isinstance(ref, list):
       return [inner for outer in ref for inner in self._resolve_ref(outer)]
     return self._resolve_ref(ref)
 
-  def _resolve_ref(self,
-                   ref: TraceReference) -> list['ResolverRegistry.Result']:
+  def _resolve_ref(self, ref: TraceReference) -> list[Result]:
     if isinstance(ref, TraceUriResolver):
       return [
           _merge_metadata(outer, inner)
