@@ -67,6 +67,25 @@ std::string TriggerPacket(int32_t trusted_uid,
                           int32_t producer_uid,
                           const std::string& producer_name);
 
+// Builds a TracePacket containing an ART HeapGraph message.
+std::string HeapGraphPacket(int32_t trusted_uid,
+                            uint32_t sequence_id,
+                            uint64_t timestamp,
+                            int32_t pid,
+                            bool continued);
+
+// Builds a TracePacket containing an ArtProcessMetadata message.
+std::string ArtMetadataPacket(int32_t trusted_uid,
+                              uint32_t sequence_id,
+                              uint64_t timestamp,
+                              int32_t pid,
+                              const std::string& package_name);
+
+// Builds a TracePacket containing a DeobfuscationMapping message. When
+// `trusted_uid` is nullopt, the packet is emitted without a trusted_uid.
+std::string DeobfuscationMappingPacket(std::optional<int32_t> trusted_uid,
+                                       const std::string& package_name);
+
 }  // namespace test_utils
 
 // Base fixture for in-memory end-to-end TraceRedactor unit tests.
