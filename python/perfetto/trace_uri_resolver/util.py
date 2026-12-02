@@ -13,19 +13,19 @@
 # limitations under the License.
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from typing import Any, BinaryIO, Optional, Union
 
 # Limit parsing file to 1MB to maintain parity with the UI
 MAX_BYTES_LOADED = 1 * 1024 * 1024
 
 
-def file_generator(path: str):
+def file_generator(path: str) -> Generator[bytes, None, None]:
   with open(path, 'rb') as f:
     yield from read_generator(f)
 
 
-def read_generator(trace: BinaryIO):
+def read_generator(trace: BinaryIO) -> Generator[bytes, None, None]:
   while True:
     chunk = trace.read(MAX_BYTES_LOADED)
     if not chunk:
@@ -33,7 +33,7 @@ def read_generator(trace: BinaryIO):
     yield chunk
 
 
-def merge_dicts(a: dict[str, str], b: dict[str, str]):
+def merge_dicts(a: dict[str, str], b: dict[str, str]) -> dict[str, str]:
   return {**a, **b}
 
 
