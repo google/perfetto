@@ -516,7 +516,7 @@ struct RegexpReplaceSimple : public sqlite::Function<RegexpReplaceSimple> {
                               base::Regex::Create(pattern_str));
       auto ptr = std::make_unique<AuxData>(std::move(regex));
       aux = ptr.get();
-      SetAuxData(ctx, 0, std::move(ptr));
+      SetAuxData(ctx, 1, std::move(ptr));
     }
 
     // TODO(sashwinbalaji): ideally GlobalReplace should return
