@@ -200,3 +200,100 @@ class Startups(TestSuite):
         43698,"art_lock_contention"
         5573,"verify_class"
         """))
+
+  def test_relaunch_startup_minsdk33(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          process_tree {
+            processes {
+              pid: 1
+              ppid: 0
+              cmdline: "init"
+            }
+            processes {
+              pid: 2
+              ppid: 1
+              cmdline: "system_server"
+            }
+            processes {
+              pid: 3
+              ppid: 1
+              cmdline: "com.example.app"
+              uid: 10001
+            }
+          }
+        }
+        packet {
+          packages_list {
+            packages {
+              name: "com.example.app"
+              uid: 10001
+              version_code: 1
+            }
+          }
+        }
+        packet {
+          ftrace_events {
+            cpu: 0
+            event {
+              timestamp: 1000
+              pid: 2
+              print {
+                buf: "S|2|launchingActivity#1|0\n"
+              }
+            }
+            event {
+              timestamp: 1100
+              pid: 3
+              print {
+                buf: "B|3|activityRestart\n"
+              }
+            }
+            event {
+              timestamp: 1500
+              pid: 3
+              print {
+                buf: "E|3\n"
+              }
+            }
+            event {
+              timestamp: 1600
+              pid: 3
+              print {
+                buf: "B|3|activityResume\n"
+              }
+            }
+            event {
+              timestamp: 1800
+              pid: 3
+              print {
+                buf: "E|3\n"
+              }
+            }
+            event {
+              timestamp: 2000
+              pid: 2
+              print {
+                buf: "F|2|launchingActivity#1|0\n"
+              }
+            }
+            event {
+              timestamp: 2001
+              pid: 2
+              print {
+                buf: "I|2|launchingActivity#1:completed-relaunch:com.example.app\n"
+              }
+            }
+          }
+        }
+        """),
+        query="""
+        INCLUDE PERFETTO MODULE android.startup.startups;
+        SELECT startup_id, ts, ts_end, dur, package, startup_type
+        FROM android_startups;
+        """,
+        out=Csv("""
+        "startup_id","ts","ts_end","dur","package","startup_type"
+        1,1000,2000,1000,"com.example.app","relaunch"
+        """))
