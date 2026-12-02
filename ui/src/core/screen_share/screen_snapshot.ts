@@ -13,7 +13,10 @@
 // limitations under the License.
 
 import {type Bounds2D, Rect2D} from '../../base/geom';
-import {OWNER_ATTRIBUTE} from '../../base/owner_attribute';
+import {
+  OWNER_ATTRIBUTE,
+  OWNER_IS_OVERLAY_ATTRIBUTE,
+} from '../../base/owner_attribute';
 import {findAttributionForElement, UNATTRIBUTED} from '../ownership';
 import {type LabeledRect, PaintedRects} from './painted_rects';
 import {VisibleRects} from './visible_rects';
@@ -47,17 +50,18 @@ export interface PointComparison {
  *
  * It works in three steps:
  *
- * Step 1: read the page. Find every labeled element and measure the part of
- * it you can see (see VisibleRects).
+ * Step 1: read the page. Find every labeled or overlay element and measure the
+ * part of it you can see (see VisibleRects).
  *
  * Step 2: paint a flat picture. Paint those boxes outer before inner, so inner
- * labels end up on top. Parts nothing is painted on are unattributed.
+ * labels end up on top, and overlays such as popups and dialogs last. Parts
+ * nothing is painted on are unattributed.
  *
  * Step 3: now the caller of ScreenSnapshot.take() can ask the following:
  * - findOwnerAt(x, y): who owns a point;
  * - computeShares(): a mapping of how much of the screen each owner takes up;
  * - listRegions(): the picture as boxes that don't overlap, one owner each;
- * - boxes: the raw boxes read in step 1;
+ * - boxes: the raw boxes read in step 1, in the order they're painted;
  * - compareWithPage(): where the picture and the page disagree.
  *
  * E.g.
@@ -178,20 +182,37 @@ function describeElement(el: Element | null): string {
 }
 
 // Returns the visible part of each labeled element on the page, credited to its
-// owner, outer elements before inner ones.
+// owner, in the order to paint them: later boxes cover earlier ones.
 function readOwnedBoxes(viewport: Rect2D): OwnedBox[] {
   // Measure every element with the same VisibleRects, so elements in the same
   // scrolling list reuse what it measured about that list.
   const visible = new VisibleRects(viewport);
+  const page: OwnedBox[] = [];
+  const overlays: OwnedBox[] = [];
   // querySelectorAll lists elements in document order, which puts every
   // element before the elements inside it. So inner boxes come later and are
   // painted over outer ones.
-  const elements = document.querySelectorAll(`[${OWNER_ATTRIBUTE}]`);
-  return Array.from(elements).flatMap((el) => {
-    const owner = el.getAttribute(OWNER_ATTRIBUTE) || UNATTRIBUTED;
-    return visible.of(el).map((bounds) => ({bounds, owner}));
-  });
+  for (const el of Array.from(document.querySelectorAll(ELEMENTS_TO_READ))) {
+    // Elements marked only as an overlay, such as a dialog's backdrop, take
+    // the owner around them, as the point lookup does.
+    const owner = findAttributionForElement(el).owner;
+    const boxes = visible.of(el).map((bounds) => ({bounds, owner}));
+    (isInOverlay(el) ? overlays : page).push(...boxes);
+  }
+  return [...page, ...overlays];
 }
+
+// Elements marked with OWNER_IS_OVERLAY_ATTRIBUTE (and their descendants) float
+// above the rest of the app regardless of DOM order, so they are painted last
+// in page order among themselves. Overlays without an owner label are still
+// included so they cover whatever sits behind them (taking the surrounding
+// owner, or unattributed).
+function isInOverlay(el: Element): boolean {
+  return el.closest(`[${OWNER_IS_OVERLAY_ATTRIBUTE}]`) !== null;
+}
+
+// The elements a snapshot reads.
+const ELEMENTS_TO_READ = `[${OWNER_ATTRIBUTE}], [${OWNER_IS_OVERLAY_ATTRIBUTE}]`;
 
 // Converts areas to whole thousandths of their total that add up to 1000,
 // giving the rounding leftovers to the largest remainders. Leaves out areas

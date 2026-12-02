@@ -96,6 +96,41 @@ describe('ScreenSnapshot.take', () => {
     root.append(wrapper);
     expect(readBoxes().map((b) => b.owner)).toEqual(['a', 'b']);
   });
+
+  describe('overlays', () => {
+    test('are painted last, with everything inside them', () => {
+      const overlay = layout(div({owner: 'overlay'}), 0, 0, 50, 50);
+      overlay.setAttribute('data-owner-is-overlay', '');
+      overlay.append(layout(div({owner: 'in overlay'}), 0, 0, 10, 10));
+      root.append(overlay, layout(div({owner: 'later'}), 0, 0, 100, 100));
+      expect(readBoxes().map((b) => b.owner)).toEqual([
+        'later',
+        'overlay',
+        'in overlay',
+      ]);
+    });
+
+    test('are painted in page order among themselves', () => {
+      const dialog = layout(div(), 0, 0, 100, 100);
+      dialog.setAttribute('data-owner-is-overlay', '');
+      const menu = layout(div({owner: 'menu'}), 0, 0, 10, 10);
+      menu.setAttribute('data-owner-is-overlay', '');
+      root.append(dialog, menu);
+      expect(readBoxes().map((b) => b.owner)).toEqual([UNATTRIBUTED, 'menu']);
+    });
+
+    test('inherit the surrounding owner when unlabeled', () => {
+      const overlay = () => {
+        const el = layout(div(), 0, 0, 10, 10);
+        el.setAttribute('data-owner-is-overlay', '');
+        return el;
+      };
+      const labeled = div({owner: 'a'});
+      labeled.append(overlay());
+      root.append(overlay(), labeled);
+      expect(readBoxes().map((b) => b.owner)).toEqual([UNATTRIBUTED, 'a']);
+    });
+  });
 });
 
 describe('ScreenSnapshot', () => {
