@@ -35,7 +35,7 @@ class PlanNode;
 // cover. These rows take their values from `rel` by column name.
 //
 // The node has two children: the input, then a scan of the background.
-class IntervalFillGaps : public PlanOperation {
+class IntervalFillGaps final : public PlanOperation {
  public:
   static const OperationRegistration kRegistration;
 

@@ -33,7 +33,7 @@ class PlanNode;
 
 // `|> DISTINCT`. Keeps one row of each set of rows equal in every column of
 // the row, in the order they are first seen.
-class Distinct : public PlanOperation {
+class Distinct final : public PlanOperation {
  public:
   static const OperationRegistration kRegistration;
 

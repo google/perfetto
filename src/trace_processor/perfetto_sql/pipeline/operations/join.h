@@ -35,7 +35,7 @@ class PlanNode;
 // single column, and `rel`'s keys must be consecutive, as a table's ids are.
 //
 // The node has two children: the input, then a scan of `rel`.
-class Join : public PlanOperation {
+class Join final : public PlanOperation {
  public:
   static const OperationRegistration kRegistration;
 

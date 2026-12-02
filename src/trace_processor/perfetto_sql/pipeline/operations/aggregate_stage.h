@@ -35,7 +35,7 @@ class PlanNode;
 // row per group of rows with equal keys. Each output row has the keys, in
 // order, then one column per aggregate. Without GROUP BY, the whole input is
 // one group, and it outputs a row even if the input is empty.
-class AggregateStage : public PlanOperation {
+class AggregateStage final : public PlanOperation {
  public:
   static const OperationRegistration kRegistration;
 

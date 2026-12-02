@@ -31,7 +31,7 @@ class PlanNode;
 
 // `INTERVAL INTERSECTION OF (rel AS a, ...) [PER cols]`. A source: the rows
 // are the regions every operand covers, not the rows of any one of them.
-class IntervalIntersect : public PlanOperation {
+class IntervalIntersect final : public PlanOperation {
  public:
   static const OperationRegistration kRegistration;
 

@@ -33,7 +33,7 @@ class PlanNode;
 
 // `|> TREE KEY PATHS BY col, ... AS (key, parent_key)`. Appends each node's
 // path key and its parent's.
-class TreeKeyPaths : public PlanOperation {
+class TreeKeyPaths final : public PlanOperation {
  public:
   static const OperationRegistration kRegistration;
 

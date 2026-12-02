@@ -33,7 +33,7 @@ struct BoundPlan;
 
 // `|> TREE ACCUMULATE UP | DOWN agg AS name, ...`. Appends one column per
 // aggregate.
-class TreeAccumulate : public PlanOperation {
+class TreeAccumulate final : public PlanOperation {
  public:
   static const OperationRegistration kRegistration;
 

@@ -45,8 +45,16 @@ class ObjectArena {
   ~ObjectArena();
   ObjectArena(const ObjectArena&) = delete;
   ObjectArena& operator=(const ObjectArena&) = delete;
-  ObjectArena(ObjectArena&&) = delete;
-  ObjectArena& operator=(ObjectArena&&) = delete;
+  // Moving keeps every object where it is; only who owns them changes.
+  ObjectArena(ObjectArena&& other) noexcept
+      : objects_(std::move(other.objects_)) {}
+  ObjectArena& operator=(ObjectArena&& other) noexcept {
+    if (this != &other) {
+      this->~ObjectArena();
+      new (this) ObjectArena(std::move(other));
+    }
+    return *this;
+  }
 
   template <typename T, typename... Args>
   T* New(Args&&... args) {

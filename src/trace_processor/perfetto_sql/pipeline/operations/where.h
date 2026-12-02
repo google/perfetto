@@ -65,7 +65,7 @@ inline constexpr bool kCopiedAsBytes<WherePredicate> = true;
 
 // `|> WHERE condition`. The condition must be a conjunction (AND) of
 // predicates (see WherePredicate); anything else is unsupported.
-class Where : public PlanOperation {
+class Where final : public PlanOperation {
  public:
   static const OperationRegistration kRegistration;
 

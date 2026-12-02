@@ -34,7 +34,7 @@ namespace perfetto::trace_processor::pipeline {
 // Adds columns computed from the row: what SELECT, EXTEND and SET add for an
 // item which is more than a column. Those stages add it, so it has no syntax
 // of its own.
-class Compute : public PlanOperation {
+class Compute final : public PlanOperation {
  public:
   static const OperationRegistration kRegistration;
 

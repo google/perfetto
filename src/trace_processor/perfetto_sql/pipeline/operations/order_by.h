@@ -34,7 +34,7 @@ class PlanNode;
 
 // `|> ORDER BY column [ASC | DESC], ...`. Sorts the rows by the columns, the
 // first deciding and each later one breaking ties. The row is unchanged.
-class OrderBy : public PlanOperation {
+class OrderBy final : public PlanOperation {
  public:
   static const OperationRegistration kRegistration;
 

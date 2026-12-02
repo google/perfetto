@@ -33,7 +33,7 @@ class PlanNode;
 // `|> INTERVAL FLATTEN [PER cols] AGGREGATE agg AS name, ...`. Cuts the rows
 // at every start and end into disjoint segments, each collapsed into one row:
 // its bounds, the keys, then one column per aggregate.
-class IntervalFlatten : public PlanOperation {
+class IntervalFlatten final : public PlanOperation {
  public:
   static const OperationRegistration kRegistration;
 

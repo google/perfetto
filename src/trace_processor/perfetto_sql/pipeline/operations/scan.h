@@ -109,7 +109,7 @@ struct ScanSearch {
 };
 
 // Reads all rows of a source. Always the first operation.
-class Scan : public PlanOperation {
+class Scan final : public PlanOperation {
  public:
   static const OperationRegistration kRegistration;
 
