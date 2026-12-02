@@ -114,7 +114,7 @@ function syscalls(): RecordProbe {
     image: 'rec_syscalls.png',
     title: 'Syscalls',
     description:
-      'Tracks the enter and exit of all syscalls. On Android' +
+      'Tracks the enter and exit of all syscalls. On Android ' +
       'requires a userdebug or eng build.',
     supportedPlatforms: ['ANDROID', 'LINUX', 'CHROME_OS'],
     genConfig: function (tc: TraceConfigBuilder) {
