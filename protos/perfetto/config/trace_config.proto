@@ -115,20 +115,13 @@ message TraceConfig {
       message V3 {
         // Drops packets older than this many milliseconds, so a quiet trace
         // doesn't keep far more history than a busy one. Unset or 0 turns it
-        // off.
+        // off. Needs fill_policy RING_BUFFER.
         //
-        // A packet's age starts when the service copies it from the
-        // producer's shared memory, not when the producer wrote it. Packets
-        // can outlive the cap by a little. Ages include time in suspend.
-        //
-        // Everything expires, including packets a data source writes only
-        // once at the start. Keep those in a buffer without this field.
-        //
-        // A clone, or a buffer moved by transfer_on_clone, drops what was too
-        // old at clone time and nothing more after that.
-        //
-        // Needs fill_policy RING_BUFFER. Buffers with this field don't run
-        // ProtoVMs.
+        // A packet's age starts when the service copies it from shared memory,
+        // includes suspend, and can run a little over the cap. Everything
+        // expires, even packets written once at the start. A cloned session
+        // drops only what was too old at clone time. Buffers with this field
+        // don't run ProtoVMs.
         //
         // Experimental, and may change or be removed without notice.
         // Introduced in: perfetto v60.

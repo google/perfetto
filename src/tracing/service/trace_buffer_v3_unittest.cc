@@ -2141,8 +2141,8 @@ TEST_F(TraceBufferV3Test, SetReadOnly) {
 // Retention cap
 // ---------------------------------------------------------------------------
 
-// A bundling pass drops expired bundles without decoding them. The sequence's
-// next packet reports the loss.
+// A bundling pass drops expired bundles without decoding them. Expiry only
+// trims the oldest packets, so the next packet reports no loss.
 TEST_F(TraceBufferV3Test, RetentionDropsExpiredBundlesWithoutDecoding) {
   ResetBufferWithRetention(4096, kOneBundlePerPacket, base::TimeMillis(30000));
   WriteBatch(Packet("old"));
@@ -2161,7 +2161,7 @@ TEST_F(TraceBufferV3Test, RetentionDropsExpiredBundlesWithoutDecoding) {
 
   const std::vector<TestPacket> packets = ReadAll();
   ASSERT_THAT(Strs(packets), ElementsAre("new", "newest"));
-  EXPECT_EQ(packets[0].loss, kLossPresent);
+  EXPECT_EQ(packets[0].loss, 0u);
   EXPECT_EQ(packets[1].loss, 0u);
 }
 
@@ -2179,13 +2179,13 @@ TEST_F(TraceBufferV3Test, RetentionBundlesAgedStaging) {
   clock_.AdvanceSeconds(9);
   WriteBatch(Packet("c"));
   ASSERT_EQ(v3_stats().bundles_written(), 1u);
-  EXPECT_EQ(FrontBundleHeader().write_time_ms, 1000u);
+  EXPECT_EQ(FrontBundleHeader().copy_time_ms, 1000u);
 
   // The cutoff is now exactly at "c", which stays. Only older packets expire.
   clock_.AdvanceSeconds(30);
   const std::vector<TestPacket> packets = ReadAll();
   ASSERT_THAT(Strs(packets), ElementsAre("c"));
-  EXPECT_EQ(packets[0].loss, kLossPresent);
+  EXPECT_EQ(packets[0].loss, 0u);
   EXPECT_EQ(v3_stats().bundles_expired(), 1u);
 }
 
@@ -2233,13 +2233,13 @@ TEST_F(TraceBufferV3Test, RetentionExpiresStagingAfterSuspend) {
   EXPECT_EQ(v3_stats().bundles_expired(), 0u);
   const std::vector<TestPacket> packets = ReadAll();
   ASSERT_THAT(Strs(packets), ElementsAre("after-suspend"));
-  EXPECT_EQ(packets[0].loss, kLossPresent);
+  EXPECT_EQ(packets[0].loss, 0u);
   EXPECT_EQ(v3_stats().bundles_expired(), 1u);
 }
 
 // A clone and a read-only buffer freeze their cutoff. They don't expire more as
 // time passes, and don't read the clock again.
-TEST_F(TraceBufferV3Test, RetentionCutoffIsAnchoredWhenReadOnly) {
+TEST_F(TraceBufferV3Test, RetentionCutoffIsFrozenWhenReadOnly) {
   ResetBufferWithRetention(4096, kOneBundlePerPacket, base::TimeMillis(30000));
   WriteBatch(Packet("a"));
   clock_.AdvanceSeconds(20);
@@ -2261,7 +2261,7 @@ TEST_F(TraceBufferV3Test, RetentionCutoffIsAnchoredWhenReadOnly) {
                               static_cast<TraceBuffer*>(trace_buffer_.get())}) {
     const std::vector<TestPacket> packets = perfetto::ReadAll(buffer);
     ASSERT_THAT(Strs(packets), ElementsAre("b"));
-    EXPECT_EQ(packets[0].loss, kLossPresent);
+    EXPECT_EQ(packets[0].loss, 0u);
   }
   EXPECT_EQ(clock_.boot_time_reads, boot_time_reads);
 }
@@ -2277,13 +2277,13 @@ TEST_F(TraceBufferV3Test, RetentionAgesSmbV2Writes) {
   clock_.AdvanceSeconds(20);
   ASSERT_TRUE(CopyChunkV2(1, 1, {PacketV2("new")}));
   ASSERT_EQ(v3_stats().bundles_written(), 1u);
-  EXPECT_EQ(FrontBundleHeader().write_time_ms, 1000u);
+  EXPECT_EQ(FrontBundleHeader().copy_time_ms, 1000u);
 
   // "old" is now 40 s old and "new" 20 s, so the read drops only "old".
   clock_.AdvanceSeconds(20);
   const std::vector<TestPacket> packets = ReadAll();
   ASSERT_THAT(Strs(packets), ElementsAre("new"));
-  EXPECT_EQ(packets[0].loss, kLossPresent);
+  EXPECT_EQ(packets[0].loss, 0u);
   EXPECT_EQ(v3_stats().bundles_expired(), 1u);
 }
 
