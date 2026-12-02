@@ -127,6 +127,7 @@ class HeapGraphResolver {
   bool ExtractObjectReferences(Object& obj, const ClassDefinition& cls);
   std::optional<std::string> DecodeJavaString(const Object& string_obj);
   void DecodeJavaStrings();
+  void CollapseInlineStrings();
   void BuildClassFieldLayouts();
   void CalculateNativeSizes();
 
