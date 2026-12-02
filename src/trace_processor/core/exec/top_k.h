@@ -27,7 +27,6 @@
 #include "src/trace_processor/core/exec/breaker.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
-#include "src/trace_processor/core/exec/run_held.h"
 #include "src/trace_processor/core/exec/sorted_rows.h"
 #include "src/trace_processor/core/util/flex_vector.h"
 
@@ -70,28 +69,32 @@ class TopK : public Breaker {
   friend class PipelineFormatter;
 
   struct State : Breaker::State {
-    ~State() override;
+    using Breaker::State::State;
 
     // The rows held. Pruning appends the first of them to `spare`, which
-    // then takes over.
-    Held<std::unique_ptr<SortedRows>> rows{this};
-    Held<std::unique_ptr<SortedRows>> spare{this};
+    // then takes over. Either may hold the rows when a run starts, as both
+    // are emptied when one ends.
+    SortedRows* rows = &NewForRun<SortedRows>();
+    SortedRows* spare = &NewForRun<SortedRows>();
     // The cutoff's keys, laid out, and the strings of its string keys, by
-    // key. Set once the rows are first pruned.
-    RunValue<bool> has_cutoff{this};
-    Held<FlexVector<uint8_t>> cutoff{this};
-    Held<std::vector<std::optional<StringPool::Id>>> cutoff_strings{this};
+    // key. Set once the rows are first pruned, and only read after.
+    bool& has_cutoff = NewValue<bool>();
+    FlexVector<uint8_t>& cutoff = NewForRun<FlexVector<uint8_t>>();
+    std::vector<std::optional<StringPool::Id>>& cutoff_strings =
+        NewForState<std::vector<std::optional<StringPool::Id>>>();
 
     // The keys of a batch, and the rows of it which come before the cutoff.
-    CallScratch<FlexVector<uint8_t>> keys;
-    CallScratch<FlexVector<uint32_t>> passing;
-    CallScratch<RowBatch> passed;
-    CallScratch<std::vector<FlatColumnReader<StringPool::Id>>> strings;
+    FlexVector<uint8_t>& keys = NewScratch<FlexVector<uint8_t>>();
+    FlexVector<uint32_t>& passing = NewScratch<FlexVector<uint32_t>>();
+    RowBatch& passed = NewScratch<RowBatch>();
+    // Cleared by every call before it is filled.
+    std::vector<FlatColumnReader<StringPool::Id>>& strings =
+        NewForState<std::vector<FlatColumnReader<StringPool::Id>>>();
 
-    RunValue<uint32_t> emitted{this};
+    uint32_t& emitted = NewValue<uint32_t>();
   };
 
-  std::unique_ptr<Breaker::State> CreateState() const override;
+  Breaker::State* CreateState(Context& context) const override;
   bool Consume(const RowBatch& in, Breaker::State& state) const override;
   bool Finalize(Breaker::State& state) const override;
   bool Serve(RowBatch& out, Breaker::State& state) const override;

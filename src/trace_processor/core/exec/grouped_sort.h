@@ -18,7 +18,6 @@
 #define SRC_TRACE_PROCESSOR_CORE_EXEC_GROUPED_SORT_H_
 
 #include <cstdint>
-#include <memory>
 #include <utility>
 #include <vector>
 
@@ -26,7 +25,6 @@
 #include "src/trace_processor/core/exec/group_table.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
-#include "src/trace_processor/core/exec/run_held.h"
 #include "src/trace_processor/core/exec/sorted_rows.h"
 #include "src/trace_processor/core/util/flex_vector.h"
 
@@ -74,25 +72,25 @@ class GroupedSort : public Breaker {
   friend class PipelineFormatter;
 
   struct State : Breaker::State {
-    ~State() override;
+    using Breaker::State::State;
 
     // The rows, as they arrive, and the group of each.
-    Held<SortedRows> rows{this};
-    Held<GroupTable> group_table{this};
+    SortedRows& rows = NewForRun<SortedRows>();
+    GroupTable& group_table = NewForRun<GroupTable>();
     // The group of each row, in input order.
-    Held<FlexVector<uint32_t>> groups{this};
+    FlexVector<uint32_t>& groups = NewForRun<FlexVector<uint32_t>>();
 
     // Grouping the sorted rows: where each group's rows go, and the rows in
     // group order.
-    Held<FlexVector<uint32_t>> next{this};
-    Held<FlexVector<uint32_t>> scratch{this};
+    FlexVector<uint32_t>& next = NewForRun<FlexVector<uint32_t>>();
+    FlexVector<uint32_t>& scratch = NewForRun<FlexVector<uint32_t>>();
 
     // The rows served, and the group of each, in output order.
-    Held<FlexVector<uint32_t>> ordered_groups{this};
-    RunValue<uint32_t> emitted{this};
+    FlexVector<uint32_t>& ordered_groups = NewForRun<FlexVector<uint32_t>>();
+    uint32_t& emitted = NewValue<uint32_t>();
   };
 
-  std::unique_ptr<Breaker::State> CreateState() const override;
+  Breaker::State* CreateState(Context& context) const override;
   bool Consume(const RowBatch& in, Breaker::State& state) const override;
   bool Finalize(Breaker::State& state) const override;
   bool Serve(RowBatch& out, Breaker::State& state) const override;

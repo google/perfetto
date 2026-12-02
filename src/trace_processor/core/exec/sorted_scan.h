@@ -102,7 +102,7 @@ class SortedScan final : public Source {
              ReadDirection direction);
   ~SortedScan() override;
 
-  std::unique_ptr<OperatorState> MakeState(Context& context) const override;
+  OperatorState* MakeState(Context& context) const override;
   bool GetData(RowBatch& out, OperatorState& state) const override;
   void Rewind(OperatorState& state) const override;
 
@@ -110,7 +110,7 @@ class SortedScan final : public Source {
   friend class PipelineFormatter;
 
   struct State : OperatorState {
-    ~State() override;
+    using OperatorState::OperatorState;
     RangeReader reader;
     const Context* context = nullptr;
     bool searched = false;

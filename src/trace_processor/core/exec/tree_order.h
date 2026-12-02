@@ -18,7 +18,6 @@
 #define SRC_TRACE_PROCESSOR_CORE_EXEC_TREE_ORDER_H_
 
 #include <cstdint>
-#include <memory>
 #include <utility>
 #include <vector>
 
@@ -27,7 +26,6 @@
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/row_store.h"
-#include "src/trace_processor/core/exec/run_held.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
 
@@ -66,29 +64,29 @@ class TreeChildFirst : public Breaker {
   friend class PipelineFormatter;
 
   struct State : Breaker::State {
-    ~State() override;
+    using Breaker::State::State;
 
     // The rows, as they arrive.
-    Held<RowStore> rows{this};
+    RowStore& rows = NewForRun<RowStore>();
     // The node and parent of each row in order of arrival: what a sort needs.
-    Held<FlexVector<uint32_t>> nodes{this};
-    Held<FlexVector<uint32_t>> parents{this};
+    FlexVector<uint32_t>& nodes = NewForRun<FlexVector<uint32_t>>();
+    FlexVector<uint32_t>& parents = NewForRun<FlexVector<uint32_t>>();
 
     // What is known of the tree so far.
     // By node number.
-    Held<BitVector> has_row{this};
-    RunValue<uint32_t> nodes_seen{this};
+    BitVector& has_row = NewForRun<BitVector>();
+    uint32_t& nodes_seen = NewValue<uint32_t>();
     // Which orders the rows so far are still consistent with.
-    RunValue<bool> parent_first{this, true};
-    RunValue<bool> child_first{this, true};
+    bool& parent_first = NewValue<bool>(true);
+    bool& child_first = NewValue<bool>(true);
 
     // The rows served.
     // The order to emit the rows in. Empty means in arrival order.
-    Held<FlexVector<uint32_t>> order{this};
-    RunValue<uint32_t> emitted{this};
+    FlexVector<uint32_t>& order = NewForRun<FlexVector<uint32_t>>();
+    uint32_t& emitted = NewValue<uint32_t>();
   };
 
-  std::unique_ptr<Breaker::State> CreateState() const override;
+  Breaker::State* CreateState(Context& context) const override;
   bool Consume(const RowBatch& in, Breaker::State& state) const override;
   bool Finalize(Breaker::State& state) const override;
   bool Serve(RowBatch& out, Breaker::State& state) const override;
@@ -129,19 +127,17 @@ class TreeParentFirst : public Operator {
   TreeParentFirst(uint32_t node_column, uint32_t parent_column);
   ~TreeParentFirst() override;
 
-  std::unique_ptr<OperatorState> MakeState(Context&) const override;
+  OperatorState* MakeState(Context& context) const override;
   OpResult Execute(const RowBatch& in,
                    RowBatch& out,
                    OperatorState& state) const override;
   OpResult Finish(RowBatch& out, OperatorState& state) const override;
-  base::Status status(const OperatorState& state) const override;
 
  private:
   friend class PipelineFormatter;
 
   struct State : OperatorState {
-    State() = default;
-    ~State() override;
+    explicit State(Context& c) : OperatorState(c) {}
 
     // What is known about each node number.
     struct Nodes {
@@ -153,7 +149,7 @@ class TreeParentFirst : public Operator {
       // Grows to at least `count` nodes, ahead of need.
       void Grow(uint32_t count);
       void Clear();
-      // Ends a run (see Held).
+      // Ends a run (see NewForRun()).
       void EndRun();
     };
 
@@ -168,31 +164,29 @@ class TreeParentFirst : public Operator {
       uint32_t let_go = 0;
 
       void Clear();
-      // Ends a run (see Held).
+      // Ends a run (see NewForRun()).
       void EndRun();
     };
 
     // What rows let go are gathered into.
     Context* context = nullptr;
 
-    Held<base::Status> status{this};
-
     // The nodes, and the rows waiting on them.
-    Held<Nodes> nodes{this};
-    Held<Waiting> held{this};
+    Nodes& nodes = NewForRun<Nodes>();
+    Waiting& held = NewForRun<Waiting>();
 
     // Rows of `held` on their way out after the current batch, served a
     // batch at a time from `served`.
-    Held<FlexVector<uint32_t>> letting_go{this};
-    RunValue<uint32_t> served{this};
+    FlexVector<uint32_t>& letting_go = NewForRun<FlexVector<uint32_t>>();
+    uint32_t& served = NewValue<uint32_t>();
 
     // The batch's rows held, sliced out to be copied.
-    Held<RowBatch> held_batch{this};
+    RowBatch& held_batch = NewForRun<RowBatch>();
 
     // Scratch for one call: which of the batch's rows pass straight through,
     // and which are held.
-    CallScratch<FlexVector<uint32_t>> passing;
-    CallScratch<FlexVector<uint32_t>> holding;
+    FlexVector<uint32_t>& passing = NewScratch<FlexVector<uint32_t>>();
+    FlexVector<uint32_t>& holding = NewScratch<FlexVector<uint32_t>>();
   };
 
   // Moves every row waiting on `node` to `letting_go`.
