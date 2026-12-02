@@ -273,19 +273,21 @@ void TracingMuxerImpl::ProducerImpl::OnDisconnect() {
 
 void TracingMuxerImpl::ProducerImpl::DisposeConnection() {
   PERFETTO_DCHECK_THREAD(thread_checker_);
-  // Park the old service in |dead_services_| and immediately try to sweep it
-  // via arbiter->TryShutdown(). TryShutdown() atomically prevents any new
-  // trace writers from being created on the old arbiter and lets us drop the
-  // dead_services_ reference right away if no writers are alive.
+  // Keep the old service around in |dead_services_| only if it has an arbiter
+  // with active trace writers. Check shared_memory() first because
+  // ProducerEndpointImpl::MaybeSharedMemoryArbiter() fatals before an SMB has
+  // been set up.
   //
   // We don't clear |service_| here because other threads may be concurrently
-  // calling std::atomic_load(&service_) in CreateTraceWriter(). Any
-  // reconnection attempt will atomically swap the new service in place of the
-  // old one.
-  if (!service_)
-    return;
-  dead_services_.push_back(service_);
-  SweepDeadServices();
+  // calling std::atomic_load(&service_) in CreateTraceWriter() without a null
+  // check. When unused, |service_| holds the sole remaining ref and is freed
+  // on reconnect by Initialize() (or by ~ProducerImpl() in ResetForTesting()).
+  auto* arbiter = service_->shared_memory()
+                      ? service_->MaybeSharedMemoryArbiter()
+                      : nullptr;
+  if (arbiter && !arbiter->TryShutdown()) {
+    dead_services_.push_back(service_);
+  }
 }
 
 void TracingMuxerImpl::ProducerImpl::OnTracingSetup() {
@@ -361,11 +363,6 @@ void TracingMuxerImpl::ProducerImpl::ClearIncrementalState(
 bool TracingMuxerImpl::ProducerImpl::SweepDeadServices() {
   PERFETTO_DCHECK_THREAD(thread_checker_);
   auto is_unused = [](const std::shared_ptr<ProducerEndpoint>& endpoint) {
-    // Check shared_memory() first:
-    // ProducerEndpointImpl::MaybeSharedMemoryArbiter() fatals if called before
-    // an SMB has been set up.
-    if (!endpoint->shared_memory())
-      return true;
     auto* arbiter = endpoint->MaybeSharedMemoryArbiter();
     return !arbiter || arbiter->TryShutdown();
   };
