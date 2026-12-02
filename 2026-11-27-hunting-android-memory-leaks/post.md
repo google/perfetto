@@ -149,9 +149,9 @@ When slow disk or database I/O blocks a single-threaded executor, thousands of p
 
 Chaining multi-step collection transforms (`list.filter { ... }.groupBy { ... }.mapValues { ... }`) inside high-frequency Kotlin `Flow` emissions allocates dozens of intermediate lists and maps per frame. Flattening hot paths into single-pass loops and caching decoded immutable models cuts hundreds of megabytes of hourly GC churn. *(Based on a real issue in Google Home.)*
 
-## Three ways to capture heap profiles with Perfetto
+## Four ways to capture heap profiles with Perfetto
 
-You don't need to touch your app's build files or add runtime dependencies to capture a heap profile. Perfetto gives you three ways to record memory snapshots depending on how you work (see [Recording Android traces locally](https://perfetto.dev/docs/getting-started/local-android-trace-recording) for the full cookbook).
+For local profiling, you don't need to touch your app's build files or add runtime dependencies to capture a heap profile. Perfetto provides three ways to record memory snapshots on a connected device (see [Recording Android traces locally](https://perfetto.dev/docs/getting-started/local-android-trace-recording) for the full cookbook). For field profiling, Android's [`ProfilingManager`](https://developer.android.com/topic/performance/tracing/profiling-manager/overview) API lets you collect Perfetto heap dumps directly from production devices.
 
 ### Quick capture with official CLI helper scripts
 
@@ -225,6 +225,12 @@ curl -O https://raw.githubusercontent.com/google/perfetto/main/tools/record_andr
 chmod +x record_android_trace
 ./record_android_trace -c memory_config.pftxt -o combined_memory.perfetto-trace
 ```
+
+### Field profiling with ProfilingManager
+
+Many memory leaks and crashes only surface in production, where you cannot attach a device over USB. On Android 15 (API level 35) and higher, Android's [`ProfilingManager`](https://developer.android.com/topic/performance/tracing/profiling-manager/overview) API lets your app capture Perfetto Java heap dumps and native heap profiles in the field and upload them for analysis. With [trigger-based profiling](https://developer.android.com/topic/performance/tracing/profiling-manager/trigger-based-capture), you can register for system events so the OS automatically captures a Perfetto trace and delivers it to your app. Triggers for background traces like ANRs are supported on Android 16 (API level 36) and higher, while triggers for OOMs and memory anomalies require Android 17 (API level 37).
+
+If you want something that works out of the box, providers like [Crashlytics](https://firebase.google.com/docs/crashlytics/debug-oom-and-memory-limiter-errors#android-heap-dumps) offer an integrated end-to-end solution on top of `ProfilingManager`.
 
 ## Interactive visual forensics in the Perfetto Web UI
 
