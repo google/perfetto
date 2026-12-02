@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -35,6 +36,7 @@
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/exec/sink.h"
+#include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/core/util/object_arena.h"
 
@@ -144,6 +146,15 @@ inline bool ProcessCopy(const Transform& transform,
 
 // Ends the run of every state made with `context`, and clears its failure, as
 // restarting the plan does.
+// A bit vector of `bits`, for the masks steps are given.
+inline BitVector Bits(std::initializer_list<bool> bits) {
+  BitVector out;
+  for (bool bit : bits) {
+    out.push_back(bit);
+  }
+  return out;
+}
+
 inline void NewRun(Context& context) {
   context.EndRun();
   context.StartRun();
@@ -197,8 +208,8 @@ class FailingSource final : public Source {
 inline uint32_t AddStream(ObjectArena& arena,
                           Pipelines& pipelines,
                           const Source& input) {
-  return pipelines.Add(
-      arena.New<Pipeline>(input, std::vector<Pipeline::Step>()), nullptr);
+  return pipelines.Add(arena.New<Pipeline>(input, FlexVector<Pipeline::Step>()),
+                       nullptr);
 }
 
 // Serves copies of `batches`, which must outlive it, in order.
@@ -240,9 +251,9 @@ class AfterBreaker {
  public:
   // `breaker` and the steps must outlive it.
   AfterBreaker(const Source& input,
-               std::vector<Pipeline::Step> before,
+               FlexVector<Pipeline::Step> before,
                const Breaker* breaker,
-               std::vector<Pipeline::Step> after = {}) {
+               FlexVector<Pipeline::Step> after = {}) {
     uint32_t id =
         pipelines_.Add(arena_.New<Pipeline>(input, std::move(before)), breaker);
     const Served* served = arena_.New<Served>(id, *breaker);
@@ -252,9 +263,9 @@ class AfterBreaker {
   // As above, keeping `breaker` alive as long as this.
   template <typename B>
   AfterBreaker(const Source& input,
-               std::vector<Pipeline::Step> before,
+               FlexVector<Pipeline::Step> before,
                std::unique_ptr<B> breaker,
-               std::vector<Pipeline::Step> after = {})
+               FlexVector<Pipeline::Step> after = {})
       : AfterBreaker(input,
                      std::move(before),
                      breaker.get(),

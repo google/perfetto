@@ -40,6 +40,7 @@
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/util/glob.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -344,7 +345,7 @@ struct GlobPattern {
       : matcher(util::GlobMatcher::FromPattern(base::StringView(pattern))) {}
 
   util::GlobMatcher matcher;
-  base::FlatHashMap<uint32_t, bool> results;
+  base::FlatHashMapV2<uint32_t, bool> results;
   bool remember = true;
 };
 

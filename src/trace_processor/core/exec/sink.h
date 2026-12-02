@@ -19,13 +19,13 @@
 
 #include <cstdint>
 #include <memory>
-#include <vector>
 
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/status_or.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/pipeline.h"
 #include "src/trace_processor/core/exec/row_batch.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::core::exec {
 
@@ -86,7 +86,7 @@ class Pipelines {
   uint32_t size() const { return static_cast<uint32_t>(entries_.size()); }
 
  private:
-  std::vector<Entry> entries_;
+  FlexVector<Entry> entries_;
 };
 
 // A step's use of one of the plan's Pipelines, through the run's Context:

@@ -19,13 +19,13 @@
 
 #include <cstdint>
 #include <memory>
-#include <vector>
 
 #include "src/trace_processor/core/dataframe/types.h"
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/dataframe_windows.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::core::exec {
 
@@ -51,7 +51,7 @@ class DataframeScan final : public Source {
   static constexpr char kType = 0;
   const void* type() const override { return &kType; }
 
-  DataframeScan(std::vector<const dataframe::Column*> columns,
+  DataframeScan(FlexVector<const dataframe::Column*> columns,
                 uint32_t row_count,
                 ReadDirection direction);
 
@@ -67,7 +67,7 @@ class DataframeScan final : public Source {
     RangeReader reader;
   };
 
-  std::vector<const dataframe::Column*> columns_;
+  FlexVector<const dataframe::Column*> columns_;
   uint32_t row_count_;
   ReadDirection direction_;
 };

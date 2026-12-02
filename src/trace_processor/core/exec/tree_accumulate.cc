@@ -20,9 +20,9 @@
 #include <cstdint>
 #include <memory>
 #include <utility>
-#include <vector>
 
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/aggregate_function.h"
 #include "src/trace_processor/core/exec/column_view.h"
@@ -42,7 +42,7 @@ namespace {
 class AccumulateState : public OperatorState {
  public:
   AccumulateState(Context& c,
-                  const std::vector<const AggregateFunction*>& functions)
+                  base::Span<const AggregateFunction* const> functions)
       : OperatorState(c), context(&c) {
     for (const auto& function : functions) {
       seen.push_back(&NewForRun<SeenBytes>());
@@ -93,9 +93,9 @@ const uint32_t* Flatten(const ColumnView& column,
   return out;
 }
 
-std::vector<const AggregateFunction*> MakeFunctions(
+FlexVector<const AggregateFunction*> MakeFunctions(
     const TreeAccumulateSpec& spec) {
-  std::vector<const AggregateFunction*> functions;
+  FlexVector<const AggregateFunction*> functions;
   for (const AggregateCall& call : spec.aggregates) {
     functions.push_back(&GetAggregateFunction(call.function));
   }
@@ -107,7 +107,7 @@ std::vector<const AggregateFunction*> MakeFunctions(
 // each parent's state into its node's, rows parent first. Either way every
 // row's node is complete by the time the batch is done.
 bool Accumulate(const TreeAccumulateSpec& spec,
-                const std::vector<const AggregateFunction*>& functions,
+                base::Span<const AggregateFunction* const> functions,
                 bool up,
                 RowBatch& batch,
                 AccumulateState& s) {

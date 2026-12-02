@@ -56,10 +56,10 @@ class IndexScan final : public Source {
   };
 
   // `columns`, `index`'s rows and `pool` must outlive the scan.
-  IndexScan(std::vector<const dataframe::Column*> columns,
+  IndexScan(FlexVector<const dataframe::Column*> columns,
             const dataframe::Index& index,
-            std::vector<Equality> equalities,
-            std::vector<SortedSearches::Search> searches,
+            FlexVector<Equality> equalities,
+            FlexVector<SortedSearches::Search> searches,
             const StringPool* pool);
 
   OperatorState* MakeState(Context& context) const override;
@@ -73,10 +73,9 @@ class IndexScan final : public Source {
     using OperatorState::OperatorState;
     RowListReader reader;
     const Context* context = nullptr;
-    // By equality: prefix popcounts of sparse null columns.
-    std::vector<Slab<uint32_t>> popcounts;
     // By equality: the column as filter::SearchIndexEqual takes it.
-    std::vector<filter::IndexColumn> columns;
+    FlexVector<filter::IndexColumn>& columns =
+        NewForState<FlexVector<filter::IndexColumn>>();
     // The entries in the sorted searches' range, when they can't be cut.
     FlexVector<uint32_t>& in_range = NewForRun<FlexVector<uint32_t>>();
     bool searched = false;
@@ -86,9 +85,9 @@ class IndexScan final : public Source {
   // index.
   base::Span<const uint32_t> Find(State& s, bool* rows_outlive_run) const;
 
-  std::vector<const dataframe::Column*> columns_;
+  FlexVector<const dataframe::Column*> columns_;
   const std::vector<uint32_t>* permutation_;
-  std::vector<Equality> equalities_;
+  FlexVector<Equality> equalities_;
   SortedSearches searches_;
   const StringPool* pool_;
   // Whether the equalities cover every column of the index. The entries of one

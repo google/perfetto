@@ -24,6 +24,7 @@
 
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/logging.h"
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/column_view.h"
 #include "src/trace_processor/core/exec/context.h"
@@ -104,7 +105,7 @@ class RowBatch {
   void CopyFrom(const RowBatch& other);
 
   // Points this batch at `columns` of `other`, in that order, and its rows.
-  void Project(const RowBatch& other, const std::vector<uint32_t>& columns);
+  void Project(const RowBatch& other, base::Span<const uint32_t> columns);
 
   // Adds `view`, which is onto `buffer`: one filled for this batch, or one
   // another batch is onto, null if that borrows its storage.
@@ -128,8 +129,8 @@ class RowBatch {
   // `views[i]`, or null if it borrows its storage. Nothing is copied, so the
   // caller must keep both alive and unchanged until the batch is next filled.
   // The rows are unchanged.
-  void SetColumns(const std::vector<ColumnView>& views,
-                  const std::vector<ColumnBuffer>& buffers) {
+  void SetColumns(base::Span<const ColumnView> views,
+                  base::Span<const ColumnBuffer> buffers) {
     SetColumns(views.data(), static_cast<uint32_t>(views.size()),
                buffers.data(), static_cast<uint32_t>(buffers.size()));
   }

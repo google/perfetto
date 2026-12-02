@@ -31,6 +31,7 @@
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/selection.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/core/util/range.h"
 #include "src/trace_processor/core/util/slab.h"
 
@@ -52,7 +53,7 @@ class DataframeWindows {
 
   // Prepares windows onto `columns`. Called once, before any window is
   // filled.
-  void Init(const std::vector<const dataframe::Column*>&);
+  void Init(base::Span<const dataframe::Column* const>);
 
   // Points `out` at rows [from, from + count), all kept.
   PERFETTO_ALWAYS_INLINE void Fill(uint32_t from,
@@ -62,7 +63,7 @@ class DataframeWindows {
     for (ColumnView& view : lent_) {
       view.set_start(from);
     }
-    out.SetColumns(lent_, buffers_);
+    out.SetColumns(lent_.span(), buffers_);
     out.SetRowCount(count);
   }
 
@@ -82,10 +83,10 @@ class DataframeWindows {
 
   // By column, the view of the window last filled. The buffers are all empty,
   // as every view is onto the dataframe's storage.
-  std::vector<ColumnView> lent_;
+  FlexVector<ColumnView> lent_;
   std::vector<ColumnBuffer> buffers_;
   // By column, the view and buffer of the values last gathered.
-  std::vector<ColumnView> gathered_;
+  FlexVector<ColumnView> gathered_;
   std::vector<ColumnBuffer> gathered_buffers_;
   std::vector<Slab<uint32_t>> popcounts_;
 };
@@ -101,7 +102,7 @@ enum class ReadDirection : uint8_t {
 // which find the rows they read as a range.
 class RangeReader {
  public:
-  void Init(const std::vector<const dataframe::Column*>& columns);
+  void Init(base::Span<const dataframe::Column* const> columns);
 
   // Reads `range` in `direction`.
   void Start(Range range, ReadDirection direction) {
@@ -141,7 +142,7 @@ class RangeReader {
 class RowListReader {
  public:
   // `context` provides the buffers the rows are copied into.
-  void Init(const std::vector<const dataframe::Column*>& columns,
+  void Init(base::Span<const dataframe::Column* const> columns,
             Context* context) {
     windows_.Init(columns);
     context_ = context;

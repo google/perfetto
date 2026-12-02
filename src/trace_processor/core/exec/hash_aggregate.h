@@ -20,7 +20,6 @@
 #include <algorithm>
 #include <cstdint>
 #include <memory>
-#include <vector>
 
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/aggregate_function.h"
@@ -35,8 +34,8 @@ namespace perfetto::trace_processor::core::exec {
 struct HashAggregateSpec {
   // With no key columns, all rows are in one group, and that group is output
   // as a row even if there are no input rows.
-  std::vector<uint32_t> key_columns;
-  std::vector<AggregateCall> aggregates;
+  FlexVector<uint32_t> key_columns;
+  FlexVector<AggregateCall> aggregates;
 };
 
 // Groups rows by their keys and outputs one row per group. Each output row has
@@ -52,7 +51,7 @@ class HashAggregate final : public Breaker {
   const void* type() const override { return &kType; }
   void DescribeColumns(StepColumns* out) const override {
     out->keeps = StepColumns::Keeps::kNone;
-    out->reads = spec_.key_columns;
+    out->reads = FlexVector<uint32_t>::CopyOf(spec_.key_columns);
     DescribeAggregateReads(spec_.aggregates, out);
     out->added = static_cast<uint32_t>(spec_.key_columns.size() +
                                        spec_.aggregates.size());
@@ -77,8 +76,7 @@ class HashAggregate final : public Breaker {
     Total& total = NewForRun<Total>();
     // The type of each key column, taken from the first batch. The plan's, so
     // the same in every run. The key values are stored in the group table.
-    std::vector<StorageType>& key_types =
-        NewForState<std::vector<StorageType>>();
+    FlexVector<StorageType>& key_types = NewForState<FlexVector<StorageType>>();
     // For each aggregate, which groups have seen a non-null value.
     FlexVector<SeenBytes*>& seen = NewForState<FlexVector<SeenBytes*>>();
     // Whether any input row was read.
@@ -104,9 +102,9 @@ class HashAggregate final : public Breaker {
   uint32_t GroupCount(const State&) const;
 
   HashAggregateSpec spec_;
-  std::vector<const AggregateFunction*> functions_;
+  FlexVector<const AggregateFunction*> functions_;
   // The offset of each aggregate's state within a group's payload.
-  std::vector<uint32_t> offsets_;
+  FlexVector<uint32_t> offsets_;
   uint32_t state_words_ = 0;
 };
 
