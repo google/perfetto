@@ -23,6 +23,26 @@ from perfetto.trace_processor.platform import PlatformDelegate
 
 class ProtoFactory:
 
+  descriptor_pool: DescriptorPool
+
+  AppendTraceDataResult: Any
+  StatusResult: Any
+  ComputeMetricArgs: Any
+  ComputeMetricResult: Any
+  TraceSummaryArgs: Any
+  TraceSummaryResult: Any
+  QueryArgs: Any
+  QueryResult: Any
+  ExportArgs: Any
+  TraceMetrics: Any
+  TraceSummary: Any
+  TraceSummarySpec: Any
+  TraceMetricV2Spec: Any
+  DisableAndReadMetatraceResult: Any
+  CellsBatch: Any
+  TraceProcessorRpcStream: Any
+  TraceProcessorRpc: Any
+
   def __init__(self, platform_delegate: PlatformDelegate):
     # Declare descriptor pool
     self.descriptor_pool = DescriptorPool()

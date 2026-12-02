@@ -13,7 +13,8 @@
 # limitations under the License.
 
 import dataclasses as dc
-from typing import Optional, Union, cast
+from subprocess import Popen
+from typing import Any, Literal, Optional, TypeVar, Union, cast
 
 from perfetto.common.exceptions import PerfettoException
 from perfetto.common.query_result_iterator import QueryResultIterator
@@ -25,6 +26,8 @@ from perfetto.trace_processor.protos import ProtoFactory
 from perfetto.trace_processor.shell import TraceProcessorHttpSubprocess
 from perfetto.trace_uri_resolver import registry
 from perfetto.trace_uri_resolver.registry import ResolverRegistry
+
+_SelfT = TypeVar("_SelfT", bound="TraceProcessor")
 
 # Defining this field as a module variable means this can be changed by
 # implementations at startup and used for all TraceProcessor objects
@@ -118,7 +121,7 @@ class TraceProcessorConfig:
       unique_port: bool = True,
       verbose: bool = False,
       ingest_ftrace_in_raw: bool = False,
-      enable_dev_features=False,
+      enable_dev_features: bool = False,
       resolver_registry: Optional[ResolverRegistry] = None,
       load_timeout: int = 30,
       extra_flags: Optional[list[str]] = None,
@@ -142,6 +145,12 @@ class TraceProcessorConfig:
 class TraceProcessor:
   QueryResultIterator = QueryResultIterator
   Row = QueryResultIterator.Row
+
+  config: TraceProcessorConfig
+  platform_delegate: PlatformDelegate
+  protos: ProtoFactory
+  resolver_registry: ResolverRegistry
+  http: TraceProcessorBackend
 
   def __init__(self,
                trace: Optional[TraceReference] = None,
@@ -218,7 +227,7 @@ class TraceProcessor:
         self.close()
         raise ex
 
-  def query(self, sql: str):
+  def query(self, sql: str) -> QueryResultIterator:
     """Executes passed in SQL query on the trace processor backend, and returns
     the response as a QueryResultIterator. Raises TraceProcessorException if
     the response returns with an error.
@@ -242,7 +251,7 @@ class TraceProcessor:
   def trace_summary(self,
                     specs: list[Union[str, bytes]],
                     metric_ids: Optional[list[str]] = None,
-                    metadata_query_id: Optional[str] = None):
+                    metadata_query_id: Optional[str] = None) -> Any:
     """Computes a structuted summary of the trace.
 
     This function allows you to create a structured summary of the trace
@@ -273,12 +282,12 @@ class TraceProcessor:
     summary.ParseFromString(response.proto_summary)
     return summary
 
-  def enable_metatrace(self):
+  def enable_metatrace(self) -> bytes:
     """Enable metatrace for the currently running trace_processor.
     """
     return self._backend.enable_metatrace()
 
-  def disable_and_read_metatrace(self):
+  def disable_and_read_metatrace(self) -> bytes:
     """Disable and return the metatrace formed from the currently running
     trace_processor. This must be enabled before attempting to disable. This
     returns the serialized bytes of the metatrace data directly. Raises
@@ -290,7 +299,7 @@ class TraceProcessor:
 
     return response.metatrace
 
-  def metric(self, metrics: list[str]):
+  def metric(self, metrics: Union[str, list[str]]) -> Any:
     """Returns the metrics data corresponding to the passed in trace metric.
     Raises TraceProcessorException if the response returns with an error.
 
@@ -315,7 +324,7 @@ class TraceProcessor:
     trace_metrics.ParseFromString(response.metrics)
     return trace_metrics
 
-  def export(self, output_path: str, export_format: str):
+  def export(self, output_path: str, export_format: str) -> None:
     """Exports the contents of Trace Processor.
 
     The exact contents exported are defined by `export_format`. `arrow_tar` is
@@ -352,7 +361,7 @@ class TraceProcessor:
     return self._metadata
 
   @property
-  def subprocess(self):
+  def subprocess(self) -> Optional[Popen[bytes]]:
     """The trace_processor_shell process, or None when connected remotely.
 
     Deprecated: only kept for backwards compatibility, as external code reads
@@ -391,19 +400,19 @@ class TraceProcessor:
             f'Failed while parsing trace. Error message: {result.error}')
     self._backend.notify_eof()
 
-  def __enter__(self):
+  def __enter__(self: _SelfT) -> _SelfT:
     return self
 
-  def __exit__(self, a, b, c):
+  def __exit__(self, a: Any, b: Any, c: Any) -> Literal[False]:
     del a, b, c  # Unused.
     self.close()
     return False
 
-  def __del__(self):
+  def __del__(self) -> None:
     # Fallback for callers that skip close()/the context manager, so temp files
     # and the connection don't leak (as a "ResourceWarning: unclosed file").
     self.close()
 
-  def close(self):
+  def close(self) -> None:
     if hasattr(self, '_backend'):
       self._backend.close()
