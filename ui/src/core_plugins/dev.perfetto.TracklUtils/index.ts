@@ -21,6 +21,7 @@ import {getTimeSpanOfSelectionOrVisibleWindow} from '../../public/utils';
 import {exists, type RequiredField} from '../../base/utils';
 import {LONG, NUM, NUM_NULL} from '../../trace_processor/query_result';
 import type {TrackNode, Workspace} from '../../public/workspace';
+import type {TrackSettingDescriptor} from '../../public/track';
 import type {App} from '../../public/app';
 import type {Setting} from '../../public/settings';
 import {Time} from '../../base/time';
@@ -197,6 +198,84 @@ export default class TrackUtilsPlugin implements PerfettoPlugin {
           nameOrPath,
         );
         matchingTracks.forEach((track) => track.expand());
+      },
+    });
+
+    // Sets a per-track setting (see TrackSettingDescriptor) on all tracks
+    // matching a regex. The setting is referred to by its id and the value is
+    // validated against its schema, e.g.:
+    //   SetTrackSettingByRegex('^mem\\.', 'dev.perfetto.CounterTrack.ChartHeight', '4')
+    ctx.commands.registerCommand({
+      id: 'dev.perfetto.SetTrackSettingByRegex',
+      name: 'Set track setting by regex',
+      callback: async (
+        regexArg: unknown,
+        settingIdArg: unknown,
+        valueArg: unknown,
+        nameOrPathArg: unknown,
+      ) => {
+        const regex = await getRegexFromArgOrPrompt(
+          ctx,
+          regexArg,
+          'Enter regex pattern to match track names...',
+        );
+        if (!regex) return;
+
+        const nameOrPath = await getNameOrPathFromArgOrPrompt(
+          ctx,
+          nameOrPathArg,
+        );
+        if (!nameOrPath) return;
+
+        // Collect the settings of all matching tracks, including pinned-only
+        // ones (e.g. debug tracks), once per track.
+        const workspace = ctx.currentWorkspace;
+        const nodes = [
+          ...findTracksMatchingRegex(workspace, regex, nameOrPath),
+          ...workspace.pinnedTracks.filter((node) =>
+            regex.test(
+              nameOrPath === 'path' ? node.fullPath.join(' > ') : node.name,
+            ),
+          ),
+        ];
+        const uris = new Set(nodes.map((node) => node.uri).filter(exists));
+        const settings = [...uris].flatMap(
+          (uri) => ctx.tracks.getTrack(uri)?.renderer.settings ?? [],
+        );
+
+        const settingId =
+          typeof settingIdArg === 'string'
+            ? settingIdArg
+            : (
+                await ctx.omnibox.prompt('Choose a setting...', {
+                  values: [
+                    ...new Map(
+                      settings.map((s) => [s.descriptor.id, s.descriptor]),
+                    ).values(),
+                  ],
+                  getName: (d) => `${d.name} (${d.id})`,
+                })
+              )?.id;
+        if (!settingId) return;
+
+        const value =
+          valueArg !== undefined
+            ? valueArg
+            : await ctx.omnibox.prompt(`Enter value for '${settingId}'...`);
+        if (value === undefined) return;
+
+        for (const setting of settings) {
+          if (setting.descriptor.id !== settingId) continue;
+          const parsed = parseTrackSettingValue(setting.descriptor, value);
+          if (!parsed.success) {
+            console.error(
+              `Invalid value '${String(value)}' for '${settingId}':`,
+              parsed.error,
+            );
+            return;
+          }
+          setting.update(parsed.data);
+        }
       },
     });
 
@@ -600,6 +679,22 @@ function findTracksMatchingRegex(
   };
   workspace.tracks.children.forEach(visit);
   return matches;
+}
+
+// Validates `value` against the setting's schema. Command args are strings, so
+// if `value` doesn't match as-is, it is also tried as JSON (e.g. '4' -> 4).
+function parseTrackSettingValue(
+  descriptor: TrackSettingDescriptor,
+  value: unknown,
+) {
+  const result = descriptor.schema.safeParse(value);
+  if (result.success || typeof value !== 'string') return result;
+  try {
+    const json = descriptor.schema.safeParse(JSON.parse(value));
+    return json.success ? json : result;
+  } catch {
+    return result;
+  }
 }
 
 // Copy tracks with their ancestor hierarchy preserved

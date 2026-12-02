@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import m from 'mithril';
+import {z} from 'zod';
 import {valueIfAllEqual} from '../../base/array_utils';
 import {assertUnreachable} from '../../base/assert';
 import {searchSegment} from '../../base/binary_search';
@@ -94,7 +95,9 @@ const CHART_HEIGHT_LABELS: [string, ChartHeightSize][] = [
   ['XXXLarge (32x)', 32],
 ];
 const yModeDescriptor: TrackSettingDescriptor<YMode> = {
+  id: 'dev.perfetto.CounterTrack.YMode',
   name: 'Y Mode',
+  schema: z.enum(['value', 'delta', 'rate']),
   description: 'value, delta, rate',
   render(setter, values) {
     const value = valueIfAllEqual(values);
@@ -119,7 +122,9 @@ const yModeDescriptor: TrackSettingDescriptor<YMode> = {
 };
 
 const yRangeSettingDescriptor: TrackSettingDescriptor<YRange> = {
+  id: 'dev.perfetto.CounterTrack.YRange',
   name: 'Y-axis range',
+  schema: z.enum(['all', 'viewport']),
   description: 'all, viewport',
   render(setter, values) {
     const value = valueIfAllEqual(values);
@@ -154,7 +159,9 @@ const yRangeSettingDescriptor: TrackSettingDescriptor<YRange> = {
 };
 
 const yDisplayDescriptor: TrackSettingDescriptor<'zero' | 'minmax' | 'log'> = {
+  id: 'dev.perfetto.CounterTrack.YDisplay',
   name: 'Y-axis display',
+  schema: z.enum(['zero', 'minmax', 'log']),
   description: 'zero, minmax, log',
   render(setter, values) {
     const value = valueIfAllEqual(values);
@@ -181,7 +188,9 @@ const yDisplayDescriptor: TrackSettingDescriptor<'zero' | 'minmax' | 'log'> = {
 const yRangeRoundingDescriptor: TrackSettingDescriptor<
   'strict' | 'human_readable'
 > = {
+  id: 'dev.perfetto.CounterTrack.YRounding',
   name: 'Y-axis rounding',
+  schema: z.enum(['strict', 'human_readable']),
   description: 'strict, human_readable',
   render(setter, values) {
     const value = valueIfAllEqual(values);
@@ -208,7 +217,9 @@ const yRangeRoundingDescriptor: TrackSettingDescriptor<
 };
 
 const chartSizeDescriptor: TrackSettingDescriptor<ChartHeightSize> = {
+  id: 'dev.perfetto.CounterTrack.ChartHeight',
   name: 'Chart height',
+  schema: z.literal([1, 2, 4, 8, 16, 32]),
   description: '1, 2, 4, 8, 16, 32',
   render(setter, values) {
     const value = valueIfAllEqual(values);

@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import m from 'mithril';
+import {z} from 'zod';
 import {valueIfAllEqual} from '../../base/array_utils';
 import {Icons} from '../../base/semantic_icons';
 import {getColorForSlice} from '../../components/colorizer';
@@ -52,7 +53,9 @@ import {
 type FlamechartColorBy = 'mapping' | 'function';
 
 const colorByDescriptor: TrackSettingDescriptor<FlamechartColorBy> = {
+  id: 'dev.perfetto.StackSamples.ColorBy',
   name: 'Color by',
+  schema: z.enum(['mapping', 'function']),
   description: 'Color frames by code mapping or function name.',
   render(setter, values) {
     const value = valueIfAllEqual(values);
