@@ -129,6 +129,13 @@ void Compiler::AddAlias(Alias alias) {
   scope_.aliases.push_back(std::move(alias));
 }
 
+void Compiler::AddAlias(NameId name, size_t first_column) {
+  const std::vector<RowColumn>& row = scope_.row;
+  AddAlias(
+      {name,
+       {row.begin() + static_cast<std::ptrdiff_t>(first_column), row.end()}});
+}
+
 void Compiler::ReplaceAliasColumns(
     const std::vector<std::pair<ColumnId, ColumnId>>& replaced) {
   for (Alias& alias : scope_.aliases) {
@@ -197,18 +204,6 @@ base::Status Compiler::BuildOperation(uint32_t stage) {
       case SYNTAQLITE_NODE_PERFETTO_TREE_EXPAND:
         name = "TREE EXPAND";
         break;
-      case SYNTAQLITE_NODE_PERFETTO_PIPE_JOIN: {
-        const auto* join = Node<SyntaqlitePerfettoPipeJoin>(p_, stage);
-        if (!syntaqlite_node_is_present(join->on_expr) &&
-            !syntaqlite_node_is_present(join->using_columns)) {
-          return source_(stage).AddTraceback(
-              0, base::ErrStatus("JOIN needs ON or USING to say which rows "
-                                 "match; a join of every row with every "
-                                 "other is not supported"));
-        }
-        name = "JOIN";
-        break;
-      }
       default: {
         std::string sql = source_(stage).sql();
         name = sql.substr(0, sql.find_first_of(" \n"));
@@ -426,8 +421,8 @@ base::StatusOr<Aggregate> Compiler::ResolveAggregate(uint32_t expr) {
   uint32_t arg_id = syntaqlite_list_child_id(args, 0);
   ASSIGN_OR_RETURN(aggregate.column, ResolveColumnExpr(arg_id));
   const auto& type = plan_.columns()[aggregate.column].type;
-  if (type.storage() && !(type.Is<core::Id>() || type.Is<core::Uint32>() ||
-                          type.Is<core::Int32>() || type.Is<core::Int64>())) {
+  if (type.storage() && !(type.Is<core::Uint32>() || type.Is<core::Int32>() ||
+                          type.Is<core::Int64>())) {
     return Expected(arg_id, "an integer column");
   }
   return aggregate;

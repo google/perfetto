@@ -53,7 +53,7 @@ class TraceBuffer {
 
   // Type of trace buffer implementation.
   // TODO(primiano): remove this once TraceBufferV2 proves itself.
-  // kV2 and kV3 are experimental.
+  // kV3 is experimental.
   enum BufType {
     kV1,
     kV2,

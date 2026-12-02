@@ -20,11 +20,13 @@
 #include <vector>
 
 #include "perfetto/ext/base/file_utils.h"
+#include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/string_utils.h"
 #include "perfetto/ext/base/temp_file.h"
 #include "perfetto/ext/ipc/client.h"
 #include "perfetto/ext/tracing/core/consumer.h"
 #include "perfetto/ext/tracing/core/producer.h"
+#include "perfetto/ext/tracing/core/shared_memory.h"
 #include "perfetto/ext/tracing/core/trace_packet.h"
 #include "perfetto/ext/tracing/core/trace_stats.h"
 #include "perfetto/ext/tracing/core/trace_writer.h"
@@ -380,6 +382,65 @@ TEST_F(TracingIntegrationTest, SetupTracingWithoutSmbDisconnects) {
 
 #if PERFETTO_BUILDFLAG(PERFETTO_OS_LINUX) || \
     PERFETTO_BUILDFLAG(PERFETTO_OS_ANDROID)
+// Regression test for crbug.com/524470733: when the service rejects a
+// producer-provided SMB during InitializeConnection, synchronously
+// disconnecting and destroying the endpoint inside OnConnectionInitialized()
+// (either via producer_->OnConnect() calling Disconnect(), as TracingMuxerImpl
+// does, or via the adoption-failure check) must not UAF the IPC reply path.
+TEST_F(TracingIntegrationTest, ProducerProvidedSmbRejectedDisconnects) {
+  for (bool disconnect_in_on_connect : {false, true}) {
+    // 64 KB page size exceeds the service's 32 KB max page size, causing
+    // TracingServiceImpl to reject adopting the producer-provided SMB.
+    constexpr size_t kInvalidPageSize = 64 * 1024;
+    constexpr size_t kShmSize = 64 * 1024;
+    auto shm_or = PosixSharedMemory::Create(kShmSize);
+    ASSERT_TRUE(shm_or.ok());
+    std::unique_ptr<PosixSharedMemory> shm = std::move(*shm_or);
+    auto arbiter = SharedMemoryArbiter::CreateUnboundInstance(
+        shm.get(), kInvalidPageSize, SharedMemoryABI::ShmemMode::kDefault);
+
+    MockProducer smb_producer;
+    std::unique_ptr<TracingService::ProducerEndpoint> smb_endpoint;
+    const std::string suffix =
+        disconnect_in_on_connect ? "_on_connect" : "_adoption_fail";
+    auto connected = task_runner_->CreateCheckpoint("smb_connected" + suffix);
+    auto disconnected =
+        task_runner_->CreateCheckpoint("smb_disconnected" + suffix);
+
+    EXPECT_CALL(smb_producer, OnConnect()).WillOnce([&] {
+      EXPECT_FALSE(smb_endpoint->IsShmemProvidedByProducer());
+      if (disconnect_in_on_connect) {
+        smb_endpoint->Disconnect();
+      }
+      connected();
+    });
+    EXPECT_CALL(smb_producer, OnDisconnect()).WillOnce([&] {
+      smb_endpoint.reset();
+      disconnected();
+    });
+
+    smb_endpoint = ProducerIPCClient::Connect(
+        kProducerSock.name(), &smb_producer, "perfetto.smb_reject_producer",
+        task_runner_.get(), GetProducerSMBScrapingMode(), kShmSize,
+        kInvalidPageSize, std::move(shm), std::move(arbiter));
+
+    task_runner_->RunUntilCheckpoint("smb_connected" + suffix);
+    task_runner_->RunUntilCheckpoint("smb_disconnected" + suffix);
+    task_runner_->RunUntilIdle();
+    EXPECT_FALSE(smb_endpoint);
+  }
+}
+#endif
+
+#if PERFETTO_BUILDFLAG(PERFETTO_OS_LINUX) || \
+    PERFETTO_BUILDFLAG(PERFETTO_OS_ANDROID)
+// Allocates a ring buffer that the producer can attach over IPC.
+static base::StatusOr<std::shared_ptr<SharedMemory>> AllocatePosixSharedMemory(
+    size_t size) {
+  ASSIGN_OR_RETURN(auto memory, PosixSharedMemory::Create(size));
+  return std::shared_ptr<SharedMemory>(std::move(memory));
+}
+
 class RingBufferTransportIntegrationTest : public TracingIntegrationTest {
  protected:
   std::vector<DataSourceConfig> Start(TraceConfig config, size_t instances) {
@@ -404,14 +465,12 @@ class RingBufferTransportIntegrationTest : public TracingIntegrationTest {
   }
 
   void Attach() {
-    memory_ = PosixSharedMemory::Create(sizeof(tracing_v2::RingBufferHeader) +
-                                        16 * 256)
-                  .ValueOrDie();
-    ring_buffer_ = std::make_unique<tracing_v2::SharedRingBuffer>(
-        static_cast<uint8_t*>(memory_->start()), memory_->size(), 256);
+    ring_buffer_ =
+        std::make_unique<tracing_v2::test::SharedRingBufferForTesting>(
+            /*num_chunks=*/16, /*chunk_size=*/256, &AllocatePosixSharedMemory);
     auto attached = task_runner_->CreateCheckpoint("ring_buffer_attached");
-    producer_endpoint_->AttachV2RingBuffer(memory_, 256,
-                                           [attached](bool success) {
+    producer_endpoint_->AttachV2RingBuffer(ring_buffer_->arbiter()->memory(),
+                                           256, [attached](bool success) {
                                              EXPECT_TRUE(success);
                                              attached();
                                            });
@@ -512,8 +571,9 @@ class RingBufferTransportIntegrationTest : public TracingIntegrationTest {
     return std::string("\xa3\x38\x0a") + static_cast<char>(value.size()) +
            value + '\x04';
   }
-  std::shared_ptr<PosixSharedMemory> memory_;
-  std::unique_ptr<tracing_v2::SharedRingBuffer> ring_buffer_;
+  // Created by Attach(). Its writers never ask for a drain, so the service
+  // reads only in Drain().
+  std::unique_ptr<tracing_v2::test::SharedRingBufferForTesting> ring_buffer_;
   size_t next_checkpoint_ = 0;
 };
 
@@ -614,12 +674,12 @@ TEST_P(InstanceProtocolIntegrationTest, ExplicitWriterUsesRequestedProtocol) {
   }
 
   if (param.selected_version == kProtocolAbiV2) {
-    // The packet was published while the attach reply was still pending.
+    // The packet was published while the attach reply was still pending. The
+    // accepting reply does not detach the reader.
     auto* arbiter = ring_buffer_arbiter();
     ASSERT_TRUE(arbiter);
-    EXPECT_FALSE(arbiter->IsReaderAttached());
     Sync();
-    EXPECT_TRUE(arbiter->IsReaderAttached());
+    EXPECT_FALSE(arbiter->IsReaderDetached());
   }
 
   // Explicit v1 requests must also respect the common mask.
@@ -701,7 +761,7 @@ INSTANTIATE_TEST_SUITE_P(
       return info.param.name;
     });
 
-// The service rejects the ring buffer, so the arbiter enters kDetached.
+// The service rejects the ring buffer, so the endpoint detaches the reader.
 // The endpoint keeps the rejected arbiter, and does not attach again or fall
 // back to v1.
 TEST_F(RingBufferTransportIntegrationTest, RejectionStopsV2WithoutFallback) {
@@ -721,7 +781,7 @@ TEST_F(RingBufferTransportIntegrationTest, RejectionStopsV2WithoutFallback) {
   EXPECT_NE(early_writer->writer_id(), 0u);
   early_writer->NewTracePacket()->set_for_testing()->set_str("early");
   Sync();
-  EXPECT_FALSE(arbiter->IsReaderAttached());
+  EXPECT_TRUE(arbiter->IsReaderDetached());
 
   // A later instance does not attach again.
   // Its setup and a repeated InitializeV2RingBuffer() keep the rejected
@@ -775,12 +835,12 @@ TEST_F(RingBufferTransportIntegrationTest, DisconnectKeepsDetachedArbiter) {
       target, BufferExhaustedPolicy::kDrop);
   ASSERT_NE(writer->writer_id(), 0u);
   Sync();
-  ASSERT_TRUE(arbiter->IsReaderAttached());
+  ASSERT_FALSE(arbiter->IsReaderDetached());
 
   EXPECT_CALL(producer_, OnDisconnect());
   producer_endpoint_->Disconnect();
   EXPECT_EQ(ring_buffer_arbiter(), arbiter);
-  EXPECT_FALSE(arbiter->IsReaderAttached());
+  EXPECT_TRUE(arbiter->IsReaderDetached());
   EXPECT_EQ(protocol_abi_versions(), kProtocolAbiV1 | kProtocolAbiV2);
 
   // New v2 writers discard their packets.
@@ -914,9 +974,11 @@ TEST_F(RingBufferTransportIntegrationTest, WriterLossStaysAtItsDestination) {
   ASSERT_EQ(setups.size(), 2u);
   Attach();
   auto first = tracing_v2::test::MakeWriter(
-      ring_buffer_.get(), 1, static_cast<BufferID>(setups[0].target_buffer()));
+      ring_buffer_->arbiter(), 1,
+      static_cast<BufferID>(setups[0].target_buffer()));
   auto second = tracing_v2::test::MakeWriter(
-      ring_buffer_.get(), 2, static_cast<BufferID>(setups[1].target_buffer()));
+      ring_buffer_->arbiter(), 2,
+      static_cast<BufferID>(setups[1].target_buffer()));
   ASSERT_TRUE(tracing_v2::test::WriteFragment(
       &first, Packet("partial").substr(0, 3), false, true));
   ASSERT_TRUE(tracing_v2::test::WriteFragment(&second, Packet("other-before")));
@@ -925,7 +987,7 @@ TEST_F(RingBufferTransportIntegrationTest, WriterLossStaysAtItsDestination) {
   Drain();
   // A dropping writer marks its next chunk and counts the packet in the header.
   first.RecordDataLoss();
-  ring_buffer_->AddDroppedPackets(1);
+  ring_buffer_->get()->AddDroppedPackets(1);
   ASSERT_TRUE(tracing_v2::test::WriteFragment(&first, Packet("discarded")));
   first.FinishCurrentChunk();
   Drain();
@@ -958,7 +1020,10 @@ TEST_F(RingBufferTransportIntegrationTest,
   for (uint32_t i = 0; i < 2; ++i) {
     auto* buffer = config.add_buffers();
     buffer->set_size_kb(64);
-    if (i == 1)
+    // V2 is the default, so select V1 explicitly.
+    if (i == 0)
+      buffer->mutable_buffer_type()->mutable_v1();
+    else
       buffer->set_experimental_mode(TraceConfig::BufferConfig::TRACE_BUFFER_V2);
     auto* source = config.add_data_sources()->mutable_config();
     source->set_name("perfetto.test");
@@ -976,7 +1041,7 @@ TEST_F(RingBufferTransportIntegrationTest,
   const BufferID targets[] = {v1_buffer, 0};
   for (size_t i = 0; i < 2; ++i) {
     auto writer = tracing_v2::test::MakeWriter(
-        ring_buffer_.get(), static_cast<WriterID>(i + 1), targets[i]);
+        ring_buffer_->arbiter(), static_cast<WriterID>(i + 1), targets[i]);
     ASSERT_TRUE(tracing_v2::test::WriteFragment(&writer, Packet("rejected")));
   }
   Drain();
@@ -997,7 +1062,7 @@ TEST_F(RingBufferTransportIntegrationTest,
   Attach();
   {
     auto writer = tracing_v2::test::MakeWriter(
-        ring_buffer_.get(), 1,
+        ring_buffer_->arbiter(), 1,
         static_cast<BufferID>(setups[0].target_buffer()));
     ASSERT_TRUE(tracing_v2::test::WriteFragment(&writer, Packet("unnotified")));
   }
@@ -1021,11 +1086,12 @@ TEST_F(RingBufferTransportIntegrationTest, CorruptRingBufferKeepsConnection) {
   const auto target = static_cast<BufferID>(setups[0].target_buffer());
   Attach();
 
-  auto writer = tracing_v2::test::MakeWriter(ring_buffer_.get(), 1, target);
+  auto writer =
+      tracing_v2::test::MakeWriter(ring_buffer_->arbiter(), 1, target);
   ASSERT_TRUE(tracing_v2::test::WriteFragment(&writer, Packet("corrupt")));
   writer.FinishCurrentChunk();
   tracing_v2::test::SharedRingBufferInternalsForTest::SetChunkStateWord(
-      ring_buffer_.get(), tracing_v2::ChunkIndex::FromIndex(0),
+      ring_buffer_->get(), tracing_v2::ChunkIndex::FromIndex(0),
       static_cast<uint32_t>(tracing_v2::ChunkState::kReserved5));
   Drain();
 
@@ -1036,7 +1102,7 @@ TEST_F(RingBufferTransportIntegrationTest, CorruptRingBufferKeepsConnection) {
   Drain();
   EXPECT_TRUE(Read().empty());
   EXPECT_EQ(tracing_v2::test::SharedRingBufferInternalsForTest::GetReadPos(
-                ring_buffer_.get()),
+                ring_buffer_->get()),
             0u);
 
   const TraceStats stats = GetTraceStats();
@@ -1169,25 +1235,23 @@ TEST_F(RingBufferTransportIntegrationTest, EarlyPublicationAndDrain) {
   consumer_endpoint_->EnableTracing(config);
   task_runner_->RunUntilCheckpoint("ring_buffer_started");
 
-  std::shared_ptr<PosixSharedMemory> memory =
-      PosixSharedMemory::Create(sizeof(tracing_v2::RingBufferHeader) + 4 * 256)
-          .ValueOrDie();
-  tracing_v2::SharedRingBuffer ring_buffer(
-      static_cast<uint8_t*>(memory->start()), memory->size(), 256);
-  auto writer = tracing_v2::test::MakeWriter(&ring_buffer, 2, target);
+  tracing_v2::test::SharedRingBufferForTesting ring_buffer(
+      /*num_chunks=*/4, /*chunk_size=*/256, &AllocatePosixSharedMemory);
+  auto writer = tracing_v2::test::MakeWriter(ring_buffer.arbiter(), 2, target);
   // Field 900 contains TestEvent.str, with the internal bare closing marker.
   ASSERT_TRUE(tracing_v2::test::WriteFragment(&writer,
                                               "\xa3\x38\x0a\x05"
                                               "early\x04"));
   writer.FinishCurrentChunk();
   auto attached = task_runner_->CreateCheckpoint("ring_buffer_attached");
-  producer_endpoint_->AttachV2RingBuffer(memory, 256, [attached](bool success) {
-    EXPECT_TRUE(success);
-    attached();
-  });
+  producer_endpoint_->AttachV2RingBuffer(ring_buffer.arbiter()->memory(), 256,
+                                         [attached](bool success) {
+                                           EXPECT_TRUE(success);
+                                           attached();
+                                         });
   task_runner_->RunUntilCheckpoint("ring_buffer_attached");
   EXPECT_EQ(tracing_v2::test::SharedRingBufferInternalsForTest::GetReadPos(
-                &ring_buffer),
+                ring_buffer.get()),
             1u);
 
   ASSERT_TRUE(tracing_v2::test::WriteFragment(&writer,
@@ -1198,7 +1262,7 @@ TEST_F(RingBufferTransportIntegrationTest, EarlyPublicationAndDrain) {
   producer_endpoint_->DrainV2RingBuffer();
   producer_endpoint_->Sync([&] {
     EXPECT_EQ(tracing_v2::test::SharedRingBufferInternalsForTest::GetReadPos(
-                  &ring_buffer),
+                  ring_buffer.get()),
               2u);
     drained();
   });

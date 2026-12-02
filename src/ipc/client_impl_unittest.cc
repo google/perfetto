@@ -150,11 +150,15 @@ class FakeHost : public base::UnixSocket::EventListener {
 
   void OnFrameReceived(const Frame& req) {
     if (req.has_msg_bind_service()) {
-      auto svc_it = services_.find(req.msg_bind_service().service_name());
-      ASSERT_NE(services_.end(), svc_it);
-      const FakeService& svc = *svc_it->second;
       Frame reply;
       reply.set_request_id(req.request_id());
+      auto svc_it = services_.find(req.msg_bind_service().service_name());
+      if (svc_it == services_.end()) {
+        reply.mutable_msg_bind_service_reply()->set_success(false);
+        Reply(reply);
+        return;
+      }
+      const FakeService& svc = *svc_it->second;
       reply.mutable_msg_bind_service_reply()->set_success(true);
       reply.mutable_msg_bind_service_reply()->set_service_id(svc.id);
       for (const auto& method_it : svc.methods) {
@@ -653,6 +657,27 @@ TEST_F(ClientImplTest, HostConnectionFailure) {
   task_runner_->RunUntilCheckpoint("on_disconnect");
 }
 #endif  // !PERFETTO_BUILDFLAG(PERFETTO_OS_FUCHSIA)
+
+// Regression test for crbug.com/524470733: a failed BindServiceReply
+// synchronously invokes OnDisconnect() from within ClientImpl::OnDataAvailable.
+// Destroying the client inside that callback must not UAF the frame loop.
+TEST_F(ClientImplTest, BindFailureReplyDeletesClient) {
+  ::testing::NiceMock<MockEventListener> proxy2_events;
+  std::unique_ptr<FakeProxy> proxy(new FakeProxy("UnknownSvc", &proxy_events_));
+  std::unique_ptr<FakeProxy> proxy2(
+      new FakeProxy("UnknownSvc", &proxy2_events));
+
+  auto on_disconnect_reached = task_runner_->CreateCheckpoint("on_disconnect");
+  EXPECT_CALL(proxy_events_, OnDisconnect()).WillOnce([&] {
+    cli_.reset();
+    on_disconnect_reached();
+  });
+
+  cli_->BindService(proxy->GetWeakPtr());
+  cli_->BindService(proxy2->GetWeakPtr());
+  task_runner_->RunUntilCheckpoint("on_disconnect");
+  task_runner_->RunUntilIdle();
+}
 
 // TODO(primiano): add the tests below.
 // TEST(ClientImplTest, UnparsableReply) {}

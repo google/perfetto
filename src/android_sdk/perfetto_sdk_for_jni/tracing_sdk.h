@@ -20,6 +20,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -65,6 +66,40 @@ void trace_event(int type,
                  const PerfettoTeCategory* cat,
                  const char* name,
                  Extra* extra);
+
+/**
+ * @brief Emits an event to the sessions matching `formats`
+ * (PERFETTO_TE_EVENT_FORMAT_* bits).
+ * @param name Event name (`name_size` bytes, no NUL terminator required).
+ * @param formats PERFETTO_TE_EVENT_FORMAT_* bitmask built by the caller.
+ * @param extras Null, or the EXTRAS payload.
+ * @param raw_proto_fields Serialized TrackEvent fields.
+ * @param track Null (default track) or a RAW_PROTO track extra.
+ * @return False without emitting if the input is invalid.
+ */
+bool trace_event_with_formats(int type,
+                              const PerfettoTeCategory* cat,
+                              const char* name,
+                              size_t name_size,
+                              uint32_t formats,
+                              Extra* extras,
+                              const void* raw_proto_fields,
+                              size_t raw_proto_fields_size,
+                              const PerfettoTeHlExtra* track);
+
+/**
+ * @brief Fast path for RAW_PROTO-only events (validated in debug builds only).
+ */
+inline void trace_event_raw_proto(int type,
+                                  const PerfettoTeCategory* cat,
+                                  const char* name,
+                                  size_t name_size,
+                                  const void* raw_proto_fields,
+                                  size_t raw_proto_fields_size,
+                                  const PerfettoTeHlExtra* track) {
+  PerfettoTeHlEmitRawProtoImpl(cat->impl, type, name, name_size,
+                               raw_proto_fields, raw_proto_fields_size, track);
+}
 
 /**
  * @brief Gets the process track UUID.
@@ -316,7 +351,7 @@ class DebugArg {
 
 class ProtoField {
  public:
-  ProtoField() {}
+  ProtoField() : arg_{} {}
   ProtoField(const ProtoField&) = delete;
   ProtoField& operator=(const ProtoField&) = delete;
   static void delete_field(void* ptr) { delete static_cast<ProtoField*>(ptr); }
@@ -325,11 +360,31 @@ class ProtoField {
     str_ = val;
     return str_.c_str();
   }
+
+  uint8_t* set_bytes(uint32_t id, size_t len) {
+    bytes_.reset(len > 0 ? new uint8_t[len] : nullptr);
+    auto& field_bytes = arg_.field_bytes;
+    field_bytes.header.type = PERFETTO_TE_HL_PROTO_TYPE_BYTES;
+    field_bytes.header.id = id;
+    field_bytes.buf = bytes_ ? static_cast<const void*>(bytes_.get()) : "";
+    field_bytes.len = len;
+    return bytes_.get();
+  }
+
+  void release_bytes() {
+    bytes_.reset();
+    if (arg_.field_bytes.header.type == PERFETTO_TE_HL_PROTO_TYPE_BYTES) {
+      arg_.field_bytes.buf = "";
+      arg_.field_bytes.len = 0;
+    }
+  }
+
   PerfettoTeHlProtoFieldUnion* get() { return &arg_; }
 
  private:
   PerfettoTeHlProtoFieldUnion arg_;
   std::string str_;
+  std::unique_ptr<uint8_t[]> bytes_;
 };
 
 class ProtoFieldNested {

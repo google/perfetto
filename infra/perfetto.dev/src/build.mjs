@@ -891,6 +891,7 @@ function writeSite(site) {
 
 const MIME = {
   css: "text/css",
+  gif: "image/gif",
   gz: "application/gzip",
   jpeg: "image/jpeg",
   jpg: "image/jpeg",

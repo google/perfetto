@@ -84,6 +84,14 @@ namespace perfetto::trace_processor::stats {
       "trace-start dump (DUMP_REASON_START). Counted at most once per pid "    \
       "per importer; see trace_import_logs for the source, pid, process_name " \
       "and start_seq_id."),                                                    \
+  F(android_process_state_invalid_start_ts,                                    \
+                                          kSingle,  kNotice,   kAnalysis, Scope::kMachineAndTrace,      \
+      "system_server reported an invalid Android process-state or freezer "    \
+      "start time (negative CLOCK_BOOTTIME or later than the event or "        \
+      "snapshot reporting it), so it was ignored. Only the earliest state "    \
+      "change or died event per process reads prev_proc_state_start_ns. See "  \
+      "trace_import_logs for the reason, source, field, pid, upid, event_ts, " \
+      "start_ns and (for after_event) start_ts."),                           \
   F(deobfuscate_location_parse_error,     kSingle,  kError,    kAnalysis, Scope::kGlobal,          ""), \
   F(energy_breakdown_missing_values,      kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace, ""), \
   F(energy_descriptor_invalid,            kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace, ""), \
@@ -357,8 +365,7 @@ namespace perfetto::trace_processor::stats {
   F(traced_buf_compactions,               kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,         \
     "Number of compactions of a TraceBufferV2, or of TraceBufferV3's "         \
     "staging buffer. A compaction moves unread chunks to the start of the "    \
-    "buffer, so the space freed by reads can take new writes. TraceBufferV2 "  \
-    "compacts only with experimental_trace_buffer_v2_compaction. Includes "    \
+    "buffer, so the space freed by reads can take new writes. Includes "       \
     "compactions that moved no chunks, but not skipped ones or calls on "      \
     "read-only buffers."),                                                     \
   F(traced_buf_compactions_skipped,       kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,         \
@@ -844,6 +851,10 @@ namespace perfetto::trace_processor::stats {
   F(winscope_protolog_param_mismatch,                                          \
                                           kSingle,  kInfo,     kAnalysis, Scope::kMachineAndTrace,      \
       "Message had mismatching parameters!"),                                  \
+  F(winscope_protolog_viewer_config_duplicates,                                \
+                                          kSingle,  kInfo,     kAnalysis, Scope::kMachineAndTrace,      \
+      "ProtoLogViewerConfig packets containing duplicate MessageData or "      \
+      "Group entries. See trace_import_logs for duplicate payload bytes."),    \
   F(winscope_viewcapture_parse_errors,                                         \
                                           kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace,      \
       "ViewCapture packet has unknown fields, which results in some "          \

@@ -79,9 +79,7 @@ TraceWriterV2Impl::TraceWriterV2Impl(
     BufferID target_buffer,
     BufferExhaustedPolicy policy)
     : ring_buffer_arbiter_(ring_buffer_arbiter),
-      ring_buffer_writer_(ring_buffer_arbiter->ring_buffer(),
-                          id,
-                          target_buffer),
+      ring_buffer_writer_(ring_buffer_arbiter, id, target_buffer),
       buffer_exhausted_policy_(policy),
       process_id_(base::GetProcessId()),
       stream_writer_(this),
@@ -250,26 +248,13 @@ inline void TraceWriterV2Impl::EndPacketFragment(bool continues_on_next) {
   // until the policy lets the writer try again or drop it.
   const SharedRingBufferWriter::EndFragmentResult result =
       ring_buffer_writer_.EndFragment(used, continues_on_next);
-  if (PERFETTO_UNLIKELY(
-          result != SharedRingBufferWriter::EndFragmentResult::kSuccess &&
-          !RetryEndPacketFragment(result))) {
-    return;
-  }
-
-  // Batch drain requests until occupancy reaches the threshold:
-  // - This reduces task and IPC traffic when packets arrive separately.
-  // - It lets this writer reuse its cached Complete chunk for longer. A drain
-  //   frees that chunk, and the next fragment then needs a new one.
-  const uint32_t outstanding_positions =
-      ring_buffer_arbiter_->ring_buffer()->LoadNumOutstandingPositionsRelaxed();
-  if (outstanding_positions >=
-      ring_buffer_arbiter_->drain_occupancy_threshold()) {
-    ring_buffer_arbiter_->RequestDrain(
-        ProducerRingBufferArbiter::DrainUrgency::kRoutine);
+  if (PERFETTO_UNLIKELY(result !=
+                        SharedRingBufferWriter::EndFragmentResult::kSuccess)) {
+    RetryEndPacketFragment(result);
   }
 }
 
-bool TraceWriterV2Impl::RetryEndPacketFragment(
+void TraceWriterV2Impl::RetryEndPacketFragment(
     SharedRingBufferWriter::EndFragmentResult result) {
   // The stall deadline of the current replacement acquisition. It starts at
   // the first wait after EndFragment() returns.
@@ -281,7 +266,7 @@ bool TraceWriterV2Impl::RetryEndPacketFragment(
       // Discard the saved fragment and the rest of the packet.
       ring_buffer_writer_.DropRelocation();
       EnterDropMode();
-      return false;
+      return;
     }
     const auto retry = ring_buffer_writer_.RetryRelocation();
     // A claimed replacement ends the current acquisition, even if the reader
@@ -291,7 +276,6 @@ bool TraceWriterV2Impl::RetryEndPacketFragment(
       stall_deadline.reset();
     result = retry.result;
   }
-  return true;
 }
 
 bool TraceWriterV2Impl::TryStallForSpace(
@@ -310,11 +294,11 @@ bool TraceWriterV2Impl::TryStallForSpace(
   }
 
   // Time left before the stall deadline. Zero means drop.
-  // Without an attached reader, nothing frees space. So drop, also under
+  // Once the reader is detached, nothing frees space. So drop, also under
   // kStall. A wait would only end at the deadline, where kStall crashes.
   uint32_t time_left_ms = 0;
   base::TimeMillis now{};
-  if (can_stall && ring_buffer_arbiter_->IsReaderAttached()) {
+  if (can_stall && !ring_buffer_arbiter_->IsReaderDetached()) {
     now = get_time_ms_();
     if (!stall_deadline->has_value())
       *stall_deadline = now + base::TimeMillis(kStallTimeoutMs);
@@ -334,10 +318,8 @@ bool TraceWriterV2Impl::TryStallForSpace(
     // Failed claims left reserved positions that only the reader can move
     // past. Until it does, they block the reservations of all writers. An
     // earlier drain does not cover positions reserved after it.
-    if (claim_failed) {
-      ring_buffer_arbiter_->RequestDrain(
-          ProducerRingBufferArbiter::DrainUrgency::kRoutine);
-    }
+    if (claim_failed)
+      ring_buffer_arbiter_->RequestDrain();
     PERFETTO_DLOG(
         "tracing v2: writer %u: %s: dropping data", writer_id(),
         claim_failed ? "no chunk could be claimed" : "ring buffer full");
@@ -346,8 +328,7 @@ bool TraceWriterV2Impl::TryStallForSpace(
 
   // Make the reader run before the wait. Its drain frees space, and moves
   // read_pos past the positions of failed claims.
-  ring_buffer_arbiter_->RequestDrain(
-      ProducerRingBufferArbiter::DrainUrgency::kUrgent);
+  ring_buffer_arbiter_->RequestDrain();
 
   // With a futex, the wait compares read_pos with the value that the last
   // reservation attempt saw, before the request above. So it also sees reader

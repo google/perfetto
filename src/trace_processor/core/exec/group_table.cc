@@ -21,12 +21,12 @@
 #include <cstring>
 #include <optional>
 #include <type_traits>
-#include <vector>
 
 #include "perfetto/base/bits.h"
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/logging.h"
 #include "perfetto/ext/base/murmur_hash.h"
+#include "perfetto/ext/base/span.h"
 #include "perfetto/ext/base/utils.h"
 #include "perfetto/public/compiler.h"
 #include "src/trace_processor/core/common/storage_types.h"
@@ -178,7 +178,7 @@ std::optional<GroupTable::Kind> GroupTable::Load(const ColumnView& column,
 
 std::optional<uint32_t> GroupTable::FindOrCreate(
     const RowBatch& batch,
-    const std::vector<uint32_t>& columns,
+    base::Span<const uint32_t> columns,
     uint32_t* groups) {
   return FindOrCreate(batch, batch.selection(), columns, groups);
 }
@@ -186,7 +186,7 @@ std::optional<uint32_t> GroupTable::FindOrCreate(
 std::optional<uint32_t> GroupTable::FindOrCreate(
     const RowBatch& batch,
     const Selection& rows,
-    const std::vector<uint32_t>& columns,
+    base::Span<const uint32_t> columns,
     uint32_t* groups) {
   // Nulls are stored as one bit per column in a 64-bit word.
   PERFETTO_CHECK(columns.size() <= 64);
@@ -249,6 +249,7 @@ void GroupTable::FindValues(uint32_t count, uint32_t* groups) {
   const int64_t* keys = keys_[0].data();
   uint64_t mask = slots_.size() - 1;
   const int64_t* stored_base = group_rows_.data();
+  uint32_t stride = stride_;
   for (uint32_t row = 0; row < count; ++row) {
     int64_t key = keys[row];
     uint64_t hash = base::MurmurHashValue(key);
@@ -264,7 +265,7 @@ void GroupTable::FindValues(uint32_t count, uint32_t* groups) {
       }
       if (Salt(slot) == salt) {
         uint32_t candidate = GroupFromSlot(slot);
-        const int64_t* stored = stored_base + uint64_t{candidate} * stride_;
+        const int64_t* stored = stored_base + uint64_t{candidate} * stride;
         // A null group's salt never matches key 0's, the only key it stores.
         if (stored[1] == key) {
           group = candidate;

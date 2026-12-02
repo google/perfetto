@@ -428,6 +428,22 @@ TEST_F(PerfettoSqlConnectionTest, NextStatement_TrailingDummyStatement) {
   ASSERT_EQ(sqlite3_column_int64((*res)->stmt.sqlite_stmt(), 0), 2);
 }
 
+// An interrupt stops each statement of an interruptible execution before it
+// starts, however short it is. The same SQL runs normally when the execution
+// is not interruptible, as for trace processor's own SQL.
+TEST_F(PerfettoSqlConnectionTest, Interrupt_StopsOnlyInterruptibleExecutions) {
+  connection_->Interrupt();
+
+  auto plain = connection_->Execute(SqlSource::FromExecuteQuery("SELECT 1"));
+  ASSERT_TRUE(plain.ok()) << plain.status().c_message();
+
+  auto interruptible = connection_->ExecuteUntilLastStatement(
+      SqlSource::FromExecuteQuery("SELECT 1"), /*interruptible=*/true);
+  ASSERT_THAT(interruptible, IsError());
+  EXPECT_THAT(interruptible.status().c_message(),
+              testing::HasSubstr("interrupted"));
+}
+
 TEST_F(PerfettoSqlConnectionTest, PipelinePragmaIncludeChangesCaller) {
   ASSERT_OK(connection_->RegisterPackage(
       "foo", CreateTestPackage(

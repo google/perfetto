@@ -20,8 +20,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <functional>
 #include <memory>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -72,8 +74,11 @@ namespace perfetto::tracing_v2 {
 //   the service does.
 // - ReadPackets() reads the packets back from |trace_buffer_|.
 //
-// Posted tasks, such as drain requests, run only when a test calls
-// task_runner_.RunUntilIdle(). So each test controls when the service reads.
+// The test thread is the endpoint thread. A writer on the test thread sends
+// its drain requests right away, so the fake service can read inside
+// WritePacket(). Requests from another thread wait in a posted task until the
+// test calls task_runner_.RunUntilIdle(). Tests that must fill the ring buffer
+// write from another thread.
 class ProducerRingBufferTest : public ::testing::Test,
                                public SharedRingBufferReader::Delegate {
  protected:
@@ -124,7 +129,7 @@ class ProducerRingBufferTest : public ::testing::Test,
   }
 
   // Creates the ring buffer arbiter with a ring buffer of |num_chunks|
-  // chunks. It starts in kPending.
+  // chunks. The fake service does not read it until AttachReader().
   // |num_chunks| must be a power of two, so that the size hint gives exactly
   // that many chunks.
   // |drain_occupancy_percent| has the meaning of the config field.
@@ -155,16 +160,9 @@ class ProducerRingBufferTest : public ::testing::Test,
     AttachReader();
   }
 
-  // Acts like the service accepting the ring buffer.
-  void AttachReader() {
-    service_reader_attached_ = true;
-    arbiter_->OnReaderAttachReply(/*reader_attached=*/true);
-  }
-
-  // Acts like the service rejecting the ring buffer.
-  void RejectAttach() {
-    arbiter_->OnReaderAttachReply(/*reader_attached=*/false);
-  }
+  // Acts like the service accepting the ring buffer. The arbiter does not
+  // track the attach, so only the fake service changes.
+  void AttachReader() { service_reader_attached_ = true; }
 
   std::unique_ptr<TraceWriter> CreateWriter(
       BufferExhaustedPolicy policy = BufferExhaustedPolicy::kDrop) {
@@ -174,6 +172,12 @@ class ProducerRingBufferTest : public ::testing::Test,
   static void WritePacket(TraceWriter* writer, const std::string& str) {
     auto packet = writer->NewTracePacket();
     packet->set_for_testing()->set_str(str);
+  }
+
+  // Runs |fn| on another thread and waits for it. Drain requests from there
+  // wait in tasks until the test runs them, so |fn| can fill the ring buffer.
+  static void RunOnOtherThread(const std::function<void()>& fn) {
+    std::thread(fn).join();
   }
 
   // Reads all published chunks into the trace buffer, as the service does.

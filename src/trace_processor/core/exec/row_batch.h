@@ -24,6 +24,7 @@
 
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/logging.h"
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/column_view.h"
 #include "src/trace_processor/core/exec/context.h"
@@ -66,7 +67,15 @@ class RowBatch {
   uint32_t row_count() const { return selection_.rows(); }
 
   // Gives every column `rows` rows, all kept.
-  void SetRowCount(uint32_t rows) { selection_.Reset(rows); }
+  void SetRowCount(uint32_t rows) {
+    selection_.Reset(rows);
+    last_ = false;
+  }
+
+  // Whether the source has no batch after this one. A reader may then stop
+  // without pulling again; an unset flag says nothing.
+  bool last() const { return last_; }
+  void SetLast(bool last = true) { last_ = last; }
 
   const Selection& selection() const { return selection_; }
   Selection& mutable_selection() { return selection_; }
@@ -96,7 +105,7 @@ class RowBatch {
   void CopyFrom(const RowBatch& other);
 
   // Points this batch at `columns` of `other`, in that order, and its rows.
-  void Project(const RowBatch& other, const std::vector<uint32_t>& columns);
+  void Project(const RowBatch& other, base::Span<const uint32_t> columns);
 
   // Adds `view`, which is onto `buffer`: one filled for this batch, or one
   // another batch is onto, null if that borrows its storage.
@@ -111,12 +120,17 @@ class RowBatch {
     const ColumnBuffer& nulls = context.NullBuffer();
     AddColumn(NullView(type, nulls), nulls);
   }
+  // Adds a column where every row is null. It has the kind and type of `like`,
+  // or the type `fallback` if `like` is null.
+  void AddNullColumnLike(const ColumnShape* like,
+                         StorageType fallback,
+                         Context& context);
   // Replaces all columns with `views`. `buffers[i]` is the buffer of
   // `views[i]`, or null if it borrows its storage. Nothing is copied, so the
   // caller must keep both alive and unchanged until the batch is next filled.
   // The rows are unchanged.
-  void SetColumns(const std::vector<ColumnView>& views,
-                  const std::vector<ColumnBuffer>& buffers) {
+  void SetColumns(base::Span<const ColumnView> views,
+                  base::Span<const ColumnBuffer> buffers) {
     SetColumns(views.data(), static_cast<uint32_t>(views.size()),
                buffers.data(), static_cast<uint32_t>(buffers.size()));
   }
@@ -133,10 +147,7 @@ class RowBatch {
 
  private:
   static ColumnView NullView(StorageType type, const ColumnBuffer& nulls) {
-    // An Id column has no storage for nulls, so use Uint32, which holds the
-    // same values.
-    StorageType stored = type.Is<Id>() ? StorageType{Uint32{}} : type;
-    return ColumnView::Reference(stored, nulls.chunk().storage.data(),
+    return ColumnView::Reference(type, nulls.chunk().storage.data(),
                                  &nulls.chunk().validity);
   }
 
@@ -145,6 +156,11 @@ class RowBatch {
                   const ColumnBuffer* buffers,
                   uint32_t buffer_count) {
     PERFETTO_DCHECK(buffer_count == view_count);
+    // A source filling the same views batch after batch has nothing to do.
+    if (PERFETTO_LIKELY(!owned_ && columns_ == views &&
+                        column_count_ == view_count && buffers_ == buffers)) {
+      return;
+    }
     // Buffers kept from before would only be released later.
     own_buffers_.clear();
     owned_ = false;
@@ -173,6 +189,7 @@ class RowBatch {
   const ColumnBuffer* buffers_ = nullptr;
   uint32_t buffer_count_ = 0;
   bool owned_ = true;
+  bool last_ = false;
   std::vector<ColumnView> own_columns_;
   std::vector<ColumnBuffer> own_buffers_;
   Selection selection_;
@@ -188,14 +205,14 @@ class FlatColumnReader {
       : data_(static_cast<const T*>(column.data())),
         start_(column.start()),
         validity_(column.validity()),
-        selection_(&selection) {
+        indices_(selection.prefix() ? nullptr : selection.indices()) {
     PERFETTO_DCHECK(column.kind() == ColumnView::Kind::kFlat);
     PERFETTO_DCHECK(column.type().Is<typename TypeTagFor<T>::type>());
   }
 
   // False if the `row`th row kept holds no value.
   PERFETTO_ALWAYS_INLINE bool Read(uint32_t row, T* out) const {
-    uint32_t index = start_ + (*selection_)[row];
+    uint32_t index = start_ + (indices_ ? indices_[row] : row);
     if (validity_ && !validity_->is_set(index)) {
       return false;
     }
@@ -207,7 +224,9 @@ class FlatColumnReader {
   const T* data_;
   uint32_t start_;
   const BitVector* validity_;
-  const Selection* selection_;
+  // The selection's rows, or null when they are its first: read once, not
+  // through the selection for every row.
+  const uint16_t* indices_;
 };
 
 }  // namespace perfetto::trace_processor::core::exec

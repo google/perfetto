@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <optional>
 #include <vector>
+#include "perfetto/ext/base/span.h"
 
 #include "src/trace_processor/core/exec/column_view.h"
 #include "src/trace_processor/core/exec/row_batch.h"
@@ -44,18 +45,18 @@ class GroupTable {
   // index in `columns` of the bad column. A column is bad if it cannot be a
   // key, or if its kind changed since an earlier batch.
   std::optional<uint32_t> FindOrCreate(const RowBatch& batch,
-                                       const std::vector<uint32_t>& columns,
+                                       base::Span<const uint32_t> columns,
                                        uint32_t* groups);
   // As above, for the rows of `batch` which `rows` keeps rather than those
   // its own selection does.
   std::optional<uint32_t> FindOrCreate(const RowBatch& batch,
                                        const Selection& rows,
-                                       const std::vector<uint32_t>& columns,
+                                       base::Span<const uint32_t> columns,
                                        uint32_t* groups);
 
   uint32_t size() const { return static_cast<uint32_t>(hashes_.size()); }
   void Clear();
-  // Clear(), keeping only small allocations for the next run (see RunHeld).
+  // Clear(), keeping only small allocations for the next run (see Held).
   void EndRun();
 
   // Reserves `words` zeroed words after each group's keys for the caller to
@@ -72,7 +73,13 @@ class GroupTable {
   // Key `k` of `group` as stored: integers as int64, doubles as their bits
   // and strings as their interned id.
   int64_t Key(uint32_t group, uint32_t k) const {
-    return group_rows_.data()[uint64_t{group} * stride_ + 1 + k];
+    return group_row(group)[1 + k];
+  }
+
+  // The null bits then keys of `group`. Consecutive groups' rows are
+  // `row_stride()` words apart.
+  const int64_t* group_row(uint32_t group) const {
+    return group_rows_.data() + uint64_t{group} * stride_;
   }
 
   // Whether key `k` of `group` is null.

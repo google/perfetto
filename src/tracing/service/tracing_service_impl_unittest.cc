@@ -537,7 +537,9 @@ TEST_F(TracingServiceImplTest, V2OnlyProducerNeedsV2Destination) {
   }
 
   TraceConfig config;
-  config.add_buffers()->set_size_kb(128);
+  auto* v1_buffer = config.add_buffers();
+  v1_buffer->set_size_kb(128);
+  v1_buffer->mutable_buffer_type()->mutable_v1();
   auto* v2_buffer = config.add_buffers();
   v2_buffer->set_size_kb(128);
   v2_buffer->set_experimental_mode(TraceConfig::BufferConfig::TRACE_BUFFER_V2);
@@ -862,11 +864,17 @@ TEST_F(TracingServiceImplTest, InProcessRingBufferIsExplicitAndReused) {
     EXPECT_NE(writer->writer_id(), 0u);
     const std::string payload = "session " + std::to_string(session);
     writer->NewTracePacket()->set_for_testing()->set_str(payload);
-    // The first drain percentage (-1) requests a drain for each publication,
-    // including in the second session, without an explicit flush.
+    // Both sessions use the first session's drain percentage, -1. So a
+    // writer asks for a drain before every new chunk. The first packet of
+    // |other| needs a new chunk, so the service reads |payload| without a
+    // flush.
+    auto other =
+        endpoint->CreateTraceWriterV2(target, BufferExhaustedPolicy::kDrop);
+    other->NewTracePacket()->set_for_testing()->set_str("next chunk");
     task_runner.RunUntilIdle();
     EXPECT_THAT(TestPayloads(consumer->ReadBuffers()), ElementsAre(payload));
 
+    other.reset();
     writer.reset();
     consumer->DisableTracing();
     consumer->WaitForTracingDisabled();
@@ -6273,90 +6281,85 @@ TEST_F(TracingServiceImplTest, TraceBufferV2Compaction) {
   // connection needs a new producer name.
   uint32_t num_producers = 0;
   for (bool write_into_file : {false, true}) {
-    for (bool enable_compaction : {false, true}) {
-      SCOPED_TRACE(write_into_file);
-      SCOPED_TRACE(enable_compaction);
-      auto consumer = CreateMockConsumer();
-      consumer->Connect(svc.get());
-      auto producer = CreateMockProducer();
-      producer->Connect(svc.get(),
-                        "mock_producer_" + std::to_string(num_producers++));
-      producer->RegisterDataSource("data_source");
+    SCOPED_TRACE(write_into_file);
+    auto consumer = CreateMockConsumer();
+    consumer->Connect(svc.get());
+    auto producer = CreateMockProducer();
+    producer->Connect(svc.get(),
+                      "mock_producer_" + std::to_string(num_producers++));
+    producer->RegisterDataSource("data_source");
 
-      TraceConfig trace_config;
-      // One V1 buffer, two V2 ring buffers, and one V2 discard buffer.
-      for (uint32_t i = 0; i < 4; ++i) {
-        auto* buffer = trace_config.add_buffers();
-        buffer->set_size_kb(128);
-        if (i > 0) {
-          buffer->set_experimental_mode(
-              TraceConfig::BufferConfig::TRACE_BUFFER_V2);
-        }
-        if (i == 3)
-          buffer->set_fill_policy(TraceConfig::BufferConfig::DISCARD);
-      }
-      auto* ds_config = trace_config.add_data_sources()->mutable_config();
-      ds_config->set_name("data_source");
-      ds_config->set_target_buffer(1);
-      // Leave the flag unset in the disabled case to check its default.
-      if (enable_compaction)
-        trace_config.set_experimental_trace_buffer_v2_compaction(true);
-
-      auto trace_file = base::TempFile::Create().ValueOrDie();
-      if (write_into_file) {
-        trace_config.set_write_into_file(true);
-        trace_config.set_file_write_period_ms(10000);
-        trace_config.set_write_flush_mode(TraceConfig::WRITE_FLUSH_DISABLED);
-        consumer->EnableTracing(trace_config,
-                                base::ScopedFile(dup(trace_file.fd())));
+    TraceConfig trace_config;
+    // One V1 buffer, two V2 ring buffers, and one V2 discard buffer.
+    for (uint32_t i = 0; i < 4; ++i) {
+      auto* buffer = trace_config.add_buffers();
+      buffer->set_size_kb(128);
+      // V2 is the default, so select V1 explicitly.
+      if (i == 0) {
+        buffer->mutable_buffer_type()->mutable_v1();
       } else {
-        consumer->EnableTracing(trace_config);
+        buffer->set_experimental_mode(
+            TraceConfig::BufferConfig::TRACE_BUFFER_V2);
       }
-      producer->WaitForTracingSetup();
-      producer->WaitForDataSourceSetup("data_source");
-      producer->WaitForDataSourceStart("data_source");
-      auto writer = producer->CreateTraceWriter("data_source");
-
-      // The second cycle also checks writes after compaction.
-      for (uint64_t cycle = 1; cycle <= 2; ++cycle) {
-        const std::string payload = "packet " + std::to_string(cycle);
-        writer->NewTracePacket()->set_for_testing()->set_str(payload);
-        writer->Flush();
-        task_runner.RunUntilIdle();
-
-        if (write_into_file) {
-          AdvanceTimeAndRunUntilIdle(trace_config.file_write_period_ms());
-          protos::gen::Trace trace;
-          ASSERT_TRUE(ParseNotEmptyTraceFromFile(trace_file, trace));
-          EXPECT_THAT(GetForTestingStrings(trace.packet()), Contains(payload));
-        } else {
-          EXPECT_THAT(GetForTestingStrings(consumer->ReadBuffers()),
-                      ElementsAre(payload));
-          task_runner.RunUntilIdle();  // Complete the deferred MaybeCompact().
-        }
-
-        consumer->GetTraceStats();
-        const auto stats = consumer->WaitForTraceStats(true);
-        ASSERT_EQ(4u, stats.buffer_stats().size());
-        EXPECT_GT(stats.buffer_stats()[1].bytes_read(), 0u);
-        for (size_t i = 0; i < 4; ++i) {
-          const uint64_t expected = enable_compaction && i > 0 ? cycle : 0;
-          EXPECT_EQ(expected, stats.buffer_stats()[i].compactions());
-          EXPECT_EQ(0u, stats.buffer_stats()[i].compactions_skipped());
-        }
-      }
-
-      consumer->DisableTracing();
-      producer->WaitForDataSourceStop("data_source");
-      consumer->WaitForTracingDisabled();
+      if (i == 3)
+        buffer->set_fill_policy(TraceConfig::BufferConfig::DISCARD);
     }
+    auto* ds_config = trace_config.add_data_sources()->mutable_config();
+    ds_config->set_name("data_source");
+    ds_config->set_target_buffer(1);
+
+    auto trace_file = base::TempFile::Create().ValueOrDie();
+    if (write_into_file) {
+      trace_config.set_write_into_file(true);
+      trace_config.set_file_write_period_ms(10000);
+      trace_config.set_write_flush_mode(TraceConfig::WRITE_FLUSH_DISABLED);
+      consumer->EnableTracing(trace_config,
+                              base::ScopedFile(dup(trace_file.fd())));
+    } else {
+      consumer->EnableTracing(trace_config);
+    }
+    producer->WaitForTracingSetup();
+    producer->WaitForDataSourceSetup("data_source");
+    producer->WaitForDataSourceStart("data_source");
+    auto writer = producer->CreateTraceWriter("data_source");
+
+    // The second cycle also checks writes after compaction.
+    for (uint64_t cycle = 1; cycle <= 2; ++cycle) {
+      const std::string payload = "packet " + std::to_string(cycle);
+      writer->NewTracePacket()->set_for_testing()->set_str(payload);
+      writer->Flush();
+      task_runner.RunUntilIdle();
+
+      if (write_into_file) {
+        AdvanceTimeAndRunUntilIdle(trace_config.file_write_period_ms());
+        protos::gen::Trace trace;
+        ASSERT_TRUE(ParseNotEmptyTraceFromFile(trace_file, trace));
+        EXPECT_THAT(GetForTestingStrings(trace.packet()), Contains(payload));
+      } else {
+        EXPECT_THAT(GetForTestingStrings(consumer->ReadBuffers()),
+                    ElementsAre(payload));
+        task_runner.RunUntilIdle();  // Complete the deferred MaybeCompact().
+      }
+
+      consumer->GetTraceStats();
+      const auto stats = consumer->WaitForTraceStats(true);
+      ASSERT_EQ(4u, stats.buffer_stats().size());
+      EXPECT_GT(stats.buffer_stats()[1].bytes_read(), 0u);
+      for (size_t i = 0; i < 4; ++i) {
+        const uint64_t expected = i > 0 ? cycle : 0;
+        EXPECT_EQ(expected, stats.buffer_stats()[i].compactions());
+        EXPECT_EQ(0u, stats.buffer_stats()[i].compactions_skipped());
+      }
+    }
+
+    consumer->DisableTracing();
+    producer->WaitForDataSourceStop("data_source");
+    consumer->WaitForTracingDisabled();
   }
 }
 
 #if PERFETTO_BUILDFLAG(PERFETTO_ZSTD)
 // A TraceBufferV3 session that writes into a file.
-// It leaves experimental_trace_buffer_v2_compaction unset, because the buffer
-// must not need that flag to free what a read used.
 TEST_F(TracingServiceImplTest, TraceBufferV3WriteIntoFile) {
   auto consumer = CreateMockConsumer();
   consumer->Connect(svc.get());
@@ -8796,7 +8799,7 @@ TEST_F(TracingServiceImplTest,
   v3_buffer->mutable_buffer_type()->mutable_v2();
   v3_buffer->mutable_buffer_type()->mutable_v3();
 
-  // Without zstd, none of the listed types is supported, so this one gets V1.
+  // Without zstd, none of the listed types is supported, so this one gets V2.
   auto* v3_only_buffer = trace_config.add_buffers();
   v3_only_buffer->set_size_kb(128);
   v3_only_buffer->set_experimental_mode(
@@ -8818,7 +8821,7 @@ TEST_F(TracingServiceImplTest,
   EXPECT_EQ(stats.buffer_stats()[3].buffer_type(),
             PERFETTO_BUILDFLAG(PERFETTO_ZSTD)
                 ? TraceStats::BufferStats::BUFFER_TYPE_V3
-                : TraceStats::BufferStats::BUFFER_TYPE_V1);
+                : TraceStats::BufferStats::BUFFER_TYPE_V2);
 
   consumer->DisableTracing();
   consumer->WaitForTracingDisabled();
@@ -8828,36 +8831,30 @@ TEST_F(TracingServiceImplTest, BufferTypeUsesLegacyModeOnlyWhenAbsent) {
   auto consumer = CreateMockConsumer();
   consumer->Connect(svc.get());
 
-  // A future type arrives as an unknown submessage, so an empty or unsupported
-  // buffer_type must use V1 without consulting the legacy mode.
+  TraceConfig trace_config;
+  // No buffer_type and no mode, so the service creates the default.
+  trace_config.add_buffers()->set_size_kb(128);
+
+  // A newer client can list a type this service doesn't know yet. It arrives
+  // as an unknown field, so the service falls back to V2 and ignores
+  // experimental_mode. If it read the removed mode 2, tracing would fail.
   protozero::HeapBuffered<protozero::Message> unknown_type;
   unknown_type->AppendBytes(999, "", 0);
-
-  TraceConfig trace_config;
-  for (auto mode : {TraceConfig::BufferConfig::MODE_UNSPECIFIED,
-                    TraceConfig::BufferConfig::TRACE_BUFFER_V2}) {
-    auto* absent = trace_config.add_buffers();
-    absent->set_experimental_mode(mode);
-    auto* empty = trace_config.add_buffers();
-    empty->set_experimental_mode(mode);
-    empty->mutable_buffer_type();
-    auto* unknown = trace_config.add_buffers();
-    unknown->set_experimental_mode(mode);
-    ASSERT_TRUE(unknown->mutable_buffer_type()->ParseFromString(
-        unknown_type.SerializeAsString()));
-  }
-  for (auto& buffer : *trace_config.mutable_buffers())
-    buffer.set_size_kb(128);
+  auto* unknown = trace_config.add_buffers();
+  unknown->set_size_kb(128);
+  unknown->set_experimental_mode(
+      static_cast<TraceConfig::BufferConfig::ExperimentalMode>(2));
+  ASSERT_TRUE(unknown->mutable_buffer_type()->ParseFromString(
+      unknown_type.SerializeAsString()));
 
   consumer->EnableTracing(trace_config);
   consumer->GetTraceStats();
   const TraceStats stats = consumer->WaitForTraceStats(/*success=*/true);
-  ASSERT_EQ(stats.buffer_stats().size(), 6u);
-  for (size_t i = 0; i < stats.buffer_stats().size(); ++i) {
-    EXPECT_EQ(stats.buffer_stats()[i].buffer_type(),
-              i == 3 ? TraceStats::BufferStats::BUFFER_TYPE_V2
-                     : TraceStats::BufferStats::BUFFER_TYPE_V1);
-  }
+  ASSERT_EQ(stats.buffer_stats().size(), 2u);
+  EXPECT_EQ(stats.buffer_stats()[0].buffer_type(),
+            TraceStats::BufferStats::BUFFER_TYPE_V2);
+  EXPECT_EQ(stats.buffer_stats()[1].buffer_type(),
+            TraceStats::BufferStats::BUFFER_TYPE_V2);
 
   consumer->DisableTracing();
   consumer->WaitForTracingDisabled();

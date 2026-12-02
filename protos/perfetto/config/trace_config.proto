@@ -85,7 +85,8 @@ message TraceConfig {
     // it alongside |buffer_type| to select the buffer type on older builds.
     // TODO(sashwinbalaji): Remove this in 27Q2.
     enum ExperimentalMode {
-      // Use the default V1 implementation.
+      // Use the default implementation, which is TraceBufferV2 since
+      // perfetto v60. Older services use TraceBufferV1.
       MODE_UNSPECIFIED = 0;
 
       // Use TraceBufferV2.
@@ -98,7 +99,7 @@ message TraceConfig {
     optional ExperimentalMode experimental_mode = 8 [deprecated = true];
 
     // Selects the trace buffer implementation, ignoring |experimental_mode|.
-    // The service picks the supported type with the highest field number, or V1
+    // The service picks the supported type with the highest field number, or V2
     // if none is supported.
     // If allocating the picked type fails, tracing fails without a fallback.
     //
@@ -121,13 +122,13 @@ message TraceConfig {
   }
   repeated BufferConfig buffers = 1;
 
-  // Enables compaction after reads for this session's TraceBufferV2 and
-  // TraceBufferV3 buffers.
-  // Defaults to false and does not affect V1 or read-only V2 buffers.
-  // V3 also compacts staging after each bundling pass that reads all readable
-  // packets, even when this flag is false.
-  // A DISCARD buffer that stopped stays stopped.
-  optional bool experimental_trace_buffer_v2_compaction = 50;
+  // Deprecated. Compaction after reads now runs by default for TraceBufferV2
+  // buffers, so the service ignores this field.
+  // Kept for backwards compatibility with existing trace configs and older
+  // builds (v59 / Android 26Q4) that still check it.
+  // TODO(b/587942033): Remove this in 27Q2.
+  optional bool experimental_trace_buffer_v2_compaction = 50
+      [deprecated = true];
 
   message DataSource {
     // Filters and data-source specific config. It contains also the unique name
