@@ -258,7 +258,7 @@ void ProducerIPCClientImpl::OnDisconnect() {
                       ? v2_ring_buffer_arbiter_->get()
                       : nullptr;
   if (arbiter)
-    arbiter->Disconnect();
+    arbiter->DetachReader();
   producer_->OnDisconnect();  // Note: may delete |this|.
 }
 
@@ -321,7 +321,10 @@ void ProducerIPCClientImpl::OnConnectionInitialized(
   // the service via a relay service:
   // client <-Unix socket-> relay service <- vsock -> tracing service.
   use_shmem_emulation_ = response->use_shmem_emulation();
+  auto weak_this = weak_factory_.GetWeakPtr();
   producer_->OnConnect();
+  if (!weak_this)
+    return;
 
   // Bail out if the service failed to adopt our producer-allocated SMB.
   // TODO(eseckler): Handle adoption failure more gracefully.
@@ -601,8 +604,13 @@ void ProducerIPCClientImpl::InitializeV2RingBuffer(
   AttachV2RingBuffer(
       arbiter->memory(), arbiter->ring_buffer()->chunk_size(),
       [weak_arbiter = arbiter->GetWeakPtr()](bool reader_attached) {
-        if (weak_arbiter)
-          weak_arbiter->OnReaderAttachReply(reader_attached);
+        // Writers already use the ring buffer, so only a rejection needs
+        // handling. |weak_arbiter| is null if the endpoint was destroyed
+        // before the reply arrived.
+        if (reader_attached || !weak_arbiter)
+          return;
+        PERFETTO_ELOG("tracing v2: ring buffer attachment failed");
+        weak_arbiter->DetachReader();
       });
 #else
   base::ignore_result(config);

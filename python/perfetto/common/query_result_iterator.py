@@ -13,7 +13,8 @@
 # limitations under the License.
 
 import itertools
-from typing import List, Sized, Union
+from collections.abc import Sized
+from typing import Union
 
 from perfetto.common.exceptions import PerfettoException
 
@@ -65,12 +66,12 @@ def _extract_strings(x: Union[str, bytes]):
   # in the string_cells field. If this is the case, string_cells is
   # a bytestring which needs to be decoded (but passing ignore so that
   # we don't fail in decoding).
-  try:
-    input: str = x.decode('utf-8', 'ignore')
-  except AttributeError:
-    # AttributeError can occur when |x| is an str which happens when everything
+  if isinstance(x, bytes):
+    input = x.decode('utf-8', 'ignore')
+  else:
+    # Can occur when |x| is a str which happens when everything
     # in it is UTF-8 (protobuf automatically does the conversion if it can).
-    input: str = x
+    input = x
   res = input.split('\0')
   if res:
     res.pop()
@@ -123,7 +124,7 @@ class QueryResultIterator(Sized):
     def __repr__(self):
       return repr(self.__dict__)
 
-  def __init__(self, column_names: List[str], batches: List):
+  def __init__(self, column_names: list[str], batches: list):
     self.column_names = list(column_names)
     self.column_count = len(column_names)
 
@@ -176,7 +177,7 @@ class QueryResultIterator(Sized):
             cell_offsets[ct]] if ct != QUERY_CELL_NULL_FIELD_ID else None
         cell_offsets[ct] += 1
 
-  def _columns(self) -> List[_Column]:
+  def _columns(self) -> list[_Column]:
     n = self.column_count
     return [
         _Column(name, self.cells[i::n], self._cell_types[i::n])

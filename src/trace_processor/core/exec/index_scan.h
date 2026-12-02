@@ -40,6 +40,9 @@ namespace perfetto::trace_processor::core::exec {
 // and searches of sorted columns then cut them to the range of rows those keep.
 // Any other condition is left to a Filter after the scan. The searches run once
 // per run, on the first GetData(). The columns must be finalized.
+//
+// The rows an index finds are rarely near one another, so their values are
+// copied into each batch rather than lent: every column is flat.
 class IndexScan final : public Source {
  public:
   static constexpr char kType = 0;
@@ -80,7 +83,9 @@ class IndexScan final : public Source {
     bool searched = false;
   };
 
-  base::Span<const uint32_t> Find(State& s) const;
+  // `rows_outlive_run` is set false if the rows are in `s` rather than the
+  // index.
+  base::Span<const uint32_t> Find(State& s, bool* rows_outlive_run) const;
 
   std::vector<std::shared_ptr<const dataframe::Column>> columns_;
   std::shared_ptr<std::vector<uint32_t>> permutation_;
