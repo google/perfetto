@@ -282,10 +282,8 @@ void TracingMuxerImpl::ProducerImpl::DisposeConnection() {
   // calling std::atomic_load(&service_) in CreateTraceWriter() without a null
   // check. When unused, |service_| holds the sole remaining ref and is freed
   // on reconnect by Initialize() (or by ~ProducerImpl() in ResetForTesting()).
-  auto* arbiter = service_->shared_memory()
-                      ? service_->MaybeSharedMemoryArbiter()
-                      : nullptr;
-  if (arbiter && !arbiter->TryShutdown()) {
+  if (service_->shared_memory() &&
+      !service_->MaybeSharedMemoryArbiter()->TryShutdown()) {
     dead_services_.push_back(service_);
   }
 }
