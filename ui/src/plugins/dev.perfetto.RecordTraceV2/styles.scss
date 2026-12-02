@@ -1161,6 +1161,7 @@
     &--dashed {
       border-style: dashed;
       border-width: 1.5px;
+      border-color: var(--pf-color-border-dashed);
     }
 
     &--highlight {

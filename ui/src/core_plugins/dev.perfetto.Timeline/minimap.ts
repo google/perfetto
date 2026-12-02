@@ -24,7 +24,7 @@ import {colorForCpu} from '../../components/colorizer';
 import type {TraceImpl} from '../../core/trace_impl';
 import {GUTTER_FRACTION} from '../../core/timeline';
 import {
-  COLOR_BORDER,
+  COLOR_NEUTRAL,
   COLOR_TEXT_MUTED,
   FONT_COMPACT,
 } from '../../frontend/css_constants';
@@ -157,12 +157,14 @@ export class Minimap implements m.ClassComponent<MinimapAttrs> {
       // Draw time labels
       ctx.font = `10px ${FONT_COMPACT}`;
       for (const {type, time} of tickGen) {
-        ctx.fillStyle = COLOR_BORDER;
         const xPos = Math.floor(timescale.timeToPx(time));
         if (xPos <= 0) continue;
         if (xPos > size.width) break;
+        ctx.fillStyle = COLOR_NEUTRAL;
+        ctx.globalAlpha = 0.4;
         if (type === TickType.MAJOR) {
           ctx.fillRect(xPos - 1, 0, 1, HEADER_HEIGHT_PX - 5);
+          ctx.globalAlpha = 1.0;
           const domainTime = trace.timeline.toDomainTime(time);
           renderTimestamp(
             trace,
@@ -178,6 +180,7 @@ export class Minimap implements m.ClassComponent<MinimapAttrs> {
           ctx.fillRect(xPos - 1, 0, 1, 5);
         }
       }
+      ctx.globalAlpha = 1.0;
     }
 
     // Render the minimap data

@@ -31,7 +31,6 @@ import {TextInput} from '../../widgets/text_input';
 import {EmptyState} from '../../widgets/empty_state';
 import {Popup} from '../../widgets/popup';
 import {Box} from '../../widgets/box';
-import {Anchor} from '../../widgets/anchor';
 import {Icon} from '../../widgets/icon';
 import {Icons} from '../../base/semantic_icons';
 import {GateDetector, renderSegments} from '../../base/mithril_utils';
@@ -177,6 +176,7 @@ export class PluginsPage implements m.ClassComponent<PluginsPageAttrs> {
                   icon: 'restore',
                   disabled: !anyNonDefaults,
                   label: 'Restore Defaults',
+                  variant: ButtonVariant.Filled,
                   title: anyNonDefaults
                     ? 'Restore all plugins to their default enabled/disabled state'
                     : 'All plugins are in their default state',
@@ -220,6 +220,7 @@ export class PluginsPage implements m.ClassComponent<PluginsPageAttrs> {
               trigger: m(Button, {
                 icon: 'sort',
                 label: `Sort by ${sortText(sortOrder)}`,
+                variant: ButtonVariant.Filled,
               }),
             },
             Object.values(SortOrder).map((value) => {
@@ -321,6 +322,10 @@ export class PluginsPage implements m.ClassComponent<PluginsPageAttrs> {
       this.dependantsByPluginId.get(plugin.desc.id) ?? [];
     const isExperimental = plugin.desc.status === 'experimental';
     const descText = plugin.desc.description?.trim();
+    const hasDeps = dependencyPlugins.length > 0 || dependantPlugins.length > 0;
+    const descContent = exists(descriptionSegments)
+      ? renderSegments(descriptionSegments)
+      : descText;
     return m(SettingsCard, {
       key: plugin.desc.id,
       id: plugin.desc.id,
@@ -342,21 +347,24 @@ export class PluginsPage implements m.ClassComponent<PluginsPageAttrs> {
             },
             ' This plugin is experimental and may contain unstable features.',
           ),
-        exists(descriptionSegments)
-          ? renderSegments(descriptionSegments)
-          : descText,
-        this.renderPluginIdList(
-          'Requires',
-          'account_tree',
-          'pf-plugins-page__deps--dependencies',
-          dependencyPlugins,
-        ),
-        this.renderPluginIdList(
-          'Required by',
-          'hub',
-          'pf-plugins-page__deps--dependants',
-          dependantPlugins,
-        ),
+        exists(descContent) &&
+          descContent !== '' &&
+          m('.pf-plugins-page__desc-text', descContent),
+        hasDeps &&
+          m('.pf-plugins-page__deps-grid', [
+            this.renderPluginIdList(
+              'Requires',
+              'account_tree',
+              'pf-plugins-page__deps-heading--dependencies',
+              dependencyPlugins,
+            ),
+            this.renderPluginIdList(
+              'Required by',
+              'hub',
+              'pf-plugins-page__deps-heading--dependants',
+              dependantPlugins,
+            ),
+          ]),
       ],
 
       focused: focused,
@@ -400,37 +408,64 @@ export class PluginsPage implements m.ClassComponent<PluginsPageAttrs> {
   private renderPluginIdList(
     label: string,
     icon: string,
-    variantClass: string,
+    headingVariantClass: string,
     plugins: ReadonlyArray<PluginWrapper>,
   ) {
     if (plugins.length === 0) return null;
-    return m(
-      `.pf-plugins-page__deps.${variantClass}`,
-      m(Icon, {icon, className: 'pf-plugins-page__deps-icon'}),
-      m('span.pf-plugins-page__deps-label', `${label}: `),
-      plugins.map((p) => {
-        const id = p.desc.id;
-        const isActive = Boolean(p.active);
-        return m(
-          Anchor,
-          {
-            href: `#!/plugins/${encodeURIComponent(id)}`,
-            onclick: () => {
-              this.filterText = '';
+    return [
+      m(`.pf-plugins-page__deps-heading.${headingVariantClass}`, [
+        m(Icon, {icon, className: 'pf-plugins-page__deps-icon'}),
+        m('span.pf-plugins-page__deps-label', label),
+        plugins.length > 1 &&
+          m('span.pf-plugins-page__deps-count', String(plugins.length)),
+      ]),
+      m(
+        '.pf-plugins-page__deps-list',
+        plugins.map((p) => {
+          const id = p.desc.id;
+          const isActive = Boolean(p.active);
+          const {namespace, name} = splitPluginId(id);
+          return m(
+            'a.pf-plugins-page__dep-pill',
+            {
+              href: `#!/plugins/${encodeURIComponent(id)}`,
+              className: classNames(
+                isActive
+                  ? 'pf-plugins-page__dep-pill--active'
+                  : 'pf-plugins-page__dep-pill--inactive',
+              ),
+              onclick: () => {
+                this.filterText = '';
+              },
+              title: isActive ? `${id} (active)` : `${id} (inactive)`,
             },
-            className: 'pf-plugins-page__deps-link',
-            title: isActive ? `${id} (active)` : `${id} (inactive)`,
-          },
-          m(Chip, {
-            className: 'pf-plugins-page__chip',
-            label: id,
-            icon: isActive ? 'check_circle' : 'radio_button_unchecked',
-            intent: isActive ? Intent.Success : undefined,
-          }),
-        );
-      }),
-    );
+            m('span.pf-plugins-page__dep-dot'),
+            m('span.pf-plugins-page__dep-id', [
+              namespace !== undefined &&
+                m('span.pf-plugins-page__dep-ns', namespace),
+              m('span.pf-plugins-page__dep-name', name),
+            ]),
+            m(Icon, {
+              icon: 'arrow_forward',
+              className: 'pf-plugins-page__dep-arrow',
+            }),
+          );
+        }),
+      ),
+    ];
   }
+}
+
+function splitPluginId(id: string): {
+  readonly namespace?: string;
+  readonly name: string;
+} {
+  const lastDot = id.lastIndexOf('.');
+  if (lastDot === -1) return {name: id};
+  return {
+    namespace: id.slice(0, lastDot + 1),
+    name: id.slice(lastDot + 1),
+  };
 }
 
 function reloadButton() {
