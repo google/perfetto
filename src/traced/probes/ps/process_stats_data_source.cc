@@ -16,12 +16,15 @@
 
 #include "src/traced/probes/ps/process_stats_data_source.h"
 
+#include <fcntl.h>
 #include <stdlib.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <optional>
+#include <string_view>
 
 #include "perfetto/base/task_runner.h"
 #include "perfetto/base/time.h"
@@ -65,35 +68,73 @@ int32_t ReadNextNumericDir(DIR* dirp) {
   return 0;
 }
 
-std::string ProcStatusEntry(const std::string& buf, const char* key) {
-  auto begin = buf.find(key);
-  if (begin == std::string::npos)
-    return "";
-  begin = buf.find_first_not_of(" \t", begin + strlen(key));
-  if (begin == std::string::npos)
-    return "";
-  auto end = buf.find('\n', begin);
-  if (end == std::string::npos || end <= begin)
-    return "";
-  return buf.substr(begin, end - begin);
+inline std::string_view TrimLeadingWs(std::string_view sv) {
+  while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t'))
+    sv.remove_prefix(1);
+  return sv;
 }
 
-// Parses out the thread IDs in each non-root PID namespace from
-// /proc/tid/status. Returns true if there is at least one non-root PID
-// namespace.
+inline bool ConsumePrefix(std::string_view* sv, std::string_view prefix) {
+  if (sv->size() < prefix.size() || sv->substr(0, prefix.size()) != prefix)
+    return false;
+  sv->remove_prefix(prefix.size());
+  return true;
+}
+
+inline std::string_view NextLine(std::string_view* remaining) {
+  size_t nl = remaining->find('\n');
+  if (nl == std::string_view::npos) {
+    std::string_view line = *remaining;
+    *remaining = "";
+    return line;
+  }
+  std::string_view line = remaining->substr(0, nl);
+  remaining->remove_prefix(nl + 1);
+  return line;
+}
+
+// Parses a leading base-10 integer after optional spaces/tabs, intentionally
+// ignoring trailing suffixes such as "92 kB" or "1000 2000". Returns nullopt
+// on missing digits or overflow.
+template <typename T>
+inline std::optional<T> ParseLeadingNumber(std::string_view sv) {
+  sv = TrimLeadingWs(sv);
+  T val = 0;
+  auto res = std::from_chars(sv.data(), sv.data() + sv.size(), val, 10);
+  if (res.ec != std::errc())
+    return std::nullopt;
+  return val;
+}
+
+// Parses out the thread IDs in each non-root PID namespace from the NSpid
+// field value of /proc/tid/status. Returns true if there is at least one
+// non-root PID namespace.
 template <typename Callback>
-bool ParseNamespacedTids(const std::string& proc_status, Callback callback) {
-  std::string str = ProcStatusEntry(proc_status, "NSpid:");
-  if (str.empty())
+bool ParseNamespacedTids(std::string_view nspid_line, Callback callback) {
+  if (nspid_line.empty())
     return false;
 
-  base::StringSplitter ss(std::move(str), '\t');
-  ss.Next();  // first element = root tid that we already know
+  // First element is the root tid that we already know.
+  size_t sep = nspid_line.find_first_of("\t ");
+  if (sep == std::string_view::npos)
+    return false;
+  nspid_line.remove_prefix(sep);
+
   bool namespaced = false;
-  while (ss.Next()) {
-    namespaced = true;
-    std::optional<int32_t> nstid = base::CStringToInt32(ss.cur_token());
+  while (!nspid_line.empty()) {
+    nspid_line = TrimLeadingWs(nspid_line);
+    if (nspid_line.empty())
+      break;
+    size_t tok_end = nspid_line.find_first_of("\t ");
+    std::string_view tok = nspid_line.substr(0, tok_end);
+    if (tok_end == std::string_view::npos) {
+      nspid_line = "";
+    } else {
+      nspid_line.remove_prefix(tok_end);
+    }
+    std::optional<int32_t> nstid = base::StringViewToInt32(tok);
     PERFETTO_DCHECK(nstid.has_value());
+    namespaced = true;
     callback(nstid.value_or(0));
   }
   return namespaced;
@@ -134,23 +175,133 @@ std::optional<ProcessRuntimes> ParseProcessRuntimes(
   return ret;
 }
 
-// Note: conversions intentionally not checking that the full string was
-// numerical as calling code depends on discarding suffixes in cases such as:
-// * "92 kB" -> 92
-// * "1000 2000" -> 1000
-inline int32_t ToInt32(const std::string& str) {
-  return static_cast<int32_t>(strtol(str.c_str(), nullptr, 10));
-}
-
-inline uint32_t ToUInt32(const char* str) {
-  return static_cast<uint32_t>(strtoul(str, nullptr, 10));
-}
-
-inline uint64_t ToUInt64(const std::string& str) {
-  return static_cast<uint64_t>(strtoull(str.c_str(), nullptr, 10));
-}
-
 }  // namespace
+
+struct ProcessStatsDataSource::ParsedProcStatus {
+  int32_t tgid = 0;
+  int32_t pid = 0;
+  int32_t ppid = 0;
+  int32_t uid = 0;
+  int32_t kthread = -1;
+  std::string_view name = "";
+  std::string_view nspid_line = "";
+};
+
+// static
+ProcessStatsDataSource::ParsedProcStatus ProcessStatsDataSource::ScanProcStatus(
+    const std::string& buf) {
+  constexpr uint32_t kFoundName = 1u << 0;
+  constexpr uint32_t kFoundNspid = 1u << 1;
+  constexpr uint32_t kFoundTgid = 1u << 2;
+  constexpr uint32_t kFoundPid = 1u << 3;
+  constexpr uint32_t kFoundPpid = 1u << 4;
+  constexpr uint32_t kFoundUid = 1u << 5;
+  constexpr uint32_t kFoundKthread = 1u << 6;
+  constexpr uint32_t kFoundCore = kFoundName | kFoundTgid | kFoundPid |
+                                  kFoundPpid | kFoundUid | kFoundKthread;
+  constexpr uint32_t kFoundAll = (1u << 7) - 1;
+
+  ParsedProcStatus out;
+  std::string_view remaining(buf);
+  uint32_t found_mask = 0;
+
+  // Scan /proc/<pid>/status once and stop early once all needed fields are
+  // found.
+  while (!remaining.empty() && found_mask != kFoundAll) {
+    std::string_view line = NextLine(&remaining);
+    if (line.size() < 4)
+      continue;
+    switch (line.front()) {
+      case 'N':
+        if (!(found_mask & kFoundName) && ConsumePrefix(&line, "Name:")) {
+          out.name = TrimLeadingWs(line);
+          found_mask |= kFoundName;
+        } else if (!(found_mask & kFoundNspid) &&
+                   ConsumePrefix(&line, "NSpid:")) {
+          out.nspid_line = TrimLeadingWs(line);
+          found_mask |= kFoundNspid;
+        }
+        break;
+      case 'T':
+        if (!(found_mask & kFoundTgid) && ConsumePrefix(&line, "Tgid:")) {
+          out.tgid = ParseLeadingNumber<int32_t>(line).value_or(0);
+          found_mask |= kFoundTgid;
+        }
+        break;
+      case 'P':
+        if (!(found_mask & kFoundPid) && ConsumePrefix(&line, "Pid:")) {
+          out.pid = ParseLeadingNumber<int32_t>(line).value_or(0);
+          found_mask |= kFoundPid;
+        } else if (!(found_mask & kFoundPpid) &&
+                   ConsumePrefix(&line, "PPid:")) {
+          out.ppid = ParseLeadingNumber<int32_t>(line).value_or(0);
+          found_mask |= kFoundPpid;
+        }
+        break;
+      case 'U':
+        if (!(found_mask & kFoundUid) && ConsumePrefix(&line, "Uid:")) {
+          out.uid = ParseLeadingNumber<int32_t>(line).value_or(0);
+          found_mask |= kFoundUid;
+        }
+        break;
+      case 'K':
+        if (!(found_mask & kFoundKthread) && ConsumePrefix(&line, "Kthread:")) {
+          std::string_view kv = TrimLeadingWs(line);
+          if (kv.size() == 1 && (kv.front() == '0' || kv.front() == '1'))
+            out.kthread = kv.front() - '0';
+          found_mask |= kFoundKthread;
+        }
+        break;
+      default:
+        break;
+    }
+
+    // On kernels without PID namespaces, NSpid: is absent. Once all core
+    // fields are found, probe once for NSpid: instead of scanning the
+    // remaining status lines one by one.
+    if ((found_mask & kFoundCore) == kFoundCore &&
+        !(found_mask & kFoundNspid)) {
+      constexpr std::string_view kNsPidLinePrefix = "NSpid:";
+      constexpr std::string_view kNsPidNewlinePrefix = "\nNSpid:";
+      if (ConsumePrefix(&remaining, kNsPidLinePrefix)) {
+        out.nspid_line = TrimLeadingWs(NextLine(&remaining));
+      } else {
+        size_t ns_pos = remaining.find(kNsPidNewlinePrefix);
+        if (ns_pos != std::string_view::npos) {
+          remaining.remove_prefix(ns_pos + kNsPidNewlinePrefix.size());
+          out.nspid_line = TrimLeadingWs(NextLine(&remaining));
+        }
+      }
+      break;
+    }
+  }
+  return out;
+}
+
+// static
+ProcessStatsDataSource::ParsedProcStatus
+ProcessStatsDataSource::ScanThreadStatus(const std::string& buf,
+                                         bool need_name,
+                                         bool need_nspid) {
+  ParsedProcStatus out;
+  std::string_view remaining(buf);
+  bool found_name = !need_name;
+  bool found_nspid = !need_nspid;
+
+  while (!remaining.empty() && (!found_name || !found_nspid)) {
+    std::string_view line = NextLine(&remaining);
+    if (line.empty() || line.front() != 'N')
+      continue;
+    if (!found_name && ConsumePrefix(&line, "Name:")) {
+      out.name = TrimLeadingWs(line);
+      found_name = true;
+    } else if (!found_nspid && ConsumePrefix(&line, "NSpid:")) {
+      out.nspid_line = TrimLeadingWs(line);
+      found_nspid = true;
+    }
+  }
+  return out;
+}
 
 // static
 const ProbesDataSource::Descriptor ProcessStatsDataSource::descriptor = {
@@ -229,12 +380,14 @@ void ProcessStatsDataSource::WriteAllProcesses() {
     return;
   base::FlatSet<int32_t> pids;
   while (int32_t pid = ReadNextNumericDir(*proc_dir)) {
-    std::string pid_status = ReadProcPidFile(pid, "status");
-    std::string pid_stat =
-        record_process_age_ ? ReadProcPidFile(pid, "stat") : "";
-    bool namespaced_process = WriteProcess(pid, pid_status, pid_stat);
+    ReadProcPidFile(pid, "status", &tgid_status_buf_);
+    if (tgid_status_buf_.empty())
+      continue;
+    ParsedProcStatus parsed = ScanProcStatus(tgid_status_buf_);
+    bool namespaced_process = WriteProcess(pid, parsed);
 
-    base::StackString<128> task_path("/proc/%d/task", pid);
+    base::StackString<256> task_path("%s/%" PRId32 "/task", GetProcMountpoint(),
+                                     pid);
     base::ScopedDir task_dir(opendir(task_path.c_str()));
     if (!task_dir)
       continue;
@@ -243,8 +396,11 @@ void ProcessStatsDataSource::WriteAllProcesses() {
       if (tid == pid)
         continue;
       if (record_thread_names_ || namespaced_process) {
-        std::string tid_status = ReadProcPidFile(tid, "status");
-        WriteDetailedThread(tid, pid, tid_status);
+        ReadProcPidFile(tid, "status", &tid_status_buf_);
+        WriteDetailedThread(
+            tid, pid,
+            ScanThreadStatus(tid_status_buf_, record_thread_names_,
+                             namespaced_process));
       } else {
         WriteThread(tid, pid);
       }
@@ -332,83 +488,92 @@ void ProcessStatsDataSource::WriteProcessOrThread(int32_t pid) {
   // In case we're called from outside WriteAllProcesses()
   CacheProcFsScanStartTimestamp();
 
-  std::string proc_status = ReadProcPidFile(pid, "status");
-  if (proc_status.empty())
+  ReadProcPidFile(pid, "status", &tid_status_buf_);
+  if (tid_status_buf_.empty())
     return;
-  int32_t tgid = ToInt32(ProcStatusEntry(proc_status, "Tgid:"));
-  int32_t tid = ToInt32(ProcStatusEntry(proc_status, "Pid:"));
+  ParsedProcStatus parsed = ScanProcStatus(tid_status_buf_);
+  int32_t tgid = parsed.tgid;
+  int32_t tid = parsed.pid;
   if (tgid <= 0 || tid <= 0)
     return;
 
   if (!seen_pids_.count(tgid)) {
-    // We need to read the status file if |pid| is non-main thread.
-    const std::string& proc_status_tgid =
-        (tgid == tid ? proc_status : ReadProcPidFile(tgid, "status"));
-    const std::string& proc_stat =
-        record_process_age_ ? ReadProcPidFile(tgid, "stat") : "";
-    WriteProcess(tgid, proc_status_tgid, proc_stat);
+    ParsedProcStatus tgid_parsed = parsed;
+    bool have_tgid_status = true;
+    if (tgid != tid) {
+      // Read the status file if |pid| is a non-main thread.
+      ReadProcPidFile(tgid, "status", &tgid_status_buf_);
+      have_tgid_status = !tgid_status_buf_.empty();
+      if (have_tgid_status)
+        tgid_parsed = ScanProcStatus(tgid_status_buf_);
+    }
+    if (have_tgid_status) {
+      WriteProcess(tgid, tgid_parsed);
+    }
   }
   if (pid != tgid) {
     PERFETTO_DCHECK(!seen_pids_.count(pid));
-    WriteDetailedThread(pid, tgid, proc_status);
+    WriteDetailedThread(pid, tgid, parsed);
   }
 }
 
 // Returns true if the process is within a PID namespace.
 bool ProcessStatsDataSource::WriteProcess(int32_t pid,
-                                          const std::string& proc_status,
-                                          const std::string& proc_stat) {
-  PERFETTO_DCHECK(ToInt32(ProcStatusEntry(proc_status, "Pid:")) == pid);
+                                          const ParsedProcStatus& parsed) {
+  PERFETTO_DCHECK(parsed.pid == pid);
 
   // pid might've been reused for a non-main thread before our procfs read
-  if (PERFETTO_UNLIKELY(pid != ToInt32(ProcStatusEntry(proc_status, "Tgid:"))))
+  if (PERFETTO_UNLIKELY(pid != parsed.tgid))
     return false;
+
+  std::optional<ProcessRuntimes> times;
+  if (record_process_age_) {
+    ReadProcPidFile(pid, "stat", &aux_buf_);
+    if (!aux_buf_.empty()) {
+      times = ParseProcessRuntimes(aux_buf_);
+    }
+  }
 
   protos::pbzero::ProcessTree::Process* proc =
       GetOrCreatePsTree()->add_processes();
   proc->set_pid(pid);
-  proc->set_ppid(ToInt32(ProcStatusEntry(proc_status, "PPid:")));
+  proc->set_ppid(parsed.ppid);
   // Uid will have multiple entries, only return first (real uid).
-  proc->set_uid(ToInt32(ProcStatusEntry(proc_status, "Uid:")));
+  proc->set_uid(parsed.uid);
   bool namespaced = ParseNamespacedTids(
-      proc_status, [proc](int32_t nspid) { proc->add_nspid(nspid); });
+      parsed.nspid_line, [proc](int32_t nspid) { proc->add_nspid(nspid); });
 
-  std::string cmdline = ReadProcPidFile(pid, "cmdline");
-  if (!cmdline.empty()) {
-    if (cmdline.back() != '\0') {
+  ReadProcPidFile(pid, "cmdline", &aux_buf_);
+  if (!aux_buf_.empty()) {
+    if (aux_buf_.back() != '\0') {
       // Some kernels can miss the NUL terminator due to a bug. b/147438623.
-      cmdline.push_back('\0');
+      aux_buf_.push_back('\0');
     }
-    for (base::StringSplitter ss(cmdline.data(), cmdline.size(), '\0');
+    for (base::StringSplitter ss(aux_buf_.data(), aux_buf_.size(), '\0');
          ss.Next();) {
       proc->add_cmdline(ss.cur_token());
     }
   } else {
     // Nothing in cmdline so use the thread name instead (which is == "comm").
     // This comes up at least for zombies and kthreads.
-    proc->add_cmdline(ProcStatusEntry(proc_status, "Name:"));
+    proc->add_cmdline(parsed.name.data(), parsed.name.size());
     proc->set_cmdline_is_comm(true);
   }
 
-  if (record_process_age_ && !proc_stat.empty()) {
-    std::optional<ProcessRuntimes> times = ParseProcessRuntimes(proc_stat);
-    if (times.has_value()) {
-      proc->set_process_start_from_boot(times->starttime);
-    }
+  if (times.has_value()) {
+    proc->set_process_start_from_boot(times->starttime);
   }
 
   // Linux v6.4 and onwards has an explicit field for whether this is a kthread.
-  std::optional<int32_t> kthread =
-      base::StringToInt32(ProcStatusEntry(proc_status, "Kthread:"));
-  if (kthread.has_value() && (*kthread == 0 || *kthread == 1)) {
-    proc->set_is_kthread(*kthread);
+  if (parsed.kthread == 0 || parsed.kthread == 1) {
+    proc->set_is_kthread(parsed.kthread);
   }
 
   // perfetto v58+: explicit message for the main thread, instead of it being
   // implied by the process message. Makes sure that comm and nstid are recorded
   // if requested.
   if (!skip_main_thread_message_) {
-    WriteDetailedThread(pid, pid, proc_status);
+    WriteDetailedThread(pid, pid, parsed);
   }
 
   seen_pids_.insert({pid, pid});
@@ -428,17 +593,16 @@ void ProcessStatsDataSource::WriteThread(int32_t tid, int32_t tgid) {
 void ProcessStatsDataSource::WriteDetailedThread(
     int32_t tid,
     int32_t tgid,
-    const std::string& proc_status) {
+    const ParsedProcStatus& parsed) {
   auto* thread = GetOrCreatePsTree()->add_threads();
   thread->set_tid(tid);
   thread->set_tgid(tgid);
 
-  ParseNamespacedTids(proc_status,
+  ParseNamespacedTids(parsed.nspid_line,
                       [thread](int32_t nstid) { thread->add_nstid(nstid); });
 
   if (record_thread_names_) {
-    std::string thread_name = ProcStatusEntry(proc_status, "Name:");
-    thread->set_name(thread_name);
+    thread->set_name(parsed.name.data(), parsed.name.size());
   }
   seen_pids_.insert({tid, tgid});
 }
@@ -455,14 +619,31 @@ base::ScopedDir ProcessStatsDataSource::OpenProcDir() {
   return proc_dir;
 }
 
-std::string ProcessStatsDataSource::ReadProcPidFile(int32_t pid,
-                                                    const std::string& file) {
-  base::StackString<128> path("/proc/%" PRId32 "/%s", pid, file.c_str());
-  std::string contents;
-  contents.reserve(4096);
-  if (!base::ReadFile(path.c_str(), &contents))
-    return "";
-  return contents;
+void ProcessStatsDataSource::ReadProcPidFile(int32_t pid,
+                                             const char* file,
+                                             std::string* out) {
+  constexpr size_t kMaxRetainedBufCapacity = 64 * 1024;
+  if (out->capacity() > kMaxRetainedBufCapacity)
+    std::string().swap(*out);
+  out->clear();
+  base::StackString<256> path("%s/%" PRId32 "/%s", GetProcMountpoint(), pid,
+                              file);
+  base::ScopedFile fd(open(path.c_str(), O_RDONLY | O_CLOEXEC));
+  if (!fd)
+    return;
+  if (out->capacity() < 4096)
+    out->reserve(4096);
+  // Read in 4KB chunks without fstat() since procfs files report st_size == 0.
+  char tmp[4096];
+  for (;;) {
+    ssize_t r = base::Read(*fd, tmp, sizeof(tmp));
+    if (r <= 0) {
+      if (r < 0)
+        out->clear();
+      break;
+    }
+    out->append(tmp, static_cast<size_t>(r));
+  }
 }
 
 void ProcessStatsDataSource::StartNewPacketIfNeeded() {
@@ -555,8 +736,8 @@ void ProcessStatsDataSource::WriteAllProcessStats() {
 
     // optional /proc/pid/stat fields
     if (record_process_runtime_) {
-      std::string proc_stat = ReadProcPidFile(pid, "stat");
-      if (WriteProcessRuntimes(pid, proc_stat)) {
+      ReadProcPidFile(pid, "stat", &aux_buf_);
+      if (WriteProcessRuntimes(pid, aux_buf_)) {
         pids.insert(pid);
       }
     }
@@ -565,15 +746,16 @@ void ProcessStatsDataSource::WriteAllProcessStats() {
     if (skip_mem_for_pids_.size() > pid_u && skip_mem_for_pids_[pid_u])
       continue;
 
-    std::string proc_status = ReadProcPidFile(pid, "status");
-    if (proc_status.empty())
+    ReadProcPidFile(pid, "status", &tid_status_buf_);
+    if (tid_status_buf_.empty())
       continue;
 
     if (record_process_dmabuf_rss_) {
-      std::string dmabuf_rss = ReadProcPidFile(pid, "dmabuf_rss");
-      if (!dmabuf_rss.empty()) {
+      ReadProcPidFile(pid, "dmabuf_rss", &aux_buf_);
+      if (!aux_buf_.empty()) {
         CachedProcessStats& cached = process_stats_cache_[pid];
-        uint32_t counter = static_cast<uint32_t>(ToUInt64(dmabuf_rss) / 1024);
+        uint32_t counter = static_cast<uint32_t>(
+            ParseLeadingNumber<uint64_t>(aux_buf_).value_or(0) / 1024);
         if (counter != cached.dmabuf_rss_kb) {
           GetOrCreateStatsProcess(pid)->set_dmabuf_rss_kb(counter);
           cached.dmabuf_rss_kb = counter;
@@ -582,11 +764,11 @@ void ProcessStatsDataSource::WriteAllProcessStats() {
     }
 
     if (scan_smaps_rollup_) {
-      std::string proc_smaps_rollup = ReadProcPidFile(pid, "smaps_rollup");
-      proc_status.append(proc_smaps_rollup);
+      ReadProcPidFile(pid, "smaps_rollup", &aux_buf_);
+      tid_status_buf_.append(aux_buf_);
     }
 
-    if (!WriteMemCounters(pid, proc_status)) {
+    if (!WriteMemCounters(pid, tid_status_buf_)) {
       // If WriteMemCounters() fails the pid is very likely a kernel thread
       // that has a valid /proc/[pid]/status but no memory values. In this
       // case avoid keep polling it over and over.
@@ -596,10 +778,10 @@ void ProcessStatsDataSource::WriteAllProcessStats() {
       continue;
     }
 
-    std::string oom_score_adj = ReadProcPidFile(pid, "oom_score_adj");
-    if (!oom_score_adj.empty()) {
+    ReadProcPidFile(pid, "oom_score_adj", &aux_buf_);
+    if (!aux_buf_.empty()) {
       CachedProcessStats& cached = process_stats_cache_[pid];
-      int32_t counter = ToInt32(oom_score_adj);
+      int32_t counter = ParseLeadingNumber<int32_t>(aux_buf_).value_or(0);
       if (counter != cached.oom_score_adj) {
         GetOrCreateStatsProcess(pid)->set_oom_score_adj(counter);
         cached.oom_score_adj = counter;
@@ -655,132 +837,81 @@ bool ProcessStatsDataSource::WriteMemCounters(int32_t pid,
   // VmSize:     5992 kB
   // VmLck:         0 kB
   // ...
-  std::vector<char> key;
-  std::vector<char> value;
-  enum { kKey, kSeparator, kValue } state = kKey;
-  for (char c : proc_status) {
-    if (c == '\n') {
-      key.push_back('\0');
-      value.push_back('\0');
-
-      // |value| will contain "1234 KB". We rely on ToUInt32() to stop parsing
-      // at the first non-numeric character.
-      if (strcmp(key.data(), "VmSize") == 0) {
-        // Assume that if we see VmSize we'll see also the others.
-        proc_status_has_mem_counters = true;
-
-        auto counter = ToUInt32(value.data());
-        if (counter != cached.vm_size_kb) {
-          GetOrCreateStatsProcess(pid)->set_vm_size_kb(counter);
-          cached.vm_size_kb = counter;
-        }
-      } else if (strcmp(key.data(), "VmLck") == 0) {
-        auto counter = ToUInt32(value.data());
-        if (counter != cached.vm_locked_kb) {
-          GetOrCreateStatsProcess(pid)->set_vm_locked_kb(counter);
-          cached.vm_locked_kb = counter;
-        }
-      } else if (strcmp(key.data(), "VmHWM") == 0) {
-        auto counter = ToUInt32(value.data());
-        if (counter != cached.vm_hvm_kb) {
-          GetOrCreateStatsProcess(pid)->set_vm_hwm_kb(counter);
-          cached.vm_hvm_kb = counter;
-        }
-      } else if (strcmp(key.data(), "VmRSS") == 0) {
-        auto counter = ToUInt32(value.data());
-        if (counter != cached.vm_rss_kb) {
-          GetOrCreateStatsProcess(pid)->set_vm_rss_kb(counter);
-          cached.vm_rss_kb = counter;
-        }
-      } else if (strcmp(key.data(), "RssAnon") == 0) {
-        auto counter = ToUInt32(value.data());
-        if (counter != cached.rss_anon_kb) {
-          GetOrCreateStatsProcess(pid)->set_rss_anon_kb(counter);
-          cached.rss_anon_kb = counter;
-        }
-      } else if (strcmp(key.data(), "RssFile") == 0) {
-        auto counter = ToUInt32(value.data());
-        if (counter != cached.rss_file_kb) {
-          GetOrCreateStatsProcess(pid)->set_rss_file_kb(counter);
-          cached.rss_file_kb = counter;
-        }
-      } else if (strcmp(key.data(), "RssShmem") == 0) {
-        auto counter = ToUInt32(value.data());
-        if (counter != cached.rss_shmem_kb) {
-          GetOrCreateStatsProcess(pid)->set_rss_shmem_kb(counter);
-          cached.rss_shmem_kb = counter;
-        }
-      } else if (strcmp(key.data(), "VmSwap") == 0) {
-        auto counter = ToUInt32(value.data());
-        if (counter != cached.vm_swap_kb) {
-          GetOrCreateStatsProcess(pid)->set_vm_swap_kb(counter);
-          cached.vm_swap_kb = counter;
-        }
-        // The entries below come from smaps_rollup, WriteAllProcessStats merges
-        // everything into the same buffer for convenience.
-      } else if (strcmp(key.data(), "Rss") == 0) {
-        auto counter = ToUInt32(value.data());
-        if (counter != cached.smr_rss_kb) {
-          GetOrCreateStatsProcess(pid)->set_smr_rss_kb(counter);
-          cached.smr_rss_kb = counter;
-        }
-      } else if (strcmp(key.data(), "Pss") == 0) {
-        auto counter = ToUInt32(value.data());
-        if (counter != cached.smr_pss_kb) {
-          GetOrCreateStatsProcess(pid)->set_smr_pss_kb(counter);
-          cached.smr_pss_kb = counter;
-        }
-      } else if (strcmp(key.data(), "Pss_Anon") == 0) {
-        auto counter = ToUInt32(value.data());
-        if (counter != cached.smr_pss_anon_kb) {
-          GetOrCreateStatsProcess(pid)->set_smr_pss_anon_kb(counter);
-          cached.smr_pss_anon_kb = counter;
-        }
-      } else if (strcmp(key.data(), "Pss_File") == 0) {
-        auto counter = ToUInt32(value.data());
-        if (counter != cached.smr_pss_file_kb) {
-          GetOrCreateStatsProcess(pid)->set_smr_pss_file_kb(counter);
-          cached.smr_pss_file_kb = counter;
-        }
-      } else if (strcmp(key.data(), "Pss_Shmem") == 0) {
-        auto counter = ToUInt32(value.data());
-        if (counter != cached.smr_pss_shmem_kb) {
-          GetOrCreateStatsProcess(pid)->set_smr_pss_shmem_kb(counter);
-          cached.smr_pss_shmem_kb = counter;
-        }
-      } else if (strcmp(key.data(), "SwapPss") == 0) {
-        auto counter = ToUInt32(value.data());
-        if (counter != cached.smr_swap_pss_kb) {
-          GetOrCreateStatsProcess(pid)->set_smr_swap_pss_kb(counter);
-          cached.smr_swap_pss_kb = counter;
-        }
-      }
-
-      key.clear();
-      state = kKey;
-      continue;
+  using PsProc = protos::pbzero::ProcessStats_Process;
+  auto update_counter = [&](std::string_view val, uint32_t* cached_val,
+                            void (PsProc::*setter)(uint64_t)) {
+    uint32_t counter = ParseLeadingNumber<uint32_t>(val).value_or(0u);
+    if (counter != *cached_val) {
+      (GetOrCreateStatsProcess(pid)->*setter)(counter);
+      *cached_val = counter;
     }
+  };
 
-    if (state == kKey) {
-      if (c == ':') {
-        state = kSeparator;
-        continue;
-      }
-      key.push_back(c);
+  std::string_view remaining(proc_status);
+  while (!remaining.empty()) {
+    std::string_view line = NextLine(&remaining);
+    if (line.size() < 4)
       continue;
-    }
-
-    if (state == kSeparator) {
-      if (isspace(c))
-        continue;
-      value.clear();
-      value.push_back(c);
-      state = kValue;
+    char c0 = line.front();
+    if (c0 != 'V' && c0 != 'R' && c0 != 'P' && c0 != 'S')
       continue;
-    }
+    size_t colon = line.find(':');
+    if (colon == std::string_view::npos)
+      continue;
+    std::string_view key = line.substr(0, colon);
+    std::string_view val = line.substr(colon + 1);
 
-    if (state == kValue) {
-      value.push_back(c);
+    switch (c0) {
+      case 'V':
+        if (key == "VmSize") {
+          // Assume that if we see VmSize we'll see also the others.
+          proc_status_has_mem_counters = true;
+          update_counter(val, &cached.vm_size_kb, &PsProc::set_vm_size_kb);
+        } else if (key == "VmLck") {
+          update_counter(val, &cached.vm_locked_kb, &PsProc::set_vm_locked_kb);
+        } else if (key == "VmHWM") {
+          update_counter(val, &cached.vm_hvm_kb, &PsProc::set_vm_hwm_kb);
+        } else if (key == "VmRSS") {
+          update_counter(val, &cached.vm_rss_kb, &PsProc::set_vm_rss_kb);
+        } else if (key == "VmSwap") {
+          update_counter(val, &cached.vm_swap_kb, &PsProc::set_vm_swap_kb);
+        }
+        break;
+      case 'R':
+        if (key == "RssAnon") {
+          update_counter(val, &cached.rss_anon_kb, &PsProc::set_rss_anon_kb);
+        } else if (key == "RssFile") {
+          update_counter(val, &cached.rss_file_kb, &PsProc::set_rss_file_kb);
+        } else if (key == "RssShmem") {
+          update_counter(val, &cached.rss_shmem_kb, &PsProc::set_rss_shmem_kb);
+        } else if (key == "Rss") {
+          // The entries below come from smaps_rollup, WriteAllProcessStats
+          // merges everything into the same buffer for convenience.
+          update_counter(val, &cached.smr_rss_kb, &PsProc::set_smr_rss_kb);
+        }
+        break;
+      case 'P':
+        if (key == "Pss") {
+          update_counter(val, &cached.smr_pss_kb, &PsProc::set_smr_pss_kb);
+        } else if (key == "Pss_Anon") {
+          update_counter(val, &cached.smr_pss_anon_kb,
+                         &PsProc::set_smr_pss_anon_kb);
+        } else if (key == "Pss_File") {
+          update_counter(val, &cached.smr_pss_file_kb,
+                         &PsProc::set_smr_pss_file_kb);
+        } else if (key == "Pss_Shmem") {
+          update_counter(val, &cached.smr_pss_shmem_kb,
+                         &PsProc::set_smr_pss_shmem_kb);
+        }
+        break;
+      case 'S':
+        if (key == "SwapPss") {
+          update_counter(val, &cached.smr_swap_pss_kb,
+                         &PsProc::set_smr_swap_pss_kb);
+        }
+        break;
+      default:
+        break;
     }
   }
   return proc_status_has_mem_counters;

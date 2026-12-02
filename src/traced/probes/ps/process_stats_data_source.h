@@ -20,6 +20,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <string>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -72,9 +73,11 @@ class ProcessStatsDataSource : public ProbesDataSource {
   // Virtual for testing.
   virtual const char* GetProcMountpoint();
   virtual base::ScopedDir OpenProcDir();
-  virtual std::string ReadProcPidFile(int32_t pid, const std::string& file);
+  // Clears |out| and reads /proc/<pid>/<file> into it (empty on error).
+  virtual void ReadProcPidFile(int32_t pid, const char* file, std::string* out);
 
  private:
+  struct ParsedProcStatus;
   struct CachedProcessStats {
     uint32_t vm_size_kb = std::numeric_limits<uint32_t>::max();
     uint32_t vm_rss_kb = std::numeric_limits<uint32_t>::max();
@@ -109,13 +112,15 @@ class ProcessStatsDataSource : public ProbesDataSource {
   protos::pbzero::ProcessStats_Process* GetOrCreateStatsProcess(int32_t pid);
 
   // Functions for snapshotting process/thread long-term info and relationships.
-  bool WriteProcess(int32_t pid,
-                    const std::string& proc_status,
-                    const std::string& proc_stat);
+  static ParsedProcStatus ScanProcStatus(const std::string& buf);
+  static ParsedProcStatus ScanThreadStatus(const std::string& buf,
+                                           bool need_name,
+                                           bool need_nspid);
+  bool WriteProcess(int32_t pid, const ParsedProcStatus& parsed);
   void WriteThread(int32_t tid, int32_t tgid);
   void WriteDetailedThread(int32_t tid,
                            int32_t tgid,
-                           const std::string& proc_status);
+                           const ParsedProcStatus& parsed);
   void WriteProcessOrThread(int32_t pid);
 
   // Functions for periodically sampling process stats/counters.
@@ -190,6 +195,11 @@ class ProcessStatsDataSource : public ProbesDataSource {
   // If true, the next trace packet will have the |incremental_state_cleared|
   // flag set. Set initially and when handling a ClearIncrementalState call.
   bool did_clear_incremental_state_ = true;
+
+  // Reusable scratch buffers for /proc/<pid>/* reads.
+  std::string tid_status_buf_;
+  std::string tgid_status_buf_;
+  std::string aux_buf_;
 
   base::WeakPtrFactory<ProcessStatsDataSource> weak_factory_;  // Keep last.
 };

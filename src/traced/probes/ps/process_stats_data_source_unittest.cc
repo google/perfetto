@@ -96,10 +96,13 @@ class TestProcessStatsDataSource : public ProcessStatsDataSource {
 
   MOCK_METHOD(const char*, GetProcMountpoint, (), (override));
   MOCK_METHOD(base::ScopedDir, OpenProcDir, (), (override));
-  MOCK_METHOD(std::string,
-              ReadProcPidFile,
-              (int32_t pid, const std::string&),
-              (override));
+  MOCK_METHOD(std::string, ReadProcPidFile, (int32_t pid, const std::string&));
+
+  void ReadProcPidFile(int32_t pid,
+                       const char* file,
+                       std::string* out) override {
+    *out = ReadProcPidFile(pid, std::string(file));
+  }
 };
 
 class ProcessStatsDataSourceTest : public ::testing::Test {
@@ -814,6 +817,337 @@ TEST_F(ProcessStatsDataSourceTest, SkipMainThreadMessage) {
     // No thread messages.
     ASSERT_EQ(ps_tree.threads_size(), 0);
   }
+}
+
+TEST_F(ProcessStatsDataSourceTest, ScanProcStatusEdgeCases) {
+  DataSourceConfig ds_config;
+  ProcessStatsConfig cfg;
+  cfg.set_record_thread_names(true);
+  ds_config.set_process_stats_config_raw(cfg.SerializeAsString());
+  auto data_source = GetProcessStatsDataSource(ds_config);
+
+  // Empty Name:, PPid: before Pid:, missing trailing newline on Uid:,
+  // invalid Kthread: value ("10"), and empty cmdline.
+  EXPECT_CALL(*data_source, ReadProcPidFile(10, "status"))
+      .WillOnce(Return(
+          "Name:\nPPid:\t5\nTgid:\t10\nPid:\t10\nKthread:\t10\nUid:\t1000"));
+  EXPECT_CALL(*data_source, ReadProcPidFile(10, "cmdline"))
+      .WillOnce(Return(""));
+
+  // Name: with colons, multi-level NSpid: after Kthread: (tests fallback
+  // lookup), Kthread: 0, overflowing PPid:.
+  EXPECT_CALL(*data_source, ReadProcPidFile(20, "status"))
+      .WillOnce(Return("Name:\tBinder:1234_2\nTgid:\t20\nPid:\t20\n"
+                       "PPid:\t99999999999999999999\nUid:\t42 43 44 45\n"
+                       "Kthread:\t0\nVmPeak:\t100 kB\nNSpid:\t20\t10\t2\n"));
+  EXPECT_CALL(*data_source, ReadProcPidFile(20, "cmdline"))
+      .WillOnce(Return(""));
+
+  data_source->OnPids({10, 20});
+
+  auto trace = writer_raw_->GetAllTracePackets();
+  ASSERT_EQ(trace.size(), 1u);
+  auto ps_tree = trace[0].process_tree();
+  ASSERT_EQ(ps_tree.processes_size(), 2);
+
+  const auto& proc10 = ps_tree.processes()[0];
+  EXPECT_EQ(proc10.pid(), 10);
+  EXPECT_EQ(proc10.ppid(), 5);
+  EXPECT_EQ(proc10.uid(), 1000);
+  EXPECT_THAT(proc10.cmdline(), ElementsAre(""));
+  EXPECT_TRUE(proc10.cmdline_is_comm());
+  EXPECT_FALSE(proc10.has_is_kthread());
+
+  const auto& proc20 = ps_tree.processes()[1];
+  EXPECT_EQ(proc20.pid(), 20);
+  EXPECT_EQ(proc20.ppid(), 0);
+  EXPECT_EQ(proc20.uid(), 42);
+  EXPECT_THAT(proc20.cmdline(), ElementsAre("Binder:1234_2"));
+  EXPECT_TRUE(proc20.cmdline_is_comm());
+  EXPECT_THAT(proc20.nspid(), ElementsAre(10, 2));
+  EXPECT_TRUE(proc20.has_is_kthread());
+  EXPECT_FALSE(proc20.is_kthread());
+
+  ASSERT_EQ(ps_tree.threads_size(), 2);
+  EXPECT_EQ(ps_tree.threads()[0].tid(), 10);
+  EXPECT_EQ(ps_tree.threads()[0].name(), "");
+  EXPECT_EQ(ps_tree.threads()[1].tid(), 20);
+  EXPECT_EQ(ps_tree.threads()[1].name(), "Binder:1234_2");
+  EXPECT_THAT(ps_tree.threads()[1].nstid(), ElementsAre(10, 2));
+}
+
+TEST_F(ProcessStatsDataSourceTest, WriteMemCountersAllFieldsAndEdgeCases) {
+  DataSourceConfig ds_config;
+  ProcessStatsConfig cfg;
+  cfg.set_proc_stats_poll_ms(100);
+  cfg.set_proc_stats_cache_ttl_ms(1000);
+  cfg.set_scan_smaps_rollup(true);
+  cfg.add_quirks(ProcessStatsConfig::DISABLE_ON_DEMAND);
+  ds_config.set_process_stats_config_raw(cfg.SerializeAsString());
+  auto data_source = GetProcessStatsDataSource(ds_config);
+
+  auto fake_proc = base::TempDir::Create();
+  std::vector<std::string> dirs_to_delete;
+  for (int pid : {1, 2}) {
+    base::StackString<256> path("%s/%d", fake_proc.path().c_str(), pid);
+    dirs_to_delete.push_back(path.ToStdString());
+    ASSERT_EQ(mkdir(path.c_str(), 0755), 0);
+  }
+
+  auto checkpoint = task_runner_.CreateCheckpoint("all_done");
+  const std::string& fake_proc_path = fake_proc.path();
+  EXPECT_CALL(*data_source, OpenProcDir()).WillRepeatedly([&fake_proc_path] {
+    return base::ScopedDir(opendir(fake_proc_path.c_str()));
+  });
+
+  // PID 1: all 14 memory counters plus edge-case lines (short, no colon,
+  // non-numeric, overflow, missing trailing newline on SwapPss).
+  EXPECT_CALL(*data_source, ReadProcPidFile(1, "status"))
+      .WillRepeatedly(Return("x\n"
+                             "NoColonLine\n"
+                             "VmPeak:\t9999 kB\n"
+                             "VmSize:\t100 kB\n"
+                             "VmLck:\t101 kB\n"
+                             "VmHWM:\t102 kB\n"
+                             "VmRSS:\t103 kB\n"
+                             "RssAnon:\t104 kB\n"
+                             "RssFile:\t105 kB\n"
+                             "RssShmem:\t106 kB\n"
+                             "VmSwap:\t99999999999999999999 kB\n"));
+  EXPECT_CALL(*data_source, ReadProcPidFile(1, "smaps_rollup"))
+      .WillRepeatedly(Return("Rss:\t201 kB\n"
+                             "Pss:\t202 kB\n"
+                             "Pss_Anon:\t203 kB\n"
+                             "Pss_File:\t204 kB\n"
+                             "Pss_Shmem:\t205 kB\n"
+                             "SwapPss:\t206 kB"));
+  int ticks = 0;
+  EXPECT_CALL(*data_source, ReadProcPidFile(1, "oom_score_adj"))
+      .WillRepeatedly([&ticks, checkpoint](int32_t, const std::string&) {
+        if (++ticks == 2)
+          checkpoint();
+        return "-100\n";
+      });
+
+  // PID 2: kernel thread with no memory counters; polled only on tick 1.
+  EXPECT_CALL(*data_source, ReadProcPidFile(2, "status"))
+      .WillOnce(Return(kKthreadStatus));
+  EXPECT_CALL(*data_source, ReadProcPidFile(2, "smaps_rollup"))
+      .WillOnce(Return(""));
+
+  data_source->Start();
+  task_runner_.RunUntilCheckpoint("all_done");
+  data_source->Flush(1 /* FlushRequestId */, []() {});
+
+  for (auto it = dirs_to_delete.rbegin(); it != dirs_to_delete.rend(); ++it)
+    base::Rmdir(*it);
+
+  std::vector<protos::gen::ProcessStats::Process> processes;
+  for (const auto& packet : writer_raw_->GetAllTracePackets()) {
+    for (const auto& proc : packet.process_stats().processes()) {
+      processes.push_back(proc);
+    }
+  }
+  ASSERT_EQ(processes.size(), 1u);
+  const auto& p = processes[0];
+  EXPECT_EQ(p.pid(), 1);
+  EXPECT_EQ(p.vm_size_kb(), 100u);
+  EXPECT_EQ(p.vm_locked_kb(), 101u);
+  EXPECT_EQ(p.vm_hwm_kb(), 102u);
+  EXPECT_EQ(p.vm_rss_kb(), 103u);
+  EXPECT_EQ(p.rss_anon_kb(), 104u);
+  EXPECT_EQ(p.rss_file_kb(), 105u);
+  EXPECT_EQ(p.rss_shmem_kb(), 106u);
+  EXPECT_EQ(p.vm_swap_kb(), 0u);
+  EXPECT_EQ(p.smr_rss_kb(), 201u);
+  EXPECT_EQ(p.smr_pss_kb(), 202u);
+  EXPECT_EQ(p.smr_pss_anon_kb(), 203u);
+  EXPECT_EQ(p.smr_pss_file_kb(), 204u);
+  EXPECT_EQ(p.smr_pss_shmem_kb(), 205u);
+  EXPECT_EQ(p.smr_swap_pss_kb(), 206u);
+  EXPECT_EQ(p.oom_score_adj(), -100);
+}
+
+TEST_F(ProcessStatsDataSourceTest, ReadProcPidFileFromFilesystem) {
+  class RealReadProcessStatsDataSource : public ProcessStatsDataSource {
+   public:
+    RealReadProcessStatsDataSource(base::TaskRunner* task_runner,
+                                   std::unique_ptr<TraceWriter> writer,
+                                   std::string proc_root)
+        : ProcessStatsDataSource(task_runner,
+                                 0,
+                                 std::move(writer),
+                                 DataSourceConfig()),
+          proc_root_(std::move(proc_root)) {}
+
+    const char* GetProcMountpoint() override { return proc_root_.c_str(); }
+
+   private:
+    std::string proc_root_;
+  };
+
+  auto fake_proc = base::TempDir::Create();
+  std::string pid_dir = fake_proc.path() + "/42";
+  ASSERT_EQ(mkdir(pid_dir.c_str(), 0755), 0);
+
+  std::string small_path = pid_dir + "/status";
+  std::string large_path = pid_dir + "/cmdline";
+  std::string huge_path = pid_dir + "/huge";
+  const std::string small_contents = "Name:\tfoo\nPid:\t42\n";
+  const std::string large_contents(9000, 'a');
+  const std::string huge_contents(80000, 'b');
+
+  auto write_all = [](const std::string& path, const std::string& content) {
+    base::ScopedFile fd(
+        base::OpenFile(path, O_CREAT | O_WRONLY | O_TRUNC, 0644));
+    ASSERT_TRUE(fd);
+    ASSERT_EQ(base::WriteAll(*fd, content.data(), content.size()),
+              static_cast<ssize_t>(content.size()));
+  };
+  write_all(small_path, small_contents);
+  write_all(large_path, large_contents);
+  write_all(huge_path, huge_contents);
+
+  RealReadProcessStatsDataSource ds(&task_runner_,
+                                    std::make_unique<TraceWriterForTesting>(),
+                                    fake_proc.path());
+
+  std::string buf = "stale";
+  ds.ReadProcPidFile(42, "status", &buf);
+  EXPECT_EQ(buf, small_contents);
+
+  ds.ReadProcPidFile(42, "cmdline", &buf);
+  EXPECT_EQ(buf, large_contents);
+
+  // Oversized reads (> 64 KiB) must release excess capacity on the next read.
+  ds.ReadProcPidFile(42, "huge", &buf);
+  EXPECT_EQ(buf, huge_contents);
+  EXPECT_GT(buf.capacity(), 64u * 1024u);
+
+  ds.ReadProcPidFile(42, "status", &buf);
+  EXPECT_EQ(buf, small_contents);
+  EXPECT_LE(buf.capacity(), 64u * 1024u);
+
+  // Missing file must clear previously buffered contents.
+  ds.ReadProcPidFile(42, "nonexistent", &buf);
+  EXPECT_TRUE(buf.empty());
+
+  base::Unlink(small_path.c_str());
+  base::Unlink(large_path.c_str());
+  base::Unlink(huge_path.c_str());
+  base::Rmdir(pid_dir);
+}
+
+TEST_F(ProcessStatsDataSourceTest, WriteAllProcessesAndScanThreadStatus) {
+  auto fake_proc = base::TempDir::Create();
+  std::vector<std::string> dirs_to_delete;
+  auto make_dir = [&](const std::string& p) {
+    dirs_to_delete.push_back(p);
+    ASSERT_EQ(mkdir(p.c_str(), 0755), 0);
+  };
+  // PID 10 (non-namespaced) with worker thread 11; PID 20 (namespaced) with
+  // worker thread 21.
+  make_dir(fake_proc.path() + "/10");
+  make_dir(fake_proc.path() + "/10/task");
+  make_dir(fake_proc.path() + "/10/task/10");
+  make_dir(fake_proc.path() + "/10/task/11");
+  make_dir(fake_proc.path() + "/20");
+  make_dir(fake_proc.path() + "/20/task");
+  make_dir(fake_proc.path() + "/20/task/20");
+  make_dir(fake_proc.path() + "/20/task/21");
+
+  const std::string& fake_proc_path = fake_proc.path();
+
+  auto run_scan = [&](bool record_thread_names) {
+    DataSourceConfig ds_config;
+    ProcessStatsConfig cfg;
+    cfg.set_scan_all_processes_on_start(true);
+    cfg.set_record_thread_names(record_thread_names);
+    ds_config.set_process_stats_config_raw(cfg.SerializeAsString());
+    auto data_source = GetProcessStatsDataSource(ds_config);
+
+    EXPECT_CALL(*data_source, OpenProcDir()).WillOnce([&fake_proc_path] {
+      return base::ScopedDir(opendir(fake_proc_path.c_str()));
+    });
+    EXPECT_CALL(*data_source, GetProcMountpoint())
+        .WillRepeatedly([&fake_proc_path] { return fake_proc_path.c_str(); });
+
+    EXPECT_CALL(*data_source, ReadProcPidFile(10, "status"))
+        .WillOnce(Return("Name:\tproc10\nTgid:\t10\nPid:\t10\nPPid:\t1\n"));
+    EXPECT_CALL(*data_source, ReadProcPidFile(10, "cmdline"))
+        .WillOnce(Return(std::string("proc10\0", 7)));
+    if (record_thread_names) {
+      // Non-namespaced process: ScanThreadStatus only needs Name:.
+      EXPECT_CALL(*data_source, ReadProcPidFile(11, "status"))
+          .WillOnce(Return("Name:\tworker11\nTgid:\t10\nPid:\t11\n"));
+    }
+
+    EXPECT_CALL(*data_source, ReadProcPidFile(20, "status"))
+        .WillOnce(Return(
+            "Name:\tproc20\nTgid:\t20\nPid:\t20\nPPid:\t1\nNSpid:\t20\t2\n"));
+    EXPECT_CALL(*data_source, ReadProcPidFile(20, "cmdline"))
+        .WillOnce(Return(std::string("proc20\0", 7)));
+    // Namespaced process: ScanThreadStatus runs in nspid-only or both mode.
+    EXPECT_CALL(*data_source, ReadProcPidFile(21, "status"))
+        .WillOnce(
+            Return("Name:\tworker21\nTgid:\t20\nPid:\t21\nNSpid:\t21\t5\t6\n"));
+
+    data_source->Start();
+    auto trace = writer_raw_->GetAllTracePackets();
+    EXPECT_EQ(trace.size(), 1u);
+    return trace[0].process_tree();
+  };
+
+  // Mode 1 & 3: record_thread_names=true (name-only for 11, name+nspid for 21).
+  {
+    auto ps_tree = run_scan(/*record_thread_names=*/true);
+    ASSERT_EQ(ps_tree.processes_size(), 2);
+    ASSERT_EQ(ps_tree.threads_size(), 4);
+    auto find_thread = [&](int32_t tid) {
+      for (const auto& t : ps_tree.threads()) {
+        if (t.tid() == tid)
+          return t;
+      }
+      ADD_FAILURE() << "missing tid " << tid;
+      return protos::gen::ProcessTree::Thread{};
+    };
+    auto t11 = find_thread(11);
+    EXPECT_EQ(t11.tgid(), 10);
+    EXPECT_EQ(t11.name(), "worker11");
+    EXPECT_TRUE(t11.nstid().empty());
+
+    auto t21 = find_thread(21);
+    EXPECT_EQ(t21.tgid(), 20);
+    EXPECT_EQ(t21.name(), "worker21");
+    EXPECT_THAT(t21.nstid(), ElementsAre(5, 6));
+  }
+
+  // Mode 2: record_thread_names=false (WriteThread for 11, nspid-only for 21).
+  {
+    auto ps_tree = run_scan(/*record_thread_names=*/false);
+    ASSERT_EQ(ps_tree.processes_size(), 2);
+    ASSERT_EQ(ps_tree.threads_size(), 4);
+    auto find_thread = [&](int32_t tid) {
+      for (const auto& t : ps_tree.threads()) {
+        if (t.tid() == tid)
+          return t;
+      }
+      ADD_FAILURE() << "missing tid " << tid;
+      return protos::gen::ProcessTree::Thread{};
+    };
+    auto t11 = find_thread(11);
+    EXPECT_EQ(t11.tgid(), 10);
+    EXPECT_FALSE(t11.has_name());
+    EXPECT_TRUE(t11.nstid().empty());
+
+    auto t21 = find_thread(21);
+    EXPECT_EQ(t21.tgid(), 20);
+    EXPECT_FALSE(t21.has_name());
+    EXPECT_THAT(t21.nstid(), ElementsAre(5, 6));
+  }
+
+  for (auto it = dirs_to_delete.rbegin(); it != dirs_to_delete.rend(); ++it)
+    base::Rmdir(*it);
 }
 
 }  // namespace
