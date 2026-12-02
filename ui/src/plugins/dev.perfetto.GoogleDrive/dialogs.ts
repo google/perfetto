@@ -114,6 +114,26 @@ export function describeAuthFailure(auth: AuthError): string {
   }
 }
 
+// Documentation section explaining why link-only Google Drive files may not
+// appear in the picker and how senders and recipients can work around it.
+export const GDRIVE_PICKER_DOCS_URL =
+  'https://perfetto.dev/docs/visualization/google-drive#link-only-files';
+
+// Renders an external link to the documentation explaining the Google Drive
+// picker limitation with link-only (non-searchable) files and workarounds.
+export function renderSearchableDocsLink(label = 'Learn more'): m.Children {
+  return m(
+    Anchor,
+    {
+      href: GDRIVE_PICKER_DOCS_URL,
+      target: '_blank',
+      rel: 'noopener',
+      icon: Icons.ExternalLink,
+    },
+    label,
+  );
+}
+
 // Renders a Googler-only note linking to the OnePick limitation bug.
 export function renderSearchableBugLink(
   googlerOnlyFeatures?: boolean,
