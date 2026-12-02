@@ -91,6 +91,11 @@ std::unique_ptr<TraceBuffer> TraceBufferFactory::CreateLatestSupportedVersion(
     const TraceConfig::BufferConfig::BufferTypeConfig& types,
     size_t size_in_bytes,
     TraceBuffer::OverwritePolicy policy) {
+  // Check the types from newest to oldest. The first one this build supports
+  // wins, and V2 is the default when none is supported.
+  // - { v1 {} v2 {} } gets V2.
+  // - { v1 {} v3 {} } gets V3, or V1 without zstd.
+  // - An empty buffer_type, or only types this build doesn't know, gets V2.
 #if PERFETTO_BUILDFLAG(PERFETTO_ZSTD)
   if (types.has_v3()) {
     std::shared_ptr<ZstdFrameCodec> codec = v3_codec_.lock();
@@ -109,6 +114,7 @@ std::unique_ptr<TraceBuffer> TraceBufferFactory::CreateLatestSupportedVersion(
     return TraceBufferV2::Create(size_in_bytes, policy);
   if (types.has_v1())
     return TraceBufferV1::Create(size_in_bytes, policy);
+
   // No listed type is supported, so use the default type.
   return TraceBufferV2::Create(size_in_bytes, policy);
 }
