@@ -1020,7 +1020,10 @@ TEST_F(RingBufferTransportIntegrationTest,
   for (uint32_t i = 0; i < 2; ++i) {
     auto* buffer = config.add_buffers();
     buffer->set_size_kb(64);
-    if (i == 1)
+    // V2 is the default, so select V1 explicitly.
+    if (i == 0)
+      buffer->mutable_buffer_type()->mutable_v1();
+    else
       buffer->set_experimental_mode(TraceConfig::BufferConfig::TRACE_BUFFER_V2);
     auto* source = config.add_data_sources()->mutable_config();
     source->set_name("perfetto.test");

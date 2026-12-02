@@ -9,6 +9,7 @@ Unreleased:
    * Added `Trigger.trigger_mode` to the `trigger`, `clone_snapshot_trigger`
      and `authoritative_trigger` packets, reporting the effective trigger
      mode of the session.
+   * TraceBufferV2 is now the default trace buffer.
   Trace Processor:
    * Fixed ART method v2 traces in the earlier, pre-TSC layout (Android
      15/16) being parsed with the newer TSC record layout, which produced

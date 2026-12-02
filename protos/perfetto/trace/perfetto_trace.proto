@@ -5625,7 +5625,8 @@ message TraceConfig {
     // it alongside |buffer_type| to select the buffer type on older builds.
     // TODO(sashwinbalaji): Remove this in 27Q2.
     enum ExperimentalMode {
-      // Use the default V1 implementation.
+      // Use the default implementation, which is TraceBufferV2 since
+      // perfetto v60. Older services use TraceBufferV1.
       MODE_UNSPECIFIED = 0;
 
       // Use TraceBufferV2.
@@ -5638,7 +5639,7 @@ message TraceConfig {
     optional ExperimentalMode experimental_mode = 8 [deprecated = true];
 
     // Selects the trace buffer implementation, ignoring |experimental_mode|.
-    // The service picks the supported type with the highest field number, or V1
+    // The service picks the supported type with the highest field number, or V2
     // if none is supported.
     // If allocating the picked type fails, tracing fails without a fallback.
     //
