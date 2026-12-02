@@ -27,14 +27,15 @@ Each is described below.
 **1. The extended events have their own type.** Every extended event will be
 one of a fixed list of shapes, defined together in one type,
 `AdvancedAnalyticsEvent`. Each shape is a plain object with a `kind` and a
-fixed set of fields:
+fixed set of fields
+([`analytics_impl.ts`](https://github.com/google/perfetto/blob/5ef67cc14be67f88bfeb37800a022cbdfba42dca/ui/src/core/analytics/analytics_impl.ts#L65-L96)):
 
 ```ts
-// ui/src/core/analytics_impl.ts (planned)
+// ui/src/core/analytics/analytics_impl.ts
 export type AdvancedAnalyticsEvent =
   | {kind: 'trace_loaded'; traceLoadId; traceFormat; traceSizeBucket; loadMs}
   | {kind: 'plugin_loaded'; traceLoadId; plugin; loadMs; hasTracks}
-  | {kind: 'plugin_usage'; reportId; traceLoadId; plugin; feature; ...};
+  | {kind: 'plugin_usage'; reportId; traceLoadId; plugin; feature; ...}; // planned
 ```
 
 This isn't an interface that other code can implement: the compiler only
@@ -45,7 +46,8 @@ separate type of their own, so the two can't be mixed up.
 
 **2. Only core can send them.** The extended events will be sent with
 `logAdvancedEvent`, a new method on `AnalyticsInternal`. This existing
-interface extends the public `Analytics` interface and is only visible to core:
+interface extends the public `Analytics` interface and is only visible to core
+([`analytics_impl.ts`](https://github.com/google/perfetto/blob/5ef67cc14be67f88bfeb37800a022cbdfba42dca/ui/src/core/analytics/analytics_impl.ts#L98-L110)):
 
 ```ts
 // ui/src/public/analytics.ts: what plugins see
@@ -54,9 +56,9 @@ export interface Analytics {
   ...
 }
 
-// ui/src/core/analytics_impl.ts: what only core sees
+// ui/src/core/analytics/analytics_impl.ts: what only core sees
 export interface AnalyticsInternal extends Analytics {
-  logAdvancedEvent(event: AdvancedAnalyticsEvent): void; // planned
+  logAdvancedEvent(event: AdvancedAnalyticsEvent): void;
   ...
 }
 ```
@@ -67,10 +69,11 @@ So no plugin can call `logAdvancedEvent`, or even refer to the
 `AdvancedAnalyticsEvent` type.
 
 **3. `logAdvancedEvent` checks the `useAdvancedAnalytics` setting before every
-send.** It sends nothing unless the setting is on:
+send.** It sends nothing unless the setting is on
+([`analytics_impl.ts`](https://github.com/google/perfetto/blob/5ef67cc14be67f88bfeb37800a022cbdfba42dca/ui/src/core/analytics/analytics_impl.ts#L259-L266)):
 
 ```ts
-// ui/src/core/analytics_impl.ts (planned)
+// ui/src/core/analytics/analytics_impl.ts
 logAdvancedEvent(event: AdvancedAnalyticsEvent) {
   if (!this.getPolicy().useAdvancedAnalytics) return;
   ...
@@ -79,8 +82,11 @@ logAdvancedEvent(event: AdvancedAnalyticsEvent) {
 
 The setting is read on every call, rather than once at startup, because the UI
 only learns whether the user is a Google employee shortly after the page
-loads. A unit test checks that nothing is sent while the setting is off, so
-removing the check would fail CI.
+loads
+([test](https://github.com/google/perfetto/blob/5ef67cc14be67f88bfeb37800a022cbdfba42dca/ui/src/core/analytics/analytics_impl_unittest.ts#L130-L145)).
+A unit test checks that nothing is sent while the setting is off, so removing
+the check would fail CI
+([test](https://github.com/google/perfetto/blob/5ef67cc14be67f88bfeb37800a022cbdfba42dca/ui/src/core/analytics/analytics_impl_unittest.ts#L118-L128)).
 
 **4. `useAdvancedAnalytics` is only on for Google employees.** This is the
 sequence of calls, from page load to the setting:
@@ -109,17 +115,17 @@ sequence of calls, from page load to the setting:
 4. **`AppImpl.setIsInternalUser` uses the result to fill in the active
    policy.** When the result arrives, it rebuilds the policy from it with
    `derivePolicy`, and saves the result for the next visit
-   ([`app_impl.ts`](https://github.com/google/perfetto/blob/b77e5300f18955204b357d5df7cacc205c260227/ui/src/core/app_impl.ts#L218-L225)).
+   ([`app_impl.ts`](https://github.com/google/perfetto/blob/5ef67cc14be67f88bfeb37800a022cbdfba42dca/ui/src/core/app_impl.ts#L229-L236)).
    `derivePolicy` turns each internal-only feature on for internal users and
    off for everyone else, and `useAdvancedAnalytics` will be one more of its
    fields
-   ([`app_impl.ts`](https://github.com/google/perfetto/blob/b77e5300f18955204b357d5df7cacc205c260227/ui/src/core/app_impl.ts#L58-L68)):
+   ([`app_impl.ts`](https://github.com/google/perfetto/blob/5ef67cc14be67f88bfeb37800a022cbdfba42dca/ui/src/core/app_impl.ts#L62-L73)):
 
    ```ts
    function derivePolicy(isInternalUser: boolean): Policy {
      return {
        ...
-       useAdvancedAnalytics: isInternalUser, // planned
+       useAdvancedAnalytics: isInternalUser,
      };
    }
    ```
@@ -131,7 +137,7 @@ sequence of calls, from page load to the setting:
 6. **Before the result arrives, the policy uses the previous visit's
    result.** If there is none, every internal-only feature, including
    `useAdvancedAnalytics`, is off
-   ([`app_impl.ts`](https://github.com/google/perfetto/blob/b77e5300f18955204b357d5df7cacc205c260227/ui/src/core/app_impl.ts#L205-L214)).
+   ([`app_impl.ts`](https://github.com/google/perfetto/blob/5ef67cc14be67f88bfeb37800a022cbdfba42dca/ui/src/core/app_impl.ts#L216-L225)).
 
 For everyone else, the fetch fails, the setting stays off, and
 `logAdvancedEvent` sends nothing.
