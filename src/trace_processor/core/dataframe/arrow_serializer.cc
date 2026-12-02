@@ -28,6 +28,7 @@
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/flat_hash_map.h"
+#include "perfetto/ext/base/span.h"
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/status_or.h"
 #include "src/trace_processor/containers/string_pool.h"
@@ -102,7 +103,7 @@ void AppendU32(std::vector<uint8_t>* output, uint32_t value) {
 }
 
 void AppendMessage(std::vector<uint8_t>* output,
-                   const std::vector<uint8_t>& metadata,
+                   base::Span<const uint8_t> metadata,
                    uint32_t padded_size) {
   MessagePrefix prefix =
       HostToLE(MessagePrefix{kContinuation, static_cast<int32_t>(padded_size)});
@@ -301,8 +302,8 @@ W::Offset BuildMessage(W& w,
 
 W::Offset BuildRecordBatch(W& w,
                            uint32_t rows,
-                           const std::vector<FieldNode>& nodes,
-                           const std::vector<ArrowBuffer>& buffers) {
+                           base::Span<const FieldNode> nodes,
+                           base::Span<const ArrowBuffer> buffers) {
   auto buffer_vector = w.WriteVecStruct(
       buffers.data(), static_cast<uint32_t>(buffers.size()), alignof(int64_t));
   auto node_vector = w.WriteVecStruct(
@@ -317,7 +318,7 @@ W::Offset BuildRecordBatch(W& w,
 W::Offset BuildDictionaryBatch(W& w,
                                int64_t id,
                                uint32_t length,
-                               const std::vector<ArrowBuffer>& buffers) {
+                               base::Span<const ArrowBuffer> buffers) {
   std::vector<FieldNode> nodes{FieldNode{length, 0}};
   auto data = BuildRecordBatch(w, length, nodes, buffers);
   w.StartTable();
@@ -328,7 +329,7 @@ W::Offset BuildDictionaryBatch(W& w,
 
 W::Offset BuildFooter(W& w,
                       W::Offset schema,
-                      const std::vector<Block>& dictionary_blocks,
+                      base::Span<const Block> dictionary_blocks,
                       const Block& block) {
   auto blocks = w.WriteVecStruct(&block, kRecordBatchCount, alignof(int64_t));
   auto dictionaries = w.WriteVecStruct(
@@ -365,7 +366,7 @@ base::Status WriteValidityBuffer(uint32_t rows,
   return output.Finish();
 }
 
-base::Status WriteUtf8OffsetBuffer(const std::vector<StringPool::Id>& values,
+base::Status WriteUtf8OffsetBuffer(base::Span<const StringPool::Id> values,
                                    const StringPool& pool,
                                    uint32_t data_length,
                                    BufferedOutput* output) {

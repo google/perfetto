@@ -19,7 +19,6 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
-#include <vector>
 
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/logging.h"
@@ -136,7 +135,7 @@ const uint32_t* DataframeWindows::PopcountOf(const dataframe::Column& column) {
 }
 
 void DataframeWindows::Init(
-    const std::vector<std::shared_ptr<const dataframe::Column>>& columns) {
+    base::Span<const std::shared_ptr<const dataframe::Column>> columns) {
   PERFETTO_DCHECK(lent_.empty());
   lent_.resize(columns.size());
   buffers_.resize(columns.size());
@@ -198,7 +197,7 @@ void DataframeWindows::Gather(base::Span<const uint32_t> rows,
 }
 
 void RangeReader::Init(
-    const std::vector<std::shared_ptr<const dataframe::Column>>& columns) {
+    base::Span<const std::shared_ptr<const dataframe::Column>> columns) {
   windows_.Init(columns);
 }
 

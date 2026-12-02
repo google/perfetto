@@ -24,6 +24,7 @@
 #include <variant>
 #include <vector>
 
+#include "perfetto/ext/base/span.h"
 #include "perfetto/ext/base/status_or.h"
 #include "src/trace_processor/core/common/row_estimate.h"
 #include "src/trace_processor/core/dataframe/specs.h"
@@ -200,9 +201,9 @@ struct BestIndex {
 };
 std::optional<BestIndex> GetBestIndexForFilterSpecs(
     uint32_t max_row_count,
-    const std::vector<FilterSpec>& all_specs,
-    const std::vector<uint8_t>& spec_already_handled,
-    const std::vector<Index>& indexes);
+    base::Span<const FilterSpec> all_specs,
+    base::Span<const uint8_t> spec_already_handled,
+    base::Span<const Index> indexes);
 
 // How `op` on `col` is answered by searching the column rather than testing
 // its rows, if it can be: the column must be sorted and hold no nulls, and
@@ -223,11 +224,11 @@ class LogicalPlanner {
   // spec that the plan can handle has its value_index assigned.
   static base::StatusOr<LogicalPlan> Plan(
       uint32_t row_count,
-      const std::vector<std::shared_ptr<Column>>& columns,
-      const std::vector<Index>& indexes,
+      base::Span<const std::shared_ptr<Column>> columns,
+      base::Span<const Index> indexes,
       std::vector<FilterSpec>& specs,
-      const std::vector<DistinctSpec>& distinct,
-      const std::vector<SortSpec>& sort_specs,
+      base::Span<const DistinctSpec> distinct,
+      base::Span<const SortSpec> sort_specs,
       const LimitSpec& limit_spec,
       uint64_t cols_used);
 };

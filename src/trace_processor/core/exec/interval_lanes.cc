@@ -20,7 +20,6 @@
 #include <cstdint>
 #include <optional>
 #include <utility>
-#include <vector>
 
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
@@ -205,7 +204,7 @@ base::Status LaneKeys::Hold(const RowBatch& in, Context& context) {
     RETURN_IF_ERROR(rows_.Append(carried_, context));
   }
   first_ = rows_.size();
-  retained_.Project(in, *key_columns_);
+  retained_.Project(in, key_columns_);
   return rows_.Append(retained_, context);
 }
 

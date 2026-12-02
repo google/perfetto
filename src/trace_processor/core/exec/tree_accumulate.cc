@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/aggregate_function.h"
 #include "src/trace_processor/core/exec/column_view.h"
@@ -44,7 +45,7 @@ class AccumulateState : public OperatorState {
  public:
   AccumulateState(
       Context& c,
-      const std::vector<std::unique_ptr<AggregateFunction>>& functions)
+      base::Span<const std::unique_ptr<AggregateFunction>> functions)
       : context(&c) {
     seen.resize(functions.size());
     for (const auto& function : functions) {
@@ -113,12 +114,11 @@ std::vector<std::unique_ptr<AggregateFunction>> MakeFunctions(
 // up adds each node's state into its parent's, rows child first; down adds
 // each parent's state into its node's, rows parent first. Either way every
 // row's node is complete by the time the batch is done.
-bool Accumulate(
-    const TreeAccumulateSpec& spec,
-    const std::vector<std::unique_ptr<AggregateFunction>>& functions,
-    bool up,
-    RowBatch& batch,
-    AccumulateState& s) {
+bool Accumulate(const TreeAccumulateSpec& spec,
+                base::Span<const std::unique_ptr<AggregateFunction>> functions,
+                bool up,
+                RowBatch& batch,
+                AccumulateState& s) {
   const ColumnView& node_column = batch.column(spec.node_column);
   const ColumnView& parent_column = batch.column(spec.parent_column);
   // TreeNumberNodes produces these columns.
