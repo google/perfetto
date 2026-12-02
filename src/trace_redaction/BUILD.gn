@@ -182,6 +182,8 @@ perfetto_unittest_source_set("unittests") {
     "scrub_service_event_unittest.cc",
     "scrub_trigger_unittest.cc",
     "timeline_validation_unittest.cc",
+    "trace_redaction_test_utils.cc",
+    "trace_redaction_test_utils.h",
     "trace_redactor_options_unittest.cc",
     "trace_redactor_unittest.cc",
     "verify_integrity_unittest.cc",

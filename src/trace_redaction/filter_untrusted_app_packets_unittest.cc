@@ -19,18 +19,13 @@
 #include <cstdint>
 #include <string>
 
-#include "perfetto/protozero/scattered_heap_buffer.h"
 #include "src/base/test/status_matchers.h"
 #include "src/trace_redaction/trace_redaction_framework.h"
+#include "src/trace_redaction/trace_redaction_test_utils.h"
 #include "test/gtest_and_gmock.h"
-
-#include "protos/perfetto/trace/ps/process_tree.pbzero.h"
-#include "protos/perfetto/trace/trace_packet.pbzero.h"
 
 namespace perfetto::trace_redaction {
 namespace {
-
-using TracePacket = protos::pbzero::TracePacket;
 
 constexpr int32_t kTargetUid = 10146;
 constexpr int32_t kOtherUid = 10200;
@@ -48,10 +43,8 @@ class FilterUntrustedAppPacketsTest : public testing::Test {
 };
 
 TEST_F(FilterUntrustedAppPacketsTest, DropsOtherApps) {
-  protozero::HeapBuffered<TracePacket> packet;
-  packet->set_trusted_uid(kOtherUid);
-  packet->set_process_tree();
-  std::string bytes = packet.SerializeAsString();
+  std::string bytes =
+      test_utils::ProcessTreePacket(kOtherUid, std::nullopt, {});
 
   ASSERT_OK(FilterUntrustedAppPackets().Transform(context_, &bytes));
   EXPECT_TRUE(bytes.empty());
@@ -60,10 +53,7 @@ TEST_F(FilterUntrustedAppPacketsTest, DropsOtherApps) {
 
 TEST_F(FilterUntrustedAppPacketsTest, KeepsOthers) {
   for (int32_t uid : {kTargetUid, kTracedProbesUid, 1000}) {
-    protozero::HeapBuffered<TracePacket> packet;
-    packet->set_trusted_uid(uid);
-    packet->set_process_tree();
-    std::string bytes = packet.SerializeAsString();
+    std::string bytes = test_utils::ProcessTreePacket(uid, std::nullopt, {});
     std::string original = bytes;
 
     ASSERT_OK(FilterUntrustedAppPackets().Transform(context_, &bytes));

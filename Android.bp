@@ -22974,6 +22974,7 @@ filegroup {
         "src/trace_redaction/scrub_service_event_unittest.cc",
         "src/trace_redaction/scrub_trigger_unittest.cc",
         "src/trace_redaction/timeline_validation_unittest.cc",
+        "src/trace_redaction/trace_redaction_test_utils.cc",
         "src/trace_redaction/trace_redactor_options_unittest.cc",
         "src/trace_redaction/trace_redactor_unittest.cc",
         "src/trace_redaction/verify_integrity_unittest.cc",

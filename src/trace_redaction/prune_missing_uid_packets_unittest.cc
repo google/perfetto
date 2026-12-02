@@ -22,9 +22,9 @@
 #include "perfetto/protozero/scattered_heap_buffer.h"
 #include "src/base/test/status_matchers.h"
 #include "src/trace_redaction/trace_redaction_framework.h"
+#include "src/trace_redaction/trace_redaction_test_utils.h"
 #include "test/gtest_and_gmock.h"
 
-#include "protos/perfetto/trace/ps/process_tree.pbzero.h"
 #include "protos/perfetto/trace/trace_packet.pbzero.h"
 
 namespace perfetto::trace_redaction {
@@ -76,19 +76,16 @@ TEST_F(PruneMissingUidPacketsTest, KeepsPacketAcceptedByAnyAllowlistFilter) {
   EXPECT_EQ(marker_bytes, marker_original);
   EXPECT_EQ(context_.stats.missing_uid_packets_dropped, 0u);
 
-  protozero::HeapBuffered<TracePacket> tree;
-  tree->set_process_tree();
-  std::string tree_bytes = tree.SerializeAsString();
+  std::string tree_bytes =
+      test_utils::ProcessTreePacket(std::nullopt, std::nullopt, {});
   ASSERT_OK(transform_.Transform(context_, &tree_bytes));
   EXPECT_TRUE(tree_bytes.empty());
   EXPECT_EQ(context_.stats.missing_uid_packets_dropped, 1u);
 }
 
 TEST_F(PruneMissingUidPacketsTest, IgnoresUidPackets) {
-  protozero::HeapBuffered<TracePacket> packet;
-  packet->set_trusted_uid(kTracedProbesUid);
-  packet->set_process_tree();
-  std::string bytes = packet.SerializeAsString();
+  std::string bytes =
+      test_utils::ProcessTreePacket(kTracedProbesUid, std::nullopt, {});
   std::string original = bytes;
 
   ASSERT_OK(transform_.Transform(context_, &bytes));
