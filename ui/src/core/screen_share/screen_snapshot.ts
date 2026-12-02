@@ -54,8 +54,9 @@ export interface PointComparison {
  * part of it you can see (see VisibleRects).
  *
  * Step 2: paint a flat picture. Paint those boxes outer before inner, so inner
- * labels end up on top, and overlays such as popups and dialogs last. Parts
- * nothing is painted on are unattributed.
+ * labels end up on top, sticky headers over what scrolls under them, and
+ * overlays such as popups and dialogs last. Parts nothing is painted on are
+ * unattributed.
  *
  * Step 3: now the caller of ScreenSnapshot.take() can ask the following:
  * - findOwnerAt(x, y): who owns a point;
@@ -187,7 +188,7 @@ function readOwnedBoxes(viewport: Rect2D): OwnedBox[] {
   // Measure every element with the same VisibleRects, so elements in the same
   // scrolling list reuse what it measured about that list.
   const visible = new VisibleRects(viewport);
-  const page: OwnedBox[] = [];
+  const page = new StickyOrder();
   const overlays: OwnedBox[] = [];
   // querySelectorAll lists elements in document order, which puts every
   // element before the elements inside it. So inner boxes come later and are
@@ -197,9 +198,13 @@ function readOwnedBoxes(viewport: Rect2D): OwnedBox[] {
     // the owner around them, as the point lookup does.
     const owner = findAttributionForElement(el).owner;
     const boxes = visible.of(el).map((bounds) => ({bounds, owner}));
-    (isInOverlay(el) ? overlays : page).push(...boxes);
+    if (isInOverlay(el)) {
+      overlays.push(...boxes);
+    } else {
+      page.add(el, boxes);
+    }
   }
-  return [...page, ...overlays];
+  return [...page.finish(), ...overlays];
 }
 
 // Elements marked with OWNER_IS_OVERLAY_ATTRIBUTE (and their descendants) float
@@ -211,6 +216,47 @@ function isInOverlay(el: Element): boolean {
   return el.closest(`[${OWNER_IS_OVERLAY_ATTRIBUTE}]`) !== null;
 }
 
+// Reorders boxes so `position: sticky` elements (and their descendants) are
+// painted after the elements that follow them within the same parent. That
+// keeps sticky headers above content that scrolls underneath them; for nested
+// sticky containers, inner headers are flushed before outer ones.
+class StickyOrder {
+  private readonly painted: OwnedBox[] = [];
+  // Sticky elements whose boxes wait to be painted, innermost last.
+  private readonly waiting: Array<{el: Element; boxes: OwnedBox[]}> = [];
+
+  // Adds the boxes of `el`, the next element in page order.
+  add(el: Element, boxes: ReadonlyArray<OwnedBox>): void {
+    this.paintWaitingUntil(el);
+    const innermost = this.waiting.at(-1);
+    if (innermost?.el.contains(el)) {
+      innermost.boxes.push(...boxes);
+    } else if (getComputedStyle(el).position === 'sticky') {
+      this.waiting.push({el, boxes: [...boxes]});
+    } else {
+      this.painted.push(...boxes);
+    }
+  }
+
+  // Returns all boxes in the order to paint them.
+  finish(): OwnedBox[] {
+    this.paintWaitingUntil(undefined);
+    return this.painted;
+  }
+
+  // Paints the waiting sticky elements whose parent doesn't hold `el`: every
+  // element they could be drawn over has been read.
+  private paintWaitingUntil(el: Element | undefined): void {
+    for (;;) {
+      const innermost = this.waiting.at(-1);
+      if (innermost === undefined) return;
+      const parent = innermost.el.parentElement;
+      if (el !== undefined && parent?.contains(el)) return;
+      this.waiting.pop();
+      this.painted.push(...innermost.boxes);
+    }
+  }
+}
 // The elements a snapshot reads.
 const ELEMENTS_TO_READ = `[${OWNER_ATTRIBUTE}], [${OWNER_IS_OVERLAY_ATTRIBUTE}]`;
 
