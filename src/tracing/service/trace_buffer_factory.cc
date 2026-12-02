@@ -69,9 +69,8 @@ base::StatusOr<std::unique_ptr<TraceBuffer>> TraceBufferFactory::Create(
   if (config.has_buffer_type()) {
     buffer =
         CreateLatestSupportedVersion(config.buffer_type(), buf_size, policy);
-  } else if (mode == TraceConfig::BufferConfig::MODE_UNSPECIFIED) {
-    buffer = TraceBufferV1::Create(buf_size, policy);
-  } else if (mode == TraceConfig::BufferConfig::TRACE_BUFFER_V2) {
+  } else if (mode == TraceConfig::BufferConfig::MODE_UNSPECIFIED ||
+             mode == TraceConfig::BufferConfig::TRACE_BUFFER_V2) {
     buffer = TraceBufferV2::Create(buf_size, policy);
   } else {
     // New types only go in |buffer_type|, so any other value here is an
@@ -108,7 +107,10 @@ std::unique_ptr<TraceBuffer> TraceBufferFactory::CreateLatestSupportedVersion(
 #endif
   if (types.has_v2())
     return TraceBufferV2::Create(size_in_bytes, policy);
-  return TraceBufferV1::Create(size_in_bytes, policy);
+  if (types.has_v1())
+    return TraceBufferV1::Create(size_in_bytes, policy);
+  // No listed type is supported, so use the default type.
+  return TraceBufferV2::Create(size_in_bytes, policy);
 }
 
 size_t TraceBufferFactory::GetMemoryUsageBytes() const {

@@ -4,6 +4,9 @@
 
 This document covers the design of TraceBufferV2, which is the 2025 rewrite
 of the core trace buffer code in occasion of ProtoVM.
+It is the default trace buffer since perfetto v60.
+TraceBufferV1 will be removed in 27Q2, so please fix anything that fails with
+V2. Until then, `buffer_type { v1 {} }` is a temporary workaround.
 
 TraceBuffer is the non-shared userspace buffer that is used by the tracing
 service to hold traced data in memory, until it's either read back or written
