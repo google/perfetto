@@ -237,6 +237,7 @@ describe('AnalyticsImpl', () => {
       await analytics.initialize();
       expect(pageListeners).toBe(0);
       expect(vi.getTimerCount()).toBe(0);
+      expect(analytics.usagePreview()).toBeUndefined();
     });
 
     test('should follow the policy: on from the start, off once the answer says so', async () => {
@@ -248,6 +249,7 @@ describe('AnalyticsImpl', () => {
       const initialized = analytics.initialize();
       expect(pageListeners).toBeGreaterThan(0);
       expect(vi.getTimerCount()).toBeGreaterThan(0);
+      expect(analytics.usagePreview()).toBeDefined();
 
       // Once the answer turns the policy off, nothing is left behind.
       policy = POLICY_OFF;
@@ -255,6 +257,7 @@ describe('AnalyticsImpl', () => {
       await initialized;
       expect(pageListeners).toBe(0);
       expect(vi.getTimerCount()).toBe(0);
+      expect(analytics.usagePreview()).toBeUndefined();
     });
   });
 
