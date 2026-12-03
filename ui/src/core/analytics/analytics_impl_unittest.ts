@@ -15,11 +15,8 @@
 import {defer} from '../../base/deferred';
 import type {Policy} from '../../public/policy';
 import {createFakeTraceInfo} from '../fake_trace_impl';
-import {
-  type AdvancedAnalyticsEvent,
-  type TraceLoadId,
-  initAnalytics,
-} from './analytics_impl';
+import type {TraceInfoImpl} from '../trace_info_impl';
+import {type TraceLoadId, initAnalytics} from './analytics_impl';
 
 const gtagGlobals = window as {} as {dataLayer: IArguments[]};
 
@@ -48,13 +45,29 @@ function createAnalytics(getPolicy: () => Policy) {
   );
 }
 
-const TRACE_LOADED: AdvancedAnalyticsEvent = {
-  kind: 'trace_loaded',
-  traceLoadId: 'load-1' as TraceLoadId,
-  traceFormat: 'json+proto',
-  traceSizeBucket: '100MB-1GB',
-  loadMs: 8420,
-};
+// A loaded trace's details, with a fixed trace load ID.
+function traceInfo(traceLoadId: string): TraceInfoImpl {
+  return {
+    ...createFakeTraceInfo(),
+    traceLoadId: traceLoadId as TraceLoadId,
+    traceTypes: ['proto', 'json'],
+    fileSizeBytes: 200e6,
+  };
+}
+
+// Reports a trace load that took 8420 ms, in which 'dev.perfetto.Sched' took
+// 312 ms and registered tracks.
+function loadTrace(
+  analytics: ReturnType<typeof initAnalytics>,
+  traceLoadId = 'load-1',
+) {
+  analytics.traceLoaded(
+    traceInfo(traceLoadId),
+    8420,
+    new Map([['dev.perfetto.Sched', 312]]),
+    new Set(['dev.perfetto.Sched']),
+  );
+}
 
 // Returns the fields passed to gtag('config', ...), or undefined if GA hasn't
 // been configured yet.
@@ -75,7 +88,7 @@ function gaEvents(): Array<[unknown, unknown]> {
 }
 
 describe('AnalyticsImpl', () => {
-  describe('logAdvancedEvent', () => {
+  describe('traceLoaded', () => {
     beforeEach(() => {
       gtagGlobals.dataLayer = [];
     });
@@ -83,7 +96,7 @@ describe('AnalyticsImpl', () => {
     test('should send trace_loaded with its fields when the policy allows it', () => {
       const policy = policyWithAdvancedAnalytics(true);
       const analytics = createAnalytics(() => policy);
-      analytics.logAdvancedEvent(TRACE_LOADED);
+      loadTrace(analytics);
       expect(gaEvents()).toContainEqual([
         'trace_loaded',
         {
@@ -98,13 +111,7 @@ describe('AnalyticsImpl', () => {
     test('should send plugin_loaded with its fields when the policy allows it', () => {
       const policy = policyWithAdvancedAnalytics(true);
       const analytics = createAnalytics(() => policy);
-      analytics.logAdvancedEvent({
-        kind: 'plugin_loaded',
-        traceLoadId: 'load-1' as TraceLoadId,
-        plugin: 'dev.perfetto.Sched',
-        loadMs: 312,
-        hasTracks: true,
-      });
+      loadTrace(analytics);
       expect(gaEvents()).toContainEqual([
         'plugin_loaded',
         {
@@ -118,49 +125,21 @@ describe('AnalyticsImpl', () => {
 
     test('should not send anything when the policy turns advanced analytics off', () => {
       const analytics = createAnalytics(() => POLICY_OFF);
-      analytics.logAdvancedEvent(TRACE_LOADED);
+      loadTrace(analytics);
       expect(gaEvents()).toEqual([]);
     });
 
-    test('should check the policy each time an event is logged', () => {
+    test('should check the policy each time an event is sent', () => {
       let policy = POLICY_OFF;
       const analytics = createAnalytics(() => policy);
-      analytics.logAdvancedEvent(TRACE_LOADED);
+      loadTrace(analytics, 'load-1');
       expect(gaEvents()).toEqual([]);
 
       policy = policyWithAdvancedAnalytics(true);
-      analytics.logAdvancedEvent(TRACE_LOADED);
-      expect(gaEvents().map(([name]) => name)).toEqual(['trace_loaded']);
-    });
-  });
-
-  describe('traceLoaded', () => {
-    beforeEach(() => {
-      gtagGlobals.dataLayer = [];
-    });
-
-    test('should send trace_loaded for the trace', () => {
-      const policy = policyWithAdvancedAnalytics(true);
-      const analytics = createAnalytics(() => policy);
-      analytics.traceLoaded(
-        {
-          ...createFakeTraceInfo(),
-          traceLoadId: 'load-1' as TraceLoadId,
-          traceTypes: ['proto', 'json'],
-          fileSizeBytes: 200e6,
-        },
-        8420,
-        new Map(),
-        new Set(),
-      );
-      expect(gaEvents()).toContainEqual([
+      loadTrace(analytics, 'load-2');
+      expect(gaEvents().map(([name]) => name)).toEqual([
         'trace_loaded',
-        {
-          trace_load_id: 'load-1',
-          trace_format: 'json+proto',
-          trace_size_bucket: '100MB-1GB',
-          load_ms: 8420,
-        },
+        'plugin_loaded',
       ]);
     });
   });
@@ -181,14 +160,14 @@ describe('AnalyticsImpl', () => {
       traceLoadId: string,
     ) {
       analytics.traceLoaded(
-        {...createFakeTraceInfo(), traceLoadId: traceLoadId as TraceLoadId},
+        traceInfo(traceLoadId),
         1000,
         new Map([...SLOW_PLUGINS, ['late', 20]]),
         new Set(),
       );
     }
 
-    // The trace_load_id of every plugin_loaded event for 'late'.
+    // The [plugin, trace_load_id] of every plugin_loaded event for 'late'.
     function lateEvents(): unknown[] {
       return gaEvents()
         .filter(([name]) => name === 'plugin_loaded')

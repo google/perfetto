@@ -66,9 +66,10 @@ function getReferrer(): string {
   }
 }
 
-// An event that only core can send, with AnalyticsInternal.logAdvancedEvent().
-// These are only sent when Policy.useAdvancedAnalytics is on. Each kind of
-// event has a unique `kind`, which is how code tells them apart.
+// An event that only the analytics class sends, built by one reporter per kind
+// of event from the facts the rest of core reports. These are only sent when
+// Policy.useAdvancedAnalytics is on. Each kind of event has a unique `kind`,
+// which is how code tells them apart.
 export type AdvancedAnalyticsEvent = TraceLoadedEvent | PluginLoadedEvent;
 
 // A random ID for one trace load, shared by all of its events.
@@ -111,9 +112,6 @@ export interface AnalyticsInternal extends Analytics {
   // Records whether the user is internal on every event. Must be called before
   // initialize(), which waits for the answer before it starts sending.
   setIsInternalUser(isInternalUser: Promise<boolean>): void;
-  // Sends an advanced event, but only if the policy allows advanced analytics
-  // at the time of the call. Plugins can't reach this method.
-  logAdvancedEvent(event: AdvancedAnalyticsEvent): void;
   initialize(): Promise<void>;
 
   // Facts about what happens in the UI. Core reports them here and analytics
@@ -163,7 +161,6 @@ class NullAnalytics implements AnalyticsInternal {
     _arg: {key: string; value: string} | Promise<{key: string; value: string}>,
   ) {}
   setIsInternalUser(_isInternalUser: Promise<boolean>) {}
-  logAdvancedEvent(_event: AdvancedAnalyticsEvent) {}
   async initialize() {}
   traceLoaded(
     _traceInfo: TraceInfoImpl,
@@ -319,7 +316,9 @@ class AnalyticsImpl implements AnalyticsInternal {
     this.pluginLoadedReporter.onTrackRegistered(pluginId);
   }
 
-  logAdvancedEvent(event: AdvancedAnalyticsEvent) {
+  // Sends an advanced event, but only if the policy allows advanced analytics
+  // at the time of the call. Only this class sends advanced events.
+  private logAdvancedEvent(event: AdvancedAnalyticsEvent) {
     // Only send advanced events if the policy allows them. The policy only
     // allows them for internal users (Googlers). See RFC 0053.
     // The policy is read on every call, as it can change when this visit's
