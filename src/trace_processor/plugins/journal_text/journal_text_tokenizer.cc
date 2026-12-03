@@ -30,6 +30,7 @@
 
 #include "perfetto/base/status.h"
 #include "perfetto/base/time.h"
+#include "perfetto/ext/base/string_utils.h"
 #include "perfetto/ext/base/string_view.h"
 #include "perfetto/trace_processor/trace_blob_view.h"
 #include "src/trace_processor/importers/common/clock_converter.h"
@@ -54,15 +55,6 @@ constexpr int kMinYear = 1900;
 
 std::string_view ToStringView(const TraceBlobView& tbv) {
   return {reinterpret_cast<const char*>(tbv.data()), tbv.size()};
-}
-
-bool StartsWith(std::string_view s, std::string_view prefix) {
-  return s.substr(0, prefix.size()) == prefix;
-}
-
-bool EndsWith(std::string_view s, std::string_view suffix) {
-  return s.size() >= suffix.size() &&
-         s.substr(s.size() - suffix.size()) == suffix;
 }
 
 bool IsDigit(char c) {
@@ -197,7 +189,7 @@ std::optional<JournalTextHeader> ParseHeader(std::string_view line,
   if (sep != std::string_view::npos) {
     tag_part = rest.substr(0, sep);
     h.message = rest.substr(sep + 2);
-  } else if (EndsWith(rest, ":")) {
+  } else if (base::EndsWith(rest, ":")) {
     tag_part = rest.substr(0, rest.size() - 1);
   } else if (allow_truncated) {
     tag_part = rest;
@@ -205,7 +197,7 @@ std::optional<JournalTextHeader> ParseHeader(std::string_view line,
     return std::nullopt;
   }
   size_t open = tag_part.rfind('[');
-  if (open != std::string_view::npos && EndsWith(tag_part, "]")) {
+  if (open != std::string_view::npos && base::EndsWith(tag_part, "]")) {
     std::string_view digits =
         tag_part.substr(open + 1, tag_part.size() - open - 2);
     // At most 9 digits, so the value fits in a uint32_t.
@@ -298,8 +290,8 @@ bool IsJournalTextTrace(const uint8_t* data, size_t size) {
   std::string_view s(reinterpret_cast<const char*>(data),
                      std::min(size, kGuessTraceMaxLookahead));
   // journalctl's own banner.
-  if (StartsWith(s, "-- Logs begin at ") ||
-      StartsWith(s, "-- Journal begins at ")) {
+  if (base::StartsWith(s, "-- Logs begin at ") ||
+      base::StartsWith(s, "-- Journal begins at ")) {
     return true;
   }
   size_t nl = s.find('\n');
@@ -368,7 +360,7 @@ void JournalTextTokenizer::ParseLine(std::string_view line) {
 
   // journalctl's markers: "-- Boot <id> --", "-- Reboot --",
   // "-- Logs begin at ... --", "-- No entries --".
-  if (StartsWith(line, "-- ") && EndsWith(line, " --")) {
+  if (base::StartsWith(line, "-- ") && base::EndsWith(line, " --")) {
     FinishPending();
     return;
   }
@@ -382,7 +374,7 @@ void JournalTextTokenizer::ParseLine(std::string_view line) {
       pending_message_.append(line.substr(pending_prefix_len_));
     } else {
       context_->stats_tracker->IncrementStats(
-          stats::systemd_journal_num_failed);
+          stats::journal_text_parse_failure);
     }
     return;
   }
@@ -432,12 +424,8 @@ base::Status JournalTextTokenizer::OnPushDataToSorter() {
     int64_t utc_ns = e.wall_ns - tz_ns;
     std::optional<int64_t> trace_ts =
         context_->clock_tracker->ConvertDefaultClockToTraceTime(utc_ns);
-    if (!trace_ts) {
-      context_->stats_tracker->IncrementStats(
-          stats::systemd_journal_num_failed);
+    if (!trace_ts)
       continue;
-    }
-    context_->stats_tracker->IncrementStats(stats::systemd_journal_num_total);
     stream_->Push(*trace_ts, e.event);
   }
   entries_.clear();

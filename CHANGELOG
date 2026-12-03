@@ -17,6 +17,9 @@ Unreleased:
    * Fixed `android_auto_multiuser_timing` (and the `android_auto_multiuser`
      metric) truncating 3+ digit user IDs and treating user IDs starting with
      `10` (e.g. 100-109) as user 10.
+   * Added an importer for systemd journal text (`journalctl -o short` and
+     `-o short-precise`). Entries go into the `logs` table, alongside a trace
+     when both are opened together in a zip.
    * Fixed ART method v2 traces in the earlier, pre-TSC layout (Android
      15/16) being parsed with the newer TSC record layout, which produced
      unnamed slices with wrong timestamps.
