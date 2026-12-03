@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "perfetto/base/endian.h"
+#include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/flat_hash_map.h"
 #include "perfetto/ext/base/murmur_hash.h"
@@ -409,6 +410,9 @@ void ArtHprofParser::PopulateObjects(const HeapGraph& graph,
 
   for (ObjectIndex i = 0; i < objects.size(); ++i) {
     const auto& obj = objects.at(i);
+    if (obj.IsElided()) {
+      continue;
+    }
 
     tables::HeapGraphClassTable::Id* type_id;
 
@@ -429,8 +433,7 @@ void ArtHprofParser::PopulateObjects(const HeapGraph& graph,
     tables::HeapGraphObjectTable::Row object_row;
     object_row.upid = upid;
     object_row.graph_sample_ts = ts;
-    object_row.self_size =
-        static_cast<int64_t>(obj.GetSelfSizeOverride().value_or(0));
+    object_row.self_size = static_cast<int64_t>(obj.GetSelfSizeOverride());
     object_row.native_size = obj.GetNativeSize();
     object_row.reference_set_id = std::nullopt;
     object_row.reachable = obj.IsReachable();
@@ -468,6 +471,9 @@ void ArtHprofParser::PopulateReferences(const HeapGraph& graph) {
   const auto& class_table = context_->storage->heap_graph_class_table();
   std::vector<StringId> class_names(objects.size(), unknown_type_id);
   for (ObjectIndex i = 0; i < objects.size(); ++i) {
+    if (objects.at(i).IsElided()) {
+      continue;
+    }
     auto* cls_table_id = FindClassId(objects.at(i).GetClassId());
     if (cls_table_id) {
       class_names[i] = class_table[*cls_table_id].name();
@@ -498,6 +504,7 @@ void ArtHprofParser::PopulateReferences(const HeapGraph& graph) {
       std::optional<tables::HeapGraphObjectTable::Id> owned_table_id;
       StringId field_type_id = unknown_type_id;
       if (ref.target_index != kInvalidObjectIndex) {
+        PERFETTO_DCHECK(!objects.at(ref.target_index).IsElided());
         if (object_rows_[ref.target_index] != kInvalidRow) {
           owned_table_id =
               tables::HeapGraphObjectTable::Id(object_rows_[ref.target_index]);
