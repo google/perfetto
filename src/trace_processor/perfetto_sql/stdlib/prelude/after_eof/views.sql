@@ -487,8 +487,7 @@ FROM __intrinsic_profiler_smaps;
 
 -- Per-VMA memory mapping stats.
 --
--- Metric columns are NULL when not recorded or omitted because the recording
--- method cannot accurately report them (e.g. post-fork copy-on-write).
+-- Metric columns are NULL when not recorded in the trace.
 CREATE PERFETTO VIEW process_memory_mappings(
   -- The id of the row.
   id ID,

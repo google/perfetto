@@ -665,100 +665,54 @@ void ProfileModule::ParseSmapsPacket(int64_t ts, ConstBytes blob) {
   protos::pbzero::SmapsPacket::Decoder sp(blob.data, blob.size);
   auto upid = context_->process_tracker->GetOrCreateProcess(sp.pid());
 
-  auto recording_type = static_cast<protos::pbzero::SmapsPacket::RecordingType>(
-      sp.recording_type());
-
   // Newer structure-of-arrays encoding of smaps.
   if (sp.has_packed_entries()) {
-    ParsePackedSmaps(ts, upid, recording_type, sp.packed_entries());
+    ParsePackedSmaps(ts, upid, sp.packed_entries());
     return;
   }
 
-  // Post-fork smaps readings have skewed private/shared, PSS, and locked
-  // counts due to copy-on-write page sharing with the parent process.
-  const bool omit_postfork_fields =
-      recording_type ==
-      protos::pbzero::SmapsPacket::RECORDING_TYPE_ART_HPROF_POSTFORK;
   for (auto it = sp.entries(); it; ++it) {
     protos::pbzero::SmapsEntry::Decoder e(*it);
     // Chrome's memory-infra only writes the mapping name to |file_name|.
     InternedSmapsPath interned = InternSmapsPath(
         context_, base::StringView(e.has_path() ? e.path() : e.file_name()));
-
-    tables::ProfilerSmapsTable::Row row;
-    row.upid = upid;
-    row.ts = ts;
-    row.path = interned.path_id;
-    row.path_trimmed = interned.trimmed_path_id;
-    row.aggregate_count = 1u;
-    row.is_deleted = interned.is_deleted ? 1u : 0u;
-    if (e.has_size_kb()) {
-      row.size_kb = static_cast<int64_t>(e.size_kb());
-    }
-    if (e.has_swap_kb()) {
-      row.swap_kb = static_cast<int64_t>(e.swap_kb());
-    }
-    row.file_name = context_->storage->InternString(e.file_name());
-    row.start_address = static_cast<int64_t>(e.start_address());
-    row.module_timestamp = static_cast<int64_t>(e.module_timestamp());
-    row.module_debugid = context_->storage->InternString(e.module_debugid());
-    row.module_debug_path =
-        context_->storage->InternString(e.module_debug_path());
-    row.protection_flags = static_cast<int32_t>(e.protection_flags());
-    if (!omit_postfork_fields) {
-      if (e.has_private_dirty_kb()) {
-        row.private_dirty_kb = static_cast<int64_t>(e.private_dirty_kb());
-      }
-      if (e.has_private_clean_resident_kb()) {
-        row.private_clean_resident_kb =
-            static_cast<int64_t>(e.private_clean_resident_kb());
-      }
-      if (e.has_shared_dirty_resident_kb()) {
-        row.shared_dirty_resident_kb =
-            static_cast<int64_t>(e.shared_dirty_resident_kb());
-      }
-      if (e.has_shared_clean_resident_kb()) {
-        row.shared_clean_resident_kb =
-            static_cast<int64_t>(e.shared_clean_resident_kb());
-      }
-      if (e.has_locked_kb()) {
-        row.locked_kb = static_cast<int64_t>(e.locked_kb());
-      }
-      if (e.has_proportional_resident_kb()) {
-        row.proportional_resident_kb =
-            static_cast<int64_t>(e.proportional_resident_kb());
-      }
-    }
     // Per-entry smaps don't carry Rss, but it is the sum of the resident
-    // shared and private pages, as in /proc/pid/smaps. Total RSS is unaffected
-    // by fork copy-on-write, so compute it from raw fields when all four are
-    // present.
-    if (e.has_private_clean_resident_kb() && e.has_private_dirty_kb() &&
-        e.has_shared_clean_resident_kb() && e.has_shared_dirty_resident_kb()) {
-      row.rss_kb = static_cast<int64_t>(
-          e.private_clean_resident_kb() + e.private_dirty_kb() +
-          e.shared_clean_resident_kb() + e.shared_dirty_resident_kb());
-    }
-    context_->storage->mutable_profiler_smaps_table()->Insert(row);
+    // shared and private pages, as in /proc/pid/smaps.
+    auto rss_kb = static_cast<int64_t>(
+        e.private_clean_resident_kb() + e.private_dirty_kb() +
+        e.shared_clean_resident_kb() + e.shared_dirty_resident_kb());
+    context_->storage->mutable_profiler_smaps_table()->Insert(
+        {upid,
+         ts,
+         interned.path_id,
+         /*path_trimmed=*/interned.trimmed_path_id,
+         /*aggregate_count=*/1u,
+         /*is_deleted=*/interned.is_deleted ? 1u : 0u,
+         static_cast<int64_t>(e.size_kb()),
+         static_cast<int64_t>(e.private_dirty_kb()),
+         static_cast<int64_t>(e.swap_kb()),
+         context_->storage->InternString(e.file_name()),
+         static_cast<int64_t>(e.start_address()),
+         static_cast<int64_t>(e.module_timestamp()),
+         context_->storage->InternString(e.module_debugid()),
+         context_->storage->InternString(e.module_debug_path()),
+         static_cast<int32_t>(e.protection_flags()),
+         static_cast<int64_t>(e.private_clean_resident_kb()),
+         static_cast<int64_t>(e.shared_dirty_resident_kb()),
+         static_cast<int64_t>(e.shared_clean_resident_kb()),
+         static_cast<int64_t>(e.locked_kb()),
+         static_cast<int64_t>(e.proportional_resident_kb()),
+         rss_kb,
+         /*anonymous_kb=*/int64_t{0},
+         /*pss_dirty_kb=*/int64_t{0},
+         /*swap_pss_kb=*/int64_t{0}});
   }
 }
 
-void ProfileModule::ParsePackedSmaps(
-    int64_t ts,
-    UniquePid upid,
-    protos::pbzero::SmapsPacket::RecordingType recording_type,
-    ConstBytes blob) {
+void ProfileModule::ParsePackedSmaps(int64_t ts,
+                                     UniquePid upid,
+                                     ConstBytes blob) {
   protos::pbzero::PackedSmaps::Decoder packed(blob.data, blob.size);
-
-  // Post-fork smaps readings have skewed private/shared, PSS, and locked
-  // counts due to copy-on-write page sharing with the parent process. Older
-  // ART post-fork dumps also left recording_type unset, so omit those fields
-  // unless the packet explicitly reports standalone or pre-fork recording.
-  const bool omit_postfork_fields =
-      recording_type !=
-          protos::pbzero::SmapsPacket::RECORDING_TYPE_STANDALONE &&
-      recording_type !=
-          protos::pbzero::SmapsPacket::RECORDING_TYPE_ART_HPROF_PREFORK;
 
   // Intern path names while keeping the list ordered.
   std::vector<InternedSmapsPath> string_table;
@@ -860,54 +814,36 @@ void ProfileModule::ParsePackedSmaps(
       ++swap_kb_it;
     }
     if (has_shared_clean_kb) {
-      if (!omit_postfork_fields) {
-        row.shared_clean_resident_kb =
-            static_cast<int64_t>(*shared_clean_kb_it);
-      }
+      row.shared_clean_resident_kb = static_cast<int64_t>(*shared_clean_kb_it);
       ++shared_clean_kb_it;
     }
     if (has_shared_dirty_kb) {
-      if (!omit_postfork_fields) {
-        row.shared_dirty_resident_kb =
-            static_cast<int64_t>(*shared_dirty_kb_it);
-      }
+      row.shared_dirty_resident_kb = static_cast<int64_t>(*shared_dirty_kb_it);
       ++shared_dirty_kb_it;
     }
     if (has_private_clean_kb) {
-      if (!omit_postfork_fields) {
-        row.private_clean_resident_kb =
-            static_cast<int64_t>(*private_clean_kb_it);
-      }
+      row.private_clean_resident_kb =
+          static_cast<int64_t>(*private_clean_kb_it);
       ++private_clean_kb_it;
     }
     if (has_private_dirty_kb) {
-      if (!omit_postfork_fields) {
-        row.private_dirty_kb = static_cast<int64_t>(*private_dirty_kb_it);
-      }
+      row.private_dirty_kb = static_cast<int64_t>(*private_dirty_kb_it);
       ++private_dirty_kb_it;
     }
     if (has_locked_kb) {
-      if (!omit_postfork_fields) {
-        row.locked_kb = static_cast<int64_t>(*locked_kb_it);
-      }
+      row.locked_kb = static_cast<int64_t>(*locked_kb_it);
       ++locked_kb_it;
     }
     if (has_pss_kb) {
-      if (!omit_postfork_fields) {
-        row.proportional_resident_kb = static_cast<int64_t>(*pss_kb_it);
-      }
+      row.proportional_resident_kb = static_cast<int64_t>(*pss_kb_it);
       ++pss_kb_it;
     }
     if (has_pss_dirty_kb) {
-      if (!omit_postfork_fields) {
-        row.pss_dirty_kb = static_cast<int64_t>(*pss_dirty_kb_it);
-      }
+      row.pss_dirty_kb = static_cast<int64_t>(*pss_dirty_kb_it);
       ++pss_dirty_kb_it;
     }
     if (has_swap_pss_kb) {
-      if (!omit_postfork_fields) {
-        row.swap_pss_kb = static_cast<int64_t>(*swap_pss_kb_it);
-      }
+      row.swap_pss_kb = static_cast<int64_t>(*swap_pss_kb_it);
       ++swap_pss_kb_it;
     }
     table->Insert(row);
