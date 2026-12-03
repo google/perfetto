@@ -962,7 +962,7 @@ const dataframe::Dataframe* PerfettoSqlConnection::GetDataframeOrNull(
 void PerfettoSqlConnection::Interrupt() {
   // Without progress handlers nothing could stop a running statement, so
   // interrupts are not supported there (see TraceProcessor::InterruptQuery()).
-  if (sqlite::db::kHasProgressHandler) {
+  if constexpr (sqlite::db::kHasProgressHandler) {
     interrupted_.store(true, std::memory_order_relaxed);
   }
 }
