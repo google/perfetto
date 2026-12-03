@@ -100,7 +100,7 @@ export interface AppInitArgs {
  */
 export class AppImpl implements App {
   readonly omnibox = new OmniboxManagerImpl();
-  readonly commands = new CommandManagerImpl(this.omnibox);
+  readonly commands: CommandManagerImpl;
   readonly pages: PageManagerImpl;
   readonly sidebar: SidebarManagerImpl;
   readonly plugins: PluginManagerImpl;
@@ -195,6 +195,9 @@ export class AppImpl implements App {
       () => this.policy,
     );
     this.pages = new PageManagerImpl(this.analytics);
+    this.commands = new CommandManagerImpl(this.omnibox, (cmd) =>
+      this.analytics.userRanCommand(cmd),
+    );
   }
 
   setActiveTrace(trace: TraceImpl) {
