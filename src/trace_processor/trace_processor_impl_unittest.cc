@@ -18,13 +18,18 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "perfetto/base/logging.h"
+#include "perfetto/base/status.h"
+#include "perfetto/protozero/scattered_heap_buffer.h"
 #include "perfetto/trace_processor/basic_types.h"
 #include "perfetto/trace_processor/iterator.h"
 #include "perfetto/trace_processor/trace_processor.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_db.h"
 #include "test/gtest_and_gmock.h"
+
+#include "protos/perfetto/common/descriptor.pbzero.h"
 
 namespace perfetto::trace_processor {
 namespace {
@@ -99,6 +104,56 @@ TEST(TraceProcessorImplTest, InterruptWhileIdleDoesNotAffectNextQuery) {
   auto it = tp->ExecuteQuery(kLongQuery);
   EXPECT_EQ(CountRows(it), kLongQueryRows);
   EXPECT_TRUE(it.Status().ok()) << it.Status().message();
+}
+
+// A metric of the test's own, added as an embedder adds one: a proto message
+// with one field, |rows|, extending TraceMetrics.
+std::vector<uint8_t> InterruptTestMetricDescriptor() {
+  using protos::pbzero::FieldDescriptorProto;
+  protozero::HeapBuffered<protos::pbzero::FileDescriptorSet> fds;
+  auto* file = fds->add_file();
+  file->set_name("interrupt_test_metric.proto");
+  file->set_package("perfetto.protos");
+  auto* msg = file->add_message_type();
+  msg->set_name("InterruptTestMetric");
+  auto* rows = msg->add_field();
+  rows->set_name("rows");
+  rows->set_number(1);
+  rows->set_type(FieldDescriptorProto::TYPE_INT64);
+  rows->set_label(FieldDescriptorProto::LABEL_OPTIONAL);
+  auto* ext = file->add_extension();
+  ext->set_name("interrupt_test_metric");
+  ext->set_number(450);  // TraceMetrics' range for demo extensions.
+  ext->set_extendee(".perfetto.protos.TraceMetrics");
+  ext->set_type(FieldDescriptorProto::TYPE_MESSAGE);
+  ext->set_type_name(".perfetto.protos.InterruptTestMetric");
+  ext->set_label(FieldDescriptorProto::LABEL_OPTIONAL);
+  return fds.SerializeAsArray();
+}
+
+// Likewise when the next call computes metrics: e.g. a cancel landing just as
+// its request ends mustn't stop the next request.
+TEST(TraceProcessorImplTest, InterruptWhileIdleDoesNotAffectNextMetric) {
+  auto tp = CreateTraceProcessor();
+  std::vector<uint8_t> descriptor = InterruptTestMetricDescriptor();
+  ASSERT_TRUE(
+      tp->ExtendMetricsProto(descriptor.data(), descriptor.size()).ok());
+  // The table's long query gives the progress handler time to run.
+  std::string sql =
+      std::string("CREATE PERFETTO TABLE interrupt_test_rows AS ") +
+      kLongQuery +
+      "; CREATE PERFETTO VIEW interrupt_test_metric_output AS "
+      "SELECT InterruptTestMetric('rows', "
+      "(SELECT COUNT(*) FROM interrupt_test_rows));";
+  ASSERT_TRUE(tp->RegisterMetric("interrupt_test_metric.sql", sql).ok());
+
+  tp->InterruptQuery();
+  std::string out;
+  base::Status status = tp->ComputeMetricText(
+      {"interrupt_test_metric"}, TraceProcessor::MetricResultFormat::kProtoText,
+      &out);
+  ASSERT_TRUE(status.ok()) << status.message();
+  EXPECT_THAT(out, HasSubstr("rows: " + std::to_string(kLongQueryRows)));
 }
 
 // An interrupt arriving between two statements of a query, while no statement
