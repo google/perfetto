@@ -5343,11 +5343,12 @@ message DataSourceConfig {
   // DO NOT SET in consumer as this will be overridden by the service.
   optional bool supports_tracing_v2 = 147;
 
-  // Ring buffer size in KiB from TraceConfig.producers, excluding the header.
-  // Top-level because forwarding shm_size_kb stays needed after
+  // Size in KiB of the producer's tracing v2 shared ring buffer, excluding the
+  // header. Set by the service from TraceConfig.producers. Kept top-level
+  // because forwarding shm_size_kb stays needed after
   // ExperimentalTracingV2Config is removed.
   // DO NOT SET in consumer as this will be overridden by the service.
-  optional uint32 v2_ring_buffer_size_kb = 152;
+  optional uint32 shared_ring_buffer_size_kb = 152;
 
   // Experimental.
   // Lets the producer write this data source through the tracing v2 ring
@@ -5810,13 +5811,13 @@ message TraceConfig {
     // Must be an integer multiple of 4K.
     optional uint32 page_size_kb = 3;
 
-    // Overrides shm_size_kb for this producer's tracing v2 ring buffer (chunk
-    // budget in KiB, excluding the header) without changing the v1 SMB. When 0
-    // or absent, v2 uses shm_size_kb, then the producer's size hint, then the
-    // default.
+    // Overrides shm_size_kb for this producer's tracing v2 shared ring buffer
+    // (chunk budget in KiB, excluding the header) without changing the v1 SMB.
+    // When 0 or absent, v2 uses shm_size_kb, then the producer's size hint,
+    // then the default.
     // Only for tuning v2 separately during rollout. This field will be removed
     // once v2 replaces v1, so use shm_size_kb in the future.
-    optional uint32 experimental_v2_ring_buffer_size_kb = 4;
+    optional uint32 experimental_shared_ring_buffer_size_kb = 4;
   }
 
   repeated ProducerConfig producers = 6;

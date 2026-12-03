@@ -131,7 +131,7 @@ ProducerRingBufferArbiter::Create(
   const uint32_t chunk_size_bytes = ChooseChunkSize(config);
 
   size_t size_hint_bytes = shmem_size_hint_bytes;
-  if (const uint32_t kb = config.v2_ring_buffer_size_kb()) {
+  if (const uint32_t kb = config.shared_ring_buffer_size_kb()) {
     size_hint_bytes =
         std::min<size_t>(kb, TracingService::kMaxShmSize / 1024) * 1024;
   }

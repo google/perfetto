@@ -200,11 +200,12 @@ message DataSourceConfig {
   // DO NOT SET in consumer as this will be overridden by the service.
   optional bool supports_tracing_v2 = 147;
 
-  // Ring buffer size in KiB from TraceConfig.producers, excluding the header.
-  // Top-level because forwarding shm_size_kb stays needed after
+  // Size in KiB of the producer's tracing v2 shared ring buffer, excluding the
+  // header. Set by the service from TraceConfig.producers. Kept top-level
+  // because forwarding shm_size_kb stays needed after
   // ExperimentalTracingV2Config is removed.
   // DO NOT SET in consumer as this will be overridden by the service.
-  optional uint32 v2_ring_buffer_size_kb = 152;
+  optional uint32 shared_ring_buffer_size_kb = 152;
 
   // Experimental.
   // Lets the producer write this data source through the tracing v2 ring

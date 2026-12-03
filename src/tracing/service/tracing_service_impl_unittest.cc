@@ -940,7 +940,7 @@ TEST_F(TracingServiceImplTest, InProcessSizingFailureDisablesV2Writers) {
   consumer->WaitForTracingDisabled();
 }
 
-// TraceConfig.producers{experimental_v2_ring_buffer_size_kb} overrides
+// TraceConfig.producers{experimental_shared_ring_buffer_size_kb} overrides
 // shm_size_kb for tracing v2 without changing the v1 SMB. When the
 // experimental field is unset, v2 honors shm_size_kb before the producer's
 // connect-time hint and the default chunk budget.
@@ -999,7 +999,7 @@ TEST_F(TracingServiceImplTest, InProcessRingBufferSizePrecedence) {
       if (c.shm_size_kb != 0)
         producer_cfg->set_shm_size_kb(c.shm_size_kb);
       if (c.experimental_v2_size_kb != 0) {
-        producer_cfg->set_experimental_v2_ring_buffer_size_kb(
+        producer_cfg->set_experimental_shared_ring_buffer_size_kb(
             c.experimental_v2_size_kb);
       }
     }
@@ -1012,7 +1012,7 @@ TEST_F(TracingServiceImplTest, InProcessRingBufferSizePrecedence) {
     consumer->EnableTracing(config);
     task_runner.RunUntilIdle();
     ASSERT_NE(setup_config.target_buffer(), 0u);
-    EXPECT_EQ(setup_config.has_v2_ring_buffer_size_kb(),
+    EXPECT_EQ(setup_config.has_shared_ring_buffer_size_kb(),
               c.expect_config_field_present);
     EXPECT_EQ(endpoint->shared_memory()->size(), c.expected_v1_smb_bytes);
 
@@ -1405,10 +1405,10 @@ TEST_F(TracingServiceImplTest, ServiceOverwritesSupportsTracingV2) {
   consumer->WaitForTracingDisabled();
 }
 
-// The consumer cannot set v2_ring_buffer_size_kb directly. The service
+// The consumer cannot set shared_ring_buffer_size_kb directly. The service
 // overwrites it to 0 when v2 is unavailable or no producer size is configured,
 // and to the resolved TraceConfig.producers size otherwise.
-TEST_F(TracingServiceImplTest, ServiceOverwritesV2RingBufferSizeKb) {
+TEST_F(TracingServiceImplTest, ServiceOverwritesSharedRingBufferSizeKb) {
   auto consumer = CreateMockConsumer();
   consumer->Connect(svc.get());
 
@@ -1429,10 +1429,10 @@ TEST_F(TracingServiceImplTest, ServiceOverwritesV2RingBufferSizeKb) {
     config.mutable_data_sources()
         ->at(0)
         .mutable_config()
-        ->set_v2_ring_buffer_size_kb(1024);
+        ->set_shared_ring_buffer_size_kb(1024);
     auto* producer_cfg = config.add_producers();
     producer_cfg->set_producer_name("v1_spoof");
-    producer_cfg->set_experimental_v2_ring_buffer_size_kb(512);
+    producer_cfg->set_experimental_shared_ring_buffer_size_kb(512);
 
     DataSourceConfig setup_config;
     EXPECT_CALL(producer, SetupDataSource(_, _))
@@ -1441,8 +1441,8 @@ TEST_F(TracingServiceImplTest, ServiceOverwritesV2RingBufferSizeKb) {
         });
     consumer->EnableTracing(config);
     task_runner.RunUntilIdle();
-    EXPECT_TRUE(setup_config.has_v2_ring_buffer_size_kb());
-    EXPECT_EQ(setup_config.v2_ring_buffer_size_kb(), 0u);
+    EXPECT_TRUE(setup_config.has_shared_ring_buffer_size_kb());
+    EXPECT_EQ(setup_config.shared_ring_buffer_size_kb(), 0u);
 
     consumer->DisableTracing();
     consumer->WaitForTracingDisabled();
@@ -1469,11 +1469,11 @@ TEST_F(TracingServiceImplTest, ServiceOverwritesV2RingBufferSizeKb) {
     config.mutable_data_sources()
         ->at(0)
         .mutable_config()
-        ->set_v2_ring_buffer_size_kb(1024);
+        ->set_shared_ring_buffer_size_kb(1024);
     if (configured_kb != 0) {
       auto* producer_cfg = config.add_producers();
       producer_cfg->set_producer_name("v2_spoof");
-      producer_cfg->set_experimental_v2_ring_buffer_size_kb(configured_kb);
+      producer_cfg->set_experimental_shared_ring_buffer_size_kb(configured_kb);
     }
 
     DataSourceConfig setup_config;
@@ -1483,8 +1483,8 @@ TEST_F(TracingServiceImplTest, ServiceOverwritesV2RingBufferSizeKb) {
         });
     consumer->EnableTracing(config);
     task_runner.RunUntilIdle();
-    EXPECT_TRUE(setup_config.has_v2_ring_buffer_size_kb());
-    EXPECT_EQ(setup_config.v2_ring_buffer_size_kb(), configured_kb);
+    EXPECT_TRUE(setup_config.has_shared_ring_buffer_size_kb());
+    EXPECT_EQ(setup_config.shared_ring_buffer_size_kb(), configured_kb);
 
     consumer->DisableTracing();
     consumer->WaitForTracingDisabled();

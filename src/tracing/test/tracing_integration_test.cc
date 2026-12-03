@@ -962,7 +962,7 @@ TEST_F(RingBufferTransportIntegrationTest, StopReadsUnflushedRingBufferData) {
   writer.reset();
 }
 
-// Over IPC, TraceConfig.producers{experimental_v2_ring_buffer_size_kb}
+// Over IPC, TraceConfig.producers{experimental_shared_ring_buffer_size_kb}
 // overrides shm_size_kb for the v2 ring buffer without changing the v1 SMB,
 // and v2 falls back to shm_size_kb when the experimental field is unset.
 TEST_F(RingBufferTransportIntegrationTest,
@@ -1010,7 +1010,7 @@ TEST_F(RingBufferTransportIntegrationTest,
       if (c.shm_size_kb != 0)
         producer_cfg->set_shm_size_kb(c.shm_size_kb);
       if (c.experimental_v2_size_kb != 0) {
-        producer_cfg->set_experimental_v2_ring_buffer_size_kb(
+        producer_cfg->set_experimental_shared_ring_buffer_size_kb(
             c.experimental_v2_size_kb);
       }
     }
@@ -1105,7 +1105,7 @@ TEST_F(RingBufferTransportIntegrationTest,
   TraceConfig v2_config = RingBufferConfig("perfetto.test");
   auto* producer_cfg = v2_config.add_producers();
   producer_cfg->set_producer_name("perfetto.mock_producer");
-  producer_cfg->set_experimental_v2_ring_buffer_size_kb(512);
+  producer_cfg->set_experimental_shared_ring_buffer_size_kb(512);
   DataSourceConfig setup_config;
   auto v2_started = task_runner_->CreateCheckpoint("v2_started");
   EXPECT_CALL(producer_, SetupDataSource(_, _))

@@ -511,7 +511,7 @@ TEST_F(ProducerRingBufferArbiterTest, DrainOccupancyThreshold) {
   }
 }
 
-// DataSourceConfig.v2_ring_buffer_size_kb overrides the connect-time hint,
+// DataSourceConfig.shared_ring_buffer_size_kb overrides the connect-time hint,
 // clamps to kMaxShmSize, and fails sizing if too small for two chunks.
 TEST_F(ProducerRingBufferArbiterTest, ConfigSizeOverridesHint) {
   constexpr size_t kHeader = sizeof(RingBufferHeader);
@@ -541,7 +541,7 @@ TEST_F(ProducerRingBufferArbiterTest, ConfigSizeOverridesHint) {
     SCOPED_TRACE(c.name);
     DataSourceConfig config;
     if (c.config_size_kb != 0)
-      config.set_v2_ring_buffer_size_kb(c.config_size_kb);
+      config.set_shared_ring_buffer_size_kb(c.config_size_kb);
     auto arbiter_or = CreateArbiter(config, c.hint_bytes);
     ASSERT_TRUE(arbiter_or.ok()) << arbiter_or.status().c_message();
     EXPECT_EQ((*arbiter_or)->memory()->size(),
@@ -551,7 +551,7 @@ TEST_F(ProducerRingBufferArbiterTest, ConfigSizeOverridesHint) {
   // A 1 KiB config cannot hold two 4 KiB chunks, so sizing fails instead of
   // falling back to the hint.
   DataSourceConfig too_small = MakeConfig({{4096, std::nullopt}});
-  too_small.set_v2_ring_buffer_size_kb(1);
+  too_small.set_shared_ring_buffer_size_kb(1);
   EXPECT_FALSE(CreateArbiter(too_small, 512 * kKiB).ok());
 }
 

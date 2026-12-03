@@ -3650,15 +3650,17 @@ DataSourceInstance* TracingServiceImpl::SetupDataSource(
   if (supports_tracing_v2 || ds_config.has_supports_tracing_v2())
     ds_config.set_supports_tracing_v2(supports_tracing_v2);
 
-  uint32_t v2_ring_buffer_size_kb = 0;
+  uint32_t shared_ring_buffer_size_kb = 0;
   if (supports_tracing_v2) {
-    v2_ring_buffer_size_kb =
-        producer_config.experimental_v2_ring_buffer_size_kb()
-            ? producer_config.experimental_v2_ring_buffer_size_kb()
+    shared_ring_buffer_size_kb =
+        producer_config.experimental_shared_ring_buffer_size_kb()
+            ? producer_config.experimental_shared_ring_buffer_size_kb()
             : producer_config.shm_size_kb();
   }
-  if (v2_ring_buffer_size_kb != 0 || ds_config.has_v2_ring_buffer_size_kb())
-    ds_config.set_v2_ring_buffer_size_kb(v2_ring_buffer_size_kb);
+  if (shared_ring_buffer_size_kb != 0 ||
+      ds_config.has_shared_ring_buffer_size_kb()) {
+    ds_config.set_shared_ring_buffer_size_kb(shared_ring_buffer_size_kb);
+  }
 
   ds_config.set_trace_duration_ms(tracing_session->config.duration_ms());
 
