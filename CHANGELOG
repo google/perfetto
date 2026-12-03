@@ -11,6 +11,9 @@ Unreleased:
      mode of the session.
    * TraceBufferV2 is now the default trace buffer.
   Trace Processor:
+   * Fixed `android_auto_multiuser_timing` (and the `android_auto_multiuser`
+     metric) truncating 3+ digit user IDs and treating user IDs starting with
+     `10` (e.g. 100-109) as user 10.
    * Fixed ART method v2 traces in the earlier, pre-TSC layout (Android
      15/16) being parsed with the newer TSC record layout, which produced
      unnamed slices with wrong timestamps.
