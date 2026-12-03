@@ -1076,14 +1076,17 @@ def CheckPythonTypes(changed_files: list[str]) -> list[str]:
                     'Scripts/python.exe' if IS_WIN else 'bin/python')
   if not os.path.exists(py):
     return [f'Cannot find {py}. Run tools/install-build-deps']
-  try:
-    # Pin the interpreter, or an activated venv/conda env would win.
-    run_command([py, '-m', 'pyrefly', 'check', '--python-interpreter-path', py],
-                cwd=os.path.join(REPO_ROOT, 'python'),
-                encoding='utf-8')
-  except subprocess.CalledProcessError as e:
-    return [f'pyrefly failed:\n{e.stdout}{e.stderr}']
-  return []
+  errors = []
+  for subcmd in (['check'], ['coverage', 'check']):
+    try:
+      # Pin the interpreter, or an activated venv/conda env would win.
+      run_command(
+          [py, '-m', 'pyrefly', *subcmd, '--python-interpreter-path', py],
+          cwd=os.path.join(REPO_ROOT, 'python'),
+          encoding='utf-8')
+    except subprocess.CalledProcessError as e:
+      errors.append(f'pyrefly {" ".join(subcmd)} failed:\n{e.stdout}{e.stderr}')
+  return errors
 
 
 def main():
