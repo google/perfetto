@@ -57,7 +57,7 @@ import type {OmniboxModeDescriptor} from '../public/omnibox';
 import type {SidePanelManagerImpl} from './side_panel_manager';
 import type {SidePanelTabDescriptor} from '../public/side_panel';
 import type {Route} from '../public/app';
-import {PluginLoadReporter} from './analytics/plugin_load_reporter';
+import {PluginLoadReporter} from './analytics/plugin_loaded_reporter';
 import type {Policy} from '../public/policy';
 
 /**

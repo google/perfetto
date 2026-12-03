@@ -14,7 +14,7 @@
 
 import {createFakeTraceImpl} from '../fake_trace_impl';
 import type {TraceInfoImpl} from '../trace_info_impl';
-import {buildTraceLoadedEvent} from './trace_loaded_event';
+import {buildTraceLoadedEvent} from './trace_loaded_reporter';
 
 const MB = 1e6;
 

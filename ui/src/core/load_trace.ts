@@ -48,7 +48,7 @@ import type {TraceSource} from './trace_source';
 import {Router} from '../core/router';
 import {createTraceLoadId, type TraceLoadId} from './analytics/analytics_impl';
 import type {TraceInfoImpl} from './trace_info_impl';
-import {buildTraceLoadedEvent} from './analytics/trace_loaded_event';
+import {buildTraceLoadedEvent} from './analytics/trace_loaded_reporter';
 import {base64Decode} from '../base/string_utils';
 import {
   parseUrlCommands,

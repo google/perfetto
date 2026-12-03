@@ -16,7 +16,7 @@ import type {AdvancedAnalyticsEvent, AnalyticsInternal} from './analytics_impl';
 import {createTraceLoadId} from './analytics_impl';
 import type {BasicAnalyticsEvent} from '../../public/analytics';
 import type {ErrorDetails} from '../../base/logging';
-import {PluginLoadReporter} from './plugin_load_reporter';
+import {PluginLoadReporter} from './plugin_loaded_reporter';
 
 // Analytics that collects the advanced events it is given.
 class FakeAnalytics implements AnalyticsInternal {
