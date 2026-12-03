@@ -35,13 +35,17 @@ const POLICY_OFF = policyWithAdvancedAnalytics(false);
 
 // Creates the real analytics class (not the no-op one), as for a normal
 // visit: not in testing or embedded mode, enabled, and with a GA ID.
-function createAnalytics(getPolicy: () => Policy) {
+function createAnalytics(
+  getPolicy: () => Policy,
+  getCurrentTraceLoadId: () => TraceLoadId | undefined = () => undefined,
+) {
   return initAnalytics(
     /* testingMode= */ false,
     /* embeddedMode= */ false,
     /* enable= */ true,
     /* analyticsId= */ 'G-TEST',
     getPolicy,
+    getCurrentTraceLoadId,
   );
 }
 
@@ -194,6 +198,67 @@ describe('AnalyticsImpl', () => {
       // loaded.
       analytics.trackRegistered('load-1' as TraceLoadId, 'late');
       expect(lateEvents()).toEqual([]);
+    });
+  });
+
+  describe('usage measuring', () => {
+    // How many listeners have been added to the page (window and document)
+    // and not removed yet.
+    let pageListeners: number;
+
+    beforeEach(() => {
+      gtagGlobals.dataLayer = [];
+      vi.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout', 'performance'],
+      });
+      pageListeners = 0;
+      // jsdom's selector engine adds its own listeners to the document on the
+      // first query. Run one now so they aren't counted.
+      document.querySelector('*');
+      for (const target of [window, document]) {
+        const add = target.addEventListener.bind(target);
+        const remove = target.removeEventListener.bind(target);
+        vi.spyOn(target, 'addEventListener').mockImplementation((...args) => {
+          pageListeners++;
+          add(...args);
+        });
+        vi.spyOn(target, 'removeEventListener').mockImplementation(
+          (...args) => {
+            pageListeners--;
+            remove(...args);
+          },
+        );
+      }
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
+
+    test('should listen for nothing and set no timers when the policy is off', async () => {
+      const analytics = createAnalytics(() => POLICY_OFF);
+      await analytics.initialize();
+      expect(pageListeners).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    test('should follow the policy: on from the start, off once the answer says so', async () => {
+      let policy = policyWithAdvancedAnalytics(true);
+      const analytics = createAnalytics(() => policy);
+      const answer = defer<boolean>();
+      analytics.setIsInternalUser(answer);
+      // Measuring starts with the saved policy, before this visit's answer.
+      const initialized = analytics.initialize();
+      expect(pageListeners).toBeGreaterThan(0);
+      expect(vi.getTimerCount()).toBeGreaterThan(0);
+
+      // Once the answer turns the policy off, nothing is left behind.
+      policy = POLICY_OFF;
+      answer.resolve(false);
+      await initialized;
+      expect(pageListeners).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
     });
   });
 
