@@ -12662,3 +12662,18 @@ exports_files(
     ["ui/src/assets/favicon.png"],
     visibility = PERFETTO_CONFIG.public_visibility,
 )
+
+exports_files(
+    [
+        "gn/standalone/wasm_typescript_declaration.d.ts",
+        "src/trace_processor/rpc/rpc.h",
+        "src/trace_processor/rpc/wasm_bridge.cc",
+        "ui/src/base/assert.ts",
+        "ui/src/base/assets.ts",
+        "ui/src/base/http_utils.ts",
+        "ui/src/engine/index.ts",
+        "ui/src/engine/wasm_bridge.ts",
+        "ui/src/trace_processor/wasm_modules.ts",
+    ],
+    visibility = [PERFETTO_CONFIG.root + ":__subpackages__"],
+)
