@@ -42,6 +42,13 @@ class CollectSystemInfo : public CollectPrimitive {
 // primitives can report additional system information.
 class BuildSyntheticThreads : public BuildPrimitive {
  public:
+  // Traces without ftrace events (e.g. stack-sample or Java heap dump traces)
+  // have no observed CPUs and do not need a synthetic process.
+  bool ShouldExecute(const Context& context) const override {
+    return context.system_info.has_value() &&
+           context.system_info->cpu_count() > 0;
+  }
+
   base::Status Build(Context* context) const override;
 };
 

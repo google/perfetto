@@ -289,7 +289,9 @@ export class LiveSession {
         this.status = `Snapshot failed: ${cloneResult.error}`;
         return;
       }
-      this.lastTraceBuffer = cloneResult.value.buffer as ArrayBuffer;
+      // The snapshot is a view into a larger growable buffer: copy only the
+      // trace bytes, not the whole backing buffer.
+      this.lastTraceBuffer = cloneResult.value.slice().buffer;
       const tClone = performance.now();
 
       // dispose() may have been called while we were awaiting the snapshot.
