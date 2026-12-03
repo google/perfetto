@@ -284,6 +284,80 @@ describe('AnalyticsImpl', () => {
     });
   });
 
+  describe('plugin_usage', () => {
+    beforeEach(() => {
+      gtagGlobals.dataLayer = [];
+      vi.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout', 'performance'],
+      });
+      vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+      // The first screen snapshot of each interval comes halfway through the
+      // 5 s period.
+      vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
+
+    // The fields of every plugin_usage event sent so far.
+    function usageEvents(): Array<Record<string, unknown>> {
+      return gaEvents()
+        .filter(([name]) => name === 'plugin_usage')
+        .map(([, fields]) => fields as Record<string, unknown>);
+    }
+
+    test('should send the report when the page is closed', async () => {
+      const policy = policyWithAdvancedAnalytics(true);
+      const analytics = createAnalytics(() => policy);
+      await analytics.initialize();
+      vi.advanceTimersByTime(5000);
+      window.dispatchEvent(new Event('pagehide'));
+      // jsdom has no layout, so the whole screen is unattributed.
+      expect(usageEvents()).toEqual([
+        {
+          report_id: expect.any(String),
+          interval_ms: 5000,
+          plugin: 'unattributed',
+          // One snapshot, at 2.5 s.
+          screen_samples: 1000,
+          mouse_ms: 0,
+          interactions: 0,
+        },
+      ]);
+    });
+
+    test('should send the trace load ID if a trace is loaded', async () => {
+      const policy = policyWithAdvancedAnalytics(true);
+      let traceLoadId: TraceLoadId | undefined = undefined;
+      const analytics = createAnalytics(
+        () => policy,
+        () => traceLoadId,
+      );
+      await analytics.initialize();
+      // The new trace ends the interval that ran before it, which has no
+      // trace load ID. Each interval runs long enough for one snapshot.
+      vi.advanceTimersByTime(3000);
+      traceLoadId = 'load-1' as TraceLoadId;
+      analytics.activeTraceChanged();
+      vi.advanceTimersByTime(3000);
+      window.dispatchEvent(new Event('pagehide'));
+      expect(usageEvents().map((e) => e.trace_load_id)).toEqual([
+        undefined,
+        'load-1',
+      ]);
+    });
+
+    test('should send nothing when the policy is off', async () => {
+      const analytics = createAnalytics(() => POLICY_OFF);
+      await analytics.initialize();
+      vi.advanceTimersByTime(60_000);
+      window.dispatchEvent(new Event('pagehide'));
+      expect(usageEvents()).toEqual([]);
+    });
+  });
+
   describe('initialize', () => {
     beforeEach(() => {
       gtagGlobals.dataLayer = [];

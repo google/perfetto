@@ -22,6 +22,7 @@ import {MAX_INTERVAL_MS} from './plugin_usage/interval_controller';
 import {
   PluginUsageReporter,
   SNAPSHOT_PERIOD_MS,
+  toPluginUsageEvents,
   type UsageReport,
 } from './plugin_usage_reporter';
 
@@ -222,5 +223,41 @@ describe('PluginUsageReporter', () => {
       vi.advanceTimersByTime(MAX_INTERVAL_MS);
       expect(reports).toEqual([]);
     });
+  });
+});
+
+describe('toPluginUsageEvents', () => {
+  test('makes one event per owner, sharing the report fields', () => {
+    const report: UsageReport = {
+      reportId: 'report-1',
+      traceLoadId: 'load-1' as TraceLoadId,
+      intervalDurationMs: 60000,
+      counts: new Map([
+        ['timeline', {screenSamples: 8400, mouseMs: 250, interactions: 1}],
+        ['core', {screenSamples: 3600, mouseMs: 0, interactions: 0}],
+      ]),
+    };
+    expect(toPluginUsageEvents(report)).toEqual([
+      {
+        kind: 'plugin_usage',
+        reportId: 'report-1',
+        traceLoadId: 'load-1',
+        intervalMs: 60000,
+        plugin: 'timeline',
+        screenSamples: 8400,
+        mouseMs: 250,
+        interactions: 1,
+      },
+      {
+        kind: 'plugin_usage',
+        reportId: 'report-1',
+        traceLoadId: 'load-1',
+        intervalMs: 60000,
+        plugin: 'core',
+        screenSamples: 3600,
+        mouseMs: 0,
+        interactions: 0,
+      },
+    ]);
   });
 });

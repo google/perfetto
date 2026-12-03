@@ -17,7 +17,7 @@ import {uuidv4} from '../../base/uuid';
 import type {Command} from '../../public/commands';
 import {getOwner, UNATTRIBUTED} from '../ownership';
 import {ScreenSnapshot} from '../screen_share/screen_snapshot';
-import type {TraceLoadId} from './analytics_impl';
+import type {PluginUsageEvent, TraceLoadId} from './analytics_impl';
 import {Clicks} from './plugin_usage/clicks';
 import {IntervalController} from './plugin_usage/interval_controller';
 import {MouseActivity} from './plugin_usage/mouse_activity';
@@ -43,6 +43,21 @@ export interface UsagePreview {
   // The trace that was open when the interval started, if any.
   readonly traceLoadId?: TraceLoadId;
   readonly counts: ReadonlyMap<string, UsageCounts>;
+}
+
+// Turns a report into its plugin_usage events: one per owner with some usage,
+// all sharing the report's ID.
+export function toPluginUsageEvents(report: UsageReport): PluginUsageEvent[] {
+  return Array.from(report.counts, ([owner, counts]) => ({
+    kind: 'plugin_usage',
+    reportId: report.reportId,
+    traceLoadId: report.traceLoadId,
+    intervalMs: report.intervalDurationMs,
+    plugin: owner,
+    screenSamples: counts.screenSamples,
+    mouseMs: counts.mouseMs,
+    interactions: counts.interactions,
+  }));
 }
 
 type MeasureScreen = () => ReadonlyMap<string, number>;
