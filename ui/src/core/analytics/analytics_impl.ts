@@ -22,6 +22,7 @@ import {uuidv4} from '../../base/uuid';
 import type {Analytics, BasicAnalyticsEvent} from '../../public/analytics';
 import type {Policy} from '../../public/policy';
 import type {TraceInfoImpl} from '../trace_info_impl';
+import {PluginLoadedReporter} from './plugin_loaded_reporter';
 import {buildTraceLoadedEvent} from './trace_loaded_reporter';
 
 const PAGE_TITLE = 'no-page-title';
@@ -120,8 +121,17 @@ export interface AnalyticsInternal extends Analytics {
   // builds or sends an advanced event itself. Plugins can't reach these.
 
   // A trace finished loading, `loadMs` after it started: every plugin's
-  // onTraceLoad() is done.
-  traceLoaded(traceInfo: TraceInfoImpl, loadMs: number): void;
+  // onTraceLoad() is done. `pluginLoadTimesMs` is how long each plugin took,
+  // by plugin ID. `pluginsWithTracks` are the plugins that registered at least
+  // one track.
+  traceLoaded(
+    traceInfo: TraceInfoImpl,
+    loadMs: number,
+    pluginLoadTimesMs: ReadonlyMap<string, number>,
+    pluginsWithTracks: ReadonlySet<string>,
+  ): void;
+  // A plugin registered a track for the trace with this ID.
+  trackRegistered(traceLoadId: TraceLoadId, pluginId: string): void;
 }
 
 export function initAnalytics(
@@ -155,7 +165,13 @@ class NullAnalytics implements AnalyticsInternal {
   setIsInternalUser(_isInternalUser: Promise<boolean>) {}
   logAdvancedEvent(_event: AdvancedAnalyticsEvent) {}
   async initialize() {}
-  traceLoaded(_traceInfo: TraceInfoImpl, _loadMs: number) {}
+  traceLoaded(
+    _traceInfo: TraceInfoImpl,
+    _loadMs: number,
+    _pluginLoadTimesMs: ReadonlyMap<string, number>,
+    _pluginsWithTracks: ReadonlySet<string>,
+  ) {}
+  trackRegistered(_traceLoadId: TraceLoadId, _pluginId: string) {}
   logEvent(_event: BasicAnalyticsEvent) {}
   logError(_err: ErrorDetails) {}
   isEnabled(): boolean {
@@ -174,6 +190,10 @@ class AnalyticsImpl implements AnalyticsInternal {
   private readonly visitId = uuidv4();
   private readonly dimensions: Array<Promise<{key: string; value: string}>> =
     [];
+  // Sends the plugin_loaded events for the most recently loaded trace. Only
+  // that trace's reporter is kept, so late tracks of a trace that has been
+  // replaced by a newer one aren't reported.
+  private pluginLoadedReporter?: PluginLoadedReporter;
 
   constructor(analyticsId: string, getPolicy: () => Policy) {
     this.analyticsId = analyticsId;
@@ -278,8 +298,25 @@ class AnalyticsImpl implements AnalyticsInternal {
     }
   }
 
-  traceLoaded(traceInfo: TraceInfoImpl, loadMs: number) {
+  traceLoaded(
+    traceInfo: TraceInfoImpl,
+    loadMs: number,
+    pluginLoadTimesMs: ReadonlyMap<string, number>,
+    pluginsWithTracks: ReadonlySet<string>,
+  ) {
     this.logAdvancedEvent(buildTraceLoadedEvent(traceInfo, loadMs));
+    this.pluginLoadedReporter = new PluginLoadedReporter(
+      traceInfo.traceLoadId,
+      (e) => this.logAdvancedEvent(e),
+    );
+    this.pluginLoadedReporter.reportLoad(pluginLoadTimesMs, pluginsWithTracks);
+  }
+
+  trackRegistered(traceLoadId: TraceLoadId, pluginId: string) {
+    // Only the latest trace's reporter is kept: a track that a plugin of an
+    // earlier, replaced trace registers now is dropped.
+    if (this.pluginLoadedReporter?.traceLoadId !== traceLoadId) return;
+    this.pluginLoadedReporter.onTrackRegistered(pluginId);
   }
 
   logAdvancedEvent(event: AdvancedAnalyticsEvent) {

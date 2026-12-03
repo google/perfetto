@@ -310,16 +310,22 @@ async function loadTraceIntoEngine(
     updateStatus(app, `Running plugin: ${id}`);
   });
 
-  // The trace counts as loaded once every plugin has loaded.
+  // The trace counts as loaded once every plugin has loaded. Measured before
+  // the work below, so it covers the same span as before.
   const loadMs = performance.now() - loadStartMs;
-  app.analytics.traceLoaded(traceDetails, loadMs);
   const pluginsWithTracks = new Set(
     trace.tracks
       .getAllTracks()
       .map((track) => track.pluginId)
       .filter((pluginId) => pluginId !== undefined),
   );
-  trace.pluginLoads.reportLoad(app.plugins.getLoadTimesMs(), pluginsWithTracks);
+  // Analytics sends trace_loaded and the plugin_loaded events from this.
+  app.analytics.traceLoaded(
+    traceDetails,
+    loadMs,
+    app.plugins.getLoadTimesMs(),
+    pluginsWithTracks,
+  );
 
   // Plugins may call trace.initialPage.suggest(...) during onTraceLoad to
   // request that the app navigate somewhere other than /viewer.

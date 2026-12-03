@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import type {AnalyticsInternal, TraceLoadId} from './analytics_impl';
+import type {PluginLoadedEvent, TraceLoadId} from './analytics_impl';
 
 // How many of the slowest plugins get a plugin_loaded event, even if they
 // registered no tracks.
@@ -20,7 +20,7 @@ const SLOWEST_PLUGIN_COUNT = 10;
 
 // Sends the plugin_loaded events for one trace load: one for each plugin that
 // registered tracks for the trace, and one for each of the slowest plugins.
-export class PluginLoadReporter {
+export class PluginLoadedReporter {
   // The plugins that already have a plugin_loaded event for this trace load.
   private readonly reported = new Set<string>();
 
@@ -28,10 +28,10 @@ export class PluginLoadReporter {
   private loadTimesMs?: ReadonlyMap<string, number>;
 
   constructor(
-    private readonly traceLoadId: TraceLoadId,
-    // Require a dependency injection of the analytics manager.
-    // Used to send the event by calling analytics.logAdvancedEvent().
-    private readonly analytics: AnalyticsInternal,
+    readonly traceLoadId: TraceLoadId,
+    // Sends an event. The analytics class passes its own send method, which
+    // checks the policy.
+    private readonly send: (event: PluginLoadedEvent) => void,
   ) {}
 
   // Call once all plugins have finished loading, with how long each
@@ -74,7 +74,7 @@ export class PluginLoadReporter {
     hasTracks: boolean,
   ) {
     this.reported.add(pluginId);
-    this.analytics.logAdvancedEvent({
+    this.send({
       kind: 'plugin_loaded',
       traceLoadId: this.traceLoadId,
       plugin: pluginId,
