@@ -24,6 +24,9 @@ Unreleased:
      rest of the query run to the end.
    * `InterruptQuery()` now needs SQLite progress handlers: if SQLite is built
      without them (`SQLITE_OMIT_PROGRESS_CALLBACK`), it does nothing.
+   * An interrupt (`InterruptQuery()`, e.g. Ctrl-C) now lets a running
+     `INCLUDE` finish before the query stops, so the module stays usable
+     instead of failing until the trace is reloaded.
    * Fixed `heap_graph_object.root_distance` always being `-1` for
      `android.java_hprof` heap graphs (regression introduced in v59.0).
    * Fixed `android.cujs` jank CUJ frame metrics (e.g.

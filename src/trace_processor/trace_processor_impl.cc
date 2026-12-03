@@ -1073,6 +1073,12 @@ TraceProcessorImpl::InitPerfettoSqlConnection(
       storage->mutable_string_pool(), config.enable_extra_checks);
   connection->sqlite_connection()->SetAttachReadEnabled(
       config.enable_sql_file_access);
+  // BigTrace's dev flag: an interrupt also stops a running INCLUDE.
+  if (config.enable_dev_features) {
+    auto it = config.dev_flags.find("interrupt-includes");
+    connection->SetInterruptIncludes(it != config.dev_flags.end() &&
+                                     it->second == "true");
+  }
 
   PerfettoSqlConnection::Initializer init;
   init.static_tables.reserve(plugin_dataframes.size());
