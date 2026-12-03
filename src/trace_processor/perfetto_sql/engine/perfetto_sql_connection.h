@@ -318,11 +318,11 @@ class PerfettoSqlConnection {
                                       typename Function::Context* ctx,
                                       bool deterministic = true);
 
-  // Stops the statements running now, with SQLITE_INTERRUPT, and the ones
-  // which start afterwards, until ClearInterrupt(): each statement of an
-  // interruptible execution (see ExecuteUntilLastStatement) before it starts,
-  // and any statement by the progress handler, if it runs long. Can be called
-  // from another thread, or from a signal handler.
+  // Until ClearInterrupt(), stops each statement of an interruptible execution
+  // (see ExecuteUntilLastStatement) before it starts, and any running
+  // statement at the progress handler's next check. Does nothing if SQLite has
+  // no progress handlers. Can be called from another thread, or from a signal
+  // handler.
   void Interrupt();
 
   // Forgets an earlier Interrupt(), e.g. when a new query starts.
