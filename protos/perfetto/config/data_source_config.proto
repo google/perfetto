@@ -80,7 +80,7 @@ import "protos/perfetto/config/qnx/qnx_config.proto";
 // cpp classes and polluting tracing/core with data-source-specific classes.
 // Instead they are treated as opaque strings containing raw proto bytes.
 //
-// Next id: 152
+// Next id: 153
 message DataSourceConfig {
   enum SessionInitiator {
     SESSION_INITIATOR_UNSPECIFIED = 0;
@@ -199,6 +199,12 @@ message DataSourceConfig {
   // Not supported: a ProtoVM data source on the same buffer.
   // DO NOT SET in consumer as this will be overridden by the service.
   optional bool supports_tracing_v2 = 147;
+
+  // Ring buffer size in KiB from TraceConfig.producers, excluding the header.
+  // Top-level because forwarding shm_size_kb stays needed after
+  // ExperimentalTracingV2Config is removed.
+  // DO NOT SET in consumer as this will be overridden by the service.
+  optional uint32 v2_ring_buffer_size_kb = 152;
 
   // Experimental.
   // Lets the producer write this data source through the tracing v2 ring

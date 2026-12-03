@@ -511,5 +511,49 @@ TEST_F(ProducerRingBufferArbiterTest, DrainOccupancyThreshold) {
   }
 }
 
+// DataSourceConfig.v2_ring_buffer_size_kb overrides the connect-time hint,
+// clamps to kMaxShmSize, and fails sizing if too small for two chunks.
+TEST_F(ProducerRingBufferArbiterTest, ConfigSizeOverridesHint) {
+  constexpr size_t kHeader = sizeof(RingBufferHeader);
+  constexpr size_t kKiB = 1024;
+  constexpr size_t kMiB = 1024 * kKiB;
+  struct Case {
+    const char* name;
+    uint32_t config_size_kb;
+    size_t hint_bytes;
+    size_t expected_chunk_budget_bytes;
+  };
+  const Case cases[] = {
+      {"AbsentUsesDefault", 0, 0, 256 * kKiB},
+      {"AbsentUsesHint", 0, 2 * kMiB, 2 * kMiB},
+      {"ConfigOverridesDefault", 512, 0, 512 * kKiB},
+      {"ConfigOverridesHintSmaller", 512, 2 * kMiB, 512 * kKiB},
+      {"ConfigOverridesHintLarger", 512, 64 * kKiB, 512 * kKiB},
+      // Non-power-of-two budgets round chunk count down to a power of two.
+      {"NonPowerOfTwoRoundsDown", 384, 0, 256 * kKiB},
+      {"NonPageMultipleAllowed", 18, 0, 16 * kKiB},
+      // Huge values clamp to kMaxShmSize (32 MiB) without overflowing, leaving
+      // 16 MiB of chunks plus the header.
+      {"HugeConfigClampsWithoutOverflow", std::numeric_limits<uint32_t>::max(),
+       0, 16 * kMiB},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.name);
+    DataSourceConfig config;
+    if (c.config_size_kb != 0)
+      config.set_v2_ring_buffer_size_kb(c.config_size_kb);
+    auto arbiter_or = CreateArbiter(config, c.hint_bytes);
+    ASSERT_TRUE(arbiter_or.ok()) << arbiter_or.status().c_message();
+    EXPECT_EQ((*arbiter_or)->memory()->size(),
+              kHeader + c.expected_chunk_budget_bytes);
+  }
+
+  // A 1 KiB config cannot hold two 4 KiB chunks, so sizing fails instead of
+  // falling back to the hint.
+  DataSourceConfig too_small = MakeConfig({{4096, std::nullopt}});
+  too_small.set_v2_ring_buffer_size_kb(1);
+  EXPECT_FALSE(CreateArbiter(too_small, 512 * kKiB).ok());
+}
+
 }  // namespace
 }  // namespace perfetto::tracing_v2
