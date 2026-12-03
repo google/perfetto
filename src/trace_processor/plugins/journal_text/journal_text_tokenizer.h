@@ -68,6 +68,8 @@ bool IsJournalTextTrace(const uint8_t* data, size_t size);
 class JournalTextTokenizer : public ChunkedTraceReader {
  public:
   explicit JournalTextTokenizer(TraceProcessorContext*);
+  // Takes the lines' missing year from `ref_s` (seconds since the epoch).
+  JournalTextTokenizer(TraceProcessorContext*, int64_t ref_s);
   ~JournalTextTokenizer() override;
 
   base::Status Parse(TraceBlobView) override;
@@ -89,7 +91,7 @@ class JournalTextTokenizer : public ChunkedTraceReader {
   std::unique_ptr<TraceSorter::Stream<JournalTextEvent>> stream_;
   // The instant the lines' missing year is chosen around, in seconds.
   int64_t ref_s_ = 0;
-  int ref_year_ = 0;
+  int32_t ref_year_ = 0;
   // The entry being read. Entries are held to the end of the file because the
   // zone is only known once the whole trace has been read.
   std::optional<Entry> pending_;

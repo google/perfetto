@@ -21,6 +21,7 @@
 #include <string>
 #include <vector>
 
+#include "perfetto/base/time.h"
 #include "perfetto/trace_processor/trace_blob.h"
 #include "perfetto/trace_processor/trace_blob_view.h"
 #include "protos/perfetto/common/builtin_clock.pbzero.h"
@@ -174,7 +175,9 @@ class TokenizerRun {
     context_.sorter = std::make_unique<TraceSorter>(
         &context_, TraceSorter::SortingMode::kDefault);
 
-    JournalTextTokenizer tokenizer(&context_);
+    // A fixed reference, not the wall clock: test devices can boot near 1970.
+    JournalTextTokenizer tokenizer(&context_,
+                                   base::MkTime(2025, 9, 8, 0, 0, 0));
     for (const std::string& c : chunks) {
       EXPECT_TRUE(
           tokenizer

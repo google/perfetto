@@ -2999,6 +2999,8 @@ perfetto_filegroup(
         "src/trace_processor/importers/common/tracks_internal.h",
         "src/trace_processor/importers/common/virtual_memory_mapping.cc",
         "src/trace_processor/importers/common/virtual_memory_mapping.h",
+        "src/trace_processor/importers/common/yearless_time.cc",
+        "src/trace_processor/importers/common/yearless_time.h",
     ],
 )
 

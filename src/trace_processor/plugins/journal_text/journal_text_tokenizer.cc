@@ -36,6 +36,7 @@
 #include "src/trace_processor/importers/common/clock_converter.h"
 #include "src/trace_processor/importers/common/clock_tracker.h"
 #include "src/trace_processor/importers/common/stats_tracker.h"
+#include "src/trace_processor/importers/common/yearless_time.h"
 #include "src/trace_processor/plugins/journal_text/journal_text_event.h"
 #include "src/trace_processor/plugins/journal_text/journal_text_parser.h"
 #include "src/trace_processor/sorter/trace_sorter.h"
@@ -303,23 +304,15 @@ bool IsJournalTextTrace(const uint8_t* data, size_t size) {
 }
 
 JournalTextTokenizer::JournalTextTokenizer(TraceProcessorContext* ctx)
+    : JournalTextTokenizer(ctx, GuessYearlessLogReferenceTimeS(ctx)) {}
+
+JournalTextTokenizer::JournalTextTokenizer(TraceProcessorContext* ctx,
+                                           int64_t ref_s)
     : context_(ctx),
       stream_(
-          ctx->sorter->CreateStream(std::make_unique<JournalTextParser>(ctx))) {
-  // The lines have no year: take it from the end of whatever was read
-  // before this file (the trace, in an archive), else from the calendar now
-  // (base::GetWallTimeS() is a monotonic clock, not calendar time).
-  int64_t ref_s = static_cast<int64_t>(std::time(nullptr));
-  if (ctx->sorter->max_timestamp() != 0) {
-    auto rt = ctx->clock_converter->ToRealtime(ctx->sorter->max_timestamp());
-    if (rt.ok())
-      ref_s = *rt / kNanosPerSecond;
-  }
-  time_t t = static_cast<time_t>(ref_s);
-  const struct tm* tm = gmtime(&t);
-  ref_s_ = ref_s;
-  ref_year_ = tm ? tm->tm_year + 1900 : 1970;
-}
+          ctx->sorter->CreateStream(std::make_unique<JournalTextParser>(ctx))),
+      ref_s_(ref_s),
+      ref_year_(YearOfEpochS(ref_s)) {}
 
 JournalTextTokenizer::~JournalTextTokenizer() = default;
 

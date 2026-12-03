@@ -40,6 +40,7 @@
 #include "src/trace_processor/importers/common/clock_converter.h"
 #include "src/trace_processor/importers/common/clock_tracker.h"
 #include "src/trace_processor/importers/common/stats_tracker.h"
+#include "src/trace_processor/importers/common/yearless_time.h"
 #include "src/trace_processor/sorter/trace_sorter.h"
 #include "src/trace_processor/storage/stats.h"
 #include "src/trace_processor/types/trace_processor_context.h"
@@ -102,34 +103,11 @@ std::optional<int> ReadNumAndAdvance(base::StringView* it,
   return num;
 }
 
-int32_t ToYear(std::chrono::seconds epoch) {
-  time_t time = static_cast<time_t>(epoch.count());
-  auto* time_tm = gmtime(&time);
-  return time_tm->tm_year + 1900;
-}
-
-int32_t GetCurrentYear() {
-  return ToYear(base::GetWallTimeS());
-}
-
-int32_t GuessYear(TraceProcessorContext* context) {
-  if (context->sorter->max_timestamp() == 0) {
-    return GetCurrentYear();
-  }
-  auto time =
-      context->clock_converter->ToRealtime(context->sorter->max_timestamp());
-  if (!time.ok()) {
-    return GetCurrentYear();
-  }
-  std::chrono::nanoseconds ns(*time);
-  return ToYear(std::chrono::duration_cast<std::chrono::seconds>(ns));
-}
-
 }  // namespace
 
 AndroidLogReader::AndroidLogReader(TraceProcessorContext* context)
     : AndroidLogReader(context,
-                       GuessYear(context),
+                       YearOfEpochS(GuessYearlessLogReferenceTimeS(context)),
                        context->sorter->CreateStream(
                            std::make_unique<AndroidLogEventParser>(context))) {}
 

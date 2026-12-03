@@ -18592,6 +18592,7 @@ filegroup {
         "src/trace_processor/importers/common/track_compressor.cc",
         "src/trace_processor/importers/common/track_tracker.cc",
         "src/trace_processor/importers/common/virtual_memory_mapping.cc",
+        "src/trace_processor/importers/common/yearless_time.cc",
     ],
 }
 
