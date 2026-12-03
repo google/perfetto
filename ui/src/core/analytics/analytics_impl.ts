@@ -20,6 +20,7 @@ import {assertUnreachable} from '../../base/assert';
 import type {Brand} from '../../base/brand';
 import {uuidv4} from '../../base/uuid';
 import type {Analytics, BasicAnalyticsEvent} from '../../public/analytics';
+import type {Command} from '../../public/commands';
 import type {Policy} from '../../public/policy';
 import type {TraceInfoImpl} from '../trace_info_impl';
 import {PluginLoadedReporter} from './plugin_loaded_reporter';
@@ -130,6 +131,10 @@ export interface AnalyticsInternal extends Analytics {
   ): void;
   // A plugin registered a track for the trace with this ID.
   trackRegistered(traceLoadId: TraceLoadId, pluginId: string): void;
+  // The user ran a command directly: with its hotkey or from the omnibox.
+  // Commands run by other code (startup commands, macros, clicks) aren't
+  // reported.
+  userRanCommand(command: Command): void;
 }
 
 export function initAnalytics(
@@ -169,6 +174,7 @@ class NullAnalytics implements AnalyticsInternal {
     _pluginsWithTracks: ReadonlySet<string>,
   ) {}
   trackRegistered(_traceLoadId: TraceLoadId, _pluginId: string) {}
+  userRanCommand(_command: Command) {}
   logEvent(_event: BasicAnalyticsEvent) {}
   logError(_err: ErrorDetails) {}
   isEnabled(): boolean {
@@ -314,6 +320,10 @@ class AnalyticsImpl implements AnalyticsInternal {
     // earlier, replaced trace registers now is dropped.
     if (this.pluginLoadedReporter?.traceLoadId !== traceLoadId) return;
     this.pluginLoadedReporter.onTrackRegistered(pluginId);
+  }
+
+  userRanCommand(_command: Command) {
+    // Wired to the usage reporter in the next commit.
   }
 
   // Sends an advanced event, but only if the policy allows advanced analytics
