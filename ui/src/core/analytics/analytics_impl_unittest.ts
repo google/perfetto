@@ -241,6 +241,7 @@ describe('AnalyticsImpl', () => {
       await analytics.initialize();
       expect(pageListeners).toBe(0);
       expect(vi.getTimerCount()).toBe(0);
+      expect(analytics.usagePreview()).toBeUndefined();
     });
 
     test('should follow the policy: on from the start, off once the answer says so', async () => {
@@ -252,6 +253,7 @@ describe('AnalyticsImpl', () => {
       const initialized = analytics.initialize();
       expect(pageListeners).toBeGreaterThan(0);
       expect(vi.getTimerCount()).toBeGreaterThan(0);
+      expect(analytics.usagePreview()).toBeDefined();
 
       // Once the answer turns the policy off, nothing is left behind.
       policy = POLICY_OFF;
@@ -259,6 +261,26 @@ describe('AnalyticsImpl', () => {
       await initialized;
       expect(pageListeners).toBe(0);
       expect(vi.getTimerCount()).toBe(0);
+      expect(analytics.usagePreview()).toBeUndefined();
+    });
+
+    test('should read the active trace load ID from its getter on trace change and close', async () => {
+      let traceLoadId: TraceLoadId | undefined;
+      const policy = policyWithAdvancedAnalytics(true);
+      const analytics = createAnalytics(
+        () => policy,
+        () => traceLoadId,
+      );
+      await analytics.initialize();
+      expect(analytics.usagePreview()?.traceLoadId).toBeUndefined();
+
+      traceLoadId = 'load-1' as TraceLoadId;
+      analytics.activeTraceChanged();
+      expect(analytics.usagePreview()?.traceLoadId).toBe('load-1');
+
+      traceLoadId = undefined;
+      analytics.activeTraceChanged();
+      expect(analytics.usagePreview()?.traceLoadId).toBeUndefined();
     });
   });
 

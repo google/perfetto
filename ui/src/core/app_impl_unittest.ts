@@ -15,6 +15,7 @@
 import {defer} from '../base/deferred';
 import type {Policy} from '../public/policy';
 import {
+  createFakeTraceImpl,
   createFakeTraceInfo,
   initializeAppImplForTesting,
 } from './fake_trace_impl';
@@ -104,6 +105,35 @@ describe('AppImpl', () => {
       await internal;
       loadTrace();
       expect(sentEventNames()).toContain('plugin_loaded');
+    });
+
+    test('should track active trace load ID and reset it on closeCurrentTrace', async () => {
+      localStorage.setItem('isInternalUser', '1');
+      const app = initializeAppImplForTesting();
+      const answer = defer<boolean>();
+      app.setIsInternalUser(answer);
+      const initialized = app.analytics.initialize();
+      expect(app.analytics.usagePreview()?.traceLoadId).toBeUndefined();
+
+      const trace1 = createFakeTraceImpl();
+      app.setActiveTrace(trace1);
+      expect(app.analytics.usagePreview()?.traceLoadId).toBe(
+        trace1.traceInfo.traceLoadId,
+      );
+
+      const trace2 = createFakeTraceImpl();
+      app.setActiveTrace(trace2);
+      expect(app.analytics.usagePreview()?.traceLoadId).toBe(
+        trace2.traceInfo.traceLoadId,
+      );
+
+      app.closeCurrentTrace();
+      expect(app.analytics.usagePreview()?.traceLoadId).toBeUndefined();
+
+      // Turn policy back off so the usage reporter removes its listeners/timers.
+      answer.resolve(false);
+      await initialized;
+      expect(app.analytics.usagePreview()).toBeUndefined();
     });
   });
 });

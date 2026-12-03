@@ -24,7 +24,7 @@ import type {Command} from '../../public/commands';
 import type {Policy} from '../../public/policy';
 import type {TraceInfoImpl} from '../trace_info_impl';
 import {PluginLoadedReporter} from './plugin_loaded_reporter';
-import {PluginUsageReporter} from './plugin_usage_reporter';
+import {PluginUsageReporter, type UsagePreview} from './plugin_usage_reporter';
 import {buildTraceLoadedEvent} from './trace_loaded_reporter';
 
 const PAGE_TITLE = 'no-page-title';
@@ -141,6 +141,10 @@ export interface AnalyticsInternal extends Analytics {
   // Commands run by other code (startup commands, macros, clicks) aren't
   // reported.
   userRanCommand(command: Command): void;
+
+  // What the next usage report holds so far, for the debug overlay. Undefined
+  // when usage isn't measured (the policy is off).
+  usagePreview(): UsagePreview | undefined;
 }
 
 export function initAnalytics(
@@ -183,6 +187,9 @@ class NullAnalytics implements AnalyticsInternal {
   ) {}
   trackRegistered(_traceLoadId: TraceLoadId, _pluginId: string) {}
   userRanCommand(_command: Command) {}
+  usagePreview() {
+    return undefined;
+  }
   logEvent(_event: BasicAnalyticsEvent) {}
   logError(_err: ErrorDetails) {}
   isEnabled(): boolean {
@@ -354,6 +361,10 @@ class AnalyticsImpl implements AnalyticsInternal {
 
   userRanCommand(command: Command) {
     this.usageReporter?.userRanCommand(command);
+  }
+
+  usagePreview(): UsagePreview | undefined {
+    return this.usageReporter?.preview();
   }
 
   // Measures plugin usage while the policy allows advanced analytics, and

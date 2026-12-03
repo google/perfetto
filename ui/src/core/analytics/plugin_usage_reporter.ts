@@ -36,6 +36,15 @@ export interface UsageReport {
   readonly counts: ReadonlyMap<string, UsageCounts>;
 }
 
+// What the next report holds so far, for the debug overlay.
+export interface UsagePreview {
+  // How long the running interval has run, or undefined if none is running.
+  readonly elapsedMs?: number;
+  // The trace that was open when the interval started, if any.
+  readonly traceLoadId?: TraceLoadId;
+  readonly counts: ReadonlyMap<string, UsageCounts>;
+}
+
 type MeasureScreen = () => ReadonlyMap<string, number>;
 
 function defaultMeasureScreen(): ReadonlyMap<string, number> {
@@ -92,6 +101,15 @@ export class PluginUsageReporter implements Disposable {
   // interaction for the command's owner.
   userRanCommand(command: Command): void {
     this.totals.addInteraction(getOwner(command) ?? UNATTRIBUTED);
+  }
+
+  // What the running interval's report holds so far.
+  preview(): UsagePreview {
+    return {
+      elapsedMs: this.intervals.elapsedMs,
+      traceLoadId: this.intervalTraceLoadId,
+      counts: new Map(this.totals.counts),
+    };
   }
 
   // Stops measuring. The running interval is dropped without a report.

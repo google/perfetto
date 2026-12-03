@@ -126,6 +126,19 @@ describe('PluginUsageReporter', () => {
       vi.advanceTimersByTime(MAX_INTERVAL_MS);
       expect(reports.at(-1)?.traceLoadId).toBeUndefined();
     });
+
+    test('previews the running interval', () => {
+      timelineEl.dispatchEvent(new MouseEvent('mousemove', {bubbles: true}));
+      vi.advanceTimersByTime(3000);
+      const preview = reporter.preview();
+      expect(preview.elapsedMs).toBe(3000);
+      expect(preview.traceLoadId).toBe('load-1');
+      expect(preview.counts.get('timeline')).toEqual({
+        screenSamples: 700,
+        mouseMs: 250,
+        interactions: 0,
+      });
+    });
   });
 
   describe('usage measures', () => {
