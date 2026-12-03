@@ -13,26 +13,26 @@
 // limitations under the License.
 
 import m from 'mithril';
-import type {Trace} from '../../../public/trace';
-import {TreeExplorerFetcher} from '../../../components/tree_explorer_fetcher';
-import {Memo} from '../../../base/memo';
-import {TreeExplorerPanel} from '../../../components/tree_explorer_panel';
+import type {Trace} from '../../../../../../public/trace';
+import {TreeExplorerFetcher} from '../../../../../../components/tree_explorer_fetcher';
+import {Memo} from '../../../../../../base/memo';
+import {TreeExplorerPanel} from '../../../../../../components/tree_explorer_panel';
 import {
   createDefaultTreeExplorerState,
   type TreeExplorerState,
-} from '../../../widgets/tree_explorer';
-import {Stack} from '../../../widgets/stack';
-import {EmptyState} from '../../../widgets/empty_state';
-import {DetailsShell} from '../../../widgets/details_shell';
+} from '../../../../../../widgets/tree_explorer';
+import {Stack} from '../../../../../../widgets/stack';
+import {EmptyState} from '../../../../../../widgets/empty_state';
+import {DetailsShell} from '../../../../../../widgets/details_shell';
 
 import {
   buildOomeCallstackMetrics,
   renderOomeDetails,
-} from '../../dev.perfetto.HeapProfile/oome_callstack_common';
+} from '../../../../../dev.perfetto.HeapProfile/oome_callstack_common';
 import type {OomeData} from '../types';
 import * as queries from '../queries';
 import type {HeapDump} from '../types';
-import {AsyncMemo} from '../../../base/async_memo';
+import {AsyncMemo} from '../../../../../../base/async_memo';
 
 interface CallstackViewAttrs {
   readonly trace: Trace;
@@ -89,11 +89,7 @@ export class CallstackView implements m.ClassComponent<CallstackViewAttrs> {
     });
     const metrics = fetcher.metrics;
 
-    let state = attrs.state;
-    if (state === undefined) {
-      state = createDefaultTreeExplorerState(metrics);
-      attrs.onStateChange(state);
-    }
+    const state = attrs.state ?? createDefaultTreeExplorerState(metrics);
 
     return m(
       DetailsShell,

@@ -38,6 +38,10 @@
     border-left: 1px solid var(--pf-col-border);
     padding-left: 24px;
   }
+
+  .pf-memscope-billboard__label-row {
+    margin-top: 0;
+  }
 }
 
 // Muted caption beneath a section's value.
@@ -92,10 +96,12 @@
 .pf-billboard-strip {
   display: flex;
   flex-direction: row;
+  flex-wrap: wrap;
   gap: 12px;
 
   & > * {
-    flex-grow: 1;
+    flex: 1 1 160px;
+    min-width: 0;
   }
 }
 

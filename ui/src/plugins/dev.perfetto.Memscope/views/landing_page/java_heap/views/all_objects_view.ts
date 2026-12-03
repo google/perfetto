@@ -13,15 +13,15 @@
 // limitations under the License.
 
 import m from 'mithril';
-import type {Engine} from '../../../trace_processor/engine';
-import type {SqlValue} from '../../../trace_processor/query_result';
-import {DataGrid} from '../../../components/widgets/datagrid/datagrid';
-import {SQLDataSource} from '../../../components/widgets/datagrid/sql_data_source';
-import type {ColumnSchema} from '../../../components/widgets/datagrid/datagrid_schema';
+import type {Engine} from '../../../../../../trace_processor/engine';
+import type {SqlValue} from '../../../../../../trace_processor/query_result';
+import {DataGrid} from '../../../../../../components/widgets/datagrid/datagrid';
+import {SQLDataSource} from '../../../../../../components/widgets/datagrid/sql_data_source';
+import type {ColumnSchema} from '../../../../../../components/widgets/datagrid/datagrid_schema';
 import {fmtHex} from '../format';
-import type {Filter} from '../../../components/widgets/datagrid/model';
+import type {Column, Filter} from '../../../../../../components/widgets/datagrid/model';
 import {
-  type NavFn,
+  type HrefFn,
   sizeRenderer,
   countRenderer,
   shortClassName,
@@ -34,15 +34,15 @@ import {
 } from '../components';
 import {dumpFilterSql} from '../queries';
 import type {HeapDump} from '../types';
-import {Anchor} from '../../../widgets/anchor';
-import {DetailsShell} from '../../../widgets/details_shell';
+import {Anchor} from '../../../../../../widgets/anchor';
+import {DetailsShell} from '../../../../../../widgets/details_shell';
 
 interface AllObjectsViewAttrs {
   readonly engine: Engine;
   readonly activeDump: HeapDump;
-  readonly navigate: NavFn;
-  readonly clearNavParam: (key: string) => void;
-  readonly initialClass?: string;
+  readonly hrefFor: HrefFn;
+  readonly clearNavParams: (...keys: string[]) => void;
+  readonly classFilter?: string;
   readonly potentiallyMergedClasses: ReadonlySet<string>;
 }
 
@@ -76,7 +76,7 @@ function buildQuery(activeDump: HeapDump): string {
 }
 
 function makeUiSchema(
-  navigate: NavFn,
+  hrefFor: HrefFn,
   potentiallyMergedClasses: ReadonlySet<string>,
 ): ColumnSchema {
   return {
@@ -92,8 +92,7 @@ function makeUiSchema(
           m(
             Anchor,
             {
-              onclick: () =>
-                navigate('object', {id, label: str ? `"${str}"` : display}),
+              href: hrefFor({kind: 'java-object', id}),
             },
             display,
           ),
@@ -170,6 +169,20 @@ function makeUiSchema(
   };
 }
 
+const INITIAL_COLUMNS: readonly Column[] = [
+  {id: 'id', field: 'id'},
+  {id: 'cls', field: 'cls'},
+  {id: 'retained', field: 'retained', sort: 'DESC' as const},
+  {id: 'retained_native', field: 'retained_native'},
+  {id: 'retained_count', field: 'retained_count'},
+  {id: 'self_size', field: 'self_size'},
+  {id: 'native_size', field: 'native_size'},
+  {id: 'reachable_size', field: 'reachable_size'},
+  {id: 'reachable_native', field: 'reachable_native'},
+  {id: 'reachable_count', field: 'reachable_count'},
+  {id: 'heap', field: 'heap'},
+];
+
 export function AllObjectsView({
   attrs: {engine, activeDump},
 }: m.Vnode<AllObjectsViewAttrs>): m.Component<AllObjectsViewAttrs> {
@@ -181,30 +194,25 @@ export function AllObjectsView({
   });
   const counter = new RowCounter();
 
-  let filters: Filter[] = [];
-
-  function applyNavFilter(
-    cls: string | undefined,
-    clearNavParam: (key: string) => void,
-  ) {
-    if (!cls) return;
-    filters = [{field: 'cls', op: '=' as const, value: cls}];
-    clearNavParam('cls');
-  }
+  let localFilters: Filter[] = [];
 
   return {
-    oninit(vnode) {
-      applyNavFilter(vnode.attrs.initialClass, vnode.attrs.clearNavParam);
-    },
-    onbeforeupdate(vnode) {
-      applyNavFilter(vnode.attrs.initialClass, vnode.attrs.clearNavParam);
-    },
     onremove() {
       datasource.dispose();
       counter.dispose();
     },
     view(vnode) {
-      const {navigate, potentiallyMergedClasses} = vnode.attrs;
+      const {hrefFor, clearNavParams, classFilter, potentiallyMergedClasses} =
+        vnode.attrs;
+      const isUrlFilter = (flt: Filter) =>
+        classFilter !== undefined &&
+        flt.field === 'cls' &&
+        flt.op === '=' &&
+        flt.value === classFilter;
+      const filters: readonly Filter[] =
+        classFilter !== undefined
+          ? [{field: 'cls', op: '=', value: classFilter}, ...localFilters]
+          : localFilters;
       const count = counter.use({
         engine,
         query,
@@ -219,26 +227,23 @@ export function AllObjectsView({
           fillHeight: true,
         },
         m(DataGrid, {
-          schema: makeUiSchema(navigate, potentiallyMergedClasses),
+          schema: makeUiSchema(hrefFor, potentiallyMergedClasses),
           data: datasource,
           fillHeight: true,
-          initialColumns: [
-            {id: 'id', field: 'id'},
-            {id: 'cls', field: 'cls'},
-            {id: 'retained', field: 'retained', sort: 'DESC' as const},
-            {id: 'retained_native', field: 'retained_native'},
-            {id: 'retained_count', field: 'retained_count'},
-            {id: 'self_size', field: 'self_size'},
-            {id: 'native_size', field: 'native_size'},
-            {id: 'reachable_size', field: 'reachable_size'},
-            {id: 'reachable_native', field: 'reachable_native'},
-            {id: 'reachable_count', field: 'reachable_count'},
-            {id: 'heap', field: 'heap'},
-          ],
+          initialColumns: INITIAL_COLUMNS,
           filters,
-          showExportButton: true,
           onFiltersChanged: (f) => {
-            filters = [...f];
+            if (classFilter !== undefined) {
+              const urlIdx = f.findIndex(isUrlFilter);
+              if (urlIdx === -1) {
+                localFilters = [...f];
+                clearNavParams('cls');
+              } else {
+                localFilters = f.filter((_, i) => i !== urlIdx);
+              }
+            } else {
+              localFilters = [...f];
+            }
           },
         }),
       );

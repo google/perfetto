@@ -51,6 +51,51 @@
     &:hover {
       background: var(--pf-color-background-hover);
     }
+
+    &.pf-memscope-table__row--clickable {
+      cursor: pointer;
+      transition: background 120ms ease;
+
+      &:hover {
+        background: color-mix(
+          in srgb,
+          var(--pf-color-primary) 10%,
+          transparent
+        );
+
+        .pf-memscope-table__linkcell {
+          text-decoration: underline;
+        }
+
+        .pf-memscope-table__linkicon {
+          opacity: 1;
+        }
+      }
+
+      &:focus-visible {
+        outline: 2px solid var(--pf-color-primary);
+        outline-offset: -2px;
+      }
+    }
+  }
+
+  .pf-memscope-table__linkcell {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-weight: 500;
+    color: var(--pf-color-primary);
+    text-decoration: none;
+
+    &:hover {
+      text-decoration: underline;
+    }
+  }
+
+  .pf-memscope-table__linkicon {
+    font-size: 13px;
+    opacity: 0.45;
+    transition: opacity 120ms ease;
   }
 
   .pf-memscope-table__num {

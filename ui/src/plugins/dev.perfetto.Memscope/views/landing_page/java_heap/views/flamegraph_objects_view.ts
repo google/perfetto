@@ -13,14 +13,14 @@
 // limitations under the License.
 
 import m from 'mithril';
-import type {Engine} from '../../../trace_processor/engine';
-import type {SqlValue} from '../../../trace_processor/query_result';
-import {DataGrid} from '../../../components/widgets/datagrid/datagrid';
-import {SQLDataSource} from '../../../components/widgets/datagrid/sql_data_source';
-import type {ColumnSchema} from '../../../components/widgets/datagrid/datagrid_schema';
+import type {Engine} from '../../../../../../trace_processor/engine';
+import type {SqlValue} from '../../../../../../trace_processor/query_result';
+import {DataGrid} from '../../../../../../components/widgets/datagrid/datagrid';
+import {SQLDataSource} from '../../../../../../components/widgets/datagrid/sql_data_source';
+import type {ColumnSchema} from '../../../../../../components/widgets/datagrid/datagrid_schema';
 import {fmtHex} from '../format';
 import {
-  type NavFn,
+  type HrefFn,
   sizeRenderer,
   countRenderer,
   shortClassName,
@@ -31,17 +31,17 @@ import {
   colHeader,
   classNameCellRenderer,
 } from '../components';
-import {Anchor} from '../../../widgets/anchor';
-import {DetailsShell} from '../../../widgets/details_shell';
-import {Memo} from '../../../base/memo';
-import type {Filter} from '../../../components/widgets/datagrid/model';
+import {Anchor} from '../../../../../../widgets/anchor';
+import {DetailsShell} from '../../../../../../widgets/details_shell';
+import {Memo} from '../../../../../../base/memo';
+import type {Filter} from '../../../../../../components/widgets/datagrid/model';
 
 interface FlamegraphObjectsViewAttrs {
   readonly engine: Engine;
-  readonly navigate: NavFn;
+  readonly hrefFor: HrefFn;
   readonly pathHashes?: string;
   readonly isDominator: boolean;
-  readonly onBackToTimeline?: () => void;
+  readonly backToTimelineHref?: string;
   readonly nodeName?: string;
   readonly potentiallyMergedClasses: ReadonlySet<string>;
 }
@@ -90,7 +90,7 @@ export function flamegraphQuery(
 }
 
 function makeUiSchema(
-  navigate: NavFn,
+  hrefFor: HrefFn,
   potentiallyMergedClasses: ReadonlySet<string>,
 ): ColumnSchema {
   return {
@@ -106,8 +106,7 @@ function makeUiSchema(
           m(
             Anchor,
             {
-              onclick: () =>
-                navigate('object', {id, label: str ? `"${str}"` : display}),
+              href: hrefFor({kind: 'java-object', id}),
             },
             display,
           ),
@@ -199,7 +198,7 @@ export function FlamegraphObjectsView(): m.Component<FlamegraphObjectsViewAttrs>
       counter.dispose();
     },
     view(vnode) {
-      const {navigate, nodeName, onBackToTimeline, potentiallyMergedClasses} =
+      const {hrefFor, nodeName, backToTimelineHref, potentiallyMergedClasses} =
         vnode.attrs;
       const {pathHashes, isDominator, engine} = vnode.attrs;
 
@@ -247,16 +246,17 @@ export function FlamegraphObjectsView(): m.Component<FlamegraphObjectsViewAttrs>
             counter.use({engine, query, preamble, filters}),
           ),
           fillHeight: true,
-          buttons: onBackToTimeline
-            ? m(
-                Anchor,
-                {class: 'pf-hde-download-link', onclick: onBackToTimeline},
-                'Back to Timeline',
-              )
-            : null,
+          buttons:
+            backToTimelineHref !== undefined
+              ? m(
+                  Anchor,
+                  {class: 'pf-hde-download-link', href: backToTimelineHref},
+                  'Back to Timeline',
+                )
+              : null,
         },
         m(DataGrid, {
-          schema: makeUiSchema(navigate, potentiallyMergedClasses),
+          schema: makeUiSchema(hrefFor, potentiallyMergedClasses),
           data: datasource,
           fillHeight: true,
           initialColumns: [
@@ -272,7 +272,6 @@ export function FlamegraphObjectsView(): m.Component<FlamegraphObjectsViewAttrs>
             {id: 'reachable_count', field: 'reachable_count'},
             {id: 'heap', field: 'heap'},
           ],
-          showExportButton: true,
           onFiltersChanged: (newFilters) => {
             filters = newFilters;
           },

@@ -14,6 +14,7 @@
 
 @use "../common" as c;
 .pf-memscope-panel {
+  min-width: 0;
   border-radius: c.$memscope-section-radius;
   background: var(--pf-col-surface);
   border: 0.5px solid var(--pf-col-border);
@@ -25,6 +26,7 @@
 .pf-memscope-panel__title-row {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
 }
 
@@ -52,11 +54,13 @@
   align-items: baseline;
   gap: 8px;
   flex-wrap: wrap;
-  flex-shrink: 0;
+  min-width: 0;
+  max-width: 100%;
   margin-left: auto;
 }
 
 .pf-memscope-panel__body {
+  min-width: 0;
   padding: 10px;
 }
 

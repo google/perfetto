@@ -13,13 +13,14 @@
 // limitations under the License.
 
 import m from 'mithril';
-import type {Engine} from '../../../trace_processor/engine';
-import type {SqlValue} from '../../../trace_processor/query_result';
-import {DataGrid} from '../../../components/widgets/datagrid/datagrid';
-import {SQLDataSource} from '../../../components/widgets/datagrid/sql_data_source';
-import type {Filter} from '../../../components/widgets/datagrid/model';
+import {AsyncMemo} from '../../../../../../base/async_memo';
+import type {Engine} from '../../../../../../trace_processor/engine';
+import type {SqlValue} from '../../../../../../trace_processor/query_result';
+import {DataGrid} from '../../../../../../components/widgets/datagrid/datagrid';
+import {SQLDataSource} from '../../../../../../components/widgets/datagrid/sql_data_source';
+import type {Column, Filter} from '../../../../../../components/widgets/datagrid/model';
 import {
-  type NavFn,
+  type HrefFn,
   sizeRenderer,
   countRenderer,
   RowCounter,
@@ -30,17 +31,17 @@ import {
 import * as queries from '../queries';
 import {dumpFilterSql} from '../queries';
 import type {HeapDump} from '../types';
-import type {ColumnSchema} from '../../../components/widgets/datagrid/datagrid_schema';
-import {Anchor} from '../../../widgets/anchor';
-import {DetailsShell} from '../../../widgets/details_shell';
-import {ClassNameWithWarning} from '../../../components/merged_class_warning';
+import type {ColumnSchema} from '../../../../../../components/widgets/datagrid/datagrid_schema';
+import {Anchor} from '../../../../../../widgets/anchor';
+import {DetailsShell} from '../../../../../../widgets/details_shell';
+import {ClassNameWithWarning} from '../../../../../../components/merged_class_warning';
 
 interface ClassesViewAttrs {
   readonly engine: Engine;
   readonly activeDump: HeapDump;
-  readonly navigate: NavFn;
-  readonly clearNavParam: (key: string) => void;
-  readonly initialRootClass?: string;
+  readonly hrefFor: HrefFn;
+  readonly clearNavParams: (...keys: string[]) => void;
+  readonly rootClassFilter?: string;
   readonly potentiallyMergedClasses: ReadonlySet<string>;
 }
 
@@ -63,7 +64,7 @@ function buildQuery(activeDump: HeapDump): string {
 }
 
 function makeUiSchema(
-  navigate: NavFn,
+  hrefFor: HrefFn,
   potentiallyMergedClasses: ReadonlySet<string>,
 ): ColumnSchema {
   return {
@@ -75,7 +76,7 @@ function makeUiSchema(
           name: m(
             Anchor,
             {
-              onclick: () => navigate('objects', {cls: String(value)}),
+              href: hrefFor({kind: 'java-objects', cls: String(value)}),
             },
             String(value),
           ),
@@ -120,6 +121,16 @@ function makeUiSchema(
   };
 }
 
+const INITIAL_COLUMNS: readonly Column[] = [
+  {id: 'cls', field: 'cls'},
+  {id: 'cnt', field: 'cnt'},
+  {id: 'shallow', field: 'shallow'},
+  {id: 'native_shallow', field: 'native_shallow'},
+  {id: 'retained', field: 'retained', sort: 'DESC' as const},
+  {id: 'retained_native', field: 'retained_native'},
+  {id: 'retained_count', field: 'retained_count'},
+];
+
 export function ClassesView({
   attrs: {engine, activeDump},
 }: m.Vnode<ClassesViewAttrs>): m.Component<ClassesViewAttrs> {
@@ -129,74 +140,68 @@ export function ClassesView({
     tableOrSubquery: query,
     preamble: PREAMBLE,
   });
-  let alive = true;
   const counter = new RowCounter();
-  let filters: Filter[] = [];
-
-  async function applyNavFilter(
-    engine: Engine,
-    activeDump: HeapDump,
-    root: string | undefined,
-    clearNavParam: (key: string) => void,
-  ) {
-    if (!root) return;
-    clearNavParam('rootClass');
-    const names = await queries.getSubclassNames(engine, activeDump, root);
-    if (!alive || names.length === 0) return;
-    filters = [{field: 'cls', op: 'in' as const, value: names}];
-  }
+  const subclassMemo = new AsyncMemo<readonly string[]>();
+  let localFilters: Filter[] = [];
 
   return {
-    oninit({attrs}) {
-      applyNavFilter(
-        attrs.engine,
-        attrs.activeDump,
-        attrs.initialRootClass,
-        attrs.clearNavParam,
-      ).catch(console.error);
-    },
-    onupdate({attrs}) {
-      applyNavFilter(
-        attrs.engine,
-        attrs.activeDump,
-        attrs.initialRootClass,
-        attrs.clearNavParam,
-      ).catch(console.error);
-    },
     onremove() {
-      alive = false;
       datasource.dispose();
       counter.dispose();
+      subclassMemo.dispose();
     },
     view(vnode) {
-      const {navigate, potentiallyMergedClasses} = vnode.attrs;
+      const {hrefFor, clearNavParams, rootClassFilter, potentiallyMergedClasses} =
+        vnode.attrs;
+      const subclassNames =
+        rootClassFilter !== undefined
+          ? subclassMemo.use({
+              key: rootClassFilter,
+              compute: () =>
+                queries.getSubclassNames(engine, activeDump, rootClassFilter),
+            }).data
+          : undefined;
+      const urlFilter: Filter | undefined =
+        subclassNames !== undefined && subclassNames.length > 0
+          ? {field: 'cls', op: 'in', value: subclassNames}
+          : undefined;
+      const filters: readonly Filter[] =
+        urlFilter !== undefined ? [urlFilter, ...localFilters] : localFilters;
 
       return m(
         DetailsShell,
         {
           title: rowCountHeading(
             'Classes',
-            counter.use({engine, query, preamble: PREAMBLE, filters}),
+            counter.use({
+              engine,
+              query,
+              preamble: PREAMBLE,
+              filters,
+            }),
           ),
           fillHeight: true,
         },
         m(DataGrid, {
-          schema: makeUiSchema(navigate, potentiallyMergedClasses),
+          schema: makeUiSchema(hrefFor, potentiallyMergedClasses),
           data: datasource,
           fillHeight: true,
-          initialColumns: [
-            {id: 'cls', field: 'cls'},
-            {id: 'cnt', field: 'cnt'},
-            {id: 'shallow', field: 'shallow'},
-            {id: 'native_shallow', field: 'native_shallow'},
-            {id: 'retained', field: 'retained', sort: 'DESC' as const},
-            {id: 'retained_native', field: 'retained_native'},
-            {id: 'retained_count', field: 'retained_count'},
-          ],
+          initialColumns: INITIAL_COLUMNS,
           filters,
-          showExportButton: true,
           onFiltersChanged: (f) => {
-            filters = [...f];
+            if (urlFilter !== undefined) {
+              const urlIdx = f.findIndex(
+                (flt) => flt.field === 'cls' && flt.op === 'in',
+              );
+              if (urlIdx === -1) {
+                localFilters = [...f];
+                clearNavParams('rootClass');
+              } else {
+                localFilters = f.filter((_, i) => i !== urlIdx);
+              }
+            } else {
+              localFilters = [...f];
+            }
           },
         }),
       );

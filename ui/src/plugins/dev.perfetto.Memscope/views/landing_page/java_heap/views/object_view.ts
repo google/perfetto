@@ -13,18 +13,18 @@
 // limitations under the License.
 
 import m from 'mithril';
-import type {Engine} from '../../../trace_processor/engine';
+import type {Engine} from '../../../../../../trace_processor/engine';
 import {
   STR,
   type Row,
   type SqlValue,
-} from '../../../trace_processor/query_result';
-import {Spinner} from '../../../widgets/spinner';
-import {DataGrid} from '../../../components/widgets/datagrid/datagrid';
+} from '../../../../../../trace_processor/query_result';
+import {Spinner} from '../../../../../../widgets/spinner';
+import {DataGrid} from '../../../../../../components/widgets/datagrid/datagrid';
 import type {
   ColumnSchema,
   CellRenderResult,
-} from '../../../components/widgets/datagrid/datagrid_schema';
+} from '../../../../../../components/widgets/datagrid/datagrid_schema';
 import type {
   ArrayElem,
   Field,
@@ -35,7 +35,7 @@ import type {
 import {fmtSize, fmtHex} from '../format';
 import {downloadBlob} from '../download';
 import {
-  type NavFn,
+  type HrefFn,
   sizeRenderer,
   countRenderer,
   shortClassName,
@@ -47,11 +47,11 @@ import {
   colHeader,
   classNameCellRenderer,
 } from '../components';
-import {ClassNameWithWarning} from '../../../components/merged_class_warning';
+import {ClassNameWithWarning} from '../../../../../../components/merged_class_warning';
 import * as queries from '../queries';
-import {Anchor} from '../../../widgets/anchor';
-import {DetailsShell} from '../../../widgets/details_shell';
-import {AsyncMemo} from '../../../base/async_memo';
+import {Anchor} from '../../../../../../widgets/anchor';
+import {DetailsShell} from '../../../../../../widgets/details_shell';
+import {AsyncMemo} from '../../../../../../base/async_memo';
 
 export interface ObjectParams {
   readonly id: number;
@@ -68,7 +68,7 @@ export type OpenFlamegraphPivotedAt = (
 interface ObjectViewAttrs {
   readonly engine: Engine;
   readonly activeDump: HeapDump;
-  readonly navigate: NavFn;
+  readonly hrefFor: HrefFn;
   readonly openFlamegraphPivotedAt: OpenFlamegraphPivotedAt;
   readonly params: ObjectParams;
   readonly potentiallyMergedClasses: ReadonlySet<string>;
@@ -181,12 +181,12 @@ function arrayElemToRow(e: ArrayElem, elemTypeName: string): Row {
 function nullableSizeRenderer(value: SqlValue): CellRenderResult {
   if (value === null) {
     return {
-      content: m('span.pf-hde-mono.pf-hde-opacity-60', '\u2026'),
+      content: m('span.pf-hde-opacity-60', '\u2026'),
       align: 'right',
     };
   }
   return {
-    content: m('span.pf-hde-mono', fmtSize(Number(value ?? 0))),
+    content: fmtSize(Number(value ?? 0)),
     align: 'right',
   };
 }
@@ -229,12 +229,12 @@ const SIZE_SCHEMA: ColumnSchema = {
     cellRenderer: (value: SqlValue): CellRenderResult => {
       if (value === null) {
         return {
-          content: m('span.pf-hde-mono.pf-hde-opacity-60', '\u2026'),
+          content: m('span.pf-hde-opacity-60', '\u2026'),
           align: 'right',
         };
       }
       return {
-        content: m('span.pf-hde-mono', Number(value).toLocaleString()),
+        content: Number(value).toLocaleString(),
         align: 'right',
       };
     },
@@ -242,7 +242,7 @@ const SIZE_SCHEMA: ColumnSchema = {
 };
 
 function makeInstanceSchema(
-  navigate: NavFn,
+  hrefFor: HrefFn,
   potentiallyMergedClasses: ReadonlySet<string>,
 ): ColumnSchema {
   return {
@@ -258,8 +258,7 @@ function makeInstanceSchema(
           m(
             Anchor,
             {
-              onclick: () =>
-                navigate('object', {id, label: str ? `"${str}"` : display}),
+              href: hrefFor({kind: 'java-object', id}),
             },
             display,
           ),
@@ -336,7 +335,7 @@ function makeInstanceSchema(
   };
 }
 
-function makeFieldSchema(navigate: NavFn): ColumnSchema {
+function makeFieldSchema(hrefFor: HrefFn): ColumnSchema {
   return {
     name: {
       title: 'Name',
@@ -346,11 +345,7 @@ function makeFieldSchema(navigate: NavFn): ColumnSchema {
           return m(
             Anchor,
             {
-              onclick: () =>
-                navigate('object', {
-                  id: Number(row.ref_id),
-                  label: String(row.value_display ?? ''),
-                }),
+              href: hrefFor({kind: 'java-object', id: Number(row.ref_id)}),
             },
             String(value),
           );
@@ -374,10 +369,10 @@ function makeFieldSchema(navigate: NavFn): ColumnSchema {
               display: String(value),
               str: row.ref_str != null ? String(row.ref_str) : null,
             },
-            navigate,
+            hrefFor,
           });
         }
-        return m('span.pf-hde-mono', String(value ?? ''));
+        return String(value ?? '');
       },
     },
     shallow: {
@@ -437,13 +432,13 @@ function makeFieldSchema(navigate: NavFn): ColumnSchema {
   };
 }
 
-function makeArraySchema(navigate: NavFn, elemTypeName: string): ColumnSchema {
+function makeArraySchema(hrefFor: HrefFn, elemTypeName: string): ColumnSchema {
   return {
     idx: {
       title: 'Index',
       columnType: 'quantitative',
       cellRenderer: (value: SqlValue): CellRenderResult => ({
-        content: m('span.pf-hde-mono', String(value ?? 0)),
+        content: String(value ?? 0),
         align: 'right',
       }),
     },
@@ -459,10 +454,10 @@ function makeArraySchema(navigate: NavFn, elemTypeName: string): ColumnSchema {
               display: String(value),
               str: row.ref_str != null ? String(row.ref_str) : null,
             },
-            navigate,
+            hrefFor,
           });
         }
-        return m('span.pf-hde-mono', String(value ?? ''));
+        return String(value ?? '');
       },
     },
     shallow: {
@@ -556,7 +551,7 @@ export function ObjectView(): m.Component<ObjectViewAttrs> {
       dataMemo.dispose();
     },
     view(vnode) {
-      const {navigate, params, potentiallyMergedClasses} = vnode.attrs;
+      const {hrefFor, params, potentiallyMergedClasses} = vnode.attrs;
 
       const {isPending, data: detail} = dataMemo.use({
         key: params.id,
@@ -627,7 +622,7 @@ export function ObjectView(): m.Component<ObjectViewAttrs> {
           className: 'pf-hde-tab--padded',
         },
         m('.pf-hde-view-scroll.pf-hde-view-stack', [
-          m('.pf-hde-action-row', [m(InstanceLink, {row, navigate})]),
+          m('.pf-hde-action-row', [m(InstanceLink, {row, hrefFor})]),
 
           detail.bitmap
             ? m(Section, {title: 'Bitmap Image'}, [
@@ -681,7 +676,7 @@ export function ObjectView(): m.Component<ObjectViewAttrs> {
                       {key: i, style: {'--pf-hde-depth': String(i)}},
                       [
                         m('span.pf-hde-path-arrow', i === 0 ? '' : '\u2192'),
-                        m(InstanceLink, {row: pe.row, navigate}),
+                        m(InstanceLink, {row: pe.row, hrefFor}),
                         pe.field ? m('span.pf-hde-path-field', pe.field) : null,
                       ],
                     ),
@@ -709,7 +704,7 @@ export function ObjectView(): m.Component<ObjectViewAttrs> {
                       },
                       [
                         m('span.pf-hde-path-arrow', i === 0 ? '' : '\u2192'),
-                        m(InstanceLink, {row: pe.row, navigate}),
+                        m(InstanceLink, {row: pe.row, hrefFor}),
                         pe.field ? m('span.pf-hde-path-field', pe.field) : null,
                       ],
                     ),
@@ -727,7 +722,7 @@ export function ObjectView(): m.Component<ObjectViewAttrs> {
                   ? m(ClassNameWithWarning, {
                       name: m(InstanceLink, {
                         row: detail.classObjRow,
-                        navigate,
+                        hrefFor,
                       }),
                       potentiallyMerged: potentiallyMergedClasses.has(
                         row.className,
@@ -804,7 +799,7 @@ export function ObjectView(): m.Component<ObjectViewAttrs> {
                 {title: 'Class Hierarchy'},
                 renderClassHierarchy(
                   detail.classHierarchy,
-                  navigate,
+                  hrefFor,
                   potentiallyMergedClasses,
                 ),
               )
@@ -814,7 +809,7 @@ export function ObjectView(): m.Component<ObjectViewAttrs> {
             ? m(
                 Section,
                 {title: 'Static Fields'},
-                renderFieldsGrid(detail.staticFields, navigate),
+                renderFieldsGrid(detail.staticFields, hrefFor),
               )
             : null,
 
@@ -823,7 +818,7 @@ export function ObjectView(): m.Component<ObjectViewAttrs> {
                 Section,
                 {title: 'Fields'},
                 detail.instanceFields.length > 0
-                  ? renderFieldsGrid(detail.instanceFields, navigate)
+                  ? renderFieldsGrid(detail.instanceFields, hrefFor)
                   : m('p', {class: 'pf-hde-muted'}, 'No instance fields.'),
               )
             : null,
@@ -835,7 +830,7 @@ export function ObjectView(): m.Component<ObjectViewAttrs> {
                 renderArrayGrid(
                   detail.arrayElems,
                   detail.elemTypeName ?? 'Object',
-                  navigate,
+                  hrefFor,
                   detail.elemTypeName === 'byte'
                     ? () => {
                         queries
@@ -867,10 +862,7 @@ export function ObjectView(): m.Component<ObjectViewAttrs> {
             },
             detail.reverseRefs.length > 0
               ? m(DataGrid, {
-                  schema: makeInstanceSchema(
-                    navigate,
-                    potentiallyMergedClasses,
-                  ),
+                  schema: makeInstanceSchema(hrefFor, potentiallyMergedClasses),
                   data: detail.reverseRefs.map(instanceRowToRow),
                   initialColumns: [
                     {id: 'id', field: 'id'},
@@ -885,7 +877,6 @@ export function ObjectView(): m.Component<ObjectViewAttrs> {
                     {id: 'reachable_native', field: 'reachable_native'},
                     {id: 'reachable_count', field: 'reachable_count'},
                   ],
-                  showExportButton: true,
                 })
               : m(
                   'p',
@@ -906,10 +897,7 @@ export function ObjectView(): m.Component<ObjectViewAttrs> {
             },
             detail.dominated.length > 0
               ? m(DataGrid, {
-                  schema: makeInstanceSchema(
-                    navigate,
-                    potentiallyMergedClasses,
-                  ),
+                  schema: makeInstanceSchema(hrefFor, potentiallyMergedClasses),
                   data: detail.dominated.map(instanceRowToRow),
                   initialColumns: [
                     {id: 'id', field: 'id'},
@@ -925,7 +913,6 @@ export function ObjectView(): m.Component<ObjectViewAttrs> {
                     {id: 'reachable_count', field: 'reachable_count'},
                     {id: 'heap', field: 'heap'},
                   ],
-                  showExportButton: true,
                 })
               : m(
                   'p',
@@ -941,13 +928,13 @@ export function ObjectView(): m.Component<ObjectViewAttrs> {
 
 function renderFieldsGrid(
   fields: readonly Field[],
-  navigate: NavFn,
+  hrefFor: HrefFn,
 ): m.Children {
   if (fields.length === 0) {
     return m('.pf-hde-info-grid__label', 'No fields');
   }
   return m(DataGrid, {
-    schema: makeFieldSchema(navigate),
+    schema: makeFieldSchema(hrefFor),
     data: fields.map(fieldRowToRow),
     initialColumns: [
       {id: 'type_name', field: 'type_name'},
@@ -964,14 +951,13 @@ function renderFieldsGrid(
       {id: 'ref_id', field: 'ref_id'},
       {id: 'ref_str', field: 'ref_str'},
     ],
-    showExportButton: true,
   });
 }
 
 function renderArrayGrid(
   elems: readonly ArrayElem[],
   elemTypeName: string,
-  navigate: NavFn,
+  hrefFor: HrefFn,
   onDownloadBytes?: () => void,
 ): m.Children {
   function copyTsv() {
@@ -1005,7 +991,7 @@ function renderArrayGrid(
         ])
       : null,
     m(DataGrid, {
-      schema: makeArraySchema(navigate, elemTypeName),
+      schema: makeArraySchema(hrefFor, elemTypeName),
       data: elems.map((e) => arrayElemToRow(e, elemTypeName)),
       initialColumns: [
         {id: 'idx', field: 'idx'},
@@ -1021,7 +1007,6 @@ function renderArrayGrid(
         {id: 'ref_id', field: 'ref_id'},
         {id: 'ref_str', field: 'ref_str'},
       ],
-      showExportButton: true,
     }),
   ]);
 }
@@ -1063,13 +1048,15 @@ function subclassFilterTarget(className: string): string {
   return className;
 }
 
-function classFilterLink(className: string, navigate: NavFn): m.Child {
+function classFilterLink(className: string, hrefFor: HrefFn): m.Child {
   return m(
     Anchor,
     {
       title: 'Open subclasses of this class',
-      onclick: () =>
-        navigate('classes', {rootClass: subclassFilterTarget(className)}),
+      href: hrefFor({
+        kind: 'java-classes',
+        rootClass: subclassFilterTarget(className),
+      }),
     },
     className,
   );
@@ -1077,7 +1064,7 @@ function classFilterLink(className: string, navigate: NavFn): m.Child {
 
 function renderClassHierarchy(
   hierarchy: readonly string[],
-  navigate: NavFn,
+  hrefFor: HrefFn,
   potentiallyMergedClasses: ReadonlySet<string>,
 ): m.Children {
   const topDown = hierarchy.slice().reverse();
@@ -1094,7 +1081,7 @@ function renderClassHierarchy(
         [
           m('span.pf-hde-path-arrow', i === 0 ? '' : '→'),
           m(ClassNameWithWarning, {
-            name: classFilterLink(className, navigate),
+            name: classFilterLink(className, hrefFor),
             potentiallyMerged: potentiallyMergedClasses.has(className),
           }),
         ],

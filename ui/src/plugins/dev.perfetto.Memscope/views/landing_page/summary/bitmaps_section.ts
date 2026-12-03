@@ -18,21 +18,19 @@
 
 import m from 'mithril';
 import {AsyncMemo} from '../../../../../base/async_memo';
-import {Icons} from '../../../../../base/semantic_icons';
 import {Time, type time} from '../../../../../base/time';
 import type {Trace} from '../../../../../public/trace';
-import HeapDumpExplorerPlugin from '../../../../com.android.HeapDumpExplorer';
+import * as hdeQueries from '../java_heap/queries';
+import type {DuplicateBitmapGroup} from '../java_heap/types';
 import {
   LONG,
   NUM,
   NUM_NULL,
-  STR,
   STR_NULL,
 } from '../../../../../trace_processor/query_result';
 import {Panel} from '../../../components/panel';
-import {Callout} from '../../../components/callout';
-import {Anchor} from '../../../../../widgets/anchor';
-import {Intent} from '../../../../../widgets/common';
+import {Button, ButtonVariant} from '../../../../../widgets/button';
+import {Icon} from '../../../../../widgets/icon';
 import {
   deltaText,
   formatBytes,
@@ -46,14 +44,19 @@ import {
   emptyPanel,
   heapDumpBitmapsHref,
   loadingPanel,
-  shortClassName,
   topTable,
+  type TopTableRow,
 } from '../section_widgets';
 import {ProgressBar} from '../../../components/progress_bar';
 import {Stack} from '../../../../../widgets/stack';
 import {BillboardStrip} from '../../../components/billboard';
 
 const TITLE = 'Bitmaps';
+const SECTION_HELP =
+  'Reachable android.graphics.Bitmap instances from the Java heap dump ' +
+  '(heap_graph_bitmaps), grouped by dimensions and storage backing (heap, ' +
+  'ashmem, hardware), plus content-hash duplicate detection when HPROF field ' +
+  'values are present.';
 
 // One reachable-bitmap group at the latest dump: (dimensions, storage backing)
 // with its count and sizes. width/height are undefined on proto-format heap
@@ -75,8 +78,6 @@ interface BitmapsData {
   // Reachable Java heap + registered native per dump (for the "share of Java
   // retained" card), keyed by dump ts.
   readonly javaRetainedByTs: ReadonlyMap<bigint, number>;
-  // Nearest non-library class retaining the bitmaps (last dump), if resolvable.
-  readonly bitmapRetainer?: string;
 }
 
 async function loadBitmapsData(
@@ -156,79 +157,7 @@ async function loadBitmapsData(
     // No heap-graph stats - leave the "of Java retained" card hidden.
   }
 
-  const bitmapRetainer = await loadBitmapRetainer(trace, upid);
-
-  return {dumps, groupsByTs, javaRetainedByTs, bitmapRetainer};
-}
-
-// The nearest non-library class that dominates the reachable Bitmap instances
-// at the latest dump (the app-side owner up the dominator chain).
-async function loadBitmapRetainer(
-  trace: Trace,
-  upid: number,
-): Promise<string | undefined> {
-  try {
-    await trace.engine.query(
-      'INCLUDE PERFETTO MODULE android.memory.heap_graph.dominator_tree;',
-    );
-    const res = await trace.engine.query(`
-      WITH RECURSIVE
-      last_ts AS (
-        SELECT MAX(ts) AS ts
-        FROM heap_graph WHERE upid = ${upid}
-      ),
-      ck AS (
-        SELECT c.id,
-          CASE WHEN c.name GLOB 'java.*' OR c.name GLOB 'javax.*'
-            OR c.name GLOB 'kotlin.*' OR c.name GLOB 'kotlinx.*'
-            OR c.name GLOB 'dalvik.*' OR c.name GLOB 'sun.*'
-            OR c.name GLOB 'libcore.*' OR c.name GLOB 'android.*'
-            OR c.name GLOB 'androidx.*' OR c.name GLOB 'com.android.*'
-            OR c.name GLOB 'com.google.android.*'
-            OR c.name LIKE '%[]%'
-            OR c.name NOT GLOB '*.*'
-            THEN 0 ELSE 1 END AS is_app,
-          c.name AS name
-        FROM heap_graph_class c
-      ),
-      obj AS (
-        SELECT o.id, ck.is_app, ck.name AS class_name,
-          o.self_size + o.native_size AS size
-        FROM heap_graph_object o
-        JOIN last_ts l ON o.graph_sample_ts = l.ts
-        JOIN ck ON ck.id = o.type_id
-        WHERE o.upid = ${upid} AND o.reachable
-      ),
-      walk(seed_size, cur_id, depth) AS (
-        SELECT ob.size, d.idom_id, 1
-        FROM obj ob
-        JOIN heap_graph_dominator_tree d ON d.id = ob.id
-        WHERE ob.class_name = 'android.graphics.Bitmap' AND d.idom_id IS NOT NULL
-        UNION ALL
-        SELECT w.seed_size, d.idom_id, w.depth + 1
-        FROM walk w
-        JOIN obj cur ON cur.id = w.cur_id
-        JOIN heap_graph_dominator_tree d ON d.id = w.cur_id
-        WHERE cur.is_app = 0 AND d.idom_id IS NOT NULL AND w.depth < 24
-      ),
-      hits AS (
-        SELECT cur.class_name AS retainer, w.seed_size,
-          ROW_NUMBER() OVER (PARTITION BY w.cur_id ORDER BY w.depth) AS rn
-        FROM walk w
-        JOIN obj cur ON cur.id = w.cur_id
-        WHERE cur.is_app = 1
-      )
-      SELECT retainer FROM hits WHERE rn = 1
-      GROUP BY retainer
-      ORDER BY SUM(seed_size) DESC
-      LIMIT 1
-    `);
-    const it = res.iter({retainer: STR});
-    if (it.valid()) return it.retainer;
-  } catch {
-    // No dominator tree - skip the retainer note.
-  }
-  return undefined;
+  return {dumps, groupsByTs, javaRetainedByTs};
 }
 
 // Pixel bytes for non-heap backings (ashmem / hardware) are not part of
@@ -259,19 +188,34 @@ function groupByDims(
   return byDims;
 }
 
+export interface BitmapsGalleryFilter {
+  readonly filterKey?: string;
+  readonly dimensions?: string;
+}
+
 export interface BitmapsSectionAttrs {
   readonly trace: Trace;
   readonly upid: number;
   // The page-wide selection (by ts). Undefined → latest dump.
   readonly selTs?: time;
   readonly baseTs?: time;
+  // Syncs the active Java heap dump before following an anchor link.
+  readonly onSelectDump?: (ts: time) => void;
+  // Jump to the Java → Bitmaps view (optionally filtered to specific
+  // dimensions or a duplicate-pixel group key).
+  readonly onOpenBitmapsGallery?: (
+    ts: time,
+    filter?: BitmapsGalleryFilter,
+  ) => void;
 }
 
 export class BitmapsSection implements m.ClassComponent<BitmapsSectionAttrs> {
   private readonly slot = new AsyncMemo<BitmapsData>();
+  private readonly dupSlot = new AsyncMemo<readonly DuplicateBitmapGroup[]>();
 
   onremove() {
     this.slot.dispose();
+    this.dupSlot.dispose();
   }
 
   view({attrs}: m.Vnode<BitmapsSectionAttrs>): m.Children {
@@ -287,11 +231,12 @@ export class BitmapsSection implements m.ClassComponent<BitmapsSectionAttrs> {
       // }),
     }).data;
     if (data === undefined) {
-      return loadingPanel({title: TITLE}); // Still loading.
+      return loadingPanel({title: TITLE, help: SECTION_HELP}); // Still loading.
     }
     if (data.dumps.length === 0) {
       return emptyPanel({
         title: TITLE,
+        help: SECTION_HELP,
         message: 'No reachable bitmaps found',
         detail:
           'This trace has no Java heap graph, or the process allocated none.',
@@ -303,6 +248,32 @@ export class BitmapsSection implements m.ClassComponent<BitmapsSectionAttrs> {
     const baseDump =
       baseTs !== undefined ? nearestByTs(data.dumps, baseTs) : undefined;
     const comparing = baseDump !== undefined && baseDump.ts !== cur.ts;
+
+    // Content-hash duplicate bitmaps (available on HPROF dumps with field
+    // values). Shares the exact query implementation with HDE.
+    const duplicateGroups =
+      this.dupSlot.use({
+        key: {
+          traceId: trace.traceInfo.uuid,
+          upid,
+          dumpTs: cur.ts.toString(),
+        },
+        compute: async () => {
+          const hasFields = await hdeQueries.hasFieldValues(trace.engine);
+          if (!hasFields) return [];
+          return hdeQueries.getDuplicateBitmaps(trace.engine, {
+            upid,
+            ts: cur.ts,
+            processName: null,
+            pid: null,
+          });
+        },
+        retainOn: ['dumpTs'],
+      }).data ?? [];
+    const totalDupWasted = duplicateGroups.reduce(
+      (s, g) => s + g.wastedBytes,
+      0,
+    );
     const groups = data.groupsByTs.get(cur.ts) ?? [];
     const baseGroups = comparing
       ? (data.groupsByTs.get(baseDump.ts) ?? [])
@@ -349,89 +320,94 @@ export class BitmapsSection implements m.ClassComponent<BitmapsSectionAttrs> {
         ? (baseBitmapHeapNative / baseJavaRetained) * 100
         : 0;
     const javaRetainedPtsDelta = javaRetainedPct - baseJavaRetainedPct;
-    const retainerNote: m.Children =
-      data.bitmapRetainer !== undefined
-        ? [
-            ' Mostly retained by ',
-            m('b', shortClassName(data.bitmapRetainer)),
-            '.',
-          ]
-        : '';
 
-    const insight: m.Children = hasDims
-      ? [
-          m('b', largest.count.toLocaleString()),
-          ' bitmaps of ',
-          m('b', largest.key),
-          ' alone account for ',
-          m('b', formatBytes(largest.bytes)),
-          ashmemBytes > heapBytes
-            ? [
-                '. Most bitmap bytes live in ',
-                m('b', 'ashmem'),
-                ` (${formatBytes(ashmemBytes)}) rather than the Java heap ` +
-                  `(${formatBytes(heapBytes)}).`,
-              ]
-            : '.',
-          retainerNote,
-        ]
-      : [
-          'This trace format does not record bitmap dimensions - only ' +
-            'counts and sizes are available.',
-        ];
+    const onOpenGallery = attrs.onOpenBitmapsGallery;
+    const dimLinkCell = (
+      label: string,
+      filter: {readonly filterKey?: string; readonly dimensions?: string},
+    ): m.Children =>
+      onOpenGallery !== undefined
+        ? m(
+            'a.pf-memscope-table__linkcell',
+            {
+              href: heapDumpBitmapsHref(upid, filter),
+              onclick: (e: MouseEvent) => {
+                e.stopPropagation();
+                attrs.onSelectDump?.(cur.ts);
+              },
+            },
+            [
+              label,
+              m(Icon, {
+                icon: 'open_in_new',
+                className: 'pf-memscope-table__linkicon',
+              }),
+            ],
+          )
+        : label;
 
-    const dimRows = (list: {key: string; count: number; bytes: number}[]) =>
+    const dimRows = (
+      list: {key: string; count: number; bytes: number}[],
+    ): TopTableRow[] =>
       list.slice(0, 5).map((d) => {
         const base = byDimsBase?.get(d.key);
         const shareFrac = totalBytes > 0 ? d.bytes / totalBytes : 0;
         const baseShareFrac =
           base !== undefined && baseBytes > 0 ? base.bytes / baseBytes : 0;
-        return [
-          d.key,
-          deltaCell(
-            d.count.toLocaleString(),
-            base !== undefined ? d.count - base.count : undefined,
-            comparing,
-            formatCountDelta,
-          ),
-          deltaCell(
-            formatBytes(d.bytes),
-            base !== undefined ? d.bytes - base.bytes : undefined,
-            comparing,
-          ),
-          // Share of all bitmap bytes, with the change in share (percentage
-          // points, this snapshot's total vs the baseline's) below in diff mode.
-          deltaCell(
-            m(ProgressBar, {pct: shareFrac * 100}),
-            comparing ? (shareFrac - baseShareFrac) * 100 : undefined,
-            comparing,
-            (n) =>
-              n === 0 ? '±0 pts' : `${n > 0 ? '+' : ''}${n.toFixed(1)} pts`,
-          ),
-        ];
+        const targetDim = d.key === 'unknown' ? '0\u00d70' : d.key;
+        return {
+          title:
+            onOpenGallery !== undefined
+              ? `Inspect ${d.count.toLocaleString()} ${d.key} bitmap${d.count === 1 ? '' : 's'} in Java → Bitmaps`
+              : undefined,
+          onclick:
+            onOpenGallery !== undefined
+              ? () => onOpenGallery(cur.ts, {dimensions: targetDim})
+              : undefined,
+          cells: [
+            dimLinkCell(d.key, {dimensions: targetDim}),
+            deltaCell(
+              d.count.toLocaleString(),
+              base !== undefined ? d.count - base.count : undefined,
+              comparing,
+              formatCountDelta,
+            ),
+            deltaCell(
+              formatBytes(d.bytes),
+              base !== undefined ? d.bytes - base.bytes : undefined,
+              comparing,
+            ),
+            // Share of all bitmap bytes, with the change in share (percentage
+            // points, this snapshot's total vs the baseline's) below in diff mode.
+            deltaCell(
+              m(ProgressBar, {pct: shareFrac * 100}),
+              comparing ? (shareFrac - baseShareFrac) * 100 : undefined,
+              comparing,
+              (n) =>
+                n === 0 ? '±0 pts' : `${n > 0 ? '+' : ''}${n.toFixed(1)} pts`,
+            ),
+          ],
+        };
       });
 
     return m(
       Panel,
       m(Panel.Header, {
         title: TITLE,
-        controls: m(
-          Anchor,
-          {
-            href: heapDumpBitmapsHref(),
-            onclick: () =>
-              trace.plugins
-                .getPlugin(HeapDumpExplorerPlugin)
-                .updateHeadDump(upid, cur.ts),
-            icon: Icons.UpdateSelection,
-          },
-          'Open in Heap Dump Explorer',
-        ),
+        help: SECTION_HELP,
+        controls:
+          attrs.onOpenBitmapsGallery !== undefined &&
+          m(Button, {
+            label: 'Inspect Bitmap Gallery',
+            icon: 'photo_library',
+            variant: ButtonVariant.Outlined,
+            compact: true,
+            onclick: () => attrs.onOpenBitmapsGallery?.(cur.ts),
+          }),
       }),
       m(
         Panel.Body,
         m(Stack, {spacing: 'large'}, [
-          m(Callout, {intent: Intent.Primary}, insight),
           m(BillboardStrip, [
             statCard([
               {
@@ -443,6 +419,9 @@ export class BitmapsSection implements m.ClassComponent<BitmapsSectionAttrs> {
                       `Δ ${formatCountDelta(totalCount - baseCount)} vs baseline`,
                     )
                   : 'live android.graphics.Bitmap',
+                help:
+                  'Count of reachable android.graphics.Bitmap instances in ' +
+                  'this Java heap dump.',
               },
             ]),
             statCard([
@@ -457,6 +436,10 @@ export class BitmapsSection implements m.ClassComponent<BitmapsSectionAttrs> {
                   : `${formatBytes(heapBytes)} heap - ${formatBytes(
                       ashmemBytes,
                     )} ashmem (est.)`,
+                help:
+                  'Combined Java + registered-native memory of heap-backed ' +
+                  'bitmaps plus estimated pixel buffer size for ' +
+                  'ashmem/hardware-backed bitmaps.',
               },
             ]),
             hasDims &&
@@ -465,6 +448,9 @@ export class BitmapsSection implements m.ClassComponent<BitmapsSectionAttrs> {
                   label: 'Largest group',
                   value: formatBytes(largest.bytes),
                   sub: `${largest.key} ×${largest.count}`,
+                  help:
+                    'Bitmap dimension bucket (width × height) consuming the ' +
+                    'most total bitmap memory in this dump.',
                 },
               ]),
             javaRetained > 0 &&
@@ -480,6 +466,21 @@ export class BitmapsSection implements m.ClassComponent<BitmapsSectionAttrs> {
                         )} pts vs baseline`,
                       )
                     : 'share of heap + native',
+                  help:
+                    'Share of total reachable Java heap + registered native ' +
+                    'memory accounted for by bitmaps (excludes estimated ' +
+                    'ashmem pixels not in the Java heap total).',
+                },
+              ]),
+            duplicateGroups.length > 0 &&
+              statCard([
+                {
+                  label: 'Duplicate waste',
+                  value: formatBytes(totalDupWasted),
+                  sub: `${duplicateGroups.length} identical pixel ${duplicateGroups.length === 1 ? 'group' : 'groups'}`,
+                  help:
+                    'Bytes recoverable by deduplicating bitmaps with ' +
+                    'identical pixel content (keeps one copy per group).',
                 },
               ]),
           ]),
@@ -506,6 +507,34 @@ export class BitmapsSection implements m.ClassComponent<BitmapsSectionAttrs> {
                 rows: dimRows(byCount),
               }),
             ]),
+          duplicateGroups.length > 0 &&
+            topTable({
+              title: 'Duplicate bitmaps (identical pixel data)',
+              cols: [
+                {label: 'Dimensions'},
+                {label: 'Copies', num: true},
+                {label: 'Total', num: true},
+                {label: 'Wasted', num: true},
+              ],
+              rows: duplicateGroups.slice(0, 8).map((g): TopTableRow => ({
+                title:
+                  onOpenGallery !== undefined
+                    ? `Inspect ${g.count.toLocaleString()} identical ${g.width}×${g.height} bitmaps in Java → Bitmaps`
+                    : undefined,
+                onclick:
+                  onOpenGallery !== undefined
+                    ? () => onOpenGallery(cur.ts, {filterKey: g.groupKey})
+                    : undefined,
+                cells: [
+                  dimLinkCell(`${g.width}×${g.height}`, {
+                    filterKey: g.groupKey,
+                  }),
+                  g.count.toLocaleString(),
+                  formatBytes(g.totalBytes),
+                  formatBytes(g.wastedBytes),
+                ],
+              })),
+            }),
         ]),
       ),
     );

@@ -13,14 +13,14 @@
 // limitations under the License.
 
 import m from 'mithril';
-import type {Engine} from '../../../trace_processor/engine';
-import type {SqlValue} from '../../../trace_processor/query_result';
-import {DataGrid} from '../../../components/widgets/datagrid/datagrid';
-import {SQLDataSource} from '../../../components/widgets/datagrid/sql_data_source';
-import type {ColumnSchema} from '../../../components/widgets/datagrid/datagrid_schema';
+import type {Engine} from '../../../../../../trace_processor/engine';
+import type {SqlValue} from '../../../../../../trace_processor/query_result';
+import {DataGrid} from '../../../../../../components/widgets/datagrid/datagrid';
+import {SQLDataSource} from '../../../../../../components/widgets/datagrid/sql_data_source';
+import type {ColumnSchema} from '../../../../../../components/widgets/datagrid/datagrid_schema';
 import {fmtHex} from '../format';
 import {
-  type NavFn,
+  type HrefFn,
   sizeRenderer,
   countRenderer,
   shortClassName,
@@ -33,14 +33,14 @@ import {
 } from '../components';
 import {dumpFilterSql} from '../queries';
 import type {HeapDump} from '../types';
-import type {Filter} from '../../../components/widgets/datagrid/model';
-import {Anchor} from '../../../widgets/anchor';
-import {DetailsShell} from '../../../widgets/details_shell';
+import type {Filter} from '../../../../../../components/widgets/datagrid/model';
+import {Anchor} from '../../../../../../widgets/anchor';
+import {DetailsShell} from '../../../../../../widgets/details_shell';
 
 interface DominatorsViewAttrs {
   readonly engine: Engine;
   readonly activeDump: HeapDump;
-  readonly navigate: NavFn;
+  readonly hrefFor: HrefFn;
   readonly potentiallyMergedClasses: ReadonlySet<string>;
 }
 
@@ -69,7 +69,7 @@ function buildQuery(activeDump: HeapDump): string {
 }
 
 function makeUiSchema(
-  navigate: NavFn,
+  hrefFor: HrefFn,
   potentiallyMergedClasses: ReadonlySet<string>,
 ): ColumnSchema {
   return {
@@ -83,7 +83,7 @@ function makeUiSchema(
         return m(
           Anchor,
           {
-            onclick: () => navigate('object', {id, label: display}),
+            href: hrefFor({kind: 'java-object', id}),
           },
           display,
         );
@@ -172,7 +172,7 @@ export function DominatorsView({
       counter.dispose();
     },
     view(vnode) {
-      const {navigate, potentiallyMergedClasses} = vnode.attrs;
+      const {hrefFor, potentiallyMergedClasses} = vnode.attrs;
 
       return m(
         DetailsShell,
@@ -184,7 +184,7 @@ export function DominatorsView({
           fillHeight: true,
         },
         m(DataGrid, {
-          schema: makeUiSchema(navigate, potentiallyMergedClasses),
+          schema: makeUiSchema(hrefFor, potentiallyMergedClasses),
           data: datasource,
           fillHeight: true,
           initialColumns: [
@@ -200,7 +200,6 @@ export function DominatorsView({
             {id: 'heap', field: 'heap'},
             {id: 'root_type', field: 'root_type'},
           ],
-          showExportButton: true,
           onFiltersChanged: (f) => {
             filters = f;
           },
