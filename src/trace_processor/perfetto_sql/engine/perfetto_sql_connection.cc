@@ -62,6 +62,7 @@
 #include "src/trace_processor/perfetto_sql/pipeline/pipeline_sql.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_serialization.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_column.h"
+#include "src/trace_processor/sqlite/bindings/sqlite_db.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_type.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_value.h"
 #include "src/trace_processor/sqlite/sql_source.h"
@@ -95,11 +96,6 @@ namespace {
 // How often, in SQLite virtual machine steps, a running statement checks the
 // interrupt flag: about every 0.1-1 ms on most queries.
 constexpr int kInterruptCheckSteps = 10000;
-
-int CheckInterruptFlag(void* ctx) {
-  auto* flag = static_cast<std::atomic<bool>*>(ctx);
-  return flag->load(std::memory_order_relaxed) ? 1 : 0;
-}
 
 void IncrementCountForStmt(const SqliteConnection::PreparedStatement& p_stmt,
                            PerfettoSqlConnection::ExecutionStats* res) {
@@ -342,6 +338,7 @@ std::unique_ptr<PerfettoSqlConnection> PerfettoSqlConnection::Fork() {
       new PerfettoSqlConnection(database_, enable_extra_checks_));
   // A fork carries on with the settings of the connection it came from.
   fork->pipelines_enabled_ = pipelines_enabled_;
+  fork->interrupt_includes_ = interrupt_includes_;
   fork->connection_->SetAttachReadEnabled(connection_->attach_read_enabled());
   return fork;
 }
@@ -395,9 +392,14 @@ PerfettoSqlConnection::PerfettoSqlConnection(
       [](void* ctx) { static_cast<PerfettoSqlConnection*>(ctx)->OnRollback(); },
       this);
 
-  // Lets Interrupt() stop statements which start after it was called.
-  connection_->SetProgressCallback(kInterruptCheckSteps, &CheckInterruptFlag,
-                                   &interrupted_);
+  // Lets Interrupt() stop running statements. A running INCLUDE finishes
+  // first, unless SetInterruptIncludes(true) (see OnProgress()).
+  connection_->SetProgressCallback(
+      kInterruptCheckSteps,
+      [](void* ctx) {
+        return static_cast<PerfettoSqlConnection*>(ctx)->OnProgress();
+      },
+      this);
 
   {
     auto ctx = std::make_unique<RuntimeTableFunctionModule::Context>(
@@ -959,11 +961,11 @@ const dataframe::Dataframe* PerfettoSqlConnection::GetDataframeOrNull(
 }
 
 void PerfettoSqlConnection::Interrupt() {
-  // The flag stops statements which start later. Interrupting the SQLite
-  // connection stops the ones running now, at once, which is the only way to
-  // do so in builds without progress callbacks.
-  interrupted_.store(true, std::memory_order_relaxed);
-  connection_->Interrupt();
+  // Without progress handlers nothing could stop a running statement, so
+  // interrupts are not supported there (see TraceProcessor::InterruptQuery()).
+  if constexpr (sqlite::db::kHasProgressHandler) {
+    interrupted_.store(true, std::memory_order_relaxed);
+  }
 }
 
 void PerfettoSqlConnection::ClearInterrupt() {
@@ -1371,6 +1373,12 @@ bool PerfettoSqlConnection::IsKeyOnIncludeStack(const std::string& key) const {
   return false;
 }
 
+bool PerfettoSqlConnection::IsIncludeRunning() const {
+  return std::any_of(
+      execution_stack_.begin(), execution_stack_.end(),
+      [](const ExecutionFrame& f) { return f.type == FrameType::kInclude; });
+}
+
 base::Status PerfettoSqlConnection::IncludeModuleImpl(
     bool builtin,
     const std::string& key,
@@ -1715,6 +1723,19 @@ void PerfettoSqlConnection::OnRollback() {
   for (auto* ctx : virtual_module_state_managers_) {
     ctx->OnRollback();
   }
+}
+
+int PerfettoSqlConnection::OnProgress() {
+  // SQLite calls this on the thread running the statement, the only one which
+  // touches |execution_stack_|. Unless |interrupt_includes_|, a running
+  // INCLUDE finishes first, since stopping it halfway poisons its module; the
+  // next statement of a query is then stopped before it starts (see
+  // ProcessFrame()). The frames' |interruptible| flag can't be used here: a
+  // query's rows are read in Next(), after its frames are gone.
+  // TODO(b/592960324): Stop INCLUDEs too once that no longer poisons modules.
+  bool stop = interrupted_.load(std::memory_order_relaxed) &&
+              (interrupt_includes_ || !IsIncludeRunning());
+  return stop ? 1 : 0;
 }
 
 }  // namespace perfetto::trace_processor
