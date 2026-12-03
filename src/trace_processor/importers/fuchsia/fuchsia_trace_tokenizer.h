@@ -17,20 +17,19 @@
 #ifndef SRC_TRACE_PROCESSOR_IMPORTERS_FUCHSIA_FUCHSIA_TRACE_TOKENIZER_H_
 #define SRC_TRACE_PROCESSOR_IMPORTERS_FUCHSIA_FUCHSIA_TRACE_TOKENIZER_H_
 
-#include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
 #include "perfetto/base/status.h"
-#include "perfetto/ext/base/flat_hash_map.h"
-#include "perfetto/ext/base/hash.h"
 #include "src/trace_processor/importers/common/chunked_trace_reader.h"
 #include "src/trace_processor/importers/common/clock_tracker.h"
 #include "src/trace_processor/importers/fuchsia/fuchsia_record.h"
 #include "src/trace_processor/importers/fuchsia/fuchsia_trace_parser.h"
+#include "src/trace_processor/importers/fuchsia/fuchsia_trace_utils.h"
 #include "src/trace_processor/importers/proto/proto_trace_reader.h"
 #include "src/trace_processor/sorter/trace_sorter.h"
 #include "src/trace_processor/storage/trace_storage.h"
@@ -83,6 +82,30 @@ class FuchsiaTraceTokenizer : public ChunkedTraceReader {
   void ParseRecord(TraceBlobView);
   void RegisterProvider(uint32_t, std::string);
 
+  // Handles a KernelObject record whose header word has been read from
+  // |cursor|. Only process and thread objects are imported.
+  void ParseKernelObject(uint64_t header,
+                         fuchsia_trace_utils::RecordCursor& cursor,
+                         TraceBlobView tbv);
+
+  // Advances |cursor| past |n_args| arguments without parsing them. Returns
+  // false, having recorded the error in stats, if an argument is malformed.
+  bool SkipArgs(fuchsia_trace_utils::RecordCursor& cursor, uint32_t n_args);
+
+  // Parses |n_args| arguments, leaving |cursor| just past them, and returns
+  // the koid of the "process" argument (0 if there is none). Returns
+  // nullopt, having recorded the error in stats, if the arguments are
+  // malformed.
+  std::optional<uint64_t> ParseProcessKoidArg(
+      fuchsia_trace_utils::RecordCursor& cursor,
+      uint32_t n_args);
+
+  // Reads, validates, and converts the trailing timestamp of a KernelObject
+  // record to trace time. Returns nullopt, having recorded any error in stats,
+  // on read error, overflow, or clock conversion failure.
+  std::optional<int64_t> ReadKernelObjectTimestamp(
+      fuchsia_trace_utils::RecordCursor& cursor);
+
   TraceProcessorContext* const context_;
   std::unique_ptr<TraceSorter::Stream<FuchsiaRecord>> stream_;
   FuchsiaTraceParser* parser_;
@@ -97,26 +120,10 @@ class FuchsiaTraceTokenizer : public ChunkedTraceReader {
   // Interned string ids for record arguments.
   StringId process_id_;
 
-  struct KernelObjectKey {
-    uint32_t obj_type;
-    uint64_t obj_id;
-
-    bool operator==(const KernelObjectKey& o) const {
-      return obj_type == o.obj_type && obj_id == o.obj_id;
-    }
-  };
-
-  struct KernelObjectKeyHasher {
-    size_t operator()(const KernelObjectKey& k) const {
-      return base::MurmurHashCombine(k.obj_type, k.obj_id);
-    }
-  };
-
-  // Tracks (obj_type, obj_id) pairs that have received at least one
-  // timestamped KernelObject record so that a late untimestamped record in a
-  // mixed stream cannot overwrite a timestamped name.
-  base::FlatHashMap<KernelObjectKey, bool, KernelObjectKeyHasher>
-      timestamped_kernel_objects_;
+  // Whether a process or thread KernelObject record with, and without, a
+  // timestamp has been seen.
+  bool seen_timestamped_kernel_object_ = false;
+  bool seen_legacy_kernel_object_ = false;
 };
 
 }  // namespace perfetto::trace_processor

@@ -162,6 +162,14 @@ namespace perfetto::trace_processor::stats {
   F(fuchsia_invalid_event_arg_name,       kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace, ""), \
   F(fuchsia_unknown_event_arg,            kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace, ""), \
   F(fuchsia_invalid_string_ref,           kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace, ""), \
+  F(fuchsia_kernel_object_mixed_timestamps, kSingle, kInfo,    kAnalysis, Scope::kMachineAndTrace,      \
+       "The trace has both timestamped and untimestamped Fuchsia "             \
+       "KernelObject records. Unless TraceProcessor::Flush() is called "       \
+       "mid-stream, names from timestamped records are applied after names "   \
+       "from untimestamped records."),                                         \
+  F(fuchsia_kernel_object_type_skipped,   kIndexed, kInfo,     kAnalysis, Scope::kMachineAndTrace,      \
+       "Fuchsia KernelObject records skipped because only process and "        \
+       "thread kernel objects are imported. Indexed by object type."),         \
   F(generic_task_state_invalid_order,     kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace,      \
        "Invalid order of generic task state events. Should never happen."),    \
   F(gpu_counters_invalid_spec,            kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace, ""), \

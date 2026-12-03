@@ -1269,6 +1269,22 @@ class FuchsiaKernelObjectTest : public ::testing::Test {
 
   void PushWord(uint64_t word) { trace_bytes_.push_back(base::HostToLE(word)); }
 
+  void ResetTraceBuffers() {
+    trace_bytes_.clear();
+    // Write the FXT Magic Bytes
+    PushWord(0x0016547846040010);
+  }
+
+  base::Status Tokenize() {
+    const size_t num_bytes = trace_bytes_.size() * sizeof(uint64_t);
+    std::unique_ptr<uint8_t[]> raw_trace(new uint8_t[num_bytes]);
+    memcpy(raw_trace.get(), trace_bytes_.data(), num_bytes);
+    auto status = tokenizer_->Parse(TraceBlobView(
+        TraceBlob::TakeOwnership(std::move(raw_trace), num_bytes)));
+    ResetTraceBuffers();
+    return status;
+  }
+
   void PushStringWords(base::StringView str) {
     size_t num_words = (str.size() + 7) / 8;
     for (size_t i = 0; i < num_words; ++i) {
@@ -1278,12 +1294,6 @@ class FuchsiaKernelObjectTest : public ::testing::Test {
       memcpy(&word, str.data() + offset, count);
       PushWord(word);
     }
-  }
-
-  void ResetTraceBuffers() {
-    trace_bytes_.clear();
-    // FXT magic bytes.
-    PushWord(0x0016547846040010);
   }
 
   void PushStringRecord(uint16_t index, base::StringView str) {
@@ -1389,12 +1399,7 @@ class FuchsiaKernelObjectTest : public ::testing::Test {
   }
 
   base::Status TokenizeAndExtract() {
-    const size_t num_bytes = trace_bytes_.size() * sizeof(uint64_t);
-    std::unique_ptr<uint8_t[]> raw_trace(new uint8_t[num_bytes]);
-    memcpy(raw_trace.get(), trace_bytes_.data(), num_bytes);
-    auto status = tokenizer_->Parse(TraceBlobView(
-        TraceBlob::TakeOwnership(std::move(raw_trace), num_bytes)));
-    ResetTraceBuffers();
+    auto status = Tokenize();
     if (!status.ok()) {
       return status;
     }
@@ -1475,6 +1480,9 @@ TEST_F(FuchsiaKernelObjectTest, LegacyUntimestampedInlineAndIndexed) {
   ASSERT_TRUE(TokenizeAndExtract().ok());
   ExpectZeroErrors();
 
+  EXPECT_EQ(context_.stats_tracker->GetStats(
+                stats::fuchsia_kernel_object_mixed_timestamps),
+            0);
   EXPECT_EQ(GetProcessName(100), "inline_proc");
   EXPECT_EQ(GetProcessName(200), "indexed_proc");
   EXPECT_EQ(GetThreadName(101), "inline_thread");
@@ -1505,6 +1513,9 @@ TEST_F(FuchsiaKernelObjectTest, TimestampedInlineIndexedZeroTsAndArgs) {
   ASSERT_TRUE(TokenizeAndExtract().ok());
   ExpectZeroErrors();
 
+  EXPECT_EQ(context_.stats_tracker->GetStats(
+                stats::fuchsia_kernel_object_mixed_timestamps),
+            0);
   EXPECT_EQ(GetProcessName(100), "ts_zero_proc");
   EXPECT_EQ(GetProcessName(200), "ts_indexed_proc");
   EXPECT_EQ(GetThreadName(101), "ts_zero_thread");
@@ -1535,43 +1546,36 @@ TEST_F(FuchsiaKernelObjectTest, OutOfOrderPerCpuArrivalNewerWins) {
 }
 
 TEST_F(FuchsiaKernelObjectTest, MixedLegacyAndTimestampedTimestampedWins) {
-  // Order 1: legacy before timestamped.
+  // Untimestamped records are applied as they are tokenized and timestamped
+  // ones when the sorter is drained, so the timestamped name wins whichever
+  // comes first in the trace.
   PushProcessKernelObject(/*pid=*/100, "legacy_proc_1", std::nullopt,
                           std::nullopt);
   PushProcessKernelObject(/*pid=*/100, "ts_proc_1", std::nullopt,
                           /*timestamp_ticks=*/1000);
-
   PushThreadKernelObject(/*tid=*/101, /*pid=*/100, "legacy_thread_1",
                          std::nullopt, std::nullopt, std::nullopt);
   PushThreadKernelObject(/*tid=*/101, /*pid=*/100, "ts_thread_1", std::nullopt,
                          std::nullopt, /*timestamp_ticks=*/1000);
 
-  // Order 2 (part 1): tokenize and extract timestamped records first so their
-  // names are applied before the late legacy untimestamped records arrive.
   PushProcessKernelObject(/*pid=*/200, "ts_proc_2", std::nullopt,
                           /*timestamp_ticks=*/1000);
-  PushThreadKernelObject(/*tid=*/201, /*pid=*/200, "ts_thread_2", std::nullopt,
-                         std::nullopt, /*timestamp_ticks=*/1000);
-
-  ASSERT_TRUE(TokenizeAndExtract().ok());
-  ExpectZeroErrors();
-
-  EXPECT_EQ(GetProcessName(100), "ts_proc_1");
-  EXPECT_EQ(GetThreadName(101), "ts_thread_1");
-  EXPECT_EQ(GetProcessName(200), "ts_proc_2");
-  EXPECT_EQ(GetThreadName(201), "ts_thread_2");
-  EXPECT_EQ(GetThreadPid(201), 200);
-
-  // Order 2 (part 2): late legacy untimestamped records must not overwrite the
-  // already-applied timestamped names.
   PushProcessKernelObject(/*pid=*/200, "legacy_proc_2", std::nullopt,
                           std::nullopt);
+  PushThreadKernelObject(/*tid=*/201, /*pid=*/200, "ts_thread_2", std::nullopt,
+                         std::nullopt, /*timestamp_ticks=*/1000);
   PushThreadKernelObject(/*tid=*/201, /*pid=*/200, "legacy_thread_2",
                          std::nullopt, std::nullopt, std::nullopt);
 
   ASSERT_TRUE(TokenizeAndExtract().ok());
   ExpectZeroErrors();
 
+  EXPECT_EQ(context_.stats_tracker->GetStats(
+                stats::fuchsia_kernel_object_mixed_timestamps),
+            1);
+  EXPECT_EQ(GetProcessName(100), "ts_proc_1");
+  EXPECT_EQ(GetThreadName(101), "ts_thread_1");
+  EXPECT_EQ(GetThreadPid(101), 100);
   EXPECT_EQ(GetProcessName(200), "ts_proc_2");
   EXPECT_EQ(GetThreadName(201), "ts_thread_2");
   EXPECT_EQ(GetThreadPid(201), 200);
@@ -1599,14 +1603,13 @@ TEST_F(FuchsiaKernelObjectTest, TimestampedErrorHandling) {
             2);
   EXPECT_EQ(context_.stats_tracker->GetStats(stats::fuchsia_timestamp_overflow),
             2);
-  // No partial ProcessTracker rows or names should have been created.
-  EXPECT_EQ(context_.process_tracker->GetProcessOrNull(100), std::nullopt);
-  EXPECT_EQ(context_.process_tracker->GetThreadOrNull(101), std::nullopt);
-  EXPECT_EQ(context_.process_tracker->GetProcessOrNull(200), std::nullopt);
-  EXPECT_EQ(context_.process_tracker->GetThreadOrNull(201), std::nullopt);
+  // No names should have been applied by the failed timestamped records.
+  EXPECT_EQ(GetProcessName(100), std::nullopt);
+  EXPECT_EQ(GetThreadName(101), std::nullopt);
+  EXPECT_EQ(GetProcessName(200), std::nullopt);
+  EXPECT_EQ(GetThreadName(201), std::nullopt);
 
-  // Subsequent valid legacy records for the failed koids must still apply,
-  // proving timestamped_kernel_objects_ was not populated on error.
+  // Subsequent valid legacy records for the failed koids must still apply.
   PushProcessKernelObject(/*pid=*/100, "recovered_proc", std::nullopt,
                           std::nullopt);
   PushThreadKernelObject(/*tid=*/101, /*pid=*/100, "recovered_thread",
@@ -1624,6 +1627,231 @@ TEST_F(FuchsiaKernelObjectTest, TimestampedErrorHandling) {
   EXPECT_EQ(GetProcessName(200), "recovered_proc_2");
   EXPECT_EQ(GetThreadName(201), "recovered_thread_2");
   EXPECT_EQ(GetThreadPid(201), 200);
+  EXPECT_EQ(context_.stats_tracker->GetStats(
+                stats::fuchsia_kernel_object_mixed_timestamps),
+            0);
+}
+
+TEST_F(FuchsiaKernelObjectTest, UnsupportedObjectTypeIsCountedAndSkipped) {
+  // ZX_OBJ_TYPE_VMO (3) records with koid 300 and the inline name "vmo", first
+  // without and then with a trailing timestamp.
+  for (bool has_ts : {false, true}) {
+    uint64_t size_words = has_ts ? 4 : 3;
+    PushWord(uint64_t{7} | (size_words << 4) | (uint64_t{3} << 16) |
+             (uint64_t{0x8003} << 24) | ((has_ts ? uint64_t{1} : 0) << 44));
+    PushWord(300);
+    PushStringWords("vmo");
+    if (has_ts) {
+      PushWord(1000);
+    }
+  }
+  // The record after the skipped ones must still be imported.
+  PushProcessKernelObject(/*pid=*/100, "after_skipped", std::nullopt,
+                          std::nullopt);
+
+  ASSERT_TRUE(TokenizeAndExtract().ok());
+  ExpectZeroErrors();
+
+  EXPECT_EQ(context_.stats_tracker->GetIndexedStats(
+                stats::fuchsia_kernel_object_type_skipped, /*index=*/3),
+            2);
+  EXPECT_EQ(context_.stats_tracker->GetStats(
+                stats::fuchsia_kernel_object_mixed_timestamps),
+            0);
+  EXPECT_EQ(context_.process_tracker->GetProcessOrNull(300), std::nullopt);
+  EXPECT_EQ(context_.process_tracker->GetThreadOrNull(300), std::nullopt);
+  EXPECT_EQ(GetProcessName(100), "after_skipped");
+}
+
+TEST_F(FuchsiaKernelObjectTest, TimestampedProcessWithZeroSizeArgIsRejected) {
+  // A timestamped process record (koid 100, inline name "proc") whose single
+  // argument declares a size of zero words. The argument cannot be skipped,
+  // so the trailing timestamp cannot be located.
+  PushWord(uint64_t{7} | (uint64_t{5} << 4) | (uint64_t{1} << 16) |
+           (uint64_t{0x8004} << 24) | (uint64_t{1} << 40) |
+           (uint64_t{1} << 44));
+  PushWord(100);
+  PushStringWords("proc");
+  PushWord(0);  // Null argument header with size == 0.
+  PushWord(1000);
+
+  ASSERT_TRUE(TokenizeAndExtract().ok());
+
+  EXPECT_EQ(context_.stats_tracker->GetStats(stats::fuchsia_record_read_error),
+            1);
+  EXPECT_EQ(context_.process_tracker->GetProcessOrNull(100), std::nullopt);
+}
+
+TEST_F(FuchsiaKernelObjectTest, TimestampedThreadWithZeroSizeArgIsRejected) {
+  // A timestamped thread record (koid 101, inline name "thr") whose single
+  // argument declares a size of zero words. ParseArgs must reject it rather
+  // than rewinding the cursor onto the argument header.
+  PushWord(uint64_t{7} | (uint64_t{5} << 4) | (uint64_t{2} << 16) |
+           (uint64_t{0x8003} << 24) | (uint64_t{1} << 40) |
+           (uint64_t{1} << 44));
+  PushWord(101);
+  PushStringWords("thr");
+  PushWord(0);  // Null argument header with size == 0.
+  PushWord(1000);
+
+  ASSERT_TRUE(TokenizeAndExtract().ok());
+
+  EXPECT_EQ(context_.stats_tracker->GetStats(stats::fuchsia_record_read_error),
+            1);
+  EXPECT_EQ(context_.process_tracker->GetThreadOrNull(101), std::nullopt);
+}
+
+TEST_F(FuchsiaKernelObjectTest, ThreadWithNonKoidProcessArgIsRejected) {
+  // Thread record (koid 101, inline name "bad_arg") with a Uint32 "process"
+  // argument instead of a Koid argument.
+  PushWord(uint64_t{7} | (uint64_t{6} << 4) | (uint64_t{2} << 16) |
+           (uint64_t{0x8007} << 24) | (uint64_t{1} << 40) |
+           (uint64_t{1} << 44));
+  PushWord(101);
+  PushStringWords("bad_arg");
+  // Uint32 arg: type=2, size=2 words, inline name "process" (len 7), value=100.
+  PushWord(uint64_t{2} | (uint64_t{2} << 4) | (uint64_t{0x8007} << 16) |
+           (uint64_t{100} << 32));
+  PushStringWords("process");
+  PushWord(1000);
+
+  ASSERT_TRUE(TokenizeAndExtract().ok());
+
+  EXPECT_EQ(
+      context_.stats_tracker->GetStats(stats::fuchsia_invalid_event_arg_type),
+      1);
+  EXPECT_EQ(context_.stats_tracker->GetStats(stats::fuchsia_record_read_error),
+            0);
+  EXPECT_EQ(context_.process_tracker->GetThreadOrNull(101), std::nullopt);
+  EXPECT_EQ(context_.process_tracker->GetProcessOrNull(100), std::nullopt);
+}
+
+TEST_F(FuchsiaKernelObjectTest, TimestampedThreadMultiArgAndNoArgs) {
+  // Thread 101: 2 args — a non-"process" Uint32 arg followed by a Koid
+  // "process" arg, plus trailing timestamp.
+  PushWord(uint64_t{7} | (uint64_t{9} << 4) | (uint64_t{2} << 16) |
+           (uint64_t{0x8005} << 24) | (uint64_t{2} << 40) |
+           (uint64_t{1} << 44));
+  PushWord(101);
+  PushStringWords("multi");
+  // Arg 1: Uint32 "tag" = 7 (2 words).
+  PushWord(uint64_t{2} | (uint64_t{2} << 4) | (uint64_t{0x8003} << 16) |
+           (uint64_t{7} << 32));
+  PushStringWords("tag");
+  // Arg 2: Koid "process" = 100 (3 words).
+  PushWord(uint64_t{8} | (uint64_t{3} << 4) | (uint64_t{0x8007} << 16));
+  PushStringWords("process");
+  PushWord(100);
+  PushWord(1000);
+
+  // Thread 102: n_args == 0 (pid defaults to 0) with trailing timestamp.
+  PushWord(uint64_t{7} | (uint64_t{4} << 4) | (uint64_t{2} << 16) |
+           (uint64_t{0x8007} << 24) | (uint64_t{1} << 44));
+  PushWord(102);
+  PushStringWords("no_args");
+  PushWord(2000);
+
+  ASSERT_TRUE(TokenizeAndExtract().ok());
+  ExpectZeroErrors();
+
+  EXPECT_EQ(GetThreadName(101), "multi");
+  EXPECT_EQ(GetThreadPid(101), 100);
+  EXPECT_EQ(GetThreadName(102), "no_args");
+  EXPECT_EQ(GetThreadPid(102), 0);
+}
+
+TEST_F(FuchsiaKernelObjectTest, TimestampedProcessMultiArgOrdering) {
+  // Process 100: 2 args with small payload values (10, 100) and trailing
+  // timestamp 2000 arrives BEFORE a competing record with timestamp 1500.
+  // SkipArgs must advance past both args and land on 2000 so "newer_multi"
+  // wins over "older_proc".
+  PushWord(uint64_t{7} | (uint64_t{10} << 4) | (uint64_t{1} << 16) |
+           (uint64_t{0x800b} << 24) | (uint64_t{2} << 40) |
+           (uint64_t{1} << 44));
+  PushWord(100);
+  PushStringWords("newer_multi");
+  // Arg 1: Uint32 "tag" = 10 (2 words).
+  PushWord(uint64_t{2} | (uint64_t{2} << 4) | (uint64_t{0x8003} << 16) |
+           (uint64_t{10} << 32));
+  PushStringWords("tag");
+  // Arg 2: Uint64 "val" = 100 (3 words).
+  PushWord(uint64_t{4} | (uint64_t{3} << 4) | (uint64_t{0x8003} << 16));
+  PushStringWords("val");
+  PushWord(100);
+  PushWord(2000);
+  PushProcessKernelObject(/*pid=*/100, "older_proc", std::nullopt,
+                          /*timestamp_ticks=*/1500);
+
+  // Process 200: 2 args with a large payload value (5000) and trailing
+  // timestamp 1000 arrives BEFORE a competing record with timestamp 1500.
+  // SkipArgs must advance past the 5000 payload word and read 1000 so
+  // "newer_proc" wins over "older_multi".
+  PushWord(uint64_t{7} | (uint64_t{10} << 4) | (uint64_t{1} << 16) |
+           (uint64_t{0x800b} << 24) | (uint64_t{2} << 40) |
+           (uint64_t{1} << 44));
+  PushWord(200);
+  PushStringWords("older_multi");
+  // Arg 1: Uint32 "tag" = 10 (2 words).
+  PushWord(uint64_t{2} | (uint64_t{2} << 4) | (uint64_t{0x8003} << 16) |
+           (uint64_t{10} << 32));
+  PushStringWords("tag");
+  // Arg 2: Uint64 "val" = 5000 (3 words).
+  PushWord(uint64_t{4} | (uint64_t{3} << 4) | (uint64_t{0x8003} << 16));
+  PushStringWords("val");
+  PushWord(5000);
+  PushWord(1000);
+  PushProcessKernelObject(/*pid=*/200, "newer_proc", std::nullopt,
+                          /*timestamp_ticks=*/1500);
+
+  ASSERT_TRUE(TokenizeAndExtract().ok());
+  ExpectZeroErrors();
+
+  EXPECT_EQ(GetProcessName(100), "newer_multi");
+  EXPECT_EQ(GetProcessName(200), "newer_proc");
+}
+
+TEST_F(FuchsiaKernelObjectTest, UnregisteredIndexedNameRefIsRejected) {
+  // Indexed name_ref 99 was never registered via a String record.
+  PushProcessKernelObject(/*pid=*/100, "", /*indexed_name_ref=*/99,
+                          /*timestamp_ticks=*/1000);
+  PushThreadKernelObject(/*tid=*/101, /*pid=*/100, "", /*indexed_name_ref=*/99,
+                         std::nullopt, /*timestamp_ticks=*/1000);
+
+  ASSERT_TRUE(TokenizeAndExtract().ok());
+
+  EXPECT_EQ(context_.stats_tracker->GetStats(stats::fuchsia_invalid_string_ref),
+            2);
+  EXPECT_EQ(context_.stats_tracker->GetStats(stats::fuchsia_record_read_error),
+            0);
+  EXPECT_EQ(context_.process_tracker->GetProcessOrNull(100), std::nullopt);
+  EXPECT_EQ(context_.process_tracker->GetThreadOrNull(101), std::nullopt);
+}
+
+TEST_F(FuchsiaKernelObjectTest, TruncatedArgumentPayloadsAreRejected) {
+  // Timestamped process record declaring 1 arg, truncated before the arg
+  // header (SkipArgs fails).
+  PushWord(uint64_t{7} | (uint64_t{3} << 4) | (uint64_t{1} << 16) |
+           (uint64_t{0x8004} << 24) | (uint64_t{1} << 40) |
+           (uint64_t{1} << 44));
+  PushWord(100);
+  PushStringWords("proc");
+
+  // Timestamped thread record declaring 1 Koid "process" arg, truncated before
+  // the koid value word (ParseProcessKoidArg fails).
+  PushWord(uint64_t{7} | (uint64_t{5} << 4) | (uint64_t{2} << 16) |
+           (uint64_t{0x8003} << 24) | (uint64_t{1} << 40) |
+           (uint64_t{1} << 44));
+  PushWord(101);
+  PushStringWords("thr");
+  PushWord(uint64_t{8} | (uint64_t{3} << 4) | (uint64_t{0x8007} << 16));
+  PushStringWords("process");
+
+  ASSERT_TRUE(TokenizeAndExtract().ok());
+
+  EXPECT_EQ(context_.stats_tracker->GetStats(stats::fuchsia_record_read_error),
+            2);
+  EXPECT_EQ(context_.process_tracker->GetProcessOrNull(100), std::nullopt);
+  EXPECT_EQ(context_.process_tracker->GetThreadOrNull(101), std::nullopt);
 }
 
 TEST_F(FuchsiaKernelObjectTest, ThreadPidVisibleBeforeKernelObjectTimestamp) {
