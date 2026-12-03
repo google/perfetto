@@ -131,6 +131,11 @@ class QueryResultIterator(Sized):
     # Required for pytype to correctly infer attributes from Row objects
     _HAS_DYNAMIC_ATTRIBUTES = True
 
+    if TYPE_CHECKING:
+
+      def __getattr__(self, name: str) -> Any:
+        ...
+
     def __str__(self):
       return str(self.__dict__)
 
