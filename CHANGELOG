@@ -11,6 +11,9 @@ Unreleased:
      mode of the session.
    * TraceBufferV2 is now the default trace buffer.
   Trace Processor:
+   * Added an importer for systemd journal text (`journalctl -o short` and
+     `-o short-precise`). Entries go into the `logs` table, alongside a trace
+     when both are opened together in a zip.
    * Fixed ART method v2 traces in the earlier, pre-TSC layout (Android
      15/16) being parsed with the newer TSC record layout, which produced
      unnamed slices with wrong timestamps.
