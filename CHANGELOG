@@ -9,7 +9,11 @@ Unreleased:
    * Added `Trigger.trigger_mode` to the `trigger`, `clone_snapshot_trigger`
      and `authoritative_trigger` packets, reporting the effective trigger
      mode of the session.
+   * TraceBufferV2 is now the default trace buffer.
   Trace Processor:
+   * Fixed `android_auto_multiuser_timing` (and the `android_auto_multiuser`
+     metric) truncating 3+ digit user IDs and treating user IDs starting with
+     `10` (e.g. 100-109) as user 10.
    * Fixed ART method v2 traces in the earlier, pre-TSC layout (Android
      15/16) being parsed with the newer TSC record layout, which produced
      unnamed slices with wrong timestamps.
@@ -18,6 +22,8 @@ Unreleased:
    * Fixed `InterruptQuery()` (e.g. Ctrl-C in `trace_processor_shell`) being
      lost when it arrived between two statements of a query, which let the
      rest of the query run to the end.
+   * `InterruptQuery()` now needs SQLite progress handlers: if SQLite is built
+     without them (`SQLITE_OMIT_PROGRESS_CALLBACK`), it does nothing.
    * Fixed `heap_graph_object.root_distance` always being `-1` for
      `android.java_hprof` heap graphs (regression introduced in v59.0).
    * Fixed `android.cujs` jank CUJ frame metrics (e.g.
@@ -33,6 +39,11 @@ Unreleased:
      no actual frame timeline slice (e.g. WM Shell transitions that only
      apply SurfaceControl transactions). CUJ boundaries now cover every
      `Choreographer#doFrame` of the CUJ.
+   * Fixed `android_cuj_frame_boundaries` and `android_cuj_frame_blocking_calls`
+     (and the `android_blocking_calls_cuj_per_frame` metric) dropping frames
+     that have an actual frame timeline slice but no RenderThread `DrawFrame`
+     slice, e.g. WM Shell animations that only move a leash. Such frames now
+     have a row with a NULL `render_thread_utid`.
    * Fixed `android_frames_layers.layer_id` for layer names with more than one
      `#`.
    * The `trace_trigger` metadata is now taken from the

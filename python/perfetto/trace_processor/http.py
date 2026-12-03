@@ -15,7 +15,7 @@
 
 import http.client
 import shutil
-from typing import List, Optional, Union
+from typing import Any, BinaryIO, Optional, Union
 
 from perfetto.trace_processor.protos import ProtoFactory
 from perfetto.trace_processor.backend import TraceProcessorBackend
@@ -23,14 +23,16 @@ from perfetto.trace_processor.backend import TraceProcessorBackend
 
 class TraceProcessorHttp(TraceProcessorBackend):
 
+  conn: http.client.HTTPConnection
+
   def __init__(self, url: str, protos: ProtoFactory):
     super().__init__(protos)
     self.conn = http.client.HTTPConnection(url)
 
-  def close(self):
+  def close(self) -> None:
     self.conn.close()
 
-  def execute_query(self, query: str):
+  def execute_query(self, query: str) -> Any:
     args = self.protos.QueryArgs()
     args.sql_query = query
     byte_data = args.SerializeToString()
@@ -40,7 +42,7 @@ class TraceProcessorHttp(TraceProcessorBackend):
       result.ParseFromString(f.read())
       return result
 
-  def compute_metric(self, metrics: List[str]):
+  def compute_metric(self, metrics: list[str]) -> Any:
     args = self.protos.ComputeMetricArgs()
     args.metric_names.extend(metrics)
     byte_data = args.SerializeToString()
@@ -51,9 +53,9 @@ class TraceProcessorHttp(TraceProcessorBackend):
       return result
 
   def trace_summary(self,
-                    specs: List[Union[str, bytes]],
-                    metric_ids: Optional[List[str]] = None,
-                    metadata_query_id: Optional[str] = None):
+                    specs: list[Union[str, bytes]],
+                    metric_ids: Optional[list[str]] = None,
+                    metadata_query_id: Optional[str] = None) -> Any:
     args = self.protos.TraceSummaryArgs()
     self._fill_trace_summary_args(args, specs, metric_ids, metadata_query_id)
     byte_data = args.SerializeToString()
@@ -63,38 +65,38 @@ class TraceProcessorHttp(TraceProcessorBackend):
       result.ParseFromString(f.read())
       return result
 
-  def parse(self, chunk: bytes):
+  def parse(self, chunk: bytes) -> Any:
     self.conn.request('POST', '/parse', body=chunk)
     with self.conn.getresponse() as f:
       result = self.protos.AppendTraceDataResult()
       result.ParseFromString(f.read())
       return result
 
-  def notify_eof(self):
+  def notify_eof(self) -> bytes:
     self.conn.request('GET', '/notify_eof')
     with self.conn.getresponse() as f:
       return f.read()
 
-  def status(self):
+  def status(self) -> Any:
     self.conn.request('GET', '/status')
     with self.conn.getresponse() as f:
       result = self.protos.StatusResult()
       result.ParseFromString(f.read())
       return result
 
-  def enable_metatrace(self):
+  def enable_metatrace(self) -> bytes:
     self.conn.request('GET', '/enable_metatrace')
     with self.conn.getresponse() as f:
       return f.read()
 
-  def disable_and_read_metatrace(self):
+  def disable_and_read_metatrace(self) -> Any:
     self.conn.request('GET', '/disable_and_read_metatrace')
     with self.conn.getresponse() as f:
       result = self.protos.DisableAndReadMetatraceResult()
       result.ParseFromString(f.read())
       return result
 
-  def export(self, output_file, export_format: str):
+  def export(self, output_file: BinaryIO, export_format: str) -> None:
     """Streams an export directly to an open file object."""
     args = self.protos.ExportArgs()
     if export_format == 'perfetto':

@@ -27,6 +27,7 @@
 #include "perfetto/ext/base/string_utils.h"
 #include "src/base/test/status_matchers.h"
 #include "src/trace_processor/containers/string_pool.h"
+#include "src/trace_processor/sqlite/bindings/sqlite_db.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_result.h"
 #include "src/trace_processor/sqlite/sql_source.h"
 #include "src/trace_processor/util/sql_modules.h"
@@ -432,6 +433,10 @@ TEST_F(PerfettoSqlConnectionTest, NextStatement_TrailingDummyStatement) {
 // starts, however short it is. The same SQL runs normally when the execution
 // is not interruptible, as for trace processor's own SQL.
 TEST_F(PerfettoSqlConnectionTest, Interrupt_StopsOnlyInterruptibleExecutions) {
+  if (!sqlite::db::kHasProgressHandler) {
+    GTEST_SKIP() << "Interrupt() does nothing without SQLite progress "
+                    "handlers, which Chromium's SQLite omits";
+  }
   connection_->Interrupt();
 
   auto plain = connection_->Execute(SqlSource::FromExecuteQuery("SELECT 1"));

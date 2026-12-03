@@ -21,6 +21,8 @@ from perfetto.trace_uri_resolver.resolver import TraceUriResolver
 class PathUriResolver(TraceUriResolver):
   PREFIX: ClassVar[Optional[str]] = None
 
+  path: str
+
   def __init__(self, path: str):
     self.path = path
 

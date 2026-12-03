@@ -24,7 +24,11 @@ import {Icon} from '../../../widgets/icon';
 import {Inline, Stack, StackAuto} from '../../../widgets/stack';
 import {LinearProgress} from '../../../widgets/linear_progress';
 import {TextInput} from '../../../widgets/text_input';
-import {renderErrorDetails, renderSearchableBugLink} from '../dialogs';
+import {
+  renderErrorDetails,
+  renderSearchableBugLink,
+  renderSearchableDocsLink,
+} from '../dialogs';
 import {
   type DriveFilePermission,
   gdriveOpenLink,
@@ -117,8 +121,6 @@ export interface ShareFormAttrs {
   readonly autoMadeSearchable?: boolean;
   // Dismisses the auto-made-searchable info callout.
   readonly onDismissAutoMadeSearchable?: () => void;
-  // Reverts automatically made-searchable domain permissions back to link-only.
-  readonly onRevertAutoMadeSearchable?: () => void;
   // When true, includes internal Googler bug links in permission callouts.
   readonly googlerOnlyFeatures?: boolean;
 }
@@ -327,7 +329,8 @@ function renderPermissionsWarning(attrs: ShareFormAttrs): m.Children {
         }),
         m('.pf-gdrive-share__warning-body', [
           m('p.pf-gdrive-share__warning-text', [
-            'Make this file searchable within your organization so recipients can open your Perfetto link more easily.',
+            'Make this file searchable within your organization so recipients can open your Perfetto link more easily. ',
+            renderSearchableDocsLink(),
             renderSearchableBugLink(
               attrs.googlerOnlyFeatures,
               'pf-gdrive-share__searchable-bug-text',
@@ -359,7 +362,8 @@ function renderPermissionsWarning(attrs: ShareFormAttrs): m.Children {
         className: 'pf-gdrive-share__warning-icon',
       }),
       m('p.pf-gdrive-share__warning-text', [
-        'Recipients opening this Perfetto link may have to open the file in Google Drive first before Perfetto can load it.',
+        'Recipients opening this Perfetto link may have to open the file in Google Drive first before Perfetto can load it. ',
+        renderSearchableDocsLink(),
         renderSearchableBugLink(
           attrs.googlerOnlyFeatures,
           'pf-gdrive-share__searchable-bug-text',
@@ -371,7 +375,6 @@ function renderPermissionsWarning(attrs: ShareFormAttrs): m.Children {
 
 function renderAutoMadeSearchableInfo(attrs: ShareFormAttrs): m.Children {
   if (!attrs.autoMadeSearchable) return undefined;
-  const {loadingPermissions} = attrs.state;
   return m('.pf-gdrive-share__permissions-info', [
     m(Icon, {
       icon: 'info',
@@ -379,22 +382,13 @@ function renderAutoMadeSearchableInfo(attrs: ShareFormAttrs): m.Children {
     }),
     m('.pf-gdrive-share__info-body', [
       m('p.pf-gdrive-share__info-text', [
-        'Perfetto made this file searchable within your organization so recipients can open your Perfetto link more easily.',
+        'Perfetto made this file searchable within your organization so recipients can open your Perfetto link more easily. ',
+        renderSearchableDocsLink(),
         renderSearchableBugLink(
           attrs.googlerOnlyFeatures,
           'pf-gdrive-share__searchable-bug-text',
         ),
       ]),
-      attrs.onRevertAutoMadeSearchable &&
-        m(Button, {
-          className: 'pf-gdrive-share__info-action',
-          label: 'Change back to link-only',
-          icon: 'undo',
-          variant: ButtonVariant.Outlined,
-          loading: loadingPermissions,
-          disabled: loadingPermissions,
-          onclick: () => attrs.onRevertAutoMadeSearchable?.(),
-        }),
     ]),
     m(Button, {
       icon: 'close',

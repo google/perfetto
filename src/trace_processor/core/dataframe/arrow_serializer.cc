@@ -28,6 +28,7 @@
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/flat_hash_map.h"
+#include "perfetto/ext/base/span.h"
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/status_or.h"
 #include "src/trace_processor/containers/string_pool.h"
@@ -102,7 +103,7 @@ void AppendU32(std::vector<uint8_t>* output, uint32_t value) {
 }
 
 void AppendMessage(std::vector<uint8_t>* output,
-                   const std::vector<uint8_t>& metadata,
+                   base::Span<const uint8_t> metadata,
                    uint32_t padded_size) {
   MessagePrefix prefix =
       HostToLE(MessagePrefix{kContinuation, static_cast<int32_t>(padded_size)});
@@ -301,8 +302,8 @@ W::Offset BuildMessage(W& w,
 
 W::Offset BuildRecordBatch(W& w,
                            uint32_t rows,
-                           const std::vector<FieldNode>& nodes,
-                           const std::vector<ArrowBuffer>& buffers) {
+                           base::Span<const FieldNode> nodes,
+                           base::Span<const ArrowBuffer> buffers) {
   auto buffer_vector = w.WriteVecStruct(
       buffers.data(), static_cast<uint32_t>(buffers.size()), alignof(int64_t));
   auto node_vector = w.WriteVecStruct(
@@ -317,7 +318,7 @@ W::Offset BuildRecordBatch(W& w,
 W::Offset BuildDictionaryBatch(W& w,
                                int64_t id,
                                uint32_t length,
-                               const std::vector<ArrowBuffer>& buffers) {
+                               base::Span<const ArrowBuffer> buffers) {
   std::vector<FieldNode> nodes{FieldNode{length, 0}};
   auto data = BuildRecordBatch(w, length, nodes, buffers);
   w.StartTable();
@@ -328,7 +329,7 @@ W::Offset BuildDictionaryBatch(W& w,
 
 W::Offset BuildFooter(W& w,
                       W::Offset schema,
-                      const std::vector<Block>& dictionary_blocks,
+                      base::Span<const Block> dictionary_blocks,
                       const Block& block) {
   auto blocks = w.WriteVecStruct(&block, kRecordBatchCount, alignof(int64_t));
   auto dictionaries = w.WriteVecStruct(
@@ -345,15 +346,27 @@ W::Offset BuildFooter(W& w,
 // On little-endian hosts BitVector's words are laid out as an Arrow bitmap.
 base::Status WriteValidityBuffer(uint32_t rows,
                                  const BitVector& validity,
+                                 FlexVector<uint8_t>* scratch,
                                  const ArrowSerializer::WriteFn& write) {
   PERFETTO_DCHECK(validity.size() == rows);
   size_t bytes = static_cast<size_t>(ValidityBufferSize(rows));
-  const uint8_t zeros[kArrowAlignment] = {};
-  RETURN_IF_ERROR(Emit(write, validity.data(), bytes));
-  return Emit(write, zeros, static_cast<size_t>(AlignToArrow(bytes)) - bytes);
+  size_t padding = static_cast<size_t>(AlignToArrow(bytes)) - bytes;
+  if constexpr (PERFETTO_IS_LITTLE_ENDIAN()) {
+    const uint8_t zeros[kArrowAlignment] = {};
+    RETURN_IF_ERROR(Emit(write, validity.data(), bytes));
+    return Emit(write, zeros, padding);
+  }
+  BufferedOutput output(scratch, write);
+  using Word = BitVector::Word;
+  for (size_t i = 0; i < bytes; i += sizeof(Word)) {
+    Word word = validity.GetLEWord(i / sizeof(Word));
+    RETURN_IF_ERROR(output.Append(&word, std::min(sizeof(word), bytes - i)));
+  }
+  RETURN_IF_ERROR(output.AppendPadding(padding));
+  return output.Finish();
 }
 
-base::Status WriteUtf8OffsetBuffer(const std::vector<StringPool::Id>& values,
+base::Status WriteUtf8OffsetBuffer(base::Span<const StringPool::Id> values,
                                    const StringPool& pool,
                                    uint32_t data_length,
                                    BufferedOutput* output) {
@@ -690,7 +703,6 @@ base::Status ArrowSerializer::BuildFileFraming(const BodyPlan& plan) {
 base::StatusOr<size_t> ArrowSerializer::Prepare(const Dataframe& dataframe,
                                                 const StringPool& pool) {
   Reset();
-#if PERFETTO_IS_LITTLE_ENDIAN()
   if (!dataframe.finalized()) {
     return base::ErrStatus(
         "Arrow serialization requires a finalized dataframe");
@@ -722,10 +734,6 @@ base::StatusOr<size_t> ArrowSerializer::Prepare(const Dataframe& dataframe,
   prepared_string_pool_ = &pool;
   prepared_mutations_ = dataframe.mutations();
   return static_cast<size_t>(total);
-#else   // PERFETTO_IS_LITTLE_ENDIAN()
-  return base::ErrStatus(
-      "Arrow serialization is not supported on big-endian hosts");
-#endif  // PERFETTO_IS_LITTLE_ENDIAN()
 }
 
 base::Status ArrowSerializer::WriteDictionary(const DictionaryPlan& dictionary,
@@ -798,13 +806,26 @@ base::Status ArrowSerializer::WritePackedValues(uint32_t rows,
       const uint32_t* found = dictionary.index_by_id.Find(ids[i].raw_id());
       PERFETTO_CHECK(found);
       auto index = static_cast<DictionaryIndex>(*found);
-      RETURN_IF_ERROR(output.Append(&index, sizeof(index)));
+      RETURN_IF_ERROR(output.AppendLE(index));
     }
     width = sizeof(DictionaryIndex);
   } else {
     width = NumericSize(prepared.storage_type);
-    RETURN_IF_ERROR(output.Append(NumericData(column.storage),
-                                  static_cast<size_t>(valid * width)));
+    const uint8_t* source = NumericData(column.storage);
+    if constexpr (PERFETTO_IS_LITTLE_ENDIAN()) {
+      RETURN_IF_ERROR(
+          output.Append(source, static_cast<size_t>(valid * width)));
+    } else {
+      StorageIndexMapper mapper(nullptr, false);
+      if (width == sizeof(uint64_t)) {
+        RETURN_IF_ERROR(
+            ScatterNumeric<uint64_t>(valid, source, &mapper, &output));
+      } else {
+        PERFETTO_DCHECK(width == sizeof(uint32_t));
+        RETURN_IF_ERROR(
+            ScatterNumeric<uint32_t>(valid, source, &mapper, &output));
+      }
+    }
   }
   uint64_t bytes = rows * width;
   RETURN_IF_ERROR(AppendZeros(AlignToArrow(bytes) - valid * width, &output));
@@ -824,7 +845,7 @@ base::Status ArrowSerializer::WriteBody(const Dataframe& dataframe,
     }
     if (prepared.layout == Layout::kSparseValidity) {
       RETURN_IF_ERROR(WriteValidityBuffer(
-          rows, column.null_storage.GetNullBitVector(), write));
+          rows, column.null_storage.GetNullBitVector(), &scratch_, write));
       continue;
     }
     if (prepared.layout == Layout::kSparseValues) {
@@ -836,7 +857,7 @@ base::Status ArrowSerializer::WriteBody(const Dataframe& dataframe,
     const BitVector* validity = nullptr;
     if (prepared.nullable) {
       validity = &column.null_storage.GetNullBitVector();
-      RETURN_IF_ERROR(WriteValidityBuffer(rows, *validity, write));
+      RETURN_IF_ERROR(WriteValidityBuffer(rows, *validity, &scratch_, write));
     }
     if (prepared.storage_type.Is<core::Id>()) {
       RETURN_IF_ERROR(WriteIdBuffer(rows, &scratch_, write));

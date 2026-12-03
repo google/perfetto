@@ -18,6 +18,7 @@ import type {DriveError, PickerError} from './google/drive_client';
 import type {AuthError} from './google/oauth_client';
 import {Anchor} from '../../widgets/anchor';
 import {alertModal} from '../../widgets/modal';
+import {Icons} from '../../base/semantic_icons';
 
 // The alerts shared by the flows that open a trace from Google Drive. Each
 // one only tells the user what went wrong, and resolves once it is dismissed:
@@ -113,6 +114,26 @@ export function describeAuthFailure(auth: AuthError): string {
   }
 }
 
+// Documentation section explaining why link-only Google Drive files may not
+// appear in the picker and how senders and recipients can work around it.
+export const GDRIVE_PICKER_DOCS_URL =
+  'https://perfetto.dev/docs/visualization/google-drive#link-only-files';
+
+// Renders an external link to the documentation explaining the Google Drive
+// picker limitation with link-only (non-searchable) files and workarounds.
+export function renderSearchableDocsLink(label = 'Learn more'): m.Children {
+  return m(
+    Anchor,
+    {
+      href: GDRIVE_PICKER_DOCS_URL,
+      target: '_blank',
+      rel: 'noopener',
+      icon: Icons.ExternalLink,
+    },
+    label,
+  );
+}
+
 // Renders a Googler-only note linking to the OnePick limitation bug.
 export function renderSearchableBugLink(
   googlerOnlyFeatures?: boolean,
@@ -129,6 +150,7 @@ export function renderSearchableBugLink(
         href: 'https://b.corp.google.com/issues/589689655',
         target: '_blank',
         rel: 'noopener',
+        icon: Icons.ExternalLink,
       },
       'b/589689655',
     ),

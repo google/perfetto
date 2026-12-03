@@ -39,7 +39,6 @@ import {
   openGDriveSharingDialog,
   pickUploadFolder,
   refreshGDrivePermissions,
-  setGDriveDomainsSearchable,
   uploadTraceToGDrive,
 } from './share_to_gdrive';
 import {GDRIVE_PLUGIN_ID, parseGDriveTraceArgs} from './trace_args';
@@ -175,6 +174,11 @@ export default class GoogleDrivePlugin implements PerfettoPlugin {
         const runOpenFlow = (flow: () => Promise<void>) => {
           closeModal(OPEN_MODAL_KEY);
           openFlowInProgress = true;
+          app.analytics.logEvent({
+            kind: 'action',
+            category: 'Trace Actions',
+            action: 'Drive: Open trace',
+          });
           flow().finally(() => {
             openFlowInProgress = false;
           });
@@ -217,6 +221,11 @@ export default class GoogleDrivePlugin implements PerfettoPlugin {
     const state = app.initialRouteArgs['state'];
     clientsPromise.then((clients) => {
       if (typeof state === 'string') {
+        app.analytics.logEvent({
+          kind: 'action',
+          category: 'Trace Actions',
+          action: 'Drive: Open trace from link',
+        });
         if (!clients) {
           alertGDriveNotAvailable();
           return;
@@ -345,22 +354,6 @@ export default class GoogleDrivePlugin implements PerfettoPlugin {
           }
         };
 
-        const revertAutoMadeSearchable = async () => {
-          const reverted = await setGDriveDomainsSearchable(
-            oauth,
-            drive,
-            share,
-            false,
-            {
-              onPermissionsLoaded: savePermissionsDomains,
-              onlyDomains: new Set(autoMadeSearchableDomains),
-            },
-          );
-          if (reverted.length > 0) {
-            autoMadeSearchableDomains = [];
-          }
-        };
-
         if (
           isSavedToDrive(share) &&
           share.permissions === undefined &&
@@ -384,8 +377,14 @@ export default class GoogleDrivePlugin implements PerfettoPlugin {
               onFileNameChange: (fileName: string) => {
                 share.fileName = fileName;
               },
-              onUpload: () =>
-                redrawAfter(uploadTraceToGDrive(trace, oauth, drive, share)),
+              onUpload: () => {
+                trace.analytics.logEvent({
+                  kind: 'action',
+                  category: 'Trace Actions',
+                  action: 'Drive: Upload trace',
+                });
+                redrawAfter(uploadTraceToGDrive(trace, oauth, drive, share));
+              },
               onCancelUpload: () => share.upload?.controller.abort(),
               onPickFolder: () =>
                 redrawAfter(
@@ -420,8 +419,6 @@ export default class GoogleDrivePlugin implements PerfettoPlugin {
               onDismissAutoMadeSearchable: () => {
                 autoMadeSearchableDomains = [];
               },
-              onRevertAutoMadeSearchable: () =>
-                redrawAfter(revertAutoMadeSearchable()),
               googlerOnlyFeatures: trace.policy.googlerOnlyFeatures,
             }),
         });

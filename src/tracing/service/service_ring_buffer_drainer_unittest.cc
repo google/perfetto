@@ -16,8 +16,6 @@
 
 #include "src/tracing/service/service_ring_buffer_drainer.h"
 
-#include <string.h>
-
 #include <map>
 #include <memory>
 #include <string>
@@ -26,7 +24,6 @@
 #include "perfetto/ext/tracing/core/basic_types.h"
 #include "perfetto/ext/tracing/core/client_identity.h"
 #include "perfetto/ext/tracing/core/trace_packet.h"
-#include "src/tracing/core/in_process_shared_memory.h"
 #include "src/tracing/service/trace_buffer_v2.h"
 #include "src/tracing/test/fake_packet.h"
 #include "src/tracing/v2/shared_ring_buffer.h"
@@ -102,16 +99,11 @@ struct ReadPacket {
 class ServiceRingBufferDrainerTest : public testing::Test {
  protected:
   ServiceRingBufferDrainerTest() {
-    auto memory = std::make_unique<InProcessSharedMemory>(
-        sizeof(RingBufferHeader) + kNumChunks * kChunkSize);
-    memset(memory->start(), 0, memory->size());
-    // The writer view and the drainer's view share the same bytes, as the
+    // The writers' view and the drainer's view share the same bytes, as the
     // producer and the service do.
-    ring_buffer_ = std::make_unique<SharedRingBuffer>(
-        static_cast<uint8_t*>(memory->start()), memory->size(), kChunkSize);
     drainer_ = std::make_unique<ServiceRingBufferDrainer>(
-        std::move(memory), kChunkSize, kProducer, ClientIdentity(1000, 1001),
-        &delegate_);
+        ring_buffer_.arbiter()->memory(), kChunkSize, kProducer,
+        ClientIdentity(1000, 1001), &delegate_);
   }
 
   std::vector<ReadPacket> ReadPackets() {
@@ -142,13 +134,13 @@ class ServiceRingBufferDrainerTest : public testing::Test {
   }
 
   FakeDelegate delegate_;
-  std::unique_ptr<SharedRingBuffer> ring_buffer_;
+  test::SharedRingBufferForTesting ring_buffer_{kNumChunks, kChunkSize};
   std::unique_ptr<ServiceRingBufferDrainer> drainer_;
 };
 
 TEST_F(ServiceRingBufferDrainerTest, DrainsIntoDestination) {
   SharedRingBufferWriter writer =
-      MakeWriter(ring_buffer_.get(), kWriter, kBuffer);
+      MakeWriter(ring_buffer_.arbiter(), kWriter, kBuffer);
   ASSERT_TRUE(WriteFragment(&writer, Packet("first")));
   ASSERT_TRUE(WriteFragment(&writer, Packet("second")));
   writer.FinishCurrentChunk();
@@ -200,11 +192,11 @@ TEST_F(ServiceRingBufferDrainerTest, DiscardsInvalidWriterIds) {
 
 TEST_F(ServiceRingBufferDrainerTest, ForbiddenDestinationRecordsLoss) {
   SharedRingBufferWriter allowed =
-      MakeWriter(ring_buffer_.get(), kWriter, kBuffer);
+      MakeWriter(ring_buffer_.arbiter(), kWriter, kBuffer);
   ASSERT_TRUE(WriteFragment(&allowed, Packet("before")));
   allowed.FinishCurrentChunk();
   SharedRingBufferWriter forbidden =
-      MakeWriter(ring_buffer_.get(), kWriter, kForbiddenBuffer);
+      MakeWriter(ring_buffer_.arbiter(), kWriter, kForbiddenBuffer);
   ASSERT_TRUE(WriteFragment(&forbidden, Packet("forbidden")));
   forbidden.FinishCurrentChunk();
   ASSERT_TRUE(WriteFragment(&allowed, Packet("after")));
@@ -226,7 +218,7 @@ TEST_F(ServiceRingBufferDrainerTest, ForbiddenDestinationRecordsLoss) {
 
 TEST_F(ServiceRingBufferDrainerTest, ProducerLossIsNotAServiceDiscard) {
   SharedRingBufferWriter writer =
-      MakeWriter(ring_buffer_.get(), kWriter, kBuffer);
+      MakeWriter(ring_buffer_.arbiter(), kWriter, kBuffer);
   ASSERT_TRUE(WriteFragment(&writer, Packet("before")));
   writer.FinishCurrentChunk();
   drainer_->Drain();
@@ -258,7 +250,7 @@ TEST_F(ServiceRingBufferDrainerTest, CountsChunksRejectedByTraceBuffer) {
       .CopyIntoTraceBuffer();
 
   SharedRingBufferWriter writer =
-      MakeWriter(ring_buffer_.get(), kWriter, kBuffer);
+      MakeWriter(ring_buffer_.arbiter(), kWriter, kBuffer);
   ASSERT_TRUE(WriteFragment(&writer, Packet("rejected")));
   writer.FinishCurrentChunk();
   drainer_->Drain();
@@ -299,7 +291,7 @@ TEST_F(ServiceRingBufferDrainerTest, MalformedAndUnknownChunksAreDiscards) {
 
 TEST_F(ServiceRingBufferDrainerTest, ProtocolErrorIsAnAbiViolation) {
   SharedRingBufferWriter writer =
-      MakeWriter(ring_buffer_.get(), kWriter, kBuffer);
+      MakeWriter(ring_buffer_.arbiter(), kWriter, kBuffer);
   ASSERT_TRUE(WriteFragment(&writer, Packet("corrupt")));
   writer.FinishCurrentChunk();
   Internals::SetChunkStateWord(ring_buffer_.get(), ChunkIndex::FromIndex(0),
@@ -322,7 +314,7 @@ TEST_F(ServiceRingBufferDrainerTest, ProtocolErrorIsAnAbiViolation) {
 
 TEST_F(ServiceRingBufferDrainerTest, LostRacesRequestAnotherDrain) {
   SharedRingBufferWriter writer =
-      MakeWriter(ring_buffer_.get(), kWriter, kBuffer);
+      MakeWriter(ring_buffer_.arbiter(), kWriter, kBuffer);
   ASSERT_TRUE(WriteFragment(&writer, Packet("first")));
   writer.FinishCurrentChunk();
   ASSERT_TRUE(WriteFragment(&writer, Packet("second")));

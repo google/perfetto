@@ -52,7 +52,7 @@ function tracedPerf(): RecordProbe {
     }),
     procs: new Textarea({
       placeholder:
-        'Filters for processes to profile, one per line e.g.' +
+        'Filters for processes to profile, one per line e.g.\n' +
         'com.android.phone\nlmkd\ncom.android.webview:sandboxed_process*',
     }),
   };

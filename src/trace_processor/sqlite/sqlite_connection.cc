@@ -345,10 +345,6 @@ void SqliteConnection::SetProgressCallback(int steps,
   sqlite::db::ProgressHandler(db_.get(), steps, callback, ctx);
 }
 
-void SqliteConnection::Interrupt() {
-  sqlite::db::Interrupt(db_.get());
-}
-
 SqliteConnection::PreparedStatement::PreparedStatement(ScopedStmt stmt,
                                                        SqlSource source)
     : stmt_(std::move(stmt)), sql_source_(std::move(source)) {}

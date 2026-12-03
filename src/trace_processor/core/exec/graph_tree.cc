@@ -28,6 +28,7 @@
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/flat_hash_map.h"
+#include "perfetto/ext/base/span.h"
 #include "perfetto/ext/base/status_macros.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/column_chunk.h"
@@ -65,7 +66,7 @@ class NodeIndex {
  public:
   // Numbers each of `ids` by its place. Returns an id which appears twice, if
   // any.
-  std::optional<int64_t> Build(const std::vector<int64_t>& ids) {
+  std::optional<int64_t> Build(base::Span<const int64_t> ids) {
     if (ids.empty()) {
       return std::nullopt;
     }

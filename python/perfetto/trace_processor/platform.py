@@ -20,7 +20,7 @@ import os
 import socket
 import stat
 import tempfile
-from typing import Optional, Tuple, cast
+from typing import Optional, cast
 from urllib import request
 
 from perfetto.prebuilts.manifests.trace_processor_shell import TRACE_PROCESSOR_SHELL_MANIFEST
@@ -84,7 +84,7 @@ class PlatformDelegate:
       # been run before or tmp was cleared).
       return True
 
-  def get_bind_addr(self, port: int) -> Tuple[str, int]:
+  def get_bind_addr(self, port: int) -> tuple[str, int]:
     if port:
       return 'localhost', port
 

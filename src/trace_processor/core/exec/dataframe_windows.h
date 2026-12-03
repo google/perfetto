@@ -52,15 +52,28 @@ class DataframeWindows {
 
   // Prepares windows onto `columns`. Called once, before any window is
   // filled.
-  void Init(const std::vector<std::shared_ptr<const dataframe::Column>>&);
+  void Init(base::Span<const std::shared_ptr<const dataframe::Column>>);
 
   // Points `out` at rows [from, from + count), all kept.
-  void Fill(uint32_t from, uint32_t count, RowBatch& out);
+  PERFETTO_ALWAYS_INLINE void Fill(uint32_t from,
+                                   uint32_t count,
+                                   RowBatch& out) {
+    // Only the windows move: the views stay as they were lent.
+    for (ColumnView& view : lent_) {
+      view.set_start(from);
+    }
+    out.SetColumns(lent_, buffers_);
+    out.SetRowCount(count);
+  }
 
   // Fills `out` with copies of the values at `rows`, in buffers taken from
-  // `context`. A column with no storage of its own becomes stored Uint32s,
-  // and a sparse one a flat one.
-  void Gather(base::Span<const uint32_t> rows, Context& context, RowBatch& out);
+  // `context`. A non-null id column is lent `rows` itself if
+  // `rows_outlive_run`; otherwise it, and a nullable one, become stored
+  // Uint32s. A sparse column becomes a flat one.
+  void Gather(base::Span<const uint32_t> rows,
+              bool rows_outlive_run,
+              Context& context,
+              RowBatch& out);
 
  private:
   // The prefix popcount of a sparse `column`'s null bits: its own if it keeps
@@ -88,8 +101,7 @@ enum class ReadDirection : uint8_t {
 // which find the rows they read as a range.
 class RangeReader {
  public:
-  void Init(
-      const std::vector<std::shared_ptr<const dataframe::Column>>& columns);
+  void Init(base::Span<const std::shared_ptr<const dataframe::Column>> columns);
 
   // Reads `range` in `direction`.
   void Start(Range range, ReadDirection direction) {
@@ -109,6 +121,7 @@ class RangeReader {
     uint32_t count = std::min(kMaxBatchRows, range_.e - next_);
     windows_.Fill(next_, count, out);
     next_ += count;
+    out.SetLast(next_ == range_.e);
     return true;
   }
 
@@ -120,8 +133,6 @@ class RangeReader {
   Range range_{0, 0};
   uint32_t next_ = 0;
   ReadDirection direction_ = ReadDirection::kForwards;
-  // From kMaxBatchRows - 1 down to 0: the last `count` reverse a batch.
-  std::array<uint32_t, kMaxBatchRows> descending_;
 };
 
 // Reads a list of a dataframe's rows, in list order, a batch at a time. Each
@@ -130,17 +141,18 @@ class RangeReader {
 class RowListReader {
  public:
   // `context` provides the buffers the rows are copied into.
-  void Init(
-      const std::vector<std::shared_ptr<const dataframe::Column>>& columns,
-      Context* context) {
+  void Init(base::Span<const std::shared_ptr<const dataframe::Column>> columns,
+            Context* context) {
     windows_.Init(columns);
     context_ = context;
   }
 
-  // `rows` must outlive the read.
-  void Start(base::Span<const uint32_t> rows) {
+  // `rows` must outlive the read. Batches may point into them only if
+  // `rows_outlive_run`, i.e. they are not in a step's state.
+  void Start(base::Span<const uint32_t> rows, bool rows_outlive_run) {
     next_ = rows.b;
     end_ = rows.e;
+    rows_outlive_run_ = rows_outlive_run;
   }
 
   // Copies the next batch of rows into `out`. False once all rows are read.
@@ -150,9 +162,10 @@ class RowListReader {
     }
     auto count =
         static_cast<uint32_t>(std::min<ptrdiff_t>(kMaxBatchRows, end_ - next_));
-    windows_.Gather(base::Span<const uint32_t>(next_, next_ + count), *context_,
-                    out);
+    windows_.Gather(base::Span<const uint32_t>(next_, next_ + count),
+                    rows_outlive_run_, *context_, out);
     next_ += count;
+    out.SetLast(next_ == end_);
     return true;
   }
 
@@ -161,6 +174,7 @@ class RowListReader {
   Context* context_ = nullptr;
   const uint32_t* next_ = nullptr;
   const uint32_t* end_ = nullptr;
+  bool rows_outlive_run_ = false;
 };
 
 }  // namespace perfetto::trace_processor::core::exec

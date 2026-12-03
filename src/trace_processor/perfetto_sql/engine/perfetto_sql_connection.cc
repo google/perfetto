@@ -62,6 +62,7 @@
 #include "src/trace_processor/perfetto_sql/pipeline/pipeline_sql.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_serialization.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_column.h"
+#include "src/trace_processor/sqlite/bindings/sqlite_db.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_type.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_value.h"
 #include "src/trace_processor/sqlite/sql_source.h"
@@ -395,7 +396,7 @@ PerfettoSqlConnection::PerfettoSqlConnection(
       [](void* ctx) { static_cast<PerfettoSqlConnection*>(ctx)->OnRollback(); },
       this);
 
-  // Lets Interrupt() stop statements which start after it was called.
+  // Lets Interrupt() stop running statements.
   connection_->SetProgressCallback(kInterruptCheckSteps, &CheckInterruptFlag,
                                    &interrupted_);
 
@@ -959,11 +960,11 @@ const dataframe::Dataframe* PerfettoSqlConnection::GetDataframeOrNull(
 }
 
 void PerfettoSqlConnection::Interrupt() {
-  // The flag stops statements which start later. Interrupting the SQLite
-  // connection stops the ones running now, at once, which is the only way to
-  // do so in builds without progress callbacks.
-  interrupted_.store(true, std::memory_order_relaxed);
-  connection_->Interrupt();
+  // Without progress handlers nothing could stop a running statement, so
+  // interrupts are not supported there (see TraceProcessor::InterruptQuery()).
+  if constexpr (sqlite::db::kHasProgressHandler) {
+    interrupted_.store(true, std::memory_order_relaxed);
+  }
 }
 
 void PerfettoSqlConnection::ClearInterrupt() {

@@ -29,6 +29,7 @@
 
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/span.h"
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/status_or.h"
 #include "perfetto/ext/base/string_utils.h"
@@ -92,20 +93,20 @@ uint32_t FilterPreference(const FilterSpec& fs, const Column& col) {
 class Planner {
  public:
   Planner(uint32_t row_count,
-          const std::vector<std::shared_ptr<Column>>& columns,
-          const std::vector<Index>& indexes)
+          base::Span<const std::shared_ptr<Column>> columns,
+          base::Span<const Index> indexes)
       : columns_(columns), indexes_(indexes), rows_(row_count) {
     plan_.ops.emplace_back(logical::Scan{rows_.rows()});
   }
 
   base::Status Filter(std::vector<FilterSpec>& specs);
-  void Distinct(const std::vector<DistinctSpec>& specs);
-  void Sort(const std::vector<SortSpec>& specs);
+  void Distinct(base::Span<const DistinctSpec> specs);
+  void Sort(base::Span<const SortSpec> specs);
   void MinMax(const SortSpec& spec);
   void Limit(const LimitSpec& limit);
   void Output(uint64_t cols_used);
 
-  bool CanUseMinMaxOptimization(const std::vector<SortSpec>& sort_specs,
+  bool CanUseMinMaxOptimization(base::Span<const SortSpec> sort_specs,
                                 const LimitSpec& limit_spec) const {
     return sort_specs.size() == 1 &&
            GetColumn(sort_specs[0].col)
@@ -127,7 +128,7 @@ class Planner {
   bool TrySortedFilter(FilterSpec& spec);
   void AddIndexFilter(std::vector<FilterSpec>& specs,
                       uint32_t index_idx,
-                      const std::vector<uint32_t>& spec_idxs);
+                      base::Span<const uint32_t> spec_idxs);
   void AddNullFilter(const NullOp& op, FilterSpec& spec);
   void AddEmpty();
 
@@ -139,8 +140,8 @@ class Planner {
 
   const Column& GetColumn(uint32_t idx) const { return *columns_[idx]; }
 
-  const std::vector<std::shared_ptr<Column>>& columns_;
-  const std::vector<Index>& indexes_;
+  base::Span<const std::shared_ptr<Column>> columns_;
+  base::Span<const Index> indexes_;
 
   LogicalPlan plan_;
   RowModel rows_;
@@ -287,7 +288,7 @@ void Planner::AddFilter(FilterSpec& spec, logical::FilterStrategy strategy) {
 
 void Planner::AddIndexFilter(std::vector<FilterSpec>& specs,
                              uint32_t index_idx,
-                             const std::vector<uint32_t>& spec_idxs) {
+                             base::Span<const uint32_t> spec_idxs) {
   PERFETTO_CHECK(rows_are_range_);
   logical::IndexFilter idx;
   idx.index = index_idx;
@@ -352,7 +353,7 @@ void Planner::AddEmpty() {
   plan_.ops.emplace_back(logical::Empty{});
 }
 
-void Planner::Distinct(const std::vector<DistinctSpec>& specs) {
+void Planner::Distinct(base::Span<const DistinctSpec> specs) {
   if (specs.empty()) {
     return;
   }
@@ -368,7 +369,7 @@ void Planner::Distinct(const std::vector<DistinctSpec>& specs) {
   plan_.ops.emplace_back(std::move(d));
 }
 
-void Planner::Sort(const std::vector<SortSpec>& sort_specs) {
+void Planner::Sort(base::Span<const SortSpec> sort_specs) {
   if (sort_specs.empty()) {
     return;
   }
@@ -393,7 +394,7 @@ void Planner::Sort(const std::vector<SortSpec>& sort_specs) {
     }
   }
   logical::Sort s;
-  s.keys = sort_specs;
+  s.keys.assign(sort_specs.begin(), sort_specs.end());
   s.rows = rows_.rows();
   rows_are_range_ = false;
   plan_.ops.emplace_back(std::move(s));
@@ -624,9 +625,9 @@ std::string LogicalPlan::ToString() const {
 
 std::optional<BestIndex> GetBestIndexForFilterSpecs(
     uint32_t max_row_count,
-    const std::vector<FilterSpec>& all_specs,
-    const std::vector<uint8_t>& spec_already_handled,
-    const std::vector<Index>& indexes) {
+    base::Span<const FilterSpec> all_specs,
+    base::Span<const uint8_t> spec_already_handled,
+    base::Span<const Index> indexes) {
   // If we have very few rows, there's no point in using an index.
   if (max_row_count <= 1) {
     return std::nullopt;
@@ -698,11 +699,11 @@ std::optional<logical::FilterStrategy> SortedFilterStrategy(const Column& col,
 
 base::StatusOr<LogicalPlan> LogicalPlanner::Plan(
     uint32_t row_count,
-    const std::vector<std::shared_ptr<Column>>& columns,
-    const std::vector<Index>& indexes,
+    base::Span<const std::shared_ptr<Column>> columns,
+    base::Span<const Index> indexes,
     std::vector<FilterSpec>& specs,
-    const std::vector<DistinctSpec>& distinct,
-    const std::vector<SortSpec>& sort_specs,
+    base::Span<const DistinctSpec> distinct,
+    base::Span<const SortSpec> sort_specs,
     const LimitSpec& limit_spec,
     uint64_t cols_used) {
   Planner planner(row_count, columns, indexes);

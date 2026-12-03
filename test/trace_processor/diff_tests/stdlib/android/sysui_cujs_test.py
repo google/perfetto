@@ -36,6 +36,7 @@ class SystemUICujs(TestSuite):
         1,1,"com.android.systemui","J<BACK_PANEL_ARROW>","BACK_PANEL_ARROW",4,27000000,65000000,38000000,"completed",3,0,20,30
         2,1,"com.android.systemui","J<BACK_PANEL_ARROW>","BACK_PANEL_ARROW",31,85000000,89000000,4000000,"completed",3,2,60,70
         3,2,"com.google.android.apps.nexuslauncher","J<CUJ_NAME>","CUJ_NAME",45,121000000,143000000,22000000,"completed",7,1,80,90
+        4,1,"com.android.systemui","J<SHELL_LEASH_ANIMATION>","SHELL_LEASH_ANIMATION",70,200500000,255000000,54500000,"completed",8,3,100,106
         """))
 
   def test_android_sysui_latency_cujs(self):
@@ -81,6 +82,7 @@ class SystemUICujs(TestSuite):
         "com.android.systemui","J<BACK_PANEL_ARROW>","BACK_PANEL_ARROW",85000000,89000000,4000000,"completed",60,70,"jank"
         "com.android.systemui","L<IGNORED_CUJ_2>","IGNORED_CUJ_2",156000000,160000000,4000000,"completed","[NULL]","[NULL]","latency"
         "com.google.android.apps.nexuslauncher","J<CUJ_NAME>","CUJ_NAME",121000000,143000000,22000000,"completed",80,90,"jank"
+        "com.android.systemui","J<SHELL_LEASH_ANIMATION>","SHELL_LEASH_ANIMATION",200500000,255000000,54500000,"completed",100,106,"jank"
         """))
 
   def test_android_sysui_latency_cujs_state(self):
@@ -131,6 +133,12 @@ class SystemUICujs(TestSuite):
         "DrawFrames",121000000,800000,121800000,"CUJ_NAME","com.google.android.apps.nexuslauncher","jank"
         "animation",127000000,11000000,138000000,"CUJ_NAME","com.google.android.apps.nexuslauncher","jank"
         "DrawFrames",142000000,500000,142500000,"CUJ_NAME","com.google.android.apps.nexuslauncher","jank"
+        "binder transaction",202000000,1000000,203000000,"SHELL_LEASH_ANIMATION","com.android.systemui","jank"
+        "animation",219000000,1000000,220000000,"SHELL_LEASH_ANIMATION","com.android.systemui","jank"
+        "queueBuffer",220000000,500000,220500000,"SHELL_LEASH_ANIMATION","com.android.systemui","jank"
+        "DrawFrames",236000000,500000,236500000,"SHELL_LEASH_ANIMATION","com.android.systemui","jank"
+        "binder transaction",237000000,500000,237500000,"SHELL_LEASH_ANIMATION","com.android.systemui","jank"
+        "animation",253000000,1000000,254000000,"SHELL_LEASH_ANIMATION","com.android.systemui","jank"
         """))
 
   def test_android_jank_latency_cujs_latency_ui_thread(self):
@@ -196,6 +204,9 @@ class SystemUICujs(TestSuite):
         2,"BACK_PANEL_ARROW",1,"com.android.systemui",65,2,85000000,91000000,6000000
         3,"CUJ_NAME",2,"com.google.android.apps.nexuslauncher",80,1,121000000,139000000,18000000
         3,"CUJ_NAME",2,"com.google.android.apps.nexuslauncher",82,1,139000000,145000000,6000000
+        4,"SHELL_LEASH_ANIMATION",1,"com.android.systemui",100,3,200500000,217500000,17000000
+        4,"SHELL_LEASH_ANIMATION",1,"com.android.systemui",102,3,217500000,235000000,17500000
+        4,"SHELL_LEASH_ANIMATION",1,"com.android.systemui",106,3,251500000,256000000,4500000
         """))
 
   def test_android_cuj_frame_blocking_calls(self):
@@ -240,6 +251,9 @@ class SystemUICujs(TestSuite):
         18,18,"DrawFrames",121000000,800000,121800000,3,"CUJ_NAME",80,"com.google.android.apps.nexuslauncher"
         19,19,"animation",127000000,11000000,138000000,3,"CUJ_NAME",80,"com.google.android.apps.nexuslauncher"
         20,20,"DrawFrames",142000000,500000,142500000,3,"CUJ_NAME",82,"com.google.android.apps.nexuslauncher"
+        21,21,"binder transaction",202000000,1000000,203000000,4,"SHELL_LEASH_ANIMATION",100,"com.android.systemui"
+        22,22,"animation",219000000,1000000,220000000,4,"SHELL_LEASH_ANIMATION",102,"com.android.systemui"
+        23,23,"animation",253000000,1000000,254000000,4,"SHELL_LEASH_ANIMATION",106,"com.android.systemui"
         """))
 
   def test_android_cuj_frame_blocking_calls_hwui_and_canceled_cuj(self):

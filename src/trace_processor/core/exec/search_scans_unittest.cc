@@ -47,8 +47,11 @@
 #include "src/trace_processor/core/exec/pipeline.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/row_cursor.h"
+#include "src/trace_processor/core/exec/run_held.h"
 #include "src/trace_processor/core/exec/selection.h"
+#include "src/trace_processor/core/exec/sort.h"
 #include "src/trace_processor/core/exec/sorted_scan.h"
+#include "src/trace_processor/core/exec/test_utils.h"
 #include "test/gtest_and_gmock.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -472,6 +475,52 @@ TEST_F(SearchScansDiffTest, FindsWhatTheInterpreterFinds) {
   EXPECT_GT(small_value_searches_, 0u);
   EXPECT_GT(sorted_scans_, 0u);
   EXPECT_GT(index_scans_, 0u);
+}
+
+// An index scan whose sorted searches can't cut its entries copies the rows
+// into its state, which is gone once its run ends. A breaker reading its
+// batches after that must still see the right ids.
+TEST_F(SearchScansDiffTest, IndexScanBatchesOutliveItsRun) {
+  // Enough rows of one tag that the copy is freed, not cleared, at run end.
+  Build(500000);
+  std::vector<std::shared_ptr<const dataframe::Column>> columns;
+  for (uint32_t i = 0; i < df_->column_names().size(); ++i) {
+    columns.push_back(df_->shared_column(i));
+  }
+  // The {tag, dur} index, searched by tag alone.
+  const dataframe::Index& index = df_->indexes()[2];
+  ASSERT_EQ(index.columns().size(), 2u);
+  ASSERT_EQ(index.columns()[0], kTag);
+  IndexScan scan(columns, index, {{df_->shared_column(kTag), 0}},
+                 {{df_->shared_column(kTs),
+                   SortedScan::Search::Kind::kBinarySearch, Ge{}, 1}},
+                 &pool_);
+  test::AfterBreaker run(scan, {},
+                         std::make_unique<Sort>(SortSpec{{{kId, true}}}));
+
+  std::vector<Value> slots = {std::string("t0"), int64_t{0}};
+  Values fetcher;
+  fetcher.values = &slots;
+  std::vector<ParamValue> params(2);
+  GetParamCaster<Values>(StorageType{String{}}, Eq{})(fetcher, 0, pool_,
+                                                      &params[0]);
+  GetParamCaster<Values>(StorageType{Int64{}}, Ge{})(fetcher, 1, pool_,
+                                                     &params[1]);
+  run.context().SetParams(base::Span<const ParamValue>(
+      params.data(), params.data() + params.size()));
+
+  std::vector<uint32_t> expected =
+      RunInterpreter({{kTag, 0, Eq{}, std::nullopt}}, {slots[0]});
+  ASSERT_GT(expected.size() * sizeof(uint32_t), kRunKeptBytes);
+  std::sort(expected.rbegin(), expected.rend());
+  std::vector<uint32_t> actual;
+  base::Status status = run.Drain([&](const RowBatch& batch) {
+    for (uint32_t id : test::ReadColumn<uint32_t>(batch, kId)) {
+      actual.push_back(id);
+    }
+  });
+  ASSERT_TRUE(status.ok()) << status.message();
+  ASSERT_EQ(actual, expected);
 }
 
 }  // namespace
