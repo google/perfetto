@@ -220,8 +220,8 @@ TEST(SharedRingBufferABITest, SizeForShmSizeHint) {
     std::optional<size_t> expected;
   };
   const Case cases[] = {
-      // A zero hint means 128 KiB of chunks.
-      {0, kMiB, 256, kHeader + 128 * 1024},
+      // A zero hint means 256 KiB of chunks.
+      {0, kMiB, 256, kHeader + 256 * 1024},
       // A power-of-two number of chunks fits exactly.
       {4 * 256, kMiB, 256, kHeader + 4 * 256},
       {2 * kMaxChunkSize, kMiB, kMaxChunkSize, kHeader + 2 * kMaxChunkSize},

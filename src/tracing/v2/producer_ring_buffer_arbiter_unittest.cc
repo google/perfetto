@@ -460,15 +460,15 @@ TEST_F(ProducerRingBufferArbiterTest, LargeWeightTotalDoesNotOverflow) {
 
 // The layout uses the chosen chunk size, also when it is not a power of two.
 TEST_F(ProducerRingBufferArbiterTest, LayoutUsesChosenChunkSize) {
-  // The default 128 KiB hint fits 170 chunks of 768 bytes, rounded down to 128.
+  // The default 256 KiB hint fits 341 chunks of 768 bytes, rounded down to 256.
   // The threshold must use this count, not a count based on kMinChunkSize.
   auto arbiter_or =
       CreateArbiter(MakeConfig({{768, std::nullopt}}), /*hint=*/0);
   ASSERT_TRUE(arbiter_or.ok());
   EXPECT_EQ((*arbiter_or)->ring_buffer()->chunk_size(), 768u);
   EXPECT_EQ((*arbiter_or)->memory()->size(),
-            sizeof(RingBufferHeader) + 128 * 768);
-  EXPECT_EQ((*arbiter_or)->drain_occupancy_threshold(), 32u);
+            sizeof(RingBufferHeader) + 256 * 768);
+  EXPECT_EQ((*arbiter_or)->drain_occupancy_threshold(), 64u);
 
   // A 1 KiB hint holds two chunks of 512 bytes, but only one of 1024 bytes.
   auto small = CreateArbiter(MakeConfig({{512, std::nullopt}}), 1024);
