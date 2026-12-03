@@ -267,21 +267,20 @@ TEST(BuildConfigTest, FileSystemRequiresAllowSqlFileAccess) {
   EXPECT_TRUE(io_config->enable_sql_file_access);
 }
 
-// The servers use BuildConfig() alone, so an interrupt lets an INCLUDE finish.
-// CreateTraceProcessor() adds EnableInterruptIncludes().
-TEST(BuildConfigTest, OnlyCommandLineInterruptsIncludes) {
+// BuildConfig() doesn't set the flag: CreateTraceProcessor() and every server
+// but http add it with EnableInterruptIncludes().
+TEST(BuildConfigTest, EnableInterruptIncludesSetsDevFlag) {
   TestPlatform platform;
   GlobalOptions options;
 
-  auto server_config = BuildConfig(options, &platform);
-  ASSERT_TRUE(server_config.ok());
-  EXPECT_FALSE(server_config->enable_dev_features);
-  EXPECT_EQ(server_config->dev_flags.count("interrupt-includes"), 0u);
+  auto config = BuildConfig(options, &platform);
+  ASSERT_TRUE(config.ok());
+  EXPECT_FALSE(config->enable_dev_features);
+  EXPECT_EQ(config->dev_flags.count("interrupt-includes"), 0u);
 
-  Config cli_config = *server_config;
-  EnableInterruptIncludes(&cli_config);
-  EXPECT_TRUE(cli_config.enable_dev_features);
-  EXPECT_EQ(cli_config.dev_flags["interrupt-includes"], "true");
+  EnableInterruptIncludes(&*config);
+  EXPECT_TRUE(config->enable_dev_features);
+  EXPECT_EQ(config->dev_flags["interrupt-includes"], "true");
 }
 
 TEST(BuildConfigTest, UserDevFlagOverridesInterruptIncludes) {

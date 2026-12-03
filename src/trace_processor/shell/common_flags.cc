@@ -390,9 +390,9 @@ base::StatusOr<Config> BuildConfig(
 }
 
 void EnableInterruptIncludes(Config* config) {
-  // At the command line, Ctrl-C should stop a query at once, even in the middle
-  // of an INCLUDE. That leaves the module failing until the trace is reloaded,
-  // which matters less here than in the UI, which keeps a trace open for long.
+  // Everywhere but in the UI, an interrupt such as Ctrl-C should stop a query
+  // at once, even in the middle of an INCLUDE, though that leaves the module
+  // failing until the trace is reloaded.
   // TODO(b/592960324): Remove once trace processor can interrupt an INCLUDE
   // without poisoning its module.
   config->enable_dev_features = true;
