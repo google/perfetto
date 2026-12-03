@@ -95,7 +95,9 @@ extern "C" {
 using MalloptType = int (*)(int, int);
 }
 }  // namespace
-#endif  // OS_ANDROID
+#elif PERFETTO_BUILDFLAG(PERFETTO_OS_LINUX_BUT_NOT_QNX) && defined(__GLIBC__)
+#include <malloc.h>
+#endif
 
 namespace perfetto {
 namespace base {
@@ -144,6 +146,8 @@ void MaybeReleaseAllocatorMemToOS() {
   if (mallopt_fn(PERFETTO_M_PURGE_ALL, 0) == 0) {
     mallopt_fn(PERFETTO_M_PURGE, 0);
   }
+#elif PERFETTO_BUILDFLAG(PERFETTO_OS_LINUX_BUT_NOT_QNX) && defined(__GLIBC__)
+  base::ignore_result(malloc_trim(0));
 #endif
 }
 
