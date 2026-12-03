@@ -225,9 +225,9 @@ class PERFETTO_EXPORT_COMPONENT TraceProcessor : public TraceProcessorStorage {
 
   // Interrupts all the queries running now: their statements stop with an
   // "interrupted" error, and so does every statement which starts afterwards,
-  // until the next query starts (ExecuteQuery(), or the first statement of
-  // ExecuteNextStatement()). Work run in between, such as computing metrics,
-  // can be stopped too. Typically used by a Ctrl-C handler.
+  // until the next query or metrics computation starts (ExecuteQuery(), the
+  // first statement of ExecuteNextStatement(), or ComputeMetric()). Typically
+  // used by a Ctrl-C handler.
   //
   // A running statement usually stops within about a millisecond, but a single
   // long operation, such as a big sort, runs to its end first. A running
