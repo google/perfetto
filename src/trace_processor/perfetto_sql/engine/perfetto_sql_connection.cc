@@ -1732,6 +1732,7 @@ int PerfettoSqlConnection::OnProgress() {
   // next statement of a query is then stopped before it starts (see
   // ProcessFrame()). The frames' |interruptible| flag can't be used here: a
   // query's rows are read in Next(), after its frames are gone.
+  // TODO(b/592960324): Stop INCLUDEs too once that no longer poisons modules.
   bool stop = interrupted_.load(std::memory_order_relaxed) &&
               (interrupt_includes_ || !IsIncludeRunning());
   return stop ? 1 : 0;
