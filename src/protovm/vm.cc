@@ -64,7 +64,7 @@ StatusOr<void> Vm::ApplyPatch(protozero::ConstBytes packet) {
   }
   auto src = RoCursor(packet);
   auto dst = rw_state->incremental_state.GetRoot();
-  return rw_state->parser.Run(src, dst);
+  return rw_state->interpreter.Run(src, dst);
 }
 
 void Vm::SerializeIncrementalState(protozero::Message* proto) const {
