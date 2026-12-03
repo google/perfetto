@@ -14,6 +14,7 @@
 
 import {defer} from '../../base/deferred';
 import type {Policy} from '../../public/policy';
+import {createFakeTraceInfo} from '../fake_trace_impl';
 import {
   type AdvancedAnalyticsEvent,
   type TraceLoadId,
@@ -142,6 +143,41 @@ describe('AnalyticsImpl', () => {
       policy = policyWithAdvancedAnalytics(true);
       analytics.logAdvancedEvent(TRACE_LOADED);
       expect(gaEvents().map(([name]) => name)).toEqual(['trace_loaded']);
+    });
+  });
+
+  describe('traceLoaded', () => {
+    beforeEach(() => {
+      gtagGlobals.dataLayer = [];
+    });
+
+    test('should send trace_loaded for the trace', () => {
+      const policy = policyWithAdvancedAnalytics(true);
+      const analytics = initAnalytics(
+        false,
+        false,
+        true,
+        'G-TEST',
+        () => policy,
+      );
+      analytics.traceLoaded(
+        {
+          ...createFakeTraceInfo(),
+          traceLoadId: 'load-1' as TraceLoadId,
+          traceTypes: ['proto', 'json'],
+          fileSizeBytes: 200e6,
+        },
+        8420,
+      );
+      expect(gaEvents()).toContainEqual([
+        'trace_loaded',
+        {
+          trace_load_id: 'load-1',
+          trace_format: 'json+proto',
+          trace_size_bucket: '100MB-1GB',
+          load_ms: 8420,
+        },
+      ]);
     });
   });
 

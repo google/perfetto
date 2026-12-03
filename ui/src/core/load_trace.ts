@@ -48,7 +48,6 @@ import type {TraceSource} from './trace_source';
 import {Router} from '../core/router';
 import {createTraceLoadId, type TraceLoadId} from './analytics/analytics_impl';
 import type {TraceInfoImpl} from './trace_info_impl';
-import {buildTraceLoadedEvent} from './analytics/trace_loaded_reporter';
 import {base64Decode} from '../base/string_utils';
 import {
   parseUrlCommands,
@@ -311,11 +310,9 @@ async function loadTraceIntoEngine(
     updateStatus(app, `Running plugin: ${id}`);
   });
 
-  // The trace counts as loaded once every plugin has loaded. Only sent if the
-  // policy allows advanced analytics (see logAdvancedEvent()).
-  app.analytics.logAdvancedEvent(
-    buildTraceLoadedEvent(traceDetails, performance.now() - loadStartMs),
-  );
+  // The trace counts as loaded once every plugin has loaded.
+  const loadMs = performance.now() - loadStartMs;
+  app.analytics.traceLoaded(traceDetails, loadMs);
   const pluginsWithTracks = new Set(
     trace.tracks
       .getAllTracks()

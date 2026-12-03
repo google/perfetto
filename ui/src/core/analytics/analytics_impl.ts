@@ -21,6 +21,8 @@ import type {Brand} from '../../base/brand';
 import {uuidv4} from '../../base/uuid';
 import type {Analytics, BasicAnalyticsEvent} from '../../public/analytics';
 import type {Policy} from '../../public/policy';
+import type {TraceInfoImpl} from '../trace_info_impl';
+import {buildTraceLoadedEvent} from './trace_loaded_reporter';
 
 const PAGE_TITLE = 'no-page-title';
 
@@ -112,6 +114,14 @@ export interface AnalyticsInternal extends Analytics {
   // at the time of the call. Plugins can't reach this method.
   logAdvancedEvent(event: AdvancedAnalyticsEvent): void;
   initialize(): Promise<void>;
+
+  // Facts about what happens in the UI. Core reports them here and analytics
+  // decides what, if anything, to send: code outside core/analytics/ never
+  // builds or sends an advanced event itself. Plugins can't reach these.
+
+  // A trace finished loading, `loadMs` after it started: every plugin's
+  // onTraceLoad() is done.
+  traceLoaded(traceInfo: TraceInfoImpl, loadMs: number): void;
 }
 
 export function initAnalytics(
@@ -145,6 +155,7 @@ class NullAnalytics implements AnalyticsInternal {
   setIsInternalUser(_isInternalUser: Promise<boolean>) {}
   logAdvancedEvent(_event: AdvancedAnalyticsEvent) {}
   async initialize() {}
+  traceLoaded(_traceInfo: TraceInfoImpl, _loadMs: number) {}
   logEvent(_event: BasicAnalyticsEvent) {}
   logError(_err: ErrorDetails) {}
   isEnabled(): boolean {
@@ -265,6 +276,10 @@ class AnalyticsImpl implements AnalyticsInternal {
       default:
         assertUnreachable(event);
     }
+  }
+
+  traceLoaded(traceInfo: TraceInfoImpl, loadMs: number) {
+    this.logAdvancedEvent(buildTraceLoadedEvent(traceInfo, loadMs));
   }
 
   logAdvancedEvent(event: AdvancedAnalyticsEvent) {
