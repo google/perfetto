@@ -60,10 +60,36 @@
     }
   }
 
-  &__row {
-    display: flex;
+  // Swatch, owner, then four right-aligned number columns.
+  &__table {
+    display: grid;
+    grid-template-columns: 10px minmax(0, 1fr) repeat(4, auto);
+    column-gap: 8px;
+    row-gap: 1px;
     align-items: center;
-    gap: 6px;
+  }
+
+  &__header {
+    color: #5f6368;
+    text-align: right;
+
+    &--owner {
+      text-align: left;
+    }
+  }
+
+  &__more,
+  &__hint {
+    margin-top: 2px;
+    color: #80868b;
+  }
+
+  &__hint {
+    font-style: italic;
+  }
+
+  &__diff {
+    color: rgb(230, 0, 0);
   }
 
   &__swatch {
@@ -75,10 +101,14 @@
 
   &__label {
     flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   &__value {
     color: #5f6368;
+    text-align: right;
   }
 
   &__cursor {

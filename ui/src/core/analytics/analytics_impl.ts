@@ -20,9 +20,11 @@ import {assertUnreachable} from '../../base/assert';
 import type {Brand} from '../../base/brand';
 import {uuidv4} from '../../base/uuid';
 import type {Analytics, BasicAnalyticsEvent} from '../../public/analytics';
+import type {Command} from '../../public/commands';
 import type {Policy} from '../../public/policy';
 import type {TraceInfoImpl} from '../trace_info_impl';
 import {PluginLoadedReporter} from './plugin_loaded_reporter';
+import {PluginUsageReporter, type UsagePreview} from './plugin_usage_reporter';
 import {buildTraceLoadedEvent} from './trace_loaded_reporter';
 
 const PAGE_TITLE = 'no-page-title';
@@ -118,6 +120,9 @@ export interface AnalyticsInternal extends Analytics {
   // decides what, if anything, to send: code outside core/analytics/ never
   // builds or sends an advanced event itself. Plugins can't reach these.
 
+  // A trace with this ID started loading.
+  traceLoadStarted(traceLoadId: TraceLoadId): void;
+
   // A trace finished loading, `loadMs` after it started: every plugin's
   // onTraceLoad() is done. `pluginLoadTimesMs` is how long each plugin took,
   // by plugin ID. `pluginsWithTracks` are the plugins that registered at least
@@ -130,6 +135,14 @@ export interface AnalyticsInternal extends Analytics {
   ): void;
   // A plugin registered a track for the trace with this ID.
   trackRegistered(traceLoadId: TraceLoadId, pluginId: string): void;
+  // The user ran a command directly: with its hotkey or from the omnibox.
+  // Commands run by other code (startup commands, macros, clicks) aren't
+  // reported.
+  userRanCommand(command: Command): void;
+
+  // What the next usage report holds so far, for the debug overlay. Undefined
+  // when usage isn't measured (the policy is off).
+  usagePreview(): UsagePreview | undefined;
 }
 
 export function initAnalytics(
@@ -162,6 +175,7 @@ class NullAnalytics implements AnalyticsInternal {
   ) {}
   setIsInternalUser(_isInternalUser: Promise<boolean>) {}
   async initialize() {}
+  traceLoadStarted(_traceLoadId: TraceLoadId) {}
   traceLoaded(
     _traceInfo: TraceInfoImpl,
     _loadMs: number,
@@ -169,6 +183,10 @@ class NullAnalytics implements AnalyticsInternal {
     _pluginsWithTracks: ReadonlySet<string>,
   ) {}
   trackRegistered(_traceLoadId: TraceLoadId, _pluginId: string) {}
+  userRanCommand(_command: Command) {}
+  usagePreview() {
+    return undefined;
+  }
   logEvent(_event: BasicAnalyticsEvent) {}
   logError(_err: ErrorDetails) {}
   isEnabled(): boolean {
@@ -191,6 +209,10 @@ class AnalyticsImpl implements AnalyticsInternal {
   // that trace's reporter is kept, so late tracks of a trace that has been
   // replaced by a newer one aren't reported.
   private pluginLoadedReporter?: PluginLoadedReporter;
+  // Measures plugin usage, only while the policy allows advanced analytics.
+  private usageReporter?: PluginUsageReporter;
+  // The trace that started loading last, if any.
+  private openTraceLoadId?: TraceLoadId;
 
   constructor(analyticsId: string, getPolicy: () => Policy) {
     this.analyticsId = analyticsId;
@@ -223,12 +245,19 @@ class AnalyticsImpl implements AnalyticsInternal {
     this.dimensions.push(Promise.resolve(arg));
   }
 
+  // `isInternalUser` resolves once the policy has been updated with this
+  // visit's answer, so usage measuring can follow the new policy.
   setIsInternalUser(isInternalUser: Promise<boolean>) {
     this.addDimension(
       isInternalUser.then((v) => ({
         key: 'perfetto_is_internal_user',
         value: v ? '1' : '0',
       })),
+    );
+    isInternalUser.then(
+      () => this.updateUsageReporter(),
+      // Without an answer, the policy doesn't change.
+      () => {},
     );
   }
 
@@ -237,6 +266,9 @@ class AnalyticsImpl implements AnalyticsInternal {
   async initialize() {
     if (this.initialized_) return;
     this.initialized_ = true;
+    // Until this visit's answer arrives, the policy follows the previous
+    // visit's.
+    this.updateUsageReporter();
     const script = document.createElement('script');
     script.src =
       'https://www.googletagmanager.com/gtag/js?id=' + this.analyticsId;
@@ -295,6 +327,11 @@ class AnalyticsImpl implements AnalyticsInternal {
     }
   }
 
+  traceLoadStarted(traceLoadId: TraceLoadId) {
+    this.openTraceLoadId = traceLoadId;
+    this.usageReporter?.traceLoadStarted(traceLoadId);
+  }
+
   traceLoaded(
     traceInfo: TraceInfoImpl,
     loadMs: number,
@@ -314,6 +351,30 @@ class AnalyticsImpl implements AnalyticsInternal {
     // earlier, replaced trace registers now is dropped.
     if (this.pluginLoadedReporter?.traceLoadId !== traceLoadId) return;
     this.pluginLoadedReporter.onTrackRegistered(pluginId);
+  }
+
+  userRanCommand(command: Command) {
+    this.usageReporter?.userRanCommand(command);
+  }
+
+  usagePreview(): UsagePreview | undefined {
+    return this.usageReporter?.preview();
+  }
+
+  // Measures plugin usage while the policy allows advanced analytics, and
+  // only then: with the policy off, nothing is listened for or measured. One
+  // of the two places that check the policy (the other is logAdvancedEvent).
+  private updateUsageReporter() {
+    if (!this.initialized_) return;
+    const allowed = this.getPolicy().useAdvancedAnalytics;
+    if (allowed && this.usageReporter === undefined) {
+      this.usageReporter = new PluginUsageReporter(() => {
+        // Reports are only recorded for now. Sending them comes next.
+      }, this.openTraceLoadId);
+    } else if (!allowed && this.usageReporter !== undefined) {
+      this.usageReporter[Symbol.dispose]();
+      this.usageReporter = undefined;
+    }
   }
 
   // Sends an advanced event, but only if the policy allows advanced analytics

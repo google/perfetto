@@ -87,6 +87,13 @@ export class IntervalController implements Disposable {
     return this.startMs !== undefined;
   }
 
+  // How long the running interval has run so far, or undefined if none is
+  // running.
+  get elapsedMs(): number | undefined {
+    if (this.startMs === undefined) return undefined;
+    return performance.now() - this.startMs;
+  }
+
   // Ends the running interval and starts a new one right away, if the page is
   // visible and the user is active.
   restart(): void {
