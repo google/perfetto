@@ -227,10 +227,13 @@ async function loadTraceIntoEngine(
   // trace_processor_shell). In this case we don't want the UI to load any
   // file/stream and we just want to jump to the loading phase.
   let streamBytesRead: number | undefined;
+  let streamReadMs = 0;
   if (traceStream !== undefined) {
     const tStart = performance.now();
     for (;;) {
+      const readStartMs = performance.now();
       const res = await traceStream.readChunk();
+      streamReadMs += performance.now() - readStartMs;
       await engine.parse(res.data);
       streamBytesRead = res.bytesRead;
       const elapsed = (performance.now() - tStart) / 1000;
@@ -323,6 +326,7 @@ async function loadTraceIntoEngine(
   app.analytics.traceLoaded(
     traceDetails,
     loadMs,
+    streamReadMs,
     app.plugins.getLoadTimesMs(),
     pluginsWithTracks,
   );
