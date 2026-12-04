@@ -90,6 +90,29 @@ perfetto_unittest_source_set("unittests") {
   ]
 }
 
+# Tests that need files from test/data/ (downloaded by tools/test_data). Kept
+# out of :unittests because embedders (e.g. Chromium) run perfetto_unittests
+# without that data.
+if (enable_perfetto_integration_tests) {
+  source_set("integrationtests") {
+    testonly = true
+    deps = [
+      ":protovm",
+      "../../gn:default_deps",
+      "../../gn:gtest_and_gmock",
+      "../../protos/perfetto/trace:zero",
+      "../base",
+      "../base:test_support",
+      "../protozero",
+    ]
+    sources = [
+      "test/program_decoder_integrationtest.cc",
+      "test/utils.cc",
+      "test/utils.h",
+    ]
+  }
+}
+
 if (enable_perfetto_benchmarks) {
   source_set("benchmarks") {
     testonly = true

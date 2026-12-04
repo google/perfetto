@@ -21,11 +21,9 @@
 #include <limits>
 #include <string>
 
-#include "perfetto/ext/base/file_utils.h"
 #include "perfetto/protozero/scattered_heap_buffer.h"
 #include "protos/perfetto/protovm/vm_program.pb.h"
 #include "protos/perfetto/protovm/vm_program.pbzero.h"
-#include "src/base/test/utils.h"
 #include "src/protovm/test/sample_programs.h"
 #include "src/protovm/test/utils.h"
 #include "test/gtest_and_gmock.h"
@@ -359,17 +357,6 @@ TEST(ProgramDecoderTest, MemoryUsage_MinimizesVectorCapacity) {
   ASSERT_EQ(program->path_components.size(), 4u);
   ASSERT_EQ(program->path_components.capacity(),
             program->path_components.size());
-}
-
-TEST(ProgramDecoderTest, MemoryUsage_SurfaceFlinger) {
-  std::string trace;
-  ASSERT_TRUE(base::ReadFile(
-      base::GetTestDataPath("test/data/protovm_surfaceflinger.pftrace"),
-      &trace));
-  protozero::ConstBytes program_bytes = ExtractProgram(trace);
-  StatusOr<Program> program = DecodeProgram(program_bytes);
-  ASSERT_TRUE(program.IsOk());
-  ASSERT_LE(program->GetMemoryUsageBytes(), 1712u);
 }
 
 }  // namespace test
