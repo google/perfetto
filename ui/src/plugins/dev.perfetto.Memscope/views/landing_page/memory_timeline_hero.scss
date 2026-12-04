@@ -12,29 +12,307 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Ultra-compact inline Memory Timeline living directly inside the top bar.
-.pf-memtl-inline {
+// Full-bleed "Time-Lens" Scrubber Dock: top control bar + 3-column multi-lane
+// SVG scrubber with vertical alignment constellations and live value column.
+
+.pf-memtl-dock {
+  --pf-memtl-surface: var(--pf-col-surface, var(--pf-color-background));
+  --pf-memtl-inset: var(--pf-col-inset, var(--pf-color-background-secondary));
+  --pf-memtl-border: var(--pf-col-border, var(--pf-color-border));
+  --pf-memtl-rss: var(--pf-chart-color-7);
+  --pf-memtl-smaps: var(--pf-chart-color-4);
+  --pf-memtl-java: var(--pf-color-warning);
+  --pf-memtl-native: var(--pf-chart-color-1);
+
   display: flex;
-  align-items: center;
-  gap: 10px;
+  flex-direction: column;
+  gap: 6px;
   width: 100%;
   min-width: 0;
+  padding: 7px 14px 8px;
+  background: color-mix(
+    in srgb,
+    var(--pf-memtl-surface) 92%,
+    var(--pf-memtl-inset)
+  );
+  border-top: 1px solid
+    color-mix(in srgb, var(--pf-memtl-border) 55%, transparent);
+
+  &__bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px 12px;
+    min-height: 24px;
+  }
+
+  &__controls {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  &__stepper {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  &__step-count {
+    font-family: var(--pf-font-monospace);
+    font-size: 10.5px;
+    font-variant-numeric: tabular-nums;
+    color: var(--pf-color-text-muted);
+    white-space: nowrap;
+  }
+
+  &__summary {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-left: auto;
+  }
+
+  &__badge {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+    padding: 2px 10px;
+    border-radius: 999px;
+    border: 1px solid
+      color-mix(in srgb, var(--pf-memtl-border) 70%, transparent);
+    background: var(--pf-memtl-surface);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+
+    &--compare {
+      border-color: color-mix(
+        in srgb,
+        var(--pf-color-primary) 50%,
+        var(--pf-memtl-border)
+      );
+      background: color-mix(
+        in srgb,
+        var(--pf-color-primary) 7%,
+        var(--pf-memtl-surface)
+      );
+    }
+  }
+
+  &__summary-delta,
+  &__summary-ts {
+    font-family: var(--pf-font-monospace);
+    font-weight: 700;
+    color: var(--pf-color-text);
+  }
+
+  &__summary-empty {
+    color: var(--pf-color-text-hint);
+    font-style: italic;
+  }
+
+  &__chip {
+    font-weight: 600;
+
+    &--smaps {
+      color: var(--pf-memtl-smaps);
+    }
+
+    &--java {
+      color: var(--pf-memtl-java);
+    }
+
+    &--native {
+      color: var(--pf-memtl-native);
+    }
+  }
+
+  &__loading-pill {
+    font-size: 11px;
+    color: var(--pf-color-text-hint);
+  }
 
   &__loading {
-    flex: 1;
-    height: 44px;
+    height: 76px;
     display: flex;
     align-items: center;
     justify-content: center;
     border-radius: 6px;
     background: color-mix(
       in srgb,
-      var(--pf-col-inset) 55%,
-      var(--pf-col-surface)
+      var(--pf-memtl-inset) 65%,
+      var(--pf-memtl-surface)
     );
-    border: 1px solid color-mix(in srgb, var(--pf-col-border) 50%, transparent);
-    font-size: 11px;
+    border: 1px solid
+      color-mix(in srgb, var(--pf-memtl-border) 55%, transparent);
+    font-size: 11.5px;
     color: var(--pf-color-text-hint);
+  }
+
+  // 3-column scrubber body: Left Labels (78px) | SVG Canvas | Right Values (114px)
+  &__body {
+    display: grid;
+    grid-template-columns: 78px minmax(0, 1fr) 114px;
+    align-items: start;
+    gap: 0 8px;
+  }
+
+  &__gutter {
+    display: flex;
+    flex-direction: column;
+    padding-top: 4px; // Matches CONTENT_TOP in memory_timeline_hero.ts
+    min-width: 0;
+    user-select: none;
+
+    &--right {
+      text-align: right;
+    }
+
+    &--hovering {
+      .pf-memtl-lane-val {
+        color: var(--pf-color-text);
+      }
+
+      .pf-memtl-lane-meta {
+        color: var(--pf-color-primary);
+        font-weight: 600;
+      }
+    }
+
+    &--comparing {
+      .pf-memtl-lane-meta {
+        color: var(--pf-color-primary);
+        font-weight: 600;
+      }
+    }
+  }
+
+  &__capture-rows {
+    display: flex;
+    flex-direction: column;
+    padding-block: 5px; // Matches CAPTURE_PAD_Y in memory_timeline_hero.ts
+  }
+}
+
+.pf-memtl-lane-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 18px; // Matches CAPTURE_ROW_H
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--pf-color-text-muted);
+  white-space: nowrap;
+
+  &--rss {
+    height: 34px; // Matches RSS_LANE_H
+    margin-bottom: 6px; // Matches LANE_GAP
+  }
+
+  &--empty {
+    height: 32px; // Matches EMPTY_CAPTURES_H
+    color: var(--pf-color-text-hint);
+  }
+}
+
+.pf-memtl-lane-glyph {
+  flex-shrink: 0;
+  display: inline-block;
+
+  &--rss {
+    width: 8px;
+    height: 2.5px;
+    border-radius: 2px;
+    background: var(--pf-memtl-rss);
+  }
+
+  &--smaps {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--pf-memtl-smaps);
+  }
+
+  &--java {
+    width: 6.5px;
+    height: 6.5px;
+    border-radius: 1px;
+    transform: rotate(45deg);
+    background: var(--pf-memtl-java);
+  }
+
+  &--native {
+    width: 4px;
+    height: 9px;
+    margin-inline: 1.5px;
+    border-radius: 2px;
+    background: var(--pf-memtl-native);
+  }
+}
+
+.pf-memtl-lane-val {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  height: 18px; // Matches CAPTURE_ROW_H
+  font-family: var(--pf-font-monospace);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--pf-color-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+
+  &--rss {
+    height: 34px; // Matches RSS_LANE_H
+    margin-bottom: 6px; // Matches LANE_GAP
+    font-size: 11.5px;
+    color: var(--pf-memtl-rss);
+  }
+
+  &--smaps {
+    color: var(--pf-memtl-smaps);
+  }
+
+  &--java {
+    color: var(--pf-memtl-java);
+  }
+
+  &--native {
+    color: var(--pf-memtl-native);
+  }
+
+  &--empty {
+    height: 32px; // Matches EMPTY_CAPTURES_H
+    color: var(--pf-color-text-hint);
+  }
+}
+
+.pf-memtl-lane-meta {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  height: 16px; // Matches AXIS_H
+  font-family: var(--pf-font-monospace);
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--pf-color-text-hint);
+  white-space: nowrap;
+}
+
+.pf-memtl__delta {
+  &--up {
+    color: var(--pf-color-danger);
+  }
+
+  &--down {
+    color: var(--pf-color-success);
   }
 }
 
@@ -44,7 +322,6 @@
 
 .pf-memtl__canvas-wrap {
   position: relative;
-  flex: 1 1 200px;
   min-width: 180px;
   user-select: none;
 }
@@ -57,28 +334,36 @@
   overflow: visible;
 }
 
-// Optional process RSS + Swap sparkline inside the top half of the capsule
+// Top RSS + Swap sparkline band
+.pf-memtl__rss-grad-start {
+  stop-color: var(--pf-memtl-rss);
+  stop-opacity: 0.24;
+}
+
+.pf-memtl__rss-grad-end {
+  stop-color: var(--pf-memtl-rss);
+  stop-opacity: 0.02;
+}
+
 .pf-memtl__rss-band {
   pointer-events: none;
 }
 
-.pf-memtl__band-sep {
-  stroke: color-mix(in srgb, var(--pf-col-border) 48%, transparent);
-  stroke-width: 1;
-  pointer-events: none;
-}
-
 .pf-memtl__rss-ytick {
-  font-size: 9px;
+  font-size: 9.5px;
   font-family: var(--pf-font-monospace);
   font-variant-numeric: tabular-nums;
   fill: var(--pf-color-text-muted);
   text-anchor: start;
   paint-order: stroke;
-  stroke: color-mix(in srgb, var(--pf-col-inset) 50%, var(--pf-col-surface));
+  stroke: color-mix(
+    in srgb,
+    var(--pf-memtl-inset) 60%,
+    var(--pf-memtl-surface)
+  );
   stroke-width: 3;
   stroke-linejoin: round;
-  opacity: 0.85;
+  opacity: 0.88;
 }
 
 .pf-memtl__rss-area {
@@ -87,20 +372,34 @@
 
 .pf-memtl__rss-line {
   fill: none;
-  stroke: #6366f1;
-  stroke-width: 1.5;
+  stroke: var(--pf-memtl-rss);
+  stroke-width: 1.65;
   stroke-linejoin: round;
   pointer-events: none;
 }
 
 .pf-memtl__rss-dot {
-  fill: #6366f1;
-  stroke: var(--pf-col-surface);
+  fill: var(--pf-memtl-rss);
+  stroke: var(--pf-memtl-surface);
   stroke-width: 1.75;
   pointer-events: none;
 }
 
-// Recessed capsule & sample rails
+.pf-memtl__rss-marker {
+  stroke: var(--pf-memtl-surface);
+  stroke-width: 1.6;
+  pointer-events: none;
+
+  &--base {
+    fill: var(--pf-color-danger);
+  }
+
+  &--sel {
+    fill: var(--pf-color-success);
+  }
+}
+
+// Recessed lane capsules & capture rails
 .pf-memtl__track {
   &--empty {
     opacity: 0.55;
@@ -108,21 +407,21 @@
 }
 
 .pf-memtl__track-bg {
-  fill: color-mix(in srgb, var(--pf-col-inset) 52%, var(--pf-col-surface));
-  stroke: color-mix(in srgb, var(--pf-col-border) 62%, transparent);
+  fill: color-mix(in srgb, var(--pf-memtl-inset) 56%, var(--pf-memtl-surface));
+  stroke: color-mix(in srgb, var(--pf-memtl-border) 62%, transparent);
   stroke-width: 1;
   pointer-events: none;
 }
 
 .pf-memtl__track-rail {
-  stroke: color-mix(in srgb, var(--pf-col-border) 30%, transparent);
+  stroke: color-mix(in srgb, var(--pf-memtl-border) 34%, transparent);
   stroke-width: 1;
   stroke-dasharray: 2 5;
   pointer-events: none;
 }
 
 .pf-memtl__track-empty-msg {
-  font-size: 10px;
+  font-size: 10.5px;
   font-style: italic;
   fill: var(--pf-color-text-hint);
   text-anchor: middle;
@@ -130,7 +429,7 @@
 }
 
 .pf-memtl__vgrid {
-  stroke: color-mix(in srgb, var(--pf-col-border) 28%, transparent);
+  stroke: color-mix(in srgb, var(--pf-memtl-border) 28%, transparent);
   stroke-width: 1;
   stroke-dasharray: 2 4;
   pointer-events: none;
@@ -144,26 +443,93 @@
   pointer-events: none;
 }
 
-// Sample markers (harmonized with sidebar & sunburst: Smaps green, Java amber,
-// Native blue). Unselected markers are dimmed so the active / baseline
-// endpoints stand out clearly with an outer focus ring and drop shadow.
-.pf-memtl__marker {
+// Vertical alignment constellation stems linking aligned captures across
+// Smaps, Java, and Native into unified vertical chords.
+.pf-memtl__stems {
   pointer-events: none;
-  opacity: 0.36;
+}
 
-  &--in-range {
-    opacity: 0.65;
+.pf-memtl__stem {
+  fill: none;
+  stroke: color-mix(in srgb, var(--pf-color-text-muted) 42%, transparent);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.pf-memtl__stem-glow {
+  fill: none;
+  stroke: color-mix(in srgb, var(--pf-color-primary) 26%, transparent);
+  stroke-width: 6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.pf-memtl__constellation {
+  &--in-range .pf-memtl__stem {
+    stroke: color-mix(in srgb, var(--pf-color-primary) 55%, transparent);
+    stroke-width: 1.75;
   }
 
   &--hovered {
-    opacity: 0.95;
+    .pf-memtl__stem {
+      stroke: var(--pf-color-primary);
+      stroke-width: 2.25;
+    }
+
+    .pf-memtl__stem-glow {
+      stroke: color-mix(in srgb, var(--pf-color-primary) 28%, transparent);
+    }
+  }
+
+  &--sel {
+    .pf-memtl__stem {
+      stroke: var(--pf-color-primary);
+      stroke-width: 2.4;
+    }
+
+    .pf-memtl__stem-glow {
+      stroke: color-mix(in srgb, var(--pf-color-primary) 32%, transparent);
+    }
+  }
+
+  &--base {
+    .pf-memtl__stem {
+      stroke: var(--pf-color-danger);
+      stroke-width: 2.2;
+    }
+
+    .pf-memtl__stem-glow {
+      stroke: color-mix(in srgb, var(--pf-color-danger) 28%, transparent);
+    }
+  }
+}
+
+.pf-memtl__pin-line {
+  stroke: color-mix(in srgb, var(--pf-color-primary) 50%, transparent);
+  stroke-width: 1.25;
+  stroke-dasharray: 3 3;
+  pointer-events: none;
+}
+
+// Sample markers (Smaps green circle, Java amber diamond, Native blue pill)
+.pf-memtl__marker {
+  pointer-events: none;
+  opacity: 0.42;
+
+  &--in-range {
+    opacity: 0.72;
+  }
+
+  &--hovered {
+    opacity: 0.96;
   }
 
   &--sel,
   &--active,
   &--base {
     opacity: 1;
-    filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.32));
+    filter: drop-shadow(0 1px 2px var(--pf-color-box-shadow));
   }
 
   .pf-memtl__marker-ring {
@@ -178,34 +544,22 @@
 
   &--smaps {
     .pf-memtl__smaps-dot {
-      fill: #22c55e;
-      stroke: var(--pf-col-surface);
+      fill: var(--pf-memtl-smaps);
+      stroke: var(--pf-memtl-surface);
       stroke-width: 1.4;
     }
 
     .pf-memtl__smaps-core {
-      fill: var(--pf-col-surface);
+      fill: var(--pf-memtl-surface);
       opacity: 0.9;
     }
 
     .pf-memtl__marker-halo {
-      fill: color-mix(in srgb, #22c55e 38%, transparent);
+      fill: color-mix(in srgb, var(--pf-memtl-smaps) 34%, transparent);
     }
 
     .pf-memtl__marker-ring {
-      stroke: #16a34a;
-
-      .pf-theme-provider--dark & {
-        stroke: #4ade80;
-      }
-    }
-
-    &.pf-memtl__marker--sel .pf-memtl__smaps-dot {
-      fill: #16a34a;
-
-      .pf-theme-provider--dark & {
-        fill: #4ade80;
-      }
+      stroke: var(--pf-memtl-smaps);
     }
 
     &.pf-memtl__marker--base {
@@ -214,7 +568,7 @@
       }
 
       .pf-memtl__marker-halo {
-        fill: color-mix(in srgb, var(--pf-color-danger) 38%, transparent);
+        fill: color-mix(in srgb, var(--pf-color-danger) 36%, transparent);
       }
 
       .pf-memtl__marker-ring {
@@ -225,34 +579,22 @@
 
   &--java {
     .pf-memtl__dump-diamond {
-      fill: #f59e0b;
-      stroke: var(--pf-col-surface);
+      fill: var(--pf-memtl-java);
+      stroke: var(--pf-memtl-surface);
       stroke-width: 1.4;
     }
 
     .pf-memtl__dump-core {
-      fill: var(--pf-col-surface);
+      fill: var(--pf-memtl-surface);
       opacity: 0.92;
     }
 
     .pf-memtl__marker-halo {
-      fill: color-mix(in srgb, #f59e0b 38%, transparent);
+      fill: color-mix(in srgb, var(--pf-memtl-java) 34%, transparent);
     }
 
     .pf-memtl__marker-ring {
-      stroke: #d97706;
-
-      .pf-theme-provider--dark & {
-        stroke: #fbbf24;
-      }
-    }
-
-    &.pf-memtl__marker--active .pf-memtl__dump-diamond {
-      fill: #d97706;
-
-      .pf-theme-provider--dark & {
-        fill: #fbbf24;
-      }
+      stroke: var(--pf-memtl-java);
     }
 
     &.pf-memtl__marker--base {
@@ -261,7 +603,7 @@
       }
 
       .pf-memtl__marker-halo {
-        fill: color-mix(in srgb, var(--pf-color-danger) 38%, transparent);
+        fill: color-mix(in srgb, var(--pf-color-danger) 36%, transparent);
       }
 
       .pf-memtl__marker-ring {
@@ -272,29 +614,17 @@
 
   &--native {
     .pf-memtl__native-pill {
-      fill: #3b82f6;
-      stroke: var(--pf-col-surface);
+      fill: var(--pf-memtl-native);
+      stroke: var(--pf-memtl-surface);
       stroke-width: 1.25;
     }
 
     .pf-memtl__marker-halo {
-      fill: color-mix(in srgb, #3b82f6 38%, transparent);
+      fill: color-mix(in srgb, var(--pf-memtl-native) 34%, transparent);
     }
 
     .pf-memtl__marker-ring {
-      stroke: #2563eb;
-
-      .pf-theme-provider--dark & {
-        stroke: #60a5fa;
-      }
-    }
-
-    &.pf-memtl__marker--sel .pf-memtl__native-pill {
-      fill: #2563eb;
-
-      .pf-theme-provider--dark & {
-        fill: #60a5fa;
-      }
+      stroke: var(--pf-memtl-native);
     }
 
     &.pf-memtl__marker--base {
@@ -303,7 +633,7 @@
       }
 
       .pf-memtl__marker-halo {
-        fill: color-mix(in srgb, var(--pf-color-danger) 38%, transparent);
+        fill: color-mix(in srgb, var(--pf-color-danger) 36%, transparent);
       }
 
       .pf-memtl__marker-ring {
@@ -313,15 +643,14 @@
   }
 }
 
-// Per-strip resolved diff / cumulative span bars drawn directly on the
-// Smaps, Java, and Native mini-rails.
+// Per-rail diff spans in compare mode
 .pf-memtl__diff-spans {
   pointer-events: none;
 }
 
 .pf-memtl__diff-span {
   .pf-memtl__diff-glow {
-    stroke-width: 4.5;
+    stroke-width: 5;
     stroke-linecap: round;
     opacity: 0.22;
   }
@@ -334,28 +663,28 @@
   &--smaps {
     .pf-memtl__diff-glow,
     .pf-memtl__diff-line {
-      stroke: #22c55e;
+      stroke: var(--pf-memtl-smaps);
     }
   }
 
   &--java {
     .pf-memtl__diff-glow,
     .pf-memtl__diff-line {
-      stroke: #f59e0b;
+      stroke: var(--pf-memtl-java);
     }
   }
 
   &--native {
     .pf-memtl__diff-glow,
     .pf-memtl__diff-line {
-      stroke: #3b82f6;
+      stroke: var(--pf-memtl-native);
     }
   }
 }
 
-// Selection curtain, edges, and compact tactile handles
+// Range selection curtain, edges, and tactile handles
 .pf-memtl__curtain {
-  fill: color-mix(in srgb, var(--pf-color-primary) 13%, transparent);
+  fill: color-mix(in srgb, var(--pf-color-primary) 12%, transparent);
   pointer-events: none;
 }
 
@@ -377,9 +706,9 @@
 }
 
 .pf-memtl__handle {
-  stroke: var(--pf-col-surface);
+  stroke: var(--pf-memtl-surface);
   stroke-width: 1.25;
-  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.22));
+  filter: drop-shadow(0 1px 2px var(--pf-color-box-shadow));
 
   &--base {
     fill: var(--pf-color-danger);
@@ -391,9 +720,10 @@
 }
 
 .pf-memtl__handle-grip {
-  stroke: rgba(255, 255, 255, 0.88);
+  stroke: var(--pf-color-text-on-accent);
   stroke-width: 1.25;
   stroke-linecap: round;
+  opacity: 0.9;
   pointer-events: none;
 }
 
@@ -404,23 +734,22 @@
   pointer-events: none;
 }
 
-// Floating glass hover / drag HUD anchored cleanly below the top bar so it
-// never obscures the compact timeline.
+// Floating glass HUD anchored cleanly below the scrubber canvas
 .pf-memtl__hud {
   position: absolute;
-  top: calc(100% + 6px);
+  top: calc(100% + 4px);
   left: 50%;
   transform: translateX(-50%);
   z-index: 30;
   display: inline-flex;
   align-items: center;
   gap: 10px;
-  padding: 4px 12px;
+  padding: 3px 11px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--pf-col-surface) 94%, transparent);
+  background: color-mix(in srgb, var(--pf-memtl-surface) 94%, transparent);
   backdrop-filter: blur(10px);
-  border: 1px solid color-mix(in srgb, var(--pf-col-border) 85%, transparent);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
+  border: 1px solid color-mix(in srgb, var(--pf-memtl-border) 85%, transparent);
+  box-shadow: 0 4px 14px var(--pf-color-box-shadow);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -432,31 +761,17 @@
     color: var(--pf-color-text);
   }
 
+  &-aligned {
+    padding: 0 6px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--pf-color-primary) 14%, transparent);
+    color: var(--pf-color-primary);
+    font-weight: 600;
+    font-size: 10px;
+  }
+
   &-rss {
-    color: #6366f1;
+    color: var(--pf-memtl-rss);
     font-weight: 600;
-  }
-
-  &-smaps {
-    color: #22c55e;
-    font-weight: 600;
-  }
-
-  &-dump {
-    color: #d97706;
-    font-weight: 600;
-
-    .pf-theme-provider--dark & {
-      color: #fbbf24;
-    }
-  }
-
-  &-native {
-    color: #3b82f6;
-    font-weight: 600;
-
-    .pf-theme-provider--dark & {
-      color: #60a5fa;
-    }
   }
 }

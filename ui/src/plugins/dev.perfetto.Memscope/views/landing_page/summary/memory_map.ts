@@ -29,19 +29,16 @@ import {
   type TreemapSegmentAction,
 } from '../../../../../components/widgets/charts_svg/treemap_svg';
 import type {Trace} from '../../../../../public/trace';
-import {SMAPS_TRACK_KIND} from '../../../../../public/track_kinds';
 import {
   LONG,
   NUM,
   STR,
   STR_NULL,
 } from '../../../../../trace_processor/query_result';
-import {Button, ButtonVariant} from '../../../../../widgets/button';
 import {RadioGroup} from '../../../../../widgets/radio_group';
 import {Panel} from '../../../components/panel';
 import {deltaText, formatBytes, formatDelta} from '../mem_format';
 import type {JavaHeapView, MemoryView} from '../memory_route';
-import {findProcessTrack, showInTimelineLink} from '../process_links';
 import {
   emptyPanel,
   loadingPanel,

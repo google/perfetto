@@ -13,9 +13,9 @@
 // limitations under the License.
 
 // ---------------------------------------------------------------------------
-// Timeline-First Tree-Sidebar Memory Workspace
+// Split-Lens Inspector & Scrubber Dock Memory Workspace
 // ---------------------------------------------------------------------------
-.pf-memscope-page.pf-memtree-page {
+.pf-memscope-page.pf-memsplit-page {
   height: 100%;
   display: flex;
   flex-direction: column;
@@ -27,8 +27,8 @@
     border-radius: 10px;
     border: 1px solid color-mix(in srgb, var(--pf-col-border) 70%, transparent);
     box-shadow:
-      0 1px 2px rgba(0, 0, 0, 0.04),
-      0 4px 12px rgba(0, 0, 0, 0.02);
+      0 1px 2px color-mix(in srgb, var(--pf-color-box-shadow) 45%, transparent),
+      0 4px 12px color-mix(in srgb, var(--pf-color-box-shadow) 22%, transparent);
   }
 
   .pf-memscope-panel__header {
@@ -55,7 +55,8 @@
     border-radius: 10px;
     padding: 14px 18px;
     border: 1px solid color-mix(in srgb, var(--pf-col-border) 70%, transparent);
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+    box-shadow: 0 1px 2px
+      color-mix(in srgb, var(--pf-color-box-shadow) 40%, transparent);
   }
 
   .pf-memscope-billboard__label {
@@ -99,209 +100,588 @@
   }
 }
 
-.pf-memtree-header {
+.pf-memsplit-chrome {
   position: relative;
   z-index: 10;
   flex: none;
   display: flex;
   flex-direction: column;
-  gap: 0;
-  padding: 0;
   border-bottom: 1px solid var(--pf-col-border);
   background: var(--pf-col-surface);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
+  box-shadow: 0 1px 4px
+    color-mix(in srgb, var(--pf-color-box-shadow) 45%, transparent);
 
   > .pf-error {
     margin: 6px 16px;
   }
 }
 
-.pf-memtree-workspace {
-  flex: 1;
-  min-height: 0;
+// ---------------------------------------------------------------------------
+// Command Header (Row 1 — both Single Heap Dump & Memscope modes)
+// ---------------------------------------------------------------------------
+.pf-memsplit-header {
   display: flex;
-  overflow: hidden;
-}
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  min-height: 42px;
+  padding: 6px 14px;
 
-.pf-memtree-sidebar {
-  width: 214px;
-  flex-shrink: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 12px 10px;
-  border-right: 1px solid
-    color-mix(in srgb, var(--pf-col-border) 75%, transparent);
-  background: color-mix(in srgb, var(--pf-col-surface) 90%, var(--pf-col-base));
-  overflow-y: auto;
-  scrollbar-width: thin;
-}
+  &--single {
+    flex-wrap: wrap;
+  }
 
-.pf-memtree-nav {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
+  &--memscope {
+    flex-wrap: wrap;
+  }
 
-.pf-memtree-group {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  margin-top: 10px;
-
-  &__header {
+  &__left {
     display: flex;
     align-items: center;
+    min-width: 0;
+    flex: 1 1 220px;
+  }
+
+  &__right {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
     gap: 6px;
-    width: 100%;
-    padding: 5px 6px;
-    border: none;
-    border-radius: 6px;
-    background: transparent;
+    flex: 1 1 180px;
+  }
+}
+
+.pf-memsplit-identity {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  min-width: 0;
+}
+
+.pf-memsplit-meta-badges {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+}
+
+.pf-memsplit-meta-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--pf-col-border) 60%, transparent);
+  background: color-mix(
+    in srgb,
+    var(--pf-col-inset) 65%,
+    var(--pf-col-surface)
+  );
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--pf-color-text-muted);
+  white-space: nowrap;
+}
+
+.pf-memsplit-oome-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--pf-color-danger) 55%, transparent);
+  background: color-mix(in srgb, var(--pf-color-danger) 12%, transparent);
+  color: var(--pf-color-danger);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-decoration: none;
+  white-space: nowrap;
+  transition:
+    background-color 0.12s ease,
+    border-color 0.12s ease;
+
+  &:hover {
+    background: color-mix(in srgb, var(--pf-color-danger) 20%, transparent);
+    border-color: var(--pf-color-danger);
+  }
+
+  &__icon {
+    font-size: 13px;
+  }
+}
+
+// Single Heap Dump Mode: Inline Lens Switcher Tabs
+.pf-memsplit-lens-tabs {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  max-width: 100%;
+
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+.pf-memsplit-lens-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 9px;
+  border-radius: 6px;
+  color: var(--pf-color-text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+  transition:
+    background-color 0.12s ease,
+    color 0.12s ease;
+
+  &:hover {
+    background: color-mix(in srgb, var(--pf-color-text) 6%, transparent);
     color: var(--pf-color-text);
-    font: inherit;
-    font-size: 12px;
+  }
+
+  &__icon {
+    font-size: 14px;
+    opacity: 0.82;
+  }
+
+  &--active {
+    background: color-mix(in srgb, var(--pf-color-primary) 13%, transparent);
+    color: var(--pf-color-primary);
     font-weight: 600;
-    letter-spacing: 0.01em;
-    text-align: left;
-    cursor: pointer;
-    transition: background-color 0.1s ease;
 
     &:hover {
-      background: color-mix(in srgb, var(--pf-color-text) 5%, transparent);
+      background: color-mix(in srgb, var(--pf-color-primary) 18%, transparent);
+      color: var(--pf-color-primary);
     }
 
-    &--muted {
-      opacity: 0.48;
+    .pf-memsplit-lens-tab__icon {
+      opacity: 1;
+      color: var(--pf-color-primary);
     }
+  }
+
+  &--split-host {
+    background: color-mix(in srgb, var(--pf-color-primary) 8%, transparent);
+    color: var(--pf-color-text);
+    box-shadow: inset 0 -2px 0 var(--pf-color-primary);
+  }
+}
+
+// Memscope Mode: Center Domain Lenses
+.pf-memsplit-domains {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--pf-col-border) 65%, transparent);
+  background: color-mix(
+    in srgb,
+    var(--pf-col-inset) 70%,
+    var(--pf-col-surface)
+  );
+}
+
+.pf-memsplit-domain-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 11px;
+  border-radius: 6px;
+  color: var(--pf-color-text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+  transition:
+    background-color 0.12s ease,
+    color 0.12s ease,
+    box-shadow 0.12s ease;
+
+  &:hover {
+    color: var(--pf-color-text);
+    background: color-mix(in srgb, var(--pf-color-text) 5%, transparent);
+  }
+
+  &--active {
+    background: var(--pf-col-surface);
+    color: var(--pf-color-text);
+    font-weight: 600;
+    box-shadow:
+      0 1px 2px color-mix(in srgb, var(--pf-color-box-shadow) 65%, transparent),
+      0 0 0 1px color-mix(in srgb, var(--pf-col-border) 65%, transparent);
+
+    &:hover {
+      background: var(--pf-col-surface);
+    }
+  }
+
+  &--muted {
+    opacity: 0.5;
+  }
+
+  &__dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex-shrink: 0;
+
+    &--overview {
+      background: var(--pf-color-primary);
+    }
+
+    &--smaps {
+      background: var(--pf-chart-color-4);
+    }
+
+    &--java {
+      background: var(--pf-color-warning);
+    }
+
+    &--native {
+      background: var(--pf-chart-color-1);
+    }
+  }
+}
+
+// Memscope Mode: Time-Lens Status Pill
+.pf-memsplit-timelens-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--pf-col-border) 75%, transparent);
+  background: color-mix(
+    in srgb,
+    var(--pf-col-inset) 55%,
+    var(--pf-col-surface)
+  );
+  color: var(--pf-color-text);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    border-color 0.12s ease,
+    background-color 0.12s ease;
+
+  &:hover {
+    border-color: var(--pf-color-primary);
+    background: var(--pf-col-surface);
+  }
+
+  &__icon {
+    font-size: 14px;
+    color: var(--pf-color-text-muted);
+  }
+
+  &--pinned {
+    border-color: color-mix(
+      in srgb,
+      var(--pf-color-primary) 55%,
+      var(--pf-col-border)
+    );
+    background: color-mix(
+      in srgb,
+      var(--pf-color-primary) 9%,
+      var(--pf-col-surface)
+    );
+
+    .pf-memsplit-timelens-pill__icon {
+      color: var(--pf-color-primary);
+    }
+  }
+
+  &--compare {
+    border-color: color-mix(
+      in srgb,
+      var(--pf-color-primary) 65%,
+      var(--pf-col-border)
+    );
+    background: color-mix(
+      in srgb,
+      var(--pf-color-primary) 13%,
+      var(--pf-col-surface)
+    );
+    color: var(--pf-color-primary);
+
+    .pf-memsplit-timelens-pill__icon {
+      color: var(--pf-color-primary);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Row 3: Contextual Java Sub-Tool Bar (Memscope mode)
+// ---------------------------------------------------------------------------
+.pf-memsplit-subbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 4px 14px;
+  border-top: 1px solid
+    color-mix(in srgb, var(--pf-col-border) 55%, transparent);
+  background: color-mix(in srgb, var(--pf-col-surface) 95%, var(--pf-col-base));
+
+  &__tabs {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+
+    &::-webkit-scrollbar {
+      display: none;
+    }
+  }
+
+  &__right {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+  }
+}
+
+.pf-memsplit-subpill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3.5px 9px;
+  border-radius: 999px;
+  color: var(--pf-color-text-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+  transition:
+    background-color 0.1s ease,
+    color 0.1s ease;
+
+  &:hover {
+    background: color-mix(in srgb, var(--pf-color-text) 6%, transparent);
+    color: var(--pf-color-text);
+  }
+
+  &__icon {
+    font-size: 14px;
+    opacity: 0.78;
+  }
+
+  &--active {
+    background: color-mix(in srgb, var(--pf-color-primary) 13%, transparent);
+    color: var(--pf-color-primary);
+    font-weight: 600;
+
+    &:hover {
+      background: color-mix(in srgb, var(--pf-color-primary) 18%, transparent);
+      color: var(--pf-color-primary);
+    }
+
+    .pf-memsplit-subpill__icon {
+      opacity: 1;
+      color: var(--pf-color-primary);
+    }
+  }
+
+  &--split-host {
+    background: color-mix(in srgb, var(--pf-color-primary) 8%, transparent);
+    color: var(--pf-color-text);
+    box-shadow: inset 0 0 0 1px
+      color-mix(in srgb, var(--pf-color-primary) 40%, transparent);
+  }
+}
+
+.pf-memsplit-dump-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px 3px 9px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--pf-col-border) 75%, transparent);
+  background: var(--pf-col-surface);
+  color: var(--pf-color-text);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    border-color 0.12s ease,
+    background-color 0.12s ease;
+
+  &:hover {
+    border-color: var(--pf-color-warning);
+    background: color-mix(
+      in srgb,
+      var(--pf-color-warning) 8%,
+      var(--pf-col-surface)
+    );
+  }
+
+  &__glyph {
+    width: 6.5px;
+    height: 6.5px;
+    border-radius: 1px;
+    transform: rotate(45deg);
+    background: var(--pf-color-warning);
+    flex-shrink: 0;
   }
 
   &__caret {
     font-size: 16px;
-    color: var(--pf-color-text-hint);
-    margin-left: -2px;
-  }
-
-  &__icon {
-    font-size: 15px;
     color: var(--pf-color-text-muted);
-  }
-
-  // Domain tints matching the timeline markers & memory sunburst.
-  &--java .pf-memtree-group__icon {
-    color: #d97706;
-
-    .pf-theme-provider--dark & {
-      color: #fbbf24;
-    }
-  }
-
-  &--native .pf-memtree-group__icon {
-    color: #3b82f6;
-
-    .pf-theme-provider--dark & {
-      color: #60a5fa;
-    }
-  }
-
-  &__label {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  &__children {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    margin-left: 14px;
-    padding-left: 8px;
-    border-left: 1px solid
-      color-mix(in srgb, var(--pf-col-border) 55%, transparent);
+    margin-left: -2px;
   }
 }
 
-.pf-memtree-node {
-  position: relative;
+// ---------------------------------------------------------------------------
+// Inspections Dock Bar (Split-Pane Object & Flamegraph-Objects Inspector)
+// ---------------------------------------------------------------------------
+.pf-memsplit-inspections {
   display: flex;
   align-items: center;
-  border-radius: 6px;
-  transition: background-color 0.1s ease;
+  gap: 8px 10px;
+  padding: 4px 14px;
+  border-top: 1px solid
+    color-mix(in srgb, var(--pf-col-border) 60%, transparent);
+  background: color-mix(
+    in srgb,
+    var(--pf-col-inset) 60%,
+    var(--pf-col-surface)
+  );
+
+  &__back {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 8px;
+    border-radius: 6px;
+    color: var(--pf-color-primary);
+    font-size: 11.5px;
+    font-weight: 600;
+    text-decoration: none;
+    white-space: nowrap;
+    transition: background-color 0.1s ease;
+
+    &:hover {
+      background: color-mix(in srgb, var(--pf-color-primary) 12%, transparent);
+    }
+  }
+
+  &__back-icon {
+    font-size: 15px;
+  }
+
+  &__heading {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--pf-color-text-muted);
+    white-space: nowrap;
+  }
+
+  &__heading-icon {
+    font-size: 14px;
+  }
+
+  &__chips {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+
+  &__actions {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+}
+
+.pf-memsplit-insp-chip {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  max-width: 240px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--pf-col-border) 75%, transparent);
+  background: var(--pf-col-surface);
+  transition:
+    border-color 0.12s ease,
+    background-color 0.12s ease;
 
   &:hover {
-    background: color-mix(in srgb, var(--pf-color-text) 5%, transparent);
+    border-color: color-mix(
+      in srgb,
+      var(--pf-color-primary) 55%,
+      var(--pf-col-border)
+    );
 
-    .pf-memtree-node__close {
+    .pf-memsplit-insp-chip__close {
       opacity: 1;
     }
   }
 
   &--active {
-    background: color-mix(in srgb, var(--pf-color-primary) 11%, transparent);
+    border-color: var(--pf-color-primary);
+    background: color-mix(
+      in srgb,
+      var(--pf-color-primary) 11%,
+      var(--pf-col-surface)
+    );
 
-    &::before {
-      content: "";
-      position: absolute;
-      left: 0;
-      top: 5px;
-      bottom: 5px;
-      width: 3px;
-      border-radius: 0 3px 3px 0;
-      background: var(--pf-color-primary);
-    }
-
-    &:hover {
-      background: color-mix(in srgb, var(--pf-color-primary) 15%, transparent);
-    }
-
-    .pf-memtree-node__btn {
+    .pf-memsplit-insp-chip__link {
       color: var(--pf-color-primary);
       font-weight: 600;
     }
 
-    .pf-memtree-node__icon {
+    .pf-memsplit-insp-chip__icon {
       color: var(--pf-color-primary);
     }
   }
 
-  &--muted {
-    opacity: 0.45;
-  }
-
-  &__btn {
-    flex: 1;
-    min-width: 0;
-    display: flex;
+  &__link {
+    display: inline-flex;
     align-items: center;
-    gap: 8px;
-    padding: 5.5px 8px 5.5px 10px;
-    border: none;
-    background: transparent;
+    gap: 5px;
+    min-width: 0;
+    padding: 2.5px 4px 2.5px 9px;
     color: var(--pf-color-text);
-    text-decoration: none;
-    font: inherit;
-    font-size: 12.5px;
+    font-size: 11.5px;
     font-weight: 500;
-    text-align: left;
-    cursor: pointer;
-  }
-
-  &--nested .pf-memtree-node__btn {
-    font-size: 12px;
-    padding: 4.5px 7px 4.5px 9px;
+    text-decoration: none;
   }
 
   &__icon {
     flex-shrink: 0;
-    font-size: 15px;
+    font-size: 13.5px;
     color: var(--pf-color-text-muted);
   }
 
   &__label {
-    flex: 1;
-    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -312,13 +692,11 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    margin-right: 4px;
+    margin-right: 3px;
     padding: 2px;
-    border: none;
-    border-radius: 4px;
-    background: transparent;
+    border-radius: 999px;
     color: var(--pf-color-text-hint);
-    opacity: 0.45;
+    opacity: 0.55;
     cursor: pointer;
     transition:
       opacity 0.1s ease,
@@ -330,143 +708,17 @@
     }
 
     &:hover {
-      background: var(--pf-col-inset);
+      background: color-mix(in srgb, var(--pf-color-text) 10%, transparent);
       color: var(--pf-color-text);
+      opacity: 1;
     }
   }
 }
 
-.pf-memtree-main {
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  background: var(--pf-col-base);
-
-  &--scroll {
-    overflow: auto;
-    padding: 18px 22px 36px;
-  }
-
-  &--fill {
-    overflow: hidden;
-  }
-}
-
-@keyframes pf-memtree-fade {
-  from {
-    opacity: 0;
-  }
-
-  to {
-    opacity: 1;
-  }
-}
-
-.pf-memtree-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  width: 100%;
-  min-width: 500px;
-  max-width: 1440px;
-  margin: 0 auto;
-  animation: pf-memtree-fade 0.12s ease-out both;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .pf-memtree-stack {
-    animation: none;
-  }
-}
-
-.pf-memtree-empty {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 40px 24px;
-}
-
-.pf-memtl-page__empty {
-  height: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 32px;
-}
-
-// Single compact top bar combining process selector, inline timeline, and
-// trace-level navigation actions.
-.pf-memtl-topbar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px 14px;
-  padding: 6px 14px;
-  background: transparent;
-
-  &__left {
-    flex: 0 1 auto;
-    min-width: 170px;
-    max-width: 280px;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
-
-  &__identity {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    min-width: 0;
-  }
-
-  &__meta-row {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    min-width: 0;
-    overflow: hidden;
-  }
-
-  &__timeline {
-    flex: 1 1 320px;
-    min-width: 240px;
-  }
-
-  &__meta {
-    flex-shrink: 0;
-    font-size: 11px;
-    font-variant-numeric: tabular-nums;
-    color: var(--pf-color-text-muted);
-    white-space: nowrap;
-  }
-
-  &--no-timeline {
-    padding: 8px 14px;
-
-    .pf-memtl-topbar__left {
-      flex: 1 1 auto;
-      max-width: none;
-    }
-  }
-}
-
-.pf-memtl-oome-panel {
-  border-color: color-mix(
-    in srgb,
-    var(--pf-color-danger) 45%,
-    var(--pf-col-border)
-  );
-
-  .pf-memscope-panel__header h2 {
-    color: var(--pf-color-danger);
-  }
-}
-
-.pf-memtl-proc-label {
+// ---------------------------------------------------------------------------
+// Process Selector Pill & Menu Options
+// ---------------------------------------------------------------------------
+.pf-memsplit-proc-label {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -475,12 +727,12 @@
   font-size: 13px;
 }
 
-.pf-memtl-proc-btn {
+.pf-memsplit-proc-btn {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
-  max-width: 248px;
+  max-width: 260px;
   padding: 3px 6px 3px 9px;
   border-radius: 7px;
   border: 1px solid color-mix(in srgb, var(--pf-col-border) 75%, transparent);
@@ -530,7 +782,7 @@
   }
 }
 
-.pf-memtl-proc-opt {
+.pf-memsplit-proc-opt {
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -570,6 +822,93 @@
   }
 }
 
+// ---------------------------------------------------------------------------
+// Main Workspace & Panes
+// ---------------------------------------------------------------------------
+.pf-memsplit-workspace {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.pf-memsplit-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--pf-col-base);
+
+  &--scroll {
+    overflow: auto;
+    padding: 18px 22px 36px;
+  }
+
+  &--fill {
+    overflow: hidden;
+  }
+}
+
+@keyframes pf-memsplit-fade {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+.pf-memsplit-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+  min-width: 500px;
+  max-width: 1440px;
+  margin: 0 auto;
+  animation: pf-memsplit-fade 0.12s ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pf-memsplit-stack {
+    animation: none;
+  }
+}
+
+.pf-memsplit-empty {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 40px 24px;
+}
+
+.pf-memsplit-page__empty {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px;
+}
+
+.pf-memsplit-oome-panel {
+  border-color: color-mix(
+    in srgb,
+    var(--pf-color-danger) 45%,
+    var(--pf-col-border)
+  );
+
+  .pf-memscope-panel__header h2 {
+    color: var(--pf-color-danger);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Shared Overview / Smaps Section Chrome
+// ---------------------------------------------------------------------------
 .pf-memscope-capture__dot {
   align-self: center;
   width: 7px;
@@ -579,15 +918,15 @@
 
   // Per-source colours, matching the timeline markers & memory sunburst.
   &--smaps {
-    background: #22c55e;
+    background: var(--pf-chart-color-4);
   }
 
   &--dump {
-    background: #f59e0b;
+    background: var(--pf-color-warning);
   }
 
   &--native {
-    background: #3b82f6;
+    background: var(--pf-chart-color-1);
   }
 }
 
