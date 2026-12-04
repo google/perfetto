@@ -907,7 +907,6 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
             return m(
               'a.pf-memnav-pill',
               {
-                key: item.key,
                 href: memoryHref(upid, item.view),
                 className: classNames(isActive && 'pf-memnav-pill--active'),
               },
@@ -924,7 +923,6 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
             m(
               'a.pf-memnav-pill',
               {
-                key: 'duplicates',
                 href: memoryHref(upid, {kind: 'java-duplicates'}),
                 className: classNames(
                   activeView.kind === 'java-duplicates' &&
@@ -1097,7 +1095,7 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
             const link = m(
               'a.pf-memrail__item',
               {
-                key: domain.key,
+                ...(collapsed ? {} : {key: domain.key}),
                 href: domain.href,
                 className: classNames(
                   isActive && 'pf-memrail__item--active',
@@ -1252,7 +1250,6 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
             return m(
               'a.pf-memnav-pill.pf-memnav-pill--sub',
               {
-                key: item.key,
                 href: memoryHref(upid, item.view),
                 className: classNames(isActive && 'pf-memnav-pill--active'),
               },
@@ -1269,7 +1266,6 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
             m(
               'a.pf-memnav-pill.pf-memnav-pill--sub',
               {
-                key: 'duplicates',
                 href: memoryHref(upid, {kind: 'java-duplicates'}),
                 className: classNames(
                   activeView.kind === 'java-duplicates' &&
@@ -1418,49 +1414,55 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
           ? `Comparing #${matched.base.index} → #${matched.active.index}`
           : `Comparing ${secOf(selection.base)} → ${secOf(selection.sel)}`;
 
-      return m('.pf-memcapture-strip.pf-memcapture-strip--compare', [
-        m('.pf-memcapture-strip__items', [
-          m('span.pf-memcapture-strip__lead', [
-            m(Icon, {icon: 'compare_arrows'}),
-            headline,
+      return m(
+        '.pf-memcapture-strip.pf-memcapture-strip--compare',
+        {key: 'aligned-capture-strip'},
+        [
+          m('.pf-memcapture-strip__items', [
+            m('span.pf-memcapture-strip__lead', [
+              m(Icon, {icon: 'compare_arrows'}),
+              headline,
+            ]),
+            baseSmaps !== undefined &&
+              selSmaps !== undefined &&
+              m('span.pf-memcapture-strip__item', [
+                m(
+                  'span.pf-memscope-capture__dot.pf-memscope-capture__dot--smaps',
+                ),
+                baseSmaps.ts !== selSmaps.ts
+                  ? `Smaps ${secOf(baseSmaps.ts)} → ${secOf(selSmaps.ts)}`
+                  : `Smaps ${secOf(selSmaps.ts)}`,
+              ]),
+            baseJava !== undefined &&
+              selJava !== undefined &&
+              m('span.pf-memcapture-strip__item', [
+                m(
+                  'span.pf-memscope-capture__dot.pf-memscope-capture__dot--dump',
+                ),
+                baseJava.ts !== selJava.ts
+                  ? `Java ${secOf(baseJava.ts)} → ${secOf(selJava.ts)}`
+                  : `Java ${secOf(selJava.ts)}`,
+              ]),
+            baseNative !== undefined &&
+              selNative !== undefined &&
+              m('span.pf-memcapture-strip__item', [
+                m(
+                  'span.pf-memscope-capture__dot.pf-memscope-capture__dot--native',
+                ),
+                baseNative.ts !== selNative.ts
+                  ? `Native ${secOf(baseNative.ts)} → ${secOf(selNative.ts)}`
+                  : `Native → ${secOf(selNative.ts)}`,
+              ]),
           ]),
-          baseSmaps !== undefined &&
-            selSmaps !== undefined &&
-            m('span.pf-memcapture-strip__item', [
-              m(
-                'span.pf-memscope-capture__dot.pf-memscope-capture__dot--smaps',
-              ),
-              baseSmaps.ts !== selSmaps.ts
-                ? `Smaps ${secOf(baseSmaps.ts)} → ${secOf(selSmaps.ts)}`
-                : `Smaps ${secOf(selSmaps.ts)}`,
-            ]),
-          baseJava !== undefined &&
-            selJava !== undefined &&
-            m('span.pf-memcapture-strip__item', [
-              m('span.pf-memscope-capture__dot.pf-memscope-capture__dot--dump'),
-              baseJava.ts !== selJava.ts
-                ? `Java ${secOf(baseJava.ts)} → ${secOf(selJava.ts)}`
-                : `Java ${secOf(selJava.ts)}`,
-            ]),
-          baseNative !== undefined &&
-            selNative !== undefined &&
-            m('span.pf-memcapture-strip__item', [
-              m(
-                'span.pf-memscope-capture__dot.pf-memscope-capture__dot--native',
-              ),
-              baseNative.ts !== selNative.ts
-                ? `Native ${secOf(baseNative.ts)} → ${secOf(selNative.ts)}`
-                : `Native → ${secOf(selNative.ts)}`,
-            ]),
-        ]),
-        m(Button, {
-          label: 'Clear',
-          icon: 'close',
-          compact: true,
-          variant: ButtonVariant.Minimal,
-          onclick: () => onSelectTimeline(undefined),
-        }),
-      ]);
+          m(Button, {
+            label: 'Clear',
+            icon: 'close',
+            compact: true,
+            variant: ButtonVariant.Minimal,
+            onclick: () => onSelectTimeline(undefined),
+          }),
+        ],
+      );
     }
 
     const snapTitle =
@@ -1470,7 +1472,7 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
           : `Viewing Snapshot #${matched.active.index}`
         : 'Latest capture';
 
-    return m('.pf-memcapture-strip', [
+    return m('.pf-memcapture-strip', {key: 'aligned-capture-strip'}, [
       m('.pf-memcapture-strip__items', [
         m('span.pf-memcapture-strip__lead', [
           m(Icon, {icon: 'schedule'}),
