@@ -106,7 +106,9 @@ export interface TrackShellAttrs extends HTMLAttrs {
   readonly pluginId?: string;
 
   // Render a lighter version of the track shell, with no buttons or chips, just
-  // the track title.
+  // the track title. Only for tracks that are off screen, along with all their
+  // children: lite tracks omit `data-owner` so screen-share snapshots skip
+  // measuring them.
   readonly lite?: boolean;
 
   // Called when the track is expanded or collapsed (when the node is clicked).
@@ -174,7 +176,9 @@ export class TrackShell implements m.ClassComponent<TrackShellAttrs> {
         {
           // Label the header rather than the whole track because the track
           // also contains its child tracks, which can belong to other plugins.
-          [OWNER_ATTRIBUTE]: attrs.pluginId,
+          // Off-screen `lite` tracks omit `data-owner` so screen-share
+          // snapshots skip measuring thousands of hidden tracks.
+          [OWNER_ATTRIBUTE]: lite ? undefined : attrs.pluginId,
           className: classNames(
             summary && 'pf-track__header--summary',
             expanded && 'pf-track__header--expanded',
