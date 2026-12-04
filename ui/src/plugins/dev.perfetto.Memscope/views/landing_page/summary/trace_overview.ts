@@ -129,6 +129,9 @@ export interface TraceOverviewAttrs {
   readonly upid: number;
   readonly selTs?: time;
   readonly baseTs?: time;
+  // When false, suppresses loading placeholders for smaps-only cards (e.g.
+  // single Java heap dump traces without profiler_smaps).
+  readonly smapsAvailable?: boolean;
 }
 
 export class TraceOverview implements m.ClassComponent<TraceOverviewAttrs> {
@@ -154,6 +157,8 @@ export class TraceOverview implements m.ClassComponent<TraceOverviewAttrs> {
 
     const dumpStatsLoading = dumpStats === undefined;
     const snapsLoading = snaps === undefined;
+    const effectiveSnapsLoading =
+      snapsLoading && attrs.smapsAvailable !== false;
     const isDiff = baseTs !== undefined && selTs !== undefined;
 
     const baseSnap =
@@ -204,37 +209,43 @@ export class TraceOverview implements m.ClassComponent<TraceOverviewAttrs> {
     const fallbackAnonBase = baseDump?.anonRssAndSwapSize;
     const peak = smapsPeak ?? fallbackAnon;
     const peakLoading =
-      snapsLoading || (smapsPeak === undefined && dumpStatsLoading);
-    const rssCard = cellCard([
-      {
-        label: smapsPeak !== undefined ? 'Peak RSS' : 'Anon RSS + Swap',
-        loading: peakLoading,
-        value: peak !== undefined ? formatBytes(peak) : undefined,
-        sub:
-          smapsPeak !== undefined
-            ? comparingSmaps
-              ? 'rss anon + swap in range'
-              : 'rss anon + swap'
-            : fallbackAnon !== undefined && fallbackAnonBase !== undefined
-              ? deltaText(
-                  fallbackAnon - fallbackAnonBase,
-                  `Δ ${formatDelta(fallbackAnon - fallbackAnonBase)} vs baseline`,
-                )
-              : 'at heap dump',
-        help:
-          smapsPeak !== undefined
-            ? comparingSmaps
-              ? 'Peak private anonymous RSS plus swap (anonymous_kb + swap_kb) ' +
-                'across smaps snapshots within the selected range.'
-              : 'Peak private anonymous RSS plus swap (anonymous_kb + swap_kb) ' +
-                'across all smaps snapshots for this process.'
-            : 'Process anonymous RSS plus swap at the time of the selected ' +
-              'Java heap dump.',
-      },
-    ]);
+      effectiveSnapsLoading || (smapsPeak === undefined && dumpStatsLoading);
+    const showRssCard = peakLoading || peak !== undefined;
+    const rssCard = showRssCard
+      ? cellCard([
+          {
+            label: smapsPeak !== undefined ? 'Peak RSS' : 'Anon RSS + Swap',
+            loading: peakLoading,
+            value: peak !== undefined ? formatBytes(peak) : undefined,
+            sub:
+              smapsPeak !== undefined
+                ? comparingSmaps
+                  ? 'rss anon + swap in range'
+                  : 'rss anon + swap'
+                : fallbackAnon !== undefined && fallbackAnonBase !== undefined
+                  ? deltaText(
+                      fallbackAnon - fallbackAnonBase,
+                      `Δ ${formatDelta(fallbackAnon - fallbackAnonBase)} vs baseline`,
+                    )
+                  : 'at heap dump',
+            help:
+              smapsPeak !== undefined
+                ? comparingSmaps
+                  ? 'Peak private anonymous RSS plus swap (anonymous_kb + swap_kb) ' +
+                    'across smaps snapshots within the selected range.'
+                  : 'Peak private anonymous RSS plus swap (anonymous_kb + swap_kb) ' +
+                    'across all smaps snapshots for this process.'
+                : 'Process anonymous RSS plus swap at the time of the selected ' +
+                  'Java heap dump.',
+          },
+        ])
+      : undefined;
 
     // Card 2: Memory Δ + trend (smaps, selected range when diffing, else
-    // first → last snapshot).
+    // first → last snapshot). Omitted when smaps has fewer than 2 snapshots so
+    // single-dump traces never show an empty "- / not available" card.
+    const showDeltaCard =
+      effectiveSnapsLoading || (snaps !== undefined && snaps.length > 1);
     const first = comparingSmaps
       ? baseSnap
       : snaps !== undefined && snaps.length > 1
@@ -253,31 +264,36 @@ export class TraceOverview implements m.ClassComponent<TraceOverviewAttrs> {
       first !== undefined && last !== undefined
         ? Number(last.ts - first.ts) / 1e9
         : 0;
-    const deltaCard = cellCard([
-      {
-        label: 'Memory Δ',
-        loading: snapsLoading,
-        value: total !== undefined ? deltaText(total) : undefined,
-        sub: comparingSmaps ? 'selected range' : 'first → last',
-        help: comparingSmaps
-          ? 'Net change in smaps anonymous RSS + swap across the selected range.'
-          : 'Net change in smaps anonymous RSS + swap from the first to the ' +
-            'last smaps snapshot in this trace.',
-      },
-      {
-        label: 'Trend',
-        loading: snapsLoading,
-        value:
-          total !== undefined && spanSeconds > 0
-            ? deltaText(total, `${formatDelta((total / spanSeconds) * 3600)}/h`)
-            : undefined,
-        help: comparingSmaps
-          ? 'Linearized hourly growth rate of smaps anonymous RSS + swap ' +
-            'across the selected range.'
-          : 'Linearized hourly growth rate of smaps anonymous RSS + swap from ' +
-            'the first to the last snapshot.',
-      },
-    ]);
+    const deltaCard = showDeltaCard
+      ? cellCard([
+          {
+            label: 'Memory Δ',
+            loading: effectiveSnapsLoading,
+            value: total !== undefined ? deltaText(total) : undefined,
+            sub: comparingSmaps ? 'selected range' : 'first → last',
+            help: comparingSmaps
+              ? 'Net change in smaps anonymous RSS + swap across the selected range.'
+              : 'Net change in smaps anonymous RSS + swap from the first to the ' +
+                'last smaps snapshot in this trace.',
+          },
+          {
+            label: 'Trend',
+            loading: effectiveSnapsLoading,
+            value:
+              total !== undefined && spanSeconds > 0
+                ? deltaText(
+                    total,
+                    `${formatDelta((total / spanSeconds) * 3600)}/h`,
+                  )
+                : undefined,
+            help: comparingSmaps
+              ? 'Linearized hourly growth rate of smaps anonymous RSS + swap ' +
+                'across the selected range.'
+              : 'Linearized hourly growth rate of smaps anonymous RSS + swap from ' +
+                'the first to the last snapshot.',
+          },
+        ])
+      : undefined;
 
     // Card 3 (optional): DMA Buffer RSS when captured in heap-graph stats.
     const dmabufSize = curDump?.dmabufRssSize;
@@ -303,6 +319,12 @@ export class TraceOverview implements m.ClassComponent<TraceOverviewAttrs> {
           ])
         : undefined;
 
-    return m(BillboardStrip, [rssCard, deltaCard, dmabufCard]);
+    const cards: m.Child[] = [];
+    if (rssCard !== undefined) cards.push(rssCard);
+    if (deltaCard !== undefined) cards.push(deltaCard);
+    if (dmabufCard !== undefined) cards.push(dmabufCard);
+    if (cards.length === 0) return undefined;
+
+    return m(BillboardStrip, cards);
   }
 }

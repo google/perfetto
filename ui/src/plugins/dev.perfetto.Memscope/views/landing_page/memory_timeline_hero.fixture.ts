@@ -24,6 +24,7 @@ import {
 } from '../../../../component_harness/registry';
 import type {Trace} from '../../../../public/trace';
 import type {HeapDump} from './java_heap/types';
+import type {MainPaneKey} from './memory_route';
 import {
   type HeroTimelineData,
   MemoryTimelineHero,
@@ -168,6 +169,66 @@ const BASE_DATA: HeroTimelineData = {
   rssMaxBytes: RSS_MAX_BYTES,
 };
 
+// Synchronized Memscope recording: 4 aligned capture beats across Smaps,
+// Java Heap, and Native Heap within ~0.5s of each other.
+const ALIGNED_SMAPS: ReadonlyArray<SmapsSnap> = [
+  {ts: sec(6.0), total: 192 * MIB, byCategory: new Map([['native', 68 * MIB]])},
+  {
+    ts: sec(22.0),
+    total: 244 * MIB,
+    byCategory: new Map([['native', 104 * MIB]]),
+  },
+  {
+    ts: sec(38.0),
+    total: 298 * MIB,
+    byCategory: new Map([['native', 146 * MIB]]),
+  },
+  {
+    ts: sec(54.0),
+    total: 320 * MIB,
+    byCategory: new Map([['native', 166 * MIB]]),
+  },
+];
+
+const ALIGNED_DUMPS: ReadonlyArray<HeapDump> = [
+  {upid: UPID, ts: sec(6.5), processName: PROC_NAME, pid: PID},
+  {upid: UPID, ts: sec(22.6), processName: PROC_NAME, pid: PID},
+  {upid: UPID, ts: sec(38.4), processName: PROC_NAME, pid: PID},
+  {upid: UPID, ts: sec(54.5), processName: PROC_NAME, pid: PID},
+];
+
+const ALIGNED_JAVA_BYTES = new Map<bigint, number>([
+  [sec(6.5), 42 * MIB],
+  [sec(22.6), 58 * MIB],
+  [sec(38.4), 69 * MIB],
+  [sec(54.5), 76 * MIB],
+]);
+
+const ALIGNED_NATIVE: ReadonlyArray<NativeSnap> = [
+  {ts: sec(6.2), deltaBytes: 14 * MIB},
+  {ts: sec(22.3), deltaBytes: 26 * MIB},
+  {ts: sec(38.2), deltaBytes: 31 * MIB},
+  {ts: sec(54.2), deltaBytes: 18 * MIB},
+];
+
+const ALIGNED_DATA: HeroTimelineData = {
+  smaps: ALIGNED_SMAPS,
+  nativeSnaps: ALIGNED_NATIVE,
+  javaHeapBytesByTs: ALIGNED_JAVA_BYTES,
+  rssPoints: RSS_POINTS,
+  rssPlotPoints: RSS_POINTS,
+  rssMaxBytes: RSS_MAX_BYTES,
+};
+
+const JAVA_ONLY_DATA: HeroTimelineData = {
+  smaps: [],
+  nativeSnaps: [],
+  javaHeapBytesByTs: JAVA_HEAP_BYTES,
+  rssPoints: [],
+  rssPlotPoints: [],
+  rssMaxBytes: 0,
+};
+
 const EMPTY_DATA: HeroTimelineData = {
   smaps: [],
   nativeSnaps: [],
@@ -181,6 +242,7 @@ interface FixtureOpts {
   readonly data?: HeroTimelineData;
   readonly procDumps?: ReadonlyArray<HeapDump>;
   readonly initialSelection?: MemSelection;
+  readonly activePane?: MainPaneKey;
   readonly loading?: boolean;
 }
 
@@ -188,7 +250,7 @@ function timelineFixture(args: FixtureArgs, opts: FixtureOpts): m.Component {
   const trace = makeFakeTrace();
   const dumps = opts.procDumps ?? PROC_DUMPS;
   let selection: MemSelection | undefined = opts.initialSelection;
-  let activeDump: HeapDump | null = dumps[dumps.length - 1] ?? null;
+  let activeDump: HeapDump | undefined = dumps[dumps.length - 1];
 
   return {
     view: () =>
@@ -196,8 +258,8 @@ function timelineFixture(args: FixtureArgs, opts: FixtureOpts): m.Component {
         'div',
         {
           style: {
-            width: args.width ?? '720px',
-            padding: '8px 12px',
+            width: args.width ?? '960px',
+            padding: '10px 14px',
             background: 'var(--pf-color-background)',
           },
         },
@@ -207,6 +269,7 @@ function timelineFixture(args: FixtureArgs, opts: FixtureOpts): m.Component {
           procDumps: dumps,
           activeDump,
           selection,
+          activePane: opts.activePane,
           data: opts.loading ? undefined : (opts.data ?? BASE_DATA),
           onSelect: (next) => {
             selection = next;
@@ -251,10 +314,10 @@ function timelineFixture(args: FixtureArgs, opts: FixtureOpts): m.Component {
 }
 
 export default {
-  // Full timeline with RSS + Swap curve and Smaps, Java, and Native samples.
+  // Full timeline with RSS + Swap curve and Smaps, Java, and Native lanes.
   default: (args) => timelineFixture(args, {}),
 
-  // Brushed diff range showing curtain, handles, and per-rail diff lines.
+  // Brushed diff range showing curtain, handles, per-lane diff lines, and dock Δ.
   range_selected: (args) =>
     timelineFixture(args, {
       initialSelection: {kind: 'range', base: sec(14), sel: sec(43)},
@@ -265,11 +328,30 @@ export default {
     timelineFixture(args, {
       initialSelection: {
         kind: 'single',
-        sel: {smaps: sec(26), java: sec(28), native: sec(27)},
+        sel: {smaps: sec(27), java: sec(32), native: sec(26)},
       },
     }),
 
-  // Sample rails only (no process RSS counter track).
+  // Synchronized Memscope capture beats aligned across Smaps, Java, and Native.
+  aligned_memscope: (args) =>
+    timelineFixture(args, {
+      data: ALIGNED_DATA,
+      procDumps: ALIGNED_DUMPS,
+      initialSelection: {
+        kind: 'single',
+        sel: {smaps: sec(22.0), java: sec(22.6), native: sec(22.3)},
+      },
+    }),
+
+  // Multi-dump Java-only trace (single Java lane + Java dump stepper).
+  java_only_multi: (args) =>
+    timelineFixture(args, {
+      data: JAVA_ONLY_DATA,
+      procDumps: PROC_DUMPS,
+      activePane: 'java',
+    }),
+
+  // Sample lanes only (no process RSS counter track).
   samples_only: (args) =>
     timelineFixture(args, {
       data: {

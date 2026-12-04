@@ -112,13 +112,27 @@ function buildTabs(
         upid: activeDump.upid,
         ts: activeDump.ts,
         state: state.flamegraphPanelState,
-        onStateChange: (next) =>
-          storage.set({...storage.get(), flamegraphPanelState: next}),
+        onStateChange: (next) => {
+          storage.set({...storage.get(), flamegraphPanelState: next});
+          if (view.kind === 'java-flamegraph') {
+            const currentMode = view.mode ?? 'flamegraph';
+            if (next.displayMode !== currentMode) {
+              navigateMemory(
+                trace,
+                upid,
+                next.displayMode === 'flamegraph'
+                  ? {kind: 'java-flamegraph'}
+                  : {kind: 'java-flamegraph', mode: next.displayMode},
+                {replace: true},
+              );
+            }
+          }
+        },
         displayMode:
           view.kind === 'java-flamegraph'
             ? (view.mode ?? 'flamegraph')
-            : 'flamegraph',
-        hideDisplayModeTabs: true,
+            : undefined,
+        hideDisplayModeTabs: false,
         onShowObjects: (pathHashes, isDominator) => {
           const tab: MemoryTab = {kind: 'flamegraph', pathHashes, isDominator};
           storage.set(withAddedTab(storage.get(), tab));
@@ -307,7 +321,7 @@ const NO_CLASSES: ReadonlySet<string> = new Set();
 
 // Renders the active Java heap inspection view full-height with lazy mounting
 // and Gate-based state preservation across view switches. Navigation is driven
-// externally by MemoryOverviewPage's left tree sidebar and the URL hash.
+// externally by MemoryOverviewPage's horizontal ribbon and the URL hash.
 export class HeapDumpContentView implements m.ClassComponent<HeapDumpContentViewAttrs> {
   private readonly mergedClassesMemo = new AsyncMemo<ReadonlySet<string>>();
   private lastClassesRootFilter?: string;

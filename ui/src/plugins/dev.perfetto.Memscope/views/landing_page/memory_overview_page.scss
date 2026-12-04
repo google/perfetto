@@ -13,9 +13,9 @@
 // limitations under the License.
 
 // ---------------------------------------------------------------------------
-// Timeline-First Tree-Sidebar Memory Workspace
+// Capture Rail & Ribbon Memory Workbench (Full-Width, Zero Secondary Sidebar)
 // ---------------------------------------------------------------------------
-.pf-memscope-page.pf-memtree-page {
+.pf-memscope-page.pf-memrail-page {
   height: 100%;
   display: flex;
   flex-direction: column;
@@ -99,16 +99,14 @@
   }
 }
 
-.pf-memtree-header {
+.pf-memrail-header {
   position: relative;
   z-index: 10;
   flex: none;
   display: flex;
   flex-direction: column;
-  gap: 0;
-  padding: 0;
-  border-bottom: 1px solid var(--pf-col-border);
   background: var(--pf-col-surface);
+  border-bottom: 1px solid var(--pf-col-border);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
 
   > .pf-error {
@@ -116,192 +114,282 @@
   }
 }
 
-.pf-memtree-workspace {
-  flex: 1;
-  min-height: 0;
+// ---------------------------------------------------------------------------
+// Row 1: Slim Context & Domain Ribbon Bar
+// ---------------------------------------------------------------------------
+.pf-memrail-topbar {
   display: flex;
-  overflow: hidden;
-}
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  padding: 6px 16px;
+  min-height: 40px;
 
-.pf-memtree-sidebar {
-  width: 214px;
-  flex-shrink: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 12px 10px;
-  border-right: 1px solid
-    color-mix(in srgb, var(--pf-col-border) 75%, transparent);
-  background: color-mix(in srgb, var(--pf-col-surface) 90%, var(--pf-col-base));
-  overflow-y: auto;
-  scrollbar-width: thin;
-}
+  &--single-dump {
+    padding: 7px 16px;
+  }
 
-.pf-memtree-nav {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.pf-memtree-group {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  margin-top: 10px;
-
-  &__header {
+  &__left {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  &__meta {
+    flex-shrink: 0;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    color: var(--pf-color-text-muted);
+    white-space: nowrap;
+    padding: 2px 7px;
+    border-radius: 5px;
+    background: color-mix(in srgb, var(--pf-col-inset) 70%, transparent);
+    border: 1px solid color-mix(in srgb, var(--pf-col-border) 45%, transparent);
+  }
+
+  &__right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-left: auto;
+    flex-shrink: 0;
+  }
+}
+
+// Center Domain Segmented Control (Overview | VMA (Smaps) | Java Heap | Native Heap)
+.pf-memrail-domains {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--pf-col-inset) 85%, var(--pf-col-base));
+  border: 1px solid color-mix(in srgb, var(--pf-col-border) 60%, transparent);
+
+  &__item {
+    display: inline-flex;
+    align-items: center;
     gap: 6px;
-    width: 100%;
-    padding: 5px 6px;
-    border: none;
+    padding: 4px 10px;
     border-radius: 6px;
-    background: transparent;
-    color: var(--pf-color-text);
-    font: inherit;
+    color: var(--pf-color-text-muted);
+    text-decoration: none;
     font-size: 12px;
+    font-weight: 500;
+    white-space: nowrap;
+    transition:
+      background-color 0.1s ease,
+      color 0.1s ease,
+      box-shadow 0.1s ease;
+
+    &:hover {
+      color: var(--pf-color-text);
+      background: color-mix(in srgb, var(--pf-col-surface) 60%, transparent);
+    }
+
+    &--active {
+      background: var(--pf-col-surface);
+      color: var(--pf-color-text);
+      font-weight: 600;
+      box-shadow:
+        0 1px 2px rgba(0, 0, 0, 0.08),
+        0 0 0 1px color-mix(in srgb, var(--pf-col-border) 65%, transparent);
+
+      .pf-memrail-domains__icon {
+        color: var(--pf-color-primary);
+      }
+    }
+  }
+
+  &__icon {
+    font-size: 14px;
+    color: var(--pf-color-text-muted);
+  }
+
+  &__tag {
+    font-family: var(--pf-font-monospace);
+    font-size: 10px;
     font-weight: 600;
-    letter-spacing: 0.01em;
-    text-align: left;
-    cursor: pointer;
+    font-variant-numeric: tabular-nums;
+    padding: 0 5px;
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--pf-color-text) 7%, transparent);
+    color: var(--pf-color-text-muted);
+
+    &--delta {
+      background: color-mix(in srgb, var(--pf-color-warning) 22%, transparent);
+      color: var(--pf-color-text);
+    }
+  }
+}
+
+.pf-memrail-range-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px 2px 9px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--pf-color-primary) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--pf-color-primary) 35%, transparent);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+
+  &__label {
+    font-family: var(--pf-font-monospace);
+    font-weight: 600;
+    color: var(--pf-color-text);
+    white-space: nowrap;
+  }
+
+  &__delta {
+    font-family: var(--pf-font-monospace);
+    font-weight: 700;
+    white-space: nowrap;
+  }
+}
+
+.pf-memrail-collapsed-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px 2px 9px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--pf-col-inset) 75%, transparent);
+  border: 1px solid color-mix(in srgb, var(--pf-col-border) 55%, transparent);
+
+  &__text {
+    font-family: var(--pf-font-monospace);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    color: var(--pf-color-text-muted);
+    white-space: nowrap;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Row 2: Full-Width Aligned Capture-Column Timeline Band
+// ---------------------------------------------------------------------------
+.pf-memrail-timeline-band {
+  padding: 8px 16px 6px;
+  border-top: 1px solid
+    color-mix(in srgb, var(--pf-col-border) 55%, transparent);
+  background: color-mix(in srgb, var(--pf-col-surface) 92%, var(--pf-col-base));
+}
+
+// ---------------------------------------------------------------------------
+// Row 3 (or Row 2 in Single Heap Dump Mode): Horizontal Sub-View Ribbon
+// ---------------------------------------------------------------------------
+.pf-memrail-ribbon {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 16px;
+  min-height: 36px;
+  border-top: 1px solid
+    color-mix(in srgb, var(--pf-col-border) 55%, transparent);
+  background: var(--pf-col-surface);
+
+  &__tabs {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: stretch;
+    gap: 2px;
+    overflow-x: auto;
+    scrollbar-width: none;
+
+    &::-webkit-scrollbar {
+      display: none;
+    }
+  }
+
+  &__tab {
+    position: relative;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    margin-block: 3px;
+    border-radius: 6px;
     transition: background-color 0.1s ease;
 
     &:hover {
       background: color-mix(in srgb, var(--pf-color-text) 5%, transparent);
+
+      .pf-memrail-ribbon__close {
+        opacity: 1;
+      }
     }
 
-    &--muted {
-      opacity: 0.48;
+    &--active {
+      background: color-mix(in srgb, var(--pf-color-primary) 10%, transparent);
+
+      &::after {
+        content: "";
+        position: absolute;
+        left: 6px;
+        right: 6px;
+        bottom: -3px;
+        height: 2px;
+        border-radius: 2px 2px 0 0;
+        background: var(--pf-color-primary);
+      }
+
+      .pf-memrail-ribbon__link {
+        color: var(--pf-color-primary);
+        font-weight: 600;
+      }
+
+      .pf-memrail-ribbon__icon {
+        color: var(--pf-color-primary);
+      }
+    }
+
+    &--dynamic {
+      background: color-mix(in srgb, var(--pf-col-inset) 65%, transparent);
+      border: 1px solid
+        color-mix(in srgb, var(--pf-col-border) 50%, transparent);
+
+      &.pf-memrail-ribbon__tab--active {
+        background: color-mix(
+          in srgb,
+          var(--pf-color-primary) 12%,
+          transparent
+        );
+        border-color: color-mix(
+          in srgb,
+          var(--pf-color-primary) 35%,
+          transparent
+        );
+      }
     }
   }
 
-  &__caret {
-    font-size: 16px;
-    color: var(--pf-color-text-hint);
-    margin-left: -2px;
-  }
-
-  &__icon {
-    font-size: 15px;
+  &__link {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 9px;
     color: var(--pf-color-text-muted);
-  }
-
-  // Domain tints matching the timeline markers & memory sunburst.
-  &--java .pf-memtree-group__icon {
-    color: #d97706;
-
-    .pf-theme-provider--dark & {
-      color: #fbbf24;
-    }
-  }
-
-  &--native .pf-memtree-group__icon {
-    color: #3b82f6;
-
-    .pf-theme-provider--dark & {
-      color: #60a5fa;
-    }
-  }
-
-  &__label {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    text-decoration: none;
+    font-size: 12px;
+    font-weight: 500;
     white-space: nowrap;
-  }
-
-  &__children {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    margin-left: 14px;
-    padding-left: 8px;
-    border-left: 1px solid
-      color-mix(in srgb, var(--pf-col-border) 55%, transparent);
-  }
-}
-
-.pf-memtree-node {
-  position: relative;
-  display: flex;
-  align-items: center;
-  border-radius: 6px;
-  transition: background-color 0.1s ease;
-
-  &:hover {
-    background: color-mix(in srgb, var(--pf-color-text) 5%, transparent);
-
-    .pf-memtree-node__close {
-      opacity: 1;
-    }
-  }
-
-  &--active {
-    background: color-mix(in srgb, var(--pf-color-primary) 11%, transparent);
-
-    &::before {
-      content: "";
-      position: absolute;
-      left: 0;
-      top: 5px;
-      bottom: 5px;
-      width: 3px;
-      border-radius: 0 3px 3px 0;
-      background: var(--pf-color-primary);
-    }
 
     &:hover {
-      background: color-mix(in srgb, var(--pf-color-primary) 15%, transparent);
+      color: var(--pf-color-text);
     }
-
-    .pf-memtree-node__btn {
-      color: var(--pf-color-primary);
-      font-weight: 600;
-    }
-
-    .pf-memtree-node__icon {
-      color: var(--pf-color-primary);
-    }
-  }
-
-  &--muted {
-    opacity: 0.45;
-  }
-
-  &__btn {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 5.5px 8px 5.5px 10px;
-    border: none;
-    background: transparent;
-    color: var(--pf-color-text);
-    text-decoration: none;
-    font: inherit;
-    font-size: 12.5px;
-    font-weight: 500;
-    text-align: left;
-    cursor: pointer;
-  }
-
-  &--nested .pf-memtree-node__btn {
-    font-size: 12px;
-    padding: 4.5px 7px 4.5px 9px;
   }
 
   &__icon {
-    flex-shrink: 0;
-    font-size: 15px;
+    font-size: 14px;
     color: var(--pf-color-text-muted);
   }
 
   &__label {
-    flex: 1;
-    min-width: 0;
+    max-width: 180px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -312,13 +400,13 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    margin-right: 4px;
+    margin-right: 3px;
     padding: 2px;
     border: none;
     border-radius: 4px;
     background: transparent;
     color: var(--pf-color-text-hint);
-    opacity: 0.45;
+    opacity: 0.55;
     cursor: pointer;
     transition:
       opacity 0.1s ease,
@@ -334,9 +422,80 @@
       color: var(--pf-color-text);
     }
   }
+
+  &__divider {
+    flex-shrink: 0;
+    width: 1px;
+    align-self: stretch;
+    margin: 7px 6px;
+    background: color-mix(in srgb, var(--pf-col-border) 70%, transparent);
+  }
+
+  &__right {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    margin-left: auto;
+  }
 }
 
-.pf-memtree-main {
+.pf-memrail-dump-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px 3px 9px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, #f59e0b 45%, var(--pf-col-border));
+  background: color-mix(in srgb, #f59e0b 9%, var(--pf-col-surface));
+  color: var(--pf-color-text);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    border-color 0.12s ease,
+    background-color 0.12s ease;
+
+  &:hover {
+    border-color: #d97706;
+    background: color-mix(in srgb, #f59e0b 16%, var(--pf-col-surface));
+  }
+
+  &__diamond {
+    width: 6px;
+    height: 6px;
+    border-radius: 1px;
+    background: #f59e0b;
+    transform: rotate(45deg);
+    flex-shrink: 0;
+  }
+
+  &__text {
+    font-family: var(--pf-font-monospace);
+    font-size: 11px;
+  }
+
+  &__caret {
+    font-size: 16px;
+    color: var(--pf-color-text-muted);
+    margin-left: -2px;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Full-Width Workspace Body
+// ---------------------------------------------------------------------------
+.pf-memrail-workspace {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.pf-memrail-main {
   flex: 1;
   min-width: 0;
   min-height: 0;
@@ -346,7 +505,7 @@
 
   &--scroll {
     overflow: auto;
-    padding: 18px 22px 36px;
+    padding: 18px 24px 36px;
   }
 
   &--fill {
@@ -354,7 +513,7 @@
   }
 }
 
-@keyframes pf-memtree-fade {
+@keyframes pf-memrail-fade {
   from {
     opacity: 0;
   }
@@ -364,24 +523,24 @@
   }
 }
 
-.pf-memtree-stack {
+.pf-memrail-stack {
   display: flex;
   flex-direction: column;
   gap: 16px;
   width: 100%;
   min-width: 500px;
-  max-width: 1440px;
+  max-width: 1480px;
   margin: 0 auto;
-  animation: pf-memtree-fade 0.12s ease-out both;
+  animation: pf-memrail-fade 0.12s ease-out both;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .pf-memtree-stack {
+  .pf-memrail-stack {
     animation: none;
   }
 }
 
-.pf-memtree-empty {
+.pf-memrail-empty {
   flex: 1;
   display: flex;
   align-items: center;
@@ -395,63 +554,6 @@
   align-items: center;
   justify-content: center;
   padding: 32px;
-}
-
-// Single compact top bar combining process selector, inline timeline, and
-// trace-level navigation actions.
-.pf-memtl-topbar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px 14px;
-  padding: 6px 14px;
-  background: transparent;
-
-  &__left {
-    flex: 0 1 auto;
-    min-width: 170px;
-    max-width: 280px;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
-
-  &__identity {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    min-width: 0;
-  }
-
-  &__meta-row {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    min-width: 0;
-    overflow: hidden;
-  }
-
-  &__timeline {
-    flex: 1 1 320px;
-    min-width: 240px;
-  }
-
-  &__meta {
-    flex-shrink: 0;
-    font-size: 11px;
-    font-variant-numeric: tabular-nums;
-    color: var(--pf-color-text-muted);
-    white-space: nowrap;
-  }
-
-  &--no-timeline {
-    padding: 8px 14px;
-
-    .pf-memtl-topbar__left {
-      flex: 1 1 auto;
-      max-width: none;
-    }
-  }
 }
 
 .pf-memtl-oome-panel {
@@ -480,7 +582,7 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
-  max-width: 248px;
+  max-width: 280px;
   padding: 3px 6px 3px 9px;
   border-radius: 7px;
   border: 1px solid color-mix(in srgb, var(--pf-col-border) 75%, transparent);
