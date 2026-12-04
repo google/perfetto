@@ -94,3 +94,25 @@
   padding: 32px 0;
   text-align: center;
 }
+
+.pf-memscope-loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 40px 16px;
+  color: var(--pf-color-text-muted);
+
+  .pf-spinner {
+    font-size: 24px;
+    border-width: 2.5px;
+    border-color: color-mix(in srgb, var(--pf-col-border) 80%, transparent);
+    border-top-color: var(--pf-color-primary);
+    animation-duration: 0.75s;
+  }
+
+  &__label {
+    font-size: var(--pf-font-size-s);
+  }
+}

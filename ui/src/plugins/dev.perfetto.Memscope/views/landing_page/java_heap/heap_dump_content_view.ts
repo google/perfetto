@@ -92,6 +92,8 @@ function buildTabs(
   activeDump: HeapDump,
   hasFieldValues: boolean,
   view: JavaHeapView,
+  classesRootFilter: string | undefined,
+  objectsClassFilter: string | undefined,
   displayTabs: ReadonlyArray<MemoryTab>,
   potentiallyMergedClasses: ReadonlySet<string>,
 ): TabsTab[] {
@@ -131,10 +133,17 @@ function buildTabs(
         engine,
         activeDump,
         hrefFor,
-        clearNavParams,
         potentiallyMergedClasses,
-        rootClassFilter:
-          view.kind === 'java-classes' ? view.rootClass : undefined,
+        rootClassFilter: classesRootFilter,
+        onRootClassFilterChange: (rootClass) =>
+          navigateMemory(
+            trace,
+            upid,
+            rootClass !== undefined
+              ? {kind: 'java-classes', rootClass}
+              : {kind: 'java-classes'},
+            {replace: true},
+          ),
       }),
     },
     {
@@ -144,9 +153,17 @@ function buildTabs(
         engine,
         activeDump,
         hrefFor,
-        clearNavParams,
         potentiallyMergedClasses,
-        classFilter: view.kind === 'java-objects' ? view.cls : undefined,
+        classFilter: objectsClassFilter,
+        onClassFilterChange: (cls) =>
+          navigateMemory(
+            trace,
+            upid,
+            cls !== undefined
+              ? {kind: 'java-objects', cls}
+              : {kind: 'java-objects'},
+            {replace: true},
+          ),
       }),
     },
     {
@@ -293,6 +310,8 @@ const NO_CLASSES: ReadonlySet<string> = new Set();
 // externally by MemoryOverviewPage's left tree sidebar and the URL hash.
 export class HeapDumpContentView implements m.ClassComponent<HeapDumpContentViewAttrs> {
   private readonly mergedClassesMemo = new AsyncMemo<ReadonlySet<string>>();
+  private lastClassesRootFilter?: string;
+  private lastObjectsClassFilter?: string;
 
   onremove() {
     this.mergedClassesMemo.dispose();
@@ -302,6 +321,13 @@ export class HeapDumpContentView implements m.ClassComponent<HeapDumpContentView
     const {trace, storage, upid, activeDump, hasFieldValues, view} = attrs;
     if (activeDump === undefined) {
       return m('.pf-hde-loading', m(Spinner, {easing: true}));
+    }
+
+    if (view.kind === 'java-classes') {
+      this.lastClassesRootFilter = view.rootClass;
+    }
+    if (view.kind === 'java-objects') {
+      this.lastObjectsClassFilter = view.cls;
     }
 
     const {data: potentiallyMergedClasses} = this.mergedClassesMemo.use({
@@ -326,6 +352,8 @@ export class HeapDumpContentView implements m.ClassComponent<HeapDumpContentView
       activeDump,
       hasFieldValues,
       view,
+      this.lastClassesRootFilter,
+      this.lastObjectsClassFilter,
       displayTabs,
       potentiallyMergedClasses ?? NO_CLASSES,
     );

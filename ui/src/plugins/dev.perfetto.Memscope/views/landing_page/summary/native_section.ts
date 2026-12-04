@@ -27,7 +27,7 @@ import {
   STR_NULL,
 } from '../../../../../trace_processor/query_result';
 import {Panel} from '../../../components/panel';
-import {Callout} from '../../../components/callout';
+import {Callout} from '../../../../../widgets/callout';
 import {Button, ButtonVariant} from '../../../../../widgets/button';
 import {Intent} from '../../../../../widgets/common';
 import {deltaText, formatBytes, formatDelta, statCard} from '../mem_format';
@@ -506,7 +506,6 @@ export class NativeSection implements m.ClassComponent<NativeSectionAttrs> {
               label: 'Flamegraph',
               icon: 'local_fire_department',
               variant: ButtonVariant.Outlined,
-              compact: true,
               onclick: attrs.onOpenFlamegraph,
             }),
           showAreaInTimelineLink(
@@ -523,7 +522,7 @@ export class NativeSection implements m.ClassComponent<NativeSectionAttrs> {
         m(Stack, {spacing: 'large'}, [
           m(
             Callout,
-            {intent: Intent.Warning},
+            {icon: 'info'},
             'The native profiler only sees allocations made ',
             m('b', 'after'),
             " tracing started - it can't explain the past. Leaks present " +

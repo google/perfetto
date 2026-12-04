@@ -26,15 +26,12 @@ import {
   sizeRenderer,
   countRenderer,
   shortClassName,
-  RowCounter,
-  rowCountHeading,
   COL_INFO,
   colHeader,
 } from '../components';
 import {dumpFilterSql} from '../queries';
 import type {HeapDump} from '../types';
 import {Anchor} from '../../../../../../widgets/anchor';
-import {DetailsShell} from '../../../../../../widgets/details_shell';
 
 function buildQuery(activeDump: HeapDump): string {
   return `
@@ -122,14 +119,12 @@ export function ArraysView({
     engine,
     tableOrSubquery: query,
   });
-  const counter = new RowCounter();
 
   let localFilters: Filter[] = [];
 
   return {
     onremove() {
       datasource.dispose();
-      counter.dispose();
     },
     view(vnode) {
       const {hrefFor, clearNavParams, arrayHashFilter} = vnode.attrs;
@@ -146,54 +141,40 @@ export function ArraysView({
             ]
           : localFilters;
       if (vnode.attrs.hasFieldValues === false) {
-        return m(
-          DetailsShell,
-          {title: 'Arrays', fillHeight: true},
-          m(EmptyState, {
-            icon: 'data_array',
-            title: 'Array data requires an ART heap dump (.hprof)',
-            fillHeight: true,
-          }),
-        );
+        return m(EmptyState, {
+          icon: 'data_array',
+          title: 'Array data requires an ART heap dump (.hprof)',
+          fillHeight: true,
+        });
       }
 
-      return m(
-        DetailsShell,
-        {
-          title: rowCountHeading(
-            'Arrays',
-            counter.use({engine, query, filters}),
-          ),
-          fillHeight: true,
-        },
-        m(DataGrid, {
-          schema: makeUiSchema(hrefFor),
-          data: datasource,
-          fillHeight: true,
-          initialColumns: [
-            {id: 'id', field: 'id'},
-            {id: 'cls', field: 'cls'},
-            {id: 'self_size', field: 'self_size'},
-            {id: 'native_size', field: 'native_size'},
-            {id: 'element_count', field: 'element_count'},
-            {id: 'heap', field: 'heap'},
-          ],
-          filters,
-          onFiltersChanged: (f) => {
-            if (arrayHashFilter !== undefined) {
-              const urlIdx = f.findIndex(isUrlFilter);
-              if (urlIdx === -1) {
-                localFilters = [...f];
-                clearNavParams('arrayHash');
-              } else {
-                localFilters = f.filter((_, i) => i !== urlIdx);
-              }
-            } else {
+      return m(DataGrid, {
+        schema: makeUiSchema(hrefFor),
+        data: datasource,
+        fillHeight: true,
+        initialColumns: [
+          {id: 'id', field: 'id'},
+          {id: 'cls', field: 'cls'},
+          {id: 'self_size', field: 'self_size'},
+          {id: 'native_size', field: 'native_size'},
+          {id: 'element_count', field: 'element_count'},
+          {id: 'heap', field: 'heap'},
+        ],
+        filters,
+        onFiltersChanged: (f) => {
+          if (arrayHashFilter !== undefined) {
+            const urlIdx = f.findIndex(isUrlFilter);
+            if (urlIdx === -1) {
               localFilters = [...f];
+              clearNavParams('arrayHash');
+            } else {
+              localFilters = f.filter((_, i) => i !== urlIdx);
             }
-          },
-        }),
-      );
+          } else {
+            localFilters = [...f];
+          }
+        },
+      });
     },
   };
 }

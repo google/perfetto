@@ -52,6 +52,10 @@ import {
   loadProcessMemoryStats,
   pickBestProc,
 } from './views/landing_page/proc_mem_stats';
+import {
+  selectedJavaTs,
+  withSelectedJavaTs,
+} from './views/landing_page/selection';
 
 export default class MemscopePlugin implements PerfettoPlugin {
   static readonly id = 'dev.perfetto.Memscope';
@@ -136,10 +140,14 @@ export default class MemscopePlugin implements PerfettoPlugin {
             isDominator: sel.isDominator,
           };
           let state = this.storage.get();
-          const prevSel = getStoredSelection(state, sel.upid)?.sel;
-          if (prevSel !== sel.ts) {
+          const prevSelection = getStoredSelection(state, sel.upid);
+          if (selectedJavaTs(prevSelection) !== sel.ts) {
             state = withClearedDumpState(
-              withStoredSelection(state, sel.upid, {sel: sel.ts}),
+              withStoredSelection(
+                state,
+                sel.upid,
+                withSelectedJavaTs(prevSelection, sel.ts),
+              ),
             );
           }
           this.storage.set(withAddedTab(state, tab));

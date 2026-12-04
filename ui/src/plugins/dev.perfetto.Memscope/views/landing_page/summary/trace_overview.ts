@@ -24,10 +24,12 @@ import type {Trace} from '../../../../../public/trace';
 import {LONG, NUM, NUM_NULL} from '../../../../../trace_processor/query_result';
 import {BillboardStrip} from '../../../components/billboard';
 import {deltaText, formatBytes, formatDelta, statCard} from '../mem_format';
+import {nearestByTs} from '../selection';
 
-// Process memory stats from the last heap-graph dump (useful on heap-dump-only
-// traces without smaps, and for DMA-BUF RSS).
-interface DumpMemStats {
+// Process memory stats from heap-graph dumps (useful on heap-dump-only
+// traces without smaps, and for DMA-BUF RSS), ts-sorted ascending.
+interface DumpMemStat {
+  readonly ts: time;
   readonly anonRssAndSwapSize?: number;
   readonly dmabufRssSize?: number;
 }
@@ -38,31 +40,39 @@ type AnonSwapSeries = readonly {ts: time; total: number}[];
 async function loadDumpMemStats(
   trace: Trace,
   upid: number,
-): Promise<DumpMemStats> {
+): Promise<readonly DumpMemStat[]> {
   try {
     await trace.engine.query(
       'INCLUDE PERFETTO MODULE android.memory.heap_graph.heap_graph_stats;',
     );
     const res = await trace.engine.query(`
       SELECT
+        s.graph_sample_ts AS ts,
         s.anon_rss_and_swap_size AS anon_rss_and_swap_size,
         s.dmabuf_rss_size AS dmabuf_rss_size
       FROM android_heap_graph_stats s
       WHERE s.upid = ${upid}
-      ORDER BY s.graph_sample_ts DESC
-      LIMIT 1
+      ORDER BY s.graph_sample_ts ASC
     `);
-    const it = res.iter({
-      anon_rss_and_swap_size: NUM_NULL,
-      dmabuf_rss_size: NUM_NULL,
-    });
-    if (!it.valid()) return {};
-    return {
-      anonRssAndSwapSize: it.anon_rss_and_swap_size ?? undefined,
-      dmabufRssSize: it.dmabuf_rss_size ?? undefined,
-    };
+    const rows: DumpMemStat[] = [];
+    for (
+      const it = res.iter({
+        ts: LONG,
+        anon_rss_and_swap_size: NUM_NULL,
+        dmabuf_rss_size: NUM_NULL,
+      });
+      it.valid();
+      it.next()
+    ) {
+      rows.push({
+        ts: Time.fromRaw(it.ts),
+        anonRssAndSwapSize: it.anon_rss_and_swap_size ?? undefined,
+        dmabufRssSize: it.dmabuf_rss_size ?? undefined,
+      });
+    }
+    return rows;
   } catch {
-    return {};
+    return [];
   }
 }
 
@@ -117,10 +127,12 @@ function cellCard(cells: Cell[]): m.Child {
 export interface TraceOverviewAttrs {
   readonly trace: Trace;
   readonly upid: number;
+  readonly selTs?: time;
+  readonly baseTs?: time;
 }
 
 export class TraceOverview implements m.ClassComponent<TraceOverviewAttrs> {
-  private readonly dumpStatsSlot = new AsyncMemo<DumpMemStats>();
+  private readonly dumpStatsSlot = new AsyncMemo<readonly DumpMemStat[]>();
   private readonly smapsSlot = new AsyncMemo<AnonSwapSeries>();
 
   onremove() {
@@ -129,7 +141,7 @@ export class TraceOverview implements m.ClassComponent<TraceOverviewAttrs> {
   }
 
   view({attrs}: m.Vnode<TraceOverviewAttrs>): m.Children {
-    const {trace, upid} = attrs;
+    const {trace, upid, selTs, baseTs} = attrs;
     const key = {traceId: trace.traceInfo.uuid, upid};
     const dumpStats = this.dumpStatsSlot.use({
       key,
@@ -142,14 +154,54 @@ export class TraceOverview implements m.ClassComponent<TraceOverviewAttrs> {
 
     const dumpStatsLoading = dumpStats === undefined;
     const snapsLoading = snaps === undefined;
+    const isDiff = baseTs !== undefined && selTs !== undefined;
 
-    // Card 1: Peak RSS (smaps anon+swap, falling back to counter-backed
-    // anon_rss_and_swap_size at dump time when smaps is absent).
-    const smapsPeak =
-      snaps !== undefined && snaps.length > 0
-        ? Math.max(...snaps.map((r) => r.total))
+    const baseSnap =
+      isDiff && snaps !== undefined && snaps.length > 0
+        ? nearestByTs(snaps, baseTs)
         : undefined;
-    const fallbackAnon = dumpStats?.anonRssAndSwapSize;
+    const selSnap =
+      isDiff && snaps !== undefined && snaps.length > 0
+        ? nearestByTs(snaps, selTs)
+        : undefined;
+    const comparingSmaps =
+      baseSnap !== undefined &&
+      selSnap !== undefined &&
+      baseSnap.ts !== selSnap.ts;
+
+    const curDump =
+      dumpStats !== undefined && dumpStats.length > 0
+        ? isDiff
+          ? nearestByTs(dumpStats, selTs)
+          : dumpStats[dumpStats.length - 1]
+        : undefined;
+    const baseDumpCandidate =
+      isDiff && dumpStats !== undefined && dumpStats.length > 0
+        ? nearestByTs(dumpStats, baseTs)
+        : undefined;
+    const baseDump =
+      baseDumpCandidate !== undefined &&
+      curDump !== undefined &&
+      baseDumpCandidate.ts !== curDump.ts
+        ? baseDumpCandidate
+        : undefined;
+
+    // Card 1: Peak RSS (smaps anon+swap across the selected range when diffing
+    // or across the whole trace otherwise, falling back to counter-backed
+    // anon_rss_and_swap_size at dump time when smaps is absent).
+    let smapsPeak: number | undefined;
+    if (snaps !== undefined && snaps.length > 0) {
+      if (comparingSmaps) {
+        const loTs = baseSnap.ts <= selSnap.ts ? baseSnap.ts : selSnap.ts;
+        const hiTs = baseSnap.ts <= selSnap.ts ? selSnap.ts : baseSnap.ts;
+        const inRange = snaps.filter((r) => r.ts >= loTs && r.ts <= hiTs);
+        smapsPeak = Math.max(...inRange.map((r) => r.total));
+      } else {
+        smapsPeak = Math.max(...snaps.map((r) => r.total));
+      }
+    }
+    const fallbackAnon = curDump?.anonRssAndSwapSize;
+    const fallbackAnonBase = baseDump?.anonRssAndSwapSize;
     const peak = smapsPeak ?? fallbackAnon;
     const peakLoading =
       snapsLoading || (smapsPeak === undefined && dumpStatsLoading);
@@ -158,20 +210,41 @@ export class TraceOverview implements m.ClassComponent<TraceOverviewAttrs> {
         label: smapsPeak !== undefined ? 'Peak RSS' : 'Anon RSS + Swap',
         loading: peakLoading,
         value: peak !== undefined ? formatBytes(peak) : undefined,
-        sub: smapsPeak !== undefined ? 'rss anon + swap' : 'at heap dump',
+        sub:
+          smapsPeak !== undefined
+            ? comparingSmaps
+              ? 'rss anon + swap in range'
+              : 'rss anon + swap'
+            : fallbackAnon !== undefined && fallbackAnonBase !== undefined
+              ? deltaText(
+                  fallbackAnon - fallbackAnonBase,
+                  `Δ ${formatDelta(fallbackAnon - fallbackAnonBase)} vs baseline`,
+                )
+              : 'at heap dump',
         help:
           smapsPeak !== undefined
-            ? 'Peak private anonymous RSS plus swap (anonymous_kb + swap_kb) ' +
-              'across all smaps snapshots for this process.'
-            : 'Process anonymous RSS plus swap at the time of the latest ' +
+            ? comparingSmaps
+              ? 'Peak private anonymous RSS plus swap (anonymous_kb + swap_kb) ' +
+                'across smaps snapshots within the selected range.'
+              : 'Peak private anonymous RSS plus swap (anonymous_kb + swap_kb) ' +
+                'across all smaps snapshots for this process.'
+            : 'Process anonymous RSS plus swap at the time of the selected ' +
               'Java heap dump.',
       },
     ]);
 
-    // Card 2: Memory Δ + trend (smaps, first → last snapshot).
-    const haveDelta = snaps !== undefined && snaps.length > 1;
-    const first = haveDelta ? snaps[0] : undefined;
-    const last = haveDelta ? snaps[snaps.length - 1] : undefined;
+    // Card 2: Memory Δ + trend (smaps, selected range when diffing, else
+    // first → last snapshot).
+    const first = comparingSmaps
+      ? baseSnap
+      : snaps !== undefined && snaps.length > 1
+        ? snaps[0]
+        : undefined;
+    const last = comparingSmaps
+      ? selSnap
+      : snaps !== undefined && snaps.length > 1
+        ? snaps[snaps.length - 1]
+        : undefined;
     const total =
       first !== undefined && last !== undefined
         ? last.total - first.total
@@ -185,10 +258,11 @@ export class TraceOverview implements m.ClassComponent<TraceOverviewAttrs> {
         label: 'Memory Δ',
         loading: snapsLoading,
         value: total !== undefined ? deltaText(total) : undefined,
-        sub: 'first → last',
-        help:
-          'Net change in smaps anonymous RSS + swap from the first to the ' +
-          'last smaps snapshot in this trace.',
+        sub: comparingSmaps ? 'selected range' : 'first → last',
+        help: comparingSmaps
+          ? 'Net change in smaps anonymous RSS + swap across the selected range.'
+          : 'Net change in smaps anonymous RSS + swap from the first to the ' +
+            'last smaps snapshot in this trace.',
       },
       {
         label: 'Trend',
@@ -197,25 +271,34 @@ export class TraceOverview implements m.ClassComponent<TraceOverviewAttrs> {
           total !== undefined && spanSeconds > 0
             ? deltaText(total, `${formatDelta((total / spanSeconds) * 3600)}/h`)
             : undefined,
-        help:
-          'Linearized hourly growth rate of smaps anonymous RSS + swap from ' +
-          'the first to the last snapshot.',
+        help: comparingSmaps
+          ? 'Linearized hourly growth rate of smaps anonymous RSS + swap ' +
+            'across the selected range.'
+          : 'Linearized hourly growth rate of smaps anonymous RSS + swap from ' +
+            'the first to the last snapshot.',
       },
     ]);
 
     // Card 3 (optional): DMA Buffer RSS when captured in heap-graph stats.
+    const dmabufSize = curDump?.dmabufRssSize;
+    const baseDmabufSize = baseDump?.dmabufRssSize;
     const dmabufCard =
-      dumpStats?.dmabufRssSize !== undefined
+      dmabufSize !== undefined
         ? cellCard([
             {
               label: 'DMA Buffer RSS',
               loading: false,
-              value: formatBytes(dumpStats.dmabufRssSize),
-              sub: 'at heap dump',
+              value: formatBytes(dmabufSize),
+              sub:
+                baseDmabufSize !== undefined
+                  ? deltaText(
+                      dmabufSize - baseDmabufSize,
+                      `Δ ${formatDelta(dmabufSize - baseDmabufSize)} vs baseline`,
+                    )
+                  : 'at heap dump',
               help:
                 'Resident DMA-BUF memory attributed to this process at the ' +
-                'time of the latest Java heap dump (e.g. GPU and media ' +
-                'buffers).',
+                'time of the Java heap dump (e.g. GPU and media buffers).',
             },
           ])
         : undefined;

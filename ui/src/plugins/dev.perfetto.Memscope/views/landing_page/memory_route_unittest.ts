@@ -161,7 +161,10 @@ describe('memory_route', () => {
     expect(MEMSCOPE_STATE_SCHEMA.parse(DEFAULT_MEMSCOPE_STATE)).toEqual({});
 
     const populated = {
-      selections: {'3': {sel: '1000', base: '500'}},
+      selections: {
+        '3': {kind: 'range', base: '500', sel: '1000'},
+        '4': {kind: 'single', sel: {smaps: '100', java: '200'}},
+      },
       tabs: [
         {kind: 'flamegraph', pathHashes: 'abc', isDominator: true},
         {kind: 'instance', objId: 42},
@@ -184,12 +187,22 @@ describe('memory_route', () => {
 
     let state = MEMSCOPE_STATE_SCHEMA.parse(DEFAULT_MEMSCOPE_STATE);
     state = withStoredSelection(state, 10, {
-      sel: Time.fromRaw(2000n),
+      kind: 'range',
       base: Time.fromRaw(1000n),
+      sel: Time.fromRaw(2000n),
     });
     expect(getStoredSelection(state, 10)).toEqual({
-      sel: Time.fromRaw(2000n),
+      kind: 'range',
       base: Time.fromRaw(1000n),
+      sel: Time.fromRaw(2000n),
+    });
+    state = withStoredSelection(state, 10, {
+      kind: 'single',
+      sel: {smaps: Time.fromRaw(1500n), java: Time.fromRaw(2000n)},
+    });
+    expect(getStoredSelection(state, 10)).toEqual({
+      kind: 'single',
+      sel: {smaps: Time.fromRaw(1500n), java: Time.fromRaw(2000n)},
     });
     state = withStoredSelection(state, 10, undefined);
     expect(getStoredSelection(state, 10)).toBeUndefined();
@@ -221,13 +234,15 @@ describe('memory_route', () => {
     expect(state.tabs).toBeUndefined();
 
     const withDumpData = MEMSCOPE_STATE_SCHEMA.parse({
-      selections: {'3': {sel: '1000'}},
+      selections: {'3': {kind: 'single', sel: {java: '1000'}}},
       tabs: [fgTab, instTab],
       flamegraphPanelState: TREE_STATE,
       callstackPanelState: TREE_STATE,
     });
     const cleared = withClearedDumpState(withDumpData);
-    expect(cleared).toEqual({selections: {'3': {sel: '1000'}}});
+    expect(cleared).toEqual({
+      selections: {'3': {kind: 'single', sel: {java: '1000'}}},
+    });
     expect(withClearedDumpState(cleared)).toBe(cleared);
   });
 });

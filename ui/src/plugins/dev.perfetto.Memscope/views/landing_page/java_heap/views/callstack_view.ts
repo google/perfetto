@@ -23,7 +23,6 @@ import {
 } from '../../../../../../widgets/tree_explorer';
 import {Stack} from '../../../../../../widgets/stack';
 import {EmptyState} from '../../../../../../widgets/empty_state';
-import {DetailsShell} from '../../../../../../widgets/details_shell';
 
 import {
   buildOomeCallstackMetrics,
@@ -54,28 +53,20 @@ export class CallstackView implements m.ClassComponent<CallstackViewAttrs> {
     });
 
     if (isPending) {
-      return m(DetailsShell, {
-        title: 'Callstack',
-        fillHeight: true,
-        className: 'pf-hde-tab--padded',
-      });
+      return m('.pf-hde-tab--padded');
     }
 
     if (!oomeData) {
       return m(
-        DetailsShell,
-        {title: 'Callstack', fillHeight: true, className: 'pf-hde-tab--padded'},
+        EmptyState,
+        {
+          icon: 'data_array',
+          title: 'Data is not available in this trace',
+          fillHeight: true,
+        },
         m(
-          EmptyState,
-          {
-            icon: 'data_array',
-            title: 'Data is not available in this trace',
-            fillHeight: true,
-          },
-          m(
-            'div',
-            'Callstacks in heap dumps are only available in Perfetto heap dumps collected on OutOfMemoryError and in recent versions of Android',
-          ),
+          'div',
+          'Callstacks in heap dumps are only available in Perfetto heap dumps collected on OutOfMemoryError and in recent versions of Android',
         ),
       );
     }
@@ -92,8 +83,7 @@ export class CallstackView implements m.ClassComponent<CallstackViewAttrs> {
     const state = attrs.state ?? createDefaultTreeExplorerState(metrics);
 
     return m(
-      DetailsShell,
-      {title: 'Callstack', fillHeight: true, className: 'pf-hde-tab--padded'},
+      '.pf-hde-tab--padded',
       m(
         Stack,
         {orientation: 'vertical'},

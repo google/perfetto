@@ -28,8 +28,6 @@ import {
   sizeRenderer,
   countRenderer,
   SQL_PREAMBLE,
-  RowCounter,
-  rowCountHeading,
   COL_INFO,
   colHeader,
 } from '../components';
@@ -37,7 +35,6 @@ import * as queries from '../queries';
 import {dumpFilterSql} from '../queries';
 import type {HeapDump} from '../types';
 import {Anchor} from '../../../../../../widgets/anchor';
-import {DetailsShell} from '../../../../../../widgets/details_shell';
 import {AsyncMemo} from '../../../../../../base/async_memo';
 
 function buildQuery(activeDump: HeapDump): string {
@@ -166,14 +163,12 @@ export function StringsView({
     tableOrSubquery: query,
     preamble: SQL_PREAMBLE,
   });
-  const counter = new RowCounter();
   const allRowsMemo = new AsyncMemo<readonly StringListRow[]>();
   let localFilters: Filter[] = [];
 
   return {
     onremove() {
       datasource.dispose();
-      counter.dispose();
       allRowsMemo.dispose();
     },
     view(vnode) {
@@ -194,26 +189,18 @@ export function StringsView({
       });
 
       if (isPending) {
-        return m(
-          DetailsShell,
-          {title: 'Strings', fillHeight: true, className: 'pf-hde-tab--padded'},
-          m('.pf-hde-loading', m(Spinner, {easing: true})),
-        );
+        return m('.pf-hde-loading', m(Spinner, {easing: true}));
       }
 
       if (allRows.length === 0) {
-        return m(
-          DetailsShell,
-          {title: 'Strings', fillHeight: true, className: 'pf-hde-tab--padded'},
-          m(EmptyState, {
-            icon: 'text_fields',
-            title:
-              vnode.attrs.hasFieldValues === false
-                ? 'String values require an ART heap dump (.hprof)'
-                : 'No string data available',
-            fillHeight: true,
-          }),
-        );
+        return m(EmptyState, {
+          icon: 'text_fields',
+          title:
+            vnode.attrs.hasFieldValues === false
+              ? 'String values require an ART heap dump (.hprof)'
+              : 'No string data available',
+          fillHeight: true,
+        });
       }
 
       const totalRetained = allRows.reduce((s, r) => s + r.retainedSize, 0);
@@ -229,59 +216,48 @@ export function StringsView({
         {property: 'Total retained', value: fmtSize(totalRetained)},
       ];
 
-      return m(
-        DetailsShell,
-        {
-          title: rowCountHeading(
-            'Strings',
-            counter.use({engine, query, preamble: SQL_PREAMBLE, filters}),
-          ),
-          fillHeight: true,
-          className: 'pf-hde-tab--padded',
-        },
-        [
-          m('.pf-hde-card.pf-hde-mb-4.pf-hde-flex-none', [
-            m(DataGrid, {
-              schema: SUMMARY_SCHEMA,
-              data: summaryRows,
-              initialColumns: [
-                {id: 'property', field: 'property'},
-                {id: 'value', field: 'value'},
-              ],
-            }),
-          ]),
-
+      return m('.pf-hde-tab--padded', [
+        m('.pf-hde-card.pf-hde-mb-4.pf-hde-flex-none', [
           m(DataGrid, {
-            schema: makeUiSchema(hrefFor),
-            data: datasource,
-            fillHeight: true,
+            schema: SUMMARY_SCHEMA,
+            data: summaryRows,
             initialColumns: [
-              {id: 'id', field: 'id'},
+              {id: 'property', field: 'property'},
               {id: 'value', field: 'value'},
-              {id: 'retained', field: 'retained'},
-              {id: 'reachable_size', field: 'reachable_size'},
-              {id: 'reachable_native', field: 'reachable_native'},
-              {id: 'reachable_count', field: 'reachable_count'},
-              {id: 'len', field: 'len'},
-              {id: 'heap', field: 'heap'},
             ],
-            filters,
-            onFiltersChanged: (f) => {
-              if (queryFilter !== undefined) {
-                const urlIdx = f.findIndex(isUrlFilter);
-                if (urlIdx === -1) {
-                  localFilters = [...f];
-                  clearNavParams('q');
-                } else {
-                  localFilters = f.filter((_, i) => i !== urlIdx);
-                }
-              } else {
-                localFilters = [...f];
-              }
-            },
           }),
-        ],
-      );
+        ]),
+
+        m(DataGrid, {
+          schema: makeUiSchema(hrefFor),
+          data: datasource,
+          fillHeight: true,
+          initialColumns: [
+            {id: 'id', field: 'id'},
+            {id: 'value', field: 'value'},
+            {id: 'retained', field: 'retained'},
+            {id: 'reachable_size', field: 'reachable_size'},
+            {id: 'reachable_native', field: 'reachable_native'},
+            {id: 'reachable_count', field: 'reachable_count'},
+            {id: 'len', field: 'len'},
+            {id: 'heap', field: 'heap'},
+          ],
+          filters,
+          onFiltersChanged: (f) => {
+            if (queryFilter !== undefined) {
+              const urlIdx = f.findIndex(isUrlFilter);
+              if (urlIdx === -1) {
+                localFilters = [...f];
+                clearNavParams('q');
+              } else {
+                localFilters = f.filter((_, i) => i !== urlIdx);
+              }
+            } else {
+              localFilters = [...f];
+            }
+          },
+        }),
+      ]);
     },
   };
 }

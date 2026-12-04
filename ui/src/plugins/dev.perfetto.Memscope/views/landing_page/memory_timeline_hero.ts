@@ -24,10 +24,16 @@ import {classNames} from '../../../../base/classnames';
 import {Time, type time} from '../../../../base/time';
 import type {Trace} from '../../../../public/trace';
 import {LONG, NUM, STR} from '../../../../trace_processor/query_result';
-import {Button, ButtonVariant} from '../../../../widgets/button';
 import type {HeapDump} from './java_heap/types';
 import {deltaColor, formatBytes, formatDelta} from './mem_format';
-import {type MemSelection, nearestByTs} from './selection';
+import {
+  type MemSelection,
+  nearestByTs,
+  selectedBaseTs,
+  selectedJavaTs,
+  selectedNativeTs,
+  selectedSmapsTs,
+} from './selection';
 import {SMAPS_CATEGORY_CASE_SQL} from './smaps_categories';
 import './memory_timeline_hero.scss';
 
@@ -138,30 +144,6 @@ function rssPointAtTs(
     }
   }
   return points[lo];
-}
-
-// Latest item in a ts-ascending array with `item.ts <= ts`, or the last item
-// when `ts` is undefined. Mirrors heapprofd's `a.ts <= selTs` window bound.
-function lastAtOrBefore<T extends {readonly ts: time}>(
-  items: ReadonlyArray<T>,
-  ts?: time,
-): T | undefined {
-  if (items.length === 0) return undefined;
-  if (ts === undefined) return items[items.length - 1];
-  const first = items[0];
-  if (first === undefined || ts < first.ts) return undefined;
-  let lo = 0;
-  let hi = items.length - 1;
-  while (lo < hi) {
-    const mid = (lo + hi + 1) >> 1;
-    const it = items[mid];
-    if (it !== undefined && it.ts <= ts) {
-      lo = mid;
-    } else {
-      hi = mid - 1;
-    }
-  }
-  return items[lo];
 }
 
 async function loadRssCounterSeries(
@@ -541,24 +523,7 @@ export class MemoryTimelineHero implements m.ClassComponent<MemoryTimelineHeroAt
     const secOf = (ts: time): string =>
       `${(Number(ts - traceStart) / 1e9).toFixed(1)}s`;
 
-    // Sorted, deduplicated dump/sample timestamps across Smaps, Java, and
-    // Native so range creation and handle resizing snap cleanly to actual dump
-    // points rather than landing on empty space between dumps.
-    const snapTsSet = new Set<bigint>();
-    for (const s of smaps) snapTsSet.add(s.ts);
-    for (const d of procDumps) snapTsSet.add(d.ts);
-    for (const n of nativeSnaps) snapTsSet.add(n.ts);
-    const snapPoints: ReadonlyArray<{readonly ts: time}> = Array.from(snapTsSet)
-      .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
-      .map((ts) => ({ts: Time.fromRaw(ts)}));
-
-    const snapTsOfX = (x: number): time => {
-      const raw = tsOfX(x);
-      if (snapPoints.length === 0) return raw;
-      return nearestByTs(snapPoints, raw)?.ts ?? raw;
-    };
-
-    // Active range or live drag preview coordinates (snapped to dump points).
+    // Active range or live drag preview coordinates.
     const isDragging = this.dragMode !== undefined;
     const isHandleResize =
       this.dragMode === 'resize-base' || this.dragMode === 'resize-sel';
@@ -570,8 +535,8 @@ export class MemoryTimelineHero implements m.ClassComponent<MemoryTimelineHeroAt
     let dragBaseTs: time | undefined;
     let dragSelTs: time | undefined;
     if (isDragRange) {
-      const tA = this.dragAnchorTs ?? snapTsOfX(this.dragAnchorX);
-      const tB = snapTsOfX(this.dragCurrentX);
+      const tA = this.dragAnchorTs ?? tsOfX(this.dragAnchorX);
+      const tB = tsOfX(this.dragCurrentX);
       dragBaseTs = tA <= tB ? tA : tB;
       dragSelTs = tA <= tB ? tB : tA;
     }
@@ -582,23 +547,34 @@ export class MemoryTimelineHero implements m.ClassComponent<MemoryTimelineHeroAt
             x1: xOfTs(dragBaseTs),
             x2: xOfTs(dragSelTs),
           }
-        : selection?.base !== undefined
+        : selection?.kind === 'range'
           ? {
               x1: Math.min(xOfTs(selection.base), xOfTs(selection.sel)),
               x2: Math.max(xOfTs(selection.base), xOfTs(selection.sel)),
             }
           : undefined;
 
-    const liveBaseTs = isDragRange ? dragBaseTs : selection?.base;
-    const liveSelTs = isDragRange ? dragSelTs : selection?.sel;
+    const liveBaseTs = isDragRange ? dragBaseTs : selectedBaseTs(selection);
+    const liveSelTs = isDragRange
+      ? dragSelTs
+      : selection?.kind === 'range'
+        ? selection.sel
+        : undefined;
+    const liveSmapsSelTs = isDragRange
+      ? dragSelTs
+      : selectedSmapsTs(selection);
+    const liveJavaSelTs = isDragRange ? dragSelTs : selectedJavaTs(selection);
+    const liveNativeSelTs = isDragRange
+      ? dragSelTs
+      : selectedNativeTs(selection);
 
     const liveBaseSnap =
       liveBaseTs !== undefined && smaps.length > 0
         ? nearestByTs(smaps, liveBaseTs)
         : undefined;
     const liveSelSnap =
-      liveSelTs !== undefined && smaps.length > 0
-        ? nearestByTs(smaps, liveSelTs)
+      liveSmapsSelTs !== undefined && smaps.length > 0
+        ? nearestByTs(smaps, liveSmapsSelTs)
         : smaps[smaps.length - 1];
 
     const hasSmapsRangeDelta =
@@ -615,21 +591,23 @@ export class MemoryTimelineHero implements m.ClassComponent<MemoryTimelineHeroAt
         ? nearestByTs(procDumps, liveBaseTs)
         : undefined;
     const liveSelDump =
-      liveSelTs !== undefined && procDumps.length > 0
-        ? nearestByTs(procDumps, liveSelTs)
+      liveJavaSelTs !== undefined && procDumps.length > 0
+        ? nearestByTs(procDumps, liveJavaSelTs)
         : (activeDump ?? procDumps[procDumps.length - 1]);
     const hasJavaRangeDelta =
       liveBaseDump !== undefined &&
       liveSelDump !== undefined &&
       liveBaseDump.ts !== liveSelDump.ts;
 
-    // Resolved Native heapprofd endpoints matching NativeSection /
-    // NativeFlamegraphView.
+    // Resolved Native heapprofd endpoints (nearest independently on this track).
     const liveBaseNative =
-      liveBaseTs !== undefined
-        ? lastAtOrBefore(nativeSnaps, liveBaseTs)
+      liveBaseTs !== undefined && nativeSnaps.length > 0
+        ? nearestByTs(nativeSnaps, liveBaseTs)
         : undefined;
-    const liveSelNative = lastAtOrBefore(nativeSnaps, liveSelTs);
+    const liveSelNative =
+      liveNativeSelTs !== undefined && nativeSnaps.length > 0
+        ? nearestByTs(nativeSnaps, liveNativeSelTs)
+        : nativeSnaps[nativeSnaps.length - 1];
     const hasNativeRangeDelta =
       liveBaseNative !== undefined &&
       liveSelNative !== undefined &&
@@ -734,75 +712,46 @@ export class MemoryTimelineHero implements m.ClassComponent<MemoryTimelineHeroAt
       this.dragMode = undefined;
       this.dragAnchorTs = undefined;
 
+      const emitSingleSelection = (targetTs: time) => {
+        const smapsSel = nearestByTs(smaps, targetTs)?.ts;
+        const javaSel = nearestByTs(procDumps, targetTs);
+        const nativeSel = nearestByTs(nativeSnaps, targetTs)?.ts;
+        onSelect({
+          kind: 'single',
+          sel: {
+            ...(smapsSel !== undefined ? {smaps: smapsSel} : {}),
+            ...(javaSel !== undefined ? {java: javaSel.ts} : {}),
+            ...(nativeSel !== undefined ? {native: nativeSel} : {}),
+          },
+        });
+        if (javaSel !== undefined) {
+          onSelectDump?.(javaSel);
+        }
+      };
+
       if (
         mode !== 'range' ||
         Math.abs(currentX - anchorX) >= DRAG_THRESHOLD_PX
       ) {
-        const tA = anchorTs ?? snapTsOfX(anchorX);
-        const tB = snapTsOfX(currentX);
+        const tA = anchorTs ?? tsOfX(anchorX);
+        const tB = tsOfX(currentX);
         const tBase = tA <= tB ? tA : tB;
         const tSel = tA <= tB ? tB : tA;
         if (tBase === tSel) {
-          onSelect({sel: tSel});
+          emitSingleSelection(tSel);
         } else {
-          onSelect({base: tBase, sel: tSel});
-        }
-        if (procDumps.length > 0 && onSelectDump !== undefined) {
-          const nearestDump = nearestByTs(procDumps, tSel);
-          if (nearestDump !== undefined) onSelectDump(nearestDump);
+          onSelect({kind: 'range', base: tBase, sel: tSel});
+          if (procDumps.length > 0 && onSelectDump !== undefined) {
+            const nearestDump = nearestByTs(procDumps, tSel);
+            if (nearestDump !== undefined) onSelectDump(nearestDump);
+          }
         }
         return;
       }
 
-      // Click: prefer the sprite sub-row closest to Y inside the strip.
-      const clickX = this.dragCurrentX;
-      const clickY = e.clientY - svg.getBoundingClientRect().top;
-      const clickTs = tsOfX(clickX);
-
-      if (clickY >= stripTop && clickY <= stripBottom) {
-        const dSmaps = Math.abs(clickY - smapsY);
-        const dJava = Math.abs(clickY - javaY);
-        const dNative = Math.abs(clickY - nativeY);
-        if (dJava <= dSmaps && dJava <= dNative && procDumps.length > 0) {
-          const d = nearestByTs(procDumps, clickTs);
-          if (d !== undefined && Math.abs(xOfTs(d.ts) - clickX) <= 14) {
-            onSelect({sel: d.ts});
-            onSelectDump?.(d);
-            return;
-          }
-        } else if (dSmaps <= dJava && dSmaps <= dNative && smaps.length > 0) {
-          const s = nearestByTs(smaps, clickTs);
-          if (s !== undefined && Math.abs(xOfTs(s.ts) - clickX) <= 14) {
-            onSelect({sel: s.ts});
-            if (procDumps.length > 0 && onSelectDump !== undefined) {
-              const d = nearestByTs(procDumps, s.ts);
-              if (d !== undefined) onSelectDump(d);
-            }
-            return;
-          }
-        } else if (nativeSnaps.length > 0) {
-          const n = nearestByTs(nativeSnaps, clickTs);
-          if (n !== undefined && Math.abs(xOfTs(n.ts) - clickX) <= 14) {
-            onSelect({sel: n.ts});
-            return;
-          }
-        }
-      }
-
-      const candidates: {ts: time; dump?: HeapDump}[] = [
-        ...smaps.map((s) => ({ts: s.ts})),
-        ...procDumps.map((d) => ({ts: d.ts, dump: d})),
-        ...nativeSnaps.map((n) => ({ts: n.ts})),
-      ];
-      const nearest = nearestByTs(candidates, clickTs);
-      const targetTs = nearest?.ts ?? clickTs;
-      onSelect({sel: targetTs});
-      if (nearest?.dump !== undefined) {
-        onSelectDump?.(nearest.dump);
-      } else if (procDumps.length > 0 && onSelectDump !== undefined) {
-        const d = nearestByTs(procDumps, targetTs);
-        if (d !== undefined) onSelectDump(d);
-      }
+      // Click: resolve and store each track's nearest dump directly (never
+      // storing the raw clicked timestamp).
+      emitSingleSelection(tsOfX(currentX));
     };
 
     const onPointerLeave = () => {
@@ -815,26 +764,23 @@ export class MemoryTimelineHero implements m.ClassComponent<MemoryTimelineHeroAt
     const hoverTs = hoverX !== undefined ? tsOfX(hoverX) : undefined;
     const hoverRss =
       hoverTs !== undefined ? rssPointAtTs(rssPoints, hoverTs) : undefined;
-    const pickNear = <T extends {readonly ts: time}>(
-      items: ReadonlyArray<T>,
-      radiusPx: number,
-    ): T | undefined => {
-      if (hoverX === undefined || hoverTs === undefined || items.length === 0) {
-        return undefined;
-      }
-      const nearest = nearestByTs(items, hoverTs);
-      if (nearest === undefined) return undefined;
-      return Math.abs(xOfTs(nearest.ts) - hoverX) <= radiusPx
-        ? nearest
+    // Preview the nearest event independently on each timeline track.
+    const hoverActiveTs = !isDragging ? hoverTs : undefined;
+    const hoverSnap =
+      hoverActiveTs !== undefined && smaps.length > 0
+        ? nearestByTs(smaps, hoverActiveTs)
         : undefined;
-    };
-    const hoverSnap = pickNear(smaps, 12);
-    const hoverDump = pickNear(procDumps, 14);
-    const hoverNative = pickNear(nativeSnaps, 10);
+    const hoverDump =
+      hoverActiveTs !== undefined && procDumps.length > 0
+        ? nearestByTs(procDumps, hoverActiveTs)
+        : undefined;
+    const hoverNative =
+      hoverActiveTs !== undefined && nativeSnaps.length > 0
+        ? nearestByTs(nativeSnaps, hoverActiveTs)
+        : undefined;
     const hoverDumpBytes =
       hoverDump !== undefined ? javaHeapBytesByTs.get(hoverDump.ts) : undefined;
 
-    const isComparing = selection?.base !== undefined;
     const isInRange = (ts: time): boolean => {
       if (liveBaseTs === undefined || liveSelTs === undefined) return false;
       const lo = liveBaseTs < liveSelTs ? liveBaseTs : liveSelTs;
@@ -1098,8 +1044,11 @@ export class MemoryTimelineHero implements m.ClassComponent<MemoryTimelineHeroAt
                             height: h + 5,
                             rx: 3.5,
                           }),
-                        isSelected &&
+                        (isSelected || isHovered) &&
                           m('rect.pf-memtl__marker-ring', {
+                            class: classNames(
+                              !isSelected && 'pf-memtl__marker-ring--hover',
+                            ),
                             x: x - w / 2 - 2,
                             y: nativeY - h / 2 - 2,
                             width: w + 4,
@@ -1163,8 +1112,11 @@ export class MemoryTimelineHero implements m.ClassComponent<MemoryTimelineHeroAt
                             cy: smapsY,
                             r: r + 3.2,
                           }),
-                        isSelected &&
+                        (isSelected || isHovered) &&
                           m('circle.pf-memtl__marker-ring', {
+                            class: classNames(
+                              !isSelected && 'pf-memtl__marker-ring--hover',
+                            ),
                             cx: x,
                             cy: smapsY,
                             r: r + 2.2,
@@ -1236,8 +1188,11 @@ export class MemoryTimelineHero implements m.ClassComponent<MemoryTimelineHeroAt
                             cy: javaY,
                             r: r + 3.2,
                           }),
-                        isSelected &&
+                        (isSelected || isHovered) &&
                           m('polygon.pf-memtl__marker-ring', {
+                            class: classNames(
+                              !isSelected && 'pf-memtl__marker-ring--hover',
+                            ),
                             points: ringPts,
                           }),
                         m('polygon.pf-memtl__dump-diamond', {points: pts}),
@@ -1252,45 +1207,6 @@ export class MemoryTimelineHero implements m.ClassComponent<MemoryTimelineHeroAt
                       ],
                     );
                   }),
-
-                // Single-point active selection playhead (pinned or default latest)
-                !isDragRange &&
-                  liveRange === undefined &&
-                  (() => {
-                    const pinTs =
-                      selection?.sel ??
-                      liveSelSnap?.ts ??
-                      liveSelDump?.ts ??
-                      liveSelNative?.ts;
-                    if (pinTs === undefined) return undefined;
-                    const px = xOfTs(pinTs);
-                    const isDefault = selection === undefined;
-                    const caretTop = CONTENT_TOP - 2;
-                    const caretPts = `${px - 4.5},${caretTop} ${px + 4.5},${caretTop} ${px},${caretTop + 5}`;
-                    return m(
-                      'g.pf-memtl__pin-line',
-                      {
-                        class: classNames(
-                          isDefault && 'pf-memtl__pin-line--default',
-                        ),
-                      },
-                      [
-                        m('line.pf-memtl__pin-glow', {
-                          x1: px,
-                          y1: CONTENT_TOP,
-                          x2: px,
-                          y2: stripBottom,
-                        }),
-                        m('line.pf-memtl__pin-stem', {
-                          x1: px,
-                          y1: CONTENT_TOP,
-                          x2: px,
-                          y2: stripBottom + 1,
-                        }),
-                        m('polygon.pf-memtl__pin-caret', {points: caretPts}),
-                      ],
-                    );
-                  })(),
 
                 // Range Selection Edges + Compact Tactile Handles
                 liveRange !== undefined &&
@@ -1489,158 +1405,6 @@ export class MemoryTimelineHero implements m.ClassComponent<MemoryTimelineHeroAt
                     ),
                 ]),
           ]),
-
-      // Compact status / action column right beside the canvas
-      totalSamples > 0 &&
-        m('.pf-memtl-inline__side', [
-          this.renderHeaderStatus({
-            isComparing,
-            selection,
-            smaps,
-            procDumps,
-            nativeSnaps,
-            liveBaseSnap,
-            liveSelSnap,
-            liveBaseDump,
-            liveSelDump,
-            liveBaseNative,
-            liveSelNative,
-            liveHeaderDelta,
-            secOf,
-            onClear: () => onSelect(undefined),
-          }),
-        ]),
-    ]);
-  }
-
-  private renderHeaderStatus(opts: {
-    readonly isComparing: boolean;
-    readonly selection?: MemSelection;
-    readonly smaps: ReadonlyArray<SmapsSnap>;
-    readonly procDumps: ReadonlyArray<HeapDump>;
-    readonly nativeSnaps: ReadonlyArray<NativeSnap>;
-    readonly liveBaseSnap?: SmapsSnap;
-    readonly liveSelSnap?: SmapsSnap;
-    readonly liveBaseDump?: HeapDump;
-    readonly liveSelDump?: HeapDump;
-    readonly liveBaseNative?: NativeSnap;
-    readonly liveSelNative?: NativeSnap;
-    readonly liveHeaderDelta?: number;
-    readonly secOf: (ts: time) => string;
-    readonly onClear: () => void;
-  }): m.Children {
-    const {
-      isComparing,
-      selection,
-      smaps,
-      procDumps,
-      nativeSnaps,
-      liveBaseSnap,
-      liveSelSnap,
-      liveBaseDump,
-      liveSelDump,
-      liveBaseNative,
-      liveSelNative,
-      liveHeaderDelta,
-      secOf,
-      onClear,
-    } = opts;
-
-    const tags: m.Child[] = [];
-    if (smaps.length > 0 && liveSelSnap !== undefined) {
-      const selIdx = smaps.indexOf(liveSelSnap) + 1;
-      const baseIdx =
-        isComparing &&
-        liveBaseSnap !== undefined &&
-        liveBaseSnap.ts !== liveSelSnap.ts
-          ? smaps.indexOf(liveBaseSnap) + 1
-          : undefined;
-      tags.push(
-        m(
-          'span.pf-memtl__pin-tag.pf-memtl__pin-tag--smaps',
-          {title: `Active smaps snapshot (${selIdx} of ${smaps.length})`},
-          baseIdx !== undefined
-            ? `● #${baseIdx}→#${selIdx}`
-            : `● #${selIdx}/${smaps.length}`,
-        ),
-      );
-    }
-    if (procDumps.length > 0 && liveSelDump !== undefined) {
-      const selIdx = procDumps.indexOf(liveSelDump) + 1;
-      const baseIdx =
-        isComparing &&
-        liveBaseDump !== undefined &&
-        liveBaseDump.ts !== liveSelDump.ts
-          ? procDumps.indexOf(liveBaseDump) + 1
-          : undefined;
-      tags.push(
-        m(
-          'span.pf-memtl__pin-tag.pf-memtl__pin-tag--java',
-          {title: `Active Java heap dump (${selIdx} of ${procDumps.length})`},
-          baseIdx !== undefined
-            ? `◆ #${baseIdx}→#${selIdx}`
-            : `◆ #${selIdx}/${procDumps.length}`,
-        ),
-      );
-    }
-    if (nativeSnaps.length > 0 && liveSelNative !== undefined) {
-      const selIdx = nativeSnaps.indexOf(liveSelNative) + 1;
-      const baseIdx =
-        isComparing &&
-        liveBaseNative !== undefined &&
-        liveBaseNative.ts !== liveSelNative.ts
-          ? nativeSnaps.indexOf(liveBaseNative) + 1
-          : undefined;
-      tags.push(
-        m(
-          'span.pf-memtl__pin-tag.pf-memtl__pin-tag--native',
-          {
-            title: `Active native profile sample (${selIdx} of ${nativeSnaps.length})`,
-          },
-          baseIdx !== undefined
-            ? `▮ #${baseIdx}→#${selIdx}`
-            : `▮ #${selIdx}/${nativeSnaps.length}`,
-        ),
-      );
-    }
-
-    const activeTs =
-      selection?.sel ?? liveSelSnap?.ts ?? liveSelDump?.ts ?? liveSelNative?.ts;
-
-    return m('.pf-memtl__status-controls', [
-      m(
-        '.pf-memtl__pin-badge',
-        {
-          className: classNames(
-            isComparing && 'pf-memtl__pin-badge--comparing',
-          ),
-        },
-        [
-          isComparing && selection?.base !== undefined
-            ? m(
-                'span.pf-memtl__pin-ts',
-                `Δ ${secOf(selection.base)}→${secOf(selection.sel)}`,
-              )
-            : activeTs !== undefined &&
-              m('span.pf-memtl__pin-ts', `t=${secOf(activeTs)}`),
-          isComparing &&
-            liveHeaderDelta !== undefined &&
-            m(
-              'span.pf-memtl__delta-badge-val',
-              {style: {color: deltaColor(liveHeaderDelta)}},
-              formatDelta(liveHeaderDelta),
-            ),
-          tags,
-        ],
-      ),
-      selection !== undefined &&
-        m(Button, {
-          icon: 'close',
-          title: isComparing ? 'Clear range' : 'Reset selection',
-          variant: ButtonVariant.Minimal,
-          compact: true,
-          onclick: onClear,
-        }),
     ]);
   }
 }

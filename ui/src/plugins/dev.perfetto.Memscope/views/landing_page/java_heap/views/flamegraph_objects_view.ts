@@ -25,16 +25,12 @@ import {
   countRenderer,
   shortClassName,
   SQL_PREAMBLE,
-  RowCounter,
-  rowCountHeading,
   COL_INFO,
   colHeader,
   classNameCellRenderer,
 } from '../components';
 import {Anchor} from '../../../../../../widgets/anchor';
-import {DetailsShell} from '../../../../../../widgets/details_shell';
 import {Memo} from '../../../../../../base/memo';
-import type {Filter} from '../../../../../../components/widgets/datagrid/model';
 
 interface FlamegraphObjectsViewAttrs {
   readonly engine: Engine;
@@ -188,17 +184,13 @@ export function FlamegraphObjectsView(): m.Component<FlamegraphObjectsViewAttrs>
   // which changes within this component's lifetime. Memo recreates it on
   // change and disposes the previous one (SQLDataSource is a Disposable).
   const datasourceMemo = new Memo<SQLDataSource>();
-  const counter = new RowCounter();
-  // The grid owns its filters; this mirrors them for the row count.
-  let filters: readonly Filter[] = [];
 
   return {
     onremove() {
       datasourceMemo.dispose();
-      counter.dispose();
     },
     view(vnode) {
-      const {hrefFor, nodeName, backToTimelineHref, potentiallyMergedClasses} =
+      const {hrefFor, backToTimelineHref, potentiallyMergedClasses} =
         vnode.attrs;
       const {pathHashes, isDominator, engine} = vnode.attrs;
 
@@ -221,12 +213,7 @@ export function FlamegraphObjectsView(): m.Component<FlamegraphObjectsViewAttrs>
 
       if (datasource === undefined || query === undefined) {
         return m(
-          DetailsShell,
-          {
-            title: nodeName ? `Flamegraph: ${nodeName}` : 'Flamegraph Objects',
-            fillHeight: true,
-            className: 'pf-hde-tab--padded',
-          },
+          '.pf-hde-tab--padded',
           m(
             '.pf-hde-card.pf-hde-mb-3',
             m(
@@ -238,45 +225,32 @@ export function FlamegraphObjectsView(): m.Component<FlamegraphObjectsViewAttrs>
         );
       }
 
-      return m(
-        DetailsShell,
-        {
-          title: rowCountHeading(
-            nodeName ? `Flamegraph: ${nodeName}` : 'Flamegraph Objects',
-            counter.use({engine, query, preamble, filters}),
-          ),
-          fillHeight: true,
-          buttons:
-            backToTimelineHref !== undefined
-              ? m(
-                  Anchor,
-                  {class: 'pf-hde-download-link', href: backToTimelineHref},
-                  'Back to Timeline',
-                )
-              : null,
-        },
-        m(DataGrid, {
-          schema: makeUiSchema(hrefFor, potentiallyMergedClasses),
-          data: datasource,
-          fillHeight: true,
-          initialColumns: [
-            {id: 'id', field: 'id'},
-            {id: 'cls', field: 'cls'},
-            {id: 'self_size', field: 'self_size'},
-            {id: 'native_size', field: 'native_size'},
-            {id: 'retained', field: 'retained'},
-            {id: 'retained_native', field: 'retained_native'},
-            {id: 'retained_count', field: 'retained_count'},
-            {id: 'reachable_size', field: 'reachable_size'},
-            {id: 'reachable_native', field: 'reachable_native'},
-            {id: 'reachable_count', field: 'reachable_count'},
-            {id: 'heap', field: 'heap'},
-          ],
-          onFiltersChanged: (newFilters) => {
-            filters = newFilters;
-          },
-        }),
-      );
+      return m(DataGrid, {
+        schema: makeUiSchema(hrefFor, potentiallyMergedClasses),
+        data: datasource,
+        fillHeight: true,
+        toolbarItemsRight:
+          backToTimelineHref !== undefined
+            ? m(
+                Anchor,
+                {class: 'pf-hde-download-link', href: backToTimelineHref},
+                'Back to Timeline',
+              )
+            : undefined,
+        initialColumns: [
+          {id: 'id', field: 'id'},
+          {id: 'cls', field: 'cls'},
+          {id: 'self_size', field: 'self_size'},
+          {id: 'native_size', field: 'native_size'},
+          {id: 'retained', field: 'retained'},
+          {id: 'retained_native', field: 'retained_native'},
+          {id: 'retained_count', field: 'retained_count'},
+          {id: 'reachable_size', field: 'reachable_size'},
+          {id: 'reachable_native', field: 'reachable_native'},
+          {id: 'reachable_count', field: 'reachable_count'},
+          {id: 'heap', field: 'heap'},
+        ],
+      });
     },
   };
 }

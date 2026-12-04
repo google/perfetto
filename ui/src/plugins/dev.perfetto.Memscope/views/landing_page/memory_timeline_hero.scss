@@ -36,90 +36,10 @@
     font-size: 11px;
     color: var(--pf-color-text-hint);
   }
-
-  &__side {
-    flex: 0 0 auto;
-    display: flex;
-    flex-direction: column;
-    align-items: flex-end;
-    justify-content: center;
-    gap: 5px;
-  }
-}
-
-.pf-memtl__status-controls {
-  display: flex;
-  align-items: center;
-  gap: 4px;
 }
 
 .pf-memtl__delta-badge-val {
   font-weight: 700;
-}
-
-.pf-memtl__pin-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  color: var(--pf-color-text);
-  background: color-mix(
-    in srgb,
-    var(--pf-col-inset) 70%,
-    var(--pf-col-surface)
-  );
-  border: 1px solid color-mix(in srgb, var(--pf-col-border) 70%, transparent);
-
-  &--comparing {
-    border-color: color-mix(
-      in srgb,
-      var(--pf-color-primary) 50%,
-      var(--pf-col-border)
-    );
-  }
-
-  .pf-icon {
-    font-size: 13px;
-    color: var(--pf-color-text-muted);
-  }
-}
-
-.pf-memtl__pin-ts {
-  color: var(--pf-color-text-muted);
-  font-weight: 600;
-}
-
-.pf-memtl__pin-tag {
-  font-weight: 700;
-
-  &--smaps {
-    color: #16a34a;
-
-    .pf-theme-provider--dark & {
-      color: #4ade80;
-    }
-  }
-
-  &--java {
-    color: #d97706;
-
-    .pf-theme-provider--dark & {
-      color: #fbbf24;
-    }
-  }
-
-  &--native {
-    color: #2563eb;
-
-    .pf-theme-provider--dark & {
-      color: #60a5fa;
-    }
-  }
 }
 
 .pf-memtl__canvas-wrap {
@@ -249,6 +169,11 @@
   .pf-memtl__marker-ring {
     fill: none;
     stroke-width: 1.75;
+
+    &--hover {
+      stroke-dasharray: 2.5 2;
+      opacity: 0.9;
+    }
   }
 
   &--smaps {
@@ -432,32 +357,6 @@
 .pf-memtl__curtain {
   fill: color-mix(in srgb, var(--pf-color-primary) 13%, transparent);
   pointer-events: none;
-}
-
-.pf-memtl__pin-line {
-  pointer-events: none;
-
-  &--default {
-    opacity: 0.72;
-  }
-
-  .pf-memtl__pin-glow {
-    stroke: var(--pf-color-primary);
-    stroke-width: 6;
-    opacity: 0.14;
-  }
-
-  .pf-memtl__pin-stem {
-    stroke: var(--pf-color-primary);
-    stroke-width: 1.75;
-  }
-
-  .pf-memtl__pin-caret {
-    fill: var(--pf-color-primary);
-    stroke: var(--pf-col-surface);
-    stroke-width: 1;
-    stroke-linejoin: round;
-  }
 }
 
 .pf-memtl__edge {

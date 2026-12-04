@@ -22,7 +22,6 @@ import type {
   SqlValue,
 } from '../../../../../../trace_processor/query_result';
 import {Anchor} from '../../../../../../widgets/anchor';
-import {DetailsShell} from '../../../../../../widgets/details_shell';
 import {Spinner} from '../../../../../../widgets/spinner';
 import type {MemoryView} from '../../memory_route';
 import {type HrefFn, sizeRenderer} from '../components';
@@ -186,15 +185,8 @@ export function OverviewView(): m.Component<OverviewViewAttrs> {
         return m('.pf-hde-loading', m(Spinner, {easing: true}));
       }
 
-      return m(
-        DetailsShell,
-        {
-          title: 'Duplicate Strings & Arrays',
-          fillHeight: true,
-          className: 'pf-hde-tab--padded',
-        },
-        [
-          duplicates.duplicateStrings && duplicates.duplicateStrings.length > 0
+      return m('.pf-hde-tab--padded', [
+        duplicates.duplicateStrings && duplicates.duplicateStrings.length > 0
             ? renderDuplicateSection(
                 'Duplicate Strings',
                 duplicates.duplicateStrings.length,
@@ -257,8 +249,7 @@ export function OverviewView(): m.Component<OverviewViewAttrs> {
                 ],
               )
             : null,
-        ],
-      );
+      ]);
     },
   };
 }

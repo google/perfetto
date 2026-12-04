@@ -1310,7 +1310,6 @@ export async function getSubclassNames(
       FROM (
         SELECT id FROM heap_graph_class
         WHERE coalesce(deobfuscated_name, name) = '${sqlEsc(rootName)}'
-        LIMIT 1
       )
     |> WHERE in_dump = 1
     |> SELECT name

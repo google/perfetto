@@ -40,7 +40,6 @@ import type {PathEntry} from '../types';
 import * as queries from '../queries';
 import type {HeapDump} from '../types';
 import {Anchor} from '../../../../../../widgets/anchor';
-import {DetailsShell} from '../../../../../../widgets/details_shell';
 
 const SUMMARY_SCHEMA: ColumnSchema = {
   property: {title: 'Property', columnType: 'text'},
@@ -489,26 +488,18 @@ export function BitmapGalleryView(): m.Component<BitmapGalleryViewAttrs> {
       } = vnode.attrs;
 
       if (!rows) {
-        return m(
-          DetailsShell,
-          {title: 'Bitmaps', fillHeight: true, className: 'pf-hde-tab--padded'},
-          m('.pf-hde-loading', m(Spinner, {easing: true})),
-        );
+        return m('.pf-hde-loading', m(Spinner, {easing: true}));
       }
 
       if (vnode.attrs.hasFieldValues === false || rows.length === 0) {
-        return m(
-          DetailsShell,
-          {title: 'Bitmaps', fillHeight: true, className: 'pf-hde-tab--padded'},
-          m(EmptyState, {
-            icon: 'image',
-            title:
-              vnode.attrs.hasFieldValues === false
-                ? 'Bitmap data requires an ART heap dump (.hprof)'
-                : 'No bitmap data available',
-            fillHeight: true,
-          }),
-        );
+        return m(EmptyState, {
+          icon: 'image',
+          title:
+            vnode.attrs.hasFieldValues === false
+              ? 'Bitmap data requires an ART heap dump (.hprof)'
+              : 'No bitmap data available',
+          fillHeight: true,
+        });
       }
 
       const urlFilters: Filter[] = [];
@@ -603,15 +594,10 @@ export function BitmapGalleryView(): m.Component<BitmapGalleryViewAttrs> {
         withoutPixels.length > 0 &&
         (!isFiltered || filteredWithoutPixels.length > 0);
 
-      return m(
-        DetailsShell,
-        {
-          title: isFiltered
-            ? `Bitmaps (${filteredRows.length.toLocaleString()} of ${rows.length.toLocaleString()})`
-            : `Bitmaps (${rows.length.toLocaleString()})`,
-          fillHeight: true,
-          className: 'pf-hde-tab--padded',
-          buttons: m(
+      return m('.pf-hde-tab--padded', [
+        m(
+          '.pf-hde-action-row.pf-hde-mb-3',
+          m(
             'label',
             {class: 'pf-hde-heading-control'},
             m('span.pf-hde-heading-control__label', 'Path'),
@@ -646,9 +632,8 @@ export function BitmapGalleryView(): m.Component<BitmapGalleryViewAttrs> {
               ],
             ),
           ),
-        },
-        [
-          isFiltered &&
+        ),
+        isFiltered &&
             m('.pf-hde-bitmap-filter-bar.pf-hde-mb-4', [
               m('.pf-hde-bitmap-filter-bar__info', [
                 m(Icon, {icon: 'filter_list'}),
@@ -668,7 +653,6 @@ export function BitmapGalleryView(): m.Component<BitmapGalleryViewAttrs> {
                 label: 'Show all bitmaps',
                 icon: 'close',
                 variant: ButtonVariant.Outlined,
-                compact: true,
                 onclick: clearAllFilters,
               }),
             ]),
@@ -771,8 +755,7 @@ export function BitmapGalleryView(): m.Component<BitmapGalleryViewAttrs> {
                 }),
               ])
             : null,
-        ],
-      );
+      ]);
     },
   };
 }

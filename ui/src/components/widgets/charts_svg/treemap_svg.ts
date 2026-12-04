@@ -21,15 +21,37 @@
 
 import m from 'mithril';
 import {classNames} from '../../../base/classnames';
+import {SimpleResizeObserver} from '../../../base/resize_observer';
 import {CursorTooltip} from '../../../widgets/cursor_tooltip';
 import {Icon} from '../../../widgets/icon';
 import {PopupPosition} from '../../../widgets/popup';
-import type {SunburstSegment, SunburstSegmentAction} from './sunburst_svg';
-import './sunburst_svg.scss';
 import './treemap_svg.scss';
 
-export type TreemapSegment = SunburstSegment;
-export type TreemapSegmentAction = SunburstSegmentAction;
+export interface TreemapSegmentAction {
+  readonly label: string;
+  readonly icon?: string;
+  readonly onclick: () => void;
+}
+
+export interface TreemapSegment {
+  // Optional stable key to disambiguate siblings that share the same display
+  // name. Falls back to `name`.
+  readonly key?: string;
+  readonly name: string;
+  readonly value: number;
+  readonly cssColor: string;
+  readonly children: readonly TreemapSegment[];
+  // Optional signed delta badge displayed inline in the synchronized legend
+  // (e.g. when comparing two snapshots).
+  readonly delta?: m.Children;
+  // Optional rich tooltip body. When omitted a default tooltip is shown with
+  // the name, formatted value, and share of the current root.
+  readonly tooltip?: m.Children;
+  // Optional contextual navigation links to drill further into dedicated views
+  // (shown in the breadcrumb bar when zoomed in, on legend rows, and invoked
+  // when clicking a leaf segment).
+  readonly actions?: readonly TreemapSegmentAction[];
+}
 
 const TOOLTIP_OFFSET_PX = 14;
 const DEFAULT_WIDTH = 520;
@@ -328,9 +350,9 @@ function defaultTooltip(
   formatValue: (v: number) => string,
 ): m.Children {
   return [
-    m('.pf-sunburst-tooltip__name', seg.name),
+    m('.pf-treemap-tooltip__name', seg.name),
     m(
-      '.pf-sunburst-tooltip__value',
+      '.pf-treemap-tooltip__value',
       `${formatValue(seg.value)} · ${(shareOfRoot * 100).toFixed(1)}%`,
     ),
   ];
@@ -340,12 +362,46 @@ export class TreemapSvg implements m.ClassComponent<TreemapSvgAttrs> {
   private readonly instanceId = nextTreemapInstanceId++;
   private hoveredId?: string;
   private zoomPath: string[] = [];
+  private resizeObs?: Disposable;
+  private observedWrap?: HTMLElement;
+  private measuredWidth?: number;
+
+  private observeWrap(dom: Element) {
+    const wrap = dom.querySelector('.pf-treemap__canvas-wrap');
+    if (!(wrap instanceof HTMLElement)) return;
+    if (this.observedWrap === wrap) return;
+    this.resizeObs?.[Symbol.dispose]();
+    this.observedWrap = wrap;
+    const update = () => {
+      const w = Math.floor(wrap.clientWidth);
+      if (w > 0 && w !== this.measuredWidth) {
+        this.measuredWidth = w;
+        m.redraw();
+      }
+    };
+    update();
+    this.resizeObs = new SimpleResizeObserver(wrap, update);
+  }
+
+  oncreate({dom}: m.VnodeDOM<TreemapSvgAttrs>) {
+    this.observeWrap(dom);
+  }
+
+  onupdate({dom}: m.VnodeDOM<TreemapSvgAttrs>) {
+    this.observeWrap(dom);
+  }
+
+  onremove() {
+    this.resizeObs?.[Symbol.dispose]();
+    this.resizeObs = undefined;
+    this.observedWrap = undefined;
+  }
 
   view({attrs}: m.CVnode<TreemapSvgAttrs>): m.Children {
     const {
       data,
       formatValue = defaultFormatValue,
-      width = DEFAULT_WIDTH,
+      width = this.measuredWidth ?? DEFAULT_WIDTH,
       height = DEFAULT_HEIGHT,
       onSegmentClick,
       zoomable = true,
@@ -868,6 +924,7 @@ export class TreemapSvg implements m.ClassComponent<TreemapSvgAttrs> {
                 'width': width,
                 'height': height,
                 'viewBox': `0 0 ${width} ${height}`,
+                'style': {height: `${height}px`},
                 'role': 'img',
                 'aria-label': `${focus.name} treemap chart`,
               },
@@ -1061,7 +1118,7 @@ export class TreemapSvg implements m.ClassComponent<TreemapSvgAttrs> {
             offset: TOOLTIP_OFFSET_PX,
             skidOffset: TOOLTIP_OFFSET_PX,
           },
-          m('.pf-sunburst-tooltip', [
+          m('.pf-treemap-tooltip', [
             hoveredNode.seg.tooltip ??
               defaultTooltip(
                 hoveredNode.seg,
@@ -1069,11 +1126,11 @@ export class TreemapSvg implements m.ClassComponent<TreemapSvgAttrs> {
                 formatValue,
               ),
             hoveredNode.hasChildren && zoomable
-              ? m('.pf-sunburst-tooltip__hint', 'Click to drill down further')
+              ? m('.pf-treemap-tooltip__hint', 'Click to drill down further')
               : !hoveredNode.hasChildren &&
                 hoveredNode.seg.actions?.[0] !== undefined &&
                 m(
-                  '.pf-sunburst-tooltip__hint',
+                  '.pf-treemap-tooltip__hint',
                   `Click to open: ${hoveredNode.seg.actions[0].label} ↗`,
                 ),
           ]),

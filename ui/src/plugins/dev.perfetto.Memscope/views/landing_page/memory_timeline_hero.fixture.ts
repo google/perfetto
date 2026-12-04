@@ -210,15 +210,33 @@ function timelineFixture(args: FixtureArgs, opts: FixtureOpts): m.Component {
           data: opts.loading ? undefined : (opts.data ?? BASE_DATA),
           onSelect: (next) => {
             selection = next;
-            record({
-              event: 'select',
-              base:
-                next?.base !== undefined
-                  ? Number(next.base - TRACE_START)
-                  : undefined,
-              sel:
-                next !== undefined ? Number(next.sel - TRACE_START) : undefined,
-            });
+            if (next === undefined) {
+              record({event: 'select', kind: undefined});
+            } else if (next.kind === 'range') {
+              record({
+                event: 'select',
+                kind: 'range',
+                base: Number(next.base - TRACE_START),
+                sel: Number(next.sel - TRACE_START),
+              });
+            } else {
+              record({
+                event: 'select',
+                kind: 'single',
+                smaps:
+                  next.sel.smaps !== undefined
+                    ? Number(next.sel.smaps - TRACE_START)
+                    : undefined,
+                java:
+                  next.sel.java !== undefined
+                    ? Number(next.sel.java - TRACE_START)
+                    : undefined,
+                native:
+                  next.sel.native !== undefined
+                    ? Number(next.sel.native - TRACE_START)
+                    : undefined,
+              });
+            }
           },
           onSelectDump: (dump) => {
             activeDump = dump;
@@ -239,13 +257,16 @@ export default {
   // Brushed diff range showing curtain, handles, and per-rail diff lines.
   range_selected: (args) =>
     timelineFixture(args, {
-      initialSelection: {base: sec(14), sel: sec(43)},
+      initialSelection: {kind: 'range', base: sec(14), sel: sec(43)},
     }),
 
   // Single snapshot pinned on the timeline.
   pinned: (args) =>
     timelineFixture(args, {
-      initialSelection: {sel: sec(27)},
+      initialSelection: {
+        kind: 'single',
+        sel: {smaps: sec(26), java: sec(28), native: sec(27)},
+      },
     }),
 
   // Sample rails only (no process RSS counter track).

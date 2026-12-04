@@ -79,16 +79,17 @@
   }
 }
 
-.pf-details-shell.pf-hde-tab--padded {
-  .pf-content {
-    padding: 1rem;
-    box-sizing: border-box;
-    display: flex;
-    flex-direction: column;
+.pf-hde-tab--padded {
+  height: 100%;
+  padding: 1rem;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  background: var(--pf-col-base, var(--pf-color-background-secondary));
 
-    > .pf-hde-view-scroll {
-      flex: 0 0 auto;
-    }
+  > .pf-hde-view-scroll {
+    flex: 0 0 auto;
   }
 }
 
@@ -97,7 +98,6 @@
   display: inline-flex;
   align-items: center;
   gap: 0.375rem;
-  font-size: 0.875rem;
 
   &__label {
     color: var(--pf-color-text-hint);
@@ -477,4 +477,14 @@
 .pf-hde-page__tabs {
   flex-grow: 1;
   overflow: hidden;
+}
+
+.pf-hde-objects-filters {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.pf-hde-objects-class-filter {
+  min-width: 280px;
 }

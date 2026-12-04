@@ -13,24 +13,21 @@
 // limitations under the License.
 
 // The "Memory Breakdown" panel: a complete breakdown of resident memory for one
-// process, from smaps, rendered as a switchable interactive SVG sunburst or
-// treemap chart.
+// process, from smaps, rendered as an interactive SVG treemap chart.
 // Drills down into:
 //   - File-backed → bucket → top mapped files (smaps paths)
 //   - Native → top unreleased callsites (heapprofd) + Unattributed
-//   - Java → Reachable → either a multi-level dominator tree (disjoint retained
-//     sizes) or top classes by shallow + registered native size.
+//   - Java → either a multi-level dominator tree (disjoint retained sizes) or
+//     top classes by shallow + registered native size + Unreachable / other.
 
 import m from 'mithril';
-import {assertUnreachable} from '../../../../../base/assert';
 import {AsyncMemo} from '../../../../../base/async_memo';
 import {Time, type time} from '../../../../../base/time';
 import {
-  SunburstSvg,
-  type SunburstSegment,
-  type SunburstSegmentAction,
-} from '../../../../../components/widgets/charts_svg/sunburst_svg';
-import {TreemapSvg} from '../../../../../components/widgets/charts_svg/treemap_svg';
+  TreemapSvg,
+  type TreemapSegment,
+  type TreemapSegmentAction,
+} from '../../../../../components/widgets/charts_svg/treemap_svg';
 import type {Trace} from '../../../../../public/trace';
 import {SMAPS_TRACK_KIND} from '../../../../../public/track_kinds';
 import {
@@ -45,7 +42,12 @@ import {Panel} from '../../../components/panel';
 import {deltaText, formatBytes, formatDelta} from '../mem_format';
 import type {JavaHeapView, MemoryView} from '../memory_route';
 import {findProcessTrack, showInTimelineLink} from '../process_links';
-import {emptyPanel, loadingPanel, shortClassName} from '../section_widgets';
+import {
+  emptyPanel,
+  loadingPanel,
+  loadingPlaceholder,
+  shortClassName,
+} from '../section_widgets';
 import {nearestByTs} from '../selection';
 import {
   MEMMAP_GREY,
@@ -59,8 +61,7 @@ const TOP_ITEMS = 8;
 const TOP_DOM_CHILDREN = 6;
 const TOP_FILE_PATHS = 8;
 
-type JavaSunburstMode = 'dominators' | 'shallow';
-type MemoryChartType = 'sunburst' | 'treemap';
+type JavaTreemapMode = 'dominators' | 'shallow';
 
 // File-backed subcategories for the memory map's second level, in display
 // order. Keys match the buckets produced by SMAPS_FILE_BUCKET_CASE_SQL.
@@ -154,9 +155,6 @@ const MEMMAP_BLOCK_INFO: Record<string, string> = {
     'Native resident memory the profiler could not attribute: allocations ' +
     'that predate the trace, unprofiled allocators, metadata, and ' +
     'fragmentation.',
-  'Reachable':
-    'Java heap still reachable from GC roots at the nearest heap dump - live ' +
-    'objects the collector cannot free.',
   'Unreachable / other':
     'Managed heap not accounted for as reachable at the nearest dump: ' +
     'garbage awaiting collection, runtime overhead and dump skew.',
@@ -223,7 +221,7 @@ interface MemExtras {
   readonly filePathsByBucket: ReadonlyMap<string, readonly FilePathItem[]>;
 }
 
-interface SunburstDrillNav {
+interface TreemapDrillNav {
   readonly openView?: (view: MemoryView) => void;
   readonly openJavaHeap?: (ts: time, view: JavaHeapView) => void;
 }
@@ -261,16 +259,15 @@ export class MemoryMap implements m.ClassComponent<MemoryMapAttrs> {
   private readonly slot = new AsyncMemo<MemoryMapData>();
   // Cross-source drill-down data for the selected/baseline snapshot.
   private readonly extrasSlot = new AsyncMemo<ExtrasPair>();
-  private javaMode: JavaSunburstMode = 'dominators';
-  private chartType: MemoryChartType = 'treemap';
+  private javaMode: JavaTreemapMode = 'dominators';
   private latestAttrs?: MemoryMapAttrs;
   // Cached built tree so hover-driven redraws don't rebuild the hierarchy.
   private cachedExtrasPair?: ExtrasPair;
-  private cachedJavaMode?: JavaSunburstMode;
+  private cachedJavaMode?: JavaTreemapMode;
   private cachedSnapTs?: time;
   private cachedBaseTs?: time;
   private cachedHasJavaHeap = false;
-  private cachedTree?: SunburstSegment;
+  private cachedTree?: TreemapSegment;
 
   onremove() {
     this.slot.dispose();
@@ -306,13 +303,10 @@ export class MemoryMap implements m.ClassComponent<MemoryMapAttrs> {
         message: 'No smaps data in this trace for this process.',
       });
     }
-    const selIdx = snaps.indexOf(snap);
     const baseSnap =
       baseTs !== undefined ? nearestByTs(snaps, baseTs) : undefined;
     const base =
       baseSnap !== undefined && baseSnap.ts !== snap.ts ? baseSnap : undefined;
-    const baseIdx = base !== undefined ? snaps.indexOf(base) : undefined;
-    const comparing = base !== undefined;
 
     const extrasPair = this.extrasSlot.use({
       key: {
@@ -333,7 +327,7 @@ export class MemoryMap implements m.ClassComponent<MemoryMapAttrs> {
     }).data;
 
     const hasJavaHeap = attrs.onOpenJavaHeap !== undefined;
-    let tree: SunburstSegment | undefined;
+    let tree: TreemapSegment | undefined;
     if (extrasPair !== undefined) {
       if (
         this.cachedExtrasPair !== extrasPair ||
@@ -343,7 +337,7 @@ export class MemoryMap implements m.ClassComponent<MemoryMapAttrs> {
         this.cachedHasJavaHeap !== hasJavaHeap ||
         this.cachedTree === undefined
       ) {
-        const drillNav: SunburstDrillNav = {
+        const drillNav: TreemapDrillNav = {
           openView:
             attrs.onNavigate !== undefined
               ? (view: MemoryView) => this.latestAttrs?.onNavigate?.(view)
@@ -381,138 +375,60 @@ export class MemoryMap implements m.ClassComponent<MemoryMapAttrs> {
       (extrasPair.sel.javaDominators.length > 0 ||
         extrasPair.sel.javaShallowClasses.length > 0);
 
-    const smapsTrackNode = findProcessTrack(
-      trace,
-      upid,
-      (k) => k === SMAPS_TRACK_KIND,
-    );
-
-    const showSnapHeader = comparing || snaps.length > 1;
-
     return m(
       Panel,
       m(Panel.Header, {
         title: TITLE,
         help: SECTION_HELP,
-        controls: [
-          m(
-            RadioGroup,
-            {
-              selectedValue: this.chartType,
-              onValueChange: (value: string) => {
-                if (value === 'sunburst' || value === 'treemap') {
-                  this.chartType = value;
-                }
-              },
-            },
-            m(
-              RadioGroup.Button,
-              {
-                value: 'sunburst',
-                icon: 'donut_large',
-                title: 'Concentric radial sunburst chart',
-              },
-              'Sunburst',
-            ),
-            m(
-              RadioGroup.Button,
-              {
-                value: 'treemap',
-                icon: 'grid_view',
-                title: 'Proportional area treemap chart',
-              },
-              'Treemap',
-            ),
-          ),
-          attrs.onNavigate !== undefined &&
-            m(Button, {
-              label: 'Jump to VMAs',
-              icon: 'table_rows',
-              variant: ButtonVariant.Outlined,
-              compact: true,
-              onclick: () => attrs.onNavigate?.({kind: 'smaps'}),
-            }),
-          showInTimelineLink(trace, smapsTrackNode?.uri, snap.eventId),
-        ],
       }),
       m(
         Panel.Body,
         m('.pf-memscope-memmap', [
-          (showSnapHeader || hasJavaDrilldown) &&
+          hasJavaDrilldown &&
             m('.pf-memscope-memmap__section-header', [
-              showSnapHeader &&
+              m('.pf-memscope-memmap__java-mode', [
+                m('span.pf-memscope-memmap__java-mode-label', 'Java:'),
                 m(
-                  'span.pf-memscope-memmap__section-title',
+                  RadioGroup,
                   {
-                    className:
-                      comparing && baseIdx !== undefined
-                        ? 'pf-memscope-memmap__section-title--diff'
-                        : 'pf-memscope-memmap__section-title--straight',
-                  },
-                  comparing && baseIdx !== undefined
-                    ? `Diffing snapshot #${baseIdx + 1} → #${selIdx + 1}`
-                    : `Snapshot #${selIdx + 1} - t=${snap.x.toFixed(0)}s`,
-                ),
-              hasJavaDrilldown &&
-                m('.pf-memscope-memmap__java-mode', [
-                  m('span.pf-memscope-memmap__java-mode-label', 'Java:'),
-                  m(
-                    RadioGroup,
-                    {
-                      selectedValue: this.javaMode,
-                      onValueChange: (value: string) => {
-                        if (value === 'dominators' || value === 'shallow') {
-                          this.javaMode = value;
-                        }
-                      },
+                    selectedValue: this.javaMode,
+                    onValueChange: (value: string) => {
+                      if (value === 'dominators' || value === 'shallow') {
+                        this.javaMode = value;
+                      }
                     },
-                    m(
-                      RadioGroup.Button,
-                      {
-                        value: 'dominators',
-                        title:
-                          'Multi-level dominator tree (disjoint retained sizes summing to 100% of reachable Java heap)',
-                      },
-                      'Dominators (retained)',
-                    ),
-                    m(
-                      RadioGroup.Button,
-                      {
-                        value: 'shallow',
-                        title:
-                          'Top classes by shallow + registered native size (exact 100% partition; retained size shown on hover)',
-                      },
-                      'Shallow by class',
-                    ),
+                  },
+                  m(
+                    RadioGroup.Button,
+                    {
+                      value: 'dominators',
+                      title:
+                        'Multi-level dominator tree (disjoint retained sizes summing to 100% of reachable Java heap)',
+                    },
+                    'Dominators (retained)',
                   ),
-                ]),
+                  m(
+                    RadioGroup.Button,
+                    {
+                      value: 'shallow',
+                      title:
+                        'Top classes by shallow + registered native size (exact 100% partition; retained size shown on hover)',
+                    },
+                    'Shallow by class',
+                  ),
+                ),
+              ]),
             ]),
           tree !== undefined
-            ? this.renderChart(tree)
-            : m('.pf-memscope-placeholder', 'Building memory map…'),
+            ? m(TreemapSvg, {
+                data: tree,
+                formatValue: formatBytes,
+                maxVisibleDepth: 3,
+              })
+            : loadingPlaceholder('Building memory map…'),
         ]),
       ),
     );
-  }
-
-  private renderChart(tree: SunburstSegment): m.Children {
-    switch (this.chartType) {
-      case 'sunburst':
-        return m(SunburstSvg, {
-          data: tree,
-          formatValue: formatBytes,
-          size: 460,
-          maxVisibleDepth: 4,
-        });
-      case 'treemap':
-        return m(TreemapSvg, {
-          data: tree,
-          formatValue: formatBytes,
-          maxVisibleDepth: 3,
-        });
-      default:
-        assertUnreachable(this.chartType);
-    }
   }
 }
 
@@ -1151,21 +1067,20 @@ const FILE_BUCKET_SMAPS_FILTERS: Record<string, string> = {
   other_file: '^/',
 };
 
-// Builds the nested region tree for one snapshot, shaped for SunburstSvg:
+// Builds the nested region tree for one snapshot, shaped for TreemapSvg:
 //   root        → File-backed / Anonymous / Graphics / Other
 //   File-backed → .so / .jar-.oat / resources / other → top mapped paths
 //   Anonymous   → Native / Java / Thread stacks / Other anon
 //   Native      → top callsites (heapprofd) / Unattributed
-//   Java        → Reachable (→ dominator tree OR top shallow classes) /
-//                 Unreachable / other
+//   Java        → dominator tree (or top shallow classes) / Unreachable / other
 // `baseByPath` (compare mode) adds a "Δ vs baseline" line to each tooltip.
 function buildMemTree(
   snap: MemSnapshot,
   extras: MemExtras,
-  javaMode: JavaSunburstMode,
+  javaMode: JavaTreemapMode,
   baseByPath?: ReadonlyMap<string, number>,
-  nav?: SunburstDrillNav,
-): SunburstSegment {
+  nav?: TreemapDrillNav,
+): TreemapSegment {
   const get = (key: string) => snap.byCategory.get(key);
   const resSwap = (r?: CategoryBytes) => (r ? r.rss + r.swap : 0);
 
@@ -1202,15 +1117,15 @@ function buildMemTree(
     readonly tooltipTitle?: string;
     readonly bytes: number;
     readonly color: string;
-    readonly children?: SunburstSegment[];
+    readonly children?: TreemapSegment[];
     readonly extraTip?: m.Children;
-    readonly actions?: readonly SunburstSegmentAction[];
-  }): SunburstSegment => {
+    readonly actions?: readonly TreemapSegmentAction[];
+  }): TreemapSegment => {
     const share = total > 0 ? ((opts.bytes / total) * 100).toFixed(1) : '0';
     const tip: m.Children = [
-      m('.pf-sunburst-tooltip__name', opts.tooltipTitle ?? opts.label),
+      m('.pf-treemap-tooltip__name', opts.tooltipTitle ?? opts.label),
       m(
-        '.pf-sunburst-tooltip__value',
+        '.pf-treemap-tooltip__value',
         `${formatBytes(opts.bytes)} - ${share}% of footprint`,
       ),
     ];
@@ -1230,7 +1145,7 @@ function buildMemTree(
     }
     const info = MEMMAP_BLOCK_INFO[opts.label];
     if (info !== undefined && opts.extraTip === undefined) {
-      tip.push(m('.pf-sunburst-tooltip__desc', info));
+      tip.push(m('.pf-treemap-tooltip__desc', info));
     }
     return {
       key: opts.key ?? opts.label,
@@ -1246,11 +1161,11 @@ function buildMemTree(
     };
   };
 
-  // Contextual drill-further actions linking sunburst regions to full pages.
+  // Contextual drill-further actions linking treemap regions to full pages.
   const smapsAction = (
     label: string,
     filter?: string,
-  ): SunburstSegmentAction[] =>
+  ): TreemapSegmentAction[] =>
     nav?.openView !== undefined
       ? [
           {
@@ -1267,7 +1182,7 @@ function buildMemTree(
       : [];
 
   const nativeSmapsFilter = 'scudo|libc_malloc|jemalloc|GWP-ASan|^\\[heap\\]$';
-  const nativeActions: SunburstSegmentAction[] = [];
+  const nativeActions: TreemapSegmentAction[] = [];
   if (extras.nativeSeen === 0) {
     nativeActions.push(
       ...smapsAction('Native VMAs in Smaps', nativeSmapsFilter),
@@ -1293,7 +1208,7 @@ function buildMemTree(
     );
   }
 
-  const javaActions: SunburstSegmentAction[] = [];
+  const javaActions: TreemapSegmentAction[] = [];
   if (nav?.openJavaHeap !== undefined && extras.javaDumpTs !== undefined) {
     const jTs = extras.javaDumpTs;
     javaActions.push(
@@ -1317,8 +1232,8 @@ function buildMemTree(
     javaActions.push(...smapsAction('Java VMAs in Smaps', 'dalvik'));
   }
 
-  const javaClassActions = (clsName: string): SunburstSegmentAction[] => {
-    const out: SunburstSegmentAction[] = [];
+  const javaClassActions = (clsName: string): TreemapSegmentAction[] => {
+    const out: TreemapSegmentAction[] = [];
     const shortName = formatJavaLabel(clsName);
     const jTs = extras.javaDumpTs;
     if (nav?.openJavaHeap !== undefined && jTs !== undefined) {
@@ -1382,7 +1297,7 @@ function buildMemTree(
       baseCounts.set(base, (baseCounts.get(base) ?? 0) + 1);
     }
 
-    const pathSegs: SunburstSegment[] = [];
+    const pathSegs: TreemapSegment[] = [];
     let usedBytes = 0;
     for (let j = 0; j < rawPaths.length; j++) {
       const item = rawPaths[j];
@@ -1437,7 +1352,7 @@ function buildMemTree(
 
   // Native level 3: top unreleased heapprofd callsites directly under Native.
   const nativePath = 'Anonymous/Native';
-  const nativeCallsiteSegs: SunburstSegment[] = [];
+  const nativeCallsiteSegs: TreemapSegment[] = [];
   if (nativeSeen > 0 && extras.nativeCallsites.length > 0) {
     const rawSum = extras.nativeCallsites.reduce((s, c) => s + c.bytes, 0);
     const scale = rawSum > nativeSeen && rawSum > 0 ? nativeSeen / rawSum : 1;
@@ -1453,12 +1368,12 @@ function buildMemTree(
           : '0';
       const extraTip: m.Children = [
         m(
-          '.pf-sunburst-tooltip__meta',
+          '.pf-treemap-tooltip__meta',
           `${pctProfiled}% of profiled native · ${cs.allocs.toLocaleString()} allocs`,
         ),
         cs.frames.length > 0 &&
           m(
-            '.pf-sunburst-tooltip__stack',
+            '.pf-treemap-tooltip__stack',
             cs.frames.map((f, fi) =>
               m('div', {key: fi}, `${fi === 0 ? '' : '↳ '}${f}`),
             ),
@@ -1486,7 +1401,7 @@ function buildMemTree(
           bytes: otherNative,
           color: NATIVE_OTHER_COLOR,
           extraTip: m(
-            '.pf-sunburst-tooltip__desc',
+            '.pf-treemap-tooltip__desc',
             'Remaining unreleased native allocations beyond the top callsites.',
           ),
           actions: nativeActions,
@@ -1501,7 +1416,7 @@ function buildMemTree(
         bytes: nativeSeen,
         color: NATIVE_OTHER_COLOR,
         extraTip: m(
-          '.pf-sunburst-tooltip__desc',
+          '.pf-treemap-tooltip__desc',
           'Unreleased native allocations observed by heapprofd.',
         ),
         actions: nativeActions,
@@ -1509,11 +1424,12 @@ function buildMemTree(
     );
   }
 
-  // Java level 4(+): either multi-level Dominator tree (disjoint retained
-  // sizes) or top classes by shallow + registered native size.
-  const javaReachPath = 'Anonymous/Java/Reachable';
-  const javaReachChildren: SunburstSegment[] = [];
-  const effectiveJavaMode: JavaSunburstMode =
+  // Java level 3(+): either multi-level Dominator tree (disjoint retained
+  // sizes) or top classes by shallow + registered native size, placed directly
+  // under Anonymous/Java alongside Unreachable / other.
+  const javaPath = 'Anonymous/Java';
+  const javaChildren: TreemapSegment[] = [];
+  const effectiveJavaMode: JavaTreemapMode =
     javaMode === 'dominators' && extras.javaDominators.length > 0
       ? 'dominators'
       : extras.javaShallowClasses.length > 0
@@ -1528,7 +1444,7 @@ function buildMemTree(
       parentSelfBytes: number,
       depth: number,
       parentCls?: string,
-    ): SunburstSegment[] => {
+    ): TreemapSegment[] => {
       if (nodes.length === 0 || parentTargetBytes <= 0) return [];
       const rawChildrenSum = nodes.reduce((s, n) => s + n.bytes, 0);
       const rawTotal = rawChildrenSum + Math.max(0, parentSelfBytes);
@@ -1536,7 +1452,7 @@ function buildMemTree(
         rawTotal > parentTargetBytes && rawTotal > 0
           ? parentTargetBytes / rawTotal
           : 1;
-      const out: SunburstSegment[] = [];
+      const out: TreemapSegment[] = [];
       let used = 0;
 
       for (let i = 0; i < nodes.length; i++) {
@@ -1563,11 +1479,11 @@ function buildMemTree(
             : [];
         const extraTip: m.Children = [
           m(
-            '.pf-sunburst-tooltip__meta',
+            '.pf-treemap-tooltip__meta',
             `Disjoint retained: ${formatBytes(node.bytes)} (${pctJava}% of reachable Java)`,
           ),
           m(
-            '.pf-sunburst-tooltip__meta',
+            '.pf-treemap-tooltip__meta',
             `${node.instCount.toLocaleString()} ${node.instCount === 1 ? 'instance' : 'instances'} dominating ${node.domCount.toLocaleString()} objects` +
               (node.selfBytes > 0
                 ? ` · self ${formatBytes(node.selfBytes)}`
@@ -1607,7 +1523,7 @@ function buildMemTree(
             bytes: scaledParentSelf,
             color: JAVA_SELF_COLOR,
             extraTip: m(
-              '.pf-sunburst-tooltip__desc',
+              '.pf-treemap-tooltip__desc',
               'Shallow + registered native bytes of the parent object(s) themselves.',
             ),
             actions:
@@ -1628,7 +1544,7 @@ function buildMemTree(
             bytes: rem,
             color: JAVA_OTHER_COLOR,
             extraTip: m(
-              '.pf-sunburst-tooltip__desc',
+              '.pf-treemap-tooltip__desc',
               depth === 1
                 ? 'Remaining root dominators (and weak-only reachable objects) beyond the top entries.'
                 : 'Remaining dominated descendants (plus small self size) beyond the top child classes.',
@@ -1640,14 +1556,8 @@ function buildMemTree(
       return out;
     };
 
-    javaReachChildren.push(
-      ...buildDomLevel(
-        extras.javaDominators,
-        javaReachPath,
-        javaReachable,
-        0,
-        1,
-      ),
+    javaChildren.push(
+      ...buildDomLevel(extras.javaDominators, javaPath, javaReachable, 0, 1),
     );
   } else if (javaReachable > 0 && extras.javaShallowClasses.length > 0) {
     const rawSum = extras.javaShallowClasses.reduce(
@@ -1670,11 +1580,11 @@ function buildMemTree(
           : '0';
       const extraTip: m.Children = [
         m(
-          '.pf-sunburst-tooltip__meta',
+          '.pf-treemap-tooltip__meta',
           `${pctJava}% of reachable Java · ${cls.objCount.toLocaleString()} instances`,
         ),
         m(
-          '.pf-sunburst-tooltip__meta',
+          '.pf-treemap-tooltip__meta',
           `Shallow: ${formatBytes(cls.shallowBytes)}` +
             (cls.nativeBytes > 0
               ? ` + Native: ${formatBytes(cls.nativeBytes)}`
@@ -1684,9 +1594,9 @@ function buildMemTree(
               : ''),
         ),
       ];
-      javaReachChildren.push(
+      javaChildren.push(
         seg({
-          path: `${javaReachPath}/${cls.typeName}`,
+          path: `${javaPath}/${cls.typeName}`,
           key: cls.typeName,
           label: formatJavaLabel(cls.typeName),
           tooltipTitle: cls.typeName,
@@ -1698,21 +1608,35 @@ function buildMemTree(
       );
     }
     const otherClasses = javaReachable - used;
-    if (javaReachChildren.length > 0 && otherClasses > 1) {
-      javaReachChildren.push(
+    if (javaChildren.length > 0 && otherClasses > 1) {
+      javaChildren.push(
         seg({
-          path: `${javaReachPath}/Other classes`,
+          path: `${javaPath}/Other classes`,
           label: 'Other classes',
           bytes: otherClasses,
           color: JAVA_OTHER_COLOR,
           extraTip: m(
-            '.pf-sunburst-tooltip__desc',
+            '.pf-treemap-tooltip__desc',
             'Remaining reachable Java classes beyond the top shallow-size entries.',
           ),
           actions: javaActions,
         }),
       );
     }
+  } else if (javaReachable > 0) {
+    javaChildren.push(
+      seg({
+        path: `${javaPath}/Other classes`,
+        label: 'Other classes',
+        bytes: javaReachable,
+        color: JAVA_OTHER_COLOR,
+        extraTip: m(
+          '.pf-treemap-tooltip__desc',
+          'Reachable Java heap objects recorded at the nearest heap dump.',
+        ),
+        actions: javaActions,
+      }),
+    );
   }
 
   const anonChildren = [
@@ -1737,22 +1661,15 @@ function buildMemTree(
       ].filter((s) => s.value > 0),
     }),
     seg({
-      path: 'Anonymous/Java',
+      path: javaPath,
       label: 'Java',
       bytes: javaBytes,
       color: javaColor,
       actions: javaActions,
       children: [
+        ...javaChildren,
         seg({
-          path: javaReachPath,
-          label: 'Reachable',
-          bytes: javaReachable,
-          color: javaColor,
-          children: javaReachChildren,
-          actions: javaActions,
-        }),
-        seg({
-          path: 'Anonymous/Java/Unreachable / other',
+          path: `${javaPath}/Unreachable / other`,
           label: 'Unreachable / other',
           bytes: javaBytes - javaReachable,
           color: MEMMAP_LIGHTEN[javaColor] ?? javaColor,
@@ -1826,7 +1743,7 @@ function buildMemTree(
 
 // Flattens a region tree to a full-path → bytes map for compare-mode diffs.
 function flattenMemTree(
-  seg: SunburstSegment,
+  seg: TreemapSegment,
   parentPath: string,
   out: Map<string, number>,
 ): Map<string, number> {

@@ -50,7 +50,6 @@ import {
 import {ClassNameWithWarning} from '../../../../../../components/merged_class_warning';
 import * as queries from '../queries';
 import {Anchor} from '../../../../../../widgets/anchor';
-import {DetailsShell} from '../../../../../../widgets/details_shell';
 import {AsyncMemo} from '../../../../../../base/async_memo';
 
 export interface ObjectParams {
@@ -568,25 +567,12 @@ export function ObjectView(): m.Component<ObjectViewAttrs> {
       });
 
       if (isPending) {
-        return m(
-          DetailsShell,
-          {
-            title: `Object ${fmtHex(params.id)}`,
-            fillHeight: true,
-            className: 'pf-hde-tab--padded',
-          },
-          m('.pf-hde-loading', m(Spinner, {easing: true})),
-        );
+        return m('.pf-hde-loading', m(Spinner, {easing: true}));
       }
 
       if (!detail) {
         return m(
-          DetailsShell,
-          {
-            title: `Object ${fmtHex(params.id)}`,
-            fillHeight: true,
-            className: 'pf-hde-tab--padded',
-          },
+          '.pf-hde-tab--padded',
           m('.pf-hde-error-text', 'No object with id ' + fmtHex(params.id)),
         );
       }
@@ -615,12 +601,7 @@ export function ObjectView(): m.Component<ObjectViewAttrs> {
           : null;
 
       return m(
-        DetailsShell,
-        {
-          title: 'Object ' + fmtHex(row.id),
-          fillHeight: true,
-          className: 'pf-hde-tab--padded',
-        },
+        '.pf-hde-tab--padded',
         m('.pf-hde-view-scroll.pf-hde-view-stack', [
           m('.pf-hde-action-row', [m(InstanceLink, {row, hrefFor})]),
 

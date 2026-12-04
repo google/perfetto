@@ -127,15 +127,14 @@
 .pf-treemap__layout {
   display: flex;
   align-items: flex-start;
-  justify-content: center;
   flex-wrap: wrap;
-  gap: 20px 32px;
+  gap: 20px 24px;
+  width: 100%;
 }
 
 .pf-treemap__card {
-  flex: 1 1 460px;
+  flex: 3 1 520px;
   min-width: 300px;
-  max-width: 680px;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -226,7 +225,6 @@
 .pf-treemap__svg {
   display: block;
   width: 100%;
-  height: auto;
   user-select: none;
 }
 
@@ -370,7 +368,6 @@
 .pf-treemap__legend {
   flex: 1 1 320px;
   min-width: 260px;
-  max-width: 560px;
   max-height: 460px;
   overflow-y: auto;
   display: flex;
@@ -541,4 +538,56 @@
   font-size: 15px;
   color: var(--pf-color-text-hint);
   margin-left: -4px;
+}
+
+.pf-treemap-tooltip {
+  &__name {
+    font-weight: 600;
+    font-size: var(--pf-font-size-s, 12px);
+    color: var(--pf-color-text, rgb(0 0 0 / 85%));
+    word-break: break-word;
+  }
+
+  &__value {
+    margin-top: 2px;
+    font-size: var(--pf-font-size-xs, 11px);
+    font-variant-numeric: tabular-nums;
+    color: var(--pf-color-text-muted, rgb(0 0 0 / 60%));
+  }
+
+  &__meta {
+    margin-top: 3px;
+    font-size: var(--pf-font-size-xs, 11px);
+    font-variant-numeric: tabular-nums;
+    color: var(--pf-color-text-muted, rgb(0 0 0 / 70%));
+  }
+
+  &__stack {
+    margin-top: 5px;
+    max-width: 340px;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    font-family: var(--pf-font-monospace, monospace);
+    font-size: 10px;
+    line-height: 1.35;
+    color: var(--pf-color-text-muted, rgb(0 0 0 / 70%));
+    word-break: break-all;
+  }
+
+  &__desc {
+    margin-top: 6px;
+    max-width: 280px;
+    white-space: normal;
+    font-size: var(--pf-font-size-xs, 11px);
+    line-height: 1.4;
+    color: var(--pf-color-text-muted, rgb(0 0 0 / 60%));
+  }
+
+  &__hint {
+    margin-top: 5px;
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--pf-color-primary);
+  }
 }

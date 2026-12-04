@@ -25,17 +25,13 @@ import {
   countRenderer,
   shortClassName,
   SQL_PREAMBLE,
-  RowCounter,
-  rowCountHeading,
   COL_INFO,
   colHeader,
   classNameCellRenderer,
 } from '../components';
 import {dumpFilterSql} from '../queries';
 import type {HeapDump} from '../types';
-import type {Filter} from '../../../../../../components/widgets/datagrid/model';
 import {Anchor} from '../../../../../../widgets/anchor';
-import {DetailsShell} from '../../../../../../widgets/details_shell';
 
 interface DominatorsViewAttrs {
   readonly engine: Engine;
@@ -162,49 +158,32 @@ export function DominatorsView({
     tableOrSubquery: query,
     preamble: SQL_PREAMBLE,
   });
-  const counter = new RowCounter();
-  // The grid owns its filters; this mirrors them for the row count.
-  let filters: readonly Filter[] = [];
 
   return {
     onremove() {
       datasource.dispose();
-      counter.dispose();
     },
     view(vnode) {
       const {hrefFor, potentiallyMergedClasses} = vnode.attrs;
 
-      return m(
-        DetailsShell,
-        {
-          title: rowCountHeading(
-            'Dominators',
-            counter.use({engine, query, preamble: SQL_PREAMBLE, filters}),
-          ),
-          fillHeight: true,
-        },
-        m(DataGrid, {
-          schema: makeUiSchema(hrefFor, potentiallyMergedClasses),
-          data: datasource,
-          fillHeight: true,
-          initialColumns: [
-            {id: 'id', field: 'id'},
-            {id: 'cls', field: 'cls'},
-            {id: 'retained', field: 'retained', sort: 'DESC' as const},
-            {id: 'retained_native', field: 'retained_native'},
-            {id: 'retained_count', field: 'retained_count'},
-            {id: 'self_size', field: 'self_size'},
-            {id: 'reachable_size', field: 'reachable_size'},
-            {id: 'reachable_native', field: 'reachable_native'},
-            {id: 'reachable_count', field: 'reachable_count'},
-            {id: 'heap', field: 'heap'},
-            {id: 'root_type', field: 'root_type'},
-          ],
-          onFiltersChanged: (f) => {
-            filters = f;
-          },
-        }),
-      );
+      return m(DataGrid, {
+        schema: makeUiSchema(hrefFor, potentiallyMergedClasses),
+        data: datasource,
+        fillHeight: true,
+        initialColumns: [
+          {id: 'id', field: 'id'},
+          {id: 'cls', field: 'cls'},
+          {id: 'retained', field: 'retained', sort: 'DESC' as const},
+          {id: 'retained_native', field: 'retained_native'},
+          {id: 'retained_count', field: 'retained_count'},
+          {id: 'self_size', field: 'self_size'},
+          {id: 'reachable_size', field: 'reachable_size'},
+          {id: 'reachable_native', field: 'reachable_native'},
+          {id: 'reachable_count', field: 'reachable_count'},
+          {id: 'heap', field: 'heap'},
+          {id: 'root_type', field: 'root_type'},
+        ],
+      });
     },
   };
 }

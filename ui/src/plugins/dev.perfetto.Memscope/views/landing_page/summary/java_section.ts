@@ -565,9 +565,6 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
     const baseStats =
       baseDump !== undefined && baseDump.ts !== cur.ts ? baseDump : undefined;
     const comparing = baseStats !== undefined;
-    const selIdx = data.dumps.indexOf(cur);
-    const baseIdx =
-      baseStats !== undefined ? data.dumps.indexOf(baseStats) : undefined;
 
     // ART overhead is smaps-sourced, so align to the smaps snapshot nearest
     // each dump's ts (rather than always the latest) so it diffs alongside the
@@ -590,9 +587,6 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
       delta: number | undefined,
       fmt: (n: number) => string = formatDelta,
     ): m.Children => deltaCell(text, delta, comparing, fmt);
-
-    const tOf = (ts: time) =>
-      (Number(ts - trace.traceInfo.start) / 1e9).toFixed(1);
 
     const reachableTotal = cur.reachableHeapSize + cur.reachableNativeSize;
     const baseReachableTotal = comparing
@@ -732,7 +726,6 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
               label: 'Flamegraph',
               icon: 'local_fire_department',
               variant: ButtonVariant.Minimal,
-              compact: true,
               onclick: () =>
                 attrs.onOpenJavaHeap?.(cur.ts, {kind: 'java-flamegraph'}),
             }),
@@ -741,7 +734,6 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
               label: 'Inspect Classes',
               icon: 'account_tree',
               variant: ButtonVariant.Outlined,
-              compact: true,
               onclick: () =>
                 attrs.onOpenJavaHeap?.(cur.ts, {kind: 'java-classes'}),
             }),
@@ -755,26 +747,6 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
       m(
         Panel.Body,
         m(Stack, {spacing: 'large'}, [
-          (comparing || data.dumps.length > 1) &&
-            m('.pf-memscope-memmap__section-header', [
-              m(
-                'span.pf-memscope-memmap__section-title',
-                {
-                  className: comparing
-                    ? 'pf-memscope-memmap__section-title--diff'
-                    : 'pf-memscope-memmap__section-title--straight',
-                },
-                comparing && baseStats !== undefined
-                  ? `Dump @ t=${tOf(baseStats.ts)}s → t=${tOf(cur.ts)}s`
-                  : `Dump @ t=${tOf(cur.ts)}s`,
-              ),
-              m(
-                'span.pf-memscope-memmap__section-hint',
-                comparing && baseIdx !== undefined
-                  ? `dumps #${baseIdx + 1} → #${selIdx + 1} - Δ vs baseline`
-                  : `dump #${selIdx + 1} of ${data.dumps.length}`,
-              ),
-            ]),
           m(BillboardStrip, [
             statCard([
               {

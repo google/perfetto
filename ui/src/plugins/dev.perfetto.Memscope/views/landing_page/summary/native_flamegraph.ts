@@ -250,7 +250,6 @@ export class NativeFlamegraphView implements m.ClassComponent<NativeFlamegraphVi
           m(ButtonGroup, [
             m(Button, {
               label: 'All heaps',
-              compact: true,
               variant: ButtonVariant.Outlined,
               active: activeHeap === ALL_HEAPS,
               onclick: () => {
@@ -261,7 +260,6 @@ export class NativeFlamegraphView implements m.ClassComponent<NativeFlamegraphVi
               m(Button, {
                 key: h,
                 label: h,
-                compact: true,
                 variant: ButtonVariant.Outlined,
                 active: activeHeap === h,
                 onclick: () => {

@@ -42,10 +42,10 @@ import {deltaCell, emptyPanel, loadingPanel} from './section_widgets';
 import {nearestByTs} from './selection';
 import {MEMMAP_GREY} from './smaps_categories';
 
-const TITLE = 'Mappings (smaps)';
+const TITLE = 'VMA (Virtual Memory Areas)';
 const OVERVIEW_HELP =
   'Per-process virtual memory summary from /proc/<pid>/smaps ' +
-  '(profiler_smaps), covering resident (RSS), proportional (PSS), anonymous + ' +
+  '(profiler_smaps), covering resident (RSS), proportinal (PSS), anonymous + ' +
   'swap, mlocked, and private dirty memory across mapping categories.';
 const BREAKDOWN_HELP =
   'Per-path virtual memory mappings (VMAs) aggregated from ' +
@@ -965,13 +965,6 @@ export class SmapsDetail implements m.ClassComponent<SmapsDetailAttrs> {
       }
     }
 
-    const tOf = (ts: time) =>
-      (Number(ts - trace.traceInfo.start) / 1e9).toFixed(1);
-    const curIdx =
-      resolvedCurSnap !== undefined ? snapshots.indexOf(resolvedCurSnap) : -1;
-    const baseIdx =
-      resolvedBaseSnap !== undefined ? snapshots.indexOf(resolvedBaseSnap) : -1;
-
     return [
       // Panel 1: Mappings Overview
       m(
@@ -980,21 +973,6 @@ export class SmapsDetail implements m.ClassComponent<SmapsDetailAttrs> {
         m(
           Panel.Body,
           m(Stack, {spacing: 'large'}, [
-            resolvedCurSnap !== undefined &&
-              (comparing || snapshots.length > 1) &&
-              m('.pf-memscope-memmap__section-header', [
-                m(
-                  'span.pf-memscope-memmap__section-title',
-                  {
-                    className: comparing
-                      ? 'pf-memscope-memmap__section-title--diff'
-                      : 'pf-memscope-memmap__section-title--straight',
-                  },
-                  comparing && resolvedBaseSnap !== undefined
-                    ? `Diffing snapshot #${baseIdx + 1} (t=${tOf(resolvedBaseSnap.ts)}s) → #${curIdx + 1} (t=${tOf(resolvedCurSnap.ts)}s)`
-                    : `Snapshot #${curIdx + 1} · t=${tOf(resolvedCurSnap.ts)}s`,
-                ),
-              ]),
             m(BillboardStrip, [
               statCard([
                 {

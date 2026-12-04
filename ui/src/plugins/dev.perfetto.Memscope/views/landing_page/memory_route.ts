@@ -95,10 +95,25 @@ export function mainPaneForView(view: MemoryView): MainPaneKey {
 
 // --- Persisted permalink storage schema --------------------------------------
 
-const MEM_SELECTION_SCHEMA = z.object({
-  sel: z.string(),
-  base: z.string().optional(),
+const DUMP_SELECTION_SCHEMA = z.object({
+  smaps: z.string().optional(),
+  java: z.string().optional(),
+  native: z.string().optional(),
 });
+
+const MEM_SELECTION_SCHEMA = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('single'),
+    sel: DUMP_SELECTION_SCHEMA,
+  }),
+  z.object({
+    kind: z.literal('range'),
+    base: z.string(),
+    sel: z.string(),
+  }),
+]);
+
+type StoredMemSelection = z.infer<typeof MEM_SELECTION_SCHEMA>;
 
 const INSTANCE_TAB_SCHEMA = z.object({
   kind: z.literal('instance'),
@@ -244,10 +259,27 @@ export function getStoredSelection(
   const raw = state.selections?.[String(upid)];
   if (raw === undefined) return undefined;
   try {
-    const sel = Time.fromRaw(BigInt(raw.sel));
-    const base =
-      raw.base !== undefined ? Time.fromRaw(BigInt(raw.base)) : undefined;
-    return base !== undefined ? {sel, base} : {sel};
+    if (raw.kind === 'range') {
+      return {
+        kind: 'range',
+        base: Time.fromRaw(BigInt(raw.base)),
+        sel: Time.fromRaw(BigInt(raw.sel)),
+      };
+    }
+    return {
+      kind: 'single',
+      sel: {
+        ...(raw.sel.smaps !== undefined
+          ? {smaps: Time.fromRaw(BigInt(raw.sel.smaps))}
+          : {}),
+        ...(raw.sel.java !== undefined
+          ? {java: Time.fromRaw(BigInt(raw.sel.java))}
+          : {}),
+        ...(raw.sel.native !== undefined
+          ? {native: Time.fromRaw(BigInt(raw.sel.native))}
+          : {}),
+      },
+    };
   } catch {
     return undefined;
   }
@@ -262,7 +294,7 @@ export function withStoredSelection(
   const existing = state.selections ?? {};
   if (next === undefined) {
     if (!(key in existing)) return state;
-    const copy: Record<string, {sel: string; base?: string}> = {...existing};
+    const copy: Record<string, StoredMemSelection> = {...existing};
     delete copy[key];
     const nextState: {-readonly [K in keyof MemscopeState]: MemscopeState[K]} =
       {...state};
@@ -273,10 +305,27 @@ export function withStoredSelection(
     }
     return nextState;
   }
-  const encoded: {sel: string; base?: string} =
-    next.base !== undefined
-      ? {sel: next.sel.toString(), base: next.base.toString()}
-      : {sel: next.sel.toString()};
+  const encoded: StoredMemSelection =
+    next.kind === 'range'
+      ? {
+          kind: 'range',
+          base: next.base.toString(),
+          sel: next.sel.toString(),
+        }
+      : {
+          kind: 'single',
+          sel: {
+            ...(next.sel.smaps !== undefined
+              ? {smaps: next.sel.smaps.toString()}
+              : {}),
+            ...(next.sel.java !== undefined
+              ? {java: next.sel.java.toString()}
+              : {}),
+            ...(next.sel.native !== undefined
+              ? {native: next.sel.native.toString()}
+              : {}),
+          },
+        };
   return {
     ...state,
     selections: {

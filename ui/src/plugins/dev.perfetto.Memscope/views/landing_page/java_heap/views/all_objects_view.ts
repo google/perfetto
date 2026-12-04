@@ -13,21 +13,22 @@
 // limitations under the License.
 
 import m from 'mithril';
+import {Memo} from '../../../../../../base/memo';
+import {sqliteString} from '../../../../../../base/string_utils';
 import type {Engine} from '../../../../../../trace_processor/engine';
 import type {SqlValue} from '../../../../../../trace_processor/query_result';
 import {DataGrid} from '../../../../../../components/widgets/datagrid/datagrid';
 import {SQLDataSource} from '../../../../../../components/widgets/datagrid/sql_data_source';
 import type {ColumnSchema} from '../../../../../../components/widgets/datagrid/datagrid_schema';
+import {SqlCombobox} from '../../../../../../components/widgets/sql_combobox';
 import {fmtHex} from '../format';
-import type {Column, Filter} from '../../../../../../components/widgets/datagrid/model';
+import type {Column} from '../../../../../../components/widgets/datagrid/model';
 import {
   type HrefFn,
   sizeRenderer,
   countRenderer,
   shortClassName,
   SQL_PREAMBLE,
-  RowCounter,
-  rowCountHeading,
   COL_INFO,
   colHeader,
   classNameCellRenderer,
@@ -35,18 +36,22 @@ import {
 import {dumpFilterSql} from '../queries';
 import type {HeapDump} from '../types';
 import {Anchor} from '../../../../../../widgets/anchor';
-import {DetailsShell} from '../../../../../../widgets/details_shell';
+import {Button} from '../../../../../../widgets/button';
 
 interface AllObjectsViewAttrs {
   readonly engine: Engine;
   readonly activeDump: HeapDump;
   readonly hrefFor: HrefFn;
-  readonly clearNavParams: (...keys: string[]) => void;
   readonly classFilter?: string;
+  readonly onClassFilterChange: (cls: string | undefined) => void;
   readonly potentiallyMergedClasses: ReadonlySet<string>;
 }
 
-function buildQuery(activeDump: HeapDump): string {
+function buildQuery(activeDump: HeapDump, classFilter?: string): string {
+  const clsClause =
+    classFilter !== undefined
+      ? `\n        AND ifnull(c.deobfuscated_name, c.name) = ${sqliteString(classFilter)}`
+      : '';
   return `
     SELECT
       base.*,
@@ -69,9 +74,19 @@ function buildQuery(activeDump: HeapDump): string {
       LEFT JOIN heap_graph_dominator_tree d ON d.id = o.id
       LEFT JOIN heap_graph_object_data od ON o.object_data_id = od.id
       WHERE o.reachable != 0
-        AND ${dumpFilterSql(activeDump, 'o')}
+        AND ${dumpFilterSql(activeDump, 'o')}${clsClause}
     ) base
     LEFT JOIN heap_graph_shortest_path_tree a ON a.id = base.id
+  `;
+}
+
+function buildDistinctClassesQuery(activeDump: HeapDump): string {
+  return `
+    SELECT DISTINCT ifnull(c.deobfuscated_name, c.name) AS value
+    FROM heap_graph_object o
+    JOIN heap_graph_class c ON o.type_id = c.id
+    WHERE o.reachable != 0
+      AND ${dumpFilterSql(activeDump, 'o')}
   `;
 }
 
@@ -183,70 +198,65 @@ const INITIAL_COLUMNS: readonly Column[] = [
   {id: 'heap', field: 'heap'},
 ];
 
-export function AllObjectsView({
-  attrs: {engine, activeDump},
-}: m.Vnode<AllObjectsViewAttrs>): m.Component<AllObjectsViewAttrs> {
-  const query = buildQuery(activeDump);
-  const datasource = new SQLDataSource({
-    engine,
-    tableOrSubquery: query,
-    preamble: SQL_PREAMBLE,
-  });
-  const counter = new RowCounter();
-
-  let localFilters: Filter[] = [];
+export function AllObjectsView(): m.Component<AllObjectsViewAttrs> {
+  const datasourceMemo = new Memo<SQLDataSource>();
 
   return {
     onremove() {
-      datasource.dispose();
-      counter.dispose();
+      datasourceMemo.dispose();
     },
     view(vnode) {
-      const {hrefFor, clearNavParams, classFilter, potentiallyMergedClasses} =
-        vnode.attrs;
-      const isUrlFilter = (flt: Filter) =>
-        classFilter !== undefined &&
-        flt.field === 'cls' &&
-        flt.op === '=' &&
-        flt.value === classFilter;
-      const filters: readonly Filter[] =
-        classFilter !== undefined
-          ? [{field: 'cls', op: '=', value: classFilter}, ...localFilters]
-          : localFilters;
-      const count = counter.use({
+      const {
         engine,
-        query,
-        preamble: SQL_PREAMBLE,
-        filters,
+        activeDump,
+        hrefFor,
+        classFilter,
+        onClassFilterChange,
+        potentiallyMergedClasses,
+      } = vnode.attrs;
+
+      const filteredQuery = buildQuery(activeDump, classFilter);
+      const datasource = datasourceMemo.use({
+        key: {upid: activeDump.upid, ts: activeDump.ts, classFilter},
+        compute: () =>
+          new SQLDataSource({
+            engine,
+            tableOrSubquery: filteredQuery,
+            preamble: SQL_PREAMBLE,
+          }),
       });
 
-      return m(
-        DetailsShell,
-        {
-          title: rowCountHeading('Objects', count),
-          fillHeight: true,
-        },
-        m(DataGrid, {
-          schema: makeUiSchema(hrefFor, potentiallyMergedClasses),
-          data: datasource,
-          fillHeight: true,
-          initialColumns: INITIAL_COLUMNS,
-          filters,
-          onFiltersChanged: (f) => {
-            if (classFilter !== undefined) {
-              const urlIdx = f.findIndex(isUrlFilter);
-              if (urlIdx === -1) {
-                localFilters = [...f];
-                clearNavParams('cls');
-              } else {
-                localFilters = f.filter((_, i) => i !== urlIdx);
-              }
-            } else {
-              localFilters = [...f];
-            }
-          },
-        }),
-      );
+      const toolbarFilters = m('.pf-hde-objects-filters', [
+        m('label.pf-hde-heading-control', [
+          m(SqlCombobox, {
+            className: 'pf-hde-objects-class-filter',
+            engine,
+            query: buildDistinctClassesQuery(activeDump),
+            cacheKey: `${activeDump.upid}:${activeDump.ts}`,
+            value: classFilter ?? '',
+            placeholder: 'Filter by class...',
+            icon: 'category',
+            onChange: (value: string) =>
+              onClassFilterChange(value !== '' ? value : undefined),
+          }),
+        ]),
+        classFilter !== undefined &&
+          m(Button, {
+            icon: 'close',
+            title: 'Clear class filter',
+            onclick: () => onClassFilterChange(undefined),
+          }),
+      ]);
+
+      return m(DataGrid, {
+        schema: makeUiSchema(hrefFor, potentiallyMergedClasses),
+        data: datasource,
+        fillHeight: true,
+        initialColumns: INITIAL_COLUMNS,
+        filters: [],
+        disableFilterControls: true,
+        toolbarItemsLeft: toolbarFilters,
+      });
     },
   };
 }

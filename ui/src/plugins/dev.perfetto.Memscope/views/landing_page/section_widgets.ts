@@ -22,6 +22,7 @@ import {Table} from '../../components/table';
 import {deltaColor, formatBytes, formatDelta} from './mem_format';
 import {memoryHref} from './memory_route';
 import {EmptyState} from '../../../../widgets/empty_state';
+import {Spinner} from '../../../../widgets/spinner';
 import {Stack} from '../../../../widgets/stack';
 
 // A section panel shown when the trace has no data for it: keeps the panel's
@@ -51,6 +52,14 @@ export function emptyPanel(opts: {
   );
 }
 
+// Centered loading spinner + caption used inside overview section panels.
+export function loadingPlaceholder(label = 'Loading…'): m.Child {
+  return m('.pf-memscope-loading', [
+    m(Spinner, {easing: true}),
+    m('span.pf-memscope-loading__label', label),
+  ]);
+}
+
 // A section panel shown while its data is loading: the panel is laid out
 // immediately with a loading placeholder in the body, so the page doesn't
 // jump as sections resolve.
@@ -61,17 +70,7 @@ export function loadingPanel(opts: {
   return m(
     Panel,
     m(Panel.Header, {title: opts.title, help: opts.help}),
-    m(
-      Panel.Body,
-      m(
-        Stack,
-        {spacing: 'large'},
-        m(
-          '.pf-memscope-placeholder',
-          m(EmptyState, {icon: 'hourglass', title: 'Loading...'}),
-        ),
-      ),
-    ),
+    m(Panel.Body, loadingPlaceholder()),
   );
 }
 

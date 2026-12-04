@@ -17,7 +17,6 @@ import {assertUnreachable} from '../../../../base/assert';
 import {AsyncMemo} from '../../../../base/async_memo';
 import {classNames} from '../../../../base/classnames';
 import {Gate} from '../../../../base/mithril_utils';
-import {Icons} from '../../../../base/semantic_icons';
 import {Time, type time} from '../../../../base/time';
 import type {Storage, Trace} from '../../../../public/trace';
 import type {Engine} from '../../../../trace_processor/engine';
@@ -27,7 +26,6 @@ import {
   NUM_NULL,
   STR_NULL,
 } from '../../../../trace_processor/query_result';
-import {Anchor} from '../../../../widgets/anchor';
 import {Button, ButtonVariant} from '../../../../widgets/button';
 import {Intent} from '../../../../widgets/common';
 import {EmptyState} from '../../../../widgets/empty_state';
@@ -80,7 +78,15 @@ import {
   type ProcMemStat,
   type ProcWithMem,
 } from './proc_mem_stats';
-import {type MemSelection, nearestByTs} from './selection';
+import {
+  type MemSelection,
+  nearestByTs,
+  selectedBaseTs,
+  selectedJavaTs,
+  selectedNativeTs,
+  selectedSmapsTs,
+  withSelectedJavaTs,
+} from './selection';
 import {SmapsDetail} from './smaps_detail';
 import {BitmapsSection} from './summary/bitmaps_section';
 import {JavaSection} from './summary/java_section';
@@ -440,10 +446,11 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
       validUpid !== undefined && heapMeta !== undefined
         ? heapMeta.dumps.filter((d) => d.upid === validUpid)
         : [];
+    const javaSelTs = selectedJavaTs(currentSelection);
     const activeDump =
       procDumps.length > 0
-        ? currentSelection !== undefined
-          ? nearestByTs(procDumps, currentSelection.sel)
+        ? javaSelTs !== undefined
+          ? nearestByTs(procDumps, javaSelTs)
           : procDumps[procDumps.length - 1]
         : undefined;
     const hasFieldValues = heapMeta?.hasFieldValues ?? false;
@@ -458,10 +465,11 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
 
     const handleSelectTimeline = (next: MemSelection | undefined) => {
       if (validUpid === undefined) return;
+      const nextJavaTs = selectedJavaTs(next);
       const nextDump =
         procDumps.length > 0
-          ? next !== undefined
-            ? nearestByTs(procDumps, next.sel)
+          ? nextJavaTs !== undefined
+            ? nearestByTs(procDumps, nextJavaTs)
             : procDumps[procDumps.length - 1]
           : undefined;
       const dumpChanged = activeDump?.ts !== nextDump?.ts;
@@ -533,7 +541,6 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
       // Single compact top bar: Process selector + inline Memory Timeline
       m('.pf-memtree-header', [
         this.renderTopBar(
-          trace,
           procs,
           selectedProc,
           validUpid,
@@ -663,7 +670,7 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
             href: memoryHref(upid, {kind: 'overview'}),
           }),
           treeItem({
-            label: 'Mappings (smaps)',
+            label: 'Files (SMAPS)',
             icon: 'table_rows',
             active: activeView.kind === 'smaps',
             muted: !smapsAvailable,
@@ -845,8 +852,13 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
       if (activeDump?.ts === ts) return;
       const target = nearestByTs(procDumps, ts);
       if (target === undefined || target.ts === activeDump?.ts) return;
+      const curState = storage.get();
+      const nextSel = withSelectedJavaTs(
+        getStoredSelection(curState, upid),
+        target.ts,
+      );
       const next = withClearedDumpState(
-        withStoredSelection(storage.get(), upid, {sel: target.ts}),
+        withStoredSelection(curState, upid, nextSel),
       );
       storage.set(next);
     };
@@ -900,8 +912,8 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
                 m(SmapsDetail, {
                   trace,
                   upid,
-                  selTs: selection?.sel,
-                  baseTs: selection?.base,
+                  selTs: selectedSmapsTs(selection),
+                  baseTs: selectedBaseTs(selection),
                   urlFilter:
                     activeView.kind === 'smaps'
                       ? activeView.filter
@@ -966,8 +978,8 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
               m(NativeFlamegraphView, {
                 trace,
                 upid,
-                selTs: selection?.sel,
-                baseTs: selection?.base,
+                selTs: selectedNativeTs(selection),
+                baseTs: selectedBaseTs(selection),
                 displayMode: this.lastNativeDisplayMode,
               }),
             )
@@ -977,7 +989,6 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
   }
 
   private renderTopBar(
-    trace: Trace,
     procs: ProcWithMem,
     selectedProc: ProcMemStat | undefined,
     validUpid: number | undefined,
@@ -1063,18 +1074,6 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
         ]),
         inlineTimeline !== undefined &&
           m('.pf-memtl-topbar__timeline', inlineTimeline),
-        m('.pf-memtl-topbar__right', [
-          m(
-            Anchor,
-            {
-              href: trace.policy.bugReportUrl,
-              target: '_blank',
-              icon: Icons.ExternalLink,
-              className: 'pf-memtl-topbar__feedback',
-            },
-            'Feedback',
-          ),
-        ]),
       ],
     );
   }
@@ -1115,7 +1114,16 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
         children.push(oomeBanner);
       }
     }
-    children.push(m(TraceOverview, {key: 'trace-overview', trace, upid}));
+    const baseTs = selectedBaseTs(selection);
+    children.push(
+      m(TraceOverview, {
+        key: 'trace-overview',
+        trace,
+        upid,
+        selTs: selectedSmapsTs(selection),
+        baseTs,
+      }),
+    );
 
     // Keep sections with data at the top and move empty sections to the bottom
     // while preserving the normal order within each group. Keys ensure
@@ -1130,8 +1138,8 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
           key: 'memory-map',
           trace,
           upid,
-          selTs: selection?.sel,
-          baseTs: selection?.base,
+          selTs: selectedSmapsTs(selection),
+          baseTs,
           onNavigate: (view) => navigateMemory(trace, upid, view),
           onOpenJavaHeap: openJavaHeap,
         }),
@@ -1145,8 +1153,8 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
             key: 'java',
             trace,
             upid,
-            selTs: selection?.sel,
-            baseTs: selection?.base,
+            selTs: selectedJavaTs(selection),
+            baseTs,
             onSelectDump: selectDump,
             onOpenJavaHeap: openJavaHeap,
           }),
@@ -1157,8 +1165,8 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
             key: 'bitmaps',
             trace,
             upid,
-            selTs: selection?.sel,
-            baseTs: selection?.base,
+            selTs: selectedJavaTs(selection),
+            baseTs,
             onSelectDump: selectDump,
             onOpenBitmapsGallery:
               openJavaHeap !== undefined
@@ -1184,8 +1192,8 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
           key: 'native',
           trace,
           upid,
-          selTs: selection?.sel,
-          baseTs: selection?.base,
+          selTs: selectedNativeTs(selection),
+          baseTs,
           onOpenFlamegraph: () =>
             navigateMemory(trace, upid, {kind: 'native-flamegraph'}),
         }),
@@ -1223,7 +1231,6 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
             icon: 'bug_report',
             variant: ButtonVariant.Outlined,
             intent: Intent.Danger,
-            compact: true,
             onclick: () => onOpenJavaHeap(dumpTs, {kind: 'java-callstack'}),
           }),
       }),

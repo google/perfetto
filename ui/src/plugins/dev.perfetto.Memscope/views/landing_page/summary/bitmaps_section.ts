@@ -30,7 +30,6 @@ import {
 } from '../../../../../trace_processor/query_result';
 import {Panel} from '../../../components/panel';
 import {Button, ButtonVariant} from '../../../../../widgets/button';
-import {Icon} from '../../../../../widgets/icon';
 import {
   deltaText,
   formatBytes,
@@ -336,13 +335,7 @@ export class BitmapsSection implements m.ClassComponent<BitmapsSectionAttrs> {
                 attrs.onSelectDump?.(cur.ts);
               },
             },
-            [
-              label,
-              m(Icon, {
-                icon: 'open_in_new',
-                className: 'pf-memscope-table__linkicon',
-              }),
-            ],
+            label,
           )
         : label;
 
@@ -401,7 +394,6 @@ export class BitmapsSection implements m.ClassComponent<BitmapsSectionAttrs> {
             label: 'Inspect Bitmap Gallery',
             icon: 'photo_library',
             variant: ButtonVariant.Outlined,
-            compact: true,
             onclick: () => attrs.onOpenBitmapsGallery?.(cur.ts),
           }),
       }),

@@ -436,18 +436,6 @@
     min-width: 240px;
   }
 
-  &__right {
-    flex: 0 0 auto;
-    display: flex;
-    flex-direction: column;
-    align-items: flex-end;
-    justify-content: center;
-    gap: 2px;
-    padding-left: 10px;
-    border-left: 1px solid
-      color-mix(in srgb, var(--pf-col-border) 55%, transparent);
-  }
-
   &__meta {
     flex-shrink: 0;
     font-size: 11px;
@@ -456,26 +444,12 @@
     white-space: nowrap;
   }
 
-  &__feedback {
-    font-size: 11px;
-    padding-right: 4px;
-  }
-
   &--no-timeline {
     padding: 8px 14px;
 
     .pf-memtl-topbar__left {
       flex: 1 1 auto;
       max-width: none;
-    }
-
-    .pf-memtl-topbar__right {
-      margin-left: auto;
-      flex-direction: row;
-      align-items: center;
-      gap: 10px;
-      padding-left: 0;
-      border-left: none;
     }
   }
 }
@@ -687,27 +661,12 @@
     }
   }
 
-  // Per-snapshot header for the sunburst (memory_map), showing the snapshot
-  // index/time, or "diffing #a → #b" in compare mode.
+  // Controls row above the memory map treemap (Java breakdown mode toggle).
   &__section-header {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
     gap: 8px 10px;
-
-    .pf-memscope-memmap__section-title {
-      font-weight: 600;
-      color: var(--pf-color-text);
-
-      &--diff {
-        color: var(--pf-color-primary);
-      }
-    }
-
-    .pf-memscope-memmap__section-hint {
-      font-size: var(--pf-font-size-s);
-      color: var(--pf-color-text-muted);
-    }
 
     .pf-memscope-memmap__java-mode {
       margin-left: auto;
@@ -765,10 +724,6 @@
 }
 
 // Class-name cell + its "↳ via <owner>" retainer annotation lines.
-.pf-memscope-classname {
-  font-size: var(--pf-font-size-xs);
-}
-
 a.pf-memscope-classname {
   color: var(--pf-color-primary);
   text-decoration: none;
