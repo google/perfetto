@@ -30,7 +30,7 @@
 #include "src/protovm/allocator.h"
 #include "src/protovm/error_handling.h"
 #include "src/protovm/executor.h"
-#include "src/protovm/parser.h"
+#include "src/protovm/interpreter.h"
 #include "src/protovm/program.h"
 #include "src/protovm/rw_proto.h"
 
@@ -53,11 +53,11 @@ namespace protovm {
 //   ***********
 //        │
 //        │
-//    ┌───┴───┐      ┌──────┐         ┌────────┐
-//    │Program│      │      │         │        │
-//    │Decoder├──────┤Parser├─────────┤Executor│
-//    |       |      │      │         │        │
-//    └───────┘      └──────┘         └─┬────┬─┘
+//    ┌───┴───┐     ┌───────────┐     ┌────────┐
+//    │Program│     │           │     │        │
+//    │Decoder├─────┤Interpreter├─────┤Executor│
+//    │       │     │           │     │        │
+//    └───────┘     └───────────┘     └─┬────┬─┘
 //                                      │    │
 //                                ┌─────┘    └─────┐
 //                                │                │
@@ -89,17 +89,17 @@ namespace protovm {
 //
 // ProgramDecoder: Decodes the serialized proto program once at VM
 //                 initialization into a flat, compact in-memory representation
-//                 for fast interpretation by the Parser.
+//                 for fast interpretation by the Interpreter.
 //
-// Parser: Understands the instructions semantic and controls the program flow.
-//         It delegates to the Executor operations like navigating through the
-//         patch and incremental state data, reading values, and manipulating
-//         fields.
+// Interpreter: Understands instruction semantics and controls program flow.
+//              It delegates operations to the Executor, such as navigating
+//              through the patch and incremental state data, reading values,
+//              and manipulating fields.
 //
 //
 // Executor: Thin glue layer that mainly forwards data back and forth between
-//           the Parser and cursors. Mainly useful for testing, as it can
-//           be easily mocked and allows to test the Parser in isolation.
+//           the Interpreter and cursors. Mainly useful for testing, as it can
+//           be easily mocked to test the Interpreter in isolation.
 //
 //
 // RoCursor: Provides read-only access to the incoming data (the patch) to be
@@ -130,7 +130,7 @@ class Vm {
                    protozero::ConstBytes initial_incremental_state)
         : decoded_program(std::move(program)),
           executor{},
-          parser{&decoded_program, &executor},
+          interpreter{&decoded_program, &executor},
           allocator{memory_limit_bytes},
           incremental_state{&allocator} {
       if (initial_incremental_state.data) {
@@ -145,7 +145,7 @@ class Vm {
 
     Program decoded_program;
     Executor executor;
-    Parser parser;
+    Interpreter interpreter;
     Allocator allocator;
     RwProto incremental_state;
   };

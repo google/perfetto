@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-#include "src/protovm/parser.h"
+#include "src/protovm/interpreter.h"
 
 #include <cinttypes>
 #include <type_traits>
@@ -26,21 +26,21 @@
 namespace perfetto {
 namespace protovm {
 
-Parser::Parser(const Program* program, Executor* executor)
+Interpreter::Interpreter(const Program* program, Executor* executor)
     : program_(program), executor_(executor) {}
 
-StatusOr<void> Parser::Run(RoCursor src, RwProto::Cursor dst) {
+StatusOr<void> Interpreter::Run(RoCursor src, RwProto::Cursor dst) {
   cursors_.src = src;
   cursors_.dst = dst;
   cursors_.innermost_saved_dst = nullptr;
-  return ParseInstructions(program_->GetRootInstructions());
+  return RunInstructions(program_->GetRootInstructions());
 }
 
-StatusOr<void> Parser::ParseInstructions(
+StatusOr<void> Interpreter::RunInstructions(
     base::Span<const Instruction> instructions) {
   int instruction_idx = 0;
   for (const Instruction& instruction : instructions) {
-    auto status = ParseInstruction(instruction);
+    auto status = RunInstruction(instruction);
 
     if (PERFETTO_UNLIKELY(status.IsAbort())) {
       PROTOVM_RETURN(status, "instruction[%d]", instruction_idx);
@@ -65,21 +65,21 @@ StatusOr<void> Parser::ParseInstructions(
   return StatusOr<void>::Ok();
 }
 
-StatusOr<void> Parser::ParseInstruction(const Instruction& instruction) {
+StatusOr<void> Interpreter::RunInstruction(const Instruction& instruction) {
   switch (instruction.type) {
     case InstructionType::kSelect:
     case InstructionType::kSelectInlinedFieldId:
     case InstructionType::kSelectInlinedRepeatedForEach: {
-      auto status = ParseSelect(instruction);
+      auto status = RunSelect(instruction);
       PROTOVM_RETURN(status, "select");
     }
     case InstructionType::kRegLoad: {
-      auto status = ParseRegLoad(instruction);
+      auto status = RunRegLoad(instruction);
       PROTOVM_RETURN_IF_NOT_OK(status, "reg_load");
       break;
     }
     case InstructionType::kDel: {
-      auto status = ParseDel();
+      auto status = RunDel();
       PROTOVM_RETURN_IF_NOT_OK(status, "del");
       break;
     }
@@ -95,10 +95,10 @@ StatusOr<void> Parser::ParseInstruction(const Instruction& instruction) {
     }
   }
 
-  return ParseInstructions(instruction.GetNestedInstructions(*program_));
+  return RunInstructions(instruction.GetNestedInstructions(*program_));
 }
 
-StatusOr<void> Parser::ParseRegLoad(const Instruction& reg_load) {
+StatusOr<void> Interpreter::RunRegLoad(const Instruction& reg_load) {
   PERFETTO_DCHECK(reg_load.type == InstructionType::kRegLoad);
   auto saved_selected = cursors_.selected;
   cursors_.selected = reg_load.cursor;
@@ -107,7 +107,7 @@ StatusOr<void> Parser::ParseRegLoad(const Instruction& reg_load) {
   return status;
 }
 
-StatusOr<void> Parser::ParseDel() {
+StatusOr<void> Interpreter::RunDel() {
   PROTOVM_ASSIGN_OR_RETURN(bool is_root, cursors_.dst.IsRoot());
   if (PERFETTO_UNLIKELY(cursors_.innermost_saved_dst != nullptr &&
                         cursors_.dst == *cursors_.innermost_saved_dst &&
@@ -124,7 +124,7 @@ StatusOr<void> Parser::ParseDel() {
   return executor_->Delete(&cursors_.dst);
 }
 
-StatusOr<void> Parser::ParseSelect(const Instruction& select) {
+StatusOr<void> Interpreter::RunSelect(const Instruction& select) {
   PERFETTO_DCHECK(select.type == InstructionType::kSelect ||
                   select.type == InstructionType::kSelectInlinedFieldId ||
                   select.type ==
@@ -140,15 +140,15 @@ StatusOr<void> Parser::ParseSelect(const Instruction& select) {
     auto status = executor_->EnterField(&cursors_, field_id);
     PROTOVM_RETURN_IF_NOT_OK(status, "enter field (id = %d)",
                              static_cast<int>(field_id));
-    return ParseInstructions(select.GetNestedInstructions(*program_));
+    return RunInstructions(select.GetNestedInstructions(*program_));
   }
   if (select.type == InstructionType::kSelectInlinedRepeatedForEach) {
     return IterateRepeatedField(select, select.inlined_field_id, {});
   }
-  return ParseSelectRec(select, select.GetPathComponents(*program_));
+  return RunSelectRec(select, select.GetPathComponents(*program_));
 }
 
-StatusOr<void> Parser::ParseSelectRec(
+StatusOr<void> Interpreter::RunSelectRec(
     const Instruction& select,
     base::Span<const PathComponent> remaining_components) {
   for (const PathComponent* it = remaining_components.begin();
@@ -193,10 +193,10 @@ StatusOr<void> Parser::ParseSelectRec(
     }
   }
 
-  return ParseInstructions(select.GetNestedInstructions(*program_));
+  return RunInstructions(select.GetNestedInstructions(*program_));
 }
 
-StatusOr<void> Parser::IterateRepeatedField(
+StatusOr<void> Interpreter::IterateRepeatedField(
     const Instruction& select,
     uint32_t field_id,
     base::Span<const PathComponent> next_components) {
@@ -210,7 +210,7 @@ StatusOr<void> Parser::IterateRepeatedField(
 }
 
 template <class CursorType>
-StatusOr<void> Parser::IterateRepeatedFieldInternal(
+StatusOr<void> Interpreter::IterateRepeatedFieldInternal(
     CursorType* cursor,
     const Instruction& select,
     uint32_t field_id,
@@ -228,8 +228,8 @@ StatusOr<void> Parser::IterateRepeatedFieldInternal(
       *cursor = elem_it.GetCursor();
     }
     auto status = !next_components.empty()
-                      ? ParseSelectRec(select, next_components)
-                      : ParseInstructions(nested_instructions);
+                      ? RunSelectRec(select, next_components)
+                      : RunInstructions(nested_instructions);
     PROTOVM_RETURN_IF_NOT_OK(status, "repeated field (id = %d, index = %d)",
                              static_cast<int>(field_id), index);
     ++index;

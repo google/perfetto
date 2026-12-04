@@ -14,8 +14,8 @@
  * limitations under the License.
  */
 
-#ifndef SRC_PROTOVM_PARSER_H_
-#define SRC_PROTOVM_PARSER_H_
+#ifndef SRC_PROTOVM_INTERPRETER_H_
+#define SRC_PROTOVM_INTERPRETER_H_
 
 #include <cstdint>
 
@@ -30,18 +30,18 @@
 namespace perfetto {
 namespace protovm {
 
-class Parser {
+class Interpreter {
  public:
-  Parser(const Program* program, Executor* executor);
+  Interpreter(const Program* program, Executor* executor);
   StatusOr<void> Run(RoCursor src, RwProto::Cursor dst);
 
  private:
-  StatusOr<void> ParseInstructions(base::Span<const Instruction> instructions);
-  StatusOr<void> ParseInstruction(const Instruction& instruction);
-  StatusOr<void> ParseRegLoad(const Instruction& reg_load);
-  StatusOr<void> ParseDel();
-  StatusOr<void> ParseSelect(const Instruction& select);
-  StatusOr<void> ParseSelectRec(
+  StatusOr<void> RunInstructions(base::Span<const Instruction> instructions);
+  StatusOr<void> RunInstruction(const Instruction& instruction);
+  StatusOr<void> RunRegLoad(const Instruction& reg_load);
+  StatusOr<void> RunDel();
+  StatusOr<void> RunSelect(const Instruction& select);
+  StatusOr<void> RunSelectRec(
       const Instruction& select,
       base::Span<const PathComponent> remaining_components);
   StatusOr<void> IterateRepeatedField(
@@ -63,4 +63,4 @@ class Parser {
 }  // namespace protovm
 }  // namespace perfetto
 
-#endif  // SRC_PROTOVM_PARSER_H_
+#endif  // SRC_PROTOVM_INTERPRETER_H_

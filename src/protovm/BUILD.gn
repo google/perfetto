@@ -26,11 +26,11 @@ perfetto_component("protovm") {
     "error_handling.h",
     "executor.cc",
     "executor.h",
+    "interpreter.cc",
+    "interpreter.h",
     "node.cc",
     "node.h",
     "owned_ptr.h",
-    "parser.cc",
-    "parser.h",
     "program.cc",
     "program.h",
     "program_decoder.cc",
@@ -76,8 +76,8 @@ perfetto_unittest_source_set("unittests") {
   ]
   sources = [
     "test/allocator_unittest.cc",
+    "test/interpreter_unittest.cc",
     "test/mock_executor.h",
-    "test/parser_unittest.cc",
     "test/program_decoder_unittest.cc",
     "test/ro_cursor_unittest.cc",
     "test/rw_proto_unittest.cc",

@@ -33,9 +33,9 @@ namespace protovm {
 namespace test {
 
 // The happy-path decoding of all instruction and path component types is
-// already indirectly tested in VmTest and ParserTest.
+// already indirectly tested in VmTest and InterpreterTest.
 // This test focuses on decoder internals and
-// edge cases that are not observable through ParserTest or VmTest:
+// edge cases that are not observable through InterpreterTest or VmTest:
 // - Optimizations and their boundaries (e.g. inlining
 //    single-component paths vs. falling back to Span<PathComponent>).
 // - Exact pre-allocation of instruction and path component vectors (`size() ==

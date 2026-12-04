@@ -477,7 +477,7 @@ class SamplePrograms {
     // The outer select walks dst to a non-root child. The inner select uses
     // cursor=SRC with a non-empty relative_path, so dst remains pinned at
     // the outer's child while src walks elsewhere. A nested `del` targets
-    // that pinned dst node. The parser must abort rather than restore a
+    // that pinned dst node. The interpreter must abort rather than restore a
     // stale dst pointer.
     perfetto::protos::VmProgram program;
     auto* outer = program.add_instructions();
@@ -498,7 +498,7 @@ class SamplePrograms {
   static perfetto::protos::VmProgram DelAliasedDstInsideEmptyPathDstSelect() {
     // The outer select walks dst to a non-root child; the inner select has
     // an empty relative_path so its snapshot aliases that same child; a
-    // nested `del` then targets the child. The parser must abort rather
+    // nested `del` then targets the child. The interpreter must abort rather
     // than restore a stale dst pointer.
     perfetto::protos::VmProgram program;
     auto* outer = program.add_instructions();

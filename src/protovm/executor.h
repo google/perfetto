@@ -34,8 +34,8 @@ struct Cursors {
   CursorSelection selected{CursorSelection::kUnspecified};
   bool create_if_not_exist{false};
 
-  // Used internally by Parser to detect illegal "del" operations.
-  // See detailed explanation in the Parser implementation.
+  // Used internally by Interpreter to detect illegal "del" operations.
+  // See detailed explanation in the Interpreter implementation.
   const RwProto::Cursor* innermost_saved_dst{nullptr};
 };
 
