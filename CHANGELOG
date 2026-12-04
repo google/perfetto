@@ -1,3 +1,11 @@
+v59.2 - 2026-12-04:
+  UI:
+    * Hardened the Service Worker `/_open_trace/` endpoint to restrict
+      requests to same-origin programmatic fetches and enforce safe binary
+      response headers.
+    * Fixed grouping the Slices area-selection aggregation by Category failing
+      with `no such column: base.category`.
+
 v59.1 - 2026-10-23:
   Misc:
     * Fixed the Linux and Android release builds, which failed on the
