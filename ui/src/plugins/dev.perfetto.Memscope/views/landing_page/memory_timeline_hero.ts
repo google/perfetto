@@ -1296,74 +1296,82 @@ export class MemoryTimelineHero implements m.ClassComponent<MemoryTimelineHeroAt
             hasPills &&
               m(
                 'g.pf-memtl__pills',
-                columns.map((col) => {
-                  const pillX = visiblePills.get(col.index);
-                  if (pillX === undefined) return undefined;
-                  const label = `#${col.index}`;
-                  const pillW = col.index >= 10 ? 26 : 22;
-                  const isRangeBase =
-                    liveRange !== undefined &&
-                    rangeBaseCol?.index === col.index;
-                  const isRangeSel =
-                    liveRange !== undefined && rangeSelCol?.index === col.index;
-                  const isActiveCol =
-                    liveRange === undefined && activeCol?.index === col.index;
-                  const isHoveredCol = hoverCol?.index === col.index;
-                  return m(
-                    'g.pf-memtl__col-pill',
-                    {
-                      key: `pill-${col.index}`,
-                      class: classNames(
-                        col.trackCount >= 2 && 'pf-memtl__col-pill--aligned',
-                        isActiveCol && 'pf-memtl__col-pill--active',
-                        isRangeBase && 'pf-memtl__col-pill--base',
-                        isRangeSel && 'pf-memtl__col-pill--sel',
-                        isHoveredCol && 'pf-memtl__col-pill--hovered',
-                      ),
-                      onpointerdown: (e: PointerEvent) => {
-                        if (e.button !== 0) return;
-                        e.stopPropagation();
-                      },
-                      onclick: (e: MouseEvent) => {
-                        e.stopPropagation();
-                        selectColumn(col);
-                      },
-                      onpointerenter: () => {
-                        this.hoverPillColIndex = col.index;
-                        this.hoverX = xOfTs(col.ts);
-                      },
-                      onpointerleave: () => {
-                        if (this.hoverPillColIndex === col.index) {
-                          this.hoverPillColIndex = undefined;
-                        }
-                      },
-                    },
-                    [
-                      m('rect.pf-memtl__col-pill-bg', {
-                        x: pillX - pillW / 2,
-                        y: 1,
-                        width: pillW,
-                        height: 14,
-                        rx: 4,
-                      }),
+                (() => {
+                  const pillNodes: m.Child[] = [];
+                  for (const col of columns) {
+                    const pillX = visiblePills.get(col.index);
+                    if (pillX === undefined) continue;
+                    const label = `#${col.index}`;
+                    const pillW = col.index >= 10 ? 26 : 22;
+                    const isRangeBase =
+                      liveRange !== undefined &&
+                      rangeBaseCol?.index === col.index;
+                    const isRangeSel =
+                      liveRange !== undefined &&
+                      rangeSelCol?.index === col.index;
+                    const isActiveCol =
+                      liveRange === undefined && activeCol?.index === col.index;
+                    const isHoveredCol = hoverCol?.index === col.index;
+                    pillNodes.push(
                       m(
-                        'text.pf-memtl__col-pill-text',
+                        'g.pf-memtl__col-pill',
                         {
-                          x: pillX,
-                          y: 11,
+                          key: `pill-${col.index}`,
+                          class: classNames(
+                            col.trackCount >= 2 &&
+                              'pf-memtl__col-pill--aligned',
+                            isActiveCol && 'pf-memtl__col-pill--active',
+                            isRangeBase && 'pf-memtl__col-pill--base',
+                            isRangeSel && 'pf-memtl__col-pill--sel',
+                            isHoveredCol && 'pf-memtl__col-pill--hovered',
+                          ),
+                          onpointerdown: (e: PointerEvent) => {
+                            if (e.button !== 0) return;
+                            e.stopPropagation();
+                          },
+                          onclick: (e: MouseEvent) => {
+                            e.stopPropagation();
+                            selectColumn(col);
+                          },
+                          onpointerenter: () => {
+                            this.hoverPillColIndex = col.index;
+                            this.hoverX = xOfTs(col.ts);
+                          },
+                          onpointerleave: () => {
+                            if (this.hoverPillColIndex === col.index) {
+                              this.hoverPillColIndex = undefined;
+                            }
+                          },
                         },
-                        label,
+                        [
+                          m('rect.pf-memtl__col-pill-bg', {
+                            x: pillX - pillW / 2,
+                            y: 1,
+                            width: pillW,
+                            height: 14,
+                            rx: 4,
+                          }),
+                          m(
+                            'text.pf-memtl__col-pill-text',
+                            {
+                              x: pillX,
+                              y: 11,
+                            },
+                            label,
+                          ),
+                          m(
+                            'title',
+                            `Capture #${col.index} · t=${secOf(col.ts)}` +
+                              (col.trackCount >= 2
+                                ? ` (${col.trackCount} aligned tracks)`
+                                : ''),
+                          ),
+                        ],
                       ),
-                      m(
-                        'title',
-                        `Capture #${col.index} · t=${secOf(col.ts)}` +
-                          (col.trackCount >= 2
-                            ? ` (${col.trackCount} aligned tracks)`
-                            : ''),
-                      ),
-                    ],
-                  );
-                }),
+                    );
+                  }
+                  return pillNodes;
+                })(),
               ),
 
             // Unified recessed timeline capsule
@@ -1389,65 +1397,71 @@ export class MemoryTimelineHero implements m.ClassComponent<MemoryTimelineHeroAt
             // Aligned Capture Column vertical bands + connector stems
             m(
               'g.pf-memtl__col-bands',
-              columns.map((col) => {
-                const isActiveCol =
-                  liveRange === undefined && activeCol?.index === col.index;
-                const isHoveredCol = hoverCol?.index === col.index;
-                const isAligned = col.trackCount >= 2;
-                if (!isAligned && !isActiveCol && !isHoveredCol) {
-                  return undefined;
-                }
-                const {x1, x2} = columnBandBounds(col);
-                const bandY =
-                  isActiveCol || isHoveredCol ? wellTop + 1 : stripTop + 1;
-                const bandH = Math.max(2, wellBottom - 1 - bandY);
+              (() => {
+                const bandNodes: m.Child[] = [];
+                for (const col of columns) {
+                  const isActiveCol =
+                    liveRange === undefined && activeCol?.index === col.index;
+                  const isHoveredCol = hoverCol?.index === col.index;
+                  const isAligned = col.trackCount >= 2;
+                  if (!isAligned && !isActiveCol && !isHoveredCol) {
+                    continue;
+                  }
+                  const {x1, x2} = columnBandBounds(col);
+                  const bandY =
+                    isActiveCol || isHoveredCol ? wellTop + 1 : stripTop + 1;
+                  const bandH = Math.max(2, wellBottom - 1 - bandY);
 
-                // Vertical stem connecting topmost and bottommost markers in
-                // this aligned capture column.
-                const ys: number[] = [];
-                if (col.smaps !== undefined && smapsY !== undefined) {
-                  ys.push(smapsY);
-                }
-                if (col.java !== undefined && javaY !== undefined) {
-                  ys.push(javaY);
-                }
-                if (col.native !== undefined && nativeY !== undefined) {
-                  ys.push(nativeY);
-                }
-                const stemTop = ys.length >= 2 ? Math.min(...ys) : undefined;
-                const stemBot = ys.length >= 2 ? Math.max(...ys) : undefined;
-                const cx = xOfTs(col.ts);
+                  // Vertical stem connecting topmost and bottommost markers in
+                  // this aligned capture column.
+                  const ys: number[] = [];
+                  if (col.smaps !== undefined && smapsY !== undefined) {
+                    ys.push(smapsY);
+                  }
+                  if (col.java !== undefined && javaY !== undefined) {
+                    ys.push(javaY);
+                  }
+                  if (col.native !== undefined && nativeY !== undefined) {
+                    ys.push(nativeY);
+                  }
+                  const stemTop = ys.length >= 2 ? Math.min(...ys) : undefined;
+                  const stemBot = ys.length >= 2 ? Math.max(...ys) : undefined;
+                  const cx = xOfTs(col.ts);
 
-                return m(
-                  'g.pf-memtl__col-band',
-                  {
-                    key: `col-${col.index}`,
-                    class: classNames(
-                      isAligned && 'pf-memtl__col-band--aligned',
-                      isActiveCol && 'pf-memtl__col-band--active',
-                      isHoveredCol && 'pf-memtl__col-band--hovered',
-                      isInRange(col.ts) && 'pf-memtl__col-band--in-range',
+                  bandNodes.push(
+                    m(
+                      'g.pf-memtl__col-band',
+                      {
+                        key: `col-${col.index}`,
+                        class: classNames(
+                          isAligned && 'pf-memtl__col-band--aligned',
+                          isActiveCol && 'pf-memtl__col-band--active',
+                          isHoveredCol && 'pf-memtl__col-band--hovered',
+                          isInRange(col.ts) && 'pf-memtl__col-band--in-range',
+                        ),
+                      },
+                      [
+                        m('rect.pf-memtl__col-band-rect', {
+                          x: x1,
+                          y: bandY,
+                          width: Math.max(4, x2 - x1),
+                          height: bandH,
+                          rx: 3,
+                        }),
+                        stemTop !== undefined &&
+                          stemBot !== undefined &&
+                          m('line.pf-memtl__col-stem', {
+                            x1: cx,
+                            y1: stemTop,
+                            x2: cx,
+                            y2: stemBot,
+                          }),
+                      ],
                     ),
-                  },
-                  [
-                    m('rect.pf-memtl__col-band-rect', {
-                      x: x1,
-                      y: bandY,
-                      width: Math.max(4, x2 - x1),
-                      height: bandH,
-                      rx: 3,
-                    }),
-                    stemTop !== undefined &&
-                      stemBot !== undefined &&
-                      m('line.pf-memtl__col-stem', {
-                        x1: cx,
-                        y1: stemTop,
-                        x2: cx,
-                        y2: stemBot,
-                      }),
-                  ],
-                );
-              }),
+                  );
+                }
+                return bandNodes;
+              })(),
             ),
 
             // Optional top RSS + Swap sparkline band
@@ -1484,26 +1498,34 @@ export class MemoryTimelineHero implements m.ClassComponent<MemoryTimelineHeroAt
                 ),
               },
               [
-                activeLanes.map((lane, idx) => {
-                  const y = laneY.get(lane);
-                  if (y === undefined) return undefined;
-                  const divY = stripTop + idx * laneH;
-                  return m('g', {key: `rail-${lane}`}, [
-                    idx > 0 &&
-                      m('line.pf-memtl__lane-sep', {
-                        x1: PAD_X + 1,
-                        y1: divY,
-                        x2: PAD_X + plotW - 1,
-                        y2: divY,
-                      }),
-                    m('line.pf-memtl__track-rail', {
-                      x1: PAD_X + 6,
-                      y1: y,
-                      x2: PAD_X + plotW - 6,
-                      y2: y,
-                    }),
-                  ]);
-                }),
+                (() => {
+                  const railNodes: m.Child[] = [];
+                  for (let idx = 0; idx < activeLanes.length; idx++) {
+                    const lane = activeLanes[idx];
+                    if (lane === undefined) continue;
+                    const y = laneY.get(lane);
+                    if (y === undefined) continue;
+                    const divY = stripTop + idx * laneH;
+                    railNodes.push(
+                      m('g', {key: `rail-${lane}`}, [
+                        idx > 0 &&
+                          m('line.pf-memtl__lane-sep', {
+                            x1: PAD_X + 1,
+                            y1: divY,
+                            x2: PAD_X + plotW - 1,
+                            y2: divY,
+                          }),
+                        m('line.pf-memtl__track-rail', {
+                          x1: PAD_X + 6,
+                          y1: y,
+                          x2: PAD_X + plotW - 6,
+                          y2: y,
+                        }),
+                      ]),
+                    );
+                  }
+                  return railNodes;
+                })(),
                 totalSamples === 0 &&
                   !hasRss &&
                   m(

@@ -1042,53 +1042,69 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
 
         // Center: Domain Segmented Control (Memscope / multi-domain mode only)
         showDomainControl &&
-          m('nav.pf-memrail-domains', {'aria-label': 'Memory domains'}, [
-            domainItem({
-              key: 'overview',
-              label: 'Overview',
-              icon: 'donut_large',
-              href: memoryHref(validUpid, {kind: 'overview'}),
-              active: activePane === 'overview',
-            }),
-            (smapsAvailable || activePane === 'smaps') &&
-              domainItem({
-                key: 'smaps',
-                label: 'VMA (Smaps)',
-                dotClass: 'pf-memscope-capture__dot--smaps',
-                href: memoryHref(
-                  validUpid,
-                  this.lastSmapsFilter !== undefined
-                    ? {kind: 'smaps', filter: this.lastSmapsFilter}
-                    : {kind: 'smaps'},
-                ),
-                active: activePane === 'smaps',
-                tag: smapsTag,
-                tagDelta: smapsTagDelta,
-              }),
-            (dumpsAvailable || activePane === 'java') &&
-              domainItem({
-                key: 'java',
-                label: 'Java Heap',
-                dotClass: 'pf-memscope-capture__dot--dump',
-                href: memoryHref(validUpid, this.lastJavaView),
-                active: activePane === 'java',
-                tag: javaTag,
-                tagDelta: javaTagDelta,
-              }),
-            (nativeAvailable || activePane === 'native') &&
-              domainItem({
-                key: 'native',
-                label: 'Native Heap',
-                dotClass: 'pf-memscope-capture__dot--native',
-                href: memoryHref(
-                  validUpid,
-                  nativeViewForMode(this.lastNativeDisplayMode),
-                ),
-                active: activePane === 'native',
-                tag: nativeTag,
-                tagDelta: nativeTagDelta,
-              }),
-          ]),
+          m(
+            'nav.pf-memrail-domains',
+            {'aria-label': 'Memory domains'},
+            (() => {
+              const items: m.Children[] = [
+                domainItem({
+                  key: 'overview',
+                  label: 'Overview',
+                  icon: 'donut_large',
+                  href: memoryHref(validUpid, {kind: 'overview'}),
+                  active: activePane === 'overview',
+                }),
+              ];
+              if (smapsAvailable || activePane === 'smaps') {
+                items.push(
+                  domainItem({
+                    key: 'smaps',
+                    label: 'VMA (Smaps)',
+                    dotClass: 'pf-memscope-capture__dot--smaps',
+                    href: memoryHref(
+                      validUpid,
+                      this.lastSmapsFilter !== undefined
+                        ? {kind: 'smaps', filter: this.lastSmapsFilter}
+                        : {kind: 'smaps'},
+                    ),
+                    active: activePane === 'smaps',
+                    tag: smapsTag,
+                    tagDelta: smapsTagDelta,
+                  }),
+                );
+              }
+              if (dumpsAvailable || activePane === 'java') {
+                items.push(
+                  domainItem({
+                    key: 'java',
+                    label: 'Java Heap',
+                    dotClass: 'pf-memscope-capture__dot--dump',
+                    href: memoryHref(validUpid, this.lastJavaView),
+                    active: activePane === 'java',
+                    tag: javaTag,
+                    tagDelta: javaTagDelta,
+                  }),
+                );
+              }
+              if (nativeAvailable || activePane === 'native') {
+                items.push(
+                  domainItem({
+                    key: 'native',
+                    label: 'Native Heap',
+                    dotClass: 'pf-memscope-capture__dot--native',
+                    href: memoryHref(
+                      validUpid,
+                      nativeViewForMode(this.lastNativeDisplayMode),
+                    ),
+                    active: activePane === 'native',
+                    tag: nativeTag,
+                    tagDelta: nativeTagDelta,
+                  }),
+                );
+              }
+              return items;
+            })(),
+          ),
 
         // Right: Active Δ compare pill / collapsed 1-line summary + Timeline toggle
         hasMultiCaptures &&
@@ -1219,7 +1235,6 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
         : {kind: 'java-flamegraph'};
 
     const staticTab = (item: {
-      readonly key: string;
       readonly label: string;
       readonly icon: string;
       readonly href: string;
@@ -1228,7 +1243,6 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
       m(
         '.pf-memrail-ribbon__tab',
         {
-          key: item.key,
           className: classNames(
             item.active && 'pf-memrail-ribbon__tab--active',
           ),
@@ -1252,7 +1266,6 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
         m('.pf-memrail-ribbon__tabs', [
           includeOverview &&
             staticTab({
-              key: 'overview',
               label: 'Overview',
               icon: 'donut_large',
               href: memoryHref(upid, {kind: 'overview'}),
@@ -1260,7 +1273,6 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
             }),
           JAVA_RIBBON_ITEMS.map((item) =>
             staticTab({
-              key: `java-${item.key}`,
               label: item.label,
               icon: item.icon,
               href: memoryHref(
@@ -1274,7 +1286,6 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
           ),
           hasFieldValues &&
             staticTab({
-              key: 'java-duplicates',
               label: 'Duplicates',
               icon: 'content_copy',
               href: memoryHref(upid, {kind: 'java-duplicates'}),
