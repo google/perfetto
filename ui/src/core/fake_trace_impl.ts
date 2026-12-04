@@ -88,10 +88,9 @@ export function initializeAppImplForTesting(): AppImpl {
   return AppImpl.instance;
 }
 
-// For testing purposes only.
-export function createFakeTraceImpl(args: FakeTraceImplArgs = {}) {
-  initializeAppImplForTesting();
-  const fakeTraceInfo: TraceInfoImpl = {
+// For testing purposes only. A loaded trace's details, without loading one.
+export function createFakeTraceInfo(): TraceInfoImpl {
+  return {
     source: {type: 'URL', url: ''},
     traceLoadId: createTraceLoadId(),
     traceTitle: '',
@@ -108,11 +107,16 @@ export function createFakeTraceImpl(args: FakeTraceImplArgs = {}) {
     shareable: false,
     downloadable: false,
   };
+}
+
+// For testing purposes only.
+export function createFakeTraceImpl(args: FakeTraceImplArgs = {}) {
+  initializeAppImplForTesting();
   AppImpl.instance.closeCurrentTrace();
   const trace = new TraceImpl(
     AppImpl.instance,
     new FakeEngine(args.allowQueries ?? false),
-    fakeTraceInfo,
+    createFakeTraceInfo(),
   );
   AppImpl.instance.setActiveTrace(trace);
   return trace;

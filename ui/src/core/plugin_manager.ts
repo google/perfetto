@@ -303,7 +303,12 @@ function createTraceProxy(trace: TraceImpl, pluginId: string): TraceImpl {
             ...track,
             pluginId,
           });
-          trace.pluginLoads.onTrackRegistered(pluginId);
+          // Analytics sends a late plugin_loaded event if this is the
+          // plugin's first track after the trace loaded.
+          trace.app.analytics.trackRegistered(
+            trace.traceInfo.traceLoadId,
+            pluginId,
+          );
           return registration;
         },
       });
