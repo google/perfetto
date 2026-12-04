@@ -16,6 +16,7 @@
 
 #include "src/trace_processor/importers/proto/frame_timeline_event_parser.h"
 
+#include <cinttypes>
 #include <cstdint>
 #include <cstdlib>
 #include <limits>
@@ -25,6 +26,7 @@
 #include <utility>
 #include <vector>
 
+#include "perfetto/ext/base/string_utils.h"
 #include "perfetto/ext/base/string_view.h"
 #include "protos/third_party/android/frameworks/native/tracing/frameworks_native_trace_packet.pbzero.h"
 #include "src/trace_processor/importers/common/args_tracker.h"
@@ -173,6 +175,18 @@ constexpr auto kActualBlueprint = TrackCompressor::SliceBlueprint(
     tracks::DimensionBlueprints(tracks::kProcessDimensionBlueprint),
     tracks::StaticNameBlueprint("Actual Timeline"));
 
+constexpr auto kInputBlueprint = TrackCompressor::SliceBlueprint(
+    "android_input_frame_timeline",
+    tracks::DimensionBlueprints(tracks::kProcessDimensionBlueprint),
+    tracks::StaticNameBlueprint("Input Timeline"));
+
+StringId InternInputEventIdHex(TraceProcessorContext* context,
+                               int32_t raw_input_event_id) {
+  base::StackString<16> hex_id("0x%" PRIx32,
+                               static_cast<uint32_t>(raw_input_event_id));
+  return context->storage->InternString(hex_id.string_view());
+}
+
 }  // namespace
 
 FrameTimelineEventParser::FrameTimelineEventParser(
@@ -214,6 +228,8 @@ FrameTimelineEventParser::FrameTimelineEventParser(
           context->storage->InternString("Display frame token")),
       animation_time_millis_id_(
           context->storage->InternString("Animation Time (ms)")),
+      input_latency_millis_id_(
+          context->storage->InternString("Input Latency (ms)")),
       present_delay_millis_id_(
           context->storage->InternString("Present Delay (ms)")),
       vsync_resynced_jitter_millis_id_(
@@ -244,6 +260,22 @@ FrameTimelineEventParser::FrameTimelineEventParser(
           context->storage->InternString("Addressable unsignaled latch count")),
       latched_fence_state_id_(
           context->storage->InternString("Latched fence state")),
+      input_event_id_id_(context->storage->InternString("Input event ID")),
+      input_expected_deadline_nanos_id_(
+          context->storage->InternString("Input expected deadline (ns)")),
+      input_expected_surface_frame_token_id_(
+          context->storage->InternString("Expected surface frame token")),
+      input_timeline_event_id_flat_key_id_(
+          context->storage->InternString("input_timeline_info.input_event_id")),
+      input_timeline_event_time_flat_key_id_(context->storage->InternString(
+          "input_timeline_info.event_time_nanos")),
+      input_timeline_expected_deadline_flat_key_id_(
+          context->storage->InternString(
+              "input_timeline_info.expected_deadline_nanos")),
+      input_timeline_is_janky_flat_key_id_(
+          context->storage->InternString("input_timeline_info.is_janky")),
+      input_timeline_expected_token_flat_key_id_(context->storage->InternString(
+          "input_timeline_info.expected_surface_frame_token")),
       jank_tag_unspecified_id_(context->storage->InternString("Unspecified")),
       jank_tag_none_id_(context->storage->InternString("No Jank")),
       jank_tag_self_id_(context->storage->InternString("Self Jank")),
@@ -449,19 +481,13 @@ void FrameTimelineEventParser::ParseExpectedSurfaceFrameStart(int64_t timestamp,
       static_cast<uint32_t>(event.pid()));
   cookie_map_[cookie] = std::make_pair(upid, TrackType::kExpected);
 
-  auto token_set_it = expected_timeline_token_map_.find(upid);
-  if (token_set_it != expected_timeline_token_map_.end()) {
-    auto& token_set = token_set_it->second;
-    if (token_set.find(token) != token_set.end()) {
-      // If we already have an expected timeline for a token, the expectations
-      // are same for all frames that use the token. No need to add duplicate
-      // entries.
-      return;
-    }
+  const auto key = std::make_pair(upid, token);
+  if (expected_timeline_token_to_slice_.Find(key)) {
+    // If we already have an expected timeline for a token, the expectations
+    // are same for all frames that use the token. No need to add duplicate
+    // entries.
+    return;
   }
-  // This is the first time we are seeing this token for this process. Add to
-  // the map.
-  expected_timeline_token_map_[upid].insert(token);
 
   StringId layer_name_id = event.has_layer_name()
                                ? context_->storage->InternString(
@@ -472,13 +498,24 @@ void FrameTimelineEventParser::ParseExpectedSurfaceFrameStart(int64_t timestamp,
 
   TrackId track_id = context_->track_compressor->InternBegin(
       kExpectedBlueprint, tracks::Dimensions(upid), cookie);
-  context_->slice_tracker->Begin(
+  std::optional<SliceId> opt_slice_id = context_->slice_tracker->Begin(
       timestamp, track_id, kNullStringId, name_id, [&](ArgsInserter& inserter) {
         inserter.AddArg(surface_frame_token_id_, Variadic::Integer(token));
         inserter.AddArg(display_frame_token_id_,
                         Variadic::Integer(display_frame_token));
         inserter.AddArg(layer_name_id_, Variadic::String(layer_name_id));
       });
+  // This is the first time we are seeing this token for this process. Record
+  // it (even if |opt_slice_id| is nullopt) so duplicates are still ignored.
+  expected_timeline_token_to_slice_[key] = opt_slice_id;
+  if (auto* pending_slices = pending_expected_input_flows_.Find(key)) {
+    if (opt_slice_id) {
+      for (SliceId input_slice_id : *pending_slices) {
+        context_->flow_tracker->InsertFlow(input_slice_id, *opt_slice_id);
+      }
+    }
+    pending_expected_input_flows_.Erase(key);
+  }
 }
 
 StringId FrameTimelineEventParser::CalculateSurfaceFrameJankTag(
@@ -510,9 +547,122 @@ StringId FrameTimelineEventParser::CalculateSurfaceFrameJankTag(
   return jank_tag;
 }
 
+void FrameTimelineEventParser::ParseInputTimelineStart(int64_t timestamp,
+                                                       ConstBytes blob) {
+  ActualSurfaceFrameStartDecoder event(blob);
+  if (!event.has_cookie() || !event.has_token() || !event.has_pid()) {
+    context_->stats_tracker->IncrementStats(
+        stats::frame_timeline_event_parser_errors);
+    return;
+  }
+
+  int64_t cookie = event.cookie();
+  int64_t token = event.token();
+  UniquePid upid = context_->process_tracker->GetOrCreateProcess(
+      static_cast<uint32_t>(event.pid()));
+
+  auto it = event.input_timeline_info();
+  if (!it) {
+    context_->stats_tracker->IncrementStats(
+        stats::frame_timeline_event_parser_errors);
+    return;
+  }
+  FrameTimelineEvent::InputTimelineInfo::Decoder info(*it);
+  if (!info.has_input_event_id()) {
+    context_->stats_tracker->IncrementStats(
+        stats::frame_timeline_event_parser_errors);
+    return;
+  }
+
+  StringId input_event_id_str =
+      InternInputEventIdHex(context_, info.input_event_id());
+
+  // parse input jank tag
+  const std::optional<bool> is_janky_opt =
+      info.has_is_janky() ? std::make_optional(info.is_janky()) : std::nullopt;
+  StringId input_jank_tag;
+  if (event.has_present_type() &&
+      event.present_type() == FrameTimelineEvent::PRESENT_DROPPED) {
+    input_jank_tag = jank_tag_dropped_id_;
+  } else {
+    input_jank_tag =
+        !is_janky_opt.has_value()
+            ? jank_tag_unspecified_id_
+            : (*is_janky_opt ? jank_tag_self_id_ : jank_tag_none_id_);
+  }
+
+  // Input Timeline: Begin at event_time_nanos, closed in ParseFrameEnd when the
+  // matching FrameEnd packet for |cookie| arrives at the frame's actual start
+  // timestamp (mActuals.startTime).
+  cookie_map_[cookie] = std::make_pair(upid, TrackType::kInput);
+  TrackId input_track_id = context_->track_compressor->InternBegin(
+      kInputBlueprint, tracks::Dimensions(upid), cookie);
+  std::optional<SliceId> input_slice_id = context_->slice_tracker->Begin(
+      timestamp, input_track_id, kNullStringId, input_event_id_str,
+      [&](ArgsInserter& inserter) {
+        inserter.AddArg(input_event_id_id_,
+                        Variadic::String(input_event_id_str));
+        inserter.AddArg(surface_frame_token_id_, Variadic::Integer(token));
+        if (info.has_expected_surface_frame_token()) {
+          inserter.AddArg(
+              input_expected_surface_frame_token_id_,
+              Variadic::Integer(info.expected_surface_frame_token()));
+        }
+        if (info.has_expected_deadline_nanos()) {
+          inserter.AddArg(input_expected_deadline_nanos_id_,
+                          Variadic::Integer(info.expected_deadline_nanos()));
+        }
+        if (event.has_input_latency_millis()) {
+          inserter.AddArg(input_latency_millis_id_,
+                          Variadic::Real(static_cast<double>(
+                              event.input_latency_millis())));
+        }
+        inserter.AddArg(jank_tag_id_, Variadic::String(input_jank_tag));
+      });
+  if (!input_slice_id) {
+    return;
+  }
+
+  // Input Timeline packets are timestamped at event_time_nanos (before the
+  // frame's ActualSurfaceFrameStart), so queue the slice under (upid, token)
+  // until ParseActualSurfaceFrameStart runs; if the frame slice was already
+  // parsed, connect the flow arrow immediately.
+  const auto actual_key = std::make_pair(upid, token);
+  if (auto* actual_slice_id =
+          actual_timeline_token_to_slice_.Find(actual_key)) {
+    context_->flow_tracker->InsertFlow(*input_slice_id, *actual_slice_id);
+  } else {
+    pending_input_flows_[actual_key].push_back(*input_slice_id);
+  }
+
+  // When the input missed its expected frame, also connect a flow arrow to the
+  // missed Expected Timeline slice.
+  if (info.has_expected_surface_frame_token()) {
+    int64_t expected_token = info.expected_surface_frame_token();
+    if (expected_token >= 0 && expected_token != token) {
+      const auto expected_key = std::make_pair(upid, expected_token);
+      if (auto* expected_slice_id =
+              expected_timeline_token_to_slice_.Find(expected_key)) {
+        if (expected_slice_id->has_value()) {
+          context_->flow_tracker->InsertFlow(*input_slice_id,
+                                             **expected_slice_id);
+        }
+      } else {
+        pending_expected_input_flows_[expected_key].push_back(*input_slice_id);
+      }
+    }
+  }
+}
+
 void FrameTimelineEventParser::ParseActualSurfaceFrameStart(int64_t timestamp,
                                                             ConstBytes blob) {
   ActualSurfaceFrameStartDecoder event(blob);
+  // Per-input-event start packets (emitted at event_time_nanos without
+  // display_frame_token) begin slices on the Input Timeline track.
+  if (!event.has_display_frame_token() && event.has_input_timeline_info()) {
+    ParseInputTimelineStart(timestamp, blob);
+    return;
+  }
 
   if (!event.has_cookie() || !event.has_token() ||
       !event.has_display_frame_token() || !event.has_pid()) {
@@ -622,6 +772,11 @@ void FrameTimelineEventParser::ParseActualSurfaceFrameStart(int64_t timestamp,
           inserter.AddArg(animation_time_millis_id_,
                           Variadic::Real(animation_time_millis));
         }
+        if (event.has_input_latency_millis()) {
+          inserter.AddArg(input_latency_millis_id_,
+                          Variadic::Real(static_cast<double>(
+                              event.input_latency_millis())));
+        }
         inserter.AddArg(present_delay_millis_id_,
                         Variadic::Real(present_delay_millis));
         inserter.AddArg(vsync_resynced_jitter_millis_id_,
@@ -654,10 +809,61 @@ void FrameTimelineEventParser::ParseActualSurfaceFrameStart(int64_t timestamp,
               Variadic::String(latched_fence_state_ids_[static_cast<size_t>(
                   event.latched_fence_state())]));
         }
+        // Attach per-input-event timeline metadata to the Actual Timeline
+        // slice.
+        size_t idx = 0;
+        for (auto it = event.input_timeline_info(); it; ++it, ++idx) {
+          FrameTimelineEvent::InputTimelineInfo::Decoder info(*it);
+          std::string prefix =
+              "input_timeline_info[" + std::to_string(idx) + "].";
+          if (info.has_input_event_id()) {
+            StringId key_id = context_->storage->InternString(
+                base::StringView(prefix + "input_event_id"));
+            inserter.AddArg(input_timeline_event_id_flat_key_id_, key_id,
+                            Variadic::String(InternInputEventIdHex(
+                                context_, info.input_event_id())));
+          }
+          if (info.has_event_time_nanos()) {
+            StringId key_id = context_->storage->InternString(
+                base::StringView(prefix + "event_time_nanos"));
+            inserter.AddArg(input_timeline_event_time_flat_key_id_, key_id,
+                            Variadic::Integer(info.event_time_nanos()));
+          }
+          if (info.has_expected_deadline_nanos()) {
+            StringId key_id = context_->storage->InternString(
+                base::StringView(prefix + "expected_deadline_nanos"));
+            inserter.AddArg(input_timeline_expected_deadline_flat_key_id_,
+                            key_id,
+                            Variadic::Integer(info.expected_deadline_nanos()));
+          }
+          if (info.has_is_janky()) {
+            StringId key_id = context_->storage->InternString(
+                base::StringView(prefix + "is_janky"));
+            inserter.AddArg(input_timeline_is_janky_flat_key_id_, key_id,
+                            Variadic::Boolean(info.is_janky()));
+          }
+          if (info.has_expected_surface_frame_token()) {
+            StringId key_id = context_->storage->InternString(
+                base::StringView(prefix + "expected_surface_frame_token"));
+            inserter.AddArg(
+                input_timeline_expected_token_flat_key_id_, key_id,
+                Variadic::Integer(info.expected_surface_frame_token()));
+          }
+        }
       });
 
   if (opt_slice_id) {
     display_token_to_surface_slice_.emplace(display_frame_token, *opt_slice_id);
+    const auto key = std::make_pair(upid, token);
+    actual_timeline_token_to_slice_[key] = *opt_slice_id;
+    // Connect flow arrows from each Input Timeline slice opened for this frame
+    // to its actual frame slice.
+    if (auto* pending_slices = pending_input_flows_.Find(key)) {
+      for (SliceId input_slice_id : *pending_slices) {
+        context_->flow_tracker->InsertFlow(input_slice_id, *opt_slice_id);
+      }
+      pending_input_flows_.Erase(key);
+    }
   }
 }
 
@@ -686,6 +892,10 @@ void FrameTimelineEventParser::ParseFrameEnd(int64_t timestamp,
     case TrackType::kActual:
       track_id = context_->track_compressor->InternEnd(
           kActualBlueprint, tracks::Dimensions(it->first), cookie);
+      break;
+    case TrackType::kInput:
+      track_id = context_->track_compressor->InternEnd(
+          kInputBlueprint, tracks::Dimensions(it->first), cookie);
       break;
   }
   context_->slice_tracker->End(timestamp, track_id);
