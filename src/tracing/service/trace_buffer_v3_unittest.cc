@@ -2224,6 +2224,23 @@ TEST_F(TraceBufferV3Test, RetentionReportsGapBetweenReads) {
   EXPECT_EQ(packets[0].loss, kLossPresent);
 }
 
+// A clone with ClearMaxRetentionMs(), as for a bugreport, reads every bundle.
+// The source buffer still drops the expired ones.
+TEST_F(TraceBufferV3Test, RetentionSkippedByClone) {
+  ResetBuffer(4096, kOneBundlePerPacket, TraceBuffer::kOverwrite, 30000);
+  WriteBatch(Packet("old"));
+  AdvanceSeconds(40);
+  WriteBatch(Packet("new"));
+
+  std::unique_ptr<TraceBuffer> clone = trace_buffer_->CloneReadOnly();
+  ASSERT_TRUE(clone);
+  clone->ClearMaxRetentionMs();
+  EXPECT_THAT(Strs(perfetto::ReadAll(clone.get())), ElementsAre("old", "new"));
+  EXPECT_EQ(clone->stats().experimental_v3_stats().bundles_expired(), 0u);
+
+  EXPECT_THAT(Strs(ReadAll()), ElementsAre("new"));
+}
+
 // ---------------------------------------------------------------------------
 // ProtoVM
 // ---------------------------------------------------------------------------
