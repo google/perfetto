@@ -12,40 +12,159 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Ultra-compact inline Memory Timeline living directly inside the top bar.
-.pf-memtl-inline {
+// Aligned Capture-Column Memory Timeline ("Capture Rail"):
+// Left Track Gutter + Center Multi-Lane SVG Canvas + Right Selection/Stepper Dock.
+.pf-memtl {
   display: flex;
-  align-items: center;
+  align-items: stretch;
   gap: 10px;
   width: 100%;
   min-width: 0;
 
-  &__loading {
-    flex: 1;
-    height: 44px;
-    display: flex;
+  &--loading {
+    height: 76px;
     align-items: center;
     justify-content: center;
+    gap: 8px;
     border-radius: 6px;
     background: color-mix(
       in srgb,
-      var(--pf-col-inset) 55%,
-      var(--pf-col-surface)
+      var(--pf-col-inset, var(--pf-color-background-secondary)) 55%,
+      var(--pf-col-surface, var(--pf-color-background))
     );
-    border: 1px solid color-mix(in srgb, var(--pf-col-border) 50%, transparent);
-    font-size: 11px;
-    color: var(--pf-color-text-hint);
+    border: 1px solid
+      color-mix(
+        in srgb,
+        var(--pf-col-border, var(--pf-color-border)) 55%,
+        transparent
+      );
+    font-size: 12px;
+    color: var(--pf-color-text-muted);
   }
+}
+
+// Signed delta emphasis classes (red = growth, green = shrink).
+.pf-memtl__delta--pos {
+  color: var(--pf-color-danger);
+}
+
+.pf-memtl__delta--neg {
+  color: var(--pf-color-success);
 }
 
 .pf-memtl__delta-badge-val {
   font-weight: 700;
 }
 
+// ---------------------------------------------------------------------------
+// Left Track Gutter — heights match SVG band constants 1:1
+// ---------------------------------------------------------------------------
+.pf-memtl__gutter {
+  width: 96px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  user-select: none;
+
+  &-pills {
+    height: 18px;
+    display: flex;
+    align-items: center;
+    font-size: 9.5px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--pf-color-text-hint);
+  }
+
+  &-row {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    line-height: 1;
+    color: var(--pf-color-text-muted);
+    white-space: nowrap;
+
+    &--rss {
+      height: 26px;
+    }
+
+    &--lane {
+      height: 16px;
+    }
+
+    &--single-lane {
+      height: 22px;
+    }
+
+    &--empty {
+      height: 44px;
+    }
+  }
+
+  &-axis {
+    height: 14px;
+  }
+
+  &-swatch {
+    flex-shrink: 0;
+    display: inline-block;
+
+    &--rss {
+      width: 8px;
+      height: 2px;
+      border-radius: 1px;
+      background: #6366f1;
+    }
+
+    &--smaps {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #22c55e;
+    }
+
+    &--java {
+      width: 6px;
+      height: 6px;
+      margin-inline: 1px;
+      border-radius: 1px;
+      background: #f59e0b;
+      transform: rotate(45deg);
+    }
+
+    &--native {
+      width: 4px;
+      height: 9px;
+      margin-inline: 2px;
+      border-radius: 2px;
+      background: #3b82f6;
+    }
+  }
+
+  &-name {
+    font-weight: 600;
+    color: var(--pf-color-text);
+    font-size: 11px;
+  }
+
+  &-count {
+    margin-left: auto;
+    font-family: var(--pf-font-monospace);
+    font-size: 10px;
+    font-variant-numeric: tabular-nums;
+    color: var(--pf-color-text-hint);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Center Interactive SVG Capture-Column Canvas
+// ---------------------------------------------------------------------------
 .pf-memtl__canvas-wrap {
   position: relative;
-  flex: 1 1 200px;
-  min-width: 180px;
+  flex: 1 1 240px;
+  min-width: 220px;
   user-select: none;
 }
 
@@ -57,13 +176,180 @@
   overflow: visible;
 }
 
-// Optional process RSS + Swap sparkline inside the top half of the capsule
+// Clickable top Capture Column Index Pills (#1, #2, ...)
+.pf-memtl__col-pill {
+  cursor: pointer;
+
+  &-bg {
+    fill: color-mix(
+      in srgb,
+      var(--pf-col-inset, var(--pf-color-background-secondary)) 70%,
+      var(--pf-col-surface, var(--pf-color-background))
+    );
+    stroke: color-mix(
+      in srgb,
+      var(--pf-col-border, var(--pf-color-border)) 75%,
+      transparent
+    );
+    stroke-width: 1;
+    transition:
+      fill 0.1s ease,
+      stroke 0.1s ease;
+  }
+
+  &-text {
+    font-family: var(--pf-font-monospace);
+    font-size: 9px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    fill: var(--pf-color-text-muted);
+    text-anchor: middle;
+    pointer-events: none;
+  }
+
+  &--aligned {
+    .pf-memtl__col-pill-bg {
+      fill: color-mix(
+        in srgb,
+        var(--pf-color-primary) 10%,
+        var(--pf-col-surface, var(--pf-color-background))
+      );
+      stroke: color-mix(
+        in srgb,
+        var(--pf-color-primary) 35%,
+        var(--pf-col-border, var(--pf-color-border))
+      );
+    }
+
+    .pf-memtl__col-pill-text {
+      fill: var(--pf-color-text);
+    }
+  }
+
+  &:hover,
+  &--hovered {
+    .pf-memtl__col-pill-bg {
+      fill: color-mix(
+        in srgb,
+        var(--pf-color-primary) 18%,
+        var(--pf-col-surface, var(--pf-color-background))
+      );
+      stroke: var(--pf-color-primary);
+    }
+
+    .pf-memtl__col-pill-text {
+      fill: var(--pf-color-primary);
+    }
+  }
+
+  &--active {
+    .pf-memtl__col-pill-bg {
+      fill: var(--pf-color-primary);
+      stroke: var(--pf-color-primary);
+    }
+
+    .pf-memtl__col-pill-text {
+      fill: var(--pf-color-text-on-primary);
+    }
+  }
+
+  &--base {
+    .pf-memtl__col-pill-bg {
+      fill: var(--pf-color-danger);
+      stroke: var(--pf-color-danger);
+    }
+
+    .pf-memtl__col-pill-text {
+      fill: var(--pf-color-text-on-danger);
+    }
+  }
+
+  &--sel {
+    .pf-memtl__col-pill-bg {
+      fill: var(--pf-color-success);
+      stroke: var(--pf-color-success);
+    }
+
+    .pf-memtl__col-pill-text {
+      fill: var(--pf-color-text-on-success);
+    }
+  }
+}
+
+// Vertical alignment bands + stems connecting aligned multi-track captures
+.pf-memtl__col-band {
+  pointer-events: none;
+
+  &-rect {
+    fill: color-mix(in srgb, var(--pf-color-text) 4%, transparent);
+    stroke: color-mix(
+      in srgb,
+      var(--pf-col-border, var(--pf-color-border)) 35%,
+      transparent
+    );
+    stroke-width: 0.75;
+  }
+
+  .pf-memtl__col-stem {
+    stroke: color-mix(in srgb, var(--pf-color-text-muted) 42%, transparent);
+    stroke-width: 1.25;
+    stroke-dasharray: 2 2;
+  }
+
+  &--aligned {
+    .pf-memtl__col-band-rect {
+      fill: color-mix(in srgb, var(--pf-color-primary) 6%, transparent);
+      stroke: color-mix(in srgb, var(--pf-color-primary) 18%, transparent);
+    }
+  }
+
+  &--hovered {
+    .pf-memtl__col-band-rect {
+      fill: color-mix(in srgb, var(--pf-color-primary) 12%, transparent);
+      stroke: color-mix(in srgb, var(--pf-color-primary) 42%, transparent);
+    }
+
+    .pf-memtl__col-stem {
+      stroke: color-mix(in srgb, var(--pf-color-primary) 70%, transparent);
+    }
+  }
+
+  &--active {
+    .pf-memtl__col-band-rect {
+      fill: color-mix(in srgb, var(--pf-color-primary) 13%, transparent);
+      stroke: color-mix(in srgb, var(--pf-color-primary) 48%, transparent);
+      stroke-width: 1;
+    }
+
+    .pf-memtl__col-stem {
+      stroke: var(--pf-color-primary);
+      stroke-dasharray: none;
+      opacity: 0.7;
+    }
+  }
+}
+
+// Optional process RSS + Swap sparkline band
 .pf-memtl__rss-band {
   pointer-events: none;
 }
 
 .pf-memtl__band-sep {
-  stroke: color-mix(in srgb, var(--pf-col-border) 48%, transparent);
+  stroke: color-mix(
+    in srgb,
+    var(--pf-col-border, var(--pf-color-border)) 58%,
+    transparent
+  );
+  stroke-width: 1;
+  pointer-events: none;
+}
+
+.pf-memtl__lane-sep {
+  stroke: color-mix(
+    in srgb,
+    var(--pf-col-border, var(--pf-color-border)) 30%,
+    transparent
+  );
   stroke-width: 1;
   pointer-events: none;
 }
@@ -75,10 +361,14 @@
   fill: var(--pf-color-text-muted);
   text-anchor: start;
   paint-order: stroke;
-  stroke: color-mix(in srgb, var(--pf-col-inset) 50%, var(--pf-col-surface));
+  stroke: color-mix(
+    in srgb,
+    var(--pf-col-inset, var(--pf-color-background-secondary)) 55%,
+    var(--pf-col-surface, var(--pf-color-background))
+  );
   stroke-width: 3;
   stroke-linejoin: round;
-  opacity: 0.85;
+  opacity: 0.9;
 }
 
 .pf-memtl__rss-area {
@@ -95,7 +385,7 @@
 
 .pf-memtl__rss-dot {
   fill: #6366f1;
-  stroke: var(--pf-col-surface);
+  stroke: var(--pf-col-surface, var(--pf-color-background));
   stroke-width: 1.75;
   pointer-events: none;
 }
@@ -108,21 +398,33 @@
 }
 
 .pf-memtl__track-bg {
-  fill: color-mix(in srgb, var(--pf-col-inset) 52%, var(--pf-col-surface));
-  stroke: color-mix(in srgb, var(--pf-col-border) 62%, transparent);
+  fill: color-mix(
+    in srgb,
+    var(--pf-col-inset, var(--pf-color-background-secondary)) 52%,
+    var(--pf-col-surface, var(--pf-color-background))
+  );
+  stroke: color-mix(
+    in srgb,
+    var(--pf-col-border, var(--pf-color-border)) 65%,
+    transparent
+  );
   stroke-width: 1;
   pointer-events: none;
 }
 
 .pf-memtl__track-rail {
-  stroke: color-mix(in srgb, var(--pf-col-border) 30%, transparent);
+  stroke: color-mix(
+    in srgb,
+    var(--pf-col-border, var(--pf-color-border)) 30%,
+    transparent
+  );
   stroke-width: 1;
   stroke-dasharray: 2 5;
   pointer-events: none;
 }
 
 .pf-memtl__track-empty-msg {
-  font-size: 10px;
+  font-size: 10.5px;
   font-style: italic;
   fill: var(--pf-color-text-hint);
   text-anchor: middle;
@@ -130,7 +432,11 @@
 }
 
 .pf-memtl__vgrid {
-  stroke: color-mix(in srgb, var(--pf-col-border) 28%, transparent);
+  stroke: color-mix(
+    in srgb,
+    var(--pf-col-border, var(--pf-color-border)) 28%,
+    transparent
+  );
   stroke-width: 1;
   stroke-dasharray: 2 4;
   pointer-events: none;
@@ -144,19 +450,18 @@
   pointer-events: none;
 }
 
-// Sample markers (harmonized with sidebar & sunburst: Smaps green, Java amber,
-// Native blue). Unselected markers are dimmed so the active / baseline
-// endpoints stand out clearly with an outer focus ring and drop shadow.
+// Sample markers (harmonized across domains: Smaps green, Java amber, Native
+// blue). Unselected markers are dimmed so active/baseline endpoints stand out.
 .pf-memtl__marker {
   pointer-events: none;
-  opacity: 0.36;
+  opacity: 0.44;
 
   &--in-range {
-    opacity: 0.65;
+    opacity: 0.72;
   }
 
   &--hovered {
-    opacity: 0.95;
+    opacity: 0.96;
   }
 
   &--sel,
@@ -179,12 +484,12 @@
   &--smaps {
     .pf-memtl__smaps-dot {
       fill: #22c55e;
-      stroke: var(--pf-col-surface);
+      stroke: var(--pf-col-surface, var(--pf-color-background));
       stroke-width: 1.4;
     }
 
     .pf-memtl__smaps-core {
-      fill: var(--pf-col-surface);
+      fill: var(--pf-col-surface, var(--pf-color-background));
       opacity: 0.9;
     }
 
@@ -226,12 +531,12 @@
   &--java {
     .pf-memtl__dump-diamond {
       fill: #f59e0b;
-      stroke: var(--pf-col-surface);
+      stroke: var(--pf-col-surface, var(--pf-color-background));
       stroke-width: 1.4;
     }
 
     .pf-memtl__dump-core {
-      fill: var(--pf-col-surface);
+      fill: var(--pf-col-surface, var(--pf-color-background));
       opacity: 0.92;
     }
 
@@ -273,7 +578,7 @@
   &--native {
     .pf-memtl__native-pill {
       fill: #3b82f6;
-      stroke: var(--pf-col-surface);
+      stroke: var(--pf-col-surface, var(--pf-color-background));
       stroke-width: 1.25;
     }
 
@@ -313,8 +618,7 @@
   }
 }
 
-// Per-strip resolved diff / cumulative span bars drawn directly on the
-// Smaps, Java, and Native mini-rails.
+// Per-lane resolved diff / cumulative span bars
 .pf-memtl__diff-spans {
   pointer-events: none;
 }
@@ -353,7 +657,7 @@
   }
 }
 
-// Selection curtain, edges, and compact tactile handles
+// Selection curtain, edges, and tactile handles
 .pf-memtl__curtain {
   fill: color-mix(in srgb, var(--pf-color-primary) 13%, transparent);
   pointer-events: none;
@@ -377,7 +681,7 @@
 }
 
 .pf-memtl__handle {
-  stroke: var(--pf-col-surface);
+  stroke: var(--pf-col-surface, var(--pf-color-background));
   stroke-width: 1.25;
   filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.22));
 
@@ -404,8 +708,7 @@
   pointer-events: none;
 }
 
-// Floating glass hover / drag HUD anchored cleanly below the top bar so it
-// never obscures the compact timeline.
+// Floating glass hover / live-drag HUD anchored cleanly below the timeline
 .pf-memtl__hud {
   position: absolute;
   top: calc(100% + 6px);
@@ -417,14 +720,33 @@
   gap: 10px;
   padding: 4px 12px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--pf-col-surface) 94%, transparent);
+  background: color-mix(
+    in srgb,
+    var(--pf-col-surface, var(--pf-color-background)) 95%,
+    transparent
+  );
   backdrop-filter: blur(10px);
-  border: 1px solid color-mix(in srgb, var(--pf-col-border) 85%, transparent);
+  border: 1px solid
+    color-mix(
+      in srgb,
+      var(--pf-col-border, var(--pf-color-border)) 85%,
+      transparent
+    );
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   pointer-events: none;
+
+  &-col {
+    font-family: var(--pf-font-monospace);
+    font-weight: 700;
+    font-size: 10.5px;
+    padding: 0 5px;
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--pf-color-primary) 15%, transparent);
+    color: var(--pf-color-primary);
+  }
 
   &-ts {
     font-family: var(--pf-font-monospace);
@@ -458,5 +780,132 @@
     .pf-theme-provider--dark & {
       color: #60a5fa;
     }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Right Selection & Stepper Dock (always visible, ~204px)
+// ---------------------------------------------------------------------------
+.pf-memtl__dock {
+  width: 204px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 5px;
+  padding-left: 12px;
+  border-left: 1px solid
+    color-mix(
+      in srgb,
+      var(--pf-col-border, var(--pf-color-border)) 65%,
+      transparent
+    );
+  min-width: 0;
+
+  &-status {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  &-pill {
+    flex-shrink: 0;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    padding: 1.5px 6px;
+    border-radius: 999px;
+    line-height: 1.3;
+
+    &--latest {
+      background: color-mix(in srgb, var(--pf-color-text) 8%, transparent);
+      color: var(--pf-color-text-muted);
+    }
+
+    &--pinned {
+      background: color-mix(in srgb, var(--pf-color-primary) 15%, transparent);
+      color: var(--pf-color-primary);
+    }
+
+    &--range {
+      background: color-mix(in srgb, var(--pf-color-warning) 20%, transparent);
+      color: var(--pf-color-text);
+    }
+
+    &--empty {
+      background: color-mix(in srgb, var(--pf-color-text) 6%, transparent);
+      color: var(--pf-color-text-hint);
+    }
+  }
+
+  &-ts {
+    font-family: var(--pf-font-monospace);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    color: var(--pf-color-text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &-readout {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  &-value {
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    font-variant-numeric: tabular-nums;
+    color: var(--pf-color-text);
+    white-space: nowrap;
+  }
+
+  &-source {
+    font-size: 10.5px;
+    color: var(--pf-color-text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &-muted {
+    font-size: 11px;
+    color: var(--pf-color-text-hint);
+    font-style: italic;
+  }
+
+  &-controls {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    margin-top: 1px;
+  }
+
+  &-stepper {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  &-pos {
+    font-family: var(--pf-font-monospace);
+    font-size: 10.5px;
+    font-variant-numeric: tabular-nums;
+    color: var(--pf-color-text-muted);
+    min-width: 28px;
+    text-align: center;
+    white-space: nowrap;
+  }
+
+  &-hint {
+    font-size: 10px;
+    color: var(--pf-color-text-hint);
+    white-space: nowrap;
   }
 }

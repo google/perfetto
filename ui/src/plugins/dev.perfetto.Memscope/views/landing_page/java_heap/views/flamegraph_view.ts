@@ -260,7 +260,8 @@ export function FlamegraphView(): m.Component<FlamegraphViewAttrs> {
           hideDisplayModeTabs: attrs.hideDisplayModeTabs,
           onStateChange: (next) =>
             attrs.onStateChange(
-              attrs.displayMode !== undefined
+              attrs.hideDisplayModeTabs === true &&
+                attrs.displayMode !== undefined
                 ? {...next, displayMode: attrs.displayMode}
                 : next,
             ),
