@@ -62,9 +62,9 @@ interface FlamegraphViewAttrs {
   readonly onStateChange: (state: TreeExplorerState) => void;
   // Open the flamegraph-objects tab for `pathHashes` (CSV).
   readonly onShowObjects: (pathHashes: string, isDominator: boolean) => void;
-  // Optional externally-driven display mode (used when a host sidebar splits
-  // Flamegraph / Retention Tree / Top Retainers into separate entries).
+  // Optional externally-driven display mode (synced with URL route mode).
   readonly displayMode?: TreeExplorerDisplayMode;
+  readonly onDisplayModeChange?: (mode: TreeExplorerDisplayMode) => void;
   readonly hideDisplayModeTabs?: boolean;
 }
 
@@ -218,6 +218,9 @@ export function FlamegraphView(): m.Component<FlamegraphViewAttrs> {
     dismissed: boolean;
   }>();
 
+  let syncedPropMode: TreeExplorerDisplayMode | undefined;
+  let localMode: TreeExplorerDisplayMode | undefined;
+
   return {
     view({attrs}) {
       const fetcher = fetcherMemo.use({
@@ -238,13 +241,20 @@ export function FlamegraphView(): m.Component<FlamegraphViewAttrs> {
         }),
       }).data;
 
+      if (attrs.displayMode !== syncedPropMode) {
+        syncedPropMode = attrs.displayMode;
+        localMode = attrs.displayMode;
+      }
+
       // First render or after a dump-change reset: derive a default state
       // locally without mutating external storage during view().
       const state = attrs.state ?? createDefaultTreeExplorerState(metrics);
+      const targetMode = attrs.hideDisplayModeTabs
+        ? attrs.displayMode
+        : localMode;
       const effectiveState =
-        attrs.displayMode !== undefined &&
-        state.displayMode !== attrs.displayMode
-          ? {...state, displayMode: attrs.displayMode}
+        targetMode !== undefined && state.displayMode !== targetMode
+          ? {...state, displayMode: targetMode}
           : state;
 
       return [
@@ -258,12 +268,18 @@ export function FlamegraphView(): m.Component<FlamegraphViewAttrs> {
           fetcher,
           state: effectiveState,
           hideDisplayModeTabs: attrs.hideDisplayModeTabs,
-          onStateChange: (next) =>
-            attrs.onStateChange(
-              attrs.displayMode !== undefined
-                ? {...next, displayMode: attrs.displayMode}
-                : next,
-            ),
+          onStateChange: (next) => {
+            if (attrs.hideDisplayModeTabs && attrs.displayMode !== undefined) {
+              attrs.onStateChange({...next, displayMode: attrs.displayMode});
+              return;
+            }
+            const prevMode = effectiveState.displayMode;
+            localMode = next.displayMode;
+            attrs.onStateChange(next);
+            if (next.displayMode !== prevMode) {
+              attrs.onDisplayModeChange?.(next.displayMode);
+            }
+          },
           nodeIcon: MERGED_CLASS_NODE_ICON,
           renderNodeTooltip: MERGED_CLASS_NODE_TOOLTIP,
           extraDownloadItems: [

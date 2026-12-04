@@ -21,6 +21,7 @@ import {Spinner} from '../../../../../widgets/spinner';
 import {Tabs, type TabsTab} from '../../../../../widgets/tabs';
 import {
   clearMemoryFilters,
+  type FlamegraphNavMode,
   type JavaHeapView,
   memoryHref,
   type MemoryTab,
@@ -92,6 +93,7 @@ function buildTabs(
   activeDump: HeapDump,
   hasFieldValues: boolean,
   view: JavaHeapView,
+  flamegraphMode: FlamegraphNavMode,
   classesRootFilter: string | undefined,
   objectsClassFilter: string | undefined,
   displayTabs: ReadonlyArray<MemoryTab>,
@@ -114,11 +116,17 @@ function buildTabs(
         state: state.flamegraphPanelState,
         onStateChange: (next) =>
           storage.set({...storage.get(), flamegraphPanelState: next}),
-        displayMode:
-          view.kind === 'java-flamegraph'
-            ? (view.mode ?? 'flamegraph')
-            : 'flamegraph',
-        hideDisplayModeTabs: true,
+        displayMode: flamegraphMode,
+        hideDisplayModeTabs: false,
+        onDisplayModeChange: (mode) => {
+          navigateMemory(
+            trace,
+            upid,
+            mode === 'flamegraph'
+              ? {kind: 'java-flamegraph'}
+              : {kind: 'java-flamegraph', mode},
+          );
+        },
         onShowObjects: (pathHashes, isDominator) => {
           const tab: MemoryTab = {kind: 'flamegraph', pathHashes, isDominator};
           storage.set(withAddedTab(storage.get(), tab));
@@ -310,6 +318,7 @@ const NO_CLASSES: ReadonlySet<string> = new Set();
 // externally by MemoryOverviewPage's left tree sidebar and the URL hash.
 export class HeapDumpContentView implements m.ClassComponent<HeapDumpContentViewAttrs> {
   private readonly mergedClassesMemo = new AsyncMemo<ReadonlySet<string>>();
+  private lastFlamegraphMode: FlamegraphNavMode = 'flamegraph';
   private lastClassesRootFilter?: string;
   private lastObjectsClassFilter?: string;
 
@@ -323,6 +332,9 @@ export class HeapDumpContentView implements m.ClassComponent<HeapDumpContentView
       return m('.pf-hde-loading', m(Spinner, {easing: true}));
     }
 
+    if (view.kind === 'java-flamegraph') {
+      this.lastFlamegraphMode = view.mode ?? 'flamegraph';
+    }
     if (view.kind === 'java-classes') {
       this.lastClassesRootFilter = view.rootClass;
     }
@@ -352,6 +364,7 @@ export class HeapDumpContentView implements m.ClassComponent<HeapDumpContentView
       activeDump,
       hasFieldValues,
       view,
+      this.lastFlamegraphMode,
       this.lastClassesRootFilter,
       this.lastObjectsClassFilter,
       displayTabs,

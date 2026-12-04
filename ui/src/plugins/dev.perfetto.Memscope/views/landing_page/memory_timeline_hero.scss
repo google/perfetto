@@ -12,39 +12,183 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Ultra-compact inline Memory Timeline living directly inside the top bar.
-.pf-memtl-inline {
+// Two-Tier Aligned Capture Filmstrip ("Snapshot Filmstrip & Focus Stage"):
+// Header Strip -> Tier A (Slim Continuous RSS & Alignment Sparkline) ->
+// Tier B (Horizontal Aligned Snapshot Card Filmstrip).
+.pf-filmstrip-stage {
+  --pf-mem-smaps: #16a34a;
+  --pf-mem-java: #d97706;
+  --pf-mem-native: #2563eb;
+  --pf-mem-rss: #6366f1;
+
+  .pf-theme-provider--dark & {
+    --pf-mem-smaps: #4ade80;
+    --pf-mem-java: #fbbf24;
+    --pf-mem-native: #60a5fa;
+    --pf-mem-rss: #818cf8;
+  }
+
   display: flex;
-  align-items: center;
-  gap: 10px;
+  flex-direction: column;
+  gap: 6px;
   width: 100%;
   min-width: 0;
+  padding: 8px 14px 9px;
+  box-sizing: border-box;
+  background: var(--pf-col-surface, var(--pf-color-background));
 
-  &__loading {
-    flex: 1;
-    height: 44px;
+  &__header {
     display: flex;
     align-items: center;
-    justify-content: center;
-    border-radius: 6px;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px 12px;
+    min-height: 28px;
+  }
+
+  &__header-left {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  &__title {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--pf-color-text);
+
+    .pf-icon {
+      font-size: 16px;
+      color: var(--pf-color-text-muted);
+    }
+  }
+
+  &__count {
+    font-size: 10.5px;
+    font-family: var(--pf-font-monospace);
+    font-variant-numeric: tabular-nums;
+    padding: 1px 6px;
+    border-radius: 999px;
     background: color-mix(
       in srgb,
-      var(--pf-col-inset) 55%,
-      var(--pf-col-surface)
+      var(--pf-col-border, var(--pf-color-border)) 32%,
+      transparent
     );
-    border: 1px solid color-mix(in srgb, var(--pf-col-border) 50%, transparent);
-    font-size: 11px;
+    color: var(--pf-color-text-muted);
+  }
+
+  &__controls {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+}
+
+.pf-filmstrip-compare-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--pf-color-primary) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--pf-color-primary) 35%, transparent);
+  color: var(--pf-color-primary);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+
+  .pf-icon {
+    font-size: 14px;
+  }
+}
+
+.pf-filmstrip-delta-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px 2px 9px;
+  border-radius: 999px;
+  background: color-mix(
+    in srgb,
+    var(--pf-col-inset, var(--pf-color-background-secondary)) 70%,
+    var(--pf-col-surface, var(--pf-color-background))
+  );
+  border: 1px solid
+    color-mix(
+      in srgb,
+      var(--pf-col-border, var(--pf-color-border)) 75%,
+      transparent
+    );
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+
+  &__range {
+    font-family: var(--pf-font-monospace);
+    font-weight: 600;
+    color: var(--pf-color-text);
+  }
+
+  &__sep {
     color: var(--pf-color-text-hint);
   }
+
+  &__clear {
+    margin-left: 2px;
+  }
+}
+
+// Semantic delta colors shared by header pill, HUD, and snapshot cards
+.pf-memtl__delta--up {
+  color: var(--pf-color-danger);
+}
+
+.pf-memtl__delta--down {
+  color: var(--pf-color-success);
+}
+
+.pf-memtl__delta--zero {
+  color: var(--pf-color-text-muted);
 }
 
 .pf-memtl__delta-badge-val {
   font-weight: 700;
 }
 
+.pf-memtl-inline__loading {
+  height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  background: color-mix(
+    in srgb,
+    var(--pf-col-inset, var(--pf-color-background-secondary)) 55%,
+    var(--pf-col-surface, var(--pf-color-background))
+  );
+  border: 1px solid
+    color-mix(
+      in srgb,
+      var(--pf-col-border, var(--pf-color-border)) 50%,
+      transparent
+    );
+  font-size: 11px;
+  color: var(--pf-color-text-hint);
+}
+
+// ---------------------------------------------------------------------------
+// Tier A: Slim Continuous RSS & Alignment Sparkline
+// ---------------------------------------------------------------------------
 .pf-memtl__canvas-wrap {
   position: relative;
-  flex: 1 1 200px;
+  width: 100%;
   min-width: 180px;
   user-select: none;
 }
@@ -57,14 +201,7 @@
   overflow: visible;
 }
 
-// Optional process RSS + Swap sparkline inside the top half of the capsule
 .pf-memtl__rss-band {
-  pointer-events: none;
-}
-
-.pf-memtl__band-sep {
-  stroke: color-mix(in srgb, var(--pf-col-border) 48%, transparent);
-  stroke-width: 1;
   pointer-events: none;
 }
 
@@ -75,10 +212,14 @@
   fill: var(--pf-color-text-muted);
   text-anchor: start;
   paint-order: stroke;
-  stroke: color-mix(in srgb, var(--pf-col-inset) 50%, var(--pf-col-surface));
+  stroke: color-mix(
+    in srgb,
+    var(--pf-col-inset, var(--pf-color-background-secondary)) 60%,
+    var(--pf-col-surface, var(--pf-color-background))
+  );
   stroke-width: 3;
   stroke-linejoin: round;
-  opacity: 0.85;
+  opacity: 0.9;
 }
 
 .pf-memtl__rss-area {
@@ -87,20 +228,19 @@
 
 .pf-memtl__rss-line {
   fill: none;
-  stroke: #6366f1;
+  stroke: var(--pf-mem-rss);
   stroke-width: 1.5;
   stroke-linejoin: round;
   pointer-events: none;
 }
 
 .pf-memtl__rss-dot {
-  fill: #6366f1;
-  stroke: var(--pf-col-surface);
+  fill: var(--pf-mem-rss);
+  stroke: var(--pf-col-surface, var(--pf-color-background));
   stroke-width: 1.75;
   pointer-events: none;
 }
 
-// Recessed capsule & sample rails
 .pf-memtl__track {
   &--empty {
     opacity: 0.55;
@@ -108,14 +248,26 @@
 }
 
 .pf-memtl__track-bg {
-  fill: color-mix(in srgb, var(--pf-col-inset) 52%, var(--pf-col-surface));
-  stroke: color-mix(in srgb, var(--pf-col-border) 62%, transparent);
+  fill: color-mix(
+    in srgb,
+    var(--pf-col-inset, var(--pf-color-background-secondary)) 55%,
+    var(--pf-col-surface, var(--pf-color-background))
+  );
+  stroke: color-mix(
+    in srgb,
+    var(--pf-col-border, var(--pf-color-border)) 62%,
+    transparent
+  );
   stroke-width: 1;
   pointer-events: none;
 }
 
 .pf-memtl__track-rail {
-  stroke: color-mix(in srgb, var(--pf-col-border) 30%, transparent);
+  stroke: color-mix(
+    in srgb,
+    var(--pf-col-border, var(--pf-color-border)) 30%,
+    transparent
+  );
   stroke-width: 1;
   stroke-dasharray: 2 5;
   pointer-events: none;
@@ -130,7 +282,11 @@
 }
 
 .pf-memtl__vgrid {
-  stroke: color-mix(in srgb, var(--pf-col-border) 28%, transparent);
+  stroke: color-mix(
+    in srgb,
+    var(--pf-col-border, var(--pf-color-border)) 28%,
+    transparent
+  );
   stroke-width: 1;
   stroke-dasharray: 2 4;
   pointer-events: none;
@@ -144,216 +300,195 @@
   pointer-events: none;
 }
 
-// Sample markers (harmonized with sidebar & sunburst: Smaps green, Java amber,
-// Native blue). Unselected markers are dimmed so the active / baseline
-// endpoints stand out clearly with an outer focus ring and drop shadow.
+.pf-memtl__align-tick {
+  stroke-width: 1;
+  opacity: 0.24;
+  pointer-events: none;
+}
+
+// Sample markers & alignment ticks on Tier A
 .pf-memtl__marker {
   pointer-events: none;
-  opacity: 0.36;
+  opacity: 0.45;
 
   &--in-range {
-    opacity: 0.65;
+    opacity: 0.72;
   }
 
   &--hovered {
-    opacity: 0.95;
+    opacity: 0.96;
+
+    .pf-memtl__align-tick {
+      opacity: 0.55;
+    }
   }
 
   &--sel,
   &--active,
   &--base {
     opacity: 1;
-    filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.32));
+    filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, 0.28));
+
+    .pf-memtl__align-tick {
+      opacity: 0.65;
+      stroke-width: 1.25;
+    }
   }
 
   .pf-memtl__marker-ring {
     fill: none;
-    stroke-width: 1.75;
+    stroke-width: 1.5;
 
     &--hover {
-      stroke-dasharray: 2.5 2;
+      stroke-dasharray: 2 2;
       opacity: 0.9;
     }
   }
 
   &--smaps {
+    .pf-memtl__align-tick {
+      stroke: var(--pf-mem-smaps);
+    }
+
     .pf-memtl__smaps-dot {
       fill: #22c55e;
-      stroke: var(--pf-col-surface);
-      stroke-width: 1.4;
+      stroke: var(--pf-col-surface, var(--pf-color-background));
+      stroke-width: 1.2;
     }
 
     .pf-memtl__smaps-core {
-      fill: var(--pf-col-surface);
+      fill: var(--pf-col-surface, var(--pf-color-background));
       opacity: 0.9;
     }
 
-    .pf-memtl__marker-halo {
-      fill: color-mix(in srgb, #22c55e 38%, transparent);
-    }
-
     .pf-memtl__marker-ring {
-      stroke: #16a34a;
-
-      .pf-theme-provider--dark & {
-        stroke: #4ade80;
-      }
+      stroke: var(--pf-mem-smaps);
     }
 
     &.pf-memtl__marker--sel .pf-memtl__smaps-dot {
-      fill: #16a34a;
-
-      .pf-theme-provider--dark & {
-        fill: #4ade80;
-      }
+      fill: var(--pf-mem-smaps);
     }
 
     &.pf-memtl__marker--base {
-      .pf-memtl__smaps-dot {
-        fill: var(--pf-color-danger);
-      }
-
-      .pf-memtl__marker-halo {
-        fill: color-mix(in srgb, var(--pf-color-danger) 38%, transparent);
-      }
-
+      .pf-memtl__align-tick,
       .pf-memtl__marker-ring {
         stroke: var(--pf-color-danger);
+      }
+
+      .pf-memtl__smaps-dot {
+        fill: var(--pf-color-danger);
       }
     }
   }
 
   &--java {
+    .pf-memtl__align-tick {
+      stroke: var(--pf-mem-java);
+    }
+
     .pf-memtl__dump-diamond {
       fill: #f59e0b;
-      stroke: var(--pf-col-surface);
-      stroke-width: 1.4;
+      stroke: var(--pf-col-surface, var(--pf-color-background));
+      stroke-width: 1.2;
     }
 
     .pf-memtl__dump-core {
-      fill: var(--pf-col-surface);
+      fill: var(--pf-col-surface, var(--pf-color-background));
       opacity: 0.92;
     }
 
-    .pf-memtl__marker-halo {
-      fill: color-mix(in srgb, #f59e0b 38%, transparent);
-    }
-
     .pf-memtl__marker-ring {
-      stroke: #d97706;
-
-      .pf-theme-provider--dark & {
-        stroke: #fbbf24;
-      }
+      stroke: var(--pf-mem-java);
     }
 
     &.pf-memtl__marker--active .pf-memtl__dump-diamond {
-      fill: #d97706;
-
-      .pf-theme-provider--dark & {
-        fill: #fbbf24;
-      }
+      fill: var(--pf-mem-java);
     }
 
     &.pf-memtl__marker--base {
-      .pf-memtl__dump-diamond {
-        fill: var(--pf-color-danger);
-      }
-
-      .pf-memtl__marker-halo {
-        fill: color-mix(in srgb, var(--pf-color-danger) 38%, transparent);
-      }
-
+      .pf-memtl__align-tick,
       .pf-memtl__marker-ring {
         stroke: var(--pf-color-danger);
+      }
+
+      .pf-memtl__dump-diamond {
+        fill: var(--pf-color-danger);
       }
     }
   }
 
   &--native {
-    .pf-memtl__native-pill {
-      fill: #3b82f6;
-      stroke: var(--pf-col-surface);
-      stroke-width: 1.25;
+    .pf-memtl__align-tick {
+      stroke: var(--pf-mem-native);
     }
 
-    .pf-memtl__marker-halo {
-      fill: color-mix(in srgb, #3b82f6 38%, transparent);
+    .pf-memtl__native-pill {
+      fill: #3b82f6;
+      stroke: var(--pf-col-surface, var(--pf-color-background));
+      stroke-width: 1.1;
     }
 
     .pf-memtl__marker-ring {
-      stroke: #2563eb;
-
-      .pf-theme-provider--dark & {
-        stroke: #60a5fa;
-      }
+      stroke: var(--pf-mem-native);
     }
 
     &.pf-memtl__marker--sel .pf-memtl__native-pill {
-      fill: #2563eb;
-
-      .pf-theme-provider--dark & {
-        fill: #60a5fa;
-      }
+      fill: var(--pf-mem-native);
     }
 
     &.pf-memtl__marker--base {
-      .pf-memtl__native-pill {
-        fill: var(--pf-color-danger);
-      }
-
-      .pf-memtl__marker-halo {
-        fill: color-mix(in srgb, var(--pf-color-danger) 38%, transparent);
-      }
-
+      .pf-memtl__align-tick,
       .pf-memtl__marker-ring {
         stroke: var(--pf-color-danger);
+      }
+
+      .pf-memtl__native-pill {
+        fill: var(--pf-color-danger);
       }
     }
   }
 }
 
-// Per-strip resolved diff / cumulative span bars drawn directly on the
-// Smaps, Java, and Native mini-rails.
+// Per-source resolved diff spans
 .pf-memtl__diff-spans {
   pointer-events: none;
 }
 
 .pf-memtl__diff-span {
   .pf-memtl__diff-glow {
-    stroke-width: 4.5;
+    stroke-width: 4;
     stroke-linecap: round;
     opacity: 0.22;
   }
 
   .pf-memtl__diff-line {
-    stroke-width: 2;
+    stroke-width: 1.75;
     stroke-linecap: round;
   }
 
   &--smaps {
     .pf-memtl__diff-glow,
     .pf-memtl__diff-line {
-      stroke: #22c55e;
+      stroke: var(--pf-mem-smaps);
     }
   }
 
   &--java {
     .pf-memtl__diff-glow,
     .pf-memtl__diff-line {
-      stroke: #f59e0b;
+      stroke: var(--pf-mem-java);
     }
   }
 
   &--native {
     .pf-memtl__diff-glow,
     .pf-memtl__diff-line {
-      stroke: #3b82f6;
+      stroke: var(--pf-mem-native);
     }
   }
 }
 
-// Selection curtain, edges, and compact tactile handles
+// Selection curtain, edges, and resize handles
 .pf-memtl__curtain {
   fill: color-mix(in srgb, var(--pf-color-primary) 13%, transparent);
   pointer-events: none;
@@ -377,7 +512,7 @@
 }
 
 .pf-memtl__handle {
-  stroke: var(--pf-col-surface);
+  stroke: var(--pf-col-surface, var(--pf-color-background));
   stroke-width: 1.25;
   filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.22));
 
@@ -404,11 +539,21 @@
   pointer-events: none;
 }
 
-// Floating glass hover / drag HUD anchored cleanly below the top bar so it
-// never obscures the compact timeline.
+.pf-memtl__card-sync {
+  pointer-events: none;
+
+  &-line {
+    stroke: var(--pf-color-primary);
+    stroke-width: 1.5;
+    stroke-dasharray: 3 2;
+    opacity: 0.78;
+  }
+}
+
+// Floating glass hover / live-drag HUD
 .pf-memtl__hud {
   position: absolute;
-  top: calc(100% + 6px);
+  top: calc(100% + 4px);
   left: 50%;
   transform: translateX(-50%);
   z-index: 30;
@@ -417,10 +562,19 @@
   gap: 10px;
   padding: 4px 12px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--pf-col-surface) 94%, transparent);
+  background: color-mix(
+    in srgb,
+    var(--pf-col-surface, var(--pf-color-background)) 94%,
+    transparent
+  );
   backdrop-filter: blur(10px);
-  border: 1px solid color-mix(in srgb, var(--pf-col-border) 85%, transparent);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
+  border: 1px solid
+    color-mix(
+      in srgb,
+      var(--pf-col-border, var(--pf-color-border)) 85%,
+      transparent
+    );
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.14);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -433,30 +587,325 @@
   }
 
   &-rss {
-    color: #6366f1;
+    color: var(--pf-mem-rss);
     font-weight: 600;
   }
 
   &-smaps {
-    color: #22c55e;
+    color: var(--pf-mem-smaps);
     font-weight: 600;
   }
 
   &-dump {
-    color: #d97706;
+    color: var(--pf-mem-java);
     font-weight: 600;
-
-    .pf-theme-provider--dark & {
-      color: #fbbf24;
-    }
   }
 
   &-native {
-    color: #3b82f6;
+    color: var(--pf-mem-native);
     font-weight: 600;
+  }
+}
 
-    .pf-theme-provider--dark & {
-      color: #60a5fa;
+// ---------------------------------------------------------------------------
+// Tier B: Horizontal Aligned Snapshot Card Filmstrip
+// ---------------------------------------------------------------------------
+.pf-filmstrip {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+
+  &__track {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: stretch;
+    gap: 8px;
+    overflow-x: auto;
+    scroll-behavior: smooth;
+    padding: 2px 2px 3px;
+    scrollbar-width: thin;
+  }
+
+  &__scroll-edge {
+    position: absolute;
+    top: 0;
+    bottom: 3px;
+    z-index: 4;
+    display: flex;
+    align-items: center;
+    pointer-events: none;
+
+    &--left {
+      left: 0;
+      padding-right: 14px;
+      background: linear-gradient(
+        to right,
+        var(--pf-col-surface, var(--pf-color-background)) 55%,
+        transparent
+      );
     }
+
+    &--right {
+      right: 0;
+      padding-left: 14px;
+      background: linear-gradient(
+        to left,
+        var(--pf-col-surface, var(--pf-color-background)) 55%,
+        transparent
+      );
+    }
+  }
+
+  &__scroll-btn {
+    pointer-events: auto;
+    background: var(--pf-col-surface, var(--pf-color-background));
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
+  }
+}
+
+.pf-snap-card {
+  position: relative;
+  flex: 0 0 auto;
+  min-width: 158px;
+  max-width: 210px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 9px 7px;
+  border-radius: 8px;
+  border: 1px solid
+    color-mix(
+      in srgb,
+      var(--pf-col-border, var(--pf-color-border)) 72%,
+      transparent
+    );
+  background: color-mix(
+    in srgb,
+    var(--pf-col-inset, var(--pf-color-background-secondary)) 45%,
+    var(--pf-col-surface, var(--pf-color-background))
+  );
+  color: var(--pf-color-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color 0.12s ease,
+    background-color 0.12s ease,
+    box-shadow 0.12s ease;
+
+  &:hover {
+    border-color: color-mix(
+      in srgb,
+      var(--pf-color-primary) 55%,
+      var(--pf-col-border, var(--pf-color-border))
+    );
+    background: var(--pf-col-surface, var(--pf-color-background));
+  }
+
+  &:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px
+      color-mix(in srgb, var(--pf-color-primary) 45%, transparent);
+  }
+
+  &--compare-armed {
+    border-style: dashed;
+
+    &:hover {
+      border-style: solid;
+      border-color: var(--pf-color-primary);
+      box-shadow: 0 0 0 2px
+        color-mix(in srgb, var(--pf-color-primary) 16%, transparent);
+    }
+  }
+
+  // Highlight bridge for cards sitting between Base and Target in compare mode
+  &--in-range {
+    background: color-mix(
+      in srgb,
+      var(--pf-color-primary) 8%,
+      var(--pf-col-surface, var(--pf-color-background))
+    );
+    border-color: color-mix(
+      in srgb,
+      var(--pf-color-primary) 34%,
+      var(--pf-col-border, var(--pf-color-border))
+    );
+
+    &::after {
+      content: "";
+      position: absolute;
+      left: 8px;
+      right: 8px;
+      bottom: -1px;
+      height: 2px;
+      border-radius: 2px;
+      background: color-mix(in srgb, var(--pf-color-primary) 55%, transparent);
+    }
+  }
+
+  &--active {
+    background: color-mix(
+      in srgb,
+      var(--pf-color-primary) 7%,
+      var(--pf-col-surface, var(--pf-color-background))
+    );
+    border-color: var(--pf-color-primary);
+    box-shadow: 0 0 0 1px
+      color-mix(in srgb, var(--pf-color-primary) 28%, transparent);
+  }
+
+  &--compare-target {
+    background: color-mix(
+      in srgb,
+      var(--pf-color-success) 7%,
+      var(--pf-col-surface, var(--pf-color-background))
+    );
+    border-color: var(--pf-color-success);
+    box-shadow: 0 0 0 1px
+      color-mix(in srgb, var(--pf-color-success) 32%, transparent);
+  }
+
+  &--base {
+    background: color-mix(
+      in srgb,
+      var(--pf-color-danger) 7%,
+      var(--pf-col-surface, var(--pf-color-background))
+    );
+    border-color: var(--pf-color-danger);
+    box-shadow: 0 0 0 1px
+      color-mix(in srgb, var(--pf-color-danger) 32%, transparent);
+  }
+
+  &--pending-base {
+    border-style: solid;
+    box-shadow: 0 0 0 2px
+      color-mix(in srgb, var(--pf-color-danger) 28%, transparent);
+  }
+
+  &__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    min-height: 16px;
+  }
+
+  &__id {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 5px;
+    font-family: var(--pf-font-monospace);
+    font-variant-numeric: tabular-nums;
+  }
+
+  &__idx {
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--pf-color-text);
+  }
+
+  &__ts {
+    font-size: 10.5px;
+    color: var(--pf-color-text-muted);
+  }
+
+  &__role {
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    padding: 1px 5px;
+    border-radius: 4px;
+    line-height: 1.3;
+    flex-shrink: 0;
+
+    &--active {
+      background: color-mix(in srgb, var(--pf-color-primary) 16%, transparent);
+      color: var(--pf-color-primary);
+    }
+
+    &--target {
+      background: color-mix(in srgb, var(--pf-color-success) 18%, transparent);
+      color: var(--pf-color-success);
+    }
+
+    &--base {
+      background: color-mix(in srgb, var(--pf-color-danger) 16%, transparent);
+      color: var(--pf-color-danger);
+    }
+  }
+
+  &__metric {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  &__bytes {
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: -0.015em;
+    color: var(--pf-color-text);
+    white-space: nowrap;
+  }
+
+  &__delta {
+    font-size: 10.5px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  &__sources {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-top: 1px;
+  }
+}
+
+.pf-snap-pill {
+  display: inline-flex;
+  align-items: center;
+  font-size: 9.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+  padding: 1px 5px;
+  border-radius: 4px;
+  white-space: nowrap;
+
+  &--smaps {
+    color: var(--pf-mem-smaps);
+    background: color-mix(in srgb, var(--pf-mem-smaps) 12%, transparent);
+  }
+
+  &--java {
+    color: var(--pf-mem-java);
+    background: color-mix(in srgb, var(--pf-mem-java) 13%, transparent);
+  }
+
+  &--native {
+    color: var(--pf-mem-native);
+    background: color-mix(in srgb, var(--pf-mem-native) 12%, transparent);
+  }
+
+  &--absent {
+    opacity: 0.34;
+    background: transparent;
+    color: var(--pf-color-text-muted);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pf-filmstrip__track {
+    scroll-behavior: auto;
+  }
+
+  .pf-snap-card {
+    transition: none;
   }
 }
