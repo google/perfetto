@@ -16,8 +16,11 @@
 
 #include "src/trace_processor/importers/common/process_tracker.h"
 
+#include <cstdint>
 #include <memory>
 #include <optional>
+#include <utility>
+#include <vector>
 
 #include "perfetto/ext/base/string_view.h"
 #include "src/trace_processor/importers/common/args_tracker.h"
@@ -734,6 +737,27 @@ TEST_F(ProcessTrackerTest, ReaffirmedThreadBecomesBareLookupResult) {
   // Bare lookup should now return utid_a again.
   ASSERT_EQ(context.process_tracker->GetThreadOrNull(500), utid_a);
   ASSERT_EQ(context.process_tracker->GetOrCreateThread(500), utid_a);
+}
+
+// The gap boundaries are set at the tokenize->parse boundary, which runs again
+// on a Flush() before the first extraction: they are rebuilt then, and kept
+// once dispatch has passed one.
+TEST_F(ProcessTrackerTest, RecordingSpansKeptOnceDispatchPassedAGap) {
+  using Spans = std::vector<std::pair<int64_t, int64_t>>;
+  ProcessTracker* pt = context.process_tracker.get();
+  // Rebuilt: the second call wins (one gap, at 210).
+  pt->SetRecordingSpans(Spans{{10, 95}});
+  pt->SetRecordingSpans(Spans{{60, 140}, {10, 95}, {210, 220}});
+  UniqueTid before = pt->GetOrCreateThread(100);
+  pt->MaybeSplitIdentitiesAtGap(140);
+  ASSERT_EQ(pt->GetOrCreateThread(100), before);
+  pt->MaybeSplitIdentitiesAtGap(210);
+  UniqueTid after = pt->GetOrCreateThread(100);
+  ASSERT_NE(after, before);
+  // Kept: a table with an earlier gap would split again at 215.
+  pt->SetRecordingSpans(Spans{{10, 95}, {150, 160}, {210, 220}});
+  pt->MaybeSplitIdentitiesAtGap(215);
+  ASSERT_EQ(pt->GetOrCreateThread(100), after);
 }
 
 }  // namespace

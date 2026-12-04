@@ -62,6 +62,7 @@ class SparseCounterTracker {
     bool written = false;
   };
 
+  TraceProcessorContext* context_;
   std::unique_ptr<TraceSorter::Stream<SparseCounterEvent>> stream_;
   base::FlatHashMap<TrackId, TrackState> track_state_;
 };

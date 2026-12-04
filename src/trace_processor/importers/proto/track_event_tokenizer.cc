@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "perfetto/base/compiler.h"
+#include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/string_view.h"
@@ -41,9 +42,11 @@
 #include "src/trace_processor/importers/common/import_logs_tracker.h"
 #include "src/trace_processor/importers/common/legacy_v8_cpu_profile_tracker.h"
 #include "src/trace_processor/importers/common/metadata_tracker.h"
+#include "src/trace_processor/importers/common/packet_source.h"
 #include "src/trace_processor/importers/common/parser_types.h"
 #include "src/trace_processor/importers/common/process_tracker.h"
 #include "src/trace_processor/importers/common/stats_tracker.h"
+#include "src/trace_processor/importers/common/track_tracker.h"
 #include "src/trace_processor/importers/common/v8_profile_parser.h"
 #include "src/trace_processor/importers/proto/packet_sequence_state_generation.h"
 #include "src/trace_processor/importers/proto/proto_importer_module.h"
@@ -616,6 +619,9 @@ ModuleResult TrackEventTokenizer::TokenizeTrackEventPacket(
     module_context_->track_event_stream->Push(
         args.ts, NewTrackEventData(std::move(*args.packet), event_bytes,
                                    args.state, keep_track_event_packets_));
+    PERFETTO_DCHECK(context_->track_tracker);
+    context_->track_tracker->OnPacketTokenized(PacketSource::kTrackEvent,
+                                               args.ts);
     return ModuleResult::Handled();
   }
   protos::pbzero::TrackEventDefaults::Decoder* defaults =
@@ -790,6 +796,9 @@ ModuleResult TrackEventTokenizer::TokenizeTrackEventPacket(
     return ModuleResult::Handled();
   }
   module_context_->track_event_stream->Push(timestamp, std::move(data));
+  PERFETTO_DCHECK(context_->track_tracker);
+  context_->track_tracker->OnPacketTokenized(PacketSource::kTrackEvent,
+                                             timestamp);
   return ModuleResult::Handled();
 }
 
@@ -905,6 +914,8 @@ base::Status TrackEventTokenizer::TokenizeLegacySampleEvent(
       v8_stream_->Push(
           ts, {legacy.unscoped_id(), static_cast<uint32_t>(thread.pid()),
                static_cast<uint32_t>(thread.tid()), profile.samples[i]});
+      PERFETTO_DCHECK(context_->track_tracker);
+      context_->track_tracker->OnPacketTokenized(PacketSource::kTrackEvent, ts);
     }
   }
   return base::OkStatus();

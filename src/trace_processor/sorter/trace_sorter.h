@@ -112,6 +112,7 @@ class TraceSorter {
 
   SortingMode sorting_mode() const { return sorting_mode_; }
   bool SetSortingMode(SortingMode sorting_mode);
+  bool has_extracted_events() const { return has_extracted_events_; }
 
   void ExtractEventsForced() {
     BumpAllocator::AllocId end_id = token_buffer_.PastTheEndAllocId();
@@ -277,6 +278,10 @@ class TraceSorter {
   // Whether events are being extracted: the merge assumes none are pushed
   // meanwhile.
   bool extracting_ = false;
+
+  // Whether SortAndExtractEventsUntilAllocId has run with at least one block
+  // to extract.
+  bool has_extracted_events_ = false;
 
   // Whether we should ignore incremental extraction and just wait for
   // forced extractionn at the end of the trace.

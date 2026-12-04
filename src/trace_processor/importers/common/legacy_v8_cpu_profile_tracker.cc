@@ -28,9 +28,11 @@
 #include "perfetto/ext/base/string_view.h"
 #include "src/trace_processor/importers/common/args_tracker.h"
 #include "src/trace_processor/importers/common/mapping_tracker.h"
+#include "src/trace_processor/importers/common/packet_source.h"
 #include "src/trace_processor/importers/common/parser_types.h"
 #include "src/trace_processor/importers/common/process_tracker.h"
 #include "src/trace_processor/importers/common/profiler_sample_tracker.h"
+#include "src/trace_processor/importers/common/scoped_sink_dispatch.h"
 #include "src/trace_processor/importers/common/stack_profile_tracker.h"
 #include "src/trace_processor/importers/common/stats_tracker.h"
 #include "src/trace_processor/storage/stats.h"
@@ -49,6 +51,7 @@ LegacyV8CpuProfileTracker::~LegacyV8CpuProfileTracker() = default;
 
 void LegacyV8CpuProfileTracker::Parse(int64_t ts,
                                       LegacyV8CpuProfileEvent event) {
+  ScopedSinkDispatch dispatch(context_, PacketSource::kTrackEvent, ts);
   base::Status status =
       AddSample(ts, event.session_id, event.pid, event.tid, event.callsite_id);
   if (!status.ok()) {

@@ -58,6 +58,7 @@
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/tables/flow_tables_py.h"
 #include "src/trace_processor/tables/metadata_tables_py.h"
+#include "src/trace_processor/types/per_machine.h"
 #include "src/trace_processor/types/variadic.h"
 #include "src/trace_processor/util/descriptors.h"
 #include "test/gtest_and_gmock.h"
@@ -159,6 +160,8 @@ class FuchsiaTraceParserTest : public ::testing::Test {
     storage_ = context_.storage.get();
     context_.machine_tracker =
         std::make_unique<MachineTracker>(&context_, kDefaultMachineId);
+    context_.machine_state =
+        TraceProcessorContextPtr<MachineStateStore>::MakeRoot();
     context_.track_tracker = std::make_unique<TrackTracker>(&context_);
     context_.args_tracker =
         std::make_unique<ArgsTracker>(context_.storage.get());

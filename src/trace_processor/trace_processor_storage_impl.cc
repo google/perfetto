@@ -24,6 +24,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/status_macros.h"
@@ -36,16 +37,20 @@
 #include "src/trace_processor/importers/common/event_tracker.h"
 #include "src/trace_processor/importers/common/global_metadata_tracker.h"
 #include "src/trace_processor/importers/common/global_stats_tracker.h"
+#include "src/trace_processor/importers/common/metadata_tracker.h"
+#include "src/trace_processor/importers/common/packet_source.h"
 #include "src/trace_processor/importers/common/process_tracker.h"
 #include "src/trace_processor/importers/common/slice_tracker.h"
 #include "src/trace_processor/importers/common/stack_profile_tracker.h"
 #include "src/trace_processor/importers/common/symbol_tracker.h"
 #include "src/trace_processor/importers/common/trace_file_tracker.h"
+#include "src/trace_processor/importers/common/track_tracker.h"
 #include "src/trace_processor/importers/etw/file_io_tracker.h"
 #include "src/trace_processor/importers/proto/packet_analyzer.h"
 #include "src/trace_processor/importers/proto/proto_importer_module.h"
 #include "src/trace_processor/importers/proto/proto_trace_parser_impl.h"
 #include "src/trace_processor/importers/proto/proto_trace_reader.h"
+#include "src/trace_processor/sorter/trace_sorter.h"
 #include "src/trace_processor/storage/metadata.h"
 #include "src/trace_processor/storage/stats.h"
 #include "src/trace_processor/storage/trace_storage.h"
@@ -71,6 +76,76 @@ base::Status WrapParseError(const base::Status& status) {
   // corrupt" sentence is appended here -- the inner message already says why.
   return base::ErrStatus("Trace parse failure: %s (ERR:tp-parse)",
                          status.c_message());
+}
+
+// The tokenize->parse boundary: every trace on a machine has been tokenized (a
+// second trace only joins a machine in full sort, before any event is
+// extracted; see TraceProcessorContext::ForkContextForTrace) and nothing on it
+// has been parsed yet. Decides, once per machine, the facts that depend on
+// every trace on it:
+// - multi_trace: more than one trace tokenized events, so claims are checked;
+// - the gap stretches, from each trace's tokenized span clamped to its
+//   tracing_started_ns / tracing_disabled_ns when known, empty spans left out.
+// Runs on every Flush() and at the end of the file, and recomputes each time
+// until the sorter first extracts events (e.g. a Flush() before any ZIP
+// member was complete decides nothing yet).
+void DecideMachineTimelines(TraceProcessorContext* root) {
+  if (root->sorter->has_extracted_events()) {
+    // Decided before the first extraction; from then on no trace can join a
+    // machine (see the CHECK in TraceProcessorContext::ForkContextForTrace).
+    return;
+  }
+  auto& all = root->forked_context_state->trace_and_machine_to_context;
+  auto& machines = root->forked_context_state->machine_to_context;
+  for (auto m = machines.GetIterator(); m; ++m) {
+    TraceProcessorContext* machine = m.value();
+    // Contexts are matched by their shared per-machine store, not by raw
+    // machine id (raw ids can be relabelled without re-keying the map).
+    auto on_machine = [machine](const TraceProcessorContext* ctx) {
+      return ctx && ctx->track_tracker &&
+             ctx->machine_state.get() == machine->machine_state.get();
+    };
+    uint32_t traces = 0;
+    std::vector<std::pair<int64_t, int64_t>> spans;
+    for (auto it = all.GetIterator(); it; ++it) {
+      TraceProcessorContext* ctx = it.value().get();
+      if (!on_machine(ctx)) {
+        continue;
+      }
+      PERFETTO_DCHECK(ctx->process_tracker.get() ==
+                      machine->process_tracker.get());
+      auto span = ctx->track_tracker->TokenizedSpan();
+      if (!span) {
+        continue;
+      }
+      ++traces;
+      auto [start, end] = *span;
+      if (ctx->metadata_tracker && ctx->global_metadata_tracker) {
+        if (auto started = ctx->metadata_tracker->GetMetadata(
+                metadata::tracing_started_ns);
+            started && started->type == SqlValue::kLong) {
+          start = std::max(start, started->AsLong());
+        }
+        if (auto disabled = ctx->metadata_tracker->GetMetadata(
+                metadata::tracing_disabled_ns);
+            disabled && disabled->type == SqlValue::kLong) {
+          end = std::min(end, disabled->AsLong());
+        }
+      }
+      if (start <= end) {
+        spans.emplace_back(start, end);
+      }
+    }
+    PERFETTO_DCHECK(traces < 2 || root->sorter->sorting_mode() ==
+                                      TraceSorter::SortingMode::kFullSort);
+    for (auto it = all.GetIterator(); it; ++it) {
+      TraceProcessorContext* ctx = it.value().get();
+      if (on_machine(ctx)) {
+        ctx->track_tracker->SetMultiTrace(traces > 1);
+      }
+    }
+    machine->process_tracker->SetRecordingSpans(std::move(spans));
+  }
 }
 
 }  // namespace
@@ -161,6 +236,7 @@ base::Status TraceProcessorStorageImpl::OnPushDataToSorter() {
       unrecoverable_parse_error_ = true;
       return WrapParseError(status);
     }
+    DecideMachineTimelines(context());
   }
   if (context()->sorter) {
     context()->sorter->ExtractEventsForced();
@@ -185,8 +261,18 @@ void TraceProcessorStorageImpl::OnEventsFullyExtracted() {
     it.value()->process_tracker->OnEventsFullyExtracted();
   }
   auto& all = context()->forked_context_state->trace_and_machine_to_context;
+  // 1. Every context's end-of-trace hooks, with its trace's source set: a hook
+  // that writes slices makes claiming writes. Only ETW's FileIoTracker writes
+  // slices at end of trace.
   for (auto it = all.GetIterator(); it; ++it) {
+    TrackTracker::ScopedActiveSource source(it.value()->track_tracker.get(),
+                                            PacketSource::kNonProtoImporter);
     it.value()->file_io_tracker->OnEventsFullyExtracted();
+  }
+  // 2. Then the flushes, once every trace's hooks have written: slice stacks
+  // are per machine, so the first context on a machine flushes them for all
+  // its traces.
+  for (auto it = all.GetIterator(); it; ++it) {
     it.value()->event_tracker->FlushPendingEvents();
     it.value()->slice_tracker->FlushPendingSlices();
   }
