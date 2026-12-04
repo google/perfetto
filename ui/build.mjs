@@ -83,11 +83,13 @@ const cfg = {
   minifyJs: '',
   noSourceMaps: false,
   noTreeshake: false,
+  noTraceconv: false,
   watch: false,
   verbose: false,
   debug: false,
   bigtrace: false,
   engineBench: false,
+  componentHarness: false,
   startHttpServer: false,
   useHmr: false,
   httpServerListenHost: '127.0.0.1',
@@ -128,6 +130,11 @@ const RULES = [
   {r: /ui\/src\/open_perfetto_trace\/index.html/, f: copyOpenPerfettoTraceHtml},
   // engine_bench page; no-op without --enable-engine-bench.
   {r: /ui\/src\/engine_bench\/bench\.html$/, f: copyEngineBenchHtml},
+  // Component test harness; no-op without --enable-component-harness.
+  {
+    r: /ui\/src\/component_harness\/harness\.html$/,
+    f: copyComponentHarnessHtml,
+  },
   {r: /ui\/src\/assets\/((.*)[.]png)/, f: copyAssets},
   {r: /ui\/src\/assets\/(data_explorer\/base-page\.json)/, f: copyAssets},
   {r: /ui\/src\/assets\/(data_explorer\/examples\/(.*)[.]json)/, f: copyAssets},
@@ -214,13 +221,24 @@ Env-var overrides:
   parser.add_argument('--no-build', '-n', {action: 'store_true'});
   parser.add_argument('--no-wasm', '-W', {action: 'store_true'});
   parser.add_argument('--only-wasm-memory64', {action: 'store_true'});
+  parser.add_argument('--no-traceconv', {
+    action: 'store_true',
+    help: 'Skip traceconv. The UI then cannot convert traces (JSON, pprof)',
+  });
   parser.add_argument('--run-unittests', '-t', {action: 'store_true'});
   parser.add_argument('--debug', '-d', {action: 'store_true'});
   parser.add_argument('--bigtrace', {action: 'store_true'});
   parser.add_argument('--enable-engine-bench', {
     action: 'store_true',
-    help: 'Build the engine startup benchmark page (engine_bench.html) and ' +
-          'its dedicated worker bundle. Off by default.',
+    help:
+      'Build the engine startup benchmark page (engine_bench.html) and ' +
+      'its dedicated worker bundle. Off by default.',
+  });
+  parser.add_argument('--enable-component-harness', {
+    action: 'store_true',
+    help:
+      'Build the component test harness page (component_harness.html) ' +
+      'used by Playwright component tests. Off by default.',
   });
   parser.add_argument('--open-perfetto-trace', {action: 'store_true'});
   parser.add_argument('--interactive', '-i', {action: 'store_true'});
@@ -229,9 +247,10 @@ Env-var overrides:
   parser.add_argument('--cross-origin-isolation', {action: 'store_true'});
   parser.add_argument('--allow-all-hosts', {
     action: 'store_true',
-    help: 'Accept requests for any Host header on the Vite dev server, so it ' +
-          'can sit behind an arbitrary reverse proxy. Disables Vite\'s ' +
-          'DNS-rebind host-check protection.',
+    help:
+      'Accept requests for any Host header on the Vite dev server, so it ' +
+      "can sit behind an arbitrary reverse proxy. Disables Vite's " +
+      'DNS-rebind host-check protection.',
   });
   parser.add_argument('--test-filter', '-f', {
     help: "filter Jest tests by regex, e.g. 'chrome_render'",
@@ -243,16 +262,18 @@ Env-var overrides:
   });
   parser.add_argument('--bundle', {
     action: 'store_true',
-    help: 'Serve the bundled frontend instead of the Vite HMR server ' +
-          '(fewer requests, better over a remote/SSH dev server)',
+    help:
+      'Serve the bundled frontend instead of the Vite HMR server ' +
+      '(fewer requests, better over a remote/SSH dev server)',
   });
   parser.add_argument('--title', {
     help: 'Override the page title (useful for distinguishing multiple instances)',
   });
   parser.add_argument('--experimental-mithril-hmr', {
     action: 'store_true',
-    help: 'Hot-swap edited Mithril component modules (remounting the tree) ' +
-          'instead of reloading the page. Only applies to the Vite dev server.',
+    help:
+      'Hot-swap edited Mithril component modules (remounting the tree) ' +
+      'instead of reloading the page. Only applies to the Vite dev server.',
   });
 
   // Load ~/.config/perfetto/ui-dev-server.env defaults, then map any
@@ -303,6 +324,7 @@ Env-var overrides:
   cfg.debug = !!args.debug;
   cfg.bigtrace = !!args.bigtrace;
   cfg.engineBench = !!args.enable_engine_bench;
+  cfg.componentHarness = !!args.enable_component_harness;
   cfg.openPerfettoTrace = !!args.open_perfetto_trace;
   cfg.startHttpServer = args.serve;
   cfg.noOverrideGnArgs = !!args.no_override_gn_args;
@@ -340,7 +362,11 @@ Env-var overrides:
   cfg.onlyWasmMemory64 = !!args.only_wasm_memory64;
   cfg.titleOverride = args.title || '';
   cfg.experimentalMithrilHmr = !!args.experimental_mithril_hmr;
-  cfg.wasmModules = ['traceconv', 'proto_utils', 'trace_processor_memory64'];
+  cfg.noTraceconv = !!args.no_traceconv;
+  cfg.wasmModules = ['proto_utils', 'trace_processor_memory64'];
+  if (!cfg.noTraceconv) {
+    cfg.wasmModules.push('traceconv');
+  }
   if (!cfg.onlyWasmMemory64) {
     cfg.wasmModules.push('trace_processor');
   }
@@ -373,7 +399,14 @@ Env-var overrides:
     // Check that deps are current before starting.
     const installBuildDeps = pjoin(ROOT_DIR, 'tools/install-build-deps');
     const checkDepsPath = pjoin(cfg.outDir, '.check_deps');
-    let args = [installBuildDeps, `--check-only=${checkDepsPath}`, '--ui'];
+    // Skip dev tools (the python venv): building doesn't need them. Same as
+    // GN's check_build_deps.
+    let args = [
+      installBuildDeps,
+      `--check-only=${checkDepsPath}`,
+      '--ui',
+      '--no-dev-tools',
+    ];
 
     if (process.platform === 'darwin') {
       const result = childProcess.spawnSync('arch', ['-arm64', 'true']);
@@ -414,6 +447,7 @@ Env-var overrides:
     scanDir('buildtools/catapult_trace_viewer');
     compileProtos();
     generateStdlibDocs();
+    generateUiSkills();
 
     const tsProjects = ['ui', 'ui/src/service_worker'];
     if (cfg.bigtrace) tsProjects.push('ui/src/bigtrace');
@@ -423,6 +457,9 @@ Env-var overrides:
     }
     if (cfg.engineBench) {
       scanDir('ui/src/engine_bench');
+    }
+    if (cfg.componentHarness) {
+      scanDir('ui/src/component_harness');
     }
 
     if (cfg.check) {
@@ -553,20 +590,28 @@ function copyEngineBenchHtml(src) {
   if (!cfg.engineBench) return;
   // Goes next to engine_bench_bundle.js so its relative <script> resolves.
   addTask(cp, [src, pjoin(cfg.outDistDir, 'engine_bench.html')]);
-  addTask(makeEngineBenchRedirect, []);
+  addTask(makeVersionedRedirect, ['engine_bench.html']);
 }
 
-function makeEngineBenchRedirect() {
-  const target = `${cfg.version}/engine_bench.html`;
-  // Redirect via JS so the bench knob query string is preserved.
+function copyComponentHarnessHtml(src) {
+  if (!cfg.componentHarness) return;
+  // Goes next to component_harness_bundle.js so its relative <script> resolves.
+  addTask(cp, [src, pjoin(cfg.outDistDir, 'component_harness.html')]);
+  addTask(makeVersionedRedirect, ['component_harness.html']);
+}
+
+// Writes /<filename> as a redirect to /<version>/<filename>.
+function makeVersionedRedirect(filename) {
+  const target = `${cfg.version}/${filename}`;
+  // Redirect via JS so the query string is preserved.
   const html =
     '<!DOCTYPE html><meta charset="utf-8">' +
-    '<title>Perfetto engine bench (redirect)</title>' +
+    '<title>Perfetto (redirect)</title>' +
     `<script>location.replace(${JSON.stringify(target)} + location.search + ` +
     'location.hash);</script>' +
     `<noscript><meta http-equiv="refresh" content="0; url=${target}">` +
     `<p>Redirecting to <a href="${target}">${target}</a>.</p></noscript>\n`;
-  fs.writeFileSync(pjoin(cfg.outDistRootDir, 'engine_bench.html'), html);
+  fs.writeFileSync(pjoin(cfg.outDistRootDir, filename), html);
 }
 
 function copyAssets(src, dst) {
@@ -629,6 +674,24 @@ function generateStdlibDocs() {
   addTask(exec, [cmd, ['--out', pjoin(cfg.outDistDir, 'stdlib_docs.json')]]);
 }
 
+// The UI bundle of the agent skills in ai/skills/, which in-UI agents
+// (dev.perfetto.Intelletto) read one file at a time. See
+// ai/skills/CONTRIBUTING.md.
+function generateUiSkills() {
+  const cmd = pjoin(ROOT_DIR, 'tools/gen_skill_bundle.py');
+  const args = [
+    '--skill',
+    pjoin(ROOT_DIR, 'ai/skills/perfetto'),
+    '--adapter',
+    pjoin(ROOT_DIR, 'ai/skills/perfetto/environment-references/ui.md'),
+    '--layout',
+    'index',
+    '--out',
+    pjoin(cfg.outDistDir, 'ai_skills'),
+  ];
+  addTask(exec, [cmd, args]);
+}
+
 function updateSymlinks() {
   // /ui/out -> /out/ui.
   mklink(cfg.outUiDir, pjoin(ROOT_DIR, 'ui/out'));
@@ -686,6 +749,13 @@ function buildWasm(skipWasmBuild) {
       const fname = `${wasmMod}${ext}`;
       addTask(cp, [pjoin(wasmOutDir, fname), pjoin(cfg.outGenDir, fname)]);
     }
+  }
+
+  // tsc still type-checks ui/src/traceconv, which imports ../gen/traceconv.
+  // All Wasm modules share the same declarations (see gn/standalone/wasm.gni).
+  if (cfg.noTraceconv) {
+    const dts = 'gn/standalone/wasm_typescript_declaration.d.ts';
+    addTask(cp, [pjoin(ROOT_DIR, dts), pjoin(cfg.outGenDir, 'traceconv.d.ts')]);
   }
 }
 
@@ -806,10 +876,13 @@ function runVite() {
     MINIFY_JS: cfg.minifyJs || '',
     IS_MEMORY64_ONLY: cfg.onlyWasmMemory64 ? 'true' : '',
   };
-  const bundles = ['engine', 'traceconv', 'service_worker', 'chrome_extension'];
+  const bundles = ['engine', 'service_worker', 'chrome_extension'];
   if (!cfg.useHmr) bundles.unshift('frontend');
+  if (!cfg.noTraceconv) bundles.push('traceconv');
   if (cfg.bigtrace) bundles.push('bigtrace');
   if (cfg.engineBench) bundles.push('engine_bench', 'engine_bench_worker');
+  // With HMR the dev server serves the harness from source instead.
+  if (cfg.componentHarness && !cfg.useHmr) bundles.push('component_harness');
   if (cfg.openPerfettoTrace) bundles.push('open_perfetto_trace');
   for (const bundle of bundles) {
     const args = ['build', '--config', pjoin(ROOT_DIR, 'ui/vite.config.mjs')];
@@ -959,6 +1032,40 @@ async function startViteDevServer() {
     }
     next();
   });
+
+  // Component harness: serve its page from source through Vite, like the main
+  // UI, so editing a fixture or a component it shows reloads it straight away.
+  // Must come before the fallback below, which would otherwise serve the
+  // built page.
+  if (cfg.componentHarness) {
+    const harnessSrc = pjoin(ROOT_DIR, 'ui/src/component_harness/harness.html');
+    server.middlewares.use(async (req, res, next) => {
+      const url = req.url.split('?', 1)[0];
+      if (url !== '/component_harness.html') return next();
+      try {
+        const raw = fs.readFileSync(harnessSrc, 'utf8');
+        // In dev the styles come from the SCSS modules Vite injects, and the
+        // entry is the TS source rather than the bundle.
+        const patched = raw
+          .replace(
+            /<link rel="stylesheet" href="\.\/component_harness\.css">/,
+            '',
+          )
+          .replace(
+            /<script src="\.\/component_harness_bundle\.js"><\/script>/,
+            '<script type="module" src="/component_harness/index.ts"></script>',
+          );
+        if (!patched.includes('/component_harness/index.ts')) {
+          throw new Error(`Couldn't patch ${harnessSrc} for the dev server`);
+        }
+        const transformed = await server.transformIndexHtml(url, patched);
+        res.setHeader('Content-Type', 'text/html');
+        res.end(transformed);
+      } catch (e) {
+        next(e);
+      }
+    });
+  }
 
   // Fall back to serving files from outDistRootDir / outDistDir for anything
   // Vite hasn't claimed (wasm modules, fonts under /assets/, manifest.json,
@@ -1178,7 +1285,7 @@ function isDistComplete() {
   const requiredArtifacts = [
     ...(cfg.useHmr ? [] : ['frontend_bundle.js', 'frontend.css']),
     'engine_bundle.js',
-    'traceconv_bundle.js',
+    ...(cfg.noTraceconv ? [] : ['traceconv_bundle.js']),
     ...cfg.wasmModules.map((wasmMod) => `${wasmMod}.wasm`),
   ];
   const relPaths = new Set();
@@ -1400,8 +1507,11 @@ function cp(src, dst) {
 function mklink(src, dst) {
   // If the symlink already points to the right place don't touch it. This is
   // to avoid changing the mtime of the ui/ dir when unnecessary.
-  if (fs.existsSync(dst)) {
-    if (fs.lstatSync(dst).isSymbolicLink() && fs.readlinkSync(dst) === src) {
+  // lstat, unlike existsSync, also sees dangling symlinks (e.g. ui/out after
+  // its out dir was deleted), which would make symlinkSync fail with EEXIST.
+  const stat = fs.lstatSync(dst, {throwIfNoEntry: false});
+  if (stat !== undefined) {
+    if (stat.isSymbolicLink() && fs.readlinkSync(dst) === src) {
       return;
     } else {
       fs.unlinkSync(dst);

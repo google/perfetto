@@ -12,7 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from typing import List
 from typing import Optional
 
 from python.generators.trace_processor_table.public import Alias
@@ -313,7 +312,7 @@ class TableSerializer(object):
   def __init__(self, parsed: ParsedTable):
     self.table = parsed.table
     self.table_name = parsed.table.class_name
-    self.column_serializers: List[ColumnSerializer] = []
+    self.column_serializers: list[ColumnSerializer] = []
 
     # Filter out aliases first, then assign col_index
     temp_serializers = []
@@ -339,6 +338,8 @@ class TableSerializer(object):
   def serialize_id_type(self) -> str:
     """Generate the Id type at namespace scope."""
     return f'''struct {self.table_name}_Id : BaseId {{
+  using Table = {self.table_name};
+
   {self.table_name}_Id() = default;
   explicit constexpr {self.table_name}_Id(uint32_t _value) : BaseId(_value) {{}}
 
@@ -673,8 +674,8 @@ static_assert(sizeof({self.table_name}) == sizeof(dataframe::Dataframe));
 '''
 
 
-def serialize_header(ifdef_guard: str, tables: List[ParsedTable],
-                     include_paths: List[str], fwd_header_path: str) -> str:
+def serialize_header(ifdef_guard: str, tables: list[ParsedTable],
+                     include_paths: list[str], fwd_header_path: str) -> str:
   """Serializes a table header file containing the given set of tables."""
   # Replace the backslash with forward slash when building on Windows.
   # Caused b/327985369 without the replace.
@@ -716,8 +717,8 @@ namespace perfetto::trace_processor::tables {{
 '''
 
 
-def serialize_fwd_header(ifdef_guard: str, tables: List[ParsedTable],
-                         include_paths: List[str]) -> str:
+def serialize_fwd_header(ifdef_guard: str, tables: list[ParsedTable],
+                         include_paths: list[str]) -> str:
   """Serializes a forward declaration header with Id types only."""
   # Replace the backslash with forward slash when building on Windows.
   include_paths_str = '\n'.join([
@@ -745,9 +746,9 @@ def serialize_fwd_header(ifdef_guard: str, tables: List[ParsedTable],
 
 namespace perfetto::trace_processor::tables {{
 
-{id_types}
-
 {fwd_decls}
+
+{id_types}
 
 // Tuple of all table types in this header
 using {tuple_name} = std::tuple<{table_names}>;

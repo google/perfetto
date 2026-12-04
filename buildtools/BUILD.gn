@@ -146,6 +146,7 @@ config("abseil_config") {
       "-Wno-double-promotion",
       "-Wno-thread-safety-negative",
       "-Wno-used-but-marked-unused",
+      "-Wno-deprecated-declarations",
     ]
   }
   if (is_gcc) {
@@ -1682,6 +1683,7 @@ config("sqlite_config") {
     "-DSQLITE_OMIT_AUTOINIT",
     "-DSQLITE_ENABLE_JSON1",
     "-DSQLITE_ENABLE_MATH_FUNCTIONS",
+    "-DSQLITE_ENABLE_PERCENTILE",
   ]
   cflags += [ "-Wno-incompatible-pointer-types-discards-qualifiers" ]
   if (is_clang && is_win) {
@@ -1704,7 +1706,6 @@ source_set("sqlite") {
       "sqlite/sqlite3.c",
       "sqlite/sqlite3.h",
       "sqlite/sqlite3ext.h",
-      "sqlite_src/ext/misc/percentile.c",
     ]
   }
   configs -= [ "//gn/standalone:extra_warnings" ]

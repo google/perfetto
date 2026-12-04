@@ -22,17 +22,19 @@
 #include <utility>
 #include <vector>
 
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/column_view.h"
 #include "src/trace_processor/core/exec/combine_batches.h"
 #include "src/trace_processor/core/exec/context.h"
+#include "src/trace_processor/core/exec/empty_source.h"
 #include "src/trace_processor/core/exec/pipeline.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/row_cursor.h"
 #include "src/trace_processor/core/exec/row_store.h"
+#include "src/trace_processor/core/exec/run_held.h"
 #include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/exec/test_utils.h"
-#include "src/trace_processor/core/util/span.h"
 #include "test/gtest_and_gmock.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -42,7 +44,7 @@ using testing::ElementsAre;
 
 // A buffer from `context` holding `values`.
 ColumnBuffer Filled(Context& context, const std::vector<int64_t>& values) {
-  ColumnBuffer buffer = context.TakeBuffer();
+  ColumnBuffer buffer = context.TakeBuffer(sizeof(int64_t));
   std::copy(values.begin(), values.end(), buffer.chunk().Values<int64_t>());
   return buffer;
 }
@@ -63,13 +65,13 @@ TEST(ExecutorContractTest, CopiesOfABatchHoldItsBuffers) {
     second.CopyFrom(published);
   }
   // Still held, so not handed out again.
-  EXPECT_NE(&context.TakeBuffer().chunk(), held);
+  EXPECT_NE(&context.TakeBuffer(sizeof(int64_t)).chunk(), held);
   first.Reset();
-  EXPECT_NE(&context.TakeBuffer().chunk(), held);
+  EXPECT_NE(&context.TakeBuffer(sizeof(int64_t)).chunk(), held);
   EXPECT_THAT(test::ReadColumn<int64_t>(second, 0), ElementsAre(10, 20, 30));
   second.Reset();
   // The last copy gone, it is the first handed out again.
-  EXPECT_EQ(&context.TakeBuffer().chunk(), held);
+  EXPECT_EQ(&context.TakeBuffer(sizeof(int64_t)).chunk(), held);
 }
 
 TEST(ExecutorContractTest, SelectionsMatchScalarRows) {
@@ -93,8 +95,7 @@ TEST(ExecutorContractTest, SelectionsMatchScalarRows) {
       }
       uint32_t start = static_cast<uint32_t>(random() % size);
       RowBatch batch;
-      batch.AddBorrowedColumn(
-          ColumnView::Reference(StorageType{Id{}}, nullptr, nullptr, start));
+      batch.AddBorrowedColumn(ColumnView::Sequence(nullptr, start));
       batch.AddBorrowedColumn(ColumnView::Reference(
           StorageType{Int64{}}, values.data(), &valid, start));
       batch.AddBorrowedColumn(
@@ -127,14 +128,15 @@ TEST(ExecutorContractTest, MaterializationPreservesFloatingPointBits) {
   std::vector<double> values(4);
   std::memcpy(values.data(), bits, sizeof(bits));
   std::vector<uint32_t> rows{1, 0, 1, 3};
+  Context context;
   RowBatch input, output;
   input.AddBorrowedColumn(
       ColumnView::Reference(StorageType{Double{}}, values.data()));
   input.SetRowCount(4);
   RowStore store;
-  ASSERT_TRUE(store.Append(input).ok());
-  ASSERT_EQ(
-      store.View(&output, Span<const uint32_t>(rows), test::TestContext()), 4u);
+  ASSERT_TRUE(store.Append(input, context).ok());
+  ASSERT_EQ(store.Gather(&output, base::Span<const uint32_t>(rows), context),
+            4u);
   for (uint32_t i = 0; i < 4; ++i) {
     double value = output.Value<double>(0, i);
     uint64_t actual;
@@ -153,7 +155,7 @@ TEST(ExecutorContractTest, FragmentedGatherPreservesRowSpacesAndMixedValidity) {
                                           nullptr, batch * 128);
     in.AddBorrowedColumn(original);
     in.AddBorrowedColumn(original);
-    ColumnBuffer local = context.TakeBuffer();
+    ColumnBuffer local = context.TakeBuffer(sizeof(int64_t));
     ColumnChunk& chunk = local.chunk();
     chunk.validity = BitVector::CreateWithSize(129);
     for (uint32_t r = 0; r < 129; ++r) {
@@ -172,7 +174,7 @@ TEST(ExecutorContractTest, FragmentedGatherPreservesRowSpacesAndMixedValidity) {
                               &chunk.validity, 1),
         local);
     in.SetRowCount(128);
-    ASSERT_TRUE(store.Append(in).ok());
+    ASSERT_TRUE(store.Append(in, context).ok());
   }
   RowBatch retained;
   for (uint32_t count : {63u, 64u, 65u, kMaxBatchRows}) {
@@ -192,11 +194,11 @@ TEST(ExecutorContractTest, FragmentedGatherPreservesRowSpacesAndMixedValidity) {
                         : std::nullopt);
     }
     RowBatch out;
-    ASSERT_EQ(
-        store.View(&out,
-                   Span<const uint32_t>(order.data(), order.data() + count),
-                   context),
-        count);
+    ASSERT_EQ(store.Gather(&out,
+                           base::Span<const uint32_t>(order.data(),
+                                                      order.data() + count),
+                           context),
+              count);
     EXPECT_NE(out.column(0).data(), stable.data());
     EXPECT_TRUE(out.selection().prefix());
     EXPECT_EQ(test::ReadColumn<int64_t>(out, 0), expected_stable);
@@ -221,8 +223,12 @@ class ContractSource final : public Source {
   static constexpr char kType = 0;
   const void* type() const override { return &kType; }
 
-  ContractSource(std::vector<std::vector<int64_t>> chunks, bool fail = false)
-      : chunks_(std::move(chunks)), fail_(fail) {}
+  // With `mark_last`, the last chunk says it is the last (see
+  // RowBatch::last).
+  ContractSource(std::vector<std::vector<int64_t>> chunks,
+                 bool fail = false,
+                 bool mark_last = false)
+      : chunks_(std::move(chunks)), fail_(fail), mark_last_(mark_last) {}
   struct State : OperatorState {
     size_t next = 0;
     bool failed = false;
@@ -246,6 +252,7 @@ class ContractSource final : public Source {
     out.AddBorrowedColumn(
         ColumnView::Reference(StorageType{Int64{}}, values.data()));
     out.SetRowCount(static_cast<uint32_t>(values.size()));
+    out.SetLast(mark_last_ && s.next == chunks_.size());
     return true;
   }
   base::Status status(const OperatorState& state) const override {
@@ -257,12 +264,14 @@ class ContractSource final : public Source {
  private:
   std::vector<std::vector<int64_t>> chunks_;
   bool fail_;
+  bool mark_last_;
 };
 
 class ContractFilter final : public Operator {
  public:
   static constexpr char kType = 0;
   const void* type() const override { return &kType; }
+  void DescribeColumns(StepColumns*) const override {}
 
   struct State : OperatorState {
     std::vector<uint32_t> selected;
@@ -291,6 +300,7 @@ class FinishProbe final : public Operator {
  public:
   static constexpr char kType = 0;
   const void* type() const override { return &kType; }
+  void DescribeColumns(StepColumns*) const override {}
 
   OpResult Execute(const RowBatch& in,
                    RowBatch& out,
@@ -305,6 +315,55 @@ class FinishProbe final : public Operator {
   }
   mutable uint32_t finishes = 0;
 };
+
+// Keeps the rows whose first column is not negative, in place, holding the
+// rows it has seen for the run.
+class KeepNonNegative final : public Transform {
+ public:
+  static constexpr char kType = 0;
+  const void* type() const override { return &kType; }
+  void DescribeColumns(StepColumns*) const override {}
+
+  explicit KeepNonNegative(bool hold) : hold_(hold) {}
+
+  struct State : OperatorState {
+    std::vector<uint32_t> selected;
+    std::optional<Held<std::vector<int64_t>>> seen;
+  };
+  std::unique_ptr<OperatorState> MakeState(Context&) const override {
+    auto state = std::make_unique<State>();
+    if (hold_) {
+      state->seen.emplace(state.get());
+      seen = &*state->seen;
+    }
+    return state;
+  }
+  bool Process(RowBatch& batch, OperatorState& state) const override {
+    auto& s = state.Cast<State>();
+    s.selected.clear();
+    for (uint32_t i = 0; i < batch.size(); ++i) {
+      int64_t value = batch.Value<int64_t>(0, i);
+      if (s.seen) {
+        s.seen->push_back(value);
+      }
+      if (value >= 0)
+        s.selected.push_back(i);
+    }
+    batch.mutable_selection().Keep(s.selected);
+    return true;
+  }
+  mutable const std::vector<int64_t>* seen = nullptr;
+
+ private:
+  bool hold_;
+};
+
+std::vector<int64_t> ReadAll(RowCursor& cursor) {
+  std::vector<int64_t> rows;
+  for (bool more = cursor.Open(); more; more = cursor.Next())
+    rows.push_back(cursor.Value<int64_t>(0));
+  return rows;
+}
 
 class ExecutorBoundaryContractTest : public testing::TestWithParam<uint32_t> {};
 
@@ -388,12 +447,90 @@ TEST(ExecutorContractTest, SourceFailureDoesNotFinalizeBufferedOperators) {
   EXPECT_EQ(source.pulls, pulls);
 }
 
+// A plan known to return no rows still finishes its operators, every run.
+TEST(ExecutorContractTest, EmptySourceFinishesOperators) {
+  EmptySource source;
+  std::vector<Pipeline::Step> ops;
+  auto probe = std::make_unique<FinishProbe>();
+  FinishProbe* observed = probe.get();
+  ops.push_back(std::move(probe));
+  Pipeline pipeline(source, std::move(ops));
+  RowCursor cursor(pipeline);
+  for (uint32_t run = 1; run <= 2; ++run) {
+    EXPECT_FALSE(cursor.Open());
+    EXPECT_TRUE(cursor.status().ok());
+    EXPECT_EQ(observed->finishes, run);
+  }
+}
+
+// A batch marked last ends the run without another pull, every run.
+TEST(ExecutorContractTest, LastBatchEndsTheRunWithoutAnotherPull) {
+  ContractSource source({{1, 2}, {3}}, false, true);
+  Pipeline pipeline(source, {});
+  RowCursor cursor(pipeline);
+  for (uint32_t run = 1; run <= 2; ++run) {
+    EXPECT_THAT(ReadAll(cursor), ElementsAre(1, 2, 3));
+    EXPECT_EQ(source.pulls, 2 * run);
+    EXPECT_FALSE(cursor.Next());
+    EXPECT_TRUE(cursor.status().ok());
+  }
+}
+
+// So does a last batch a transform keeps no rows of.
+TEST(ExecutorContractTest, EmptiedLastBatchEndsTheRunWithoutAnotherPull) {
+  ContractSource source({{1}, {-1, -2}}, false, true);
+  std::vector<Pipeline::Step> steps;
+  steps.push_back(std::make_unique<KeepNonNegative>(false));
+  Pipeline pipeline(source, std::move(steps));
+  RowCursor cursor(pipeline);
+  for (uint32_t run = 1; run <= 2; ++run) {
+    EXPECT_THAT(ReadAll(cursor), ElementsAre(1));
+    EXPECT_EQ(source.pulls, 2 * run);
+    EXPECT_TRUE(cursor.status().ok());
+  }
+}
+
+// A step holding state for the run still has it ended when the rows end,
+// which takes the pull finding the end.
+TEST(ExecutorContractTest, LastBatchStillEndsTheRunsOfHoldingSteps) {
+  ContractSource source({{1}, {2, -1}}, false, true);
+  auto keep = std::make_unique<KeepNonNegative>(true);
+  const KeepNonNegative* observed = keep.get();
+  std::vector<Pipeline::Step> steps;
+  steps.push_back(std::move(keep));
+  Pipeline pipeline(source, std::move(steps));
+  RowCursor cursor(pipeline);
+  ASSERT_TRUE(cursor.Open());
+  ASSERT_TRUE(cursor.Next());
+  EXPECT_EQ(cursor.Value<int64_t>(0), 2);
+  EXPECT_EQ(observed->seen->size(), 3u);
+  EXPECT_FALSE(cursor.Next());
+  EXPECT_TRUE(observed->seen->empty());
+  EXPECT_EQ(source.pulls, 3u);
+}
+
+// Operators after the source are finished even when its last batch is marked.
+TEST(ExecutorContractTest, LastBatchStillFinishesOperators) {
+  ContractSource source({{1}, {2}}, false, true);
+  auto probe = std::make_unique<FinishProbe>();
+  FinishProbe* observed = probe.get();
+  std::vector<Pipeline::Step> ops;
+  ops.push_back(std::move(probe));
+  Pipeline pipeline(source, std::move(ops));
+  RowCursor cursor(pipeline);
+  for (uint32_t run = 1; run <= 2; ++run) {
+    EXPECT_THAT(ReadAll(cursor), ElementsAre(1, 2));
+    EXPECT_EQ(observed->finishes, run);
+  }
+}
+
 TEST(ExecutorContractTest, CombineBatchesKeepsOrder) {
   ContractSource source({{}, {1}, {2}, {3}, {4}, {5}});
   std::vector<Pipeline::Step> ops;
   ops.push_back(std::make_unique<CombineBatches>());
   Pipeline pipeline(source, std::move(ops));
-  auto state = pipeline.MakeState(test::TestContext());
+  Context context;
+  auto state = pipeline.MakeState(context);
   RowBatch out;
   ASSERT_TRUE(pipeline.GetData(out, *state));
   EXPECT_THAT(test::ReadColumn<int64_t>(out, 0), ElementsAre(1, 2, 3, 4, 5));

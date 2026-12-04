@@ -34,6 +34,10 @@ namespace perfetto::trace_redaction {
 // synthetic threads.
 class SyntheticProcessValidator : public ValidatorPrimitive {
  public:
+  bool ShouldExecute(const Context& context) const override {
+    return context.synthetic_process != nullptr;
+  }
+
   base::Status Validate(const Context& context) const override;
 };
 
@@ -44,6 +48,10 @@ class SyntheticProcessValidator : public ValidatorPrimitive {
 // ensure `Context::synthetic_process` is populated before this transform runs.
 class MergeSyntheticSched : public TransformPrimitive {
  public:
+  bool ShouldExecute(const Context& context) const override {
+    return context.synthetic_process != nullptr;
+  }
+
   base::Status Transform(const Context& context,
                          std::string* packet) const override;
 

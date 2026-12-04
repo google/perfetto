@@ -46,7 +46,9 @@ import {raf} from './raf_scheduler';
 import {TraceImpl} from './trace_impl';
 import type {TraceSource} from './trace_source';
 import {Router} from '../core/router';
+import {createTraceLoadId, type TraceLoadId} from './analytics/analytics_impl';
 import type {TraceInfoImpl} from './trace_info_impl';
+import {buildTraceLoadedEvent} from './analytics/trace_loaded_event';
 import {base64Decode} from '../base/string_utils';
 import {
   parseUrlCommands,
@@ -142,9 +144,17 @@ export async function loadTrace(
   traceSource: TraceSource,
 ): Promise<TraceImpl> {
   updateStatus(app, 'Opening trace');
+  const loadStartMs = performance.now();
+  const traceLoadId = createTraceLoadId();
   const engineId = `${++lastEngineId}`;
   const engine = await createEngine(app, engineId);
-  return await loadTraceIntoEngine(app, traceSource, engine);
+  return await loadTraceIntoEngine(
+    app,
+    traceSource,
+    engine,
+    traceLoadId,
+    loadStartMs,
+  );
 }
 
 async function createEngine(
@@ -191,6 +201,8 @@ async function loadTraceIntoEngine(
   app: AppImpl,
   traceSource: TraceSource,
   engine: EngineBase,
+  traceLoadId: TraceLoadId,
+  loadStartMs: number,
 ): Promise<TraceImpl> {
   let traceStream: TraceStream | undefined;
   const serializedAppState = traceSource.serializedAppState;
@@ -215,11 +227,13 @@ async function loadTraceIntoEngine(
   // a trace (because it was passed as a cmdline argument to
   // trace_processor_shell). In this case we don't want the UI to load any
   // file/stream and we just want to jump to the loading phase.
+  let streamBytesRead: number | undefined;
   if (traceStream !== undefined) {
     const tStart = performance.now();
     for (;;) {
       const res = await traceStream.readChunk();
       await engine.parse(res.data);
+      streamBytesRead = res.bytesRead;
       const elapsed = (performance.now() - tStart) / 1000;
       let status = 'Loading trace ';
       if (res.bytesTotal > 0) {
@@ -242,11 +256,24 @@ async function loadTraceIntoEngine(
   // rebuilds it, which resets the flag.
   await engine.query('PERFETTO PRAGMA pipelines = 1;');
 
+  if (await hasDuplicateTracks(engine)) {
+    engine[Symbol.dispose]();
+    throw new Error(
+      'Cannot merge traces captured on the same machine (ERR:dup_machine_traces)',
+    );
+  }
+
   for (const p of await app.sqlPackages()) {
     await engine.registerSqlPackages(p);
   }
 
-  const traceDetails = await getTraceInfo(engine, app, traceSource);
+  const traceDetails = await getTraceInfo(
+    engine,
+    app,
+    traceSource,
+    traceLoadId,
+    streamBytesRead,
+  );
   const trace = new TraceImpl(app, engine, traceDetails);
   app.setActiveTrace(trace);
 
@@ -283,6 +310,19 @@ async function loadTraceIntoEngine(
   await app.plugins.onTraceLoad(trace, (id) => {
     updateStatus(app, `Running plugin: ${id}`);
   });
+
+  // The trace counts as loaded once every plugin has loaded. Only sent if the
+  // policy allows advanced analytics (see logAdvancedEvent()).
+  app.analytics.logAdvancedEvent(
+    buildTraceLoadedEvent(traceDetails, performance.now() - loadStartMs),
+  );
+  const pluginsWithTracks = new Set(
+    trace.tracks
+      .getAllTracks()
+      .map((track) => track.pluginId)
+      .filter((pluginId) => pluginId !== undefined),
+  );
+  trace.pluginLoads.reportLoad(app.plugins.getLoadTimesMs(), pluginsWithTracks);
 
   // Plugins may call trace.initialPage.suggest(...) during onTraceLoad to
   // request that the app navigate somewhere other than /viewer.
@@ -523,7 +563,7 @@ async function computeVisibleTime(
 // component trace if that trace was previously opened individually.
 async function computeGlobalUuid(uuids: string[]): Promise<string> {
   if (uuids.length === 0) return '';
-  if (uuids.length === 1) return uuids[0];
+  if (uuids.length === 1) return uuids[0]!;
   const sortedUuids = [...uuids].sort();
   return await sha1(sortedUuids.join(';'));
 }
@@ -532,6 +572,8 @@ async function getTraceInfo(
   engine: Engine,
   app: AppImpl,
   traceSource: TraceSource,
+  traceLoadId: TraceLoadId,
+  streamBytesRead?: number,
 ): Promise<TraceInfoImpl> {
   const traceTime = await getTraceTimeBounds(engine);
 
@@ -591,26 +633,27 @@ async function getTraceInfo(
   const unixOffset = Time.sub(snapshot.ts, snapshot.clockValue);
 
   let traceTitle = '';
+  let fileSizeBytes: number | undefined;
   let traceUrl = '';
   switch (traceSource.type) {
     case 'FILE':
       // Split on both \ and / (because C:\Windows\paths\are\like\this).
       traceTitle = traceSource.file.name.split(/[/\\]/).pop()!;
-      const fileSizeMB = Math.ceil(traceSource.file.size / 1e6);
-      traceTitle += ` (${fileSizeMB} MB)`;
+      fileSizeBytes = traceSource.file.size;
       break;
     case 'URL':
       traceUrl = traceSource.url;
       traceTitle = traceUrl.split('/').pop()!;
+      fileSizeBytes = streamBytesRead;
       break;
     case 'ARRAY_BUFFER':
       traceTitle = traceSource.title;
       traceUrl = traceSource.url ?? '';
-      const arrayBufferSizeMB = Math.ceil(traceSource.buffer.byteLength / 1e6);
-      traceTitle += ` (${arrayBufferSizeMB} MB)`;
+      fileSizeBytes = traceSource.buffer.byteLength;
       break;
     case 'STREAM':
       traceTitle = traceSource.title ?? '';
+      fileSizeBytes = streamBytesRead;
       break;
     case 'HTTP_RPC':
       traceTitle = `RPC @ ${HttpRpcEngine.hostAndPort}`;
@@ -667,16 +710,20 @@ async function getTraceInfo(
     traceSource.type === 'FILE' ||
     traceSource.type === 'URL' ||
     traceSource.type === 'MULTIPLE_FILES' ||
-    (traceSource.type === 'ARRAY_BUFFER' && traceSource.downloadable !== false);
+    (traceSource.type === 'ARRAY_BUFFER' &&
+      traceSource.downloadable !== false) ||
+    (traceSource.type === 'STREAM' && traceSource.getTraceFile !== undefined);
 
   return {
     ...traceTime,
     traceTitle,
+    fileSizeBytes,
     traceUrl,
     tzOffMin,
     unixOffset,
     importErrors: await getTraceErrors(engine),
     source: traceSource,
+    traceLoadId,
     traceTypes,
     hasFtrace,
     uuid,
@@ -747,4 +794,19 @@ async function getTracingMetadataTimeBounds(engine: Engine): Promise<TimeSpan> {
     it.startBound === null ? Time.MIN : Time.fromRaw(it.startBound);
   const endBound = it.endBound === null ? Time.MAX : Time.fromRaw(it.endBound);
   return new TimeSpan(startBound, endBound);
+}
+
+// Every track within a single trace is uniquely identified by
+// (type, machine_id, dimension_arg_set_id). Duplicate entries only occur when
+// multiple traces are loaded onto the same machine, which breaks plugins that
+// assume track dimensions are unique per machine (e.g. CpuFreq, Gpu).
+async function hasDuplicateTracks(engine: Engine): Promise<boolean> {
+  const res = await engine.query(`
+    SELECT 1
+    FROM track
+    GROUP BY type, machine_id, dimension_arg_set_id
+    HAVING COUNT(*) > 1
+    LIMIT 1
+  `);
+  return res.numRows() > 0;
 }

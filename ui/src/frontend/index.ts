@@ -40,6 +40,8 @@ import {showModal} from '../widgets/modal';
 import {IdleDetector} from './idle_detector';
 import type {IdleDetectorWindow} from './idle_detector_interface';
 import {AppImpl} from '../core/app_impl';
+import {CORE_OWNER} from '../core/ownership';
+import {ownershipOverlay} from './ownership_debug';
 import {addLegacyTableTab} from '../components/details/sql_table_tab';
 import {configureExtensions} from '../components/extensions';
 import {
@@ -115,6 +117,16 @@ const CSP_WS_PERMISSIVE_PORT = featureFlags.register({
   defaultValue: false,
 });
 
+const OWNERSHIP_OVERLAY_FLAG = featureFlags.register({
+  id: 'ownershipAttributionOverlay',
+  name: 'Development: ownership attribution overlay',
+  description:
+    'Adds the command "Debug: Toggle ownership attribution overlay", which ' +
+    'shows which plugin owns each part of the screen. Useful for checking ' +
+    "a plugin's UI is attributed to it.",
+  defaultValue: false,
+});
+
 function routeChange(route: Route) {
   raf.scheduleFullRedraw(() => {
     if (route.fragment) {
@@ -155,13 +167,19 @@ function setupContentSecurityPolicy() {
     ],
     'script-src': [
       `'self'`,
-      // TODO(b/201596551): this is required for Wasm after crrev.com/c/3179051
-      // and should be replaced with 'wasm-unsafe-eval'.
-      `'unsafe-eval'`,
-      'https://*.google.com',
-      'https://*.googleusercontent.com',
+      // wasm-unsafe-eval: allows WebAssembly compilation (TraceProcessor engine
+      // and SQL formatter) without enabling JavaScript eval().
+      `'wasm-unsafe-eval'`,
       'https://www.googletagmanager.com',
-      'https://*.google-analytics.com',
+      // Google Identity Services for the Google Drive plugin (see its README).
+      // Safe to allow: scoped to the exact Google-served script path, with no
+      // user-controlled content.
+      'https://accounts.google.com/gsi/client',
+      // - The Google API loader.
+      'https://apis.google.com/js/api.js',
+      // - The modules that loader fetches, such as the file picker. Their URLs
+      //   contain version hashes, so only the directory can be named.
+      'https://apis.google.com/_/scs/abc-static/_/js/',
     ],
     'object-src': [`'none'`],
     'connect-src': [
@@ -179,8 +197,22 @@ function setupContentSecurityPolicy() {
       'https://*.google-analytics.com',
       'https://www.googletagmanager.com',
       'https://*.googleapis.com',
+      // Icons used by the Google Drive picker and sharing dialog.
+      'https://ssl.gstatic.com',
     ],
     'style-src': [`'self'`, `'unsafe-inline'`],
+    // Only the Google Drive plugin's dialogs may be framed, and only their
+    // paths rather than the whole hosts, which also serve embeddable user
+    // content. Connecting to a Google account needs no entry here: it happens
+    // in a popup, which frame-src does not govern.
+    'frame-src': [
+      // The Google Drive picker dialog.
+      'https://docs.google.com/picker',
+      'https://docs.google.com/picker/',
+      // The Google Drive sharing dialog (gapi.drive.share.ShareClient).
+      'https://drive.google.com/sharing/',
+      'https://drive.google.com/drivesharing/',
+    ],
   };
   const meta = document.createElement('meta');
   meta.httpEquiv = 'Content-Security-Policy';
@@ -360,8 +392,13 @@ function onCssLoaded(app: AppImpl) {
   // And replace it with the root <main> element which will be used by mithril.
   document.body.innerHTML = '';
 
-  const pages = app.pages;
-  pages.registerPage({route: '/', render: () => m(HomePage)});
+  // Plugins register pages through a proxy that sets pluginId. Core
+  // registers the home page itself, so it names its owner here.
+  app.pages.registerPage({
+    route: '/',
+    render: () => m(HomePage),
+    pluginId: CORE_OWNER,
+  });
   const router = new Router();
   router.onRouteChanged = routeChange;
 
@@ -382,6 +419,14 @@ function onCssLoaded(app: AppImpl) {
       themeSetting.set(currentTheme === 'dark' ? 'light' : 'dark');
     },
   });
+
+  if (OWNERSHIP_OVERLAY_FLAG.get()) {
+    app.commands.registerCommand({
+      id: 'dev.perfetto.ToggleOwnershipOverlay',
+      name: 'Debug: Toggle ownership attribution overlay',
+      callback: () => ownershipOverlay.toggle(),
+    });
+  }
 
   // Mount the main mithril component. This also forces a sync render pass.
   raf.mount(document.body, {

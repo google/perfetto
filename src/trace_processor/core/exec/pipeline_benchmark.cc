@@ -55,8 +55,7 @@ class OneRowBatches final : public Source {
       return false;
     }
     out.Reset();
-    out.AddBorrowedColumn(
-        ColumnView::Reference(StorageType{Id{}}, nullptr, nullptr, s.next++));
+    out.AddBorrowedColumn(ColumnView::Sequence(nullptr, s.next++));
     out.SetRowCount(1);
     return true;
   }
@@ -72,6 +71,7 @@ class PassThroughOperator final : public Operator {
  public:
   static constexpr char kType = 0;
   const void* type() const override { return &kType; }
+  void DescribeColumns(StepColumns*) const override {}
 
   OpResult Execute(const RowBatch& in,
                    RowBatch& out,
@@ -85,6 +85,7 @@ class PassThroughTransform final : public Transform {
  public:
   static constexpr char kType = 0;
   const void* type() const override { return &kType; }
+  void DescribeColumns(StepColumns*) const override {}
 
   bool Process(RowBatch&, OperatorState&) const override { return true; }
 };

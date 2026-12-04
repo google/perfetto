@@ -22,6 +22,7 @@
 #include "perfetto/ext/base/metatrace.h"
 #include "perfetto/ext/base/paged_memory.h"
 #include "perfetto/ext/base/scoped_file.h"
+#include "perfetto/ext/base/string_utils.h"
 #include "perfetto/ext/base/string_view.h"
 #include "perfetto/ext/base/utils.h"
 #include "perfetto/protozero/proto_utils.h"
@@ -236,6 +237,16 @@ base::StringView KernelSymbolMap::TokenTable::Lookup(TokenId id) {
 
 size_t KernelSymbolMap::Parse(int fd) {
   PERFETTO_METATRACE_SCOPED(TAG_PRODUCER, KALLSYMS_PARSE);
+  if (fd < 0) {
+    PERFETTO_ELOG("Invalid kallsyms fd");
+    return 0;
+  }
+
+  // Declared before |tokens| and |symbol_tokens| so the allocator purge runs
+  // after those containers are destroyed (for Scudo, b/170217718).
+  auto release_mem =
+      base::OnScopeExit([] { base::MaybeReleaseAllocatorMemToOS(); });
+
   using SymAddr = uint64_t;
 
   struct TokenInfo {
@@ -263,11 +274,6 @@ size_t KernelSymbolMap::Parse(int fd) {
   // Based on `cat /proc/kallsyms | egrep "\b[tT]\b" | wc -l`.
   symbol_tokens.reserve(128 * 1024);
 
-  if (fd < 0) {
-    PERFETTO_ELOG("Invalid kallsyms fd");
-    return 0;
-  }
-
   ForEachSym(fd, [&](SymAddr addr, char type, base::StringView name) {
     // Special cases:
     //
@@ -290,9 +296,9 @@ size_t KernelSymbolMap::Parse(int fd) {
     }
     const base::StringView cfi = ".cfi";
     const base::StringView cfi_jt = ".cfi_jt";
-    if (name.EndsWith(cfi)) {
+    if (base::EndsWith(name, cfi)) {
       name = name.substr(0, name.size() - cfi.size());
-    } else if (name.EndsWith(cfi_jt)) {
+    } else if (base::EndsWith(name, cfi_jt)) {
       name = name.substr(0, name.size() - cfi_jt.size());
     }
 
@@ -386,7 +392,6 @@ size_t KernelSymbolMap::Parse(int fd) {
 
   buf_.resize(static_cast<size_t>(wptr - buf_.data()));
   buf_.shrink_to_fit();
-  base::MaybeReleaseAllocatorMemToOS();  // For Scudo, b/170217718.
 
   if (num_syms_ == 0) {
     PERFETTO_ELOG(

@@ -18,7 +18,10 @@ import("../../../../gn/test.gni")
 
 perfetto_component("symbolizer") {
   public_deps = [ "../../../../include/perfetto/ext/base" ]
-  deps = [ "../../../../gn:default_deps" ]
+  deps = [
+    "../:build_id",
+    "../../../../gn:default_deps",
+  ]
   sources = [
     "breakpad_parser.cc",
     "breakpad_parser.h",
@@ -48,7 +51,7 @@ if (enable_perfetto_trace_processor) {
     ]
     deps = [
       "../:build_id",
-      "../:cold_sort",
+      "../:sort",
       "../../../../gn:default_deps",
       "../../../../include/perfetto/protozero",
       "../../../../include/perfetto/trace_processor",

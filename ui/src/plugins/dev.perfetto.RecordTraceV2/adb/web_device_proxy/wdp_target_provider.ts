@@ -129,7 +129,7 @@ export class WebDeviceProxyTargetProvider implements RecordingTargetProvider {
         return okResult(connResult);
       } // for(attempt)
       return errResult(
-        'Failed all attempts to authenticate on WDP.' +
+        'Failed all attempts to authenticate on WDP. ' +
           'You must click allow on the popup to use WDP.',
       );
     });

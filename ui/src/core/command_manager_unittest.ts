@@ -19,6 +19,7 @@ import {
   remapHotkeys,
 } from './command_manager';
 import {OmniboxManagerImpl} from './omnibox_manager';
+import {CORE_OWNER, getOwner, setOwner} from './ownership';
 
 describe('remapHotkeys', () => {
   test('single layer', () => {
@@ -33,7 +34,7 @@ describe('remapHotkeys', () => {
     };
     const remapped = remapHotkeys([cmd], [overlay]);
 
-    expect(remapped[0].defaultHotkey).toBe('X');
+    expect(remapped[0]!.defaultHotkey).toBe('X');
   });
 
   test('double layer', () => {
@@ -51,7 +52,7 @@ describe('remapHotkeys', () => {
     };
     const remapped = remapHotkeys([cmd], [overlay1, overlay2]);
 
-    expect(remapped[0].defaultHotkey).toBe('Z');
+    expect(remapped[0]!.defaultHotkey).toBe('Z');
   });
 
   test('not defined in layer', () => {
@@ -66,7 +67,7 @@ describe('remapHotkeys', () => {
     };
     const remapped = remapHotkeys([cmd], [overlay1]);
 
-    expect(remapped[0].defaultHotkey).toBe('P');
+    expect(remapped[0]!.defaultHotkey).toBe('P');
   });
 
   test('no overlays', () => {
@@ -78,7 +79,7 @@ describe('remapHotkeys', () => {
     };
     const remapped = remapHotkeys([cmd], []);
 
-    expect(remapped[0].defaultHotkey).toBe('P');
+    expect(remapped[0]!.defaultHotkey).toBe('P');
   });
 
   test('cmd without default hotkey gets remapped', () => {
@@ -92,7 +93,7 @@ describe('remapHotkeys', () => {
     };
     const remapped = remapHotkeys([cmd], [overlay]);
 
-    expect(remapped[0].defaultHotkey).toBe('X');
+    expect(remapped[0]!.defaultHotkey).toBe('X');
   });
 });
 
@@ -170,6 +171,31 @@ describe('CommandManagerImpl error wrapping', () => {
       expect(parentErr.toString()).toContain('Caused by: Error: Root error');
     }
     expect(threw).toBe(true);
+  });
+});
+
+describe('CommandManagerImpl owners', () => {
+  let commandManager: CommandManagerImpl;
+
+  beforeEach(() => {
+    commandManager = new CommandManagerImpl(new OmniboxManagerImpl());
+  });
+
+  test('gives a command registered directly the owner core', () => {
+    commandManager.registerCommand({
+      id: 'cmd.direct',
+      name: 'Direct',
+      callback: () => {},
+    });
+    const cmd = commandManager.getCommand('cmd.direct');
+    expect(getOwner(cmd!)).toBe(CORE_OWNER);
+  });
+
+  test('keeps the owner of a command that already has one', () => {
+    const cmd = {id: 'cmd.owned', name: 'Owned', callback: () => {}};
+    setOwner(cmd, 'com.example.Owner');
+    commandManager.registerCommand(cmd);
+    expect(getOwner(cmd)).toBe('com.example.Owner');
   });
 });
 

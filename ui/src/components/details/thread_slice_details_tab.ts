@@ -46,7 +46,9 @@ import {extensions} from '../extensions';
 import {renderSliceArguments} from './slice_args';
 import {SLICE_TABLE} from '../widgets/sql/table_definitions';
 import {TrackEventRef} from '../widgets/track_event_ref';
+import {formatDuration} from '../time_utils';
 import {
+  buildInstancesQuery,
   DistributionSummary,
   HISTOGRAM_HELP,
   SCOPE_HELP,
@@ -214,6 +216,9 @@ export interface TrackEventDetailsPanelSection {
 }
 
 export interface ThreadSliceDetailsPanelAttrs {
+  // Optional sections rendered at the top of the left column, above the
+  // standard details (e.g. a prominent cross-reference link).
+  topSections?: TrackEventDetailsPanelSection[];
   // Optional additional sections to render in the left column
   leftSections?: TrackEventDetailsPanelSection[];
   // Optional additional sections to render in the right column
@@ -229,6 +234,7 @@ export class ThreadSliceDetailsPanel implements TrackEventDetailsPanel {
   };
   private distributionLoaded = false;
   private distributionScope: DistributionScope = 'track';
+  private distributionBrush?: {start: number; end: number};
   private cachedWholeTraceDataset?: {dataset: Dataset | undefined};
   private readonly trace: Trace;
   private readonly attrs: ThreadSliceDetailsPanelAttrs;
@@ -241,6 +247,7 @@ export class ThreadSliceDetailsPanel implements TrackEventDetailsPanel {
   async load(selection: TrackEventSelection) {
     const {trace} = this;
     const {eventId} = selection;
+    this.distributionBrush = undefined;
     const details = await getSliceDetails(trace.engine, eventId);
 
     if (details !== undefined) {
@@ -258,6 +265,7 @@ export class ThreadSliceDetailsPanel implements TrackEventDetailsPanel {
 
     // Load additional sections
     const sectionsToLoad = [
+      ...(this.attrs.topSections ?? []),
       ...(this.attrs.leftSections ?? []),
       ...(this.attrs.rightSections ?? []),
     ];
@@ -274,7 +282,10 @@ export class ThreadSliceDetailsPanel implements TrackEventDetailsPanel {
     }
     const slice = this.sliceDetails;
 
-    // Render additional left and right sections
+    // Render additional top, left and right sections
+    const additionalTop = this.attrs.topSections?.map((section) =>
+      section.render(),
+    );
     const additionalLeft = this.attrs.leftSections?.map((section) =>
       section.render(),
     );
@@ -293,6 +304,7 @@ export class ThreadSliceDetailsPanel implements TrackEventDetailsPanel {
         GridLayout,
         m(
           GridLayoutColumn,
+          additionalTop,
           renderDetails(this.trace, slice, this.breakdownByThreadState),
           additionalLeft,
         ),
@@ -472,6 +484,7 @@ export class ThreadSliceDetailsPanel implements TrackEventDetailsPanel {
   ): m.Children {
     const dataset = this.activeDataset(trackDataset);
     if (dataset === undefined) return renderDistributionPlaceholder();
+    const brush = this.distributionBrush;
     return [
       m(DistributionSummary, {
         trace: this.trace,
@@ -479,7 +492,20 @@ export class ThreadSliceDetailsPanel implements TrackEventDetailsPanel {
         filter: {col: 'name', eq: sliceName},
         valueColumn: 'dur',
         highlightValue: sliceDur,
+        brush,
+        onBrushChange: (b) => {
+          this.distributionBrush = b;
+        },
       }),
+      brush !== undefined &&
+        m(
+          '.pf-thread-slice-distribution-link',
+          m(Button, {
+            label: 'Add debug track for selection',
+            icon: Icons.Add,
+            onclick: () => this.addBrushedDebugTrack(sliceName, dataset, brush),
+          }),
+        ),
       m(
         '.pf-thread-slice-distribution-link',
         m(Button, {
@@ -498,6 +524,26 @@ export class ThreadSliceDetailsPanel implements TrackEventDetailsPanel {
         }),
       ),
     ];
+  }
+
+  private addBrushedDebugTrack(
+    sliceName: string,
+    dataset: Dataset,
+    brush: {readonly start: number; readonly end: number},
+  ): void {
+    const config = sliceDistributionConfig(
+      this.trace,
+      sliceName,
+      dataset,
+      this.distributionScope,
+    );
+    const fmt = (v: number) =>
+      formatDuration(this.trace, BigInt(Math.round(v)));
+    extensions.addDebugSliceTrack({
+      trace: this.trace,
+      data: {sqlSource: buildInstancesQuery(config, brush)},
+      title: `${config.title} [${fmt(brush.start)} - ${fmt(brush.end)}]`,
+    });
   }
 
   private activeDataset(trackDataset: Dataset): Dataset | undefined {
@@ -536,6 +582,7 @@ export class ThreadSliceDetailsPanel implements TrackEventDetailsPanel {
           active: scope === 'track',
           onclick: () => {
             this.distributionScope = 'track';
+            this.distributionBrush = undefined;
           },
         }),
         m(MenuItem, {
@@ -543,6 +590,7 @@ export class ThreadSliceDetailsPanel implements TrackEventDetailsPanel {
           active: scope === 'all',
           onclick: () => {
             this.distributionScope = 'all';
+            this.distributionBrush = undefined;
           },
         }),
       ),

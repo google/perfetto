@@ -38,6 +38,9 @@ class OrderBy : public PlanOperation {
  public:
   static const OperationRegistration kRegistration;
 
+  // Adds an ORDER BY of `keys` above the root of `plan`.
+  static void AddToPlan(LogicalPlan* plan, std::vector<SortKey> keys);
+
  private:
   // Test-only formatting; keep payload details out of the public interface.
   friend class LogicalPlanFormatter;
@@ -45,11 +48,12 @@ class OrderBy : public PlanOperation {
   // PlanOperation implementation. Dispatch goes through the base interface.
   std::unique_ptr<PlanOperation> Clone() const override;
   std::optional<uint32_t> Prune(std::vector<bool>* needed) override;
+  InputNeeds Needs(uint32_t input) const override;
+  OutputProperties Derive(DeriveContext&) const override;
   void Lower(Lowering*, const PlanNode&) const override;
-  void Write(PlanWriter*, const PlanNode&, Available*) const override;
+  void Serialize(PlanCodec&) override;
 
   static base::Status BuildPlan(Compiler*, uint32_t);
-  static void DecodePlan(PlanReader*, Available*);
 
   const OperationRegistration& registration() const override;
 

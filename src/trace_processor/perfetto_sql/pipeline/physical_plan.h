@@ -21,13 +21,23 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <variant>
 #include <vector>
 
 #include "perfetto/base/status.h"
-#include "perfetto/ext/base/status_or.h"
+#include "perfetto/ext/base/span.h"
+#include "src/trace_processor/core/common/op_types.h"
+#include "src/trace_processor/core/common/storage_types.h"
+#include "src/trace_processor/core/exec/breaker.h"
+#include "src/trace_processor/core/exec/dataframe_windows.h"
+#include "src/trace_processor/core/exec/interval_lanes.h"
 #include "src/trace_processor/core/exec/operator.h"
+#include "src/trace_processor/core/exec/param_value.h"
 #include "src/trace_processor/core/exec/pipeline.h"
+#include "src/trace_processor/core/exec/sink.h"
+#include "src/trace_processor/perfetto_sql/pipeline/literal.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
+#include "src/trace_processor/perfetto_sql/pipeline/output_properties.h"
 
 namespace perfetto::trace_processor::pipeline {
 
@@ -51,42 +61,164 @@ class PhysicalPlan {
   PhysicalPlan& operator=(const PhysicalPlan&) = delete;
   ~PhysicalPlan();
 
-  const core::exec::Source& source() const { return *pipeline_; }
+  const core::exec::Source& source() const {
+    return pipeline_->steps().empty() ? pipeline_->input() : *pipeline_;
+  }
   const std::vector<Column>& columns() const { return columns_; }
 
   // The main pipeline. Its output is the plan's output.
   const core::exec::Pipeline& pipeline() const { return *pipeline_; }
 
-  // The side pipelines, in the order they were built. A side pipeline is
-  // built before any pipeline that reads it.
-  const std::vector<std::unique_ptr<core::exec::Pipeline>>& side_pipelines()
-      const {
-    return side_pipelines_;
-  }
+  // The plan's pipelines besides the main one: each pipeline a breaker ends,
+  // and each side pipeline (see core::exec::Pipelines). Run the plan with
+  // them (see core::exec::RowCursor).
+  const core::exec::Pipelines& pipelines() const { return pipelines_; }
+
+  // The plan's constant params: the values its operators compare with,
+  // cast when the plan was built from its literals. Passed to
+  // Context::SetParams (see core::exec::RowCursor::Open) before each run. A
+  // plan with bound params is run with RunParams instead.
+  const std::vector<core::exec::ParamValue>& params() const { return params_; }
 
  private:
   friend class Lowering;
   friend class PlanLowering;
+  template <typename Fetcher>
+  friend class RunParams;
+
+  struct ParamSource {
+    PlannedParam::State state;
+    std::vector<Literal> literals;
+    core::StorageType type;
+    core::Op op;
+  };
 
   // Declared first so they are destroyed last: each input must outlive the
-  // pipelines that read it.
-  std::vector<std::unique_ptr<core::exec::Source>> side_inputs_;
-  std::vector<std::unique_ptr<core::exec::Pipeline>> side_pipelines_;
+  // pipelines that read it, and a sink the source which serves it.
+  core::exec::Pipelines pipelines_;
   std::unique_ptr<core::exec::Source> input_;
   std::unique_ptr<core::exec::Pipeline> pipeline_;
   std::vector<Column> columns_;
+  std::vector<core::exec::ParamValue> params_;
+  // By param.
+  std::vector<ParamSource> param_sources_;
+  const StringPool* pool_ = nullptr;
 };
 
-// Builds executor nodes from a logical plan. Establishes tree numbering, row
+// A cursor's params for its runs of a plan. Constant params are cast once,
+// external literal `i` on SetLiterals() from value `i` of its `fetcher`, and
+// bound param `i` on each Bind() from value `i` of `fetcher`.
+template <typename Fetcher>
+class RunParams {
+ public:
+  explicit RunParams(const PhysicalPlan& plan)
+      : pool_(plan.pool_), params_(plan.param_sources_.size()) {
+    for (uint32_t i = 0; i < params_.size(); ++i) {
+      const PhysicalPlan::ParamSource& s = plan.param_sources_[i];
+      if (s.state == PlannedParam::State::kBound ||
+          s.state == PlannedParam::State::kExternal) {
+        Binding binding{s.op.Is<core::In>()
+                            ? core::exec::GetParamListCaster<Fetcher>(s.type)
+                            : core::exec::GetParamCaster<Fetcher>(s.type, s.op),
+                        s.literals[0].bound, i, s.op.Is<core::Glob>()};
+        std::vector<Binding>& to =
+            s.state == PlannedParam::State::kBound ? bindings_ : literals_;
+        to.push_back(binding);
+      } else if (!s.literals.empty()) {
+        params_[i] = CastLiterals(s.op, s.literals.data(),
+                                  static_cast<uint32_t>(s.literals.size()),
+                                  s.type, *pool_);
+        if (s.op.Is<core::Glob>()) {
+          core::exec::AttachGlob(&params_[i]);
+        }
+      }
+    }
+  }
+
+  // Casts the external literals from `fetcher`. Called once per execution of
+  // the plan, before its first run.
+  void SetLiterals(Fetcher& fetcher) {
+    for (const Binding& b : literals_) {
+      b.cast(fetcher, b.value, *pool_, &params_[b.param]);
+      if (b.glob) {
+        core::exec::AttachGlob(&params_[b.param]);
+      }
+    }
+  }
+
+  // Casts the bound params from `fetcher`, and returns the run's params.
+  base::Span<const core::exec::ParamValue> Bind(Fetcher& fetcher) {
+    for (const Binding& b : bindings_) {
+      b.cast(fetcher, b.value, *pool_, &params_[b.param]);
+    }
+    return params_;
+  }
+
+ private:
+  struct Binding {
+    core::exec::ParamCaster<Fetcher> cast;
+    uint32_t value;
+    uint32_t param;
+    // A GLOB literal, matched once however many runs read it.
+    bool glob;
+  };
+  const StringPool* pool_;
+  std::vector<core::exec::ParamValue> params_;
+  std::vector<Binding> bindings_;
+  std::vector<Binding> literals_;
+};
+
+// What lowering needs from whoever runs the plan. Everything here must outlive
+// every run of the plan.
+struct LoweringContext {
+  // How the caller reads the plan's output columns which a scan lends sparse
+  // (see core::exec::ColumnView::Kind::kSparse).
+  enum class SparseOutputs : uint8_t {
+    // Expanded before the output, so the caller reads only flat columns.
+    kExpand,
+    // Left as lent, as the caller reads sparse columns.
+    kLend,
+  };
+
+  // How the caller reads the rows of a plan ending in a sort.
+  enum class SortedOutputs : uint8_t {
+    // Copied into batches in sorted order.
+    kCopied,
+    // Read where the sort holds them (see core::exec::Source::InPlace).
+    kInPlace,
+  };
+
+  // Holds the strings of the columns read, and takes the strings of literals
+  // which expressions output.
+  StringPool* pool = nullptr;
+  SparseOutputs sparse_outputs = SparseOutputs::kExpand;
+  SortedOutputs sorted_outputs = SortedOutputs::kCopied;
+};
+
+// Builds executor nodes from a bound plan. Establishes tree numbering, row
 // ordering, and column types as needed, reusing them across consecutive folds.
-// Every dataframe the plan reads must already be resolved.
-base::StatusOr<std::unique_ptr<PhysicalPlan>> Lower(const LogicalPlan&);
+// Every dataframe the plan reads must be bound.
+std::unique_ptr<PhysicalPlan> Lower(BoundPlan*, const LoweringContext&);
 
 // -----------------------------------------------------------------------------
 // Lowering
 // -----------------------------------------------------------------------------
 
+// Returns the type that both `a` and `b` convert to without loss. Returns
+// nullopt if one is a string and the other a number.
+//
+// A column of unknown type is checked at runtime to hold the other side's
+// type. For integers the check uses Int64, so it accepts any integer.
+std::optional<PlanType> CommonType(const PlanType& a, const PlanType& b);
+
 class PlanLowering;
+
+// A step of a pipeline being lowered. A breaker ends the pipeline it is in,
+// as the sink of the steps before it, and the steps after it read what it
+// built (see core::exec::Served).
+using LoweredStep = std::variant<std::unique_ptr<core::exec::Transform>,
+                                 std::unique_ptr<core::exec::Operator>,
+                                 std::unique_ptr<core::exec::Breaker>>;
 
 // Builds one pipeline. It is either the main pipeline or a side pipeline. A
 // side pipeline is an extra input that an operator reads, such as an
@@ -95,28 +227,13 @@ class PlanLowering;
 // Each operation lowers its children first. Its main input goes into this
 // pipeline, and any other inputs go into side pipelines.
 //
-// Operations use three kinds of method:
-//  - Require...: makes the rows or columns meet a condition. Adds operators
-//    only if needed.
-//  - Declare...: records what an added operator produces. Adds no operators.
-//  - Query...: returns what is currently known. Changes nothing.
+// Operations only add their own operators: what the rows need is planned before
+// lowering (see PlanOperation::Needs), and lowering an input runs it.
 //
 // A ColumnId identifies a logical column. QueryPosition returns its position
 // in the current batch.
 class Lowering {
  public:
-  // Numbered tree columns are physical temporaries, with no logical IDs.
-  struct TreeColumns {
-    uint32_t node;
-    uint32_t parent;
-  };
-
-  // A column and the pipeline it is in.
-  struct Side {
-    Lowering* pipeline;
-    ColumnId column;
-  };
-
   explicit Lowering(PlanLowering* plan);
   Lowering(const Lowering&) = delete;
   Lowering& operator=(const Lowering&) = delete;
@@ -126,11 +243,12 @@ class Lowering {
   // Construction
   // ---------------------------------------------------------------------------
 
+  // Lowers input `input` of `node` into this pipeline, leaving its rows as the
+  // node needs them.
+  void LowerInput(const PlanNode& node, uint32_t input);
+
   // Lowers a plan node. The node's operation lowers its own inputs.
   void LowerNode(PlanNodeId);
-
-  // Records an error that stops lowering. Only the first error is kept.
-  void Fail(base::Status);
 
   // ---------------------------------------------------------------------------
   // Execution graph
@@ -138,176 +256,92 @@ class Lowering {
 
   // Sets the pipeline's input. It must not already be set.
   void SetSource(std::unique_ptr<core::exec::Source> source);
+  // The columns the source lends sparse (see ColumnView::Kind::kSparse),
+  // which Build() expands where they are first needed laid out.
+  void SetSparseColumns(std::vector<uint32_t> columns);
 
-  // Adds an operator that may depend on the order of the rows. Its output
-  // must be declared with the Declare methods.
-  void AddOperator(core::exec::Pipeline::Step);
+  // Adds an operator.
+  void AddOperator(std::unique_ptr<core::exec::Transform>);
+  void AddOperator(std::unique_ptr<core::exec::Operator>);
+  void AddOperator(std::unique_ptr<core::exec::Breaker>);
 
   // Creates a new side pipeline.
   Lowering& AddSidePipeline();
 
-  // Finishes this side pipeline and returns the source an operator reads it
-  // from. Nothing can be added to the pipeline afterwards.
-  const core::exec::Source* FinishSide();
+  // Finishes this side pipeline and returns its id. If `sink` isn't null the
+  // pipeline ends in it; otherwise its rows are streamed. The step that reads
+  // the pipeline uses the id to find it through the run's Context (see
+  // core::exec::PipelineUse). Nothing can be added to the pipeline after
+  // this.
+  uint32_t FinishSide(std::unique_ptr<core::exec::Sink> sink = nullptr);
 
-  // ---------------------------------------------------------------------------
-  // Requirements: add operators only if needed
-  // ---------------------------------------------------------------------------
+  // Moves the value condition `condition` of `node` tests with into the plan,
+  // if it has one, and returns its index into the run's params (see
+  // PhysicalPlan::params).
+  std::optional<uint32_t> TakeParam(const PlanNode& node, uint32_t condition);
 
-  // Converts `column` to `type`. Fails lowering if the conversion would lose
-  // information.
-  void RequireType(ColumnId column, core::StorageType type);
-
-  // Converts every side to the type they all convert to without loss, and
-  // returns it. Fails if some sides are strings and others numbers.
-  PlanType RequireCommonType(const std::vector<Side>&);
-
-  // Sorts rows by `keys`. A key of unknown type must hold integers.
-  void RequireSorted(const std::vector<SortKey>& keys);
-
-  // Groups rows by `keys`, so rows with equal keys are next to each other.
-  // Groups, and rows within a group, can be in any order. Without keys, all
-  // rows are one group.
-  void RequireGrouped(const std::vector<ColumnId>& keys);
-
-  // Groups rows by `keys` and sorts each group by `sorted_by`. Without keys,
-  // this sorts all rows.
-  void RequireSortedWithinGroups(const std::vector<ColumnId>& keys,
-                                 const std::vector<SortKey>& sorted_by);
-
-  // Groups rows by `keys` and returns the position of a column holding each
-  // row's group number.
-  uint32_t RequireGroupNumbers(const std::vector<ColumnId>& keys);
-
-  // Use before an operator that works best on full batches. Adds a
-  // CombineBatches only if an earlier step may have made small batches.
-  void RequireFullBatches();
-
-  // Orders rows as a tree walk in `direction`, and returns the positions of
-  // the node number columns. The numbering is reused until ResetLayout.
-  TreeColumns RequireTreeWalk(ColumnId node, ColumnId parent, TreeDirection);
-
-  // ---------------------------------------------------------------------------
-  // Declarations: record what an added operator produces
-  // ---------------------------------------------------------------------------
-
-  // Assigns the next batch column to a logical column.
-  void DeclareColumn(ColumnId id);
-
-  // Reserves the next batch column for a value with no logical column, and
-  // returns its position.
-  uint32_t DeclareTemporaryColumn();
-
-  // Records that rows are sorted by `keys`.
-  void DeclareSorted(const std::vector<SortKey>& keys);
-
-  // Records that rows are grouped by `keys`.
-  void DeclareGrouped(const std::vector<ColumnId>& keys);
-
-  // Records that rows are grouped by `keys` and each group is sorted by
-  // `sorted_by`.
-  void DeclareSortedWithinGroups(const std::vector<ColumnId>& keys,
-                                 const std::vector<SortKey>& sorted_by);
-
-  // Records that an added operator may output small batches, for example
-  // because it drops rows. Batches are assumed to be full otherwise.
-  void DeclareSmallBatches();
-
-  // Records that the column at `position` holds group numbers for `keys`.
-  void DeclareGroupNumbers(const std::vector<ColumnId>& keys,
-                           uint32_t position);
-
-  // Clears all declarations, for an operator that outputs new rows. Every
-  // column still used must be declared again.
-  void ResetLayout();
+  const LoweringContext& context() const;
 
   // ---------------------------------------------------------------------------
   // Queries: return what is known, change nothing
   // ---------------------------------------------------------------------------
 
-  // The batch position of a column declared with DeclareColumn.
-  uint32_t QueryPosition(ColumnId id) const;
+  // The programs of the expressions `node` computes.
+  const std::vector<core::exec::ExprProgram>& QueryPrograms(
+      const PlanNode& node) const;
 
-  // The longest prefix of the known sort order that uses only `columns`.
-  std::vector<SortKey> QuerySortedBy(
-      const std::vector<ColumnId>& columns) const;
+  // What is known of the rows of the input just lowered.
+  const OutputProperties& QueryRows() const { return *rows_; }
+
+  // How many rows the open sort of the input just lowered outputs, if it is
+  // limited to its first rows.
+  std::optional<uint32_t> QuerySortKeep() const;
+
+  // Which way the scan `node` reads its rows.
+  core::exec::ReadDirection QueryScanDirection(const PlanNode& node) const;
+
+  // Where an interval operator finds the input just lowered (see
+  // IntervalLaneNeeds).
+  core::exec::IntervalLaneSpec QueryIntervalLanes(
+      ColumnId ts,
+      ColumnId dur,
+      const std::vector<ColumnId>& keys) const;
+
+  // The batch position of a column.
+  uint32_t QueryPosition(ColumnId id) const;
 
   // ---------------------------------------------------------------------------
   // Accessors
   // ---------------------------------------------------------------------------
 
   const LogicalPlan& plan() const;
+
+  // The dataframe the scan `node` is bound to.
+  const Bindings::Dataframe& QueryDataframe(const PlanNode& node) const;
   bool has_source() const { return input_ != nullptr; }
 
  private:
   friend class PlanLowering;
 
-  // A known layout of the rows.
-  struct Arrangement {
-    // The columns the rows are grouped by. Empty means one group.
-    std::vector<ColumnId> grouped_by;
+  // Adds the operators of a step.
+  void Apply(const input_step::Sort&);
+  void Apply(const input_step::Group&);
+  void Apply(const input_step::NumberTree&);
+  void Apply(const input_step::WalkTree&);
+  void Apply(const input_step::CombineBatches&);
+  void Apply(const input_step::Convert&);
 
-    // The keys each group is sorted by.
-    std::vector<SortKey> sorted_by;
+  // The last of the pipelines Build() cuts at each breaker, and the source it
+  // reads.
+  struct Built {
+    std::unique_ptr<core::exec::Source> input;
+    std::unique_ptr<core::exec::Pipeline> pipeline;
   };
 
-  // A column holding group numbers.
-  struct GroupNumbers {
-    // The columns the groups are formed by.
-    std::vector<ColumnId> keys;
-
-    // The position of the group number column.
-    uint32_t position;
-  };
-
-  // Whether rows are known to be grouped by `keys` and sorted by `sorted_by`
-  // within each group. Sorting by some keys first also groups by them. For
-  // example, rows sorted by (cpu, ts) are grouped by cpu and sorted by ts in
-  // each group.
-  bool IsArranged(const std::vector<ColumnId>& keys,
-                  const std::vector<SortKey>& sorted_by) const;
-
-  // A Sort that no later step depends on yet, so it can still be removed.
-  struct OpenSort {
-    // Where the Sort is in `operators_`.
-    size_t index;
-    // What was known about the row order before the Sort. Restored if the
-    // Sort is removed.
-    std::vector<Arrangement> arrangements;
-    std::optional<TreeDirection> tree_walk;
-  };
-
-  // Adds `step`, which does not depend on or change the order of rows or the
-  // size of batches.
-  void AddOrderIndependent(core::exec::Pipeline::Step step);
-
-  // Adds `step`, which depends on the order of rows but does not change the
-  // size of batches.
-  void AddOrderDependent(core::exec::Pipeline::Step step);
-
-  // Adds a breaker. Breakers work best on full batches and output full
-  // batches.
-  void AddBreaker(core::exec::Pipeline::Step breaker);
-
-  // Adds a Sort, after which the rows are in `arrangements`. If the rows are
-  // sorted again before any step reads this order, the Sort is removed.
-  void AddSort(core::exec::Pipeline::Step sort,
-               std::vector<Arrangement> arrangements);
-
-  // Removes the open Sort, if there is one. Returns whether a Sort was
-  // removed.
-  bool DropOpenSort();
-
-  // Adds a GroupedSort that groups by `keys` and sorts each group by
-  // `sorted_by`. The GroupedSort also adds a group number column.
-  void GroupRows(const std::vector<ColumnId>& keys,
-                 const std::vector<SortKey>& sorted_by);
-
-  // Converts `side` to `type`. The conversion must be lossless.
-  static void Convert(const Side& side, const PlanType& type);
-
-  // Builds the pipeline from the input and operators added so far.
-  std::unique_ptr<core::exec::Pipeline> Build();
+  // Builds the pipeline from the input and operators added so far, ending
+  // the pipeline so far in each breaker as a sink of the plan. `outputs` are
+  // the columns read after the pipeline, or null if any may be.
+  Built Build(const std::vector<uint32_t>* outputs);
 
   // Borrowed for the duration of lowering.
   PlanLowering* plan_;
@@ -316,89 +350,52 @@ class Lowering {
   // Layout and order of this pipeline
   // ---------------------------------------------------------------------------
 
-  // Number of columns in the current batch, including temporary columns.
-  uint32_t column_count_ = 0;
-
-  // The batch position of each logical column. Only valid for declared
-  // columns.
-  std::vector<uint32_t> positions_;
-
-  // Every layout known to hold for the current rows. Replaced when a Sort,
-  // GroupedSort or tree walk is added.
-  std::vector<Arrangement> arrangements_;
-
-  // The tree walk order of the rows, if they are in one. Replaced at the same
-  // times as `arrangements_`.
-  std::optional<TreeDirection> tree_walk_;
-
-  // The most recent Sort, if it can still be removed.
-  std::optional<OpenSort> open_sort_;
-
-  // Whether batches are known to be full, so no combining is needed. True
-  // until a step declares small batches.
-  bool full_batches_ = true;
-
-  // The tree node number columns, if the tree is numbered. They stay valid
-  // when rows are reordered, until ResetLayout.
-  std::optional<TreeColumns> tree_columns_;
-
-  // The group number columns. They stay valid when rows are reordered, until
-  // ResetLayout.
-  std::vector<GroupNumbers> group_numbers_;
+  // What is known of the rows at this point in lowering.
+  const OutputProperties* rows_ = nullptr;
 
   // ---------------------------------------------------------------------------
   // Execution graph of this pipeline
   // ---------------------------------------------------------------------------
 
-  // The pipeline's input.
+  // The pipeline's input, and how many columns it produces.
   std::unique_ptr<core::exec::Source> input_;
+  std::optional<uint32_t> source_columns_;
 
   // The pipeline's operators, in the order they run.
-  std::vector<core::exec::Pipeline::Step> operators_;
+  std::vector<LoweredStep> operators_;
+  std::vector<uint32_t> sparse_columns_;
 };
 
 // State shared by all pipelines while lowering a plan.
 class PlanLowering {
  public:
-  explicit PlanLowering(const LogicalPlan& plan);
+  PlanLowering(BoundPlan* bound, const LoweringContext& context);
   PlanLowering(const PlanLowering&) = delete;
   PlanLowering& operator=(const PlanLowering&) = delete;
   ~PlanLowering();
 
   // The pipeline whose output is the plan's output.
-  Lowering& main() { return *pipelines_.front(); }
-
-  // Records an error that stops lowering. Only the first error is kept.
-  void Fail(base::Status);
+  Lowering& main() { return *lowerings_.front(); }
 
   // Returns the finished plan, or the error that stopped lowering. Call once,
   // after lowering the root into main().
-  base::StatusOr<std::unique_ptr<PhysicalPlan>> Finish();
+  std::unique_ptr<PhysicalPlan> Finish();
 
-  const LogicalPlan& plan() const { return plan_; }
+  const LogicalPlan& plan() const { return bound_.plan; }
 
  private:
   friend class Lowering;
 
-  // The type of `column`, after any conversion.
-  PlanType TypeOf(ColumnId column) const;
-
   // Borrowed for the duration of lowering.
-  const LogicalPlan& plan_;
-
-  // For each logical column, the type it was converted to, if any. Kept here
-  // because column ids are unique across pipelines.
-  std::vector<std::optional<core::StorageType>> converted_;
-
-  // The first error recorded by Fail.
-  base::Status status_;
+  BoundPlan& bound_;
+  LoweringContext context_;
 
   // The plan being built. Its sources must outlive the operators that read
   // them.
   std::unique_ptr<PhysicalPlan> out_;
 
   // The main pipeline first, then every side pipeline.
-  std::vector<std::unique_ptr<Lowering>> pipelines_;
+  std::vector<std::unique_ptr<Lowering>> lowerings_;
 };
 
 }  // namespace perfetto::trace_processor::pipeline

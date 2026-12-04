@@ -70,7 +70,7 @@ class UnixTransport:
     # Set up a buffered reader around the socket.
     self._reader = self._sock.makefile('rb')
 
-  def send(self, data: bytes):
+  def send(self, data: bytes) -> None:
     self._sock.sendall(data)
 
   def read(self, n: int) -> bytes:
@@ -81,7 +81,7 @@ class UnixTransport:
       raise ConnectionError('Trace processor session closed the connection')
     return data
 
-  def close(self):
+  def close(self) -> None:
     # The socket's file descriptor stays open until its makefile() reader is
     # closed too, so close both.
     self._reader.close()

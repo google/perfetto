@@ -41,7 +41,7 @@
 #include "perfetto/trace_processor/iterator.h"
 #include "perfetto/trace_processor/trace_processor.h"
 #include "src/trace_processor/util/build_id.h"
-#include "src/trace_processor/util/cold_sort.h"
+#include "src/trace_processor/util/sort.h"
 #include "src/trace_processor/util/symbolizer/breakpad_symbolizer.h"
 #include "src/trace_processor/util/symbolizer/local_symbolizer.h"
 #include "src/trace_processor/util/symbolizer/symbolizer.h"
@@ -53,8 +53,8 @@
 namespace perfetto::profiling {
 
 namespace {
-using trace_processor::ColdStableSortByKeyDescending;
 using trace_processor::Iterator;
+using trace_processor::StableSortByKeyDescending;
 
 // Runtime mapping start/end addresses do not affect symbolization. Group by
 // the fields used for address correction and by rel_pc so repeated mappings
@@ -464,7 +464,7 @@ std::vector<UnresolvedGroup> GroupUnresolved(const SymbolizerResult& result) {
   }
   // Largest first, so the short report names the mappings that matter most.
   for (auto& group : groups) {
-    ColdStableSortByKeyDescending(
+    StableSortByKeyDescending(
         group.mappings.begin(), group.mappings.end(),
         [](const UnresolvedMapping& m) { return m.frame_count; });
   }
@@ -608,10 +608,13 @@ void FormatSuccessfulMappings(bool colorize,
         mapping_frames += mappings[j].frame_count;
       *out += "    " + DisplayName(mapping.mapping_name) + " (" +
               Frames(mapping_frames) + ")\n";
-      *out += "      " +
-              Colorize(colorize, kGray,
-                       "build ID: " + base::ToHex(mapping.build_id)) +
-              "\n";
+      *out +=
+          "      " +
+          Colorize(
+              colorize, kGray,
+              "build ID: " +
+                  trace_processor::BuildId::FromRaw(mapping.build_id).ToHex()) +
+          "\n";
     }
     if (!mapping.symbol_path.empty()) {
       std::string source = Frames(mapping.frame_count);
@@ -667,7 +670,9 @@ void FormatUnresolvedMappings(bool colorize,
       if (!mapping.build_id.empty()) {
         *out += "      " +
                 Colorize(colorize, kGray,
-                         "build ID: " + base::ToHex(mapping.build_id)) +
+                         "build ID: " +
+                             trace_processor::BuildId::FromRaw(mapping.build_id)
+                                 .ToHex()) +
                 "\n";
       }
       if (!mapping.attempts || mapping.attempts->empty()) {
@@ -942,6 +947,7 @@ SymbolizerResult SymbolizeDatabase(trace_processor::TraceProcessor* tp,
       SymbolizePendingAddresses(groups, env, symbolizer.get(), &mappings,
                                 &result.symbols);
     }
+    result.debuginfod.warnings += config.debuginfod.ima_policy_warning;
   }
   result.debuginfod.warnings += config.debuginfod.llvm_opts_warning;
   if (unresolved)

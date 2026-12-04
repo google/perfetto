@@ -48,6 +48,7 @@
 #include "perfetto/tracing/tracing_backend.h"
 #include "src/tracing/core/null_trace_writer.h"
 #include "src/tracing/internal/tracing_muxer_fake.h"
+#include "src/tracing/v2/producer_ring_buffer_arbiter.h"
 
 #include "protos/perfetto/config/interceptor_config.gen.h"
 
@@ -446,8 +447,7 @@ void TracingMuxerImpl::ConsumerImpl::OnConnect() {
   connected_ = true;
 
   // Observe data source instance events so we get notified when tracing starts.
-  service_->ObserveEvents(ObservableEvents::TYPE_DATA_SOURCES_INSTANCES |
-                          ObservableEvents::TYPE_ALL_DATA_SOURCES_STARTED);
+  service_->ObserveEvents(ObservableEvents::TYPE_ALL_DATA_SOURCES_STARTED);
 
   // If the API client configured and started tracing before we connected,
   // tell the backend about it now.
@@ -613,31 +613,9 @@ void TracingMuxerImpl::ConsumerImpl::OnTraceData(
 
 void TracingMuxerImpl::ConsumerImpl::OnObservableEvents(
     const ObservableEvents& events) {
-  if (events.instance_state_changes_size()) {
-    for (const auto& state_change : events.instance_state_changes()) {
-      DataSourceHandle handle{state_change.producer_name(),
-                              state_change.data_source_name()};
-      data_source_states_[handle] =
-          state_change.state() ==
-          ObservableEvents::DATA_SOURCE_INSTANCE_STATE_STARTED;
-    }
-  }
-
-  if (events.instance_state_changes_size() ||
-      events.all_data_sources_started()) {
-    // Data sources are first reported as being stopped before starting, so once
-    // all the data sources we know about have started we can declare tracing
-    // begun. In the case where there are no matching data sources for the
-    // session, the service will report the all_data_sources_started() event
-    // without adding any instances (only since Android S / Perfetto v10.0).
-    if (start_complete_callback_ || blocking_start_complete_callback_) {
-      bool all_data_sources_started = std::all_of(
-          data_source_states_.cbegin(), data_source_states_.cend(),
-          [](std::pair<DataSourceHandle, bool> state) { return state.second; });
-      if (all_data_sources_started)
-        NotifyStartComplete();
-    }
-  }
+  PERFETTO_DCHECK_THREAD(thread_checker_);
+  if (events.all_data_sources_started())
+    NotifyStartComplete();
 }
 
 void TracingMuxerImpl::ConsumerImpl::OnSessionCloned(
@@ -701,11 +679,13 @@ void TracingMuxerImpl::TracingSessionImpl::Setup(const TraceConfig& cfg,
   if (fd >= 0) {
     base::ignore_result(backend_type_);  // For -Wunused in the amalgamation.
 #if PERFETTO_BUILDFLAG(PERFETTO_OS_WIN)
-    if (backend_type_ != kInProcessBackend) {
+    // A custom backend (e.g. Chromium's) can carry the file across its own
+    // IPC. The system backend's IPC can't.
+    if (backend_type_ != kInProcessBackend && backend_type_ != kCustomBackend) {
       PERFETTO_FATAL(
           "Passing a file descriptor to TracingSession::Setup() is only "
-          "supported with the kInProcessBackend on Windows. Use "
-          "TracingSession::ReadTrace() instead");
+          "supported with the kInProcessBackend or kCustomBackend on Windows. "
+          "Use TracingSession::ReadTrace() instead");
     }
 #endif
     trace_config->set_write_into_file(true);
@@ -1416,13 +1396,8 @@ TracingMuxerImpl::FindDataSourceRes TracingMuxerImpl::SetupDataSourceImpl(
     // An intercepted instance takes its writer from the interceptor.
     internal_state->use_tracing_v2 =
         !startup_session_id && !internal_state->interceptor_id &&
-        rds.params.supports_tracing_v2 && cfg.supports_tracing_v2();
-    const uint32_t probability =
-        cfg.experimental_tracing_v2().use_v2_probability_percent();
-    if (internal_state->use_tracing_v2 && probability < 100) {
-      internal_state->use_tracing_v2 =
-          static_cast<uint64_t>(base::Uuidv4().lsb()) % 100 < probability;
-    }
+        rds.params.supports_tracing_v2 &&
+        tracing_v2::ProducerRingBufferArbiter::ShouldUseTracingV2(cfg);
     // Complete initialization before writer threads can observe this instance.
     if (internal_state->use_tracing_v2)
       backend.producer->service_->InitializeV2RingBuffer(cfg);

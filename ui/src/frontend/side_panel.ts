@@ -17,8 +17,9 @@ import m from 'mithril';
 import type {SidePanelManagerImpl} from '../core/side_panel_manager';
 import {SplitPanel} from '../widgets/split_panel';
 import {Tabs, type TabsTab} from '../widgets/tabs';
+import {OWNER_ATTRIBUTE, withOwner} from '../base/owner_attribute';
+import {CORE_OWNER, getOwner} from '../core/ownership';
 
-const DEFAULT_WIDTH_PX = 400;
 const MIN_WIDTH_PX = 200;
 
 interface SidePanelContainerAttrs {
@@ -27,8 +28,6 @@ interface SidePanelContainerAttrs {
 }
 
 export function SidePanelContainer(): m.Component<SidePanelContainerAttrs> {
-  let widthPx = DEFAULT_WIDTH_PX;
-
   return {
     view(vnode) {
       const {sidePanelMgr, pageContent} = vnode.attrs;
@@ -41,10 +40,12 @@ export function SidePanelContainer(): m.Component<SidePanelContainerAttrs> {
 
       const tabs: TabsTab[] = [];
       for (const panel of openTabs) {
+        // Label the title and content the plugin provides with its owner.
+        const owner = getOwner(panel);
         tabs.push({
           key: panel.uri,
-          title: panel.title,
-          content: panel.render(),
+          title: withOwner(owner, panel.title),
+          content: withOwner(owner, panel.render()),
           closeButton: false,
           leftIcon: panel.icon,
         });
@@ -52,6 +53,7 @@ export function SidePanelContainer(): m.Component<SidePanelContainerAttrs> {
 
       const sidePanel = m(
         '.pf-side-panel',
+        {[OWNER_ATTRIBUTE]: CORE_OWNER},
         m(Tabs, {
           tabs,
           activeTabKey: sidePanelMgr.currentTabUri,
@@ -63,12 +65,12 @@ export function SidePanelContainer(): m.Component<SidePanelContainerAttrs> {
       return m(SplitPanel, {
         direction: 'horizontal',
         controlledPanel: 'second',
-        split: {pixels: widthPx},
+        split: {pixels: sidePanelMgr.widthPx},
         minSize: MIN_WIDTH_PX,
         firstPanel: pageContent,
         secondPanel: sidePanel,
         onResize: (size: number) => {
-          widthPx = size;
+          sidePanelMgr.widthPx = size;
         },
       });
     },

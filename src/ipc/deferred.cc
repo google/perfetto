@@ -64,10 +64,17 @@ void DeferredBase::Resolve(AsyncResult<ProtoMessage> async_result) {
     PERFETTO_DFATAL("No callback set.");
     return;
   }
-  bool has_more = async_result.has_more();
-  callback_(std::move(async_result));
-  if (!has_more)
+  // Move or copy the callback onto the stack before invoking it so that if the
+  // callback destroys the owning ServiceProxy/DeferredBase, we do not access
+  // |this| afterwards.
+  if (!async_result.has_more()) {
+    auto callback = std::move(callback_);
     callback_ = nullptr;
+    callback(std::move(async_result));
+    return;
+  }
+  auto callback = callback_;
+  callback(std::move(async_result));
 }
 
 // Resolves with a nullptr |msg_|, signalling failure to |callback_|.

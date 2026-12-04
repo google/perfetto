@@ -31,6 +31,10 @@ perfetto_component("protovm") {
     "owned_ptr.h",
     "parser.cc",
     "parser.h",
+    "program.cc",
+    "program.h",
+    "program_decoder.cc",
+    "program_decoder.h",
     "ro_cursor.cc",
     "ro_cursor.h",
     "rw_proto.cc",
@@ -42,9 +46,9 @@ perfetto_component("protovm") {
     "vm.cc",
     "vm.h",
   ]
+  public_deps = [ "../../protos/perfetto/protovm:zero" ]
   deps = [
     "../../gn:default_deps",
-    "../../protos/perfetto/protovm:zero",
     "../base",
     "../protozero",
   ]
@@ -64,6 +68,8 @@ perfetto_unittest_source_set("unittests") {
     "../../gn:gtest_and_gmock",
     "../../protos/perfetto/protovm:lite",
     "../../protos/perfetto/protovm:zero",
+    "../../protos/perfetto/trace:zero",
+    "../../protos/third_party/android/frameworks/native/tracing/winscope:winscope_extensions_zero",
     "../base",
     "../base:test_support",
     "../protozero",
@@ -72,6 +78,7 @@ perfetto_unittest_source_set("unittests") {
     "test/allocator_unittest.cc",
     "test/mock_executor.h",
     "test/parser_unittest.cc",
+    "test/program_decoder_unittest.cc",
     "test/ro_cursor_unittest.cc",
     "test/rw_proto_unittest.cc",
     "test/sample_packets.h",
@@ -81,4 +88,47 @@ perfetto_unittest_source_set("unittests") {
     "test/utils.h",
     "test/vm_unittest.cc",
   ]
+}
+
+# Tests that need files from test/data/ (downloaded by tools/test_data). Kept
+# out of :unittests because embedders (e.g. Chromium) run perfetto_unittests
+# without that data.
+if (enable_perfetto_integration_tests) {
+  source_set("integrationtests") {
+    testonly = true
+    deps = [
+      ":protovm",
+      "../../gn:default_deps",
+      "../../gn:gtest_and_gmock",
+      "../../protos/perfetto/trace:zero",
+      "../base",
+      "../base:test_support",
+      "../protozero",
+    ]
+    sources = [
+      "test/program_decoder_integrationtest.cc",
+      "test/utils.cc",
+      "test/utils.h",
+    ]
+  }
+}
+
+if (enable_perfetto_benchmarks) {
+  source_set("benchmarks") {
+    testonly = true
+    deps = [
+      ":protovm",
+      "../../gn:benchmark",
+      "../../gn:default_deps",
+      "../../protos/perfetto/trace:zero",
+      "../base",
+      "../base:test_support",
+      "../protozero",
+    ]
+    sources = [
+      "test/utils.cc",
+      "test/utils.h",
+      "vm_benchmark.cc",
+    ]
+  }
 }

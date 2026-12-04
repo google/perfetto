@@ -35,6 +35,7 @@ import os
 import signal
 import subprocess
 import sys
+from typing import Any, Optional
 
 if sys.platform == 'win32':
   import ctypes
@@ -92,7 +93,7 @@ if sys.platform == 'win32':
         ('PeakJobMemoryUsed', ctypes.c_size_t),
     ]
 
-  def create_kill_on_close_job(proc: subprocess.Popen):
+  def create_kill_on_close_job(proc: subprocess.Popen[Any]) -> Optional[int]:
     """Creates a kill-on-close Job Object and assigns |proc| to it.
 
     Returns the job handle, which must later be passed to
@@ -115,13 +116,14 @@ if sys.platform == 'win32':
     return job
 else:
 
-  def create_kill_on_close_job(proc: subprocess.Popen):
+  def create_kill_on_close_job(proc: subprocess.Popen[Any]) -> Optional[int]:
     """No-op on POSIX, where the process group is used instead (see module
     docstring). Always returns None."""
     return None
 
 
-def terminate_process_tree(p: subprocess.Popen, job_handle=None):
+def terminate_process_tree(p: subprocess.Popen[Any],
+                           job_handle: Optional[int] = None) -> None:
   """Forcibly terminates |p| and all of its descendants.
 
   |job_handle| is the Windows Job Object returned by create_kill_on_close_job

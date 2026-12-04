@@ -21,6 +21,7 @@
 #include <string>
 #include <utility>
 
+#include "perfetto/base/compiler.h"
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
 #include "src/trace_processor/containers/string_pool.h"
@@ -53,7 +54,6 @@ const char* Name(Variant::Type type) {
 
 const char* Name(StorageType type) {
   switch (type.index()) {
-    case StorageType::GetTypeIndex<Id>():
     case StorageType::GetTypeIndex<Uint32>():
     case StorageType::GetTypeIndex<Int32>():
     case StorageType::GetTypeIndex<Int64>():
@@ -67,10 +67,22 @@ const char* Name(StorageType type) {
   }
 }
 
-base::Status NotExact(const std::string& name) {
-  return base::ErrStatus(
+// Errors, built out of line so the loops which find them stay small.
+PERFETTO_NO_INLINE bool NotExact(const std::string& name,
+                                 base::Status* status) {
+  *status = base::ErrStatus(
       "column '%s' holds an integer which a float cannot represent exactly",
       name.c_str());
+  return false;
+}
+PERFETTO_NO_INLINE bool WrongType(const std::string& name,
+                                  const char* verb,
+                                  const char* is,
+                                  StorageType want,
+                                  base::Status* status) {
+  *status = base::ErrStatus("column '%s' %s %s, not %s", name.c_str(), verb, is,
+                            Name(want));
+  return false;
 }
 
 template <typename From, typename To>
@@ -103,6 +115,8 @@ bool WidenAs(const ColumnView& column,
              To* out,
              BitVector* out_validity) {
   out_validity->ClearAllBits();
+  // Writes scatter to each row, which vector instructions do not speed up.
+  PERFETTO_NO_VECTORIZE_LOOP
   for (uint32_t i = 0; i < selection.size(); ++i) {
     uint32_t row = selection[i];
     if (!column.IsValid(row)) {
@@ -117,6 +131,19 @@ bool WidenAs(const ColumnView& column,
   return true;
 }
 
+// WidenAs() for the first `count` rows of a flat column with no nulls. It's a
+// plain cast loop, which vectorizes.
+template <typename From>
+PERFETTO_NO_INLINE void WidenPrefix(const ColumnView& column,
+                                    uint32_t count,
+                                    int64_t* out) {
+  const From* in = static_cast<const From*>(column.data()) + column.start();
+  PERFETTO_VECTORIZE_LOOP_ONCE
+  for (uint32_t i = 0; i < count; ++i) {
+    out[i] = in[i];
+  }
+}
+
 // The variant counterpart of WidenAs: a row is null when its cell is.
 template <typename To, typename Convert>
 bool Fill(const ColumnView& column,
@@ -125,9 +152,15 @@ bool Fill(const ColumnView& column,
           To* out,
           BitVector* out_validity) {
   out_validity->ClearAllBits();
-  for (uint32_t i = 0; i < selection.size(); ++i) {
-    uint32_t row = selection[i];
-    Variant cell = column.At<Variant>(row);
+  // Locals: the values written could otherwise alias them.
+  const Variant* cells =
+      static_cast<const Variant*>(column.data()) + column.start();
+  const uint16_t* indices = selection.prefix() ? nullptr : selection.indices();
+  uint32_t n = selection.size();
+  PERFETTO_NO_VECTORIZE_LOOP
+  for (uint32_t i = 0; i < n; ++i) {
+    uint32_t row = indices ? indices[i] : i;
+    Variant cell = cells[row];
     if (cell.type == Variant::Type::kNull) {
       out[row] = To{};
       continue;
@@ -144,26 +177,12 @@ bool Fill(const ColumnView& column,
 
 AssertType::AssertType(uint32_t column, AssertTypeTarget type, std::string name)
     : column_(column),
-      target_(type),
       type_(type.Upcast<StorageType>()),
       name_(std::move(name)) {}
 
 AssertType::~AssertType() = default;
 
 AssertType::State::~State() = default;
-
-const void* AssertType::Data(const ColumnChunk& chunk) const {
-  switch (target_.index()) {
-    case AssertTypeTarget::GetTypeIndex<Int64>():
-      return chunk.Values<int64_t>();
-    case AssertTypeTarget::GetTypeIndex<Double>():
-      return chunk.Values<double>();
-    case AssertTypeTarget::GetTypeIndex<String>():
-      return chunk.Values<StringPool::Id>();
-    default:
-      PERFETTO_FATAL("Unreachable");
-  }
-}
 
 std::unique_ptr<OperatorState> AssertType::MakeState(Context& context) const {
   return std::make_unique<State>(context);
@@ -173,10 +192,6 @@ base::Status AssertType::status(const OperatorState& state) const {
   return state.Cast<const State>().status;
 }
 
-void AssertType::State::Reset() {
-  status = base::OkStatus();
-}
-
 bool AssertType::Widen(const ColumnView& column,
                        const Selection& selection,
                        ColumnChunk& chunk,
@@ -184,6 +199,17 @@ bool AssertType::Widen(const ColumnView& column,
   StorageType from = column.type();
   if (type_.Is<Int64>()) {
     PERFETTO_DCHECK((from.IsAnyOf<base::TypeSet<Id, Uint32, Int32>>()));
+    if (!column.validity() && column.kind() == ColumnView::Kind::kFlat) {
+      // No row is null, so widen every row, selected or not. That's one loop
+      // that vectorizes, instead of a row at a time through the selection.
+      uint32_t rows = selection.prefix() ? selection.size() : selection.rows();
+      if (from.Is<Int32>()) {
+        WidenPrefix<int32_t>(column, rows, chunk.Values<int64_t>());
+      } else {
+        WidenPrefix<uint32_t>(column, rows, chunk.Values<int64_t>());
+      }
+      return true;
+    }
     if (from.Is<Int32>()) {
       return WidenAs<int32_t>(column, selection, Cast<int32_t, int64_t>,
                               chunk.Values<int64_t>(), &chunk.validity);
@@ -198,16 +224,12 @@ bool AssertType::Widen(const ColumnView& column,
   }
   if (from.Is<Int64>()) {
     auto exact = [&](int64_t value, double* out) {
-      if (ExactDouble(value, out)) {
-        return true;
-      }
-      state.status = NotExact(name_);
-      return false;
+      return ExactDouble(value, out) || NotExact(name_, &state.status);
     };
     return WidenAs<int64_t>(column, selection, exact, chunk.Values<double>(),
                             &chunk.validity);
   }
-  PERFETTO_DCHECK(from.Is<Id>() || from.Is<Uint32>());
+  PERFETTO_DCHECK(from.Is<Uint32>());
   return WidenAs<uint32_t>(column, selection, Cast<uint32_t, double>,
                            chunk.Values<double>(), &chunk.validity);
 }
@@ -218,37 +240,33 @@ bool AssertType::Process(RowBatch& batch, OperatorState& state) const {
   if (column.kind() != ColumnView::Kind::kVariant && column.type() == type_) {
     return true;
   }
-  ColumnBuffer buffer = s.context->TakeBuffer();
+  ColumnBuffer buffer = s.context->TakeBuffer(ValueWidth(type_));
   ColumnChunk& chunk = buffer.chunk();
-  chunk.validity.resize(kMaxBatchRows);
+  chunk.SizeValidity();
   if (column.kind() != ColumnView::Kind::kVariant) {
     bool widen = column.type().IsAnyOf<IntegerType>() &&
                  (type_.Is<Int64>() || type_.Is<Double>());
     if (!widen) {
-      s.status = base::ErrStatus("column '%s' is %s, not %s", name_.c_str(),
-                                 Name(column.type()), Name(type_));
-      return false;
+      return WrongType(name_, "is", Name(column.type()), type_, &s.status);
     }
     if (!Widen(column, batch.selection(), chunk, s)) {
       return false;
     }
     // A column without validity has no nulls to remap, so stays non-null.
     const BitVector* validity = column.validity() ? &chunk.validity : nullptr;
-    batch.SetColumn(column_,
-                    ColumnView::Reference(type_, Data(chunk), validity),
-                    std::move(buffer));
+    batch.SetColumn(
+        column_, ColumnView::Reference(type_, chunk.storage.data(), validity),
+        std::move(buffer));
     return true;
   }
 
   auto mismatch = [&](const Variant& cell) {
-    s.status = base::ErrStatus("column '%s' holds %s, not %s", name_.c_str(),
-                               Name(cell.type), Name(type_));
-    return false;
+    return WrongType(name_, "holds", Name(cell.type), type_, &s.status);
   };
   const Selection& selection = batch.selection();
   bool ok;
-  switch (target_.index()) {
-    case AssertTypeTarget::GetTypeIndex<Int64>():
+  switch (type_.index()) {
+    case StorageType::GetTypeIndex<Int64>():
       ok = Fill(
           column, selection,
           [&](const Variant& cell, int64_t* out) {
@@ -260,7 +278,7 @@ bool AssertType::Process(RowBatch& batch, OperatorState& state) const {
           },
           chunk.Values<int64_t>(), &chunk.validity);
       break;
-    case AssertTypeTarget::GetTypeIndex<Double>():
+    case StorageType::GetTypeIndex<Double>():
       ok = Fill(
           column, selection,
           [&](const Variant& cell, double* out) {
@@ -271,15 +289,12 @@ bool AssertType::Process(RowBatch& batch, OperatorState& state) const {
             if (cell.type != Variant::Type::kInt64) {
               return mismatch(cell);
             }
-            if (ExactDouble(cell.AsInt64(), out)) {
-              return true;
-            }
-            s.status = NotExact(name_);
-            return false;
+            return ExactDouble(cell.AsInt64(), out) ||
+                   NotExact(name_, &s.status);
           },
           chunk.Values<double>(), &chunk.validity);
       break;
-    case AssertTypeTarget::GetTypeIndex<String>():
+    case StorageType::GetTypeIndex<String>():
       ok = Fill(
           column, selection,
           [&](const Variant& cell, StringPool::Id* out) {
@@ -297,9 +312,10 @@ bool AssertType::Process(RowBatch& batch, OperatorState& state) const {
   if (!ok) {
     return false;
   }
-  batch.SetColumn(column_,
-                  ColumnView::Reference(type_, Data(chunk), &chunk.validity),
-                  std::move(buffer));
+  batch.SetColumn(
+      column_,
+      ColumnView::Reference(type_, chunk.storage.data(), &chunk.validity),
+      std::move(buffer));
   return true;
 }
 

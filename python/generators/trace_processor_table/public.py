@@ -17,8 +17,6 @@ from dataclasses import dataclass
 from enum import auto
 from enum import Flag as enum_Flag
 from enum import Enum
-from typing import Dict
-from typing import List
 from typing import Optional
 from typing import Union
 
@@ -147,7 +145,7 @@ class TableDoc:
   """
   doc: str
   group: str
-  columns: Dict[str, Union[ColumnDoc, str]]
+  columns: dict[str, Union[ColumnDoc, str]]
   skip_id_and_type: bool = False
 
 
@@ -205,7 +203,7 @@ class Table:
   python_module: str
   class_name: str
   sql_name: str
-  columns: List[Column]
+  columns: list[Column]
   parent: Optional['Table'] = None
   add_implicit_column: bool = True
   tabledoc: Optional[TableDoc] = None

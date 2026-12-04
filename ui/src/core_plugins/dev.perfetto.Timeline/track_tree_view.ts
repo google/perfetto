@@ -72,6 +72,7 @@ import {EmptyState} from '../../widgets/empty_state';
 import {Button, ButtonVariant} from '../../widgets/button';
 import {Intent} from '../../widgets/common';
 import {CursorTooltip} from '../../widgets/cursor_tooltip';
+import {withOwner} from '../../base/owner_attribute';
 import type {CanvasColors} from '../../public/canvas_colors';
 import {Icons} from '../../base/semantic_icons';
 import type {Renderer} from '../../base/renderer';
@@ -121,7 +122,7 @@ function cssColorToRgba(cssColor: string): number {
   ctx.fillRect(0, 0, 1, 1);
   const imageData = ctx.getImageData(0, 0, 1, 1);
   const [r, g, b, a] = imageData.data;
-  const packed = ((r << 24) | (g << 16) | (b << 8) | a) >>> 0;
+  const packed = ((r! << 24) | (g! << 16) | (b! << 8) | a!) >>> 0;
 
   cssColorCache.set(cssColor, packed);
   return packed;
@@ -374,7 +375,12 @@ export class TrackTreeView implements m.ClassComponent<TrackTreeViewAttrs> {
     if (!Boolean(tooltipNodes)) {
       return;
     }
-    return m(CursorTooltip, {className: 'pf-track__tooltip'}, tooltipNodes);
+    // The tooltip comes from the track's plugin, so label it with that plugin.
+    return m(
+      CursorTooltip,
+      {className: 'pf-track__tooltip'},
+      withOwner(track?.pluginId, tooltipNodes),
+    );
   }
 
   oncreate(vnode: m.VnodeDOM<TrackTreeViewAttrs>) {
@@ -529,8 +535,8 @@ export class TrackTreeView implements m.ClassComponent<TrackTreeViewAttrs> {
     const gridColor = cssColorToRgba(COLOR_BORDER_SECONDARY);
 
     for (let i = 0; i < count; i++) {
-      starts[i] = tickPositions[i];
-      ends[i] = tickPositions[i] + 1;
+      starts[i] = tickPositions[i]!;
+      ends[i] = tickPositions[i]! + 1;
       colors[i] = gridColor;
       patterns[i] = 0;
       depths[i] = 0;

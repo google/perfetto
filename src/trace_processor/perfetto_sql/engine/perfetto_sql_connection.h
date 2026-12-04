@@ -17,6 +17,7 @@
 #ifndef SRC_TRACE_PROCESSOR_PERFETTO_SQL_ENGINE_PERFETTO_SQL_CONNECTION_H_
 #define SRC_TRACE_PROCESSOR_PERFETTO_SQL_ENGINE_PERFETTO_SQL_CONNECTION_H_
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
@@ -44,7 +45,7 @@
 #include "src/trace_processor/perfetto_sql/parser/function_util.h"
 #include "src/trace_processor/perfetto_sql/parser/perfetto_sql_parser.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
-#include "src/trace_processor/perfetto_sql/pipeline/physical_plan.h"
+#include "src/trace_processor/perfetto_sql/pipeline/plan_key.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_module.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_result.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_window_function.h"
@@ -55,6 +56,11 @@
 #include "src/trace_processor/util/sql_modules.h"
 
 namespace perfetto::trace_processor {
+
+namespace pipeline {
+class LogicalPlan;
+class PhysicalPlan;
+}  // namespace pipeline
 
 class ConnectionCatalog;
 
@@ -152,7 +158,14 @@ class PerfettoSqlConnection {
   //
   // Returns an error if the execution of any statement failed or if there was
   // no valid SQL to run.
-  base::StatusOr<ExecutionResult> ExecuteUntilLastStatement(SqlSource sql);
+  //
+  // If |interruptible| is true, an Interrupt() also stops each statement of
+  // |sql| before it starts, however short it is. This never applies to the
+  // statements of the modules |sql| includes. Only queries set it, so that the
+  // steps of trace processor's own SQL are not split by an interrupt.
+  base::StatusOr<ExecutionResult> ExecuteUntilLastStatement(
+      SqlSource sql,
+      bool interruptible = false);
 
   // Executes only the first statement in |sql| and returns a |ExecutionResult|
   // object containing a |ScopedStmt| for that statement (which has been
@@ -162,9 +175,12 @@ class PerfettoSqlConnection {
   // |*end_offset| is set to the byte offset into |sql.sql()| just past the
   // executed statement (or to the end of |sql.sql()| when returning
   // std::nullopt). It is not modified if an error is returned.
+  //
+  // |interruptible| is as for ExecuteUntilLastStatement.
   base::StatusOr<std::optional<ExecutionResult>> ExecuteNextStatement(
       SqlSource sql,
-      uint32_t* end_offset);
+      uint32_t* end_offset,
+      bool interruptible = false);
 
   // Prepares a single SQLite statement in |sql| and returns a
   // |PreparedStatement| object.
@@ -302,6 +318,22 @@ class PerfettoSqlConnection {
                                       typename Function::Context* ctx,
                                       bool deterministic = true);
 
+  // Until ClearInterrupt(), stops each statement of an interruptible execution
+  // (see ExecuteUntilLastStatement) before it starts, and any running
+  // statement at the progress handler's next check. A running INCLUDE finishes
+  // first, unless SetInterruptIncludes(true). Does nothing if SQLite has no
+  // progress handlers. Can be called from another thread, or from a signal
+  // handler.
+  void Interrupt();
+
+  // Forgets an earlier Interrupt(), e.g. when a new query starts.
+  void ClearInterrupt();
+
+  // If true, Interrupt() also stops a running INCLUDE, which then leaves its
+  // module poisoned. Set by the interrupt-includes dev flag, for BigTrace,
+  // which needs a cancelled query to stop at once.
+  void SetInterruptIncludes(bool enabled) { interrupt_includes_ = enabled; }
+
   SqliteConnection* sqlite_connection() { return connection_.get(); }
 
   // Test-only accessor for the |PerfettoSqlDatabase| backing this connection.
@@ -420,6 +452,10 @@ class PerfettoSqlConnection {
     // kRoot only: stop after the first statement instead of executing all of
     // them (ExecuteNextStatement).
     bool stop_after_statement = false;
+    // Whether an interrupt stops each statement of this frame before it
+    // starts. Only a query's root frame sets it: the frames of trace
+    // processor's own SQL and INCLUDE frames never do.
+    bool interruptible = false;
     // True if |current_stmt| is the dummy statement of a transpiled
     // PerfettoSQL statement (INCLUDE, CREATE PERFETTO ...) rather than real
     // SQLite SQL. Such statements have no result set, so the reported column
@@ -523,19 +559,22 @@ class PerfettoSqlConnection {
   // would form an include cycle.
   bool IsKeyOnIncludeStack(const std::string& key) const;
 
+  // Returns true iff an INCLUDE is running on this connection, i.e. there is
+  // a |kInclude| frame on the execution stack (a wildcard INCLUDE runs each of
+  // its modules in one).
+  bool IsIncludeRunning() const;
+
   // Shared implementation of ExecuteUntilLastStatement (|end_offset| ==
   // nullptr) and ExecuteNextStatement (|end_offset| != nullptr, which stops
   // after the first statement). Unwinds the execution stack on the error
   // path; separated from ExecuteStatementsImpl to handle re-entrant Execute()
   // calls from statement handlers.
-  base::StatusOr<std::optional<ExecutionResult>> ExecuteStatements(
-      SqlSource,
-      uint32_t* end_offset);
+  base::StatusOr<std::optional<ExecutionResult>>
+  ExecuteStatements(SqlSource, uint32_t* end_offset, bool interruptible);
 
   // Implementation of ExecuteStatements.
-  base::StatusOr<std::optional<ExecutionResult>> ExecuteStatementsImpl(
-      SqlSource,
-      uint32_t* end_offset);
+  base::StatusOr<std::optional<ExecutionResult>>
+  ExecuteStatementsImpl(SqlSource, uint32_t* end_offset, bool interruptible);
 
   // Processes a single iteration of the frame at the given index.
   // May push new frames onto the stack (for includes/wildcards).
@@ -569,6 +608,10 @@ class PerfettoSqlConnection {
   // See https://www.sqlite.org/lang_transaction.html for an explanation of
   // transactions in SQLite.
   void OnRollback();
+
+  // Called by SQLite periodically while a statement runs (the progress
+  // handler). Returns non-zero to stop the statement after an Interrupt().
+  int OnProgress();
 
   PerfettoSqlConnection(std::shared_ptr<PerfettoSqlDatabase> database,
                         bool enable_extra_checks);
@@ -639,8 +682,18 @@ class PerfettoSqlConnection {
       fn_registry_;
 
   std::unique_ptr<SqliteConnection> connection_;
+  // Set by Interrupt(), which can run on another thread or in a signal
+  // handler, and read by the progress handler installed on |connection_| and
+  // before each statement of an interruptible frame (ProcessFrame). Cleared
+  // by ClearInterrupt().
+  std::atomic<bool> interrupted_{false};
+  // Whether an interrupt also stops a running INCLUDE. Set by
+  // SetInterruptIncludes().
+  bool interrupt_includes_ = false;
   // Passed to every parser, for compiling pipelines.
   std::unique_ptr<ConnectionCatalog> catalog_;
+  // Stamps the pipeline plans this connection writes into SQL.
+  pipeline::PlanKey plan_key_ = pipeline::PlanKey::Random();
 
   // Reused across Execute() calls via Reset() to avoid the syntaqlite
   // create/destroy round-trip. Re-entrant Execute() and include frames
