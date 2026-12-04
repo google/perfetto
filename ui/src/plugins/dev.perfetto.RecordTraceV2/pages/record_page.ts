@@ -226,9 +226,13 @@ export class RecordPageV2 implements m.ClassComponent<RecordPageAttrs> {
       ),
       this.recMgr.hasCustomTraceConfig &&
         m(
-          '.pf-custom-config-notice',
-          m(Icon, {icon: 'upload_file'}),
-          m('span', 'Imported config overrides probe settings'),
+          Callout,
+          {
+            className: 'pf-custom-config-notice',
+            icon: 'upload_file',
+            intent: Intent.Primary,
+          },
+          'Imported config overrides probe settings',
         ),
       m(
         'ul',

@@ -20,6 +20,7 @@ import type {
 } from '../../../components/widgets/charts/line_chart';
 import type {App} from '../../../public/app';
 import {Button, ButtonVariant} from '../../../widgets/button';
+import {Callout} from '../../../widgets/callout';
 import {Chip} from '../../../widgets/chip';
 import {Intent} from '../../../widgets/common';
 import {MenuDivider, MenuItem, PopupMenu} from '../../../widgets/menu';
@@ -308,8 +309,12 @@ export class Dashboard implements m.ClassComponent<DashboardAttrs> {
       ),
       session.snapshotOverrun &&
         m(
-          '.pf-memscope-snapshot-info__overrun',
-          m('span.material-icons', 'warning'),
+          Callout,
+          {
+            className: 'pf-memscope-snapshot-info__overrun',
+            icon: 'warning',
+            intent: Intent.Warning,
+          },
           'Exceeds interval — increase snapshot rate',
         ),
     );

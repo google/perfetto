@@ -25,7 +25,8 @@ import {NodeIssues} from './node_issues';
 import {Tabs} from '../../../widgets/tabs';
 import type {NodeModifyAttrs} from '../node_types';
 import {Button, type ButtonAttrs, ButtonVariant} from '../../../widgets/button';
-import {ResultsPanelEmptyState, InfoBox} from './widgets';
+import {Callout} from '../../../widgets/callout';
+import {ResultsPanelEmptyState} from './widgets';
 import type {QueryExecutionService} from './query_execution_service';
 
 export interface NodePanelAttrs {
@@ -278,7 +279,11 @@ export class NodePanel implements m.ClassComponent<NodePanelAttrs> {
       }
 
       return m('.pf-exp-node-panel__modify', [
-        m(InfoBox, attrs.info),
+        m(
+          Callout,
+          {className: 'pf-exp-node-panel__info', icon: 'info'},
+          attrs.info,
+        ),
         this.renderTopButtons(attrs),
         this.renderSections(attrs.sections),
         this.renderBottomButtons(attrs),

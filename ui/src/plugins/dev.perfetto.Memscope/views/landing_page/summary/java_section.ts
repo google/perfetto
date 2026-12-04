@@ -23,7 +23,7 @@ import type {Trace} from '../../../../../public/trace';
 import HeapDumpExplorerPlugin from '../../../../com.android.HeapDumpExplorer';
 import {LONG, NUM, STR} from '../../../../../trace_processor/query_result';
 import {Panel} from '../../../components/panel';
-import {Callout} from '../../../components/callout';
+import {Callout} from '../../../../../widgets/callout';
 import {Intent} from '../../../../../widgets/common';
 import {
   deltaText,
@@ -704,7 +704,8 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
                 : `dump #${selIdx + 1} of ${data.dumps.length}`,
             ),
           ]),
-          insight.length > 0 && m(Callout, {intent: Intent.Primary}, insight),
+          insight.length > 0 &&
+            m(Callout, {icon: 'lightbulb', intent: Intent.Primary}, insight),
           m(BillboardStrip, [
             statCard([
               {

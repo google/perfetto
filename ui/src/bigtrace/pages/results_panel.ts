@@ -13,8 +13,9 @@
 // limitations under the License.
 
 import m from 'mithril';
+import {Callout} from '../../widgets/callout';
+import {Intent} from '../../widgets/common';
 import {EmptyState} from '../../widgets/empty_state';
-import {Icon} from '../../widgets/icon';
 import {Spinner} from '../../widgets/spinner';
 import {Tabs} from '../../widgets/tabs';
 import type {BigTraceEditorTab, QueryTabsState} from './query_tabs_state';
@@ -134,43 +135,51 @@ function renderPreviewBanner(tab: BigTraceEditorTab): m.Children {
   const rows = shownRowCount(tab).toLocaleString();
   if (status === 'CANCELLED') {
     return m(
-      '.pf-bt-preview-banner.pf-bt-preview-banner--warn',
-      m(Icon, {icon: 'warning'}),
-      m(
-        'span',
-        `Run cancelled. Showing the ${rows} preview rows; re-run the query to get the full result.`,
-      ),
+      Callout,
+      {
+        className: 'pf-bt-preview-banner',
+        icon: 'warning',
+        intent: Intent.Warning,
+      },
+      `Run cancelled. Showing the ${rows} preview rows; re-run the query to get the full result.`,
     );
   }
   if (status === 'FAILED') {
     const rawErr = tab.queryResult?.error ?? '';
     const firstLine = rawErr.split('\n')[0]?.trim() ?? '';
     return m(
-      '.pf-bt-preview-banner.pf-bt-preview-banner--err',
-      m(Icon, {icon: 'error'}),
-      m(
-        'span',
-        `Full run failed${firstLine ? `: ${firstLine}` : ''}. Showing the ${rows} preview rows.`,
-      ),
-      m(
-        'button.pf-bt-preview-banner__link',
-        {
-          type: 'button',
-          onclick: () => {
-            tab.resultsTabKey = 'error';
+      Callout,
+      {
+        className: 'pf-bt-preview-banner',
+        icon: 'error',
+        intent: Intent.Danger,
+      },
+      m('.pf-bt-preview-banner__body', [
+        m(
+          'span',
+          `Full run failed${firstLine ? `: ${firstLine}` : ''}. Showing the ${rows} preview rows.`,
+        ),
+        m(
+          'button.pf-bt-preview-banner__link',
+          {
+            type: 'button',
+            onclick: () => {
+              tab.resultsTabKey = 'error';
+            },
           },
-        },
-        'Open Error tab',
-      ),
+          'Open Error tab',
+        ),
+      ]),
     );
   }
   return m(
-    '.pf-bt-preview-banner',
-    m(Icon, {icon: 'info'}),
-    m(
-      'span',
-      `Showing the ${rows} preview rows while the full result is being prepared. The grid refreshes automatically when it is ready.`,
-    ),
+    Callout,
+    {
+      className: 'pf-bt-preview-banner',
+      icon: 'info',
+      intent: Intent.Primary,
+    },
+    `Showing the ${rows} preview rows while the full result is being prepared. The grid refreshes automatically when it is ready.`,
   );
 }
 

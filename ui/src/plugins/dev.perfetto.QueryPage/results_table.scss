@@ -19,18 +19,11 @@
 }
 
 .pf-results-table__error {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 8px;
+  margin: 8px;
 
   pre {
     margin: 0;
     white-space: pre-wrap;
     font-family: monospace;
   }
-}
-
-.pf-results-table__error-icon {
-  font-size: var(--pf-font-size-xl);
 }

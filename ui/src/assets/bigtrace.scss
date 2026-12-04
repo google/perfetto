@@ -753,58 +753,13 @@ pre.pf-bt-history-item-query--standalone {
 }
 
 .pf-bt-preview-banner {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 12px;
-  font-size: 12px;
-  background: color-mix(
-    in srgb,
-    var(--pf-color-primary) 10%,
-    var(--pf-color-background)
-  );
-  border-bottom: 1px solid
-    color-mix(in srgb, var(--pf-color-primary) 30%, var(--pf-color-border));
-  color: var(--pf-color-text);
+  margin: 8px;
   flex: 0 0 auto;
 
-  .pf-icon {
-    font-size: 16px;
-    color: var(--pf-color-primary);
-  }
-
-  &--warn {
-    background: color-mix(
-      in srgb,
-      var(--pf-color-warning) 12%,
-      var(--pf-color-background)
-    );
-    border-bottom-color: color-mix(
-      in srgb,
-      var(--pf-color-warning) 38%,
-      var(--pf-color-border)
-    );
-
-    .pf-icon {
-      color: var(--pf-color-warning);
-    }
-  }
-
-  &--err {
-    background: color-mix(
-      in srgb,
-      var(--pf-color-danger) 11%,
-      var(--pf-color-background)
-    );
-    border-bottom-color: color-mix(
-      in srgb,
-      var(--pf-color-danger) 38%,
-      var(--pf-color-border)
-    );
-
-    .pf-icon {
-      color: var(--pf-color-danger);
-    }
+  &__body {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
   }
 
   &__link {
