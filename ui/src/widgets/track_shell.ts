@@ -105,8 +105,16 @@ export interface TrackShellAttrs extends HTMLAttrs {
   // The ID of the plugin that created this track.
   readonly pluginId?: string;
 
+  // If set, the track is rendered with absolute positioning at this top value.
+  // Used for virtual scrolling where we skip rendering offscreen tracks.
+  readonly absoluteTop?: number;
+
+  // If set, the children container will have this fixed height with relative
+  // positioning, allowing children to be absolutely positioned within.
+  readonly childrenHeight?: number;
+
   // Render a lighter version of the track shell, with no buttons or chips, just
-  // the track title.
+  // the track title. Used for offscreen tracks when virtual scrolling is disabled.
   readonly lite?: boolean;
 
   // Called when the track is expanded or collapsed (when the node is clicked).
@@ -152,11 +160,24 @@ export class TrackShell implements m.ClassComponent<TrackShellAttrs> {
       ref,
       depth = 0,
       stickyTop = 0,
+      absoluteTop,
+      childrenHeight,
       lite,
     } = attrs;
 
     const expanded = collapsible && !collapsed;
     const trackHeight = heightPx;
+
+    // When absoluteTop is set, use absolute positioning for virtual scrolling.
+    const positionStyle =
+      absoluteTop !== undefined
+        ? {
+            position: 'absolute' as const,
+            top: `${absoluteTop}px`,
+            left: 0,
+            right: 0,
+          }
+        : {};
 
     return m(
       '.pf-track',
@@ -166,6 +187,7 @@ export class TrackShell implements m.ClassComponent<TrackShellAttrs> {
           '--height': trackHeight,
           '--depth': clamp(depth, 0, 16),
           '--sticky-top': Math.max(0, stickyTop),
+          ...positionStyle,
         },
         ref,
       },
@@ -184,7 +206,20 @@ export class TrackShell implements m.ClassComponent<TrackShellAttrs> {
         this.renderShell(attrs),
         !lite && this.renderContent(attrs),
       ),
-      hasChildren(vnode) && m('.pf-track__children', vnode.children),
+      hasChildren(vnode) &&
+        m(
+          '.pf-track__children',
+          {
+            style:
+              childrenHeight !== undefined
+                ? {
+                    position: 'relative',
+                    height: `${childrenHeight}px`,
+                  }
+                : undefined,
+          },
+          vnode.children,
+        ),
     );
   }
 
@@ -336,7 +371,7 @@ export class TrackShell implements m.ClassComponent<TrackShellAttrs> {
         },
       },
       lite
-        ? attrs.title
+        ? m('.pf-track__menubar', m('.pf-track__title', attrs.title))
         : m(
             '.pf-track__menubar',
             collapsible
