@@ -18,7 +18,7 @@ Four things work together to keep the extended analytics to Google employees:
 
 1. The extended events have their own type, separate from the existing
    analytics events.
-2. Only core can send them; plugins can't.
+2. Only `core/analytics/` can send them; plugins and the rest of core can't.
 3. The function that sends them checks a setting before every send.
 4. That setting is only on when the UI can reach Google's internal network.
 
@@ -28,7 +28,7 @@ Each is described below.
 one of a fixed list of shapes, defined together in one type,
 `AdvancedAnalyticsEvent`. Each shape is a plain object with a `kind` and a
 fixed set of fields
-([`analytics_impl.ts`](https://github.com/google/perfetto/blob/5ef67cc14be67f88bfeb37800a022cbdfba42dca/ui/src/core/analytics/analytics_impl.ts#L65-L96)):
+([`analytics_impl.ts`](https://github.com/google/perfetto/blob/4a09fe7ec81a5c162ad30467c6955f4418f501e6/ui/src/core/analytics/analytics_impl.ts#L73-L105)):
 
 ```ts
 // ui/src/core/analytics/analytics_impl.ts
@@ -44,10 +44,13 @@ of extended event means changing this type. The type lives in `core/`, next to
 the code that sends the events, and the existing analytics events have a
 separate type of their own, so the two can't be mixed up.
 
-**2. Only core can send them.** The extended events will be sent with
-`logAdvancedEvent`, a new method on `AnalyticsInternal`. This existing
-interface extends the public `Analytics` interface and is only visible to core
-([`analytics_impl.ts`](https://github.com/google/perfetto/blob/5ef67cc14be67f88bfeb37800a022cbdfba42dca/ui/src/core/analytics/analytics_impl.ts#L98-L110)):
+**2. Only `core/analytics/` can send them.** The extended events are sent with
+`logAdvancedEvent`, a `private` method on `AnalyticsImpl`, so not even the rest
+of `core/` can call it directly. `AnalyticsInternal` extends the public
+`Analytics` interface and is only visible to core. It only exposes
+fact-reporting methods such as `traceLoaded(...)` and `trackRegistered(...)`,
+and `core/analytics/` decides what extended events to build and send
+([`analytics_impl.ts`](https://github.com/google/perfetto/blob/4a09fe7ec81a5c162ad30467c6955f4418f501e6/ui/src/core/analytics/analytics_impl.ts#L108-L133)):
 
 ```ts
 // ui/src/public/analytics.ts: what plugins see
@@ -58,23 +61,24 @@ export interface Analytics {
 
 // ui/src/core/analytics/analytics_impl.ts: what only core sees
 export interface AnalyticsInternal extends Analytics {
-  logAdvancedEvent(event: AdvancedAnalyticsEvent): void;
+  traceLoaded(traceInfo: TraceInfoImpl, loadMs: number, ...): void;
+  trackRegistered(traceLoadId: TraceLoadId, pluginId: string): void;
   ...
 }
 ```
 
 Plugins only receive the public `Analytics` interface, and the existing import
 rules (`tools/check_imports`) stop them from importing anything under `core/`.
-So no plugin can call `logAdvancedEvent`, or even refer to the
+So no plugin can report facts, call `logAdvancedEvent`, or even refer to the
 `AdvancedAnalyticsEvent` type.
 
 **3. `logAdvancedEvent` checks the `useAdvancedAnalytics` setting before every
 send.** It sends nothing unless the setting is on
-([`analytics_impl.ts`](https://github.com/google/perfetto/blob/5ef67cc14be67f88bfeb37800a022cbdfba42dca/ui/src/core/analytics/analytics_impl.ts#L259-L266)):
+([`analytics_impl.ts`](https://github.com/google/perfetto/blob/4a09fe7ec81a5c162ad30467c6955f4418f501e6/ui/src/core/analytics/analytics_impl.ts#L321-L328)):
 
 ```ts
 // ui/src/core/analytics/analytics_impl.ts
-logAdvancedEvent(event: AdvancedAnalyticsEvent) {
+private logAdvancedEvent(event: AdvancedAnalyticsEvent) {
   if (!this.getPolicy().useAdvancedAnalytics) return;
   ...
 }
@@ -83,10 +87,10 @@ logAdvancedEvent(event: AdvancedAnalyticsEvent) {
 The setting is read on every call, rather than once at startup, because the UI
 only learns whether the user is a Google employee shortly after the page
 loads
-([test](https://github.com/google/perfetto/blob/5ef67cc14be67f88bfeb37800a022cbdfba42dca/ui/src/core/analytics/analytics_impl_unittest.ts#L130-L145)).
+([test](https://github.com/google/perfetto/blob/4a09fe7ec81a5c162ad30467c6955f4418f501e6/ui/src/core/analytics/analytics_impl_unittest.ts#L132-L144)).
 A unit test checks that nothing is sent while the setting is off, so removing
 the check would fail CI
-([test](https://github.com/google/perfetto/blob/5ef67cc14be67f88bfeb37800a022cbdfba42dca/ui/src/core/analytics/analytics_impl_unittest.ts#L118-L128)).
+([test](https://github.com/google/perfetto/blob/4a09fe7ec81a5c162ad30467c6955f4418f501e6/ui/src/core/analytics/analytics_impl_unittest.ts#L126-L130)).
 
 **4. `useAdvancedAnalytics` is only on for Google employees.** This is the
 sequence of calls, from page load to the setting:
