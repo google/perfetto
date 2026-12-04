@@ -664,7 +664,7 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
           validUpid !== undefined &&
           m(
             Gate,
-            {key: 'scrubber-dock', open: this.scrubberExpanded},
+            {open: this.scrubberExpanded},
             m(MemoryTimelineHero, {
               trace,
               upid: validUpid,
@@ -896,7 +896,6 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
         m(
           'a.pf-memsplit-lens-tab',
           {
-            key: 'overview',
             href: memoryHref(validUpid, {kind: 'overview'}),
             className: classNames(
               activeView.kind === 'overview' && 'pf-memsplit-lens-tab--active',
@@ -919,7 +918,6 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
           return m(
             'a.pf-memsplit-lens-tab',
             {
-              key: item.key,
               href: memoryHref(validUpid, item.view),
               className: classNames(
                 isDirectActive && 'pf-memsplit-lens-tab--active',

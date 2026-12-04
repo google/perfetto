@@ -1653,9 +1653,10 @@ export class MemoryTimelineHero implements m.ClassComponent<MemoryTimelineHeroAt
               // Smaps / Java / Native captures into unified chords
               m(
                 'g.pf-memtl__stems',
-                chords
-                  .filter((c) => c.sourceCount >= 2)
-                  .map((c) => {
+                (() => {
+                  const stems: m.Child[] = [];
+                  for (const c of chords) {
+                    if (c.sourceCount < 2) continue;
                     const pts: Array<{readonly x: number; readonly y: number}> =
                       [];
                     if (c.smaps !== undefined && smapsY !== undefined) {
@@ -1667,7 +1668,7 @@ export class MemoryTimelineHero implements m.ClassComponent<MemoryTimelineHeroAt
                     if (c.native !== undefined && nativeY !== undefined) {
                       pts.push({x: xOfTs(c.native.snap.ts), y: nativeY});
                     }
-                    if (pts.length < 2) return undefined;
+                    if (pts.length < 2) continue;
 
                     let endHits = 0;
                     let baseHits = 0;
@@ -1709,28 +1710,34 @@ export class MemoryTimelineHero implements m.ClassComponent<MemoryTimelineHeroAt
                       .map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`)
                       .join(' ');
 
-                    return m(
-                      'g.pf-memtl__constellation',
-                      {
-                        key: c.id,
-                        class: classNames(
-                          isChordSel && 'pf-memtl__constellation--sel',
-                          isChordBase && 'pf-memtl__constellation--base',
-                          isChordHovered && 'pf-memtl__constellation--hovered',
-                          isChordInRange && 'pf-memtl__constellation--in-range',
-                        ),
-                      },
-                      [
-                        (isChordSel || isChordBase || isChordHovered) &&
-                          m('polyline.pf-memtl__stem-glow', {
+                    stems.push(
+                      m(
+                        'g.pf-memtl__constellation',
+                        {
+                          key: c.id,
+                          class: classNames(
+                            isChordSel && 'pf-memtl__constellation--sel',
+                            isChordBase && 'pf-memtl__constellation--base',
+                            isChordHovered &&
+                              'pf-memtl__constellation--hovered',
+                            isChordInRange &&
+                              'pf-memtl__constellation--in-range',
+                          ),
+                        },
+                        [
+                          (isChordSel || isChordBase || isChordHovered) &&
+                            m('polyline.pf-memtl__stem-glow', {
+                              points: pointsAttr,
+                            }),
+                          m('polyline.pf-memtl__stem', {
                             points: pointsAttr,
                           }),
-                        m('polyline.pf-memtl__stem', {
-                          points: pointsAttr,
-                        }),
-                      ],
+                        ],
+                      ),
                     );
-                  }),
+                  }
+                  return stems;
+                })(),
               ),
 
               // Per-rail resolved diff / cumulative span bars
