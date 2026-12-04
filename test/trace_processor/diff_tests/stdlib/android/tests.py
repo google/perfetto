@@ -1510,6 +1510,20 @@ class AndroidStdlib(TestSuite):
     return DiffTestBlueprint(
         trace=TextProto(r"""
         packet {
+          clock_snapshot {
+            clocks {
+              clock_id: 3
+              timestamp: 500
+            }
+            clocks {
+              clock_id: 6
+              timestamp: 1000
+            }
+          }
+          trusted_packet_sequence_id: 1
+          timestamp: 1000
+        }
+        packet {
           process_tree {
             processes {
               pid: 100
@@ -1550,7 +1564,7 @@ class AndroidStdlib(TestSuite):
               timestamp: 1100
               pid: 101
               print {
-                buf: "B|100|UnwantedInteractionBlocker::notifyMotion(id=0xdfb496be, eventTime=1000)\n"
+                buf: "B|100|UnwantedInteractionBlocker::notifyMotion(id=0xdfb496be, eventTime=500)\n"
               }
             }
             event {
@@ -1739,7 +1753,7 @@ class AndroidStdlib(TestSuite):
               timestamp: 1310
               pid: 200
               print {
-                buf: "B|200|deliverInputEvent src=0x1002 eventTimeNano=1000 id=0xdfb496be\n"
+                buf: "B|200|deliverInputEvent src=0x1002 eventTimeNano=500 id=0xdfb496be\n"
               }
             }
             event {
@@ -1873,8 +1887,8 @@ class AndroidStdlib(TestSuite):
         """,
         out=Csv("""
         "process_name","input_event_id","frame_id","is_speculative_frame","read_time","event_time","frame_event_time","end_to_end_latency_dur","event_to_present_latency_dur"
-        "com.android.settings","0xdfb496be",1000,0,1100,1000,1000,1400,1500
-        "com.android.launcher3","0xdfb496be","[NULL]","[NULL]",1100,1000,"[NULL]","[NULL]","[NULL]"
+        "com.android.settings","0xdfb496be",1000,0,1100,500,500,1400,1500
+        "com.android.launcher3","0xdfb496be","[NULL]","[NULL]",1100,500,"[NULL]","[NULL]","[NULL]"
         """))
 
   def test_job_scheduler_events(self):

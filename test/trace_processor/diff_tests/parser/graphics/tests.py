@@ -403,6 +403,66 @@ class GraphicsParser(TestSuite):
             }
           }
         }
+        packet {
+          timestamp: 35
+          [com.android.internal.FrameworksNativeTracePacket.frame_timeline_event] {
+            actual_surface_frame_start {
+              cookie: 301
+              token: 300
+              pid: 1000
+              present_type: 2
+              input_latency_millis: 40.0
+              input_timeline_info {
+                input_event_id: 305419896
+                event_time_nanos: 35
+                expected_deadline_nanos: 56
+                is_janky: true
+                expected_surface_frame_token: 200
+              }
+            }
+          }
+        }
+        packet {
+          timestamp: 57
+          [com.android.internal.FrameworksNativeTracePacket.frame_timeline_event] {
+            frame_end {
+              cookie: 301
+            }
+          }
+        }
+        packet {
+          timestamp: 57
+          [com.android.internal.FrameworksNativeTracePacket.frame_timeline_event] {
+            actual_surface_frame_start {
+              cookie: 5
+              token: 300
+              display_frame_token: 30
+              pid: 1000
+              layer_name: "Layer1"
+              present_type: 2
+              on_time_finish: false
+              gpu_composition: false
+              jank_type: 64
+              prediction_type: 1
+              input_latency_millis: 40.0
+              input_timeline_info {
+                input_event_id: 305419896
+                event_time_nanos: 35
+                expected_deadline_nanos: 56
+                is_janky: true
+                expected_surface_frame_token: 200
+              }
+            }
+          }
+        }
+        packet {
+          timestamp: 75
+          [com.android.internal.FrameworksNativeTracePacket.frame_timeline_event] {
+            frame_end {
+              cookie: 5
+            }
+          }
+        }
         """),
         query='''
           SELECT
@@ -412,11 +472,11 @@ class GraphicsParser(TestSuite):
             extract_arg(s.arg_set_id, 'Input event ID') AS input_event_id,
             extract_arg(s.arg_set_id, 'Surface frame token') AS surface_frame_token,
             extract_arg(s.arg_set_id, 'Expected surface frame token') AS expected_token,
+            extract_arg(s.arg_set_id, 'Input Latency (ms)') AS input_latency_ms,
             extract_arg(s.arg_set_id, 'Jank tag') AS jank_tag,
-            extract_arg(f.arg_set_id, 'cat') AS flow_category,
-            extract_arg(f.arg_set_id, 'name') AS flow_name,
             dst_track.name AS dst_track_name,
-            dst.name AS dst_slice_name
+            dst.name AS dst_slice_name,
+            extract_arg(dst.arg_set_id, 'input_timeline_info[0].input_event_id') AS dst_input_event_id
           FROM slice s
           JOIN process_track pt ON s.track_id = pt.id
           JOIN flow f ON f.slice_out = s.id
@@ -426,10 +486,12 @@ class GraphicsParser(TestSuite):
           ORDER BY s.ts, dst_track_name;
         ''',
         out=Csv("""
-          "ts","dur","input_slice_name","input_event_id","surface_frame_token","expected_token","jank_tag","flow_category","flow_name","dst_track_name","dst_slice_name"
-          15,5,"3753154238",3753154238,100,100,"No Jank","[NULL]","[NULL]","Actual Timeline","100"
-          25,16,"3573534580",3573534580,200,100,"Self Jank","actual_frame","Actual Frame","Actual Timeline","200"
-          25,16,"3573534580",3573534580,200,100,"Self Jank","expected_frame","Expected Frame","Expected Timeline","100"
+          "ts","dur","input_slice_name","input_event_id","surface_frame_token","expected_token","input_latency_ms","jank_tag","dst_track_name","dst_slice_name","dst_input_event_id"
+          15,5,"0xdfb496be","0xdfb496be",100,100,22.000000,"No Jank","Actual Timeline","100","0xdfb496be"
+          25,16,"0xd4ffcf74","0xd4ffcf74",200,100,49.000000,"Self Jank","Actual Timeline","200","0xd4ffcf74"
+          25,16,"0xd4ffcf74","0xd4ffcf74",200,100,49.000000,"Self Jank","Expected Timeline","100","[NULL]"
+          35,22,"0x12345678","0x12345678",300,200,40.000000,"Self Jank","Actual Timeline","300","0x12345678"
+          35,22,"0x12345678","0x12345678",300,200,40.000000,"Self Jank","Expected Timeline","200","[NULL]"
         """))
 
   # Video 4 Linux 2 related tests

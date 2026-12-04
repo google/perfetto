@@ -32,7 +32,6 @@ const CIRCLE_RADIUS = 3;
 const BEZIER_OFFSET = 30;
 
 const CONNECTED_FLOW_HUE = 10;
-const EXPECTED_FLOW_HUE = 120;
 const SELECTED_FLOW_HUE = 230;
 
 const DEFAULT_FLOW_WIDTH = 2;
@@ -85,9 +84,7 @@ export function renderFlows(
 
   const drawFlow = (flow: Flow, hue: number) => {
     const flowStartTs =
-      flow.flowToDescendant ||
-      flow.category === 'expected_frame' ||
-      flow.begin.sliceStartTs >= flow.end.sliceStartTs
+      flow.flowToDescendant || flow.begin.sliceStartTs >= flow.end.sliceStartTs
         ? flow.begin.sliceStartTs
         : flow.begin.sliceEndTs;
 
@@ -189,13 +186,17 @@ export function renderFlows(
     return undefined;
   };
 
+  const getFlowHue = (flow: Flow, defaultHue: number): number => {
+    const endTrack =
+      flow.end.trackUri !== undefined
+        ? trace.tracks.getTrack(flow.end.trackUri)
+        : undefined;
+    return endTrack?.tags?.incomingFlowHue ?? defaultHue;
+  };
+
   // Render the connected flows
   flows.connectedFlows.forEach((flow) => {
-    const hue =
-      flow.category === 'expected_frame'
-        ? EXPECTED_FLOW_HUE
-        : CONNECTED_FLOW_HUE;
-    drawFlow(flow, hue);
+    drawFlow(flow, getFlowHue(flow, CONNECTED_FLOW_HUE));
   });
 
   // Render the selected flows
@@ -206,11 +207,7 @@ export function renderFlows(
         flows.visibleCategories.get(cat) ||
         flows.visibleCategories.get(ALL_CATEGORIES)
       ) {
-        const hue =
-          flow.category === 'expected_frame'
-            ? EXPECTED_FLOW_HUE
-            : SELECTED_FLOW_HUE;
-        drawFlow(flow, hue);
+        drawFlow(flow, getFlowHue(flow, SELECTED_FLOW_HUE));
         break;
       }
     }

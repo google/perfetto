@@ -49,6 +49,10 @@ const TIMELINE_SORT_ORDER = -50;
 const EXPERIMENTAL_TIMELINE_SORT_ORDER = -49;
 const INPUT_TIMELINE_SORT_ORDER = -48;
 
+// Green HSL hue for flow arrows pointing to a missed Expected Timeline frame,
+// distinguishing them from the default Actual Timeline flow arrows.
+const EXPECTED_TIMELINE_FLOW_HUE = 120;
+
 // Build a standardized URI for a frames track
 function makeUri(upid: number, kind: string) {
   return `/process_${upid}/${kind}`;
@@ -197,6 +201,7 @@ export default class FramesPlugin implements PerfettoPlugin {
           kinds: [SLICE_TRACK_KIND],
           trackIds,
           upid,
+          incomingFlowHue: EXPECTED_TIMELINE_FLOW_HUE,
         },
       });
       const group = ctx.plugins
