@@ -28,7 +28,7 @@ import {
 import type {Trace} from '../../../../../public/trace';
 import {SMAPS_TRACK_KIND} from '../../../../../public/track_kinds';
 import {LONG, NUM, STR} from '../../../../../trace_processor/query_result';
-import {Callout} from '../../../components/callout';
+import {Callout} from '../../../../../widgets/callout';
 import {Intent} from '../../../../../widgets/common';
 import {Panel} from '../../../components/panel';
 import {deltaText, formatBytes, formatDelta} from '../mem_format';
@@ -277,7 +277,7 @@ export class MemoryMap implements m.ClassComponent<MemoryMapAttrs> {
       m(
         Panel.Body,
         m('.pf-memscope-memmap', [
-          m(Callout, {intent: Intent.Primary}, insight),
+          m(Callout, {icon: 'lightbulb', intent: Intent.Primary}, insight),
           m('.pf-memscope-memmap__section-header', [
             m(
               'span.pf-memscope-memmap__section-title',

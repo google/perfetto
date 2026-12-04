@@ -17,7 +17,7 @@ import m from 'mithril';
 import type {App} from '../../../public/app';
 import {Anchor} from '../../../widgets/anchor';
 import {Icons} from '../../../base/semantic_icons';
-import {Callout} from './callout';
+import {Callout} from '../../../widgets/callout';
 
 export interface PreviewBannerAttrs {
   readonly app: App;

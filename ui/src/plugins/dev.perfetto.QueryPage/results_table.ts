@@ -28,7 +28,6 @@ import {Anchor} from '../../widgets/anchor';
 import {Button} from '../../widgets/button';
 import {Callout} from '../../widgets/callout';
 import {Intent} from '../../widgets/common';
-import {Icon} from '../../widgets/icon';
 import {MenuItem, PopupMenu} from '../../widgets/menu';
 import {Popup, PopupPosition} from '../../widgets/popup';
 import {Stack} from '../../widgets/stack';
@@ -128,12 +127,12 @@ export class ResultsTable implements m.Component<ResultsTableAttrs> {
     switch (data.kind) {
       case 'error':
         return m(
-          '.pf-results-table__error',
-          m(Icon, {
-            className: 'pf-results-table__error-icon',
+          Callout,
+          {
+            className: 'pf-results-table__error',
             icon: 'error',
             intent: Intent.Danger,
-          }),
+          },
           m('pre.pf-results-table__error-message', data.errorMessage),
         );
       case 'success':

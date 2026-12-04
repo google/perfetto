@@ -80,19 +80,8 @@
 }
 
 .pf-memscope-snapshot-info__overrun {
-  display: flex;
-  align-items: baseline;
-  gap: 5px;
   margin-top: 8px;
-  padding: 5px 8px;
-  border-radius: 4px;
   font-size: var(--pf-font-size-xs);
-  background: var(--pf-color-warning-container);
-  color: var(--pf-color-warning);
-
-  .material-icons {
-    font-size: 13px;
-  }
 }
 
 .pf-memscope-snapshot-info__empty {
