@@ -5659,7 +5659,17 @@ message TraceConfig {
       // Stages chunks in a TraceBufferV2, then moves complete packets into
       // compressed bundles in a second buffer.
       // Design: RFC 0050, https://github.com/google/perfetto/discussions/7838.
-      message V3 {}
+      message V3 {
+        // Best effort. Reads drop packets stored more than |max_retention_ms|
+        // before the newest data in the buffer, not counting time in suspend.
+        // 0 disables it.
+        // Meant for continuous data like ftrace. It needs RING_BUFFER, and
+        // doesn't work with ProtoVMs.
+        //
+        // Introduced in: perfetto v60.
+        // Supported on: Android 27Q1+.
+        optional uint32 max_retention_ms = 1;
+      }
 
       optional V1 v1 = 1;
       optional V2 v2 = 2;
