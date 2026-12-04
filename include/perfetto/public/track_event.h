@@ -337,8 +337,7 @@ static inline struct PerfettoTeFlow PerfettoTeProcessScopedFlow(uint64_t id) {
 static inline struct PerfettoTeFlow PerfettoTeNamedProcessScopedFlow(
     uint64_t id,
     const char* named_scope) {
-  return PerfettoTeGlobalFlow(id ^ perfetto_te_process_track_uuid ^
-                              PerfettoFnv1a(named_scope, strlen(named_scope)));
+  return PerfettoTeGlobalFlow(id ^ perfetto_te_process_track_uuid, named_scope);
 }
 
 // Returns a static-category-like object used when dynamic categories are passed
