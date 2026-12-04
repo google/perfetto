@@ -844,6 +844,15 @@ base::Status TracingServiceImpl::EnableTracing(ConsumerEndpointImpl* consumer,
     }
   }
 
+  for (size_t i = 0; i < num_buffers; ++i) {
+    const auto& buf = cfg.buffers()[i];
+    if (buf.buffer_type().v3().max_retention_ms() > 0 &&
+        buf.fill_policy() == TraceConfig::BufferConfig::DISCARD) {
+      return PERFETTO_SVC_ERR(
+          "buffers[%zu]: max_retention_ms requires fill_policy RING_BUFFER", i);
+    }
+  }
+
   // For each buffer: the name of a data source with a ProtoVM, and of one
   // that can use tracing v2.
   // Tracing v2 does not support ProtoVM on the same buffer yet.
@@ -927,6 +936,18 @@ base::Status TracingServiceImpl::EnableTracing(ConsumerEndpointImpl* consumer,
           "support ProtoVM",
           protovm_source[target_buffer]->c_str(),
           tracing_v2_source[target_buffer]->c_str(), target_buffer);
+    }
+
+    // TODO(sashwinbalaji): Support ProtoVMs with max_retention_ms.
+    // MaybeEmitProtoVmInstances() runs before BeginRead() drops expired
+    // bundles, so the VM state misses them.
+    const auto& buffer_type = cfg.buffers()[target_buffer].buffer_type();
+    if (ds_config.has_protovm_config() &&
+        buffer_type.v3().max_retention_ms() > 0) {
+      return PERFETTO_SVC_ERR(
+          "Data source \"%s\" has a ProtoVM, but buffer %zu sets "
+          "max_retention_ms, which doesn't support ProtoVMs yet",
+          ds_config.name().c_str(), target_buffer);
     }
   }
 
