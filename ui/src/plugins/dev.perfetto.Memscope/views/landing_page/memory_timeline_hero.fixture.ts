@@ -12,8 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Component harness fixtures for MemoryTimelineHero. Only bundled into the
-// component harness (ui/build --enable-component-harness), never shipped.
+// Component harness fixtures for MemoryTimelineHero (Two-Tier Aligned Capture
+// Filmstrip + RSS Scrubber). Only bundled into the component harness
+// (ui/build --enable-component-harness), never shipped.
 
 import m from 'mithril';
 import {Time, type time} from '../../../../base/time';
@@ -168,6 +169,43 @@ const BASE_DATA: HeroTimelineData = {
   rssMaxBytes: RSS_MAX_BYTES,
 };
 
+// Aligned Memscope capture bursts: Smaps + Java + Native triggered together
+// within <1s at discrete moments so each burst clusters into one snapshot card.
+const ALIGNED_SMAPS: ReadonlyArray<SmapsSnap> = [
+  {ts: sec(7.8), total: 185 * MIB, byCategory: new Map()},
+  {ts: sec(23.9), total: 221 * MIB, byCategory: new Map()},
+  {ts: sec(35.8), total: 274 * MIB, byCategory: new Map()},
+  {ts: sec(51.7), total: 318 * MIB, byCategory: new Map()},
+];
+
+const ALIGNED_DUMPS: ReadonlyArray<HeapDump> = [
+  {upid: UPID, ts: sec(8.0), processName: PROC_NAME, pid: PID},
+  {upid: UPID, ts: sec(36.0), processName: PROC_NAME, pid: PID},
+  {upid: UPID, ts: sec(52.0), processName: PROC_NAME, pid: PID},
+];
+
+const ALIGNED_JAVA_BYTES = new Map<bigint, number>([
+  [sec(8.0), 44 * MIB],
+  [sec(36.0), 61 * MIB],
+  [sec(52.0), 74 * MIB],
+]);
+
+const ALIGNED_NATIVE: ReadonlyArray<NativeSnap> = [
+  {ts: sec(8.3), deltaBytes: 14 * MIB},
+  {ts: sec(24.2), deltaBytes: 22 * MIB},
+  {ts: sec(36.4), deltaBytes: 31 * MIB},
+  {ts: sec(52.3), deltaBytes: 26 * MIB},
+];
+
+const ALIGNED_BURSTS_DATA: HeroTimelineData = {
+  smaps: ALIGNED_SMAPS,
+  nativeSnaps: ALIGNED_NATIVE,
+  javaHeapBytesByTs: ALIGNED_JAVA_BYTES,
+  rssPoints: RSS_POINTS,
+  rssPlotPoints: RSS_POINTS,
+  rssMaxBytes: RSS_MAX_BYTES,
+};
+
 const EMPTY_DATA: HeroTimelineData = {
   smaps: [],
   nativeSnaps: [],
@@ -188,7 +226,7 @@ function timelineFixture(args: FixtureArgs, opts: FixtureOpts): m.Component {
   const trace = makeFakeTrace();
   const dumps = opts.procDumps ?? PROC_DUMPS;
   let selection: MemSelection | undefined = opts.initialSelection;
-  let activeDump: HeapDump | null = dumps[dumps.length - 1] ?? null;
+  let activeDump: HeapDump | undefined = dumps[dumps.length - 1];
 
   return {
     view: () =>
@@ -196,9 +234,7 @@ function timelineFixture(args: FixtureArgs, opts: FixtureOpts): m.Component {
         'div',
         {
           style: {
-            width: args.width ?? '720px',
-            padding: '8px 12px',
-            background: 'var(--pf-color-background)',
+            width: args.width ?? '960px',
           },
         },
         m(MemoryTimelineHero, {
@@ -251,25 +287,39 @@ function timelineFixture(args: FixtureArgs, opts: FixtureOpts): m.Component {
 }
 
 export default {
-  // Full timeline with RSS + Swap curve and Smaps, Java, and Native samples.
+  // Full timeline with RSS + Swap sparkline and snapshot filmstrip cards.
   default: (args) => timelineFixture(args, {}),
 
-  // Brushed diff range showing curtain, handles, and per-rail diff lines.
-  range_selected: (args) =>
+  // Aligned Memscope capture bursts clustering Smaps + Java + Native into
+  // cohesive snapshot cards.
+  aligned_bursts: (args) =>
     timelineFixture(args, {
-      initialSelection: {kind: 'range', base: sec(14), sel: sec(43)},
+      data: ALIGNED_BURSTS_DATA,
+      procDumps: ALIGNED_DUMPS,
+      initialSelection: {
+        kind: 'range',
+        base: sec(8.0),
+        sel: sec(52.0),
+      },
     }),
 
-  // Single snapshot pinned on the timeline.
+  // Brushed / compared diff range showing BASE/ACTIVE cards, highlight bridge,
+  // header Δ pill, and sparkline selection curtain.
+  range_selected: (args) =>
+    timelineFixture(args, {
+      initialSelection: {kind: 'range', base: sec(14), sel: sec(41)},
+    }),
+
+  // Single snapshot pinned on the filmstrip and sparkline.
   pinned: (args) =>
     timelineFixture(args, {
       initialSelection: {
         kind: 'single',
-        sel: {smaps: sec(26), java: sec(28), native: sec(27)},
+        sel: {smaps: sec(27), java: sec(32), native: sec(26)},
       },
     }),
 
-  // Sample rails only (no process RSS counter track).
+  // Sample markers and filmstrip cards only (no process RSS counter track).
   samples_only: (args) =>
     timelineFixture(args, {
       data: {
