@@ -40,8 +40,8 @@ def _check_within_screenshots(local_path):
   base = os.path.realpath(SCREENSHOT_DIR)
   full = os.path.realpath(os.path.join(ROOT_DIR, local_path))
   if os.path.commonpath([base, full]) != base:
-    raise ValueError(
-        'Refusing screenshot path outside %s: %r' % (SCREENSHOT_DIR, local_path))
+    raise ValueError('Refusing screenshot path outside %s: %r' %
+                     (SCREENSHOT_DIR, local_path))
 
 
 def get_artifact_url(run, name):
