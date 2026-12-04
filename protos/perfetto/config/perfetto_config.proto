@@ -1598,6 +1598,24 @@ message FtraceConfig {
   }
   optional CompactSchedConfig compact_sched = 12;
 
+  // Configuration for compact encoding of CPU power events (power/cpu_idle and
+  // power/cpu_frequency). When enabled and recording those ftrace events, they
+  // are encoded in a denser structure-of-arrays format in
+  // FtraceEventBundle.compact_power.
+  //
+  // Note: compact encoding drops FtraceEvent.pid (unused by cpuidle/cpufreq
+  // counter tracks), so ftrace_event rows and to_ftrace() attribute these
+  // events to tid 0 (swapper) instead of the emitting thread.
+  //
+  // Introduced in: perfetto v61.
+  message CompactPowerConfig {
+    // If true, and power/cpu_idle or power/cpu_frequency ftrace events are
+    // enabled, record those events in the compact format.
+    // Default (when unset): disabled.
+    optional bool enabled = 1;
+  }
+  optional CompactPowerConfig compact_power = 38;
+
   // Optional filter for "ftrace/print" events.
   //
   // The filter consists of multiple rules. As soon as a rule matches (the rules

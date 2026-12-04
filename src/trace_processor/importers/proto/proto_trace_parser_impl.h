@@ -53,6 +53,8 @@ class ProtoTraceParserImpl {
   void ParseInlineSchedWaking(uint32_t cpu,
                               int64_t /*ts*/,
                               InlineSchedWaking data);
+  void ParseInlineCpuIdle(uint32_t cpu, int64_t /*ts*/, InlineCpuIdle data);
+  void ParseInlineCpuFreq(uint32_t cpu, int64_t /*ts*/, InlineCpuFreq data);
 
  private:
   StringId GetMetatraceInternedString(uint64_t iid);

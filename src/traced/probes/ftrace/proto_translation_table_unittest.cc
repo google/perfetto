@@ -16,7 +16,9 @@
 
 #include "src/traced/probes/ftrace/proto_translation_table.h"
 
+#include "protos/perfetto/trace/ftrace/ftrace_event.pbzero.h"
 #include "src/base/test/utils.h"
+#include "src/traced/probes/ftrace/compact_power.h"
 #include "src/traced/probes/ftrace/compact_sched.h"
 #include "src/traced/probes/ftrace/event_info.h"
 #include "src/traced/probes/ftrace/event_info_constants.h"
@@ -336,6 +338,92 @@ TEST(TranslationTableTest, CompactSchedFormatParsingSeedData) {
   // event independently (and in this case, sched_switch does match compile-time
   // assumptions).
   ASSERT_FALSE(format.format_valid);
+}
+
+TEST(TranslationTableTest, CompactPowerFormatParsingWalleyeData) {
+  std::string path = base::GetTestDataPath(
+      "src/traced/probes/ftrace/test/data/"
+      "android_walleye_OPM5.171019.017.A1_4.4.88/");
+  Tracefs tracefs(path);
+  auto table = ProtoTranslationTable::Create(&tracefs, GetStaticEventInfo(),
+                                             GetStaticCommonFieldsInfo());
+  PERFETTO_CHECK(table);
+  const CompactPowerEventFormat& format = table->compact_power_format();
+
+  ASSERT_TRUE(format.idle_valid);
+  EXPECT_EQ(114u, format.cpu_idle.event_id);
+  EXPECT_EQ(16u, format.cpu_idle.size);
+  EXPECT_EQ(8u, format.cpu_idle.state_offset);
+  EXPECT_EQ(12u, format.cpu_idle.cpu_id_offset);
+
+  ASSERT_TRUE(format.freq_valid);
+  EXPECT_EQ(116u, format.cpu_frequency.event_id);
+  EXPECT_EQ(16u, format.cpu_frequency.size);
+  EXPECT_EQ(8u, format.cpu_frequency.state_offset);
+  EXPECT_EQ(12u, format.cpu_frequency.cpu_id_offset);
+}
+
+TEST(TranslationTableTest, CompactPowerFormatParsingSeedData) {
+  std::string path = base::GetTestDataPath(
+      "src/traced/probes/ftrace/test/data/android_seed_N2F62_3.10.49/");
+  Tracefs tracefs(path);
+  auto table = ProtoTranslationTable::Create(&tracefs, GetStaticEventInfo(),
+                                             GetStaticCommonFieldsInfo());
+  PERFETTO_CHECK(table);
+  const CompactPowerEventFormat& format = table->compact_power_format();
+
+  ASSERT_TRUE(format.idle_valid);
+  EXPECT_EQ(95u, format.cpu_idle.event_id);
+  EXPECT_EQ(16u, format.cpu_idle.size);
+  EXPECT_EQ(8u, format.cpu_idle.state_offset);
+  EXPECT_EQ(12u, format.cpu_idle.cpu_id_offset);
+
+  ASSERT_TRUE(format.freq_valid);
+  EXPECT_EQ(94u, format.cpu_frequency.event_id);
+  EXPECT_EQ(16u, format.cpu_frequency.size);
+  EXPECT_EQ(8u, format.cpu_frequency.state_offset);
+  EXPECT_EQ(12u, format.cpu_frequency.cpu_id_offset);
+}
+
+TEST(TranslationTableTest, CompactPowerFormatIndependentValidation) {
+  // Verify that cpu_idle and cpu_frequency are validated independently.
+  Event idle_event{};
+  idle_event.proto_field_id = protos::pbzero::FtraceEvent::kCpuIdleFieldNumber;
+  idle_event.ftrace_event_id = 50;
+  idle_event.size = 16;
+  auto make_field = [](uint16_t offset, uint16_t size, FtraceFieldType ftype,
+                       uint32_t proto_id) {
+    Field f{};
+    f.ftrace_offset = offset;
+    f.ftrace_size = size;
+    f.ftrace_type = ftype;
+    f.proto_field_id = proto_id;
+    f.proto_field_type = ProtoSchemaType::kUint32;
+    return f;
+  };
+  idle_event.fields.push_back(make_field(8, 4, kFtraceUint32, 1));
+  idle_event.fields.push_back(make_field(12, 4, kFtraceUint32, 2));
+
+  // Only cpu_idle present -> idle_valid true, freq_valid false.
+  CompactPowerEventFormat only_idle =
+      ValidateFormatForCompactPower({idle_event});
+  EXPECT_TRUE(only_idle.idle_valid);
+  EXPECT_FALSE(only_idle.freq_valid);
+  EXPECT_EQ(50u, only_idle.cpu_idle.event_id);
+
+  // Unexpected field type on cpu_frequency -> freq_valid false, idle_valid
+  // true.
+  Event bad_freq_event{};
+  bad_freq_event.proto_field_id =
+      protos::pbzero::FtraceEvent::kCpuFrequencyFieldNumber;
+  bad_freq_event.ftrace_event_id = 51;
+  bad_freq_event.size = 20;
+  bad_freq_event.fields.push_back(make_field(8, 8, kFtraceUint64, 1));
+  bad_freq_event.fields.push_back(make_field(16, 4, kFtraceUint32, 2));
+  CompactPowerEventFormat mixed =
+      ValidateFormatForCompactPower({idle_event, bad_freq_event});
+  EXPECT_TRUE(mixed.idle_valid);
+  EXPECT_FALSE(mixed.freq_valid);
 }
 
 TEST(TranslationTableTest, InferFtraceType) {

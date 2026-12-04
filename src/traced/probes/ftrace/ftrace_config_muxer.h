@@ -24,6 +24,7 @@
 #include "perfetto/ext/base/flat_hash_map.h"
 #include "src/kernel_utils/syscall_table.h"
 #include "src/traced/probes/ftrace/atrace_wrapper.h"
+#include "src/traced/probes/ftrace/compact_power.h"
 #include "src/traced/probes/ftrace/compact_sched.h"
 #include "src/traced/probes/ftrace/ftrace_config_utils.h"
 #include "src/traced/probes/ftrace/ftrace_print_filter.h"
@@ -61,10 +62,13 @@ struct FtraceDataSourceConfig {
       base::FlatHashMap<uint32_t, protos::pbzero::KprobeEvent::KprobeType>
           kprobes_in,
       bool debug_ftrace_abi_in,
-      bool write_generic_evt_descriptors_in)
+      bool write_generic_evt_descriptors_in,
+      CompactPowerConfig compact_power_in =
+          DisabledCompactPowerConfigForTesting())
       : event_filter(std::move(event_filter_in)),
         syscall_filter(std::move(syscall_filter_in)),
         compact_sched(compact_sched_in),
+        compact_power(compact_power_in),
         print_filter(std::move(print_filter_in)),
         atrace_apps(std::move(atrace_apps_in)),
         atrace_categories(std::move(atrace_categories_in)),
@@ -86,6 +90,9 @@ struct FtraceDataSourceConfig {
 
   // Configuration of the optional compact encoding of scheduling events.
   const CompactSchedConfig compact_sched;
+
+  // Configuration of the optional compact encoding of CPU power events.
+  const CompactPowerConfig compact_power;
 
   // Optional configuration that's used to filter "ftrace/print" events based on
   // the content of their "buf" field.

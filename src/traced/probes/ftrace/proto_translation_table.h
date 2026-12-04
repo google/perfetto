@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "perfetto/ext/base/flat_hash_map.h"
+#include "src/traced/probes/ftrace/compact_power.h"
 #include "src/traced/probes/ftrace/compact_sched.h"
 #include "src/traced/probes/ftrace/format_parser/format_parser.h"
 #include "src/traced/probes/ftrace/printk_formats_parser.h"
@@ -110,7 +111,9 @@ class ProtoTranslationTable {
                         std::vector<Field> common_fields,
                         FtracePageHeaderSpec ftrace_page_header_spec,
                         CompactSchedEventFormat compact_sched_format,
-                        PrintkMap printk_formats);
+                        PrintkMap printk_formats,
+                        CompactPowerEventFormat compact_power_format =
+                            InvalidCompactPowerEventFormatForTesting());
 
   const std::vector<Field>& common_fields() const { return common_fields_; }
 
@@ -183,6 +186,10 @@ class ProtoTranslationTable {
     return compact_sched_format_;
   }
 
+  const CompactPowerEventFormat& compact_power_format() const {
+    return compact_power_format_;
+  }
+
   base::StringView LookupTraceString(uint64_t address) const {
     return printk_formats_.at(address);
   }
@@ -213,6 +220,7 @@ class ProtoTranslationTable {
   std::optional<Field> common_pid_;  // copy of entry in common_fields_
   FtracePageHeaderSpec ftrace_page_header_spec_{};
   CompactSchedEventFormat compact_sched_format_;
+  CompactPowerEventFormat compact_power_format_;
   PrintkMap printk_formats_;
   // Used to assign proto field ids within "FtraceEvent" proto when serialising
   // events not known at compile time.

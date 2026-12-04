@@ -31,6 +31,7 @@
 #include "protos/perfetto/config/ftrace/ftrace_config.gen.h"
 #include "protos/perfetto/trace/ftrace/generic.pbzero.h"
 #include "src/traced/probes/ftrace/atrace_wrapper.h"
+#include "src/traced/probes/ftrace/compact_power.h"
 #include "src/traced/probes/ftrace/compact_sched.h"
 #include "src/traced/probes/ftrace/ftrace_config_utils.h"
 #include "src/traced/probes/ftrace/ftrace_stats.h"
@@ -667,6 +668,34 @@ bool FtraceConfigMuxer::SetupConfig(FtraceConfigId id,
         "perfetto/compact_sched (unexpected sched event format)");
   }
 
+  bool compact_power_requested =
+      request.has_compact_power() && request.compact_power().enabled();
+  const auto& compact_power_format = table_->compact_power_format();
+  bool cpu_idle_enabled = false;
+  bool cpu_freq_enabled = false;
+  if (compact_power_requested) {
+    const Event* cpu_idle_evt =
+        table_->GetEvent(GroupAndName("power", "cpu_idle"));
+    const Event* cpu_freq_evt =
+        table_->GetEvent(GroupAndName("power", "cpu_frequency"));
+    cpu_idle_enabled =
+        cpu_idle_evt && filter.IsEventEnabled(cpu_idle_evt->ftrace_event_id);
+    cpu_freq_enabled =
+        cpu_freq_evt && filter.IsEventEnabled(cpu_freq_evt->ftrace_event_id);
+  }
+  auto compact_power = CreateCompactPowerConfig(
+      request, cpu_idle_enabled, cpu_freq_enabled, compact_power_format);
+  if (compact_power_requested && errors) {
+    if (cpu_idle_enabled && !compact_power_format.idle_valid) {
+      errors->failed_ftrace_events.emplace_back(
+          "perfetto/compact_power (unexpected cpu_idle event format)");
+    }
+    if (cpu_freq_enabled && !compact_power_format.freq_valid) {
+      errors->failed_ftrace_events.emplace_back(
+          "perfetto/compact_power (unexpected cpu_frequency event format)");
+    }
+  }
+
   std::optional<FtracePrintFilterConfig> ftrace_print_filter;
   if (request.has_print_filter()) {
     ftrace_print_filter =
@@ -697,7 +726,7 @@ bool FtraceConfigMuxer::SetupConfig(FtraceConfigId id,
           std::move(categories), std::move(categories_sdk_optout),
           request.symbolize_ksyms(), request.drain_buffer_percent(),
           std::move(kprobes), request.debug_ftrace_abi(),
-          denser_generic_event_encoding));
+          denser_generic_event_encoding, compact_power));
   return true;
 }
 

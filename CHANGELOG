@@ -2,6 +2,9 @@ Unreleased:
   Tracing service and probes:
    * Removed: "resolve_process_fds" option in "linux.process_stats" data
      source (deprecated since v52). The option is now a no-op.
+   * Added opt-in compact ftrace encoding (`FtraceConfig.compact_power` /
+     `FtraceEventBundle.compact_power`) for `power/cpu_idle` and
+     `power/cpu_frequency` events (with corresponding Trace Processor support).
   Trace Processor:
    *
   UI:

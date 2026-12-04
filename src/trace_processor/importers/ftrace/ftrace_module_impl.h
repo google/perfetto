@@ -70,6 +70,24 @@ class FtraceModuleImpl : public FtraceModule {
     }
   }
 
+  void ParseInlineCpuIdle(uint32_t cpu,
+                          int64_t ts,
+                          const InlineCpuIdle& data) override {
+    base::Status res = parser_.ParseInlineCpuIdle(cpu, ts, data);
+    if (!res.ok()) {
+      PERFETTO_ELOG("%s", res.message().c_str());
+    }
+  }
+
+  void ParseInlineCpuFreq(uint32_t cpu,
+                          int64_t ts,
+                          const InlineCpuFreq& data) override {
+    base::Status res = parser_.ParseInlineCpuFreq(cpu, ts, data);
+    if (!res.ok()) {
+      PERFETTO_ELOG("%s", res.message().c_str());
+    }
+  }
+
  private:
   GenericFtraceTracker generic_tracker_;
   FtraceTokenizer tokenizer_;

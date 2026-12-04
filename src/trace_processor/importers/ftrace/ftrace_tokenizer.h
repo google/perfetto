@@ -73,6 +73,17 @@ class FtraceTokenizer {
       ClockTracker::ClockId,
       const protos::pbzero::FtraceEventBundle::CompactSched::Decoder& compact,
       const std::vector<StringId>& string_table);
+  void TokenizeFtraceCompactPower(uint32_t cpu,
+                                  ClockTracker::ClockId,
+                                  protozero::ConstBytes);
+  void TokenizeFtraceCompactPowerIdle(
+      uint32_t cpu,
+      ClockTracker::ClockId,
+      const protos::pbzero::FtraceEventBundle::CompactPower::Decoder& compact);
+  void TokenizeFtraceCompactPowerFreq(
+      uint32_t cpu,
+      ClockTracker::ClockId,
+      const protos::pbzero::FtraceEventBundle::CompactPower::Decoder& compact);
   base::StatusOr<ClockTracker::ClockId> HandleFtraceClockSnapshot(
       protos::pbzero::FtraceEventBundle::Decoder& decoder,
       uint32_t packet_sequence_id);

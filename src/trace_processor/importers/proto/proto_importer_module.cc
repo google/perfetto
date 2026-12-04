@@ -100,4 +100,18 @@ void ProtoImporterModuleContext::PushInlineSchedWaking(uint32_t cpu,
                inline_sched_waking_stream_factory);
 }
 
+void ProtoImporterModuleContext::PushInlineCpuIdle(uint32_t cpu,
+                                                   int64_t ts,
+                                                   InlineCpuIdle data) {
+  PushToStream(cpu, ts, data, inline_cpu_idle_streams,
+               inline_cpu_idle_stream_factory);
+}
+
+void ProtoImporterModuleContext::PushInlineCpuFreq(uint32_t cpu,
+                                                   int64_t ts,
+                                                   InlineCpuFreq data) {
+  PushToStream(cpu, ts, data, inline_cpu_freq_streams,
+               inline_cpu_freq_stream_factory);
+}
+
 }  // namespace perfetto::trace_processor

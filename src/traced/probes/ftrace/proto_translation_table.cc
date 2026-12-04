@@ -557,13 +557,14 @@ std::unique_ptr<ProtoTranslationTable> ProtoTranslationTable::Create(
   // about their format hold for this kernel.
   CompactSchedEventFormat compact_sched =
       ValidateFormatForCompactSched(events, common_fields);
+  CompactPowerEventFormat compact_power = ValidateFormatForCompactPower(events);
 
   std::string text = tracefs->ReadPrintkFormats();
   PrintkMap printk_formats = ParsePrintkFormats(text);
 
   auto table = std::make_unique<ProtoTranslationTable>(
       tracefs, events, std::move(common_fields), header_spec, compact_sched,
-      std::move(printk_formats));
+      std::move(printk_formats), compact_power);
   return table;
 }
 
@@ -573,12 +574,14 @@ ProtoTranslationTable::ProtoTranslationTable(
     std::vector<Field> common_fields,
     FtracePageHeaderSpec ftrace_page_header_spec,
     CompactSchedEventFormat compact_sched_format,
-    PrintkMap printk_formats)
+    PrintkMap printk_formats,
+    CompactPowerEventFormat compact_power_format)
     : tracefs_(tracefs),
       events_(BuildEventsDeque(events)),
       common_fields_(std::move(common_fields)),
       ftrace_page_header_spec_(std::move(ftrace_page_header_spec)),
       compact_sched_format_(std::move(compact_sched_format)),
+      compact_power_format_(std::move(compact_power_format)),
       printk_formats_(std::move(printk_formats)) {
   for (const Event& event : events) {
     group_and_name_to_event_[GroupAndName(event.group, event.name)] =
