@@ -311,6 +311,9 @@ class TraceBufferV3 : public TraceBuffer {
   // return the packets left in staging.
   void set_read_only() override;
 
+  // Sets |max_retention_ms_| to 0, so later reads keep every bundle.
+  void ClearMaxRetentionMs() override;
+
   const TraceStats::BufferStats& stats() const override;
 
   const WriterStats& writer_stats() const override;
@@ -526,6 +529,7 @@ class TraceBufferV3 : public TraceBuffer {
   DecodedBundle decoded_bundle_;
 
   // How far back from the newest bundle reads keep bundles. 0 disables expiry.
+  // ClearMaxRetentionMs() can set it to 0.
   uint32_t max_retention_ms_ = 0;
 
   // Stamps bundles. It's a pointer rather than a direct base::GetWallTimeMs()
