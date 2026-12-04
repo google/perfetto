@@ -14,26 +14,33 @@
  * limitations under the License.
  */
 
-#ifndef SRC_PROFILING_COMMON_UNWIND_SUPPORT_H_
-#define SRC_PROFILING_COMMON_UNWIND_SUPPORT_H_
+#ifndef SRC_PROFILING_UNWIND_LIBUNWINDSTACK_LIBUNWINDSTACK_ENGINE_H_
+#define SRC_PROFILING_UNWIND_LIBUNWINDSTACK_LIBUNWINDSTACK_ENGINE_H_
 
 // defines PERFETTO_BUILDFLAG
 #include "perfetto/base/build_config.h"
 
+#include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
 
 #include <unwindstack/Maps.h>
+#include <unwindstack/Memory.h>
 #include <unwindstack/Unwinder.h>
 #if PERFETTO_BUILDFLAG(PERFETTO_ANDROID_BUILD)
 #include <unwindstack/DexFiles.h>
 #include <unwindstack/JitDebug.h>
 #endif
 
-#include "perfetto/base/logging.h"
-#include "perfetto/base/time.h"
+#include "perfetto/ext/base/flat_hash_map.h"
 #include "perfetto/ext/base/scoped_file.h"
 #include "src/profiling/unwind/cpu_registers.h"
+#include "src/profiling/unwind/unwind_engine.h"
+#include "src/profiling/unwind/unwind_types.h"
 
 namespace perfetto {
 namespace profiling {
@@ -115,22 +122,80 @@ struct UnwindingMetadata {
   unwindstack::DexFiles* GetDexFiles(unwindstack::ArchEnum arch);
 #endif
 
-  std::string GetBuildId(const unwindstack::FrameData& frame);
-
   FDMaps fd_maps;
   // The API of libunwindstack expects shared_ptr for Memory.
   std::shared_ptr<unwindstack::Memory> fd_mem;
-  uint64_t reparses = 0;
-  base::TimeMillis last_maps_reparse_time{0};
 #if PERFETTO_BUILDFLAG(PERFETTO_ANDROID_BUILD)
   std::unique_ptr<unwindstack::JitDebug> jit_debug;
   std::unique_ptr<unwindstack::DexFiles> dex_files;
 #endif
 };
 
-std::string StringifyLibUnwindstackError(unwindstack::ErrorCode);
+class LibunwindstackProcessState : public ProcessUnwindState {
+ public:
+  LibunwindstackProcessState(base::ScopedFile maps_fd, base::ScopedFile mem_fd);
+  ~LibunwindstackProcessState() override;
+
+  FrameData BuildFrameFromPc(uint64_t pc,
+                             CpuArch arch,
+                             bool resolve_names) override;
+
+  UnwindResult Unwind(const UnwindInputSample& sample,
+                      const UnwindOptions& options,
+                      std::vector<FrameData>* out_frames) override;
+
+  void ReparseMaps() override;
+  void ResetMaps() override;
+
+ private:
+  // Identifies a resolved function within the current parsed maps.
+  // Keying by (MapInfo*, function entry = rel_pc - function_offset)
+  // deduplicates different PCs within the same function without relying on
+  // unwindstack::SharedString internals. Invalidated on ReparseMaps() /
+  // ResetMaps() so raw MapInfo* keys never dangle.
+  struct SymbolCacheKey {
+    const unwindstack::MapInfo* map_info;
+    uint64_t func_entry;
+
+    bool operator==(const SymbolCacheKey& other) const {
+      return map_info == other.map_info && func_entry == other.func_entry;
+    }
+
+    // Hook used by perfetto::base::MurmurHash<SymbolCacheKey> (default hasher).
+    template <typename H>
+    friend H PerfettoHashValue(H h, const SymbolCacheKey& k) {
+      return H::Combine(std::move(h), reinterpret_cast<uintptr_t>(k.map_info),
+                        k.func_entry);
+    }
+  };
+
+  const std::shared_ptr<const UnwoundMapping>& WrapMapping(
+      unwindstack::MapInfo* map_info);
+  // Takes std::string_view (using unwindstack::SharedString's public implicit
+  // conversion at call sites) to avoid coupling this helper to SharedString.
+  std::shared_ptr<const std::string> InternSymbol(
+      const unwindstack::MapInfo* map_info,
+      uint64_t func_entry,
+      std::string_view name);
+
+  using MappingCache = base::FlatHashMap<const unwindstack::MapInfo*,
+                                         std::shared_ptr<const UnwoundMapping>>;
+  using SymbolCache =
+      base::FlatHashMap<SymbolCacheKey, std::shared_ptr<const std::string>>;
+
+  UnwindingMetadata metadata_;
+  // Cache of plain UnwoundMapping structs keyed by raw MapInfo* for the
+  // current parsed maps generation; cleared on ReparseMaps() and ResetMaps().
+  MappingCache mapping_cache_;
+  // Bounded cache of symbol names keyed by (MapInfo*, function entry offset);
+  // cleared on ReparseMaps(), ResetMaps(), or when full.
+  SymbolCache symbol_cache_;
+  // Reusable scratch vector swapped into unwindstack::Unwinder to retain
+  // buffer capacity across unwinds without holding refs between calls.
+  std::vector<unwindstack::FrameData> raw_frames_scratch_;
+};
 
 }  // namespace profiling
 }  // namespace perfetto
 
-#endif  // SRC_PROFILING_COMMON_UNWIND_SUPPORT_H_
+#endif  // SRC_PROFILING_UNWIND_LIBUNWINDSTACK_LIBUNWINDSTACK_ENGINE_H_
