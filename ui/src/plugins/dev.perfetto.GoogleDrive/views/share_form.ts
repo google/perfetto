@@ -16,6 +16,7 @@ import m from 'mithril';
 import {Icons} from '../../../base/semantic_icons';
 import {Anchor} from '../../../widgets/anchor';
 import {Button, ButtonVariant} from '../../../widgets/button';
+import {Callout} from '../../../widgets/callout';
 import {Checkbox} from '../../../widgets/checkbox';
 import {Intent} from '../../../widgets/common';
 import {CopyToClipboardButton} from '../../../widgets/copy_to_clipboard_button';
@@ -140,16 +141,18 @@ export const ShareForm: m.Component<ShareFormAttrs> = {
 
 function renderError(state: Readonly<ShareState>): m.Children {
   if (state.error === undefined) return undefined;
-  return m('.pf-gdrive-share__error', [
-    m(Icon, {
+  return m(
+    Callout,
+    {
+      className: 'pf-gdrive-share__error',
       icon: 'error',
-      className: 'pf-gdrive-share__error-icon',
-    }),
+      intent: Intent.Danger,
+    },
     m('.pf-gdrive-share__error-body', [
       m('.pf-gdrive-share__error-message', state.error.message),
       renderErrorDetails(state.error),
     ]),
-  ]);
+  );
 }
 
 // "Uploading… 42% (12.3 of 29.4 MB)", or just "Uploading…" until the first
@@ -204,6 +207,8 @@ function renderUploaded(attrs: ShareFormAttrs, fileId: string): m.Children {
       ),
     ]),
     renderPermissions(attrs),
+    renderPermissionsWarning(attrs),
+    renderAutoMadeSearchableInfo(attrs),
     m('.pf-gdrive-share__actions-row', [
       m(Button, {
         label: 'Manage access…',
@@ -302,17 +307,13 @@ function renderPermissionsWarning(attrs: ShareFormAttrs): m.Children {
   const isPrivate = permissions.every((p) => p.role === 'owner');
   if (isPrivate) {
     return m(
-      '.pf-gdrive-share__permissions-warning.pf-gdrive-share__private-warning',
-      [
-        m(Icon, {
-          icon: 'warning',
-          className: 'pf-gdrive-share__warning-icon',
-        }),
-        m(
-          'p.pf-gdrive-share__warning-text',
-          'Only you can access this trace. Recipients won\u2019t be able to open the Perfetto link until you share it.',
-        ),
-      ],
+      Callout,
+      {
+        className: 'pf-gdrive-share__private-warning',
+        icon: Icons.Warning,
+        intent: Intent.Warning,
+      },
+      'Only you can access this trace. Recipients won\u2019t be able to open the Perfetto link until you share it.',
     );
   }
 
@@ -321,32 +322,31 @@ function renderPermissionsWarning(attrs: ShareFormAttrs): m.Children {
   );
   if (hasUnsearchableDomain) {
     return m(
-      '.pf-gdrive-share__permissions-warning.pf-gdrive-share__unsearchable-warning',
-      [
-        m(Icon, {
-          icon: 'warning',
-          className: 'pf-gdrive-share__warning-icon',
-        }),
-        m('.pf-gdrive-share__warning-body', [
-          m('p.pf-gdrive-share__warning-text', [
-            'Make this file searchable within your organization so recipients can open your Perfetto link more easily. ',
-            renderSearchableDocsLink(),
-            renderSearchableBugLink(
-              attrs.googlerOnlyFeatures,
-              'pf-gdrive-share__searchable-bug-text',
-            ),
-          ]),
-          m(Button, {
-            className: 'pf-gdrive-share__warning-action',
-            label: 'Make searchable',
-            icon: 'manage_search',
-            variant: ButtonVariant.Outlined,
-            loading: loadingPermissions,
-            disabled: loadingPermissions,
-            onclick: () => attrs.onMakeSearchable(),
-          }),
+      Callout,
+      {
+        className: 'pf-gdrive-share__unsearchable-warning',
+        icon: Icons.Warning,
+        intent: Intent.Warning,
+      },
+      m('.pf-gdrive-share__warning-body', [
+        m('div', [
+          'Make this file searchable within your organization so recipients can open your Perfetto link more easily. ',
+          renderSearchableDocsLink(),
+          renderSearchableBugLink(
+            attrs.googlerOnlyFeatures,
+            'pf-gdrive-share__searchable-bug-text',
+          ),
         ]),
-      ],
+        m(Button, {
+          className: 'pf-gdrive-share__warning-action',
+          label: 'Make searchable',
+          icon: 'manage_search',
+          variant: ButtonVariant.Outlined,
+          loading: loadingPermissions,
+          disabled: loadingPermissions,
+          onclick: () => attrs.onMakeSearchable(),
+        }),
+      ]),
     );
   }
 
@@ -355,48 +355,45 @@ function renderPermissionsWarning(attrs: ShareFormAttrs): m.Children {
   );
   if (!hasUnsearchableAnyone) return undefined;
   return m(
-    '.pf-gdrive-share__permissions-warning.pf-gdrive-share__unsearchable-warning',
+    Callout,
+    {
+      className: 'pf-gdrive-share__unsearchable-warning',
+      icon: Icons.Warning,
+      intent: Intent.Warning,
+    },
     [
-      m(Icon, {
-        icon: 'warning',
-        className: 'pf-gdrive-share__warning-icon',
-      }),
-      m('p.pf-gdrive-share__warning-text', [
-        'Recipients opening this Perfetto link may have to open the file in Google Drive first before Perfetto can load it. ',
-        renderSearchableDocsLink(),
-        renderSearchableBugLink(
-          attrs.googlerOnlyFeatures,
-          'pf-gdrive-share__searchable-bug-text',
-        ),
-      ]),
+      'Recipients opening this Perfetto link may have to open the file in Google Drive first before Perfetto can load it. ',
+      renderSearchableDocsLink(),
+      renderSearchableBugLink(
+        attrs.googlerOnlyFeatures,
+        'pf-gdrive-share__searchable-bug-text',
+      ),
     ],
   );
 }
 
 function renderAutoMadeSearchableInfo(attrs: ShareFormAttrs): m.Children {
-  if (!attrs.autoMadeSearchable) return undefined;
-  return m('.pf-gdrive-share__permissions-info', [
-    m(Icon, {
-      icon: 'info',
-      className: 'pf-gdrive-share__info-icon',
-    }),
-    m('.pf-gdrive-share__info-body', [
-      m('p.pf-gdrive-share__info-text', [
-        'Perfetto made this file searchable within your organization so recipients can open your Perfetto link more easily. ',
-        renderSearchableDocsLink(),
-        renderSearchableBugLink(
-          attrs.googlerOnlyFeatures,
-          'pf-gdrive-share__searchable-bug-text',
-        ),
-      ]),
-    ]),
-    m(Button, {
-      icon: 'close',
-      compact: true,
-      title: 'Dismiss',
-      onclick: () => attrs.onDismissAutoMadeSearchable?.(),
-    }),
-  ]);
+  const {permissions} = attrs.state;
+  const loaded = permissions !== undefined && permissions !== 'access_denied';
+  if (!loaded || !attrs.autoMadeSearchable) return undefined;
+  return m(
+    Callout,
+    {
+      className: 'pf-gdrive-share__permissions-info',
+      icon: Icons.Info,
+      intent: Intent.Primary,
+      dismissible: true,
+      onDismiss: () => attrs.onDismissAutoMadeSearchable?.(),
+    },
+    [
+      'Perfetto made this file searchable within your organization so recipients can open your Perfetto link more easily. ',
+      renderSearchableDocsLink(),
+      renderSearchableBugLink(
+        attrs.googlerOnlyFeatures,
+        'pf-gdrive-share__searchable-bug-text',
+      ),
+    ],
+  );
 }
 
 function renderPermissionItem(perm: DriveFilePermission): m.Children {
@@ -491,8 +488,6 @@ function renderPermissions(attrs: ShareFormAttrs): m.Children {
             'ul.pf-gdrive-share__permissions-list',
             general.map(renderPermissionItem),
           ),
-      renderPermissionsWarning(attrs),
-      renderAutoMadeSearchableInfo(attrs),
     ],
   ]);
 }
