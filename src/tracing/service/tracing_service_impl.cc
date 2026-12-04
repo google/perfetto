@@ -3229,6 +3229,8 @@ void TracingServiceImpl::FreeBuffers(TracingSessionID tsid,
   tracing_sessions_.erase(tsid);
   tracing_session = nullptr;
   UpdateMemoryGuardrail();
+  if (tracing_sessions_.empty())
+    base::MaybeReleaseAllocatorMemToOS();
 
   for (const auto& id_to_clone_op : pending_clones) {
     const PendingClone& clone_op = id_to_clone_op.second;
