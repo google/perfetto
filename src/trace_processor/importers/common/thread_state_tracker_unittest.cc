@@ -235,6 +235,63 @@ TEST_F(ThreadStateTrackerUnittest, RunningOnMultipleCPUsForcedMigration) {
                     std::nullopt, std::nullopt, std::nullopt, CPU_B);
 }
 
+TEST_F(ThreadStateTrackerUnittest, ClosePendingStateIfOpenClosesRunnable) {
+  tracker_->PushWakingEvent(10, THREAD_A, THREAD_B);
+  tracker_->ClosePendingStateIfOpen(20, THREAD_A);
+  tracker_->PushSchedSwitchEvent(30, CPU_A, THREAD_A, StringIdOf("S"),
+                                 IDLE_THREAD);
+
+  auto rows_it = ThreadStateIterator();
+  VerifyThreadState(rows_it, 10, 20, THREAD_A, kRunnable, std::nullopt,
+                    std::nullopt, THREAD_B);
+  VerifyThreadState(++rows_it, 30, std::nullopt, THREAD_A, "S");
+}
+
+TEST_F(ThreadStateTrackerUnittest,
+       ClosePendingStateIfOpenDoesNotOverwriteClosedDuration) {
+  tracker_->PushWakingEvent(10, THREAD_A, THREAD_B);
+  tracker_->ClosePendingStateIfOpen(20, THREAD_A);
+  tracker_->PushSchedSwitchEvent(30, CPU_B, IDLE_THREAD, StringIdOf("S"),
+                                 THREAD_A);
+
+  auto rows_it = ThreadStateIterator();
+  VerifyThreadState(rows_it, 10, 20, THREAD_A, kRunnable, std::nullopt,
+                    std::nullopt, THREAD_B);
+  VerifyThreadState(++rows_it, 30, std::nullopt, THREAD_A, kRunning,
+                    std::nullopt, std::nullopt, std::nullopt, CPU_B);
+}
+
+TEST_F(ThreadStateTrackerUnittest,
+       ClosePendingStateIfOpenClearsPriorRunningTracking) {
+  tracker_->PushSchedSwitchEvent(10, CPU_A, IDLE_THREAD, StringIdOf("S"),
+                                 THREAD_A);
+  tracker_->ClosePendingStateIfOpen(20, THREAD_A);
+  tracker_->PushWakingEvent(25, THREAD_B, THREAD_A);
+  tracker_->PushSchedSwitchEvent(30, CPU_B, THREAD_A, StringIdOf("S"),
+                                 IDLE_THREAD);
+
+  auto rows_it = ThreadStateIterator();
+  VerifyThreadState(rows_it, 10, 20, THREAD_A, kRunning, std::nullopt,
+                    std::nullopt, std::nullopt, CPU_A);
+  VerifyThreadState(++rows_it, 25, std::nullopt, THREAD_B, kRunnable,
+                    std::nullopt, std::nullopt, THREAD_A);
+  EXPECT_EQ(rows_it.waker_id(), std::nullopt);
+  VerifyThreadState(++rows_it, 30, std::nullopt, THREAD_A, "S");
+}
+
+TEST_F(ThreadStateTrackerUnittest,
+       ClosePendingStateIfOpenTreatsSubsequentWakingAsSpurious) {
+  tracker_->PushSchedSwitchEvent(10, CPU_A, THREAD_A, StringIdOf("S"),
+                                 IDLE_THREAD);
+  tracker_->ClosePendingStateIfOpen(20, THREAD_A);
+  tracker_->PushWakingEvent(25, THREAD_A, THREAD_B);
+
+  auto rows_it = ThreadStateIterator();
+  VerifyThreadState(rows_it, 10, 20, THREAD_A, "S");
+  ASSERT_FALSE(++rows_it);
+  ASSERT_EQ(context_.storage->spurious_sched_wakeup_table().row_count(), 1u);
+}
+
 }  // namespace
 }  // namespace trace_processor
 }  // namespace perfetto
