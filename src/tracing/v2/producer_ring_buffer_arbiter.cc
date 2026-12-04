@@ -130,10 +130,15 @@ ProducerRingBufferArbiter::Create(
     AllocateSharedMemoryFn allocate_shared_memory) {
   const uint32_t chunk_size_bytes = ChooseChunkSize(config);
 
-  ASSIGN_OR_RETURN(const size_t shmem_size_bytes,
-                   RingBufferSizeForShmSizeHint(shmem_size_hint_bytes,
-                                                TracingService::kMaxShmSize,
-                                                chunk_size_bytes));
+  size_t size_hint_bytes = shmem_size_hint_bytes;
+  if (const uint32_t kb = config.shared_ring_buffer_size_kb()) {
+    size_hint_bytes =
+        std::min<size_t>(kb, TracingService::kMaxShmSize / 1024) * 1024;
+  }
+  ASSIGN_OR_RETURN(
+      const size_t shmem_size_bytes,
+      RingBufferSizeForShmSizeHint(size_hint_bytes, TracingService::kMaxShmSize,
+                                   chunk_size_bytes));
 
   ASSIGN_OR_RETURN(std::shared_ptr<SharedMemory> memory,
                    allocate_shared_memory(shmem_size_bytes));
