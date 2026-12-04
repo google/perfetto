@@ -47,6 +47,7 @@ export interface NativeFlamegraphViewAttrs {
   readonly selTs?: time;
   readonly baseTs?: time;
   readonly displayMode?: TreeExplorerDisplayMode;
+  readonly onDisplayModeChange?: (mode: TreeExplorerDisplayMode) => void;
 }
 
 const DISPLAY_MODE_TITLE: Record<TreeExplorerDisplayMode, string> = {
@@ -161,6 +162,7 @@ export class NativeFlamegraphView implements m.ClassComponent<NativeFlamegraphVi
   private readonly fetcherMemo = new Memo<TreeExplorerFetcher>();
   private selectedHeap = ALL_HEAPS;
   private treeState?: TreeExplorerState;
+  private lastPropDisplayMode?: TreeExplorerDisplayMode;
 
   onremove() {
     this.heapsSlot.dispose();
@@ -168,7 +170,14 @@ export class NativeFlamegraphView implements m.ClassComponent<NativeFlamegraphVi
   }
 
   view({attrs}: m.Vnode<NativeFlamegraphViewAttrs>): m.Children {
-    const {trace, upid, selTs, baseTs, displayMode = 'flamegraph'} = attrs;
+    const {
+      trace,
+      upid,
+      selTs,
+      baseTs,
+      displayMode = 'flamegraph',
+      onDisplayModeChange,
+    } = attrs;
     const heaps = this.heapsSlot.use({
       key: {traceId: trace.traceInfo.uuid, upid},
       compute: () => loadNativeHeaps(trace, upid),
@@ -176,7 +185,7 @@ export class NativeFlamegraphView implements m.ClassComponent<NativeFlamegraphVi
 
     if (heaps === undefined) {
       return m(
-        '.pf-memtree-empty',
+        '.pf-memsplit-empty',
         m(EmptyState, {
           icon: 'hourglass',
           title: 'Loading native heap profile…',
@@ -186,7 +195,7 @@ export class NativeFlamegraphView implements m.ClassComponent<NativeFlamegraphVi
 
     if (heaps.length === 0) {
       return m(
-        '.pf-memtree-empty',
+        '.pf-memsplit-empty',
         m(
           EmptyState,
           {
@@ -223,12 +232,16 @@ export class NativeFlamegraphView implements m.ClassComponent<NativeFlamegraphVi
         ...createDefaultTreeExplorerState(fetcher.metrics),
         displayMode,
       };
-    } else if (this.treeState.displayMode !== displayMode) {
+      this.lastPropDisplayMode = displayMode;
+    } else if (displayMode !== this.lastPropDisplayMode) {
       this.treeState = {
         ...this.treeState,
         displayMode,
       };
+      this.lastPropDisplayMode = displayMode;
     }
+
+    const activeDisplayMode = this.treeState.displayMode;
 
     const secOf = (ts: time) =>
       `${(Number(ts - trace.traceInfo.start) / 1e9).toFixed(1)}s`;
@@ -242,7 +255,7 @@ export class NativeFlamegraphView implements m.ClassComponent<NativeFlamegraphVi
     return m(
       DetailsShell,
       {
-        title: DISPLAY_MODE_TITLE[displayMode],
+        title: DISPLAY_MODE_TITLE[activeDisplayMode],
         description: windowLabel,
         fillHeight: true,
         buttons:
@@ -272,9 +285,13 @@ export class NativeFlamegraphView implements m.ClassComponent<NativeFlamegraphVi
       m(TreeExplorerPanel, {
         fetcher,
         state: this.treeState,
-        hideDisplayModeTabs: true,
+        hideDisplayModeTabs: false,
         onStateChange: (next) => {
-          this.treeState = {...next, displayMode};
+          const modeChanged = next.displayMode !== this.treeState?.displayMode;
+          this.treeState = next;
+          if (modeChanged) {
+            onDisplayModeChange?.(next.displayMode);
+          }
         },
       }),
     );

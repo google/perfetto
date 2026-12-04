@@ -12,8 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Component harness fixtures for MemoryTimelineHero. Only bundled into the
-// component harness (ui/build --enable-component-harness), never shipped.
+// Component harness fixtures for MemoryTimelineHero ("Time-Lens" Scrubber Dock).
+// Only bundled into the component harness (ui/build --enable-component-harness),
+// never shipped.
 
 import m from 'mithril';
 import {Time, type time} from '../../../../base/time';
@@ -168,6 +169,48 @@ const BASE_DATA: HeroTimelineData = {
   rssMaxBytes: RSS_MAX_BYTES,
 };
 
+// Synchronized Memscope capture waves where Smaps, Java, and Native fire
+// together within alignment tolerance, forming crisp vertical constellations.
+const ALIGNED_SMAPS: ReadonlyArray<SmapsSnap> = [
+  {ts: sec(6), total: 186 * MIB, byCategory: new Map([['native', 64 * MIB]])},
+  {ts: sec(22), total: 228 * MIB, byCategory: new Map([['native', 96 * MIB]])},
+  {ts: sec(38), total: 282 * MIB, byCategory: new Map([['native', 138 * MIB]])},
+  {ts: sec(54), total: 316 * MIB, byCategory: new Map([['native', 164 * MIB]])},
+];
+
+const ALIGNED_DUMPS: ReadonlyArray<HeapDump> = [
+  {upid: UPID, ts: sec(6.5), processName: PROC_NAME, pid: PID},
+  {upid: UPID, ts: sec(22.4), processName: PROC_NAME, pid: PID},
+  {upid: UPID, ts: sec(38.6), processName: PROC_NAME, pid: PID},
+  {upid: UPID, ts: sec(54.3), processName: PROC_NAME, pid: PID},
+];
+
+const ALIGNED_JAVA_BYTES = new Map<bigint, number>([
+  [sec(6.5), 42 * MIB],
+  [sec(22.4), 56 * MIB],
+  [sec(38.6), 69 * MIB],
+  [sec(54.3), 84 * MIB],
+]);
+
+const ALIGNED_NATIVE: ReadonlyArray<NativeSnap> = [
+  {ts: sec(6.2), deltaBytes: 14 * MIB},
+  {ts: sec(14), deltaBytes: 11 * MIB},
+  {ts: sec(22.8), deltaBytes: 26 * MIB},
+  {ts: sec(30), deltaBytes: -5 * MIB},
+  {ts: sec(38.3), deltaBytes: 34 * MIB},
+  {ts: sec(46), deltaBytes: 12 * MIB},
+  {ts: sec(54.7), deltaBytes: 22 * MIB},
+];
+
+const ALIGNED_DATA: HeroTimelineData = {
+  smaps: ALIGNED_SMAPS,
+  nativeSnaps: ALIGNED_NATIVE,
+  javaHeapBytesByTs: ALIGNED_JAVA_BYTES,
+  rssPoints: RSS_POINTS,
+  rssPlotPoints: RSS_POINTS,
+  rssMaxBytes: RSS_MAX_BYTES,
+};
+
 const EMPTY_DATA: HeroTimelineData = {
   smaps: [],
   nativeSnaps: [],
@@ -188,7 +231,7 @@ function timelineFixture(args: FixtureArgs, opts: FixtureOpts): m.Component {
   const trace = makeFakeTrace();
   const dumps = opts.procDumps ?? PROC_DUMPS;
   let selection: MemSelection | undefined = opts.initialSelection;
-  let activeDump: HeapDump | null = dumps[dumps.length - 1] ?? null;
+  let activeDump: HeapDump | undefined = dumps[dumps.length - 1];
 
   return {
     view: () =>
@@ -196,8 +239,7 @@ function timelineFixture(args: FixtureArgs, opts: FixtureOpts): m.Component {
         'div',
         {
           style: {
-            width: args.width ?? '720px',
-            padding: '8px 12px',
+            width: args.width ?? '920px',
             background: 'var(--pf-color-background)',
           },
         },
@@ -251,21 +293,33 @@ function timelineFixture(args: FixtureArgs, opts: FixtureOpts): m.Component {
 }
 
 export default {
-  // Full timeline with RSS + Swap curve and Smaps, Java, and Native samples.
+  // Full Time-Lens Scrubber Dock with RSS+Swap curve, captures, and live values.
   default: (args) => timelineFixture(args, {}),
 
-  // Brushed diff range showing curtain, handles, and per-rail diff lines.
+  // Brushed diff range showing curtain, tactile handles, diff spans, and Δ column.
   range_selected: (args) =>
     timelineFixture(args, {
       initialSelection: {kind: 'range', base: sec(14), sel: sec(43)},
     }),
 
-  // Single snapshot pinned on the timeline.
+  // Single aligned capture point pinned on the scrubber.
   pinned: (args) =>
     timelineFixture(args, {
       initialSelection: {
         kind: 'single',
-        sel: {smaps: sec(26), java: sec(28), native: sec(27)},
+        sel: {smaps: sec(27), java: sec(32), native: sec(26)},
+      },
+    }),
+
+  // Synchronized multi-source capture waves linked by vertical alignment
+  // constellation stems (Smaps + Java + Native).
+  aligned_constellations: (args) =>
+    timelineFixture(args, {
+      data: ALIGNED_DATA,
+      procDumps: ALIGNED_DUMPS,
+      initialSelection: {
+        kind: 'single',
+        sel: {smaps: sec(38), java: sec(38.6), native: sec(38.3)},
       },
     }),
 

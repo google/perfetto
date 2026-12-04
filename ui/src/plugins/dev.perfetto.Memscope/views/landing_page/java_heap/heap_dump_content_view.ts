@@ -16,11 +16,15 @@ import './styles.scss';
 import m from 'mithril';
 import {assertUnreachable} from '../../../../../base/assert';
 import {AsyncMemo} from '../../../../../base/async_memo';
+import {classNames} from '../../../../../base/classnames';
 import type {Storage, Trace} from '../../../../../public/trace';
 import {Spinner} from '../../../../../widgets/spinner';
+import {SplitPanel} from '../../../../../widgets/split_panel';
 import {Tabs, type TabsTab} from '../../../../../widgets/tabs';
+import type {TreeExplorerDisplayMode} from '../../../../../widgets/tree_explorer';
 import {
   clearMemoryFilters,
+  type FlamegraphNavMode,
   type JavaHeapView,
   memoryHref,
   type MemoryTab,
@@ -52,6 +56,22 @@ import {ObjectView} from './views/object_view';
 import {OverviewView} from './views/overview_view';
 import {StringsView} from './views/strings_view';
 
+export type PrimaryJavaHeapView = Exclude<
+  JavaHeapView,
+  {readonly kind: 'java-object'} | {readonly kind: 'java-flamegraph-objects'}
+>;
+
+export type InspectionJavaHeapView = Extract<
+  JavaHeapView,
+  {readonly kind: 'java-object'} | {readonly kind: 'java-flamegraph-objects'}
+>;
+
+export function isInspectionJavaView(
+  view: JavaHeapView,
+): view is InspectionJavaHeapView {
+  return view.kind === 'java-object' || view.kind === 'java-flamegraph-objects';
+}
+
 export interface HeapDumpContentViewAttrs {
   readonly trace: Trace;
   readonly storage: Storage<MemscopeState>;
@@ -59,13 +79,14 @@ export interface HeapDumpContentViewAttrs {
   readonly activeDump: HeapDump | undefined;
   readonly hasFieldValues: boolean;
   readonly view: JavaHeapView;
+  readonly primaryView: PrimaryJavaHeapView;
+  readonly splitInspector: boolean;
 }
 
-function activeTabKey(
+function resolveInspectorTabKey(
   displayTabs: ReadonlyArray<MemoryTab>,
   view: JavaHeapView,
-  hasDuplicatesTab: boolean,
-): string {
+): string | undefined {
   const viewTab = tabForMemoryView(view);
   if (viewTab !== undefined) {
     return memoryTabKey(viewTab);
@@ -77,31 +98,47 @@ function activeTabKey(
         return memoryTabKey(tab);
       }
     }
-    return 'java-flamegraph';
   }
-  if (view.kind === 'java-duplicates' && !hasDuplicatesTab) {
-    return 'java-flamegraph';
-  }
-  return view.kind;
+  return undefined;
 }
 
-function buildTabs(
-  trace: Trace,
-  storage: Storage<MemscopeState>,
-  upid: number,
-  activeDump: HeapDump,
-  hasFieldValues: boolean,
-  view: JavaHeapView,
-  classesRootFilter: string | undefined,
-  objectsClassFilter: string | undefined,
-  displayTabs: ReadonlyArray<MemoryTab>,
-  potentiallyMergedClasses: ReadonlySet<string>,
-): TabsTab[] {
+function buildPrimaryTabs(opts: {
+  readonly trace: Trace;
+  readonly storage: Storage<MemscopeState>;
+  readonly upid: number;
+  readonly activeDump: HeapDump;
+  readonly hasFieldValues: boolean;
+  readonly view: JavaHeapView;
+  readonly primaryView: PrimaryJavaHeapView;
+  readonly flamegraphMode: FlamegraphNavMode;
+  readonly onFlamegraphModeChange: (mode: TreeExplorerDisplayMode) => void;
+  readonly classesRootFilter: string | undefined;
+  readonly objectsClassFilter: string | undefined;
+  readonly potentiallyMergedClasses: ReadonlySet<string>;
+}): TabsTab[] {
+  const {
+    trace,
+    storage,
+    upid,
+    activeDump,
+    hasFieldValues,
+    view,
+    primaryView,
+    flamegraphMode,
+    onFlamegraphModeChange,
+    classesRootFilter,
+    objectsClassFilter,
+    potentiallyMergedClasses,
+  } = opts;
+
   const engine = trace.engine;
   const state = storage.get();
   const hrefFor = (target: MemoryView) => memoryHref(upid, target);
-  const clearNavParams = (...keys: string[]) =>
-    clearMemoryFilters(trace, upid, view, keys);
+  const clearNavParams = (...keys: string[]) => {
+    if (!isInspectionJavaView(view)) {
+      clearMemoryFilters(trace, upid, view, keys);
+    }
+  };
 
   const tabs: TabsTab[] = [
     {
@@ -114,11 +151,9 @@ function buildTabs(
         state: state.flamegraphPanelState,
         onStateChange: (next) =>
           storage.set({...storage.get(), flamegraphPanelState: next}),
-        displayMode:
-          view.kind === 'java-flamegraph'
-            ? (view.mode ?? 'flamegraph')
-            : 'flamegraph',
-        hideDisplayModeTabs: true,
+        displayMode: flamegraphMode,
+        hideDisplayModeTabs: false,
+        onDisplayModeChange: onFlamegraphModeChange,
         onShowObjects: (pathHashes, isDominator) => {
           const tab: MemoryTab = {kind: 'flamegraph', pathHashes, isDominator};
           storage.set(withAddedTab(storage.get(), tab));
@@ -185,9 +220,14 @@ function buildTabs(
         hrefFor,
         clearNavParams,
         hasFieldValues,
-        filterKey: view.kind === 'java-bitmaps' ? view.filterKey : undefined,
+        filterKey:
+          primaryView.kind === 'java-bitmaps'
+            ? primaryView.filterKey
+            : undefined,
         filterDimensions:
-          view.kind === 'java-bitmaps' ? view.dimensions : undefined,
+          primaryView.kind === 'java-bitmaps'
+            ? primaryView.dimensions
+            : undefined,
       }),
     },
     {
@@ -198,7 +238,8 @@ function buildTabs(
         activeDump,
         hrefFor,
         clearNavParams,
-        queryFilter: view.kind === 'java-strings' ? view.q : undefined,
+        queryFilter:
+          primaryView.kind === 'java-strings' ? primaryView.q : undefined,
         hasFieldValues,
       }),
     },
@@ -211,7 +252,9 @@ function buildTabs(
         hrefFor,
         clearNavParams,
         arrayHashFilter:
-          view.kind === 'java-arrays' ? view.arrayHash : undefined,
+          primaryView.kind === 'java-arrays'
+            ? primaryView.arrayHash
+            : undefined,
         hasFieldValues,
       }),
     },
@@ -242,6 +285,31 @@ function buildTabs(
       : []),
   ];
 
+  // Lazy: a view only mounts (and runs its queries) once first visited, and
+  // stays alive in the DOM behind Tabs' Gate when switching to another view.
+  return tabs.map((t) => ({...t, lazy: true}));
+}
+
+function buildInspectorTabs(opts: {
+  readonly trace: Trace;
+  readonly storage: Storage<MemscopeState>;
+  readonly upid: number;
+  readonly activeDump: HeapDump;
+  readonly displayTabs: ReadonlyArray<MemoryTab>;
+  readonly potentiallyMergedClasses: ReadonlySet<string>;
+}): TabsTab[] {
+  const {
+    trace,
+    storage,
+    upid,
+    activeDump,
+    displayTabs,
+    potentiallyMergedClasses,
+  } = opts;
+  const engine = trace.engine;
+  const hrefFor = (target: MemoryView) => memoryHref(upid, target);
+  const tabs: TabsTab[] = [];
+
   for (const tab of displayTabs) {
     const key = memoryTabKey(tab);
     switch (tab.kind) {
@@ -250,6 +318,7 @@ function buildTabs(
           key,
           title: 'Flamegraph objects',
           closeButton: true,
+          lazy: true,
           content: m(FlamegraphObjectsView, {
             engine,
             hrefFor,
@@ -265,6 +334,7 @@ function buildTabs(
           key,
           title: `Object ${fmtHex(tab.objId)}`,
           closeButton: true,
+          lazy: true,
           content: m(ObjectView, {
             engine,
             activeDump,
@@ -298,36 +368,55 @@ function buildTabs(
     }
   }
 
-  // Lazy: a view only mounts (and runs its queries) once first visited, and
-  // stays alive in the DOM behind Tabs' Gate when switching to another view.
-  return tabs.map((t) => ({...t, lazy: true}));
+  return tabs;
 }
 
 const NO_CLASSES: ReadonlySet<string> = new Set();
 
-// Renders the active Java heap inspection view full-height with lazy mounting
-// and Gate-based state preservation across view switches. Navigation is driven
-// externally by MemoryOverviewPage's left tree sidebar and the URL hash.
+// Renders the active Java heap primary tool alongside an optional resizable
+// split-pane inspector (ObjectView / FlamegraphObjectsView). Both panes stay
+// mounted inside a persistent SplitPanel behind Tabs' Gate so toggling split
+// view or clicking between objects never resets scroll position, filters, or
+// re-runs queries.
 export class HeapDumpContentView implements m.ClassComponent<HeapDumpContentViewAttrs> {
   private readonly mergedClassesMemo = new AsyncMemo<ReadonlySet<string>>();
   private lastClassesRootFilter?: string;
   private lastObjectsClassFilter?: string;
+  private lastFlamegraphMode: FlamegraphNavMode = 'flamegraph';
+  private lastPropFlamegraphMode?: FlamegraphNavMode;
+  private lastInspectorKey?: string;
 
   onremove() {
     this.mergedClassesMemo.dispose();
   }
 
   view({attrs}: m.Vnode<HeapDumpContentViewAttrs>) {
-    const {trace, storage, upid, activeDump, hasFieldValues, view} = attrs;
+    const {
+      trace,
+      storage,
+      upid,
+      activeDump,
+      hasFieldValues,
+      view,
+      primaryView,
+      splitInspector,
+    } = attrs;
     if (activeDump === undefined) {
       return m('.pf-hde-loading', m(Spinner, {easing: true}));
     }
 
-    if (view.kind === 'java-classes') {
-      this.lastClassesRootFilter = view.rootClass;
+    if (primaryView.kind === 'java-classes') {
+      this.lastClassesRootFilter = primaryView.rootClass;
     }
-    if (view.kind === 'java-objects') {
-      this.lastObjectsClassFilter = view.cls;
+    if (primaryView.kind === 'java-objects') {
+      this.lastObjectsClassFilter = primaryView.cls;
+    }
+    if (view.kind === 'java-flamegraph') {
+      const propMode: FlamegraphNavMode = view.mode ?? 'flamegraph';
+      if (propMode !== this.lastPropFlamegraphMode) {
+        this.lastFlamegraphMode = propMode;
+        this.lastPropFlamegraphMode = propMode;
+      }
     }
 
     const {data: potentiallyMergedClasses} = this.mergedClassesMemo.use({
@@ -344,31 +433,103 @@ export class HeapDumpContentView implements m.ClassComponent<HeapDumpContentView
         ? [...storedTabs, viewTab]
         : storedTabs;
 
+    const mergedClasses = potentiallyMergedClasses ?? NO_CLASSES;
     const tabsKey = `${activeDump.upid}:${activeDump.ts}`;
-    const tabs = buildTabs(
+
+    const primaryTabs = buildPrimaryTabs({
       trace,
       storage,
       upid,
       activeDump,
       hasFieldValues,
       view,
-      this.lastClassesRootFilter,
-      this.lastObjectsClassFilter,
+      primaryView,
+      flamegraphMode: this.lastFlamegraphMode,
+      onFlamegraphModeChange: (mode) => {
+        this.lastFlamegraphMode = mode;
+        if (view.kind === 'java-flamegraph') {
+          navigateMemory(
+            trace,
+            upid,
+            mode === 'flamegraph'
+              ? {kind: 'java-flamegraph'}
+              : {kind: 'java-flamegraph', mode},
+          );
+        }
+      },
+      classesRootFilter: this.lastClassesRootFilter,
+      objectsClassFilter: this.lastObjectsClassFilter,
+      potentiallyMergedClasses: mergedClasses,
+    });
+
+    const inspectorTabs = buildInspectorTabs({
+      trace,
+      storage,
+      upid,
+      activeDump,
       displayTabs,
-      potentiallyMergedClasses ?? NO_CLASSES,
-    );
-    const activeKey = activeTabKey(displayTabs, view, hasFieldValues);
+      potentiallyMergedClasses: mergedClasses,
+    });
+
+    const primaryActiveKey =
+      primaryView.kind === 'java-duplicates' && !hasFieldValues
+        ? 'java-flamegraph'
+        : primaryView.kind;
+
+    const activeInspectorKey = resolveInspectorTabKey(displayTabs, view);
+    if (activeInspectorKey !== undefined) {
+      this.lastInspectorKey = activeInspectorKey;
+    }
+    const validLastInspectorKey =
+      this.lastInspectorKey !== undefined &&
+      inspectorTabs.some((t) => t.key === this.lastInspectorKey)
+        ? this.lastInspectorKey
+        : inspectorTabs[inspectorTabs.length - 1]?.key;
+    const resolvedInspectorKey = activeInspectorKey ?? validLastInspectorKey;
+
+    const isInspectionActive =
+      isInspectionJavaView(view) && activeInspectorKey !== undefined;
+    const layoutMode: 'primary-only' | 'split' | 'inspector-only' =
+      !isInspectionActive
+        ? 'primary-only'
+        : splitInspector
+          ? 'split'
+          : 'inspector-only';
 
     return m(
       '.pf-hde-page.pf-hde-page--embedded.pf-hde-page--frameless',
       m(
-        'main',
-        {class: 'pf-hde-page__tabs'},
-        m(Tabs, {
+        'main.pf-hde-page__tabs',
+        m(SplitPanel, {
           key: tabsKey,
-          tabs,
-          activeTabKey: activeKey,
-          hideTabBar: true,
+          direction: 'horizontal',
+          initialSplit: {percent: 55},
+          minSize: 320,
+          className: classNames(
+            'pf-hde-split',
+            layoutMode === 'primary-only' && 'pf-hde-split--primary-only',
+            layoutMode === 'inspector-only' && 'pf-hde-split--inspector-only',
+            layoutMode === 'split' && 'pf-hde-split--split',
+          ),
+          firstPanel: m(
+            '.pf-hde-split__pane.pf-hde-split__pane--primary',
+            m(Tabs, {
+              key: `primary-${tabsKey}`,
+              tabs: primaryTabs,
+              activeTabKey: primaryActiveKey,
+              hideTabBar: true,
+            }),
+          ),
+          secondPanel: m(
+            '.pf-hde-split__pane.pf-hde-split__pane--inspector',
+            inspectorTabs.length > 0 &&
+              m(Tabs, {
+                key: `inspector-${tabsKey}`,
+                tabs: inspectorTabs,
+                activeTabKey: resolvedInspectorKey,
+                hideTabBar: true,
+              }),
+          ),
         }),
       ),
     );

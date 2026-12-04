@@ -29,7 +29,6 @@ import {
 import {Panel} from '../../../components/panel';
 import {Callout} from '../../../../../widgets/callout';
 import {Button, ButtonVariant} from '../../../../../widgets/button';
-import {Intent} from '../../../../../widgets/common';
 import {deltaText, formatBytes, formatDelta, statCard} from '../mem_format';
 import {Ratio} from '../../../components/ratio';
 import {ProgressBar} from '../../../components/progress_bar';

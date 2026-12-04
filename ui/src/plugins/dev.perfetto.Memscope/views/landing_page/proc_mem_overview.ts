@@ -16,6 +16,7 @@
 // page. Keeps section ordering fast without waiting for every subsection's
 // heavier SQL queries.
 
+import {Time, type time} from '../../../../base/time';
 import type {Trace} from '../../../../public/trace';
 import {LONG_NULL, NUM, STR} from '../../../../trace_processor/query_result';
 
@@ -31,6 +32,8 @@ export interface CaptureInfo {
   readonly dumps: number;
   readonly hasBitmaps: boolean;
   readonly native: SourceFacts;
+  readonly distinctCaptureTs: number;
+  readonly latestCaptureTs?: time;
 }
 
 function makeSourceFacts(
@@ -46,6 +49,16 @@ function makeSourceFacts(
   return {samples, spanS};
 }
 
+function maxTimestamp(values: ReadonlyArray<bigint | null>): time | undefined {
+  let maxVal: bigint | undefined;
+  for (const v of values) {
+    if (v !== null && (maxVal === undefined || v > maxVal)) {
+      maxVal = v;
+    }
+  }
+  return maxVal !== undefined ? Time.fromRaw(maxVal) : undefined;
+}
+
 export async function loadCaptureInfo(
   trace: Trace,
   upid: number,
@@ -55,6 +68,10 @@ export async function loadCaptureInfo(
     smaps AS (
       SELECT COUNT(DISTINCT ts) AS n, MIN(ts) AS min_ts, MAX(ts) AS max_ts
       FROM profiler_smaps WHERE upid = ${upid}
+    ),
+    dumps AS (
+      SELECT COUNT(*) AS n, MAX(ts) AS max_ts
+      FROM heap_graph WHERE upid = ${upid}
     ),
     native AS (
       SELECT COUNT(DISTINCT ts) AS n, MIN(ts) AS min_ts, MAX(ts) AS max_ts
@@ -69,9 +86,8 @@ export async function loadCaptureInfo(
       smaps.n AS smaps_n,
       smaps.min_ts AS smaps_min_ts,
       smaps.max_ts AS smaps_max_ts,
-      (
-        SELECT COUNT(*) FROM heap_graph WHERE upid = ${upid}
-      ) AS dumps,
+      dumps.n AS dumps_n,
+      dumps.max_ts AS dumps_max_ts,
       EXISTS(
         SELECT 1
         FROM heap_graph_object o
@@ -83,8 +99,17 @@ export async function loadCaptureInfo(
       ) AS has_bitmaps,
       native.n AS native_n,
       native.min_ts AS native_min_ts,
-      native.max_ts AS native_max_ts
-    FROM smaps, native
+      native.max_ts AS native_max_ts,
+      (
+        SELECT COUNT(*) FROM (
+          SELECT ts FROM profiler_smaps WHERE upid = ${upid}
+          UNION
+          SELECT ts FROM heap_graph WHERE upid = ${upid}
+          UNION
+          SELECT ts FROM heap_profile_allocation WHERE upid = ${upid}
+        )
+      ) AS distinct_capture_ts
+    FROM smaps, dumps, native
   `);
   const row = res.firstRow({
     pname: STR,
@@ -92,18 +117,26 @@ export async function loadCaptureInfo(
     smaps_n: NUM,
     smaps_min_ts: LONG_NULL,
     smaps_max_ts: LONG_NULL,
-    dumps: NUM,
+    dumps_n: NUM,
+    dumps_max_ts: LONG_NULL,
     has_bitmaps: NUM,
     native_n: NUM,
     native_min_ts: LONG_NULL,
     native_max_ts: LONG_NULL,
+    distinct_capture_ts: NUM,
   });
   return {
     processName: row.pname,
     pid: row.pid,
     smaps: makeSourceFacts(row.smaps_n, row.smaps_min_ts, row.smaps_max_ts),
-    dumps: row.dumps,
+    dumps: row.dumps_n,
     hasBitmaps: row.has_bitmaps !== 0,
     native: makeSourceFacts(row.native_n, row.native_min_ts, row.native_max_ts),
+    distinctCaptureTs: row.distinct_capture_ts,
+    latestCaptureTs: maxTimestamp([
+      row.smaps_max_ts,
+      row.dumps_max_ts,
+      row.native_max_ts,
+    ]),
   };
 }
