@@ -96,6 +96,8 @@ source_set("common") {
     "tracks_internal.h",
     "virtual_memory_mapping.cc",
     "virtual_memory_mapping.h",
+    "yearless_time.cc",
+    "yearless_time.h",
   ]
   public_deps = [
     ":parser_types",

@@ -3247,6 +3247,7 @@ cc_test {
         ":perfetto_src_trace_processor_plugins_graph_traversal_graph_traversal",
         ":perfetto_src_trace_processor_plugins_import_import",
         ":perfetto_src_trace_processor_plugins_interval_intersect_interval_intersect",
+        ":perfetto_src_trace_processor_plugins_journal_text_journal_text",
         ":perfetto_src_trace_processor_plugins_layout_functions_layout_functions",
         ":perfetto_src_trace_processor_plugins_math_functions_math_functions",
         ":perfetto_src_trace_processor_plugins_metadata_metadata",
@@ -18593,6 +18594,7 @@ filegroup {
         "src/trace_processor/importers/common/track_compressor.cc",
         "src/trace_processor/importers/common/track_tracker.cc",
         "src/trace_processor/importers/common/virtual_memory_mapping.cc",
+        "src/trace_processor/importers/common/yearless_time.cc",
     ],
 }
 
@@ -20969,6 +20971,24 @@ filegroup {
     ],
 }
 
+// GN: //src/trace_processor/plugins/journal_text:journal_text
+filegroup {
+    name: "perfetto_src_trace_processor_plugins_journal_text_journal_text",
+    srcs: [
+        "src/trace_processor/plugins/journal_text/journal_text.cc",
+        "src/trace_processor/plugins/journal_text/journal_text_parser.cc",
+        "src/trace_processor/plugins/journal_text/journal_text_tokenizer.cc",
+    ],
+}
+
+// GN: //src/trace_processor/plugins/journal_text:unittests
+filegroup {
+    name: "perfetto_src_trace_processor_plugins_journal_text_unittests",
+    srcs: [
+        "src/trace_processor/plugins/journal_text/journal_text_tokenizer_unittest.cc",
+    ],
+}
+
 // GN: //src/trace_processor/plugins/layout_functions:layout_functions
 filegroup {
     name: "perfetto_src_trace_processor_plugins_layout_functions_layout_functions",
@@ -22126,6 +22146,7 @@ cc_library_static {
         ":perfetto_src_trace_processor_plugins_graph_traversal_graph_traversal",
         ":perfetto_src_trace_processor_plugins_import_import",
         ":perfetto_src_trace_processor_plugins_interval_intersect_interval_intersect",
+        ":perfetto_src_trace_processor_plugins_journal_text_journal_text",
         ":perfetto_src_trace_processor_plugins_layout_functions_layout_functions",
         ":perfetto_src_trace_processor_plugins_math_functions_math_functions",
         ":perfetto_src_trace_processor_plugins_metadata_metadata",
@@ -25280,6 +25301,8 @@ cc_test {
         ":perfetto_src_trace_processor_plugins_graph_traversal_graph_traversal",
         ":perfetto_src_trace_processor_plugins_import_import",
         ":perfetto_src_trace_processor_plugins_interval_intersect_interval_intersect",
+        ":perfetto_src_trace_processor_plugins_journal_text_journal_text",
+        ":perfetto_src_trace_processor_plugins_journal_text_unittests",
         ":perfetto_src_trace_processor_plugins_layout_functions_layout_functions",
         ":perfetto_src_trace_processor_plugins_math_functions_math_functions",
         ":perfetto_src_trace_processor_plugins_metadata_metadata",
@@ -26451,6 +26474,7 @@ cc_library_static {
         ":perfetto_src_trace_processor_plugins_graph_traversal_graph_traversal",
         ":perfetto_src_trace_processor_plugins_import_import",
         ":perfetto_src_trace_processor_plugins_interval_intersect_interval_intersect",
+        ":perfetto_src_trace_processor_plugins_journal_text_journal_text",
         ":perfetto_src_trace_processor_plugins_layout_functions_layout_functions",
         ":perfetto_src_trace_processor_plugins_math_functions_math_functions",
         ":perfetto_src_trace_processor_plugins_metadata_metadata",
