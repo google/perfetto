@@ -94,6 +94,11 @@ class MappingTracker {
       base::StringView name,
       const std::optional<BuildId>& build_id) const;
 
+  const base::FlatHashMap<MappingId, std::unique_ptr<VirtualMemoryMapping>>&
+  mappings_by_id() const {
+    return mappings_by_id_;
+  }
+
   // Marks a range of memory as containing jitted code.
   // If the added region overlaps with other existing ranges the latter are all
   // deleted.
