@@ -145,6 +145,7 @@ export async function loadTrace(
   updateStatus(app, 'Opening trace');
   const loadStartMs = performance.now();
   const traceLoadId = createTraceLoadId();
+  app.analytics.traceLoadStarted(traceLoadId);
   const engineId = `${++lastEngineId}`;
   const engine = await createEngine(app, engineId);
   return await loadTraceIntoEngine(

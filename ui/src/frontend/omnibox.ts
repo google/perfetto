@@ -199,7 +199,7 @@ export class Omnibox implements m.ClassComponent<OmniboxAttrs> {
       },
       onSubmit: (key: string) => {
         this.addRecentCommand(key);
-        commands.runCommand(key);
+        commands.runCommandFromUser(key);
       },
       onGoBack: () => {
         omnibox.reset();
