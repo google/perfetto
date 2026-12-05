@@ -241,8 +241,7 @@ once it ends, which can take seconds.
 
 Every later statement of the query is stopped before it starts, and the query
 fails with an "interrupted" error, seen in the iterator's `Status()`. The
-interrupt lasts until the next query starts, so it can also stop work run in
-between, such as computing metrics.
+interrupt lasts until the next query or metrics computation starts.
 
 A running `INCLUDE` finishes first, since stopping it halfway would leave the
 module failing until the trace is reloaded. The query is stopped right after
