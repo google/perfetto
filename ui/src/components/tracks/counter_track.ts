@@ -36,7 +36,7 @@ import type {
   TrackSetting,
   TrackSettingDescriptor,
 } from '../../public/track';
-import {NUM} from '../../trace_processor/query_result';
+import {NUM, NUM_NULL} from '../../trace_processor/query_result';
 import {
   createPerfettoTable,
   createVirtualTable,
@@ -869,16 +869,30 @@ export class CounterTrack implements TrackRenderer {
     }
   }
 
-  // The underlying table has `ts` and `value` columns.
-  private getValueExpression(): string {
+  // Returns the SQL query feeding the counter mipmap table. The underlying
+  // sqlSource has `ts` and `value` columns.
+  private getMipmapSourceQuery(sqlSource: string): string {
     const {yMode, yDisplay} = this;
-    const valueExpr = counterValueExpression(yMode);
+    const rawQuery = `
+      SELECT
+        ts,
+        ${counterValueExpression(yMode)} AS value
+      FROM (${sqlSource})
+    `;
 
     if (yDisplay === 'log') {
-      return `ifnull(ln(${valueExpr}), 0)`;
-    } else {
-      return valueExpr;
+      // Preserve NULL samples as gaps instead of mapping ln(NULL) to 0.
+      return `
+        SELECT
+          ts,
+          CASE
+            WHEN value IS NULL THEN NULL
+            ELSE ifnull(ln(value), 0)
+          END AS value
+        FROM (${rawQuery})
+      `;
     }
+    return rawQuery;
   }
 
   // Compute bucket size for a given time span and pixel width
@@ -899,10 +913,7 @@ export class CounterTrack implements TrackRenderer {
     const table = await createVirtualTable({
       engine: this.engine,
       using: `__intrinsic_counter_mipmap((
-        SELECT
-          ts,
-          ${this.getValueExpression()} AS value
-        FROM (${sqlSource})
+        ${this.getMipmapSourceQuery(sqlSource)}
       ))`,
     });
 
@@ -920,8 +931,8 @@ export class CounterTrack implements TrackRenderer {
     `);
 
     const limits = limitsQuery.maybeFirstRow({
-      min: NUM,
-      max: NUM,
+      min: NUM_NULL,
+      max: NUM_NULL,
     });
 
     return {
@@ -979,8 +990,14 @@ export class CounterTrack implements TrackRenderer {
     let min = 0;
     let max = 0;
     for (let row = 0; row < numRows; row++) {
-      min = Math.min(min, minCol[row]!);
-      max = Math.max(max, maxCol[row]!);
+      const rowMin = minCol[row];
+      const rowMax = maxCol[row];
+      if (rowMin !== undefined && !Number.isNaN(rowMin)) {
+        min = Math.min(min, rowMin);
+      }
+      if (rowMax !== undefined && !Number.isNaN(rowMax)) {
+        max = Math.max(max, rowMax);
+      }
     }
 
     // timestampsRelNext[i] = timestampsRel[i+1], last element = end - start.
