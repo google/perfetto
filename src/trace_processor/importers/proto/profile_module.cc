@@ -663,14 +663,33 @@ void ProfileModule::ParseModuleSymbols(ConstBytes blob) {
 
 void ProfileModule::ParseSmapsPacket(int64_t ts, ConstBytes blob) {
   protos::pbzero::SmapsPacket::Decoder sp(blob.data, blob.size);
-  auto upid = context_->process_tracker->GetOrCreateProcess(sp.pid());
 
   // Newer structure-of-arrays encoding of smaps.
   if (sp.has_packed_entries()) {
+    // The ART heap dump plugin used to record smaps inside its forked child
+    // (POSTFORK, or UNKNOWN from before recording_type existed). Copy-on-write
+    // sharing with the child distorts the private/shared and pss values, so
+    // drop those packets. STANDALONE recordings were never affected, and
+    // PREFORK is the fixed ART recording made before the fork.
+    using SP = protos::pbzero::SmapsPacket;
+    auto rt = sp.recording_type();
+    if (rt != SP::RECORDING_TYPE_STANDALONE &&
+        rt != SP::RECORDING_TYPE_ART_HPROF_PREFORK) {
+      context_->import_logs_tracker->RecordParserLog(
+          stats::smaps_dropped_postfork, ts, [&](ArgsInserter& inserter) {
+            inserter.AddArg(context_->storage->InternString("pid"),
+                            Variadic::Integer(sp.pid()));
+            inserter.AddArg(context_->storage->InternString("recording_type"),
+                            Variadic::Integer(rt));
+          });
+      return;
+    }
+    auto upid = context_->process_tracker->GetOrCreateProcess(sp.pid());
     ParsePackedSmaps(ts, upid, sp.packed_entries());
     return;
   }
 
+  auto upid = context_->process_tracker->GetOrCreateProcess(sp.pid());
   for (auto it = sp.entries(); it; ++it) {
     protos::pbzero::SmapsEntry::Decoder e(*it);
     // Chrome's memory-infra only writes the mapping name to |file_name|.
