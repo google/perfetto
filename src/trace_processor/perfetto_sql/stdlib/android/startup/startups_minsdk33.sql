@@ -29,6 +29,7 @@ SELECT
     WHEN str_split(completed, ':', 1) = 'completed-hot' THEN 'hot'
     WHEN str_split(completed, ':', 1) = 'completed-warm' THEN 'warm'
     WHEN str_split(completed, ':', 1) = 'completed-cold' THEN 'cold'
+    WHEN str_split(completed, ':', 1) = 'completed-relaunch' THEN 'relaunch'
     ELSE NULL
   END AS startup_type,
   min(ts)
