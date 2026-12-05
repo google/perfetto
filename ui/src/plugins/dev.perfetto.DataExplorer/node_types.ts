@@ -40,7 +40,7 @@ export interface NodeModifySection {
 }
 
 export interface NodeModifyAttrs {
-  // Info content to display in an InfoBox at the top (can be string or rich content)
+  // Info content to display in a Callout at the top (can be string or rich content)
   info: m.Children;
 
   // Sections to display in order

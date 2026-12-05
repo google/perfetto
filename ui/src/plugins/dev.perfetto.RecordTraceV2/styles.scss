@@ -195,16 +195,7 @@
 }
 
 .pf-custom-config-notice {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
   margin: 4px 8px;
-  font-size: 0.95em;
-  font-weight: 500;
-  color: var(--pf-color-primary);
-  background: color-mix(in srgb, var(--pf-color-primary) 10%, transparent);
-  border-radius: 4px;
 }
 
 .pf-record-page__section {
@@ -806,15 +797,6 @@
       font-size: var(--pf-font-size-l);
     }
 
-    .note {
-      border: 1px dashed var(--pf-color-border);
-      background: #f9eeba;
-      margin: var(--record-section-padding);
-      padding: 10px;
-      font-size: var(--pf-font-size-m);
-      line-height: 20px;
-    }
-
     select {
       @include transition();
       margin-left: 10px;
@@ -1192,15 +1174,5 @@
 
   .pf-code-snippet {
     margin-bottom: 24px;
-  }
-
-  .note {
-    border: 1px dashed var(--pf-color-border);
-    background-color: rgba(var(--pf-color-warning-rgb), 0.1);
-    padding: 16px;
-    border-radius: $border-radius-large;
-    font-size: var(--pf-font-size-m);
-    line-height: 1.6;
-    color: var(--pf-color-text);
   }
 }

@@ -332,14 +332,6 @@ export class AdvancedModeChangeButton implements m.ClassComponent<AdvancedModeCh
   }
 }
 
-// Widget for displaying informational text in a styled box
-// Similar to the pattern used in timerange node for dynamic mode info
-export class InfoBox implements m.ClassComponent {
-  view({children}: m.CVnode) {
-    return m('.pf-exp-info-box', children);
-  }
-}
-
 /**
  * Automatically creates error/warning sections from node.context.issues
  * Returns sections to prepend to the node's modify view
