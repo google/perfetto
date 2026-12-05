@@ -14,9 +14,28 @@
 # limitations under the License.
 
 from python.generators.diff_tests.testing import Path, DataPath, Metric
-from python.generators.diff_tests.testing import Csv, Json, TextProto
+from python.generators.diff_tests.testing import Csv, TextProto, Zip
 from python.generators.diff_tests.testing import DiffTestBlueprint, TraceInjector
 from python.generators.diff_tests.testing import TestSuite
+
+
+def _encode_varint(value: int) -> bytes:
+  encoded = bytearray()
+  while value >= 0x80:
+    encoded.append((value & 0x7F) | 0x80)
+    value >>= 7
+  encoded.append(value)
+  return bytes(encoded)
+
+
+def _varint_field(field_number: int, value: int) -> bytes:
+  return _encode_varint(field_number << 3) + _encode_varint(value)
+
+
+def _bytes_field(field_number: int, payload: bytes) -> bytes:
+  return (_encode_varint((field_number << 3) | 2) +
+          _encode_varint(len(payload)) + payload)
+
 
 # vkSetDebugUtilsObjectNameEXT history of framebuffer handle 4096 on two
 # devices: named, renamed twice at the same timestamp, cleared with an empty
@@ -360,7 +379,10 @@ class GraphicsGpuTrace(TestSuite):
               'render_subpasses',
               'render_stage_category',
               'render_stage_name',
-              'upid'
+              'upid',
+              'standard_stage',
+              'parent_stage_id',
+              'render_pass_instance_id'
             )
           ) args USING (arg_set_id)
           ORDER BY ts;
@@ -1309,4 +1331,381 @@ class GraphicsGpuTrace(TestSuite):
           "track_name","track_type","ts","value"
           "gpufreq","gpu_frequency",1000,1500000.000000
           "gpufreq","gpu_frequency",2000,2100000.000000
+        '''))
+
+  # VALUE_TYPE_UNSPECIFIED, STANDARD_COUNTER_UNSPECIFIED, and unset fields map
+  # to NULL.
+  def test_gpu_counter_spec_metadata(self):
+    return DiffTestBlueprint(
+        trace=Path('gpu_counter_spec_metadata.textproto'),
+        query='''
+          SELECT
+            counter_id,
+            name,
+            unit,
+            short_description,
+            value_type,
+            standard_counter
+          FROM gpu_counter_track
+          ORDER BY counter_id;
+        ''',
+        out=Csv('''
+          "counter_id","name","unit","short_description","value_type","standard_counter"
+          1,"GPU Active Cycles","Cycle","Active cycles","VALUE_TYPE_INCREMENTAL_SUM","STANDARD_COUNTER_ACTIVE_CYCLES"
+          2,"ALU Active Cycles","Cycle","ALU cycles","VALUE_TYPE_INCREMENTAL_SUM","[NULL]"
+          3,"ALU Utilization","%","ALU util","VALUE_TYPE_PERCENT","STANDARD_COUNTER_SHADER_ALU_UTILIZATION"
+          4,"Memory Read Bandwidth","B/s","Read bandwidth","VALUE_TYPE_PER_TIME_RATE","STANDARD_COUNTER_MEMORY_READ_BANDWIDTH"
+          5,"Shader Core Active Cycles","Cycle","Shader core cycles","VALUE_TYPE_INCREMENTAL_SUM","[NULL]"
+          6,"Unspecified Counter Enums","[NULL]","[NULL]","[NULL]","[NULL]"
+        '''))
+
+  # A trace whose counter specs set none of the new fields. Only counter_id,
+  # which every spec has, is filled.
+  def test_gpu_counter_spec_legacy(self):
+    return DiffTestBlueprint(
+        trace=Path('gpu_counter_specs.textproto'),
+        query='''
+          SELECT
+            counter_id,
+            name,
+            unit,
+            short_description,
+            value_type,
+            standard_counter
+          FROM gpu_counter_track
+          ORDER BY counter_id;
+        ''',
+        out=Csv('''
+          "counter_id","name","unit","short_description","value_type","standard_counter"
+          1,"GPU Frequency","/s","[NULL]","[NULL]","[NULL]"
+          2,"Fragments / vertex","Fragment/Vertex","[NULL]","[NULL]","[NULL]"
+          3,"Fragment / Second","Pixel/s","[NULL]","[NULL]","[NULL]"
+          4,"Triangle Acceleration","Triangle/ms:ms","[NULL]","[NULL]","[NULL]"
+        '''))
+
+  # One stage for each StandardStage value, and a last stage whose
+  # specification does not set standard_stage. Both STANDARD_STAGE_UNSPECIFIED
+  # and an unset field map to NULL.
+  def test_gpu_render_stage_standard_stage(self):
+    return DiffTestBlueprint(
+        trace=Path('gpu_render_stage_standard_stage.textproto'),
+        query='''
+          SELECT ts, name, standard_stage
+          FROM gpu_slice
+          ORDER BY ts;
+        ''',
+        out=Csv('''
+          "ts","name","standard_stage"
+          100,"unspecified","[NULL]"
+          200,"binning","STANDARD_STAGE_BINNING"
+          300,"render","STANDARD_STAGE_RENDER"
+          400,"compute","STANDARD_STAGE_COMPUTE"
+          500,"ray_tracing","STANDARD_STAGE_RAY_TRACING"
+          600,"acceleration_structure","STANDARD_STAGE_ACCELERATION_STRUCTURE"
+          700,"neural","STANDARD_STAGE_NEURAL"
+          800,"transfer","STANDARD_STAGE_TRANSFER"
+          900,"clear","STANDARD_STAGE_CLEAR"
+          1000,"resolve","STANDARD_STAGE_RESOLVE"
+          1100,"blit","STANDARD_STAGE_BLIT"
+          1200,"present","STANDARD_STAGE_PRESENT"
+          1300,"driver_internal","STANDARD_STAGE_DRIVER_INTERNAL"
+          1400,"other","STANDARD_STAGE_OTHER"
+          1500,"custom","STANDARD_STAGE_CUSTOM"
+          1600,"unset","[NULL]"
+        '''))
+
+  # A render pass wrapper with a binning and a render child, a compute stage
+  # with a vendor child, a stage whose parent_event_id matches no stage in
+  # the trace, a child and parent pair at the same timestamp where the packet
+  # of the child comes first, and a self-parenting stage.
+  def test_gpu_render_stage_parent(self):
+    return DiffTestBlueprint(
+        trace=Path('gpu_render_stage_parent.textproto'),
+        query='''
+          SELECT
+            stage.ts,
+            stage.dur,
+            stage.name,
+            stage.standard_stage,
+            parent.name AS parent_name,
+            parent.standard_stage AS parent_standard_stage,
+            extract_arg(stage.arg_set_id, 'event_id') AS event_id_arg,
+            extract_arg(stage.arg_set_id, 'parent_event_id')
+              AS parent_event_id_arg
+          FROM gpu_slice AS stage
+          LEFT JOIN gpu_slice AS parent
+            ON stage.parent_stage_id = parent.id
+          ORDER BY stage.ts, stage.id;
+        ''',
+        out=Csv('''
+          "ts","dur","name","standard_stage","parent_name","parent_standard_stage","event_id_arg","parent_event_id_arg"
+          100,100,"render pass","STANDARD_STAGE_CUSTOM","[NULL]","[NULL]","[NULL]","[NULL]"
+          100,40,"binning","STANDARD_STAGE_BINNING","render pass","STANDARD_STAGE_CUSTOM","[NULL]","[NULL]"
+          140,60,"render","STANDARD_STAGE_RENDER","render pass","STANDARD_STAGE_CUSTOM","[NULL]","[NULL]"
+          300,50,"compute","STANDARD_STAGE_COMPUTE","[NULL]","[NULL]","[NULL]","[NULL]"
+          310,20,"vendor step","STANDARD_STAGE_CUSTOM","compute","STANDARD_STAGE_COMPUTE","[NULL]","[NULL]"
+          400,10,"compute","STANDARD_STAGE_COMPUTE","[NULL]","[NULL]","[NULL]","[NULL]"
+          500,30,"binning","STANDARD_STAGE_BINNING","render pass","STANDARD_STAGE_CUSTOM","[NULL]","[NULL]"
+          500,80,"render pass","STANDARD_STAGE_CUSTOM","[NULL]","[NULL]","[NULL]","[NULL]"
+          600,15,"compute","STANDARD_STAGE_COMPUTE","[NULL]","[NULL]","[NULL]","[NULL]"
+        '''))
+
+  # Two submissions repeat the same render pass instance id and the same
+  # command instance ids. The submission id tells them apart and joins each
+  # stage to its vkQueueSubmit slice. The last stage sets
+  # render_pass_instance_id to 0, which parsers treat as unset (NULL).
+  def test_gpu_render_stage_instance_ids(self):
+    return DiffTestBlueprint(
+        trace=Path('gpu_render_stage_instance_ids.textproto'),
+        query='''
+          SELECT
+            submit.ts AS submit_ts,
+            stage.submission_id,
+            stage.ts,
+            stage.name,
+            stage.render_pass_instance_id,
+            extract_arg(stage.arg_set_id, 'correlation_id') AS correlation_id,
+            command.key AS command_key,
+            command.int_value AS command_instance_id
+          FROM gpu_slice AS stage
+          JOIN gpu_slice AS submit
+            ON submit.name = 'vkQueueSubmit'
+            AND submit.submission_id = stage.submission_id
+          LEFT JOIN args AS command
+            ON command.arg_set_id = stage.arg_set_id
+            AND command.flat_key = 'command_instance_ids'
+          WHERE stage.name != 'vkQueueSubmit'
+          ORDER BY stage.ts, command.key;
+        ''',
+        out=Csv('''
+          "submit_ts","submission_id","ts","name","render_pass_instance_id","correlation_id","command_key","command_instance_id"
+          1000,1,1100,"binning",1,"rp:#1","[NULL]","[NULL]"
+          1000,1,1200,"render",1,"rp:#1","[NULL]","[NULL]"
+          1000,1,1300,"compute","[NULL]","[NULL]","command_instance_ids[0]",1
+          1000,1,1400,"transfer","[NULL]","[NULL]","command_instance_ids[0]",2
+          1000,1,1400,"transfer","[NULL]","[NULL]","command_instance_ids[1]",3
+          2000,2,2100,"binning",1,"rp:#1","[NULL]","[NULL]"
+          2000,2,2200,"render",1,"rp:#1","[NULL]","[NULL]"
+          2000,2,2300,"compute","[NULL]","[NULL]","command_instance_ids[0]",1
+          2000,2,2400,"transfer","[NULL]","[NULL]","command_instance_ids[0]",2
+          2000,2,2400,"transfer","[NULL]","[NULL]","command_instance_ids[1]",3
+          2000,2,2500,"binning","[NULL]","[NULL]","[NULL]","[NULL]"
+        '''))
+
+  # Unknown wire enum values on GpuCounterSpec.{value_type, standard_counter}
+  # and InternedGpuRenderStageSpecification.standard_stage map to NULL.
+  def test_gpu_unknown_wire_enums(self):
+    unknown_counter_spec = (
+        _varint_field(1, 1) + _bytes_field(2, b'Unknown Counter Enums') +
+        _varint_field(13, 999) + _varint_field(14, 999))
+    known_counter_spec = (
+        _varint_field(1, 2) + _bytes_field(2, b'Known Counter Enums') +
+        _varint_field(13, 1) + _varint_field(14, 1))
+    counter_descriptor = (
+        _bytes_field(1, unknown_counter_spec) +
+        _bytes_field(1, known_counter_spec))
+    counter_packet = (
+        _varint_field(8, 0) + _varint_field(10, 1) +
+        _bytes_field(52, _bytes_field(1, counter_descriptor)))
+
+    queue_spec = _varint_field(1, 1) + _bytes_field(2, b'queue')
+    unknown_stage_spec = (
+        _varint_field(1, 2) + _bytes_field(2, b'unknown_stage') +
+        _varint_field(5, 999))
+    known_stage_spec = (
+        _varint_field(1, 3) + _bytes_field(2, b'known_stage') +
+        _varint_field(5, 2))
+    interned_data = (
+        _bytes_field(24, queue_spec) + _bytes_field(24, unknown_stage_spec) +
+        _bytes_field(24, known_stage_spec))
+    interned_packet = (
+        _varint_field(8, 0) + _varint_field(10, 1) +
+        _bytes_field(12, interned_data) + _varint_field(13, 1))
+
+    unknown_stage_event = (
+        _varint_field(1, 1) + _varint_field(2, 10) + _varint_field(13, 1) +
+        _varint_field(14, 2))
+    unknown_stage_packet = (
+        _varint_field(8, 100) + _varint_field(10, 1) + _varint_field(13, 2) +
+        _bytes_field(53, unknown_stage_event))
+
+    known_stage_event = (
+        _varint_field(1, 2) + _varint_field(2, 10) + _varint_field(13, 1) +
+        _varint_field(14, 3))
+    known_stage_packet = (
+        _varint_field(8, 200) + _varint_field(10, 1) + _varint_field(13, 2) +
+        _bytes_field(53, known_stage_event))
+
+    trace_bytes = (
+        _bytes_field(1, counter_packet) + _bytes_field(1, interned_packet) +
+        _bytes_field(1, unknown_stage_packet) +
+        _bytes_field(1, known_stage_packet))
+    return DiffTestBlueprint(
+        trace=Zip({'trace.pftrace': trace_bytes}),
+        query='''
+          SELECT
+            'counter_track' AS kind,
+            name,
+            value_type,
+            standard_counter,
+            NULL AS standard_stage
+          FROM gpu_counter_track
+          UNION ALL
+          SELECT
+            'render_stage' AS kind,
+            name,
+            NULL AS value_type,
+            NULL AS standard_counter,
+            standard_stage
+          FROM gpu_slice
+          ORDER BY kind, name;
+        ''',
+        out=Csv('''
+          "kind","name","value_type","standard_counter","standard_stage"
+          "counter_track","Known Counter Enums","VALUE_TYPE_INCREMENTAL_SUM","STANDARD_COUNTER_ACTIVE_CYCLES","[NULL]"
+          "counter_track","Unknown Counter Enums","[NULL]","[NULL]","[NULL]"
+          "render_stage","known_stage","[NULL]","[NULL]","STANDARD_STAGE_RENDER"
+          "render_stage","unknown_stage","[NULL]","[NULL]","[NULL]"
+        '''))
+
+  # Multi-machine trace with host (machine_id 0) and remote (machine_id 1001)
+  # GpuRenderStageEvent slices using parent_event_id. Both machines reuse
+  # event_id 1 and sequence_id 1, and remote emits child before parent at the
+  # same timestamp. Remote readers must run OnEventsFullyExtracted() to flush
+  # deferred args and resolve parent_stage_id within their own machine.
+  def test_gpu_render_stage_parent_multi_machine(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r'''
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 0
+            interned_data {
+              gpu_specifications {
+                iid: 1
+                name: "host_queue"
+              }
+              gpu_specifications {
+                iid: 2
+                name: "render pass"
+                standard_stage: STANDARD_STAGE_CUSTOM
+              }
+              gpu_specifications {
+                iid: 3
+                name: "render"
+                standard_stage: STANDARD_STAGE_RENDER
+              }
+            }
+            sequence_flags: 1
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 100
+            gpu_render_stage_event {
+              event_id: 1
+              duration: 100
+              hw_queue_iid: 1
+              stage_iid: 2
+              submission_id: 10
+            }
+            sequence_flags: 2
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 120
+            gpu_render_stage_event {
+              event_id: 2
+              duration: 40
+              hw_queue_iid: 1
+              stage_iid: 3
+              submission_id: 10
+              parent_event_id: 1
+            }
+            sequence_flags: 2
+          }
+          packet {
+            machine_id: 1001
+            remote_clock_sync {
+              synced_clocks {
+                client_clocks { clocks { clock_id: 6 timestamp: 0 } }
+                host_clocks { clocks { clock_id: 6 timestamp: 0 } }
+              }
+              synced_clocks {
+                client_clocks { clocks { clock_id: 6 timestamp: 1000 } }
+                host_clocks { clocks { clock_id: 6 timestamp: 1000 } }
+              }
+            }
+          }
+          packet {
+            machine_id: 1001
+            trusted_packet_sequence_id: 1
+            timestamp: 0
+            interned_data {
+              gpu_specifications {
+                iid: 1
+                name: "remote_queue"
+              }
+              gpu_specifications {
+                iid: 2
+                name: "remote pass"
+                standard_stage: STANDARD_STAGE_CUSTOM
+              }
+              gpu_specifications {
+                iid: 3
+                name: "binning"
+                standard_stage: STANDARD_STAGE_BINNING
+              }
+            }
+            sequence_flags: 1
+          }
+          packet {
+            machine_id: 1001
+            trusted_packet_sequence_id: 1
+            timestamp: 200
+            gpu_render_stage_event {
+              event_id: 2
+              duration: 30
+              hw_queue_iid: 1
+              stage_iid: 3
+              submission_id: 20
+              parent_event_id: 1
+            }
+            sequence_flags: 2
+          }
+          packet {
+            machine_id: 1001
+            trusted_packet_sequence_id: 1
+            timestamp: 200
+            gpu_render_stage_event {
+              event_id: 1
+              duration: 80
+              hw_queue_iid: 1
+              stage_iid: 2
+              submission_id: 20
+            }
+            sequence_flags: 2
+          }
+        '''),
+        query='''
+          SELECT
+            m.raw_id AS raw_machine_id,
+            stage.ts,
+            stage.name,
+            stage.standard_stage,
+            stage.submission_id,
+            parent.name AS parent_name,
+            parent_m.raw_id AS parent_raw_machine_id
+          FROM gpu_slice AS stage
+          JOIN gpu_track AS gt ON stage.track_id = gt.id
+          JOIN machine AS m ON gt.machine_id = m.id
+          LEFT JOIN gpu_slice AS parent ON stage.parent_stage_id = parent.id
+          LEFT JOIN gpu_track AS parent_gt ON parent.track_id = parent_gt.id
+          LEFT JOIN machine AS parent_m ON parent_gt.machine_id = parent_m.id
+          ORDER BY m.raw_id, stage.ts, stage.name;
+        ''',
+        out=Csv('''
+          "raw_machine_id","ts","name","standard_stage","submission_id","parent_name","parent_raw_machine_id"
+          0,100,"render pass","STANDARD_STAGE_CUSTOM",10,"[NULL]","[NULL]"
+          0,120,"render","STANDARD_STAGE_RENDER",10,"render pass",0
+          1001,200,"binning","STANDARD_STAGE_BINNING",20,"remote pass",1001
+          1001,200,"remote pass","STANDARD_STAGE_CUSTOM",20,"[NULL]","[NULL]"
         '''))

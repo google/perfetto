@@ -114,6 +114,8 @@ class GpuEventParser {
 
   void ParseGpuMemTotalEvent(int64_t, ConstBytes);
 
+  void OnEventsFullyExtracted();
+
  private:
   StringId GetFullStageName(
       PacketSequenceStateGeneration* sequence_state,
@@ -165,6 +167,12 @@ class GpuEventParser {
   base::FlatHashMap<TrackId, std::optional<tables::CounterTable::Id>>
       gpu_counter_last_id_;
 
+  // For GpuCounterSpec
+  const StringId counter_id_id_;
+  const StringId short_description_id_;
+  const StringId value_type_id_;
+  const StringId standard_counter_id_;
+
   // For GpuRenderStageEvent
   struct HwQueueInfo {
     StringId name;
@@ -183,6 +191,17 @@ class GpuEventParser {
   const StringId workgroup_z_id_;
   const StringId description_id_;
   const StringId correlation_id_;
+  const StringId standard_stage_id_;
+  const StringId parent_stage_id_id_;
+  const StringId render_pass_instance_id_id_;
+  const StringId command_instance_ids_id_;
+  struct PendingParentStage {
+    SliceId slice_id;
+    uint64_t parent_event_id;
+    ArgsTracker::CompactArgSet args;
+  };
+  base::FlatHashMap<uint64_t, SliceId> render_stage_event_id_to_slice_id_;
+  std::vector<PendingParentStage> pending_parent_stages_;
   std::vector<std::optional<HwQueueInfo>> gpu_hw_queue_ids_;
   base::FlatHashMap<uint64_t, bool> gpu_hw_queue_ids_name_to_set_;
 

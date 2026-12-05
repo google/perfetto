@@ -1821,3 +1821,81 @@ class AndroidParser(TestSuite):
           4000,"notice","android_track_event_process_unknown","freezer_dump",200,"[NULL]","[NULL]"
           4000,"notice","android_track_event_process_unknown","freezer_dump",500,"[NULL]","[NULL]"
         """))
+
+  def test_android_process_state_multi_machine(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          timestamp: 500
+          process_tree {
+            processes { pid: 100 ppid: 1 cmdline: "proc100" }
+          }
+        }
+        packet {
+          timestamp: 10000
+          [com.android.internal.FrameworksBaseTracePacket.android_process_state] {
+            record {
+              pid: 100
+              uid: 10001
+              proc_state: 1002
+              oom_score: 0
+              capability_flags: 1
+              process_group: PROCESS_GROUP_TOP_APP
+            }
+          }
+        }
+        packet {
+          timestamp: 10000
+          [com.android.internal.FrameworksBaseTracePacket.android_freezer_state] {
+            record {
+              pid: 100
+              unfrozen_dur_ms: 500
+              unfreeze_reason: UFR_ACTIVITY
+            }
+          }
+        }
+        packet {
+          machine_id: 1001
+          remote_clock_sync {
+            synced_clocks {
+              client_clocks { clocks { clock_id: 6 timestamp: 0 } }
+              host_clocks { clocks { clock_id: 6 timestamp: 0 } }
+            }
+            synced_clocks {
+              client_clocks { clocks { clock_id: 6 timestamp: 1000 } }
+              host_clocks { clocks { clock_id: 6 timestamp: 1000 } }
+            }
+          }
+        }
+        packet {
+          machine_id: 1001
+          timestamp: 100
+          process_tree {
+            processes { pid: 200 ppid: 1 cmdline: "remote_proc" }
+          }
+          trusted_packet_sequence_id: 1
+        }
+        """),
+        query="""
+        SELECT
+          'process_state' AS tbl,
+          p.pid,
+          t.is_initial,
+          t.proc_state AS val
+        FROM __intrinsic_android_process_state t
+        JOIN process p USING (upid)
+        UNION ALL
+        SELECT
+          'freezer_state' AS tbl,
+          p.pid,
+          t.is_initial,
+          t.unfreeze_reason AS val
+        FROM __intrinsic_android_freezer_state t
+        JOIN process p USING (upid)
+        ORDER BY tbl, p.pid;
+        """,
+        out=Csv("""
+        "tbl","pid","is_initial","val"
+        "freezer_state",100,1,"UFR_ACTIVITY"
+        "process_state",100,1,"PROCESS_STATE_TOP"
+        """))

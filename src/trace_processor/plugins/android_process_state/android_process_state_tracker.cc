@@ -452,6 +452,11 @@ void AndroidProcessStateTracker::Finalize() {
   for (const auto& [upid, v] : freezer_dump_) {
     EmitInitialFreezerRow(v);
   }
+  // Clear accumulated state so Finalize() is idempotent when called across
+  // multiple machine readers sharing this plugin-owned tracker.
+  earliest_prev_.clear();
+  process_dump_.clear();
+  freezer_dump_.clear();
 }
 
 void AndroidProcessStateTracker::EmitInitialProcessStateRow(
