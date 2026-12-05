@@ -719,6 +719,8 @@ CREATE PERFETTO VIEW vulkan_memory_allocations(
   memory_size LONG,
   -- Offset within device_memory (in bytes).
   offset LONG,
+  -- Usage category cluster.
+  cluster STRING,
   -- Scope.
   scope STRING
 )

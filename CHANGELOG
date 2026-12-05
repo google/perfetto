@@ -80,6 +80,15 @@ Unreleased:
      are now skipped.
    * Added `offset` and `tid` to `VulkanMemoryEvent`. They are imported into
      the new `vulkan_memory_allocations.offset` and `utid` columns.
+   * Added `memory_property_flags` and `usage_flags` to `VulkanMemoryEvent`.
+     Vulkan buffers, images and driver allocations are now classified into
+     usage clusters (e.g. `staging_transfer`, `color_render_target`), stored
+     in the new `vulkan_memory_allocations.cluster` column and reported by
+     the new per-process `vulkan.mem.app.usage.<cluster>` and
+     `vulkan.mem.driver.usage.<cluster>` counter tracks.
+   * Fixed the `vulkan.mem.driver.scope.*` and
+     `vulkan.mem.device.memory.type.*` counters adding up the memory of all
+     processes instead of only the memory of their own process.
   UI:
     * AndroidInputLifecycle arrows are now drawn as soon as an input slice is
       selected, with the latency grid in an "Input Lifecycle" details tab.
