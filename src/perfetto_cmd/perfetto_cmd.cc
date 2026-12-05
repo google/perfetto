@@ -163,7 +163,8 @@ Usage: %s
                              session, identified by its unique_session_name in
                              the config.
   --clone-for-bugreport    : Can only be used with --clone. It disables the
-                             trace_filter on the cloned session.
+                             trace_filter and max_retention_ms on the cloned
+                             session.
   --config         -c      : /path/to/trace/config/file or - for stdin
   --out            -o      : /path/to/out/trace/file or - for stdout
                              If using CLONE_SNAPSHOT triggers, each snapshot
@@ -1165,6 +1166,7 @@ void PerfettoCmd::OnConnect() {
     task_runner_.PostDelayedTask(std::bind(&PerfettoCmd::OnTimeout, this),
                                  kCloneTimeoutMs);
     ConsumerEndpoint::CloneSessionArgs args;
+    args.skip_max_retention_ms = clone_for_bugreport_;
     args.skip_trace_filter = clone_for_bugreport_;
     args.for_bugreport = clone_for_bugreport_;
     if (clone_tsid_.has_value()) {
