@@ -37,10 +37,7 @@ ANDROID_CPU_PER_UID_TRACK_TABLE = Table(
     class_name="AndroidCpuPerUidTrackTable",
     sql_name="__intrinsic_android_cpu_per_uid_track",
     columns=[
-        C("track_id",
-          CppTableId(TRACK_TABLE),
-          flags=ColumnFlag.SORTED,
-          cpp_access=CppAccess.READ),
+        C("track_id", CppTableId(TRACK_TABLE), cpp_access=CppAccess.READ),
         C("uid", CppInt64(), cpp_access=CppAccess.READ),
         C("cluster", CppInt64(), cpp_access=CppAccess.READ),
         C("total_cpu_millis", CppInt64(), cpp_access=CppAccess.READ),

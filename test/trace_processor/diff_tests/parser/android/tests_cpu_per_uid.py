@@ -278,3 +278,79 @@ class AndroidCpuPerUid(TestSuite):
         1090000,0,60
         1090000,1,80
         """))
+
+  def test_android_cpu_per_uid_multi_machine(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          clock_snapshot {
+            primary_trace_clock: BUILTIN_CLOCK_BOOTTIME
+            clocks { clock_id: 6 timestamp: 0 }
+          }
+          trusted_packet_sequence_id: 1
+        }
+        packet {
+          timestamp: 10000
+          trusted_packet_sequence_id: 1
+          cpu_per_uid_data {
+            cluster_count: 1
+            uid: 1000
+            total_time_ms: 100
+          }
+        }
+        packet {
+          machine_id: 1001
+          remote_clock_sync {
+            synced_clocks {
+              client_clocks { clocks { clock_id: 6 timestamp: 0 } }
+              host_clocks { clocks { clock_id: 6 timestamp: 0 } }
+            }
+            synced_clocks {
+              client_clocks { clocks { clock_id: 6 timestamp: 10000 } }
+              host_clocks { clocks { clock_id: 6 timestamp: 10000 } }
+            }
+          }
+        }
+        packet {
+          machine_id: 1001
+          timestamp: 10000
+          trusted_packet_sequence_id: 1
+          cpu_per_uid_data {
+            cluster_count: 1
+            uid: 1000
+            total_time_ms: 50
+          }
+        }
+        packet {
+          timestamp: 12000
+          trusted_packet_sequence_id: 1
+          cpu_per_uid_data {
+            uid: 1000
+            uid: 2000
+            total_time_ms: 15
+            total_time_ms: 200
+          }
+        }
+        packet {
+          machine_id: 1001
+          timestamp: 12000
+          trusted_packet_sequence_id: 1
+          cpu_per_uid_data {
+            uid: 1000
+            total_time_ms: 7
+          }
+        }
+        """),
+        query="""
+        SELECT m.raw_id, t.uid, t.cluster, t.total_cpu_millis
+        FROM __intrinsic_android_cpu_per_uid_track t
+        JOIN track tr ON t.track_id = tr.id
+        LEFT JOIN machine m ON tr.machine_id = m.id
+        ORDER BY t.track_id;
+        """,
+        out=Csv("""
+        "raw_id","uid","cluster","total_cpu_millis"
+        0,1000,0,15
+        1001,1000,0,7
+        0,2000,0,0
+        """))

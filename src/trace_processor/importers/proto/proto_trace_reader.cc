@@ -1310,6 +1310,11 @@ void ProtoTraceReader::OnEventsFullyExtracted() {
   for (auto& module : module_context_.modules) {
     module->OnEventsFullyExtracted();
   }
+  // Remote-machine readers are owned by this dispatcher, so propagate
+  // end-of-extraction to their modules as well.
+  for (auto it = machine_to_proto_readers_.GetIterator(); it; ++it) {
+    it.value()->OnEventsFullyExtracted();
+  }
 
   if (trace_config_raw_.empty()) {
     return;
