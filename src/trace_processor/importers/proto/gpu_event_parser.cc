@@ -1065,6 +1065,14 @@ void GpuEventParser::ParseVulkanMemoryEvent(
   vulkan_memory_event_row.timestamp = vulkan_memory_event.timestamp();
   vulkan_memory_event_row.upid =
       context_->process_tracker->GetOrCreateProcess(vulkan_memory_event.pid());
+  if (vulkan_memory_event.has_tid() && vulkan_memory_event.tid() != 0) {
+    vulkan_memory_event_row.utid =
+        vulkan_memory_event.has_pid() && vulkan_memory_event.pid() != 0
+            ? context_->process_tracker->UpdateThread(vulkan_memory_event.tid(),
+                                                      vulkan_memory_event.pid())
+            : context_->process_tracker->GetOrCreateThread(
+                  vulkan_memory_event.tid());
+  }
   if (vulkan_memory_event.has_device()) {
     vulkan_memory_event_row.device =
         static_cast<int64_t>(vulkan_memory_event.device());
@@ -1097,6 +1105,10 @@ void GpuEventParser::ParseVulkanMemoryEvent(
   if (vulkan_memory_event.has_memory_size()) {
     vulkan_memory_event_row.memory_size =
         static_cast<int64_t>(vulkan_memory_event.memory_size());
+  }
+  if (vulkan_memory_event.has_offset()) {
+    vulkan_memory_event_row.offset =
+        static_cast<int64_t>(vulkan_memory_event.offset());
   }
   if (vulkan_memory_event.has_allocation_scope()) {
     vulkan_memory_event_row.scope =
