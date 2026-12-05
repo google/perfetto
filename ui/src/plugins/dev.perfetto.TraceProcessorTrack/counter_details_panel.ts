@@ -15,12 +15,7 @@
 import {Time, type duration, type time} from '../../base/time';
 import type {Engine} from '../../trace_processor/engine';
 import type {Trace} from '../../public/trace';
-import {
-  LONG,
-  LONG_NULL,
-  NUM,
-  NUM_NULL,
-} from '../../trace_processor/query_result';
+import {LONG, LONG_NULL, NUM_NULL} from '../../trace_processor/query_result';
 import type {TrackEventDetailsPanel} from '../../public/details_panel';
 import m from 'mithril';
 import {DetailsShell} from '../../widgets/details_shell';
@@ -46,14 +41,14 @@ interface CounterDetails {
   // The delta between this sample and the next one's timestamps T(N+1) - T(N)
   duration: duration;
 
-  // The raw value F(N)
-  value: number;
+  // The raw value F(N), or null for a NULL sample (gap).
+  value: number | null;
 
-  // The delta: F(N+1) - F(N)
-  delta: number;
+  // The delta: F(N+1) - F(N), or null if this or the next sample is NULL.
+  delta: number | null;
 
-  // The rate: (F(N+1) - F(N)) / dt
-  // This can be null if the samples share the same timestamp.
+  // The rate: (F(N+1) - F(N)) / dt, or null if this or the next sample is
+  // NULL, or if the samples share the same timestamp.
   rate: number | null;
 
   args?: ArgsDict;
@@ -98,7 +93,23 @@ export class CounterDetailsPanel implements TrackEventDetailsPanel {
       : value.toLocaleString();
   }
 
+  private formatRate(info: CounterDetails): string {
+    if (info.rate !== null) {
+      return this.formatWithUnit(info.rate, 'rate');
+    }
+    return info.delta === null
+      ? 'N/A (next sample is NULL)'
+      : 'N/A (next sample has same timestamp)';
+  }
+
   private renderValueNodes(info: CounterDetails): m.Children {
+    if (info.value === null) {
+      return [
+        m(TreeNode, {left: 'Value', right: m('i', 'NULL')}),
+        m(TreeNode, {left: 'Delta', right: 'N/A'}),
+        m(TreeNode, {left: 'Rate', right: 'N/A'}),
+      ];
+    }
     return [
       m(TreeNode, {
         left: 'Value',
@@ -106,14 +117,14 @@ export class CounterDetailsPanel implements TrackEventDetailsPanel {
       }),
       m(TreeNode, {
         left: 'Delta',
-        right: this.formatWithUnit(info.delta, 'delta'),
+        right:
+          info.delta === null
+            ? 'N/A (next sample is NULL)'
+            : this.formatWithUnit(info.delta, 'delta'),
       }),
       m(TreeNode, {
         left: 'Rate',
-        right:
-          info.rate === null
-            ? 'N/A (next sample has same timestamp)'
-            : this.formatWithUnit(info.rate, 'rate'),
+        right: this.formatRate(info),
       }),
     ];
   }
@@ -208,8 +219,8 @@ async function loadCounterDetails(
 
   const counter = await engine.query(query);
   const row = counter.iter({
-    value: NUM,
-    delta: NUM,
+    value: NUM_NULL,
+    delta: NUM_NULL,
     rate: NUM_NULL,
     leftTs: LONG,
     rightTs: LONG_NULL,
