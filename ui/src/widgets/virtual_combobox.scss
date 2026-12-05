@@ -1,0 +1,119 @@
+// Copyright (C) 2026 The Android Open Source Project
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+@use "../assets/theme" as *;
+
+.pf-popup.pf-virtual-combobox__popup {
+  .pf-popup-content {
+    padding: 0;
+  }
+}
+
+.pf-virtual-combobox__progress {
+  position: relative;
+  height: 2px;
+}
+
+.pf-virtual-combobox__menu {
+  max-height: 220px;
+  min-width: 280px;
+  max-width: 520px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  position: relative;
+  margin: 0;
+  display: block;
+}
+
+.pf-virtual-combobox__slider {
+  position: relative;
+  width: 100%;
+}
+
+.pf-virtual-combobox__puck {
+  position: absolute;
+  left: 0;
+  right: 0;
+}
+
+.pf-virtual-combobox__item {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  align-items: center;
+  padding: 0 10px;
+
+  .pf-menu-item__label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &.pf-highlight {
+    background: var(--pf-color-primary);
+    color: var(--pf-color-text-on-primary);
+  }
+}
+
+.pf-virtual-combobox__placeholder {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+  font-family: var(--pf-font-compact);
+  color: var(--pf-color-text-muted);
+  opacity: 0.6;
+  user-select: none;
+}
+
+.pf-virtual-combobox__empty {
+  padding: 12px 10px;
+  font-family: var(--pf-font-compact);
+  color: var(--pf-color-text-muted);
+  text-align: center;
+  user-select: none;
+}
+
+.pf-virtual-combobox__footer {
+  padding: 3px 8px;
+  font-size: 10px;
+  color: var(--pf-color-text-muted);
+  border-top: 1px solid var(--pf-color-border, #555);
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+
+  &-hints {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 5px;
+    opacity: 0.7;
+  }
+
+  &-count {
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  kbd {
+    display: inline-block;
+    padding: 0 3px;
+    font-size: 10px;
+    font-family: inherit;
+    line-height: 1.4;
+    border: 1px solid var(--pf-color-border, #555);
+    border-radius: 3px;
+  }
+}

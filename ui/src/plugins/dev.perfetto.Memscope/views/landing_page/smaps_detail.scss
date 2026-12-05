@@ -1,0 +1,275 @@
+// Copyright (C) 2026 The Android Open Source Project
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+.pf-memscope-mappings__breakdowns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+  gap: 12px;
+}
+
+.pf-memscope-mappings__breakdown-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pf-memscope-mappings__breakdown-title {
+  font-size: var(--pf-font-size-xs);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--pf-color-text-muted);
+}
+
+.pf-memscope-mappings__mlock-meter {
+  padding-top: 6px;
+  border-top: 1px solid
+    color-mix(in srgb, var(--pf-col-border) 50%, transparent);
+}
+
+.pf-memscope-mappings__controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.pf-memscope-mappings__sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--pf-font-size-xs);
+  color: var(--pf-color-text-muted);
+}
+
+.pf-memscope-mappings__filter {
+  flex: 1 1 200px;
+  max-width: 300px;
+}
+
+.pf-memscope-mappings__count {
+  margin-left: auto;
+  font-size: var(--pf-font-size-s);
+  color: var(--pf-color-text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.pf-memscope-mappings__name-cell {
+  max-width: 380px;
+}
+
+.pf-memscope-mappings__name-main {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.pf-memscope-mappings__name-base {
+  font-size: var(--pf-font-size-xs);
+  font-weight: 600;
+  color: var(--pf-color-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pf-memscope-mappings__name-dir {
+  font-size: 10.5px;
+  color: var(--pf-color-text-hint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pf-memscope-mappings__lock-icon {
+  flex-shrink: 0;
+  font-size: 13px;
+  color: #e37400;
+
+  .pf-theme-provider--dark & {
+    color: #fb923c;
+  }
+}
+
+.pf-memscope-mappings__deleted-tag {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  background: color-mix(in srgb, var(--pf-color-danger) 14%, transparent);
+  color: var(--pf-color-danger);
+}
+
+.pf-memscope-mappings__mlock-val {
+  color: #c25e00;
+  font-weight: 600;
+
+  .pf-theme-provider--dark & {
+    color: #fb923c;
+  }
+}
+
+.pf-memscope-mappings__mlock-pct {
+  display: block;
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--pf-color-text-muted);
+}
+
+.pf-memscope-mappings__bar-cell {
+  min-width: 120px;
+  white-space: nowrap;
+}
+
+.pf-memscope-mappings__bar-track {
+  position: relative;
+  height: 7px;
+  width: 100%;
+  min-width: 96px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--pf-col-border) 50%, transparent);
+  overflow: hidden;
+}
+
+.pf-memscope-mappings__bar-rss {
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  border-radius: 999px;
+  background: #34a853;
+}
+
+.pf-memscope-mappings__bar-locked {
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  border-radius: 999px;
+  background: #e37400;
+}
+
+.pf-memscope-mappings__bar-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 2px;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  color: var(--pf-color-text-muted);
+}
+
+.pf-memscope-mappings__bar-locked-txt {
+  color: #c25e00;
+  font-weight: 600;
+
+  .pf-theme-provider--dark & {
+    color: #fb923c;
+  }
+}
+
+.pf-memscope-mappings__bar-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 11px;
+  color: var(--pf-color-text-muted);
+}
+
+.pf-memscope-mappings__bar-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.pf-memscope-mappings__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  flex-shrink: 0;
+
+  &--rss {
+    background: #34a853;
+  }
+
+  &--locked {
+    background: #e37400;
+  }
+
+  &--unloaded {
+    background: color-mix(in srgb, var(--pf-col-border) 75%, transparent);
+  }
+}
+
+.pf-memscope-mappings__group-row,
+.pf-memscope-mappings__subgroup-row {
+  font-weight: 600;
+  cursor: pointer;
+  user-select: none;
+
+  td:first-child {
+    white-space: nowrap;
+  }
+
+  .pf-memscope-growth__swatch {
+    display: inline-block;
+    vertical-align: baseline;
+    margin-right: 4px;
+  }
+}
+
+.pf-memscope-mappings__group-row {
+  background: var(--pf-col-surface);
+}
+
+.pf-memscope-mappings__group-meta {
+  font-weight: 400;
+  font-size: var(--pf-font-size-xs);
+  color: var(--pf-color-text-muted);
+}
+
+.pf-memscope-mappings__group-mlock {
+  font-weight: 600;
+  font-size: var(--pf-font-size-xs);
+  color: #c25e00;
+
+  .pf-theme-provider--dark & {
+    color: #fb923c;
+  }
+}
+
+.pf-memscope-mappings__lvl1 {
+  padding-left: 24px !important;
+}
+
+.pf-memscope-mappings__lvl2 {
+  padding-left: 48px !important;
+}
+
+.pf-memscope-mappings__more-btn {
+  border: none;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  font-size: var(--pf-font-size-xs);
+  color: var(--pf-color-primary);
+  cursor: pointer;
+
+  &:hover {
+    text-decoration: underline;
+  }
+}

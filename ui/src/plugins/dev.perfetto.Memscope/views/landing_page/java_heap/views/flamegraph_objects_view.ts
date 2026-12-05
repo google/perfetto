@@ -13,35 +13,31 @@
 // limitations under the License.
 
 import m from 'mithril';
-import type {Engine} from '../../../trace_processor/engine';
-import type {SqlValue} from '../../../trace_processor/query_result';
-import {DataGrid} from '../../../components/widgets/datagrid/datagrid';
-import {SQLDataSource} from '../../../components/widgets/datagrid/sql_data_source';
-import type {ColumnSchema} from '../../../components/widgets/datagrid/datagrid_schema';
+import type {Engine} from '../../../../../../trace_processor/engine';
+import type {SqlValue} from '../../../../../../trace_processor/query_result';
+import {DataGrid} from '../../../../../../components/widgets/datagrid/datagrid';
+import {SQLDataSource} from '../../../../../../components/widgets/datagrid/sql_data_source';
+import type {ColumnSchema} from '../../../../../../components/widgets/datagrid/datagrid_schema';
 import {fmtHex} from '../format';
 import {
-  type NavFn,
+  type HrefFn,
   sizeRenderer,
   countRenderer,
   shortClassName,
   SQL_PREAMBLE,
-  RowCounter,
-  rowCountHeading,
   COL_INFO,
   colHeader,
   classNameCellRenderer,
 } from '../components';
-import {Anchor} from '../../../widgets/anchor';
-import {DetailsShell} from '../../../widgets/details_shell';
-import {Memo} from '../../../base/memo';
-import type {Filter} from '../../../components/widgets/datagrid/model';
+import {Anchor} from '../../../../../../widgets/anchor';
+import {Memo} from '../../../../../../base/memo';
 
 interface FlamegraphObjectsViewAttrs {
   readonly engine: Engine;
-  readonly navigate: NavFn;
+  readonly hrefFor: HrefFn;
   readonly pathHashes?: string;
   readonly isDominator: boolean;
-  readonly onBackToTimeline?: () => void;
+  readonly backToTimelineHref?: string;
   readonly nodeName?: string;
   readonly potentiallyMergedClasses: ReadonlySet<string>;
 }
@@ -90,7 +86,7 @@ export function flamegraphQuery(
 }
 
 function makeUiSchema(
-  navigate: NavFn,
+  hrefFor: HrefFn,
   potentiallyMergedClasses: ReadonlySet<string>,
 ): ColumnSchema {
   return {
@@ -106,8 +102,7 @@ function makeUiSchema(
           m(
             Anchor,
             {
-              onclick: () =>
-                navigate('object', {id, label: str ? `"${str}"` : display}),
+              href: hrefFor({kind: 'java-object', id}),
             },
             display,
           ),
@@ -189,17 +184,13 @@ export function FlamegraphObjectsView(): m.Component<FlamegraphObjectsViewAttrs>
   // which changes within this component's lifetime. Memo recreates it on
   // change and disposes the previous one (SQLDataSource is a Disposable).
   const datasourceMemo = new Memo<SQLDataSource>();
-  const counter = new RowCounter();
-  // The grid owns its filters; this mirrors them for the row count.
-  let filters: readonly Filter[] = [];
 
   return {
     onremove() {
       datasourceMemo.dispose();
-      counter.dispose();
     },
     view(vnode) {
-      const {navigate, nodeName, onBackToTimeline, potentiallyMergedClasses} =
+      const {hrefFor, backToTimelineHref, potentiallyMergedClasses} =
         vnode.attrs;
       const {pathHashes, isDominator, engine} = vnode.attrs;
 
@@ -222,12 +213,7 @@ export function FlamegraphObjectsView(): m.Component<FlamegraphObjectsViewAttrs>
 
       if (datasource === undefined || query === undefined) {
         return m(
-          DetailsShell,
-          {
-            title: nodeName ? `Flamegraph: ${nodeName}` : 'Flamegraph Objects',
-            fillHeight: true,
-            className: 'pf-hde-tab--padded',
-          },
+          '.pf-hde-tab--padded',
           m(
             '.pf-hde-card.pf-hde-mb-3',
             m(
@@ -239,45 +225,32 @@ export function FlamegraphObjectsView(): m.Component<FlamegraphObjectsViewAttrs>
         );
       }
 
-      return m(
-        DetailsShell,
-        {
-          title: rowCountHeading(
-            nodeName ? `Flamegraph: ${nodeName}` : 'Flamegraph Objects',
-            counter.use({engine, query, preamble, filters}),
-          ),
-          fillHeight: true,
-          buttons: onBackToTimeline
+      return m(DataGrid, {
+        schema: makeUiSchema(hrefFor, potentiallyMergedClasses),
+        data: datasource,
+        fillHeight: true,
+        toolbarItemsRight:
+          backToTimelineHref !== undefined
             ? m(
                 Anchor,
-                {class: 'pf-hde-download-link', onclick: onBackToTimeline},
+                {class: 'pf-hde-download-link', href: backToTimelineHref},
                 'Back to Timeline',
               )
-            : null,
-        },
-        m(DataGrid, {
-          schema: makeUiSchema(navigate, potentiallyMergedClasses),
-          data: datasource,
-          fillHeight: true,
-          initialColumns: [
-            {id: 'id', field: 'id'},
-            {id: 'cls', field: 'cls'},
-            {id: 'self_size', field: 'self_size'},
-            {id: 'native_size', field: 'native_size'},
-            {id: 'retained', field: 'retained'},
-            {id: 'retained_native', field: 'retained_native'},
-            {id: 'retained_count', field: 'retained_count'},
-            {id: 'reachable_size', field: 'reachable_size'},
-            {id: 'reachable_native', field: 'reachable_native'},
-            {id: 'reachable_count', field: 'reachable_count'},
-            {id: 'heap', field: 'heap'},
-          ],
-          showExportButton: true,
-          onFiltersChanged: (newFilters) => {
-            filters = newFilters;
-          },
-        }),
-      );
+            : undefined,
+        initialColumns: [
+          {id: 'id', field: 'id'},
+          {id: 'cls', field: 'cls'},
+          {id: 'self_size', field: 'self_size'},
+          {id: 'native_size', field: 'native_size'},
+          {id: 'retained', field: 'retained'},
+          {id: 'retained_native', field: 'retained_native'},
+          {id: 'retained_count', field: 'retained_count'},
+          {id: 'reachable_size', field: 'reachable_size'},
+          {id: 'reachable_native', field: 'reachable_native'},
+          {id: 'reachable_count', field: 'reachable_count'},
+          {id: 'heap', field: 'heap'},
+        ],
+      });
     },
   };
 }

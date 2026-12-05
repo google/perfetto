@@ -64,12 +64,6 @@
   }
 }
 
-.pf-memscope-subpage {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
 // First-load entrance: each block fades in and rises a little into place.
 // Runs once when the element mounts (every section mounts at page open now,
 // showing its loading panel), so it plays on first load rather than on every
@@ -86,10 +80,9 @@
   }
 }
 
-// Direct children of the page/subpage each fade up, cascading in document
-// order via nth-child.
-.pf-memscope-page__content > *,
-.pf-memscope-subpage > * {
+// Direct children of the page each fade up, cascading in document order via
+// nth-child.
+.pf-memscope-page__content > * {
   animation: pf-memscope-enter 0.15s ease-out both;
 
   @for $i from 1 through 8 {
@@ -100,8 +93,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .pf-memscope-page__content > *,
-  .pf-memscope-subpage > * {
+  .pf-memscope-page__content > * {
     animation: none;
   }
 }

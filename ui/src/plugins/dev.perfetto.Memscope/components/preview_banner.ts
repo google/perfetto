@@ -16,8 +16,8 @@ import './preview_banner.scss';
 import m from 'mithril';
 import type {App} from '../../../public/app';
 import {Anchor} from '../../../widgets/anchor';
+import {Callout} from '../../../widgets/callout';
 import {Icons} from '../../../base/semantic_icons';
-import {Callout} from './callout';
 
 export interface PreviewBannerAttrs {
   readonly app: App;
