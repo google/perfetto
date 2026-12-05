@@ -246,7 +246,9 @@ between, such as computing metrics.
 
 A running `INCLUDE` finishes first, since stopping it halfway would leave the
 module failing until the trace is reloaded. The query is stopped right after
-it.
+it. `trace_processor_shell` doesn't wait, except in its http server, which
+serves the UI: elsewhere, an interrupt (e.g. Ctrl-C) stops the `INCLUDE` at
+once, and that module then fails until the trace is reloaded.
 
 `InterruptQuery` needs SQLite progress handlers: if SQLite is built without
 them (`SQLITE_OMIT_PROGRESS_CALLBACK`, as in Chromium), it does nothing.
