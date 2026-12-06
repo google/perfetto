@@ -348,6 +348,10 @@ interface WellKnownTrackTags {
 
   // Track type, used for filtering
   type: string;
+
+  // Optional: HSL hue (0-360) for flow arrows terminating on this track.
+  // When unset, the flow renderer uses its default hue.
+  incomingFlowHue: number;
 }
 
 /**
