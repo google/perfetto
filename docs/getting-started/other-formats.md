@@ -1046,6 +1046,39 @@ occasionally adding fields.
   [ninja-build.org/manual.html#\_log_file](https://ninja-build.org/manual.html#_log_file)
 - **Ninja Build System Home:** [ninja-build.org](https://ninja-build.org/)
 
+## {#journalctl-format} systemd journal textual format (`journalctl`)
+
+**Description:** `journalctl` prints the systemd journal of a Linux machine as
+text. Perfetto imports its default `short` output and `short-precise`, which
+adds microseconds:
+
+```
+Sep 08 12:54:45.601910 myhost sshd[1441]: Accepted publickey for user
+```
+
+**Perfetto Support:**
+
+- Entries go into the `logs` table with `log_source = 'systemd_journald'`, the
+  same rows the native journald data source writes, so the
+  `linux.systemd_journald` module reads both.
+- The lines carry no year and no time zone. When the file is opened in a zip
+  together with a trace, the year comes from the end of the trace and the zone
+  from the trace's recorded time zone. On its own, each entry gets the year that puts
+  it nearest the current date, and the times are taken as UTC.
+- The text has no priority field, so the level is read from a marker at the
+  start of the message (`ERR:`, `[W/tag]`, a glog `E0908` prefix). Unmarked
+  messages are INFO.
+- Lines indented under an entry are joined to its message. Lines that are
+  neither are counted in the `journal_text_parse_failure` stat.
+- Other output modes (`-o short-iso`, `-o json`, `-o export`) and classic
+  syslog files are not parsed.
+
+**How to Generate:**
+
+```bash
+journalctl -o short-precise --no-pager > journal.txt
+```
+
 ## {#logcat-format} Android logcat textual format
 
 **Description:** Android logcat is the command-line tool used to access messages

@@ -1,0 +1,5 @@
+Sep 08 12:00:00.000000 myhost svc[10]: first
+Sep 08 12:00:00.100000 myhost myservice[20]: extensions:
+                                             ext_a
+                                             ext_b
+Sep 08 12:00:00.200000 myhost svc[10]: last
