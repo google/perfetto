@@ -1,0 +1,1440 @@
+#!/usr/bin/env python3
+# Copyright (C) 2026 The Android Open Source Project
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""Lets the Perfetto UI use the agent CLIs installed on this machine.
+
+The coding-agent CLIs (Claude Code, Codex, Gemini CLI, Antigravity) are logged
+in with the user's own subscription. A web page can't use that login; a local
+process can. This bridge runs on localhost, and the Perfetto UI connects to it
+over a websocket and uses each CLI as a chat model:
+
+  * The UI runs the conversation. It sends the system prompt, its tools (as
+    JSON schemas) and each user message.
+  * The bridge starts the CLI with all of its own tools turned off and a single
+    MCP server, which offers exactly the UI's tools. When the model calls one,
+    the call is forwarded to the UI and the MCP request is held open until the
+    UI sends the result back.
+  * The CLI's text, thinking and token usage stream back to the UI.
+
+Usage:
+  tools/agent_bridge [--port 9101] [--allow-origin https://example.com]
+
+Only pages from the allowed origins (ui.perfetto.dev and the local dev server
+by default) can connect. The bridge listens on 127.0.0.1 only.
+
+Wire protocol (JSON text frames). UI -> bridge:
+  {type: 'hello'}
+  {type: 'open', sid, agent, model, systemPrompt, tools: [{name, description,
+      inputSchema}]}
+  {type: 'user', sid, text}
+  {type: 'tool-results', sid, results: [{callId, text, isError}]}
+  {type: 'interrupt', sid}
+  {type: 'close', sid}
+Bridge -> UI:
+  {type: 'hello', version, agents: [{id, label, available, models: [{id,
+      label}], note?}]}
+  {type: 'text' | 'thought', sid, text}
+  {type: 'tool-call', sid, callId, name, args}
+  {type: 'usage', sid, inputTokens?, outputTokens?, totalTokens?}
+  {type: 'turn-end', sid, reason: 'end' | 'interrupted' | 'error', error?}
+  {type: 'error', sid?, message}
+"""
+
+import argparse
+import asyncio
+import base64
+import hashlib
+import json
+import os
+import secrets
+import shutil
+import socket
+import struct
+import sys
+import tempfile
+import threading
+from typing import Any, Callable, Dict, List, Optional
+
+PROTOCOL_VERSION = 1
+DEFAULT_PORT = 9101
+DEFAULT_ORIGINS = [
+    'https://ui.perfetto.dev',
+    'http://localhost:10000',
+    'http://127.0.0.1:10000',
+]
+MCP_SERVER_NAME = 'perfetto'
+# How long a tool call may wait for the UI. The CLIs' own MCP timeouts are
+# raised to at least this.
+TOOL_TIMEOUT_SEC = 600
+
+VERBOSE = False
+
+
+def log(*args):
+  print('[agent_bridge]', *args, file=sys.stderr, flush=True)
+
+
+def vlog(*args):
+  if VERBOSE:
+    log(*args)
+
+
+# -----------------------------------------------------------------------------
+# MCP shim
+#
+# The CLIs start MCP servers as child processes speaking JSON-RPC over stdio.
+# The bridge starts this same script in --mcp-shim mode, which connects back
+# to the bridge over a localhost socket and copies lines both ways. The bridge
+# itself answers the MCP requests.
+# -----------------------------------------------------------------------------
+
+
+def run_mcp_shim(port: int, sid: str, token: str):
+  sock = socket.create_connection(('127.0.0.1', port))
+  sock.sendall((json.dumps({'sid': sid, 'token': token}) + '\n').encode())
+
+  def pump_stdin():
+    for line in sys.stdin.buffer:
+      sock.sendall(line if line.endswith(b'\n') else line + b'\n')
+    sock.shutdown(socket.SHUT_WR)
+
+  threading.Thread(target=pump_stdin, daemon=True).start()
+  out = sys.stdout.buffer
+  f = sock.makefile('rb')
+  for line in f:
+    out.write(line)
+    out.flush()
+
+
+def mcp_shim_command(port: int, sid: str, token: str) -> List[str]:
+  return [
+      sys.executable,
+      os.path.abspath(__file__), '--mcp-shim',
+      str(port), sid, token
+  ]
+
+
+# -----------------------------------------------------------------------------
+# Agent adapters: one per CLI. Each starts its CLI for one session, sends user
+# messages, interrupts, and turns the CLI's output into bridge events. Tool
+# calls never go through the adapter: they arrive over MCP.
+# -----------------------------------------------------------------------------
+
+
+class Adapter:
+  agent_id = ''
+  label = ''
+  binary = ''
+
+  def __init__(self, session: 'Session'):
+    self.session = session
+    self.proc: Optional[asyncio.subprocess.Process] = None
+    self.stderr_tail: List[str] = []
+
+  # --- Static info ---
+
+  @classmethod
+  def available(cls) -> bool:
+    return shutil.which(cls.binary) is not None
+
+  @classmethod
+  async def list_models(cls) -> List[Dict[str, str]]:
+    return []
+
+  # --- Lifecycle; implemented per CLI ---
+
+  async def start(self):
+    raise NotImplementedError
+
+  async def send_user(self, text: str):
+    raise NotImplementedError
+
+  async def interrupt(self):
+    raise NotImplementedError
+
+  async def close(self):
+    await self.kill()
+
+  # --- Helpers ---
+
+  def emit(self, evt: Dict[str, Any]):
+    self.session.emit(evt)
+
+  def turn_end(self, reason: str, error: Optional[str] = None):
+    self.session.on_turn_end(reason, error)
+
+  async def spawn(self, argv: List[str], env: Optional[Dict[str, str]] = None):
+    vlog('spawn', ' '.join(argv))
+    self.proc = await asyncio.create_subprocess_exec(
+        *argv,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        cwd=self.session.cwd,
+        env={
+            **os.environ,
+            **(env or {})
+        },
+        limit=64 * 1024 * 1024,
+        start_new_session=True,
+    )
+    asyncio.create_task(self._read_stderr())
+    asyncio.create_task(self._read_stdout())
+
+  async def _read_stderr(self):
+    assert self.proc and self.proc.stderr
+    async for line in self.proc.stderr:
+      s = line.decode(errors='replace').rstrip()
+      vlog(f'[{self.agent_id} stderr]', s)
+      self.stderr_tail = (self.stderr_tail + [s])[-20:]
+
+  async def _read_stdout(self):
+    assert self.proc and self.proc.stdout
+    async for line in self.proc.stdout:
+      line = line.strip()
+      if not line:
+        continue
+      try:
+        msg = json.loads(line)
+      except ValueError:
+        vlog(f'[{self.agent_id} stdout]', line.decode(errors='replace'))
+        continue
+      vlog(f'[{self.agent_id} <-]', json.dumps(msg)[:400])
+      try:
+        await self.on_message(msg)
+      except Exception as e:  # pylint: disable=broad-except
+        log(f'{self.agent_id}: error handling {msg}: {e!r}')
+    code = await self.proc.wait()
+    self.on_exit(code)
+
+  async def on_message(self, msg: Dict[str, Any]):
+    raise NotImplementedError
+
+  def on_exit(self, code: int):
+    if not self.session.closed:
+      tail = '\n'.join(self.stderr_tail[-5:])
+      self.session.on_agent_exit(f'{self.label} exited with code {code}' +
+                                 (f':\n{tail}' if tail else ''))
+
+  async def write_json(self, msg: Dict[str, Any]):
+    assert self.proc and self.proc.stdin
+    vlog(f'[{self.agent_id} ->]', json.dumps(msg)[:400])
+    self.proc.stdin.write((json.dumps(msg) + '\n').encode())
+    await self.proc.stdin.drain()
+
+  async def kill(self):
+    if self.proc and self.proc.returncode is None:
+      try:
+        os.killpg(self.proc.pid, 15)
+      except ProcessLookupError:
+        pass
+      try:
+        await asyncio.wait_for(self.proc.wait(), 3)
+      except asyncio.TimeoutError:
+        os.killpg(self.proc.pid, 9)
+
+
+class ClaudeAdapter(Adapter):
+  """Claude Code in print mode with stream-json input and output."""
+  agent_id = 'claude'
+  label = 'Claude Code'
+  binary = 'claude'
+
+  @classmethod
+  async def list_models(cls):
+    # The CLI takes these aliases for the latest model of each family.
+    return [
+        {
+            'id': 'default',
+            'label': 'Default'
+        },
+        {
+            'id': 'opus',
+            'label': 'Opus'
+        },
+        {
+            'id': 'sonnet',
+            'label': 'Sonnet'
+        },
+        {
+            'id': 'haiku',
+            'label': 'Haiku'
+        },
+    ]
+
+  async def start(self):
+    s = self.session
+    mcp = {
+        'mcpServers': {
+            MCP_SERVER_NAME: {
+                'command': s.shim_argv[0],
+                'args': s.shim_argv[1:],
+            }
+        }
+    }
+    allowed = [f'mcp__{MCP_SERVER_NAME}__{t["name"]}' for t in s.tools]
+    argv = [
+        self.binary,
+        '-p',
+        '--input-format',
+        'stream-json',
+        '--output-format',
+        'stream-json',
+        '--verbose',
+        '--include-partial-messages',
+        # None of Claude Code's own tools, and only our MCP server.
+        '--tools',
+        '',
+        '--strict-mcp-config',
+        '--mcp-config',
+        json.dumps(mcp),
+        # No user/project settings: no hooks, no CLAUDE.md, no plugins.
+        '--setting-sources',
+        '',
+        '--system-prompt',
+        s.system_prompt,
+        '--permission-mode',
+        'dontAsk',
+        '--no-session-persistence',
+    ]
+    if allowed:
+      argv += ['--allowedTools', *allowed]
+    if s.model and s.model != 'default':
+      argv += ['--model', s.model]
+    await self.spawn(
+        argv, env={'MCP_TOOL_TIMEOUT': str(TOOL_TIMEOUT_SEC * 1000)})
+    self.interrupting = False
+
+  async def send_user(self, text):
+    await self.write_json({
+        'type': 'user',
+        'message': {
+            'role': 'user',
+            'content': text
+        }
+    })
+
+  async def interrupt(self):
+    self.interrupting = True
+    await self.write_json({
+        'type': 'control_request',
+        'request_id': secrets.token_hex(8),
+        'request': {
+            'subtype': 'interrupt'
+        }
+    })
+
+  async def on_message(self, msg):
+    t = msg.get('type')
+    if t == 'stream_event':
+      ev = msg.get('event', {})
+      if ev.get('type') == 'content_block_delta':
+        d = ev.get('delta', {})
+        if d.get('type') == 'text_delta':
+          self.emit({'type': 'text', 'text': d.get('text', '')})
+        elif d.get('type') == 'thinking_delta':
+          self.emit({'type': 'thought', 'text': d.get('thinking', '')})
+    elif t == 'result':
+      u = msg.get('usage') or {}
+      inp = (
+          u.get('input_tokens', 0) + u.get('cache_creation_input_tokens', 0) +
+          u.get('cache_read_input_tokens', 0))
+      out = u.get('output_tokens', 0)
+      self.emit({
+          'type': 'usage',
+          'inputTokens': inp,
+          'outputTokens': out,
+          'totalTokens': inp + out
+      })
+      if self.interrupting:
+        self.interrupting = False
+        self.turn_end('interrupted')
+      elif msg.get('is_error') or msg.get('subtype') != 'success':
+        err = msg.get('result') or ', '.join(msg.get('errors') or []) or \
+            msg.get('subtype')
+        self.turn_end('error', str(err))
+      else:
+        self.turn_end('end')
+
+
+class JsonRpcAdapter(Adapter):
+  """Base for CLIs that speak JSON-RPC over stdio (ACP, Codex app-server)."""
+
+  # Codex's app-server leaves out the "jsonrpc" member.
+  jsonrpc_member = True
+
+  def __init__(self, session):
+    super().__init__(session)
+    self.next_id = 1
+    self.futures: Dict[int, asyncio.Future] = {}
+
+  async def write_rpc(self, msg: Dict[str, Any]):
+    if self.jsonrpc_member:
+      msg = {'jsonrpc': '2.0', **msg}
+    await self.write_json(msg)
+
+  async def request(self, method: str, params: Dict[str, Any]) -> Any:
+    rid = self.next_id
+    self.next_id += 1
+    fut = asyncio.get_running_loop().create_future()
+    self.futures[rid] = fut
+    await self.write_rpc({'id': rid, 'method': method, 'params': params})
+    return await fut
+
+  async def notify(self, method: str, params: Dict[str, Any]):
+    await self.write_rpc({'method': method, 'params': params})
+
+  async def respond(self, rid: Any, result: Any):
+    await self.write_rpc({'id': rid, 'result': result})
+
+  async def on_message(self, msg):
+    if 'method' in msg:
+      if 'id' in msg:
+        await self.on_request(msg['id'], msg['method'], msg.get('params', {}))
+      else:
+        await self.on_notification(msg['method'], msg.get('params', {}))
+      return
+    fut = self.futures.pop(msg.get('id'), None)
+    if fut is None or fut.done():
+      return
+    if 'error' in msg:
+      err = msg['error']
+      fut.set_exception(
+          RuntimeError(
+              err.get('message', 'error') +
+              (f": {err['data']}" if err.get('data') else '')))
+    else:
+      fut.set_result(msg.get('result'))
+
+  def on_exit(self, code):
+    for fut in self.futures.values():
+      if not fut.done():
+        fut.set_exception(RuntimeError(f'{self.label} exited'))
+    self.futures.clear()
+    super().on_exit(code)
+
+  async def on_request(self, rid, method, params):
+    await self.write_rpc({
+        'id': rid,
+        'error': {
+            'code': -32601,
+            'message': f'{method} not supported'
+        }
+    })
+
+  async def on_notification(self, method, params):
+    pass
+
+
+class GeminiAdapter(JsonRpcAdapter):
+  """Gemini CLI in ACP (Agent Client Protocol) mode."""
+  agent_id = 'gemini'
+  label = 'Gemini CLI'
+  binary = 'gemini'
+
+  @classmethod
+  async def list_models(cls):
+    return [
+        {
+            'id': 'default',
+            'label': 'Default'
+        },
+        {
+            'id': 'auto-gemini-3',
+            'label': 'Auto (Gemini 3)'
+        },
+        {
+            'id': 'gemini-3.1-pro-preview',
+            'label': 'Gemini 3.1 Pro'
+        },
+        {
+            'id': 'gemini-3-flash-preview',
+            'label': 'Gemini 3 Flash'
+        },
+        {
+            'id': 'gemini-2.5-pro',
+            'label': 'Gemini 2.5 Pro'
+        },
+        {
+            'id': 'gemini-2.5-flash',
+            'label': 'Gemini 2.5 Flash'
+        },
+    ]
+
+  @staticmethod
+  def private_home() -> str:
+    """A GEMINI_CLI_HOME that shares the user's login but nothing else.
+
+    Without it Gemini CLI would run the user's hooks, read their GEMINI.md
+    files and write its chat logs and project list into ~/.gemini.
+    """
+    user_dir = os.path.expanduser('~/.gemini')
+    home = os.path.join(
+        os.path.expanduser('~/.cache/perfetto/agent_bridge'), 'gemini-home')
+    gdir = os.path.join(home, '.gemini')
+    os.makedirs(gdir, exist_ok=True)
+    for f in ('oauth_creds.json', 'google_accounts.json'):
+      src, dst = os.path.join(user_dir, f), os.path.join(gdir, f)
+      if os.path.exists(src) and not os.path.lexists(dst):
+        os.symlink(src, dst)
+    auth = 'oauth-personal'
+    try:
+      with open(os.path.join(user_dir, 'settings.json')) as f:
+        user = json.load(f)
+      auth = user.get('security', {}).get(
+          'auth',
+          {}).get('selectedType') or user.get('selectedAuthType') or auth
+    except (OSError, ValueError):
+      pass
+    if os.environ.get('GEMINI_API_KEY'):
+      auth = 'gemini-api-key'
+    with open(os.path.join(gdir, 'settings.json'), 'w') as f:
+      json.dump(
+          {
+              'security': {
+                  'auth': {
+                      'selectedType': auth
+                  },
+                  'folderTrust': {
+                      'enabled': False
+                  }
+              },
+              'privacy': {
+                  'usageStatisticsEnabled': False
+              },
+          }, f)
+    return home
+
+  async def start(self):
+    s = self.session
+    # Per-session settings, read from the session's working directory: no
+    # built-in tools, skills, sub-agents, hooks or context files, and our MCP
+    # server, trusted (no approval prompts) and with a long timeout.
+    gdir = os.path.join(s.cwd, '.gemini')
+    os.makedirs(gdir)
+    with open(os.path.join(gdir, 'settings.json'), 'w') as f:
+      json.dump(
+          {
+              'tools': {
+                  'core': []
+              },
+              'context': {
+                  'fileName': ['__NO_CONTEXT_FILE__.md'],
+                  'includeDirectoryTree': False
+              },
+              'skills': {
+                  'enabled': False
+              },
+              'experimental': {
+                  'enableAgents': False
+              },
+              'agents': {
+                  'overrides': {
+                      'codebase_investigator': {
+                          'enabled': False
+                      },
+                      'cli_help': {
+                          'enabled': False
+                      },
+                      'generalist': {
+                          'enabled': False
+                      },
+                  }
+              },
+              'hooksConfig': {
+                  'enabled': False
+              },
+              'mcpServers': {
+                  MCP_SERVER_NAME: {
+                      'command': s.shim_argv[0],
+                      'args': s.shim_argv[1:],
+                      'trust': True,
+                      'timeout': TOOL_TIMEOUT_SEC * 1000,
+                  }
+              },
+          }, f)
+    prompt_file = os.path.join(s.cwd, '.gemini', 'system.md')
+    with open(prompt_file, 'w') as f:
+      f.write(s.system_prompt)
+    argv = [self.binary, '--acp', '--approval-mode', 'yolo']
+    if s.model and s.model != 'default':
+      argv += ['--model', s.model]
+    await self.spawn(
+        argv,
+        env={
+            'GEMINI_CLI_HOME': self.private_home(),
+            'GEMINI_SYSTEM_MD': prompt_file,
+        })
+    await self.request(
+        'initialize', {
+            'protocolVersion': 1,
+            'clientCapabilities': {
+                'fs': {
+                    'readTextFile': False,
+                    'writeTextFile': False
+                }
+            }
+        })
+    res = await self.request('session/new', {'cwd': s.cwd, 'mcpServers': []})
+    self.acp_session = res['sessionId']
+
+  async def send_user(self, text):
+    asyncio.create_task(self._prompt(text))
+
+  async def _prompt(self, text):
+    try:
+      res = await self.request('session/prompt', {
+          'sessionId': self.acp_session,
+          'prompt': [{
+              'type': 'text',
+              'text': text
+          }]
+      })
+    except RuntimeError as e:
+      self.turn_end('error', str(e))
+      return
+    reason = (res or {}).get('stopReason')
+    if reason == 'cancelled':
+      self.turn_end('interrupted')
+    elif reason in ('end_turn', None):
+      self.turn_end('end')
+    else:
+      self.turn_end('error', f'Gemini stopped: {reason}')
+
+  async def interrupt(self):
+    await self.notify('session/cancel', {'sessionId': self.acp_session})
+
+  async def on_notification(self, method, params):
+    if method != 'session/update':
+      return
+    u = params.get('update', {})
+    kind = u.get('sessionUpdate')
+    content = u.get('content') or {}
+    if kind == 'agent_message_chunk' and content.get('type') == 'text':
+      self.emit({'type': 'text', 'text': content.get('text', '')})
+    elif kind == 'agent_thought_chunk' and content.get('type') == 'text':
+      self.emit({'type': 'thought', 'text': content.get('text', '')})
+
+  async def on_request(self, rid, method, params):
+    if method == 'session/request_permission':
+      # Only our MCP tools exist, and the UI decides what they do.
+      await self.respond(
+          rid, {'outcome': {
+              'outcome': 'selected',
+              'optionId': 'proceed_once'
+          }})
+      return
+    await super().on_request(rid, method, params)
+
+
+class CodexAdapter(JsonRpcAdapter):
+  """OpenAI Codex CLI's app-server (JSON-RPC over stdio).
+
+  The UI's tools are given to the thread as "dynamic tools", which Codex
+  calls by sending us an item/tool/call request: no MCP server is involved.
+  """
+  agent_id = 'codex'
+  label = 'Codex'
+  binary = 'codex'
+  jsonrpc_member = False
+
+  DISABLED_FEATURES = [
+      'shell_tool', 'unified_exec', 'shell_snapshot', 'view_image', 'apps',
+      'plugins', 'remote_plugin', 'hooks', 'image_generation', 'browser_use',
+      'browser_use_external', 'in_app_browser', 'computer_use', 'goals',
+      'sleep_tool', 'tool_suggest', 'skill_search', 'memories',
+      'skill_mcp_dependency_install', 'workspace_dependencies',
+      'code_mode_host', 'guardian_approval', 'standalone_web_search',
+      'tool_call_mcp_elicitation'
+  ]
+  models_cache: Optional[List[Dict[str, str]]] = None
+
+  @staticmethod
+  def codex_home() -> str:
+    return os.environ.get('CODEX_HOME', os.path.expanduser('~/.codex'))
+
+  @classmethod
+  def argv(cls, workdir: str) -> List[str]:
+    argv = [cls.binary, 'app-server', '--listen', 'stdio://']
+    for feature in cls.DISABLED_FEATURES:
+      argv += ['--disable', feature]
+    cfg = {
+        'web_search': '"disabled"',
+        'agents.enabled': 'false',
+        'tools.experimental_request_user_input.enabled': 'false',
+        'tools.update_plan.enabled': 'false',
+        'include_permissions_instructions': 'false',
+        'include_environment_context': 'false',
+        'include_apps_instructions': 'false',
+        'project_doc_max_bytes': '0',
+        'approval_policy': '"never"',
+        'sandbox_mode': '"read-only"',
+    }
+    catalog = cls.patched_catalog(workdir)
+    if catalog:
+      cfg['model_catalog_json'] = json.dumps(catalog)
+    for k, v in cfg.items():
+      argv += ['-c', f'{k}={v}']
+    return argv
+
+  @classmethod
+  def patched_catalog(cls, workdir: str) -> Optional[str]:
+    """A copy of Codex's model catalog with plain function calling.
+
+    Codex's cached catalog marks its models "code mode only", where the model
+    only gets a JavaScript exec tool and calls other tools from inside the
+    script. A session-local copy with that (and apply_patch, and the search
+    tool that hides tools) turned off makes our tools ordinary functions.
+    """
+    try:
+      with open(os.path.join(cls.codex_home(), 'models_cache.json')) as f:
+        models = json.load(f)['models']
+    except (OSError, ValueError, KeyError):
+      return None
+    for m in models:
+      m['tool_mode'] = None
+      m['apply_patch_tool_type'] = None
+      m['experimental_supported_tools'] = []
+      m['supports_search_tool'] = False
+    path = os.path.join(workdir, 'codex_models.json')
+    with open(path, 'w') as f:
+      json.dump({'models': models}, f)
+    return path
+
+  @classmethod
+  async def list_models(cls):
+    if cls.models_cache is None:
+      workdir = tempfile.mkdtemp(prefix='perfetto-agent-')
+      try:
+        proc = await asyncio.create_subprocess_exec(
+            *cls.argv(workdir),
+            cwd=workdir,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+            limit=64 * 1024 * 1024)
+        assert proc.stdin and proc.stdout
+        proc.stdin.write((json.dumps({
+            'id': 1,
+            'method': 'initialize',
+            'params': {
+                'clientInfo': {
+                    'name': 'perfetto_agent_bridge',
+                    'version': '1'
+                },
+                'capabilities': {
+                    'experimentalApi': True
+                }
+            }
+        }) + '\n' + json.dumps({
+            'method': 'initialized',
+            'params': {}
+        }) + '\n' + json.dumps({
+            'id': 2,
+            'method': 'model/list',
+            'params': {}
+        }) + '\n').encode())
+        await proc.stdin.drain()
+        models = []
+        while True:
+          line = await asyncio.wait_for(proc.stdout.readline(), 30)
+          if not line:
+            break
+          msg = json.loads(line)
+          if msg.get('id') == 2:
+            models = msg.get('result', {}).get('data', [])
+            break
+        proc.kill()
+        await proc.wait()
+      finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+      cls.models_cache = [{
+          'id': m['id'],
+          'label': m.get('displayName') or m['id']
+      } for m in models]
+    return cls.models_cache
+
+  async def start(self):
+    s = self.session
+    await self.spawn(self.argv(s.cwd))
+    await self.request(
+        'initialize', {
+            'clientInfo': {
+                'name': 'perfetto_agent_bridge',
+                'version': '1'
+            },
+            'capabilities': {
+                'experimentalApi':
+                    True,
+                'optOutNotificationMethods': [
+                    'thread/readState/changed', 'account/rateLimits/updated',
+                    'turn/moderationMetadata', 'remoteControl/status/changed'
+                ]
+            }
+        })
+    await self.notify('initialized', {})
+    params = {
+        'cwd':
+            s.cwd,
+        'baseInstructions':
+            s.system_prompt,
+        'ephemeral':
+            True,
+        'config': {
+            'model_reasoning_summary': 'detailed'
+        },
+        'dynamicTools': [{
+            'type': 'function',
+            'name': t['name'],
+            'description': t.get('description', ''),
+            'inputSchema': t.get('inputSchema') or {
+                'type': 'object'
+            },
+        } for t in s.tools],
+    }
+    if s.model and s.model != 'default':
+      params['model'] = s.model
+    res = await self.request('thread/start', params)
+    self.thread_id = res['thread']['id']
+    self.turn_id = None
+    self.last_usage: Dict[str, Any] = {}
+
+  async def send_user(self, text):
+    res = await self.request(
+        'turn/start', {
+            'threadId': self.thread_id,
+            'input': [{
+                'type': 'text',
+                'text': text,
+                'text_elements': []
+            }]
+        })
+    self.turn_id = res['turn']['id']
+
+  async def interrupt(self):
+    if self.turn_id:
+      await self.request('turn/interrupt', {
+          'threadId': self.thread_id,
+          'turnId': self.turn_id
+      })
+
+  async def on_request(self, rid, method, params):
+    if method == 'item/tool/call':
+
+      def answer(text, is_error):
+        asyncio.create_task(
+            self.respond(
+                rid, {
+                    'success': not is_error,
+                    'contentItems': [{
+                        'type': 'inputText',
+                        'text': text
+                    }]
+                }))
+
+      self.session.tool_call(
+          params.get('tool'),
+          params.get('arguments') or {}, answer)
+      return
+    if method in ('item/commandExecution/requestApproval',
+                  'item/fileChange/requestApproval'):
+      await self.respond(rid, {'decision': 'decline'})
+      return
+    await super().on_request(rid, method, params)
+
+  async def on_notification(self, method, params):
+    if method == 'item/agentMessage/delta':
+      self.emit({'type': 'text', 'text': params.get('delta', '')})
+    elif method == 'item/reasoning/summaryTextDelta':
+      self.emit({'type': 'thought', 'text': params.get('delta', '')})
+    elif method == 'thread/tokenUsage/updated':
+      self.last_usage = params.get('tokenUsage', {}).get('last', {})
+    elif method == 'turn/completed':
+      turn = params.get('turn', {})
+      u = self.last_usage
+      if u:
+        self.emit({
+            'type': 'usage',
+            'inputTokens': u.get('inputTokens'),
+            'outputTokens': u.get('outputTokens'),
+            'totalTokens': u.get('totalTokens'),
+        })
+      self.turn_id = None
+      status = turn.get('status')
+      if status == 'completed':
+        self.turn_end('end')
+      elif status == 'interrupted':
+        self.turn_end('interrupted')
+      else:
+        err = turn.get('error') or {}
+        self.turn_end('error', err.get('message') or f'Turn {status}')
+
+
+class AntigravityAdapter(Adapter):
+  """Google Antigravity CLI (agy) in print mode with stream-json.
+
+  agy can't replace its tools with native ones: MCP tools are reached through
+  its call_mcp_tool proxy, so the system prompt lists our tools and how to
+  call them. It has no way to interrupt a turn but SIGINT, which ends the
+  process; the next message resumes the conversation in a new one.
+  """
+  agent_id = 'antigravity'
+  label = 'Antigravity'
+  binary = 'agy'
+
+  @classmethod
+  async def list_models(cls):
+    proc = await asyncio.create_subprocess_exec(
+        cls.binary,
+        'models',
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL)
+    out, _ = await asyncio.wait_for(proc.communicate(), 30)
+    models = [{'id': 'default', 'label': 'Default'}]
+    for line in out.decode(errors='replace').splitlines():
+      parts = line.split('\t')
+      if len(parts) >= 2 and parts[0].strip():
+        models.append({'id': parts[0].strip(), 'label': parts[1].strip()})
+    return models
+
+  def system_prompt(self) -> str:
+    s = self.session
+    lines = [
+        s.system_prompt, '', '# Tools', '',
+        'Your tools are on the MCP server named "%s". Call one with '
+        'call_mcp_tool, setting ServerName to "%s", ToolName to the tool\'s '
+        'name and Arguments to an object that matches its schema. These are '
+        'the only tools you have:' % (MCP_SERVER_NAME, MCP_SERVER_NAME), ''
+    ]
+    for t in s.tools:
+      lines += [
+          f'## {t["name"]}', '',
+          t.get('description', ''), '',
+          'Arguments schema: ' + json.dumps(t.get('inputSchema') or {}), ''
+      ]
+    return '\n'.join(lines)
+
+  async def start(self):
+    s = self.session
+    agents_dir = os.path.join(s.cwd, '.agents', 'agents')
+    os.makedirs(agents_dir)
+    server = {
+        'name': MCP_SERVER_NAME,
+        'command': s.shim_argv[0],
+        'args': s.shim_argv[1:],
+        'timeoutSeconds': TOOL_TIMEOUT_SEC,
+    }
+    # The frontmatter is YAML; JSON values are valid YAML flow style.
+    with open(os.path.join(agents_dir, 'perfetto.md'), 'w') as f:
+      f.write('---\n'
+              'name: perfetto\n'
+              'description: Perfetto UI assistant with only the UI\'s tools.\n'
+              'mainAgent: true\n'
+              'subagent: false\n'
+              'excludeDefaultComponents: true\n'
+              'inheritMcp: false\n'
+              'tools: []\n'
+              f'mcpServers: [{json.dumps(server)}]\n'
+              '---\n'
+              '# System Prompt\n' + self.system_prompt() + '\n')
+    self.settings = os.path.join(s.cwd, 'agy_settings.json')
+    with open(self.settings, 'w') as f:
+      json.dump({'permissions': {'allow': [f'mcp({MCP_SERVER_NAME}/*)']}}, f)
+    self.conversation: Optional[str] = None
+    self.exited = False
+    self.interrupting = False
+    # SIGINT ends the process; that exit is expected, not a failure.
+    self.expect_exit = False
+    await self.launch()
+
+  async def launch(self):
+    s = self.session
+    argv = [
+        self.binary, '-p=', '--input-format', 'stream-json', '--output-format',
+        'stream-json', '--agent', 'perfetto', '--settings', self.settings
+    ]
+    if s.model and s.model != 'default':
+      argv += ['--model', s.model]
+    if self.conversation:
+      argv += ['--conversation', self.conversation]
+    self.exited = False
+    await self.spawn(argv)
+
+  async def send_user(self, text):
+    if self.expect_exit and self.proc:
+      await self.proc.wait()
+    if self.exited:
+      await self.launch()
+    await self.write_json({
+        'event': 'user',
+        'message': {
+            'role': 'user',
+            'content': text
+        }
+    })
+
+  async def interrupt(self):
+    if self.proc and self.proc.returncode is None:
+      self.interrupting = True
+      self.expect_exit = True
+      self.proc.send_signal(2)  # SIGINT
+
+  def on_exit(self, code):
+    self.exited = True
+    if self.expect_exit:
+      self.expect_exit = False
+      if self.interrupting:
+        # Ended before reporting the interrupted turn.
+        self.interrupting = False
+        self.turn_end('interrupted')
+      return
+    super().on_exit(code)
+
+  async def on_message(self, msg):
+    ev = msg.get('event')
+    if ev == 'init':
+      self.conversation = msg.get('conversation_id') or self.conversation
+    elif ev == 'step_update':
+      st = msg.get('step_update', {})
+      if st.get('step_type') == 'agent_response':
+        if st.get('text_delta'):
+          self.emit({'type': 'text', 'text': st['text_delta']})
+        u = st.get('usage')
+        if u:
+          self.emit({
+              'type': 'usage',
+              'inputTokens': u.get('input_tokens'),
+              'outputTokens': u.get('output_tokens'),
+              'totalTokens': u.get('total_tokens'),
+          })
+    elif ev == 'result':
+      r = msg.get('result', {})
+      self.conversation = r.get('conversation_id') or self.conversation
+      if self.interrupting:
+        self.interrupting = False
+        self.turn_end('interrupted')
+      elif r.get('status') == 'SUCCESS':
+        self.turn_end('end')
+      else:
+        self.turn_end('error', r.get('error') or 'Antigravity failed')
+
+
+ADAPTERS = {
+    a.agent_id: a
+    for a in [ClaudeAdapter, CodexAdapter, GeminiAdapter, AntigravityAdapter]
+}
+
+# -----------------------------------------------------------------------------
+# Sessions
+# -----------------------------------------------------------------------------
+
+
+class Session:
+
+  def __init__(self, bridge: 'Bridge', conn: 'WsConn', sid: str,
+               params: Dict[str, Any]):
+    self.bridge = bridge
+    self.conn = conn
+    self.sid = sid
+    self.agent_id = params['agent']
+    self.model = params.get('model') or ''
+    self.system_prompt = params.get('systemPrompt') or ''
+    self.tools = params.get('tools') or []
+    self.token = secrets.token_hex(16)
+    self.shim_argv = mcp_shim_command(bridge.shim_port, sid, self.token)
+    self.cwd = tempfile.mkdtemp(prefix='perfetto-agent-')
+    self.closed = False
+    self.busy = False
+    self.queued_user: List[str] = []
+    # callId -> function(text, is_error) that answers the agent.
+    self.pending_calls: Dict[str, Callable[[str, bool], None]] = {}
+    self.adapter: Adapter = ADAPTERS[self.agent_id](self)
+
+  def emit(self, evt: Dict[str, Any]):
+    if not self.closed:
+      self.conn.send_json({**evt, 'sid': self.sid})
+
+  async def start(self):
+    await self.adapter.start()
+
+  async def user(self, text: str):
+    if self.busy:
+      # Still winding down an interrupted turn; send once it has ended.
+      self.queued_user.append(text)
+      return
+    self.busy = True
+    await self.adapter.send_user(text)
+
+  def on_turn_end(self, reason: str, error: Optional[str] = None):
+    self.busy = False
+    self.fail_pending_calls('The turn ended.')
+    self.emit({'type': 'turn-end', 'reason': reason, 'error': error})
+    if self.queued_user:
+      asyncio.create_task(self.user(self.queued_user.pop(0)))
+
+  def on_agent_exit(self, message: str):
+    self.busy = False
+    self.fail_pending_calls('The agent exited.')
+    self.emit({'type': 'turn-end', 'reason': 'error', 'error': message})
+    self.bridge.drop_session(self.sid)
+
+  async def interrupt(self):
+    self.fail_pending_calls('Cancelled by the user.')
+    if self.busy:
+      await self.adapter.interrupt()
+
+  async def close(self):
+    if self.closed:
+      return
+    self.closed = True
+    self.fail_pending_calls('The session was closed.')
+    try:
+      await self.adapter.close()
+    finally:
+      shutil.rmtree(self.cwd, ignore_errors=True)
+
+  # --- MCP, from the shim ---
+
+  async def on_mcp(self, msg: Dict[str, Any], writer: asyncio.StreamWriter):
+    method = msg.get('method')
+    rid = msg.get('id')
+
+    def reply(result=None, error=None):
+      out = {'jsonrpc': '2.0', 'id': rid}
+      if error is not None:
+        out['error'] = error
+      else:
+        out['result'] = result
+      writer.write((json.dumps(out) + '\n').encode())
+
+    if method == 'initialize':
+      reply({
+          'protocolVersion':
+              msg.get('params', {}).get('protocolVersion', '2025-06-18'),
+          'capabilities': {
+              'tools': {}
+          },
+          'serverInfo': {
+              'name': MCP_SERVER_NAME,
+              'version': '1'
+          },
+      })
+    elif method == 'tools/list':
+      reply({
+          'tools': [{
+              'name': t['name'],
+              'description': t.get('description', ''),
+              'inputSchema': t.get('inputSchema') or {
+                  'type': 'object'
+              },
+              'annotations': {
+                  'readOnlyHint': True
+              },
+          } for t in self.tools]
+      })
+    elif method == 'tools/call':
+      p = msg.get('params', {})
+
+      def answer(text: str, is_error: bool):
+        reply({
+            'content': [{
+                'type': 'text',
+                'text': text
+            }],
+            'isError': is_error,
+        })
+
+      self.tool_call(p.get('name'), p.get('arguments') or {}, answer)
+    elif method == 'ping':
+      reply({})
+    elif rid is not None:
+      reply(error={'code': -32601, 'message': f'Unknown method {method}'})
+
+  def tool_call(self, name: str, args: Dict[str, Any],
+                answer: Callable[[str, bool], None]):
+    """The model called one of the UI's tools: ask the UI to run it."""
+    call_id = secrets.token_hex(6)
+    self.pending_calls[call_id] = answer
+    self.emit({
+        'type': 'tool-call',
+        'callId': call_id,
+        'name': name,
+        'args': args
+    })
+
+  def tool_results(self, results: List[Dict[str, Any]]):
+    for r in results:
+      answer = self.pending_calls.pop(r.get('callId'), None)
+      if answer is not None:
+        try:
+          answer(r.get('text', ''), bool(r.get('isError')))
+        except (ConnectionError, RuntimeError) as e:
+          vlog('could not deliver tool result:', e)
+
+  def fail_pending_calls(self, why: str):
+    for call_id in list(self.pending_calls):
+      self.tool_results([{'callId': call_id, 'text': why, 'isError': True}])
+
+
+# -----------------------------------------------------------------------------
+# Minimal websocket server (RFC 6455): text frames, ping/pong, close.
+# -----------------------------------------------------------------------------
+
+WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
+
+
+class WsConn:
+
+  def __init__(self, reader, writer):
+    self.reader = reader
+    self.writer = writer
+    self.closed = False
+
+  def send_json(self, obj):
+    self.send_frame(0x1, json.dumps(obj).encode())
+
+  def send_frame(self, opcode: int, payload: bytes):
+    if self.closed:
+      return
+    n = len(payload)
+    if n < 126:
+      hdr = struct.pack('!BB', 0x80 | opcode, n)
+    elif n < 65536:
+      hdr = struct.pack('!BBH', 0x80 | opcode, 126, n)
+    else:
+      hdr = struct.pack('!BBQ', 0x80 | opcode, 127, n)
+    self.writer.write(hdr + payload)
+
+  async def recv(self) -> Optional[str]:
+    """Returns the next text message, or None when the connection closes."""
+    buf = b''
+    while True:
+      hdr = await self.reader.readexactly(2)
+      fin, opcode = hdr[0] & 0x80, hdr[0] & 0x0f
+      masked, n = hdr[1] & 0x80, hdr[1] & 0x7f
+      if n == 126:
+        n = struct.unpack('!H', await self.reader.readexactly(2))[0]
+      elif n == 127:
+        n = struct.unpack('!Q', await self.reader.readexactly(8))[0]
+      mask = await self.reader.readexactly(4) if masked else b'\0\0\0\0'
+      data = bytearray(await self.reader.readexactly(n))
+      for i in range(n):
+        data[i] ^= mask[i % 4]
+      if opcode == 0x8:
+        self.send_frame(0x8, b'')
+        return None
+      if opcode == 0x9:
+        self.send_frame(0xA, bytes(data))
+        continue
+      if opcode == 0xA:
+        continue
+      buf += bytes(data)
+      if fin:
+        return buf.decode()
+
+
+# -----------------------------------------------------------------------------
+# The bridge
+# -----------------------------------------------------------------------------
+
+
+class Bridge:
+
+  def __init__(self, port: int, origins: List[str]):
+    self.port = port
+    self.origins = set(origins)
+    self.sessions: Dict[str, Session] = {}
+    self.shim_port = 0
+
+  async def run(self):
+    shim_srv = await asyncio.start_server(self.on_shim, '127.0.0.1', 0)
+    self.shim_port = shim_srv.sockets[0].getsockname()[1]
+    srv = await asyncio.start_server(self.on_http, '127.0.0.1', self.port)
+    agents = ', '.join(
+        f'{a.label} ({"found" if a.available() else "not installed"})'
+        for a in ADAPTERS.values())
+    log(f'listening on ws://127.0.0.1:{self.port}')
+    log(f'agents: {agents}')
+    log(f'allowed origins: {", ".join(sorted(self.origins))}')
+    async with srv, shim_srv:
+      await srv.serve_forever()
+
+  def drop_session(self, sid: str):
+    s = self.sessions.pop(sid, None)
+    if s:
+      asyncio.create_task(s.close())
+
+  # --- Shim connections ---
+
+  async def on_shim(self, reader, writer):
+    try:
+      hello = json.loads(await reader.readline())
+      s = self.sessions.get(hello.get('sid'))
+      if s is None or not secrets.compare_digest(s.token, hello.get(
+          'token', '')):
+        writer.close()
+        return
+      async for line in reader:
+        if line.strip():
+          await s.on_mcp(json.loads(line), writer)
+    except (ValueError, ConnectionError) as e:
+      vlog('shim connection error', e)
+    finally:
+      writer.close()
+
+  # --- Websocket connections from the UI ---
+
+  async def on_http(self, reader, writer):
+    try:
+      head = await reader.readuntil(b'\r\n\r\n')
+    except (asyncio.IncompleteReadError, asyncio.LimitOverrunError):
+      writer.close()
+      return
+    lines = head.decode(errors='replace').split('\r\n')
+    headers = {}
+    for l in lines[1:]:
+      if ':' in l:
+        k, v = l.split(':', 1)
+        headers[k.strip().lower()] = v.strip()
+
+    def respond(status: str, body: str = ''):
+      writer.write(f'HTTP/1.1 {status}\r\nContent-Length: {len(body)}\r\n'
+                   f'Connection: close\r\n\r\n{body}'.encode())
+      writer.close()
+
+    # Only this machine's pages, by name, and only the allowed origins. The
+    # Host check blocks DNS rebinding.
+    host = headers.get('host', '').rsplit(':', 1)[0]
+    if host not in ('127.0.0.1', 'localhost', '[::1]'):
+      return respond('403 Forbidden', 'bad host')
+    origin = headers.get('origin', '')
+    if origin not in self.origins:
+      log(f'rejected connection from origin {origin!r}')
+      return respond('403 Forbidden', 'origin not allowed')
+    if headers.get('upgrade', '').lower() != 'websocket':
+      return respond('426 Upgrade Required', 'websocket only')
+    key = headers.get('sec-websocket-key', '')
+    accept = base64.b64encode(hashlib.sha1(
+        (key + WS_GUID).encode()).digest()).decode()
+    writer.write(('HTTP/1.1 101 Switching Protocols\r\n'
+                  'Upgrade: websocket\r\nConnection: Upgrade\r\n'
+                  f'Sec-WebSocket-Accept: {accept}\r\n\r\n').encode())
+    conn = WsConn(reader, writer)
+    log(f'UI connected from {origin}')
+    owned: List[str] = []
+    try:
+      while True:
+        text = await conn.recv()
+        if text is None:
+          break
+        try:
+          await self.on_ui_message(conn, json.loads(text), owned)
+        except Exception as e:  # pylint: disable=broad-except
+          log(f'error handling UI message: {e!r}')
+          conn.send_json({'type': 'error', 'message': str(e)})
+    except (asyncio.IncompleteReadError, ConnectionError):
+      pass
+    finally:
+      conn.closed = True
+      log('UI disconnected')
+      for sid in owned:
+        self.drop_session(sid)
+      writer.close()
+
+  async def on_ui_message(self, conn: WsConn, msg: Dict[str, Any],
+                          owned: List[str]):
+    t = msg.get('type')
+    sid = msg.get('sid', '')
+    if t == 'hello':
+      agents = []
+      for a in ADAPTERS.values():
+        info = {'id': a.agent_id, 'label': a.label, 'available': a.available()}
+        if info['available']:
+          try:
+            info['models'] = await a.list_models()
+          except Exception as e:  # pylint: disable=broad-except
+            info['models'] = []
+            info['note'] = f'Could not list models: {e}'
+        agents.append(info)
+      conn.send_json({
+          'type': 'hello',
+          'version': PROTOCOL_VERSION,
+          'agents': agents
+      })
+      return
+    if t == 'open':
+      if msg.get('agent') not in ADAPTERS:
+        conn.send_json({
+            'type': 'turn-end',
+            'sid': sid,
+            'reason': 'error',
+            'error': f'Unknown agent {msg.get("agent")}'
+        })
+        return
+      s = Session(self, conn, sid, msg)
+      self.sessions[sid] = s
+      owned.append(sid)
+      log(f'session {sid}: {s.adapter.label} {s.model or "(default model)"}, '
+          f'{len(s.tools)} tools')
+      try:
+        await s.start()
+      except Exception as e:  # pylint: disable=broad-except
+        s.emit({'type': 'turn-end', 'reason': 'error', 'error': str(e)})
+        self.drop_session(sid)
+      return
+    s = self.sessions.get(sid)
+    if s is None:
+      if t != 'close':
+        conn.send_json({
+            'type': 'turn-end',
+            'sid': sid,
+            'reason': 'error',
+            'error': 'The agent session has ended. Send again to restart it.'
+        })
+      return
+    if t == 'user':
+      await s.user(msg.get('text', ''))
+    elif t == 'tool-results':
+      s.tool_results(msg.get('results') or [])
+    elif t == 'interrupt':
+      await s.interrupt()
+    elif t == 'close':
+      self.drop_session(sid)
+
+
+def main():
+  if len(sys.argv) == 5 and sys.argv[1] == '--mcp-shim':
+    run_mcp_shim(int(sys.argv[2]), sys.argv[3], sys.argv[4])
+    return
+  parser = argparse.ArgumentParser(
+      description=__doc__.split('\n\n')[0],
+      formatter_class=argparse.RawDescriptionHelpFormatter)
+  parser.add_argument('--port', type=int, default=DEFAULT_PORT)
+  parser.add_argument(
+      '--allow-origin',
+      action='append',
+      default=[],
+      help='An extra origin allowed to connect (repeatable).')
+  parser.add_argument('-v', '--verbose', action='store_true')
+  args = parser.parse_args()
+  global VERBOSE
+  VERBOSE = args.verbose
+  try:
+    asyncio.run(Bridge(args.port, DEFAULT_ORIGINS + args.allow_origin).run())
+  except KeyboardInterrupt:
+    pass
+
+
+if __name__ == '__main__':
+  main()

@@ -16,6 +16,8 @@ import {z} from 'zod';
 import type {LlmGateway, ModelPath} from '../dev.perfetto.Llm/gateway';
 import type {
   Message,
+  Session,
+  StreamEvent,
   ToolCall,
   ToolDef,
   ToolResult,
@@ -52,9 +54,19 @@ export type AgentEvent =
   | {readonly type: 'error'; readonly message: string};
 
 export class Agent {
-  // The full conversation history (system prompt aside). Owned here because LLM
-  // endpoints are stateless and we resend it every request.
+  // The full conversation history (system prompt aside). This is the
+  // transcript of record: it is what gets persisted, restored and retried
+  // from, whichever backend runs the conversation.
   private history: Message[] = [];
+
+  // The model session the conversation is currently running in. Kept across
+  // turns and reopened (seeded with the history) when the model, system
+  // prompt or tools change, or after a backend error.
+  private session?: Session;
+  // What `session` was opened with; a different key means a new session.
+  private sessionKey?: string;
+  // How many history entries `session` has been given.
+  private sessionLen = 0;
 
   /**
    * @param gateway - The LLM gateway used to drive the model.
@@ -88,6 +100,19 @@ export class Agent {
 
   reset(): void {
     this.history = [];
+    this.closeSession();
+  }
+
+  /** Release the model session, e.g. when the chat is discarded. */
+  dispose(): void {
+    this.closeSession();
+  }
+
+  private closeSession(): void {
+    this.session?.close();
+    this.session = undefined;
+    this.sessionKey = undefined;
+    this.sessionLen = 0;
   }
 
   /** The full conversation history, e.g. for persisting the conversation. */
@@ -98,6 +123,7 @@ export class Agent {
   /** Replace the conversation history, e.g. when restoring a conversation. */
   setHistory(history: readonly Message[]): void {
     this.history = [...history];
+    this.closeSession();
   }
 
   /**
@@ -186,15 +212,26 @@ export class Agent {
       let turnText = '';
       let backendError: string | undefined;
 
-      for await (const evt of this.gateway.createStream(
-        model,
-        {
-          systemPrompt: this.getSystemPrompt(),
-          messages: this.history,
-          tools: toolDefs,
-        },
-        abortSignal,
-      )) {
+      let session: Session;
+      try {
+        session = this.getSession(model, toolDefs);
+      } catch (e) {
+        yield {type: 'error', message: `Could not start the model: ${e}`};
+        return;
+      }
+      // Everything the session hasn't seen yet: the model's previous turn and
+      // the new input.
+      const delta = this.history.slice(this.sessionLen);
+      this.sessionLen = this.history.length;
+
+      let stream: AsyncGenerator<StreamEvent, void, void>;
+      try {
+        stream = session.send(delta, abortSignal);
+      } catch (e) {
+        this.closeSession();
+        throw e;
+      }
+      for await (const evt of this.guardStream(stream)) {
         switch (evt.type) {
           case 'text':
             turnText += evt.text;
@@ -225,6 +262,9 @@ export class Agent {
       if (signal?.aborted) return;
 
       if (backendError !== undefined) {
+        // The session's view of the conversation is now uncertain; a retry
+        // reopens one seeded with the history.
+        this.closeSession();
         yield {type: 'error', message: backendError};
         return;
       }
@@ -262,6 +302,60 @@ export class Agent {
         `Stopped after ${MAX_ITERATIONS} tool-use rounds without a ` +
         `final answer. Try narrowing the question.`,
     };
+  }
+
+  // Return the session to run this round in, opening a new one (seeded with
+  // the history up to the pending input) if there is none or what it was
+  // opened with has changed.
+  private getSession(model: ModelPath, toolDefs: readonly ToolDef[]): Session {
+    const systemPrompt = this.getSystemPrompt();
+    const key = JSON.stringify({
+      model,
+      systemPrompt,
+      tools: toolDefs.map((t) => [t.name, t.description]),
+    });
+    if (this.session !== undefined && this.sessionKey === key) {
+      return this.session;
+    }
+    this.closeSession();
+    // The trailing user / tool-result messages are the input of the round
+    // about to run, so they go to the first send() rather than the seed.
+    let seedLen = this.history.length;
+    while (seedLen > 0) {
+      const role = this.history[seedLen - 1]?.role;
+      if (role !== 'user' && role !== 'tool-result') break;
+      seedLen--;
+    }
+    // A tool-result's matching tool-call stays with it, out of the seed.
+    if (
+      seedLen > 0 &&
+      seedLen < this.history.length &&
+      this.history[seedLen - 1]?.role === 'tool-call' &&
+      this.history[seedLen]?.role === 'tool-result'
+    ) {
+      seedLen--;
+    }
+    this.session = this.gateway.openSession(model, {
+      systemPrompt,
+      tools: toolDefs,
+      history: this.history.slice(0, seedLen),
+    });
+    this.sessionKey = key;
+    this.sessionLen = seedLen;
+    return this.session;
+  }
+
+  // Pass a session's events through, closing the session if the stream throws
+  // so that a retry starts from a fresh one.
+  private async *guardStream(
+    stream: AsyncGenerator<StreamEvent, void, void>,
+  ): AsyncGenerator<StreamEvent, void, void> {
+    try {
+      yield* stream;
+    } catch (e) {
+      this.closeSession();
+      throw e;
+    }
   }
 
   // Execute one tool call. The meta-tools (list_tools / more_tools) are handled

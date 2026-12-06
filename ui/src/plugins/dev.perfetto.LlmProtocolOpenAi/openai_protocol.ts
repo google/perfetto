@@ -23,7 +23,7 @@ import type {
   ToolCall,
 } from '../dev.perfetto.Llm/protocol';
 import {parseSse} from '../../base/sse';
-import {zodToJsonSchema} from './json_schema';
+import {zodToJsonSchema} from '../dev.perfetto.Llm/json_schema';
 
 // Sensible default openai-compatible placeholder URL for local llama.cpp.
 // Since a lot of backends use the openapi protocol, it makes sense to be

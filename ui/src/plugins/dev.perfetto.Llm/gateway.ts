@@ -19,8 +19,16 @@
 // configuration is independent of any loaded trace.
 
 import type {Setting} from '../../public/settings';
-import type {Request, Protocol, StreamEvent, AvailableModel} from './protocol';
+import type {
+  Request,
+  Protocol,
+  StreamEvent,
+  AvailableModel,
+  Session,
+  SessionOptions,
+} from './protocol';
 import type {ModelRole, Provider, ProvidersSetting} from './config';
+import {HistorySession} from './history_session';
 
 // Fully qualified path to a model containing providerId/modelId.
 export interface ModelPath {
@@ -210,11 +218,74 @@ export class LlmGateway {
     const protocol = this.protocols.get(provider.protocol);
     if (!protocol) return undefined;
 
+    if (protocol.createStream === undefined) {
+      // A session-only protocol: run the request as a one-off session.
+      const session = this.openSession(model, {
+        systemPrompt: request.systemPrompt,
+        tools: request.tools,
+        history: [],
+      });
+      try {
+        yield* session.send(request.messages, signal);
+      } finally {
+        session.close();
+      }
+      return;
+    }
     yield* protocol.createStream(
       modelInfo.modelName,
       request,
       provider.credentials,
       signal,
     );
+  }
+
+  /**
+   * Open a stateful conversation with a model. Protocols that keep their own
+   * context (e.g. a local agent CLI) implement this natively; for every other
+   * protocol the gateway keeps the history and resends it each turn.
+   *
+   * @param model Fully qualified provider/model ids to use.
+   * @param options System prompt, tools and any prior history. Fixed for the
+   *   life of the session.
+   * @returns The session. The caller must close() it when done. A backend
+   *   that can't be reached reports it from the session's first send().
+   * @throws Error if the model or its protocol is unknown.
+   */
+  openSession(model: ModelPath, options: SessionOptions): Session {
+    const provider = this.listProviders().find(
+      (p) => p.id === model.providerId,
+    );
+    const modelInfo = provider?.models.find((m) => m.id === model.modelId);
+    const protocol =
+      provider === undefined
+        ? undefined
+        : this.protocols.get(provider.protocol);
+    if (!provider || !modelInfo || !protocol) {
+      throw new Error(`Unknown model ${model.providerId}/${model.modelId}`);
+    }
+    if (protocol.openSession !== undefined) {
+      return protocol.openSession(
+        modelInfo.modelName,
+        options,
+        provider.credentials,
+      );
+    }
+    return new HistorySession(
+      protocol,
+      modelInfo.modelName,
+      options,
+      provider.credentials,
+    );
+  }
+
+  /**
+   * Remove a provider pushed with registerProvider(), e.g. when the extension
+   * server or local bridge that advertised it goes away.
+   *
+   * @param providerId The id of the provider to remove.
+   */
+  unregisterProvider(providerId: string): void {
+    this.staticProviders.delete(providerId);
   }
 }

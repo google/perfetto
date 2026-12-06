@@ -253,6 +253,15 @@ export class ChatSession {
    * Abort the in-flight turn and drop any queued follow-ups - "stop" means
    * stop. Leaves the transcript in place with a "(turn cancelled)" marker.
    */
+  /**
+   * Cancel any in-flight turn and release the model session (e.g. a local
+   * agent process). Call when switching away from this conversation.
+   */
+  dispose(): void {
+    if (this.loading) this.cancel();
+    this.agent.dispose();
+  }
+
   cancel(): void {
     this.abort?.abort();
     this.pendingFollowUps = [];

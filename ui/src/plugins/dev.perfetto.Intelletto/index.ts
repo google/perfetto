@@ -227,9 +227,7 @@ export default class IntellettoPlugin
           onOpenConversation: (id) => {
             const stored = store.get(id);
             if (stored === undefined || skills === undefined) return;
-            if (IntellettoPlugin.session?.loading) {
-              IntellettoPlugin.session.cancel();
-            }
+            IntellettoPlugin.session?.dispose();
             IntellettoPlugin.session = new ChatSession(
               gateway,
               () => IntellettoPlugin.getActiveTools(),
@@ -244,9 +242,7 @@ export default class IntellettoPlugin
             );
           },
           onNewConversation: () => {
-            if (IntellettoPlugin.session?.loading) {
-              IntellettoPlugin.session.cancel();
-            }
+            IntellettoPlugin.session?.dispose();
             IntellettoPlugin.session = undefined;
           },
           onRenameConversation:
@@ -257,9 +253,7 @@ export default class IntellettoPlugin
             store.delete(id);
             // Deleting the open conversation drops back to a fresh one.
             if (IntellettoPlugin.session?.id === id) {
-              if (IntellettoPlugin.session.loading) {
-                IntellettoPlugin.session.cancel();
-              }
+              IntellettoPlugin.session.dispose();
               IntellettoPlugin.session = undefined;
             }
           },
