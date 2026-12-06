@@ -13,28 +13,25 @@
 // limitations under the License.
 
 import m from 'mithril';
-import type {Engine} from '../../../trace_processor/engine';
-import type {SqlValue} from '../../../trace_processor/query_result';
-import {EmptyState} from '../../../widgets/empty_state';
-import {DataGrid} from '../../../components/widgets/datagrid/datagrid';
-import {SQLDataSource} from '../../../components/widgets/datagrid/sql_data_source';
-import type {ColumnSchema} from '../../../components/widgets/datagrid/datagrid_schema';
-import type {Filter} from '../../../components/widgets/datagrid/model';
+import type {Engine} from '../../../../../../trace_processor/engine';
+import type {SqlValue} from '../../../../../../trace_processor/query_result';
+import {EmptyState} from '../../../../../../widgets/empty_state';
+import {DataGrid} from '../../../../../../components/widgets/datagrid/datagrid';
+import {SQLDataSource} from '../../../../../../components/widgets/datagrid/sql_data_source';
+import type {ColumnSchema} from '../../../../../../components/widgets/datagrid/datagrid_schema';
+import type {Filter} from '../../../../../../components/widgets/datagrid/model';
 import {fmtHex} from '../format';
 import {
-  type NavFn,
+  type HrefFn,
   sizeRenderer,
   countRenderer,
   shortClassName,
-  RowCounter,
-  rowCountHeading,
   COL_INFO,
   colHeader,
 } from '../components';
 import {dumpFilterSql} from '../queries';
 import type {HeapDump} from '../types';
-import {Anchor} from '../../../widgets/anchor';
-import {DetailsShell} from '../../../widgets/details_shell';
+import {Anchor} from '../../../../../../widgets/anchor';
 
 function buildQuery(activeDump: HeapDump): string {
   return `
@@ -55,7 +52,7 @@ function buildQuery(activeDump: HeapDump): string {
   `;
 }
 
-function makeUiSchema(navigate: NavFn): ColumnSchema {
+function makeUiSchema(hrefFor: HrefFn): ColumnSchema {
   return {
     id: {
       title: 'Object',
@@ -67,7 +64,7 @@ function makeUiSchema(navigate: NavFn): ColumnSchema {
         return m(
           Anchor,
           {
-            onclick: () => navigate('object', {id, label: display}),
+            href: hrefFor({kind: 'java-object', id}),
           },
           display,
         );
@@ -108,9 +105,9 @@ function makeUiSchema(navigate: NavFn): ColumnSchema {
 interface ArraysViewAttrs {
   readonly engine: Engine;
   readonly activeDump: HeapDump;
-  readonly navigate: NavFn;
-  readonly clearNavParam: (key: string) => void;
-  readonly initialArrayHash?: string;
+  readonly hrefFor: HrefFn;
+  readonly clearNavParams: (...keys: string[]) => void;
+  readonly arrayHashFilter?: string;
   readonly hasFieldValues?: boolean;
 }
 
@@ -122,72 +119,62 @@ export function ArraysView({
     engine,
     tableOrSubquery: query,
   });
-  const counter = new RowCounter();
 
-  let filters: Filter[] = [];
-
-  function applyNavFilter(
-    ah: string | undefined,
-    clearNavParam: (key: string) => void,
-  ) {
-    if (!ah) return;
-    filters = [{field: 'array_hash', op: '=' as const, value: ah}];
-    clearNavParam('arrayHash');
-  }
+  let localFilters: Filter[] = [];
 
   return {
-    oninit(vnode) {
-      applyNavFilter(vnode.attrs.initialArrayHash, vnode.attrs.clearNavParam);
-    },
-    onbeforeupdate(vnode) {
-      applyNavFilter(vnode.attrs.initialArrayHash, vnode.attrs.clearNavParam);
-    },
     onremove() {
       datasource.dispose();
-      counter.dispose();
     },
     view(vnode) {
-      const {navigate} = vnode.attrs;
+      const {hrefFor, clearNavParams, arrayHashFilter} = vnode.attrs;
+      const isUrlFilter = (flt: Filter) =>
+        arrayHashFilter !== undefined &&
+        flt.field === 'array_hash' &&
+        flt.op === '=' &&
+        flt.value === arrayHashFilter;
+      const filters: readonly Filter[] =
+        arrayHashFilter !== undefined
+          ? [
+              {field: 'array_hash', op: '=', value: arrayHashFilter},
+              ...localFilters,
+            ]
+          : localFilters;
       if (vnode.attrs.hasFieldValues === false) {
-        return m(
-          DetailsShell,
-          {title: 'Arrays', fillHeight: true},
-          m(EmptyState, {
-            icon: 'data_array',
-            title: 'Array data requires an ART heap dump (.hprof)',
-            fillHeight: true,
-          }),
-        );
+        return m(EmptyState, {
+          icon: 'data_array',
+          title: 'Array data requires an ART heap dump (.hprof)',
+          fillHeight: true,
+        });
       }
 
-      return m(
-        DetailsShell,
-        {
-          title: rowCountHeading(
-            'Arrays',
-            counter.use({engine, query, filters}),
-          ),
-          fillHeight: true,
+      return m(DataGrid, {
+        schema: makeUiSchema(hrefFor),
+        data: datasource,
+        fillHeight: true,
+        initialColumns: [
+          {id: 'id', field: 'id'},
+          {id: 'cls', field: 'cls'},
+          {id: 'self_size', field: 'self_size'},
+          {id: 'native_size', field: 'native_size'},
+          {id: 'element_count', field: 'element_count'},
+          {id: 'heap', field: 'heap'},
+        ],
+        filters,
+        onFiltersChanged: (f) => {
+          if (arrayHashFilter !== undefined) {
+            const urlIdx = f.findIndex(isUrlFilter);
+            if (urlIdx === -1) {
+              localFilters = [...f];
+              clearNavParams('arrayHash');
+            } else {
+              localFilters = f.filter((_, i) => i !== urlIdx);
+            }
+          } else {
+            localFilters = [...f];
+          }
         },
-        m(DataGrid, {
-          schema: makeUiSchema(navigate),
-          data: datasource,
-          fillHeight: true,
-          initialColumns: [
-            {id: 'id', field: 'id'},
-            {id: 'cls', field: 'cls'},
-            {id: 'self_size', field: 'self_size'},
-            {id: 'native_size', field: 'native_size'},
-            {id: 'element_count', field: 'element_count'},
-            {id: 'heap', field: 'heap'},
-          ],
-          filters,
-          showExportButton: true,
-          onFiltersChanged: (f) => {
-            filters = [...f];
-          },
-        }),
-      );
+      });
     },
   };
 }

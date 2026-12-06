@@ -13,25 +13,17 @@
 // limitations under the License.
 
 import m from 'mithril';
-import type {SqlValue} from '../../trace_processor/query_result';
-import {NUM} from '../../trace_processor/query_result';
-import type {CellRenderResult} from '../../components/widgets/datagrid/datagrid_schema';
-import type {Filter} from '../../components/widgets/datagrid/model';
-import {filterToSql} from '../../components/widgets/datagrid/sql_utils';
-import type {Engine} from '../../trace_processor/engine';
+import type {SqlValue} from '../../../../../trace_processor/query_result';
+import type {CellRenderResult} from '../../../../../components/widgets/datagrid/datagrid_schema';
 import type {InstanceRow, PathEntry, PrimOrRef} from './types';
 import {fmtSize} from './format';
-import type {NavState} from './nav_state';
-import {Tooltip} from '../../widgets/tooltip';
-import {Icon} from '../../widgets/icon';
-import {Anchor} from '../../widgets/anchor';
-import {AsyncMemo} from '../../base/async_memo';
-import {ClassNameWithWarning} from '../../components/merged_class_warning';
+import type {MemoryHrefFn} from '../memory_route';
+import {Tooltip} from '../../../../../widgets/tooltip';
+import {Icon} from '../../../../../widgets/icon';
+import {Anchor} from '../../../../../widgets/anchor';
+import {ClassNameWithWarning} from '../../../../../components/merged_class_warning';
 
-export type NavFn = (
-  view: NavState['view'],
-  params?: Record<string, unknown>,
-) => void;
+export type HrefFn = MemoryHrefFn;
 
 export type ObjLinkRef = {
   id: number;
@@ -41,12 +33,12 @@ export type ObjLinkRef = {
 
 interface InstanceLinkAttrs {
   readonly row: InstanceRow | ObjLinkRef | null;
-  readonly navigate: NavFn;
+  readonly hrefFor: HrefFn;
 }
 export function InstanceLink(): m.Component<InstanceLinkAttrs> {
   return {
     view(vnode) {
-      const {row, navigate} = vnode.attrs;
+      const {row, hrefFor} = vnode.attrs;
       if (!row || row.id === 0) {
         return m('span.pf-hde-badge-referent', 'ROOT');
       }
@@ -62,7 +54,7 @@ export function InstanceLink(): m.Component<InstanceLinkAttrs> {
         m(
           Anchor,
           {
-            onclick: () => navigate('object', {id: row.id, label: row.display}),
+            href: hrefFor({kind: 'java-object', id: row.id}),
           },
           row.display,
         ),
@@ -83,7 +75,7 @@ export function InstanceLink(): m.Component<InstanceLinkAttrs> {
               ' for ',
               m(InstanceLink, {
                 row: full.referent,
-                navigate,
+                hrefFor,
               }),
             )
           : null,
@@ -151,7 +143,7 @@ export function Section(): m.Component<SectionAttrs> {
 /** Renders a size value as a right-aligned formatted byte string. */
 export function sizeRenderer(value: SqlValue): CellRenderResult {
   return {
-    content: m('span.pf-hde-mono', fmtSize(Number(value ?? 0))),
+    content: fmtSize(Number(value ?? 0)),
     align: 'right',
   };
 }
@@ -175,7 +167,7 @@ export function classNameCellRenderer(
 /** Renders a numeric count value as a right-aligned locale string. */
 export function countRenderer(value: SqlValue): CellRenderResult {
   return {
-    content: m('span.pf-hde-mono', Number(value ?? 0).toLocaleString()),
+    content: Number(value ?? 0).toLocaleString(),
     align: 'right',
   };
 }
@@ -263,99 +255,21 @@ export const SQL_PREAMBLE =
   'INCLUDE PERFETTO MODULE android.memory.heap_graph.dominator_tree;\n' +
   'INCLUDE PERFETTO MODULE android.memory.heap_graph.shortest_path_tree';
 
-export interface RowCountArgs {
-  readonly engine: Engine;
-  // The (unfiltered) query backing the grid.
-  readonly query: string;
-  readonly preamble?: string;
-  // The grid's current filters.
-  readonly filters: readonly Filter[];
-}
-
-export interface RowCount {
-  // Undefined until loaded (or if the count failed).
-  readonly total?: number;
-  // Undefined when there are no filters, or until loaded.
-  readonly filtered?: number;
-}
-
-/**
- * Total and filtered row counts for a SQL-backed DataGrid view.
- * Call `use()` every render with the current query and filters, and pass the
- * result to `rowCountHeading()`. Call `dispose()` in onremove.
- */
-export class RowCounter {
-  private readonly totalMemo = new AsyncMemo<number | undefined>();
-  private readonly filteredMemo = new AsyncMemo<number | undefined>();
-
-  use({engine, query, preamble, filters}: RowCountArgs): RowCount {
-    const prefix = preamble ? `${preamble};\n` : '';
-    const total = this.totalMemo.use({
-      key: {prefix, query},
-      compute: () =>
-        countRows(engine, `${prefix}SELECT COUNT(*) AS cnt FROM (${query})`),
-    }).data;
-
-    if (filters.length === 0) return {total};
-
-    const where = filters.map((f) => filterToSql(f, f.field)).join(' AND ');
-    const filtered = this.filteredMemo.use({
-      key: {prefix, query, where},
-      // Keep showing the previous filtered count while the filters change.
-      retainOn: ['where'],
-      compute: () =>
-        countRows(
-          engine,
-          `${prefix}SELECT COUNT(*) AS cnt FROM (${query}) WHERE ${where}`,
-        ),
-    }).data;
-    return {total, filtered};
-  }
-
-  dispose(): void {
-    this.totalMemo.dispose();
-    this.filteredMemo.dispose();
-  }
-}
-
-async function countRows(
-  engine: Engine,
-  sql: string,
-): Promise<number | undefined> {
-  try {
-    const r = await engine.query(sql);
-    return r.firstRow({cnt: NUM}).cnt;
-  } catch (e) {
-    console.error(e);
-    return undefined;
-  }
-}
-
-/** Format a heading like "Objects (1,234)" or "Objects (42 / 1,234)". */
-export function rowCountHeading(label: string, count: RowCount): string {
-  const {total, filtered} = count;
-  if (total === undefined) return label;
-  if (filtered !== undefined && filtered !== total) {
-    return `${label} (${filtered.toLocaleString()} / ${total.toLocaleString()})`;
-  }
-  return `${label} (${total.toLocaleString()})`;
-}
-
 interface PrimOrRefCellAttrs {
   readonly v: PrimOrRef;
-  readonly navigate: NavFn;
+  readonly hrefFor: HrefFn;
 }
 export function PrimOrRefCell(): m.Component<PrimOrRefCellAttrs> {
   return {
     view(vnode) {
-      const {v, navigate} = vnode.attrs;
+      const {v, hrefFor} = vnode.attrs;
       if (v.kind === 'ref') {
         return m(InstanceLink, {
           row: {id: v.id, display: v.display, str: v.str},
-          navigate,
+          hrefFor,
         });
       }
-      return m('span.pf-hde-mono', v.v);
+      return v.v;
     },
   };
 }
@@ -418,7 +332,7 @@ export function BitmapImage(): m.Component<BitmapImageAttrs> {
 /** Renders a single dominator-tree path as an indented arrow chain. */
 export function renderPath(
   path: readonly PathEntry[],
-  navigate: NavFn,
+  hrefFor: HrefFn,
 ): m.Children {
   return m(
     '.pf-hde-view-stack--tight',
@@ -432,7 +346,7 @@ export function renderPath(
         },
         [
           m('span.pf-hde-path-arrow', i === 0 ? '' : '\u2192'),
-          m(InstanceLink, {row: pe.row, navigate}),
+          m(InstanceLink, {row: pe.row, hrefFor}),
           pe.field ? m('span.pf-hde-path-field', pe.field) : null,
         ],
       ),

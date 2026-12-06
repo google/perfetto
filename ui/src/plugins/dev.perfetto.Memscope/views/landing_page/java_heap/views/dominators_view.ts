@@ -13,34 +13,30 @@
 // limitations under the License.
 
 import m from 'mithril';
-import type {Engine} from '../../../trace_processor/engine';
-import type {SqlValue} from '../../../trace_processor/query_result';
-import {DataGrid} from '../../../components/widgets/datagrid/datagrid';
-import {SQLDataSource} from '../../../components/widgets/datagrid/sql_data_source';
-import type {ColumnSchema} from '../../../components/widgets/datagrid/datagrid_schema';
+import type {Engine} from '../../../../../../trace_processor/engine';
+import type {SqlValue} from '../../../../../../trace_processor/query_result';
+import {DataGrid} from '../../../../../../components/widgets/datagrid/datagrid';
+import {SQLDataSource} from '../../../../../../components/widgets/datagrid/sql_data_source';
+import type {ColumnSchema} from '../../../../../../components/widgets/datagrid/datagrid_schema';
 import {fmtHex} from '../format';
 import {
-  type NavFn,
+  type HrefFn,
   sizeRenderer,
   countRenderer,
   shortClassName,
   SQL_PREAMBLE,
-  RowCounter,
-  rowCountHeading,
   COL_INFO,
   colHeader,
   classNameCellRenderer,
 } from '../components';
 import {dumpFilterSql} from '../queries';
 import type {HeapDump} from '../types';
-import type {Filter} from '../../../components/widgets/datagrid/model';
-import {Anchor} from '../../../widgets/anchor';
-import {DetailsShell} from '../../../widgets/details_shell';
+import {Anchor} from '../../../../../../widgets/anchor';
 
 interface DominatorsViewAttrs {
   readonly engine: Engine;
   readonly activeDump: HeapDump;
-  readonly navigate: NavFn;
+  readonly hrefFor: HrefFn;
   readonly potentiallyMergedClasses: ReadonlySet<string>;
 }
 
@@ -69,7 +65,7 @@ function buildQuery(activeDump: HeapDump): string {
 }
 
 function makeUiSchema(
-  navigate: NavFn,
+  hrefFor: HrefFn,
   potentiallyMergedClasses: ReadonlySet<string>,
 ): ColumnSchema {
   return {
@@ -83,7 +79,7 @@ function makeUiSchema(
         return m(
           Anchor,
           {
-            onclick: () => navigate('object', {id, label: display}),
+            href: hrefFor({kind: 'java-object', id}),
           },
           display,
         );
@@ -162,50 +158,32 @@ export function DominatorsView({
     tableOrSubquery: query,
     preamble: SQL_PREAMBLE,
   });
-  const counter = new RowCounter();
-  // The grid owns its filters; this mirrors them for the row count.
-  let filters: readonly Filter[] = [];
 
   return {
     onremove() {
       datasource.dispose();
-      counter.dispose();
     },
     view(vnode) {
-      const {navigate, potentiallyMergedClasses} = vnode.attrs;
+      const {hrefFor, potentiallyMergedClasses} = vnode.attrs;
 
-      return m(
-        DetailsShell,
-        {
-          title: rowCountHeading(
-            'Dominators',
-            counter.use({engine, query, preamble: SQL_PREAMBLE, filters}),
-          ),
-          fillHeight: true,
-        },
-        m(DataGrid, {
-          schema: makeUiSchema(navigate, potentiallyMergedClasses),
-          data: datasource,
-          fillHeight: true,
-          initialColumns: [
-            {id: 'id', field: 'id'},
-            {id: 'cls', field: 'cls'},
-            {id: 'retained', field: 'retained', sort: 'DESC' as const},
-            {id: 'retained_native', field: 'retained_native'},
-            {id: 'retained_count', field: 'retained_count'},
-            {id: 'self_size', field: 'self_size'},
-            {id: 'reachable_size', field: 'reachable_size'},
-            {id: 'reachable_native', field: 'reachable_native'},
-            {id: 'reachable_count', field: 'reachable_count'},
-            {id: 'heap', field: 'heap'},
-            {id: 'root_type', field: 'root_type'},
-          ],
-          showExportButton: true,
-          onFiltersChanged: (f) => {
-            filters = f;
-          },
-        }),
-      );
+      return m(DataGrid, {
+        schema: makeUiSchema(hrefFor, potentiallyMergedClasses),
+        data: datasource,
+        fillHeight: true,
+        initialColumns: [
+          {id: 'id', field: 'id'},
+          {id: 'cls', field: 'cls'},
+          {id: 'retained', field: 'retained', sort: 'DESC' as const},
+          {id: 'retained_native', field: 'retained_native'},
+          {id: 'retained_count', field: 'retained_count'},
+          {id: 'self_size', field: 'self_size'},
+          {id: 'reachable_size', field: 'reachable_size'},
+          {id: 'reachable_native', field: 'reachable_native'},
+          {id: 'reachable_count', field: 'reachable_count'},
+          {id: 'heap', field: 'heap'},
+          {id: 'root_type', field: 'root_type'},
+        ],
+      });
     },
   };
 }

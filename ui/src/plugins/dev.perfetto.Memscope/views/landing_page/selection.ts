@@ -12,18 +12,66 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// The page-wide snapshot selection, shared between the composition timeline
+// The page-wide snapshot selection, shared between the memory timeline
 // (which drives it) and the sections below (which render relative to it).
-// Identified by absolute timestamp so each section - which loads its own
-// snapshots/dumps - can correlate by nearest ts.
+// Single selections store the resolved dump/snapshot timestamp per source
+// directly (never the arbitrary clicked timestamp); range selections store the
+// brushed [base, sel] time window.
 
 import type {time} from '../../../../base/time';
 
-export interface MemSelection {
-  // The inspected snapshot's timestamp.
-  readonly sel: time;
-  // When a range was brushed, the earlier baseline snapshot to diff against.
-  readonly base?: time;
+export interface DumpSelection {
+  readonly smaps?: time;
+  readonly java?: time;
+  readonly native?: time;
+}
+
+export type MemSelection =
+  | {
+      readonly kind: 'single';
+      readonly sel: DumpSelection;
+    }
+  | {
+      readonly kind: 'range';
+      readonly base: time;
+      readonly sel: time;
+    };
+
+export function selectedSmapsTs(
+  selection: MemSelection | undefined,
+): time | undefined {
+  if (selection === undefined) return undefined;
+  return selection.kind === 'single' ? selection.sel.smaps : selection.sel;
+}
+
+export function selectedJavaTs(
+  selection: MemSelection | undefined,
+): time | undefined {
+  if (selection === undefined) return undefined;
+  return selection.kind === 'single' ? selection.sel.java : selection.sel;
+}
+
+export function selectedNativeTs(
+  selection: MemSelection | undefined,
+): time | undefined {
+  if (selection === undefined) return undefined;
+  return selection.kind === 'single' ? selection.sel.native : selection.sel;
+}
+
+export function selectedBaseTs(
+  selection: MemSelection | undefined,
+): time | undefined {
+  return selection?.kind === 'range' ? selection.base : undefined;
+}
+
+export function withSelectedJavaTs(
+  prev: MemSelection | undefined,
+  ts: time,
+): MemSelection {
+  if (prev?.kind === 'single') {
+    return {kind: 'single', sel: {...prev.sel, java: ts}};
+  }
+  return {kind: 'single', sel: {java: ts}};
 }
 
 // The row of a ts-ascending series nearest to `ts`. Falls back to the last row

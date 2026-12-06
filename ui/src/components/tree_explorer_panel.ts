@@ -71,6 +71,11 @@ export interface TreeExplorerPanelAttrs {
   // with null default content and show the result when hovering the node's
   // icon.
   readonly renderNodeTooltip?: TreeExplorerNodeTooltipRenderer;
+
+  // When true, omits the built-in Flamegraph / Call Tree / Functions tab bar
+  // and renders only the view selected by `state.displayMode` (for hosts that
+  // own display-mode navigation externally, such as a sidebar tree).
+  readonly hideDisplayModeTabs?: boolean;
 }
 
 // The batteries-included tree explorer: a tab bar switching between the
@@ -167,6 +172,49 @@ export class TreeExplorerPanel implements m.ClassComponent<TreeExplorerPanelAttr
         ),
       );
 
+    const renderModeContent = (mode: TreeExplorerDisplayMode) => {
+      switch (mode) {
+        case 'flamegraph':
+          return renderWithFilterBar(
+            m(Flamegraph, {
+              metrics,
+              state,
+              data,
+              highlightRegex,
+              nodeIcon: attrs.nodeIcon,
+              renderNodeTooltip: attrs.renderNodeTooltip,
+              onStateChange: attrs.onStateChange,
+            }),
+          );
+        case 'tree':
+          return renderWithFilterBar(
+            data === undefined
+              ? renderLoading()
+              : m(TreeExplorerTreeView, {
+                  data,
+                  unit,
+                  nodeIcon: attrs.nodeIcon,
+                  renderNodeTooltip: attrs.renderNodeTooltip,
+                }),
+          );
+        case 'flat':
+          return renderWithFilterBar(
+            data === undefined
+              ? renderLoading()
+              : m(TreeExplorerFlatView, {
+                  data,
+                  unit,
+                  nodeIcon: attrs.nodeIcon,
+                  renderNodeTooltip: attrs.renderNodeTooltip,
+                }),
+          );
+      }
+    };
+
+    if (attrs.hideDisplayModeTabs) {
+      return m('.pf-tree-explorer', renderModeContent(displayMode));
+    }
+
     return m(
       '.pf-tree-explorer',
       m(Tabs, {
@@ -183,47 +231,19 @@ export class TreeExplorerPanel implements m.ClassComponent<TreeExplorerPanelAttr
             key: 'flamegraph',
             title: 'Flamegraph',
             lazy: true,
-            content: renderWithFilterBar(
-              m(Flamegraph, {
-                metrics,
-                state,
-                data,
-                highlightRegex,
-                nodeIcon: attrs.nodeIcon,
-                renderNodeTooltip: attrs.renderNodeTooltip,
-                onStateChange: attrs.onStateChange,
-              }),
-            ),
+            content: renderModeContent('flamegraph'),
           },
           {
             key: 'tree',
             title: 'Call Tree',
             lazy: true,
-            content: renderWithFilterBar(
-              data === undefined
-                ? renderLoading()
-                : m(TreeExplorerTreeView, {
-                    data,
-                    unit,
-                    nodeIcon: attrs.nodeIcon,
-                    renderNodeTooltip: attrs.renderNodeTooltip,
-                  }),
-            ),
+            content: renderModeContent('tree'),
           },
           {
             key: 'flat',
             title: 'Functions',
             lazy: true,
-            content: renderWithFilterBar(
-              data === undefined
-                ? renderLoading()
-                : m(TreeExplorerFlatView, {
-                    data,
-                    unit,
-                    nodeIcon: attrs.nodeIcon,
-                    renderNodeTooltip: attrs.renderNodeTooltip,
-                  }),
-            ),
+            content: renderModeContent('flat'),
           },
         ],
       }),

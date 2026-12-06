@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import type {time} from '../../base/time';
-import type {OomeDetails} from '../dev.perfetto.HeapProfile/oome_callstack_common';
+import type {time} from '../../../../../base/time';
+import type {OomeDetails} from '../../../../dev.perfetto.HeapProfile/oome_callstack_common';
 
 export type {OomeDetails};
 
@@ -22,12 +22,6 @@ export interface HeapDump {
   readonly ts: time;
   readonly processName: string | null;
   readonly pid: number | null;
-}
-
-export interface HeapInfo {
-  readonly name: string;
-  readonly java: number;
-  readonly native_: number;
 }
 
 export interface DuplicateBitmapGroup {
@@ -61,26 +55,9 @@ export interface OomeData {
   readonly details: OomeDetails;
 }
 
-export interface OverviewData {
-  readonly reachableInstanceCount: number;
-  readonly unreachableInstanceCount: number;
-  readonly classCount: number;
-  readonly heaps: readonly HeapInfo[];
-  readonly duplicateBitmaps?: readonly DuplicateBitmapGroup[];
+export interface DuplicatesData {
   readonly duplicateStrings?: readonly DuplicateStringGroup[];
   readonly duplicateArrays?: readonly DuplicateArrayGroup[];
-  /** Process oom_score_adj at the dump instant; null if the trace has none. */
-  readonly oomScore: number | null;
-  /** oom_adj bucket name from the stdlib (e.g. "cached"); null if unavailable. */
-  readonly oomBucket: string | null;
-  /** The anon RSS + swap size of the process (in bytes) at the time of the heap dump. */
-  readonly anonRssAndSwapSize: bigint | null;
-  /** The dmabuf size of the process (in bytes) at the time of the heap dump. */
-  readonly dmabufRssSize: bigint | null;
-  /** The process uptime at the time of the heap dump. */
-  readonly processUptime: bigint | null;
-  /** OOME details, if the dump was triggered by an OutOfMemoryError. */
-  readonly oome: OomeDetails | undefined;
 }
 
 export type PrimOrRef =

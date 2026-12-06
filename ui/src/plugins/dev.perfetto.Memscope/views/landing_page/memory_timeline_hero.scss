@@ -1,0 +1,462 @@
+// Copyright (C) 2026 The Android Open Source Project
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Ultra-compact inline Memory Timeline living directly inside the top bar.
+.pf-memtl-inline {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+
+  &__loading {
+    flex: 1;
+    height: 44px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 6px;
+    background: color-mix(
+      in srgb,
+      var(--pf-col-inset) 55%,
+      var(--pf-col-surface)
+    );
+    border: 1px solid color-mix(in srgb, var(--pf-col-border) 50%, transparent);
+    font-size: 11px;
+    color: var(--pf-color-text-hint);
+  }
+}
+
+.pf-memtl__delta-badge-val {
+  font-weight: 700;
+}
+
+.pf-memtl__canvas-wrap {
+  position: relative;
+  flex: 1 1 200px;
+  min-width: 180px;
+  user-select: none;
+}
+
+.pf-memtl__svg {
+  display: block;
+  width: 100%;
+  cursor: crosshair;
+  touch-action: none;
+  overflow: visible;
+}
+
+// Optional process RSS + Swap sparkline inside the top half of the capsule
+.pf-memtl__rss-band {
+  pointer-events: none;
+}
+
+.pf-memtl__band-sep {
+  stroke: color-mix(in srgb, var(--pf-col-border) 48%, transparent);
+  stroke-width: 1;
+  pointer-events: none;
+}
+
+.pf-memtl__rss-ytick {
+  font-size: 9px;
+  font-family: var(--pf-font-monospace);
+  font-variant-numeric: tabular-nums;
+  fill: var(--pf-color-text-muted);
+  text-anchor: start;
+  paint-order: stroke;
+  stroke: color-mix(in srgb, var(--pf-col-inset) 50%, var(--pf-col-surface));
+  stroke-width: 3;
+  stroke-linejoin: round;
+  opacity: 0.85;
+}
+
+.pf-memtl__rss-area {
+  pointer-events: none;
+}
+
+.pf-memtl__rss-line {
+  fill: none;
+  stroke: #6366f1;
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+.pf-memtl__rss-dot {
+  fill: #6366f1;
+  stroke: var(--pf-col-surface);
+  stroke-width: 1.75;
+  pointer-events: none;
+}
+
+// Recessed capsule & sample rails
+.pf-memtl__track {
+  &--empty {
+    opacity: 0.55;
+  }
+}
+
+.pf-memtl__track-bg {
+  fill: color-mix(in srgb, var(--pf-col-inset) 52%, var(--pf-col-surface));
+  stroke: color-mix(in srgb, var(--pf-col-border) 62%, transparent);
+  stroke-width: 1;
+  pointer-events: none;
+}
+
+.pf-memtl__track-rail {
+  stroke: color-mix(in srgb, var(--pf-col-border) 30%, transparent);
+  stroke-width: 1;
+  stroke-dasharray: 2 5;
+  pointer-events: none;
+}
+
+.pf-memtl__track-empty-msg {
+  font-size: 10px;
+  font-style: italic;
+  fill: var(--pf-color-text-hint);
+  text-anchor: middle;
+  pointer-events: none;
+}
+
+.pf-memtl__vgrid {
+  stroke: color-mix(in srgb, var(--pf-col-border) 28%, transparent);
+  stroke-width: 1;
+  stroke-dasharray: 2 4;
+  pointer-events: none;
+}
+
+.pf-memtl__xlabel {
+  font-size: 9.5px;
+  font-family: var(--pf-font-monospace);
+  font-variant-numeric: tabular-nums;
+  fill: var(--pf-color-text-hint);
+  pointer-events: none;
+}
+
+// Sample markers (harmonized with sidebar & sunburst: Smaps green, Java amber,
+// Native blue). Unselected markers are dimmed so the active / baseline
+// endpoints stand out clearly with an outer focus ring and drop shadow.
+.pf-memtl__marker {
+  pointer-events: none;
+  opacity: 0.36;
+
+  &--in-range {
+    opacity: 0.65;
+  }
+
+  &--hovered {
+    opacity: 0.95;
+  }
+
+  &--sel,
+  &--active,
+  &--base {
+    opacity: 1;
+    filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.32));
+  }
+
+  .pf-memtl__marker-ring {
+    fill: none;
+    stroke-width: 1.75;
+
+    &--hover {
+      stroke-dasharray: 2.5 2;
+      opacity: 0.9;
+    }
+  }
+
+  &--smaps {
+    .pf-memtl__smaps-dot {
+      fill: #22c55e;
+      stroke: var(--pf-col-surface);
+      stroke-width: 1.4;
+    }
+
+    .pf-memtl__smaps-core {
+      fill: var(--pf-col-surface);
+      opacity: 0.9;
+    }
+
+    .pf-memtl__marker-halo {
+      fill: color-mix(in srgb, #22c55e 38%, transparent);
+    }
+
+    .pf-memtl__marker-ring {
+      stroke: #16a34a;
+
+      .pf-theme-provider--dark & {
+        stroke: #4ade80;
+      }
+    }
+
+    &.pf-memtl__marker--sel .pf-memtl__smaps-dot {
+      fill: #16a34a;
+
+      .pf-theme-provider--dark & {
+        fill: #4ade80;
+      }
+    }
+
+    &.pf-memtl__marker--base {
+      .pf-memtl__smaps-dot {
+        fill: var(--pf-color-danger);
+      }
+
+      .pf-memtl__marker-halo {
+        fill: color-mix(in srgb, var(--pf-color-danger) 38%, transparent);
+      }
+
+      .pf-memtl__marker-ring {
+        stroke: var(--pf-color-danger);
+      }
+    }
+  }
+
+  &--java {
+    .pf-memtl__dump-diamond {
+      fill: #f59e0b;
+      stroke: var(--pf-col-surface);
+      stroke-width: 1.4;
+    }
+
+    .pf-memtl__dump-core {
+      fill: var(--pf-col-surface);
+      opacity: 0.92;
+    }
+
+    .pf-memtl__marker-halo {
+      fill: color-mix(in srgb, #f59e0b 38%, transparent);
+    }
+
+    .pf-memtl__marker-ring {
+      stroke: #d97706;
+
+      .pf-theme-provider--dark & {
+        stroke: #fbbf24;
+      }
+    }
+
+    &.pf-memtl__marker--active .pf-memtl__dump-diamond {
+      fill: #d97706;
+
+      .pf-theme-provider--dark & {
+        fill: #fbbf24;
+      }
+    }
+
+    &.pf-memtl__marker--base {
+      .pf-memtl__dump-diamond {
+        fill: var(--pf-color-danger);
+      }
+
+      .pf-memtl__marker-halo {
+        fill: color-mix(in srgb, var(--pf-color-danger) 38%, transparent);
+      }
+
+      .pf-memtl__marker-ring {
+        stroke: var(--pf-color-danger);
+      }
+    }
+  }
+
+  &--native {
+    .pf-memtl__native-pill {
+      fill: #3b82f6;
+      stroke: var(--pf-col-surface);
+      stroke-width: 1.25;
+    }
+
+    .pf-memtl__marker-halo {
+      fill: color-mix(in srgb, #3b82f6 38%, transparent);
+    }
+
+    .pf-memtl__marker-ring {
+      stroke: #2563eb;
+
+      .pf-theme-provider--dark & {
+        stroke: #60a5fa;
+      }
+    }
+
+    &.pf-memtl__marker--sel .pf-memtl__native-pill {
+      fill: #2563eb;
+
+      .pf-theme-provider--dark & {
+        fill: #60a5fa;
+      }
+    }
+
+    &.pf-memtl__marker--base {
+      .pf-memtl__native-pill {
+        fill: var(--pf-color-danger);
+      }
+
+      .pf-memtl__marker-halo {
+        fill: color-mix(in srgb, var(--pf-color-danger) 38%, transparent);
+      }
+
+      .pf-memtl__marker-ring {
+        stroke: var(--pf-color-danger);
+      }
+    }
+  }
+}
+
+// Per-strip resolved diff / cumulative span bars drawn directly on the
+// Smaps, Java, and Native mini-rails.
+.pf-memtl__diff-spans {
+  pointer-events: none;
+}
+
+.pf-memtl__diff-span {
+  .pf-memtl__diff-glow {
+    stroke-width: 4.5;
+    stroke-linecap: round;
+    opacity: 0.22;
+  }
+
+  .pf-memtl__diff-line {
+    stroke-width: 2;
+    stroke-linecap: round;
+  }
+
+  &--smaps {
+    .pf-memtl__diff-glow,
+    .pf-memtl__diff-line {
+      stroke: #22c55e;
+    }
+  }
+
+  &--java {
+    .pf-memtl__diff-glow,
+    .pf-memtl__diff-line {
+      stroke: #f59e0b;
+    }
+  }
+
+  &--native {
+    .pf-memtl__diff-glow,
+    .pf-memtl__diff-line {
+      stroke: #3b82f6;
+    }
+  }
+}
+
+// Selection curtain, edges, and compact tactile handles
+.pf-memtl__curtain {
+  fill: color-mix(in srgb, var(--pf-color-primary) 13%, transparent);
+  pointer-events: none;
+}
+
+.pf-memtl__edge {
+  stroke-width: 1.5;
+  pointer-events: none;
+
+  &--base {
+    stroke: var(--pf-color-danger);
+  }
+
+  &--sel {
+    stroke: var(--pf-color-success);
+  }
+}
+
+.pf-memtl__handle-group {
+  cursor: ew-resize;
+}
+
+.pf-memtl__handle {
+  stroke: var(--pf-col-surface);
+  stroke-width: 1.25;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.22));
+
+  &--base {
+    fill: var(--pf-color-danger);
+  }
+
+  &--sel {
+    fill: var(--pf-color-success);
+  }
+}
+
+.pf-memtl__handle-grip {
+  stroke: rgba(255, 255, 255, 0.88);
+  stroke-width: 1.25;
+  stroke-linecap: round;
+  pointer-events: none;
+}
+
+.pf-memtl__crosshair {
+  stroke: var(--pf-color-text-hint);
+  stroke-width: 1;
+  stroke-dasharray: 2 2;
+  pointer-events: none;
+}
+
+// Floating glass hover / drag HUD anchored cleanly below the top bar so it
+// never obscures the compact timeline.
+.pf-memtl__hud {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 30;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--pf-col-surface) 94%, transparent);
+  backdrop-filter: blur(10px);
+  border: 1px solid color-mix(in srgb, var(--pf-col-border) 85%, transparent);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+
+  &-ts {
+    font-family: var(--pf-font-monospace);
+    font-weight: 700;
+    color: var(--pf-color-text);
+  }
+
+  &-rss {
+    color: #6366f1;
+    font-weight: 600;
+  }
+
+  &-smaps {
+    color: #22c55e;
+    font-weight: 600;
+  }
+
+  &-dump {
+    color: #d97706;
+    font-weight: 600;
+
+    .pf-theme-provider--dark & {
+      color: #fbbf24;
+    }
+  }
+
+  &-native {
+    color: #3b82f6;
+    font-weight: 600;
+
+    .pf-theme-provider--dark & {
+      color: #60a5fa;
+    }
+  }
+}

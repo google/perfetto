@@ -770,7 +770,7 @@ function getHeapGraphNodeOptionalActions(
   isDominator: boolean,
   onNodeSelected?: (pathHashes: string, isDominator: boolean) => void,
 ): ReadonlyArray<TreeExplorerOptionalAction> {
-  if (!trace.plugins.isPluginEnabled('com.android.HeapDumpExplorer')) {
+  if (!trace.plugins.isPluginEnabled('dev.perfetto.Memscope')) {
     return [];
   }
   return [
@@ -784,12 +784,14 @@ function getHeapGraphNodeOptionalActions(
         const pathHashes = properties.get('path_hash_stable');
         if (pathHashes === undefined) return;
 
-        onNodeSelected?.(pathHashes, isDominator);
-
-        const name = node?.name;
-        const nameSuffix =
-          name !== undefined ? `_${encodeURIComponent(name)}` : '';
-        trace.navigate(`#!/heapdump/flamegraph_objects${nameSuffix}`);
+        if (onNodeSelected !== undefined) {
+          onNodeSelected(pathHashes, isDominator);
+        } else {
+          const name = node?.name;
+          const nameSuffix =
+            name !== undefined ? `_${encodeURIComponent(name)}` : '';
+          trace.navigate(`#!/heapdump/flamegraph_objects${nameSuffix}`);
+        }
       },
     },
   ];

@@ -13,40 +13,45 @@
 // limitations under the License.
 
 import m from 'mithril';
-import type {Engine} from '../../../trace_processor/engine';
-import type {SqlValue} from '../../../trace_processor/query_result';
-import {DataGrid} from '../../../components/widgets/datagrid/datagrid';
-import {SQLDataSource} from '../../../components/widgets/datagrid/sql_data_source';
-import type {ColumnSchema} from '../../../components/widgets/datagrid/datagrid_schema';
+import {Memo} from '../../../../../../base/memo';
+import {sqliteString} from '../../../../../../base/string_utils';
+import type {Engine} from '../../../../../../trace_processor/engine';
+import type {SqlValue} from '../../../../../../trace_processor/query_result';
+import {DataGrid} from '../../../../../../components/widgets/datagrid/datagrid';
+import {SQLDataSource} from '../../../../../../components/widgets/datagrid/sql_data_source';
+import type {ColumnSchema} from '../../../../../../components/widgets/datagrid/datagrid_schema';
+import {SqlCombobox} from '../../../../../../components/widgets/sql_combobox';
 import {fmtHex} from '../format';
-import type {Filter} from '../../../components/widgets/datagrid/model';
+import type {Column} from '../../../../../../components/widgets/datagrid/model';
 import {
-  type NavFn,
+  type HrefFn,
   sizeRenderer,
   countRenderer,
   shortClassName,
   SQL_PREAMBLE,
-  RowCounter,
-  rowCountHeading,
   COL_INFO,
   colHeader,
   classNameCellRenderer,
 } from '../components';
 import {dumpFilterSql} from '../queries';
 import type {HeapDump} from '../types';
-import {Anchor} from '../../../widgets/anchor';
-import {DetailsShell} from '../../../widgets/details_shell';
+import {Anchor} from '../../../../../../widgets/anchor';
+import {Button} from '../../../../../../widgets/button';
 
 interface AllObjectsViewAttrs {
   readonly engine: Engine;
   readonly activeDump: HeapDump;
-  readonly navigate: NavFn;
-  readonly clearNavParam: (key: string) => void;
-  readonly initialClass?: string;
+  readonly hrefFor: HrefFn;
+  readonly classFilter?: string;
+  readonly onClassFilterChange: (cls: string | undefined) => void;
   readonly potentiallyMergedClasses: ReadonlySet<string>;
 }
 
-function buildQuery(activeDump: HeapDump): string {
+function buildQuery(activeDump: HeapDump, classFilter?: string): string {
+  const clsClause =
+    classFilter !== undefined
+      ? `\n        AND ifnull(c.deobfuscated_name, c.name) = ${sqliteString(classFilter)}`
+      : '';
   return `
     SELECT
       base.*,
@@ -69,14 +74,24 @@ function buildQuery(activeDump: HeapDump): string {
       LEFT JOIN heap_graph_dominator_tree d ON d.id = o.id
       LEFT JOIN heap_graph_object_data od ON o.object_data_id = od.id
       WHERE o.reachable != 0
-        AND ${dumpFilterSql(activeDump, 'o')}
+        AND ${dumpFilterSql(activeDump, 'o')}${clsClause}
     ) base
     LEFT JOIN heap_graph_shortest_path_tree a ON a.id = base.id
   `;
 }
 
+function buildDistinctClassesQuery(activeDump: HeapDump): string {
+  return `
+    SELECT DISTINCT ifnull(c.deobfuscated_name, c.name) AS value
+    FROM heap_graph_object o
+    JOIN heap_graph_class c ON o.type_id = c.id
+    WHERE o.reachable != 0
+      AND ${dumpFilterSql(activeDump, 'o')}
+  `;
+}
+
 function makeUiSchema(
-  navigate: NavFn,
+  hrefFor: HrefFn,
   potentiallyMergedClasses: ReadonlySet<string>,
 ): ColumnSchema {
   return {
@@ -92,8 +107,7 @@ function makeUiSchema(
           m(
             Anchor,
             {
-              onclick: () =>
-                navigate('object', {id, label: str ? `"${str}"` : display}),
+              href: hrefFor({kind: 'java-object', id}),
             },
             display,
           ),
@@ -170,78 +184,79 @@ function makeUiSchema(
   };
 }
 
-export function AllObjectsView({
-  attrs: {engine, activeDump},
-}: m.Vnode<AllObjectsViewAttrs>): m.Component<AllObjectsViewAttrs> {
-  const query = buildQuery(activeDump);
-  const datasource = new SQLDataSource({
-    engine,
-    tableOrSubquery: query,
-    preamble: SQL_PREAMBLE,
-  });
-  const counter = new RowCounter();
+const INITIAL_COLUMNS: readonly Column[] = [
+  {id: 'id', field: 'id'},
+  {id: 'cls', field: 'cls'},
+  {id: 'retained', field: 'retained', sort: 'DESC' as const},
+  {id: 'retained_native', field: 'retained_native'},
+  {id: 'retained_count', field: 'retained_count'},
+  {id: 'self_size', field: 'self_size'},
+  {id: 'native_size', field: 'native_size'},
+  {id: 'reachable_size', field: 'reachable_size'},
+  {id: 'reachable_native', field: 'reachable_native'},
+  {id: 'reachable_count', field: 'reachable_count'},
+  {id: 'heap', field: 'heap'},
+];
 
-  let filters: Filter[] = [];
-
-  function applyNavFilter(
-    cls: string | undefined,
-    clearNavParam: (key: string) => void,
-  ) {
-    if (!cls) return;
-    filters = [{field: 'cls', op: '=' as const, value: cls}];
-    clearNavParam('cls');
-  }
+export function AllObjectsView(): m.Component<AllObjectsViewAttrs> {
+  const datasourceMemo = new Memo<SQLDataSource>();
 
   return {
-    oninit(vnode) {
-      applyNavFilter(vnode.attrs.initialClass, vnode.attrs.clearNavParam);
-    },
-    onbeforeupdate(vnode) {
-      applyNavFilter(vnode.attrs.initialClass, vnode.attrs.clearNavParam);
-    },
     onremove() {
-      datasource.dispose();
-      counter.dispose();
+      datasourceMemo.dispose();
     },
     view(vnode) {
-      const {navigate, potentiallyMergedClasses} = vnode.attrs;
-      const count = counter.use({
+      const {
         engine,
-        query,
-        preamble: SQL_PREAMBLE,
-        filters,
+        activeDump,
+        hrefFor,
+        classFilter,
+        onClassFilterChange,
+        potentiallyMergedClasses,
+      } = vnode.attrs;
+
+      const filteredQuery = buildQuery(activeDump, classFilter);
+      const datasource = datasourceMemo.use({
+        key: {upid: activeDump.upid, ts: activeDump.ts, classFilter},
+        compute: () =>
+          new SQLDataSource({
+            engine,
+            tableOrSubquery: filteredQuery,
+            preamble: SQL_PREAMBLE,
+          }),
       });
 
-      return m(
-        DetailsShell,
-        {
-          title: rowCountHeading('Objects', count),
-          fillHeight: true,
-        },
-        m(DataGrid, {
-          schema: makeUiSchema(navigate, potentiallyMergedClasses),
-          data: datasource,
-          fillHeight: true,
-          initialColumns: [
-            {id: 'id', field: 'id'},
-            {id: 'cls', field: 'cls'},
-            {id: 'retained', field: 'retained', sort: 'DESC' as const},
-            {id: 'retained_native', field: 'retained_native'},
-            {id: 'retained_count', field: 'retained_count'},
-            {id: 'self_size', field: 'self_size'},
-            {id: 'native_size', field: 'native_size'},
-            {id: 'reachable_size', field: 'reachable_size'},
-            {id: 'reachable_native', field: 'reachable_native'},
-            {id: 'reachable_count', field: 'reachable_count'},
-            {id: 'heap', field: 'heap'},
-          ],
-          filters,
-          showExportButton: true,
-          onFiltersChanged: (f) => {
-            filters = [...f];
-          },
-        }),
-      );
+      const toolbarFilters = m('.pf-hde-objects-filters', [
+        m('label.pf-hde-heading-control', [
+          m(SqlCombobox, {
+            className: 'pf-hde-objects-class-filter',
+            engine,
+            query: buildDistinctClassesQuery(activeDump),
+            cacheKey: `${activeDump.upid}:${activeDump.ts}`,
+            value: classFilter ?? '',
+            placeholder: 'Filter by class...',
+            icon: 'category',
+            onChange: (value: string) =>
+              onClassFilterChange(value !== '' ? value : undefined),
+          }),
+        ]),
+        classFilter !== undefined &&
+          m(Button, {
+            icon: 'close',
+            title: 'Clear class filter',
+            onclick: () => onClassFilterChange(undefined),
+          }),
+      ]);
+
+      return m(DataGrid, {
+        schema: makeUiSchema(hrefFor, potentiallyMergedClasses),
+        data: datasource,
+        fillHeight: true,
+        initialColumns: INITIAL_COLUMNS,
+        filters: [],
+        disableFilterControls: true,
+        toolbarItemsLeft: toolbarFilters,
+      });
     },
   };
 }

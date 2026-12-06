@@ -13,41 +13,42 @@
 // limitations under the License.
 
 import m from 'mithril';
-import {download} from '../../../base/download_utils';
-import type {Trace} from '../../../public/trace';
-import type {time} from '../../../base/time';
+import {download} from '../../../../../../base/download_utils';
+import type {Trace} from '../../../../../../public/trace';
+import type {time} from '../../../../../../base/time';
 import {
   TreeExplorerFetcher,
   type TreeExplorerQueryMetric,
-} from '../../../components/tree_explorer_fetcher';
-import {Memo} from '../../../base/memo';
-import {TreeExplorerPanel} from '../../../components/tree_explorer_panel';
+} from '../../../../../../components/tree_explorer_fetcher';
+import {Memo} from '../../../../../../base/memo';
+import {TreeExplorerPanel} from '../../../../../../components/tree_explorer_panel';
 import {
   createDefaultTreeExplorerState,
+  type TreeExplorerDisplayMode,
   type TreeExplorerState,
   type TreeExplorerOptionalAction,
-} from '../../../widgets/tree_explorer';
-import {AsyncMemo} from '../../../base/async_memo';
+} from '../../../../../../widgets/tree_explorer';
+import {AsyncMemo} from '../../../../../../base/async_memo';
 import {
   isHeapGraphIncomplete,
   incompleteFlamegraphModal,
-} from '../../dev.perfetto.HeapProfile/incomplete_flamegraph';
+} from '../../../../../dev.perfetto.HeapProfile/incomplete_flamegraph';
 import {
   convertTrace,
   type PprofProfileType,
-} from '../../../base/trace_converter';
+} from '../../../../../../base/trace_converter';
 
-import {showModal} from '../../../widgets/modal';
+import {showModal} from '../../../../../../widgets/modal';
 import {
   mergedClassNodeIcon,
   mergedClassNodeTooltipRenderer,
-} from '../../../components/merged_class_flamegraph_hooks';
+} from '../../../../../../components/merged_class_flamegraph_hooks';
 import {
   MERGED_CLASS_FLAMEGRAPH_PROPERTY,
   MERGED_CLASS_PROPERTY,
   mergedClassColumnSql,
-} from '../../dev.perfetto.HeapProfile/merged_class_sql';
-import {NUM} from '../../../trace_processor/query_result';
+} from '../../../../../dev.perfetto.HeapProfile/merged_class_sql';
+import {NUM} from '../../../../../../trace_processor/query_result';
 
 // Referenced by session.openFlamegraphPivotedAt.
 export const METRIC_OBJECT_SIZE = 'Object Size';
@@ -61,6 +62,10 @@ interface FlamegraphViewAttrs {
   readonly onStateChange: (state: TreeExplorerState) => void;
   // Open the flamegraph-objects tab for `pathHashes` (CSV).
   readonly onShowObjects: (pathHashes: string, isDominator: boolean) => void;
+  // Optional externally-driven display mode (used when a host sidebar splits
+  // Flamegraph / Retention Tree / Top Retainers into separate entries).
+  readonly displayMode?: TreeExplorerDisplayMode;
+  readonly hideDisplayModeTabs?: boolean;
 }
 
 // path_hash_stable is exposed unaggregatable (and CAST to TEXT in SQL,
@@ -233,14 +238,14 @@ export function FlamegraphView(): m.Component<FlamegraphViewAttrs> {
         }),
       }).data;
 
-      // First render or after a dump-change reset: create a default
-      // state so the panel renders meaningfully on the same frame.
-
-      let state = attrs.state;
-      if (state === undefined) {
-        state = createDefaultTreeExplorerState(metrics);
-        attrs.onStateChange(state);
-      }
+      // First render or after a dump-change reset: derive a default state
+      // locally without mutating external storage during view().
+      const state = attrs.state ?? createDefaultTreeExplorerState(metrics);
+      const effectiveState =
+        attrs.displayMode !== undefined &&
+        state.displayMode !== attrs.displayMode
+          ? {...state, displayMode: attrs.displayMode}
+          : state;
 
       return [
         incomplete !== undefined &&
@@ -251,8 +256,14 @@ export function FlamegraphView(): m.Component<FlamegraphViewAttrs> {
           }),
         m(TreeExplorerPanel, {
           fetcher,
-          state,
-          onStateChange: attrs.onStateChange,
+          state: effectiveState,
+          hideDisplayModeTabs: attrs.hideDisplayModeTabs,
+          onStateChange: (next) =>
+            attrs.onStateChange(
+              attrs.displayMode !== undefined
+                ? {...next, displayMode: attrs.displayMode}
+                : next,
+            ),
           nodeIcon: MERGED_CLASS_NODE_ICON,
           renderNodeTooltip: MERGED_CLASS_NODE_TOOLTIP,
           extraDownloadItems: [
@@ -273,6 +284,7 @@ export function FlamegraphView(): m.Component<FlamegraphViewAttrs> {
     },
     onremove() {
       fetcherMemo.dispose();
+      incompleteSlot.dispose();
     },
   };
 }

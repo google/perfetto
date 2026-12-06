@@ -19,9 +19,7 @@ import './page.scss';
 // the light/dark theme variables, and a centred, max-width content column, so
 // every Memscope page shares the same chrome and "raised cards on a cool-grey
 // canvas" look. Wrap a view's whole content in it and drop a Page.Title (and
-// optional Page.Subtitle) at the top. SubPage is a lighter wrapper for a nested
-// section that just needs the standard vertical gap + entrance animation
-// without re-establishing the full page chrome.
+// optional Page.Subtitle) at the top.
 
 export function Page(): m.Component {
   return {
@@ -41,14 +39,6 @@ export namespace Page {
   export const Subtitle: m.Component = {
     view({children}: m.Vnode) {
       return m('.pf-memscope-page__subtitle', children);
-    },
-  };
-}
-
-export function SubPage(): m.Component {
-  return {
-    view({children}: m.Vnode) {
-      return m('.pf-memscope-subpage', children);
     },
   };
 }

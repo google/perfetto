@@ -27,7 +27,8 @@ import {
   STR_NULL,
 } from '../../../../../trace_processor/query_result';
 import {Panel} from '../../../components/panel';
-import {Callout} from '../../../components/callout';
+import {Callout} from '../../../../../widgets/callout';
+import {Button, ButtonVariant} from '../../../../../widgets/button';
 import {Intent} from '../../../../../widgets/common';
 import {deltaText, formatBytes, formatDelta, statCard} from '../mem_format';
 import {Ratio} from '../../../components/ratio';
@@ -47,6 +48,10 @@ import {
 } from './frame_categories';
 
 const TITLE = 'Native Memory';
+const SECTION_HELP =
+  'Native heap allocations captured by heapprofd (heap_profile_allocation) ' +
+  'compared against native allocator RSS + swap from profiler_smaps, ' +
+  'highlighting the top unreleased allocation call-stacks.';
 const MAX_STACK_ROWS = 5;
 const COLLAPSED_MIDDLE_FRAMES = 3;
 const COLLAPSED_ROOT_FRAMES = 2;
@@ -397,6 +402,8 @@ export interface NativeSectionAttrs {
   // The page-wide selection (by ts). Undefined → whole trace / latest.
   readonly selTs?: time;
   readonly baseTs?: time;
+  // Jump to the Native Flamegraph page in the memory sidebar tree.
+  readonly onOpenFlamegraph?: () => void;
 }
 
 export class NativeSection implements m.ClassComponent<NativeSectionAttrs> {
@@ -426,12 +433,13 @@ export class NativeSection implements m.ClassComponent<NativeSectionAttrs> {
       retainOn: ['sel', 'base'],
     }).data;
     if (data === undefined) {
-      return loadingPanel({title: TITLE}); // Still loading.
+      return loadingPanel({title: TITLE, help: SECTION_HELP}); // Still loading.
     }
 
     if (!data.hasProfile) {
       return emptyPanel({
         title: TITLE,
+        help: SECTION_HELP,
         message:
           'No native heap profile (heapprofd) data in this trace for this ' +
           'process.',
@@ -491,20 +499,30 @@ export class NativeSection implements m.ClassComponent<NativeSectionAttrs> {
       Panel,
       m(Panel.Header, {
         title: TITLE,
-        controls: showAreaInTimelineLink(
-          trace,
-          findProcessTrack(trace, upid, (k) => k.startsWith('heap_profile:'))
-            ?.uri,
-          data.rangeStart,
-          data.rangeEnd,
-        ),
+        help: SECTION_HELP,
+        controls: [
+          attrs.onOpenFlamegraph !== undefined &&
+            m(Button, {
+              label: 'Flamegraph',
+              icon: 'local_fire_department',
+              variant: ButtonVariant.Outlined,
+              onclick: attrs.onOpenFlamegraph,
+            }),
+          showAreaInTimelineLink(
+            trace,
+            findProcessTrack(trace, upid, (k) => k.startsWith('heap_profile:'))
+              ?.uri,
+            data.rangeStart,
+            data.rangeEnd,
+          ),
+        ],
       }),
       m(
         Panel.Body,
         m(Stack, {spacing: 'large'}, [
           m(
             Callout,
-            {intent: Intent.Warning},
+            {icon: 'info'},
             'The native profiler only sees allocations made ',
             m('b', 'after'),
             " tracing started - it can't explain the past. Leaks present " +
@@ -518,6 +536,10 @@ export class NativeSection implements m.ClassComponent<NativeSectionAttrs> {
                   label: 'RSS anon + swap',
                   value: formatBytes(nativeRss),
                   sub: 'total native private footprint',
+                  help:
+                    'Resident + swapped smaps memory in native allocator ' +
+                    'mappings (scudo, jemalloc, [heap], anonymous libc_malloc ' +
+                    'arenas) at the selected snapshot.',
                 },
               ]),
             statCard([
@@ -533,6 +555,9 @@ export class NativeSection implements m.ClassComponent<NativeSectionAttrs> {
                     : coveragePct !== undefined
                       ? `${Math.round(coveragePct)}% coverage`
                       : 'unreleased over the whole trace',
+                help:
+                  'Net unreleased native bytes observed by heapprofd from ' +
+                  'trace start up to the selected timestamp.',
               },
             ]),
             overhead > 0 &&
@@ -541,6 +566,10 @@ export class NativeSection implements m.ClassComponent<NativeSectionAttrs> {
                   label: 'Allocator overhead + unseen',
                   value: formatBytes(overhead),
                   sub: 'metadata, fragmentation, pre-trace',
+                  help:
+                    'Gap between native smaps RSS + swap and bytes seen by ' +
+                    'heapprofd — includes allocations made before tracing ' +
+                    'started, allocator metadata, and internal fragmentation.',
                 },
               ]),
             stackBytes > 0 &&
@@ -549,6 +578,9 @@ export class NativeSection implements m.ClassComponent<NativeSectionAttrs> {
                   label: 'Thread stacks',
                   value: formatBytes(stackBytes),
                   sub: threads !== undefined ? `${threads} threads` : undefined,
+                  help:
+                    'Resident + swapped smaps memory mapped to thread stacks ' +
+                    '([stack] and [anon:stack_and_tls:...]).',
                 },
               ]),
           ]),

@@ -12,106 +12,582 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Header capture strip: process identity + per-source capture facts. Layout
-// only - the raised-card chrome comes from the Panel this class is applied to.
-.pf-memscope-capture {
+// ---------------------------------------------------------------------------
+// Timeline-First Tree-Sidebar Memory Workspace
+// ---------------------------------------------------------------------------
+.pf-memscope-page.pf-memtree-page {
+  height: 100%;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  margin-bottom: 6px;
-  padding: 12px 16px;
-}
+  overflow: hidden;
+  padding: 0;
 
-.pf-memscope-capture__identity {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 8px;
-  font-size: var(--pf-font-size-s);
-  color: var(--pf-color-text-muted);
+  // Refined card & billboard chrome scoped to the Memory workspace.
+  .pf-memscope-panel:not(.pf-memscope-panel--empty) {
+    border-radius: 10px;
+    border: 1px solid color-mix(in srgb, var(--pf-col-border) 70%, transparent);
+    box-shadow:
+      0 1px 2px rgba(0, 0, 0, 0.04),
+      0 4px 12px rgba(0, 0, 0, 0.02);
+  }
 
-  .pf-memscope-capture__process {
-    font-size: var(--pf-font-size-m);
+  .pf-memscope-panel__header {
+    padding: 12px 18px;
+    border-bottom: 1px solid
+      color-mix(in srgb, var(--pf-col-border) 55%, transparent);
+
+    h2 {
+      font-size: 15px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+  }
+
+  .pf-memscope-panel__body {
+    padding: 14px 18px;
+
+    &:has(> .pf-grid) {
+      padding: 0;
+    }
+  }
+
+  .pf-memscope-billboard {
+    border-radius: 10px;
+    padding: 14px 18px;
+    border: 1px solid color-mix(in srgb, var(--pf-col-border) 70%, transparent);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+  }
+
+  .pf-memscope-billboard__label {
+    font-size: 11px;
     font-weight: 600;
-    color: var(--pf-color-text);
+    letter-spacing: 0.05em;
+    color: var(--pf-color-text-muted);
+  }
+
+  .pf-memscope-billboard__value {
+    font-size: 24px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    font-variant-numeric: tabular-nums;
+    margin-top: 2px;
+  }
+
+  .pf-memscope-billboard__sub {
+    font-size: 11.5px;
+    color: var(--pf-color-text-hint);
+    margin-top: 3px;
+  }
+
+  .pf-memscope-billboard__section + .pf-memscope-billboard__section {
+    border-left-color: color-mix(
+      in srgb,
+      var(--pf-col-border) 55%,
+      transparent
+    );
+  }
+
+  .pf-memscope-panel .pf-memscope-billboard {
+    background: color-mix(
+      in srgb,
+      var(--pf-col-inset) 65%,
+      var(--pf-col-surface)
+    );
+    border-radius: 8px;
+    padding: 10px 14px;
+    box-shadow: none;
   }
 }
 
-.pf-memscope-capture__sources {
+.pf-memtree-header {
+  position: relative;
+  z-index: 10;
+  flex: none;
   display: flex;
-  flex-wrap: wrap;
-  gap: 8px 20px;
+  flex-direction: column;
+  gap: 0;
+  padding: 0;
+  border-bottom: 1px solid var(--pf-col-border);
+  background: var(--pf-col-surface);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
+
+  > .pf-error {
+    margin: 6px 16px;
+  }
 }
 
-.pf-memscope-capture__source {
+.pf-memtree-workspace {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+.pf-memtree-sidebar {
+  width: 214px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 10px;
+  border-right: 1px solid
+    color-mix(in srgb, var(--pf-col-border) 75%, transparent);
+  background: color-mix(in srgb, var(--pf-col-surface) 90%, var(--pf-col-base));
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.pf-memtree-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pf-memtree-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 10px;
+
+  &__header {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    padding: 5px 6px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--pf-color-text);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 0.1s ease;
+
+    &:hover {
+      background: color-mix(in srgb, var(--pf-color-text) 5%, transparent);
+    }
+
+    &--muted {
+      opacity: 0.48;
+    }
+  }
+
+  &__caret {
+    font-size: 16px;
+    color: var(--pf-color-text-hint);
+    margin-left: -2px;
+  }
+
+  &__icon {
+    font-size: 15px;
+    color: var(--pf-color-text-muted);
+  }
+
+  // Domain tints matching the timeline markers & memory sunburst.
+  &--java .pf-memtree-group__icon {
+    color: #d97706;
+
+    .pf-theme-provider--dark & {
+      color: #fbbf24;
+    }
+  }
+
+  &--native .pf-memtree-group__icon {
+    color: #3b82f6;
+
+    .pf-theme-provider--dark & {
+      color: #60a5fa;
+    }
+  }
+
+  &__label {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__children {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin-left: 14px;
+    padding-left: 8px;
+    border-left: 1px solid
+      color-mix(in srgb, var(--pf-col-border) 55%, transparent);
+  }
+}
+
+.pf-memtree-node {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border-radius: 6px;
+  transition: background-color 0.1s ease;
+
+  &:hover {
+    background: color-mix(in srgb, var(--pf-color-text) 5%, transparent);
+
+    .pf-memtree-node__close {
+      opacity: 1;
+    }
+  }
+
+  &--active {
+    background: color-mix(in srgb, var(--pf-color-primary) 11%, transparent);
+
+    &::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 5px;
+      bottom: 5px;
+      width: 3px;
+      border-radius: 0 3px 3px 0;
+      background: var(--pf-color-primary);
+    }
+
+    &:hover {
+      background: color-mix(in srgb, var(--pf-color-primary) 15%, transparent);
+    }
+
+    .pf-memtree-node__btn {
+      color: var(--pf-color-primary);
+      font-weight: 600;
+    }
+
+    .pf-memtree-node__icon {
+      color: var(--pf-color-primary);
+    }
+  }
+
+  &--muted {
+    opacity: 0.45;
+  }
+
+  &__btn {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5.5px 8px 5.5px 10px;
+    border: none;
+    background: transparent;
+    color: var(--pf-color-text);
+    text-decoration: none;
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 500;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  &--nested .pf-memtree-node__btn {
+    font-size: 12px;
+    padding: 4.5px 7px 4.5px 9px;
+  }
+
+  &__icon {
+    flex-shrink: 0;
+    font-size: 15px;
+    color: var(--pf-color-text-muted);
+  }
+
+  &__label {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__close {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    margin-right: 4px;
+    padding: 2px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--pf-color-text-hint);
+    opacity: 0.45;
+    cursor: pointer;
+    transition:
+      opacity 0.1s ease,
+      background-color 0.1s ease,
+      color 0.1s ease;
+
+    .pf-icon {
+      font-size: 13px;
+    }
+
+    &:hover {
+      background: var(--pf-col-inset);
+      color: var(--pf-color-text);
+    }
+  }
+}
+
+.pf-memtree-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--pf-col-base);
+
+  &--scroll {
+    overflow: auto;
+    padding: 18px 22px 36px;
+  }
+
+  &--fill {
+    overflow: hidden;
+  }
+}
+
+@keyframes pf-memtree-fade {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+.pf-memtree-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+  min-width: 500px;
+  max-width: 1440px;
+  margin: 0 auto;
+  animation: pf-memtree-fade 0.12s ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pf-memtree-stack {
+    animation: none;
+  }
+}
+
+.pf-memtree-empty {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 40px 24px;
+}
+
+.pf-memtl-page__empty {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px;
+}
+
+// Single compact top bar combining process selector, inline timeline, and
+// trace-level navigation actions.
+.pf-memtl-topbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  padding: 6px 14px;
+  background: transparent;
+
+  &__left {
+    flex: 0 1 auto;
+    min-width: 170px;
+    max-width: 280px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  &__identity {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+  }
+
+  &__meta-row {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  &__timeline {
+    flex: 1 1 320px;
+    min-width: 240px;
+  }
+
+  &__meta {
+    flex-shrink: 0;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    color: var(--pf-color-text-muted);
+    white-space: nowrap;
+  }
+
+  &--no-timeline {
+    padding: 8px 14px;
+
+    .pf-memtl-topbar__left {
+      flex: 1 1 auto;
+      max-width: none;
+    }
+  }
+}
+
+.pf-memtl-oome-panel {
+  border-color: color-mix(
+    in srgb,
+    var(--pf-color-danger) 45%,
+    var(--pf-col-border)
+  );
+
+  .pf-memscope-panel__header h2 {
+    color: var(--pf-color-danger);
+  }
+}
+
+.pf-memtl-proc-label {
   display: inline-flex;
-  align-items: baseline;
+  align-items: center;
   gap: 6px;
-  font-size: var(--pf-font-size-s);
-  color: var(--pf-color-text-muted);
+  min-width: 0;
+  color: var(--pf-color-text);
+  font-size: 13px;
+}
 
-  &--empty {
-    opacity: 0.6;
+.pf-memtl-proc-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 248px;
+  padding: 3px 6px 3px 9px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--pf-col-border) 75%, transparent);
+  background: color-mix(
+    in srgb,
+    var(--pf-col-inset) 50%,
+    var(--pf-col-surface)
+  );
+  color: var(--pf-color-text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition:
+    border-color 0.12s ease,
+    background-color 0.12s ease,
+    box-shadow 0.12s ease;
+
+  &:hover {
+    border-color: color-mix(in srgb, var(--pf-color-primary) 70%, transparent);
+    background: var(--pf-col-surface);
+    box-shadow: 0 0 0 2px
+      color-mix(in srgb, var(--pf-color-primary) 14%, transparent);
   }
 
-  .pf-memscope-capture__label {
+  &__name {
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__pid {
+    flex-shrink: 0;
+    font-family: var(--pf-font-monospace);
+    font-size: 10px;
+    padding: 1px 4px;
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--pf-col-border) 28%, transparent);
+    color: var(--pf-color-text-muted);
+  }
+
+  &__caret {
+    flex-shrink: 0;
+    font-size: 16px;
+    color: var(--pf-color-text-muted);
+    margin-left: -2px;
+  }
+}
+
+.pf-memtl-proc-opt {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 240px;
+
+  &__main {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  &__name {
     font-weight: 600;
     color: var(--pf-color-text);
   }
 
-  .pf-memscope-capture__facts {
+  &__pid {
+    font-family: var(--pf-font-monospace);
+    font-size: 11px;
+    color: var(--pf-color-text-muted);
+  }
+
+  &__tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  &__tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    color: var(--pf-color-text-muted);
     font-variant-numeric: tabular-nums;
   }
 }
 
 .pf-memscope-capture__dot {
   align-self: center;
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   flex-shrink: 0;
 
-  // Per-source colours, matching the chart series.
+  // Per-source colours, matching the timeline markers & memory sunburst.
   &--smaps {
-    background: #4caf50;
+    background: #22c55e;
   }
 
   &--dump {
-    background: #2196f3;
+    background: #f59e0b;
   }
 
   &--native {
-    background: #ff9800;
-  }
-}
-
-// Explains the default-page change and groups the available actions without
-// forcing the message and controls onto one line on narrow screens.
-.pf-memscope-default-page-callout__body {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 8px 16px;
-}
-
-.pf-memscope-default-page-callout__message {
-  flex: 1;
-  min-width: 280px;
-}
-
-.pf-memscope-default-page-callout__actions {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
-.pf-memscope-default-page-callout__split-button {
-  // ButtonGroup normally removes this shared border. Keep a subtle divider so
-  // the overflow control remains visibly distinct from the navigation action.
-  .pf-button.pf-button--filled:not(:last-child) {
-    border-right: 1px solid var(--pf-color-border);
+    background: #3b82f6;
   }
 }
 
@@ -185,25 +661,23 @@
     }
   }
 
-  // Per-snapshot header for the flamegraph (memory_map), showing the snapshot
-  // index/time, or "diffing #a → #b" in compare mode.
+  // Controls row above the memory map treemap (Java breakdown mode toggle).
   &__section-header {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     flex-wrap: wrap;
-    gap: 10px;
+    gap: 8px 10px;
 
-    .pf-memscope-memmap__section-title {
-      font-weight: 600;
-      color: var(--pf-color-text);
-
-      &--diff {
-        color: var(--pf-color-primary);
-      }
+    .pf-memscope-memmap__java-mode {
+      margin-left: auto;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
     }
 
-    .pf-memscope-memmap__section-hint {
-      font-size: var(--pf-font-size-s);
+    .pf-memscope-memmap__java-mode-label {
+      font-size: var(--pf-font-size-xs);
+      font-weight: 600;
       color: var(--pf-color-text-muted);
     }
   }
@@ -212,7 +686,7 @@
 // Grid of side-by-side top-N tables (the Java / bitmaps section bodies).
 .pf-memscope-tables {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(500px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(500px, 100%), 1fr));
   gap: 8px 32px;
   align-items: start;
 }
@@ -249,12 +723,7 @@
   }
 }
 
-// Monospace class-name cell + its "↳ via <owner>" retainer annotation lines.
-.pf-memscope-classname {
-  font-family: var(--pf-font-family-mono, monospace);
-  font-size: var(--pf-font-size-xs);
-}
-
+// Class-name cell + its "↳ via <owner>" retainer annotation lines.
 a.pf-memscope-classname {
   color: var(--pf-color-primary);
   text-decoration: none;
@@ -270,7 +739,6 @@ a.pf-memscope-classname {
   gap: 1px;
 
   &__via {
-    font-family: var(--pf-font-family-mono, monospace);
     font-size: var(--pf-font-size-xs);
     color: var(--pf-color-text-muted);
   }
@@ -291,7 +759,6 @@ a.pf-memscope-classname {
 .pf-memscope-stack {
   display: flex;
   flex-direction: column;
-  font-family: var(--pf-font-family-mono, monospace);
   font-size: var(--pf-font-size-xs);
   line-height: 1.5;
   word-break: break-all;
@@ -400,7 +867,6 @@ a.pf-memscope-classname {
 }
 
 .pf-memscope-smaps__path {
-  font-family: var(--pf-font-family-mono, monospace);
   font-size: var(--pf-font-size-xs);
   word-break: break-all;
 }
