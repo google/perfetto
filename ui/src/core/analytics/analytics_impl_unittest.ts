@@ -55,8 +55,8 @@ function traceInfo(traceLoadId: string): TraceInfoImpl {
   };
 }
 
-// Reports a trace load that took 8420 ms, in which 'dev.perfetto.Sched' took
-// 312 ms and registered tracks.
+// Reports a trace load that took 8420 ms (5100 ms reading the stream), in which
+// 'dev.perfetto.Sched' took 312 ms and registered tracks.
 function loadTrace(
   analytics: ReturnType<typeof initAnalytics>,
   traceLoadId = 'load-1',
@@ -64,6 +64,7 @@ function loadTrace(
   analytics.traceLoaded(
     traceInfo(traceLoadId),
     8420,
+    5100,
     new Map([['dev.perfetto.Sched', 312]]),
     new Set(['dev.perfetto.Sched']),
   );
@@ -103,7 +104,9 @@ describe('AnalyticsImpl', () => {
           trace_load_id: 'load-1',
           trace_format: 'json+proto',
           trace_size_bucket: '100MB-1GB',
+          trace_source: 'url',
           load_ms: 8420,
+          stream_read_ms: 5100,
         },
       ]);
     });
@@ -162,6 +165,7 @@ describe('AnalyticsImpl', () => {
       analytics.traceLoaded(
         traceInfo(traceLoadId),
         1000,
+        0,
         new Map([...SLOW_PLUGINS, ['late', 20]]),
         new Set(),
       );
