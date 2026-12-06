@@ -267,6 +267,34 @@ TEST(BuildConfigTest, FileSystemRequiresAllowSqlFileAccess) {
   EXPECT_TRUE(io_config->enable_sql_file_access);
 }
 
+// BuildConfig() doesn't set the flag: CreateTraceProcessor() and every server
+// but http add it with EnableInterruptIncludes().
+TEST(BuildConfigTest, EnableInterruptIncludesSetsDevFlag) {
+  TestPlatform platform;
+  GlobalOptions options;
+
+  auto config = BuildConfig(options, &platform);
+  ASSERT_TRUE(config.ok());
+  EXPECT_FALSE(config->enable_dev_features);
+  EXPECT_EQ(config->dev_flags.count("interrupt-includes"), 0u);
+
+  EnableInterruptIncludes(&*config);
+  EXPECT_TRUE(config->enable_dev_features);
+  EXPECT_EQ(config->dev_flags["interrupt-includes"], "true");
+}
+
+TEST(BuildConfigTest, UserDevFlagOverridesInterruptIncludes) {
+  TestPlatform platform;
+  GlobalOptions options;
+  options.dev = true;
+  options.dev_flags = {"interrupt-includes=false"};
+
+  auto config = BuildConfig(options, &platform);
+  ASSERT_TRUE(config.ok());
+  EnableInterruptIncludes(&*config);
+  EXPECT_EQ(config->dev_flags["interrupt-includes"], "false");
+}
+
 // --- FormatSubcommandUsage ---
 
 TEST(FormatSubcommandUsageTest, ContainsAllSections) {
