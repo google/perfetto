@@ -618,6 +618,24 @@ TEST_F(LockFreeTaskRunnerTest, NoSlabLeaks) {
   EXPECT_LE(task_runner.slabs_allocated(), 2u);
 }
 
+// [LockFreeTaskRunner-only] A task runner that does not fill its first slab
+// must hold only that slab. It allocates the second one when the first one
+// overflows.
+TEST_F(LockFreeTaskRunnerTest, SecondSlabAllocatedOnOverflow) {
+  LockFreeTaskRunner task_runner;
+  EXPECT_EQ(task_runner.slabs_allocated(), 1u);
+
+  for (size_t i = 0; i < task_runner_internal::kSlabSize; i++) {
+    task_runner.PostTask([] {});
+  }
+  EXPECT_EQ(task_runner.slabs_allocated(), 1u);
+
+  task_runner.PostTask([&] { task_runner.Quit(); });
+  EXPECT_EQ(task_runner.slabs_allocated(), 2u);
+
+  task_runner.Run();
+}
+
 TYPED_TEST(TaskRunnerTest, RaceOnQuit) {
   std::atomic<LockFreeTaskRunner*> task_runnner{};
 

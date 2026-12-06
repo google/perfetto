@@ -13,9 +13,10 @@ traditional mutex-based synchronization.
 Key properties:
 
 * No mutexes or spinlocks: bounded time for PostTask() and Run().
-* In the absence of bursts (i.e. no more than 2 x 512 = 1024 tasks outstanding) no
-  allocations are performed, other than the ones that might be required to copy
-  around non-trivial `std::function<void()>`s.
+* In the absence of bursts (i.e. no more than 2 x 512 = 1024 tasks outstanding)
+  the only allocations are the second slab, when the first one overflows, and
+  the ones that might be required to copy around non-trivial
+  `std::function<void()>`s.
 * Compatible behaviour with the legacy UnixTaskRunner: tasks are extracted and
   processed in the same order.
 
@@ -113,8 +114,10 @@ Slab, and eventually append new Slabs, replacing the `tail_`.
    slab fills.
 
 In nominal conditions (i.e. in the absence of bursts of thousands of tasks) we will
-have only two slabs. A freelist of size 1 (`free_slab_`) avoids pressure on the
+have at most two slabs. A freelist of size 1 (`free_slab_`) avoids pressure on the
 allocator, effectively flipping between the two slabs without new/delete.
+The second slab is allocated when the first one overflows, so a task runner that
+gets at most 512 tasks in its lifetime holds only one.
 
 A singly-linked list with only a tail pointer suggests that the reader has a
 worst case complexity of O(N), as it has to traverse the whole list to get to

@@ -123,6 +123,11 @@ class PERFETTO_EXPORT_COMPONENT LockFreeTaskRunner : public TaskRunner {
   // These two are semantically a unique_ptr, but are accessed from different
   // threads.
   std::atomic<Slab*> tail_{};  // This is never null.
+  // A spare slab. AllocNewSlab() takes it before using new, and DeleteSlab()
+  // puts a retired slab here, if it is empty, instead of deleting it. So the
+  // task runner flips between two slabs without new/delete.
+  // It is null until the first slab is retired, so a task runner that never
+  // posts more than kSlabSize tasks allocates only one slab.
   std::atomic<Slab*> free_slab_{};
 
   EventFd wakeup_event_;

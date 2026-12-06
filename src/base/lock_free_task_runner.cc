@@ -58,10 +58,7 @@ LockFreeTaskRunner::LockFreeTaskRunner()
   static_assert((kSlabSize & (kSlabSize - 1)) == 0, "kSlabSize must be a pow2");
   static_assert(kSlabSize >= Slab::kBitsPerWord);
 
-  // Populate both the tail and the freelist, to minimize the chance of
-  // allocations at runtime.
   tail_.store(AllocNewSlab());
-  free_slab_.store(AllocNewSlab());
 
   AddFileDescriptorWatch(wakeup_event_.fd(), [] {
     // Not reached -- see PostFileDescriptorWatches().
