@@ -302,6 +302,7 @@ source_set("proto_to_args_parser") {
 
 source_set("proto_importer_module") {
   sources = [
+    "packet_source_for_field.h",
     "proto_importer_module.cc",
     "proto_importer_module.h",
     "selective_trace_packet_decoder.h",
@@ -309,6 +310,10 @@ source_set("proto_importer_module") {
   ]
   public_deps = [
     ":packet_sequence_state_generation_hdr",
+    "../../../../protos/perfetto/trace:zero",
+    "../../../../protos/third_party/android/connectivity:connectivity_network_trace_zero",
+    "../../../../protos/third_party/android/frameworks/base/proto/tracing:frameworks_base_trace_packet_zero",
+    "../../../../protos/third_party/android/frameworks/native/tracing:frameworks_native_trace_packet_zero",
     "../../sorter",
     "../common:parser_types",
   ]
@@ -320,6 +325,7 @@ source_set("proto_importer_module") {
     "../../../../protos/perfetto/trace:zero",
     "../../../base",
     "../../types",
+    "../common",
   ]
 }
 

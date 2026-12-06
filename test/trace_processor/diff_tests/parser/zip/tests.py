@@ -523,3 +523,114 @@ class Zip(TestSuite):
         "b_compressed.pb",1
         "a_plain.pb",2
         '''))
+
+  def test_tar_tokenize_before_parse(self):
+    return DiffTestBlueprint(
+        trace=Tar({
+            'a.pb':
+                TextProto(r'''
+                  packet {
+                    timestamp: 10
+                    ftrace_events {
+                      cpu: 0
+                      event { timestamp: 10 pid: 1 print { buf: "B|1|A1" } }
+                      event { timestamp: 30 pid: 1 print { buf: "E|1" } }
+                    }
+                  }
+                  packet {
+                    timestamp: 31
+                    service_event { all_data_sources_flushed: true }
+                  }
+                  packet {
+                    timestamp: 32
+                    service_event { all_data_sources_flushed: true }
+                  }
+                  packet {
+                    timestamp: 33
+                    service_event { read_tracing_buffers_completed: true }
+                  }
+                  packet {
+                    timestamp: 50
+                    ftrace_events {
+                      cpu: 0
+                      event { timestamp: 50 pid: 1 print { buf: "B|1|A2" } }
+                      event { timestamp: 70 pid: 1 print { buf: "E|1" } }
+                    }
+                  }
+                  packet {
+                    timestamp: 71
+                    service_event { all_data_sources_flushed: true }
+                  }
+                  packet {
+                    timestamp: 72
+                    service_event { all_data_sources_flushed: true }
+                  }
+                  packet {
+                    timestamp: 73
+                    service_event { read_tracing_buffers_completed: true }
+                  }
+                '''),
+            'b.pb':
+                TextProto(r'''
+                  packet {
+                    timestamp: 20
+                    ftrace_events {
+                      cpu: 0
+                      event { timestamp: 20 pid: 2 print { buf: "B|2|B1" } }
+                      event { timestamp: 40 pid: 2 print { buf: "E|2" } }
+                    }
+                  }
+                  packet {
+                    timestamp: 41
+                    service_event { all_data_sources_flushed: true }
+                  }
+                  packet {
+                    timestamp: 42
+                    service_event { all_data_sources_flushed: true }
+                  }
+                  packet {
+                    timestamp: 43
+                    service_event { read_tracing_buffers_completed: true }
+                  }
+                  packet {
+                    timestamp: 60
+                    ftrace_events {
+                      cpu: 0
+                      event { timestamp: 60 pid: 2 print { buf: "B|2|B2" } }
+                      event { timestamp: 80 pid: 2 print { buf: "E|2" } }
+                    }
+                  }
+                  packet {
+                    timestamp: 81
+                    service_event { all_data_sources_flushed: true }
+                  }
+                  packet {
+                    timestamp: 82
+                    service_event { all_data_sources_flushed: true }
+                  }
+                  packet {
+                    timestamp: 83
+                    service_event { read_tracing_buffers_completed: true }
+                  }
+                '''),
+        }),
+        query='''
+          SELECT
+            t.tid,
+            s.ts,
+            s.dur,
+            s.name,
+            (SELECT value FROM stats
+             WHERE name = 'sorter_push_event_out_of_order') AS out_of_order
+          FROM slice s
+          JOIN thread_track tt ON s.track_id = tt.id
+          JOIN thread t USING (utid)
+          ORDER BY s.ts;
+        ''',
+        out=Csv('''
+        "tid","ts","dur","name","out_of_order"
+        1,10,20,"A1",0
+        2,20,20,"B1",0
+        1,50,20,"A2",0
+        2,60,20,"B2",0
+        '''))

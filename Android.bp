@@ -18634,6 +18634,7 @@ filegroup {
         "src/trace_processor/importers/common/state_tracker_unittest.cc",
         "src/trace_processor/importers/common/thread_state_tracker_unittest.cc",
         "src/trace_processor/importers/common/track_compressor_unittest.cc",
+        "src/trace_processor/importers/common/track_tracker_unittest.cc",
     ],
 }
 
@@ -22527,6 +22528,7 @@ filegroup {
     srcs: [
         "src/trace_processor/types/destructible.cc",
         "src/trace_processor/types/gfp_flags.cc",
+        "src/trace_processor/types/per_machine.cc",
         "src/trace_processor/types/task_state.cc",
     ],
 }
@@ -22535,6 +22537,7 @@ filegroup {
 filegroup {
     name: "perfetto_src_trace_processor_types_unittests",
     srcs: [
+        "src/trace_processor/types/per_machine_unittest.cc",
         "src/trace_processor/types/task_state_unittests.cc",
     ],
 }

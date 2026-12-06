@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -35,8 +36,51 @@
 namespace perfetto::trace_processor {
 
 TrackTracker::TrackTracker(TraceProcessorContext* context)
-    : context_(context),
+    : state_(context),
+      context_(context),
       description_key_id_(context->storage->InternString("description")) {}
+
+std::optional<std::pair<int64_t, int64_t>> TrackTracker::TokenizedSpan() const {
+  int64_t first = std::numeric_limits<int64_t>::max();
+  int64_t last = kNoWindow;
+  for (const SourceTs& slot : source_ts_) {
+    first = std::min(first, slot.first_ts);
+    last = std::max(last, slot.last_ts);
+  }
+  if (last == kNoWindow)
+    return std::nullopt;
+  return std::make_pair(first, last);
+}
+
+std::optional<ClaimEpoch> TrackTracker::ClaimAt(ClaimKey key, int64_t ts) {
+  const TraceId trace = context_->trace_id();
+  // This trace's last tokenized timestamp for the active source. A write after
+  // it is dropped: the trace has stopped recording that source. kNoWindow
+  // fails closed: no source is set (a missed sink, a write outside sorter
+  // dispatch and end-of-trace hooks, or a non-proto member), or nothing was
+  // tokenized for the source (a missed or mismatched tokenizer, or a packet
+  // without a timestamp).
+  const int64_t trace_end = LastTs(active_source_);
+  if (trace_end == kNoWindow || ts > trace_end) {
+    return std::nullopt;
+  }
+  Claim& claim = state_->claims[key];
+  // 1. Current owner's window is still active:
+  if (claim.epoch != 0 && ts <= claim.window_end_ts) {
+    if (claim.owner == trace) {
+      // Same owner writing from another source with a later end: extend.
+      claim.window_end_ts = std::max(claim.window_end_ts, trace_end);
+      return claim.epoch;
+    }
+    return std::nullopt;
+  }
+  // 2. Unclaimed, or the previous window has ended (ts > claim.window_end_ts):
+  // always a new epoch, even for the same owner (A -> gap -> A never stitches).
+  ++claim.epoch;
+  claim.owner = trace;
+  claim.window_end_ts = trace_end;
+  return claim.epoch;
+}
 
 TrackTracker::AdditionalDimensions TrackTracker::MakeAdditionalDimensions(
     std::vector<ArgsTracker::CompactArg> args) {

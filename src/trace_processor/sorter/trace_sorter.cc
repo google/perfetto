@@ -226,6 +226,9 @@ void TraceSorter::SortAndExtractEventsUntilAllocId(
   // Events pushed from here on go to a new block: the merge takes every block
   // as sorted.
   block_open_ = false;
+  if (!blocks_.empty()) {
+    has_extracted_events_ = true;
+  }
   for (Block& block : blocks_) {
     SortBlock(block);
   }

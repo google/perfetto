@@ -17,7 +17,9 @@
 #include "src/trace_processor/importers/common/process_tracker.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -783,6 +785,65 @@ bool ProcessTracker::UpdateNamespacedThread(int64_t pid,
 
   namespaced_threads_[tid] = {pid, tid, std::move(nstid)};
   return true;
+}
+
+void ProcessTracker::SetRecordingSpans(
+    std::vector<std::pair<int64_t, int64_t>> spans) {
+  if (stretch_cursor_ > 0) {
+    // Dispatch has passed a boundary: keep the table it was split with.
+    return;
+  }
+  stretch_starts_.clear();
+  if (spans.size() >= 2) {
+    std::sort(spans.begin(), spans.end());
+    int64_t merged_end = spans[0].second;
+    for (size_t i = 1; i < spans.size(); ++i) {
+      if (spans[i].first <= merged_end) {
+        merged_end = std::max(merged_end, spans[i].second);
+      } else {
+        stretch_starts_.push_back(spans[i].first);
+        merged_end = spans[i].second;
+      }
+    }
+  }
+  next_stretch_start_ = stretch_starts_.empty()
+                            ? std::numeric_limits<int64_t>::max()
+                            : stretch_starts_[0];
+}
+
+void ProcessTracker::SplitIdentitiesAtGapSlow(int64_t ts) {
+  bool moved = false;
+  while (stretch_cursor_ < stretch_starts_.size() &&
+         ts >= stretch_starts_[stretch_cursor_]) {
+    ++stretch_cursor_;
+    moved = true;
+  }
+  if (moved) {
+    SplitIdentities();
+  }
+  next_stretch_start_ = stretch_cursor_ < stretch_starts_.size()
+                            ? stretch_starts_[stretch_cursor_]
+                            : std::numeric_limits<int64_t>::max();
+}
+
+void ProcessTracker::SplitIdentities() {
+  // Keep only the swapper mapping, and only if
+  // SetPidZeroIsUpidZeroIdleProcess() installed it.
+  auto* p0 = pids_.Find(0);
+  bool swapper_pid = p0 && *p0 == swapper_upid_;
+  auto* t0 = tids_.Find(0);
+  bool swapper_tid =
+      t0 && std::find(t0->begin(), t0->end(), swapper_utid_) != t0->end();
+  pids_.Clear();
+  tids_.Clear();
+  if (swapper_pid)
+    pids_[0] = swapper_upid_;
+  if (swapper_tid)
+    tids_[0].emplace_back(swapper_utid_);
+  namespaced_processes_.clear();
+  namespaced_threads_.clear();
+  pending_assocs_.clear();
+  pending_parent_assocs_.clear();
 }
 
 }  // namespace perfetto::trace_processor
