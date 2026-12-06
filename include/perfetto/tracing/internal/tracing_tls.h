@@ -90,6 +90,11 @@ class PERFETTO_EXPORT_COMPONENT TracingTLS
   // (see above).
   std::array<DataSourceThreadLocalState, kMaxDataSources> data_sources_tls{};
 
+  // Used by the C shared library to cache pointers into `data_sources_tls`
+  // without reserving a per-data-source pointer array in static TLS.
+  std::array<DataSourceThreadLocalState*, kMaxDataSources>
+      shlib_data_sources_tls_cache{};
+
   // Track event data sources, however, share the same thread-local state in
   // order to be able to share trace writers and interning state across all
   // track event categories.
