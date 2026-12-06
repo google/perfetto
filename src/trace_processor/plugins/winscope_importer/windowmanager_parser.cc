@@ -23,6 +23,7 @@
 #include "src/trace_processor/importers/common/stats_tracker.h"
 #include "src/trace_processor/plugins/winscope_importer/windowmanager_hierarchy_walker.h"
 #include "src/trace_processor/plugins/winscope_importer/windowmanager_proto_clone.h"
+#include "src/trace_processor/plugins/winscope_importer/windowmanager_walk_strategy.h"
 #include "src/trace_processor/plugins/winscope_importer/winscope_proto_mapping.h"
 #include "src/trace_processor/storage/stats.h"
 #include "src/trace_processor/tables/winscope_tables_py.h"
@@ -32,8 +33,6 @@ namespace perfetto::trace_processor::winscope {
 
 WindowManagerParser::WindowManagerParser(WinscopeContext* context)
     : context_{context},
-      hierarchy_walker_{
-          context_->trace_processor_context_->storage->mutable_string_pool()},
       args_parser_{
           *context->trace_processor_context_->descriptor_pool_,
           *context->trace_processor_context_->storage->mutable_string_pool()} {}
@@ -46,7 +45,11 @@ void WindowManagerParser::Parse(int64_t timestamp,
 
   auto snapshot_id = InsertSnapshotRow(timestamp, entry_decoder, sequence_id);
 
-  auto result = hierarchy_walker_.ExtractWindowContainers(entry_decoder);
+  WindowManagerHierarchyWalker hierarchy_walker(
+      context_->trace_processor_context_->storage->mutable_string_pool());
+  HierarchyWalkStrategy walk_strategy;
+  auto result =
+      hierarchy_walker.ExtractWindowContainers(walk_strategy, entry_decoder);
   if (result.has_parse_error) {
     context_->trace_processor_context_->stats_tracker->IncrementStats(
         stats::winscope_windowmanager_parse_errors);
