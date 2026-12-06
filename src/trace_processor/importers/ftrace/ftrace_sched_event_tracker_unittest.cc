@@ -28,6 +28,7 @@
 #include "src/trace_processor/importers/common/process_tracker.h"
 #include "src/trace_processor/importers/common/sched_event_tracker.h"
 #include "src/trace_processor/importers/common/stats_tracker.h"
+#include "src/trace_processor/importers/common/thread_state_tracker.h"
 #include "src/trace_processor/storage/trace_storage.h"
 #include "test/gtest_and_gmock.h"
 
@@ -148,6 +149,34 @@ TEST_F(SchedEventTrackerTest, UpdateThreadMatch) {
   ASSERT_EQ(context.storage->thread_table()[1].upid().value(), 1u);
   ASSERT_EQ(context.storage->process_table()[1].pid(), 2u);
   ASSERT_EQ(context.storage->process_table()[1].start_ts(), std::nullopt);
+}
+
+TEST_F(SchedEventTrackerTest, CompactSchedFirstEventClosesRunnable) {
+  context.process_tracker->SetPidZeroIsUpidZeroIdleProcess();
+  auto* ts_tracker = ThreadStateTracker::GetOrCreate(&context);
+  auto utid = context.process_tracker->GetOrCreateThread(10);
+  auto waker_utid = context.process_tracker->GetOrCreateThread(20);
+  auto comm_id = context.storage->InternString("worker");
+
+  ts_tracker->PushWakingEvent(100, utid, waker_utid);
+  // First compact sched_switch on CPU 1 switches in pid 10 (prev_* unknown).
+  sched_tracker->PushSchedSwitchCompact(1, 200, /*prev_state=*/0,
+                                        /*next_pid=*/10, /*next_prio=*/120,
+                                        comm_id, /*parse_only_into_raw=*/false);
+  // Second compact sched_switch on CPU 1 puts pid 10 to sleep (S = 1).
+  sched_tracker->PushSchedSwitchCompact(
+      1, 300, /*prev_state=*/1, /*next_pid=*/0, /*next_prio=*/120,
+      context.storage->InternString("swapper/1"),
+      /*parse_only_into_raw=*/false);
+
+  const auto& ts_table = context.storage->thread_state_table();
+  ASSERT_EQ(ts_table.row_count(), 2u);
+  EXPECT_EQ(ts_table[0].ts(), 100);
+  EXPECT_EQ(ts_table[0].dur(), 100);
+  EXPECT_STREQ(context.storage->GetString(ts_table[0].state()).c_str(), "R");
+  EXPECT_EQ(ts_table[1].ts(), 300);
+  EXPECT_EQ(ts_table[1].dur(), -1);
+  EXPECT_STREQ(context.storage->GetString(ts_table[1].state()).c_str(), "S");
 }
 
 }  // namespace
