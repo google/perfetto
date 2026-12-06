@@ -209,7 +209,6 @@ base::Status FuchsiaTraceTokenizer::Parse(TraceBlobView blob) {
 // and thread tables is passed alongside the record. See |FuchsiaProviderView|.
 void FuchsiaTraceTokenizer::ParseRecord(TraceBlobView tbv) {
   TraceStorage* storage = context_->storage.get();
-  ProcessTracker* procs = context_->process_tracker.get();
 
   fuchsia_trace_utils::RecordCursor cursor(tbv.data(), tbv.length());
   uint64_t header;
@@ -225,19 +224,6 @@ void FuchsiaTraceTokenizer::ParseRecord(TraceBlobView tbv) {
     context_->stats_tracker->IncrementStats(stats::fuchsia_invalid_event);
     return;
   }
-
-  // Adapters for FuchsiaTraceParser::ParseArgs.
-  const auto intern_string = [this](base::StringView string) {
-    return context_->storage->InternString(string);
-  };
-  const auto get_string = [this](uint16_t index) {
-    StringId id = current_provider_->GetString(index);
-    if (id == StringId::Null()) {
-      context_->stats_tracker->IncrementStats(
-          stats::fuchsia_invalid_string_ref);
-    }
-    return id;
-  };
 
   const auto insert_args = [this](uint32_t n_args,
                                   fuchsia_trace_utils::RecordCursor& cursor,
@@ -489,90 +475,7 @@ void FuchsiaTraceTokenizer::ParseRecord(TraceBlobView tbv) {
       break;
     }
     case kKernelObject: {
-      auto obj_type = fuchsia_trace_utils::ReadField<uint32_t>(header, 16, 23);
-      auto name_ref = fuchsia_trace_utils::ReadField<uint32_t>(header, 24, 39);
-
-      uint64_t obj_id;
-      if (!cursor.ReadUint64(&obj_id)) {
-        context_->stats_tracker->IncrementStats(
-            stats::fuchsia_record_read_error);
-        return;
-      }
-
-      StringId name = StringId::Null();
-      if (fuchsia_trace_utils::IsInlineString(name_ref)) {
-        base::StringView name_view;
-        if (!cursor.ReadInlineString(name_ref, &name_view)) {
-          context_->stats_tracker->IncrementStats(
-              stats::fuchsia_record_read_error);
-          return;
-        }
-        name = storage->InternString(name_view);
-      } else {
-        name = current_provider_->GetString(name_ref);
-        if (name == StringId::Null()) {
-          context_->stats_tracker->IncrementStats(
-              stats::fuchsia_invalid_string_ref);
-          return;
-        }
-      }
-
-      switch (obj_type) {
-        case kZxObjTypeProcess: {
-          // Note: Fuchsia pid/tids are 64 bits but Perfetto's tables only
-          // support 32 bits. This is usually not an issue except for
-          // artificial koids which have the 2^63 bit set. This is used for
-          // things such as virtual threads.
-          UniquePid upid = context_->process_tracker->GetOrCreateProcess(
-              static_cast<uint32_t>(obj_id));
-          procs->SetProcessMetadata(upid,
-                                    base::StringView(storage->GetString(name)),
-                                    base::StringView());
-          break;
-        }
-        case kZxObjTypeThread: {
-          auto n_args =
-              fuchsia_trace_utils::ReadField<uint32_t>(header, 40, 43);
-
-          auto maybe_args = FuchsiaTraceParser::ParseArgs(
-              cursor, n_args, intern_string, get_string);
-          if (!maybe_args.has_value()) {
-            context_->stats_tracker->IncrementStats(
-                stats::fuchsia_record_read_error);
-            return;
-          }
-
-          uint64_t pid = 0;
-          for (const auto arg : *maybe_args) {
-            if (arg.name == process_id_) {
-              if (arg.value.Type() != ArgValue::ArgType::kKoid) {
-                context_->stats_tracker->IncrementStats(
-                    stats::fuchsia_invalid_event_arg_type);
-                return;
-              }
-              pid = arg.value.Koid();
-            }
-          }
-
-          // TODO(lalitm): this is a gross hack we're adding to unblock a crash
-          // (b/383877212). This should be refactored properly out into a
-          // tracker (which is the pattern for handling this sort of thing
-          // in the rest of TP) but that is a bunch of boilerplate.
-          // TODO: DNS: this is not correct.
-          auto& thread = parser_->GetThread(obj_id);
-          thread.info.pid = pid;
-
-          UniqueTid utid = procs->UpdateThread(static_cast<uint32_t>(obj_id),
-                                               static_cast<uint32_t>(pid));
-          auto& tt = *storage->mutable_thread_table();
-          tt[utid].set_name(name);
-          break;
-        }
-        default: {
-          PERFETTO_DLOG("Skipping Kernel Object record with type %u", obj_type);
-          break;
-        }
-      }
+      ParseKernelObject(header, cursor, std::move(tbv));
       break;
     }
     case kSchedulerEvent: {
@@ -729,6 +632,174 @@ void FuchsiaTraceTokenizer::ParseRecord(TraceBlobView tbv) {
       break;
     }
   }
+}
+
+void FuchsiaTraceTokenizer::ParseKernelObject(
+    uint64_t header,
+    fuchsia_trace_utils::RecordCursor& cursor,
+    TraceBlobView tbv) {
+  auto obj_type = fuchsia_trace_utils::ReadField<uint32_t>(header, 16, 23);
+  auto name_ref = fuchsia_trace_utils::ReadField<uint32_t>(header, 24, 39);
+  auto n_args = fuchsia_trace_utils::ReadField<uint32_t>(header, 40, 43);
+  const bool has_timestamp =
+      fuchsia_trace_utils::ReadField<uint32_t>(header, 44, 44) != 0;
+
+  uint64_t obj_id;
+  if (!cursor.ReadUint64(&obj_id)) {
+    context_->stats_tracker->IncrementStats(stats::fuchsia_record_read_error);
+    return;
+  }
+
+  FuchsiaRecord record(std::move(tbv));
+  record.set_ticks_per_second(current_provider_->ticks_per_second);
+
+  if (fuchsia_trace_utils::IsInlineString(name_ref)) {
+    // Skip over inline string; FuchsiaTraceParser interns it from the record.
+    if (!cursor.ReadInlineString(name_ref, nullptr)) {
+      context_->stats_tracker->IncrementStats(stats::fuchsia_record_read_error);
+      return;
+    }
+  } else {
+    StringId name = current_provider_->GetString(name_ref);
+    if (name == StringId::Null()) {
+      context_->stats_tracker->IncrementStats(
+          stats::fuchsia_invalid_string_ref);
+      return;
+    }
+    record.InsertString(name_ref, name);
+  }
+
+  switch (obj_type) {
+    case kZxObjTypeProcess: {
+      // Process records ignore args; only skip them to reach the trailing
+      // timestamp.
+      if (has_timestamp && !SkipArgs(cursor, n_args)) {
+        return;
+      }
+      break;
+    }
+    case kZxObjTypeThread: {
+      std::optional<uint64_t> pid = ParseProcessKoidArg(cursor, n_args);
+      if (!pid.has_value()) {
+        return;
+      }
+      // A thread's process never changes, so associate it now rather than
+      // waiting for TraceSorter: scheduler events with an earlier timestamp
+      // need its pid.
+      //
+      // TODO(lalitm): this is a gross hack we're adding to unblock a crash
+      // (b/383877212). This should be refactored properly out into a
+      // tracker (which is the pattern for handling this sort of thing
+      // in the rest of TP) but that is a bunch of boilerplate.
+      // TODO: DNS: this is not correct.
+      auto& thread = parser_->GetThread(obj_id);
+      thread.info.pid = *pid;
+
+      context_->process_tracker->UpdateThread(static_cast<uint32_t>(obj_id),
+                                              static_cast<uint32_t>(*pid));
+      break;
+    }
+    default: {
+      context_->stats_tracker->IncrementIndexedStats(
+          stats::fuchsia_kernel_object_type_skipped,
+          static_cast<int>(obj_type));
+      return;
+    }
+  }
+
+  // Timestamped records go through TraceSorter so name updates apply in
+  // timestamp order; untimestamped records apply immediately. Fuchsia traces
+  // are fully sorted (TraceSortPolicy::kFullSort), so unless the embedder
+  // forces an extraction mid-stream (TraceProcessor::Flush()), the sorter
+  // drains at EOF and a timestamped name overrides an untimestamped one,
+  // whatever their order in the file.
+  if (has_timestamp) {
+    std::optional<int64_t> trace_ts = ReadKernelObjectTimestamp(cursor);
+    if (!trace_ts.has_value()) {
+      return;
+    }
+    seen_timestamped_kernel_object_ = true;
+    stream_->Push(*trace_ts, std::move(record));
+  } else {
+    seen_legacy_kernel_object_ = true;
+    parser_->Parse(0, std::move(record));
+  }
+  if (seen_timestamped_kernel_object_ && seen_legacy_kernel_object_) {
+    context_->stats_tracker->SetStats(
+        stats::fuchsia_kernel_object_mixed_timestamps, 1);
+  }
+}
+
+std::optional<int64_t> FuchsiaTraceTokenizer::ReadKernelObjectTimestamp(
+    fuchsia_trace_utils::RecordCursor& cursor) {
+  int64_t ts;
+  if (!cursor.ReadTimestamp(current_provider_->ticks_per_second, &ts)) {
+    context_->stats_tracker->IncrementStats(stats::fuchsia_record_read_error);
+    return std::nullopt;
+  }
+  if (ts < 0) {
+    context_->stats_tracker->IncrementStats(stats::fuchsia_timestamp_overflow);
+    return std::nullopt;
+  }
+  return context_->clock_tracker->ConvertDefaultClockToTraceTime(ts);
+}
+
+bool FuchsiaTraceTokenizer::SkipArgs(fuchsia_trace_utils::RecordCursor& cursor,
+                                     uint32_t n_args) {
+  for (uint32_t i = 0; i < n_args; ++i) {
+    const size_t arg_base = cursor.WordIndex();
+    uint64_t arg_header;
+    if (!cursor.ReadUint64(&arg_header)) {
+      context_->stats_tracker->IncrementStats(stats::fuchsia_record_read_error);
+      return false;
+    }
+    auto arg_size_words =
+        fuchsia_trace_utils::ReadField<uint32_t>(arg_header, 4, 15);
+    if (arg_size_words == 0) {
+      context_->stats_tracker->IncrementStats(stats::fuchsia_record_read_error);
+      return false;
+    }
+    cursor.SetWordIndex(arg_base + arg_size_words);
+  }
+  return true;
+}
+
+std::optional<uint64_t> FuchsiaTraceTokenizer::ParseProcessKoidArg(
+    fuchsia_trace_utils::RecordCursor& cursor,
+    uint32_t n_args) {
+  // Adapters for FuchsiaTraceParser::ParseArgs.
+  const auto intern_string = [this](base::StringView string) {
+    return context_->storage->InternString(string);
+  };
+  const auto get_string = [this](uint32_t index) {
+    StringId id = current_provider_->GetString(index);
+    if (id == StringId::Null()) {
+      context_->stats_tracker->IncrementStats(
+          stats::fuchsia_invalid_string_ref);
+    }
+    return id;
+  };
+
+  auto maybe_args =
+      FuchsiaTraceParser::ParseArgs(cursor, n_args, intern_string, get_string);
+  if (!maybe_args.has_value()) {
+    context_->stats_tracker->IncrementStats(stats::fuchsia_record_read_error);
+    return std::nullopt;
+  }
+
+  uint64_t pid = 0;
+  for (const auto& arg : *maybe_args) {
+    if (arg.name != process_id_) {
+      continue;
+    }
+    if (arg.value.Type() != ArgValue::ArgType::kKoid) {
+      context_->stats_tracker->IncrementStats(
+          stats::fuchsia_invalid_event_arg_type);
+      return std::nullopt;
+    }
+    pid = arg.value.Koid();
+  }
+  return pid;
 }
 
 void FuchsiaTraceTokenizer::RegisterProvider(uint32_t provider_id,
