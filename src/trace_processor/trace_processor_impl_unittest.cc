@@ -23,7 +23,9 @@
 #include "perfetto/trace_processor/basic_types.h"
 #include "perfetto/trace_processor/iterator.h"
 #include "perfetto/trace_processor/trace_processor.h"
+#include "src/trace_processor/perfetto_sql/engine/perfetto_sql_connection.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_db.h"
+#include "src/trace_processor/trace_processor_impl.h"
 #include "test/gtest_and_gmock.h"
 
 namespace perfetto::trace_processor {
@@ -190,6 +192,35 @@ TEST(TraceProcessorImplTest, InterruptStopsQueryAfterRestoreInitialTables) {
   auto it = tp->ExecuteQuery(kLongQuery);
   InterruptAfterFirstRow(tp.get(), it);
   EXPECT_THAT(it.Status().message(), HasSubstr("interrupted"));
+}
+
+// Whether an interrupt also stops a running INCLUDE (which the SQL connection's
+// tests cover) comes from Config::interrupt_includes, or from the
+// interrupt-includes dev flag until BigTrace moves over. It holds for the
+// connection that RestoreInitialTables() builds too.
+TEST(TraceProcessorImplTest, InterruptIncludesFollowsConfig) {
+  auto interrupts_includes = [](const Config& config) {
+    auto tp = TraceProcessor::CreateInstance(config);
+    PERFETTO_CHECK(tp->NotifyEndOfFile().ok());
+    auto* impl = static_cast<TraceProcessorImpl*>(tp.get());
+    bool initial =
+        impl->connection_for_testing()->interrupt_includes_for_testing();
+    tp->RestoreInitialTables();
+    EXPECT_EQ(impl->connection_for_testing()->interrupt_includes_for_testing(),
+              initial);
+    return initial;
+  };
+
+  EXPECT_FALSE(interrupts_includes(Config()));
+
+  Config option;
+  option.interrupt_includes = true;
+  EXPECT_TRUE(interrupts_includes(option));
+
+  Config dev_flag;
+  dev_flag.enable_dev_features = true;
+  dev_flag.dev_flags["interrupt-includes"] = "true";
+  EXPECT_TRUE(interrupts_includes(dev_flag));
 }
 
 }  // namespace
