@@ -42,12 +42,11 @@ WITH
       slice.name AS event_start_name,
       slice.ts AS user_start_time,
       -- Ex.: UserController.startUser-11-fg-start-mode-1
-      -- User is enclosed in dashes and will be at most 2 characters(10, 11, etc.)
-      substr(name, instr(name, '-') + 1, 2) AS started_user_id
+      str_split(name, '-', 1) AS started_user_id
     FROM slice
     WHERE
       (slice.name GLOB "UserController.startUser*"
-      AND NOT (slice.name GLOB "UserController.startUser-10*"))
+      AND NOT (slice.name GLOB "UserController.startUser-10-*"))
     ORDER BY
       ts DESC
     LIMIT 1
@@ -66,10 +65,9 @@ FROM (
   SELECT slice.ts + slice.dur AS event_end_time, slice.name AS event_end_name
   FROM slice
   WHERE
-    slice.name GLOB "finishUserStopped-10*"
+    slice.name GLOB "finishUserStopped-10-*"
 ) AS a
-JOIN auto_multiuser_user_start AS b
-  ON a.event_end_time > b.user_start_time;
+JOIN auto_multiuser_user_start AS b ON a.event_end_time > b.user_start_time;
 
 -- Previous user(user 10) total CPU time
 CREATE PERFETTO VIEW _android_auto_user_10_total_cpu_time AS
@@ -98,8 +96,7 @@ WITH
       (uid - android_appid) / 100000 AS user_id,
       event_end_name
     FROM counter AS c
-    LEFT JOIN process_counter_track AS t
-      ON c.track_id = t.id
+    LEFT JOIN process_counter_track AS t ON c.track_id = t.id
     LEFT JOIN process AS p USING (upid), android_auto_multiuser_timing
     WHERE
       t.name GLOB "mem.rss"

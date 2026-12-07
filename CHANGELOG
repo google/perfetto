@@ -9,9 +9,24 @@ Unreleased:
    * Added `Trigger.trigger_mode` to the `trigger`, `clone_snapshot_trigger`
      and `authoritative_trigger` packets, reporting the effective trigger
      mode of the session.
+   * TraceBufferV2 is now the default trace buffer.
   Trace Processor:
+   * Fixed `android_auto_multiuser_timing` (and the `android_auto_multiuser`
+     metric) truncating 3+ digit user IDs and treating user IDs starting with
+     `10` (e.g. 100-109) as user 10.
+   * Fixed ART method v2 traces in the earlier, pre-TSC layout (Android
+     15/16) being parsed with the newer TSC record layout, which produced
+     unnamed slices with wrong timestamps.
    * Fixed PerfettoSQL `RETURNS TABLE` functions failing on every call after
      one call failed (e.g. an interrupted query), until they were redefined.
+   * Fixed `InterruptQuery()` (e.g. Ctrl-C in `trace_processor_shell`) being
+     lost when it arrived between two statements of a query, which let the
+     rest of the query run to the end.
+   * `InterruptQuery()` now needs SQLite progress handlers: if SQLite is built
+     without them (`SQLITE_OMIT_PROGRESS_CALLBACK`), it does nothing.
+   * An interrupt (`InterruptQuery()`, e.g. Ctrl-C) now lets a running
+     `INCLUDE` finish before the query stops, so the module stays usable
+     instead of failing until the trace is reloaded.
    * Fixed `heap_graph_object.root_distance` always being `-1` for
      `android.java_hprof` heap graphs (regression introduced in v59.0).
    * Fixed `android.cujs` jank CUJ frame metrics (e.g.
@@ -21,6 +36,17 @@ Unreleased:
    * Fixed `android_jank_cuj_layer_name` returning `NULL` for CUJs without
      `DrawFrame` slices, which made their timeline metrics count the frames of
      all layers.
+   * Fixed `android_sysui_jank_cujs` (and `android_jank_latency_cujs` and
+     `android_cuj_blocking_calls`) dropping jank CUJs, or truncating them to
+     a few frames, when their `Choreographer#doFrame`s have no `DrawFrame` or
+     no actual frame timeline slice (e.g. WM Shell transitions that only
+     apply SurfaceControl transactions). CUJ boundaries now cover every
+     `Choreographer#doFrame` of the CUJ.
+   * Fixed `android_cuj_frame_boundaries` and `android_cuj_frame_blocking_calls`
+     (and the `android_blocking_calls_cuj_per_frame` metric) dropping frames
+     that have an actual frame timeline slice but no RenderThread `DrawFrame`
+     slice, e.g. WM Shell animations that only move a leash. Such frames now
+     have a row with a NULL `render_thread_utid`.
    * Fixed `android_frames_layers.layer_id` for layer names with more than one
      `#`.
    * The `trace_trigger` metadata is now taken from the
@@ -45,6 +71,15 @@ Unreleased:
    * Fixed Fuchsia trace (FXT) strings with NUL bytes inside their declared
      length (e.g. trailing NUL padding) not matching string equality filters.
      Such strings are now truncated at the first NUL byte.
+   * Fixed Breakpad symbolization of Chrome traces: Chrome's 33-character
+     module IDs were hex-encoded a second time, so `<module_id>.breakpad`
+     symbol files were never found.
+   * Fixed Python `BatchTraceProcessor.query_and_flatten_polars()` and
+     `execute_and_flatten_polars()` crashing when a query failed with
+     `execute_failure_handling=FailureHandling.INCREMENT_STAT`. Failed traces
+     are now skipped.
+   * Added `offset` and `tid` to `VulkanMemoryEvent`. They are imported into
+     the new `vulkan_memory_allocations.offset` and `utid` columns.
   UI:
     * AndroidInputLifecycle arrows are now drawn as soon as an input slice is
       selected, with the latency grid in an "Input Lifecycle" details tab.
@@ -58,9 +93,15 @@ Unreleased:
     * Fixed the area selection slice flamegraph dropping slices which had not
       ended by the end of the trace, along with all their descendants. This
       left the flamegraph empty for ART method traces.
+    * Fixed `Convert to .json` and `Switch to legacy UI` crashing with a Wasm
+      out-of-bounds memory access in `traceconv.wasm` (regression since v58).
   SDK:
     * Android Java SDK: events started while another event is being built on
       the same thread are no longer dropped.
+    * TracingSession::StartBlocking() and SetOnStartCallback() now rely solely
+      on TYPE_ALL_DATA_SOURCES_STARTED instead of TYPE_DATA_SOURCES_INSTANCES,
+      fixing hangs when a data source unregisters or disconnects during start
+      (requires an Android 11+ tracing service).
   Tools:
     * Removed the standalone `traceconv` binary. The `traceconv` build
       target now builds `trace_processor_shell` running its

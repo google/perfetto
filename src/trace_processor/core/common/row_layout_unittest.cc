@@ -32,7 +32,8 @@ std::vector<uint8_t> LayOut(RowLayout::Type type,
                             const std::vector<std::optional<T>>& values,
                             bool nullable,
                             bool descending) {
-  RowLayout layout({{type, nullable, descending}});
+  std::vector<RowLayout::Column> columns = {{type, nullable, descending}};
+  RowLayout layout(columns);
   std::vector<uint8_t> rows(layout.stride() * values.size());
   RowLayout::Write<T>(
       layout.slot(0), static_cast<uint32_t>(values.size()),
@@ -93,9 +94,10 @@ TEST(RowLayoutTest, NullsSortFirst) {
 }
 
 TEST(RowLayoutTest, SlotsSitOneAfterAnother) {
-  RowLayout layout({{RowLayout::Type::kInt32, false},
-                    {RowLayout::Type::kDouble, true},
-                    {RowLayout::Type::kUint32, true}});
+  std::vector<RowLayout::Column> columns = {{RowLayout::Type::kInt32, false},
+                                            {RowLayout::Type::kDouble, true},
+                                            {RowLayout::Type::kUint32, true}};
+  RowLayout layout(columns);
   EXPECT_EQ(layout.slot(0).offset, 0u);
   EXPECT_EQ(layout.slot(1).offset, 4u);
   EXPECT_EQ(layout.slot(2).offset, 13u);

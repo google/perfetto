@@ -18,6 +18,8 @@ from os import sys
 
 SYSUI_PID = 5000
 SYSUI_UI_TID = 5020
+# WM Shell's main thread, which lives in the SystemUI process.
+WMSHELL_TID = 5030
 LAUNCHER_PID = 6000
 LAUNCHER_UI_TID = 6020
 
@@ -35,9 +37,11 @@ LAUNCHER_UID = 10002
 LAYER_1 = "TX - first_layer#0"
 LAYER_2 = "TX - second_layer#1"
 LAYER_3 = "TX - third_layer#2"
+LAYER_TASK_LEASH = "TX - Task=42#3"
 
 FIRST_CUJ = "J<BACK_PANEL_ARROW>"
 SECOND_CUJ = "J<CUJ_NAME>"
+SHELL_CUJ = "J<SHELL_LEASH_ANIMATION>"
 
 
 def add_expected_surface_frame_events(ts, dur, token, pid):
@@ -476,6 +480,112 @@ def add_ignored_latency_cujs(trace):
       track_name=cuj_2)
 
 
+def add_shell_cuj_without_draw_frames(trace, cuj_name):
+  # A WM Shell style CUJ: every Choreographer#doFrame on wmshell.main only
+  # applies a SurfaceControl transaction to a task leash, tagged with the
+  # frame's vsync id. SurfaceFlinger therefore emits an actual frame timeline
+  # slice for the leash layer, but RenderThread never draws (no DrawFrames).
+  # The thread is declared here, after the other CUJs, so that the utids of
+  # the threads used by the other CUJs are unchanged.
+  trace.add_packet()
+  trace.add_thread(
+      tid=WMSHELL_TID,
+      tgid=SYSUI_PID,
+      cmdline="wmshell.main",
+      name="wmshell.main")
+  trace.add_ftrace_packet(cpu=0)
+
+  trace.add_async_atrace_for_thread(
+      ts=200_000_000,
+      ts_end=270_000_000,
+      buf=cuj_name,
+      pid=SYSUI_PID,
+      tid=WMSHELL_TID)
+
+  trace.add_atrace_instant(
+      ts=200_000_001,
+      buf=cuj_name + "#UIThread",
+      pid=SYSUI_PID,
+      tid=WMSHELL_TID)
+
+  trace.add_atrace_instant_for_track(
+      ts=200_000_002,
+      buf="FT#beginVsync#100",
+      pid=SYSUI_PID,
+      tid=WMSHELL_TID,
+      track_name=cuj_name)
+
+  trace.add_atrace_instant_for_track(
+      ts=200_000_010,
+      buf="FT#layerId#3",
+      pid=SYSUI_PID,
+      tid=WMSHELL_TID,
+      track_name=cuj_name)
+
+  trace.add_atrace_instant_for_track(
+      ts=269_000_001,
+      buf="FT#endVsync#106",
+      pid=SYSUI_PID,
+      tid=WMSHELL_TID,
+      track_name=cuj_name)
+
+  # Frames 100, 102 and 106: leash transactions only (actual timeline slice,
+  # no DrawFrames). They are frames of the CUJ.
+  leash_frames = ((100, 201_000_000), (102, 218_000_000), (106, 252_000_000))
+  for vsync, ts in leash_frames:
+    trace.add_frame(
+        vsync=vsync,
+        ts_do_frame=ts,
+        ts_end_do_frame=ts + 3_000_000,
+        tid=WMSHELL_TID,
+        pid=SYSUI_PID)
+
+  # Frame 104: RenderThread ran DrawFrames but queued nothing ("Frame skipped:
+  # NothingToDraw"), so there is no actual frame timeline slice. It is not a
+  # frame of the CUJ.
+  trace.add_frame(
+      vsync=104,
+      ts_do_frame=235_000_000,
+      ts_end_do_frame=238_000_000,
+      tid=WMSHELL_TID,
+      pid=SYSUI_PID)
+  trace.add_atrace_for_thread(
+      ts=236_000_000,
+      ts_end=236_500_000,
+      buf="DrawFrames 104",
+      tid=SYSUI_RTID,
+      pid=SYSUI_PID)
+
+  # Blocking calls on wmshell.main during frames 100, 102 and 106.
+  for ts, name in ((202_000_000, "binder transaction"),
+                   (219_000_000, "animation"), (253_000_000, "animation")):
+    trace.add_atrace_begin(ts=ts, buf=name, tid=WMSHELL_TID, pid=SYSUI_PID)
+    trace.add_atrace_end(ts=ts + 1_000_000, tid=WMSHELL_TID, pid=SYSUI_PID)
+
+  # Blocking call on wmshell.main during frame 104, which is not a frame.
+  trace.add_atrace_begin(
+      ts=237_000_000, buf="binder transaction", tid=WMSHELL_TID, pid=SYSUI_PID)
+  trace.add_atrace_end(ts=237_500_000, tid=WMSHELL_TID, pid=SYSUI_PID)
+
+  # RenderThread work during frame 102, which RenderThread did not draw: not
+  # attributed to the frame.
+  trace.add_atrace_begin(
+      ts=220_000_000, buf="queueBuffer", tid=SYSUI_RTID, pid=SYSUI_PID)
+  trace.add_atrace_end(ts=220_500_000, tid=SYSUI_RTID, pid=SYSUI_PID)
+
+  # Expected and actual frames, added after all atrace events. Frame 104 has
+  # neither, like the skipped frames in real traces.
+  for vsync, ts in leash_frames:
+    add_expected_surface_frame_events(
+        ts=ts - 500_000, dur=16_600_000, token=vsync, pid=SYSUI_PID)
+    add_actual_surface_frame_events(
+        ts=ts - 500_000,
+        dur=4_500_000,
+        token=vsync,
+        layer=LAYER_TASK_LEASH,
+        pid=SYSUI_PID)
+
+
 def add_process(trace, package_name, uid, pid):
   trace.add_package_list(ts=0, name=package_name, uid=uid, version_code=1)
   trace.add_process(pid=pid, ppid=pid, cmdline=package_name, uid=uid)
@@ -517,4 +627,6 @@ trace.add_ftrace_packet(cpu=0)
 add_blocking_call_crossing_frame_boundary(trace, SECOND_CUJ)
 trace.add_ftrace_packet(cpu=0)
 add_ignored_latency_cujs(trace)
+trace.add_ftrace_packet(cpu=0)
+add_shell_cuj_without_draw_frames(trace, SHELL_CUJ)
 sys.stdout.buffer.write(trace.trace.SerializeToString())

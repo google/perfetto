@@ -13,8 +13,10 @@
 // limitations under the License.
 
 import m from 'mithril';
+import {Button, ButtonVariant} from '../../../widgets/button';
 import {Icon} from '../../../widgets/icon';
 import {PopupPosition} from '../../../widgets/popup';
+import {Stack} from '../../../widgets/stack';
 import {Tooltip} from '../../../widgets/tooltip';
 import {EnumOption, renderWidgetShowcase} from '../widgets_page_utils';
 
@@ -36,7 +38,7 @@ export function renderTooltip(): m.Children {
       m('h1', 'Tooltip'),
       m(
         'p',
-        'A floating tooltip component that appears on hover to provide additional information about an element.',
+        'A floating tooltip component that appears on hover to provide additional information about an element. Tooltips wait briefly before appearing; once one is shown, moving to other tooltips reveals them immediately until a short cooldown with no tooltips visible.',
       ),
     ),
     renderWidgetShowcase({
@@ -57,7 +59,39 @@ export function renderTooltip(): m.Children {
         showArrow: true,
         offset: 0,
         edgeOffset: 0,
+        showDelayMs: 400,
       },
+    }),
+    m('h2', 'Tooltip Group Warm-up'),
+    m(
+      'p',
+      'Hover the first button to wait for the initial delay, then move across the remaining buttons to see them open immediately.',
+    ),
+    renderWidgetShowcase({
+      renderWidget: () =>
+        m(
+          Stack,
+          {orientation: 'horizontal', spacing: 'small'},
+          [
+            {icon: 'content_cut', label: 'Cut selection'},
+            {icon: 'content_copy', label: 'Copy selection'},
+            {icon: 'content_paste', label: 'Paste selection'},
+            {icon: 'undo', label: 'Undo last action'},
+            {icon: 'redo', label: 'Redo last action'},
+          ].map(({icon, label}) =>
+            m(
+              Tooltip,
+              {
+                trigger: m(Button, {
+                  icon,
+                  variant: ButtonVariant.Filled,
+                }),
+              },
+              label,
+            ),
+          ),
+        ),
+      initialOpts: {},
     }),
   ];
 }

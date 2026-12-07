@@ -4,6 +4,9 @@
 
 This document covers the design of TraceBufferV2, which is the 2025 rewrite
 of the core trace buffer code in occasion of ProtoVM.
+It is the default trace buffer since perfetto v60.
+TraceBufferV1 will be removed in 27Q2, so please fix anything that fails with
+V2. Until then, `buffer_type { v1 {} }` is a temporary workaround.
 
 TraceBuffer is the non-shared userspace buffer that is used by the tracing
 service to hold traced data in memory, until it's either read back or written
@@ -104,8 +107,8 @@ Reader-side:
 * `ReadNextTracePacket()`: called once for each packet until either there are
   no more packets in the buffer or TracingServiceImpl decided it has read
   enough data for the current task (to avoid saturating the IPC channel).
-* `MaybeCompact()`: optionally compacts buffers after all read batches finish
-  and their packets are released. Call `BeginRead()` before reading again.
+* `MaybeCompact()`: compacts buffers after all read batches finish and their
+  packets are released. Call `BeginRead()` before reading again.
   See [Compaction](#compaction).
 
 ## Key challenges
@@ -144,8 +147,9 @@ bandwidth), TraceBuffer stops accepting data (forever).
 We later realized this was a confusing feature (a ring buffer that suddenly
 stops) and added warnings when trying to combine the two.
 
-V2 doesn't try to be smart about readbacks and simply stops once we reach the
-end of the buffer, whether it has been read or not.
+V2 stops once writes reach the end of the buffer and stays stopped even after
+compaction. Only streaming reads (such as `write_into_file`, which is
+discouraged with `DISCARD`) compact before the buffer fills and reset `wr_`.
 
 ### Fragmentation
 
@@ -720,11 +724,11 @@ the `class ChunkSeqReader::ReadNextPacketInSeqOrder()`.
 
 Reads turn consumed chunks into padding without releasing their pages, so
 compaction moves live chunks together to reclaim unused space.
-The session-wide `TraceConfig.experimental_trace_buffer_v2_compaction` flag
-enables this behavior and defaults to false.
-Compaction applies only to writable TraceBufferV2 `RING_BUFFER` buffers because
-`DISCARD` buffers must keep their write cursor to stop writes at the end.
-The temporary flag will be removed once compaction becomes the default.
+Compaction runs by default after reads for writable TraceBufferV2 buffers,
+including `DISCARD` buffers. Read-only buffers are no-ops.
+If a `DISCARD` buffer has already stopped accepting writes, compaction keeps
+writes stopped. Otherwise, resetting `wr_` lets later writes continue from the
+compacted end.
 
 Packet slices point into the buffer, so the service compacts only after all
 read batches finish and callers stop using those slices.
@@ -774,7 +778,7 @@ platform and can be a no-op.
 The `compactions` counter includes completed compactions even when no chunks
 move, while `compactions_skipped` counts skips due to live chunks on both sides
 of `wr_`.
-Neither counter includes calls on `DISCARD` or read-only buffers.
+Neither counter includes calls on read-only buffers.
 
 ## Benchmarks
 

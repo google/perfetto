@@ -26,6 +26,8 @@ import {Animation} from '../animation';
 import {EngineStatusBadge} from './engine_status_badge';
 import {ServiceWorkerStatusBadge} from './service_worker_status_badge';
 import {SidebarSection} from './sidebar_section';
+import {OWNER_ATTRIBUTE} from '../../base/owner_attribute';
+import {CORE_OWNER} from '../../core/ownership';
 
 const GITILES_URL = 'https://github.com/google/perfetto';
 
@@ -43,6 +45,7 @@ export class Sidebar implements m.ClassComponent<SidebarAttrs> {
     return m(
       'nav.pf-sidebar',
       {
+        [OWNER_ATTRIBUTE]: CORE_OWNER,
         class: sidebar.visible ? undefined : 'pf-sidebar--hidden',
         // 150 here matches --sidebar-timing in the css.
         // TODO(hjd): Should link to the CSS variable.
@@ -58,6 +61,7 @@ export class Sidebar implements m.ClassComponent<SidebarAttrs> {
       this.renderSidebarHeader(app),
       this.renderSidebarContent(app),
       this.renderSidebarFooter(app),
+      this.renderSidebarLegal(),
     );
   }
 
@@ -119,6 +123,35 @@ export class Sidebar implements m.ClassComponent<SidebarAttrs> {
             target: '_blank',
           },
           VERSION,
+        ),
+      ),
+    );
+  }
+
+  private renderSidebarLegal() {
+    return m(
+      '.pf-sidebar__legal',
+      m('span', 'by Google'),
+      m(
+        '.pf-sidebar__legal-links',
+        m(
+          'a',
+          {
+            href: 'https://policies.google.com/privacy',
+            target: '_blank',
+            rel: 'noopener',
+          },
+          'Privacy',
+        ),
+        m('span.pf-sidebar__legal-sep', '·'),
+        m(
+          'a',
+          {
+            href: 'https://policies.google.com/terms',
+            target: '_blank',
+            rel: 'noopener',
+          },
+          'Terms',
         ),
       ),
     );

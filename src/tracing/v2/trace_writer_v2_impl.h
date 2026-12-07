@@ -81,8 +81,9 @@ class TraceWriterV2ImplTestPeer;
 //
 // This class decides:
 // - When to ask for a drain:
-//   - After a publication, if the ring buffer's outstanding positions reach
-//     the arbiter's drain occupancy threshold.
+//   - After each publication. The arbiter asks for a drain only when both
+//     the outstanding positions and the positions reserved since the last
+//     request reach its drain occupancy threshold.
 //   - After failed claims, if the writer drops the data. Only the reader can
 //     move past those positions.
 //   - Before each wait for space.
@@ -182,7 +183,6 @@ class TraceWriterV2Impl : public TraceWriter,
 
   // Publishes the open fragment, if any.
   // - |continues_on_next| sets kFlagContinuesOnNextChunk.
-  // - After the publication, asks for a drain at the threshold.
   // - If a relocation needs a new chunk, applies the policy through
   //   TryStallForSpace(), with one stall deadline for each replacement
   //   acquisition.
@@ -192,8 +192,8 @@ class TraceWriterV2Impl : public TraceWriter,
   PERFETTO_ALWAYS_INLINE void EndPacketFragment(bool continues_on_next);
 
   // EndPacketFragment() after EndFragment() returned |result|, which is not
-  // kSuccess. Returns false if the rest of the packet is dropped.
-  bool RetryEndPacketFragment(SharedRingBufferWriter::EndFragmentResult result);
+  // kSuccess.
+  void RetryEndPacketFragment(SharedRingBufferWriter::EndFragmentResult result);
 
   // Decides what to do after |ring_buffer_writer_| found no free chunk: wait
   // for the reader, or drop the data.

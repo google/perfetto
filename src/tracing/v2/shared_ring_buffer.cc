@@ -173,19 +173,6 @@ uint32_t SharedRingBuffer::LoadChunkStateWordAcquire(
   return chunk_state_word_at(chunk_idx)->load(std::memory_order_acquire);
 }
 
-uint32_t SharedRingBuffer::LoadWritePosRelaxed() const {
-  // This bounds the reader's pass. It does not show whether each reservation
-  // has published data. LoadChunkStateWordAcquire() provides that information.
-  return WritePosOf(header()->rw_positions.load(std::memory_order_relaxed));
-}
-
-uint32_t SharedRingBuffer::LoadNumOutstandingPositionsRelaxed() const {
-  const uint64_t rw_positions =
-      header()->rw_positions.load(std::memory_order_relaxed);
-  return NumOutstandingPositions(WritePosOf(rw_positions),
-                                 ReadPosOf(rw_positions));
-}
-
 bool SharedRingBuffer::TryRequestRewrite(ChunkIndex chunk_idx,
                                          uint32_t* expected) {
   PERFETTO_DCHECK(ChunkStateOf(*expected) == ChunkState::kBeingWritten);

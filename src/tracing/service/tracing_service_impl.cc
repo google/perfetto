@@ -200,18 +200,36 @@ struct iovec {
   size_t iov_len;  // Block size
 };
 
-// Simple implementation of writev. Note that this does not give the atomicity
+// Buffered implementation of writev. Note that this does not give the atomicity
 // guarantees of a real writev, but we don't depend on these (we aren't writing
 // to the same file from another thread).
 ssize_t writev(int fd, const struct iovec* iov, int iovcnt) {
-  ssize_t total_size = 0;
+  constexpr size_t kBufferSize = 1024 * 1024;
+  std::unique_ptr<char[]> buffer(new char[kBufferSize]);
+  size_t used = 0;
+  size_t total_size = 0;
+  auto write_all = [fd](const void* data, size_t size) {
+    return base::WriteAll(fd, data, size) == static_cast<ssize_t>(size);
+  };
   for (int i = 0; i < iovcnt; ++i) {
-    ssize_t current_size = base::WriteAll(fd, iov[i].iov_base, iov[i].iov_len);
-    if (current_size != static_cast<ssize_t>(iov[i].iov_len))
-      return -1;
-    total_size += current_size;
+    const size_t size = iov[i].iov_len;
+    total_size += size;
+    if (used + size > kBufferSize) {
+      if (used > 0 && !write_all(buffer.get(), used))
+        return -1;
+      used = 0;
+    }
+    if (size > kBufferSize) {
+      if (!write_all(iov[i].iov_base, size))
+        return -1;
+      continue;
+    }
+    memcpy(buffer.get() + used, iov[i].iov_base, size);
+    used += size;
   }
-  return total_size;
+  if (used > 0 && !write_all(buffer.get(), used))
+    return -1;
+  return static_cast<ssize_t>(total_size);
 }
 
 #define IOV_MAX 1024  // Linux compatible limit.
@@ -2591,8 +2609,13 @@ bool TracingServiceImpl::ReadBuffersIntoConsumer(
     auto weak_consumer = consumer->weak_ptr_factory_.GetWeakPtr();
     weak_runner_.PostTask(
         [this, weak_consumer = std::move(weak_consumer), tsid] {
-          if (!weak_consumer)
+          if (!weak_consumer) {
+            // The consumer went away mid-read, so this read never ends. Free
+            // the compressor here instead.
+            if (TracingSession* session = GetTracingSession(tsid))
+              session->FreeCompressor();
             return;
+          }
           ReadBuffersIntoConsumer(tsid, weak_consumer.get());
         });
   } else {
@@ -2665,6 +2688,8 @@ bool TracingServiceImpl::ReadBuffersIntoFile(
         } while (has_more && !stop_writing_into_file);
 
         if (stop_writing_into_file || tracing_session->write_period_ms == 0) {
+          // The read may have stopped early, so free the compressor here too.
+          tracing_session->FreeCompressor();
           // Ensure all data was written to the file before we close it.
           base::FlushFile(tracing_session->write_into_file.get());
           tracing_session->write_into_file.reset();
@@ -2954,6 +2979,9 @@ std::vector<TracePacket> TracingServiceImpl::ReadBuffers(
                        skip_compression_of_first_n_packets);
 
   if (!*has_more) {
+    // This read is done, so free the compressor instead of keeping it idle
+    // until the next read. The call below can then return its memory too.
+    tracing_session->FreeCompressor();
     // We've observed some extremely high memory usage by scudo after
     // MaybeFilterPackets in the past. The original bug (b/195145848) is fixed
     // now, but this code asks scudo to release memory just in case.
@@ -3059,7 +3087,12 @@ void TracingServiceImpl::MaybeCompressPackets(
 #if PERFETTO_BUILDFLAG(PERFETTO_ZSTD)
   if (compression.has_zstd()) {
     compress_with_fn([&](std::vector<TracePacket>* target) {
-      ZstdCompressFn(target, compression.zstd().level());
+      auto& compressor = tracing_session->zstd_compressor;
+      if (!compressor) {
+        compressor =
+            std::make_unique<ZstdPacketCompressor>(compression.zstd().level());
+      }
+      compressor->Compress(target);
     });
     return;
   }
@@ -3149,9 +3182,6 @@ bool TracingServiceImpl::WriteIntoFile(TracingSession* tracing_session,
 
 void TracingServiceImpl::MaybeCompactBuffers(TracingSession* tracing_session) {
   PERFETTO_DCHECK_THREAD(thread_checker_);
-  if (!tracing_session->config.experimental_trace_buffer_v2_compaction())
-    return;
-
   for (BufferID buf_id : tracing_session->buffers_index) {
     auto tbuf_iter = buffers_.find(buf_id);
     if (tbuf_iter != buffers_.end())
@@ -3619,6 +3649,18 @@ DataSourceInstance* TracingServiceImpl::SetupDataSource(
   // about whether this data source can use v2.
   if (supports_tracing_v2 || ds_config.has_supports_tracing_v2())
     ds_config.set_supports_tracing_v2(supports_tracing_v2);
+
+  uint32_t shared_ring_buffer_size_kb = 0;
+  if (supports_tracing_v2) {
+    shared_ring_buffer_size_kb =
+        producer_config.experimental_shared_ring_buffer_size_kb()
+            ? producer_config.experimental_shared_ring_buffer_size_kb()
+            : producer_config.shm_size_kb();
+  }
+  if (shared_ring_buffer_size_kb != 0 ||
+      ds_config.has_shared_ring_buffer_size_kb()) {
+    ds_config.set_shared_ring_buffer_size_kb(shared_ring_buffer_size_kb);
+  }
 
   ds_config.set_trace_duration_ms(tracing_session->config.duration_ms());
 

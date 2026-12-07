@@ -80,7 +80,7 @@ import "protos/perfetto/config/qnx/qnx_config.proto";
 // cpp classes and polluting tracing/core with data-source-specific classes.
 // Instead they are treated as opaque strings containing raw proto bytes.
 //
-// Next id: 152
+// Next id: 153
 message DataSourceConfig {
   enum SessionInitiator {
     SESSION_INITIATOR_UNSPECIFIED = 0;
@@ -200,6 +200,13 @@ message DataSourceConfig {
   // DO NOT SET in consumer as this will be overridden by the service.
   optional bool supports_tracing_v2 = 147;
 
+  // Size in KiB of the producer's tracing v2 shared ring buffer, excluding the
+  // header. Set by the service from TraceConfig.producers. Kept top-level
+  // because forwarding shm_size_kb stays needed after
+  // ExperimentalTracingV2Config is removed.
+  // DO NOT SET in consumer as this will be overridden by the service.
+  optional uint32 shared_ring_buffer_size_kb = 152;
+
   // Experimental.
   // Lets the producer write this data source through the tracing v2 ring
   // buffer.
@@ -233,12 +240,13 @@ message DataSourceConfig {
     repeated ChunkSizeOption chunk_size_options = 2;
 
     // When the writers ask the service to drain the ring buffer.
-    // After each publication, a writer counts the ring buffer positions that
-    // wait for the reader, and asks for a drain when the count reaches:
+    // Before a writer reserves a new chunk, it counts the ring buffer
+    // positions that wait for the reader, and asks for a drain when the count
+    // reaches:
     // - 0 or absent: 25% of the positions.
     // - 1 to 100: this percent of the positions, and at least one.
-    // - -1: one position, so it asks after every publication.
-    // Flushes and full ring buffers still ask for a drain at once.
+    // - -1: one position, so it asks before every new chunk.
+    // Flushes, and writers that wait for space, still ask for a drain at once.
     // The service rejects other values.
     //
     // As for chunk_size_options, the first instance that selects v2 sets it

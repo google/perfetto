@@ -220,10 +220,10 @@ class WindowManagerSampleProtos {
     auto* activity = root->add_children()->set_activity();
     auto* window_token = activity->set_window_token();
     auto* window_container = window_token->set_window_container();
+    window_container->set_identifier()->set_hash_code(2);
 
     AddGrandchild(window_container);
 
-    window_token->set_hash_code(2);
     activity->set_name("child - ActivityRecord");
 
     return entry.SerializeAsString();
@@ -238,11 +238,10 @@ class WindowManagerSampleProtos {
 
     auto* window_token = root->add_children()->set_window_token();
     auto* window_container = window_token->set_window_container();
+    // The hash code is also used as title of WindowTokenProto
+    window_container->set_identifier()->set_hash_code(2);
 
     AddGrandchild(window_container);
-
-    // The hash code is also used as title af WindowTokenProto
-    window_token->set_hash_code(2);
 
     return entry.SerializeAsString();
   }

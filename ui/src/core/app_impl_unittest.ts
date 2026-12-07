@@ -14,7 +14,20 @@
 
 import {defer} from '../base/deferred';
 import type {Policy} from '../public/policy';
-import {initializeAppImplForTesting} from './fake_trace_impl';
+import {
+  createFakeTraceInfo,
+  initializeAppImplForTesting,
+} from './fake_trace_impl';
+
+const gtagGlobals = window as {} as {dataLayer: IArguments[]};
+
+// The names of the gtag('event', ...) calls since dataLayer was last cleared.
+function sentEventNames(): unknown[] {
+  return gtagGlobals.dataLayer
+    .map((entry) => Array.from(entry))
+    .filter(([command]) => command === 'event')
+    .map(([, name]) => name);
+}
 
 function policyFor(isInternalUser: boolean): Policy {
   return {
@@ -23,6 +36,9 @@ function policyFor(isInternalUser: boolean): Policy {
     bugReportUrl: isInternalUser
       ? 'https://goto.google.com/perfetto-ui-bug'
       : 'https://github.com/google/perfetto/issues/new',
+    googlerOnlyFeatures: isInternalUser,
+    defaultPlugins: isInternalUser ? ['dev.perfetto.GoogleDrive'] : [],
+    useAdvancedAnalytics: isInternalUser,
   };
 }
 
@@ -57,6 +73,37 @@ describe('AppImpl', () => {
       await answer;
       expect(app.policy).toEqual(policyFor(true));
       expect(localStorage.getItem('isInternalUser')).toBe('1');
+    });
+  });
+
+  describe('analytics', () => {
+    test('should send advanced events only while the policy allows them', async () => {
+      const app = initializeAppImplForTesting();
+      // The test origin (localhost) picks an embedder with a GA ID, so this
+      // is the real analytics class rather than the no-op one.
+      expect(app.analytics.isEnabled()).toBe(true);
+      // Reports a trace load in which 'dev.perfetto.Sched' registered tracks.
+      const loadTrace = () => {
+        app.analytics.traceLoaded(
+          createFakeTraceInfo(),
+          312,
+          new Map([['dev.perfetto.Sched', 312]]),
+          new Set(['dev.perfetto.Sched']),
+        );
+      };
+
+      const external = Promise.resolve(false);
+      app.setIsInternalUser(external);
+      await external;
+      gtagGlobals.dataLayer = [];
+      loadTrace();
+      expect(sentEventNames()).not.toContain('plugin_loaded');
+
+      const internal = Promise.resolve(true);
+      app.setIsInternalUser(internal);
+      await internal;
+      loadTrace();
+      expect(sentEventNames()).toContain('plugin_loaded');
     });
   });
 });

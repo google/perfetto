@@ -834,8 +834,13 @@ void ProducerEndpointImpl::InitializeV2RingBuffer(
   AttachV2RingBuffer(
       arbiter->memory(), arbiter->ring_buffer()->chunk_size(),
       [weak_arbiter = arbiter->GetWeakPtr()](bool reader_attached) {
-        if (weak_arbiter)
-          weak_arbiter->OnReaderAttachReply(reader_attached);
+        // Writers already use the ring buffer, so only a rejection needs
+        // handling. |weak_arbiter| is null if the endpoint was destroyed
+        // before the reply arrived.
+        if (reader_attached || !weak_arbiter)
+          return;
+        PERFETTO_ELOG("tracing v2: ring buffer attachment failed");
+        weak_arbiter->DetachReader();
       });
 }
 

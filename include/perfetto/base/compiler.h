@@ -35,14 +35,6 @@
   } while (0)
 #endif
 
-// __has_attribute is supported only by clang and recent versions of GCC.
-// Add a layer to wrap the __has_attribute macro.
-#if defined(__has_attribute)
-#define PERFETTO_HAS_ATTRIBUTE(x) __has_attribute(x)
-#else
-#define PERFETTO_HAS_ATTRIBUTE(x) 0
-#endif
-
 #if defined(__GNUC__) || defined(__clang__)
 #define PERFETTO_WARN_UNUSED_RESULT __attribute__((warn_unused_result))
 #else
@@ -200,6 +192,16 @@ extern "C" void __msan_unpoison(void const volatile*, size_t);
   _Pragma("clang loop vectorize(disable) unroll(disable)")
 #else
 #define PERFETTO_NO_VECTORIZE_LOOP
+#endif
+
+// Put before a loop to keep a single copy of its vector body when clang
+// vectorizes it. By default clang also interleaves and unrolls the loop,
+// which adds code for little extra speed.
+#if defined(__clang__)
+#define PERFETTO_VECTORIZE_LOOP_ONCE \
+  _Pragma("clang loop interleave_count(1) unroll(disable)")
+#else
+#define PERFETTO_VECTORIZE_LOOP_ONCE
 #endif
 
 // Macro for telling -Wimplicit-fallthrough that a fallthrough is intentional.

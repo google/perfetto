@@ -199,9 +199,11 @@ import platform
 import random
 import subprocess
 import sys
+from collections.abc import Iterable, Mapping
+from typing import Any, NoReturn, Optional
 
 
-def download_or_get_cached(file_name, url, sha256):
+def download_or_get_cached(file_name: str, url: str, sha256: str) -> str:
   """ Downloads a prebuilt or returns a cached version
 
   The first time this is invoked, it downloads the |url| and caches it into
@@ -244,7 +246,9 @@ def download_or_get_cached(file_name, url, sha256):
   return bin_path
 
 
-def get_perfetto_prebuilt(manifest, soft_fail=False, arch=None):
+def get_perfetto_prebuilt(manifest: Iterable[Mapping[str, Any]],
+                          soft_fail: bool = False,
+                          arch: Optional[str] = None) -> Optional[str]:
   """ Downloads the prebuilt, if necessary, and returns its path on disk. """
   plat = sys.platform.lower()
   machine = platform.machine().lower()
@@ -282,8 +286,9 @@ def get_perfetto_prebuilt(manifest, soft_fail=False, arch=None):
       sha256=manifest_entry['sha256'])
 
 
-def run_perfetto_prebuilt(manifest):
+def run_perfetto_prebuilt(manifest: Iterable[Mapping[str, Any]]) -> NoReturn:
   bin_path = get_perfetto_prebuilt(manifest)
+  assert bin_path is not None
   if sys.platform.lower() == 'win32':
     sys.exit(subprocess.check_call([bin_path, *sys.argv[1:]]))
   os.execv(bin_path, [bin_path] + sys.argv[1:])

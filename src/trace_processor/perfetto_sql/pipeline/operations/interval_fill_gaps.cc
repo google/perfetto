@@ -41,7 +41,7 @@
 namespace perfetto::trace_processor::pipeline {
 namespace ex = core::exec;
 
-const OperationRegistration IntervalFillGaps::kRegistration{
+constexpr OperationRegistration IntervalFillGaps::kRegistration{
     SYNTAQLITE_NODE_PERFETTO_INTERVAL_FILL_GAPS, &BuildPlan,
     OperationRegistration::Encoding{6, &MakeOperation<IntervalFillGaps>}};
 
@@ -247,7 +247,7 @@ void IntervalFillGaps::Lower(Lowering* c, const PlanNode& node) const {
     lowered.name = c->plan().names().text(column.name);
     spec.outputs.push_back(std::move(lowered));
   }
-  spec.background.source = background.FinishSide();
+  spec.background.pipeline = background.FinishSide();
   c->AddOperator(std::make_unique<ex::IntervalFillGaps>(std::move(spec)));
 }
 

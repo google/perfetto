@@ -50,13 +50,13 @@ export class Callout implements m.ClassComponent<CalloutAttrs> {
         className: classNames(classForIntent(intent), className),
         ...htmlAttrs,
       },
-      icon && m(Icon, {className: 'pf-left-icon', icon}),
+      icon && m('span.pf-callout__icon', m(Icon, {icon})),
       m('span.pf-callout__content', children),
       dismissible &&
         m(Button, {
+          className: 'pf-callout__dismiss',
           icon: 'close',
           onclick: onDismiss,
-          compact: true,
           title: 'Dismiss callout',
         }),
     );

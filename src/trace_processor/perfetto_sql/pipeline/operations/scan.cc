@@ -155,7 +155,7 @@ std::optional<uint32_t> FindScanColumn(const dataframe::Dataframe& dataframe,
 
 }  // namespace
 
-const OperationRegistration Scan::kRegistration{
+constexpr OperationRegistration Scan::kRegistration{
     SYNTAQLITE_NODE_PERFETTO_PIPE_SOURCE, &BuildPlan,
     OperationRegistration::Encoding{0, &MakeOperation<Scan>}};
 
@@ -166,7 +166,7 @@ base::Status Scan::BuildPlan(Compiler* c, uint32_t from) {
     c->Append(std::move(column), from);
   }
   if (std::optional<NameId> qualifier = Scan::SourceQualifier(c, *n)) {
-    c->AddAlias({*qualifier, c->row()});
+    c->AddAlias(*qualifier, 0);
   }
   return base::OkStatus();
 }
@@ -561,7 +561,7 @@ std::optional<Scan::SearchPlan> Scan::PlanSearch(
   // A condition no row can match leaves nothing to read.
   for (const Condition& condition : conditions) {
     if (condition.value &&
-        condition.value->value.validity ==
+        condition.value->validity ==
             core::filter::CastFilterValueResult::kNoneMatch) {
       plan.kind = ScanSearch::Kind::kEmpty;
       for (uint32_t i = 0; i < conditions.size(); ++i) {

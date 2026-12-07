@@ -16,7 +16,7 @@ import {AsyncLimiter} from '../base/async_limiter';
 import {defer} from '../base/deferred';
 import {ensureExists, assertTrue} from '../base/assert';
 import {ServiceWorkerController} from '../frontend/service_worker_controller';
-import type {App, Route} from '../public/app';
+import type {App, OpenTraceStreamOpts, Route} from '../public/app';
 import type {Policy} from '../public/policy';
 import type {SqlPackage} from '../public/extra_sql_packages';
 import type {FeatureFlagManager, FlagSettings} from '../public/feature_flag';
@@ -52,6 +52,7 @@ import type {TraceArrayBufferSource, TraceSource} from './trace_source';
 import {TaskTrackerImpl} from '../frontend/task_tracker/task_tracker';
 import type {Embedder} from './embedder/embedder';
 import {createEmbedder} from './embedder/create_embedder';
+import {createBuiltinSkillSource, SkillManagerImpl} from './skill_manager';
 
 // localStorage key for the internal-user answer saved on the previous visit.
 const IS_INTERNAL_USER_KEY = 'isInternalUser';
@@ -65,6 +66,9 @@ function derivePolicy(isInternalUser: boolean): Policy {
     bugReportUrl: isInternalUser
       ? 'https://goto.google.com/perfetto-ui-bug'
       : 'https://github.com/google/perfetto/issues/new',
+    googlerOnlyFeatures: isInternalUser,
+    defaultPlugins: isInternalUser ? ['dev.perfetto.GoogleDrive'] : [],
+    useAdvancedAnalytics: isInternalUser,
   };
 }
 
@@ -105,6 +109,7 @@ export class AppImpl implements App {
   readonly analytics: AnalyticsInternal;
   readonly serviceWorkerController = new ServiceWorkerController();
   readonly taskTracker = new TaskTrackerImpl();
+  readonly skills = new SkillManagerImpl(createBuiltinSkillSource());
   httpRpc = {
     newEngineMode: 'USE_HTTP_RPC_IF_AVAILABLE' as NewEngineMode,
     httpRpcAvailable: false,
@@ -178,12 +183,16 @@ export class AppImpl implements App {
       hidden: this.initialRouteArgs.hideSidebar,
     });
     this.embedder = createEmbedder();
-    this.plugins = new PluginManagerImpl(this.embedder.defaultPlugins);
+    this.plugins = new PluginManagerImpl([
+      ...this.embedder.defaultPlugins,
+      ...this.policy.defaultPlugins,
+    ]);
     this.analytics = initAnalytics(
       this.testingMode,
       this.embeddedMode,
       initArgs.analyticsSetting.get(),
       this.embedder.analyticsId,
+      () => this.policy,
     );
     this.pages = new PageManagerImpl(this.analytics);
   }
@@ -254,10 +263,17 @@ export class AppImpl implements App {
 
   openTraceFromStream(
     stream: TraceStream,
-    title?: string,
+    opts?: OpenTraceStreamOpts,
     serializedAppState?: SerializedAppState,
   ) {
-    return this.openTrace({type: 'STREAM', stream, title, serializedAppState});
+    return this.openTrace({
+      type: 'STREAM',
+      stream,
+      title: opts?.title,
+      pluginArgs: opts?.pluginArgs,
+      getTraceFile: opts?.getTraceFile,
+      serializedAppState,
+    });
   }
 
   openTraceFromBuffer(

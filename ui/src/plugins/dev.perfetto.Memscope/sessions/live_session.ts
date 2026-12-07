@@ -240,10 +240,19 @@ export class LiveSession {
       this.engine[Symbol.dispose]();
       this.engine = undefined;
     }
-    if (this.session) {
-      const session = this.session;
-      this.session = undefined;
-      await session.cancel();
+    try {
+      if (this.profileImpl) {
+        const profile = this.profileImpl.session;
+        this.profileImpl = undefined;
+        await profile.cancel();
+      }
+      if (this.session) {
+        const session = this.session;
+        this.session = undefined;
+        await session.cancel();
+      }
+    } finally {
+      this.device?.close();
     }
   }
 
@@ -280,7 +289,9 @@ export class LiveSession {
         this.status = `Snapshot failed: ${cloneResult.error}`;
         return;
       }
-      this.lastTraceBuffer = cloneResult.value.buffer as ArrayBuffer;
+      // The snapshot is a view into a larger growable buffer: copy only the
+      // trace bytes, not the whole backing buffer.
+      this.lastTraceBuffer = cloneResult.value.slice().buffer;
       const tClone = performance.now();
 
       // dispose() may have been called while we were awaiting the snapshot.

@@ -69,7 +69,7 @@ def main(path=''):
   resp.headers['Content-Type'] = blob.content_type
   resp.headers['Content-Length'] = len(data)
   resp.headers['Content-Encoding'] = blob.content_encoding
-  if os.path.splitext(path)[1] in ('.png', '.svg'):
+  if os.path.splitext(path)[1] in ('.gif', '.png', '.svg'):
     resp.headers['Cache-Control'] = 'public, max-age=86400'  # 1 Day
   else:
     resp.headers['Cache-Control'] = 'public, max-age=600'  # 10 min

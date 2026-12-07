@@ -19,6 +19,8 @@
 #include <stdint.h>
 
 #include <algorithm>
+#include <atomic>
+#include <tuple>
 #include <utility>
 
 #include "perfetto/base/logging.h"
@@ -128,10 +130,15 @@ ProducerRingBufferArbiter::Create(
     AllocateSharedMemoryFn allocate_shared_memory) {
   const uint32_t chunk_size_bytes = ChooseChunkSize(config);
 
-  ASSIGN_OR_RETURN(const size_t shmem_size_bytes,
-                   RingBufferSizeForShmSizeHint(shmem_size_hint_bytes,
-                                                TracingService::kMaxShmSize,
-                                                chunk_size_bytes));
+  size_t size_hint_bytes = shmem_size_hint_bytes;
+  if (const uint32_t kb = config.shared_ring_buffer_size_kb()) {
+    size_hint_bytes =
+        std::min<size_t>(kb, TracingService::kMaxShmSize / 1024) * 1024;
+  }
+  ASSIGN_OR_RETURN(
+      const size_t shmem_size_bytes,
+      RingBufferSizeForShmSizeHint(size_hint_bytes, TracingService::kMaxShmSize,
+                                   chunk_size_bytes));
 
   ASSIGN_OR_RETURN(std::shared_ptr<SharedMemory> memory,
                    allocate_shared_memory(shmem_size_bytes));
@@ -141,68 +148,54 @@ ProducerRingBufferArbiter::Create(
   const uint32_t drain_occupancy_threshold = ComputeDrainOccupancyThreshold(
       num_chunks, config.experimental_tracing_v2().drain_occupancy_percent());
 
+  SharedMemoryArbiter* shared_memory_arbiter =
+      endpoint->MaybeSharedMemoryArbiter();
+  PERFETTO_CHECK(shared_memory_arbiter);
+
   return std::unique_ptr<ProducerRingBufferArbiter>(
-      new ProducerRingBufferArbiter(task_runner, endpoint, std::move(memory),
-                                    chunk_size_bytes,
-                                    drain_occupancy_threshold));
+      new ProducerRingBufferArbiter(
+          task_runner, endpoint, shared_memory_arbiter, std::move(memory),
+          chunk_size_bytes, drain_occupancy_threshold));
+}
+
+// static
+std::unique_ptr<ProducerRingBufferArbiter>
+ProducerRingBufferArbiter::CreateForTesting(
+    std::shared_ptr<SharedMemory> memory,
+    uint32_t chunk_size) {
+  return std::unique_ptr<ProducerRingBufferArbiter>(
+      new ProducerRingBufferArbiter(
+          /*task_runner=*/nullptr, /*endpoint=*/nullptr,
+          /*shared_memory_arbiter=*/nullptr, std::move(memory), chunk_size,
+          /*drain_occupancy_threshold=*/UINT32_MAX));
 }
 
 ProducerRingBufferArbiter::ProducerRingBufferArbiter(
     base::TaskRunner* task_runner,
     ProducerEndpoint* endpoint,
+    SharedMemoryArbiter* shared_memory_arbiter,
     std::shared_ptr<SharedMemory> memory,
     uint32_t chunk_size,
     uint32_t drain_occupancy_threshold)
     : task_runner_(task_runner),
       endpoint_(endpoint),
-      shared_memory_arbiter_(endpoint->MaybeSharedMemoryArbiter()),
+      shared_memory_arbiter_(shared_memory_arbiter),
       memory_(std::move(memory)),
       ring_buffer_(static_cast<uint8_t*>(memory_->start()),
                    memory_->size(),
                    chunk_size),
-      drain_occupancy_threshold_(drain_occupancy_threshold) {
-  PERFETTO_CHECK(shared_memory_arbiter_);
-}
+      drain_occupancy_threshold_(drain_occupancy_threshold) {}
 
-ProducerRingBufferArbiter::~ProducerRingBufferArbiter() {
-  Disconnect();
-}
-
-void ProducerRingBufferArbiter::OnReaderAttachReply(bool reader_attached) {
+void ProducerRingBufferArbiter::DetachReader() {
   PERFETTO_DCHECK_THREAD(thread_checker_);
-  // The attach reply can arrive after Disconnect().
-  if (reader_state_.load() == ReaderState::kDetached)
-    return;
-  if (!reader_attached) {
-    PERFETTO_ELOG("tracing v2: ring buffer attachment failed");
-    Disconnect();
-    return;
-  }
-  SetReaderState(ReaderState::kAttached);
-}
-
-bool ProducerRingBufferArbiter::IsReaderAttached() const {
-  return reader_state_.load() == ReaderState::kAttached;
-}
-
-void ProducerRingBufferArbiter::Disconnect() {
-  PERFETTO_DCHECK_THREAD(thread_checker_);
-  SetReaderState(ReaderState::kDetached);
-}
-
-void ProducerRingBufferArbiter::SetReaderState(ReaderState next) {
-  PERFETTO_DCHECK_THREAD(thread_checker_);
-  const ReaderState current = reader_state_.load();
-  PERFETTO_CHECK(
-      next == ReaderState::kDetached ||
-      (current == ReaderState::kPending && next == ReaderState::kAttached));
-  reader_state_.store(next);
+  reader_detached_.store(true);
 }
 
 std::unique_ptr<TraceWriter> ProducerRingBufferArbiter::CreateTraceWriter(
     BufferID target_buffer,
     BufferExhaustedPolicy policy) {
-  if (PERFETTO_UNLIKELY(reader_state_.load() == ReaderState::kDetached))
+  PERFETTO_CHECK(task_runner_ && endpoint_);
+  if (PERFETTO_UNLIKELY(IsReaderDetached()))
     return std::make_unique<NullTraceWriter>();
 
   const WriterID writer_id =
@@ -228,28 +221,31 @@ void ProducerRingBufferArbiter::OnWriterDestroyed(WriterID id) {
   shared_memory_arbiter_->ReleaseTracingV2WriterID(id);
 }
 
-void ProducerRingBufferArbiter::RequestDrain(DrainUrgency urgency) {
-  // See DrainUrgency::kUrgent.
-  if (urgency == DrainUrgency::kUrgent &&
-      task_runner_->RunsTasksOnCurrentThread()) {
-    endpoint_->DrainV2RingBuffer();
+void ProducerRingBufferArbiter::RequestDrain() {
+  PERFETTO_CHECK(task_runner_ && endpoint_);
+  if (task_runner_->RunsTasksOnCurrentThread()) {
+    SendDrainRequest();
     return;
   }
   PostDrainTask(/*force=*/false);
 }
 
 void ProducerRingBufferArbiter::Flush(std::function<void()> callback) {
-  // Set force=true to queue our own drain task before the callback. The
-  // endpoint thread then sends the drain request before it runs the callback.
-  //
-  // A shared drain task would leave a race:
-  // 1. Another writer sets the flag, then pauses before PostTask().
-  // 2. Flush() sees the flag and queues only its callback.
-  // 3. The callback runs before the other writer queues the drain task.
-  PostDrainTask(/*force=*/true);
-
-  if (callback)
+  PERFETTO_CHECK(task_runner_ && endpoint_);
+  if (callback) {
+    // Set force=true to queue our own drain task before the callback. The
+    // endpoint thread then sends the drain request before it runs the callback.
+    //
+    // A shared drain task would leave a race:
+    // 1. Another writer sets the flag, then pauses before PostTask().
+    // 2. Flush() sees the flag and queues only its callback.
+    // 3. The callback runs before the other writer queues the drain task.
+    PostDrainTask(/*force=*/true);
     task_runner_->PostTask(std::move(callback));
+  } else {
+    // Nothing needs ordering after the drain, so share a pending task.
+    PostDrainTask(/*force=*/false);
+  }
 }
 
 void ProducerRingBufferArbiter::PostDrainTask(bool force) {
@@ -284,12 +280,19 @@ void ProducerRingBufferArbiter::PostDrainTask(bool force) {
   task_runner_->PostTask([weak_this = weak_factory_.GetWeakPtr()] {
     if (!weak_this)
       return;
-    PERFETTO_DCHECK_THREAD(weak_this->thread_checker_);
     // E1, then E2. Clearing the flag first lets a later request post another
     // task. E1 must be a read-modify-write: see above.
     weak_this->drain_task_pending_.exchange(0);
-    weak_this->endpoint_->DrainV2RingBuffer();
+    weak_this->SendDrainRequest();
   });
+}
+
+void ProducerRingBufferArbiter::SendDrainRequest() {
+  PERFETTO_DCHECK_THREAD(thread_checker_);
+  uint32_t write_pos = 0;
+  std::tie(std::ignore, write_pos) = ring_buffer_.LoadRwPositionsRelaxed();
+  last_drain_request_write_pos_.store(write_pos, std::memory_order_relaxed);
+  endpoint_->DrainV2RingBuffer();
 }
 
 }  // namespace perfetto::tracing_v2

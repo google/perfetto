@@ -26,6 +26,7 @@
 
 #include "perfetto/base/logging.h"
 #include "perfetto/ext/base/flat_hash_map.h"
+#include "perfetto/ext/base/span.h"
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/status_or.h"
 #include "src/trace_processor/containers/string_pool.h"
@@ -131,8 +132,8 @@ Dataframe& Dataframe::operator=(const Dataframe& other) {
 
 base::StatusOr<Dataframe::QueryPlan> Dataframe::PlanQuery(
     std::vector<FilterSpec>& filter_specs,
-    const std::vector<DistinctSpec>& distinct_specs,
-    const std::vector<SortSpec>& sort_specs,
+    base::Span<const DistinctSpec> distinct_specs,
+    base::Span<const SortSpec> sort_specs,
     const LimitSpec& limit_spec,
     uint64_t cols_used) const {
   ASSIGN_OR_RETURN(
@@ -144,8 +145,8 @@ base::StatusOr<Dataframe::QueryPlan> Dataframe::PlanQuery(
 
 base::StatusOr<LogicalPlan> Dataframe::PlanQueryLogicalForTesting(
     std::vector<FilterSpec>& filter_specs,
-    const std::vector<DistinctSpec>& distinct_specs,
-    const std::vector<SortSpec>& sort_specs,
+    base::Span<const DistinctSpec> distinct_specs,
+    base::Span<const SortSpec> sort_specs,
     const LimitSpec& limit_spec,
     uint64_t cols_used) const {
   return LogicalPlanner::Plan(row_count_, columns_, indexes_, filter_specs,

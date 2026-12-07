@@ -20,6 +20,7 @@
 #include "protos/third_party/android/frameworks/base/proto/tracing/winscope/server/windowmanagerservice.pbzero.h"
 #include "src/trace_processor/plugins/winscope_importer/test/windowmanager_sample_protos.h"
 #include "src/trace_processor/plugins/winscope_importer/windowmanager_hierarchy_walker.h"
+#include "src/trace_processor/plugins/winscope_importer/windowmanager_proto_clone.h"
 #include "test/gtest_and_gmock.h"
 
 namespace perfetto::trace_processor::winscope {
@@ -165,47 +166,67 @@ class WindowManagerHierarchyWalkerTest : public ::testing::Test {
     }
   }
 
+  void CheckWindowContainersProtoArePruned(const std::string& blob) const {
+    auto pruned = windowmanager_proto_clone::CloneEntryProtoPruningChildren(
+        com::android::internal::pbzero::WindowManagerTraceEntry::Decoder(blob));
+    com::android::internal::pbzero::WindowManagerTraceEntry::Decoder
+        pruned_entry(pruned.data(), pruned.size());
+    com::android::internal::pbzero::WindowManagerServiceDumpProto::Decoder
+        service(pruned_entry.window_manager_service());
+    EXPECT_FALSE(service.has_root_window_container());
+    EXPECT_FALSE(service.has_window_containers());
+  }
+
+  WindowManagerHierarchyWalker::ExtractResult ExtractWindowContainers(
+      const std::string& blob) {
+    com::android::internal::pbzero::WindowManagerTraceEntry::Decoder entry(
+        blob);
+    return walker_.ExtractWindowContainers(entry);
+  }
+
+  void CheckExtractedWindowContainers(
+      const std::string& blob,
+      const std::vector<ExpectedWindowContainer>& expected) {
+    auto result = ExtractWindowContainers(blob);
+    EXPECT_FALSE(result.has_parse_error);
+    CheckWindowContainers(result.window_containers, expected);
+    CheckWindowContainersProtoArePruned(blob);
+  }
+
   StringPool pool_;
   WindowManagerHierarchyWalker walker_{&pool_};
 };
 
 TEST_F(WindowManagerHierarchyWalkerTest, EmptyHierarchy) {
-  auto result = walker_.ExtractWindowContainers(
-      com::android::internal::pbzero::WindowManagerTraceEntry::Decoder(
-          WindowManagerSampleProtos::EmptyHierarchy()));
-  EXPECT_TRUE(result.has_parse_error);
+  EXPECT_TRUE(
+      ExtractWindowContainers(WindowManagerSampleProtos::EmptyHierarchy())
+          .has_parse_error);
 }
 
 // Hierarchy:
 // RootWindowContainerProto
 TEST_F(WindowManagerHierarchyWalkerTest, HierarchyWithRootOnly) {
-  auto result = walker_.ExtractWindowContainers(
-      com::android::internal::pbzero::WindowManagerTraceEntry::Decoder(
-          WindowManagerSampleProtos::HierarchyWithRootOnly()));
-  EXPECT_FALSE(result.has_parse_error);
-  CheckWindowContainers(result.window_containers,
-                        {
-                            {"root", 1, std::nullopt, std::nullopt, false,
-                             std::nullopt, "RootWindowContainer", std::nullopt},
-                        });
+  std::vector<ExpectedWindowContainer> expected = {
+      {"root", 1, std::nullopt, std::nullopt, false, std::nullopt,
+       "RootWindowContainer", std::nullopt},
+  };
+  CheckExtractedWindowContainers(
+      WindowManagerSampleProtos::HierarchyWithRootOnly(), expected);
 }
 
 // Hierarchy:
 // RootWindowContainerProto -> WindowContainerProto -> WindowContainerProto
 TEST_F(WindowManagerHierarchyWalkerTest, HierarchyWithWindowContainerProto) {
-  auto result = walker_.ExtractWindowContainers(
-      com::android::internal::pbzero::WindowManagerTraceEntry::Decoder(
-          WindowManagerSampleProtos::HierarchyWithWindowContainer()));
-  EXPECT_FALSE(result.has_parse_error);
-  CheckWindowContainers(result.window_containers,
-                        {
-                            {"root", 1, std::nullopt, std::nullopt, false,
-                             std::nullopt, "RootWindowContainer", std::nullopt},
-                            {"child - WindowContainer", 2, 1, 0, false,
-                             std::nullopt, "WindowContainer", std::nullopt},
-                            {"grandchild - WindowContainer", 3, 2, 0, false,
-                             std::nullopt, "WindowContainer", std::nullopt},
-                        });
+  std::vector<ExpectedWindowContainer> expected = {
+      {"root", 1, std::nullopt, std::nullopt, false, std::nullopt,
+       "RootWindowContainer", std::nullopt},
+      {"child - WindowContainer", 2, 1, 0, false, std::nullopt,
+       "WindowContainer", std::nullopt},
+      {"grandchild - WindowContainer", 3, 2, 0, false, std::nullopt,
+       "WindowContainer", std::nullopt},
+  };
+  CheckExtractedWindowContainers(
+      WindowManagerSampleProtos::HierarchyWithWindowContainer(), expected);
 }
 
 // Hierarchy:
@@ -213,125 +234,98 @@ TEST_F(WindowManagerHierarchyWalkerTest, HierarchyWithWindowContainerProto) {
 // WindowContainerProto
 TEST_F(WindowManagerHierarchyWalkerTest,
        HierarchyWithDisplayContentProtoAndWindowStateProto) {
-  auto result = walker_.ExtractWindowContainers(
-      com::android::internal::pbzero::WindowManagerTraceEntry::Decoder(
-          WindowManagerSampleProtos::
-              HierarchyWithDisplayContentAndWindowState()));
-  EXPECT_FALSE(result.has_parse_error);
-
   WindowManagerHierarchyWalker::ExtractedRect expectedRectDisplayContent{
       0, 0, 10, 20, 1, 0, false, std::nullopt};
 
   WindowManagerHierarchyWalker::ExtractedRect expectedRectWindowState{
       5, 6, 10, 20, 1, 1, true, 0.5};
 
-  CheckWindowContainers(
-      result.window_containers,
-      {
-          {"root", 1, std::nullopt, std::nullopt, false, std::nullopt,
-           "RootWindowContainer", std::nullopt},
-          {"child - DisplayContent", 2, 1, 0, false, expectedRectDisplayContent,
-           "DisplayContent", std::nullopt},
-          {"grandchild - WindowState", 3, 2, 0, true, expectedRectWindowState,
-           "WindowState", std::nullopt},
-          {"grandgrandchild - WindowContainer", 4, 3, 0, false, std::nullopt,
-           "WindowContainer", std::nullopt},
-      });
+  std::vector<ExpectedWindowContainer> expected = {
+      {"root", 1, std::nullopt, std::nullopt, false, std::nullopt,
+       "RootWindowContainer", std::nullopt},
+      {"child - DisplayContent", 2, 1, 0, false, expectedRectDisplayContent,
+       "DisplayContent", std::nullopt},
+      {"grandchild - WindowState", 3, 2, 0, true, expectedRectWindowState,
+       "WindowState", std::nullopt},
+      {"grandgrandchild - WindowContainer", 4, 3, 0, false, std::nullopt,
+       "WindowContainer", std::nullopt},
+  };
+  CheckExtractedWindowContainers(
+      WindowManagerSampleProtos::HierarchyWithDisplayContentAndWindowState(),
+      expected);
 }
 
 // Hierarchy:
 // RootWindowContainerProto -> DisplayAreaProto -> WindowContainerProto
 TEST_F(WindowManagerHierarchyWalkerTest, HierarchyWithDisplayAreaProto) {
-  auto result = walker_.ExtractWindowContainers(
-      com::android::internal::pbzero::WindowManagerTraceEntry::Decoder(
-          WindowManagerSampleProtos::HierarchyWithDisplayArea()));
-  EXPECT_FALSE(result.has_parse_error);
-
-  CheckWindowContainers(result.window_containers,
-                        {
-                            {"root", 1, std::nullopt, std::nullopt, false,
-                             std::nullopt, "RootWindowContainer", std::nullopt},
-                            {"child - DisplayArea", 2, 1, 0, false,
-                             std::nullopt, "DisplayArea", std::nullopt},
-                            {"grandchild - WindowContainer", 3, 2, 0, false,
-                             std::nullopt, "WindowContainer", std::nullopt},
-                        });
+  std::vector<ExpectedWindowContainer> expected = {
+      {"root", 1, std::nullopt, std::nullopt, false, std::nullopt,
+       "RootWindowContainer", std::nullopt},
+      {"child - DisplayArea", 2, 1, 0, false, std::nullopt, "DisplayArea",
+       std::nullopt},
+      {"grandchild - WindowContainer", 3, 2, 0, false, std::nullopt,
+       "WindowContainer", std::nullopt},
+  };
+  CheckExtractedWindowContainers(
+      WindowManagerSampleProtos::HierarchyWithDisplayArea(), expected);
 }
 
 // Hierarchy:
 // RootWindowContainerProto -> TaskProto -> WindowContainerProto
 TEST_F(WindowManagerHierarchyWalkerTest, HierarchyWithTaskProto) {
-  auto result = walker_.ExtractWindowContainers(
-      com::android::internal::pbzero::WindowManagerTraceEntry::Decoder(
-          WindowManagerSampleProtos::HierarchyWithTask()));
-  EXPECT_FALSE(result.has_parse_error);
-
-  CheckWindowContainers(
-      result.window_containers,
-      {
-          {"root", 1, std::nullopt, std::nullopt, false, std::nullopt,
-           "RootWindowContainer", std::nullopt},
-          {"child - Task", 2, 1, 0, false, std::nullopt, "Task", std::nullopt},
-          {"grandchild - WindowContainer", 3, 2, 0, false, std::nullopt,
-           "WindowContainer", std::nullopt},
-      });
+  std::vector<ExpectedWindowContainer> expected = {
+      {"root", 1, std::nullopt, std::nullopt, false, std::nullopt,
+       "RootWindowContainer", std::nullopt},
+      {"child - Task", 2, 1, 0, false, std::nullopt, "Task", std::nullopt},
+      {"grandchild - WindowContainer", 3, 2, 0, false, std::nullopt,
+       "WindowContainer", std::nullopt},
+  };
+  CheckExtractedWindowContainers(WindowManagerSampleProtos::HierarchyWithTask(),
+                                 expected);
 }
 
 // Hierarchy:
 // RootWindowContainerProto -> ActivityRecordProto -> WindowContainerProto
 TEST_F(WindowManagerHierarchyWalkerTest, HierarchyWithActivityRecordProto) {
-  auto result = walker_.ExtractWindowContainers(
-      com::android::internal::pbzero::WindowManagerTraceEntry::Decoder(
-          WindowManagerSampleProtos::HierarchyWithActivityRecord()));
-  EXPECT_FALSE(result.has_parse_error);
-
-  CheckWindowContainers(result.window_containers,
-                        {
-                            {"root", 1, std::nullopt, std::nullopt, false,
-                             std::nullopt, "RootWindowContainer", std::nullopt},
-                            {"child - ActivityRecord", 2, 1, 0, false,
-                             std::nullopt, "Activity", std::nullopt},
-                            {"grandchild - WindowContainer", 3, 2, 0, false,
-                             std::nullopt, "WindowContainer", std::nullopt},
-                        });
+  std::vector<ExpectedWindowContainer> expected = {
+      {"root", 1, std::nullopt, std::nullopt, false, std::nullopt,
+       "RootWindowContainer", std::nullopt},
+      {"child - ActivityRecord", 2, 1, 0, false, std::nullopt, "Activity",
+       std::nullopt},
+      {"grandchild - WindowContainer", 3, 2, 0, false, std::nullopt,
+       "WindowContainer", std::nullopt},
+  };
+  CheckExtractedWindowContainers(
+      WindowManagerSampleProtos::HierarchyWithActivityRecord(), expected);
 }
 
 // Hierarchy:
 // RootWindowContainerProto -> WindowTokenProto -> WindowContainerProto
 TEST_F(WindowManagerHierarchyWalkerTest, HierarchyWithWindowTokenProto) {
-  auto result = walker_.ExtractWindowContainers(
-      com::android::internal::pbzero::WindowManagerTraceEntry::Decoder(
-          WindowManagerSampleProtos::HierarchyWithWindowToken()));
-  EXPECT_FALSE(result.has_parse_error);
-
-  CheckWindowContainers(
-      result.window_containers,
-      {
-          {"root", 1, std::nullopt, std::nullopt, false, std::nullopt,
-           "RootWindowContainer", std::nullopt},
-          {"0x02", 2, 1, 0, false, std::nullopt, "WindowToken", std::nullopt},
-          {"grandchild - WindowContainer", 3, 2, 0, false, std::nullopt,
-           "WindowContainer", std::nullopt},
-      });
+  std::vector<ExpectedWindowContainer> expected = {
+      {"root", 1, std::nullopt, std::nullopt, false, std::nullopt,
+       "RootWindowContainer", std::nullopt},
+      {"0x02", 2, 1, 0, false, std::nullopt, "WindowToken", std::nullopt},
+      {"grandchild - WindowContainer", 3, 2, 0, false, std::nullopt,
+       "WindowContainer", std::nullopt},
+  };
+  CheckExtractedWindowContainers(
+      WindowManagerSampleProtos::HierarchyWithWindowToken(), expected);
 }
 
 // Hierarchy:
 // RootWindowContainerProto -> TaskFragmentProto -> WindowContainerProto
 TEST_F(WindowManagerHierarchyWalkerTest, HierarchyWithTaskFragmentProto) {
-  auto result = walker_.ExtractWindowContainers(
-      com::android::internal::pbzero::WindowManagerTraceEntry::Decoder(
-          WindowManagerSampleProtos::HierarchyWithTaskFragment()));
-  EXPECT_FALSE(result.has_parse_error);
-
-  CheckWindowContainers(result.window_containers,
-                        {
-                            {"root", 1, std::nullopt, std::nullopt, false,
-                             std::nullopt, "RootWindowContainer", std::nullopt},
-                            {"child - TaskFragment", 2, 1, 0, false,
-                             std::nullopt, "TaskFragment", std::nullopt},
-                            {"grandchild - WindowContainer", 3, 2, 0, false,
-                             std::nullopt, "WindowContainer", std::nullopt},
-                        });
+  std::vector<ExpectedWindowContainer> expected = {
+      {"root", 1, std::nullopt, std::nullopt, false, std::nullopt,
+       "RootWindowContainer", std::nullopt},
+      {"child - TaskFragment", 2, 1, 0, false, std::nullopt, "TaskFragment",
+       std::nullopt},
+      {"grandchild - WindowContainer", 3, 2, 0, false, std::nullopt,
+       "WindowContainer", std::nullopt},
+  };
+  CheckExtractedWindowContainers(
+      WindowManagerSampleProtos::HierarchyWithTaskFragment(), expected);
 }
 
 // Hierarchy:
@@ -342,28 +336,22 @@ TEST_F(WindowManagerHierarchyWalkerTest, HierarchyWithTaskFragmentProto) {
 //               ▼              ▼
 // WindowContainerProto     WindowContainerProto
 TEST_F(WindowManagerHierarchyWalkerTest, HierarchyWithSiblings) {
-  auto result = walker_.ExtractWindowContainers(
-      com::android::internal::pbzero::WindowManagerTraceEntry::Decoder(
-          WindowManagerSampleProtos::HierarchyWithSiblings()));
-  EXPECT_FALSE(result.has_parse_error);
-
-  CheckWindowContainers(result.window_containers,
-                        {
-                            {"root", 1, std::nullopt, std::nullopt, false,
-                             std::nullopt, "RootWindowContainer", std::nullopt},
-                            {"child - WindowContainer1", 2, 1, 0, false,
-                             std::nullopt, "WindowContainer", std::nullopt},
-                            {"child - WindowContainer2", 3, 1, 1, false,
-                             std::nullopt, "WindowContainer", std::nullopt},
-                        });
+  std::vector<ExpectedWindowContainer> expected = {
+      {"root", 1, std::nullopt, std::nullopt, false, std::nullopt,
+       "RootWindowContainer", std::nullopt},
+      {"child - WindowContainer1", 2, 1, 0, false, std::nullopt,
+       "WindowContainer", std::nullopt},
+      {"child - WindowContainer2", 3, 1, 1, false, std::nullopt,
+       "WindowContainer", std::nullopt},
+  };
+  CheckExtractedWindowContainers(
+      WindowManagerSampleProtos::HierarchyWithSiblings(), expected);
 }
 
 TEST_F(WindowManagerHierarchyWalkerTest, InvalidWindowContainerChildProto) {
-  auto result = walker_.ExtractWindowContainers(
-      com::android::internal::pbzero::WindowManagerTraceEntry::Decoder(
-          WindowManagerSampleProtos::InvalidWindowContainerChildProto()));
+  auto result = ExtractWindowContainers(
+      WindowManagerSampleProtos::InvalidWindowContainerChildProto());
   EXPECT_TRUE(result.has_parse_error);
-
   CheckWindowContainers(result.window_containers,
                         {
                             {"root", 1, std::nullopt, std::nullopt, false,
@@ -372,57 +360,44 @@ TEST_F(WindowManagerHierarchyWalkerTest, InvalidWindowContainerChildProto) {
 }
 
 TEST_F(WindowManagerHierarchyWalkerTest, TaskNameOverride) {
-  auto result = walker_.ExtractWindowContainers(
-      com::android::internal::pbzero::WindowManagerTraceEntry::Decoder(
-          WindowManagerSampleProtos::HierarchyWithTaskIdAndName()));
-  EXPECT_FALSE(result.has_parse_error);
-
-  CheckWindowContainers(
-      result.window_containers,
-      {
-          {"root", 1, std::nullopt, std::nullopt, false, std::nullopt,
-           "RootWindowContainer", std::nullopt},
-          {"child - Task", 2, 1, 0, false, std::nullopt, "Task", "3(MockTask)"},
-      });
+  std::vector<ExpectedWindowContainer> expected = {
+      {"root", 1, std::nullopt, std::nullopt, false, std::nullopt,
+       "RootWindowContainer", std::nullopt},
+      {"child - Task", 2, 1, 0, false, std::nullopt, "Task", "3(MockTask)"},
+  };
+  CheckExtractedWindowContainers(
+      WindowManagerSampleProtos::HierarchyWithTaskIdAndName(), expected);
 }
 
 TEST_F(WindowManagerHierarchyWalkerTest, TaskWindowContainerFallback) {
-  auto result = walker_.ExtractWindowContainers(
-      com::android::internal::pbzero::WindowManagerTraceEntry::Decoder(
-          WindowManagerSampleProtos::HierarchyWithTaskContainerFallback()));
-  EXPECT_FALSE(result.has_parse_error);
-
-  CheckWindowContainers(
-      result.window_containers,
-      {
-          {"root", 1, std::nullopt, std::nullopt, false, std::nullopt,
-           "RootWindowContainer", std::nullopt},
-          {"child - Task", 2, 1, 0, false, std::nullopt, "Task", std::nullopt},
-          {"grandchild - WindowContainer", 3, 2, 0, false, std::nullopt,
-           "WindowContainer", std::nullopt},
-      });
+  std::vector<ExpectedWindowContainer> expected = {
+      {"root", 1, std::nullopt, std::nullopt, false, std::nullopt,
+       "RootWindowContainer", std::nullopt},
+      {"child - Task", 2, 1, 0, false, std::nullopt, "Task", std::nullopt},
+      {"grandchild - WindowContainer", 3, 2, 0, false, std::nullopt,
+       "WindowContainer", std::nullopt},
+  };
+  CheckExtractedWindowContainers(
+      WindowManagerSampleProtos::HierarchyWithTaskContainerFallback(),
+      expected);
 }
 
 TEST_F(WindowManagerHierarchyWalkerTest, WindowStateNameOverrides) {
-  auto result = walker_.ExtractWindowContainers(
-      com::android::internal::pbzero::WindowManagerTraceEntry::Decoder(
-          WindowManagerSampleProtos::HierarchyWithWindowStateNameOverrides()));
-  EXPECT_FALSE(result.has_parse_error);
-
   WindowManagerHierarchyWalker::ExtractedRect expectedRectWindowState1{
       0, 0, 0, 0, -1, 0, false, 0};
   WindowManagerHierarchyWalker::ExtractedRect expectedRectWindowState2{
       0, 0, 0, 0, -1, 1, false, 0};
 
-  CheckWindowContainers(
-      result.window_containers,
-      {
-          {"root", 1, std::nullopt, std::nullopt, false, std::nullopt,
-           "RootWindowContainer", std::nullopt},
-          {"Starting state - WindowState", 2, 1, 0, false,
-           expectedRectWindowState1, "WindowState", "state - WindowState"},
-          {"Waiting For Debugger: state - WindowState", 3, 1, 1, false,
-           expectedRectWindowState2, "WindowState", "state - WindowState"},
-      });
+  std::vector<ExpectedWindowContainer> expected = {
+      {"root", 1, std::nullopt, std::nullopt, false, std::nullopt,
+       "RootWindowContainer", std::nullopt},
+      {"Starting state - WindowState", 2, 1, 0, false, expectedRectWindowState1,
+       "WindowState", "state - WindowState"},
+      {"Waiting For Debugger: state - WindowState", 3, 1, 1, false,
+       expectedRectWindowState2, "WindowState", "state - WindowState"},
+  };
+  CheckExtractedWindowContainers(
+      WindowManagerSampleProtos::HierarchyWithWindowStateNameOverrides(),
+      expected);
 }
 }  // namespace perfetto::trace_processor::winscope

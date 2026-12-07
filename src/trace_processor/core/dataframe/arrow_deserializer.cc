@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/span.h"
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/status_or.h"
 #include "perfetto/ext/base/string_view.h"
@@ -86,6 +87,21 @@ class BodyReader {
     return total == size
                ? base::StatusOr<std::vector<TraceBlobView>>(std::move(pieces))
                : base::StatusOr<std::vector<TraceBlobView>>(InvalidFile());
+  }
+
+  base::Status Skip() { return Next(0, false).status(); }
+
+  // Reads a buffer of exactly |size| bytes, copying its first |kept| bytes to
+  // |out|.
+  base::Status ReadInto(uint8_t* out, uint64_t size, size_t kept) {
+    ASSIGN_OR_RETURN(std::vector<TraceBlobView> pieces, ReadExactPieces(size));
+    for (const TraceBlobView& piece : pieces) {
+      size_t copied = std::min(kept, piece.size());
+      memcpy(out, piece.data(), copied);
+      out += copied;
+      kept -= copied;
+    }
+    return base::OkStatus();
   }
 
  private:
@@ -202,6 +218,30 @@ base::Status ReadDictionaryIndices(BodyReader* reader,
   return base::OkStatus();
 }
 
+// Reads the indices of a split string column, the first |valid| of |rows|,
+// straight into its storage and maps them to string ids in place.
+base::Status ReadPackedDictionaryIndices(BodyReader* reader,
+                                         uint32_t rows,
+                                         uint32_t valid,
+                                         const Dictionary& dictionary,
+                                         Storage* storage) {
+  static_assert(sizeof(StringPool::Id) == sizeof(DictionaryIndex));
+  auto& output = storage->unchecked_get<String>();
+  output.resize(valid);
+  auto* bytes = reinterpret_cast<uint8_t*>(output.data());
+  RETURN_IF_ERROR(reader->ReadInto(
+      bytes, static_cast<uint64_t>(rows) * sizeof(DictionaryIndex),
+      static_cast<size_t>(valid) * sizeof(DictionaryIndex)));
+  for (uint32_t i = 0; i < valid; ++i) {
+    auto index = Load<DictionaryIndex>(bytes, i);
+    if (index < 0 || static_cast<uint64_t>(index) >= dictionary.size()) {
+      return InvalidFile();
+    }
+    output.data()[i] = dictionary[static_cast<uint32_t>(index)];
+  }
+  return base::OkStatus();
+}
+
 template <typename Fn>
 void VisitNumericStorage(Storage* storage, Fn fn) {
   if (storage->type().Is<core::Double>()) {
@@ -216,7 +256,7 @@ void VisitNumericStorage(Storage* storage, Fn fn) {
 }
 
 template <typename T>
-void CopyDenseValues(const std::vector<TraceBlobView>& pieces,
+void CopyDenseValues(base::Span<const TraceBlobView> pieces,
                      uint32_t rows,
                      FlexVector<T>* output) {
   output->resize(rows);
@@ -227,6 +267,11 @@ void CopyDenseValues(const std::vector<TraceBlobView>& pieces,
   for (const TraceBlobView& piece : pieces) {
     memcpy(out, piece.data(), piece.size());
     out += piece.size();
+  }
+  if constexpr (!PERFETTO_IS_LITTLE_ENDIAN()) {
+    for (T& value : *output) {
+      value = base::LEToHost(value);
+    }
   }
 }
 
@@ -328,8 +373,7 @@ base::StatusOr<LocatedBatches> LocateBatches(
     return InvalidFile();
   }
 
-  uint32_t footer_size;
-  memcpy(&footer_size, footer_size_blob->data(), sizeof(footer_size));
+  auto footer_size = Load<uint32_t>(footer_size_blob->data(), 0);
   if (static_cast<uint64_t>(footer_size) + kMinimumFileSize > file_size) {
     return InvalidFile();
   }
@@ -352,7 +396,8 @@ base::StatusOr<LocatedBatches> LocateBatches(
     return InvalidFile();
   }
   auto schema = footer->Table(footer_field::kSchema);
-  if (!schema) {
+  if (!schema ||
+      schema.Scalar<int16_t>(schema_field::kEndianness) != kEndiannessLittle) {
     return InvalidFile();
   }
   auto fields = schema.VecTable(schema_field::kFields);
@@ -402,11 +447,10 @@ base::StatusOr<LocatedBatches> LocateBatches(
   auto marker = data.SliceOff(
       base + static_cast<size_t>(footer_relative - kEndOfStreamSize),
       kEndOfStreamSize);
-  MessagePrefix end_of_stream{};
   if (!marker) {
     return InvalidFile();
   }
-  memcpy(&end_of_stream, marker->data(), sizeof(end_of_stream));
+  auto end_of_stream = Load<MessagePrefix>(marker->data(), 0);
   if (end_of_stream.continuation != kContinuation ||
       end_of_stream.metadata_size != 0) {
     return InvalidFile();
@@ -439,9 +483,9 @@ base::StatusOr<Message> ReadMessage(const util::TraceBlobViewReader& data,
   uint32_t continuation = 0;
   int32_t metadata_size = 0;
   if (prefix) {
-    memcpy(&continuation, prefix->data(), sizeof(continuation));
-    memcpy(&metadata_size, prefix->data() + sizeof(continuation),
-           sizeof(metadata_size));
+    MessagePrefix p = Load<MessagePrefix>(prefix->data(), 0);
+    continuation = p.continuation;
+    metadata_size = p.metadata_size;
   }
   if (!prefix || continuation != kContinuation || metadata_size <= 0 ||
       static_cast<uint64_t>(metadata_size) + kMessagePrefixSize !=
@@ -551,8 +595,8 @@ base::StatusOr<std::vector<Dictionary>> ReadDictionaries(
 base::StatusOr<Dataframe> DeserializeFromArrow(
     const util::TraceBlobViewReader& data,
     StringPool* pool,
-    const DataframeSpec& spec) {
-#if PERFETTO_IS_LITTLE_ENDIAN()
+    const DataframeSpec& spec,
+    ArrowSparseColumns sparse_columns) {
   if (spec.column_names.size() != spec.column_specs.size() ||
       spec.column_names.size() > std::numeric_limits<uint32_t>::max()) {
     return base::ErrStatus("Invalid dataframe spec");
@@ -568,6 +612,7 @@ base::StatusOr<Dataframe> DeserializeFromArrow(
   ASSIGN_OR_RETURN(LocatedBatches located, LocateBatches(data));
 
   // The spec supplies the schema; the footer says which columns are all-null.
+  bool split = sparse_columns == ArrowSparseColumns::kSplit;
   uint32_t expected_nodes = 0;
   uint32_t expected_buffers = 0;
   uint32_t expected_dictionaries = 0;
@@ -578,11 +623,21 @@ base::StatusOr<Dataframe> DeserializeFromArrow(
     if (expected_nodes >= located.field_types.size()) {
       return InvalidFile();
     }
-    if (located.field_types[expected_nodes++] == kTypeNull) {
-      if (!IsNullable(column->null_storage.nullability())) {
+    uint8_t field_type = located.field_types[expected_nodes++];
+    Nullability nullability = column->null_storage.nullability();
+    if (field_type == kTypeNull) {
+      if (!IsNullable(nullability)) {
         return InvalidFile();
       }
       continue;
+    }
+    if (split && IsSparse(nullability)) {
+      if (field_type != kTypeBool ||
+          expected_nodes >= located.field_types.size() ||
+          located.field_types[expected_nodes++] == kTypeNull) {
+        return InvalidFile();
+      }
+      expected_buffers += kFixedWidthBufferCount;
     }
     expected_buffers += kFixedWidthBufferCount;
     expected_dictionaries += column->storage.type().Is<core::String>();
@@ -632,6 +687,43 @@ base::StatusOr<Dataframe> DeserializeFromArrow(
                       &column.null_storage);
       continue;
     }
+    if (split && sparse) {
+      RETURN_IF_ERROR(reader.ReadEmpty());
+      ASSIGN_OR_RETURN(TraceBlobView bitmap,
+                       reader.ReadExact(ValidityBufferSize(batch.rows)));
+      BitVector validity =
+          BitVector::CreateFromBitmap(bitmap.data(), batch.rows);
+      auto valid = static_cast<uint32_t>(validity.CountSetBits());
+      FieldNode values_node = batch.nodes[serialized_column++];
+      if (node.null_count != 0 ||
+          values_node.null_count != batch.rows - valid) {
+        return InvalidFile();
+      }
+      // The values' validity is implied: the first |valid| rows are set.
+      RETURN_IF_ERROR(reader.Skip());
+      if (column.storage.type().Is<core::String>()) {
+        RETURN_IF_ERROR(ReadPackedDictionaryIndices(
+            &reader, batch.rows, valid, dictionaries[dictionary_index++],
+            &column.storage));
+      } else {
+        uint32_t width = NumericSize(column.storage.type());
+        base::Status status;
+        VisitNumericStorage(&column.storage, [&](auto* output) {
+          output->resize(valid);
+          status = reader.ReadInto(reinterpret_cast<uint8_t*>(output->data()),
+                                   static_cast<uint64_t>(batch.rows) * width,
+                                   static_cast<size_t>(valid) * width);
+          if constexpr (!PERFETTO_IS_LITTLE_ENDIAN()) {
+            for (auto& value : *output) {
+              value = base::LEToHost(value);
+            }
+          }
+        });
+        RETURN_IF_ERROR(status);
+      }
+      InstallValidity(nullability, std::move(validity), &column.null_storage);
+      continue;
+    }
     ASSIGN_OR_RETURN(
         BitVector validity,
         ReadValidityBuffer(&reader, batch.rows, node.null_count, nullable));
@@ -652,10 +744,6 @@ base::StatusOr<Dataframe> DeserializeFromArrow(
   ++dataframe.non_column_mutations_;
   dataframe.Finalize();
   return dataframe;
-#else   // PERFETTO_IS_LITTLE_ENDIAN()
-  return base::ErrStatus(
-      "Arrow deserialization is not supported on big-endian hosts");
-#endif  // PERFETTO_IS_LITTLE_ENDIAN()
 }
 
 }  // namespace perfetto::trace_processor::core::dataframe

@@ -824,6 +824,7 @@ WINDOW_MANAGER_TABLE = Table(
             'has_invalid_elapsed_ts',
             CppUint32(),
         ),
+        C('sequence_id', CppUint32()),
     ],
     wrapping_sql_view=WrappingSqlView('windowmanager'),
     tabledoc=TableDoc(
@@ -840,6 +841,8 @@ WINDOW_MANAGER_TABLE = Table(
                 'Focused display id for this snapshot',
             'has_invalid_elapsed_ts':
                 'Indicates whether snapshot was recorded without elapsed timestamp',
+            'sequence_id':
+                'Sequence id of the trace packet',
         }))
 
 WINDOW_MANAGER_WINDOW_CONTAINER_TABLE = Table(

@@ -26,11 +26,15 @@ perfetto_component("protovm") {
     "error_handling.h",
     "executor.cc",
     "executor.h",
+    "interpreter.cc",
+    "interpreter.h",
     "node.cc",
     "node.h",
     "owned_ptr.h",
-    "parser.cc",
-    "parser.h",
+    "program.cc",
+    "program.h",
+    "program_decoder.cc",
+    "program_decoder.h",
     "ro_cursor.cc",
     "ro_cursor.h",
     "rw_proto.cc",
@@ -72,8 +76,9 @@ perfetto_unittest_source_set("unittests") {
   ]
   sources = [
     "test/allocator_unittest.cc",
+    "test/interpreter_unittest.cc",
     "test/mock_executor.h",
-    "test/parser_unittest.cc",
+    "test/program_decoder_unittest.cc",
     "test/ro_cursor_unittest.cc",
     "test/rw_proto_unittest.cc",
     "test/sample_packets.h",
@@ -83,6 +88,29 @@ perfetto_unittest_source_set("unittests") {
     "test/utils.h",
     "test/vm_unittest.cc",
   ]
+}
+
+# Tests that need files from test/data/ (downloaded by tools/test_data). Kept
+# out of :unittests because embedders (e.g. Chromium) run perfetto_unittests
+# without that data.
+if (enable_perfetto_integration_tests) {
+  source_set("integrationtests") {
+    testonly = true
+    deps = [
+      ":protovm",
+      "../../gn:default_deps",
+      "../../gn:gtest_and_gmock",
+      "../../protos/perfetto/trace:zero",
+      "../base",
+      "../base:test_support",
+      "../protozero",
+    ]
+    sources = [
+      "test/program_decoder_integrationtest.cc",
+      "test/utils.cc",
+      "test/utils.h",
+    ]
+  }
 }
 
 if (enable_perfetto_benchmarks) {
@@ -97,6 +125,10 @@ if (enable_perfetto_benchmarks) {
       "../base:test_support",
       "../protozero",
     ]
-    sources = [ "vm_benchmark.cc" ]
+    sources = [
+      "test/utils.cc",
+      "test/utils.h",
+      "vm_benchmark.cc",
+    ]
   }
 }

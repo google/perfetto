@@ -5196,6 +5196,17 @@ message TrackEventConfig {
   // When true, event_names wrapped in perfetto::DynamicString will be filtered
   // out.
   optional bool filter_dynamic_event_names = 9;
+
+  // Experimental.
+  // TODO(b/590770202): remove once the Java SDK migration is complete.
+  //
+  // When true, SDK language bindings (today, the Android Java SDK) send this
+  // session events as raw serialized TrackEvent protobuf fields with inline
+  // names. When false or absent, they use the extras path, which interns names.
+  // Does not affect C or C++ events, and is independent of the trace writer
+  // version.
+  // Introduced in: perfetto v60.
+  optional bool experimental_raw_proto_events = 11;
 }
 
 // End of protos/perfetto/config/track_event/track_event_config.proto
@@ -5212,7 +5223,7 @@ message TrackEventConfig {
 // cpp classes and polluting tracing/core with data-source-specific classes.
 // Instead they are treated as opaque strings containing raw proto bytes.
 //
-// Next id: 152
+// Next id: 153
 message DataSourceConfig {
   enum SessionInitiator {
     SESSION_INITIATOR_UNSPECIFIED = 0;
@@ -5332,6 +5343,13 @@ message DataSourceConfig {
   // DO NOT SET in consumer as this will be overridden by the service.
   optional bool supports_tracing_v2 = 147;
 
+  // Size in KiB of the producer's tracing v2 shared ring buffer, excluding the
+  // header. Set by the service from TraceConfig.producers. Kept top-level
+  // because forwarding shm_size_kb stays needed after
+  // ExperimentalTracingV2Config is removed.
+  // DO NOT SET in consumer as this will be overridden by the service.
+  optional uint32 shared_ring_buffer_size_kb = 152;
+
   // Experimental.
   // Lets the producer write this data source through the tracing v2 ring
   // buffer.
@@ -5365,12 +5383,13 @@ message DataSourceConfig {
     repeated ChunkSizeOption chunk_size_options = 2;
 
     // When the writers ask the service to drain the ring buffer.
-    // After each publication, a writer counts the ring buffer positions that
-    // wait for the reader, and asks for a drain when the count reaches:
+    // Before a writer reserves a new chunk, it counts the ring buffer
+    // positions that wait for the reader, and asks for a drain when the count
+    // reaches:
     // - 0 or absent: 25% of the positions.
     // - 1 to 100: this percent of the positions, and at least one.
-    // - -1: one position, so it asks after every publication.
-    // Flushes and full ring buffers still ask for a drain at once.
+    // - -1: one position, so it asks before every new chunk.
+    // Flushes, and writers that wait for space, still ask for a drain at once.
     // The service rejects other values.
     //
     // As for chunk_size_options, the first instance that selects v2 sets it
@@ -5613,7 +5632,8 @@ message TraceConfig {
     // it alongside |buffer_type| to select the buffer type on older builds.
     // TODO(sashwinbalaji): Remove this in 27Q2.
     enum ExperimentalMode {
-      // Use the default V1 implementation.
+      // Use the default implementation, which is TraceBufferV2 since
+      // perfetto v60. Older services use TraceBufferV1.
       MODE_UNSPECIFIED = 0;
 
       // Use TraceBufferV2.
@@ -5626,7 +5646,7 @@ message TraceConfig {
     optional ExperimentalMode experimental_mode = 8 [deprecated = true];
 
     // Selects the trace buffer implementation, ignoring |experimental_mode|.
-    // The service picks the supported type with the highest field number, or V1
+    // The service picks the supported type with the highest field number, or V2
     // if none is supported.
     // If allocating the picked type fails, tracing fails without a fallback.
     //
@@ -5649,13 +5669,13 @@ message TraceConfig {
   }
   repeated BufferConfig buffers = 1;
 
-  // Enables compaction after reads for this session's TraceBufferV2 and
-  // TraceBufferV3 buffers.
-  // Defaults to false and does not affect V1 or read-only V2 buffers.
-  // V3 also compacts staging after each bundling pass that reads all readable
-  // packets, even when this flag is false.
-  // A DISCARD buffer that stopped stays stopped.
-  optional bool experimental_trace_buffer_v2_compaction = 50;
+  // Deprecated. Compaction after reads now runs by default for TraceBufferV2
+  // buffers, so the service ignores this field.
+  // Kept for backwards compatibility with existing trace configs and older
+  // builds (v59 / Android 26Q4) that still check it.
+  // TODO(b/587942033): Remove this in 27Q2.
+  optional bool experimental_trace_buffer_v2_compaction = 50
+      [deprecated = true];
 
   message DataSource {
     // Filters and data-source specific config. It contains also the unique name
@@ -5790,6 +5810,14 @@ message TraceConfig {
     // Specifies the preferred size of each page in the shared memory buffer.
     // Must be an integer multiple of 4K.
     optional uint32 page_size_kb = 3;
+
+    // Overrides shm_size_kb for this producer's tracing v2 shared ring buffer
+    // (chunk budget in KiB, excluding the header) without changing the v1 SMB.
+    // When 0 or absent, v2 uses shm_size_kb, then the producer's size hint,
+    // then the default.
+    // Only for tuning v2 separately during rollout. This field will be removed
+    // once v2 replaces v1, so use shm_size_kb in the future.
+    optional uint32 experimental_shared_ring_buffer_size_kb = 4;
   }
 
   repeated ProducerConfig producers = 6;
@@ -14337,8 +14365,8 @@ message VulkanMemoryEventAnnotation {
 // essential to understand the memory usage. An example is the size and memory
 // types of the memory heaps.
 //
-// Next reserved id: 10 (up to 15).
-// Next id: 21.
+// Next reserved id: 11 (up to 15).
+// Next id: 22.
 message VulkanMemoryEvent {
   enum Source {
     SOURCE_UNSPECIFIED = 0;
@@ -14381,6 +14409,8 @@ message VulkanMemoryEvent {
   optional Operation operation = 2;
   optional int64 timestamp = 3;
   optional uint32 pid = 4;
+  // Thread ID (tid) of the thread that emitted this event.
+  optional uint32 tid = 10;
   optional fixed64 memory_address = 5;
   optional uint64 memory_size = 6;
   // Interned string. Original string value is stored in function_names from
@@ -14396,6 +14426,10 @@ message VulkanMemoryEvent {
   optional uint32 memory_type = 18;
   optional uint32 heap = 19;
   optional fixed64 object_handle = 20;
+  // Offset within device_memory (in bytes). Producers typically set this only
+  // on OP_BIND / OP_DESTROY_BOUND events; Trace Processor imports it whenever
+  // present.
+  optional uint64 offset = 21;
 }
 
 // End of protos/perfetto/trace/gpu/vulkan_memory_event.proto
