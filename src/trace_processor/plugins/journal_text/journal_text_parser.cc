@@ -53,10 +53,10 @@ void JournalTextParser::Parse(int64_t ts, JournalTextEvent evt) {
   row.msg = evt.msg;
   auto id = context_->storage->mutable_log_table()->Insert(row).id;
 
-  ArgsTracker args_tracker(context_->storage.get());
-  auto inserter = args_tracker.AddArgsTo(id);
-  if (!evt.hostname.is_null())
-    inserter.AddArg(hostname_key_id_, Variadic::String(evt.hostname));
+  if (!evt.hostname.is_null()) {
+    context_->args_tracker->AddArgsTo(id).AddArg(
+        hostname_key_id_, Variadic::String(evt.hostname));
+  }
 }
 
 }  // namespace perfetto::trace_processor::journal_text
