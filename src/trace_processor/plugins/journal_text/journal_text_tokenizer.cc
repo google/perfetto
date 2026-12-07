@@ -20,20 +20,16 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <ctime>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
-#include <vector>
 
 #include "perfetto/base/status.h"
-#include "perfetto/base/time.h"
 #include "perfetto/ext/base/string_utils.h"
 #include "perfetto/ext/base/string_view.h"
 #include "perfetto/trace_processor/trace_blob_view.h"
-#include "src/trace_processor/importers/common/clock_converter.h"
 #include "src/trace_processor/importers/common/clock_tracker.h"
 #include "src/trace_processor/importers/common/stats_tracker.h"
 #include "src/trace_processor/plugins/journal_text/journal_text_event.h"
@@ -48,10 +44,26 @@
 namespace perfetto::trace_processor::journal_text {
 namespace {
 
-constexpr int64_t kNanosPerSecond = 1000ll * 1000 * 1000;
+// The header of one line of `journalctl -o short-precise` or `-o short`, or of
+// a syslog file in rsyslog's traditional file format:
+//   Sep 08 12:54:45.601910 myhost sshd[1441]: msg
+//   Sep 08 12:54:45 myhost kernel: msg
+//   Sep  8 12:54:45 myhost kernel: msg
+// It carries neither a year nor a zone: it is the local time of the machine.
+struct JournalTextHeader {
+  int month = 0;
+  int day = 0;
+  int hour = 0;
+  int minute = 0;
+  int second = 0;
+  int64_t nanos = 0;
+  std::string_view hostname;
+  std::string_view tag;
+  std::optional<uint32_t> pid;
+  std::string_view message;
+};
 
-// base::MkTime's lower bound.
-constexpr int kMinYear = 1900;
+constexpr int64_t kNanosPerSecond = 1000ll * 1000 * 1000;
 
 std::string_view ToStringView(const TraceBlobView& tbv) {
   return {reinterpret_cast<const char*>(tbv.data()), tbv.size()};
@@ -153,7 +165,8 @@ bool ParseClock(Cursor& c, JournalTextHeader& h) {
   return h.hour < 24 && h.minute < 60 && h.second <= 60;
 }
 
-// "Sep 08 12:54:45.601910" / "Sep 08 12:54:45".
+// "Sep 08 12:54:45.601910" / "Sep 08 12:54:45", or syslog's "Sep  8
+// 12:54:45" with a space-padded day.
 bool ParseTimestamp(Cursor& c, JournalTextHeader& h) {
   std::string_view rest = c.rest();
   if (rest.size() < 4 || rest[3] != ' ')
@@ -162,7 +175,7 @@ bool ParseTimestamp(Cursor& c, JournalTextHeader& h) {
   if (!month)
     return false;
   c = Cursor(rest.substr(4));
-  auto day = c.Digits(2);
+  std::optional<int> day = c.Consume(' ') ? c.Digits(1) : c.Digits(2);
   if (!day || !c.Consume(' '))
     return false;
   h.month = *month;
@@ -236,12 +249,10 @@ std::optional<uint32_t> LevelLetter(char c) {
   }
 }
 
-}  // namespace
-
-std::optional<JournalTextHeader> ParseJournalTextHeader(std::string_view line) {
-  return ParseHeader(line, /*allow_truncated=*/false);
-}
-
+// Syslog priority read from the level marker the program put at the start of
+// its message ("ERR:", "[W/", glog's "E0908 ..."). The text formats drop the
+// journal's PRIORITY field, so this is the only level left; unmarked messages
+// get INFO, which is also journald's default for a service's stdout.
 uint32_t InferPriority(std::string_view m) {
   // "[I/tag] ...".
   if (m.size() >= 3 && m[0] == '[' && m[2] == '/') {
@@ -257,24 +268,20 @@ uint32_t InferPriority(std::string_view m) {
     if ((n == 5 || n == 9) && n < m.size() && m[n] == ' ')
       return *LevelLetter(m[0]);
   }
-  // "ERR: ...", "WARNING: ...", "W: ...".
-  static constexpr std::array<std::pair<std::string_view, uint32_t>, 16>
+  // "ERR: ...", "WARNING: ...". Uppercase words only: "Error: ..." and
+  // single letters ("D: ...") are as likely to be ordinary text.
+  static constexpr std::array<std::pair<std::string_view, uint32_t>, 11>
       kWords = {{{"FATAL", 2},
                  {"CRIT", 2},
                  {"ERROR", 3},
                  {"ERR", 3},
-                 {"E", 3},
                  {"WARNING", 4},
                  {"WARN", 4},
-                 {"W", 4},
                  {"INFO", 6},
-                 {"I", 6},
                  {"DEBUG", 7},
                  {"DBG", 7},
-                 {"D", 7},
                  {"VERBOSE", 7},
-                 {"VERB", 7},
-                 {"V", 7}}};
+                 {"VERB", 7}}};
   size_t colon = m.find(':');
   if (colon != std::string_view::npos && colon <= 7) {
     std::string_view word = m.substr(0, colon);
@@ -286,13 +293,21 @@ uint32_t InferPriority(std::string_view m) {
   return 6;
 }
 
+}  // namespace
+
 bool IsJournalTextTrace(const uint8_t* data, size_t size) {
   std::string_view s(reinterpret_cast<const char*>(data),
                      std::min(size, kGuessTraceMaxLookahead));
-  // journalctl's own banner.
+  // journalctl's own banner: the line after it decides, as the banner is the
+  // same for every output mode.
   if (base::StartsWith(s, "-- Logs begin at ") ||
       base::StartsWith(s, "-- Journal begins at ")) {
-    return true;
+    size_t banner_end = s.find('\n');
+    if (banner_end == std::string_view::npos)
+      return true;
+    s = s.substr(banner_end + 1);
+    if (s.empty() || base::StartsWith(s, "-- No entries --"))
+      return true;
   }
   size_t nl = s.find('\n');
   bool truncated = nl == std::string_view::npos;
@@ -303,41 +318,20 @@ bool IsJournalTextTrace(const uint8_t* data, size_t size) {
 }
 
 JournalTextTokenizer::JournalTextTokenizer(TraceProcessorContext* ctx)
+    : JournalTextTokenizer(ctx, YearlessTimeResolver::FromContext(ctx)) {}
+
+JournalTextTokenizer::JournalTextTokenizer(TraceProcessorContext* ctx,
+                                           YearlessTimeResolver years)
     : context_(ctx),
       stream_(
-          ctx->sorter->CreateStream(std::make_unique<JournalTextParser>(ctx))) {
-  // The lines have no year: take it from the end of whatever was read
-  // before this file (the trace, in an archive), else from the calendar now
-  // (base::GetWallTimeS() is a monotonic clock, not calendar time).
-  int64_t ref_s = static_cast<int64_t>(std::time(nullptr));
-  if (ctx->sorter->max_timestamp() != 0) {
-    auto rt = ctx->clock_converter->ToRealtime(ctx->sorter->max_timestamp());
-    if (rt.ok())
-      ref_s = *rt / kNanosPerSecond;
-  }
-  time_t t = static_cast<time_t>(ref_s);
-  const struct tm* tm = gmtime(&t);
-  ref_s_ = ref_s;
-  ref_year_ = tm ? tm->tm_year + 1900 : 1970;
-}
+          ctx->sorter->CreateStream(std::make_unique<JournalTextParser>(ctx))),
+      years_(years),
+      // Archives import the Perfetto trace, and with it the zone, before any
+      // text log. With no trace, the zone is unknown and times are taken as
+      // UTC.
+      tz_ns_(ctx->clock_tracker->timezone_offset().value_or(0)) {}
 
 JournalTextTokenizer::~JournalTextTokenizer() = default;
-
-int JournalTextTokenizer::YearFor(const JournalTextHeader& h) const {
-  // The year that puts the entry nearest the reference, so a journal that
-  // crosses New Year on either side of it stays in one piece.
-  int best = std::max(ref_year_, kMinYear);
-  int64_t best_dist = -1;
-  for (int y = std::max(ref_year_ - 1, kMinYear); y <= ref_year_ + 1; ++y) {
-    int64_t s = base::MkTime(y, h.month, h.day, h.hour, h.minute, h.second);
-    int64_t dist = s > ref_s_ ? s - ref_s_ : ref_s_ - s;
-    if (best_dist < 0 || dist < best_dist) {
-      best = y;
-      best_dist = dist;
-    }
-  }
-  return best;
-}
 
 base::Status JournalTextTokenizer::Parse(TraceBlobView blob) {
   reader_.PushBack(std::move(blob));
@@ -365,7 +359,8 @@ void JournalTextTokenizer::ParseLine(std::string_view line) {
     return;
   }
 
-  std::optional<JournalTextHeader> h = ParseJournalTextHeader(line);
+  std::optional<JournalTextHeader> h =
+      ParseHeader(line, /*allow_truncated=*/false);
   if (!h) {
     bool indented = pending_ && line.size() >= pending_prefix_len_ &&
                     line.find_first_not_of(' ') >= pending_prefix_len_;
@@ -381,8 +376,7 @@ void JournalTextTokenizer::ParseLine(std::string_view line) {
 
   FinishPending();
   Entry e;
-  e.wall_ns = base::MkTime(YearFor(*h), h->month, h->day, h->hour, h->minute,
-                           h->second) *
+  e.wall_ns = years_.ToEpochS(h->month, h->day, h->hour, h->minute, h->second) *
                   kNanosPerSecond +
               h->nanos;
   e.event.pid = h->pid.value_or(0);
@@ -401,7 +395,11 @@ void JournalTextTokenizer::FinishPending() {
   pending_->event.msg =
       context_->storage->InternString(base::StringView(pending_message_));
   pending_->event.prio = InferPriority(pending_message_);
-  entries_.push_back(*pending_);
+  std::optional<int64_t> trace_ts =
+      context_->clock_tracker->ConvertDefaultClockToTraceTime(
+          pending_->wall_ns - tz_ns_);
+  if (trace_ts)
+    stream_->Push(*trace_ts, pending_->event);
   pending_.reset();
 }
 
@@ -414,22 +412,6 @@ base::Status JournalTextTokenizer::OnPushDataToSorter() {
     reader_.PopFrontBytes(reader_.avail());
   }
   FinishPending();
-
-  // Local time becomes UTC through the zone the trace recorded (SystemInfo
-  // timezone_off_mins). With no trace alongside, the zone is unknown and the
-  // file's times are taken as UTC.
-  const int64_t tz_ns = context_->clock_tracker->timezone_offset().value_or(0);
-
-  for (Entry& e : entries_) {
-    int64_t utc_ns = e.wall_ns - tz_ns;
-    std::optional<int64_t> trace_ts =
-        context_->clock_tracker->ConvertDefaultClockToTraceTime(utc_ns);
-    if (!trace_ts)
-      continue;
-    stream_->Push(*trace_ts, e.event);
-  }
-  entries_.clear();
-  entries_.shrink_to_fit();
   return base::OkStatus();
 }
 

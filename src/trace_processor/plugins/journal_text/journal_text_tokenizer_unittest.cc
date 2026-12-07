@@ -21,6 +21,7 @@
 #include <string>
 #include <vector>
 
+#include "perfetto/base/time.h"
 #include "perfetto/trace_processor/trace_blob.h"
 #include "perfetto/trace_processor/trace_blob_view.h"
 #include "protos/perfetto/common/builtin_clock.pbzero.h"
@@ -33,6 +34,7 @@
 #include "src/trace_processor/importers/common/machine_tracker.h"
 #include "src/trace_processor/importers/common/metadata_tracker.h"
 #include "src/trace_processor/importers/common/stats_tracker.h"
+#include "src/trace_processor/importers/common/yearless_time.h"
 #include "src/trace_processor/sorter/trace_sorter.h"
 #include "src/trace_processor/storage/stats.h"
 #include "src/trace_processor/storage/trace_storage.h"
@@ -44,100 +46,6 @@
 
 namespace perfetto::trace_processor::journal_text {
 namespace {
-
-bool Sniff(const std::string& s) {
-  return IsJournalTextTrace(reinterpret_cast<const uint8_t*>(s.data()),
-                            s.size());
-}
-
-TEST(JournalTextHeaderTest, ShortPrecise) {
-  auto h = ParseJournalTextHeader(
-      "Sep 08 12:54:45.601910 myhost "
-      "sshd[1441]: INFO: Collecting logs");
-  ASSERT_TRUE(h.has_value());
-  EXPECT_EQ(h->month, 9);
-  EXPECT_EQ(h->day, 8);
-  EXPECT_EQ(h->hour, 12);
-  EXPECT_EQ(h->minute, 54);
-  EXPECT_EQ(h->second, 45);
-  EXPECT_EQ(h->nanos, 601910000);
-  EXPECT_EQ(h->hostname, "myhost");
-  EXPECT_EQ(h->tag, "sshd");
-  EXPECT_EQ(h->pid, 1441u);
-  EXPECT_EQ(h->message, "INFO: Collecting logs");
-}
-
-TEST(JournalTextHeaderTest, ShortNoFractionNoPid) {
-  auto h = ParseJournalTextHeader("Jul 01 15:11:45 myhost kernel: Booting");
-  ASSERT_TRUE(h.has_value());
-  EXPECT_EQ(h->day, 1);
-  EXPECT_EQ(h->nanos, 0);
-  EXPECT_EQ(h->tag, "kernel");
-  EXPECT_FALSE(h->pid.has_value());
-  EXPECT_EQ(h->message, "Booting");
-}
-
-TEST(JournalTextHeaderTest, OverlongPidStaysInTag) {
-  auto h = ParseJournalTextHeader("Jul 01 15:11:45 myhost t[9999999999]: m");
-  ASSERT_TRUE(h.has_value());
-  EXPECT_EQ(h->tag, "t[9999999999]");
-  EXPECT_FALSE(h->pid.has_value());
-}
-
-TEST(JournalTextHeaderTest, MessageWithColonsAndEmptyMessage) {
-  auto h = ParseJournalTextHeader(
-      "Sep 08 12:54:45.1 host mydaemon[2836]: W0908 Utils.cpp:38] x: "
-      "y");
-  ASSERT_TRUE(h.has_value());
-  EXPECT_EQ(h->tag, "mydaemon");
-  EXPECT_EQ(h->message, "W0908 Utils.cpp:38] x: y");
-
-  auto empty = ParseJournalTextHeader("Sep 08 12:54:45.1 host tag[1]:");
-  ASSERT_TRUE(empty.has_value());
-  EXPECT_EQ(empty->tag, "tag");
-  EXPECT_EQ(empty->message, "");
-}
-
-TEST(JournalTextHeaderTest, RejectsNonHeaders) {
-  EXPECT_FALSE(ParseJournalTextHeader("Domain:[audio]").has_value());
-  EXPECT_FALSE(ParseJournalTextHeader("EGL_KHR_image").has_value());
-  EXPECT_FALSE(
-      ParseJournalTextHeader("06-24 23:10:00.123  1 1 D tag: m").has_value());
-  EXPECT_FALSE(ParseJournalTextHeader("Foo 08 12:54:45 host t: m").has_value());
-  EXPECT_FALSE(ParseJournalTextHeader("Sep 08 25:54:45 host t: m").has_value());
-  EXPECT_FALSE(
-      ParseJournalTextHeader("Sep 08 12:54:45 host no colon").has_value());
-  // Classic syslog's space-padded day and journalctl's ISO forms.
-  EXPECT_FALSE(ParseJournalTextHeader("Jul  1 15:11:45 host t: m").has_value());
-  EXPECT_FALSE(
-      ParseJournalTextHeader("2026-09-08T12:54:45Z host t: m").has_value());
-}
-
-TEST(JournalTextSniffTest, Detects) {
-  EXPECT_TRUE(
-      Sniff("Sep 08 18:48:08.568259 myhost cron[860]: "
-            "ERR:pid=860\nSep 08 ..."));
-  EXPECT_TRUE(Sniff("-- Journal begins at Mon 2026-09-07 17:36:10 CEST. --\n"));
-  // Cut off before the tag's colon, as a 128-byte sniff of a long line is.
-  EXPECT_TRUE(Sniff("Sep 08 18:48:08.568259 myhost some_daemon"));
-  EXPECT_FALSE(Sniff("06-24 23:10:00.123  1 1 D tag: message\n"));
-  EXPECT_FALSE(Sniff("# tracer: nop\n"));
-  EXPECT_FALSE(Sniff("Timestamp,Thermal zone: cpu\n"));
-}
-
-TEST(JournalTextPriorityTest, Markers) {
-  EXPECT_EQ(InferPriority("[E/mytag] failed"), 3u);
-  EXPECT_EQ(InferPriority("[V/x] y"), 7u);
-  EXPECT_EQ(InferPriority("W20260908 18:37:08.682724  3197 Utils.cpp:38] m"),
-            4u);
-  EXPECT_EQ(InferPriority("E0908 18:37:08.682724 m"), 3u);
-  EXPECT_EQ(InferPriority("ERR:RPMB init wakelock failed"), 3u);
-  EXPECT_EQ(InferPriority("WARNING: low"), 4u);
-  EXPECT_EQ(InferPriority("DBG:mydaemon: Checking"), 7u);
-  EXPECT_EQ(InferPriority("INFO: Starting"), 6u);
-  EXPECT_EQ(InferPriority("Contacted time server"), 6u);
-  EXPECT_EQ(InferPriority("Event: something"), 6u);
-}
 
 // Runs the tokenizer over `chunks` and returns the messages it wrote.
 class TokenizerRun {
@@ -174,7 +82,9 @@ class TokenizerRun {
     context_.sorter = std::make_unique<TraceSorter>(
         &context_, TraceSorter::SortingMode::kDefault);
 
-    JournalTextTokenizer tokenizer(&context_);
+    // A fixed reference: the test doesn't depend on the device's clock.
+    JournalTextTokenizer tokenizer(
+        &context_, YearlessTimeResolver(base::MkTime(2026, 12, 31, 0, 0, 0)));
     for (const std::string& c : chunks) {
       EXPECT_TRUE(
           tokenizer
@@ -203,6 +113,8 @@ class TokenizerRun {
   std::unique_ptr<ClockSynchronizer> sync_;
 };
 
+// The rest is covered by the diff tests in parser/journal_text; they can't cut
+// a line between two Parse() calls.
 TEST(JournalTextTokenizerTest, AnySplitCrlfAndNoFinalNewline) {
   const std::string input =
       "Sep 08 12:00:00.000000 host kernel: a\r\n"
@@ -213,15 +125,6 @@ TEST(JournalTextTokenizerTest, AnySplitCrlfAndNoFinalNewline) {
         << "split at " << cut;
     EXPECT_EQ(run.parse_failures(), 0);
   }
-}
-
-TEST(JournalTextTokenizerTest, CountsUnparsableLines) {
-  TokenizerRun run(
-      {"Sep 08 12:00:00.000000 host kernel: a\n"
-       "not a journal line\n"
-       "Sep 08 12:00:01.000000 host kernel: b\n"});
-  EXPECT_THAT(run.messages(), ::testing::ElementsAre("a", "b"));
-  EXPECT_EQ(run.parse_failures(), 1);
 }
 
 }  // namespace
