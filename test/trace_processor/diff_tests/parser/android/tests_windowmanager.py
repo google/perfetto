@@ -27,14 +27,14 @@ class WindowManager(TestSuite):
         query="""
         INCLUDE PERFETTO MODULE android.winscope.windowmanager;
         SELECT
-          ts, focused_display_id, has_invalid_elapsed_ts
+          ts, focused_display_id, has_invalid_elapsed_ts, sequence_id
         FROM
           android_windowmanager;
         """,
         out=Csv("""
-        "ts","focused_display_id","has_invalid_elapsed_ts"
-        558296470731,0,0
-        558884171862,2,1
+        "ts","focused_display_id","has_invalid_elapsed_ts","sequence_id"
+        558296470731,0,0,2
+        558884171862,2,1,3
         """))
 
   def test_snapshot_has_expected_args(self):

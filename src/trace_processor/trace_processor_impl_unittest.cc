@@ -39,6 +39,11 @@ constexpr char kLongQuery[] =
     "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c "
     "WHERE x < 100000) SELECT x FROM c";
 
+// Why most interrupt tests are skipped without SQLite progress handlers.
+constexpr char kInterruptNeedsProgressHandler[] =
+    "InterruptQuery() does nothing without SQLite progress handlers, which "
+    "Chromium's SQLite omits";
+
 std::unique_ptr<TraceProcessor> CreateTraceProcessor() {
   auto tp = TraceProcessor::CreateInstance(Config());
   PERFETTO_CHECK(tp->NotifyEndOfFile().ok());
@@ -62,6 +67,9 @@ void InterruptAfterFirstRow(TraceProcessor* tp, Iterator& it) {
 }
 
 TEST(TraceProcessorImplTest, InterruptStopsRunningQuery) {
+  if (!sqlite::db::kHasProgressHandler) {
+    GTEST_SKIP() << kInterruptNeedsProgressHandler;
+  }
   auto tp = CreateTraceProcessor();
   auto it = tp->ExecuteQuery(kLongQuery);
   InterruptAfterFirstRow(tp.get(), it);
@@ -69,6 +77,9 @@ TEST(TraceProcessorImplTest, InterruptStopsRunningQuery) {
 }
 
 TEST(TraceProcessorImplTest, QueryAfterInterruptRunsNormally) {
+  if (!sqlite::db::kHasProgressHandler) {
+    GTEST_SKIP() << kInterruptNeedsProgressHandler;
+  }
   auto tp = CreateTraceProcessor();
   {
     auto it = tp->ExecuteQuery(kLongQuery);
@@ -91,12 +102,10 @@ TEST(TraceProcessorImplTest, InterruptWhileIdleDoesNotAffectNextQuery) {
 }
 
 // An interrupt arriving between two statements of a query, while no statement
-// runs, still stops the next statement. Without SQLite progress callbacks (as
-// in Chromium's SQLite), such an interrupt is still lost.
+// runs, still stops the next statement.
 TEST(TraceProcessorImplTest, InterruptBetweenStatementsStopsNextStatement) {
   if (!sqlite::db::kHasProgressHandler) {
-    GTEST_SKIP()
-        << "Needs SQLite progress handlers, which Chromium's SQLite omits";
+    GTEST_SKIP() << kInterruptNeedsProgressHandler;
   }
   auto tp = CreateTraceProcessor();
   std::string sql = std::string("SELECT 1; ") + kLongQuery;
@@ -119,9 +128,11 @@ TEST(TraceProcessorImplTest, InterruptBetweenStatementsStopsNextStatement) {
 }
 
 // An interrupt arriving between two statements of a query stops the next
-// statement before it starts, however short it is. This needs no SQLite
-// progress handlers.
+// statement before it starts, however short it is.
 TEST(TraceProcessorImplTest, InterruptBetweenStatementsStopsShortStatement) {
+  if (!sqlite::db::kHasProgressHandler) {
+    GTEST_SKIP() << kInterruptNeedsProgressHandler;
+  }
   auto tp = CreateTraceProcessor();
   std::string sql = "SELECT 1; SELECT 2";
   uint32_t offset = 0;
@@ -142,9 +153,38 @@ TEST(TraceProcessorImplTest, InterruptBetweenStatementsStopsShortStatement) {
   EXPECT_THAT(second->Status().message(), HasSubstr("interrupted"));
 }
 
+// Without SQLite progress handlers, InterruptQuery() does nothing: even the
+// next statement of the query runs normally.
+TEST(TraceProcessorImplTest, InterruptIsANoOpWithoutProgressHandlers) {
+  if (sqlite::db::kHasProgressHandler) {
+    GTEST_SKIP() << "Checks SQLite without progress handlers, as in Chromium";
+  }
+  auto tp = CreateTraceProcessor();
+  std::string sql = "SELECT 1; SELECT 2";
+  uint32_t offset = 0;
+
+  std::optional<Iterator> first = tp->ExecuteNextStatement(sql, &offset);
+  ASSERT_TRUE(first.has_value());
+  CountRows(*first);
+  ASSERT_TRUE(first->Status().ok()) << first->Status().message();
+  // As in the RPC server, the first statement's iterator is gone before the
+  // next statement starts.
+  first.reset();
+
+  tp->InterruptQuery();
+
+  std::optional<Iterator> second = tp->ExecuteNextStatement(sql, &offset);
+  ASSERT_TRUE(second.has_value());
+  EXPECT_EQ(CountRows(*second), 1);
+  EXPECT_TRUE(second->Status().ok()) << second->Status().message();
+}
+
 // RestoreInitialTables() replaces the SQLite connection, which must keep
 // checking for interrupts.
 TEST(TraceProcessorImplTest, InterruptStopsQueryAfterRestoreInitialTables) {
+  if (!sqlite::db::kHasProgressHandler) {
+    GTEST_SKIP() << kInterruptNeedsProgressHandler;
+  }
   auto tp = CreateTraceProcessor();
   tp->RestoreInitialTables();
   auto it = tp->ExecuteQuery(kLongQuery);

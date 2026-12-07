@@ -331,6 +331,11 @@ StatusOr<void> RwProtoCursor::Delete() {
 
   PROTOVM_ASSIGN_OR_RETURN(bool is_root, IsRoot());
   if (is_root) {
+    // Free the node's referenced data before dropping it. Cursors from
+    // RepeatedFieldIterator::GetCursor() have no parent link, so deleting an
+    // element during iteration also lands here and would otherwise leak the
+    // element's children.
+    allocator_->DeleteReferencedData(node_);
     node_->value = Node::Empty{};
     return StatusOr<void>::Ok();
   }

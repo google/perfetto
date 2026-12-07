@@ -21,6 +21,9 @@ import type {Brand} from '../../base/brand';
 import {uuidv4} from '../../base/uuid';
 import type {Analytics, BasicAnalyticsEvent} from '../../public/analytics';
 import type {Policy} from '../../public/policy';
+import type {TraceInfoImpl} from '../trace_info_impl';
+import {PluginLoadedReporter} from './plugin_loaded_reporter';
+import {buildTraceLoadedEvent} from './trace_loaded_reporter';
 
 const PAGE_TITLE = 'no-page-title';
 
@@ -63,9 +66,10 @@ function getReferrer(): string {
   }
 }
 
-// An event that only core can send, with AnalyticsInternal.logAdvancedEvent().
-// These are only sent when Policy.useAdvancedAnalytics is on. Each kind of
-// event has a unique `kind`, which is how code tells them apart.
+// An event that only the analytics class sends, built by one reporter per kind
+// of event from the facts the rest of core reports. These are only sent when
+// Policy.useAdvancedAnalytics is on. Each kind of event has a unique `kind`,
+// which is how code tells them apart.
 export type AdvancedAnalyticsEvent = TraceLoadedEvent | PluginLoadedEvent;
 
 // A random ID for one trace load, shared by all of its events.
@@ -108,10 +112,24 @@ export interface AnalyticsInternal extends Analytics {
   // Records whether the user is internal on every event. Must be called before
   // initialize(), which waits for the answer before it starts sending.
   setIsInternalUser(isInternalUser: Promise<boolean>): void;
-  // Sends an advanced event, but only if the policy allows advanced analytics
-  // at the time of the call. Plugins can't reach this method.
-  logAdvancedEvent(event: AdvancedAnalyticsEvent): void;
   initialize(): Promise<void>;
+
+  // Facts about what happens in the UI. Core reports them here and analytics
+  // decides what, if anything, to send: code outside core/analytics/ never
+  // builds or sends an advanced event itself. Plugins can't reach these.
+
+  // A trace finished loading, `loadMs` after it started: every plugin's
+  // onTraceLoad() is done. `pluginLoadTimesMs` is how long each plugin took,
+  // by plugin ID. `pluginsWithTracks` are the plugins that registered at least
+  // one track.
+  traceLoaded(
+    traceInfo: TraceInfoImpl,
+    loadMs: number,
+    pluginLoadTimesMs: ReadonlyMap<string, number>,
+    pluginsWithTracks: ReadonlySet<string>,
+  ): void;
+  // A plugin registered a track for the trace with this ID.
+  trackRegistered(traceLoadId: TraceLoadId, pluginId: string): void;
 }
 
 export function initAnalytics(
@@ -143,8 +161,14 @@ class NullAnalytics implements AnalyticsInternal {
     _arg: {key: string; value: string} | Promise<{key: string; value: string}>,
   ) {}
   setIsInternalUser(_isInternalUser: Promise<boolean>) {}
-  logAdvancedEvent(_event: AdvancedAnalyticsEvent) {}
   async initialize() {}
+  traceLoaded(
+    _traceInfo: TraceInfoImpl,
+    _loadMs: number,
+    _pluginLoadTimesMs: ReadonlyMap<string, number>,
+    _pluginsWithTracks: ReadonlySet<string>,
+  ) {}
+  trackRegistered(_traceLoadId: TraceLoadId, _pluginId: string) {}
   logEvent(_event: BasicAnalyticsEvent) {}
   logError(_err: ErrorDetails) {}
   isEnabled(): boolean {
@@ -163,6 +187,10 @@ class AnalyticsImpl implements AnalyticsInternal {
   private readonly visitId = uuidv4();
   private readonly dimensions: Array<Promise<{key: string; value: string}>> =
     [];
+  // Sends the plugin_loaded events for the most recently loaded trace. Only
+  // that trace's reporter is kept, so late tracks of a trace that has been
+  // replaced by a newer one aren't reported.
+  private pluginLoadedReporter?: PluginLoadedReporter;
 
   constructor(analyticsId: string, getPolicy: () => Policy) {
     this.analyticsId = analyticsId;
@@ -267,7 +295,30 @@ class AnalyticsImpl implements AnalyticsInternal {
     }
   }
 
-  logAdvancedEvent(event: AdvancedAnalyticsEvent) {
+  traceLoaded(
+    traceInfo: TraceInfoImpl,
+    loadMs: number,
+    pluginLoadTimesMs: ReadonlyMap<string, number>,
+    pluginsWithTracks: ReadonlySet<string>,
+  ) {
+    this.logAdvancedEvent(buildTraceLoadedEvent(traceInfo, loadMs));
+    this.pluginLoadedReporter = new PluginLoadedReporter(
+      traceInfo.traceLoadId,
+      (e) => this.logAdvancedEvent(e),
+    );
+    this.pluginLoadedReporter.reportLoad(pluginLoadTimesMs, pluginsWithTracks);
+  }
+
+  trackRegistered(traceLoadId: TraceLoadId, pluginId: string) {
+    // Only the latest trace's reporter is kept: a track that a plugin of an
+    // earlier, replaced trace registers now is dropped.
+    if (this.pluginLoadedReporter?.traceLoadId !== traceLoadId) return;
+    this.pluginLoadedReporter.onTrackRegistered(pluginId);
+  }
+
+  // Sends an advanced event, but only if the policy allows advanced analytics
+  // at the time of the call. Only this class sends advanced events.
+  private logAdvancedEvent(event: AdvancedAnalyticsEvent) {
     // Only send advanced events if the policy allows them. The policy only
     // allows them for internal users (Googlers). See RFC 0053.
     // The policy is read on every call, as it can change when this visit's

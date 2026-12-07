@@ -37,6 +37,6 @@ export interface Policy {
   // embedder's defaultPlugins).
   readonly defaultPlugins: ReadonlyArray<string>;
 
-  // Send the advanced analytics events. See AnalyticsInternal.logAdvancedEvent().
+  // Send the advanced analytics events. See core/analytics/analytics_impl.ts.
   readonly useAdvancedAnalytics: boolean;
 }

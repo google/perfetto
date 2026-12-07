@@ -17305,9 +17305,10 @@ filegroup {
         "src/protovm/allocator.cc",
         "src/protovm/error_handling.cc",
         "src/protovm/executor.cc",
+        "src/protovm/interpreter.cc",
         "src/protovm/node.cc",
-        "src/protovm/parser.cc",
         "src/protovm/program.cc",
+        "src/protovm/program_decoder.cc",
         "src/protovm/ro_cursor.cc",
         "src/protovm/rw_proto.cc",
         "src/protovm/rw_proto_cursor.cc",
@@ -17362,7 +17363,8 @@ filegroup {
     name: "perfetto_src_protovm_unittests",
     srcs: [
         "src/protovm/test/allocator_unittest.cc",
-        "src/protovm/test/parser_unittest.cc",
+        "src/protovm/test/interpreter_unittest.cc",
+        "src/protovm/test/program_decoder_unittest.cc",
         "src/protovm/test/ro_cursor_unittest.cc",
         "src/protovm/test/rw_proto_unittest.cc",
         "src/protovm/test/slab_allocator_unittest.cc",
@@ -21362,6 +21364,7 @@ genrule {
     srcs: [
         "src/trace_processor/plugins/wattson/data/MT6789/cpu_1d.csv",
         "src/trace_processor/plugins/wattson/data/MT6858/cpu_1d.csv",
+        "src/trace_processor/plugins/wattson/data/MT6878/cpu_1d.csv",
         "src/trace_processor/plugins/wattson/data/MT6897/cpu_1d.csv",
         "src/trace_processor/plugins/wattson/data/SM8750/cpu_1d.csv",
         "src/trace_processor/plugins/wattson/data/SXR2230P/cpu_1d.csv",
@@ -21389,6 +21392,7 @@ genrule {
     srcs: [
         "src/trace_processor/plugins/wattson/data/MT6789/cpu_2d.csv",
         "src/trace_processor/plugins/wattson/data/MT6858/cpu_2d.csv",
+        "src/trace_processor/plugins/wattson/data/MT6878/cpu_2d.csv",
         "src/trace_processor/plugins/wattson/data/MT6897/cpu_2d.csv",
         "src/trace_processor/plugins/wattson/data/SXR2230P/cpu_2d.csv",
         "src/trace_processor/plugins/wattson/data/Tensor/cpu_2d.csv",

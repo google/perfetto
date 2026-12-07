@@ -12,41 +12,21 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import type {AdvancedAnalyticsEvent, AnalyticsInternal} from './analytics_impl';
+import type {PluginLoadedEvent} from './analytics_impl';
 import {createTraceLoadId} from './analytics_impl';
-import type {BasicAnalyticsEvent} from '../../public/analytics';
-import type {ErrorDetails} from '../../base/logging';
-import {PluginLoadReporter} from './plugin_load_reporter';
-
-// Analytics that collects the advanced events it is given.
-class FakeAnalytics implements AnalyticsInternal {
-  readonly sent: AdvancedAnalyticsEvent[] = [];
-  logAdvancedEvent(event: AdvancedAnalyticsEvent) {
-    this.sent.push(event);
-  }
-  addDimension(
-    _arg: {key: string; value: string} | Promise<{key: string; value: string}>,
-  ) {}
-  setIsInternalUser(_isInternalUser: Promise<boolean>) {}
-  async initialize() {}
-  logEvent(_event: BasicAnalyticsEvent) {}
-  logError(_err: ErrorDetails) {}
-  isEnabled(): boolean {
-    return true;
-  }
-}
+import {PluginLoadedReporter} from './plugin_loaded_reporter';
 
 // A reporter that collects the events it sends.
 function createReporter() {
-  const analytics = new FakeAnalytics();
+  const sent: PluginLoadedEvent[] = [];
   const traceLoadId = createTraceLoadId();
-  const reporter = new PluginLoadReporter(traceLoadId, analytics);
-  return {reporter, sent: analytics.sent, traceLoadId};
+  const reporter = new PluginLoadedReporter(traceLoadId, (e) => sent.push(e));
+  return {reporter, sent, traceLoadId};
 }
 
 // The plugins named in the sent events, in order.
-function sentPlugins(sent: AdvancedAnalyticsEvent[]): string[] {
-  return sent.map((e) => (e.kind === 'plugin_loaded' ? e.plugin : e.kind));
+function sentPlugins(sent: PluginLoadedEvent[]): string[] {
+  return sent.map((e) => e.plugin);
 }
 
 // Load times for 10 slow plugins named 'slow0', 'slow1', ..., each taking at
@@ -61,7 +41,7 @@ function fastPlugins(count: number): Array<[string, number]> {
   return Array.from({length: count}, (_, i) => [`fast${i}`, 1]);
 }
 
-describe('PluginLoadReporter', () => {
+describe('PluginLoadedReporter', () => {
   describe('reportLoad', () => {
     test('should report every plugin that registered tracks', () => {
       const {reporter, sent} = createReporter();

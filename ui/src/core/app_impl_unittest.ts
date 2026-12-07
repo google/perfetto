@@ -14,11 +14,10 @@
 
 import {defer} from '../base/deferred';
 import type {Policy} from '../public/policy';
-import type {
-  AdvancedAnalyticsEvent,
-  TraceLoadId,
-} from './analytics/analytics_impl';
-import {initializeAppImplForTesting} from './fake_trace_impl';
+import {
+  createFakeTraceInfo,
+  initializeAppImplForTesting,
+} from './fake_trace_impl';
 
 const gtagGlobals = window as {} as {dataLayer: IArguments[]};
 
@@ -83,25 +82,27 @@ describe('AppImpl', () => {
       // The test origin (localhost) picks an embedder with a GA ID, so this
       // is the real analytics class rather than the no-op one.
       expect(app.analytics.isEnabled()).toBe(true);
-      const event: AdvancedAnalyticsEvent = {
-        kind: 'plugin_loaded',
-        traceLoadId: 'load-1' as TraceLoadId,
-        plugin: 'dev.perfetto.Sched',
-        loadMs: 312,
-        hasTracks: true,
+      // Reports a trace load in which 'dev.perfetto.Sched' registered tracks.
+      const loadTrace = () => {
+        app.analytics.traceLoaded(
+          createFakeTraceInfo(),
+          312,
+          new Map([['dev.perfetto.Sched', 312]]),
+          new Set(['dev.perfetto.Sched']),
+        );
       };
 
       const external = Promise.resolve(false);
       app.setIsInternalUser(external);
       await external;
       gtagGlobals.dataLayer = [];
-      app.analytics.logAdvancedEvent(event);
+      loadTrace();
       expect(sentEventNames()).not.toContain('plugin_loaded');
 
       const internal = Promise.resolve(true);
       app.setIsInternalUser(internal);
       await internal;
-      app.analytics.logAdvancedEvent(event);
+      loadTrace();
       expect(sentEventNames()).toContain('plugin_loaded');
     });
   });

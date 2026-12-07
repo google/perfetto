@@ -17,13 +17,22 @@
 #ifndef SRC_PROTOVM_VM_H_
 #define SRC_PROTOVM_VM_H_
 
+#include <cstddef>
+#include <cstdint>
 #include <memory>
+#include <string>
+#include <utility>
+#include <variant>
 
+#include "perfetto/ext/base/status_or.h"
 #include "perfetto/protozero/field.h"
 
+#include "src/protovm/allocator.h"
 #include "src/protovm/error_handling.h"
 #include "src/protovm/executor.h"
-#include "src/protovm/parser.h"
+#include "src/protovm/interpreter.h"
+#include "src/protovm/program.h"
+#include "src/protovm/rw_proto.h"
 
 namespace perfetto {
 namespace protovm {
@@ -37,38 +46,37 @@ namespace protovm {
 // Overview of the VM's architecture and interactions:
 //
 //
-//         ***********
-//         *         *
-//         * Program *
-//         *         *
-//         ***********
-//              │
-//              │
-//              │
-//          ┌───┴──┐            ┌────────┐
-//          │      │            │        │
-//          │Parser├────────────┤Executor│
-//          │      │            │        │
-//          └──────┘            └─┬────┬─┘
-//                                │    │
-//                          ┌─────┘    └─────┐
-//                          │                │
-//                          │                │
-//                      ┌───┴────┐       ┌───┴────┐
-//                      │        │       │        │
-//                      │RoCursor│       │RwProto │
-//                      │        │       │::Cursor│
-//                      └────┬───┘       │        │
-//                           │           └───┬────┘
-//                           │               │
-//                           │               │
-//                           │               │
-//                      *********      ***************
-//                      *       *      *             *
-//                      * Patch *      * Incremental *
-//                      *       *      *    state    *
-//                      *********      *             *
-//                                     ***************
+//   ***********
+//   *         *
+//   * Program *
+//   *         *
+//   ***********
+//        │
+//        │
+//    ┌───┴───┐     ┌───────────┐     ┌────────┐
+//    │Program│     │           │     │        │
+//    │Decoder├─────┤Interpreter├─────┤Executor│
+//    │       │     │           │     │        │
+//    └───────┘     └───────────┘     └─┬────┬─┘
+//                                      │    │
+//                                ┌─────┘    └─────┐
+//                                │                │
+//                                │                │
+//                            ┌───┴────┐       ┌───┴────┐
+//                            │        │       │        │
+//                            │RoCursor│       │RwProto │
+//                            │        │       │::Cursor│
+//                            └────┬───┘       │        │
+//                                 │           └───┬────┘
+//                                 │               │
+//                                 │               │
+//                                 │               │
+//                            *********      ***************
+//                            *       *      *             *
+//                            * Patch *      * Incremental *
+//                            *       *      *    state    *
+//                            *********      *             *
+//                                           ***************
 //
 //  ┌─┐
 //  │ │  VM's component
@@ -79,15 +87,19 @@ namespace protovm {
 //  ***
 //
 //
-// Parser: Understands the instructions semantic and controls the program flow.
-//         It delegates to the Executor operations like navigating through the
-//         patch and incremental state data, reading values, and manipulating
-//         fields.
+// ProgramDecoder: Decodes the serialized proto program once at VM
+//                 initialization into a flat, compact in-memory representation
+//                 for fast interpretation by the Interpreter.
+//
+// Interpreter: Understands instruction semantics and controls program flow.
+//              It delegates operations to the Executor, such as navigating
+//              through the patch and incremental state data, reading values,
+//              and manipulating fields.
 //
 //
 // Executor: Thin glue layer that mainly forwards data back and forth between
-//           the Parser and cursors. Mainly useful for testing, as it can
-//           be easily mocked and allows to test the Parser in isolation.
+//           the Interpreter and cursors. Mainly useful for testing, as it can
+//           be easily mocked to test the Interpreter in isolation.
 //
 //
 // RoCursor: Provides read-only access to the incoming data (the patch) to be
@@ -101,25 +113,24 @@ namespace protovm {
 //                  fields.
 class Vm {
  public:
-  Vm(protozero::ConstBytes program,
-     size_t memory_limit_bytes,
-     protozero::ConstBytes initial_incremental_state = {nullptr, 0});
+  static base::StatusOr<std::unique_ptr<Vm>> Create(
+      protozero::ConstBytes proto_program,
+      size_t memory_limit_bytes,
+      protozero::ConstBytes initial_incremental_state = {nullptr, 0});
   StatusOr<void> ApplyPatch(protozero::ConstBytes packet);
   void SerializeIncrementalState(protozero::Message*) const;
-  std::string SerializeProgram() const;
+  const std::string& SerializeProgram() const;
   std::unique_ptr<Vm> CloneReadOnly() const;
   uint64_t GetMemoryUsageBytes() const;
 
  private:
   struct ReadWriteState {
-    ReadWriteState(std::string& program,
+    ReadWriteState(Program program,
                    size_t memory_limit_bytes,
                    protozero::ConstBytes initial_incremental_state)
-        : executor{},
-          parser{protozero::ConstBytes{
-                     reinterpret_cast<const uint8_t*>(program.data()),
-                     program.size()},
-                 &executor},
+        : decoded_program(std::move(program)),
+          executor{},
+          interpreter{&decoded_program, &executor},
           allocator{memory_limit_bytes},
           incremental_state{&allocator} {
       if (initial_incremental_state.data) {
@@ -127,8 +138,14 @@ class Vm {
       }
     }
 
+    ReadWriteState(const ReadWriteState&) = delete;
+    ReadWriteState& operator=(const ReadWriteState&) = delete;
+    ReadWriteState(ReadWriteState&&) = delete;
+    ReadWriteState& operator=(ReadWriteState&&) = delete;
+
+    Program decoded_program;
     Executor executor;
-    Parser parser;
+    Interpreter interpreter;
     Allocator allocator;
     RwProto incremental_state;
   };
@@ -140,17 +157,22 @@ class Vm {
     std::string serialized_incremental_state;
   };
 
+  Vm(protozero::ConstBytes proto_program,
+     Program decoded_program,
+     size_t memory_limit_bytes,
+     protozero::ConstBytes initial_incremental_state);
+
   // Constructor used to produce read-only copies of the ProtoVm.
   // Private to avoid unintended copies. It should be used only for
   // CloneReadOnly().
   Vm(const Vm&);
-
-  // Constructor used only for cloning
-  explicit Vm(std::string incremental_state);
+  Vm& operator=(const Vm&) = delete;
+  Vm(Vm&&) = delete;
+  Vm& operator=(Vm&&) = delete;
 
   std::string SerializeIncrementalStateAsString() const;
 
-  std::string owned_program_;
+  std::string proto_program_;
   std::variant<ReadWriteState, ReadOnlyState> state_;
 };
 
