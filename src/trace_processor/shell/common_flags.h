@@ -108,8 +108,8 @@ base::StatusOr<Config> BuildConfig(
     TraceProcessorShell_PlatformInterface* platform);
 
 // Lets an interrupt, such as Ctrl-C, also stop a running INCLUDE, by setting
-// the interrupt-includes dev flag unless the user set it. Used everywhere but
-// in the http server, as the UI wants an INCLUDE to finish.
+// Config::interrupt_includes. Used everywhere but in the http server, as the
+// UI wants an INCLUDE to finish.
 void EnableInterruptIncludes(Config* config);
 
 // Creates and configures a TraceProcessor instance.

@@ -395,8 +395,7 @@ void EnableInterruptIncludes(Config* config) {
   // failing until the trace is reloaded.
   // TODO(b/592960324): Remove once trace processor can interrupt an INCLUDE
   // without poisoning its module.
-  config->enable_dev_features = true;
-  config->dev_flags.emplace("interrupt-includes", "true");
+  config->interrupt_includes = true;
 }
 
 base::StatusOr<std::unique_ptr<TraceProcessor>> SetupTraceProcessor(
