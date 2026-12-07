@@ -926,26 +926,20 @@ TEST(SharedRingBufferReaderTest, FlagsAndTargetBufferDelivered) {
   EXPECT_EQ(delegate.chunks[2].payload_flags, 0u);
 }
 
+// A chunk carrying kFlagDataLoss is discarded without delivering its published
+// fragments, whether it is Complete or still BeingWritten.
 TEST(SharedRingBufferReaderTest, DiscardsAllPublishedFragmentsAfterLoss) {
-  for (bool writer_is_appending : {false, true}) {
-    SCOPED_TRACE(writer_is_appending);
+  for (ChunkState state : {ChunkState::kComplete, ChunkState::kBeingWritten}) {
+    SCOPED_TRACE(static_cast<uint32_t>(state));
     test::SharedRingBufferForTesting ring(4, 512);
     RecordingDelegate delegate;
     SharedRingBufferReader reader(ring.get(), &delegate);
-    SharedRingBufferWriter writer =
-        MakeWriter(ring.arbiter(), kWriterA, kBuffer);
 
-    ASSERT_TRUE(WriteFragment(&writer, "before"));
-    writer.RecordDataLoss();
-    ASSERT_TRUE(WriteFragment(&writer, "after"));
-    ASSERT_EQ(ring->LoadRwPositionsRelaxed().second, 1u);
-    if (writer_is_appending) {
-      const auto range = writer.BeginFragment(5, false);
-      ASSERT_EQ(range.result, BeginFragmentResult::kSuccess);
-      memcpy(range.begin, "clean", 5);
-    } else {
-      ASSERT_EQ(writer.FinishCurrentChunk(), EndFragmentResult::kSuccess);
-    }
+    ASSERT_EQ(ring->TryReserveWritePos().chunk_pos, 0u);
+    Internals::SetChunkStateWord(
+        ring.get(), ChunkIndex::FromIndex(0),
+        MakeDataStateWord(state, ChunkFormat::kTargetBuffer, kFlagDataLoss,
+                          /*num_fragments=*/2, kWriterA));
 
     const auto result = reader.Drain(1);
     EXPECT_EQ(result.positions_consumed, 1u);
@@ -954,22 +948,14 @@ TEST(SharedRingBufferReaderTest, DiscardsAllPublishedFragmentsAfterLoss) {
     EXPECT_EQ(delegate.writers_with_data_loss, std::vector<WriterID>{kWriterA});
     EXPECT_EQ(reader.GetStats().data_loss_chunks, 1u);
 
-    if (writer_is_appending) {
-      const uint32_t word =
-          ring->LoadChunkStateWordAcquire(ChunkIndex::FromIndex(0));
+    const uint32_t word =
+        ring->LoadChunkStateWordAcquire(ChunkIndex::FromIndex(0));
+    if (state == ChunkState::kBeingWritten) {
       EXPECT_EQ(ChunkStateOf(word), ChunkState::kRewriteRequested);
       EXPECT_EQ(NumFragmentsOf(word), 2u);
-      // The loss has been reported. The unpublished fragment can move to a
-      // clean chunk without repeating it.
-      ASSERT_EQ(writer.EndFragment(5, false), EndFragmentResult::kSuccess);
-      EXPECT_EQ(writer.GetStats().relocations, 1u);
     } else {
-      ASSERT_TRUE(WriteFragment(&writer, "clean"));
+      EXPECT_EQ(word, MakeFreeStateWord(1));
     }
-    ASSERT_EQ(writer.FinishCurrentChunk(), EndFragmentResult::kSuccess);
-    reader.Drain(4);
-    EXPECT_EQ(delegate.AllFragments(), std::vector<std::string>{"clean"});
-    EXPECT_EQ(delegate.writers_with_data_loss.size(), 1u);
     EXPECT_FALSE(reader.has_protocol_error());
   }
 }

@@ -11,6 +11,9 @@ Unreleased:
      mode of the session.
    * TraceBufferV2 is now the default trace buffer.
   Trace Processor:
+   * Fixed `android_auto_multiuser_timing` (and the `android_auto_multiuser`
+     metric) truncating 3+ digit user IDs and treating user IDs starting with
+     `10` (e.g. 100-109) as user 10.
    * Fixed ART method v2 traces in the earlier, pre-TSC layout (Android
      15/16) being parsed with the newer TSC record layout, which produced
      unnamed slices with wrong timestamps.
@@ -19,6 +22,12 @@ Unreleased:
    * Fixed `InterruptQuery()` (e.g. Ctrl-C in `trace_processor_shell`) being
      lost when it arrived between two statements of a query, which let the
      rest of the query run to the end.
+   * `InterruptQuery()` now needs SQLite progress handlers: if SQLite is built
+     without them (`SQLITE_OMIT_PROGRESS_CALLBACK`), it does nothing.
+   * An interrupt (`InterruptQuery()`) now lets a running `INCLUDE` finish
+     before the query stops, so the module stays usable instead of failing
+     until the trace is reloaded. `trace_processor_shell` (e.g. Ctrl-C) still
+     stops it at once, except in its http server, which serves the UI.
    * Fixed `heap_graph_object.root_distance` always being `-1` for
      `android.java_hprof` heap graphs (regression introduced in v59.0).
    * Fixed `android.cujs` jank CUJ frame metrics (e.g.
@@ -70,6 +79,8 @@ Unreleased:
      `execute_and_flatten_polars()` crashing when a query failed with
      `execute_failure_handling=FailureHandling.INCREMENT_STAT`. Failed traces
      are now skipped.
+   * Added `offset` and `tid` to `VulkanMemoryEvent`. They are imported into
+     the new `vulkan_memory_allocations.offset` and `utid` columns.
   UI:
     * AndroidInputLifecycle arrows are now drawn as soon as an input slice is
       selected, with the latency grid in an "Input Lifecycle" details tab.

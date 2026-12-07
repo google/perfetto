@@ -17,6 +17,9 @@
 #ifndef SRC_TRACE_PROCESSOR_PLUGINS_WINSCOPE_IMPORTER_WINDOWMANAGER_PARSER_H_
 #define SRC_TRACE_PROCESSOR_PLUGINS_WINSCOPE_IMPORTER_WINDOWMANAGER_PARSER_H_
 
+#include <cstdint>
+#include <optional>
+
 #include "src/trace_processor/importers/common/arg_sink.h"
 #include "src/trace_processor/importers/proto/proto_to_args_parser.h"
 #include "src/trace_processor/plugins/winscope_importer/windowmanager_hierarchy_walker.h"
@@ -29,13 +32,16 @@ namespace perfetto::trace_processor::winscope {
 class WindowManagerParser {
  public:
   explicit WindowManagerParser(WinscopeContext*);
-  void Parse(int64_t timestamp, protozero::ConstBytes blob);
+  void Parse(int64_t timestamp,
+             protozero::ConstBytes blob,
+             std::optional<uint32_t> sequence_id);
 
  private:
   tables::WindowManagerTable::Id InsertSnapshotRow(
       int64_t timestamp,
       com::android::internal::pbzero::WindowManagerTraceEntry::Decoder&
-          entry_decoder);
+          entry_decoder,
+      std::optional<uint32_t> sequence_id);
   void InsertWindowContainerRows(
       int64_t timestamp,
       tables::WindowManagerTable::Id snapshot_id,

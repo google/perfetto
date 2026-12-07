@@ -16,6 +16,7 @@
 
 #include "src/trace_redaction/collect_system_info.h"
 #include "perfetto/ext/base/status_macros.h"
+#include "perfetto/protozero/scattered_heap_buffer.h"
 #include "src/base/test/status_matchers.h"
 #include "test/gtest_and_gmock.h"
 
@@ -29,6 +30,8 @@ namespace perfetto::trace_redaction {
 
 class CollectSystemInfoTest : public testing::Test {
  protected:
+  void SetUp() override { packet_.set_trusted_uid(Context::kTracedProbesUid); }
+
   base::Status Collect() {
     auto buffer = packet_.SerializeAsString();
     protos::pbzero::TracePacket::Decoder decoder(buffer);
@@ -108,6 +111,39 @@ TEST_F(CollectSystemInfoTest, ExtractsTracingStartedTimestamp) {
   ASSERT_OK(Collect());
   ASSERT_TRUE(context_.tracing_started_ts.has_value());
   ASSERT_EQ(*context_.tracing_started_ts, 123456789u);
+}
+
+TEST_F(CollectSystemInfoTest, IgnoresAppPackets) {
+  packet_.set_trusted_uid(10146);
+  AppendFtraceEvent(7, 8);
+
+  ASSERT_OK(Collect());
+  ASSERT_EQ(context_.system_info->cpu_count(), 0u);
+
+  BuildSyntheticThreads build;
+  EXPECT_FALSE(build.ShouldExecute(context_));
+  ASSERT_EQ(context_.synthetic_process, nullptr);
+}
+
+TEST_F(CollectSystemInfoTest, RejectsOutOfRangeCpu) {
+  packet_.mutable_ftrace_events()->set_cpu(SystemInfo::kMaxCpus);
+  EXPECT_FALSE(Collect().ok());
+}
+
+TEST_F(CollectSystemInfoTest, RejectsWrongWireTypeCpuWithoutCrashing) {
+  // Encode field 1 (FtraceEventBundle::kCpuFieldNumber) with wire type 2
+  // (length-delimited) instead of kVarInt.
+  constexpr char kWrongWireTypeCpu[] = "\x0a\x01x";
+  protozero::HeapBuffered<protos::pbzero::TracePacket> raw;
+  raw->set_trusted_uid(Context::kTracedProbesUid);
+  raw->AppendBytes(protos::pbzero::TracePacket::kFtraceEventsFieldNumber,
+                   kWrongWireTypeCpu, sizeof(kWrongWireTypeCpu) - 1);
+  auto malformed = raw.SerializeAsString();
+  protos::pbzero::TracePacket::Decoder decoder(malformed);
+
+  CollectSystemInfo collect;
+  ASSERT_OK(collect.Begin(&context_));
+  EXPECT_FALSE(collect.Collect(decoder, &context_).ok());
 }
 
 }  // namespace perfetto::trace_redaction

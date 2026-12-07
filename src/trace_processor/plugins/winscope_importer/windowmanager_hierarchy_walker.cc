@@ -321,15 +321,17 @@ base::Status WindowManagerHierarchyWalker::ParseActivityRecordProto(
       activity.window_token());
   com::android::internal::pbzero::WindowContainerProto::Decoder
       window_container(window_token.window_container());
+  com::android::internal::pbzero::IdentifierProto::Decoder identifier(
+      window_container.identifier());
 
-  if (!window_token.has_hash_code()) {
+  if (!identifier.has_hash_code()) {
     return base::ErrStatus(kErrorMessageMissingField);
   }
   if (!activity.has_name()) {
     return base::ErrStatus(kErrorMessageMissingField);
   }
 
-  auto token = window_token.hash_code();
+  auto token = identifier.hash_code();
   auto title = pool_->InternString(activity.name());
   auto pruned_proto =
       windowmanager_proto_clone::CloneWindowContainerChildProtoPruningChildren(
@@ -352,12 +354,14 @@ base::Status WindowManagerHierarchyWalker::ParseWindowTokenProto(
       child.window_token());
   com::android::internal::pbzero::WindowContainerProto::Decoder
       window_container(window_token.window_container());
+  com::android::internal::pbzero::IdentifierProto::Decoder identifier(
+      window_container.identifier());
 
-  if (!window_token.has_hash_code()) {
+  if (!identifier.has_hash_code()) {
     return base::ErrStatus(kErrorMessageMissingField);
   }
 
-  auto token = window_token.hash_code();
+  auto token = identifier.hash_code();
   auto tokenHex = base::IntToHexString(static_cast<uint32_t>(token));
   auto title = pool_->InternString(base::StringView(tokenHex));
   auto pruned_proto =

@@ -362,21 +362,28 @@ TEST(SharedRingBufferWriterTest, ContinuesOnNextNotReused) {
 }
 
 TEST(SharedRingBufferWriterTest, DataLossOnNextChunk) {
-  // A loss is reported on the next chunk, and only once.
+  // A loss is reported on the next chunk, and that chunk is not reused so
+  // later fragments go to a chunk without the flag.
   test::SharedRingBufferForTesting ring(4, 512);
   SharedRingBufferWriter writer = MakeWriter(ring.arbiter(), kWriterA, kBuffer);
 
   writer.RecordDataLoss();
   ASSERT_TRUE(WriteFragment(&writer, "after the gap"));
-  EXPECT_EQ(Decode(ring.get(), ChunkIndex::FromIndex(0)).payload_flags,
-            kFlagDataLoss);
+  const DecodedChunk flagged = Decode(ring.get(), ChunkIndex::FromIndex(0));
+  EXPECT_EQ(flagged.fragments, std::vector<std::string>{"after the gap"});
+  EXPECT_EQ(flagged.payload_flags, kFlagDataLoss);
 
-  // The chunk after it describes no gap of its own.
-  ASSERT_TRUE(WriteFragment(&writer, std::string(500, 'x')));
-  EXPECT_EQ(Decode(ring.get(), ChunkIndex::FromIndex(1)).payload_flags, 0u);
+  // Even a small fragment starts a fresh chunk, which then resumes reuse.
+  ASSERT_TRUE(WriteFragment(&writer, "clean"));
+  ASSERT_TRUE(WriteFragment(&writer, "reused"));
+  EXPECT_EQ(ring->LoadRwPositionsRelaxed().second, 2u);
+  const DecodedChunk clean = Decode(ring.get(), ChunkIndex::FromIndex(1));
+  EXPECT_EQ(clean.fragments, (std::vector<std::string>{"clean", "reused"}));
+  EXPECT_EQ(clean.payload_flags, 0u);
 }
 
-// Pending loss must not force a new reservation while cached space is usable.
+// Pending loss can still reuse cached space on a full ring buffer, and
+// publishing the loss stops reusing that chunk so later writes need a new one.
 TEST(SharedRingBufferWriterTest, DataLossReusesCachedChunkWhenFull) {
   test::SharedRingBufferForTesting ring(2, 512);
   SharedRingBufferWriter writer = MakeWriter(ring.arbiter(), kWriterA, kBuffer);
@@ -388,14 +395,13 @@ TEST(SharedRingBufferWriterTest, DataLossReusesCachedChunkWhenFull) {
 
   writer.RecordDataLoss();
   ASSERT_TRUE(WriteFragment(&writer, "after"));
-  ASSERT_TRUE(WriteFragment(&writer, "more"));
 
-  // All three fragments stay in the same chunk. Its flag tells the reader
-  // to discard them together, without locating the gap between them.
+  // Reusing chunk 0 published kFlagDataLoss without a new reservation, then
+  // discarded the handle so the next write cannot append to it.
   EXPECT_EQ(ring->LoadRwPositionsRelaxed().second, 2u);
+  EXPECT_EQ(writer.BeginFragment(1, false).result, BeginFragmentResult::kFull);
   const DecodedChunk chunk = Decode(ring.get(), ChunkIndex::FromIndex(0));
-  EXPECT_EQ(chunk.fragments,
-            (std::vector<std::string>{"before", "after", "more"}));
+  EXPECT_EQ(chunk.fragments, (std::vector<std::string>{"before", "after"}));
   EXPECT_EQ(chunk.payload_flags, kFlagDataLoss);
   EXPECT_EQ(writer.GetStats().failed_claims, 0u);
 }
@@ -428,16 +434,25 @@ TEST(SharedRingBufferWriterTest, PendingLossSurvivesRepeatedFullBuffer) {
   }
   EXPECT_EQ(writer.GetStats().failed_claims, 0u);
 
-  // Once the reader frees space, the next chunk still carries the pending gap.
+  // Once the reader frees space, the next chunk carries the pending gap and is
+  // not reused after publication.
   uint32_t expected = before_word;
   ASSERT_TRUE(ring->TryReleaseCompleteChunkAsFree(0, &expected));
   ring->PublishReadPos(1);
   ASSERT_TRUE(WriteFragment(&writer, "after"));
-  ASSERT_TRUE(WriteFragment(&writer, "more"));
   EXPECT_EQ(ring->LoadRwPositionsRelaxed().second, 3u);
   const DecodedChunk recovered = Decode(ring.get(), first_idx);
-  EXPECT_EQ(recovered.fragments, (std::vector<std::string>{"after", "more"}));
+  EXPECT_EQ(recovered.fragments, std::vector<std::string>{"after"});
   EXPECT_EQ(recovered.payload_flags, kFlagDataLoss);
+
+  // The flagged chunk is not reused, so the next write waits for chunk 1.
+  EXPECT_EQ(writer.BeginFragment(1, false).result, BeginFragmentResult::kFull);
+  ReleaseChunkAtReadPos(ring.get());
+  ASSERT_TRUE(WriteFragment(&writer, "more"));
+  EXPECT_EQ(ring->LoadRwPositionsRelaxed().second, 4u);
+  const DecodedChunk clean = Decode(ring.get(), ChunkIndex::FromIndex(1));
+  EXPECT_EQ(clean.fragments, std::vector<std::string>{"more"});
+  EXPECT_EQ(clean.payload_flags, 0u);
 }
 
 // ---------------------------------------------------------------------------
@@ -670,6 +685,13 @@ TEST(SharedRingBufferWriterTest, RelocationKeepsFlags) {
   // relocated fragment.
   EXPECT_EQ(replacement.payload_flags,
             kFlagContinuesFromPrevChunk | kFlagDataLoss);
+
+  // The flagged replacement chunk is not reused, so the next fragment starts
+  // in a chunk without the flag.
+  ASSERT_TRUE(WriteFragment(&writer, "clean"));
+  const DecodedChunk clean = Decode(ring.get(), ChunkIndex::FromIndex(2));
+  EXPECT_EQ(clean.fragments, std::vector<std::string>{"clean"});
+  EXPECT_EQ(clean.payload_flags, 0u);
 }
 
 // An ended zero-byte fragment still needs a replacement and a size varint.
@@ -679,10 +701,8 @@ TEST(SharedRingBufferWriterTest, RelocatesZeroLengthFragment) {
     test::SharedRingBufferForTesting ring(4, 512);
     SharedRingBufferWriter writer =
         MakeWriter(ring.arbiter(), kWriterA, kBuffer);
-    writer.RecordDataLoss();
-    if (has_published_fragment) {
+    if (has_published_fragment)
       ASSERT_TRUE(WriteFragment(&writer, "prefix"));
-    }
     ASSERT_EQ(writer.BeginFragment(0, false).result,
               BeginFragmentResult::kSuccess);
     EXPECT_EQ(MarkForRewrite(ring.get(), ChunkIndex::FromIndex(0)),
@@ -697,8 +717,7 @@ TEST(SharedRingBufferWriterTest, RelocatesZeroLengthFragment) {
     EXPECT_EQ(replacement.state, ChunkState::kComplete);
     ASSERT_EQ(replacement.fragments.size(), 1u);
     EXPECT_TRUE(replacement.fragments[0].empty());
-    EXPECT_EQ(replacement.payload_flags,
-              has_published_fragment ? 0u : kFlagDataLoss);
+    EXPECT_EQ(replacement.payload_flags, 0u);
     EXPECT_EQ(writer.GetStats().relocations, 1u);
     EXPECT_EQ(writer.GetStats().fragments_dropped, 0u);
   }

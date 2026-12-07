@@ -128,20 +128,25 @@ std::vector<LayerDecoder> ExtractLayersTopToBottom(
       continue;
     }
     auto layer_id = layer.id();
+    auto [inserted_it, inserted] =
+        layers_by_id.emplace(layer_id, std::move(layer));
+    if (!inserted) {
+      continue;
+    }
+    const auto& inserted_layer = inserted_it->second;
 
-    if (layer::IsRootLayer(layer) && layer.z_order_relative_of() <= 0) {
+    if (layer::IsRootLayer(inserted_layer) &&
+        inserted_layer.z_order_relative_of() <= 0) {
       root_layer_ids.emplace_back(layer_id);
     } else {
-      const auto parent = layer.parent();
-      const auto z_parent = layer.z_order_relative_of();
+      const auto parent = inserted_layer.parent();
+      const auto z_parent = inserted_layer.z_order_relative_of();
       if (z_parent > 0) {
         child_ids_by_z_parent[z_parent].emplace_back(layer_id);
       } else if (parent > 0) {
         child_ids_by_z_parent[parent].emplace_back(layer_id);
       }
     }
-
-    layers_by_id.emplace(layer_id, std::move(layer));
   }
 
   return ExtractLayersByZOrder(root_layer_ids, child_ids_by_z_parent,

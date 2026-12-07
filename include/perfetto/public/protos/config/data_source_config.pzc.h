@@ -167,6 +167,11 @@ PERFETTO_PB_FIELD(perfetto_protos_DataSourceConfig,
                   supports_tracing_v2,
                   147);
 PERFETTO_PB_FIELD(perfetto_protos_DataSourceConfig,
+                  VARINT,
+                  uint32_t,
+                  shared_ring_buffer_size_kb,
+                  152);
+PERFETTO_PB_FIELD(perfetto_protos_DataSourceConfig,
                   MSG,
                   perfetto_protos_DataSourceConfig_ExperimentalTracingV2Config,
                   experimental_tracing_v2,

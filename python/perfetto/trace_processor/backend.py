@@ -14,6 +14,7 @@
 
 import abc
 from typing import Any
+from typing import BinaryIO
 from typing import Optional
 from typing import Union
 
@@ -24,6 +25,8 @@ class TraceProcessorBackend(abc.ABC):
   """Interface that the TraceProcessor client API uses to communicate with
   different trace processor backends.
   """
+
+  protos: ProtoFactory
 
   def __init__(self, protos: ProtoFactory):
     self.protos = protos
@@ -52,7 +55,7 @@ class TraceProcessorBackend(abc.ABC):
     ...
 
   @abc.abstractmethod
-  def export(self, output_file, export_format: str) -> None:
+  def export(self, output_file: BinaryIO, export_format: str) -> None:
     ...
 
   @abc.abstractmethod

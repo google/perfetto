@@ -436,6 +436,7 @@ perfetto_unittest_source_set("top_level_unittests") {
     sources += [ "trace_processor_impl_unittest.cc" ]
     deps += [
       ":lib",
+      "perfetto_sql/engine",
       "sqlite",
     ]
   }

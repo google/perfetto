@@ -325,6 +325,79 @@ class AndroidMetrics(TestSuite):
        }
        """))
 
+  def test_android_auto_multiuser_switch_three_digit_user_id(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          ftrace_events {
+            cpu: 2
+            event {
+              timestamp: 3000000000
+              pid: 4032
+              print {
+                buf: "S|5993|UserController.startUser-100-fg-start-mode-1|0\n"
+              }
+            }
+          }
+        }
+        packet {
+          ftrace_events {
+            cpu: 2
+            event {
+              timestamp: 6878000000
+              pid: 4065
+              print {
+                buf: "S|2609|launching: com.android.car.carlauncher|0\n"
+              }
+            }
+          }
+        }
+        packet {
+          ftrace_events {
+            cpu: 2
+            event {
+              timestamp: 7000000000
+              pid: 4032
+              print {
+                buf: "B|4032|finishUserStopped-100-[stopUser]\n"
+              }
+            }
+            event {
+              timestamp: 7100000000
+              pid: 4032
+              print {
+                buf: "E|4032\n"
+              }
+            }
+          }
+        }
+        packet {
+          ftrace_events {
+            cpu: 2
+            event {
+              timestamp: 8000000000
+              pid: 4032
+              print {
+                buf: "S|5993|UserController.startUser-10-fg-start-mode-1|0\n"
+              }
+            }
+          }
+        }
+        """),
+        query=Metric('android_auto_multiuser'),
+        out=TextProto(r"""
+       android_auto_multiuser {
+         user_switch {
+            user_id: 100
+            start_event: "UserController.startUser-100-fg-start-mode-1"
+            end_event: "com.android.car.carlauncher"
+            duration_ms: 3877
+            previous_user_info {
+            }
+         }
+       }
+       """))
+
   def test_android_auto_multiuser_switch_with_previous_user_data(self):
     return DiffTestBlueprint(
         trace=Path("android_auto_multiuser.textproto"),

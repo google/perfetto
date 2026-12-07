@@ -49,6 +49,8 @@ class TraceProtoBuilder:
 -  memory usage.
   """
 
+  trace: Trace
+
   def __init__(self):
     """Initializes the TraceProtoBuilder."""
     self.trace = Trace()
@@ -110,7 +112,7 @@ class StreamingTraceProtoBuilder:
     """
     return TracePacket()
 
-  def write_packet(self, packet: TracePacket):
+  def write_packet(self, packet: TracePacket) -> None:
     """Serializes and writes a TracePacket to the file stream.
 
     The packet is wrapped inside a Trace proto as is expected by the Perfetto
