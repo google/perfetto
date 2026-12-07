@@ -129,4 +129,12 @@ TEST(SfLayersExtractLayersTopToBottom, LayerIdFallbackOnlyForSiblings) {
                             .Build();
   CheckExtractionTopToBottom(snapshot, {1, 2});
 }
+
+TEST(SfLayersExtractLayersTopToBottom, IgnoresDuplicateLayerIds) {
+  const auto snapshot = SnapshotProtoBuilder()
+                            .AddLayer(Layer().SetId(1).SetParent(-1))
+                            .AddLayer(Layer().SetId(1).SetParent(1))
+                            .Build();
+  CheckExtractionTopToBottom(snapshot, {1});
+}
 }  // namespace perfetto::trace_processor::winscope::surfaceflinger_layers::test
