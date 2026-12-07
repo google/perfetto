@@ -237,15 +237,18 @@ void Httpd::OnHttpRequest(const base::HttpRequest& req) {
   //    This is unused and will be removed at some point.
 
   if (req.uri == "/rpc") {
-    // Start the chunked reply.
+    // Start the chunked reply. The stream ends it, once the replies to this
+    // request have been sent (see GetRpcStream()).
     conn.SendResponseHeaders("200 OK", chunked_headers,
                              base::HttpServerConnection::kOmitContentLength);
-    if (!req.body.empty()) {
+    if (req.body.empty()) {
+      // No body means no reservation was opened, but the reply still has to
+      // be ended by the stream, after anything it has yet to send.
+      Rpc::RequestHandle empty = GetRpcStream(&conn).BeginRequest(0);
+      empty.EndRequest(0);
+    } else {
       conns_[&conn].pending.EndRequest(req.body.size());
     }
-
-    // Terminate chunked stream.
-    conn.SendResponseBody("0\r\n\r\n", 5);
     return;
   }
 
@@ -384,8 +387,16 @@ Rpc::Stream& Httpd::GetRpcStream(base::HttpServerConnection* conn) {
   auto& stream = conns_[conn].stream;
   if (!stream) {
     stream = std::make_unique<Rpc::Stream>(
-        global_trace_processor_rpc_, [conn](const void* data, uint32_t len) {
+        global_trace_processor_rpc_,
+        [conn](const void* data, uint32_t len) {
           SendRpcChunk(conn, data, len);
+        },
+        /*task_runner=*/nullptr,
+        // Ends a POST /rpc reply with the chunked terminator, after the
+        // replies to that request.
+        [conn] {
+          if (!conn->is_websocket())
+            conn->SendResponseBody("0\r\n\r\n", 5);
         });
   }
   return *stream;

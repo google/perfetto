@@ -18,6 +18,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -193,7 +194,7 @@ TEST(RpcStreamTest, FramingErrorIsScopedToOneStream) {
 // which owns the connection.
 class RecordingSink {
  public:
-  enum class Kind { kBytes, kClose };
+  enum class Kind { kBytes, kClose, kRequestDone };
   struct Call {
     Kind kind;
     std::vector<uint8_t> bytes;
@@ -209,6 +210,10 @@ class RecordingSink {
       auto* p = static_cast<const uint8_t*>(data);
       Record(Kind::kBytes, std::vector<uint8_t>(p, p + len));
     };
+  }
+
+  std::function<void()> RequestDoneFn() {
+    return [this] { Record(Kind::kRequestDone, {}); };
   }
 
   std::vector<Call> calls() {
@@ -311,6 +316,59 @@ TEST(RpcStreamTest, NothingIsWrittenAfterTheStreamIsDestroyed) {
   transport_thread.PostTaskAndWaitForTesting([] {});
 
   EXPECT_TRUE(sink.calls().empty());
+}
+
+// Two TPM_GET_STATUS requests, in one write.
+std::vector<uint8_t> TwoRequests() {
+  std::vector<uint8_t> bytes = RpcMessage(1, RpcProto::TPM_GET_STATUS);
+  std::vector<uint8_t> second = RpcMessage(2, RpcProto::TPM_GET_STATUS);
+  bytes.insert(bytes.end(), second.begin(), second.end());
+  return bytes;
+}
+
+// The request-done function runs after the responses to the messages each
+// EndRequest() completed. Without a task runner, it runs inline, before
+// EndRequest() returns.
+TEST(RpcStreamTest, RequestDoneRunsInlineAfterTheResponses) {
+  Rpc rpc;
+  RecordingSink sink;
+  Rpc::Stream stream(rpc, sink.Fn(), /*task_runner=*/nullptr,
+                     sink.RequestDoneFn());
+
+  Write(stream, TwoRequests());
+
+  auto calls = sink.calls();
+  ASSERT_GE(calls.size(), 3u);
+  EXPECT_EQ(calls.back().kind, RecordingSink::Kind::kRequestDone);
+  calls.pop_back();
+  for (const auto& call : calls) {
+    EXPECT_EQ(call.kind, RecordingSink::Kind::kBytes);
+    EXPECT_EQ(call.thread, base::GetThreadId());
+  }
+  EXPECT_EQ(ResponseSeqs(calls).size(), 2u);
+}
+
+// With a task runner, the end of a request is queued behind its responses, so
+// it still comes after them.
+TEST(RpcStreamTest, QueuedRequestDoneFollowsItsResponses) {
+  Rpc rpc;
+  RecordingSink sink;
+  auto transport_thread = base::ThreadTaskRunner::CreateAndStart();
+  Rpc::Stream stream(rpc, sink.Fn(), transport_thread.get(),
+                     sink.RequestDoneFn());
+
+  Write(stream, TwoRequests());
+  transport_thread.PostTaskAndWaitForTesting([] {});
+
+  auto calls = sink.calls();
+  ASSERT_GE(calls.size(), 3u);
+  for (const auto& call : calls)
+    EXPECT_EQ(call.thread, transport_thread.GetThreadIdForTesting());
+  EXPECT_EQ(calls.back().kind, RecordingSink::Kind::kRequestDone);
+  calls.pop_back();
+  for (const auto& call : calls)
+    EXPECT_EQ(call.kind, RecordingSink::Kind::kBytes);
+  EXPECT_EQ(ResponseSeqs(calls).size(), 2u);
 }
 
 }  // namespace

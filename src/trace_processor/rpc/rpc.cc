@@ -66,11 +66,21 @@ namespace perfetto::trace_processor {
 // waits for a write.
 class Rpc::Outbox : public std::enable_shared_from_this<Outbox> {
  public:
-  Outbox(RpcResponseFunction response_fn, base::TaskRunner* task_runner)
-      : response_fn_(std::move(response_fn)), task_runner_(task_runner) {}
+  Outbox(RpcResponseFunction response_fn,
+         base::TaskRunner* task_runner,
+         std::function<void()> request_done_fn)
+      : response_fn_(std::move(response_fn)),
+        request_done_fn_(std::move(request_done_fn)),
+        task_runner_(task_runner) {}
 
   void Send(std::vector<protozero::ScatteredHeapBuffer::Slice> slices) {
     Push(Item{Item::Kind::kSlices, std::move(slices)});
+  }
+
+  // Marks the end of the responses to one EndRequest().
+  void RequestDone() {
+    if (request_done_fn_)
+      Push(Item{Item::Kind::kRequestDone, {}});
   }
 
   // Asks the transport to close the channel. Like any other item, it is
@@ -79,7 +89,7 @@ class Rpc::Outbox : public std::enable_shared_from_this<Outbox> {
 
  private:
   struct Item {
-    enum class Kind { kSlices, kClose };
+    enum class Kind { kSlices, kRequestDone, kClose };
     Kind kind;
     std::vector<protozero::ScatteredHeapBuffer::Slice> slices;
   };
@@ -126,6 +136,9 @@ class Rpc::Outbox : public std::enable_shared_from_this<Outbox> {
           response_fn_(range.begin, static_cast<uint32_t>(range.size()));
         }
         break;
+      case Item::Kind::kRequestDone:
+        request_done_fn_();
+        break;
       case Item::Kind::kClose:
         response_fn_(nullptr, 0);
         break;
@@ -133,6 +146,7 @@ class Rpc::Outbox : public std::enable_shared_from_this<Outbox> {
   }
 
   const RpcResponseFunction response_fn_;
+  const std::function<void()> request_done_fn_;
   base::TaskRunner* const task_runner_;
   std::mutex mutex_;
   std::deque<Item> queue_ PERFETTO_GUARDED_BY(mutex_);
@@ -336,9 +350,12 @@ void Rpc::ResetTraceProcessorInternal(const Config& config) {
 
 Rpc::Stream::Stream(Rpc& rpc,
                     RpcResponseFunction response_fn,
-                    base::TaskRunner* task_runner)
+                    base::TaskRunner* task_runner,
+                    std::function<void()> request_done_fn)
     : rpc_(rpc),
-      outbox_(std::make_shared<Outbox>(std::move(response_fn), task_runner)) {}
+      outbox_(std::make_shared<Outbox>(std::move(response_fn),
+                                       task_runner,
+                                       std::move(request_done_fn))) {}
 
 Rpc::Stream::~Stream() = default;
 
@@ -364,6 +381,7 @@ void Rpc::RequestHandle::EndRequest(size_t size_written) {
   write_.EndWrite(size_written);
   stream->FinishRequest();
   stream->rpc_.DrainStream(*stream);
+  stream->outbox_->RequestDone();
 }
 
 void Rpc::RequestHandle::AbortRequest() {

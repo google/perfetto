@@ -148,9 +148,13 @@ class Rpc {
     // the send returns. With one, responses may be sent from any thread: they
     // are queued and written in order by tasks posted to |task_runner|, which
     // must run on the thread that owns the connection and outlive every send.
+    //
+    // |request_done_fn|, if set, runs after the responses to the messages that
+    // each EndRequest() completed, in order with them and on the same thread.
     Stream(Rpc& rpc,
            RpcResponseFunction response_fn,
-           base::TaskRunner* task_runner = nullptr);
+           base::TaskRunner* task_runner = nullptr,
+           std::function<void()> request_done_fn = {});
     ~Stream();
 
     Stream(const Stream&) = delete;
