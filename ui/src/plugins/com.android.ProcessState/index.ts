@@ -155,10 +155,24 @@ function userTrackUri(userId: number): string {
 // Persistent system processes are always alive.
 const PERSISTENT_STATES = ['PERSISTENT', 'PERSISTENT_UI'];
 
+function addProcesses(
+  parent: TrackNode,
+  processes: ReadonlyArray<ProcessTrack>,
+): void {
+  for (const p of processes) parent.addChildLast(p.node);
+}
+
+// Adds a row per package under `parent`, filled with its processes by `fill`.
+// Processes without a package stay directly under `parent`.
 function addByPackage(
   parent: TrackNode,
   processes: ReadonlyArray<ProcessTrack>,
   uriOf: (packageName: string) => string,
+  fill: (
+    node: TrackNode,
+    members: ReadonlyArray<ProcessTrack>,
+    packageName: string,
+  ) => void = addProcesses,
 ): void {
   const byPackage = new Map<string | undefined, ProcessTrack[]>();
   for (const p of processes) {
@@ -166,7 +180,7 @@ function addByPackage(
   }
   for (const [packageName, members] of byPackage) {
     if (packageName === undefined) {
-      for (const p of members) parent.addChildLast(p.node);
+      addProcesses(parent, members);
       continue;
     }
     // A summary node: once expanded, its few processes show the same states.
@@ -175,8 +189,41 @@ function addByPackage(
       uri: uriOf(packageName),
       isSummary: true,
     });
-    for (const p of members) node.addChildLast(p.node);
+    fill(node, members, packageName);
     parent.addChildLast(node);
+  }
+}
+
+// Adds a row per user under `parent`, in user id order, filled with its
+// processes by `fill`. Processes without a user go to `fill(parent, ...)`.
+function addByUser(
+  parent: TrackNode,
+  processes: ReadonlyArray<ProcessTrack>,
+  uriOf: (userId: number) => string,
+  isSummary: boolean,
+  fill: (
+    node: TrackNode,
+    members: ReadonlyArray<ProcessTrack>,
+    userId?: number,
+  ) => void = addProcesses,
+): void {
+  const byUserId = new Map<number | undefined, ProcessTrack[]>();
+  for (const p of processes) {
+    getOrCreate(byUserId, p.userId, () => []).push(p);
+  }
+  for (const [userId, members] of byUserId) {
+    if (userId === undefined) {
+      fill(parent, members);
+      continue;
+    }
+    const node = new TrackNode({
+      name: `User: ${userId}`,
+      uri: uriOf(userId),
+      isSummary,
+      sortOrder: userId,
+    });
+    fill(node, members, userId);
+    parent.addChildInOrder(node);
   }
 }
 /**
@@ -353,12 +400,11 @@ export default class ProcessState implements PerfettoPlugin {
   }
 
   // One timeline per process, with its freezer, OOM score, and capability
-  // timelines as children when present. Grouped by package by default, with a
-  // command to also split by user.
+  // timelines as children when present. Grouped by package, then user, by
+  // default, with a command to group by user first.
   private async createProcessTracks(ctx: Trace): Promise<TrackNode> {
     const byProcessUri = `${ProcessState.id}#by_process`;
-    // This and the user rows are not summary nodes, so their state lanes stay
-    // visible when expanded.
+    // Not a summary node, so its state lane stays visible when expanded.
     const byProcess = new TrackNode({name: 'By process', uri: byProcessUri});
     const groups = ctx.plugins.getPlugin(ProcessThreadGroupsPlugin);
 
@@ -628,36 +674,41 @@ export default class ProcessState implements PerfettoPlugin {
       processGroup?.addChildInOrder(groupNode);
     }
 
-    const ready = new Map<boolean, Promise<void>>();
+    let userLanes: Promise<void> | undefined;
     const showGrouping = async (byUser: boolean) => {
-      await getOrCreate(ready, byUser, async () => {
-        await this.registerPackageStateTracks(ctx, processTracks, byUser);
-        if (byUser) await this.registerUserStateTracks(ctx, processTracks);
-      });
+      if (byUser) {
+        userLanes ??= this.registerUserStateTracks(ctx, processTracks);
+        await userLanes;
+      }
       for (const child of [...byProcess.children]) child.remove();
-      if (!byUser) {
-        addByPackage(byProcess, processTracks, (pkg) =>
-          packageTrackUri(packageGroupKey(pkg, undefined, false), false),
+      const userPackageUri = (pkg: string, userId?: number) =>
+        packageTrackUri(packageGroupKey(pkg, userId, true), true);
+      if (byUser) {
+        // User rows hold many processes, so they are not summary nodes and
+        // keep their lane visible when expanded.
+        addByUser(
+          byProcess,
+          processTracks,
+          userTrackUri,
+          /* isSummary= */ false,
+          (node, members, userId) =>
+            addByPackage(node, members, (pkg) => userPackageUri(pkg, userId)),
         );
-        return;
-      }
-      const byUserId = new Map<number | undefined, ProcessTrack[]>();
-      for (const p of processTracks) {
-        getOrCreate(byUserId, p.userId, () => []).push(p);
-      }
-      for (const [userId, members] of byUserId) {
-        const uriOf = (pkg: string) =>
-          packageTrackUri(packageGroupKey(pkg, userId, true), true);
-        if (userId === undefined) {
-          addByPackage(byProcess, members, uriOf);
-          continue;
-        }
-        const userNode = new TrackNode({
-          name: `User: ${userId}`,
-          uri: userTrackUri(userId),
-        });
-        addByPackage(userNode, members, uriOf);
-        byProcess.addChildLast(userNode);
+      } else {
+        // User rows within a package hold a few processes, so they are summary
+        // nodes like the package rows.
+        addByPackage(
+          byProcess,
+          processTracks,
+          (pkg) => packageTrackUri(pkg, false),
+          (node, members, pkg) =>
+            addByUser(
+              node,
+              members,
+              (id) => userPackageUri(pkg, id),
+              /* isSummary= */ true,
+            ),
+        );
       }
     };
 
@@ -669,15 +720,17 @@ export default class ProcessState implements PerfettoPlugin {
       [{key: 'all', uri: byProcessUri, label: 'all processes'}],
       PERSISTENT_STATES,
     );
+    await this.registerPackageStateTracks(ctx, processTracks, false);
+    await this.registerPackageStateTracks(ctx, processTracks, true);
     await showGrouping(false);
     ctx.commands.registerCommand({
-      id: `${ProcessState.id}#GroupByPackage`,
-      name: 'Process states: group By process by package',
+      id: `${ProcessState.id}#GroupByPackageAndUser`,
+      name: 'Process states: Group by package > user > process',
       callback: () => showGrouping(false),
     });
     ctx.commands.registerCommand({
       id: `${ProcessState.id}#GroupByUserAndPackage`,
-      name: 'Process states: group By process by user > package',
+      name: 'Process states: Group by user > package > process',
       callback: () => showGrouping(true),
     });
 
@@ -691,12 +744,14 @@ export default class ProcessState implements PerfettoPlugin {
     processes: ReadonlyArray<ProcessTrack>,
     byUser: boolean,
   ): Promise<void> {
-    const packages = new Map<string, string>();
+    const labels = new Map<string, string>();
     for (const p of processes) {
       if (p.packageName === undefined) continue;
-      packages.set(
+      const inUser =
+        byUser && p.userId !== undefined ? ` in user ${p.userId}` : '';
+      labels.set(
         packageGroupKey(p.packageName, p.userId, byUser),
-        p.packageName,
+        `the processes of ${p.packageName}${inUser}`,
       );
     }
     const table = byUser
@@ -710,10 +765,10 @@ export default class ProcessState implements PerfettoPlugin {
       table,
       keyExpr,
       'package_name IS NOT NULL',
-      Array.from(packages, ([key, packageName]) => ({
+      Array.from(labels, ([key, label]) => ({
         key,
         uri: packageTrackUri(key, byUser),
-        label: `the processes of ${packageName}`,
+        label,
       })),
     );
   }
