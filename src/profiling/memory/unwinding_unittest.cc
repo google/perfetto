@@ -137,11 +137,10 @@ TEST(UnwindingTest, DoUnwind) {
   ASSERT_TRUE(DoUnwind(&msg, unwind_state.get(), &out,
                        /*last_maps_reparse_time=*/nullptr));
   ASSERT_GT(out.frames.size(), 0u);
-  ASSERT_NE(out.frames[0].function_name, nullptr);
   int st;
   std::unique_ptr<char, base::FreeDeleter> demangled(abi::__cxa_demangle(
-      out.frames[0].function_name->c_str(), nullptr, nullptr, &st));
-  ASSERT_EQ(st, 0) << "mangled: " << *out.frames[0].function_name
+      out.frames[0].function_name.c_str(), nullptr, nullptr, &st));
+  ASSERT_EQ(st, 0) << "mangled: " << demangled.get()
                    << ", frames: " << out.frames.size();
   ASSERT_STREQ(demangled.get(),
                "perfetto::profiling::(anonymous "
@@ -162,11 +161,10 @@ TEST(UnwindingTest, DoUnwindReparse) {
                        /*last_maps_reparse_time=*/nullptr));
   EXPECT_TRUE(out.reparsed_map);
   ASSERT_GT(out.frames.size(), 0u);
-  ASSERT_NE(out.frames[0].function_name, nullptr);
   int st;
   std::unique_ptr<char, base::FreeDeleter> demangled(abi::__cxa_demangle(
-      out.frames[0].function_name->c_str(), nullptr, nullptr, &st));
-  ASSERT_EQ(st, 0) << "mangled: " << *out.frames[0].function_name
+      out.frames[0].function_name.c_str(), nullptr, nullptr, &st));
+  ASSERT_EQ(st, 0) << "mangled: " << demangled.get()
                    << ", frames: " << out.frames.size();
   ASSERT_STREQ(demangled.get(),
                "perfetto::profiling::(anonymous "

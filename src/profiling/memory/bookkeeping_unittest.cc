@@ -16,8 +16,6 @@
 
 #include "src/profiling/memory/bookkeeping.h"
 
-#include <memory>
-
 #include "src/profiling/unwind/unwind_types.h"
 #include "test/gtest_and_gmock.h"
 
@@ -32,11 +30,11 @@ std::vector<FrameData> stack() {
   std::vector<FrameData> res;
 
   FrameData data{};
-  data.function_name = std::make_shared<const std::string>("fun1");
+  data.function_name = "fun1";
   data.pc = 1;
   res.emplace_back(std::move(data));
   data = {};
-  data.function_name = std::make_shared<const std::string>("fun2");
+  data.function_name = "fun2";
   data.pc = 2;
   res.emplace_back(std::move(data));
   return res;
@@ -45,11 +43,11 @@ std::vector<FrameData> stack() {
 std::vector<FrameData> stack2() {
   std::vector<FrameData> res;
   FrameData data{};
-  data.function_name = std::make_shared<const std::string>("fun1");
+  data.function_name = "fun1";
   data.pc = 1;
   res.emplace_back(std::move(data));
   data = {};
-  data.function_name = std::make_shared<const std::string>("fun3");
+  data.function_name = "fun3";
   data.pc = 3;
   res.emplace_back(std::move(data));
   return res;
@@ -58,11 +56,11 @@ std::vector<FrameData> stack2() {
 std::vector<FrameData> stack3() {
   std::vector<FrameData> res;
   FrameData data{};
-  data.function_name = std::make_shared<const std::string>("fun1");
+  data.function_name = "fun1";
   data.pc = 1;
   res.emplace_back(std::move(data));
   data = {};
-  data.function_name = std::make_shared<const std::string>("fun4");
+  data.function_name = "fun4";
   data.pc = 4;
   res.emplace_back(std::move(data));
   return res;

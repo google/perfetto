@@ -68,8 +68,10 @@ struct FrameData {
   uint64_t pc = 0;
   uint64_t rel_pc = 0;
 
-  // Symbol resolution. May be nullptr if unresolved or empty.
-  std::shared_ptr<const std::string> function_name;
+  // Symbol resolution
+  // TODO(b/590844145): Avoid per-frame std::string copies (e.g. share or view
+  // backend-owned symbol strings).
+  std::string function_name;
   SymbolStatus symbol_status = SymbolStatus::kNotAttempted;
 
   std::shared_ptr<const UnwoundMapping> map_info;

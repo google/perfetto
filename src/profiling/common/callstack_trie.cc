@@ -112,10 +112,7 @@ Interned<Frame> GlobalCallstackTrie::InternCodeLocation(
   }
 
   Frame frame(mapping_interner_.Intern(std::move(map)),
-              loc.function_name != nullptr
-                  ? string_interner_.Intern(*loc.function_name)
-                  : string_interner_.Intern(""),
-              loc.rel_pc);
+              string_interner_.Intern(loc.function_name), loc.rel_pc);
 
   return frame_interner_.Intern(frame);
 }
