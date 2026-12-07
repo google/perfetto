@@ -32,7 +32,7 @@
 #include "src/kallsyms/lazy_kernel_symbolizer.h"
 #include "src/profiling/perf/common_types.h"
 #include "src/profiling/perf/unwind_queue.h"
-#include "src/profiling/unwind/unwind_engine.h"
+#include "src/profiling/unwind/unwind_state.h"
 
 namespace perfetto {
 namespace profiling {

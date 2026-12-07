@@ -100,7 +100,7 @@ source_set("common_types") {
 source_set("unwinding") {
   public_deps = [
     "../../../src/tracing/service",  # for metatrace
-    "../unwind:unwind_engine",
+    "../unwind:unwind_state",
   ]
   deps = [
     ":common_types",

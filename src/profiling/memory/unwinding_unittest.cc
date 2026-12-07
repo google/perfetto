@@ -26,7 +26,7 @@
 #include "src/profiling/memory/client.h"
 #include "src/profiling/memory/wire_protocol.h"
 #include "src/profiling/unwind/get_asm_regs.h"
-#include "src/profiling/unwind/unwind_engine.h"
+#include "src/profiling/unwind/unwind_state.h"
 #include "test/gtest_and_gmock.h"
 
 namespace perfetto {

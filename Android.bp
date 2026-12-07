@@ -117,7 +117,7 @@ cc_binary {
         ":perfetto_src_profiling_memory_wire_protocol",
         ":perfetto_src_profiling_unwind_libunwindstack_libunwindstack",
         ":perfetto_src_profiling_unwind_unwind_core",
-        ":perfetto_src_profiling_unwind_unwind_engine",
+        ":perfetto_src_profiling_unwind_unwind_state",
         ":perfetto_src_profiling_unwind_unwind_types",
         ":perfetto_src_protozero_protozero",
         ":perfetto_src_traced_probes_packages_list_packages_list_parser",
@@ -426,7 +426,7 @@ cc_library_shared {
         ":perfetto_src_profiling_memory_wire_protocol",
         ":perfetto_src_profiling_unwind_libunwindstack_libunwindstack",
         ":perfetto_src_profiling_unwind_unwind_core",
-        ":perfetto_src_profiling_unwind_unwind_engine",
+        ":perfetto_src_profiling_unwind_unwind_state",
         ":perfetto_src_profiling_unwind_unwind_types",
         ":perfetto_src_protozero_protozero",
         ":perfetto_src_traced_probes_packages_list_packages_list_parser",
@@ -3133,7 +3133,7 @@ cc_test {
         ":perfetto_src_profiling_memory_wire_protocol",
         ":perfetto_src_profiling_unwind_libunwindstack_libunwindstack",
         ":perfetto_src_profiling_unwind_unwind_core",
-        ":perfetto_src_profiling_unwind_unwind_engine",
+        ":perfetto_src_profiling_unwind_unwind_state",
         ":perfetto_src_profiling_unwind_unwind_types",
         ":perfetto_src_protovm_protovm",
         ":perfetto_src_protozero_filtering_bytecode_common",
@@ -17163,7 +17163,7 @@ filegroup {
 filegroup {
     name: "perfetto_src_profiling_unwind_libunwindstack_libunwindstack",
     srcs: [
-        "src/profiling/unwind/libunwindstack/libunwindstack_engine.cc",
+        "src/profiling/unwind/libunwindstack/libunwindstack_unwind_state.cc",
     ],
 }
 
@@ -17171,7 +17171,7 @@ filegroup {
 filegroup {
     name: "perfetto_src_profiling_unwind_libunwindstack_unittests",
     srcs: [
-        "src/profiling/unwind/libunwindstack/libunwindstack_engine_unittest.cc",
+        "src/profiling/unwind/libunwindstack/libunwindstack_unwind_state_unittest.cc",
     ],
 }
 
@@ -17180,11 +17180,11 @@ filegroup {
     name: "perfetto_src_profiling_unwind_unwind_core",
 }
 
-// GN: //src/profiling/unwind:unwind_engine
+// GN: //src/profiling/unwind:unwind_state
 filegroup {
-    name: "perfetto_src_profiling_unwind_unwind_engine",
+    name: "perfetto_src_profiling_unwind_unwind_state",
     srcs: [
-        "src/profiling/unwind/unwind_engine.cc",
+        "src/profiling/unwind/unwind_state.cc",
     ],
 }
 
@@ -25110,7 +25110,7 @@ cc_test {
         ":perfetto_src_profiling_unwind_libunwindstack_libunwindstack",
         ":perfetto_src_profiling_unwind_libunwindstack_unittests",
         ":perfetto_src_profiling_unwind_unwind_core",
-        ":perfetto_src_profiling_unwind_unwind_engine",
+        ":perfetto_src_profiling_unwind_unwind_state",
         ":perfetto_src_profiling_unwind_unwind_types",
         ":perfetto_src_proto_utils_pb_to_txt",
         ":perfetto_src_proto_utils_txt_to_pb",
@@ -27180,7 +27180,7 @@ cc_binary {
         ":perfetto_src_profiling_smaps_smaps_data_source",
         ":perfetto_src_profiling_unwind_libunwindstack_libunwindstack",
         ":perfetto_src_profiling_unwind_unwind_core",
-        ":perfetto_src_profiling_unwind_unwind_engine",
+        ":perfetto_src_profiling_unwind_unwind_state",
         ":perfetto_src_profiling_unwind_unwind_types",
         ":perfetto_src_protovm_protovm",
         ":perfetto_src_protozero_filtering_bytecode_common",

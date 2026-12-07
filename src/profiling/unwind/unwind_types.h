@@ -60,7 +60,7 @@ struct UnwoundMapping {
   uint64_t map_load_bias = 0;
 
   // raw .note.gnu.build-id bytes;
-  // 0 / empty if the mapping is not a readable ELF or lacks a build ID).
+  // empty if the mapping is not a readable ELF or lacks a build ID).
   std::string build_id{};
 };
 
@@ -74,6 +74,7 @@ struct FrameData {
   std::string function_name;
   SymbolStatus symbol_status = SymbolStatus::kNotAttempted;
 
+  // TODO(safayat): Consider replacing shared_ptr with integer keys + interning
   std::shared_ptr<const UnwoundMapping> map_info;
 };
 

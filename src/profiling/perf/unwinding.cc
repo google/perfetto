@@ -34,7 +34,7 @@
 #include "src/kallsyms/kernel_symbol_map.h"
 #include "src/profiling/perf/frame_pointer_unwinder.h"
 #include "src/profiling/unwind/cpu_registers.h"
-#include "src/profiling/unwind/unwind_engine.h"
+#include "src/profiling/unwind/unwind_state.h"
 #include "src/profiling/unwind/unwind_types.h"
 
 namespace {

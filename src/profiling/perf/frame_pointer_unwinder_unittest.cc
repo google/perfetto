@@ -23,7 +23,7 @@
 #include "perfetto/base/logging.h"
 #include "perfetto/ext/base/file_utils.h"
 #include "perfetto/ext/base/scoped_file.h"
-#include "src/profiling/unwind/unwind_engine.h"
+#include "src/profiling/unwind/unwind_state.h"
 #include "test/gtest_and_gmock.h"
 
 namespace perfetto {

@@ -22,7 +22,7 @@
 #include "src/profiling/memory/shared_ring_buffer.h"
 #include "src/profiling/memory/unwinding.h"
 #include "src/profiling/memory/unwound_messages.h"
-#include "src/profiling/unwind/unwind_engine.h"
+#include "src/profiling/unwind/unwind_state.h"
 
 namespace perfetto {
 namespace profiling {

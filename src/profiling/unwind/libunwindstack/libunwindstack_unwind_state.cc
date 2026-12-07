@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-#include "src/profiling/unwind/libunwindstack/libunwindstack_engine.h"
+#include "src/profiling/unwind/libunwindstack/libunwindstack_unwind_state.h"
 
 #include <unistd.h>
 
@@ -376,11 +376,7 @@ UnwindResult LibunwindstackProcessState::Unwind(
                                                   : SymbolStatus::kNotAttempted;
     }
     if (raw_frame.map_info != nullptr) {
-      const bool same_as_prev =
-          i > 0 && raw_frame.map_info == raw_frames_scratch_[i - 1].map_info;
-      const auto& mapping = same_as_prev
-                                ? (*out_frames)[i - 1].map_info
-                                : WrapMapping(raw_frame.map_info.get());
+      const auto& mapping = WrapMapping(raw_frame.map_info.get());
       if (frame.map_info != mapping)
         frame.map_info = mapping;
     } else {

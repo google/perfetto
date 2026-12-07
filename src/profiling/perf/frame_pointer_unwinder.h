@@ -21,7 +21,7 @@
 #include <vector>
 
 #include "src/profiling/unwind/cpu_registers.h"
-#include "src/profiling/unwind/unwind_engine.h"
+#include "src/profiling/unwind/unwind_state.h"
 #include "src/profiling/unwind/unwind_types.h"
 
 namespace perfetto {

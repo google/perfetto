@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-#include "src/profiling/unwind/libunwindstack/libunwindstack_engine.h"
+#include "src/profiling/unwind/libunwindstack/libunwindstack_unwind_state.h"
 
 #include <fcntl.h>
 
@@ -27,7 +27,7 @@ namespace perfetto {
 namespace profiling {
 namespace {
 
-TEST(LibunwindstackEngineTest, StackOverlayMemoryOverlay) {
+TEST(LibunwindstackUnwindStateTest, StackOverlayMemoryOverlay) {
   base::ScopedFile proc_mem(base::OpenFile("/proc/self/mem", O_RDONLY));
   ASSERT_TRUE(proc_mem);
   uint8_t fake_stack[1] = {120};
@@ -39,7 +39,7 @@ TEST(LibunwindstackEngineTest, StackOverlayMemoryOverlay) {
   ASSERT_EQ(buf[0], 120);
 }
 
-TEST(LibunwindstackEngineTest, StackOverlayMemoryNonOverlay) {
+TEST(LibunwindstackUnwindStateTest, StackOverlayMemoryNonOverlay) {
   uint8_t value = 52;
 
   base::ScopedFile proc_mem(base::OpenFile("/proc/self/mem", O_RDONLY));
@@ -53,7 +53,7 @@ TEST(LibunwindstackEngineTest, StackOverlayMemoryNonOverlay) {
   ASSERT_EQ(buf[0], value);
 }
 
-TEST(LibunwindstackEngineTest, FDMapsParse) {
+TEST(LibunwindstackUnwindStateTest, FDMapsParse) {
 #if defined(ADDRESS_SANITIZER)
   PERFETTO_LOG("Skipping /proc/self/maps as ASAN distorts what is where");
   GTEST_SKIP();
@@ -84,7 +84,7 @@ DummyTargetFunctionForUnwindTest(int x) {
   return x + 1;
 }
 
-TEST(LibunwindstackEngineTest, BuildFrameFromPc) {
+TEST(LibunwindstackUnwindStateTest, BuildFrameFromPc) {
   base::ScopedFile maps_fd(base::OpenFile("/proc/self/maps", O_RDONLY));
   base::ScopedFile mem_fd(base::OpenFile("/proc/self/mem", O_RDONLY));
   ASSERT_TRUE(maps_fd);
@@ -127,7 +127,7 @@ TEST(LibunwindstackEngineTest, BuildFrameFromPc) {
   EXPECT_EQ(frame3.map_info->map_name, orig_map_name);
 }
 
-TEST(LibunwindstackEngineTest, UnwindReusesOutFrames) {
+TEST(LibunwindstackUnwindStateTest, UnwindReusesOutFrames) {
   base::ScopedFile maps_fd(base::OpenFile("/proc/self/maps", O_RDONLY));
   base::ScopedFile mem_fd(base::OpenFile("/proc/self/mem", O_RDONLY));
   ASSERT_TRUE(maps_fd);

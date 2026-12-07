@@ -15,6 +15,7 @@
  */
 #include "src/profiling/perf/frame_pointer_unwinder.h"
 
+#include <algorithm>
 #include <cstring>
 
 #include "perfetto/base/logging.h"
@@ -37,7 +38,10 @@ void FramePointerUnwinder::Unwind() {
 
   PERFETTO_DCHECK(stack_size_ > 0u);
 
-  frames_.reserve(max_frames_);
+  // Cap initial reservation to 64 frames
+  // so that moved out frames do not hold 1k frames per sample.
+  constexpr size_t kInitialReserveFrames = 64;
+  frames_.reserve(std::min(max_frames_, kInitialReserveFrames));
   ClearErrors();
   TryUnwind();
 }

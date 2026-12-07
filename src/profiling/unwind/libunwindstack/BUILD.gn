@@ -17,7 +17,7 @@ import("../../../../gn/test.gni")
 
 source_set("libunwindstack") {
   public_deps = [
-    "..:unwind_engine",
+    "..:unwind_state",
     "../../../../gn:libunwindstack",
   ]
   deps = [
@@ -25,8 +25,8 @@ source_set("libunwindstack") {
     "../../../base",
   ]
   sources = [
-    "libunwindstack_engine.cc",
-    "libunwindstack_engine.h",
+    "libunwindstack_unwind_state.cc",
+    "libunwindstack_unwind_state.h",
   ]
 }
 
@@ -38,5 +38,5 @@ perfetto_unittest_source_set("unittests") {
     "../../../../gn:gtest_and_gmock",
     "../../../base",
   ]
-  sources = [ "libunwindstack_engine_unittest.cc" ]
+  sources = [ "libunwindstack_unwind_state_unittest.cc" ]
 }

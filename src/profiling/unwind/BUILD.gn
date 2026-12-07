@@ -15,7 +15,7 @@
 import("../../../gn/perfetto.gni")
 
 # Header-only register types and local register capture. Kept free of compiled
-# code so heapprofd_client can depend on it without pulling in the engine.
+# code so heapprofd_client can depend on it without pulling in the unwinder.
 source_set("unwind_core") {
   public_deps = [ "../../base" ]
   deps = [ "../../../gn:default_deps" ]
@@ -35,7 +35,7 @@ source_set("unwind_types") {
 }
 
 # Backend-agnostic unwinding interface. Daemon side only.
-source_set("unwind_engine") {
+source_set("unwind_state") {
   public_deps = [
     ":unwind_core",
     ":unwind_types",
@@ -43,8 +43,8 @@ source_set("unwind_engine") {
   ]
   deps = [ "../../../gn:default_deps" ]
   sources = [
-    "unwind_engine.cc",
-    "unwind_engine.h",
+    "unwind_state.cc",
+    "unwind_state.h",
   ]
 }
 
@@ -53,7 +53,7 @@ if (enable_perfetto_benchmarks && enable_perfetto_traced_perf &&
   source_set("benchmarks") {
     testonly = true
     deps = [
-      ":unwind_engine",
+      ":unwind_state",
       "../../../gn:benchmark",
       "../../../gn:default_deps",
       "../../../src/base",

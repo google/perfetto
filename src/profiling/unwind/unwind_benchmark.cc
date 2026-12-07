@@ -33,7 +33,7 @@
 #include "perfetto/ext/base/scoped_file.h"
 #include "src/profiling/perf/frame_pointer_unwinder.h"
 #include "src/profiling/unwind/get_asm_regs.h"
-#include "src/profiling/unwind/unwind_engine.h"
+#include "src/profiling/unwind/unwind_state.h"
 
 #if PERFETTO_BUILDFLAG(PERFETTO_UNWINDER_LIBUNWINDSTACK)
 #include <unwindstack/Elf.h>

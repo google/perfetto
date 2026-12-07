@@ -14,8 +14,8 @@
  * limitations under the License.
  */
 
-#ifndef SRC_PROFILING_UNWIND_LIBUNWINDSTACK_LIBUNWINDSTACK_ENGINE_H_
-#define SRC_PROFILING_UNWIND_LIBUNWINDSTACK_LIBUNWINDSTACK_ENGINE_H_
+#ifndef SRC_PROFILING_UNWIND_LIBUNWINDSTACK_LIBUNWINDSTACK_UNWIND_STATE_H_
+#define SRC_PROFILING_UNWIND_LIBUNWINDSTACK_LIBUNWINDSTACK_UNWIND_STATE_H_
 
 // defines PERFETTO_BUILDFLAG
 #include "perfetto/base/build_config.h"
@@ -36,7 +36,7 @@
 #include "perfetto/ext/base/flat_hash_map.h"
 #include "perfetto/ext/base/scoped_file.h"
 #include "src/profiling/unwind/cpu_registers.h"
-#include "src/profiling/unwind/unwind_engine.h"
+#include "src/profiling/unwind/unwind_state.h"
 #include "src/profiling/unwind/unwind_types.h"
 
 namespace perfetto {
@@ -163,4 +163,4 @@ class LibunwindstackProcessState : public ProcessUnwindState {
 }  // namespace profiling
 }  // namespace perfetto
 
-#endif  // SRC_PROFILING_UNWIND_LIBUNWINDSTACK_LIBUNWINDSTACK_ENGINE_H_
+#endif  // SRC_PROFILING_UNWIND_LIBUNWINDSTACK_LIBUNWINDSTACK_UNWIND_STATE_H_

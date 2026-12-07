@@ -14,8 +14,8 @@
  * limitations under the License.
  */
 
-#ifndef SRC_PROFILING_UNWIND_UNWIND_ENGINE_H_
-#define SRC_PROFILING_UNWIND_UNWIND_ENGINE_H_
+#ifndef SRC_PROFILING_UNWIND_UNWIND_STATE_H_
+#define SRC_PROFILING_UNWIND_UNWIND_STATE_H_
 
 #include <cstddef>
 #include <cstdint>
@@ -34,9 +34,8 @@ constexpr size_t kDefaultMaxFrames = 1000;
 
 struct UnwindInputSample {
   const CpuRegisters* regs = nullptr;
-  // Virtual address corresponding to the start of |stack_data|. Usually
-  // `regs->sp()`, except e.g. heapprofd on ARM64 which skips its own local
-  // stack frame and starts copying at FP (__builtin_frame_address(0)).
+  // Lowest virtual address of the captured |stack_data|. Usually
+  // regs->sp(), or FP in heapprofd on ARM64 to skip its own local frame.
   uint64_t stack_base = 0;
   const uint8_t* stack_data = nullptr;
   size_t stack_size = 0;
@@ -86,4 +85,4 @@ class ProcessUnwindState {
 }  // namespace profiling
 }  // namespace perfetto
 
-#endif  // SRC_PROFILING_UNWIND_UNWIND_ENGINE_H_
+#endif  // SRC_PROFILING_UNWIND_UNWIND_STATE_H_
