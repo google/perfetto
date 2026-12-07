@@ -38,6 +38,10 @@
 
 namespace perfetto {
 
+namespace base {
+class TaskRunner;
+}  // namespace base
+
 namespace protos::pbzero {
 class ComputeMetricResult;
 class DisableAndReadMetatraceResult;
@@ -137,9 +141,16 @@ class Rpc {
   // detected and told so.
   class Stream {
    public:
-    // |rpc| must outlive this. |response_fn| is called, possibly several times
-    // for a single request, with this stream's responses.
-    Stream(Rpc& rpc, RpcResponseFunction response_fn);
+    // |rpc| must outlive this. |response_fn| writes this stream's responses,
+    // possibly several times for a single request.
+    //
+    // Without |task_runner|, whoever sends a response writes it inline, before
+    // the send returns. With one, responses may be sent from any thread: they
+    // are queued and written in order by tasks posted to |task_runner|, which
+    // must run on the thread that owns the connection and outlive every send.
+    Stream(Rpc& rpc,
+           RpcResponseFunction response_fn,
+           base::TaskRunner* task_runner = nullptr);
     ~Stream();
 
     Stream(const Stream&) = delete;
@@ -159,7 +170,9 @@ class Rpc {
     void FinishRequest();
 
     Rpc& rpc_;
-    std::unique_ptr<Outbox> outbox_;
+    // Shared so that the tasks which drain it can hold it weakly: once the
+    // stream is gone, they find nothing and write nothing.
+    std::shared_ptr<Outbox> outbox_;
     protozero::ProtoRingBuffer rxbuf_;
     bool request_in_flight_ = false;
   };

@@ -20,8 +20,10 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <utility>
@@ -29,6 +31,8 @@
 
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
+#include "perfetto/base/task_runner.h"
+#include "perfetto/base/thread_annotations.h"
 #include "perfetto/base/time.h"
 #include "perfetto/ext/base/file_utils.h"
 #include "perfetto/ext/base/scoped_file.h"
@@ -53,24 +57,85 @@
 
 namespace perfetto::trace_processor {
 
-// Takes ownership of a Stream's responses and hands them to the transport's
-// RpcResponseFunction one slice at a time.
-class Rpc::Outbox {
+// Hands a Stream's responses to the transport's RpcResponseFunction, in order.
+//
+// Without a task runner, it does so inline, on the caller's thread. With one,
+// any thread may send: items are queued under a lock, and the first item
+// queued posts a task which drains the queue on the task runner's thread. So
+// the transport's function only ever runs on that thread, and a send never
+// waits for a write.
+class Rpc::Outbox : public std::enable_shared_from_this<Outbox> {
  public:
-  explicit Outbox(RpcResponseFunction response_fn)
-      : response_fn_(std::move(response_fn)) {}
+  Outbox(RpcResponseFunction response_fn, base::TaskRunner* task_runner)
+      : response_fn_(std::move(response_fn)), task_runner_(task_runner) {}
 
   void Send(std::vector<protozero::ScatteredHeapBuffer::Slice> slices) {
-    for (const auto& slice : slices) {
-      auto range = slice.GetUsedRange();
-      response_fn_(range.begin, static_cast<uint32_t>(range.size()));
+    Push(Item{Item::Kind::kSlices, std::move(slices)});
+  }
+
+  // Asks the transport to close the channel. Like any other item, it is
+  // delivered in order, and so is anything sent after it.
+  void Close() { Push(Item{Item::Kind::kClose, {}}); }
+
+ private:
+  struct Item {
+    enum class Kind { kSlices, kClose };
+    Kind kind;
+    std::vector<protozero::ScatteredHeapBuffer::Slice> slices;
+  };
+
+  void Push(Item item) {
+    if (!task_runner_) {
+      Deliver(item);
+      return;
+    }
+    bool was_empty;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      was_empty = queue_.empty();
+      queue_.push_back(std::move(item));
+    }
+    // A non-empty queue already has a drain coming, which will take this item
+    // too.
+    if (was_empty) {
+      // Weak, so that a drain which runs after the Stream is gone does nothing.
+      task_runner_->PostTask([weak = weak_from_this()] {
+        if (auto self = weak.lock())
+          self->Drain();
+      });
     }
   }
 
-  void Close() { response_fn_(nullptr, 0); }
+  void Drain() {
+    PERFETTO_DCHECK(task_runner_->RunsTasksOnCurrentThread());
+    std::deque<Item> items;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      items.swap(queue_);
+    }
+    // Without the lock: writing to the transport can block.
+    for (const auto& item : items)
+      Deliver(item);
+  }
 
- private:
-  RpcResponseFunction response_fn_;
+  void Deliver(const Item& item) {
+    switch (item.kind) {
+      case Item::Kind::kSlices:
+        for (const auto& slice : item.slices) {
+          auto range = slice.GetUsedRange();
+          response_fn_(range.begin, static_cast<uint32_t>(range.size()));
+        }
+        break;
+      case Item::Kind::kClose:
+        response_fn_(nullptr, 0);
+        break;
+    }
+  }
+
+  const RpcResponseFunction response_fn_;
+  base::TaskRunner* const task_runner_;
+  std::mutex mutex_;
+  std::deque<Item> queue_ PERFETTO_GUARDED_BY(mutex_);
 };
 
 namespace {
@@ -269,8 +334,11 @@ void Rpc::ResetTraceProcessorInternal(const Config& config) {
   // message numbering continues regardless of the reset.
 }
 
-Rpc::Stream::Stream(Rpc& rpc, RpcResponseFunction response_fn)
-    : rpc_(rpc), outbox_(std::make_unique<Outbox>(std::move(response_fn))) {}
+Rpc::Stream::Stream(Rpc& rpc,
+                    RpcResponseFunction response_fn,
+                    base::TaskRunner* task_runner)
+    : rpc_(rpc),
+      outbox_(std::make_shared<Outbox>(std::move(response_fn), task_runner)) {}
 
 Rpc::Stream::~Stream() = default;
 
