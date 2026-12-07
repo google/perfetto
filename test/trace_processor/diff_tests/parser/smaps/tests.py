@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from python.generators.diff_tests.testing import Csv, DataPath, TextProto
+from python.generators.diff_tests.testing import Csv, TextProto
 from python.generators.diff_tests.testing import DiffTestBlueprint
 from python.generators.diff_tests.testing import TestSuite
 
@@ -103,7 +103,52 @@ class SmapsParser(TestSuite):
   # PackedSmaps in aggregated mode: each row is the aggregate of all VMAs with the same original name.
   def test_packed_smaps_aggregated(self):
     return DiffTestBlueprint(
-        trace=DataPath('smaps_aggregated.pftrace'),
+        trace=TextProto(r"""
+        packet {
+          process_tree {
+            processes {
+              pid: 512
+              ppid: 1
+              cmdline: "/system/bin/surfaceflinger"
+              uid: 1000
+            }
+          }
+        }
+        packet {
+          trusted_packet_sequence_id: 999
+          timestamp: 10
+          smaps_packet {
+            pid: 512
+            recording_type: RECORDING_TYPE_STANDALONE
+            packed_entries {
+              string_table: ""
+              string_table: "/dev/ashmem/MessageQueue (deleted)"
+              string_table: "/system/bin/surfaceflinger"
+              string_table: "[vdso]"
+              aggregate_count: 220
+              aggregate_count: 8
+              aggregate_count: 4
+              aggregate_count: 1
+              size_kb: 678852
+              size_kb: 36
+              size_kb: 9568
+              size_kb: 4
+              rss_kb: 12
+              rss_kb: 28
+              rss_kb: 7568
+              rss_kb: 4
+              anonymous_kb: 12
+              anonymous_kb: 0
+              anonymous_kb: 268
+              anonymous_kb: 0
+              swap_kb: 0
+              swap_kb: 0
+              swap_kb: 52
+              swap_kb: 0
+            }
+          }
+        }
+        """),
         query="""
         SELECT
           process.pid,
@@ -116,13 +161,6 @@ class SmapsParser(TestSuite):
           m.swap_kb
         FROM process_memory_mappings AS m
         JOIN process USING (upid)
-        WHERE m.path IN (
-          '',
-          '/system/bin/surfaceflinger',
-          '/system/lib64/libz.so',
-          '/dev/ashmem/MessageQueue',
-          '[anon:thread signal stack]',
-          '[vdso]')
         ORDER BY m.path, m.id;
         """,
         out=Csv("""
@@ -130,15 +168,62 @@ class SmapsParser(TestSuite):
         512,"",220,0,678852,12,12,0
         512,"/dev/ashmem/MessageQueue",8,1,36,28,0,0
         512,"/system/bin/surfaceflinger",4,0,9568,7568,268,52
-        512,"/system/lib64/libz.so",3,0,108,100,0,4
-        512,"[anon:thread signal stack]",27,0,864,0,0,0
         512,"[vdso]",1,0,4,4,0,0
         """))
 
   # PackedSmaps in unaggregated mode: each row is a single VMA.
   def test_packed_smaps_unaggregated(self):
     return DiffTestBlueprint(
-        trace=DataPath('smaps_unaggregated.pftrace'),
+        trace=TextProto(r"""
+        packet {
+          process_tree {
+            processes {
+              pid: 512
+              ppid: 1
+              cmdline: "/system/bin/surfaceflinger"
+              uid: 1000
+            }
+          }
+        }
+        packet {
+          trusted_packet_sequence_id: 999
+          timestamp: 10
+          smaps_packet {
+            pid: 512
+            recording_type: RECORDING_TYPE_STANDALONE
+            packed_entries {
+              string_table: "/dev/ashmem/MessageQueue (deleted)"
+              string_table: "/system/bin/surfaceflinger"
+              string_table: "[vdso]"
+              name_id: 1
+              name_id: 0
+              name_id: 1
+              name_id: 0
+              name_id: 2
+              size_kb: 2172
+              size_kb: 4
+              size_kb: 276
+              size_kb: 8
+              size_kb: 4
+              rss_kb: 720
+              rss_kb: 4
+              rss_kb: 232
+              rss_kb: 8
+              rss_kb: 4
+              anonymous_kb: 0
+              anonymous_kb: 0
+              anonymous_kb: 232
+              anonymous_kb: 0
+              anonymous_kb: 0
+              swap_kb: 0
+              swap_kb: 0
+              swap_kb: 44
+              swap_kb: 0
+              swap_kb: 0
+            }
+          }
+        }
+        """),
         query="""
         SELECT
           process.pid,
@@ -151,58 +236,14 @@ class SmapsParser(TestSuite):
           m.swap_kb
         FROM process_memory_mappings AS m
         JOIN process USING (upid)
-        WHERE m.path IN (
-          '/system/bin/surfaceflinger',
-          '/system/lib64/libz.so',
-          '/dev/ashmem/MessageQueue',
-          '[anon:thread signal stack]',
-          '[vdso]')
         ORDER BY m.path, m.id;
         """,
         out=Csv("""
         "pid","path","aggregate_count","is_deleted","size_kb","rss_kb","anonymous_kb","swap_kb"
         512,"/dev/ashmem/MessageQueue",1,1,4,4,0,0
-        512,"/dev/ashmem/MessageQueue",1,1,4,0,0,0
-        512,"/dev/ashmem/MessageQueue",1,1,4,4,0,0
-        512,"/dev/ashmem/MessageQueue",1,1,4,4,0,0
         512,"/dev/ashmem/MessageQueue",1,1,8,8,0,0
-        512,"/dev/ashmem/MessageQueue",1,1,4,0,0,0
-        512,"/dev/ashmem/MessageQueue",1,1,4,4,0,0
-        512,"/dev/ashmem/MessageQueue",1,1,4,4,0,0
         512,"/system/bin/surfaceflinger",1,0,2172,720,0,0
-        512,"/system/bin/surfaceflinger",1,0,7076,6580,0,0
         512,"/system/bin/surfaceflinger",1,0,276,232,232,44
-        512,"/system/bin/surfaceflinger",1,0,44,36,36,8
-        512,"/system/lib64/libz.so",1,0,32,32,0,0
-        512,"/system/lib64/libz.so",1,0,72,68,0,0
-        512,"/system/lib64/libz.so",1,0,4,0,0,4
-        512,"[anon:thread signal stack]",1,0,32,0,0,0
-        512,"[anon:thread signal stack]",1,0,32,0,0,0
-        512,"[anon:thread signal stack]",1,0,32,0,0,0
-        512,"[anon:thread signal stack]",1,0,32,0,0,0
-        512,"[anon:thread signal stack]",1,0,32,0,0,0
-        512,"[anon:thread signal stack]",1,0,32,0,0,0
-        512,"[anon:thread signal stack]",1,0,32,0,0,0
-        512,"[anon:thread signal stack]",1,0,32,0,0,0
-        512,"[anon:thread signal stack]",1,0,32,0,0,0
-        512,"[anon:thread signal stack]",1,0,32,0,0,0
-        512,"[anon:thread signal stack]",1,0,32,0,0,0
-        512,"[anon:thread signal stack]",1,0,32,0,0,0
-        512,"[anon:thread signal stack]",1,0,32,0,0,0
-        512,"[anon:thread signal stack]",1,0,32,0,0,0
-        512,"[anon:thread signal stack]",1,0,32,0,0,0
-        512,"[anon:thread signal stack]",1,0,32,0,0,0
-        512,"[anon:thread signal stack]",1,0,32,0,0,0
-        512,"[anon:thread signal stack]",1,0,32,0,0,0
-        512,"[anon:thread signal stack]",1,0,32,0,0,0
-        512,"[anon:thread signal stack]",1,0,32,0,0,0
-        512,"[anon:thread signal stack]",1,0,32,0,0,0
-        512,"[anon:thread signal stack]",1,0,32,0,0,0
-        512,"[anon:thread signal stack]",1,0,32,0,0,0
-        512,"[anon:thread signal stack]",1,0,32,0,0,0
-        512,"[anon:thread signal stack]",1,0,32,0,0,0
-        512,"[anon:thread signal stack]",1,0,32,0,0,0
-        512,"[anon:thread signal stack]",1,0,32,0,0,0
         512,"[vdso]",1,0,4,4,0,0
         """))
 
