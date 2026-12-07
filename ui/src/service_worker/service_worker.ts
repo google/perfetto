@@ -238,10 +238,13 @@ function shouldHandleHttpRequest(req: Request): boolean {
   }
 
   const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return false;
   if (url.pathname === '/live_reload') return false;
-  if (url.pathname.startsWith(OPEN_TRACE_PREFIX)) return true;
+  if (url.pathname.startsWith(OPEN_TRACE_PREFIX)) {
+    return req.method === 'POST' || req.method === 'GET';
+  }
 
-  return req.method === 'GET' && url.origin === self.location.origin;
+  return req.method === 'GET';
 }
 
 async function handleHttpRequest(req: Request): Promise<Response> {
@@ -319,6 +322,7 @@ async function handleOpenTraceRequest(req: Request): Promise<Response> {
   if (req.method === 'POST') {
     const formData = await req.formData();
     const qsParams = new URLSearchParams();
+    let hasTrace = false;
     // Iterate over the POST fields and copy them over the querystring in
     // the hash, with the exception of the trace file. The trace file is
     // kept in the serviceworker and passed as a url= argument.
@@ -326,20 +330,40 @@ async function handleOpenTraceRequest(req: Request): Promise<Response> {
       if (key === 'trace') {
         if (value instanceof File) {
           postedFiles.set(fileKey, value);
-          qsParams.set('url', req.url);
+          hasTrace = true;
         }
         return;
       }
+      // Do not allow form fields to overwrite the url= parameter set below.
+      if (key === 'url') {
+        return;
+      }
       qsParams.set(key, `${value}`);
-    });  // formData.forEach()
+    }); // formData.forEach()
+    if (hasTrace) {
+      qsParams.set('url', req.url);
+    }
     return Response.redirect(`${url.protocol}//${url.host}/#!/?${qsParams}`);
   }
 
   // else... method == 'GET'
+  // Only serve posted trace files to programmatic fetch() requests, never to
+  // document/iframe navigations, scripts, workers, or other subresources.
+  if (req.mode === 'navigate' || req.destination !== '') {
+    return new Response('Forbidden', {status: 403});
+  }
+
   const file = postedFiles.get(fileKey);
   if (file !== undefined) {
     postedFiles.delete(fileKey);
-    return new Response(file);
+    return new Response(file, {
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Disposition': 'attachment',
+        'Content-Security-Policy': "default-src 'none'; sandbox",
+      },
+    });
   }
 
   // The file /_open_trace/NNNN does not exist.
