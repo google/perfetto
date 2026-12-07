@@ -16871,7 +16871,7 @@ class VulkanMemoryEventAnnotation(_message.Message):
     def __init__(self, key_iid: _Optional[int] = ..., int_value: _Optional[int] = ..., double_value: _Optional[float] = ..., string_iid: _Optional[int] = ...) -> None: ...
 
 class VulkanMemoryEvent(_message.Message):
-    __slots__ = ("source", "operation", "timestamp", "pid", "memory_address", "memory_size", "caller_iid", "allocation_scope", "annotations", "device", "device_memory", "memory_type", "heap", "object_handle")
+    __slots__ = ("source", "operation", "timestamp", "pid", "tid", "memory_address", "memory_size", "caller_iid", "allocation_scope", "annotations", "device", "device_memory", "memory_type", "heap", "object_handle", "offset")
     class Source(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
         __slots__ = ()
         SOURCE_UNSPECIFIED: _ClassVar[VulkanMemoryEvent.Source]
@@ -16918,6 +16918,7 @@ class VulkanMemoryEvent(_message.Message):
     OPERATION_FIELD_NUMBER: _ClassVar[int]
     TIMESTAMP_FIELD_NUMBER: _ClassVar[int]
     PID_FIELD_NUMBER: _ClassVar[int]
+    TID_FIELD_NUMBER: _ClassVar[int]
     MEMORY_ADDRESS_FIELD_NUMBER: _ClassVar[int]
     MEMORY_SIZE_FIELD_NUMBER: _ClassVar[int]
     CALLER_IID_FIELD_NUMBER: _ClassVar[int]
@@ -16928,10 +16929,12 @@ class VulkanMemoryEvent(_message.Message):
     MEMORY_TYPE_FIELD_NUMBER: _ClassVar[int]
     HEAP_FIELD_NUMBER: _ClassVar[int]
     OBJECT_HANDLE_FIELD_NUMBER: _ClassVar[int]
+    OFFSET_FIELD_NUMBER: _ClassVar[int]
     source: VulkanMemoryEvent.Source
     operation: VulkanMemoryEvent.Operation
     timestamp: int
     pid: int
+    tid: int
     memory_address: int
     memory_size: int
     caller_iid: int
@@ -16942,7 +16945,8 @@ class VulkanMemoryEvent(_message.Message):
     memory_type: int
     heap: int
     object_handle: int
-    def __init__(self, source: _Optional[_Union[VulkanMemoryEvent.Source, str]] = ..., operation: _Optional[_Union[VulkanMemoryEvent.Operation, str]] = ..., timestamp: _Optional[int] = ..., pid: _Optional[int] = ..., memory_address: _Optional[int] = ..., memory_size: _Optional[int] = ..., caller_iid: _Optional[int] = ..., allocation_scope: _Optional[_Union[VulkanMemoryEvent.AllocationScope, str]] = ..., annotations: _Optional[_Iterable[_Union[VulkanMemoryEventAnnotation, _Mapping]]] = ..., device: _Optional[int] = ..., device_memory: _Optional[int] = ..., memory_type: _Optional[int] = ..., heap: _Optional[int] = ..., object_handle: _Optional[int] = ...) -> None: ...
+    offset: int
+    def __init__(self, source: _Optional[_Union[VulkanMemoryEvent.Source, str]] = ..., operation: _Optional[_Union[VulkanMemoryEvent.Operation, str]] = ..., timestamp: _Optional[int] = ..., pid: _Optional[int] = ..., tid: _Optional[int] = ..., memory_address: _Optional[int] = ..., memory_size: _Optional[int] = ..., caller_iid: _Optional[int] = ..., allocation_scope: _Optional[_Union[VulkanMemoryEvent.AllocationScope, str]] = ..., annotations: _Optional[_Iterable[_Union[VulkanMemoryEventAnnotation, _Mapping]]] = ..., device: _Optional[int] = ..., device_memory: _Optional[int] = ..., memory_type: _Optional[int] = ..., heap: _Optional[int] = ..., object_handle: _Optional[int] = ..., offset: _Optional[int] = ...) -> None: ...
 
 class InternedString(_message.Message):
     __slots__ = ("iid", "str")
