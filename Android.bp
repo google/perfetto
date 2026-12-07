@@ -21364,6 +21364,7 @@ genrule {
     srcs: [
         "src/trace_processor/plugins/wattson/data/MT6789/cpu_1d.csv",
         "src/trace_processor/plugins/wattson/data/MT6858/cpu_1d.csv",
+        "src/trace_processor/plugins/wattson/data/MT6878/cpu_1d.csv",
         "src/trace_processor/plugins/wattson/data/MT6897/cpu_1d.csv",
         "src/trace_processor/plugins/wattson/data/SM8750/cpu_1d.csv",
         "src/trace_processor/plugins/wattson/data/SXR2230P/cpu_1d.csv",
@@ -21391,6 +21392,7 @@ genrule {
     srcs: [
         "src/trace_processor/plugins/wattson/data/MT6789/cpu_2d.csv",
         "src/trace_processor/plugins/wattson/data/MT6858/cpu_2d.csv",
+        "src/trace_processor/plugins/wattson/data/MT6878/cpu_2d.csv",
         "src/trace_processor/plugins/wattson/data/MT6897/cpu_2d.csv",
         "src/trace_processor/plugins/wattson/data/SXR2230P/cpu_2d.csv",
         "src/trace_processor/plugins/wattson/data/Tensor/cpu_2d.csv",
@@ -21518,7 +21520,7 @@ filegroup {
         "src/trace_processor/plugins/winscope_importer/surfaceflinger_layers_utils_unittest.cc",
         "src/trace_processor/plugins/winscope_importer/surfaceflinger_layers_visibility_computation_unittest.cc",
         "src/trace_processor/plugins/winscope_importer/test/protolog_message_decoder_unittest.cc",
-        "src/trace_processor/plugins/winscope_importer/test/windowmanager_hierarchy_walker_unittest.cc",
+        "src/trace_processor/plugins/winscope_importer/test/windowmanager_hierarchy_walker_v1_unittest.cc",
         "src/trace_processor/plugins/winscope_importer/viewcapture_views_extractor_unittest.cc",
         "src/trace_processor/plugins/winscope_importer/viewcapture_visibility_computation_unittest.cc",
         "src/trace_processor/plugins/winscope_importer/winscope_geometry_unittest.cc",
@@ -21548,6 +21550,7 @@ filegroup {
         "src/trace_processor/plugins/winscope_importer/windowmanager_hierarchy_walker.cc",
         "src/trace_processor/plugins/winscope_importer/windowmanager_parser.cc",
         "src/trace_processor/plugins/winscope_importer/windowmanager_proto_clone.cc",
+        "src/trace_processor/plugins/winscope_importer/windowmanager_walk_strategy.cc",
         "src/trace_processor/plugins/winscope_importer/winscope_geometry.cc",
         "src/trace_processor/plugins/winscope_importer/winscope_importer.cc",
         "src/trace_processor/plugins/winscope_importer/winscope_module.cc",

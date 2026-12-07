@@ -330,14 +330,18 @@ class PerfettoSqlConnection {
   void ClearInterrupt();
 
   // If true, Interrupt() also stops a running INCLUDE, which then leaves its
-  // module poisoned. Set by the interrupt-includes dev flag, for BigTrace,
-  // which needs a cancelled query to stop at once.
+  // module poisoned. Set from Config::interrupt_includes, for
+  // trace_processor_shell and BigTrace, which need a cancelled query to stop
+  // at once.
   void SetInterruptIncludes(bool enabled) { interrupt_includes_ = enabled; }
 
   SqliteConnection* sqlite_connection() { return connection_.get(); }
 
   // Test-only accessor for the |PerfettoSqlDatabase| backing this connection.
   PerfettoSqlDatabase* database_for_testing() { return database_.get(); }
+
+  // Test-only accessor for SetInterruptIncludes().
+  bool interrupt_includes_for_testing() const { return interrupt_includes_; }
 
   // Makes new SQL package available to include. Fails if any module key in
   // the new package has already been included or poisoned on the underlying

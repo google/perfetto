@@ -121,6 +121,7 @@ base::Status PopulateAllowlists::Build(Context* context) const {
   ftrace_masks.set(protos::pbzero::FtraceEvent::kSchedProcessFreeFieldNumber);
   ftrace_masks.set(protos::pbzero::FtraceEvent::kSchedSwitchFieldNumber);
   ftrace_masks.set(protos::pbzero::FtraceEvent::kSchedWakingFieldNumber);
+  ftrace_masks.set(protos::pbzero::FtraceEvent::kSuspendResumeFieldNumber);
   ftrace_masks.set(protos::pbzero::FtraceEvent::kTaskNewtaskFieldNumber);
   ftrace_masks.set(protos::pbzero::FtraceEvent::kTaskRenameFieldNumber);
   ftrace_masks.set(protos::pbzero::FtraceEvent::kTimestampFieldNumber);

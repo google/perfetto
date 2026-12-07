@@ -5679,6 +5679,7 @@ perfetto_cpp_blob_header(
     deps = [
         "src/trace_processor/plugins/wattson/data/MT6789/cpu_1d.csv",
         "src/trace_processor/plugins/wattson/data/MT6858/cpu_1d.csv",
+        "src/trace_processor/plugins/wattson/data/MT6878/cpu_1d.csv",
         "src/trace_processor/plugins/wattson/data/MT6897/cpu_1d.csv",
         "src/trace_processor/plugins/wattson/data/SM8750/cpu_1d.csv",
         "src/trace_processor/plugins/wattson/data/SXR2230P/cpu_1d.csv",
@@ -5709,6 +5710,7 @@ perfetto_cpp_blob_header(
     deps = [
         "src/trace_processor/plugins/wattson/data/MT6789/cpu_2d.csv",
         "src/trace_processor/plugins/wattson/data/MT6858/cpu_2d.csv",
+        "src/trace_processor/plugins/wattson/data/MT6878/cpu_2d.csv",
         "src/trace_processor/plugins/wattson/data/MT6897/cpu_2d.csv",
         "src/trace_processor/plugins/wattson/data/SXR2230P/cpu_2d.csv",
         "src/trace_processor/plugins/wattson/data/Tensor/cpu_2d.csv",
@@ -5868,6 +5870,8 @@ perfetto_filegroup(
         "src/trace_processor/plugins/winscope_importer/windowmanager_parser.h",
         "src/trace_processor/plugins/winscope_importer/windowmanager_proto_clone.cc",
         "src/trace_processor/plugins/winscope_importer/windowmanager_proto_clone.h",
+        "src/trace_processor/plugins/winscope_importer/windowmanager_walk_strategy.cc",
+        "src/trace_processor/plugins/winscope_importer/windowmanager_walk_strategy.h",
         "src/trace_processor/plugins/winscope_importer/winscope_context.h",
         "src/trace_processor/plugins/winscope_importer/winscope_geometry.cc",
         "src/trace_processor/plugins/winscope_importer/winscope_geometry.h",

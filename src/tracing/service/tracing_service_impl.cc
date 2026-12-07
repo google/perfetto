@@ -523,19 +523,6 @@ void TracingServiceImpl::DisconnectProducer(ProducerID id) {
     for (auto& session_id_and_session : tracing_sessions_) {
       ScrapeSharedMemoryBuffers(&session_id_and_session.second, producer);
     }
-
-    // Fire a disconnect trigger so pre-configured sessions can capture
-    // diagnostics when the host traced_probes crashes. Skip producers
-    // relayed from another machine (e.g. a VM): they share the same
-    // producer name but their disconnects are expected on VM teardown.
-    if constexpr (PERFETTO_FLAGS(
-                      TRIGGER_PERFETTO_ON_TRACED_PROBES_DISCONNECT)) {
-      if (producer->name_ == "perfetto.traced_probes" &&
-          producer->client_identity().machine_id() == kDefaultMachineID) {
-        PERFETTO_ELOG("traced_probes disconnected, firing disconnect trigger");
-        ActivateTriggers(id, {"perfetto.traced_probes.disconnect"});
-      }
-    }
   }
 
   for (auto it = data_sources_.begin(); it != data_sources_.end();) {
