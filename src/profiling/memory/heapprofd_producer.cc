@@ -1138,7 +1138,8 @@ void HeapprofdProducer::HandleAllocRecord(AllocRecord* alloc_rec) {
                        [&map](const std::string& prefix) {
                          return base::StartsWith(map, prefix);
                        }) != prefixes.cend()) {
-        frame_data.function_name = "FILTERED";
+        frame_data.function_name =
+            std::make_shared<const std::string>("FILTERED");
       }
     }
   }

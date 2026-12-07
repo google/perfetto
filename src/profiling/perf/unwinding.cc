@@ -466,8 +466,8 @@ CompletedSample Unwinder::UnwindSample(const ParsedSample& sample,
     PERFETTO_DLOG("Unwinding error %" PRIu8,
                   static_cast<uint8_t>(unwind.error_code));
     FrameData frame_data{};
-    frame_data.function_name =
-        std::string("ERROR ") + StringifyUnwindError(unwind.error_code);
+    frame_data.function_name = std::make_shared<const std::string>(
+        std::string("ERROR ") + StringifyUnwindError(unwind.error_code));
     ret.frames.emplace_back(std::move(frame_data));
     ret.unwind_error = unwind.error_code;
   }
@@ -508,7 +508,11 @@ std::vector<FrameData> Unwinder::SymbolizeKernelCallchain(
     // The kernel frames are marked by a magical "kernel" UnwoundMapping object
     // as their containing mapping.
     FrameData& frame = ret.emplace_back();
-    frame.function_name = kernel_map->Lookup(ip);
+    std::string kernel_fn = kernel_map->Lookup(ip);
+    if (!kernel_fn.empty()) {
+      frame.function_name =
+          std::make_shared<const std::string>(std::move(kernel_fn));
+    }
     frame.map_info = kernel_map_info.ref();
   }
   return ret;

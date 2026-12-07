@@ -225,6 +225,7 @@ LibunwindstackProcessState::~LibunwindstackProcessState() = default;
 
 void LibunwindstackProcessState::ReparseMaps() {
   mapping_cache_.Clear();
+  symbol_cache_.Clear();
   metadata_.ReparseMaps();
 }
 
@@ -232,6 +233,7 @@ void LibunwindstackProcessState::ResetMaps() {
   // Reassign instead of Clear() to release backing bucket arrays, since
   // ResetMaps() is used by periodic memory reclamation.
   mapping_cache_ = MappingCache();
+  symbol_cache_ = SymbolCache();
   metadata_.fd_maps.Reset();
 }
 
@@ -243,6 +245,9 @@ std::unique_ptr<ProcessUnwindState> ProcessUnwindState::Create(
 }
 
 namespace {
+
+// Upper bound on cached symbol names per process.
+constexpr size_t kMaxCachedSymbols = 8192;
 
 inline UnwindErrorCode FromLibunwindStackErrorCode(unwindstack::ErrorCode e) {
   switch (e) {
@@ -301,6 +306,25 @@ LibunwindstackProcessState::WrapMapping(unwindstack::MapInfo* map_info) {
   return *mapping_cache_.Insert(map_info, std::move(wrapped)).first;
 }
 
+std::shared_ptr<const std::string> LibunwindstackProcessState::InternSymbol(
+    const unwindstack::MapInfo* map_info,
+    uint64_t func_entry,
+    std::string_view name) {
+  if (name.empty())
+    return nullptr;
+  if (map_info == nullptr) {
+    return std::make_shared<const std::string>(name);
+  }
+  SymbolCacheKey key{map_info, func_entry};
+  if (auto* found = symbol_cache_.Find(key))
+    return *found;
+  if (symbol_cache_.size() >= kMaxCachedSymbols)
+    symbol_cache_.Clear();
+  auto interned = std::make_shared<const std::string>(name);
+  symbol_cache_.Insert(key, interned);
+  return interned;
+}
+
 FrameData LibunwindstackProcessState::BuildFrameFromPc(uint64_t pc,
                                                        CpuArch arch,
                                                        bool resolve_names) {
@@ -313,7 +337,9 @@ FrameData LibunwindstackProcessState::BuildFrameFromPc(uint64_t pc,
   frame.pc = raw_frame.pc;
   frame.rel_pc = raw_frame.rel_pc;
   if (!raw_frame.function_name.empty()) {
-    frame.function_name = std::string(raw_frame.function_name);
+    frame.function_name = InternSymbol(
+        raw_frame.map_info.get(), raw_frame.rel_pc - raw_frame.function_offset,
+        raw_frame.function_name);
     frame.symbol_status = SymbolStatus::kResolved;
   } else if (resolve_names && raw_frame.map_info != nullptr) {
     frame.symbol_status = SymbolStatus::kFailure;
@@ -367,11 +393,13 @@ UnwindResult LibunwindstackProcessState::Unwind(
     frame.pc = raw_frame.pc;
     frame.rel_pc = raw_frame.rel_pc;
     if (!raw_frame.function_name.empty()) {
-      // TODO(b/590844145): Avoid copying unwindstack::SharedString per frame.
-      frame.function_name = std::string(raw_frame.function_name);
+      frame.function_name =
+          InternSymbol(raw_frame.map_info.get(),
+                       raw_frame.rel_pc - raw_frame.function_offset,
+                       raw_frame.function_name);
       frame.symbol_status = SymbolStatus::kResolved;
     } else {
-      frame.function_name.clear();
+      frame.function_name.reset();
       frame.symbol_status = options.resolve_names ? SymbolStatus::kFailure
                                                   : SymbolStatus::kNotAttempted;
     }
