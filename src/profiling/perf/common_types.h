@@ -86,6 +86,7 @@ struct CompletedSample {
 
   CommonSampleData common;
   std::vector<FrameData> frames;
+  std::vector<std::string> build_ids;
   UnwindErrorCode unwind_error = UnwindErrorCode::kNone;
 };
 

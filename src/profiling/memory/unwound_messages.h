@@ -33,6 +33,7 @@ struct AllocRecord {
   uint64_t timestamp;
   AllocMetadata alloc_metadata;
   std::vector<FrameData> frames;
+  std::vector<std::string> build_ids;
 };
 
 // Batch of deallocations.

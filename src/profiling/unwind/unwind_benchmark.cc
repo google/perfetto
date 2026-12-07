@@ -216,9 +216,16 @@ void BM_Unwind_Dwarf(benchmark::State& state, const UnwindArgs& args) {
     if (frames.empty()) {
       error_count++;
     }
+    std::vector<std::string> build_ids;
+    build_ids.reserve(frames.size());
+    for (const auto& frame : frames) {
+      build_ids.emplace_back(
+          frame.map_info != nullptr ? frame.map_info->build_id : "");
+    }
 
     total_frames += frames.size();
     benchmark::DoNotOptimize(total_frames);
+    benchmark::DoNotOptimize(build_ids);
   }
 
   RecordMetrics(state, args.depth, total_frames, error_count);
@@ -248,9 +255,16 @@ void BM_Unwind_FramePointer(benchmark::State& state, int depth) {
     if (frames.empty()) {
       error_count++;
     }
+    std::vector<std::string> build_ids;
+    build_ids.reserve(frames.size());
+    for (const auto& frame : frames) {
+      build_ids.emplace_back(
+          frame.map_info != nullptr ? frame.map_info->build_id : "");
+    }
 
     total_frames += frames.size();
     benchmark::DoNotOptimize(total_frames);
+    benchmark::DoNotOptimize(build_ids);
   }
 
   RecordMetrics(state, depth, total_frames, error_count);
