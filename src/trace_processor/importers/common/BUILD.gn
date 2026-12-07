@@ -96,6 +96,8 @@ source_set("common") {
     "tracks_internal.h",
     "virtual_memory_mapping.cc",
     "virtual_memory_mapping.h",
+    "yearless_time.cc",
+    "yearless_time.h",
   ]
   public_deps = [
     ":parser_types",
@@ -217,6 +219,7 @@ source_set("unittests") {
     "state_tracker_unittest.cc",
     "thread_state_tracker_unittest.cc",
     "track_compressor_unittest.cc",
+    "yearless_time_unittest.cc",
   ]
   testonly = true
   deps = [

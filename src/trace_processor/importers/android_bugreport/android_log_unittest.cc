@@ -36,6 +36,7 @@
 #include "src/trace_processor/importers/common/machine_tracker.h"
 #include "src/trace_processor/importers/common/metadata_tracker.h"
 #include "src/trace_processor/importers/common/stats_tracker.h"
+#include "src/trace_processor/importers/common/yearless_time.h"
 #include "src/trace_processor/sorter/trace_sorter.h"
 #include "src/trace_processor/storage/stats.h"
 #include "src/trace_processor/storage/trace_storage.h"
@@ -65,6 +66,11 @@ class EventParserMock
   ~EventParserMock() override = default;
   MOCK_METHOD(void, Parse, (int64_t, AndroidLogEvent));
 };
+
+// The local midnight a test log is taken to end at.
+YearlessTimeResolver LogEndingAt(int32_t year, int month, int day) {
+  return YearlessTimeResolver(base::MkTime(year, month, day, 0, 0, 0));
+}
 
 class AndroidLogReaderTest : public ::testing::Test {
  public:
@@ -116,27 +122,29 @@ TEST_F(AndroidLogReaderTest, PersistentLogFormat) {
   auto mock_parser = std::make_unique<EventParserMock>();
   auto* mock_parser_ptr = mock_parser.get();
   AndroidLogReader reader(
-      context(), 2020, context()->sorter->CreateStream(std::move(mock_parser)));
+      context(), LogEndingAt(2020, 6, 1),
+      context()->sorter->CreateStream(std::move(mock_parser)));
 
   EXPECT_CALL(*mock_parser_ptr,
               Parse(base::MkTime(2020, 1, 2, 3, 4, 5) * kStoNs + 678901000,
                     AndroidLogEvent{1000, 2000, P::PRIO_DEBUG, S("Tag"),
                                     S("message")}));
 
+  // Two days back across New Year, not 363 days on.
   EXPECT_CALL(*mock_parser_ptr,
-              Parse(base::MkTime(2020, 12, 31, 23, 59, 0) * kStoNs + 123456000,
+              Parse(base::MkTime(2019, 12, 31, 23, 59, 0) * kStoNs + 123456000,
                     AndroidLogEvent{1, 2, P::PRIO_INFO, S("[tag:with:colon]"),
                                     S("moar long message")}));
   EXPECT_CALL(*mock_parser_ptr,
-              Parse(base::MkTime(2020, 12, 31, 23, 59, 0) * kStoNs + 123000000,
+              Parse(base::MkTime(2019, 12, 31, 23, 59, 0) * kStoNs + 123000000,
                     AndroidLogEvent{1, 2, P::PRIO_WARN, S("[tag:with:colon]"),
                                     S("moar long message")}));
   EXPECT_CALL(*mock_parser_ptr,
-              Parse(base::MkTime(2020, 12, 31, 23, 59, 0) * kStoNs + 100000000,
+              Parse(base::MkTime(2019, 12, 31, 23, 59, 0) * kStoNs + 100000000,
                     AndroidLogEvent{1, 2, P::PRIO_ERROR, S("[tag:with:colon]"),
                                     S("moar long message")}));
   EXPECT_CALL(*mock_parser_ptr,
-              Parse(base::MkTime(2020, 12, 31, 23, 59, 0) * kStoNs + 10000000,
+              Parse(base::MkTime(2019, 12, 31, 23, 59, 0) * kStoNs + 10000000,
                     AndroidLogEvent{1, 2, P::PRIO_FATAL, S("[tag:with:colon]"),
                                     S("moar long message")}));
 
@@ -160,7 +168,8 @@ TEST_F(AndroidLogReaderTest, PersistentLogFormatWithYear) {
   auto mock_parser = std::make_unique<EventParserMock>();
   auto* mock_parser_ptr = mock_parser.get();
   AndroidLogReader reader(
-      context(), 2020, context()->sorter->CreateStream(std::move(mock_parser)));
+      context(), LogEndingAt(2020, 6, 1),
+      context()->sorter->CreateStream(std::move(mock_parser)));
 
   EXPECT_CALL(*mock_parser_ptr,
               Parse(base::MkTime(2023, 1, 2, 3, 4, 5) * kStoNs + 678901000,
@@ -203,7 +212,8 @@ TEST_F(AndroidLogReaderTest, MixedDateFormats) {
   auto mock_parser = std::make_unique<EventParserMock>();
   auto* mock_parser_ptr = mock_parser.get();
   AndroidLogReader reader(
-      context(), 2020, context()->sorter->CreateStream(std::move(mock_parser)));
+      context(), LogEndingAt(2020, 6, 30),
+      context()->sorter->CreateStream(std::move(mock_parser)));
 
   // Lines with year should use the parsed year (2023, 2024)
   EXPECT_CALL(*mock_parser_ptr,
@@ -246,7 +256,8 @@ TEST_F(AndroidLogReaderTest, BugreportFormat) {
   auto mock_parser = std::make_unique<EventParserMock>();
   auto* mock_parser_ptr = mock_parser.get();
   AndroidLogReader reader(
-      context(), 2020, context()->sorter->CreateStream(std::move(mock_parser)));
+      context(), LogEndingAt(2020, 8, 25),
+      context()->sorter->CreateStream(std::move(mock_parser)));
 
   EXPECT_CALL(*mock_parser_ptr,
               Parse(base::MkTime(2020, 7, 28, 14, 25, 20) * kStoNs + 355000000,
@@ -296,7 +307,7 @@ TEST_F(AndroidLogReaderTest, Dedupe) {
   auto mock_parser_for_logcat = std::make_unique<EventParserMock>();
   auto* mock_parser_for_logcat_ptr = mock_parser_for_logcat.get();
   BufferingAndroidLogReader logcat_reader(
-      context(), 2020,
+      context(), LogEndingAt(2020, 6, 1),
       context()->sorter->CreateStream(std::move(mock_parser_for_logcat)));
 
   EXPECT_TRUE(logcat_reader
@@ -307,7 +318,7 @@ TEST_F(AndroidLogReaderTest, Dedupe) {
   auto mock_parser_for_dumpstate = std::make_unique<EventParserMock>();
   auto* mock_parser_for_dumpstate_ptr = mock_parser_for_dumpstate.get();
   DedupingAndroidLogReader dumstate_reader(
-      context(), 2020,
+      context(), LogEndingAt(2020, 6, 1),
       context()->sorter->CreateStream(std::move(mock_parser_for_dumpstate)),
       false, std::move(logcat_reader).ConsumeBufferedEvents());
 
