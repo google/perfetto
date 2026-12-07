@@ -151,7 +151,7 @@ IntersectState::~IntersectState() = default;
 // Narrows the regions of one key. If every operand is non-overlapping, runs a
 // fast k-pointer sweep. Otherwise, narrows through operands pairwise, smallest
 // first so the running set starts as small as it can.
-void NarrowKey(const std::vector<CollectedLanes::Lane>& groups,
+void NarrowKey(base::Span<const CollectedLanes::Lane> groups,
                IntersectState::Scratch& scratch,
                Regions& out) {
   if (std::all_of(

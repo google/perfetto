@@ -13,6 +13,7 @@ project-excludes = [
   "perfetto/experimental",
   "perfetto/tools",
   # Generated stubs
+  "perfetto/protos/perfetto/trace/perfetto_trace_pb2.py",
   "perfetto/protos/perfetto/trace/perfetto_trace_pb2.pyi",
 ]
 ignore-missing-imports = ["polars"]  # optional, not in .venv (~190 MB)

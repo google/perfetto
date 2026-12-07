@@ -17,7 +17,13 @@ import {getCurrentChannel} from '../channels';
 import {VERSION} from '../../virtual/version';
 import {Router} from '../router';
 import {assertUnreachable} from '../../base/assert';
+import type {Brand} from '../../base/brand';
+import {uuidv4} from '../../base/uuid';
 import type {Analytics, BasicAnalyticsEvent} from '../../public/analytics';
+import type {Policy} from '../../public/policy';
+import type {TraceInfoImpl} from '../trace_info_impl';
+import {PluginLoadedReporter} from './plugin_loaded_reporter';
+import {buildTraceLoadedEvent} from './trace_loaded_reporter';
 
 const PAGE_TITLE = 'no-page-title';
 
@@ -60,6 +66,44 @@ function getReferrer(): string {
   }
 }
 
+// An event that only the analytics class sends, built by one reporter per kind
+// of event from the facts the rest of core reports. These are only sent when
+// Policy.useAdvancedAnalytics is on. Each kind of event has a unique `kind`,
+// which is how code tells them apart.
+export type AdvancedAnalyticsEvent = TraceLoadedEvent | PluginLoadedEvent;
+
+// A random ID for one trace load, shared by all of its events.
+export type TraceLoadId = Brand<string, 'TraceLoadId'>;
+
+export function createTraceLoadId(): TraceLoadId {
+  return uuidv4() as TraceLoadId;
+}
+
+// The size of a trace file, rounded to a coarse range. 'unknown' when the size
+// isn't known in advance, e.g. for traces opened from a URL.
+export type TraceSizeBucket =
+  '<10MB' | '10-100MB' | '100MB-1GB' | '>1GB' | 'unknown';
+
+// A trace finished loading.
+export interface TraceLoadedEvent {
+  readonly kind: 'trace_loaded';
+  readonly traceLoadId: TraceLoadId;
+  // The trace's types, sorted and joined with '+', e.g. 'json+proto'.
+  readonly traceFormat: string;
+  readonly traceSizeBucket: TraceSizeBucket;
+  readonly loadMs: number;
+}
+
+// One plugin's part in a trace load.
+export interface PluginLoadedEvent {
+  readonly kind: 'plugin_loaded';
+  readonly traceLoadId: TraceLoadId;
+  readonly plugin: string;
+  readonly loadMs: number;
+  // Whether the plugin had registered at least one track at trace load time.
+  readonly hasTracks: boolean;
+}
+
 // Interface exposed only to core (for the initialize method).
 export interface AnalyticsInternal extends Analytics {
   addDimension(
@@ -69,6 +113,23 @@ export interface AnalyticsInternal extends Analytics {
   // initialize(), which waits for the answer before it starts sending.
   setIsInternalUser(isInternalUser: Promise<boolean>): void;
   initialize(): Promise<void>;
+
+  // Facts about what happens in the UI. Core reports them here and analytics
+  // decides what, if anything, to send: code outside core/analytics/ never
+  // builds or sends an advanced event itself. Plugins can't reach these.
+
+  // A trace finished loading, `loadMs` after it started: every plugin's
+  // onTraceLoad() is done. `pluginLoadTimesMs` is how long each plugin took,
+  // by plugin ID. `pluginsWithTracks` are the plugins that registered at least
+  // one track.
+  traceLoaded(
+    traceInfo: TraceInfoImpl,
+    loadMs: number,
+    pluginLoadTimesMs: ReadonlyMap<string, number>,
+    pluginsWithTracks: ReadonlySet<string>,
+  ): void;
+  // A plugin registered a track for the trace with this ID.
+  trackRegistered(traceLoadId: TraceLoadId, pluginId: string): void;
 }
 
 export function initAnalytics(
@@ -76,6 +137,7 @@ export function initAnalytics(
   embeddedMode: boolean,
   enable: boolean,
   analyticsId: string | undefined,
+  getPolicy: () => Policy,
 ): AnalyticsInternal {
   // Skip analytics if the fragment has "testing=1", this is used by UI tests.
   // Skip analytics in embeddedMode since iFrames do not have the same access to
@@ -83,7 +145,7 @@ export function initAnalytics(
   // Skip analytics if the user has disabled analytics.
   // Skip analytics if the embedder does not provide an analytics ID.
   if (analyticsId !== undefined && !testingMode && !embeddedMode && enable) {
-    return new AnalyticsImpl(analyticsId);
+    return new AnalyticsImpl(analyticsId, getPolicy);
   }
   return new NullAnalytics();
 }
@@ -100,6 +162,13 @@ class NullAnalytics implements AnalyticsInternal {
   ) {}
   setIsInternalUser(_isInternalUser: Promise<boolean>) {}
   async initialize() {}
+  traceLoaded(
+    _traceInfo: TraceInfoImpl,
+    _loadMs: number,
+    _pluginLoadTimesMs: ReadonlyMap<string, number>,
+    _pluginsWithTracks: ReadonlySet<string>,
+  ) {}
+  trackRegistered(_traceLoadId: TraceLoadId, _pluginId: string) {}
   logEvent(_event: BasicAnalyticsEvent) {}
   logError(_err: ErrorDetails) {}
   isEnabled(): boolean {
@@ -110,11 +179,22 @@ class NullAnalytics implements AnalyticsInternal {
 class AnalyticsImpl implements AnalyticsInternal {
   private initialized_ = false;
   private readonly analyticsId: string;
+  private readonly getPolicy: () => Policy;
+  // A random ID for this visit: it's created when the UI loads and lasts until
+  // the tab is closed or reloaded. Why not use GA's session ID? GA puts all of
+  // a browser's tabs on the same site into one session, but we want to report
+  // analytics per visit to one tab, that's why.
+  private readonly visitId = uuidv4();
   private readonly dimensions: Array<Promise<{key: string; value: string}>> =
     [];
+  // Sends the plugin_loaded events for the most recently loaded trace. Only
+  // that trace's reporter is kept, so late tracks of a trace that has been
+  // replaced by a newer one aren't reported.
+  private pluginLoadedReporter?: PluginLoadedReporter;
 
-  constructor(analyticsId: string) {
+  constructor(analyticsId: string, getPolicy: () => Policy) {
     this.analyticsId = analyticsId;
+    this.getPolicy = getPolicy;
     // The code below is taken from the official Google Analytics docs [1] and
     // adapted to TypeScript. We have it here rather than as an inline script
     // in index.html (as suggested by GA's docs) because inline scripts don't
@@ -188,6 +268,7 @@ class AnalyticsImpl implements AnalyticsInternal {
       perfetto_channel: getCurrentChannel(),
       // Referrer *if overridden* via the query string else empty string.
       perfetto_referrer_override: getReferrerOverride() ?? '',
+      visit_id: this.visitId,
       ...extraDimensions,
     });
 
@@ -214,6 +295,38 @@ class AnalyticsImpl implements AnalyticsInternal {
     }
   }
 
+  traceLoaded(
+    traceInfo: TraceInfoImpl,
+    loadMs: number,
+    pluginLoadTimesMs: ReadonlyMap<string, number>,
+    pluginsWithTracks: ReadonlySet<string>,
+  ) {
+    this.logAdvancedEvent(buildTraceLoadedEvent(traceInfo, loadMs));
+    this.pluginLoadedReporter = new PluginLoadedReporter(
+      traceInfo.traceLoadId,
+      (e) => this.logAdvancedEvent(e),
+    );
+    this.pluginLoadedReporter.reportLoad(pluginLoadTimesMs, pluginsWithTracks);
+  }
+
+  trackRegistered(traceLoadId: TraceLoadId, pluginId: string) {
+    // Only the latest trace's reporter is kept: a track that a plugin of an
+    // earlier, replaced trace registers now is dropped.
+    if (this.pluginLoadedReporter?.traceLoadId !== traceLoadId) return;
+    this.pluginLoadedReporter.onTrackRegistered(pluginId);
+  }
+
+  // Sends an advanced event, but only if the policy allows advanced analytics
+  // at the time of the call. Only this class sends advanced events.
+  private logAdvancedEvent(event: AdvancedAnalyticsEvent) {
+    // Only send advanced events if the policy allows them. The policy only
+    // allows them for internal users (Googlers). See RFC 0053.
+    // The policy is read on every call, as it can change when this visit's
+    // internal-user answer arrives.
+    if (!this.getPolicy().useAdvancedAnalytics) return;
+    gtagGlobals.gtag('event', event.kind, toGoogleAnalyticsParams(event));
+  }
+
   logError(err: ErrorDetails) {
     let stack = '';
     for (const entry of err.stack) {
@@ -236,5 +349,29 @@ class AnalyticsImpl implements AnalyticsInternal {
 
   isEnabled(): boolean {
     return true;
+  }
+}
+
+// Converts an advanced event to GA parameters, in GA's snake_case naming.
+function toGoogleAnalyticsParams(
+  event: AdvancedAnalyticsEvent,
+): Record<string, string | number> {
+  switch (event.kind) {
+    case 'trace_loaded':
+      return {
+        trace_load_id: event.traceLoadId,
+        trace_format: event.traceFormat,
+        trace_size_bucket: event.traceSizeBucket,
+        load_ms: event.loadMs,
+      };
+    case 'plugin_loaded':
+      return {
+        trace_load_id: event.traceLoadId,
+        plugin: event.plugin,
+        load_ms: event.loadMs,
+        has_tracks: event.hasTracks ? 1 : 0,
+      };
+    default:
+      assertUnreachable(event);
   }
 }

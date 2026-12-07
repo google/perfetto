@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "perfetto/base/logging.h"
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/aggregate_function.h"
@@ -89,7 +90,7 @@ std::string Column(uint32_t position) {
   return "#" + std::to_string(position);
 }
 
-std::string Columns(const std::vector<uint32_t>& positions) {
+std::string Columns(base::Span<const uint32_t> positions) {
   std::string out;
   for (uint32_t position : positions) {
     out += (out.empty() ? "" : ", ") + Column(position);
@@ -117,7 +118,7 @@ std::string Lanes(const IntervalLaneSpec& lanes) {
   return out;
 }
 
-std::string Keys(const std::vector<SortKey>& keys) {
+std::string Keys(base::Span<const SortKey> keys) {
   std::string out;
   for (const SortKey& key : keys) {
     out += (out.empty() ? "" : ", ") + Column(key.column) +
@@ -126,7 +127,7 @@ std::string Keys(const std::vector<SortKey>& keys) {
   return out;
 }
 
-std::string Aggregates(const std::vector<AggregateCall>& calls) {
+std::string Aggregates(base::Span<const AggregateCall> calls) {
   std::string out;
   for (const AggregateCall& call : calls) {
     std::string arg = Column(call.column);

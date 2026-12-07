@@ -133,7 +133,7 @@ function frameTimeline(): RecordProbe {
     id: 'android_frame_timeline',
     title: 'Frame timeline',
     description:
-      'Records expected/actual frame timings from surface_flinger.' +
+      'Records expected/actual frame timings from surface_flinger. ' +
       'Requires Android 12 (S) or above.',
     supportedPlatforms: ['ANDROID'],
     docsLink: 'https://perfetto.dev/docs/data-sources/frametimeline',

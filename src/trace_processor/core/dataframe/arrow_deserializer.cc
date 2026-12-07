@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/span.h"
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/status_or.h"
 #include "perfetto/ext/base/string_view.h"
@@ -255,7 +256,7 @@ void VisitNumericStorage(Storage* storage, Fn fn) {
 }
 
 template <typename T>
-void CopyDenseValues(const std::vector<TraceBlobView>& pieces,
+void CopyDenseValues(base::Span<const TraceBlobView> pieces,
                      uint32_t rows,
                      FlexVector<T>* output) {
   output->resize(rows);

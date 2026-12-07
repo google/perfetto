@@ -288,8 +288,8 @@ class LaneKeys {
   static constexpr uint32_t kCarried = 0;
 
   // `key_columns` must outlive this.
-  explicit LaneKeys(const std::vector<uint32_t>& key_columns)
-      : key_columns_(&key_columns) {}
+  explicit LaneKeys(base::Span<const uint32_t> key_columns)
+      : key_columns_(key_columns) {}
 
   // Holds the keys of every row of `in`, after those carried by Carry().
   // Handles from before are invalid. Keys packed are held in buffers from
@@ -311,7 +311,7 @@ class LaneKeys {
   void EndRun();
 
  private:
-  const std::vector<uint32_t>* key_columns_;
+  base::Span<const uint32_t> key_columns_;
   RowStore rows_;
   RowBatch retained_;
   RowBatch carried_;

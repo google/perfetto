@@ -174,6 +174,11 @@ export default class GoogleDrivePlugin implements PerfettoPlugin {
         const runOpenFlow = (flow: () => Promise<void>) => {
           closeModal(OPEN_MODAL_KEY);
           openFlowInProgress = true;
+          app.analytics.logEvent({
+            kind: 'action',
+            category: 'Trace Actions',
+            action: 'Drive: Open trace',
+          });
           flow().finally(() => {
             openFlowInProgress = false;
           });
@@ -216,6 +221,11 @@ export default class GoogleDrivePlugin implements PerfettoPlugin {
     const state = app.initialRouteArgs['state'];
     clientsPromise.then((clients) => {
       if (typeof state === 'string') {
+        app.analytics.logEvent({
+          kind: 'action',
+          category: 'Trace Actions',
+          action: 'Drive: Open trace from link',
+        });
         if (!clients) {
           alertGDriveNotAvailable();
           return;
@@ -367,8 +377,14 @@ export default class GoogleDrivePlugin implements PerfettoPlugin {
               onFileNameChange: (fileName: string) => {
                 share.fileName = fileName;
               },
-              onUpload: () =>
-                redrawAfter(uploadTraceToGDrive(trace, oauth, drive, share)),
+              onUpload: () => {
+                trace.analytics.logEvent({
+                  kind: 'action',
+                  category: 'Trace Actions',
+                  action: 'Drive: Upload trace',
+                });
+                redrawAfter(uploadTraceToGDrive(trace, oauth, drive, share));
+              },
               onCancelUpload: () => share.upload?.controller.abort(),
               onPickFolder: () =>
                 redrawAfter(

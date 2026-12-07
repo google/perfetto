@@ -228,6 +228,31 @@ See the comments in
 [`iterator.h`](/include/perfetto/trace_processor/iterator.h) for the full
 iterator API.
 
+### Interrupting queries
+
+`InterruptQuery` stops the queries running on the instance, e.g. from a Ctrl-C
+handler. It can be called from any thread, or from a signal handler.
+
+A running statement usually stops within about a millisecond, or a few
+milliseconds when every row does heavy work, such as calling functions that run
+queries of their own. A single long operation, such as sorting many rows or a
+slow trace processor function, can't be stopped midway: the statement stops
+once it ends, which can take seconds.
+
+Every later statement of the query is stopped before it starts, and the query
+fails with an "interrupted" error, seen in the iterator's `Status()`. The
+interrupt lasts until the next query starts, so it can also stop work run in
+between, such as computing metrics.
+
+A running `INCLUDE` finishes first, since stopping it halfway would leave the
+module failing until the trace is reloaded. The query is stopped right after
+it. `trace_processor_shell` doesn't wait, except in its http server, which
+serves the UI: elsewhere, an interrupt (e.g. Ctrl-C) stops the `INCLUDE` at
+once, and that module then fails until the trace is reloaded.
+
+`InterruptQuery` needs SQLite progress handlers: if SQLite is built without
+them (`SQLITE_OMIT_PROGRESS_CALLBACK`, as in Chromium), it does nothing.
+
 ### Other functionality
 
 The `TraceProcessor` class also exposes:

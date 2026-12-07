@@ -98,7 +98,8 @@ constexpr uint32_t kChunkAlignmentBytes = 4;
 constexpr uint32_t kMinChunksPerRing = 2;
 
 // Chunk area size (excluding the header) used when the SMB size hint is 0.
-constexpr size_t kDefaultChunkBudgetBytes = 128 * 1024;
+// Matches TracingService::kDefaultShmSize so v2 defaults to same size as v1.
+constexpr size_t kDefaultChunkBudgetBytes = 256 * 1024;
 
 // Ring buffer header
 // ------------------
