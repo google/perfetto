@@ -63,11 +63,9 @@ function buildGridSchema(): ColumnSchema {
 const SMAPS_SCHEMA = buildGridSchema();
 
 // Computes the columns worth showing in the datagrid, using the entire table
-// of memory mapping snapshots. For the memory value columns, which might not
-// all be recorded: the sql columns are not nullable, so instead we show any
-// column that has non-zero values (which is indistinguishable from truly
-// all-zeroes readings). Similarly, the aggregate count is only shown if it's
-// ever >1.
+// of memory mapping snapshots. For the nullable memory metric columns, we show
+// any column that has at least one non-NULL value (MAX returns NULL iff every
+// row is NULL). Similarly, the aggregate count is only shown if it's ever != 1.
 export async function computeInitialColumns(
   engine: Engine,
 ): Promise<ReadonlyArray<Column>> {
@@ -85,8 +83,9 @@ export async function computeInitialColumns(
   const initialColumns: Column[] = [];
   for (const col of COLUMNS) {
     if (col.name !== 'path') {
-      const max = Number(agg[col.name] ?? 0);
-      const show = col.name === 'aggregate_count' ? max !== 1 : max !== 0;
+      const max = agg[col.name];
+      const show =
+        col.name === 'aggregate_count' ? Number(max ?? 0) !== 1 : max !== null;
       if (!show) continue;
     }
     initialColumns.push({id: col.name, field: col.name});

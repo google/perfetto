@@ -457,9 +457,37 @@ CREATE PERFETTO VIEW profiler_smaps(
   swap_pss_kb LONG
 )
 AS
-SELECT * FROM __intrinsic_profiler_smaps;
+SELECT
+  id,
+  upid,
+  ts,
+  path,
+  path_trimmed,
+  aggregate_count,
+  is_deleted,
+  coalesce(size_kb, 0) AS size_kb,
+  coalesce(private_dirty_kb, 0) AS private_dirty_kb,
+  coalesce(swap_kb, 0) AS swap_kb,
+  file_name,
+  start_address,
+  module_timestamp,
+  module_debugid,
+  module_debug_path,
+  protection_flags,
+  coalesce(private_clean_resident_kb, 0) AS private_clean_resident_kb,
+  coalesce(shared_dirty_resident_kb, 0) AS shared_dirty_resident_kb,
+  coalesce(shared_clean_resident_kb, 0) AS shared_clean_resident_kb,
+  coalesce(locked_kb, 0) AS locked_kb,
+  coalesce(proportional_resident_kb, 0) AS proportional_resident_kb,
+  coalesce(rss_kb, 0) AS rss_kb,
+  coalesce(anonymous_kb, 0) AS anonymous_kb,
+  coalesce(pss_dirty_kb, 0) AS pss_dirty_kb,
+  coalesce(swap_pss_kb, 0) AS swap_pss_kb
+FROM __intrinsic_profiler_smaps;
 
 -- Per-VMA memory mapping stats.
+--
+-- Metric columns are NULL when not recorded in the trace.
 CREATE PERFETTO VIEW process_memory_mappings(
   -- The id of the row.
   id ID,
