@@ -24,16 +24,17 @@
 namespace perfetto {
 namespace shlib {
 
-// Resets the shared library thread local state for data sources on the current
-// thread.
-void ResetDataSourceTls();
-
 // Resets the shared library thread local state for track event on the current
 // thread.
 void ResetTrackEventTls();
 
 // Destroys a registered data source. This only works after ResetForTesting().
 void DsImplDestroy(PerfettoDsImpl*);
+
+// Makes the data source the owner of the thread-local state at its index, on
+// the calling thread. DataSourceType::GetOrCreateDataSourceTLS() does the same
+// on the first trace point.
+void ClaimDataSourceTls(PerfettoDsImpl*);
 
 // Uninitializes the shared library as best as it can. Only exposed for testing
 // scenarios where it can be guaranteed that no tracing sessions or other
