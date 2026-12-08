@@ -94,3 +94,11 @@
   width: 100%;
   max-width: 400px;
 }
+
+.pf-memscope-profile-split-button {
+  // Keep a subtle divider between the primary action and dropdown trigger.
+  .pf-button.pf-button--filled:not(:last-of-type) {
+    border-right: 1px solid
+      color-mix(in srgb, var(--pf-color-text-on-primary) 25%, transparent);
+  }
+}
