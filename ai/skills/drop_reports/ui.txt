@@ -1,6 +1,7 @@
 # Files of the perfetto skill that the host of ui.md does not
 # get, and the actions it lacks for each. Written by
 # tools/gen_skill_bundle.py --drop-report.
+infra-references/perfetto_ui.md: ui_control
 infra-references/recording_android_traces.md: record
 infra-references/recording_linux_traces.md: record
 infra-references/trace_config_reference.md: record

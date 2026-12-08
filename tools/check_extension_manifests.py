@@ -50,6 +50,7 @@ REQUIRED = {
         'name', 'version', 'description', 'owner', 'plugins'
     ],
     'codex/plugin.json': ['name', 'version', 'description'],
+    'codex/mcp.json': ['mcpServers'],
     'codex/marketplace.json': ['name', 'plugins'],
 }
 

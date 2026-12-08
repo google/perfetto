@@ -1,0 +1,1336 @@
+#!/usr/bin/env python3
+# Copyright (C) 2026 The Android Open Source Project
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""Stdlib-only MCP server that launches Perfetto UI and drives Intelletto over postMessage.
+
+Architecture:
+  MCP Client (stdin/stdout JSON-RPC 2.0: Jetski, Claude Code, Codex, Cursor, ...)
+    <-> Local Python asyncio HTTP + RFC 6455 WebSocket server (127.0.0.1:ephemeral,
+        started lazily on first open_trace call)
+    <-> Full-screen wrapper HTML page hosting Perfetto UI in an <iframe>
+    <-> Perfetto UI Intelletto PostMessageBridge (postMessage with perfettoIgnore: true)
+
+No third-party Python dependencies required.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import base64
+import dataclasses
+import hashlib
+import html
+import json
+import os
+import secrets
+import struct
+import sys
+import threading
+import time
+import urllib.parse
+import webbrowser
+from typing import Any, Dict, List, Optional
+
+WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
+DEFAULT_UI_ORIGIN = os.environ.get('PERFETTO_UI_ORIGIN',
+                                   'https://ui.perfetto.dev')
+SERVER_NAME = 'perfetto-ui'
+SERVER_VERSION = '0.1.0'
+MAX_HTTP_HEADER_BYTES = 65536
+TRACE_CHUNK_BYTES = 65536
+
+
+def log(msg: str) -> None:
+  sys.stderr.write(f'[perfetto-ui-mcp] {msg}\n')
+  sys.stderr.flush()
+
+
+WRAPPER_HTML_TEMPLATE = """<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Perfetto UI (MCP Bridge)</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #1a1b1e;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    #perfetto-frame {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      border: 0;
+      display: block;
+    }
+    #mcp-pill {
+      position: fixed;
+      top: 10px;
+      right: 12px;
+      z-index: 999999;
+      padding: 6px 10px;
+      border-radius: 6px;
+      background: rgba(24, 26, 31, 0.92);
+      color: #e8eaed;
+      font-size: 12px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+      pointer-events: none;
+      transition: opacity 0.25s ease;
+    }
+    #mcp-pill.hidden {
+      opacity: 0;
+    }
+    #mcp-pill.error {
+      border-color: #ea4335;
+      color: #f6aea9;
+    }
+  </style>
+</head>
+<body>
+  <div id="mcp-pill">Perfetto MCP: booting UI...</div>
+  <iframe
+    id="perfetto-frame"
+    src="{{IFRAME_SRC}}"
+    allow="clipboard-read; clipboard-write"
+  ></iframe>
+  <script>
+    const CONFIG = {{CONFIG_JSON}};
+    const frame = document.getElementById('perfetto-frame');
+    const pill = document.getElementById('mcp-pill');
+    const uiOrigin = new URL(CONFIG.uiOrigin).origin;
+
+    let ws = null;
+    let pongReceived = false;
+    let bridgeReady = false;
+    let pendingTrace = CONFIG.initialTrace || null;
+    let nextLocalId = 1;
+    const inflightRpc = new Map();
+
+    function setStatus(text, opts = {}) {
+      pill.textContent = text;
+      pill.classList.toggle('hidden', Boolean(opts.hidden));
+      pill.classList.toggle('error', Boolean(opts.error));
+    }
+
+    function sendWs(obj) {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify(obj));
+      }
+    }
+
+    function postToUi(payload, transfer = []) {
+      if (!frame.contentWindow) return;
+      frame.contentWindow.postMessage(payload, uiOrigin, transfer);
+    }
+
+    async function streamTraceToUi(trace) {
+      if (!trace) return;
+      setStatus(`Perfetto MCP: streaming ${trace.fileName}...`);
+      try {
+        const traceUrl = `/trace/${encodeURIComponent(trace.traceId)}/${encodeURIComponent(trace.fileName)}`;
+        const resp = await fetch(traceUrl, {cache: 'no-store'});
+        if (!resp.ok || !resp.body) {
+          throw new Error(`HTTP ${resp.status}`);
+        }
+        const bytesTotal = Number(resp.headers.get('content-length')) || 0;
+        const {readable, writable} = new TransformStream();
+        resp.body.pipeTo(writable).catch((err) => {
+          setStatus(`Perfetto MCP: trace stream failed (${err})`, {error: true});
+        });
+        postToUi(
+          {
+            perfetto: {
+              stream: readable,
+              bytesTotal,
+              title: trace.fileName,
+              fileName: trace.fileName,
+              shareable: true,
+              downloadable: true,
+              keepApiOpen: true,
+            },
+          },
+          [readable],
+        );
+        document.title = `${trace.fileName} - Perfetto UI (MCP)`;
+      } catch (err) {
+        setStatus(`Perfetto MCP: failed to load trace (${err})`, {error: true});
+        sendWs({type: 'trace_error', error: String(err)});
+      }
+    }
+
+    function startCorePing() {
+      const timer = setInterval(() => {
+        if (pongReceived) {
+          clearInterval(timer);
+          return;
+        }
+        postToUi('PING');
+      }, 200);
+    }
+
+    function startIntellettoPing() {
+      const timer = setInterval(() => {
+        if (bridgeReady) {
+          clearInterval(timer);
+          return;
+        }
+        const id = `__boot_${nextLocalId++}`;
+        postToUi({
+          perfettoIgnore: true,
+          perfettoIntelletto: {id, method: 'ping'},
+        });
+      }, 250);
+    }
+
+    window.addEventListener('message', (event) => {
+      if (event.source !== frame.contentWindow || event.origin !== uiOrigin) {
+        return;
+      }
+      if (event.data === 'PONG') {
+        if (!pongReceived) {
+          pongReceived = true;
+          if (pendingTrace) {
+            const toLoad = pendingTrace;
+            pendingTrace = null;
+            void streamTraceToUi(toLoad);
+          }
+          try { frame.focus(); } catch {}
+        }
+        return;
+      }
+      if (!event.data || typeof event.data !== 'object') return;
+      const msg = event.data.perfettoIntelletto;
+      if (!msg || typeof msg !== 'object') return;
+
+      if (msg.type === 'state_changed') {
+        bridgeReady = true;
+        sendWs({
+          type: 'state_changed',
+          hasTrace: Boolean(msg.hasTrace),
+          traceReady: Boolean(msg.traceReady),
+          traceTitle: msg.traceTitle || null,
+          toolCount: Number(msg.toolCount) || 0,
+        });
+        if (msg.hasTrace && msg.traceReady) {
+          setStatus('Perfetto MCP: connected', {hidden: true});
+        }
+        return;
+      }
+
+      if (typeof msg.id === 'string' && msg.id.startsWith('__boot_')) {
+        if (msg.result && msg.result.ready) {
+          bridgeReady = true;
+          sendWs({
+            type: 'bridge_ready',
+            hasTrace: Boolean(msg.result.hasTrace),
+            traceReady: Boolean(msg.result.traceReady),
+            traceTitle: msg.result.traceTitle || null,
+            toolCount: Number(msg.result.toolCount) || 0,
+          });
+          setStatus('Perfetto MCP: connected', {hidden: true});
+        } else if (msg.error) {
+          setStatus(`Perfetto MCP: ${msg.error.message}`, {error: true});
+          sendWs({type: 'bridge_error', error: msg.error.message});
+        }
+        return;
+      }
+
+      if (msg.id !== undefined && inflightRpc.has(msg.id)) {
+        inflightRpc.delete(msg.id);
+        sendWs({
+          type: 'rpc_response',
+          id: msg.id,
+          result: msg.result,
+          error: msg.error,
+        });
+      }
+    });
+
+    function connectWs() {
+      const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+      const url = `${proto}${location.host}/ws/${encodeURIComponent(CONFIG.sessionId)}`;
+      ws = new WebSocket(url);
+
+      ws.onopen = () => {
+        sendWs({type: 'hello', bridgeReady});
+        if (bridgeReady) {
+          const id = `__boot_${nextLocalId++}`;
+          postToUi({
+            perfettoIgnore: true,
+            perfettoIntelletto: {id, method: 'ping'},
+          });
+          setStatus('Perfetto MCP: connected', {hidden: true});
+        }
+      };
+
+      ws.onmessage = (event) => {
+        let msg;
+        try {
+          msg = JSON.parse(event.data);
+        } catch {
+          return;
+        }
+        if (msg.type === 'rpc') {
+          inflightRpc.set(msg.id, true);
+          postToUi({
+            perfettoIgnore: true,
+            perfettoIntelletto: {
+              id: msg.id,
+              method: msg.method,
+              params: msg.params,
+            },
+          });
+        } else if (msg.type === 'load_trace') {
+          if (pongReceived) {
+            void streamTraceToUi({traceId: msg.traceId, fileName: msg.fileName});
+          } else {
+            pendingTrace = {traceId: msg.traceId, fileName: msg.fileName};
+          }
+        }
+      };
+
+      ws.onclose = () => {
+        setStatus('Perfetto MCP: disconnected (reconnecting...)', {error: true});
+        setTimeout(connectWs, 1000);
+      };
+    }
+
+    frame.addEventListener('load', () => {
+      startCorePing();
+      startIntellettoPing();
+    });
+
+    connectWs();
+  </script>
+</body>
+</html>
+"""
+
+
+class WebSocketError(Exception):
+  pass
+
+
+class WebSocketConnection:
+  """Minimal RFC 6455 WebSocket server connection over asyncio streams."""
+
+  def __init__(self, reader: asyncio.StreamReader,
+               writer: asyncio.StreamWriter) -> None:
+    self.reader = reader
+    self.writer = writer
+    self.closed = False
+    self._write_lock = asyncio.Lock()
+
+  async def send_text(self, text: str) -> None:
+    await self._send_frame(0x1, text.encode('utf-8'))
+
+  async def send_pong(self, payload: bytes) -> None:
+    await self._send_frame(0xA, payload)
+
+  async def close(self, code: int = 1000) -> None:
+    if self.closed:
+      return
+    self.closed = True
+    try:
+      await self._send_frame(0x8, struct.pack('!H', code))
+    except Exception:
+      pass
+    try:
+      self.writer.close()
+      await self.writer.wait_closed()
+    except Exception:
+      pass
+
+  async def _send_frame(self, opcode: int, payload: bytes) -> None:
+    length = len(payload)
+    header = bytearray([0x80 | (opcode & 0x0F)])
+    if length < 126:
+      header.append(length)
+    elif length < 65536:
+      header.append(126)
+      header.extend(struct.pack('!H', length))
+    else:
+      header.append(127)
+      header.extend(struct.pack('!Q', length))
+    async with self._write_lock:
+      self.writer.write(bytes(header) + payload)
+      await self.writer.drain()
+
+  async def recv_text(self) -> Optional[str]:
+    fragments: List[bytes] = []
+    in_text = False
+    while True:
+      try:
+        hdr = await self.reader.readexactly(2)
+      except (asyncio.IncompleteReadError, ConnectionError):
+        self.closed = True
+        return None
+      b0, b1 = hdr[0], hdr[1]
+      fin = bool(b0 & 0x80)
+      opcode = b0 & 0x0F
+      masked = bool(b1 & 0x80)
+      length = b1 & 0x7F
+
+      if length == 126:
+        length = struct.unpack('!H', await self.reader.readexactly(2))[0]
+      elif length == 127:
+        length = struct.unpack('!Q', await self.reader.readexactly(8))[0]
+
+      mask_key = await self.reader.readexactly(4) if masked else b''
+      data = await self.reader.readexactly(length) if length > 0 else b''
+      if masked and length > 0:
+        data = bytes(b ^ mask_key[i & 3] for i, b in enumerate(data))
+
+      if opcode == 0x8:  # Close
+        self.closed = True
+        return None
+      if opcode == 0x9:  # Ping
+        await self.send_pong(data)
+        continue
+      if opcode == 0xA:  # Pong
+        continue
+
+      if opcode == 0x1:  # Text
+        in_text = True
+        fragments = [data]
+      elif opcode == 0x0 and in_text:  # Continuation
+        fragments.append(data)
+      elif opcode == 0x2:  # Binary (ignored)
+        in_text = False
+        fragments = []
+        continue
+      else:
+        raise WebSocketError(f'Unexpected WebSocket opcode {opcode}')
+
+      if fin and in_text:
+        return b''.join(fragments).decode('utf-8', errors='replace')
+
+
+@dataclasses.dataclass
+class RegisteredTrace:
+  trace_id: str
+  file_path: str
+  file_name: str
+
+
+@dataclasses.dataclass
+class Session:
+  session_id: str
+  ui_origin: str
+  launcher_url: str
+  created_at: float
+  initial_trace: Optional[RegisteredTrace] = None
+  remote_trace_url: Optional[str] = None
+  ws: Optional[WebSocketConnection] = None
+  bridge_ready: bool = False
+  has_trace: bool = False
+  trace_ready: bool = False
+  trace_title: Optional[str] = None
+  tool_count: int = 0
+  last_error: Optional[str] = None
+  state_event: asyncio.Event = dataclasses.field(default_factory=asyncio.Event)
+  pending_rpc: Dict[str, asyncio.Future[Any]] = dataclasses.field(
+      default_factory=dict)
+
+  def notify_state(self) -> None:
+    self.state_event.set()
+    self.state_event = asyncio.Event()
+
+
+class PerfettoBridgeServer:
+  """Local HTTP + WebSocket server hosting wrapper pages for Perfetto UI."""
+
+  def __init__(self,
+               host: str = '127.0.0.1',
+               port: int = 0,
+               public_origin: Optional[str] = None) -> None:
+    self.host = host
+    self.requested_port = port
+    self.public_origin = public_origin.rstrip('/') if public_origin else None
+    self.port: int = 0
+    self._server: Optional[asyncio.AbstractServer] = None
+    self._start_lock = asyncio.Lock()
+    self.sessions: Dict[str, Session] = {}
+    self.traces: Dict[str, RegisteredTrace] = {}
+    self._rpc_seq = 0
+
+  async def start(self) -> None:
+    async with self._start_lock:
+      if self._server is not None:
+        return
+      self._server = await asyncio.start_server(self._handle_client, self.host,
+                                                self.requested_port)
+      sock = self._server.sockets[0]
+      self.port = int(sock.getsockname()[1])
+      log(f'HTTP/WS bridge listening on http://{self.host}:{self.port}')
+
+  async def stop(self) -> None:
+    for sess in list(self.sessions.values()):
+      if sess.ws is not None:
+        await sess.ws.close()
+    if self._server is not None:
+      self._server.close()
+      await self._server.wait_closed()
+      self._server = None
+
+  def base_url(self) -> str:
+    if self.public_origin:
+      return self.public_origin
+    host = '127.0.0.1' if self.host in ('0.0.0.0', '') else self.host
+    return f'http://{host}:{self.port}'
+
+  def allowed_ws_origins(self) -> set[str]:
+    origins = {
+        f'http://127.0.0.1:{self.port}',
+        f'http://localhost:{self.port}',
+    }
+    if self.public_origin:
+      origins.add(self.public_origin)
+    return origins
+
+  def register_trace(self, file_path: str) -> RegisteredTrace:
+    abs_path = os.path.abspath(os.path.expanduser(file_path))
+    if not os.path.isfile(abs_path):
+      raise FileNotFoundError(f'Trace file not found: {abs_path}')
+    tid = secrets.token_urlsafe(12)
+    reg = RegisteredTrace(
+        trace_id=tid,
+        file_path=abs_path,
+        file_name=os.path.basename(abs_path),
+    )
+    self.traces[tid] = reg
+    return reg
+
+  def create_session(self,
+                     ui_origin: str,
+                     trace: Optional[RegisteredTrace] = None,
+                     remote_url: Optional[str] = None) -> Session:
+    sid = secrets.token_urlsafe(9)
+    launcher_url = f'{self.base_url()}/session/{sid}'
+    sess = Session(
+        session_id=sid,
+        ui_origin=ui_origin.rstrip('/'),
+        launcher_url=launcher_url,
+        created_at=time.time(),
+        initial_trace=trace,
+        remote_trace_url=remote_url,
+    )
+    self.sessions[sid] = sess
+    return sess
+
+  def get_session(self, session_id: Optional[str] = None) -> Session:
+    if session_id:
+      sess = self.sessions.get(session_id)
+      if sess is None:
+        raise ValueError(f'Unknown session_id: {session_id}')
+      return sess
+    ordered = sorted(
+        self.sessions.values(), key=lambda s: s.created_at, reverse=True)
+    for sess in ordered:
+      if sess.ws is not None and not sess.ws.closed and sess.bridge_ready:
+        return sess
+    for sess in ordered:
+      if sess.ws is not None and not sess.ws.closed:
+        return sess
+    raise ValueError(
+        'No connected Perfetto UI session. Call open_trace first to launch a '
+        'Perfetto UI tab.')
+
+  async def send_rpc(self,
+                     sess: Session,
+                     method: str,
+                     params: Optional[Dict[str, Any]] = None,
+                     timeout: float = 60.0) -> Any:
+    if sess.ws is None or sess.ws.closed:
+      raise RuntimeError(
+          f'Session {sess.session_id} is not connected in the browser. '
+          f'Open {sess.launcher_url}')
+    if not sess.bridge_ready:
+      await self.wait_for_session(sess, require_trace=False, timeout=10.0)
+      if not sess.bridge_ready:
+        raise RuntimeError(
+            f'Perfetto Intelletto postMessage bridge is not ready in session '
+            f'{sess.session_id}. Make sure Perfetto UI at {sess.ui_origin} '
+            f'includes the Intelletto postMessage bridge.')
+
+    self._rpc_seq += 1
+    req_id = f'rpc_{self._rpc_seq}'
+    loop = asyncio.get_running_loop()
+    fut: asyncio.Future[Any] = loop.create_future()
+    sess.pending_rpc[req_id] = fut
+    try:
+      await sess.ws.send_text(
+          json.dumps({
+              'type': 'rpc',
+              'id': req_id,
+              'method': method,
+              'params': params or {},
+          }))
+      return await asyncio.wait_for(fut, timeout=timeout)
+    finally:
+      sess.pending_rpc.pop(req_id, None)
+
+  async def load_trace_in_session(self, sess: Session,
+                                  trace: RegisteredTrace) -> None:
+    if sess.ws is None or sess.ws.closed:
+      raise RuntimeError(f'Session {sess.session_id} is not connected')
+    sess.has_trace = False
+    sess.trace_ready = False
+    sess.trace_title = None
+    sess.last_error = None
+    await sess.ws.send_text(
+        json.dumps({
+            'type': 'load_trace',
+            'traceId': trace.trace_id,
+            'fileName': trace.file_name,
+        }))
+
+  async def wait_for_session(self,
+                             sess: Session,
+                             require_trace: bool,
+                             timeout: float = 30.0) -> bool:
+    deadline = time.monotonic() + max(0.0, timeout)
+    while True:
+      if sess.last_error:
+        return False
+      if sess.bridge_ready:
+        if not require_trace or (sess.has_trace and sess.trace_ready):
+          return True
+      remaining = deadline - time.monotonic()
+      if remaining <= 0:
+        return False
+      ev = sess.state_event
+      try:
+        await asyncio.wait_for(ev.wait(), timeout=remaining)
+      except asyncio.TimeoutError:
+        return False
+
+  async def _handle_client(self, reader: asyncio.StreamReader,
+                           writer: asyncio.StreamWriter) -> None:
+    try:
+      raw_head = await asyncio.wait_for(
+          reader.readuntil(b'\r\n\r\n'), timeout=15.0)
+    except Exception:
+      writer.close()
+      return
+
+    if len(raw_head) > MAX_HTTP_HEADER_BYTES:
+      await self._send_http_error(writer, 431, 'Headers too large')
+      return
+
+    lines = raw_head.decode('iso-8859-1').split('\r\n')
+    if not lines or len(lines[0].split(' ')) < 3:
+      await self._send_http_error(writer, 400, 'Bad Request')
+      return
+
+    method, target, _ = lines[0].split(' ', 2)
+    headers: Dict[str, str] = {}
+    for line in lines[1:]:
+      if ':' in line:
+        k, v = line.split(':', 1)
+        headers[k.strip().lower()] = v.strip()
+
+    parsed = urllib.parse.urlsplit(target)
+    path = urllib.parse.unquote(parsed.path)
+
+    if method == 'GET' and headers.get('upgrade', '').lower() == 'websocket':
+      await self._handle_ws_upgrade(reader, writer, path, headers)
+      return
+
+    if method not in ('GET', 'HEAD'):
+      await self._send_http_error(writer, 405, 'Method Not Allowed')
+      return
+
+    if path.startswith('/session/'):
+      sid = path[len('/session/'):].strip('/')
+      sess = self.sessions.get(sid)
+      if sess is None:
+        await self._send_http_error(writer, 404, 'Unknown session')
+        return
+      body = self._render_wrapper_html(sess).encode('utf-8')
+      await self._send_http_bytes(
+          writer,
+          200,
+          'text/html; charset=utf-8',
+          body,
+          head_only=(method == 'HEAD'),
+      )
+      return
+
+    if path.startswith('/trace/'):
+      rest = path[len('/trace/'):]
+      parts = rest.split('/', 1)
+      if len(parts) != 2:
+        await self._send_http_error(writer, 404, 'Trace not found')
+        return
+      tid, fname = parts
+      reg = self.traces.get(tid)
+      if reg is None or reg.file_name != fname or not os.path.isfile(
+          reg.file_path):
+        await self._send_http_error(writer, 404, 'Trace not found')
+        return
+      await self._stream_trace_file(writer, reg, head_only=(method == 'HEAD'))
+      return
+
+    await self._send_http_error(writer, 404, 'Not Found')
+
+  def _render_wrapper_html(self, sess: Session) -> str:
+    params = [('enablePlugins', 'dev.perfetto.Intelletto')]
+    if sess.remote_trace_url:
+      params.append(('url', sess.remote_trace_url))
+    qs = urllib.parse.urlencode(params)
+    iframe_src = f'{sess.ui_origin}/#!/?{qs}'
+    config: Dict[str, Any] = {
+        'sessionId':
+            sess.session_id,
+        'uiOrigin':
+            sess.ui_origin,
+        'initialTrace': ({
+            'traceId': sess.initial_trace.trace_id,
+            'fileName': sess.initial_trace.file_name,
+        } if sess.initial_trace else None),
+    }
+    config_json = json.dumps(config).replace('</', '<\\/')
+    return (WRAPPER_HTML_TEMPLATE.replace('{{IFRAME_SRC}}',
+                                          html.escape(iframe_src,
+                                                      quote=True)).replace(
+                                                          '{{CONFIG_JSON}}',
+                                                          config_json))
+
+  async def _send_http_error(self, writer: asyncio.StreamWriter, status: int,
+                             message: str) -> None:
+    body = f'{status} {message}\n'.encode('utf-8')
+    await self._send_http_bytes(writer, status, 'text/plain; charset=utf-8',
+                                body)
+
+  async def _send_http_bytes(self,
+                             writer: asyncio.StreamWriter,
+                             status: int,
+                             content_type: str,
+                             body: bytes,
+                             head_only: bool = False) -> None:
+    reason = {
+        200: 'OK',
+        400: 'Bad Request',
+        403: 'Forbidden',
+        404: 'Not Found',
+        405: 'Method Not Allowed',
+        431: 'Request Header Fields Too Large',
+    }.get(status, 'Error')
+    header = (f'HTTP/1.1 {status} {reason}\r\n'
+              f'Content-Type: {content_type}\r\n'
+              f'Content-Length: {len(body)}\r\n'
+              f'Cache-Control: no-store\r\n'
+              f'Connection: close\r\n\r\n').encode('ascii')
+    try:
+      writer.write(header)
+      if not head_only:
+        writer.write(body)
+      await writer.drain()
+    except ConnectionError:
+      pass
+    finally:
+      writer.close()
+
+  async def _stream_trace_file(self,
+                               writer: asyncio.StreamWriter,
+                               reg: RegisteredTrace,
+                               head_only: bool = False) -> None:
+    size = os.path.getsize(reg.file_path)
+    header = (f'HTTP/1.1 200 OK\r\n'
+              f'Content-Type: application/octet-stream\r\n'
+              f'Content-Length: {size}\r\n'
+              f'Cache-Control: no-store\r\n'
+              f'Connection: close\r\n\r\n').encode('ascii')
+    try:
+      writer.write(header)
+      await writer.drain()
+      if not head_only:
+        with open(reg.file_path, 'rb') as f:
+          while True:
+            chunk = f.read(TRACE_CHUNK_BYTES)
+            if not chunk:
+              break
+            writer.write(chunk)
+            await writer.drain()
+    except ConnectionError:
+      pass
+    finally:
+      writer.close()
+
+  async def _handle_ws_upgrade(self, reader: asyncio.StreamReader,
+                               writer: asyncio.StreamWriter, path: str,
+                               headers: Dict[str, str]) -> None:
+    if not path.startswith('/ws/'):
+      await self._send_http_error(writer, 404, 'Not Found')
+      return
+    sid = path[len('/ws/'):].strip('/')
+    sess = self.sessions.get(sid)
+    if sess is None:
+      await self._send_http_error(writer, 404, 'Unknown session')
+      return
+
+    origin = headers.get('origin', '')
+    if origin and origin not in self.allowed_ws_origins():
+      log(f'Rejected WS connection with untrusted origin: {origin}')
+      await self._send_http_error(writer, 403, 'Untrusted origin')
+      return
+
+    ws_key = headers.get('sec-websocket-key')
+    if not ws_key:
+      await self._send_http_error(writer, 400, 'Missing Sec-WebSocket-Key')
+      return
+
+    accept = base64.b64encode(
+        hashlib.sha1(
+            (ws_key + WS_GUID).encode('ascii')).digest()).decode('ascii')
+    resp = ('HTTP/1.1 101 Switching Protocols\r\n'
+            'Upgrade: websocket\r\n'
+            'Connection: Upgrade\r\n'
+            f'Sec-WebSocket-Accept: {accept}\r\n\r\n').encode('ascii')
+    writer.write(resp)
+    await writer.drain()
+
+    ws = WebSocketConnection(reader, writer)
+    if sess.ws is not None and not sess.ws.closed:
+      await sess.ws.close()
+    sess.ws = ws
+    sess.notify_state()
+    log(f'Browser wrapper connected for session {sid}')
+
+    try:
+      while True:
+        raw = await ws.recv_text()
+        if raw is None:
+          break
+        try:
+          msg = json.loads(raw)
+        except json.JSONDecodeError:
+          continue
+        self._handle_ws_message(sess, msg)
+    except Exception as exc:
+      log(f'WS error for session {sid}: {exc}')
+    finally:
+      if sess.ws is ws:
+        sess.ws = None
+        for fut in sess.pending_rpc.values():
+          if not fut.done():
+            fut.set_exception(RuntimeError('Perfetto browser tab disconnected'))
+        sess.pending_rpc.clear()
+        sess.notify_state()
+      await ws.close()
+      log(f'Browser wrapper disconnected for session {sid}')
+
+  def _handle_ws_message(self, sess: Session, msg: Dict[str, Any]) -> None:
+    mtype = msg.get('type')
+    if mtype in ('bridge_ready', 'state_changed'):
+      sess.bridge_ready = True
+      sess.has_trace = bool(msg.get('hasTrace'))
+      sess.trace_ready = bool(msg.get('traceReady'))
+      title = msg.get('traceTitle')
+      sess.trace_title = title if isinstance(title, str) and title else None
+      sess.tool_count = int(msg.get('toolCount') or 0)
+      sess.last_error = None
+      sess.notify_state()
+    elif mtype in ('bridge_error', 'trace_error'):
+      sess.last_error = str(msg.get('error') or 'Unknown browser bridge error')
+      sess.notify_state()
+    elif mtype == 'rpc_response':
+      req_id = msg.get('id')
+      fut = sess.pending_rpc.get(str(req_id))
+      if fut is not None and not fut.done():
+        err = msg.get('error')
+        if err is not None:
+          err_msg = (err.get('message') if isinstance(err, dict) else str(err))
+          fut.set_exception(RuntimeError(err_msg or 'Perfetto tool error'))
+        else:
+          fut.set_result(msg.get('result'))
+
+
+MCP_TOOLS: List[Dict[str, Any]] = [
+    {
+        'name': 'open_trace',
+        'description':
+            ('Open Perfetto UI in the browser connected via postMessage so you '
+             'can query traces and control the live timeline/Data Explorer. '
+             'Pass a local trace file `path`, a remote `url`, or omit both to '
+             'open an empty Perfetto UI session. Pass `session_id` to load a '
+             'new trace into an already-open Perfetto tab.'),
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'path': {
+                    'type':
+                        'string',
+                    'description':
+                        'Absolute or ~-prefixed path to a local trace file.',
+                },
+                'url': {
+                    'type':
+                        'string',
+                    'description':
+                        'Remote trace URL to load (alternative to path).',
+                },
+                'ui_origin': {
+                    'type':
+                        'string',
+                    'description':
+                        f'Perfetto UI origin URL (default: {DEFAULT_UI_ORIGIN}).',
+                },
+                'session_id': {
+                    'type':
+                        'string',
+                    'description':
+                        'Reuse an existing connected session tab instead of opening a new one.',
+                },
+                'open_browser': {
+                    'type':
+                        'boolean',
+                    'description':
+                        'Auto-open the launcher URL in the local browser (default: true).',
+                },
+                'wait_timeout_seconds': {
+                    'type':
+                        'number',
+                    'description':
+                        'Seconds to wait for the browser tab and trace to finish loading (default: 30).',
+                },
+            },
+        },
+    },
+    {
+        'name':
+            'list_sessions',
+        'description':
+            'List Perfetto UI browser sessions managed by this MCP server and their connection/trace status.',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {},
+        },
+    },
+    {
+        'name': 'list_ui_tools',
+        'description': (
+            'List the live Intelletto tools currently registered in the connected '
+            'Perfetto UI tab (SQL queries, timeline pan/zoom/selection/tracks/notes/'
+            'workspaces, Data Explorer, skills, and plugin tools).'),
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'session_id': {
+                    'type':
+                        'string',
+                    'description':
+                        'Optional session ID (defaults to the most recent connected session).',
+                },
+                'filter': {
+                    'type':
+                        'string',
+                    'description':
+                        'Optional case-insensitive substring filter matching tool name or description.',
+                },
+                'include_schemas': {
+                    'type':
+                        'boolean',
+                    'description':
+                        'Include JSON inputSchema for each tool (default: true).',
+                },
+            },
+        },
+    },
+    {
+        'name': 'call_ui_tool',
+        'description': (
+            'Invoke a native Perfetto UI Intelletto tool by name inside the live '
+            'browser window (e.g. run_query, find_sql_objects, describe_sql_object, '
+            'pan_timeline, zoom_timeline, select_track_event, pin_tracks, add_note, '
+            'show_query). Call list_ui_tools first if unsure of tool names or arguments.'
+        ),
+        'inputSchema': {
+            'type': 'object',
+            'required': ['name'],
+            'properties': {
+                'name': {
+                    'type':
+                        'string',
+                    'description':
+                        'Exact Intelletto tool name from list_ui_tools.',
+                },
+                'arguments': {
+                    'type': 'object',
+                    'description': 'Arguments matching the tool inputSchema.',
+                },
+                'session_id': {
+                    'type':
+                        'string',
+                    'description':
+                        'Optional session ID (defaults to the most recent connected session).',
+                },
+            },
+        },
+    },
+    {
+        'name': 'get_ui_context',
+        'description': (
+            'Inspect what the user is currently looking at in Perfetto UI: loaded '
+            'trace title, active page route, visible timeline viewport [start, end], '
+            'and currently selected slice/track/area.'),
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'session_id': {
+                    'type':
+                        'string',
+                    'description':
+                        'Optional session ID (defaults to the most recent connected session).',
+                },
+            },
+        },
+    },
+]
+
+MCP_INSTRUCTIONS = (
+    'This MCP server controls live Perfetto UI browser sessions via postMessage '
+    'and exposes Perfetto Intelletto tools dynamically. Start with open_trace '
+    '(or list_sessions if a tab is already open), inspect available tools with '
+    'list_ui_tools, inspect current user selection/viewport with get_ui_context, '
+    'and invoke native UI/SQL tools with call_ui_tool.')
+
+
+class McpStdioServer:
+  """JSON-RPC 2.0 MCP server over stdio backed by PerfettoBridgeServer."""
+
+  def __init__(self, bridge: PerfettoBridgeServer,
+               default_ui_origin: str) -> None:
+    self.bridge = bridge
+    self.default_ui_origin = default_ui_origin.rstrip('/')
+    self._stdout_lock = threading.Lock()
+
+  def send_json(self, payload: Dict[str, Any]) -> None:
+    encoded = (json.dumps(payload, separators=(',', ':')) +
+               '\n').encode('utf-8')
+    with self._stdout_lock:
+      sys.stdout.buffer.write(encoded)
+      sys.stdout.buffer.flush()
+
+  async def handle_message(self, msg: Dict[str, Any]) -> None:
+    method = msg.get('method')
+    req_id = msg.get('id')
+    params = msg.get('params') or {}
+
+    if not isinstance(method, str):
+      return
+
+    if req_id is None:
+      return
+
+    try:
+      if method == 'initialize':
+        client_ver = params.get('protocolVersion')
+        proto_ver = client_ver if isinstance(client_ver, str) else '2025-03-26'
+        result: Any = {
+            'protocolVersion': proto_ver,
+            'capabilities': {
+                'tools': {},
+            },
+            'serverInfo': {
+                'name': SERVER_NAME,
+                'version': SERVER_VERSION,
+            },
+            'instructions': MCP_INSTRUCTIONS,
+        }
+      elif method == 'ping':
+        result = {}
+      elif method == 'tools/list':
+        result = {'tools': MCP_TOOLS}
+      elif method == 'resources/list':
+        result = {'resources': []}
+      elif method == 'prompts/list':
+        result = {'prompts': []}
+      elif method == 'tools/call':
+        name = params.get('name')
+        args = params.get('arguments') or {}
+        if not isinstance(name, str):
+          raise ValueError('tools/call requires string "name"')
+        result = await self._call_tool(name, args)
+      else:
+        self.send_json({
+            'jsonrpc': '2.0',
+            'id': req_id,
+            'error': {
+                'code': -32601,
+                'message': f'Method not found: {method}',
+            },
+        })
+        return
+
+      self.send_json({
+          'jsonrpc': '2.0',
+          'id': req_id,
+          'result': result,
+      })
+    except Exception as exc:
+      self.send_json({
+          'jsonrpc': '2.0',
+          'id': req_id,
+          'error': {
+              'code': -32603,
+              'message': str(exc),
+          },
+      })
+
+  async def _call_tool(self, name: str, args: Dict[str, Any]) -> Dict[str, Any]:
+    try:
+      if name == 'open_trace':
+        data = await self._tool_open_trace(args)
+        return self._ok(json.dumps(data, indent=2))
+      if name == 'list_sessions':
+        data = self._tool_list_sessions()
+        return self._ok(json.dumps(data, indent=2))
+      if name == 'list_ui_tools':
+        data = await self._tool_list_ui_tools(args)
+        return self._ok(json.dumps(data, indent=2))
+      if name == 'call_ui_tool':
+        text = await self._tool_call_ui_tool(args)
+        return self._ok(text)
+      if name == 'get_ui_context':
+        data = await self._tool_get_ui_context(args)
+        return self._ok(json.dumps(data, indent=2))
+      return self._err(f'Unknown tool: {name}')
+    except Exception as exc:
+      return self._err(str(exc))
+
+  def _ok(self, text: str) -> Dict[str, Any]:
+    return {
+        'content': [{
+            'type': 'text',
+            'text': text,
+        }],
+        'isError': False,
+    }
+
+  def _err(self, message: str) -> Dict[str, Any]:
+    return {
+        'content': [{
+            'type': 'text',
+            'text': f'Error: {message}',
+        }],
+        'isError': True,
+    }
+
+  async def _tool_open_trace(self, args: Dict[str, Any]) -> Dict[str, Any]:
+    # Start the local HTTP/WS bridge lazily so idle MCP sessions open no sockets.
+    await self.bridge.start()
+    path = args.get('path')
+    remote_url = args.get('url')
+    ui_origin = str(args.get('ui_origin') or self.default_ui_origin).rstrip('/')
+    session_id = args.get('session_id')
+    open_browser = args.get('open_browser', True)
+    wait_timeout = float(args.get('wait_timeout_seconds', 30.0))
+
+    if path and remote_url:
+      raise ValueError('Provide at most one of "path" or "url", not both')
+
+    reg_trace = self.bridge.register_trace(str(path)) if path else None
+    require_trace = bool(reg_trace or remote_url)
+
+    if session_id:
+      sess = self.bridge.get_session(str(session_id))
+      if reg_trace is None:
+        raise ValueError(
+            'Reusing session_id currently requires a local trace "path"')
+      await self.bridge.load_trace_in_session(sess, reg_trace)
+    else:
+      sess = self.bridge.create_session(
+          ui_origin=ui_origin,
+          trace=reg_trace,
+          remote_url=str(remote_url) if remote_url else None,
+      )
+      if open_browser:
+        webbrowser.open_new_tab(sess.launcher_url)
+
+    ready = await self.bridge.wait_for_session(
+        sess,
+        require_trace=require_trace,
+        timeout=wait_timeout,
+    )
+    status = 'ready' if ready else (
+        'error' if sess.last_error else 'waiting_for_browser')
+    out: Dict[str, Any] = {
+        'status': status,
+        'session_id': sess.session_id,
+        'launcher_url': sess.launcher_url,
+        'ui_origin': sess.ui_origin,
+        'connected': sess.ws is not None and not sess.ws.closed,
+        'bridge_ready': sess.bridge_ready,
+        'has_trace': sess.has_trace,
+        'trace_ready': sess.trace_ready,
+        'trace_title': sess.trace_title,
+        'tool_count': sess.tool_count,
+    }
+    if sess.last_error:
+      out['error'] = sess.last_error
+    elif not ready:
+      out['hint'] = (
+          f'Open {sess.launcher_url} in your browser (or ensure Perfetto UI '
+          f'is running at {sess.ui_origin} with the Intelletto postMessage '
+          f'bridge enabled).')
+    return out
+
+  def _tool_list_sessions(self) -> Dict[str, Any]:
+    return {
+        'sessions': [{
+            'session_id': s.session_id,
+            'launcher_url': s.launcher_url,
+            'ui_origin': s.ui_origin,
+            'connected': s.ws is not None and not s.ws.closed,
+            'bridge_ready': s.bridge_ready,
+            'has_trace': s.has_trace,
+            'trace_ready': s.trace_ready,
+            'trace_title': s.trace_title,
+            'tool_count': s.tool_count,
+            'last_error': s.last_error,
+        } for s in self.bridge.sessions.values()],
+    }
+
+  async def _tool_list_ui_tools(self, args: Dict[str, Any]) -> Dict[str, Any]:
+    sess = self.bridge.get_session(args.get('session_id'))
+    params: Dict[str, Any] = {}
+    if 'filter' in args and args['filter'] is not None:
+      params['filter'] = str(args['filter'])
+    if 'include_schemas' in args and args['include_schemas'] is not None:
+      params['includeSchemas'] = bool(args['include_schemas'])
+    res = await self.bridge.send_rpc(sess, 'list_tools', params)
+    return {
+        'session_id': sess.session_id,
+        **(res if isinstance(res, dict) else {
+               'raw': res
+           }),
+    }
+
+  async def _tool_call_ui_tool(self, args: Dict[str, Any]) -> str:
+    sess = self.bridge.get_session(args.get('session_id'))
+    tool_name = args.get('name')
+    if not isinstance(tool_name, str) or not tool_name:
+      raise ValueError('"name" must be a non-empty string')
+    tool_args = args.get('arguments')
+    if tool_args is not None and not isinstance(tool_args, dict):
+      raise ValueError('"arguments" must be an object')
+    res = await self.bridge.send_rpc(
+        sess,
+        'call_tool',
+        {
+            'name': tool_name,
+            'arguments': tool_args or {},
+        },
+        timeout=120.0,
+    )
+    if isinstance(res, dict) and isinstance(res.get('result'), str):
+      return res['result']
+    return json.dumps(res, indent=2)
+
+  async def _tool_get_ui_context(self, args: Dict[str, Any]) -> Dict[str, Any]:
+    sess = self.bridge.get_session(args.get('session_id'))
+    res = await self.bridge.send_rpc(sess, 'get_context', {})
+    return {
+        'session_id': sess.session_id,
+        **(res if isinstance(res, dict) else {
+               'raw': res
+           }),
+    }
+
+
+async def run_server(args: argparse.Namespace) -> None:
+  bridge = PerfettoBridgeServer(
+      host=args.host,
+      port=args.port,
+      public_origin=args.public_origin,
+  )
+  mcp = McpStdioServer(bridge, default_ui_origin=args.ui_origin)
+
+  loop = asyncio.get_running_loop()
+  stdin_queue: asyncio.Queue[Optional[bytes]] = asyncio.Queue()
+
+  def read_stdin_thread() -> None:
+    try:
+      while True:
+        line = sys.stdin.buffer.readline()
+        if not line:
+          break
+        loop.call_soon_threadsafe(stdin_queue.put_nowait, line)
+    finally:
+      loop.call_soon_threadsafe(stdin_queue.put_nowait, None)
+
+  threading.Thread(target=read_stdin_thread, daemon=True).start()
+
+  tasks: set[asyncio.Task[Any]] = set()
+  try:
+    while True:
+      line = await stdin_queue.get()
+      if line is None:
+        break
+      stripped = line.strip()
+      if not stripped:
+        continue
+      try:
+        msg = json.loads(stripped.decode('utf-8'))
+      except Exception as exc:
+        log(f'Ignoring malformed JSON on stdin: {exc}')
+        continue
+      if isinstance(msg, dict):
+        task = asyncio.create_task(mcp.handle_message(msg))
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+  finally:
+    for task in list(tasks):
+      task.cancel()
+    await bridge.stop()
+
+
+def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
+  parser = argparse.ArgumentParser(
+      description='MCP server bridging Perfetto UI Intelletto tools over postMessage'
+  )
+  parser.add_argument('--host', default='127.0.0.1')
+  parser.add_argument('--port', type=int, default=0)
+  parser.add_argument(
+      '--ui-origin',
+      default=DEFAULT_UI_ORIGIN,
+      help='Default Perfetto UI origin (default: $PERFETTO_UI_ORIGIN or https://ui.perfetto.dev)',
+  )
+  parser.add_argument(
+      '--public-origin',
+      default=os.environ.get('PERFETTO_MCP_PUBLIC_ORIGIN'),
+      help='External URL for the wrapper page on remote hosts (e.g. https://<port>-<host>.proxy.googlers.com)',
+  )
+  return parser.parse_args(argv)
+
+
+def main() -> None:
+  args = parse_args()
+  try:
+    asyncio.run(run_server(args))
+  except KeyboardInterrupt:
+    pass
+
+
+if __name__ == '__main__':
+  main()

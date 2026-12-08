@@ -24,12 +24,14 @@ The branch layout produced:
     .claude-plugin/marketplace.json     ← Claude marketplace
     .agents/plugins/marketplace.json    ← Codex marketplace
     plugins/perfetto/
-        .claude-plugin/plugin.json      ← Claude plugin manifest
+        .claude-plugin/plugin.json      ← Claude plugin manifest (+ MCP)
         .codex-plugin/plugin.json       ← Codex plugin manifest
+        .codex-plugin/mcp.json          ← Codex MCP config
         skills/
             index.json                  ← OpenCode discovery
             perfetto/SKILL.md           ← the skill
             perfetto/bin/trace_processor  ← bundled wrapper
+            perfetto/bin/perfetto_ui_mcp  ← bundled UI MCP bridge
     BRANCH_METADATA.json                ← main_sha, tag, built_at
 
 The fallback installer is not bundled here: get.perfetto.dev/agents-install
@@ -83,6 +85,7 @@ DEFAULT_SKILLS_SRC = REPO_ROOT / 'ai' / 'skills'
 SKILL_NAME = 'perfetto'
 EXTENSIONS_SRC = REPO_ROOT / 'ai' / 'extensions'
 TRACE_PROCESSOR_SRC = REPO_ROOT / 'tools' / 'trace_processor'
+UI_MCP_SRC = REPO_ROOT / 'tools' / 'perfetto_ui_mcp'
 GEN_SKILL_BUNDLE = REPO_ROOT / 'tools' / 'gen_skill_bundle.py'
 # The manifest whose `version` field we treat as the bundle's version (all
 # manifests carry the same value, stamped by roll-prebuilts).
@@ -110,11 +113,13 @@ def _emit_skill(skill_src: Path, dest_dir: Path) -> str:
       str(skill_src), '--out',
       str(dest_dir)
   ] + (['--adapter', str(adapter)] if adapter.exists() else []))
-  # The bundled wrapper, inside the skill so it survives every install
+  # The bundled wrappers, inside the skill so they survive every install
   # method (plugin subdir, agents-install copytree, index.json fetch).
   (out_dir / 'bin').mkdir()
   shutil.copy(TRACE_PROCESSOR_SRC, out_dir / 'bin' / 'trace_processor')
   (out_dir / 'bin' / 'trace_processor').chmod(0o755)
+  shutil.copy(UI_MCP_SRC, out_dir / 'bin' / 'perfetto_ui_mcp')
+  (out_dir / 'bin' / 'perfetto_ui_mcp').chmod(0o755)
   return SKILL_NAME
 
 
@@ -165,6 +170,8 @@ def build(output: Path, skills_src: Path) -> None:
        output / '.agents' / 'plugins' / 'marketplace.json'),
       (EXTENSIONS_SRC / 'codex' / 'plugin.json',
        plugin_dir / '.codex-plugin' / 'plugin.json'),
+      (EXTENSIONS_SRC / 'codex' / 'mcp.json',
+       plugin_dir / '.codex-plugin' / 'mcp.json'),
   ]
   for src, dst in copies:
     dst.parent.mkdir(parents=True, exist_ok=True)
