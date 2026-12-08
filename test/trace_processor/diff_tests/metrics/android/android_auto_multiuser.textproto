@@ -168,6 +168,18 @@ packet {
   ftrace_events {
     cpu: 1
     event {
+      timestamp: 3500000000
+      pid: 1
+      print {
+        buf: "S|5993|dispatchUserSwitch-10-to-11|0\n"
+      }
+    }
+  }
+}
+packet {
+  ftrace_events {
+    cpu: 1
+    event {
       timestamp: 4000000000
       pid: 1
       print {
