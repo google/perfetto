@@ -24,12 +24,12 @@ from python.generators.diff_tests.testing import TestSuite
 # both must import to exactly the same slices as a v5 log would.
 _JOBS = '''
   "worker","ts","dur","name"
-  "Worker 1",582000000,13000000,"obj/gn/standalone/libc++/deps.stamp"
-  "Worker 2",582000000,13000000,"obj/gn/standalone/sanitizers/deps.stamp"
+  "Worker 5",582000000,13000000,"obj/gn/standalone/libc++/deps.stamp"
+  "Worker 6",582000000,13000000,"obj/gn/standalone/sanitizers/deps.stamp"
   "Worker 3",582000000,20000000,"obj/include/perfetto/public/abi/base.stamp"
   "Worker 4",583000000,13000000,"obj/include/perfetto/public/protozero.stamp"
-  "Worker 5",583000000,20000000,"obj/protos/perfetto/protovm/source_set.stamp"
-  "Worker 6",588000000,16000000,"obj/protos/perfetto/config/ftrace/source_set.stamp"
+  "Worker 2",583000000,20000000,"obj/protos/perfetto/protovm/source_set.stamp"
+  "Worker 1",588000000,16000000,"obj/protos/perfetto/config/ftrace/source_set.stamp"
 '''
 
 # The jobs of the log, each with the name of the track it is drawn on. Those

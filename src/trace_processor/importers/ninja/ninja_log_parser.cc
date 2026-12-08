@@ -23,6 +23,7 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string_view>
 #include <tuple>
 #include <unordered_set>
@@ -313,13 +314,43 @@ base::Status NinjaLogParser::OnPushDataToSorter() {
   // as a consequence of job2 completion (otherwise it could have been started
   // earlier, soon after job 1 or Job 3). It seems to make more sense to draw
   // it next in the 2nd worker, i.e. next to job 2.
-  struct Worker {
-    int64_t busy_until;
-    TrackId track_id;
-  };
-  std::vector<Worker> workers;
-  size_t builds_written = 0;
+  std::vector<int64_t> busy_until;
+  std::vector<size_t> worker_of_job;
+  worker_of_job.reserve(jobs.size());
   for (const auto& job : jobs) {
+    // Pick the worker which has the greatest end time (busy_until) <= the
+    // job's start time. If all workers are busy, allocate a new one.
+    size_t worker = busy_until.size();
+    for (size_t cur = 0; cur < busy_until.size(); ++cur) {
+      if (busy_until[cur] <= job.start_ms &&
+          (worker == busy_until.size() ||
+           busy_until[worker] < busy_until[cur])) {
+        worker = cur;
+      }
+    }
+    if (worker == busy_until.size())
+      busy_until.push_back(0);
+    busy_until[worker] = job.end_ms;
+    worker_of_job.push_back(worker);
+  }
+
+  // Workers are numbered from the one that was busy until the latest, so
+  // that the long tail of the build is in the first tracks rather than
+  // scattered among tracks that went idle early.
+  std::vector<size_t> by_end(busy_until.size());
+  for (size_t i = 0; i < by_end.size(); ++i)
+    by_end[i] = i;
+  std::stable_sort(by_end.begin(), by_end.end(), [&](size_t a, size_t b) {
+    return busy_until[a] > busy_until[b];
+  });
+  std::vector<std::optional<TrackId>> worker_tracks(busy_until.size());
+  std::vector<uint32_t> worker_numbers(busy_until.size());
+  for (size_t i = 0; i < by_end.size(); ++i)
+    worker_numbers[by_end[i]] = static_cast<uint32_t>(i) + 1;
+
+  size_t builds_written = 0;
+  for (size_t i = 0; i < jobs.size(); ++i) {
+    const Job& job = jobs[i];
     // One slice per build, from the moment ninja started (which is where its
     // timestamps count from) to the end of its last job. The slice table is
     // sorted by timestamp, so it has to go in before the jobs of that build.
@@ -339,32 +370,18 @@ base::Status NinjaLogParser::OnPushDataToSorter() {
           (build.end_ms - build.start_ms) * kMsToNs);
     }
 
-    Worker* worker = nullptr;
-    for (Worker& cur : workers) {
-      // Pick the worker which has the greatest end time (busy_until) <= the
-      // job's start time.
-      if (cur.busy_until <= job.start_ms) {
-        if (!worker || worker->busy_until < cur.busy_until)
-          worker = &cur;
-      }
-    }
-    if (worker) {
-      // Update the worker's end time with the newly assigned job.
-      worker->busy_until = job.end_ms;
-    } else {
-      // All workers are busy, allocate a new one.
-      const auto worker_id = static_cast<uint32_t>(workers.size()) + 1;
-      TrackId track_id = ctx_->track_tracker->InternTrack(
-          kWorkerBlueprint, tracks::Dimensions(worker_id));
-      workers.emplace_back(Worker{/*busy_until=*/job.end_ms, track_id});
-      worker = &workers.back();
+    std::optional<TrackId>& track_id = worker_tracks[worker_of_job[i]];
+    if (!track_id) {
+      track_id = ctx_->track_tracker->InternTrack(
+          kWorkerBlueprint,
+          tracks::Dimensions(worker_numbers[worker_of_job[i]]));
     }
 
     const int64_t start_ns = job.start_ms * kMsToNs;
     const int64_t dur_ns = (job.end_ms - job.start_ms) * kMsToNs;
     StringId name_id = ctx_->storage->InternString(base::StringView(job.names));
-    ctx_->slice_tracker->Scoped(start_ns, worker->track_id, StringId::Null(),
-                                name_id, dur_ns);
+    ctx_->slice_tracker->Scoped(start_ns, *track_id, StringId::Null(), name_id,
+                                dur_ns);
   }
 
   // The number of jobs running at each moment. Jobs that end at a timestamp
