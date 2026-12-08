@@ -107,6 +107,9 @@ Unreleased:
       `PerfettoTeNamedProcessScopedFlow()`, which combine the flow id with a
       hash of a named scope, matching the C++ SDK's
       `perfetto::Flow::Global()`/`ProcessScoped()` overloads.
+    * Reduced the memory that the SDK allocates for each thread that uses it
+      from about 26 KB to about 0.3 KB on 64-bit, plus about 0.8 KB for each
+      data source that the thread traces.
   Tools:
     * Removed the standalone `traceconv` binary. The `traceconv` build
       target now builds `trace_processor_shell` running its
