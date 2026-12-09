@@ -74,7 +74,7 @@ class PhysicalPlan {
   const core::exec::Source& source() const {
     return pipeline_->steps().empty() ? pipeline_->input() : *pipeline_;
   }
-  const std::vector<Column>& columns() const { return columns_; }
+  base::Span<const Column> columns() const { return columns_; }
 
   // The main pipeline. Its output is the plan's output.
   const core::exec::Pipeline& pipeline() const { return *pipeline_; }
@@ -88,7 +88,7 @@ class PhysicalPlan {
   // cast when the plan was built from its literals. Passed to
   // Context::SetParams (see core::exec::RowCursor::Open) before each run. A
   // plan with bound params is run with RunParams instead.
-  const std::vector<core::exec::ParamValue>& params() const { return params_; }
+  base::Span<const core::exec::ParamValue> params() const { return params_; }
 
   // The StringPool used to intern/read string columns of this plan.
   const StringPool* pool() const { return pool_; }
@@ -207,8 +207,7 @@ class Lowering {
   void Keep(std::shared_ptr<const void> object);
   // Pointers to `columns`, which the plan keeps alive.
   core::FlexVector<const core::dataframe::Column*> KeepColumns(
-      const std::vector<std::shared_ptr<const core::dataframe::Column>>&
-          columns);
+      base::Span<const std::shared_ptr<const core::dataframe::Column>> columns);
 
   // Sets the pipeline's input. It must not already be set.
   void SetSource(core::exec::Source* source);
@@ -261,7 +260,7 @@ class Lowering {
   core::exec::IntervalLaneSpec QueryIntervalLanes(
       ColumnId ts,
       ColumnId dur,
-      const std::vector<ColumnId>& keys) const;
+      base::Span<const ColumnId> keys) const;
 
   // The batch position of a column.
   uint32_t QueryPosition(ColumnId id) const;
