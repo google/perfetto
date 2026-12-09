@@ -50,8 +50,8 @@ void trace_event(int type,
     PerfettoTeHlEmitImpl(perfettoTeCategory->impl, type,
                          type == PERFETTO_TE_TYPE_COUNTER ? nullptr : name,
                          extra->get());
-    extra->clear_extras();
   }
+  extra->clear_extras();
 }
 
 bool trace_event_with_formats(int type,

@@ -42,24 +42,7 @@ class GlobalState {
     if (PERFETTO_UNLIKELY(!cat)) {
       return 0;
     }
-    // Acquire pairs with the release store in EnableInstance().
-    const uint32_t enabled = cat->instances.load(std::memory_order_acquire);
-    if (!enabled) {
-      return 0;
-    }
-    const uint32_t raw_proto =
-        raw_proto_instances_.load(std::memory_order_relaxed);
-    if (!raw_proto) {
-      return PERFETTO_TE_EVENT_FORMAT_EXTRAS;
-    }
-    uint32_t formats = 0;
-    if (enabled & raw_proto) {
-      formats |= PERFETTO_TE_EVENT_FORMAT_RAW_PROTO;
-    }
-    if (enabled & ~raw_proto) {
-      formats |= PERFETTO_TE_EVENT_FORMAT_EXTRAS;
-    }
-    return formats;
+    return cat->active_formats.load(std::memory_order_relaxed);
   }
 
   void OnStart(const perfetto::protos::gen::TrackEventConfig& config,

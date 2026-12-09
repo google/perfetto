@@ -100,9 +100,6 @@ static jboolean dev_perfetto_sdk_PerfettoTraceCategory_is_enabled(
 static jint dev_perfetto_sdk_PerfettoTraceCategory_get_event_formats(
     PERFETTO_JNI_HOST_PARAMS_COMMA jlong ptr) {
   auto* category = toPointer<sdk_for_jni::Category>(ptr);
-  if (!category->is_category_enabled()) {
-    return 0;
-  }
   return static_cast<jint>(
       PerfettoTeCategoryImplGetEventFormats(category->get()->impl));
 }

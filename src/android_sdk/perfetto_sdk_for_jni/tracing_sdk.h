@@ -318,6 +318,7 @@ class CorrelationId {
     str_ = val;
     return str_.c_str();
   }
+  std::string* mutable_str() { return &str_; }
   PerfettoTeHlExtraCorrelationIdUnion* get() { return &correlation_id_; }
 
  private:
@@ -341,6 +342,7 @@ class DebugArg {
     value_ = val;
     return value_.c_str();
   }
+  std::string* mutable_value() { return &value_; }
   PerfettoTeHlExtraDebugArgUnion* get() { return &arg_; }
 
  private:
@@ -360,6 +362,7 @@ class ProtoField {
     str_ = val;
     return str_.c_str();
   }
+  std::string* mutable_str() { return &str_; }
 
   uint8_t* set_bytes(uint32_t id, size_t len) {
     bytes_.reset(len > 0 ? new uint8_t[len] : nullptr);
