@@ -54,12 +54,6 @@ namespace perfetto::trace_processor::pipeline {
 class Lowering;
 class PlanNode;
 
-// A relation a source reads: the plan node producing it and its columns.
-struct SourceRelation {
-  PlanNodeId node = 0;
-  std::vector<NamedColumn> columns;
-};
-
 // A dataframe column a scan reads.
 struct ScanDataframeColumn {
   uint32_t index = 0;
@@ -122,8 +116,8 @@ class Scan final : public PlanOperation {
   static const OperationRegistration kRegistration;
 
   // Builds the plan for what a source reads: a dataframe or SQL.
-  static base::StatusOr<SourceRelation> BuildRelation(Compiler*,
-                                                      uint32_t source);
+  static base::StatusOr<Builder::ScanResult> BuildRelation(Compiler*,
+                                                           uint32_t source);
 
   // The name a source's columns can be qualified with, if it has one.
   static std::optional<NameId> SourceQualifier(
@@ -181,11 +175,6 @@ class Scan final : public PlanOperation {
   // sources become dataframe arguments when the plan is written into SQL, and
   // those are bound to dataframes when it is loaded.
   using Source = std::variant<Dataframe, std::string, DataframeArg>;
-  // A column a dataframe scan reads, and the name it is read as.
-  struct DataframeColumn {
-    NameId name;
-    uint32_t index;
-  };
 
   friend class Builder;
   // Test-only formatting; keep payload details out of the public interface.
@@ -228,10 +217,6 @@ class Scan final : public PlanOperation {
                                         const ScanDataframe& data);
   static PlanType ColumnTypeFor(const dataframe::Dataframe& dataframe,
                                 uint32_t index);
-  static Scan BuildDataframeScan(Compiler*,
-                                 const dataframe::Dataframe& dataframe,
-                                 std::string name,
-                                 const std::vector<DataframeColumn>& columns);
   // The columns of a source read through SQLite.
   static base::StatusOr<perfetto_sql::analysis::RelationLineage> AnalyzeSource(
       Compiler*,
@@ -241,12 +226,7 @@ class Scan final : public PlanOperation {
   static const dataframe::Dataframe* FindRenamedDataframe(
       Compiler*,
       const perfetto_sql::analysis::RelationLineage& lineage,
-      std::vector<DataframeColumn>* columns);
-  static Scan BuildSqlScan(
-      Compiler*,
-      uint32_t from,
-      const perfetto_sql::analysis::RelationLineage& lineage);
-  static void AddScanColumn(Compiler*, Scan* scan, NameId name, PlanType type);
+      std::vector<Builder::TableColumn>* columns);
 
   // Sets a source answering `search_`.
   void LowerSearch(Lowering*,

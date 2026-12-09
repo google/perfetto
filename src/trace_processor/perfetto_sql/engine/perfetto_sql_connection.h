@@ -46,6 +46,7 @@
 #include "src/trace_processor/perfetto_sql/parser/perfetto_sql_parser.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_key.h"
+#include "src/trace_processor/perfetto_sql/pipeline/prepared_statement.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_module.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_result.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_window_function.h"
@@ -512,7 +513,7 @@ class PerfettoSqlConnection {
   base::Status ExecuteCreateMacro(const PerfettoSqlParser::CreateMacro&);
 
   base::StatusOr<SqliteConnection::PreparedStatement> PreparePipeline(
-      pipeline::LogicalPlan,
+      pipeline::PreparedStatement,
       const SqlSource&);
 
   base::Status ExecuteCreateIndex(const PerfettoSqlParser::CreateIndex&);

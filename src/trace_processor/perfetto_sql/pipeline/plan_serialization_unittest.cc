@@ -73,8 +73,9 @@ class PlanSerializationTest : public ::testing::Test {
     PerfettoSqlParser parser(macros_, catalog_, /*pipelines_allowed=*/true);
     parser.Reset(SqlSource::FromExecuteQuery(sql));
     PERFETTO_CHECK(parser.Next());
-    LogicalPlan plan = std::move(
-        std::get<PerfettoSqlParser::Pipeline>(parser.TakeStatement()).plan);
+    LogicalPlan plan = TestCatalog::ExtractPlan(
+        std::move(std::get<PerfettoSqlParser::Pipeline>(parser.TakeStatement())
+                      .statement));
     auto dataframes =
         TestCatalog::BuildSqlSources(connection_.get(), &pool_, plan);
     PERFETTO_CHECK(dataframes.ok());
