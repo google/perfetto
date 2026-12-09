@@ -492,7 +492,9 @@ Translator::TranslateAggregateList(uint32_t list_id) {
     if (function == "COUNT" && call.flags.bits.star) {
       item.function = Function::kCountStar;
     } else {
-      if (function == "SUM") {
+      if (function == "COUNT") {
+        item.function = Function::kCount;
+      } else if (function == "SUM") {
         item.function = Function::kSum;
       } else if (function == "MIN") {
         item.function = Function::kMin;
@@ -514,10 +516,13 @@ Translator::TranslateAggregateList(uint32_t list_id) {
       uint32_t arg_id = syntaqlite_list_child_id(args, 0);
       ASSIGN_OR_RETURN(item.column, ResolveColumnExpr(arg_id));
       PlanType type = ColumnType(item.column);
-      if (type.storage() &&
-          !(type.Is<core::Uint32>() || type.Is<core::Int32>() ||
-            type.Is<core::Int64>())) {
-        return Expected(arg_id, "an integer column");
+      if (type.Is<core::Double>()) {
+        item.input = Builder::AggregateItem::Input::kDouble;
+      } else if (type.Is<core::String>()) {
+        item.input = Builder::AggregateItem::Input::kString;
+      }
+      if (!core::exec::CanAggregate(item.function, item.input)) {
+        return Expected(arg_id, "a number to sum, not a string");
       }
     }
     out.items.push_back(item);

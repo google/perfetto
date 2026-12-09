@@ -345,9 +345,9 @@ executor's shared aggregate functions
 (`/src/trace_processor/core/exec/aggregate_function.h`), as `INTERVAL FLATTEN`
 and `AGGREGATE` do:
 
-- Aggregated columns are converted to flat `Int64`. A sum skips `NULL`s and
-  notes whether it added anything, so a sum of nothing is `NULL`. Overflow is
-  an error.
+- Aggregated integer columns are converted to flat `Int64`; double and string
+  columns are read as they are. A sum skips `NULL`s and notes whether it added
+  anything, so a sum of nothing is `NULL`. Integer overflow is an error.
 - Every node's aggregate states sit in one vector indexed by node number. For
   each batch, every row is added into its node's state, then states are merged
   along the batch's edges in row order:
