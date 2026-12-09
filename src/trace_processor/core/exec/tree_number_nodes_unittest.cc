@@ -77,8 +77,7 @@ struct Numbered {
 };
 
 // Ids are numbered densely. A parent id that has not been seen yet is
-// numbered when first referenced, so child-first input works. Ids that are
-// already dense node numbers are used as is, without a map.
+// numbered when first referenced, so child-first input works.
 TEST(TreeNumberNodesTest, IdsAreNumberedDensely) {
   struct Case {
     std::vector<int64_t> ids;
@@ -86,36 +85,23 @@ TEST(TreeNumberNodesTest, IdsAreNumberedDensely) {
     std::vector<bool> has_parent;
     std::vector<uint32_t> nodes;
     std::vector<uint32_t> parent_nodes;
-    bool dense;
   };
   std::vector<Case> cases = {
-      {{0, 1, 2},
-       {0, 0, 1},
-       {false, true, true},
-       {0, 1, 2},
-       {kNoNode, 0, 1},
-       true},
+      {{0, 1, 2}, {0, 0, 1}, {false, true, true}, {0, 1, 2}, {kNoNode, 0, 1}},
       // Sparse ids, as in a filtered table.
       {{500, 900, 700},
        {0, 500, 900},
        {false, true, true},
        {0, 1, 2},
-       {kNoNode, 0, 1},
-       false},
+       {kNoNode, 0, 1}},
       // Children before parents.
-      {{2, 1, 0},
-       {1, 0, 0},
-       {true, true, false},
-       {0, 1, 2},
-       {1, 2, kNoNode},
-       false},
+      {{2, 1, 0}, {1, 0, 0}, {true, true, false}, {0, 1, 2}, {1, 2, kNoNode}},
   };
   for (const Case& c : cases) {
     Numbered<int64_t> run(StorageType{Int64{}}, c.ids, c.parents, c.has_parent);
     ASSERT_TRUE(run.Process());
     EXPECT_EQ(test::ReadColumn<uint32_t>(run.out, 2), c.nodes);
     EXPECT_EQ(test::ReadColumn<uint32_t>(run.out, 3), c.parent_nodes);
-    EXPECT_EQ(run.op.IsDenseForTesting(*run.state), c.dense);
   }
 }
 
@@ -197,7 +183,6 @@ TEST(TreeNumberNodesTest, AParentPointingForwardIsNumberedTheSameWay) {
               ::testing::ElementsAre(0u, 1u, 2u, 3u));
   EXPECT_THAT(test::ReadColumn<uint32_t>(run.out, 3),
               ::testing::ElementsAre(kNoNode, 2u, 0u, 1u));
-  EXPECT_TRUE(run.op.IsDenseForTesting(*run.state));
 }
 
 // A parent numbered ahead of its row is not mistaken for a row seen when an
@@ -218,7 +203,6 @@ TEST(TreeNumberNodesTest, AParentNumberedAheadStillGetsItsRow) {
               ::testing::ElementsAre(1u));
   EXPECT_THAT(test::ReadColumn<uint32_t>(run.out, 3),
               ::testing::ElementsAre(kNoNode));
-  EXPECT_TRUE(run.op.IsDenseForTesting(*run.state));
 }
 
 // The shape of a table like stack_profile_callsite: an id column and a
@@ -235,8 +219,7 @@ inline constexpr auto kCallsiteShaped = dataframe::CreateTypedDataframeSpec(
                                      HasDuplicates{}));
 
 // A whole table's ids are already node numbers, so scanning one through the
-// operator hands back the row numbers and never builds a map, however many
-// batches it takes.
+// operator hands back the row numbers, however many batches it takes.
 TEST(TreeNumberNodesTest, AScannedIdColumnIsItsOwnNumbering) {
   StringPool pool;
   dataframe::Dataframe df =
@@ -268,7 +251,6 @@ TEST(TreeNumberNodesTest, AScannedIdColumnIsItsOwnNumbering) {
   while (scan.GetData(in, *scan_state)) {
     ASSERT_TRUE(expand.Process(in, *expand_state));
     ASSERT_TRUE(test::ProcessCopy(op, in, out, *state));
-    ASSERT_TRUE(op.IsDenseForTesting(*state));
     std::vector<uint32_t> nodes = test::ReadColumn<uint32_t>(out, 2);
     std::vector<uint32_t> parents = test::ReadColumn<uint32_t>(out, 3);
     ASSERT_EQ(nodes.size(), out.size());

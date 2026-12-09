@@ -27,6 +27,7 @@
 
 #include "perfetto/base/logging.h"
 #include "perfetto/ext/base/span.h"
+#include "perfetto/ext/base/status_or.h"
 #include "perfetto/ext/base/string_utils.h"
 #include "perfetto/ext/base/variant.h"
 #include "src/trace_processor/containers/string_pool.h"
@@ -233,6 +234,18 @@ class SearchScansDiffTest : public ::testing::Test {
     return type.Is<Id>() ? StorageType{Uint32{}} : type;
   }
 
+  base::StatusOr<dataframe::LogicalPlan> PlanLogical(
+      std::vector<dataframe::FilterSpec>* specs) {
+    std::vector<std::shared_ptr<dataframe::Column>> columns;
+    for (uint32_t i = 0; i < df_->column_names().size(); ++i) {
+      columns.push_back(
+          std::const_pointer_cast<dataframe::Column>(df_->shared_column(i)));
+    }
+    return dataframe::LogicalPlanner::Plan(df_->row_count(), columns,
+                                           df_->indexes(), *specs, {}, {}, {},
+                                           uint64_t{1} << kMaybe);
+  }
+
   std::optional<ExecPlan> Lower(const dataframe::LogicalPlan& plan,
                                 ReadDirection direction) {
     FlexVector<const dataframe::Column*> columns;
@@ -390,8 +403,7 @@ TEST_F(SearchScansDiffTest, FindsWhatTheInterpreterFinds) {
         shape.emplace_back(col, op);
       }
       std::vector<dataframe::FilterSpec> planned = specs;
-      auto logical = df_->PlanQueryLogicalForTesting(planned, {}, {}, {},
-                                                     uint64_t{1} << kMaybe);
+      auto logical = PlanLogical(&planned);
       ASSERT_TRUE(logical.ok());
       std::optional<ExecPlan> exec = Lower(*logical, ReadDirection::kForwards);
       if (!exec) {
