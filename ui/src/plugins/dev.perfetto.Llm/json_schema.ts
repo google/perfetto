@@ -16,7 +16,8 @@ import {z} from 'zod';
 
 /**
  * Convert a zod schema (how tools author their input shape) into the JSON
- * Schema that an OpenAI-compatible `tools[].function.parameters` expects.
+ * Schema that tool-calling backends expect (e.g. an OpenAI-compatible
+ * `tools[].function.parameters`, or an MCP tool's `inputSchema`).
  *
  * @param schema The zod schema to convert.
  * @returns The JSON schema as a POJO.

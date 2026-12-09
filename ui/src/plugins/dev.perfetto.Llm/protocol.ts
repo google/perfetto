@@ -154,9 +154,47 @@ export interface AvailableModel {
   readonly name: string;
 }
 
+// --- Stateful sessions -------------------------------------------------------
+
+// What a session is fixed to when it is opened. Changing any of these means
+// opening a new session.
+export interface SessionOptions {
+  readonly systemPrompt: string;
+  readonly tools: readonly ToolDef[];
+  // The conversation so far, for a session opened mid-conversation (a restored
+  // chat, a model switch, a retry after an error). Empty for a new chat.
+  readonly history: readonly Message[];
+}
+
+// A conversation with a model that keeps its own context between turns.
+//
+// The caller still owns the transcript. On every send() it passes the
+// messages appended to its transcript since the previous send(): normally the
+// model's own previous turn (text and tool calls), followed by the new input
+// (a user message, or tool results and maybe a user message typed while the
+// tools ran). A session over a stateless backend appends all of them to its
+// copy of the history and resends it; a stateful backend (a local agent that
+// keeps its own context) skips the model's own messages and only forwards the
+// new input.
+export interface Session {
+  // Stream the model's next turn. Same events and the same single terminal
+  // `stop` as Protocol.createStream().
+  send(
+    messages: readonly Message[],
+    signal: AbortSignal,
+  ): AsyncGenerator<StreamEvent, void, void>;
+  // Release whatever the session holds (e.g. a backend process). The session
+  // must not be used afterwards.
+  close(): void;
+}
+
 // The contract a protocol implementation must satisfy. Implemented by protocol
 // plugins (e.g. dev.perfetto.LlmProtocolGemini) and registered with the gateway
 // via registerProtocol().
+//
+// A protocol implements createStream() (stateless backends: the gateway keeps
+// the history and resends it), openSession() (backends that keep their own
+// context), or both.
 export interface Protocol {
   // Stable id referenced by providers, e.g. 'gemini'.
   readonly id: string;
@@ -182,10 +220,20 @@ export interface Protocol {
   // throw for backend errors - it emits {type:'stop', reason:'error'} so the
   // consumer can render it in the chat). `credentials` is the provider's
   // configured credential bag (keyed by CredentialField.key).
-  createStream(
+  createStream?(
     model: string,
     request: Request,
     credentials: Readonly<Record<string, string>>,
     signal?: AbortSignal,
   ): AsyncGenerator<StreamEvent, void, void>;
+
+  // Open a stateful session (see Session). Protocols that only implement
+  // createStream() get one from the gateway for free (HistorySession).
+  // Synchronous: any connecting happens lazily, and a backend that can't be
+  // reached reports it as an error `stop` from the first send().
+  openSession?(
+    model: string,
+    options: SessionOptions,
+    credentials: Readonly<Record<string, string>>,
+  ): Session;
 }

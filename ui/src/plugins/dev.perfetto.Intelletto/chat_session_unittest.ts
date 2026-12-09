@@ -349,3 +349,83 @@ describe('ChatSession dynamic registries', () => {
     });
   });
 });
+
+describe('ChatSession with a stateful protocol', () => {
+  test('keeps one model session across rounds and turns, sending only what is new', async () => {
+    const opens: number[] = [];
+    const sends: string[][] = [];
+    const replies: StreamEvent[][] = [
+      [
+        {type: 'tool-call', call: {id: 'c1', name: 'echo', args: {}}},
+        {type: 'stop', reason: 'tool-calls'},
+      ],
+      [
+        {type: 'text', text: 'done'},
+        {type: 'stop', reason: 'end'},
+      ],
+      [{type: 'stop', reason: 'error', error: {kind: 'unknown', message: 'x'}}],
+      [
+        {type: 'text', text: 'recovered'},
+        {type: 'stop', reason: 'end'},
+      ],
+    ];
+    const protocol: Protocol = {
+      id: 'stateful-proto',
+      label: 'Stateful',
+      capabilities: {nativeToolCalling: true, streaming: true},
+      credentialFields: [],
+      openSession(_model, options) {
+        opens.push(options.history.length);
+        return {
+          async *send(messages) {
+            sends.push(messages.map((m) => m.role));
+            yield* ensureDefined(replies.shift());
+          },
+          close() {},
+        };
+      },
+    };
+    const gateway = new LlmGateway(createFakeProvidersSetting());
+    gateway.registerProtocol(protocol);
+    gateway.registerProvider({
+      id: MODEL.providerId,
+      protocol: protocol.id,
+      credentials: {},
+      models: [
+        {id: MODEL.modelId, modelName: MODEL.modelId, roles: ['agentic']},
+      ],
+    });
+    const tools = new ToolRegistry();
+    tools.registerTool({
+      name: 'echo',
+      description: 'Echo',
+      shape: {},
+      callback: async () => 'echoed',
+    });
+    const session = new ChatSession(
+      gateway,
+      tools,
+      new ContextRegistry(),
+      'System.',
+      new ConversationStore(),
+      {model: MODEL},
+    );
+
+    // A tool round and the final answer run in one session.
+    await session.send('First', MODEL);
+    expect(opens).toEqual([0]);
+    expect(sends).toEqual([['user'], ['tool-call', 'tool-result']]);
+
+    // The next turn reuses it and carries the previous answer along.
+    await session.send('Second', MODEL);
+    expect(opens).toEqual([0]);
+    expect(sends[2]).toEqual(['model', 'user']);
+
+    // After a backend error, a retry opens a new session seeded with the
+    // history, and resends the pending user message.
+    expect(session.canRetry).toBe(true);
+    await session.retry(MODEL);
+    expect(opens).toEqual([0, 4]);
+    expect(sends[3]).toEqual(['user']);
+  });
+});
