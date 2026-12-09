@@ -572,11 +572,19 @@ base::Status CheckCondition(const LogicalPlan& plan, const Expr& conjunct) {
   return mismatch ? base::ErrStatus("%s", mismatch->c_str()) : base::OkStatus();
 }
 
-void MarkExprColumns(const Expr& e, std::vector<bool>* needed) {
+std::vector<ColumnId> ExprColumns(const Expr& e) {
+  std::vector<ColumnId> columns;
   for (const ex::ExprStep& node : e.nodes) {
     if (node.op == Op::kColumn) {
-      (*needed)[node.a] = true;
+      columns.push_back(node.a);
     }
+  }
+  return columns;
+}
+
+void MarkExprColumns(const Expr& e, std::vector<bool>* needed) {
+  for (ColumnId column : ExprColumns(e)) {
+    (*needed)[column] = true;
   }
 }
 

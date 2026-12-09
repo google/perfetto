@@ -47,6 +47,8 @@ class AggregateStage final : public PlanOperation {
   // PlanOperation implementation. Dispatch goes through the base interface.
   std::optional<uint32_t> Prune(std::vector<bool>* needed) override;
   InputNeeds Needs(uint32_t input) const override;
+  // A condition on a group key keeps or drops whole groups.
+  std::optional<uint32_t> MovesCondition(ColumnId column) const override;
   OutputProperties Derive(DeriveContext&) const override;
   void Lower(Lowering*, const PlanNode&) const override;
   void Serialize(PlanCodec&) override;

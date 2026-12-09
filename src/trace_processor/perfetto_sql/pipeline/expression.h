@@ -66,6 +66,8 @@ base::StatusOr<PlanType> CheckExprType(const LogicalPlan& plan, const Expr&);
 // Checks `conjunct` as a WHERE condition as far as the column types known in
 // `plan` allow. A failure names what was expected.
 base::Status CheckCondition(const LogicalPlan& plan, const Expr& conjunct);
+// The columns `expr` reads, once for each time it reads them.
+std::vector<ColumnId> ExprColumns(const Expr&);
 
 // Marks the columns `expr` reads.
 void MarkExprColumns(const Expr&, std::vector<bool>* needed);

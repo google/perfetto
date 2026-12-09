@@ -22,6 +22,7 @@
 #include <optional>
 #include <vector>
 
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/join.h"
 #include "src/trace_processor/core/util/bit_vector.h"
@@ -44,6 +45,19 @@ std::optional<uint32_t> Join::Prune(std::vector<bool>* needed) {
   }
   for (ColumnId key : keys_[1]) {
     (*needed)[key] = true;
+  }
+  return std::nullopt;
+}
+
+std::optional<uint32_t> Join::MovesCondition(ColumnId column) const {
+  auto has = [column](base::Span<const ColumnId> columns) {
+    return std::find(columns.begin(), columns.end(), column) != columns.end();
+  };
+  if (!has(outputs_) && !has(keys_[1])) {
+    return 0;
+  }
+  if (kind_ == ex::JoinSpec::Kind::kInner) {
+    return 1;
   }
   return std::nullopt;
 }
