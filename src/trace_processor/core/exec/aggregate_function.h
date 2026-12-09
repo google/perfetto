@@ -19,8 +19,8 @@
 
 #include <cstdint>
 #include <memory>
-#include <vector>
 
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/exec/column_view.h"
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/operator.h"
@@ -40,7 +40,7 @@ struct AggregateCall {
 };
 
 // Adds the columns `aggregates` read to `out`.
-inline void DescribeAggregateReads(const std::vector<AggregateCall>& aggregates,
+inline void DescribeAggregateReads(base::Span<const AggregateCall> aggregates,
                                    StepColumns* out) {
   for (const AggregateCall& call : aggregates) {
     if (call.function != AggregateCall::Function::kCountStar) {
@@ -72,7 +72,7 @@ class AggregateInputLoader {
             uint32_t count,
             AggregateInput* out);
 
-  // Ends a run (see RunHeld).
+  // Ends a run (see Held).
   void EndRun() {
     EndRunOf(&values_);
     EndRunOf(&valid_);
@@ -103,7 +103,7 @@ class SeenBytes {
   // groups in all, whose input holds nulls if `nulls`.
   uint8_t* For(uint32_t groups, bool nulls);
   void Clear();
-  // Clear(), keeping only small allocations for the next run (see RunHeld).
+  // Clear(), keeping only small allocations for the next run (see Held).
   void EndRun();
 
  private:

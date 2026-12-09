@@ -66,14 +66,16 @@ source_set("export_json") {
     "../base",
     "containers",
     "importers/common",
-    "storage",
     "tables",
     "types",
     "util:args_utils",
-    "util:cold_sort",
     "util:json_value",
+    "util:sort",
   ]
-  public_deps = [ "../../include/perfetto/ext/trace_processor:export_json" ]
+  public_deps = [
+    "../../include/perfetto/ext/trace_processor:export_json",
+    "storage",
+  ]
 }
 
 source_set("metatrace") {
@@ -186,6 +188,7 @@ if (enable_perfetto_trace_processor_sqlite) {
       "trace_processor_impl.h",
     ]
     deps = [
+      ":export_json",
       ":io",
       ":metatrace",
       ":storage_minimal",
@@ -251,6 +254,7 @@ if (enable_perfetto_trace_processor_sqlite) {
       "plugins/experimental_slice_layout",
       "plugins/flamechart:intrinsics",
       "plugins/flamegraph:intrinsics",
+      "plugins/gpu_track_descriptor",
       "plugins/graph_scan",
       "plugins/graph_traversal",
       "plugins/import",
@@ -381,6 +385,15 @@ if (enable_perfetto_trace_processor_sqlite) {
     }
   }
 
+  # trace_processor_shell running its traceconv-compatible CLI.
+  executable("traceconv") {
+    deps = [
+      ":trace_processor_shell_lib",
+      "../../gn:default_deps",
+    ]
+    sources = [ "traceconv_main.cc" ]
+  }
+
   # Shell target which does not link all the extra libraryes linked by
   # trace processor shell (e.g. httpd, libprotobuf etc.). Use for binary size
   # analysis of the trace processor library.
@@ -419,6 +432,15 @@ perfetto_unittest_source_set("top_level_unittests") {
     "importers/systrace:full",
     "util:trace_type",
   ]
+
+  if (enable_perfetto_trace_processor_sqlite) {
+    sources += [ "trace_processor_impl_unittest.cc" ]
+    deps += [
+      ":lib",
+      "perfetto_sql/engine",
+      "sqlite",
+    ]
+  }
 
   if (enable_perfetto_trace_processor_json && !is_win) {
     # export_json_unittest.cc uses base::TempFile, which is not supported on
@@ -473,6 +495,7 @@ perfetto_unittest_source_set("unittests") {
   if (enable_perfetto_trace_processor_sqlite) {
     deps += [
       "../perfetto_sql/analysis:unittests",
+      "../tools/pfsql:unittests",
       "perfetto_sql/engine:unittests",
       "perfetto_sql/parser:unittests",
       "perfetto_sql/pipeline:unittests",

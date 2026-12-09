@@ -33,8 +33,8 @@
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/dataframe/types.h"
 #include "src/trace_processor/core/exec/context.h"
-#include "src/trace_processor/core/exec/filter_value.h"
 #include "src/trace_processor/core/exec/operator.h"
+#include "src/trace_processor/core/exec/param_value.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/util/range.h"
 
@@ -43,17 +43,21 @@ namespace {
 
 using filter::CastFilterValueResult;
 
+// Out of line, so that FindAll builds no CastFilterValueResult::Value on the
+// path of every other search.
+PERFETTO_NO_INLINE Range SearchSortedString(const filter::SortedColumn& column,
+                                            RangeOp op,
+                                            const char* str,
+                                            Range range) {
+  return filter::SearchSorted(column, op, CastFilterValueResult::Value(str),
+                              range);
+}
+
 }  // namespace
 
-SortedScan::SortedScan(
-    std::vector<std::shared_ptr<const dataframe::Column>> columns,
-    uint32_t row_count,
-    std::vector<Search> searches,
-    const StringPool* pool)
-    : columns_(std::move(columns)),
-      row_count_(row_count),
-      searches_(std::move(searches)),
-      pool_(pool) {
+SortedSearches::SortedSearches(std::vector<Search> searches,
+                               const StringPool* pool)
+    : searches_(std::move(searches)), pool_(pool) {
   for (const Search& s : searches_) {
     std::optional<RangeOp> op = s.op.TryDowncast<RangeOp>();
     PERFETTO_CHECK(op);
@@ -69,12 +73,29 @@ SortedScan::SortedScan(
                 searches_[0].op.Is<Eq>();
 }
 
+SortedSearches::~SortedSearches() = default;
+
+Range SortedSearches::Find(const Context& context, Range rows) const {
+  return only_id_eq_ ? FindIdEq(context, rows) : FindAll(context, rows);
+}
+
+SortedScan::SortedScan(
+    std::vector<std::shared_ptr<const dataframe::Column>> columns,
+    uint32_t row_count,
+    std::vector<Search> searches,
+    const StringPool* pool,
+    ReadDirection direction)
+    : columns_(std::move(columns)),
+      row_count_(row_count),
+      searches_(std::move(searches), pool),
+      direction_(direction) {}
+
 SortedScan::~SortedScan() = default;
 SortedScan::State::~State() = default;
 
 std::unique_ptr<OperatorState> SortedScan::MakeState(Context& context) const {
   auto state = std::make_unique<State>();
-  state->reader.Init(columns_, context);
+  state->reader.Init(columns_);
   state->context = &context;
   return state;
 }
@@ -83,53 +104,49 @@ void SortedScan::Rewind(OperatorState& state) const {
   state.Cast<State>().searched = false;
 }
 
-Range SortedScan::Find(const Context& context) const {
-  const FilterValue* values = context.filter_values().b;
-  Range range{0, row_count_};
+Range SortedSearches::FindAll(const Context& context, Range rows) const {
+  const ParamValue* values = context.params().b;
+  Range range = rows;
   for (uint32_t i = 0; i < searches_.size() && !range.empty(); ++i) {
     const Search& s = searches_[i];
-    PERFETTO_DCHECK(s.value < context.filter_values().size());
-    const FilterValue& cast = values[s.value];
-    if (cast.value.validity == CastFilterValueResult::kNoneMatch) {
+    PERFETTO_DCHECK(s.param < context.params().size());
+    const ParamValue& cast = values[s.param];
+    if (cast.validity == CastFilterValueResult::kNoneMatch) {
       range.e = range.b;
       break;
     }
-    if (cast.value.validity == CastFilterValueResult::kAllMatch) {
+    if (cast.validity == CastFilterValueResult::kAllMatch) {
       continue;
     }
-    const dataframe::Column& column = *s.column;
     switch (s.kind) {
       case Search::Kind::kBinarySearch: {
         const Sorted& sorted = sorted_[i];
         if (sorted.string_eq) {
           // String = values are cast to an interned id.
-          range = filter::SearchSorted(
-              sorted.column, sorted.op,
-              CastFilterValueResult::Value(pool_->Get(cast.string_id).c_str()),
-              range);
+          range = SearchSortedString(sorted.column, sorted.op,
+                                     pool_->Get(cast.string_id).c_str(), range);
         } else if (sorted.column.type.Is<String>()) {
           // `value` points into `text`, and goes stale if the value is moved.
-          range = filter::SearchSorted(
-              sorted.column, sorted.op,
-              CastFilterValueResult::Value(cast.text.c_str()), range);
+          range = SearchSortedString(sorted.column, sorted.op,
+                                     cast.text().c_str(), range);
         } else {
-          range = filter::SearchSorted(sorted.column, sorted.op,
-                                       cast.value.value, range);
+          range =
+              filter::SearchSorted(sorted.column, sorted.op, cast.value, range);
         }
         break;
       }
       case Search::Kind::kSetIdEq:
         filter::SetIdSortedEqualRange(
-            column.storage.unchecked_data<Uint32>(),
-            base::unchecked_get<uint32_t>(cast.value.value), range);
+            static_cast<const uint32_t*>(sorted_[i].column.data),
+            base::unchecked_get<uint32_t>(cast.value), range);
         break;
       case Search::Kind::kSmallValueEq: {
         const auto& small =
-            column.specialized_storage
+            s.column->specialized_storage
                 .unchecked_get<dataframe::SpecializedStorage::SmallValueEq>();
         filter::SmallValueEqualRange(
             small.bit_vector, small.prefix_popcount.data(),
-            base::unchecked_get<uint32_t>(cast.value.value), range);
+            base::unchecked_get<uint32_t>(cast.value), range);
         break;
       }
     }
@@ -137,14 +154,12 @@ Range SortedScan::Find(const Context& context) const {
   return range;
 }
 
-Range SortedScan::FindIdEq(const Context& context) const {
-  Range range{0, row_count_};
-  const FilterValue& cast = context.filter_values().b[searches_[0].value];
-  if (PERFETTO_LIKELY(cast.value.validity == CastFilterValueResult::kValid)) {
-    filter::IdEqualRange(
-        base::unchecked_get<CastFilterValueResult::Id>(cast.value.value).value,
-        range);
-  } else if (cast.value.validity == CastFilterValueResult::kNoneMatch) {
+Range SortedSearches::FindIdEq(const Context& context, Range rows) const {
+  Range range = rows;
+  const ParamValue& cast = context.params().b[searches_[0].param];
+  if (PERFETTO_LIKELY(cast.validity == CastFilterValueResult::kValid)) {
+    filter::IdEqualRange(base::unchecked_get<uint32_t>(cast.value), range);
+  } else if (cast.validity == CastFilterValueResult::kNoneMatch) {
     range.e = range.b;
   }
   return range;
@@ -153,7 +168,7 @@ Range SortedScan::FindIdEq(const Context& context) const {
 bool SortedScan::GetData(RowBatch& out, OperatorState& state) const {
   State& s = state.Cast<State>();
   if (PERFETTO_UNLIKELY(!s.searched)) {
-    s.reader.Start(only_id_eq_ ? FindIdEq(*s.context) : Find(*s.context));
+    s.reader.Start(searches_.Find(*s.context, {0, row_count_}), direction_);
     s.searched = true;
   }
   return s.reader.Read(out);

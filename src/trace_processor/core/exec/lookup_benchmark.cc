@@ -38,10 +38,11 @@
 #include "src/trace_processor/core/dataframe/dataframe.h"
 #include "src/trace_processor/core/dataframe/specs.h"
 #include "src/trace_processor/core/dataframe/typed_cursor.h"
+#include "src/trace_processor/core/exec/expand.h"
 #include "src/trace_processor/core/exec/filter.h"
-#include "src/trace_processor/core/exec/filter_value.h"
 #include "src/trace_processor/core/exec/index_scan.h"
 #include "src/trace_processor/core/exec/operator.h"
+#include "src/trace_processor/core/exec/param_value.h"
 #include "src/trace_processor/core/exec/pipeline.h"
 #include "src/trace_processor/core/exec/row_cursor.h"
 #include "src/trace_processor/core/exec/sorted_scan.h"
@@ -69,8 +70,11 @@ struct Args {
       keys.push_back(pool.InternString(
           base::StackString<32>("debug.key_%u", i).string_view()));
     }
-    dataframe::AdhocDataframeBuilder builder({"arg_set_id", "key", "int_value"},
-                                             &pool);
+    // DenseNull like ArgTable's key, kept by a null row past every lookup.
+    dataframe::AdhocDataframeBuilder builder(
+        {"arg_set_id", "key", "int_value"}, &pool,
+        dataframe::AdhocDataframeBuilder::Options{
+            {}, dataframe::NullabilityType::kDenseNull});
     uint32_t row = 0;
     while (row < kRows) {
       uint32_t size =
@@ -90,10 +94,14 @@ struct Args {
       }
       row += size;
     }
+    PERFETTO_CHECK(builder.PushNonNull(kArgSetId, int64_t{kRows}));
+    builder.PushNull(kKey);
+    builder.PushNull(kIntValue);
     auto built = std::move(builder).Build();
     PERFETTO_CHECK(built.ok());
     df = std::make_unique<dataframe::Dataframe>(std::move(*built));
     PERFETTO_CHECK(df->column(kArgSetId).sort_state.Is<SetIdSorted>());
+    PERFETTO_CHECK(df->column(kKey).null_storage.nullability().Is<DenseNull>());
 
     // Each lookup is of a key its set has.
     struct Key : dataframe::CellCallback {
@@ -123,11 +131,6 @@ struct Args {
   std::unique_ptr<dataframe::Dataframe> df;
   std::vector<Lookup> lookups;
 };
-
-const Args& GetArgs() {
-  static const Args* args = new Args();
-  return *args;
-}
 
 // Shaped like the slice table: an id, ts ascending, a dur, and an indexed
 // track with about eight slices each.
@@ -169,11 +172,6 @@ struct Slices {
   std::vector<uint32_t> rows;
 };
 
-const Slices& GetSlices() {
-  static const Slices* slices = new Slices();
-  return *slices;
-}
-
 // Runs a plan on the executor the way a C++ caller would.
 class ExecLookup {
  public:
@@ -196,7 +194,7 @@ class ExecLookup {
         cast_(conditions.size()),
         pool_(pool) {
     for (const Condition& c : conditions) {
-      casters_.push_back(GetFilterValueCaster<Fetcher>(c.type, c.op));
+      casters_.push_back(GetParamCaster<Fetcher>(c.type, c.op));
     }
     fetcher_.filter_values_ = values_.data();
   }
@@ -208,7 +206,7 @@ class ExecLookup {
     for (uint32_t i = 0; i < casters_.size(); ++i) {
       casters_[i](fetcher_, i, *pool_, &cast_[i]);
     }
-    return cursor_.Open(base::Span<const FilterValue>(
+    return cursor_.Open(base::Span<const ParamValue>(
         cast_.data(), cast_.data() + cast_.size()));
   }
   RowCursor& cursor() { return cursor_; }
@@ -218,8 +216,8 @@ class ExecLookup {
   Pipeline pipeline_;
   RowCursor cursor_;
   std::vector<FetcherValue> values_;
-  std::vector<FilterValue> cast_;
-  std::vector<FilterValueCaster<Fetcher>> casters_;
+  std::vector<ParamValue> cast_;
+  std::vector<ParamCaster<Fetcher>> casters_;
   Fetcher fetcher_;
   const StringPool* pool_;
 };
@@ -237,7 +235,7 @@ std::vector<std::shared_ptr<const dataframe::Column>> Columns(
 // extract_arg: arg_set_id = ? AND key = ?
 
 void BM_ExtractArg_Interpreter(benchmark::State& state) {
-  const Args& a = GetArgs();
+  const Args a;
   dataframe::TypedCursor cursor(
       a.df.get(),
       {{kArgSetId, 0, Eq{}, std::nullopt}, {kKey, 1, Eq{}, std::nullopt}}, {});
@@ -257,8 +255,9 @@ void BM_ExtractArg_Interpreter(benchmark::State& state) {
 BENCHMARK(BM_ExtractArg_Interpreter);
 
 // Runs `scan` reading the arg id and key, with the key filtered after.
-void RunExtractArg(benchmark::State& state, std::unique_ptr<Source> scan) {
-  const Args& a = GetArgs();
+void RunExtractArg(benchmark::State& state,
+                   const Args& a,
+                   std::unique_ptr<Source> scan) {
   std::vector<Pipeline::Step> steps;
   steps.emplace_back(std::make_unique<Filter>(
       std::vector<Filter::Condition>{{1, Eq{}, 1}}, &a.pool));
@@ -278,13 +277,14 @@ void RunExtractArg(benchmark::State& state, std::unique_ptr<Source> scan) {
 }
 
 void BM_ExtractArg_SortedScan(benchmark::State& state) {
-  const Args& a = GetArgs();
-  RunExtractArg(state, std::make_unique<SortedScan>(
-                           Columns(*a.df, {kArgId, kKey}), a.df->row_count(),
-                           std::vector<SortedScan::Search>{
-                               {a.df->shared_column(kArgSetId),
-                                SortedScan::Search::Kind::kSetIdEq, Eq{}, 0}},
-                           &a.pool));
+  const Args a;
+  RunExtractArg(state, a,
+                std::make_unique<SortedScan>(
+                    Columns(*a.df, {kArgId, kKey}), a.df->row_count(),
+                    std::vector<SortedScan::Search>{
+                        {a.df->shared_column(kArgSetId),
+                         SortedScan::Search::Kind::kSetIdEq, Eq{}, 0}},
+                    &a.pool, ReadDirection::kForwards));
 }
 BENCHMARK(BM_ExtractArg_SortedScan);
 
@@ -326,9 +326,18 @@ struct Wide {
   std::vector<uint32_t> rows;
 };
 
-const Wide& GetWide() {
-  static const Wide* wide = new Wide();
-  return *wide;
+// The scan lends the nullable columns of the first `k` sparse: lay them out,
+// as lowering would.
+std::vector<Pipeline::Step> SparseExpands(uint32_t k) {
+  std::vector<uint32_t> sparse;
+  for (uint32_t c = 1; c < k; c += 2) {
+    sparse.push_back(c);
+  }
+  std::vector<Pipeline::Step> steps;
+  if (!sparse.empty()) {
+    steps.push_back(std::make_unique<Expand>(std::move(sparse)));
+  }
+  return steps;
 }
 
 struct SumCells : dataframe::CellCallback {
@@ -342,7 +351,7 @@ struct SumCells : dataframe::CellCallback {
 };
 
 void BM_IdEq_Interpreter(benchmark::State& state) {
-  const Wide& w = GetWide();
+  const Wide w;
   auto k = static_cast<uint32_t>(state.range(0));
   dataframe::TypedCursor cursor(w.df.get(),
                                 {{kWideCols, 0, Eq{}, std::nullopt}}, {});
@@ -362,7 +371,7 @@ void BM_IdEq_Interpreter(benchmark::State& state) {
 BENCHMARK(BM_IdEq_Interpreter)->Arg(1)->Arg(16);
 
 void BM_IdEq_SortedScan(benchmark::State& state) {
-  const Wide& w = GetWide();
+  const Wide w;
   auto k = static_cast<uint32_t>(state.range(0));
   std::vector<std::shared_ptr<const dataframe::Column>> cols;
   for (uint32_t c = 0; c < k; ++c) {
@@ -373,8 +382,8 @@ void BM_IdEq_SortedScan(benchmark::State& state) {
                         std::vector<SortedScan::Search>{
                             {w.df->shared_column(kWideCols),
                              SortedScan::Search::Kind::kBinarySearch, Eq{}, 0}},
-                        &w.pool),
-                    {}, {{Id{}, Eq{}}}, &w.pool);
+                        &w.pool, ReadDirection::kForwards),
+                    SparseExpands(k), {{Uint32{}, Eq{}}}, &w.pool);
   uint32_t i = 0;
   int64_t sum = 0;
   for (auto _ : state) {
@@ -395,7 +404,7 @@ BENCHMARK(BM_IdEq_SortedScan)->Arg(1)->Arg(16);
 // track = ?, through an index, reading every row found
 
 void BM_IndexEq_Interpreter(benchmark::State& state) {
-  const Slices& s = GetSlices();
+  const Slices s;
   dataframe::TypedCursor cursor(s.df.get(), {{kTrack, 0, Eq{}, std::nullopt}},
                                 {});
   uint32_t i = 0;
@@ -411,12 +420,12 @@ void BM_IndexEq_Interpreter(benchmark::State& state) {
 BENCHMARK(BM_IndexEq_Interpreter);
 
 void BM_IndexEq_IndexScan(benchmark::State& state) {
-  const Slices& s = GetSlices();
+  const Slices s;
   ExecLookup lookup(
       std::make_unique<IndexScan>(
           Columns(*s.df, {kSliceId}), s.df->indexes()[0],
           std::vector<IndexScan::Equality>{{s.df->shared_column(kTrack), 0}},
-          &s.pool),
+          std::vector<SortedSearches::Search>{}, &s.pool),
       {}, {{Uint32{}, Eq{}}}, &s.pool);
   uint32_t i = 0;
   uint32_t rows = 0;
@@ -434,7 +443,7 @@ BENCHMARK(BM_IndexEq_IndexScan);
 // rows each range holds.
 
 void BM_TsRange_Interpreter(benchmark::State& state) {
-  const Slices& s = GetSlices();
+  const Slices s;
   auto span = static_cast<uint32_t>(state.range(0));
   dataframe::TypedCursor cursor(
       s.df.get(), {{kTs, 0, Ge{}, std::nullopt}, {kTs, 1, Lt{}, std::nullopt}},
@@ -459,7 +468,7 @@ void BM_TsRange_Interpreter(benchmark::State& state) {
 BENCHMARK(BM_TsRange_Interpreter)->Arg(16)->Arg(65536);
 
 void BM_TsRange_SortedScan(benchmark::State& state) {
-  const Slices& s = GetSlices();
+  const Slices s;
   auto span = static_cast<uint32_t>(state.range(0));
   ExecLookup lookup(std::make_unique<SortedScan>(
                         Columns(*s.df, {kDur}), s.df->row_count(),
@@ -468,7 +477,7 @@ void BM_TsRange_SortedScan(benchmark::State& state) {
                              SortedScan::Search::Kind::kBinarySearch, Ge{}, 0},
                             {s.df->shared_column(kTs),
                              SortedScan::Search::Kind::kBinarySearch, Lt{}, 1}},
-                        &s.pool),
+                        &s.pool, ReadDirection::kForwards),
                     {}, {{Int64{}, Ge{}}, {Int64{}, Lt{}}}, &s.pool);
   uint32_t i = 0;
   int64_t sum = 0;

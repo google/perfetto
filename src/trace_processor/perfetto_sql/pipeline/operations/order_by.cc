@@ -35,9 +35,15 @@
 
 namespace perfetto::trace_processor::pipeline {
 
-const OperationRegistration OrderBy::kRegistration{
+constexpr OperationRegistration OrderBy::kRegistration{
     SYNTAQLITE_NODE_PERFETTO_PIPE_ORDER_BY, &BuildPlan,
     OperationRegistration::Encoding{4, &MakeOperation<OrderBy>}};
+
+void OrderBy::AddToPlan(LogicalPlan* plan, std::vector<SortKey> keys) {
+  OrderBy order;
+  order.keys_ = std::move(keys);
+  plan->AddNode(std::move(order), {plan->root()});
+}
 
 base::Status OrderBy::BuildPlan(Compiler* c, uint32_t stage) {
   c->SetOperation("ORDER BY");
@@ -65,16 +71,18 @@ std::optional<uint32_t> OrderBy::Prune(std::vector<bool>* needed) {
   return std::nullopt;
 }
 
-OutputProperties OrderBy::Derive(const BoundPlan& bound,
-                                 PlanNodeId self) const {
-  OutputProperties out = bound.outputs[bound.plan.nodes()[self].children()[0]];
-  out.RequireSorted(keys_);
-  return out;
+InputNeeds OrderBy::Needs(uint32_t) const {
+  InputNeeds needs;
+  needs.arranged = OutputProperties::Arrangement{{}, keys_};
+  return needs;
+}
+
+OutputProperties OrderBy::Derive(DeriveContext& c) const {
+  return c.input(0);
 }
 
 void OrderBy::Lower(Lowering* c, const PlanNode& node) const {
-  c->LowerNode(node.children()[0]);
-  c->RequireSorted(keys_);
+  c->LowerInput(node, 0);
 }
 
 const OperationRegistration& OrderBy::registration() const {

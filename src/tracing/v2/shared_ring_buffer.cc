@@ -43,10 +43,8 @@ static_assert(kMaxFragmentSizeVarIntBytes ==
 // The supported CPU/ABI set provides atomic observation of that 32-bit half
 // during the 64-bit CAS.
 const uint32_t* ReadPosFutexAddress(const std::atomic<uint64_t>* rw_positions) {
-  static_assert(PERFETTO_IS_LITTLE_ENDIAN(),
-                "The low-word futex requires read_pos to be the first four "
-                "bytes of rw_positions");
-  return reinterpret_cast<const uint32_t*>(rw_positions);
+  return reinterpret_cast<const uint32_t*>(
+      reinterpret_cast<const uint8_t*>(rw_positions) + kReadPosByteOffset);
 }
 
 // Callers validate untrusted layouts with NumChunksForRingBufferLayout()
@@ -143,46 +141,6 @@ bool SharedRingBuffer::TryAcquireChunkForWriting(uint32_t chunk_pos,
   return state_word->compare_exchange_strong(expected, being_written_word);
 }
 
-bool SharedRingBuffer::TryReleaseChunkAsComplete(ChunkIndex chunk_idx,
-                                                 uint32_t complete_word,
-                                                 uint32_t* expected) {
-  PERFETTO_DCHECK(ChunkStateOf(*expected) == ChunkState::kBeingWritten);
-  PERFETTO_DCHECK(ChunkStateOf(complete_word) == ChunkState::kComplete);
-
-  // BeingWritten(N) -> Complete(M).
-  //
-  // On failure, the reader requested a rewrite first. |*expected| receives
-  // RewriteRequested(N), and the caller relocates any unpublished fragment.
-  //
-  // Proposed memory ordering:
-  // - Success: release to publish M fragments and their sizes.
-  //   The first publication also makes BufferID visible.
-  // - Failure: acquire to observe the reader's RewriteRequested(N).
-  //   The reader must finish copying N fragments before the writer relocates.
-  std::atomic<uint32_t>* state_word = chunk_state_word_at(chunk_idx);
-  return state_word->compare_exchange_strong(*expected, complete_word);
-}
-
-bool SharedRingBuffer::TryReacquireChunkForWriting(ChunkIndex chunk_idx,
-                                                   uint32_t observed) {
-  PERFETTO_DCHECK(ChunkStateOf(observed) == ChunkState::kComplete);
-
-  // Complete(N) -> BeingWritten(N).
-  //
-  // On failure, the reader reclaimed the chunk first. The writer discards its
-  // cached handle and acquires another chunk.
-  //
-  // Proposed memory ordering:
-  // - Success: relaxed because reuse publishes no new bytes.
-  //   The read-modify-write extends Complete(N)'s release sequence.
-  //   The reader's acquire load still sees the N published fragments.
-  // - Failure: relaxed because the returned word is ignored.
-  uint32_t expected = observed;
-  std::atomic<uint32_t>* state_word = chunk_state_word_at(chunk_idx);
-  return state_word->compare_exchange_strong(
-      expected, ReplaceChunkState(observed, ChunkState::kBeingWritten));
-}
-
 bool SharedRingBuffer::TryAcknowledgeRewrite(ChunkIndex chunk_idx,
                                              uint32_t observed) {
   PERFETTO_DCHECK(ChunkStateOf(observed) == ChunkState::kRewriteRequested);
@@ -213,19 +171,6 @@ uint32_t SharedRingBuffer::LoadChunkStateWordAcquire(
   // fragment count and extends the release sequence. This load still makes
   // those N fragments, their sizes and BufferID visible when N is nonzero.
   return chunk_state_word_at(chunk_idx)->load(std::memory_order_acquire);
-}
-
-uint32_t SharedRingBuffer::LoadWritePosRelaxed() const {
-  // This bounds the reader's pass. It does not show whether each reservation
-  // has published data. LoadChunkStateWordAcquire() provides that information.
-  return WritePosOf(header()->rw_positions.load(std::memory_order_relaxed));
-}
-
-uint32_t SharedRingBuffer::LoadNumOutstandingPositionsRelaxed() const {
-  const uint64_t rw_positions =
-      header()->rw_positions.load(std::memory_order_relaxed);
-  return NumOutstandingPositions(WritePosOf(rw_positions),
-                                 ReadPosOf(rw_positions));
 }
 
 bool SharedRingBuffer::TryRequestRewrite(ChunkIndex chunk_idx,

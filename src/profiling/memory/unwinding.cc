@@ -21,38 +21,16 @@
 
 #include <condition_variable>
 #include <mutex>
-
-#include <unwindstack/MachineArm.h>
-#include <unwindstack/MachineArm64.h>
-#include <unwindstack/MachineRiscv64.h>
-#include <unwindstack/MachineX86.h>
-#include <unwindstack/MachineX86_64.h>
-#include <unwindstack/Maps.h>
-#include <unwindstack/Memory.h>
-#include <unwindstack/Regs.h>
-#include <unwindstack/RegsArm.h>
-#include <unwindstack/RegsArm64.h>
-#include <unwindstack/RegsRiscv64.h>
-#include <unwindstack/RegsX86.h>
-#include <unwindstack/RegsX86_64.h>
-#include <unwindstack/Unwinder.h>
-#include <unwindstack/UserArm.h>
-#include <unwindstack/UserArm64.h>
-#include <unwindstack/UserRiscv64.h>
-#include <unwindstack/UserX86.h>
-#include <unwindstack/UserX86_64.h>
-
-#include <procinfo/process_map.h>
+#include <optional>
 
 #include "perfetto/base/logging.h"
-#include "perfetto/base/task_runner.h"
-#include "perfetto/ext/base/file_utils.h"
 #include "perfetto/ext/base/scoped_file.h"
-#include "perfetto/ext/base/string_utils.h"
 #include "perfetto/ext/base/thread_task_runner.h"
-
 #include "src/profiling/memory/unwound_messages.h"
 #include "src/profiling/memory/wire_protocol.h"
+#include "src/profiling/unwind/cpu_registers.h"
+#include "src/profiling/unwind/unwind_state.h"
+#include "src/profiling/unwind/unwind_types.h"
 
 namespace perfetto {
 namespace profiling {
@@ -74,57 +52,60 @@ constexpr size_t kMaxAllocRecordArenaSize = 2 * kRecordBatchSize;
 // We do not care about deterministic destructor order.
 #pragma GCC diagnostic ignored "-Wglobal-constructors"
 #pragma GCC diagnostic ignored "-Wexit-time-destructors"
-static std::vector<std::string> kSkipMaps{"heapprofd_client.so",
-                                          "heapprofd_client_api.so"};
+static const std::vector<std::string> kSkipMaps{"heapprofd_client.so",
+                                                "heapprofd_client_api.so"};
 #pragma GCC diagnostic pop
-
-size_t GetRegsSize(unwindstack::Regs* regs) {
-  if (regs->Is32Bit())
-    return sizeof(uint32_t) * regs->total_regs();
-  return sizeof(uint64_t) * regs->total_regs();
-}
-
-void ReadFromRawData(unwindstack::Regs* regs, void* raw_data) {
-  memcpy(regs->RawData(), raw_data, GetRegsSize(regs));
-}
 
 }  // namespace
 
-std::unique_ptr<unwindstack::Regs> CreateRegsFromRawData(
-    unwindstack::ArchEnum arch,
-    void* raw_data) {
-  std::unique_ptr<unwindstack::Regs> ret;
+// raw_data stores registers as 32-bit (4 bytes) or 64-bit (8 bytes)
+// depending on the target architecture, while CpuRegisters::regs uniformly
+// stores 64-bit values. For 64-bit architectures, raw memcpy can be used
+// directly; for 32-bit architectures, registers must be copied in a loop.
+std::optional<CpuRegisters> CreateRegsFromRawData(CpuArch arch,
+                                                  const void* raw_data) {
+  CpuRegisters ret(arch);
   switch (arch) {
-    case unwindstack::ARCH_X86:
-      ret.reset(new unwindstack::RegsX86());
-      break;
-    case unwindstack::ARCH_X86_64:
-      ret.reset(new unwindstack::RegsX86_64());
-      break;
-    case unwindstack::ARCH_ARM:
-      ret.reset(new unwindstack::RegsArm());
-      break;
-    case unwindstack::ARCH_ARM64:
-      ret.reset(new unwindstack::RegsArm64());
-      break;
-    case unwindstack::ARCH_RISCV64:
-      ret.reset(new unwindstack::RegsRiscv64());
-      break;
-    case unwindstack::ARCH_UNKNOWN:
+    case CpuArch::ARM: {
+      const auto* src = static_cast<const uint32_t*>(raw_data);
+      for (size_t i = 0; i < ARM_REG_MAX; ++i)
+        ret[i] = src[i];
+      return ret;
+    }
+    case CpuArch::X86: {
+      const auto* src = static_cast<const uint32_t*>(raw_data);
+      for (size_t i = 0; i < X86_REG_MAX; ++i)
+        ret[i] = src[i];
+      return ret;
+    }
+    case CpuArch::ARM64:
+      memcpy(ret.regs, raw_data, ARM64_REG_MAX * sizeof(uint64_t));
+      return ret;
+    case CpuArch::X86_64:
+      memcpy(ret.regs, raw_data, X86_64_REG_MAX * sizeof(uint64_t));
+      return ret;
+    case CpuArch::RISCV64:
+      memcpy(ret.regs, raw_data,
+             RISCV64_REG_MAX_WITH_PSEUDO * sizeof(uint64_t));
+      return ret;
+    case CpuArch::UNKNOWN:
       break;
   }
-  if (ret)
-    ReadFromRawData(ret.get(), raw_data);
-  return ret;
+  return std::nullopt;
 }
 
-bool DoUnwind(WireMessage* msg, UnwindingMetadata* metadata, AllocRecord* out) {
+bool DoUnwind(WireMessage* msg,
+              ProcessUnwindState* unwind_state,
+              AllocRecord* out,
+              base::TimeMillis* last_maps_reparse_time) {
+  out->error = false;
+  out->reparsed_map = false;
   AllocMetadata* alloc_metadata = msg->alloc_header;
-  std::unique_ptr<unwindstack::Regs> regs(CreateRegsFromRawData(
-      alloc_metadata->arch, alloc_metadata->register_data));
-  if (regs == nullptr) {
-    PERFETTO_DLOG("Unable to construct unwindstack::Regs");
-    unwindstack::FrameData frame_data{};
+  std::optional<CpuRegisters> cpu_regs = CreateRegsFromRawData(
+      alloc_metadata->arch, alloc_metadata->register_data);
+  if (!cpu_regs) {
+    PERFETTO_DLOG("Unable to construct CpuRegisters");
+    FrameData frame_data{};
     frame_data.function_name = "ERROR READING REGISTERS";
 
     out->frames.clear();
@@ -134,59 +115,54 @@ bool DoUnwind(WireMessage* msg, UnwindingMetadata* metadata, AllocRecord* out) {
     out->error = true;
     return false;
   }
-  uint8_t* stack = reinterpret_cast<uint8_t*>(msg->payload);
-  std::shared_ptr<unwindstack::Memory> mems =
-      std::make_shared<StackOverlayMemory>(metadata->fd_mem,
-                                           alloc_metadata->stack_pointer, stack,
-                                           msg->payload_size);
 
-  unwindstack::Unwinder unwinder(kMaxFrames, &metadata->fd_maps, regs.get(),
-                                 mems);
-#if PERFETTO_BUILDFLAG(PERFETTO_ANDROID_BUILD)
-  unwinder.SetJitDebug(metadata->GetJitDebug(regs->Arch()));
-  unwinder.SetDexFiles(metadata->GetDexFiles(regs->Arch()));
-#endif
+  UnwindInputSample sample;
+  sample.regs = &(*cpu_regs);
+  sample.stack_base = alloc_metadata->stack_pointer;
+  sample.stack_data = reinterpret_cast<const uint8_t*>(msg->payload);
+  sample.stack_size = msg->payload_size;
+
+  UnwindOptions options;
+  options.max_frames = kMaxFrames;
+  options.resolve_names = true;
+  options.skip_initial_maps = &kSkipMaps;
+
   // Suppress incorrect "variable may be uninitialized" error for if condition
-  // after this loop. error_code = LastErrorCode gets run at least once.
-  unwindstack::ErrorCode error_code = unwindstack::ERROR_NONE;
+  // after this loop. result = Unwind gets run at least once.
+  UnwindResult result;
   for (int attempt = 0; attempt < 2; ++attempt) {
     if (attempt > 0) {
-      if (metadata->last_maps_reparse_time + kMapsReparseInterval >
-          base::GetWallTimeMs()) {
+      if (last_maps_reparse_time &&
+          *last_maps_reparse_time + kMapsReparseInterval >
+              base::GetWallTimeMs()) {
         PERFETTO_DLOG("Skipping reparse due to rate limit.");
         break;
       }
       PERFETTO_DLOG("Reparsing maps");
-      metadata->ReparseMaps();
-      metadata->last_maps_reparse_time = base::GetWallTimeMs();
-      // Regs got invalidated by libuwindstack's speculative jump.
-      // Reset.
-      ReadFromRawData(regs.get(), alloc_metadata->register_data);
+      unwind_state->ReparseMaps();
+      if (last_maps_reparse_time)
+        *last_maps_reparse_time = base::GetWallTimeMs();
       out->reparsed_map = true;
-#if PERFETTO_BUILDFLAG(PERFETTO_ANDROID_BUILD)
-      unwinder.SetJitDebug(metadata->GetJitDebug(regs->Arch()));
-      unwinder.SetDexFiles(metadata->GetDexFiles(regs->Arch()));
-#endif
     }
-    out->frames.swap(unwinder.frames());  // Provide the unwinder buffer to use.
-    unwinder.Unwind(&kSkipMaps, /*map_suffixes_to_ignore=*/nullptr);
-    out->frames.swap(unwinder.frames());  // Take the buffer back.
-    error_code = unwinder.LastErrorCode();
-    if (error_code != unwindstack::ERROR_INVALID_MAP &&
-        (unwinder.warnings() & unwindstack::WARNING_DEX_PC_NOT_IN_MAP) == 0) {
+    result = unwind_state->Unwind(sample, options, &out->frames);
+    if (!result.maps_stale) {
       break;
     }
   }
+
   out->build_ids.resize(out->frames.size());
   for (size_t i = 0; i < out->frames.size(); ++i) {
-    out->build_ids[i] = metadata->GetBuildId(out->frames[i]);
+    out->build_ids[i] = out->frames[i].map_info != nullptr
+                            ? out->frames[i].map_info->build_id
+                            : "";
   }
 
-  if (error_code != unwindstack::ERROR_NONE) {
-    PERFETTO_DLOG("Unwinding error %" PRIu8, error_code);
-    unwindstack::FrameData frame_data{};
+  if (result.error_code != UnwindErrorCode::kNone) {
+    PERFETTO_DLOG("Unwinding error %" PRIu8,
+                  static_cast<uint8_t>(result.error_code));
+    FrameData frame_data{};
     frame_data.function_name =
-        "ERROR " + StringifyLibUnwindstackError(error_code);
+        std::string("ERROR ") + StringifyUnwindError(result.error_code);
 
     out->frames.emplace_back(std::move(frame_data));
     out->build_ids.emplace_back("");
@@ -287,7 +263,7 @@ UnwindingWorker::ReadAndUnwindBatchResult UnwindingWorker::ReadAndUnwindBatch(
 
   size_t i;
   for (i = 0; i < kUnwindBatchSize; ++i) {
-    uint64_t reparses_before = client_data->metadata.reparses;
+    uint64_t reparses_before = client_data->reparses;
     buf = shmem.BeginRead();
     if (!buf)
       break;
@@ -296,7 +272,7 @@ UnwindingWorker::ReadAndUnwindBatchResult UnwindingWorker::ReadAndUnwindBatch(
     res.bytes_read += shmem.EndRead(std::move(buf));
     // Reparsing takes time, so process the rest in a new batch to avoid timing
     // out.
-    if (reparses_before < client_data->metadata.reparses) {
+    if (reparses_before < client_data->reparses) {
       res.status = ReadAndUnwindBatchResult::Status::kHasMore;
       return res;
     }
@@ -392,7 +368,7 @@ void UnwindingWorker::HandleBuffer(UnwindingWorker* self,
                                    ClientData* client_data,
                                    pid_t peer_pid,
                                    Delegate* delegate) {
-  UnwindingMetadata* unwinding_metadata = &client_data->metadata;
+  ProcessUnwindState* unwind_state = client_data->unwind_state.get();
   DataSourceInstanceID data_source_instance_id =
       client_data->data_source_instance_id;
   WireMessage msg;
@@ -410,8 +386,12 @@ void UnwindingWorker::HandleBuffer(UnwindingWorker* self,
     rec->pid = peer_pid;
     rec->data_source_instance_id = data_source_instance_id;
     auto start_time_us = base::GetWallTimeNs() / 1000;
-    if (!client_data->stream_allocations)
-      DoUnwind(&msg, unwinding_metadata, rec.get());
+    if (!client_data->stream_allocations) {
+      DoUnwind(&msg, unwind_state, rec.get(),
+               &client_data->last_maps_reparse_time);
+      if (rec->reparsed_map)
+        client_data->reparses++;
+    }
     rec->unwinding_time_us = static_cast<uint64_t>(
         ((base::GetWallTimeNs() / 1000) - start_time_us).count());
     delegate->PostAllocRecord(self, std::move(rec));
@@ -458,12 +438,12 @@ void UnwindingWorker::HandleHandoffSocket(HandoffData handoff_data) {
       base::SockFamily::kUnix, base::SockType::kStream);
   pid_t peer_pid = sock->peer_pid_linux();
 
-  UnwindingMetadata metadata(std::move(handoff_data.maps_fd),
-                             std::move(handoff_data.mem_fd));
+  auto unwind_state = ProcessUnwindState::Create(
+      std::move(handoff_data.maps_fd), std::move(handoff_data.mem_fd));
   ClientData client_data{
       handoff_data.data_source_instance_id,
       std::move(sock),
-      std::move(metadata),
+      std::move(unwind_state),
       std::move(handoff_data.shmem),
       std::move(handoff_data.client_config),
       handoff_data.stream_allocations,
@@ -535,6 +515,8 @@ std::unique_ptr<AllocRecord> AllocRecordArena::BorrowAllocRecord() {
   if (!alloc_records_.empty()) {
     std::unique_ptr<AllocRecord> result = std::move(alloc_records_.back());
     alloc_records_.pop_back();
+    result->error = false;
+    result->reparsed_map = false;
     return result;
   }
   return std::unique_ptr<AllocRecord>(new AllocRecord());

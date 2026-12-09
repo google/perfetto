@@ -116,6 +116,7 @@
 #include "src/trace_processor/plugins/experimental_slice_layout/experimental_slice_layout.h"
 #include "src/trace_processor/plugins/flamechart/flamechart_function.h"
 #include "src/trace_processor/plugins/flamegraph/flamegraph_function.h"
+#include "src/trace_processor/plugins/gpu_track_descriptor/gpu_track_descriptor.h"
 #include "src/trace_processor/plugins/graph_scan/graph_scan.h"
 #include "src/trace_processor/plugins/graph_traversal/graph_traversal.h"
 #include "src/trace_processor/plugins/import/import.h"
@@ -368,6 +369,7 @@ TraceProcessorImpl::TraceProcessorImpl(
   experimental_slice_layout::RegisterPlugin();
   flamechart::RegisterPlugin();
   flamegraph::RegisterPlugin();
+  gpu_track_descriptor::RegisterPlugin();
   graph_scan::RegisterPlugin();
   graph_traversal::RegisterPlugin();
   import::RegisterPlugin();
@@ -640,6 +642,9 @@ base::Status TraceProcessorImpl::NotifyEndOfFile() {
   }
 
   // Stage 4: prepare the connection for queries.
+  // An interrupt which arrived while the trace was loading must not stop the
+  // prelude, whose failure is fatal.
+  engine_->ClearInterrupt();
   IncludeAfterEofPrelude(engine_.get());
   sqlite_objects_post_prelude_ = engine_->SqliteRegisteredObjectCount();
 
@@ -663,6 +668,7 @@ void TraceProcessorImpl::CacheBoundsAndBuildTable() {
 Iterator TraceProcessorImpl::ExecuteQuery(const std::string& sql) {
   PERFETTO_TP_TRACE(metatrace::Category::API_TIMELINE, "EXECUTE_QUERY",
                     [&](metatrace::Record* r) { r->AddArg("query", sql); });
+  engine_->ClearInterrupt();
 
   uint32_t sql_stats_row =
       context()->storage->mutable_sql_stats()->RecordQueryBegin(
@@ -670,7 +676,8 @@ Iterator TraceProcessorImpl::ExecuteQuery(const std::string& sql) {
   std::string non_breaking_sql = NormalizeExecuteQuerySql(sql);
   base::StatusOr<PerfettoSqlConnection::ExecutionResult> result =
       engine_->ExecuteUntilLastStatement(
-          SqlSource::FromExecuteQuery(std::move(non_breaking_sql)));
+          SqlSource::FromExecuteQuery(std::move(non_breaking_sql)),
+          /*interruptible=*/true);
   return Iterator(std::make_unique<SqliteIteratorImpl>(this, std::move(result),
                                                        sql_stats_row));
 }
@@ -681,6 +688,11 @@ std::optional<Iterator> TraceProcessorImpl::ExecuteNextStatement(
   PERFETTO_CHECK(offset);
   PERFETTO_TP_TRACE(metatrace::Category::API_TIMELINE, "EXECUTE_NEXT_STATEMENT",
                     [&](metatrace::Record* r) { r->AddArg("query", sql); });
+  // Only the first statement starts a new query: an interrupt which arrived
+  // between two statements of this query must still stop the next one.
+  if (*offset == 0) {
+    engine_->ClearInterrupt();
+  }
 
   // Offsets are relative to the normalized SQL: since the normalization is
   // deterministic, an offset returned by one call stays valid when the same
@@ -708,7 +720,7 @@ std::optional<Iterator> TraceProcessorImpl::ExecuteNextStatement(
   uint32_t end_offset = 0;
   base::StatusOr<std::optional<PerfettoSqlConnection::ExecutionResult>> result =
       engine_->ExecuteNextStatement(source.Substr(start, size - start),
-                                    &end_offset);
+                                    &end_offset, /*interruptible=*/true);
   if (!result.ok()) {
     return Iterator(std::make_unique<SqliteIteratorImpl>(this, result.status(),
                                                          sql_stats_row));
@@ -888,10 +900,7 @@ base::Status TraceProcessorImpl::RegisterFileContent(const std::string& path,
 }
 
 void TraceProcessorImpl::InterruptQuery() {
-  if (!engine_->sqlite_connection()->db())
-    return;
-  query_interrupted_.store(true);
-  sqlite3_interrupt(engine_->sqlite_connection()->db());
+  engine_->Interrupt();
 }
 
 size_t TraceProcessorImpl::RestoreInitialTables() {
@@ -1066,6 +1075,7 @@ TraceProcessorImpl::InitPerfettoSqlConnection(
       storage->mutable_string_pool(), config.enable_extra_checks);
   connection->sqlite_connection()->SetAttachReadEnabled(
       config.enable_sql_file_access);
+  connection->SetInterruptIncludes(config.interrupt_includes);
 
   PerfettoSqlConnection::Initializer init;
   init.static_tables.reserve(plugin_dataframes.size());

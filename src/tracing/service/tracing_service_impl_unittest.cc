@@ -24,6 +24,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <random>
 #include <string>
 #include <thread>
 #include <utility>
@@ -73,6 +74,7 @@
 #include "src/tracing/test/proxy_producer_endpoint.h"
 #include "src/tracing/test/test_shared_memory.h"
 #include "src/tracing/v2/shared_ring_buffer_abi.h"
+#include "src/tracing/v2/shared_ring_buffer_test_utils.h"
 #include "test/gtest_and_gmock.h"
 
 #include "protos/perfetto/common/semantic_type.gen.h"
@@ -271,7 +273,8 @@ testing::Matcher<const protos::gen::TracePacket&> PacketIsCompressed() {
       Property(&GenTracePacket::zstd_compressed_packets, Not(IsEmpty())),
       Property(&GenTracePacket::has_clock_snapshot, IsTrue()),
       Property(&GenTracePacket::has_trace_uuid, IsTrue()),
-      Property(&GenTracePacket::has_trace_config, IsTrue()));
+      Property(&GenTracePacket::has_trace_config, IsTrue()),
+      Property(&GenTracePacket::has_authoritative_trigger, IsTrue()));
 }
 
 std::vector<std::string> GetReceivedTriggers(
@@ -280,6 +283,17 @@ std::vector<std::string> GetReceivedTriggers(
   for (const protos::gen::TracePacket& packet : trace) {
     if (packet.has_trigger()) {
       triggers.push_back(packet.trigger().trigger_name());
+    }
+  }
+  return triggers;
+}
+
+std::vector<std::string> GetAuthoritativeTriggers(
+    const std::vector<protos::gen::TracePacket>& trace) {
+  std::vector<std::string> triggers;
+  for (const protos::gen::TracePacket& packet : trace) {
+    if (packet.has_authoritative_trigger()) {
+      triggers.push_back(packet.authoritative_trigger().trigger_name());
     }
   }
   return triggers;
@@ -443,6 +457,53 @@ TEST_F(TracingServiceImplTest, RejectedRingBufferCanBeAttachedAgain) {
   task_runner.RunUntilIdle();
 }
 
+TEST_F(TracingServiceImplTest, RingBufferDrainRetry) {
+  using Ring = tracing_v2::SharedRingBuffer;
+  using Internals = tracing_v2::test::SharedRingBufferInternalsForTest;
+  constexpr uint32_t kNumChunks = 4;
+  constexpr uint32_t kChunkSize = 256;
+  for (bool disconnect : {false, true}) {
+    SCOPED_TRACE(disconnect);
+    NiceMock<MockProducer> producer(&task_runner);
+    auto endpoint = svc->ConnectProducer(
+        &producer, ClientIdentity(42, 1025), "ring_buffer",
+        /*shared_memory_size_hint_bytes=*/0, /*in_process=*/true,
+        TracingService::ProducerSMBScrapingMode::kDefault,
+        /*shared_memory_page_size_hint_bytes=*/0, /*shm=*/nullptr,
+        /*sdk_version=*/{}, /*machine_name=*/{}, kProtocolAbiV2);
+    task_runner.RunUntilIdle();
+    auto memory = std::make_shared<InProcessSharedMemory>(
+        sizeof(tracing_v2::RingBufferHeader) + kNumChunks * kChunkSize);
+    Ring ring(static_cast<uint8_t*>(memory->start()), memory->size(),
+              kChunkSize);
+    bool attached = false;
+    endpoint->AttachV2RingBuffer(memory, kChunkSize,
+                                 [&](bool result) { attached = result; });
+    ASSERT_TRUE(attached);
+
+    // Fill the ring buffer with unclaimed reservations, so the drain uses its
+    // whole position budget and schedules a retry.
+    // Then reserve one more position without notifying the service, so only
+    // the retry can read it.
+    for (uint32_t i = 0; i < kNumChunks; ++i) {
+      ASSERT_EQ(ring.TryReserveWritePos().result,
+                Ring::ReserveResult::kReserved);
+    }
+    endpoint->DrainV2RingBuffer();
+    EXPECT_EQ(Internals::GetReadPos(&ring), kNumChunks);
+    ASSERT_EQ(ring.TryReserveWritePos().result, Ring::ReserveResult::kReserved);
+    if (disconnect)
+      endpoint.reset();
+    task_runner.AdvanceTimeAndRunUntilIdle(1);
+
+    // The endpoint owns the retry, so disconnecting cancels it.
+    // Our |memory| keeps the mapping alive, so we can still check whether the
+    // retry read the last position.
+    EXPECT_EQ(Internals::GetReadPos(&ring),
+              kNumChunks + (disconnect ? 0u : 1u));
+  }
+}
+
 TEST_F(TracingServiceImplTest, RejectsEmptyProtocolVersionMask) {
   NiceMock<MockProducer> producer(&task_runner);
   EXPECT_CALL(producer, OnConnect()).Times(0);
@@ -476,7 +537,9 @@ TEST_F(TracingServiceImplTest, V2OnlyProducerNeedsV2Destination) {
   }
 
   TraceConfig config;
-  config.add_buffers()->set_size_kb(128);
+  auto* v1_buffer = config.add_buffers();
+  v1_buffer->set_size_kb(128);
+  v1_buffer->mutable_buffer_type()->mutable_v1();
   auto* v2_buffer = config.add_buffers();
   v2_buffer->set_size_kb(128);
   v2_buffer->set_experimental_mode(TraceConfig::BufferConfig::TRACE_BUFFER_V2);
@@ -534,9 +597,14 @@ GetTracingV2ProducerStats(
   return stats;
 }
 
+class TracingServiceImplSmbV2BufferTest
+    : public TracingServiceImplTest,
+      public testing::WithParamInterface<TraceStats::BufferStats::BufferType> {
+};
+
 // An in-process producer with v2 uses the same producer code as over IPC.
 // The service shares its mapping of the ring buffer.
-TEST_F(TracingServiceImplTest, InProcessWriterUsesV2) {
+TEST_P(TracingServiceImplSmbV2BufferTest, InProcessWriterUsesV2) {
   NiceMock<MockProducer> producer(&task_runner);
   auto endpoint = svc->ConnectProducer(
       &producer, ClientIdentity(42, 1025), "ring_buffer",
@@ -567,7 +635,10 @@ TEST_F(TracingServiceImplTest, InProcessWriterUsesV2) {
         EXPECT_EQ(id, instance);
         started();
       });
-  consumer->EnableTracing(RingBufferConfig(descriptor.name()));
+  TraceConfig config = RingBufferConfig(descriptor.name());
+  if (GetParam() == TraceStats::BufferStats::BUFFER_TYPE_V3)
+    config.mutable_buffers()->at(0).mutable_buffer_type()->mutable_v3();
+  consumer->EnableTracing(config);
   task_runner.RunUntilCheckpoint("instance_started");
   // The config permits v2, but setup does not allocate the ring buffer.
   EXPECT_EQ(impl->ring_buffer_size_bytes(), 0u);
@@ -580,7 +651,7 @@ TEST_F(TracingServiceImplTest, InProcessWriterUsesV2) {
 
   auto writer =
       proxy.CreateTraceWriterV2(target_buffer, BufferExhaustedPolicy::kDrop);
-  const std::string payload(2000, 'r');
+  const std::string payload(12000, 'r');
   {
     auto packet = writer->NewTracePacket();
     // Only a ring buffer writer encodes nested messages as proto groups.
@@ -590,6 +661,16 @@ TEST_F(TracingServiceImplTest, InProcessWriterUsesV2) {
   auto written = task_runner.CreateCheckpoint("instance_written");
   writer->Flush(written);
   task_runner.RunUntilCheckpoint("instance_written");
+  if (GetParam() == TraceStats::BufferStats::BUFFER_TYPE_V3) {
+    // The payload is above the 8 KiB bundle target, so the checkpoint after
+    // the drain pass bundled all of it before any read.
+    consumer->GetTraceStats();
+    const TraceStats before_read = consumer->WaitForTraceStats(true);
+    const auto& buf_stats = before_read.buffer_stats()[0];
+    EXPECT_EQ(buf_stats.experimental_v3_stats().bundles_written(), 1u);
+    EXPECT_GT(buf_stats.experimental_v3_stats().uncompressed_bytes_written(),
+              payload.size());
+  }
   EXPECT_CALL(producer, Flush(_, _, _, _))
       .WillOnce([&](FlushRequestID id, const DataSourceInstanceID* instances,
                     size_t count, FlushFlags) {
@@ -617,6 +698,8 @@ TEST_F(TracingServiceImplTest, InProcessWriterUsesV2) {
   // TraceStats reports the protocol of each writer.
   consumer->GetTraceStats();
   const TraceStats stats = consumer->WaitForTraceStats(/*success=*/true);
+  ASSERT_EQ(stats.buffer_stats().size(), 1u);
+  EXPECT_EQ(stats.buffer_stats()[0].buffer_type(), GetParam());
   ASSERT_EQ(stats.writer_stats().size(), 1u);
   EXPECT_EQ(stats.writer_stats()[0].protocol_abi_versions(), kProtocolAbiV2);
 
@@ -625,6 +708,16 @@ TEST_F(TracingServiceImplTest, InProcessWriterUsesV2) {
   consumer->DisableTracing();
   consumer->WaitForTracingDisabled();
 }
+
+const TraceStats::BufferStats::BufferType kSmbV2BufferTypes[] = {
+    TraceStats::BufferStats::BUFFER_TYPE_V2,
+#if PERFETTO_BUILDFLAG(PERFETTO_ZSTD)
+    TraceStats::BufferStats::BUFFER_TYPE_V3,
+#endif
+};
+INSTANTIATE_TEST_SUITE_P(All,
+                         TracingServiceImplSmbV2BufferTest,
+                         testing::ValuesIn(kSmbV2BufferTypes));
 
 // Only a session with a data source of the producer lists its stats. A clone
 // keeps the stats from the time of the clone.
@@ -758,10 +851,10 @@ TEST_F(TracingServiceImplTest, InProcessRingBufferIsExplicitAndReused) {
                                                                      : 512);
     v2_config->set_drain_occupancy_percent(session == 0 ? -1 : 100);
     endpoint->InitializeV2RingBuffer(config);
-    // The default 128 KiB size hint fits 128 chunks of 768 bytes.
+    // The default 256 KiB size hint fits 256 chunks of 768 bytes.
     // Later initialization calls keep that layout.
     EXPECT_EQ(impl->ring_buffer_size_bytes(),
-              sizeof(tracing_v2::RingBufferHeader) + 128 * 768);
+              sizeof(tracing_v2::RingBufferHeader) + 256 * 768);
 
     // The service attaches one ring buffer for each producer, so it would
     // reject a second one, and its writers would discard their packets.
@@ -771,11 +864,17 @@ TEST_F(TracingServiceImplTest, InProcessRingBufferIsExplicitAndReused) {
     EXPECT_NE(writer->writer_id(), 0u);
     const std::string payload = "session " + std::to_string(session);
     writer->NewTracePacket()->set_for_testing()->set_str(payload);
-    // The first drain percentage (-1) requests a drain for each publication,
-    // including in the second session, without an explicit flush.
+    // Both sessions use the first session's drain percentage, -1. So a
+    // writer asks for a drain before every new chunk. The first packet of
+    // |other| needs a new chunk, so the service reads |payload| without a
+    // flush.
+    auto other =
+        endpoint->CreateTraceWriterV2(target, BufferExhaustedPolicy::kDrop);
+    other->NewTracePacket()->set_for_testing()->set_str("next chunk");
     task_runner.RunUntilIdle();
     EXPECT_THAT(TestPayloads(consumer->ReadBuffers()), ElementsAre(payload));
 
+    other.reset();
     writer.reset();
     consumer->DisableTracing();
     consumer->WaitForTracingDisabled();
@@ -837,6 +936,157 @@ TEST_F(TracingServiceImplTest, InProcessSizingFailureDisablesV2Writers) {
 
   writer.reset();
   legacy.reset();
+  consumer->DisableTracing();
+  consumer->WaitForTracingDisabled();
+}
+
+// TraceConfig.producers{experimental_shared_ring_buffer_size_kb} overrides
+// shm_size_kb for tracing v2 without changing the v1 SMB. When the
+// experimental field is unset, v2 honors shm_size_kb before the producer's
+// connect-time hint and the default chunk budget.
+TEST_F(TracingServiceImplTest, InProcessRingBufferSizePrecedence) {
+  constexpr size_t kHeader = sizeof(tracing_v2::RingBufferHeader);
+  constexpr size_t kKiB = 1024;
+  constexpr size_t kMiB = 1024 * kKiB;
+  struct Case {
+    const char* name;
+    size_t hint_bytes;
+    uint32_t shm_size_kb;
+    uint32_t experimental_v2_size_kb;
+    size_t expected_v1_smb_bytes;
+    size_t expected_v2_chunk_budget_bytes;
+    bool expect_config_field_present;
+  };
+  const Case cases[] = {
+      {"NeitherUsesDefault", 0, 0, 0, 256 * kKiB, 256 * kKiB, false},
+      {"NeitherUsesHint", 2 * kMiB, 0, 0, 2 * kMiB, 2 * kMiB, false},
+      {"OldOnlyOverridesDefault", 0, 512, 0, 512 * kKiB, 512 * kKiB, true},
+      {"OldOnlyOverridesHint", 2 * kMiB, 512, 0, 512 * kKiB, 512 * kKiB, true},
+      {"ExperimentalOnlyOverridesDefault", 0, 0, 512, 256 * kKiB, 512 * kKiB,
+       true},
+      {"ExperimentalOnlyOverridesHint", 2 * kMiB, 0, 512, 2 * kMiB, 512 * kKiB,
+       true},
+      {"BothSetExperimentalWinsLarger", 0, 256, 512, 256 * kKiB, 512 * kKiB,
+       true},
+      {"BothSetExperimentalWinsSmaller", 0, 1024, 512, 1024 * kKiB, 512 * kKiB,
+       true},
+      {"OversizedExperimentalClamps", 0, 0, 64 * 1024, 256 * kKiB, 16 * kMiB,
+       true},
+  };
+
+  auto consumer = CreateMockConsumer();
+  consumer->Connect(svc.get());
+
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.name);
+    NiceMock<MockProducer> producer(&task_runner);
+    const std::string producer_name = std::string("ring_size_") + c.name;
+    auto endpoint = svc->ConnectProducer(
+        &producer, ClientIdentity(42, 1025), producer_name, c.hint_bytes,
+        /*in_process=*/true, TracingService::ProducerSMBScrapingMode::kDefault,
+        /*shared_memory_page_size_hint_bytes=*/0, /*shm=*/nullptr,
+        /*sdk_version=*/{}, /*machine_name=*/{},
+        kProtocolAbiV1 | kProtocolAbiV2);
+    auto* impl = static_cast<ProducerEndpointImpl*>(endpoint.get());
+    DataSourceDescriptor descriptor;
+    descriptor.set_name("sized_ring_buffer");
+    endpoint->RegisterDataSource(descriptor);
+
+    TraceConfig config = RingBufferConfig(descriptor.name());
+    if (c.shm_size_kb != 0 || c.experimental_v2_size_kb != 0) {
+      auto* producer_cfg = config.add_producers();
+      producer_cfg->set_producer_name(producer_name);
+      if (c.shm_size_kb != 0)
+        producer_cfg->set_shm_size_kb(c.shm_size_kb);
+      if (c.experimental_v2_size_kb != 0) {
+        producer_cfg->set_experimental_shared_ring_buffer_size_kb(
+            c.experimental_v2_size_kb);
+      }
+    }
+
+    DataSourceConfig setup_config;
+    EXPECT_CALL(producer, SetupDataSource(_, _))
+        .WillOnce([&](DataSourceInstanceID, const DataSourceConfig& setup) {
+          setup_config = setup;
+        });
+    consumer->EnableTracing(config);
+    task_runner.RunUntilIdle();
+    ASSERT_NE(setup_config.target_buffer(), 0u);
+    EXPECT_EQ(setup_config.has_shared_ring_buffer_size_kb(),
+              c.expect_config_field_present);
+    EXPECT_EQ(endpoint->shared_memory()->size(), c.expected_v1_smb_bytes);
+
+    endpoint->InitializeV2RingBuffer(setup_config);
+    EXPECT_EQ(impl->ring_buffer_size_bytes(),
+              kHeader + c.expected_v2_chunk_budget_bytes);
+
+    auto writer = endpoint->CreateTraceWriterV2(
+        static_cast<BufferID>(setup_config.target_buffer()),
+        BufferExhaustedPolicy::kDrop);
+    ASSERT_NE(writer->writer_id(), 0u);
+    writer->NewTracePacket()->set_for_testing()->set_str(c.name);
+    const std::string checkpoint = std::string("flush_") + c.name;
+    auto flushed = task_runner.CreateCheckpoint(checkpoint);
+    writer->Flush(flushed);
+    task_runner.RunUntilCheckpoint(checkpoint);
+    EXPECT_THAT(TestPayloads(consumer->ReadBuffers()), ElementsAre(c.name));
+
+    writer.reset();
+    consumer->DisableTracing();
+    consumer->WaitForTracingDisabled();
+    consumer->FreeBuffers();
+  }
+}
+
+// Even when an earlier v1-only session already allocated the connection's v1
+// SMB at the default size, a later v2 session honors TraceConfig.producers
+// sizing when creating the v2 ring buffer.
+TEST_F(TracingServiceImplTest, InProcessRingBufferSizeAppliesAfterV1Session) {
+  NiceMock<MockProducer> producer(&task_runner);
+  auto endpoint = svc->ConnectProducer(
+      &producer, ClientIdentity(42, 1025), "v1_then_v2",
+      /*shared_memory_size_hint_bytes=*/0, /*in_process=*/true,
+      TracingService::ProducerSMBScrapingMode::kDefault,
+      /*shared_memory_page_size_hint_bytes=*/0, /*shm=*/nullptr,
+      /*sdk_version=*/{}, /*machine_name=*/{}, kProtocolAbiV1 | kProtocolAbiV2);
+  auto* impl = static_cast<ProducerEndpointImpl*>(endpoint.get());
+  DataSourceDescriptor descriptor;
+  descriptor.set_name("v1_then_v2_ds");
+  endpoint->RegisterDataSource(descriptor);
+  auto consumer = CreateMockConsumer();
+  consumer->Connect(svc.get());
+
+  // Session 1 uses v1 only with no producer config, fixing the v1 SMB at 256
+  // KiB.
+  TraceConfig v1_config;
+  v1_config.add_buffers()->set_size_kb(64);
+  v1_config.add_data_sources()->mutable_config()->set_name(descriptor.name());
+  EXPECT_CALL(producer, SetupDataSource(_, _));
+  consumer->EnableTracing(v1_config);
+  task_runner.RunUntilIdle();
+  ASSERT_EQ(endpoint->shared_memory()->size(), TracingService::kDefaultShmSize);
+  consumer->DisableTracing();
+  consumer->WaitForTracingDisabled();
+  consumer->FreeBuffers();
+
+  // Session 2 is the first v2 session and requests a 512 KiB ring buffer.
+  TraceConfig v2_config = RingBufferConfig(descriptor.name());
+  auto* producer_cfg = v2_config.add_producers();
+  producer_cfg->set_producer_name("v1_then_v2");
+  producer_cfg->set_shm_size_kb(512);
+  DataSourceConfig setup_config;
+  EXPECT_CALL(producer, SetupDataSource(_, _))
+      .WillOnce([&](DataSourceInstanceID, const DataSourceConfig& setup) {
+        setup_config = setup;
+      });
+  consumer->EnableTracing(v2_config);
+  task_runner.RunUntilIdle();
+
+  EXPECT_EQ(endpoint->shared_memory()->size(), TracingService::kDefaultShmSize);
+  endpoint->InitializeV2RingBuffer(setup_config);
+  EXPECT_EQ(impl->ring_buffer_size_bytes(),
+            sizeof(tracing_v2::RingBufferHeader) + 512 * 1024);
+
   consumer->DisableTracing();
   consumer->WaitForTracingDisabled();
 }
@@ -1153,6 +1403,93 @@ TEST_F(TracingServiceImplTest, ServiceOverwritesSupportsTracingV2) {
   consumer->DisableTracing();
   EXPECT_CALL(*producer, StopDataSource(_));
   consumer->WaitForTracingDisabled();
+}
+
+// The consumer cannot set shared_ring_buffer_size_kb directly. The service
+// overwrites it to 0 when v2 is unavailable or no producer size is configured,
+// and to the resolved TraceConfig.producers size otherwise.
+TEST_F(TracingServiceImplTest, ServiceOverwritesSharedRingBufferSizeKb) {
+  auto consumer = CreateMockConsumer();
+  consumer->Connect(svc.get());
+
+  // A v1-only producer gets 0 even when TraceConfig.producers specifies a size.
+  {
+    NiceMock<MockProducer> producer(&task_runner);
+    auto endpoint = svc->ConnectProducer(
+        &producer, ClientIdentity(42, 1025), "v1_spoof",
+        /*shared_memory_size_hint_bytes=*/0, /*in_process=*/true,
+        TracingService::ProducerSMBScrapingMode::kDefault,
+        /*shared_memory_page_size_hint_bytes=*/0, /*shm=*/nullptr,
+        /*sdk_version=*/{}, /*machine_name=*/{}, kProtocolAbiV1);
+    DataSourceDescriptor descriptor;
+    descriptor.set_name("spoof_ds");
+    endpoint->RegisterDataSource(descriptor);
+
+    TraceConfig config = RingBufferConfig(descriptor.name());
+    config.mutable_data_sources()
+        ->at(0)
+        .mutable_config()
+        ->set_shared_ring_buffer_size_kb(1024);
+    auto* producer_cfg = config.add_producers();
+    producer_cfg->set_producer_name("v1_spoof");
+    producer_cfg->set_experimental_shared_ring_buffer_size_kb(512);
+
+    DataSourceConfig setup_config;
+    EXPECT_CALL(producer, SetupDataSource(_, _))
+        .WillOnce([&](DataSourceInstanceID, const DataSourceConfig& setup) {
+          setup_config = setup;
+        });
+    consumer->EnableTracing(config);
+    task_runner.RunUntilIdle();
+    EXPECT_TRUE(setup_config.has_shared_ring_buffer_size_kb());
+    EXPECT_EQ(setup_config.shared_ring_buffer_size_kb(), 0u);
+
+    consumer->DisableTracing();
+    consumer->WaitForTracingDisabled();
+    consumer->FreeBuffers();
+  }
+
+  // A v2 producer gets 0 when TraceConfig.producers has no size, and the
+  // configured size when it does.
+  for (uint32_t configured_kb : {0u, 512u}) {
+    SCOPED_TRACE(configured_kb);
+    NiceMock<MockProducer> producer(&task_runner);
+    auto endpoint = svc->ConnectProducer(
+        &producer, ClientIdentity(42, 1025), "v2_spoof",
+        /*shared_memory_size_hint_bytes=*/0, /*in_process=*/true,
+        TracingService::ProducerSMBScrapingMode::kDefault,
+        /*shared_memory_page_size_hint_bytes=*/0, /*shm=*/nullptr,
+        /*sdk_version=*/{}, /*machine_name=*/{},
+        kProtocolAbiV1 | kProtocolAbiV2);
+    DataSourceDescriptor descriptor;
+    descriptor.set_name("spoof_ds");
+    endpoint->RegisterDataSource(descriptor);
+
+    TraceConfig config = RingBufferConfig(descriptor.name());
+    config.mutable_data_sources()
+        ->at(0)
+        .mutable_config()
+        ->set_shared_ring_buffer_size_kb(1024);
+    if (configured_kb != 0) {
+      auto* producer_cfg = config.add_producers();
+      producer_cfg->set_producer_name("v2_spoof");
+      producer_cfg->set_experimental_shared_ring_buffer_size_kb(configured_kb);
+    }
+
+    DataSourceConfig setup_config;
+    EXPECT_CALL(producer, SetupDataSource(_, _))
+        .WillOnce([&](DataSourceInstanceID, const DataSourceConfig& setup) {
+          setup_config = setup;
+        });
+    consumer->EnableTracing(config);
+    task_runner.RunUntilIdle();
+    EXPECT_TRUE(setup_config.has_shared_ring_buffer_size_kb());
+    EXPECT_EQ(setup_config.shared_ring_buffer_size_kb(), configured_kb);
+
+    consumer->DisableTracing();
+    consumer->WaitForTracingDisabled();
+    consumer->FreeBuffers();
+  }
 }
 
 TEST_F(TracingServiceImplTest, AtMostOneConfig) {
@@ -1604,7 +1941,10 @@ TEST_F(TracingServiceImplTest, StartTracingTriggerDeferredStart) {
           &protos::gen::TracePacket::trigger,
           AllOf(
               Property(&protos::gen::Trigger::trigger_name, Eq("trigger_name")),
-              Property(&protos::gen::Trigger::stop_delay_ms, Eq(1u))))));
+              Property(&protos::gen::Trigger::stop_delay_ms, Eq(1u)),
+              Property(&protos::gen::Trigger::trigger_mode,
+                       Eq(static_cast<int32_t>(
+                           TraceConfig::TriggerConfig::START_TRACING)))))));
 }
 
 // Creates a tracing session with a START_TRACING trigger and checks that the
@@ -2023,6 +2363,7 @@ TEST_F(TracingServiceImplTest, EmitTriggersWithStartTracingTrigger) {
       packets,
       HasTriggerMode(protos::gen::TraceConfig::TriggerConfig::START_TRACING));
   EXPECT_THAT(GetReceivedTriggers(packets), ElementsAre("trigger_name"));
+  EXPECT_THAT(GetAuthoritativeTriggers(packets), ElementsAre("trigger_name"));
 }
 
 // Creates a tracing session with a STOP_TRACING trigger and checks that the
@@ -2074,6 +2415,21 @@ TEST_F(TracingServiceImplTest, EmitTriggersWithStopTracingTrigger) {
       HasTriggerMode(protos::gen::TraceConfig::TriggerConfig::STOP_TRACING));
   EXPECT_THAT(GetReceivedTriggers(packets),
               UnorderedElementsAre("trigger_name", "trigger_name_3"));
+  // Only the first trigger is the one that stopped the trace.
+  EXPECT_THAT(
+      packets,
+      Contains(Property(
+          &protos::gen::TracePacket::authoritative_trigger,
+          AllOf(
+              Property(&protos::gen::Trigger::trigger_name, Eq("trigger_name")),
+              Property(&protos::gen::Trigger::producer_name,
+                       Eq("mock_producer")),
+              Property(&protos::gen::Trigger::trusted_producer_uid, Eq(321)),
+              Property(&protos::gen::Trigger::stop_delay_ms, Eq(1u)),
+              Property(&protos::gen::Trigger::trigger_mode,
+                       Eq(static_cast<int32_t>(
+                           TraceConfig::TriggerConfig::STOP_TRACING)))))));
+  EXPECT_THAT(GetAuthoritativeTriggers(packets), ElementsAre("trigger_name"));
 
   EXPECT_THAT(packets,
               IsSupersetOf(
@@ -2131,6 +2487,7 @@ TEST_F(TracingServiceImplTest, EmitTriggersRepeatedly) {
       packets,
       HasTriggerMode(protos::gen::TraceConfig::TriggerConfig::STOP_TRACING));
   EXPECT_THAT(GetReceivedTriggers(packets), ElementsAre("trigger_name"));
+  EXPECT_THAT(GetAuthoritativeTriggers(packets), ElementsAre("trigger_name"));
 
   // Send a new trigger.
   producer->endpoint()->ActivateTriggers({"trigger_name_2"});
@@ -2143,6 +2500,8 @@ TEST_F(TracingServiceImplTest, EmitTriggersRepeatedly) {
   packets = consumer->ReadBuffers();
   // We don't rewrite the old trigger.
   EXPECT_THAT(GetReceivedTriggers(packets), ElementsAre("trigger_name_2"));
+  // The authoritative trigger is emitted only once and doesn't change.
+  EXPECT_THAT(GetAuthoritativeTriggers(packets), IsEmpty());
 }
 
 // Creates a tracing session with a STOP_TRACING trigger and checks that the
@@ -2609,6 +2968,10 @@ TEST_F(TracingServiceImplTest, CloneSnapshotTriggers) {
     EXPECT_THAT(
         packets,
         Not(expect_received_trigger("trigger_" + std::to_string(iter - 1))));
+
+    // The clone was not requested with a clone trigger, so it doesn't have
+    // an authoritative trigger.
+    EXPECT_THAT(GetAuthoritativeTriggers(packets), IsEmpty());
   }  // for (iter)
 
   consumer->DisableTracing();
@@ -3245,6 +3608,45 @@ TEST_F(TracingServiceImplTest, CompressionReadIpc) {
               Contains(Property(
                   &protos::gen::TracePacket::for_testing,
                   Property(&protos::gen::TestEvent::str, Eq("payload-2")))));
+}
+
+// Checks that the authoritative trigger is not compressed, while the other
+// trigger packets are.
+TEST_F(TracingServiceImplTest, CompressionAuthoritativeTriggerInClear) {
+  std::unique_ptr<MockConsumer> consumer = CreateMockConsumer();
+  consumer->Connect(svc.get());
+
+  std::unique_ptr<MockProducer> producer = CreateMockProducer();
+  producer->Connect(svc.get(), "mock_producer");
+  producer->RegisterDataSource("ds_1");
+
+  TraceConfig trace_config;
+  trace_config.add_buffers()->set_size_kb(128);
+  trace_config.add_data_sources()->mutable_config()->set_name("ds_1");
+  trace_config.set_compression_type(TraceConfig::COMPRESSION_TYPE_DEFLATE);
+  auto* trigger_config = trace_config.mutable_trigger_config();
+  trigger_config->set_trigger_mode(TraceConfig::TriggerConfig::STOP_TRACING);
+  trigger_config->set_trigger_timeout_ms(30000);
+  auto* trigger = trigger_config->add_triggers();
+  trigger->set_name("trigger_name");
+  trigger->set_stop_delay_ms(1);
+
+  consumer->EnableTracing(trace_config);
+  producer->WaitForTracingSetup();
+  producer->WaitForDataSourceSetup("ds_1");
+  producer->WaitForDataSourceStart("ds_1");
+
+  producer->endpoint()->ActivateTriggers({"trigger_name"});
+
+  auto writer = producer->CreateTraceWriter("ds_1");
+  producer->ExpectFlush(writer.get());
+  producer->WaitForDataSourceStop("ds_1");
+  consumer->WaitForTracingDisabled();
+
+  std::vector<protos::gen::TracePacket> compressed_packets =
+      consumer->ReadBuffers();
+  EXPECT_THAT(GetAuthoritativeTriggers(compressed_packets),
+              ElementsAre("trigger_name"));
 }
 
 // A config that selects zstd via `compression` but is served by a build without
@@ -4356,6 +4758,10 @@ TEST_F(TracingServiceImplTest, WriteIntoFileCloneSessionLifecycleEvents) {
     trace_config.set_write_into_file(true);
     // Large period so the periodic drain/flush timers don't race the clone.
     trace_config.set_file_write_period_ms(100000);  // 100s
+    // Freeze wall time so the write timer fires a full period after start.
+    ON_CALL(*mock_clock_, GetWallTimeNs).WillByDefault([&] {
+      return mock_clock_displacement_;
+    });
     consumer->EnableTracing(
         trace_config, base::ScopedFile(dup(write_into_file_session_file.fd())));
 
@@ -5456,6 +5862,117 @@ TEST_F(TracingServiceImplTest, CommitToForbiddenBufferIsDiscarded) {
 }
 #endif  // !PERFETTO_DCHECK_IS_ON()
 
+#if PERFETTO_BUILDFLAG(PERFETTO_ZSTD)
+TEST_F(TracingServiceImplTest, TraceBufferV3CheckpointAfterPatches) {
+  auto consumer = CreateMockConsumer();
+  consumer->Connect(svc.get());
+  auto producer = CreateMockProducer();
+  producer->Connect(svc.get(), "checkpoint_producer");
+  producer->RegisterDataSource("data_source");
+  TraceConfig config = RingBufferConfig("data_source");
+  config.mutable_buffers()->at(0).mutable_buffer_type()->mutable_v3();
+  consumer->EnableTracing(config);
+  producer->WaitForTracingSetup();
+  producer->WaitForDataSourceSetup("data_source");
+  producer->WaitForDataSourceStart("data_source");
+  auto writer = producer->CreateTraceWriter("data_source");
+
+  // The nested message crosses SMB chunks and needs patches.
+  // The commit checkpoint must bundle it after those patches, before the read.
+  const std::string payload(20000, 'p');
+  writer->NewTracePacket()->set_for_testing()->set_str(payload);
+  writer->Flush();
+  task_runner.RunUntilIdle();
+  consumer->GetTraceStats();
+  const TraceStats stats = consumer->WaitForTraceStats(true);
+  const auto& buf_stats = stats.buffer_stats()[0];
+  const auto& v3_stats = buf_stats.experimental_v3_stats();
+  EXPECT_GT(buf_stats.patches_succeeded(), 0u);
+  // The packet is above the 8 KiB bundle target, so it fills one bundle by
+  // itself.
+  EXPECT_EQ(v3_stats.bundles_written(), 1u);
+  EXPECT_GT(v3_stats.uncompressed_bytes_written(), payload.size());
+  EXPECT_THAT(TestPayloads(consumer->ReadBuffers()), ElementsAre(payload));
+
+  consumer->DisableTracing();
+  producer->WaitForDataSourceStop("data_source");
+  consumer->WaitForTracingDisabled();
+}
+
+TEST_F(TracingServiceImplTest, TraceBufferV3RejectsEmulatedProducer) {
+  auto consumer = CreateMockConsumer();
+  consumer->Connect(svc.get());
+  // A producer on another machine uses shared memory emulation.
+  NiceMock<MockProducer> producer(&task_runner);
+  auto endpoint = svc->ConnectProducer(
+      &producer, ClientIdentity(42, 1025, 1234), "remote",
+      /*shared_memory_size_hint_bytes=*/0, /*in_process=*/false);
+  ASSERT_TRUE(endpoint);
+  for (const char* name : {"v3_source", "v2_source"}) {
+    DataSourceDescriptor descriptor;
+    descriptor.set_name(name);
+    endpoint->RegisterDataSource(descriptor);
+  }
+
+  TraceConfig config = RingBufferConfig("v3_source");
+  config.set_trace_all_machines(true);
+  config.mutable_buffers()->at(0).mutable_buffer_type()->mutable_v3();
+  auto* v2_buffer = config.add_buffers();
+  v2_buffer->set_size_kb(64);
+  v2_buffer->set_experimental_mode(TraceConfig::BufferConfig::TRACE_BUFFER_V2);
+  auto* source = config.add_data_sources()->mutable_config();
+  source->set_name("v2_source");
+  source->set_target_buffer(1);
+
+  // Reject the TBv3 instance while allowing the same producer to use TBv2.
+  EXPECT_CALL(producer, SetupDataSource(_, _))
+      .WillOnce([](DataSourceInstanceID, const DataSourceConfig& setup) {
+        EXPECT_EQ(setup.name(), "v2_source");
+      });
+  EXPECT_CALL(producer, StartDataSource(_, _)).Times(1);
+  consumer->EnableTracing(config);
+  task_runner.RunUntilIdle();
+  consumer->DisableTracing();
+  consumer->WaitForTracingDisabled();
+}
+
+TEST_F(TracingServiceImplTest, TraceBufferV3RejectsInlineChunkData) {
+  auto consumer = CreateMockConsumer();
+  consumer->Connect(svc.get());
+  auto producer = CreateMockProducer();
+  producer->Connect(svc.get(), "producer");
+  producer->RegisterDataSource("data_source");
+  TraceConfig config = RingBufferConfig("data_source");
+  config.mutable_buffers()->at(0).mutable_buffer_type()->mutable_v3();
+  consumer->EnableTracing(config);
+  producer->WaitForTracingSetup();
+  producer->WaitForDataSourceSetup("data_source");
+  producer->WaitForDataSourceStart("data_source");
+
+  // Send valid emulated chunk data through an otherwise supported endpoint.
+  ProxyProducerEndpoint proxy;
+  proxy.set_backend(producer->endpoint());
+  InProcessSharedMemory memory(256 * 1024);
+  SharedMemoryArbiterImpl arbiter(memory.start(), memory.size(),
+                                  SharedMemoryABI::ShmemMode::kShmemEmulation,
+                                  4096, &proxy, &task_runner);
+  const BufferID target =
+      producer->GetDataSourceInstance("data_source")->target_buffer;
+  auto writer = arbiter.CreateTraceWriter(target, BufferExhaustedPolicy::kDrop);
+  writer->NewTracePacket()->set_for_testing()->set_str("rejected");
+  writer->Flush();
+  task_runner.RunUntilIdle();
+  EXPECT_THAT(TestPayloads(consumer->ReadBuffers()), IsEmpty());
+  consumer->GetTraceStats();
+  EXPECT_EQ(consumer->WaitForTraceStats(true).chunks_discarded(), 1u);
+  writer.reset();
+  task_runner.RunUntilIdle();
+  consumer->DisableTracing();
+  producer->WaitForDataSourceStop("data_source");
+  consumer->WaitForTracingDisabled();
+}
+#endif  // PERFETTO_BUILDFLAG(PERFETTO_ZSTD)
+
 TEST_F(TracingServiceImplTest, ScrapeBuffersOnFlush) {
   svc->SetSMBScrapingEnabled(true);
 
@@ -6002,86 +6519,339 @@ TEST_F(TracingServiceImplTest, TraceBufferV2Compaction) {
   // connection needs a new producer name.
   uint32_t num_producers = 0;
   for (bool write_into_file : {false, true}) {
-    for (bool enable_compaction : {false, true}) {
-      SCOPED_TRACE(write_into_file);
-      SCOPED_TRACE(enable_compaction);
-      auto consumer = CreateMockConsumer();
-      consumer->Connect(svc.get());
-      auto producer = CreateMockProducer();
-      producer->Connect(svc.get(),
-                        "mock_producer_" + std::to_string(num_producers++));
-      producer->RegisterDataSource("data_source");
+    SCOPED_TRACE(write_into_file);
+    auto consumer = CreateMockConsumer();
+    consumer->Connect(svc.get());
+    auto producer = CreateMockProducer();
+    producer->Connect(svc.get(),
+                      "mock_producer_" + std::to_string(num_producers++));
+    producer->RegisterDataSource("data_source");
 
-      TraceConfig trace_config;
-      // One V1 buffer, two V2 ring buffers, and one V2 discard buffer.
-      for (uint32_t i = 0; i < 4; ++i) {
-        auto* buffer = trace_config.add_buffers();
-        buffer->set_size_kb(128);
-        if (i > 0) {
-          buffer->set_experimental_mode(
-              TraceConfig::BufferConfig::TRACE_BUFFER_V2);
-        }
-        if (i == 3)
-          buffer->set_fill_policy(TraceConfig::BufferConfig::DISCARD);
-      }
-      auto* ds_config = trace_config.add_data_sources()->mutable_config();
-      ds_config->set_name("data_source");
-      ds_config->set_target_buffer(1);
-      // Leave the flag unset in the disabled case to check its default.
-      if (enable_compaction)
-        trace_config.set_experimental_trace_buffer_v2_compaction(true);
-
-      auto trace_file = base::TempFile::Create().ValueOrDie();
-      if (write_into_file) {
-        trace_config.set_write_into_file(true);
-        trace_config.set_file_write_period_ms(10000);
-        trace_config.set_write_flush_mode(TraceConfig::WRITE_FLUSH_DISABLED);
-        consumer->EnableTracing(trace_config,
-                                base::ScopedFile(dup(trace_file.fd())));
+    TraceConfig trace_config;
+    // One V1 buffer, two V2 ring buffers, and one V2 discard buffer.
+    for (uint32_t i = 0; i < 4; ++i) {
+      auto* buffer = trace_config.add_buffers();
+      buffer->set_size_kb(128);
+      // V2 is the default, so select V1 explicitly.
+      if (i == 0) {
+        buffer->mutable_buffer_type()->mutable_v1();
       } else {
-        consumer->EnableTracing(trace_config);
+        buffer->set_experimental_mode(
+            TraceConfig::BufferConfig::TRACE_BUFFER_V2);
       }
-      producer->WaitForTracingSetup();
-      producer->WaitForDataSourceSetup("data_source");
-      producer->WaitForDataSourceStart("data_source");
-      auto writer = producer->CreateTraceWriter("data_source");
-
-      // The second cycle also checks writes after compaction.
-      for (uint64_t cycle = 1; cycle <= 2; ++cycle) {
-        const std::string payload = "packet " + std::to_string(cycle);
-        writer->NewTracePacket()->set_for_testing()->set_str(payload);
-        writer->Flush();
-        task_runner.RunUntilIdle();
-
-        if (write_into_file) {
-          AdvanceTimeAndRunUntilIdle(trace_config.file_write_period_ms());
-          protos::gen::Trace trace;
-          ASSERT_TRUE(ParseNotEmptyTraceFromFile(trace_file, trace));
-          EXPECT_THAT(GetForTestingStrings(trace.packet()), Contains(payload));
-        } else {
-          EXPECT_THAT(GetForTestingStrings(consumer->ReadBuffers()),
-                      ElementsAre(payload));
-          task_runner.RunUntilIdle();  // Complete the deferred MaybeCompact().
-        }
-
-        consumer->GetTraceStats();
-        const auto stats = consumer->WaitForTraceStats(true);
-        ASSERT_EQ(4u, stats.buffer_stats().size());
-        EXPECT_GT(stats.buffer_stats()[1].bytes_read(), 0u);
-        for (size_t i = 0; i < 4; ++i) {
-          const uint64_t expected =
-              enable_compaction && (i == 1 || i == 2) ? cycle : 0;
-          EXPECT_EQ(expected, stats.buffer_stats()[i].compactions());
-          EXPECT_EQ(0u, stats.buffer_stats()[i].compactions_skipped());
-        }
-      }
-
-      consumer->DisableTracing();
-      producer->WaitForDataSourceStop("data_source");
-      consumer->WaitForTracingDisabled();
+      if (i == 3)
+        buffer->set_fill_policy(TraceConfig::BufferConfig::DISCARD);
     }
+    auto* ds_config = trace_config.add_data_sources()->mutable_config();
+    ds_config->set_name("data_source");
+    ds_config->set_target_buffer(1);
+
+    auto trace_file = base::TempFile::Create().ValueOrDie();
+    if (write_into_file) {
+      trace_config.set_write_into_file(true);
+      trace_config.set_file_write_period_ms(10000);
+      trace_config.set_write_flush_mode(TraceConfig::WRITE_FLUSH_DISABLED);
+      consumer->EnableTracing(trace_config,
+                              base::ScopedFile(dup(trace_file.fd())));
+    } else {
+      consumer->EnableTracing(trace_config);
+    }
+    producer->WaitForTracingSetup();
+    producer->WaitForDataSourceSetup("data_source");
+    producer->WaitForDataSourceStart("data_source");
+    auto writer = producer->CreateTraceWriter("data_source");
+
+    // The second cycle also checks writes after compaction.
+    for (uint64_t cycle = 1; cycle <= 2; ++cycle) {
+      const std::string payload = "packet " + std::to_string(cycle);
+      writer->NewTracePacket()->set_for_testing()->set_str(payload);
+      writer->Flush();
+      task_runner.RunUntilIdle();
+
+      if (write_into_file) {
+        AdvanceTimeAndRunUntilIdle(trace_config.file_write_period_ms());
+        protos::gen::Trace trace;
+        ASSERT_TRUE(ParseNotEmptyTraceFromFile(trace_file, trace));
+        EXPECT_THAT(GetForTestingStrings(trace.packet()), Contains(payload));
+      } else {
+        EXPECT_THAT(GetForTestingStrings(consumer->ReadBuffers()),
+                    ElementsAre(payload));
+        task_runner.RunUntilIdle();  // Complete the deferred MaybeCompact().
+      }
+
+      consumer->GetTraceStats();
+      const auto stats = consumer->WaitForTraceStats(true);
+      ASSERT_EQ(4u, stats.buffer_stats().size());
+      EXPECT_GT(stats.buffer_stats()[1].bytes_read(), 0u);
+      for (size_t i = 0; i < 4; ++i) {
+        const uint64_t expected = i > 0 ? cycle : 0;
+        EXPECT_EQ(expected, stats.buffer_stats()[i].compactions());
+        EXPECT_EQ(0u, stats.buffer_stats()[i].compactions_skipped());
+      }
+    }
+
+    consumer->DisableTracing();
+    producer->WaitForDataSourceStop("data_source");
+    consumer->WaitForTracingDisabled();
   }
 }
+
+#if PERFETTO_BUILDFLAG(PERFETTO_ZSTD)
+// A TraceBufferV3 session that writes into a file.
+TEST_F(TracingServiceImplTest, TraceBufferV3WriteIntoFile) {
+  auto consumer = CreateMockConsumer();
+  consumer->Connect(svc.get());
+  auto producer = CreateMockProducer();
+  producer->Connect(svc.get(), "mock_producer");
+  producer->RegisterDataSource("data_source");
+
+  TraceConfig trace_config;
+  auto* buffer = trace_config.add_buffers();
+  buffer->set_size_kb(256);
+  buffer->mutable_buffer_type()->mutable_v3();
+  trace_config.add_data_sources()->mutable_config()->set_name("data_source");
+  trace_config.set_write_into_file(true);
+  trace_config.set_file_write_period_ms(10000);
+  trace_config.set_write_flush_mode(TraceConfig::WRITE_FLUSH_DISABLED);
+
+  auto trace_file = base::TempFile::Create().ValueOrDie();
+  consumer->EnableTracing(trace_config, base::ScopedFile(dup(trace_file.fd())));
+  producer->WaitForTracingSetup();
+  producer->WaitForDataSourceSetup("data_source");
+  producer->WaitForDataSourceStart("data_source");
+  auto writer = producer->CreateTraceWriter("data_source");
+
+  // Each cycle spans several bundles.
+  // Packet 7 of each cycle is larger than an IPC slice.
+  std::vector<std::string> expected;
+  for (int cycle = 0; cycle < 2; cycle++) {
+    for (int n = 0; n < 8; n++) {
+      std::minstd_rand rnd(static_cast<uint32_t>(cycle * 100 + n));
+      std::string payload =
+          std::to_string(cycle) + "-" + std::to_string(n) + "-";
+      const size_t payload_size = n == 7 ? 140 * 1024 : 24 * 1024;
+      while (payload.size() < payload_size)
+        payload += static_cast<char>('a' + rnd() % 16);
+      writer->NewTracePacket()->set_for_testing()->set_str(payload);
+      expected.push_back(std::move(payload));
+    }
+    writer->Flush();
+    task_runner.RunUntilIdle();
+    AdvanceTimeAndRunUntilIdle(trace_config.file_write_period_ms());
+
+    protos::gen::Trace trace;
+    ASSERT_TRUE(ParseNotEmptyTraceFromFile(trace_file, trace));
+    EXPECT_THAT(GetForTestingStrings(trace.packet()),
+                ElementsAreArray(expected));
+  }
+
+  consumer->GetTraceStats();
+  const TraceStats stats = consumer->WaitForTraceStats(true);
+  const auto& buf_stats = stats.buffer_stats()[0];
+  const auto& v3_stats = buf_stats.experimental_v3_stats();
+  EXPECT_GT(v3_stats.bundles_written(), 2u);
+  // The two cycles stored more than the buffer holds, so the second one would
+  // overwrite the first if reads didn't free what they used.
+  EXPECT_GT(v3_stats.compressed_bytes_written(), buf_stats.buffer_size());
+  EXPECT_EQ(v3_stats.bundles_overwritten(), 0u);
+  EXPECT_EQ(buf_stats.chunks_overwritten(), 0u);
+  // Staging read each chunk once.
+  EXPECT_EQ(buf_stats.bytes_read(), buf_stats.bytes_written());
+
+  consumer->DisableTracing();
+  producer->WaitForDataSourceStop("data_source");
+  consumer->WaitForTracingDisabled();
+}
+
+// Scraping copies chunks that the producer hasn't committed, including the
+// chunk that the writer is still filling.
+// A later scrape of the same chunk has more packets.
+// The buffer bundles after each scrape and returns each packet once.
+TEST_F(TracingServiceImplTest, TraceBufferV3Scraping) {
+  svc->SetSMBScrapingEnabled(true);
+  std::unique_ptr<MockConsumer> consumer = CreateMockConsumer();
+  consumer->Connect(svc.get());
+  std::unique_ptr<MockProducer> producer = CreateMockProducer();
+  producer->Connect(svc.get(), "mock_producer");
+  producer->RegisterDataSource("data_source");
+
+  TraceConfig trace_config;
+  auto* buffer = trace_config.add_buffers();
+  // The bundle target of the smallest buffer is 512 bytes. A scraped chunk
+  // reserves its whole size, so each scrape reaches the target.
+  buffer->set_size_kb(4);
+  buffer->mutable_buffer_type()->mutable_v3();
+  trace_config.add_data_sources()->mutable_config()->set_name("data_source");
+  consumer->EnableTracing(trace_config);
+  producer->WaitForTracingSetup();
+  producer->WaitForDataSourceSetup("data_source");
+  producer->WaitForDataSourceStart("data_source");
+  std::unique_ptr<TraceWriter> writer =
+      producer->CreateTraceWriter("data_source");
+  // Wait for the writer to be registered.
+  task_runner.RunUntilIdle();
+
+  writer->NewTracePacket()->set_for_testing()->set_str("payload1");
+  writer->NewTracePacket()->set_for_testing()->set_str("payload2");
+  // Flush but don't actually flush the chunk from TraceWriter.
+  auto flush_request = consumer->Flush();
+  producer->ExpectFlush(nullptr, /*reply=*/true);
+  ASSERT_TRUE(flush_request.WaitForReply());
+
+  // The scrape was one write batch and the buffer bundled at its end.
+  consumer->GetTraceStats();
+  EXPECT_EQ(consumer->WaitForTraceStats(true)
+                .buffer_stats()[0]
+                .experimental_v3_stats()
+                .bundles_written(),
+            1u);
+  EXPECT_THAT(GetForTestingStrings(consumer->ReadBuffers()),
+              ElementsAre("payload1", "payload2"));
+
+  // The writer continues in the same chunk and the service scrapes again.
+  writer->NewTracePacket()->set_for_testing()->set_str("payload3");
+  flush_request = consumer->Flush(/*timeout=*/100);
+  producer->ExpectFlush(nullptr, /*reply=*/false);
+  ASSERT_FALSE(flush_request.WaitForReply());
+  std::vector<protos::gen::TracePacket> packets = consumer->ReadBuffers();
+  EXPECT_THAT(GetForTestingStrings(packets), ElementsAre("payload3"));
+  for (const auto& packet : packets)
+    EXPECT_FALSE(packet.previous_packet_dropped());
+
+  // The producer commits the chunk that was scraped twice.
+  writer->NewTracePacket()->set_for_testing()->set_str("payload4");
+  writer->Flush();
+  task_runner.RunUntilIdle();
+  packets = consumer->ReadBuffers();
+  EXPECT_THAT(GetForTestingStrings(packets), ElementsAre("payload4"));
+  for (const auto& packet : packets)
+    EXPECT_FALSE(packet.previous_packet_dropped());
+
+  consumer->GetTraceStats();
+  const TraceStats stats = consumer->WaitForTraceStats(true);
+  EXPECT_EQ(stats.buffer_stats()[0].chunks_discarded(), 0u);
+  EXPECT_EQ(stats.buffer_stats()[0].abi_violations(), 0u);
+
+  consumer->DisableTracing();
+  producer->WaitForDataSourceStop("data_source");
+  consumer->WaitForTracingDisabled();
+}
+
+// Clones a session with two TraceBufferV3 buffers.
+// - Buffer 0 is copied, and the clone and the source then read independently.
+// - Buffer 1 has transfer_on_clone and clear_before_clone, so the session gets
+//   a new buffer when it clears and again when it transfers.
+//   Both must be TraceBufferV3 buffers of the same size.
+TEST_F(TracingServiceImplTest, TraceBufferV3CloneSession) {
+  std::unique_ptr<MockConsumer> consumer = CreateMockConsumer();
+  consumer->Connect(svc.get());
+  std::unique_ptr<MockProducer> producer = CreateMockProducer();
+  producer->Connect(svc.get(), "mock_producer");
+  producer->RegisterDataSource("ds_1");
+  producer->RegisterDataSource("ds_2");
+
+  TraceConfig trace_config;
+  for (uint32_t i = 0; i < 2; i++) {
+    auto* buffer = trace_config.add_buffers();
+    buffer->set_size_kb(i == 0 ? 256 : 64);
+    buffer->mutable_buffer_type()->mutable_v3();
+    if (i == 1) {
+      buffer->set_transfer_on_clone(true);
+      buffer->set_clear_before_clone(true);
+    }
+    auto* ds_config = trace_config.add_data_sources()->mutable_config();
+    ds_config->set_name(i == 0 ? "ds_1" : "ds_2");
+    ds_config->set_target_buffer(i);
+  }
+  consumer->EnableTracing(trace_config);
+  producer->WaitForTracingSetup();
+  producer->WaitForDataSourceSetup("ds_1");
+  producer->WaitForDataSourceSetup("ds_2");
+  producer->WaitForDataSourceStart("ds_1");
+  producer->WaitForDataSourceStart("ds_2");
+  std::unique_ptr<TraceWriter> writers[] = {
+      producer->CreateTraceWriter("ds_1"),
+      producer->CreateTraceWriter("ds_2"),
+  };
+
+  // Buffer 0 gets packets in bundles, and some that are still in staging when
+  // the clone happens.
+  // Buffer 1 gets a packet that the clone clears.
+  std::vector<std::string> persistent;
+  for (int n = 0; n < 200; n++) {
+    persistent.push_back("persistent_" + std::to_string(n) +
+                         std::string(500, 'p'));
+    writers[0]->NewTracePacket()->set_for_testing()->set_str(persistent.back());
+  }
+  writers[1]->NewTracePacket()->set_for_testing()->set_str("stale");
+  auto flush_request = consumer->Flush();
+  producer->ExpectFlush({writers[0].get(), writers[1].get()});
+  ASSERT_TRUE(flush_request.WaitForReply());
+
+  std::unique_ptr<MockConsumer> clone_consumer = CreateMockConsumer();
+  clone_consumer->Connect(svc.get());
+  auto clone_done = task_runner.CreateCheckpoint("clone_done");
+  EXPECT_CALL(*clone_consumer, OnSessionCloned(_)).WillOnce(clone_done);
+  clone_consumer->CloneSession(1);
+  // The clone flushes the two groups of buffers one after the other.
+  EXPECT_CALL(
+      *producer,
+      Flush(_, Pointee(producer->GetDataSourceInstanceId("ds_1")), 1, _))
+      .WillOnce([&](FlushRequestID flush_req_id, const DataSourceInstanceID*,
+                    size_t, FlushFlags) {
+        persistent.push_back("persistent_last");
+        writers[0]->NewTracePacket()->set_for_testing()->set_str(
+            persistent.back());
+        writers[0]->Flush();
+        producer->endpoint()->NotifyFlushComplete(flush_req_id);
+      });
+  EXPECT_CALL(
+      *producer,
+      Flush(_, Pointee(producer->GetDataSourceInstanceId("ds_2")), 1, _))
+      .WillOnce([&](FlushRequestID flush_req_id, const DataSourceInstanceID*,
+                    size_t, FlushFlags) {
+        writers[1]->NewTracePacket()->set_for_testing()->set_str("fresh");
+        writers[1]->Flush();
+        producer->endpoint()->NotifyFlushComplete(flush_req_id);
+      });
+  task_runner.RunUntilCheckpoint("clone_done");
+
+  // The source goes on after the clone.
+  writers[0]->NewTracePacket()->set_for_testing()->set_str("only_in_source");
+  writers[1]->NewTracePacket()->set_for_testing()->set_str("after_transfer");
+  flush_request = consumer->Flush();
+  producer->ExpectFlush({writers[0].get(), writers[1].get()});
+  ASSERT_TRUE(flush_request.WaitForReply());
+
+  std::vector<std::string> expected_in_clone = persistent;
+  expected_in_clone.push_back("fresh");
+  EXPECT_THAT(GetForTestingStrings(clone_consumer->ReadBuffers()),
+              ElementsAreArray(expected_in_clone));
+  clone_consumer->GetTraceStats();
+  TraceStats clone_stats = clone_consumer->WaitForTraceStats(true);
+  ASSERT_EQ(clone_stats.buffer_stats().size(), 2u);
+  EXPECT_EQ(clone_stats.buffer_stats()[1].buffer_type(),
+            TraceStats::BufferStats::BUFFER_TYPE_V3);
+  EXPECT_EQ(clone_stats.buffer_stats()[1].buffer_size(), 64 * 1024u);
+
+  std::vector<std::string> expected_in_source = persistent;
+  expected_in_source.push_back("only_in_source");
+  expected_in_source.push_back("after_transfer");
+  EXPECT_THAT(GetForTestingStrings(consumer->ReadBuffers()),
+              ElementsAreArray(expected_in_source));
+  consumer->GetTraceStats();
+  TraceStats stats = consumer->WaitForTraceStats(true);
+  ASSERT_EQ(stats.buffer_stats().size(), 2u);
+  EXPECT_EQ(stats.buffer_stats()[1].buffer_type(),
+            TraceStats::BufferStats::BUFFER_TYPE_V3);
+  EXPECT_EQ(stats.buffer_stats()[1].buffer_size(), 64 * 1024u);
+
+  consumer->DisableTracing();
+  producer->WaitForDataSourceStop("ds_1");
+  producer->WaitForDataSourceStop("ds_2");
+  consumer->WaitForTracingDisabled();
+}
+#endif  // PERFETTO_BUILDFLAG(PERFETTO_ZSTD)
 
 TEST_F(TracingServiceImplTest, TraceWriterStats) {
   std::unique_ptr<MockConsumer> consumer = CreateMockConsumer();
@@ -8173,9 +8943,16 @@ TEST_F(TracingServiceImplTest, CloneSessionEmitsTrigger) {
   EXPECT_EQ(trigger.trusted_producer_uid(),
             static_cast<int32_t>(kCloneTriggerProducerUid));
   EXPECT_EQ(trigger.stop_delay_ms(), kCloneTriggerDelayMs);
+  EXPECT_EQ(trigger.trigger_mode(),
+            static_cast<int32_t>(TraceConfig::TriggerConfig::CLONE_SNAPSHOT));
+
+  EXPECT_THAT(GetAuthoritativeTriggers(packets), IsEmpty());
+  EXPECT_THAT(GetAuthoritativeTriggers(cloned_packets),
+              ElementsAre(kCloneTriggerName));
 
   // A second ReadBuffers() should not reemit the clone_snapshot_trigger.
   cloned_packets = consumer2->ReadBuffers();
+  EXPECT_THAT(GetAuthoritativeTriggers(cloned_packets), IsEmpty());
   EXPECT_THAT(
       cloned_packets,
       Not(Contains(Property(
@@ -8254,14 +9031,35 @@ TEST_F(TracingServiceImplTest,
   v2_buffer->mutable_buffer_type()->mutable_v1();
   v2_buffer->mutable_buffer_type()->mutable_v2();
 
+  auto* v3_buffer = trace_config.add_buffers();
+  v3_buffer->set_size_kb(128);
+  v3_buffer->mutable_buffer_type()->mutable_v1();
+  v3_buffer->mutable_buffer_type()->mutable_v2();
+  v3_buffer->mutable_buffer_type()->mutable_v3();
+
+  // Without zstd, none of the listed types is supported, so this one gets V2.
+  auto* v3_only_buffer = trace_config.add_buffers();
+  v3_only_buffer->set_size_kb(128);
+  v3_only_buffer->set_experimental_mode(
+      TraceConfig::BufferConfig::TRACE_BUFFER_V2);
+  v3_only_buffer->mutable_buffer_type()->mutable_v3();
+
   consumer->EnableTracing(trace_config);
   consumer->GetTraceStats();
   const TraceStats stats = consumer->WaitForTraceStats(/*success=*/true);
-  ASSERT_EQ(stats.buffer_stats().size(), 2u);
+  ASSERT_EQ(stats.buffer_stats().size(), 4u);
   EXPECT_EQ(stats.buffer_stats()[0].buffer_type(),
             TraceStats::BufferStats::BUFFER_TYPE_V1);
   EXPECT_EQ(stats.buffer_stats()[1].buffer_type(),
             TraceStats::BufferStats::BUFFER_TYPE_V2);
+  EXPECT_EQ(stats.buffer_stats()[2].buffer_type(),
+            PERFETTO_BUILDFLAG(PERFETTO_ZSTD)
+                ? TraceStats::BufferStats::BUFFER_TYPE_V3
+                : TraceStats::BufferStats::BUFFER_TYPE_V2);
+  EXPECT_EQ(stats.buffer_stats()[3].buffer_type(),
+            PERFETTO_BUILDFLAG(PERFETTO_ZSTD)
+                ? TraceStats::BufferStats::BUFFER_TYPE_V3
+                : TraceStats::BufferStats::BUFFER_TYPE_V2);
 
   consumer->DisableTracing();
   consumer->WaitForTracingDisabled();
@@ -8271,36 +9069,30 @@ TEST_F(TracingServiceImplTest, BufferTypeUsesLegacyModeOnlyWhenAbsent) {
   auto consumer = CreateMockConsumer();
   consumer->Connect(svc.get());
 
-  // A future type arrives as an unknown submessage, so an empty or unsupported
-  // buffer_type must use V1 without consulting the legacy mode.
+  TraceConfig trace_config;
+  // No buffer_type and no mode, so the service creates the default.
+  trace_config.add_buffers()->set_size_kb(128);
+
+  // A newer client can list a type this service doesn't know yet. It arrives
+  // as an unknown field, so the service falls back to V2 and ignores
+  // experimental_mode. If it read the removed mode 2, tracing would fail.
   protozero::HeapBuffered<protozero::Message> unknown_type;
   unknown_type->AppendBytes(999, "", 0);
-
-  TraceConfig trace_config;
-  for (auto mode : {TraceConfig::BufferConfig::MODE_UNSPECIFIED,
-                    TraceConfig::BufferConfig::TRACE_BUFFER_V2}) {
-    auto* absent = trace_config.add_buffers();
-    absent->set_experimental_mode(mode);
-    auto* empty = trace_config.add_buffers();
-    empty->set_experimental_mode(mode);
-    empty->mutable_buffer_type();
-    auto* unknown = trace_config.add_buffers();
-    unknown->set_experimental_mode(mode);
-    ASSERT_TRUE(unknown->mutable_buffer_type()->ParseFromString(
-        unknown_type.SerializeAsString()));
-  }
-  for (auto& buffer : *trace_config.mutable_buffers())
-    buffer.set_size_kb(128);
+  auto* unknown = trace_config.add_buffers();
+  unknown->set_size_kb(128);
+  unknown->set_experimental_mode(
+      static_cast<TraceConfig::BufferConfig::ExperimentalMode>(2));
+  ASSERT_TRUE(unknown->mutable_buffer_type()->ParseFromString(
+      unknown_type.SerializeAsString()));
 
   consumer->EnableTracing(trace_config);
   consumer->GetTraceStats();
   const TraceStats stats = consumer->WaitForTraceStats(/*success=*/true);
-  ASSERT_EQ(stats.buffer_stats().size(), 6u);
-  for (size_t i = 0; i < stats.buffer_stats().size(); ++i) {
-    EXPECT_EQ(stats.buffer_stats()[i].buffer_type(),
-              i == 3 ? TraceStats::BufferStats::BUFFER_TYPE_V2
-                     : TraceStats::BufferStats::BUFFER_TYPE_V1);
-  }
+  ASSERT_EQ(stats.buffer_stats().size(), 2u);
+  EXPECT_EQ(stats.buffer_stats()[0].buffer_type(),
+            TraceStats::BufferStats::BUFFER_TYPE_V2);
+  EXPECT_EQ(stats.buffer_stats()[1].buffer_type(),
+            TraceStats::BufferStats::BUFFER_TYPE_V2);
 
   consumer->DisableTracing();
   consumer->WaitForTracingDisabled();
@@ -9672,6 +10464,47 @@ TEST_F(TracingServiceImplTest, DuplicateBufferNames) {
 
   auto checkpoint = task_runner.CreateCheckpoint("tracing_disabled");
   EXPECT_CALL(*consumer, OnTracingDisabled(HasSubstr("Duplicate buffer name")))
+      .WillOnce(checkpoint);
+  task_runner.RunUntilCheckpoint("tracing_disabled");
+}
+
+// Test that the service rejects max_retention_ms with fill_policy DISCARD.
+TEST_F(TracingServiceImplTest, MaxRetentionRequiresRingBuffer) {
+  std::unique_ptr<MockConsumer> consumer = CreateMockConsumer();
+  consumer->Connect(svc.get());
+
+  TraceConfig trace_config;
+  auto* buffer = trace_config.add_buffers();
+  buffer->set_size_kb(128);
+  buffer->set_fill_policy(TraceConfig::BufferConfig::DISCARD);
+  buffer->mutable_buffer_type()->mutable_v3()->set_max_retention_ms(30000);
+  trace_config.add_data_sources()->mutable_config()->set_name("data_source");
+
+  consumer->EnableTracing(trace_config);
+
+  auto checkpoint = task_runner.CreateCheckpoint("tracing_disabled");
+  EXPECT_CALL(*consumer, OnTracingDisabled(HasSubstr("max_retention_ms")))
+      .WillOnce(checkpoint);
+  task_runner.RunUntilCheckpoint("tracing_disabled");
+}
+
+// Test that the service rejects a ProtoVM on a buffer with max_retention_ms.
+TEST_F(TracingServiceImplTest, MaxRetentionRejectsProtoVm) {
+  std::unique_ptr<MockConsumer> consumer = CreateMockConsumer();
+  consumer->Connect(svc.get());
+
+  TraceConfig trace_config;
+  auto* buffer = trace_config.add_buffers();
+  buffer->set_size_kb(128);
+  buffer->mutable_buffer_type()->mutable_v3()->set_max_retention_ms(30000);
+  auto* ds_config = trace_config.add_data_sources()->mutable_config();
+  ds_config->set_name("data_source");
+  ds_config->mutable_protovm_config()->set_memory_limit_kb(1024);
+
+  consumer->EnableTracing(trace_config);
+
+  auto checkpoint = task_runner.CreateCheckpoint("tracing_disabled");
+  EXPECT_CALL(*consumer, OnTracingDisabled(HasSubstr("max_retention_ms")))
       .WillOnce(checkpoint);
   task_runner.RunUntilCheckpoint("tracing_disabled");
 }

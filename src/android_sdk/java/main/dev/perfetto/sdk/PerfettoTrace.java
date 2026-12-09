@@ -16,6 +16,12 @@
 
 package dev.perfetto.sdk;
 
+import static dev.perfetto.sdk.PerfettoTrackEventBuilder.PERFETTO_TE_TYPE_COUNTER;
+import static dev.perfetto.sdk.PerfettoTrackEventBuilder.PERFETTO_TE_TYPE_INSTANT;
+import static dev.perfetto.sdk.PerfettoTrackEventBuilder.PERFETTO_TE_TYPE_SLICE_BEGIN;
+import static dev.perfetto.sdk.PerfettoTrackEventBuilder.PERFETTO_TE_TYPE_SLICE_END;
+import static dev.perfetto.sdk.PerfettoTrackEventBuilder.PERFETTO_TE_TYPE_STATE;
+
 import com.google.errorprone.annotations.CompileTimeConstant;
 import dalvik.annotation.optimization.CriticalNative;
 import dalvik.annotation.optimization.FastNative;
@@ -35,17 +41,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class PerfettoTrace {
   private static final String TAG = "PerfettoTrace";
 
-  static {
-    PerfettoNativeLibrary.load();
-  }
-
-  // Keep in sync with C++
-  private static final int PERFETTO_TE_TYPE_SLICE_BEGIN = 1;
-  private static final int PERFETTO_TE_TYPE_SLICE_END = 2;
-  private static final int PERFETTO_TE_TYPE_INSTANT = 3;
-  private static final int PERFETTO_TE_TYPE_COUNTER = 4;
-  private static final int PERFETTO_TE_TYPE_STATE = 5;
-
   private static boolean sIsDebug = false;
   private static final PerfettoNativeMemoryCleaner sNativeMemoryCleaner =
       new PerfettoNativeMemoryCleaner();
@@ -55,15 +50,14 @@ public final class PerfettoTrace {
   /** For fetching the next flow event id in a process. */
   private static final AtomicInteger sFlowEventId = new AtomicInteger();
 
+  // Cache the process track UUID after native initialization to avoid repeated JNI calls.
+  private static volatile long sProcessTrackUuid = 0;
+
   /**
    * Perfetto category a trace event belongs to. Registering a category is not sufficient to capture
    * events within the category, it must also be enabled in the trace config.
    */
   public static class Category implements PerfettoTrackEventExtra.PerfettoPointer {
-    static {
-      PerfettoNativeLibrary.load();
-    }
-
     private final String mName;
     private final List<String> mTags;
     private volatile long mPtr;
@@ -106,8 +100,16 @@ public final class PerfettoTrace {
     @CriticalNative
     private static native boolean native_is_enabled(long ptr);
 
+    @CriticalNative
+    private static native int native_get_event_formats(long ptr);
+
     /** Create the native category object and register it. */
     public synchronized Category register() {
+      if (!PerfettoNativeLibrary.isAvailable()) {
+        // JNI registration failed, so tracing is disabled: leave the category unregistered
+        // (mPtr == 0), which makes isEnabled() false and every trace event on it a no-op.
+        return this;
+      }
       if (mPtr == 0) {
         long ptr = native_init(mName, mTags.toArray(new String[0]));
         sNativeMemoryCleaner.registerNativeAllocation(this, ptr, native_delete());
@@ -139,6 +141,25 @@ public final class PerfettoTrace {
     public boolean isEnabled() {
       // mPtr is volatile and is set only from `#register()` method.
       return mPtr != 0 && native_is_enabled(mPtr);
+    }
+
+    // Snapshot of active PERFETTO_TE_EVENT_FORMAT_* bits for this category,
+    // or 0 if disabled. Final so the builder call can be inlined.
+    final int getEventFormats() {
+      long ptr = mPtr;
+      if (ptr == 0) {
+        return 0;
+      }
+      // Honor subclasses (and test doubles) that override isEnabled().
+      if (getClass() != Category.class && !isEnabled()) {
+        return 0;
+      }
+      return native_get_event_formats(ptr);
+    }
+
+    // Final version of getPtr() so the builder avoids virtual dispatch.
+    final long nativePtr() {
+      return mPtr;
     }
 
     /** Whether the category is registered or not. */
@@ -173,22 +194,40 @@ public final class PerfettoTrace {
   public static final class Session {
     private final long mPtr;
 
-    /** Session ctor. */
+    // Ravenwood uses mPtr == 0 for open sessions, so track closure separately.
+    private boolean mIsClosed;
+
+    /**
+     * Session ctor. If the Perfetto JNI natives are unavailable this creates a no-op session whose
+     * {@link #close()} returns an empty trace.
+     */
     public Session(boolean isBackendInProcess, byte[] config) {
+      if (!PerfettoNativeLibrary.isAvailable()) {
+        mPtr = 0;
+        return;
+      }
       mPtr = native_start_session(isBackendInProcess, config);
     }
 
-    /** Closes the session and returns the trace. */
-    public byte[] close() {
+    /**
+     * Closes the session and returns the trace.
+     *
+     * @throws IllegalStateException if the session is already closed.
+     */
+    public synchronized byte[] close() {
+      if (mIsClosed) {
+        throw new IllegalStateException("The session is already closed.");
+      }
+      mIsClosed = true;
+      if (!PerfettoNativeLibrary.isAvailable()) {
+        return new byte[0];
+      }
       return native_stop_session(mPtr);
     }
   }
 
   @CriticalNative
   private static native long native_get_process_track_uuid();
-
-  @CriticalNative
-  private static native long native_get_thread_track_uuid(long tid);
 
   @FastNative
   private static native void native_activate_trigger(String name, int ttlMs);
@@ -325,16 +364,27 @@ public final class PerfettoTrace {
 
   /** Returns the process track uuid that can be used as a parent track uuid. */
   public static long getProcessTrackUuid() {
+    long uuid = sProcessTrackUuid;
+    if (uuid != 0) {
+      return uuid;
+    }
+    if (!PerfettoNativeLibrary.isAvailable()) {
+      return 0;
+    }
     return native_get_process_track_uuid();
   }
 
   /** Given a thread tid, returns the thread track uuid that can be used as a parent track uuid. */
   public static long getThreadTrackUuid(long tid) {
-    return native_get_thread_track_uuid(tid);
+    // Match the C SDK's UUID formula and the signed 32-bit pid_t conversion.
+    return getProcessTrackUuid() ^ (int) tid;
   }
 
   /** Activates a trigger by name {@code triggerName} with expiry in {@code ttlMs}. */
   public static void activateTrigger(String triggerName, int ttlMs) {
+    if (!PerfettoNativeLibrary.isAvailable()) {
+      return;
+    }
     native_activate_trigger(triggerName, ttlMs);
   }
 
@@ -343,19 +393,24 @@ public final class PerfettoTrace {
    *
    * <p>The in-process backend is always registered. The system backend is registered only if
    * {@link TracingPolicy} allows this process; otherwise this is a no-op and Perfetto is left
-   * uninitialized. Callers must not register categories or emit events when this returns {@code
-   * false}.
+   * uninitialized. Also returns {@code false} without registering if the Perfetto JNI natives are
+   * unavailable (JNI_OnLoad failed). Callers must not register categories or emit events when this
+   * returns {@code false}.
    *
    * @return whether the process is registered with the requested backend
    */
   public static boolean register(boolean isBackendInProcess) {
+    if (!isBackendInProcess && !TracingPolicy.allowSystemBackend()) {
+      return false;
+    }
+    if (!PerfettoNativeLibrary.isAvailable()) {
+      return false;
+    }
     if (!isBackendInProcess) {
-      if (!TracingPolicy.allowSystemBackend()) {
-        return false;
-      }
       sAttemptedSystemRegistration.set(true);
     }
     native_register(isBackendInProcess);
+    sProcessTrackUuid = native_get_process_track_uuid();
     return true;
   }
 
@@ -372,11 +427,11 @@ public final class PerfettoTrace {
    */
   public static PerfettoTrackEventBuilder expensiveDebugCallStack(
       Category category, String eventName, StackTraceElement[] stackTrace) {
-    if (!category.isEnabled() || stackTrace == null || stackTrace.length == 0) {
-        return PerfettoTrace.instant(category, eventName);
+    PerfettoTrackEventBuilder event = PerfettoTrace.instant(category, eventName);
+    if (!event.isEnabled() || stackTrace == null || stackTrace.length == 0) {
+      return event;
     }
-    return writeCallStack(PerfettoTrace.instant(category, eventName).beginProto(), stackTrace)
-        .endProto();
+    return writeCallStack(event.beginProto(), stackTrace).endProto();
   }
 
   /**
@@ -387,12 +442,13 @@ public final class PerfettoTrace {
    */
   public static PerfettoTrackEventBuilder expensiveDebugCallStack(
       Category category, String eventName, StackTraceElement[] stackTrace, double callstackWeight) {
-    if (!category.isEnabled() || stackTrace == null || stackTrace.length == 0) {
-        return PerfettoTrace.instant(category, eventName);
+    PerfettoTrackEventBuilder event = PerfettoTrace.instant(category, eventName);
+    if (!event.isEnabled() || stackTrace == null || stackTrace.length == 0) {
+      return event;
     }
     final long FIELD_TRACK_EVENT_CALLSTACK_WEIGHT = 57L;
-    PerfettoTrackEventBuilder builder = PerfettoTrace.instant(category, eventName)
-        .beginProto().addField(FIELD_TRACK_EVENT_CALLSTACK_WEIGHT, callstackWeight);
+    PerfettoTrackEventBuilder builder =
+        event.beginProto().addField(FIELD_TRACK_EVENT_CALLSTACK_WEIGHT, callstackWeight);
     return writeCallStack(builder, stackTrace).endProto();
   }
 

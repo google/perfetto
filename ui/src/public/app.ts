@@ -18,11 +18,13 @@ import type {FeatureFlagManager} from './feature_flag';
 import type {OmniboxManager} from './omnibox';
 import type {PageManager} from './page';
 import type {PluginManager} from './plugin';
+import type {Policy} from './policy';
 import type {Raf} from './raf';
 import type {RouteArgs} from './route_schema';
 import type {SettingsManager} from './settings';
 import type {SidePanelManager} from './side_panel';
 import type {SidebarManager} from './sidebar';
+import type {SkillManager} from './skills';
 import type {TraceStream} from './stream';
 import type {TaskTracker} from './task_tracker';
 import type {Trace} from './trace';
@@ -41,6 +43,14 @@ export interface Route {
  * The API endpoint to interact programmatically with the UI before a trace has
  * been loaded. This is passed to plugins' OnActivate().
  */
+export interface OpenTraceStreamOpts {
+  readonly title?: string;
+  readonly pluginArgs?: {[pluginId: string]: {[key: string]: unknown}};
+  // Optional on-demand fetcher for trace.getTraceFile() (enables Download and
+  // other features that need the raw trace Blob without buffering the stream).
+  readonly getTraceFile?: () => Promise<Blob>;
+}
+
 export interface App {
   readonly commands: CommandManager;
   readonly sidebar: SidebarManager;
@@ -82,10 +92,19 @@ export interface App {
    */
   readonly sidePanel: SidePanelManager;
 
-  // True if the current user is an 'internal' user. E.g. a Googler on
-  // ui.perfetto.dev. Plugins might use this to determine whether to show
-  // certain internal links or expose certain experimental features by default.
-  readonly isInternalUser: boolean;
+  /**
+   * Which additional features are on for the current user.
+   */
+  readonly policy: Policy;
+
+  /**
+   * Agent skills (markdown instructions plus SQL scripts) for in-UI agents,
+   * read one file at a time.
+   *
+   * @experimental - This is a new API and may change or be removed in the
+   * future.
+   */
+  readonly skills: SkillManager;
 
   /**
    * Navigate to a new page.
@@ -99,7 +118,10 @@ export interface App {
 
   openTraceFromFile(file: File): Promise<Trace>;
   openTraceFromUrl(url: string): Promise<Trace>;
-  openTraceFromStream(stream: TraceStream): Promise<Trace>;
+  openTraceFromStream(
+    stream: TraceStream,
+    opts?: OpenTraceStreamOpts,
+  ): Promise<Trace>;
   openTraceFromBuffer(args: {
     buffer: ArrayBuffer;
     title: string;

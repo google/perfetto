@@ -59,6 +59,8 @@ source_set("winscope_importer") {
     "windowmanager_parser.h",
     "windowmanager_proto_clone.cc",
     "windowmanager_proto_clone.h",
+    "windowmanager_walk_strategy.cc",
+    "windowmanager_walk_strategy.h",
     "winscope_context.h",
     "winscope_geometry.cc",
     "winscope_geometry.h",
@@ -71,6 +73,10 @@ source_set("winscope_importer") {
     "winscope_rect_tracker.h",
     "winscope_transform_tracker.cc",
     "winscope_transform_tracker.h",
+  ]
+  public_deps = [
+    "../../storage",
+    "../../types",
   ]
   deps = [
     "../../../../gn:default_deps",
@@ -94,10 +100,8 @@ source_set("winscope_importer") {
     "../../importers/proto:minimal",
     "../../importers/proto:packet_sequence_state_generation_hdr",
     "../../importers/proto:proto_importer_module",
-    "../../storage",
     "../../tables",
-    "../../types",
-    "../../util:cold_sort",
+    "../../util:sort",
   ]
 }
 
@@ -122,8 +126,11 @@ perfetto_unittest_source_set("unittests") {
     "surfaceflinger_layers_utils_unittest.cc",
     "surfaceflinger_layers_visibility_computation_unittest.cc",
     "test/protolog_message_decoder_unittest.cc",
-    "test/windowmanager_hierarchy_walker_unittest.cc",
-    "test/windowmanager_sample_protos.h",
+    "test/windowmanager_hierarchy_walker_v1_unittest.cc",
+    "test/windowmanager_hierarchy_walker_v2_unittest.cc",
+    "test/windowmanager_sample_protos_v1.h",
+    "test/windowmanager_sample_protos_v2.h",
+    "test/windowmanager_test_utils.h",
     "viewcapture_test_utils.h",
     "viewcapture_views_extractor_unittest.cc",
     "viewcapture_visibility_computation_unittest.cc",

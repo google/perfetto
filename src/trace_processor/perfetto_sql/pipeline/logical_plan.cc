@@ -62,6 +62,19 @@ PlanNode& PlanNode::operator=(const PlanNode& other) {
 PlanNode::PlanNode(PlanNode&&) noexcept = default;
 PlanNode& PlanNode::operator=(PlanNode&&) noexcept = default;
 
+PlanNodeId LogicalPlan::AddNode(std::unique_ptr<PlanOperation> operation,
+                                std::initializer_list<PlanNodeId> children) {
+  return AddNode(std::move(operation), std::vector<PlanNodeId>(children));
+}
+
+PlanNodeId LogicalPlan::AddNode(std::unique_ptr<PlanOperation> operation,
+                                std::vector<PlanNodeId> children) {
+  auto id = static_cast<PlanNodeId>(nodes_.size());
+  nodes_.emplace_back(std::move(operation), std::move(children));
+  root_ = id;
+  return id;
+}
+
 void LogicalPlan::Bypass(PlanNodeId node) {
   PlanNodeId input = nodes_[node].children()[0];
   for (PlanNode& other : nodes_) {
@@ -80,6 +93,18 @@ PlanOperation::~PlanOperation() = default;
 
 void PlanOperation::MoveSqlSourcesToDataframeArgs(const NameTable&,
                                                   std::vector<std::string>*) {}
+
+void PlanOperation::Rewrite(BoundPlan*,
+                            PlanNodeId,
+                            const LoweringContext&) const {}
+
+InputNeeds PlanOperation::Needs(uint32_t) const {
+  return {};
+}
+
+std::vector<std::vector<InputColumn>> PlanOperation::CommonTypes() const {
+  return {};
+}
 
 base::Status PlanOperation::ResolveDataframes(const LogicalPlan&,
                                               PlanNodeId,

@@ -389,6 +389,15 @@ base::StatusOr<Config> BuildConfig(
   return config;
 }
 
+void EnableInterruptIncludes(Config* config) {
+  // Everywhere but in the UI, an interrupt such as Ctrl-C should stop a query
+  // at once, even in the middle of an INCLUDE, though that leaves the module
+  // failing until the trace is reloaded.
+  // TODO(b/592960324): Remove once trace processor can interrupt an INCLUDE
+  // without poisoning its module.
+  config->interrupt_includes = true;
+}
+
 base::StatusOr<std::unique_ptr<TraceProcessor>> SetupTraceProcessor(
     const GlobalOptions& opts,
     const Config& config,
@@ -652,6 +661,7 @@ base::StatusOr<std::unique_ptr<TraceProcessor>> CreateTraceProcessor(
 #endif
   }
   ASSIGN_OR_RETURN(Config config, BuildConfig(opts, platform));
+  EnableInterruptIncludes(&config);
   ASSIGN_OR_RETURN(auto tp, SetupTraceProcessor(opts, config, platform));
   ASSIGN_OR_RETURN(base::TimeNanos t_load,
                    LoadTraceFile(tp.get(), platform, trace_file, opts.quiet,

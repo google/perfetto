@@ -654,7 +654,7 @@ async function fetchFieldValues(
     `);
     for (
       const rit = rRes.iter({
-        fname: STR,
+        fname: STR_NULL,
         ftype: STR_NULL,
         owned_id: NUM_NULL,
         ref_cls: STR_NULL,
@@ -670,14 +670,14 @@ async function fetchFieldValues(
     ) {
       if (rit.owned_id === null || rit.owned_id === 0) {
         fields.push({
-          name: rit.fname,
+          name: rit.fname ?? '',
           typeName: rit.ftype ?? '',
           value: {kind: 'prim', v: 'null'},
         });
       } else {
         const refCls = className(rit.ref_cls, rit.ref_deob);
         fields.push({
-          name: rit.fname,
+          name: rit.fname ?? '',
           typeName: rit.ftype ?? '',
           value: {
             kind: 'ref',
@@ -735,7 +735,7 @@ export async function fetchShortestPaths(
       (
         SELECT id AS source_node_id, parent_id AS dest_node_id,
           0 AS edge_weight
-        FROM _heap_graph_object_min_depth_tree
+        FROM heap_graph_shortest_path_tree
         WHERE parent_id IS NOT NULL
       ),
       (${seeds}),
@@ -752,7 +752,7 @@ export async function fetchShortestPaths(
   // Fetch parent_id links to reconstruct ordered chains.
   const parentRes = await engine.query(`
     SELECT id, parent_id
-    FROM _heap_graph_object_min_depth_tree
+    FROM heap_graph_shortest_path_tree
     WHERE id IN (${Array.from(allNodeIds).join(',')})
   `);
   const parentMap = new Map<number, number | null>();
@@ -834,11 +834,13 @@ export async function fetchShortestPaths(
         ON r.reference_set_id = o.reference_set_id AND r.owned_id = e.cid
     `);
     for (
-      const it = fRes.iter({pid: NUM, cid: NUM, fname: STR});
+      const it = fRes.iter({pid: NUM, cid: NUM, fname: STR_NULL});
       it.valid();
       it.next()
     ) {
-      fieldMap.set(`${it.pid}:${it.cid}`, '.' + it.fname);
+      if (it.fname !== null) {
+        fieldMap.set(`${it.pid}:${it.cid}`, '.' + it.fname);
+      }
     }
   }
 
@@ -975,11 +977,13 @@ export async function fetchDominatorPaths(
         ON r.reference_set_id = o.reference_set_id AND r.owned_id = e.cid
     `);
     for (
-      const it = fRes.iter({pid: NUM, cid: NUM, fname: STR});
+      const it = fRes.iter({pid: NUM, cid: NUM, fname: STR_NULL});
       it.valid();
       it.next()
     ) {
-      fieldMap.set(`${it.pid}:${it.cid}`, '.' + it.fname);
+      if (it.fname !== null) {
+        fieldMap.set(`${it.pid}:${it.cid}`, '.' + it.fname);
+      }
     }
   }
 
@@ -1192,7 +1196,7 @@ export async function getInstance(
       let seqIdx = 0;
       for (
         const oait = oaRes.iter({
-          fname: STR,
+          fname: STR_NULL,
           owned_id: NUM_NULL,
           ref_cls: STR_NULL,
           ref_deob: STR_NULL,
@@ -1205,7 +1209,7 @@ export async function getInstance(
         oait.valid();
         oait.next()
       ) {
-        const raw = oait.fname;
+        const raw = oait.fname ?? '';
         let idx: number;
         if (raw.startsWith('[') && raw.endsWith(']')) {
           idx = parseInt(raw.slice(1, raw.length - 1), 10);
@@ -1925,10 +1929,10 @@ function primFieldValue(it: {
 }
 
 //
-// The _heap_graph_object_tree_aggregation table computes cumulative reachable
+// The heap_graph_shortest_path_tree table computes cumulative reachable
 // sizes via a BFS tree.  The table materialisation is expensive on first access,
 // so we load it asynchronously and fill in reachable columns after the initial
-// render.
+// render. Objects outside the tree, which are unreachable, only count themselves.
 
 /** Fetch reachable (cumulative) sizes for a set of object IDs. */
 async function getReachableSizes(
@@ -1936,16 +1940,17 @@ async function getReachableSizes(
   ids: readonly number[],
 ): Promise<Map<number, {size: number; native: number; count: number}>> {
   await engine.query(
-    `INCLUDE PERFETTO MODULE android.memory.heap_graph.object_tree`,
+    `INCLUDE PERFETTO MODULE android.memory.heap_graph.shortest_path_tree`,
   );
   if (ids.length === 0) return new Map();
   const res = await engine.query(`
-    SELECT id,
-      cumulative_size AS size,
-      cumulative_native_size AS native_size,
-      cumulative_count AS count
-    FROM _heap_graph_object_tree_aggregation
-    WHERE id IN (${ids.join(',')})
+    SELECT o.id,
+      coalesce(t.cumulative_size, o.self_size) AS size,
+      coalesce(t.cumulative_native_size, o.native_size) AS native_size,
+      coalesce(t.cumulative_count, 1) AS count
+    FROM heap_graph_object o
+    LEFT JOIN heap_graph_shortest_path_tree t USING (id)
+    WHERE o.id IN (${ids.join(',')})
   `);
   const map = new Map<number, {size: number; native: number; count: number}>();
   for (

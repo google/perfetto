@@ -293,8 +293,8 @@ class AndroidStdlib(TestSuite):
       """,
         out=Csv("""
         "process_name","pid","upid","error_id","ts","subject","timer_delay","anr_type","anr_dur_ms","default_anr_dur_ms"
-        "com.google.android.videos",4464,1765,"d55b1536-9c53-422a-af00-33daaf992b0d",184660962756627,"Process ProcessRecord{c098c64 4464:com.google.android.videos/u0a224} failed to complete startup","[NULL]","BIND_APPLICATION","[NULL]",15000
-        "com.google.android.gms.persistent",30647,112,"45210ec5-1525-49c3-816c-75afb1973d0b",184707199069963,"Broadcast of Intent { act=com.google.android.gms.tron.ALARM flg=0x10 xflg=0x4 pkg=com.google.android.gms cmp=com.google.android.gms/.tron.AlarmReceiver (has extras) }",22247029,"BROADCAST_OF_INTENT",60006,60000
+        "com.google.android.videos",4464,1767,"d55b1536-9c53-422a-af00-33daaf992b0d",184660962756627,"Process ProcessRecord{c098c64 4464:com.google.android.videos/u0a224} failed to complete startup","[NULL]","BIND_APPLICATION","[NULL]",15000
+        "com.google.android.gms.persistent",30647,116,"45210ec5-1525-49c3-816c-75afb1973d0b",184707199069963,"Broadcast of Intent { act=com.google.android.gms.tron.ALARM flg=0x10 xflg=0x4 pkg=com.google.android.gms cmp=com.google.android.gms/.tron.AlarmReceiver (has extras) }",22247029,"BROADCAST_OF_INTENT",60006,60000
       """))
 
   def test_binder_sync_binder_metrics(self):
@@ -1989,6 +1989,137 @@ class AndroidStdlib(TestSuite):
         1,1,5000000000,3000000000,0,"com.google.android.apps.photos/com.google.android.libraries.social.async.BackgroundTaskJobService#123","com.google.android.apps.photos","",123,10001,"[NULL]","","STANDBY_BUCKET_ACTIVE","JOB_PRIORITY_DEFAULT","JOB_PRIORITY_DEFAULT",0,"[NULL]","[NULL]",3000,"[NULL]","PROCESS_STATE_UNKNOWN","[NULL]","[NULL]","[NULL]","BACKOFF_POLICY_UNKNOWN","INTERNAL_STOP_REASON_SUCCESSFUL_FINISH","STOP_REASON_UNDEFINED",1,0,0,0,0,0,0,0,0,0,0,0,0,1,1,0
       """))
 
+  def test_android_job_scheduler_states_pending_queue_times(self):
+    # Job 1 spent time in the pending queue, job 2 never entered it (-1) and
+    # job 3 was traced by a device that doesn't log pending queue times (NULL).
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          timestamp: 1000000000
+          trusted_packet_sequence_id: 1
+          sequence_flags: 1
+          track_descriptor {
+            uuid: 1
+            name: "JobScheduler"
+          }
+        }
+        packet {
+          timestamp: 2000000000
+          trusted_packet_sequence_id: 1
+          track_event {
+            type: TYPE_INSTANT
+            track_uuid: 1
+            categories: "jobscheduler"
+            name: "com.example.app/.QueuedJobService"
+            [com.android.internal.FrameworksBaseTrackEvent.job_scheduler_job] {
+              job_id: 1
+              source_uid: 10001
+              state: JOB_STATE_STARTED
+              job_start_latency_ms: 4000
+              pending_queue_wait_ms: 1700
+              outside_pending_queue_ms: 300
+            }
+          }
+        }
+        packet {
+          timestamp: 3000000000
+          trusted_packet_sequence_id: 1
+          track_event {
+            type: TYPE_INSTANT
+            track_uuid: 1
+            categories: "jobscheduler"
+            name: "com.example.app/.NeverQueuedJobService"
+            [com.android.internal.FrameworksBaseTrackEvent.job_scheduler_job] {
+              job_id: 2
+              source_uid: 10001
+              state: JOB_STATE_STARTED
+              job_start_latency_ms: 500
+              pending_queue_wait_ms: -1
+              outside_pending_queue_ms: -1
+            }
+          }
+        }
+        packet {
+          timestamp: 4000000000
+          trusted_packet_sequence_id: 1
+          track_event {
+            type: TYPE_INSTANT
+            track_uuid: 1
+            categories: "jobscheduler"
+            name: "com.example.app/.LegacyJobService"
+            [com.android.internal.FrameworksBaseTrackEvent.job_scheduler_job] {
+              job_id: 3
+              source_uid: 10001
+              state: JOB_STATE_STARTED
+              job_start_latency_ms: 2000
+            }
+          }
+        }
+        packet {
+          timestamp: 6000000000
+          trusted_packet_sequence_id: 1
+          track_event {
+            type: TYPE_INSTANT
+            track_uuid: 1
+            categories: "jobscheduler"
+            name: "com.example.app/.QueuedJobService"
+            [com.android.internal.FrameworksBaseTrackEvent.job_scheduler_job] {
+              job_id: 1
+              source_uid: 10001
+              state: JOB_STATE_FINISHED
+            }
+          }
+        }
+        packet {
+          timestamp: 7000000000
+          trusted_packet_sequence_id: 1
+          track_event {
+            type: TYPE_INSTANT
+            track_uuid: 1
+            categories: "jobscheduler"
+            name: "com.example.app/.NeverQueuedJobService"
+            [com.android.internal.FrameworksBaseTrackEvent.job_scheduler_job] {
+              job_id: 2
+              source_uid: 10001
+              state: JOB_STATE_FINISHED
+            }
+          }
+        }
+        packet {
+          timestamp: 8000000000
+          trusted_packet_sequence_id: 1
+          track_event {
+            type: TYPE_INSTANT
+            track_uuid: 1
+            categories: "jobscheduler"
+            name: "com.example.app/.LegacyJobService"
+            [com.android.internal.FrameworksBaseTrackEvent.job_scheduler_job] {
+              job_id: 3
+              source_uid: 10001
+              state: JOB_STATE_FINISHED
+            }
+          }
+        }
+        """),
+        query="""
+        INCLUDE PERFETTO MODULE android.job_scheduler_states_track_events;
+        SELECT
+          job_id,
+          ts,
+          dur,
+          job_start_latency_ms,
+          pending_queue_wait_ms,
+          outside_pending_queue_ms
+        FROM android_job_scheduler_states_track_events
+        ORDER BY job_id;
+      """,
+        out=Csv("""
+        "job_id","ts","dur","job_start_latency_ms","pending_queue_wait_ms","outside_pending_queue_ms"
+        1,2000000000,4000000000,4000,1700,300
+        2,3000000000,4000000000,500,-1,-1
+        3,4000000000,4000000000,2000,"[NULL]","[NULL]"
+      """))
+
   def test_android_job_scheduler_pending_reasons_ordering(self):
     return DiffTestBlueprint(
         trace=TextProto(r"""
@@ -3271,6 +3402,99 @@ class AndroidStdlib(TestSuite):
         2000,-1,500,"IMPORTANT_FOREGROUND","BOUND_FOREGROUND_SERVICE",0,6,"OOM_ADJ_REASON_BIND_SERVICE"
         """))
 
+  def test_android_process_state_intervals_start_ts(self):
+    return DiffTestBlueprint(
+        trace=Path(
+            '../../parser/android/android_process_state_start_ts.textproto'),
+        query="""
+        INCLUDE PERFETTO MODULE android.process_state;
+        SELECT
+          ts,
+          dur,
+          pid,
+          state,
+          prev_state,
+          prev_state_duration,
+          state_rank,
+          state_change_reason
+        FROM _android_process_state_intervals
+        ORDER BY pid, ts, state_rank;
+        """,
+        out=Csv("""
+        "ts","dur","pid","state","prev_state","prev_state_duration","state_rank","state_change_reason"
+        1000,-1,100,"TOP","[NULL]","[NULL]",2,"[NULL]"
+        1200,800,200,"TOP","[NULL]","[NULL]",2,"[NULL]"
+        2000,1000,200,"IMPORTANT_FOREGROUND","TOP",800,6,"OOM_ADJ_REASON_START_RECEIVER"
+        3000,-1,200,"CACHED_ACTIVITY","IMPORTANT_FOREGROUND",1000,16,"OOM_ADJ_REASON_BIND_SERVICE"
+        1000,1000,300,"TOP","[NULL]","[NULL]",2,"[NULL]"
+        2000,-1,300,"IMPORTANT_FOREGROUND","TOP",1000,6,"OOM_ADJ_REASON_START_RECEIVER"
+        1000,-1,400,"FOREGROUND_SERVICE","[NULL]","[NULL]",4,"[NULL]"
+        1500,-1,500,"RECEIVER","[NULL]","[NULL]",11,"[NULL]"
+        1000,1000,600,"SERVICE","[NULL]","[NULL]",10,"[NULL]"
+        2000,-1,600,"CACHED_EMPTY","SERVICE",1000,19,"OOM_ADJ_REASON_START_RECEIVER"
+        1000,1000,700,"SERVICE","[NULL]","[NULL]",10,"[NULL]"
+        2000,-1,700,"CACHED_EMPTY","SERVICE",1000,19,"OOM_ADJ_REASON_START_RECEIVER"
+        1000,-1,800,"RECEIVER","[NULL]","[NULL]",11,"[NULL]"
+        1000,-1,900,"RECEIVER","[NULL]","[NULL]",11,"[NULL]"
+        1500,-1,1000,"RECEIVER","[NULL]","[NULL]",11,"[NULL]"
+        2000,1000,1100,"TOP","[NULL]","[NULL]",2,"[NULL]"
+        3000,-1,1100,"CACHED_EMPTY","TOP",1000,19,"OOM_ADJ_REASON_START_RECEIVER"
+        2000,0,1200,"TOP","[NULL]","[NULL]",2,"[NULL]"
+        2000,-1,1200,"CACHED_EMPTY","TOP",0,19,"OOM_ADJ_REASON_START_RECEIVER"
+        """))
+
+  def test_android_process_state_intervals_died(self):
+    return DiffTestBlueprint(
+        trace=Path('../../parser/android/android_process_state_died.textproto'),
+        query="""
+        INCLUDE PERFETTO MODULE android.process_state;
+        SELECT
+          ts,
+          dur,
+          pid,
+          state,
+          prev_state,
+          prev_state_duration
+        FROM _android_process_state_intervals
+        ORDER BY pid, ts;
+        """,
+        out=Csv("""
+        "ts","dur","pid","state","prev_state","prev_state_duration"
+        500,1000,100,"TOP","[NULL]","[NULL]"
+        1500,1001,100,"CACHED_EMPTY","TOP",1000
+        2501,-1,100,"EXITED","CACHED_EMPTY",1001
+        1000,2501,200,"FOREGROUND_SERVICE","[NULL]","[NULL]"
+        3501,-1,200,"EXITED","FOREGROUND_SERVICE",2501
+        500,3501,300,"SERVICE","[NULL]","[NULL]"
+        4001,-1,300,"EXITED","SERVICE",3501
+        700,1300,400,"SERVICE","[NULL]","[NULL]"
+        2000,2501,400,"RECEIVER","SERVICE",1300
+        4501,-1,400,"EXITED","RECEIVER",2501
+        1300,-1,500,"CACHED_EMPTY","[NULL]","[NULL]"
+        """))
+
+  def test_android_process_state_intervals_public(self):
+    return DiffTestBlueprint(
+        trace=Path('../../parser/android/android_process_state.textproto'),
+        query="""
+        INCLUDE PERFETTO MODULE android.process_state;
+        SELECT ts, dur, pid, process_name, state
+        FROM android_process_state_intervals
+        ORDER BY pid, ts, state;
+        """,
+        out=Csv("""
+        "ts","dur","pid","process_name","state"
+        2000,-1,100,"proc100","TOP"
+        2000,2000,200,"proc200","IMPORTANT_FOREGROUND"
+        2000,0,200,"proc200","TOP"
+        4000,-1,200,"proc200","CACHED_ACTIVITY"
+        2000,-1,300,"proc300","PERSISTENT"
+        2000,-1,400,"proc400","FOREGROUND_SERVICE"
+        2000,0,500,"proc500","BOUND_FOREGROUND_SERVICE"
+        2000,-1,500,"proc500","IMPORTANT_FOREGROUND"
+        2000,0,500,"proc500","TOP"
+        """))
+
   def test_android_process_state_concurrency(self):
     return DiffTestBlueprint(
         trace=Path('../../parser/android/android_process_state.textproto'),
@@ -3518,6 +3742,94 @@ class AndroidStdlib(TestSuite):
         "count",2000,0,200,"",1
         "count",3000,0,200,"",2
         "count",4000,0,300,"",1
+        """))
+
+  def test_android_process_oom_scores(self):
+    # pid 100: started before the trace (clamped to 1000), 0 -> 200 -> 900.
+    # pid 200: starts at 1000 with INVALID_ADJ (-10000, dropped), 0 at 2500.
+    # pid 300: starts at 1500, snapshot-only (-900) anchored at fw_start_ts.
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          timestamp: 500
+          process_tree {
+            processes { pid: 100 ppid: 1 cmdline: "app" process_start_from_boot: 100 }
+            processes { pid: 200 ppid: 1 cmdline: "spawned" }
+            processes { pid: 300 ppid: 1 cmdline: "sys" }
+          }
+        }
+        packet {
+          timestamp: 1000
+          trusted_packet_sequence_id: 1
+          track_event {
+            type: TYPE_INSTANT
+            [com.android.internal.FrameworksBaseTrackEvent.process_start_event] {
+              pid: 200
+            }
+          }
+        }
+        packet {
+          timestamp: 1500
+          trusted_packet_sequence_id: 1
+          track_event {
+            type: TYPE_INSTANT
+            [com.android.internal.FrameworksBaseTrackEvent.process_start_event] {
+              pid: 300
+            }
+          }
+        }
+        packet {
+          timestamp: 2000
+          trusted_packet_sequence_id: 1
+          track_event {
+            type: TYPE_INSTANT
+            [com.android.internal.FrameworksBaseTrackEvent.process_state_changed_event] {
+              pid: 100 prev_oom_score: 0 cur_oom_score: 200
+              reason: OOM_ADJ_REASON_START_SERVICE
+            }
+          }
+        }
+        packet {
+          timestamp: 2500
+          trusted_packet_sequence_id: 1
+          track_event {
+            type: TYPE_INSTANT
+            [com.android.internal.FrameworksBaseTrackEvent.process_state_changed_event] {
+              pid: 200 prev_oom_score: -10000 cur_oom_score: 0
+            }
+          }
+        }
+        packet {
+          timestamp: 3000
+          trusted_packet_sequence_id: 1
+          track_event {
+            type: TYPE_INSTANT
+            [com.android.internal.FrameworksBaseTrackEvent.process_state_changed_event] {
+              pid: 100 prev_oom_score: 200 cur_oom_score: 900
+              reason: OOM_ADJ_REASON_UNBIND_SERVICE
+            }
+          }
+        }
+        packet {
+          timestamp: 4000
+          [com.android.internal.FrameworksBaseTracePacket.android_process_state] {
+            record { pid: 300 oom_score: -900 }
+          }
+        }
+        """),
+        query="""
+        INCLUDE PERFETTO MODULE android.process_state;
+        SELECT o.ts, p.pid, o.oom_score, o.reason
+        FROM _android_process_oom_scores AS o
+        JOIN process AS p USING (upid);
+        """,
+        out=Csv("""
+        "ts","pid","oom_score","reason"
+        1000,100,0,"[NULL]"
+        1500,300,-900,"[NULL]"
+        2000,100,200,"OOM_ADJ_REASON_START_SERVICE"
+        2500,200,0,"[NULL]"
+        3000,100,900,"OOM_ADJ_REASON_UNBIND_SERVICE"
         """))
 
   def test_is_relevant_notifications_blocking_call(self):

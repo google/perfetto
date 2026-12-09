@@ -21,12 +21,12 @@
 // - Creation: Create() picks the chunk size, ring buffer size and drain
 //   threshold from the config, and returns the error status of a failed
 //   allocation.
-// - Attach: a new arbiter stays pending until the endpoint supplies a reply.
 // - Endpoints without v2: the ProducerEndpoint defaults discard v2 packets.
 // - Writers: WriterIDs from the SMB arbiter, and NullTraceWriters after a
 //   disconnect.
-// - Drain requests: RequestDrain() merges requests into one task. On the
-//   endpoint thread, kUrgent sends the request at once.
+// - Drain requests: requests from other threads share one posted task. The
+//   endpoint thread sends right away. MaybeRequestDrain() waits for the
+//   drain threshold and paces requests.
 // - Flush: the drain request goes out before the callback. The callback
 //   also runs after a disconnect, or after the arbiter is destroyed.
 //
@@ -43,7 +43,6 @@
 #include <memory>
 #include <optional>
 #include <string>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -62,11 +61,6 @@ namespace test {
 // Gives tests access to the private state of ProducerRingBufferArbiter.
 class ProducerRingBufferArbiterTestPeer {
  public:
-  static ProducerRingBufferArbiter::ReaderState reader_state(
-      const ProducerRingBufferArbiter* arbiter) {
-    return arbiter->reader_state_.load();
-  }
-
   // Sets the merge flag of PostDrainTask() without posting the drain task.
   // This is the state of a writer that claimed the pending drain task but
   // did not post it yet. A test cannot stop a real writer in that window.
@@ -80,16 +74,9 @@ class ProducerRingBufferArbiterTestPeer {
 namespace {
 
 using ::testing::_;
-using DrainUrgency = ProducerRingBufferArbiter::DrainUrgency;
-using ReaderState = ProducerRingBufferArbiter::ReaderState;
 
 class ProducerRingBufferArbiterTest : public ProducerRingBufferTest {
  protected:
-  ReaderState reader_state() const {
-    return test::ProducerRingBufferArbiterTestPeer::reader_state(
-        arbiter_.get());
-  }
-
   // Writes one packet with |writer|, flushes, and returns true if the fake
   // service read it from the ring buffer.
   bool PacketReachesRingBuffer(TraceWriter* writer) {
@@ -178,7 +165,7 @@ TEST_F(ProducerRingBufferArbiterTest, TracingV2SelectionIsStableWithinSession) {
   }
 }
 
-// --- The ring buffer and its attach reply ---
+// --- The ring buffer ---
 
 // MockProducerEndpoint does not override InitializeV2RingBuffer() or
 // CreateTraceWriterV2(), so these calls use the ProducerEndpoint defaults.
@@ -209,53 +196,33 @@ TEST_F(ProducerRingBufferArbiterTest, CreateDoesNotAttachRingBuffer) {
   CreateRingBufferArbiter(/*num_chunks=*/4);
   EXPECT_EQ(arbiter_->memory()->size(),
             sizeof(RingBufferHeader) + BudgetFor(4));
-  EXPECT_EQ(reader_state(), ReaderState::kPending);
-  EXPECT_FALSE(arbiter_->IsReaderAttached());
+  EXPECT_FALSE(arbiter_->IsReaderDetached());
 
   AttachReader();
-  EXPECT_EQ(reader_state(), ReaderState::kAttached);
-  EXPECT_TRUE(arbiter_->IsReaderAttached());
-
   auto writer = CreateWriter();
   ASSERT_TRUE(writer);
   EXPECT_NE(writer->writer_id(), 0u);
   EXPECT_TRUE(PacketReachesRingBuffer(writer.get()));
 }
 
-TEST_F(ProducerRingBufferArbiterTest, RejectedAttachGivesNullTraceWriters) {
-  CreateRingBufferArbiter(/*num_chunks=*/4);
-  auto pending_writer = CreateWriter();
-  EXPECT_NE(pending_writer->writer_id(), 0u);
-
-  RejectAttach();
-  EXPECT_EQ(reader_state(), ReaderState::kDetached);
-  auto writer = CreateWriter();
-  ASSERT_TRUE(writer);
-  EXPECT_EQ(writer->writer_id(), 0u);
-
-  // Existing writers keep the mapping.
-  WritePacket(pending_writer.get(), "kept mapping");
-}
-
 // --- Writers ---
 
+// The endpoint calls DetachReader() after a rejected attach or a lost
+// connection. New writers are NullTraceWriters from then on, and existing
+// writers keep the mapping.
 TEST_F(ProducerRingBufferArbiterTest, NullTraceWriterAfterDisconnect) {
   CreateRingBufferArbiter(/*num_chunks=*/4);
-  arbiter_->Disconnect();
+  auto early_writer = CreateWriter();
+  EXPECT_NE(early_writer->writer_id(), 0u);
+
+  arbiter_->DetachReader();
+  EXPECT_TRUE(arbiter_->IsReaderDetached());
   auto disconnected_writer = CreateWriter();
   ASSERT_TRUE(disconnected_writer);
   EXPECT_EQ(disconnected_writer->writer_id(), 0u);
   WritePacket(disconnected_writer.get(), "discarded");
-}
 
-// The service's accept reply can arrive after a disconnect. kDetached is
-// terminal, so the arbiter ignores it.
-TEST_F(ProducerRingBufferArbiterTest, LateAttachReplyAfterDisconnectIsIgnored) {
-  CreateRingBufferArbiter(/*num_chunks=*/4);
-  arbiter_->Disconnect();
-  AttachReader();
-  EXPECT_FALSE(arbiter_->IsReaderAttached());
-  EXPECT_EQ(CreateWriter()->writer_id(), 0u);
+  WritePacket(early_writer.get(), "kept mapping");
 }
 
 // v1 and v2 writers of one producer take WriterIDs from one pool, because the
@@ -286,52 +253,87 @@ TEST_F(ProducerRingBufferArbiterTest, NoWriterIdAfterSmbArbiterShutdown) {
 
 // --- Drain requests ---
 
-// Requests from all threads share one pending drain task. The task clears
-// the flag before it sends, so a later request posts a new task.
-TEST_F(ProducerRingBufferArbiterTest, RoutineDrainRequestsShareOneTask) {
+// Requests from other threads share one pending task. Once it runs, the next
+// request posts a new one.
+TEST_F(ProducerRingBufferArbiterTest,
+       DrainRequestsFromOtherThreadsShareOneTask) {
   CreateRingBufferArbiter(/*num_chunks=*/4);
-  arbiter_->RequestDrain(DrainUrgency::kRoutine);
-  arbiter_->RequestDrain(DrainUrgency::kRoutine);
-  std::thread other_writer_thread(
-      [&] { arbiter_->RequestDrain(DrainUrgency::kRoutine); });
-  other_writer_thread.join();
+  auto request_on_other_thread = [this] {
+    RunOnOtherThread([this] { arbiter_->RequestDrain(); });
+  };
+  request_on_other_thread();
+  request_on_other_thread();
   EXPECT_EQ(num_drain_requests_, 0u);
   task_runner_.RunUntilIdle();
   EXPECT_EQ(num_drain_requests_, 1u);
 
-  arbiter_->RequestDrain(DrainUrgency::kRoutine);
+  request_on_other_thread();
   task_runner_.RunUntilIdle();
   EXPECT_EQ(num_drain_requests_, 2u);
 }
 
-// On the endpoint thread, kUrgent sends the request at once, so the caller
-// can block this thread next. It leaves a pending task alone. That task still
-// sends its own request.
-TEST_F(ProducerRingBufferArbiterTest, UrgentDrainIsDirectOnEndpointThread) {
+// On the endpoint thread, RequestDrain() sends right away, even with no new
+// positions. So each wait for space asks again.
+TEST_F(ProducerRingBufferArbiterTest, RequestDrainIsDirectOnEndpointThread) {
   CreateRingBufferArbiter(/*num_chunks=*/4);
-  arbiter_->RequestDrain(DrainUrgency::kRoutine);
-  arbiter_->RequestDrain(DrainUrgency::kUrgent);
-  EXPECT_EQ(num_drain_requests_, 1u);
+  arbiter_->RequestDrain();
+  arbiter_->RequestDrain();
+  EXPECT_EQ(num_drain_requests_, 2u);
   task_runner_.RunUntilIdle();
   EXPECT_EQ(num_drain_requests_, 2u);
 }
 
-// On another thread, kUrgent posts a task. Only the endpoint thread sends
-// requests to the service.
-TEST_F(ProducerRingBufferArbiterTest, UrgentDrainIsPostedFromOtherThread) {
-  CreateRingBufferArbiter(/*num_chunks=*/4);
-  std::thread other_writer_thread(
-      [&] { arbiter_->RequestDrain(DrainUrgency::kUrgent); });
-  other_writer_thread.join();
+// MaybeRequestDrain() asks when the threshold is reached, and asks again only
+// after another threshold's worth of new positions. This pacing applies to
+// both endpoint-thread sends and posted tasks.
+TEST_F(ProducerRingBufferArbiterTest, MaybeRequestDrainIsPaced) {
+  // With 8 chunks, the threshold is 2 positions. No reader is attached, so
+  // reserved positions stay outstanding.
+  CreateRingBufferArbiter(/*num_chunks=*/8);
+  auto reserve = [this](uint32_t num_positions) {
+    for (uint32_t i = 0; i < num_positions; ++i) {
+      EXPECT_EQ(reader_ring_buffer_->TryReserveWritePos().result,
+                SharedRingBuffer::ReserveResult::kReserved);
+    }
+  };
+
+  reserve(1);  // Below the threshold.
+  arbiter_->MaybeRequestDrain();
   EXPECT_EQ(num_drain_requests_, 0u);
+
+  reserve(1);  // Reaches the threshold.
+  arbiter_->MaybeRequestDrain();
+  EXPECT_EQ(num_drain_requests_, 1u);
+
+  reserve(1);  // Only 1 new position since the last request.
+  arbiter_->MaybeRequestDrain();
+  // Other threads see the same pacing check.
+  RunOnOtherThread([this] { arbiter_->MaybeRequestDrain(); });
   task_runner_.RunUntilIdle();
   EXPECT_EQ(num_drain_requests_, 1u);
+
+  // Another thread's task also covers the earlier positions once it runs.
+  reserve(1);
+  RunOnOtherThread([this] { arbiter_->MaybeRequestDrain(); });
+  EXPECT_EQ(num_drain_requests_, 1u);
+  task_runner_.RunUntilIdle();
+  EXPECT_EQ(num_drain_requests_, 2u);
+  arbiter_->MaybeRequestDrain();
+  EXPECT_EQ(num_drain_requests_, 2u);
+
+  reserve(2);
+  arbiter_->MaybeRequestDrain();
+  EXPECT_EQ(num_drain_requests_, 3u);
+  task_runner_.RunUntilIdle();
+  EXPECT_EQ(num_drain_requests_, 3u);
 }
 
 // --- Flush ---
 
 TEST_F(ProducerRingBufferArbiterTest, FlushRunsCallbackAfterDrainRequest) {
-  CreateRingBufferArbiterWithReader(/*num_chunks=*/4);
+  // With 8 chunks, one packet does not reach the drain threshold, so only the
+  // flush drains it.
+  CreateRingBufferArbiterWithReader(/*num_chunks=*/8);
   auto writer = CreateWriter();
   WritePacket(writer.get(), "flushed");
 
@@ -355,7 +357,8 @@ TEST_F(ProducerRingBufferArbiterTest, FlushRunsCallbackAfterDrainRequest) {
 // A writer set the merge flag but did not post its drain task yet. The flush
 // must still send a drain request before its callback runs.
 TEST_F(ProducerRingBufferArbiterTest, FlushDrainsWhileAnotherDrainIsNotPosted) {
-  CreateRingBufferArbiterWithReader(/*num_chunks=*/4);
+  // With 8 chunks, one packet does not reach the drain threshold.
+  CreateRingBufferArbiterWithReader(/*num_chunks=*/8);
   test::ProducerRingBufferArbiterTestPeer::SetDrainTaskPending(arbiter_.get());
   auto writer = CreateWriter();
   WritePacket(writer.get(), "flushed");
@@ -367,8 +370,26 @@ TEST_F(ProducerRingBufferArbiterTest, FlushDrainsWhileAnotherDrainIsNotPosted) {
   EXPECT_EQ(packets_at_callback[0].packet.for_testing().str(), "flushed");
 }
 
-// Drain requests do not depend on the reader state. Before the reader
-// attaches, the service ignores them. The data stays in the ring buffer.
+// Repeated null-callback flushes share one posted drain task.
+TEST_F(ProducerRingBufferArbiterTest, NullCallbackFlushesShareOneDrainTask) {
+  // With 8 chunks, one packet does not reach the drain threshold.
+  CreateRingBufferArbiterWithReader(/*num_chunks=*/8);
+  auto writer = CreateWriter();
+  WritePacket(writer.get(), "flushed");
+
+  writer->Flush();
+  arbiter_->Flush({});
+  EXPECT_EQ(num_drain_requests_, 0u);
+  task_runner_.RunUntilIdle();
+  EXPECT_EQ(num_drain_requests_, 1u);
+
+  const auto packets = ReadPackets();
+  ASSERT_EQ(packets.size(), 1u);
+  EXPECT_EQ(packets[0].packet.for_testing().str(), "flushed");
+}
+
+// Before the service attaches its reader, it ignores drain requests. The data
+// stays in the ring buffer.
 TEST_F(ProducerRingBufferArbiterTest, FlushBeforeReaderAttachedKeepsData) {
   // With 8 chunks, one packet does not reach the drain threshold.
   CreateRingBufferArbiter(/*num_chunks=*/8);
@@ -390,7 +411,7 @@ TEST_F(ProducerRingBufferArbiterTest, FlushBeforeReaderAttachedKeepsData) {
 TEST_F(ProducerRingBufferArbiterTest, FlushAfterDisconnectRunsCallback) {
   CreateRingBufferArbiter(/*num_chunks=*/4);
   auto writer = CreateWriter();
-  arbiter_->Disconnect();
+  arbiter_->DetachReader();
   bool flushed = false;
   writer->Flush([&] { flushed = true; });
   task_runner_.RunUntilIdle();
@@ -439,15 +460,15 @@ TEST_F(ProducerRingBufferArbiterTest, LargeWeightTotalDoesNotOverflow) {
 
 // The layout uses the chosen chunk size, also when it is not a power of two.
 TEST_F(ProducerRingBufferArbiterTest, LayoutUsesChosenChunkSize) {
-  // The default 128 KiB hint fits 170 chunks of 768 bytes, rounded down to 128.
+  // The default 256 KiB hint fits 341 chunks of 768 bytes, rounded down to 256.
   // The threshold must use this count, not a count based on kMinChunkSize.
   auto arbiter_or =
       CreateArbiter(MakeConfig({{768, std::nullopt}}), /*hint=*/0);
   ASSERT_TRUE(arbiter_or.ok());
   EXPECT_EQ((*arbiter_or)->ring_buffer()->chunk_size(), 768u);
   EXPECT_EQ((*arbiter_or)->memory()->size(),
-            sizeof(RingBufferHeader) + 128 * 768);
-  EXPECT_EQ((*arbiter_or)->drain_occupancy_threshold(), 32u);
+            sizeof(RingBufferHeader) + 256 * 768);
+  EXPECT_EQ((*arbiter_or)->drain_occupancy_threshold(), 64u);
 
   // A 1 KiB hint holds two chunks of 512 bytes, but only one of 1024 bytes.
   auto small = CreateArbiter(MakeConfig({{512, std::nullopt}}), 1024);
@@ -488,6 +509,50 @@ TEST_F(ProducerRingBufferArbiterTest, DrainOccupancyThreshold) {
               sizeof(RingBufferHeader) + c.num_chunks * kMinChunkSize);
     EXPECT_EQ((*arbiter_or)->drain_occupancy_threshold(), c.threshold);
   }
+}
+
+// DataSourceConfig.shared_ring_buffer_size_kb overrides the connect-time hint,
+// clamps to kMaxShmSize, and fails sizing if too small for two chunks.
+TEST_F(ProducerRingBufferArbiterTest, ConfigSizeOverridesHint) {
+  constexpr size_t kHeader = sizeof(RingBufferHeader);
+  constexpr size_t kKiB = 1024;
+  constexpr size_t kMiB = 1024 * kKiB;
+  struct Case {
+    const char* name;
+    uint32_t config_size_kb;
+    size_t hint_bytes;
+    size_t expected_chunk_budget_bytes;
+  };
+  const Case cases[] = {
+      {"AbsentUsesDefault", 0, 0, 256 * kKiB},
+      {"AbsentUsesHint", 0, 2 * kMiB, 2 * kMiB},
+      {"ConfigOverridesDefault", 512, 0, 512 * kKiB},
+      {"ConfigOverridesHintSmaller", 512, 2 * kMiB, 512 * kKiB},
+      {"ConfigOverridesHintLarger", 512, 64 * kKiB, 512 * kKiB},
+      // Non-power-of-two budgets round chunk count down to a power of two.
+      {"NonPowerOfTwoRoundsDown", 384, 0, 256 * kKiB},
+      {"NonPageMultipleAllowed", 18, 0, 16 * kKiB},
+      // Huge values clamp to kMaxShmSize (32 MiB) without overflowing, leaving
+      // 16 MiB of chunks plus the header.
+      {"HugeConfigClampsWithoutOverflow", std::numeric_limits<uint32_t>::max(),
+       0, 16 * kMiB},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.name);
+    DataSourceConfig config;
+    if (c.config_size_kb != 0)
+      config.set_shared_ring_buffer_size_kb(c.config_size_kb);
+    auto arbiter_or = CreateArbiter(config, c.hint_bytes);
+    ASSERT_TRUE(arbiter_or.ok()) << arbiter_or.status().c_message();
+    EXPECT_EQ((*arbiter_or)->memory()->size(),
+              kHeader + c.expected_chunk_budget_bytes);
+  }
+
+  // A 1 KiB config cannot hold two 4 KiB chunks, so sizing fails instead of
+  // falling back to the hint.
+  DataSourceConfig too_small = MakeConfig({{4096, std::nullopt}});
+  too_small.set_shared_ring_buffer_size_kb(1);
+  EXPECT_FALSE(CreateArbiter(too_small, 512 * kKiB).ok());
 }
 
 }  // namespace

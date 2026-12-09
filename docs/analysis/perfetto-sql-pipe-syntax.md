@@ -70,6 +70,7 @@ Diagram(Choice(0,
   Link(Terminal('INTERVAL FLATTEN'), '#interval-flatten'),
   Link(Terminal('INTERVAL FILL GAPS'), '#interval-fill-gaps'),
   Link(Terminal('TREE ACCUMULATE'), '#tree-accumulate'),
+  Link(Terminal('TREE KEY PATHS'), '#tree-key-paths'),
   Link(Terminal('AGGREGATE'), '#aggregate'),
   Link(Terminal('SELECT'), '#select'),
   Link(Terminal('EXTEND'), '#extend'),
@@ -276,6 +277,35 @@ Diagram(Choice(0,
 
 ---
 
+## Expressions {#expressions}
+
+`SELECT`, `EXTEND` and `SET` can compute values from:
+
+- Columns, `NULL`, and number and string literals.
+- `+`, `-`, `*`, `/` and `%` on numbers. Any null operand gives null, and division
+  or remainder by zero gives null, as in SQLite. An integer overflow fails the
+  query where SQLite would answer with a double.
+
+- `=`, `==`, `!=`, `<>`, `<`, `<=`, `>` and `>=`, which give 0 or 1, or null if
+  either side is. Strings compare by their bytes. An integer can be compared with
+  a floating-point literal, as in [`WHERE`](#where). Comparing it with another
+  floating-point value is an error, as is comparing a string with a number.
+
+- `<expr> GLOB <string>`, which gives 0 or 1, or null if `<expr>` is. The pattern
+  must be a string literal, and `<expr>` a string.
+- `<expr> IS [NOT] NULL`, which gives 0 or 1.
+
+- `coalesce(<expr>, <expr>, ...)`, `ifnull(<expr>, <expr>)` and
+  `iif(<condition>, <expr>, <expr>)`. Their results must have one type: mixing an
+  integer and a double is an error rather than a widening, so write `1.0` rather
+  than `1`. `NULL` goes with any type. Integer arithmetic in an argument which only
+  some rows use is an error, as it could overflow on rows SQLite never computes it
+  for. A condition is true if it is a number other than zero.
+
+Anything else, such as `AND` or calling another function, is not supported yet.
+
+---
+
 ## Stages
 
 ### `WHERE` {#where}
@@ -291,6 +321,7 @@ Diagram(
       Choice(0,
         Sequence(NonTerminal('op'), NonTerminal('literal')),
         Sequence(Terminal('GLOB'), NonTerminal('string')),
+        Sequence(Terminal('REGEXP'), NonTerminal('string')),
         Sequence(Terminal('IN'), Terminal('('),
                  OneOrMore(NonTerminal('literal'), Terminal(',')),
                  Terminal(')')),
@@ -302,13 +333,18 @@ Diagram(
 
 - `<op>` is one of `=`, `==`, `!=`, `<>`, `<`, `<=`, `>` and `>=`.
 - `<literal>` is an integer, floating-point or string literal.
-- `GLOB` matches only string columns.
-- `NULL` never matches a comparison, `GLOB` or `IN`. Integers compare with
-  fractions as in SQL, and numbers sort before strings. A string is never
-  converted to a number, so `dur = '5'` matches nothing, as in a filter on a
-  Perfetto table.
+- `GLOB` and `REGEXP` match only string columns.
+- `REGEXP` matches part of a string unless the pattern is anchored, as SQL's
+  `REGEXP` does. A pattern which does not compile is an error.
+- `NULL` never matches a comparison, `GLOB`, `REGEXP` or `IN`. Integers compare
+  with fractions as in SQL.
+- A string is never converted to a number or a number to a string. Comparing a
+  numeric column with a string, or a string column with a number, is an error:
+  `dur = '5'` fails with `expected a number to compare with a numeric column,
+  but got a string`. Plain SQL over a Perfetto table does not fail here: it
+  matches nothing.
 - Keeps all columns and aliases.
-- Not supported yet: `OR`, `NOT`, `NOT IN`, `NOT GLOB`, `LIKE`, `REGEXP`,
+- Not supported yet: `OR`, `NOT`, `NOT IN`, `NOT GLOB`, `NOT REGEXP`, `LIKE`,
   parentheses, functions, arithmetic, and a literal on the left. Filter in the
   source subquery instead.
 
@@ -367,6 +403,32 @@ Diagram(
 - `<count>` and `<skipped>` are integer literals. As in SQL, a negative count
   keeps every row and a negative offset skips none.
 - Keeps all columns and aliases.
+
+### `JOIN` {#join}
+
+Adds to each row the columns of the row of another relation whose key
+matches:
+
+```railroad
+Diagram(
+  Optional(Choice(0, Terminal('INNER'), Terminal('LEFT'))), Terminal('JOIN'),
+  NonTerminal('source'),
+  Choice(0,
+    Sequence(Terminal('ON'), NonTerminal('column'), Terminal('='),
+             NonTerminal('column')),
+    Sequence(Terminal('USING'), Terminal('('), NonTerminal('column'),
+             Terminal(')'))))
+```
+
+- `ON` names one column of each side, which must be equal. `USING` names a
+  column both sides have, and keeps only the input's.
+- The right side's keys must be a sequence, as a table's ids are: each one
+  more than the one before. Any other right side fails when the pipeline
+  runs. Keys are read as integers.
+- An inner join drops rows without a match, and a left join keeps them, with
+  nulls for the right side's columns.
+- Outputs the input's columns, then the right side's. The rows have no known
+  order. The right side's alias, if it has one, qualifies its columns.
 
 ### `INTERVAL FLATTEN` {#interval-flatten}
 
@@ -470,6 +532,40 @@ Diagram(
   `parent_id` with no row of that `id`. These are only checked if a later stage
   reads one of the aggregates; otherwise the stage is skipped.
 
+### `TREE KEY PATHS` {#tree-key-paths}
+
+Gives each node a key for its root-to-node path of some columns:
+
+```railroad
+Diagram(
+  Terminal('TREE'), Terminal('KEY'), Terminal('PATHS'), Terminal('BY'),
+  OneOrMore(NonTerminal('column'), Terminal(',')),
+  Terminal('AS'), Terminal('('), NonTerminal('key'), Terminal(','),
+  NonTerminal('parent-key'), Terminal(')'))
+```
+
+- **Tree:** Bare `id` and `parent_id`. Roots have `parent_id IS NULL`.
+- **Keys:** Two nodes get the same key when their parents have the same key and
+  they agree on the columns. Roots are keyed by the columns alone. `NULL`s are
+  equal to each other.
+- **Values:** Keys are integers counting from 0, in the order paths are first
+  seen. Their values are not stable across queries, so only use them to compare
+  rows of one stage's output.
+- **Output:** Every input column, then the key and the parent's key, which is
+  `NULL` for a root. Rows come out parents first. Aliases are kept but do not
+  include the new columns.
+- **Errors:** The same as `TREE ACCUMULATE`, also only checked if a later stage
+  reads a key. A column changing type between rows.
+
+To build a tree with one node per distinct path, aggregate by the keys:
+
+```
+FROM callstacks
+|> TREE KEY PATHS BY name AS (node_id, parent_node_id)
+|> AGGREGATE SUM(self_weight) AS self_weight
+   GROUP BY node_id, parent_node_id, name;
+```
+
 ### `AGGREGATE` {#aggregate}
 
 Collapses each group of rows into one:
@@ -529,8 +625,8 @@ Diagram(Choice(0,
   NonTerminal('star')))
 ```
 
-- **A column.** Without `AS`, it keeps its name. Other expressions parse, but
-  fail with `a computed column is not supported yet`.
+- **A column.** Without `AS`, it keeps its name.
+- **An expression** (see [Expressions](#expressions)) with `AS` and a name.
 - **A `<star>`:**
 
 ```railroad star
@@ -624,8 +720,8 @@ Diagram(
 ```
 
 - Each `<target>` must be one column found by bare name, listed once.
-- Each `<column>` is looked up in the row before the stage. So `|> SET x = y, y = x` swaps the values of `x` and `y`. Other
-  expressions fail with `a computed column is not supported yet`.
+- Each `<column>` is looked up in the row before the stage. So `|> SET x = y, y = x` swaps the values of `x` and `y`. It can
+  also be an [expression](#expressions).
 - Aliases keep the old values. An alias with the same name as a target is
   removed.
 

@@ -19,7 +19,7 @@
 #include <algorithm>
 #include <utility>
 #include "src/trace_processor/plugins/winscope_importer/surfaceflinger_layers_utils.h"
-#include "src/trace_processor/util/cold_sort.h"
+#include "src/trace_processor/util/sort.h"
 
 namespace perfetto::trace_processor::winscope::surfaceflinger_layers {
 
@@ -32,13 +32,13 @@ void SortByZThenLayerId(
     const std::unordered_map<int32_t, LayerDecoder>& layers_by_id) {
   // (z, id) packed into one key, each with its sign bit flipped to order
   // negative values first.
-  ColdSortByKey(layer_ids.begin(), layer_ids.end(),
-                [&layers_by_id](int32_t layer_id) {
-                  const auto& layer = layers_by_id.at(layer_id);
-                  auto z = static_cast<uint32_t>(layer.z()) ^ 0x80000000u;
-                  auto id = static_cast<uint32_t>(layer.id()) ^ 0x80000000u;
-                  return (uint64_t{z} << 32) | id;
-                });
+  SortByKey(layer_ids.begin(), layer_ids.end(),
+            [&layers_by_id](int32_t layer_id) {
+              const auto& layer = layers_by_id.at(layer_id);
+              auto z = static_cast<uint32_t>(layer.z()) ^ 0x80000000u;
+              auto id = static_cast<uint32_t>(layer.id()) ^ 0x80000000u;
+              return (uint64_t{z} << 32) | id;
+            });
 }
 
 // Extract layers bottom-to-top according to layer drawing order from
@@ -128,20 +128,25 @@ std::vector<LayerDecoder> ExtractLayersTopToBottom(
       continue;
     }
     auto layer_id = layer.id();
+    auto [inserted_it, inserted] =
+        layers_by_id.emplace(layer_id, std::move(layer));
+    if (!inserted) {
+      continue;
+    }
+    const auto& inserted_layer = inserted_it->second;
 
-    if (layer::IsRootLayer(layer) && layer.z_order_relative_of() <= 0) {
+    if (layer::IsRootLayer(inserted_layer) &&
+        inserted_layer.z_order_relative_of() <= 0) {
       root_layer_ids.emplace_back(layer_id);
     } else {
-      const auto parent = layer.parent();
-      const auto z_parent = layer.z_order_relative_of();
+      const auto parent = inserted_layer.parent();
+      const auto z_parent = inserted_layer.z_order_relative_of();
       if (z_parent > 0) {
         child_ids_by_z_parent[z_parent].emplace_back(layer_id);
       } else if (parent > 0) {
         child_ids_by_z_parent[parent].emplace_back(layer_id);
       }
     }
-
-    layers_by_id.emplace(layer_id, std::move(layer));
   }
 
   return ExtractLayersByZOrder(root_layer_ids, child_ids_by_z_parent,

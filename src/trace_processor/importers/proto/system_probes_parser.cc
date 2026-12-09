@@ -61,7 +61,7 @@
 #include "src/trace_processor/types/trace_processor_context.h"
 #include "src/trace_processor/types/variadic.h"
 #include "src/trace_processor/util/clock_synchronizer.h"
-#include "src/trace_processor/util/cold_sort.h"
+#include "src/trace_processor/util/sort.h"
 
 #include "protos/perfetto/common/builtin_clock.pbzero.h"
 #include "protos/perfetto/common/system_info.pbzero.h"
@@ -1181,6 +1181,14 @@ void SystemProbesParser::ParseCpuInfo(ConstBytes blob) {
   bool valid_capacities = std::all_of(
       cpu_infos.begin(), cpu_infos.end(),
       [](const CpuInfo& info) { return info.capacity.has_value(); });
+  bool has_distinct_capacities = false;
+  if (valid_capacities && !cpu_infos.empty()) {
+    uint32_t first_cap = *cpu_infos[0].capacity;
+    has_distinct_capacities = std::any_of(cpu_infos.begin(), cpu_infos.end(),
+                                          [first_cap](const CpuInfo& info) {
+                                            return *info.capacity != first_cap;
+                                          });
+  }
 
   bool valid_frequencies = std::all_of(
       cpu_infos.begin(), cpu_infos.end(),
@@ -1189,8 +1197,8 @@ void SystemProbesParser::ParseCpuInfo(ConstBytes blob) {
   std::vector<uint32_t> cluster_ids(cpu_infos.size());
   uint32_t cluster_id = 0;
 
-  if (valid_capacities) {
-    ColdSortByKey(cpu_infos.begin(), cpu_infos.end(), [](const CpuInfo& info) {
+  if (has_distinct_capacities) {
+    SortByKey(cpu_infos.begin(), cpu_infos.end(), [](const CpuInfo& info) {
       return info.capacity ? uint64_t{*info.capacity} + 1 : 0;
     });
     uint32_t previous_capacity = *cpu_infos[0].capacity;
@@ -1204,7 +1212,7 @@ void SystemProbesParser::ParseCpuInfo(ConstBytes blob) {
       cluster_ids[cpu_info.cpu] = cluster_id;
     }
   } else if (valid_frequencies) {
-    // Use max frequency if capacities are invalid
+    // Use max frequency if capacities are missing or uniform
     std::vector<CpuMaxFrequency> cpu_max_freqs;
     cpu_max_freqs.reserve(cpu_infos.size());
     for (CpuInfo& info : cpu_infos) {
@@ -1212,8 +1220,8 @@ void SystemProbesParser::ParseCpuInfo(ConstBytes blob) {
           {info.cpu, *std::max_element(info.frequencies.begin(),
                                        info.frequencies.end())});
     }
-    ColdSortByKey(cpu_max_freqs.begin(), cpu_max_freqs.end(),
-                  [](const CpuMaxFrequency& f) { return f.max_frequency; });
+    SortByKey(cpu_max_freqs.begin(), cpu_max_freqs.end(),
+              [](const CpuMaxFrequency& f) { return f.max_frequency; });
 
     uint32_t previous_max_freq = cpu_max_freqs[0].max_frequency;
     for (CpuMaxFrequency& cpu_max_freq : cpu_max_freqs) {

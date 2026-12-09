@@ -16,11 +16,16 @@ import {z} from 'zod';
 import m from 'mithril';
 import type {App} from '../../public/app';
 import type {Setting} from '../../public/settings';
+import type {SkillInfo} from '../../public/skills';
 import type {ZodRawShape} from 'zod';
 import type {PerfettoPlugin, PluginStatus} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
-import LlmPlugin from '../dev.perfetto.Llm';
-import type {ModelPath} from '../dev.perfetto.Llm/gateway';
+import LlmPlugin, {LLM_PROVIDER_SETTING_ID} from '../dev.perfetto.Llm';
+import type {
+  LlmGateway,
+  ModelDetails,
+  ModelPath,
+} from '../dev.perfetto.Llm/gateway';
 import QueryPagePlugin from '../dev.perfetto.QueryPage';
 import DataExplorerPlugin from '../dev.perfetto.DataExplorer';
 import type {
@@ -30,14 +35,22 @@ import type {
 } from './api';
 import {ChatPanel} from './chat_panel';
 import {ChatSession} from './chat_session';
+import {ConversationStore} from './conversation_store';
 import {registerDataExplorerTools} from './data_explorer_tools';
-import {ContextRegistry, registerCoreContextProviders} from './context';
+import {
+  ContextRegistry,
+  registerAppContextProviders,
+  registerCoreContextProviders,
+} from './context';
 import {registerCoreTools} from './core_tools';
+import {registerSkillTools, skillsPromptSection} from './skill_tools';
+import {SYSTEM_PROMPT} from './system_prompt';
 import {registerTimelineTools} from './timeline_tools';
 import {ToolRegistry} from './tools';
 import {registerWebMCPTools} from './webmcp';
 
 const SIDE_PANEL_URI = 'dev.perfetto.Intelletto#Chat';
+const EMPTY_SET: ReadonlySet<string> = new Set();
 
 /**
  * The assistant plugin. Trace-scoped: one instance (and one tool registry) per
@@ -64,6 +77,47 @@ export default class IntellettoPlugin
   // assistant. Headless (hidden from settings page) — changed via the sidebar
   // dropdown. Survives page reloads and is shared across all traces.
   private static selectedModelSetting: Setting<ModelPath | undefined>;
+  private static skills?: ReadonlyArray<SkillInfo>;
+  private static skillsPromise: Promise<ReadonlyArray<SkillInfo>> =
+    Promise.resolve([]);
+
+  // App-scoped active chat session, shared across traces so opening or
+  // switching traces keeps the panel and conversation alive.
+  private static session?: ChatSession;
+
+  // The IntellettoPlugin instance for the currently loaded trace, if any.
+  // Supplies trace-scoped tools and context providers.
+  private static activeInstance?: IntellettoPlugin;
+
+  // Fallback registries used when no trace is loaded.
+  private static readonly emptyTools = new ToolRegistry();
+  private static appContext = new ContextRegistry();
+
+  private static getActiveTools(): ToolRegistry {
+    return (
+      IntellettoPlugin.activeInstance?.tools ?? IntellettoPlugin.emptyTools
+    );
+  }
+
+  private static getActiveContext(): ContextRegistry {
+    return (
+      IntellettoPlugin.activeInstance?.context ?? IntellettoPlugin.appContext
+    );
+  }
+
+  private static getOrCreateSession(
+    gateway: LlmGateway,
+    skills: ReadonlyArray<SkillInfo>,
+  ): ChatSession {
+    return (IntellettoPlugin.session ??= new ChatSession(
+      gateway,
+      () => IntellettoPlugin.getActiveTools(),
+      () => IntellettoPlugin.getActiveContext(),
+      () => assembleSystemPrompt(IntellettoPlugin.getActiveContext(), skills),
+      IntellettoPlugin.conversationStore,
+      {model: IntellettoPlugin.selectedModelSetting.get()},
+    ));
+  }
 
   static onActivate(app: App): void {
     IntellettoPlugin.selectedModelSetting = app.settings.register({
@@ -81,28 +135,199 @@ export default class IntellettoPlugin
       defaultValue: undefined,
       headless: true,
     });
+    // Kick off skill index loading immediately so it's ready by the time the
+    // user opens the panel, and redraw once loaded so isLoadingSkills clears.
+    IntellettoPlugin.skills = undefined;
+    IntellettoPlugin.skillsPromise = app.skills
+      .list()
+      .then(
+        (list) => {
+          IntellettoPlugin.skills = list;
+          return list;
+        },
+        () => {
+          IntellettoPlugin.skills = [];
+          return [];
+        },
+      )
+      .finally(() => m.redraw());
+
+    IntellettoPlugin.conversationStore = new ConversationStore(() =>
+      m.redraw(),
+    );
+    IntellettoPlugin.appContext = new ContextRegistry();
+    registerAppContextProviders(IntellettoPlugin.appContext, app);
+
+    // App-scoped chat side panel so Intelletto stays available before a trace
+    // is loaded and persists across trace switches. Tools and context are
+    // resolved dynamically from the active trace's plugin instance.
+    app.sidePanel.registerTab({
+      uri: SIDE_PANEL_URI,
+      title: 'Intelletto',
+      icon: 'psychology',
+      render: () => {
+        const gateway = LlmPlugin.gateway;
+        const store = IntellettoPlugin.conversationStore;
+        const skills = IntellettoPlugin.skills;
+        const session =
+          skills !== undefined
+            ? IntellettoPlugin.getOrCreateSession(gateway, skills)
+            : undefined;
+        const models = gateway
+          .listModels()
+          .filter((rm) => rm.model.roles.includes('agentic'));
+        const selectedModel = getValidModel(
+          session?.model ?? IntellettoPlugin.selectedModelSetting.get(),
+          models,
+        );
+        const storedConversations = store.list();
+        const isStored =
+          session !== undefined &&
+          storedConversations.some((c) => c.id === session.id);
+        const storedSummaries = storedConversations.map((c) => ({
+          id: c.id,
+          title: c.title,
+          updatedAt: c.updatedAt,
+          stored: true,
+        }));
+        const conversations =
+          session !== undefined && !isStored
+            ? [
+                {id: session.id, title: session.title, stored: false},
+                ...storedSummaries,
+              ]
+            : storedSummaries;
+        return m(ChatPanel, {
+          isAgentRunning: session?.loading ?? false,
+          isLoadingSkills: skills === undefined,
+          totalTokens: session?.totalTokens,
+          onCancel: () => session?.cancel(),
+          onRetry:
+            session?.canRetry === true && selectedModel !== undefined
+              ? () => {
+                  void session.retry(selectedModel);
+                }
+              : undefined,
+          conversation: session?.lines ?? [],
+          onSendMessage: (msg) => {
+            if (selectedModel === undefined) return;
+            if (session !== undefined) {
+              void session.send(msg, selectedModel);
+            } else {
+              void IntellettoPlugin.skillsPromise.then((loadedSkills) => {
+                void IntellettoPlugin.getOrCreateSession(
+                  gateway,
+                  loadedSkills,
+                ).send(msg, selectedModel);
+              });
+            }
+          },
+          conversations,
+          activeConversationId: session?.id,
+          onOpenConversation: (id) => {
+            const stored = store.get(id);
+            if (stored === undefined || skills === undefined) return;
+            if (IntellettoPlugin.session?.loading) {
+              IntellettoPlugin.session.cancel();
+            }
+            IntellettoPlugin.session = new ChatSession(
+              gateway,
+              () => IntellettoPlugin.getActiveTools(),
+              () => IntellettoPlugin.getActiveContext(),
+              () =>
+                assembleSystemPrompt(
+                  IntellettoPlugin.getActiveContext(),
+                  skills,
+                ),
+              store,
+              {stored},
+            );
+          },
+          onNewConversation: () => {
+            if (IntellettoPlugin.session?.loading) {
+              IntellettoPlugin.session.cancel();
+            }
+            IntellettoPlugin.session = undefined;
+          },
+          onRenameConversation:
+            session !== undefined && isStored
+              ? (name) => session.rename(name)
+              : undefined,
+          onDeleteConversation: (id) => {
+            store.delete(id);
+            // Deleting the open conversation drops back to a fresh one.
+            if (IntellettoPlugin.session?.id === id) {
+              if (IntellettoPlugin.session.loading) {
+                IntellettoPlugin.session.cancel();
+              }
+              IntellettoPlugin.session = undefined;
+            }
+          },
+          pendingMessages: session?.queuedFollowUps ?? [],
+          onDeletePendingMsg: (index) => session?.removeQueuedFollowUp(index),
+          onSendPendingMsgNow: (index) => {
+            if (selectedModel !== undefined) {
+              session?.sendQueuedFollowUpNow(index, selectedModel);
+            }
+          },
+          contextItems: IntellettoPlugin.getActiveContext().buildContextItems(),
+          excludedContextIds: session?.excludedContext ?? EMPTY_SET,
+          onToggleContext: (id) => session?.toggleContext(id),
+          models,
+          selectedModel,
+          onSelectModel: (model) => {
+            if (session !== undefined) {
+              session.model = model;
+              session.save();
+            }
+            IntellettoPlugin.selectedModelSetting.set(model);
+          },
+          configureModelsHref: `#!/settings/${encodeURIComponent(LLM_PROVIDER_SETTING_ID)}`,
+        });
+      },
+    });
+
+    app.commands.registerCommand({
+      id: 'dev.perfetto.Intelletto#Open',
+      name: 'Intelletto: Open assistant',
+      callback: () => app.sidePanel.showTab(SIDE_PANEL_URI),
+      defaultHotkey: 'Mod+Shift+A',
+    });
   }
+
+  // App-scoped store of past conversations, persisted to IndexedDB and
+  // shared across all traces.
+  private static conversationStore: ConversationStore;
 
   // The shared tool registry for this trace. Core tools plus any contributed by
   // other plugins land here; the chat panel hands it to the agent.
   private readonly tools = new ToolRegistry();
 
-  // The shared context-provider registry for this trace. Core providers (page,
-  // selection) plus any contributed by other plugins; the chat panel samples it
-  // for the context strip and the prompt.
+  // The shared context-provider registry for this trace. Core providers (trace,
+  // page, viewport, selection) plus any contributed by other plugins; the chat
+  // panel samples it for the context strip and the prompt.
   private readonly context = new ContextRegistry();
-
-  // The conversation state for this trace. Owned here - not by the chat panel
-  // component - so the conversation survives the side panel being closed and
-  // reopened. Created lazily on first panel open, so context providers
-  // registered by dependent plugins are in by the time the system prompt is
-  // assembled.
-  private session?: ChatSession;
 
   constructor(private readonly trace: Trace) {
     registerCoreTools(this.tools, this.trace);
     registerTimelineTools(this.tools, this.trace);
+    registerSkillTools(this.tools, this.trace.skills, this.trace.engine);
     registerCoreContextProviders(this.context, this.trace);
+    if (
+      IntellettoPlugin.activeInstance !== undefined &&
+      IntellettoPlugin.session?.loading
+    ) {
+      IntellettoPlugin.session.cancel();
+    }
+    IntellettoPlugin.activeInstance = this;
+    trace.trash.defer(() => {
+      if (IntellettoPlugin.activeInstance === this) {
+        if (IntellettoPlugin.session?.loading) {
+          IntellettoPlugin.session.cancel();
+        }
+        IntellettoPlugin.activeInstance = undefined;
+      }
+    });
   }
 
   /**
@@ -121,41 +346,8 @@ export default class IntellettoPlugin
     this.context.registerContextProvider(provider);
   }
 
-  /** Register the chat side panel and the open-assistant command for a trace. */
+  /** Register trace-scoped tools (Data Explorer, WebMCP) for a loaded trace. */
   async onTraceLoad(trace: Trace): Promise<void> {
-    const gateway = LlmPlugin.gateway;
-
-    // One chat session per trace - the conversation is scoped to the open
-    // trace and kept in memory only (re-created on the next trace load). It
-    // reads the shared registries, so tools registered by other plugins
-    // (before or after the panel is first opened) are all visible to the
-    // agent.
-    trace.sidePanel.registerTab({
-      uri: SIDE_PANEL_URI,
-      title: 'Intelletto',
-      icon: 'psychology',
-      render: () => {
-        this.session ??= new ChatSession(gateway, this.tools, this.context);
-        return m(ChatPanel, {
-          gateway,
-          session: this.session,
-          context: this.context,
-          selectedModelSetting: IntellettoPlugin.selectedModelSetting,
-          onNewSession: () => {
-            this.session?.cancel();
-            this.session = undefined;
-          },
-        });
-      },
-    });
-
-    trace.commands.registerCommand({
-      id: 'dev.perfetto.Intelletto#Open',
-      name: 'Intelletto: Open assistant',
-      callback: () => trace.sidePanel.showTab(SIDE_PANEL_URI),
-      defaultHotkey: 'Mod+Shift+A',
-    });
-
     // Pull in the Data Explorer graph tools and selected-node context.
     registerDataExplorerTools(this.tools, this.context, trace);
 
@@ -165,6 +357,50 @@ export default class IntellettoPlugin
     const webmcpController = registerWebMCPTools(this.tools);
     trace.trash.defer(() => webmcpController?.abort());
   }
+}
+
+// The assembled system prompt: the application brief, the context providers'
+// payload-format descriptions (already sorted by provider id) and the skill
+// index (sorted by name), so the result is byte-identical across turns and the
+// cached prefix survives. Sampled once per conversation; providers and skills
+// added mid-conversation take effect on the next one.
+function assembleSystemPrompt(
+  context: ContextRegistry,
+  skills: ReadonlyArray<SkillInfo>,
+): string {
+  const parts = [SYSTEM_PROMPT];
+  const descriptions = context.descriptions();
+  if (descriptions.length > 0) {
+    parts.push(
+      'Context payload formats (for the context preamble on user messages):',
+      ...descriptions,
+    );
+  }
+  const skillsSection = skillsPromptSection(skills);
+  if (skillsSection !== undefined) parts.push(skillsSection);
+  return parts.join('\n\n');
+}
+
+// Given a currently selected model path and the list of available agentic
+// models, return either the selected model if it still exists, or the first
+// available model otherwise.
+function getValidModel(
+  model: ModelPath | undefined,
+  models: readonly ModelDetails[],
+): ModelPath | undefined {
+  if (model !== undefined) {
+    const found = models.find(
+      (m) => m.model.id === model.modelId && m.provider.id === model.providerId,
+    );
+    if (found !== undefined) {
+      return model;
+    }
+  }
+  const first = models[0];
+  if (first !== undefined) {
+    return {providerId: first.provider.id, modelId: first.model.id};
+  }
+  return undefined;
 }
 
 // Re-export the public API types so dependents can import them from the plugin

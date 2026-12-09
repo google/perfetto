@@ -1,0 +1,455 @@
+// Copyright (C) 2026 The Android Open Source Project
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import {defer} from '../../base/deferred';
+import type {Policy} from '../../public/policy';
+import {createFakeTraceInfo} from '../fake_trace_impl';
+import type {TraceInfoImpl} from '../trace_info_impl';
+import {type TraceLoadId, initAnalytics} from './analytics_impl';
+
+const gtagGlobals = window as {} as {dataLayer: IArguments[]};
+
+function policyWithAdvancedAnalytics(on: boolean): Policy {
+  return {
+    enableTraceSharing: false,
+    enableTraceUploadForBugReports: false,
+    bugReportUrl: 'https://github.com/google/perfetto/issues/new',
+    googlerOnlyFeatures: false,
+    defaultPlugins: [],
+    useAdvancedAnalytics: on,
+  };
+}
+
+const POLICY_OFF = policyWithAdvancedAnalytics(false);
+
+// Creates the real analytics class (not the no-op one), as for a normal
+// visit: not in testing or embedded mode, enabled, and with a GA ID.
+function createAnalytics(
+  getPolicy: () => Policy,
+  getCurrentTraceLoadId: () => TraceLoadId | undefined = () => undefined,
+) {
+  return initAnalytics(
+    /* testingMode= */ false,
+    /* embeddedMode= */ false,
+    /* enable= */ true,
+    /* analyticsId= */ 'G-TEST',
+    getPolicy,
+    getCurrentTraceLoadId,
+  );
+}
+
+// A loaded trace's details, with a fixed trace load ID.
+function traceInfo(traceLoadId: string): TraceInfoImpl {
+  return {
+    ...createFakeTraceInfo(),
+    traceLoadId: traceLoadId as TraceLoadId,
+    traceTypes: ['proto', 'json'],
+    fileSizeBytes: 200e6,
+  };
+}
+
+// Reports a trace load that took 8420 ms, in which 'dev.perfetto.Sched' took
+// 312 ms and registered tracks.
+function loadTrace(
+  analytics: ReturnType<typeof initAnalytics>,
+  traceLoadId = 'load-1',
+) {
+  analytics.traceLoaded(
+    traceInfo(traceLoadId),
+    8420,
+    new Map([['dev.perfetto.Sched', 312]]),
+    new Set(['dev.perfetto.Sched']),
+  );
+}
+
+// Returns the fields passed to gtag('config', ...), or undefined if GA hasn't
+// been configured yet.
+function gaConfig(): Record<string, unknown> | undefined {
+  for (const entry of gtagGlobals.dataLayer) {
+    const [command, , fields] = Array.from(entry);
+    if (command === 'config') return fields as Record<string, unknown>;
+  }
+  return undefined;
+}
+
+// Returns the [name, fields] of every gtag('event', ...) call so far.
+function gaEvents(): Array<[unknown, unknown]> {
+  return gtagGlobals.dataLayer
+    .map((entry) => Array.from(entry))
+    .filter(([command]) => command === 'event')
+    .map(([, name, fields]) => [name, fields]);
+}
+
+describe('AnalyticsImpl', () => {
+  describe('traceLoaded', () => {
+    beforeEach(() => {
+      gtagGlobals.dataLayer = [];
+    });
+
+    test('should send trace_loaded with its fields when the policy allows it', () => {
+      const policy = policyWithAdvancedAnalytics(true);
+      const analytics = createAnalytics(() => policy);
+      loadTrace(analytics);
+      expect(gaEvents()).toContainEqual([
+        'trace_loaded',
+        {
+          trace_load_id: 'load-1',
+          trace_format: 'json+proto',
+          trace_size_bucket: '100MB-1GB',
+          load_ms: 8420,
+        },
+      ]);
+    });
+
+    test('should send plugin_loaded with its fields when the policy allows it', () => {
+      const policy = policyWithAdvancedAnalytics(true);
+      const analytics = createAnalytics(() => policy);
+      loadTrace(analytics);
+      expect(gaEvents()).toContainEqual([
+        'plugin_loaded',
+        {
+          trace_load_id: 'load-1',
+          plugin: 'dev.perfetto.Sched',
+          load_ms: 312,
+          has_tracks: 1,
+        },
+      ]);
+    });
+
+    test('should not send anything when the policy turns advanced analytics off', () => {
+      const analytics = createAnalytics(() => POLICY_OFF);
+      loadTrace(analytics);
+      expect(gaEvents()).toEqual([]);
+    });
+
+    test('should check the policy each time an event is sent', () => {
+      let policy = POLICY_OFF;
+      const analytics = createAnalytics(() => policy);
+      loadTrace(analytics, 'load-1');
+      expect(gaEvents()).toEqual([]);
+
+      policy = policyWithAdvancedAnalytics(true);
+      loadTrace(analytics, 'load-2');
+      expect(gaEvents().map(([name]) => name)).toEqual([
+        'trace_loaded',
+        'plugin_loaded',
+      ]);
+    });
+  });
+
+  describe('trackRegistered', () => {
+    beforeEach(() => {
+      gtagGlobals.dataLayer = [];
+    });
+
+    // Load times for 10 slow plugins, so that a faster plugin without tracks
+    // gets no plugin_loaded event when the trace loads.
+    const SLOW_PLUGINS = new Map(
+      Array.from({length: 10}, (_, i) => [`slow${i}`, 100 + i]),
+    );
+
+    function loadTraceWithLatePlugin(
+      analytics: ReturnType<typeof initAnalytics>,
+      traceLoadId: string,
+    ) {
+      analytics.traceLoaded(
+        traceInfo(traceLoadId),
+        1000,
+        new Map([...SLOW_PLUGINS, ['late', 20]]),
+        new Set(),
+      );
+    }
+
+    // The [plugin, trace_load_id] of every plugin_loaded event for 'late'.
+    function lateEvents(): unknown[] {
+      return gaEvents()
+        .filter(([name]) => name === 'plugin_loaded')
+        .map(([, fields]) => fields as Record<string, unknown>)
+        .filter((fields) => fields.plugin === 'late')
+        .map((fields) => fields.trace_load_id);
+    }
+
+    test('should send plugin_loaded for a plugin that registers a track late', () => {
+      const policy = policyWithAdvancedAnalytics(true);
+      const analytics = createAnalytics(() => policy);
+      loadTraceWithLatePlugin(analytics, 'load-1');
+      expect(lateEvents()).toEqual([]);
+      analytics.trackRegistered('load-1' as TraceLoadId, 'late');
+      expect(lateEvents()).toEqual(['load-1']);
+    });
+
+    test('should drop late tracks of a trace replaced by a newer one', () => {
+      const policy = policyWithAdvancedAnalytics(true);
+      const analytics = createAnalytics(() => policy);
+      loadTraceWithLatePlugin(analytics, 'load-1');
+      loadTraceWithLatePlugin(analytics, 'load-2');
+      // A plugin of the first trace registers a track after the second one
+      // loaded.
+      analytics.trackRegistered('load-1' as TraceLoadId, 'late');
+      expect(lateEvents()).toEqual([]);
+    });
+  });
+
+  describe('usage measuring', () => {
+    // How many listeners have been added to the page (window and document)
+    // and not removed yet.
+    let pageListeners: number;
+
+    beforeEach(() => {
+      gtagGlobals.dataLayer = [];
+      vi.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout', 'performance'],
+      });
+      pageListeners = 0;
+      // jsdom's selector engine adds its own listeners to the document on the
+      // first query. Run one now so they aren't counted.
+      document.querySelector('*');
+      for (const target of [window, document]) {
+        const add = target.addEventListener.bind(target);
+        const remove = target.removeEventListener.bind(target);
+        vi.spyOn(target, 'addEventListener').mockImplementation((...args) => {
+          pageListeners++;
+          add(...args);
+        });
+        vi.spyOn(target, 'removeEventListener').mockImplementation(
+          (...args) => {
+            pageListeners--;
+            remove(...args);
+          },
+        );
+      }
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
+
+    test('should listen for nothing and set no timers when the policy is off', async () => {
+      const analytics = createAnalytics(() => POLICY_OFF);
+      await analytics.initialize();
+      expect(pageListeners).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(analytics.usagePreview()).toBeUndefined();
+    });
+
+    test('should follow the policy: on from the start, off once the answer says so', async () => {
+      let policy = policyWithAdvancedAnalytics(true);
+      const analytics = createAnalytics(() => policy);
+      const answer = defer<boolean>();
+      analytics.setIsInternalUser(answer);
+      // Measuring starts with the saved policy, before this visit's answer.
+      const initialized = analytics.initialize();
+      expect(pageListeners).toBeGreaterThan(0);
+      expect(vi.getTimerCount()).toBeGreaterThan(0);
+      expect(analytics.usagePreview()).toBeDefined();
+
+      // Once the answer turns the policy off, nothing is left behind.
+      policy = POLICY_OFF;
+      answer.resolve(false);
+      await initialized;
+      expect(pageListeners).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(analytics.usagePreview()).toBeUndefined();
+    });
+
+    test('should read the active trace load ID from its getter on trace change and close', async () => {
+      let traceLoadId: TraceLoadId | undefined;
+      const policy = policyWithAdvancedAnalytics(true);
+      const analytics = createAnalytics(
+        () => policy,
+        () => traceLoadId,
+      );
+      await analytics.initialize();
+      expect(analytics.usagePreview()?.traceLoadId).toBeUndefined();
+
+      traceLoadId = 'load-1' as TraceLoadId;
+      analytics.activeTraceChanged();
+      expect(analytics.usagePreview()?.traceLoadId).toBe('load-1');
+
+      traceLoadId = undefined;
+      analytics.activeTraceChanged();
+      expect(analytics.usagePreview()?.traceLoadId).toBeUndefined();
+    });
+  });
+
+  describe('plugin_usage', () => {
+    beforeEach(() => {
+      gtagGlobals.dataLayer = [];
+      vi.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout', 'performance'],
+      });
+      vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+      // The first screen snapshot of each interval comes halfway through the
+      // 5 s period.
+      vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
+
+    // The fields of every plugin_usage event sent so far.
+    function usageEvents(): Array<Record<string, unknown>> {
+      return gaEvents()
+        .filter(([name]) => name === 'plugin_usage')
+        .map(([, fields]) => fields as Record<string, unknown>);
+    }
+
+    test('should send the report when the page is closed', async () => {
+      const policy = policyWithAdvancedAnalytics(true);
+      const analytics = createAnalytics(() => policy);
+      await analytics.initialize();
+      vi.advanceTimersByTime(5000);
+      window.dispatchEvent(new Event('pagehide'));
+      // jsdom has no layout, so the whole screen is unattributed.
+      expect(usageEvents()).toEqual([
+        {
+          report_id: expect.any(String),
+          interval_ms: 5000,
+          plugin: 'unattributed',
+          // One snapshot, at 2.5 s.
+          screen_samples: 1000,
+          mouse_ms: 0,
+          interactions: 0,
+        },
+      ]);
+    });
+
+    test('should send the trace load ID if a trace is loaded', async () => {
+      const policy = policyWithAdvancedAnalytics(true);
+      let traceLoadId: TraceLoadId | undefined = undefined;
+      const analytics = createAnalytics(
+        () => policy,
+        () => traceLoadId,
+      );
+      await analytics.initialize();
+      // The new trace ends the interval that ran before it, which has no
+      // trace load ID. Each interval runs long enough for one snapshot.
+      vi.advanceTimersByTime(3000);
+      traceLoadId = 'load-1' as TraceLoadId;
+      analytics.activeTraceChanged();
+      vi.advanceTimersByTime(3000);
+      window.dispatchEvent(new Event('pagehide'));
+      expect(usageEvents().map((e) => e.trace_load_id)).toEqual([
+        undefined,
+        'load-1',
+      ]);
+    });
+
+    test('should send nothing when the policy is off', async () => {
+      const analytics = createAnalytics(() => POLICY_OFF);
+      await analytics.initialize();
+      vi.advanceTimersByTime(60_000);
+      window.dispatchEvent(new Event('pagehide'));
+      expect(usageEvents()).toEqual([]);
+    });
+  });
+
+  describe('initialize', () => {
+    beforeEach(() => {
+      gtagGlobals.dataLayer = [];
+    });
+
+    test('should send a visit_id with every event', async () => {
+      const analytics = createAnalytics(() => POLICY_OFF);
+      await analytics.initialize();
+      expect(gaConfig()?.visit_id).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+      );
+    });
+
+    test('should give each visit a different visit_id', async () => {
+      const first = createAnalytics(() => POLICY_OFF);
+      await first.initialize();
+      const firstVisitId = gaConfig()?.visit_id;
+
+      gtagGlobals.dataLayer = [];
+      const second = createAnalytics(() => POLICY_OFF);
+      await second.initialize();
+      expect(gaConfig()?.visit_id).not.toBe(firstVisitId);
+    });
+  });
+
+  describe('logEvent', () => {
+    beforeEach(() => {
+      gtagGlobals.dataLayer = [];
+    });
+
+    test('should send a page view as an event named after the page', () => {
+      const analytics = createAnalytics(() => POLICY_OFF);
+      analytics.logEvent({kind: 'page_view', page: '/viewer'});
+      expect(gaEvents()).toContainEqual([
+        '/viewer',
+        {event_category: 'User Actions'},
+      ]);
+    });
+
+    test('should send an action with its category', () => {
+      const analytics = createAnalytics(() => POLICY_OFF);
+      analytics.logEvent({
+        kind: 'action',
+        category: 'Trace Actions',
+        action: 'Download trace',
+      });
+      expect(gaEvents()).toContainEqual([
+        'Download trace',
+        {event_category: 'Trace Actions'},
+      ]);
+    });
+
+    test('should send an action without a category', () => {
+      const analytics = createAnalytics(() => POLICY_OFF);
+      analytics.logEvent({kind: 'action', action: 'MyPlugin:Activated'});
+      expect(gaEvents()).toContainEqual([
+        'MyPlugin:Activated',
+        {event_category: null},
+      ]);
+    });
+  });
+
+  describe('setIsInternalUser', () => {
+    beforeEach(() => {
+      gtagGlobals.dataLayer = [];
+    });
+
+    test("should set perfetto_is_internal_user to '1' for internal users", async () => {
+      const analytics = createAnalytics(() => POLICY_OFF);
+      analytics.setIsInternalUser(Promise.resolve(true));
+      await analytics.initialize();
+      expect(gaConfig()?.perfetto_is_internal_user).toBe('1');
+    });
+
+    test("should set perfetto_is_internal_user to '0' for external users", async () => {
+      const analytics = createAnalytics(() => POLICY_OFF);
+      analytics.setIsInternalUser(Promise.resolve(false));
+      await analytics.initialize();
+      expect(gaConfig()?.perfetto_is_internal_user).toBe('0');
+    });
+
+    test('should not start GA until the answer arrives', async () => {
+      const analytics = createAnalytics(() => POLICY_OFF);
+      const answer = defer<boolean>();
+      analytics.setIsInternalUser(answer);
+      const initialized = analytics.initialize();
+      await Promise.resolve();
+      expect(gaConfig()).toBeUndefined();
+
+      answer.resolve(true);
+      await initialized;
+      expect(gaConfig()?.perfetto_is_internal_user).toBe('1');
+    });
+  });
+});

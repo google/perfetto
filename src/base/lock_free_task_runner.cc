@@ -28,11 +28,13 @@
 #include <unistd.h>
 #endif
 
+#include <algorithm>
+#include <limits>
 #include <thread>
 
+#include "perfetto/base/bits.h"
 #include "perfetto/base/logging.h"
 #include "perfetto/base/time.h"
-#include "perfetto/ext/base/bits.h"
 #include "perfetto/ext/base/platform.h"
 #include "perfetto/ext/base/utils.h"
 #include "perfetto/ext/base/watchdog.h"
@@ -360,7 +362,8 @@ int LockFreeTaskRunner::GetDelayMsToNextTask() const {
   if (deadline <= now) {
     return 0;
   }
-  return static_cast<int>((deadline - now).count());
+  return static_cast<int>(std::clamp<int64_t>((deadline - now).count(), 0,
+                                              std::numeric_limits<int>::max()));
 }
 
 LockFreeTaskRunner::Slab* LockFreeTaskRunner::AllocNewSlab() {

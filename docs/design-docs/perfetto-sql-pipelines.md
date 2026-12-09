@@ -38,24 +38,40 @@ Code: `/src/trace_processor/perfetto_sql/pipeline/`
 5. **Run.** A `RowCursor` pulls batches through the operators and SQLite reads
    them row by row.
 
-Each `PlanOperation` lowers itself through `Lowering`. Operators state what
-they need, such as a column of a given type (`RequireType`), rows grouped by
-some keys and sorted by `ts` (`RequireIntervalLanes`), or a tree order
-(`RequireTreeWalk`). `Lowering` adds a conversion, sort or grouping only when
-the rows are not already that way. What an operation produces, such as sorted
-columns, is stated by its `Derive`, so later stages can skip work.
+Each `PlanOperation` says three things. `Needs` is what it needs of the rows of
+each input, such as a column of a given type, rows grouped by some keys and
+sorted by `ts`, or a tree order. `Derive` is what it then outputs: its columns,
+their types and how the rows are arranged (`OutputProperties`). `Lower` adds its
+own operator.
 
-An operator with more than one input, such as `INTERVAL INTERSECTION OF`, reads
-each extra input through a side pipeline (`AddSidePipeline`) lowered the same
-way.
+Everything which decides is in one sweep over the plan (`RunBoundPasses`), from
+the inputs up. At each node it first lets the operation rewrite the plan
+(`Rewrite`). It then compares what each input offers with what the node needs,
+and works out the steps it takes: a conversion, sort, grouping or tree order,
+each only when the rows are not already that way. It derives the node's output
+last, which also types its expressions. Anything wrong with the plan is found
+here. Lowering an input runs its steps, so lowering makes no decisions and
+cannot fail. A sort nothing read is removed from the plan when a later one
+replaces it.
 
-`PlanOperation::Derive` describes, without lowering, what each node outputs
-(`OutputProperties`): where each column is, the layouts the rows are sorted or
-grouped in, the tree they are numbered as and the direction they walk it, and
-the group number columns they carry. Each operation says this once, from what
-its inputs output. `Lower` adds the operators which make it so, and once a node
-is lowered its pipeline is as derived. Column types are the exception, as
-`Lowering` decides conversions as it goes.
+### Pipelines and sinks
+
+A `PhysicalPlan` is its main pipeline plus its other `Pipelines`, which its
+steps read only through the run's `Context`. There are two kinds:
+
+- A breaker, such as a sort or an aggregation, holds every row of its input
+  before it outputs any. It is the sink of the pipeline before it: `Context`
+  builds it the first time the source of the pipeline after it, `Served`, asks
+  for it in a run. Lowering keeps breakers among a pipeline's steps, so column
+  pruning and expansion see the whole chain, and cuts the pipeline at each one
+  when it builds it. This follows pipitdb's sinks, which follow DuckDB's.
+- An operator with more than one input, such as `INTERVAL INTERSECTION OF`,
+  reads each extra input through a side pipeline (`AddSidePipeline`) lowered
+  the same way. It streams the side pipeline's batches in through `Context`,
+  which starts and ends its run with the operator's.
+
+A step reads either kind through a `PipelineUse`, so what runs and when is
+decided by `Context` alone.
 
 ### Batches
 
@@ -189,8 +205,8 @@ operands after the first. Everything else is found by its bare name too.
 
 Code: `/src/trace_processor/core/exec/interval_flatten.cc`
 
-Input is grouped by the `PER` keys and sorted by `ts` within each group,
-through `RequireIntervalLanes`, which adds a sort only if needed.
+Input is grouped by the `PER` keys and sorted by `ts` within each group, with a
+sort added only if needed.
 `IntervalFlatten` then streams through the sorted rows.
 
 A min-heap tracks when active intervals end. Each interval keeps its row's
@@ -219,7 +235,7 @@ still decides the rows.
 Code: `/src/trace_processor/core/exec/interval_fill_gaps.cc`
 
 The background is a side pipeline, read whole before the input. Both are
-grouped by the `PER` keys and sorted by `ts` through `RequireIntervalLanes`,
+grouped by the `PER` keys and sorted by `ts`,
 and columns shared by the two are converted to one type.
 
 `IntervalFillGaps` streams through the input, outputs every row unchanged, and
@@ -327,6 +343,25 @@ and `AGGREGATE` do:
   computes, run in whichever order the rows already walk the tree, so only one
   of them reorders the rows (`ReorderTreeFold`). A `GRAPH ... TREE` outputs
   its rows parent-first, so on it a `DOWN` written after an `UP` runs first.
+
+---
+
+## `TREE KEY PATHS`
+
+Code: `/src/trace_processor/core/exec/tree_key_paths.cc`
+
+A `TREE KEY PATHS` stage lowers to `TreeNumberNodes`, `TreeParentFirst` unless
+the rows already walk the tree that way, and `TreeKeyPaths`, which streams:
+
+- A batched `GroupTable` numbers the distinct values of the key columns. This
+  needs nothing from the tree, so it handles several columns, `NULL`s and
+  strings at once.
+- Rows then go one at a time, since a child's key needs its parent's and the
+  parent can be earlier in the same batch. A row's key is looked up in a
+  `FlatHashMap` by its parent's key and its value number, packed in 64 bits.
+  Rows being parent first means the parent's key is known.
+
+Memory grows with the number of nodes and paths. No rows are held.
 
 ---
 

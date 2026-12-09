@@ -82,7 +82,8 @@ ModuleResult WinscopeModule::TokenizePacket(const TokenizePacketArgs& args) {
     case FrameworksNativeWinscopeTracePacket::kProtologViewerConfigFieldNumber:
       protolog_parser_.ParseAndAddViewerConfigToMessageDecoder(
           args.field.Cast<
-              FrameworksNativeWinscopeTracePacket::kProtologViewerConfig>());
+              FrameworksNativeWinscopeTracePacket::kProtologViewerConfig>(),
+          args.packet->offset());
       return ModuleResult::Handled();
   }
 
@@ -119,25 +120,36 @@ void WinscopeModule::ParseField(const ParseFieldArgs& args) {
           args.field.Cast<
               FrameworksBaseWinscopeTracePacket::kShellHandlerMappings>());
       return;
-    case FrameworksNativeWinscopeTracePacket::kProtologMessageFieldNumber:
+    case FrameworksNativeWinscopeTracePacket::kProtologMessageFieldNumber: {
+      std::optional<int32_t> trusted_pid;
+      if (args.decoder.has_trusted_pid()) {
+        trusted_pid = args.decoder.trusted_pid();
+      }
+      std::optional<int32_t> trusted_uid;
+      if (args.decoder.has_trusted_uid()) {
+        trusted_uid = args.decoder.trusted_uid();
+      }
       protolog_parser_.ParseProtoLogMessage(
           args.data.sequence_state.get(),
           args.field
               .Cast<FrameworksNativeWinscopeTracePacket::kProtologMessage>(),
-          args.ts);
+          args.ts, trusted_pid, trusted_uid);
       return;
+    }
     case FrameworksNativeWinscopeTracePacket::kWinscopeExtensionsFieldNumber:
       ParseWinscopeExtensionsData(
           args.field
               .Cast<FrameworksNativeWinscopeTracePacket::kWinscopeExtensions>(),
-          args.ts, args.data);
+          args.ts, args.data, sequence_id);
       return;
   }
 }
 
-void WinscopeModule::ParseWinscopeExtensionsData(protozero::ConstBytes blob,
-                                                 int64_t timestamp,
-                                                 const TracePacketData& data) {
+void WinscopeModule::ParseWinscopeExtensionsData(
+    protozero::ConstBytes blob,
+    int64_t timestamp,
+    const TracePacketData& data,
+    std::optional<uint32_t> sequence_id) {
   // WinscopeExtensions is purely a carrier of extension fields: walk them
   // all in wire order and dispatch on the field id.
   protozero::ProtoDecoder decoder(blob);
@@ -178,7 +190,8 @@ void WinscopeModule::ParseWinscopeExtensionsData(protozero::ConstBytes blob,
       case FrameworksBaseWinscopeExtensions::kWindowmanagerFieldNumber:
         windowmanager_parser_.Parse(
             timestamp,
-            field.Cast<FrameworksBaseWinscopeExtensions::kWindowmanager>());
+            field.Cast<FrameworksBaseWinscopeExtensions::kWindowmanager>(),
+            sequence_id);
         return;
     }
   }

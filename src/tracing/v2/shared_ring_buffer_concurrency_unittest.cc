@@ -145,8 +145,8 @@ void RunStress(const StressParams& params, StressStats* stats) {
 
   for (uint32_t w = 0; w < params.num_writers; ++w) {
     writer_threads.emplace_back([&, w] {
-      SharedRingBufferWriter writer(ring.get(), static_cast<WriterID>(w + 1),
-                                    kBuffer);
+      SharedRingBufferWriter writer(ring.arbiter(),
+                                    static_cast<WriterID>(w + 1), kBuffer);
       // A payload that varies in size so that chunk boundaries and reuse get
       // exercised rather than one fixed shape. The 255-fragment cap is out of
       // reach: every fragment costs at least nine bytes, so even the largest
@@ -269,18 +269,11 @@ void RunStress(const StressParams& params, StressStats* stats) {
     ASSERT_LE(accounted, attempts[w]) << "writer " << w;
     const uint64_t reader_discarded = attempts[w] - accounted;
     const uint64_t loss_reports = delegate.loss_reports[w + 1];
-    if (loss_reports == 0) {
-      EXPECT_EQ(reader_discarded, 0u) << "writer " << w;
-    } else {
-      // A reported loss must originate from a writer failure. It can also
-      // discard good fragments sharing the flagged chunk. Each fragment in
-      // this test needs at least eight payload bytes and one size byte.
-      EXPECT_LE(loss_reports, unwritten[w] + dropped[w]) << "writer " << w;
-      const uint32_t max_fragments =
-          (params.chunk_size - kTargetBufferPayloadOffset) / 9;
-      EXPECT_LE(reader_discarded, loss_reports * max_fragments)
-          << "writer " << w;
-    }
+    // A reported loss must originate from a writer failure. This test records
+    // a loss only after a failed BeginFragment(), so each flagged chunk holds
+    // at most one fragment.
+    EXPECT_LE(loss_reports, unwritten[w] + dropped[w]) << "writer " << w;
+    EXPECT_LE(reader_discarded, loss_reports) << "writer " << w;
 
     stats->received += sequences.size();
     stats->unwritten += unwritten[w];

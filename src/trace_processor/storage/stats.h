@@ -35,6 +35,11 @@ namespace perfetto::trace_processor::stats {
   F(android_log_format_invalid,           kSingle,  kError,    kTrace, Scope::kMachineAndTrace,    ""), \
   F(android_log_num_skipped,              kSingle,  kInfo,     kTrace, Scope::kMachineAndTrace,    ""), \
   F(android_log_num_total,                kSingle,  kInfo,     kTrace, Scope::kMachineAndTrace,    ""), \
+  F(android_system_server_restart,        kSingle,  kDataLoss, kAnalysis, Scope::kMachineAndTrace, \
+      "system_server restarted during the trace (e.g. it crashed): the "       \
+      "processes it started died with it without any death event, so "         \
+      "processes and their events around the restart may be misattributed. "   \
+      "See trace_import_logs for the restarts."),                              \
   F(android_video_size_cap_hit,           kSingle,  kDataLoss, kTrace, Scope::kMachineAndTrace,         \
       "android.display.video producer hit max_stream_size_bytes; stream torn " \
       "down. See trace_import_logs for the affected display."),                \
@@ -72,6 +77,21 @@ namespace perfetto::trace_processor::stats {
       "different vsync ids, and that match an android.display.video frame "    \
       "pts_us. Such frames get no frame_timeline_vsync_id, as the composite "  \
       "that produced them is ambiguous."),                                     \
+  F(android_track_event_process_unknown,  kSingle,  kNotice,   kAnalysis, Scope::kMachineAndTrace,      \
+      "An Android framework event or state dump referenced a pid with no "     \
+      "live process in trace processor (never seen, or already ended), so it " \
+      "was ignored. This can happen when a process start races with the "      \
+      "trace-start dump (DUMP_REASON_START). Counted at most once per pid "    \
+      "per importer; see trace_import_logs for the source, pid, process_name " \
+      "and start_seq_id."),                                                    \
+  F(android_process_state_invalid_start_ts,                                    \
+                                          kSingle,  kNotice,   kAnalysis, Scope::kMachineAndTrace,      \
+      "system_server reported an invalid Android process-state or freezer "    \
+      "start time (negative CLOCK_BOOTTIME or later than the event or "        \
+      "snapshot reporting it), so it was ignored. Only the earliest state "    \
+      "change or died event per process reads prev_proc_state_start_ns. See "  \
+      "trace_import_logs for the reason, source, field, pid, upid, event_ts, " \
+      "start_ns and (for after_event) start_ts."),                           \
   F(deobfuscate_location_parse_error,     kSingle,  kError,    kAnalysis, Scope::kGlobal,          ""), \
   F(energy_breakdown_missing_values,      kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace, ""), \
   F(energy_descriptor_invalid,            kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace, ""), \
@@ -142,6 +162,14 @@ namespace perfetto::trace_processor::stats {
   F(fuchsia_invalid_event_arg_name,       kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace, ""), \
   F(fuchsia_unknown_event_arg,            kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace, ""), \
   F(fuchsia_invalid_string_ref,           kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace, ""), \
+  F(fuchsia_kernel_object_mixed_timestamps, kSingle, kInfo,    kAnalysis, Scope::kMachineAndTrace,      \
+       "The trace has both timestamped and untimestamped Fuchsia "             \
+       "KernelObject records. Unless TraceProcessor::Flush() is called "       \
+       "mid-stream, names from timestamped records are applied after names "   \
+       "from untimestamped records."),                                         \
+  F(fuchsia_kernel_object_type_skipped,   kIndexed, kInfo,     kAnalysis, Scope::kMachineAndTrace,      \
+       "Fuchsia KernelObject records skipped because only process and "        \
+       "thread kernel objects are imported. Indexed by object type."),         \
   F(generic_task_state_invalid_order,     kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace,      \
        "Invalid order of generic task state events. Should never happen."),    \
   F(gpu_counters_invalid_spec,            kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace, ""), \
@@ -276,12 +304,24 @@ namespace perfetto::trace_processor::stats {
   F(stackprofile_parser_error,            kSingle,  kError,    kTrace, Scope::kMachineAndTrace,    ""), \
   F(smaps_parser_errors,                  kSingle,  kError,    kTrace, Scope::kMachineAndTrace,         \
       "Count of malformed PackedSmaps packets. Data in smaps tables unreliable."),                      \
+  F(smaps_dropped_postfork,               kSingle,  kNotice,   kAnalysis, Scope::kMachineAndTrace,      \
+      "Packed SmapsPacket dropped because it was recorded after forking in "   \
+      "the ART heap dump plugin (RECORDING_TYPE_ART_HPROF_POSTFORK, or "       \
+      "UNKNOWN from producers that predate the recording_type field). "        \
+      "Copy-on-write sharing with the forked child distorts the "              \
+      "private/shared and pss values. See trace_import_logs for pid and "      \
+      "recording_type."),                                                      \
   F(systemd_journal_num_failed,           kSingle,  kError,    kTrace, Scope::kMachineAndTrace,    ""), \
   F(systemd_journal_num_total,            kSingle,  kInfo,     kTrace, Scope::kMachineAndTrace,    ""), \
   F(systrace_parse_failure,               kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace, ""), \
   F(task_state_invalid,                   kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace, ""), \
   F(traced_buf_abi_violations,            kIndexed, kDataLoss, kTrace, Scope::kMachineAndTrace,    ""), \
   F(traced_buf_buffer_size,               kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,    ""), \
+  F(traced_buf_buffer_type,               kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,         \
+      "The buffer type the service used: 1 for V1, 2 for V2 and 3 for V3. 0 "  \
+      "means the service is too old to report it. A type other than the one "  \
+      "in the config means the service fell back, for example because it "     \
+      "doesn't support V3 or was built without zstd."),                        \
   F(traced_buf_bytes_overwritten,         kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,    ""), \
   F(traced_buf_bytes_read,                kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,    ""), \
   F(traced_buf_bytes_filtered_out,        kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,         \
@@ -290,6 +330,41 @@ namespace perfetto::trace_processor::stats {
        "(filter_input_bytes - filter_output_bytes) because of the synthetic "  \
        "metadata and stats packets generated by the tracing service itself."), \
   F(traced_buf_bytes_written,             kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,    ""), \
+  F(traced_buf_bundles_expired,           kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,         \
+      "TraceBufferV3 only. Number of bundles dropped at read time because "    \
+      "they were older than max_retention_ms."),                               \
+  F(traced_buf_bundles_overwritten,       kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,         \
+      "TraceBufferV3 only. Number of bundles that a RING_BUFFER overwrote "    \
+      "before they were read. This is how a full V3 ring buffer drops its "    \
+      "oldest data. Each affected sequence reports the loss on its next "      \
+      "packet, counted in traced_buf_data_loss_overwrite. When streaming to "  \
+      "a file, it means reads didn't keep up, so use a larger buffer or a "    \
+      "shorter file_write_period_ms."),                                        \
+  F(traced_buf_bundles_too_large,         kIndexed, kDataLoss, kTrace, Scope::kMachineAndTrace,         \
+      "TraceBufferV3 only. Number of bundles dropped because they were "       \
+      "larger than the whole buffer after compression, or held 4 GiB or "      \
+      "more of packets before compression. This happens with either fill "     \
+      "policy, usually because of a large packet that doesn't compress "       \
+      "well. Use a larger buffer. Each affected sequence reports the loss "    \
+      "on its next packet."),                                                  \
+  F(traced_buf_bundles_written,           kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,         \
+      "TraceBufferV3 only. Number of compressed bundles the buffer stored. "   \
+      "A bundle holds the packets that a bundling pass moved out of "          \
+      "staging."),                                                             \
+  F(traced_buf_bundling_max_us,           kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,         \
+      "TraceBufferV3 only. Duration of the longest bundling pass, in "         \
+      "microseconds. A pass compresses packets, overwrites old bundles and "   \
+      "compacts staging on the service's main thread. While it runs, the "     \
+      "service doesn't copy chunks out of producers' shared memory."),         \
+  F(traced_buf_bundling_passes,           kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,         \
+      "TraceBufferV3 only. Number of bundling passes, started at the end of "  \
+      "a write batch once staging holds enough data, or when a write "         \
+      "doesn't fit in staging. Includes passes that found no readable "        \
+      "packets."),                                                             \
+  F(traced_buf_bundling_time_us,          kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,         \
+      "TraceBufferV3 only. Total duration of all bundling passes, in "         \
+      "microseconds. Divide it by traced_buf_bundling_passes for the "         \
+      "average pass."),                                                        \
   F(traced_buf_clone_done_timestamp_ns,   kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,         \
     "The timestamp when the clone snapshot operation for this buffer "         \
     "finished"),                                                               \
@@ -306,12 +381,22 @@ namespace perfetto::trace_processor::stats {
   F(traced_buf_chunks_committed_out_of_order,                                  \
                                           kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,    ""), \
   F(traced_buf_compactions,               kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,         \
-    "Number of completed TraceBufferV2 compactions, including those that "     \
-    "move no chunks and excluding calls that skip compaction, such as "        \
-    "calls on DISCARD or read-only buffers."),                                 \
+    "Number of compactions of a TraceBufferV2, or of TraceBufferV3's "         \
+    "staging buffer. A compaction moves unread chunks to the start of the "    \
+    "buffer, so the space freed by reads can take new writes. Includes "       \
+    "compactions that moved no chunks, but not skipped ones or calls on "      \
+    "read-only buffers."),                                                     \
   F(traced_buf_compactions_skipped,       kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,         \
-    "Number of TraceBufferV2 compactions skipped because live chunks were "    \
-    "on both sides of the write cursor."),                                     \
+    "Number of compactions of a TraceBufferV2, or of TraceBufferV3's "         \
+    "staging buffer, skipped because unread chunks were on both sides of "     \
+    "the write cursor. Moving them would break their order, so they stay in "  \
+    "place. Many skips mean some chunks stay unread for long, for example "    \
+    "fragments that wait for the rest of their packet."),                      \
+  F(traced_buf_compressed_bytes_written,  kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,         \
+      "TraceBufferV3 only. Total size of the stored bundles after "            \
+      "compression, including their headers. Reads and overwrites don't "      \
+      "reduce it. A DISCARD buffer stops accepting writes once it reaches "    \
+      "the buffer size."),                                                     \
   F(traced_buf_oversized_packets_dropped, kIndexed, kDataLoss, kTrace, Scope::kMachineAndTrace,         \
       "TraceBufferV2 only. Num. proto-group packets dropped at read time "     \
       "because length-delimited protobuf cannot encode them: a nested "        \
@@ -332,14 +417,21 @@ namespace perfetto::trace_processor::stats {
       "v2 ring buffer (protocol v2)."),                                        \
   F(traced_buf_readaheads_failed,         kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,    ""), \
   F(traced_buf_readaheads_succeeded,      kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,    ""), \
+  F(traced_buf_staging_space_passes,      kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,         \
+      "TraceBufferV3 only. Number of bundling passes started because a "       \
+      "write didn't fit in staging, out of traced_buf_bundling_passes. Such "  \
+      "a pass can reject chunks that a scrape copied out of order, counted "   \
+      "in traced_buf_chunks_discarded. A high count means write batches "      \
+      "often outgrow staging, so use a larger buffer."),                       \
   F(traced_buf_trace_writer_packet_loss,  kIndexed, kDataLoss, kTrace, Scope::kMachineAndTrace,         \
-      "The tracing service observed packet loss for this buffer during this "  \
-      "tracing session. This also counts packet loss that happened before "    \
-      "the RING_BUFFER start or after the DISCARD buffer end."),               \
+      "TraceBufferV1 only: the tracing service observed packet loss for this " \
+      "buffer during this tracing session. This also counts packet loss that " \
+      "happened before the RING_BUFFER start or after the "                    \
+      "DISCARD buffer end."),                                                  \
   F(traced_buf_sequence_packet_loss,      kIndexed, kDataLoss, kAnalysis, Scope::kMachineAndTrace,      \
       "The number of groups of consecutive packets lost in each sequence for " \
       "this buffer"),                                                          \
-  F(traced_buf_incremental_sequences_dropped, kIndexed, kDataLoss, kAnalysis, Scope::kMachineAndTrace,  \
+  F(traced_buf_incremental_sequences_dropped, kIndexed, kInfo,     kAnalysis, Scope::kMachineAndTrace,  \
       "For a given buffer, indicates the number of sequences where all the "   \
       "packets on that sequence were dropped due to lack of a valid "          \
       "incremental state (i.e. interned data). This is usually a strong sign " \
@@ -374,6 +466,17 @@ namespace perfetto::trace_processor::stats {
   F(traced_buf_data_loss_smb_full,        kIndexed, kDataLoss, kTrace, Scope::kMachineAndTrace,         \
       "Sequence data losses the producer attributed to its shared memory "     \
       "buffer being full, per buffer."),                                       \
+  F(traced_buf_uncompressed_bytes_expired, kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,        \
+      "TraceBufferV3 only. Total size before compression of the packets in "   \
+      "the bundles counted by traced_buf_bundles_expired."),                   \
+  F(traced_buf_uncompressed_bytes_overwritten, kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,    \
+      "TraceBufferV3 only. Total size before compression of the packets in "   \
+      "the bundles counted by traced_buf_bundles_overwritten."),               \
+  F(traced_buf_uncompressed_bytes_written, kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,        \
+      "TraceBufferV3 only. Total size of the packets in the stored bundles "   \
+      "before compression, with a small header per packet. Divide it by "      \
+      "traced_buf_compressed_bytes_written for the compression ratio, which "  \
+      "helps to size the buffer."),                                            \
   F(traced_buf_write_wrap_count,          kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,    ""), \
   F(traced_clone_started_timestamp_ns,    kSingle,  kInfo,     kTrace, Scope::kMachineAndTrace,         \
     "The timestamp when the clone snapshot operation for this trace started"), \
@@ -769,6 +872,10 @@ namespace perfetto::trace_processor::stats {
   F(winscope_protolog_param_mismatch,                                          \
                                           kSingle,  kInfo,     kAnalysis, Scope::kMachineAndTrace,      \
       "Message had mismatching parameters!"),                                  \
+  F(winscope_protolog_viewer_config_duplicates,                                \
+                                          kSingle,  kInfo,     kAnalysis, Scope::kMachineAndTrace,      \
+      "ProtoLogViewerConfig packets containing duplicate MessageData or "      \
+      "Group entries. See trace_import_logs for duplicate payload bytes."),    \
   F(winscope_viewcapture_parse_errors,                                         \
                                           kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace,      \
       "ViewCapture packet has unknown fields, which results in some "          \
@@ -1058,7 +1165,9 @@ namespace perfetto::trace_processor::stats {
       "are synthesized by trace processor and cannot be redefined: the "       \
       "dimension is ignored. This is a bug in the trace producer."),           \
   F(track_descriptor_shared_thread_custom_dimensions, kSingle, kError, kAnalysis, Scope::kMachineAndTrace, \
-      "A TrackDescriptor with thread set declared custom dimensions without "  \
+      "A TrackDescriptor with thread set declared custom dimensions (or "      \
+      "dimensions of a TrackDescriptor extension, such as the gpu of a "       \
+      "GpuTrackDescriptor) without "                                           \
       "disallow_merging_with_system_tracks=true. This flag is required for "   \
       "custom declarations on any descriptor with thread set; the "            \
       "declarations are ignored. Set disallow_merging_with_system_tracks "     \
@@ -1066,8 +1175,13 @@ namespace perfetto::trace_processor::stats {
   F(track_dimension_conflicting_value,          kSingle,  kError,  kAnalysis, Scope::kMachineAndTrace,  \
       "A TrackDescriptor declared a dimension which it already inherits "      \
       "from a parent_uuid ancestor, or declares twice, with a *different* "    \
-      "value. The inherited (or first declared) value is kept and the other "  \
-      "one is ignored. This is a bug in the trace producer."),                 \
+      "value. This includes the dimensions from TrackDescriptor extensions, "  \
+      "such as the gpu of a GpuTrackDescriptor. The inherited (or first "      \
+      "declared) value is kept and the other one is ignored. This is a bug "   \
+      "in the trace producer."),                                               \
+  F(track_descriptor_invalid_gpu_id,            kSingle,  kError,  kAnalysis, Scope::kMachineAndTrace,  \
+      "A GpuTrackDescriptor declared a negative gpu_id. The gpu_id is "       \
+      "ignored. This is a bug in the trace producer."),                        \
   F(track_descriptor_invalid_child_ordering,    kSingle,  kError,  kAnalysis, Scope::kMachineAndTrace,  \
       "A TrackDescriptor specified an invalid or unrecognized value for "      \
       "child_tracks_ordering. The descriptor is ignored. This is a bug in "    \
@@ -1174,6 +1288,9 @@ namespace perfetto::trace_processor::stats {
       "A ProtoVM instance aborted the execution while applying the patch. "    \
       "This might be due to inconsistencies between VM program logic and "     \
       "actual patch format."),                                                 \
+  F(protovm_creation_error, kSingle,  kError, kAnalysis, Scope::kMachineAndTrace,                       \
+    "Failed to create a ProtoVM instance. This might be due to an invalid or " \
+    "malformed VM program."),                                                  \
   F(protovm_registration_error, kSingle,  kError, kAnalysis, Scope::kMachineAndTrace,                   \
     "Failed to find the sequence IDs corresponding to a ProtoVM's producer "   \
     "ID. Such mapping should be provided by the TraceProvenance packet."),     \

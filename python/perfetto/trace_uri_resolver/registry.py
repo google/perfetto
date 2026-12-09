@@ -13,7 +13,7 @@
 # limitations under the License.
 
 import dataclasses as dc
-from typing import Dict, List, Type, Union
+from typing import BinaryIO, Optional, Union, cast
 
 from perfetto.trace_uri_resolver import util
 from perfetto.trace_uri_resolver.resolver import TraceContent
@@ -22,32 +22,32 @@ from perfetto.trace_uri_resolver.resolver import TraceUri
 from perfetto.trace_uri_resolver.resolver import TraceUriResolver
 
 TraceReference = Union[TraceUriResolver, TraceUri, TraceContent]
-TraceListReference = Union[TraceReference, List[TraceReference]]
+TraceListReference = Union[TraceReference, list[TraceReference]]
 
 
 class ResolverRegistry:
+  registry: dict[Optional[str], type[TraceUriResolver]]
 
   @dc.dataclass
   class Result:
     generator: TraceGenerator
-    metadata: Dict[str, str]
+    metadata: dict[str, str]
 
-  def __init__(self, resolvers: List[Type[TraceUriResolver]] = []):
-    self.registry: Dict[str, Type[TraceUriResolver]] = dict()
+  def __init__(self, resolvers: list[type[TraceUriResolver]] = []):
+    self.registry = dict()
 
     for resolver in resolvers:
       self.register(resolver)
 
-  def register(self, provider: Type[TraceUriResolver]):
+  def register(self, provider: type[TraceUriResolver]) -> None:
     self.registry[provider.PREFIX] = provider
 
-  def resolve(self, ref: TraceListReference) -> List['ResolverRegistry.Result']:
+  def resolve(self, ref: TraceListReference) -> list[Result]:
     if isinstance(ref, list):
       return [inner for outer in ref for inner in self._resolve_ref(outer)]
     return self._resolve_ref(ref)
 
-  def _resolve_ref(self,
-                   ref: TraceReference) -> List['ResolverRegistry.Result']:
+  def _resolve_ref(self, ref: TraceReference) -> list[Result]:
     if isinstance(ref, TraceUriResolver):
       return [
           _merge_metadata(outer, inner)
@@ -63,9 +63,11 @@ class ResolverRegistry:
       ]
 
     if hasattr(ref, 'read'):
-      return [ResolverRegistry.Result(util.read_generator(ref), {})]
+      return [
+          ResolverRegistry.Result(util.read_generator(cast(BinaryIO, ref)), {})
+      ]
 
-    return [ResolverRegistry.Result(ref, {})]
+    return [ResolverRegistry.Result(cast(TraceGenerator, ref), {})]
 
   def _resolver_from_uri(self, uri: TraceUri) -> TraceUriResolver:
     resolver_name, _ = util.parse_trace_uri(uri)
@@ -75,7 +77,7 @@ class ResolverRegistry:
 
 def _merge_metadata(
     resolver_res: TraceUriResolver.Result,
-    registry_res: ResolverRegistry.Result) -> List[ResolverRegistry.Result]:
+    registry_res: ResolverRegistry.Result) -> ResolverRegistry.Result:
   return ResolverRegistry.Result(
       generator=registry_res.generator,
       metadata=util.merge_dicts(resolver_res.metadata, registry_res.metadata))

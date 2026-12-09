@@ -28,7 +28,7 @@
 #include "perfetto/ext/base/status_or.h"
 #include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/dataframe/types.h"
-#include "src/trace_processor/core/exec/filter_value.h"
+#include "src/trace_processor/core/exec/param_value.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/where.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_types.h"
@@ -85,7 +85,7 @@ struct ScanDataframeArg {
 };
 
 // The conditions of a WHERE directly on a scan which the scan answers by
-// searching its dataframe instead of testing every row. Made by SearchScans
+// searching its dataframe instead of testing every row. Made by Where::Rewrite
 // on a bound plan, so never serialized.
 struct ScanSearch {
   enum class Kind : uint8_t {
@@ -94,16 +94,18 @@ struct ScanSearch {
     // Searches of sorted columns, which narrow the rows to a range kept in
     // table order.
     kSorted,
-    // Equalities on an index's leading columns, read in index order.
+    // Equalities on an index's leading columns, read in index order, cut to
+    // the range of any searches of sorted columns.
     kIndex,
   };
   Kind kind = Kind::kEmpty;
   // For kIndex, which of the dataframe's indexes.
   uint32_t index = 0;
+  // For kIndex, how many of `predicates`, from the first, are searches of
+  // sorted columns rather than equalities on the index.
+  uint32_t sorted = 0;
   // The conditions searched, in the order they are searched.
   std::vector<WherePredicate> predicates;
-  std::vector<WhereLiteral> literals;
-  std::vector<std::string> strings;
 };
 
 // Reads all rows of a source. Always the first operation.
@@ -120,27 +122,43 @@ class Scan : public PlanOperation {
       Compiler*,
       const SyntaqlitePerfettoPipeSource& n);
 
+  // Adds a scan reading `columns` of `dataframe`, which is registered as
+  // `name`, to `plan` as its root, its columns named as the dataframe's.
+  static PlanNodeId AddToPlan(LogicalPlan* plan,
+                              const dataframe::Dataframe& dataframe,
+                              std::string name,
+                              const std::vector<uint32_t>& columns);
+
+  // Binds the scan `node` of `bound` to `dataframe`, as resolving its name
+  // would.
+  static void Bind(BoundPlan* bound,
+                   PlanNodeId node,
+                   const dataframe::Dataframe& dataframe);
+
   const std::vector<NamedColumn>& columns() const { return columns_; }
 
   // A WHERE condition on one of the scan's columns, with its value cast for
-  // the column's storage type.
+  // the column's storage type, or null for a value each run binds.
   struct Condition {
     ColumnId column = 0;
     core::Op op{core::Eq{}};
-    const core::exec::FilterValue* value = nullptr;
+    const core::exec::ParamValue* value = nullptr;
   };
   // How searching the dataframe would answer some of a WHERE's conditions.
   struct SearchPlan {
     ScanSearch::Kind kind = ScanSearch::Kind::kEmpty;
     // For kIndex, which of the dataframe's indexes.
     uint32_t index = 0;
+    // For kIndex, how many of `answered`, from the first, search sorted
+    // columns.
+    uint32_t sorted = 0;
     // The conditions answered, in the order they are searched.
     std::vector<uint32_t> answered;
   };
   // What of `conditions` the scan, bound to `data`, can answer by searching,
   // choosing as the dataframe's own planner does: no rows at all if a
-  // condition can match none, else binary searches of sorted columns, else an
-  // index. nullopt if it can answer none.
+  // condition can match none, else binary searches of sorted columns and then
+  // an index on the equalities left. nullopt if it can answer none.
   std::optional<SearchPlan> PlanSearch(const std::vector<Condition>& conditions,
                                        const Bindings::Dataframe& data) const;
 
@@ -169,7 +187,7 @@ class Scan : public PlanOperation {
   // PlanOperation implementation. Dispatch goes through the base interface.
   std::unique_ptr<PlanOperation> Clone() const override;
   std::optional<uint32_t> Prune(std::vector<bool>* needed) override;
-  OutputProperties Derive(const BoundPlan&, PlanNodeId self) const override;
+  OutputProperties Derive(DeriveContext&) const override;
   void Lower(Lowering*, const PlanNode&) const override;
   void MoveSqlSourcesToDataframeArgs(const NameTable&,
                                      std::vector<std::string>*) override;
@@ -199,6 +217,8 @@ class Scan : public PlanOperation {
   static base::Status CheckSourceNames(Compiler*,
                                        const std::vector<NamedColumn>& columns,
                                        uint32_t at);
+  static Bindings::Dataframe BindingFor(const dataframe::Dataframe& dataframe,
+                                        const ScanDataframe& data);
   static Scan BuildDataframeScan(Compiler*,
                                  const dataframe::Dataframe& dataframe,
                                  std::string name,
@@ -220,7 +240,9 @@ class Scan : public PlanOperation {
   static void AddScanColumn(Compiler*, Scan* scan, NameId name, PlanType type);
 
   // Sets a source answering `search_`.
-  void LowerSearch(Lowering*, const Bindings::Dataframe&) const;
+  void LowerSearch(Lowering*,
+                   const PlanNode&,
+                   const Bindings::Dataframe&) const;
   // The position among the scan's columns of `column`.
   uint32_t Position(ColumnId column) const;
 

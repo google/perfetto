@@ -68,10 +68,9 @@ struct Registry {
 void EmitState(const Track& t, const State& s, uint32_t instance_mask) {
   PerfettoTeHlExtraRegisteredTrack track{
       {PERFETTO_TE_HL_EXTRA_TYPE_REGISTERED_TRACK}, &t.track};
-  PerfettoTeHlExtraTimestamp ts{{PERFETTO_TE_HL_EXTRA_TYPE_TIMESTAMP}, s.start};
-  PerfettoTeHlExtra* extras[] = {&track.header, &ts.header, nullptr};
-  TeHlEmit(t.cat, PERFETTO_TE_TYPE_STATE, /*name=*/nullptr, extras,
-           instance_mask, {s.fields.data(), s.fields.size()});
+  EmitRawProtoOnInstances(t.cat, PERFETTO_TE_TYPE_STATE,
+                          {s.fields.data(), s.fields.size()}, &track.header,
+                          s.start, instance_mask);
 }
 
 // Returns true if extras of type `type` are part of the state.
@@ -193,6 +192,5 @@ void PerfettoTePersistentStateTrackImplSet(
   all.emplace_back(&track.header);
   all.emplace_back(&ts.header);
   all.emplace_back(nullptr);
-  perfetto::shlib::TeHlEmit(t->cat, PERFETTO_TE_TYPE_STATE, value, all.data(),
-                            ~0u, /*raw_fields=*/{});
+  PerfettoTeHlEmitImpl(t->cat, PERFETTO_TE_TYPE_STATE, value, all.data());
 }

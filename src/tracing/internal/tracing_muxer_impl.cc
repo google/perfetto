@@ -447,8 +447,7 @@ void TracingMuxerImpl::ConsumerImpl::OnConnect() {
   connected_ = true;
 
   // Observe data source instance events so we get notified when tracing starts.
-  service_->ObserveEvents(ObservableEvents::TYPE_DATA_SOURCES_INSTANCES |
-                          ObservableEvents::TYPE_ALL_DATA_SOURCES_STARTED);
+  service_->ObserveEvents(ObservableEvents::TYPE_ALL_DATA_SOURCES_STARTED);
 
   // If the API client configured and started tracing before we connected,
   // tell the backend about it now.
@@ -614,31 +613,9 @@ void TracingMuxerImpl::ConsumerImpl::OnTraceData(
 
 void TracingMuxerImpl::ConsumerImpl::OnObservableEvents(
     const ObservableEvents& events) {
-  if (events.instance_state_changes_size()) {
-    for (const auto& state_change : events.instance_state_changes()) {
-      DataSourceHandle handle{state_change.producer_name(),
-                              state_change.data_source_name()};
-      data_source_states_[handle] =
-          state_change.state() ==
-          ObservableEvents::DATA_SOURCE_INSTANCE_STATE_STARTED;
-    }
-  }
-
-  if (events.instance_state_changes_size() ||
-      events.all_data_sources_started()) {
-    // Data sources are first reported as being stopped before starting, so once
-    // all the data sources we know about have started we can declare tracing
-    // begun. In the case where there are no matching data sources for the
-    // session, the service will report the all_data_sources_started() event
-    // without adding any instances (only since Android S / Perfetto v10.0).
-    if (start_complete_callback_ || blocking_start_complete_callback_) {
-      bool all_data_sources_started = std::all_of(
-          data_source_states_.cbegin(), data_source_states_.cend(),
-          [](std::pair<DataSourceHandle, bool> state) { return state.second; });
-      if (all_data_sources_started)
-        NotifyStartComplete();
-    }
-  }
+  PERFETTO_DCHECK_THREAD(thread_checker_);
+  if (events.all_data_sources_started())
+    NotifyStartComplete();
 }
 
 void TracingMuxerImpl::ConsumerImpl::OnSessionCloned(
@@ -702,11 +679,13 @@ void TracingMuxerImpl::TracingSessionImpl::Setup(const TraceConfig& cfg,
   if (fd >= 0) {
     base::ignore_result(backend_type_);  // For -Wunused in the amalgamation.
 #if PERFETTO_BUILDFLAG(PERFETTO_OS_WIN)
-    if (backend_type_ != kInProcessBackend) {
+    // A custom backend (e.g. Chromium's) can carry the file across its own
+    // IPC. The system backend's IPC can't.
+    if (backend_type_ != kInProcessBackend && backend_type_ != kCustomBackend) {
       PERFETTO_FATAL(
           "Passing a file descriptor to TracingSession::Setup() is only "
-          "supported with the kInProcessBackend on Windows. Use "
-          "TracingSession::ReadTrace() instead");
+          "supported with the kInProcessBackend or kCustomBackend on Windows. "
+          "Use TracingSession::ReadTrace() instead");
     }
 #endif
     trace_config->set_write_into_file(true);
@@ -1859,14 +1838,7 @@ void TracingMuxerImpl::DestroyAllTraceWritersForCurrentThread() {
   // Forcefully reset all trace writers on the current thread, regardless of
   // whether their data source instances are stopped.
   auto* root_tls = GetOrCreateTracingTLS();
-  auto destroy_all_instances = [](DataSourceThreadLocalState& tls) {
-    for (auto& ds_tls : tls.per_instance) {
-      ds_tls.Reset();
-    }
-  };
-  for (auto& tls : root_tls->data_sources_tls)
-    destroy_all_instances(tls);
-  destroy_all_instances(root_tls->track_event_tls);
+  root_tls->DestroyAllTraceWriters();
   // Unlike DestroyStoppedTraceWritersForCurrentThread(), we deliberately don't
   // sync |root_tls->generation|: this only runs at shutdown, after which any
   // trace point on this thread aborts in TracingMuxerFake anyway.
@@ -1877,15 +1849,16 @@ void TracingMuxerImpl::DestroyStoppedTraceWritersForCurrentThread() {
   auto cur_generation = generation_.load(std::memory_order_acquire);
   auto* root_tls = GetOrCreateTracingTLS();
 
-  auto destroy_stopped_instances = [](DataSourceThreadLocalState& tls) {
+  auto destroy_stopped_instances = [](DataSourceThreadLocalState* tls) {
     // |tls| has a vector of per-data-source-instance thread-local state.
-    DataSourceStaticState* static_state = tls.static_state;
-    if (!static_state)
+    if (!tls || !tls->static_state)
       return;  // Slot not used.
+
+    DataSourceStaticState* static_state = tls->static_state;
 
     // Iterate across all possible instances for this data source.
     for (uint32_t inst = 0; inst < kMaxDataSourceInstances; inst++) {
-      DataSourceInstanceThreadLocalState& ds_tls = tls.per_instance[inst];
+      DataSourceInstanceThreadLocalState& ds_tls = tls->per_instance[inst];
       if (!ds_tls.trace_writer)
         continue;
 
@@ -1908,11 +1881,9 @@ void TracingMuxerImpl::DestroyStoppedTraceWritersForCurrentThread() {
   };
 
   for (size_t ds_idx = 0; ds_idx < kMaxDataSources; ds_idx++) {
-    // |tls| has a vector of per-data-source-instance thread-local state.
-    DataSourceThreadLocalState& tls = root_tls->data_sources_tls[ds_idx];
-    destroy_stopped_instances(tls);
+    destroy_stopped_instances(root_tls->data_sources_tls[ds_idx].get());
   }
-  destroy_stopped_instances(root_tls->track_event_tls);
+  destroy_stopped_instances(root_tls->track_event_tls.get());
   root_tls->generation = cur_generation;
 }
 

@@ -19,7 +19,6 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <limits>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -28,15 +27,17 @@
 
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
-#include "perfetto/ext/base/status_macros.h"
-#include "perfetto/ext/base/status_or.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/assert_type.h"
+#include "src/trace_processor/core/exec/breaker.h"
 #include "src/trace_processor/core/exec/combine_batches.h"
+#include "src/trace_processor/core/exec/expand.h"
 #include "src/trace_processor/core/exec/grouped_sort.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/pipeline.h"
+#include "src/trace_processor/core/exec/sink.h"
 #include "src/trace_processor/core/exec/sort.h"
+#include "src/trace_processor/core/exec/top_k.h"
 #include "src/trace_processor/core/exec/tree_number_nodes.h"
 #include "src/trace_processor/core/exec/tree_order.h"
 
@@ -44,13 +45,72 @@ namespace perfetto::trace_processor::pipeline {
 namespace ex = core::exec;
 namespace {
 
-void Describe(const ex::Pipeline::Step& step, ex::StepColumns* out) {
-  if (const auto* transform =
-          std::get_if<std::unique_ptr<ex::Transform>>(&step)) {
-    (*transform)->DescribeColumns(out);
-  } else {
-    std::get<std::unique_ptr<ex::Operator>>(step)->DescribeColumns(out);
+void Describe(const LoweredStep& step, ex::StepColumns* out) {
+  std::visit([out](const auto& s) { s->DescribeColumns(out); }, step);
+}
+
+// Whether `step` holds or rebuilds the batches it is given, so is not run on
+// them in place.
+bool Holds(const LoweredStep& step) {
+  return !std::holds_alternative<std::unique_ptr<ex::Transform>>(step);
+}
+
+// Puts an Expand in front of each step which needs a `sparse` column of the
+// source laid out, as late as it can be: a step reading the column but not
+// sparse, or any operator which does not keep sparse columns, as one holds or
+// rebuilds its batches. The columns still sparse after the steps are expanded
+// for `outputs`, or all of them if it is null, unless `mode` is kLend and
+// `outputs` is known.
+void PlaceExpands(std::vector<uint32_t> sparse,
+                  const std::vector<uint32_t>* outputs,
+                  LoweringContext::SparseOutputs mode,
+                  std::vector<LoweredStep>* steps) {
+  if (sparse.empty()) {
+    return;
   }
+  std::vector<LoweredStep> placed;
+  for (LoweredStep& step : *steps) {
+    std::vector<uint32_t> expand;
+    ex::StepColumns columns;
+    Describe(step, &columns);
+    if (Holds(step) && !columns.keeps_sparse) {
+      expand = std::move(sparse);
+      sparse.clear();
+    } else {
+      for (auto it = sparse.begin(); it != sparse.end();) {
+        bool reads = std::find(columns.reads.begin(), columns.reads.end(),
+                               *it) != columns.reads.end();
+        bool lent =
+            std::find(columns.reads_sparse.begin(), columns.reads_sparse.end(),
+                      *it) != columns.reads_sparse.end();
+        if (reads && !lent) {
+          expand.push_back(*it);
+          it = sparse.erase(it);
+        } else {
+          ++it;
+        }
+      }
+    }
+    if (!expand.empty()) {
+      placed.emplace_back(std::make_unique<ex::Expand>(std::move(expand)));
+    }
+    placed.push_back(std::move(step));
+  }
+  if (outputs && mode == LoweringContext::SparseOutputs::kLend) {
+    *steps = std::move(placed);
+    return;
+  }
+  std::vector<uint32_t> expand;
+  for (uint32_t column : sparse) {
+    if (!outputs ||
+        std::find(outputs->begin(), outputs->end(), column) != outputs->end()) {
+      expand.push_back(column);
+    }
+  }
+  if (!expand.empty()) {
+    placed.emplace_back(std::make_unique<ex::Expand>(std::move(expand)));
+  }
+  *steps = std::move(placed);
 }
 
 // Tells each operator which columns of its input no later step reads, so an
@@ -59,7 +119,7 @@ void Describe(const ex::Pipeline::Step& step, ex::StepColumns* out) {
 // null if any may be.
 void SetUnreadColumns(uint32_t source_columns,
                       const std::vector<uint32_t>* outputs,
-                      std::vector<ex::Pipeline::Step>* steps) {
+                      std::vector<LoweredStep>* steps) {
   // By step, how it uses columns, and how many its input has.
   std::vector<ex::StepColumns> columns(steps->size());
   std::vector<uint32_t> widths = {source_columns};
@@ -80,18 +140,27 @@ void SetUnreadColumns(uint32_t source_columns,
   for (size_t i = steps->size(); i-- > 0;) {
     const ex::StepColumns& step = columns[i];
     bool keeps_all = step.keeps == ex::StepColumns::Keeps::kAll;
-    auto* op = std::get_if<std::unique_ptr<ex::Operator>>(&(*steps)[i]);
-    if (op && keeps_all) {
-      std::vector<bool> unread(widths[i]);
-      for (uint32_t c = 0; c < widths[i]; ++c) {
-        unread[c] = !read[c];
-      }
-      (*op)->SetUnreadColumns(std::move(unread));
-    }
+    LoweredStep& held = (*steps)[i];
+    // Now by column of the step's input.
     if (keeps_all) {
       read.resize(widths[i]);
     } else {
       read.assign(widths[i], false);
+    }
+    for (uint32_t column : step.held_reads) {
+      read[column] = true;
+    }
+    if (Holds(held) && keeps_all) {
+      std::vector<bool> unread(widths[i]);
+      for (uint32_t c = 0; c < widths[i]; ++c) {
+        unread[c] = !read[c];
+      }
+      if (auto* op = std::get_if<std::unique_ptr<ex::Operator>>(&held)) {
+        (*op)->SetUnreadColumns(std::move(unread));
+      } else {
+        std::get<std::unique_ptr<ex::Breaker>>(held)->SetUnreadColumns(
+            std::move(unread));
+      }
     }
     for (uint32_t column : step.reads) {
       read[column] = true;
@@ -132,180 +201,131 @@ std::optional<PlanType> CommonType(const PlanType& a, const PlanType& b) {
   return PlanType(core::Int64{});
 }
 
-Lowering::Lowering(PlanLowering* plan) : plan_(plan) {
-  output_.positions.assign(plan->plan().columns().size(),
-                           OutputProperties::kNoPosition);
-}
+Lowering::Lowering(PlanLowering* plan) : plan_(plan) {}
 
 Lowering::~Lowering() = default;
 
 void Lowering::LowerNode(PlanNodeId id) {
   const PlanNode& node = plan().nodes()[id];
+  const OutputProperties& output = plan_->bound_.planned[id].output;
+  rows_ = &output;
   node.operation().Lower(this, node);
-  output_ = plan_->bound_.outputs[id];
+  rows_ = &output;
   if (input_ && !source_columns_) {
-    source_columns_ = output_.column_count;
-  }
-  if (!output_.before_open_sort) {
-    open_sort_.reset();
+    source_columns_ = static_cast<uint32_t>(output.columns.size());
   }
 }
 
-void Lowering::Fail(base::Status status) {
-  plan_->Fail(std::move(status));
+const std::vector<core::exec::ExprProgram>& Lowering::QueryPrograms(
+    const PlanNode& node) const {
+  return plan_->bound_.planned[plan().IdOf(node)].programs;
 }
 
-void Lowering::SetSource(std::unique_ptr<core::exec::Source> source) {
-  PERFETTO_DCHECK(!input_);
-  input_ = std::move(source);
+void Lowering::LowerInput(const PlanNode& node, uint32_t input) {
+  LowerNode(node.children()[input]);
+  const PlannedInput& planned =
+      plan_->bound_.planned[plan().IdOf(node)].inputs[input];
+  // Steps only add columns, so every position is already as in the end.
+  rows_ = &planned.rows;
+  for (const InputStep& step : planned.steps) {
+    std::visit([this](const auto& s) { Apply(s); }, step);
+  }
 }
 
-void Lowering::AddOperator(core::exec::Pipeline::Step operation) {
-  CloseOpenSort();
-  operators_.push_back(std::move(operation));
+core::exec::ReadDirection Lowering::QueryScanDirection(
+    const PlanNode& node) const {
+  return plan_->bound_.planned[plan().IdOf(node)].scan_direction;
 }
 
-Lowering& Lowering::AddSidePipeline() {
-  plan_->pipelines_.push_back(std::make_unique<Lowering>(plan_));
-  return *plan_->pipelines_.back();
+std::optional<uint32_t> Lowering::QuerySortKeep() const {
+  const std::optional<OutputProperties::OpenSort>& sort = rows_->open_sort;
+  if (!sort) {
+    return std::nullopt;
+  }
+  return std::get<input_step::Sort>(plan_->bound_.planned[sort->node]
+                                        .inputs[sort->input]
+                                        .steps[sort->step])
+      .keep;
 }
 
-const core::exec::Source* Lowering::FinishSide() {
-  PhysicalPlan& out = *plan_->out_;
-  std::unique_ptr<ex::Pipeline> pipeline = Build(nullptr);
-  out.side_inputs_.push_back(std::move(input_));
-  out.side_pipelines_.push_back(std::move(pipeline));
-  return out.side_pipelines_.back().get();
-}
-
-uint32_t Lowering::AddFilterValue(core::exec::FilterValue value) {
-  std::vector<core::exec::FilterValue>& values = plan_->out_->filter_values_;
-  values.push_back(std::move(value));
-  return static_cast<uint32_t>(values.size() - 1);
-}
-
-const LoweringContext& Lowering::context() const {
-  return plan_->context_;
-}
-
-void Lowering::RequireType(ColumnId column, core::StorageType type) {
-  std::optional<PlanType> common =
-      CommonType(plan_->TypeOf(column), PlanType(type));
-  if (!common || !common->storage() || !(*common->storage() == type)) {
-    const char* what = type.Is<core::String>()   ? "strings"
-                       : type.Is<core::Double>() ? "numbers"
-                                                 : "integers";
-    Fail(base::ErrStatus(
-        "column '%s' must hold %s",
-        plan().names().text(plan().columns()[column].name).c_str(), what));
+void Lowering::Apply(const input_step::Sort& step) {
+  std::vector<ex::SortKey> keys;
+  for (const SortKey& key : step.keys) {
+    keys.push_back({QueryPosition(key.column), key.descending});
+  }
+  if (step.combine_first) {
+    AddOperator(std::make_unique<ex::CombineBatches>());
+  }
+  if (step.keep) {
+    AddOperator(std::make_unique<ex::TopK>(
+        ex::TopKSpec{std::move(keys), context().pool, *step.keep}));
     return;
   }
-  Convert({this, column}, type);
+  AddOperator(std::make_unique<ex::Sort>(
+      ex::SortSpec{std::move(keys), context().pool}));
 }
 
-PlanType Lowering::RequireCommonType(const std::vector<Side>& sides) {
-  PlanType common = PlanType::Null();
-  for (const Side& side : sides) {
-    std::optional<PlanType> next =
-        CommonType(common, plan_->TypeOf(side.column));
-    if (!next) {
-      Fail(base::ErrStatus(
-          "column '%s' holds strings in one input and numbers in another",
-          plan().names().text(plan().columns()[side.column].name).c_str()));
-      return common;
-    }
-    common = *next;
+void Lowering::Apply(const input_step::Group& step) {
+  ex::GroupedSortSpec spec;
+  for (ColumnId key : step.keys) {
+    spec.groups.push_back(QueryPosition(key));
   }
-  for (const Side& side : sides) {
-    Convert(side, common);
+  for (const SortKey& key : step.sorted_by) {
+    spec.keys.push_back({QueryPosition(key.column), key.descending});
   }
-  return common;
+  if (step.combine_first) {
+    AddOperator(std::make_unique<ex::CombineBatches>());
+  }
+  AddOperator(std::make_unique<ex::GroupedSort>(std::move(spec)));
 }
 
-void Lowering::RequireSorted(const std::vector<SortKey>& keys) {
-  OutputProperties::RequiredSteps steps = output_.RequireSorted(keys);
-  if (steps.drop_open_sort) {
-    EraseOpenSort();
+void Lowering::Apply(const input_step::NumberTree& step) {
+  AddOperator(std::make_unique<ex::TreeNumberNodes>(
+      QueryPosition(step.node), QueryPosition(step.parent)));
+}
+
+void Lowering::Apply(const input_step::WalkTree& step) {
+  if (step.combine_first) {
+    AddOperator(std::make_unique<ex::CombineBatches>());
   }
-  if (!steps.reorder) {
+  uint32_t node = QueryPosition(step.node_number);
+  uint32_t parent = QueryPosition(step.parent_number);
+  if (step.direction == TreeDirection::kUp) {
+    AddOperator(std::make_unique<ex::TreeChildFirst>(node, parent));
+  } else {
+    AddOperator(std::make_unique<ex::TreeParentFirst>(node, parent));
+  }
+}
+
+void Lowering::Apply(const input_step::CombineBatches&) {
+  AddOperator(std::make_unique<ex::CombineBatches>());
+}
+
+void Lowering::Apply(const input_step::Convert& step) {
+  uint32_t position = QueryPosition(step.column);
+  if (step.all_null) {
+    AddOperator(std::make_unique<ex::NullColumn>(position, step.type));
     return;
   }
-  ex::SortSpec sort;
-  sort.pool = context().pool;
-  for (const SortKey& key : keys) {
-    if (!plan_->TypeOf(key.column).storage()) {
-      RequireType(key.column, core::Int64{});
-    }
-    sort.keys.push_back({QueryPosition(key.column), key.descending});
+  ex::AssertTypeTarget target = core::String{};
+  if (step.type.Is<core::Int64>()) {
+    target = core::Int64{};
+  } else if (step.type.Is<core::Double>()) {
+    target = core::Double{};
   }
-  if (steps.combine_batches) {
-    AddOrderIndependent(std::make_unique<ex::CombineBatches>());
-  }
-  open_sort_ = operators_.size();
-  operators_.push_back(std::make_unique<ex::Sort>(std::move(sort)));
+  PERFETTO_DCHECK(target.Is<core::String>() == step.type.Is<core::String>());
+  AddOperator(std::make_unique<ex::AssertType>(
+      position, target,
+      plan().names().text(plan().columns()[step.column].name)));
 }
 
-void Lowering::RequireGrouped(const std::vector<ColumnId>& keys) {
-  if (output_.IsArranged(keys, {})) {
-    return;
-  }
-  if (DropOpenSort() && output_.IsArranged(keys, {})) {
-    return;
-  }
-  GroupRows(keys, {});
-}
-
-void Lowering::RequireSortedWithinGroups(
-    const std::vector<ColumnId>& keys,
-    const std::vector<SortKey>& sorted_by) {
-  // Without keys, all rows are one group, so this is a plain sort.
-  if (keys.empty()) {
-    RequireSorted(sorted_by);
-    return;
-  }
-  if (output_.IsArranged(keys, sorted_by)) {
-    return;
-  }
-  if (DropOpenSort() && output_.IsArranged(keys, sorted_by)) {
-    return;
-  }
-  // Grouping is stable, so if the rows are already sorted by `sorted_by`,
-  // grouping them is enough.
-  GroupRows(keys, output_.IsArranged({}, sorted_by) ? std::vector<SortKey>()
-                                                    : sorted_by);
-}
-
-uint32_t Lowering::RequireGroupNumbers(const std::vector<ColumnId>& keys) {
-  RequireGrouped(keys);
-  for (const OutputProperties::GroupNumbers& numbers : output_.group_numbers) {
-    if (std::is_permutation(numbers.keys.begin(), numbers.keys.end(),
-                            keys.begin(), keys.end())) {
-      return numbers.position;
-    }
-  }
-  // The rows are grouped but have no group numbers. Grouping them again
-  // adds the numbers.
-  GroupRows(keys, {});
-  return output_.group_numbers.back().position;
-}
-
-void Lowering::RequireFullBatches() {
-  if (!output_.full_batches) {
-    AddOrderIndependent(std::make_unique<ex::CombineBatches>());
-    output_.full_batches = true;
-  }
-}
-
-core::exec::IntervalLaneSpec Lowering::RequireIntervalLanes(
+core::exec::IntervalLaneSpec Lowering::QueryIntervalLanes(
     ColumnId ts,
     ColumnId dur,
-    const std::vector<ColumnId>& keys) {
-  RequireType(ts, core::Int64{});
-  RequireType(dur, core::Int64{});
-  RequireSortedWithinGroups(keys, {{ts, false}});
+    const std::vector<ColumnId>& keys) const {
   core::exec::IntervalLaneSpec spec;
   if (!keys.empty()) {
-    spec.group_column = RequireGroupNumbers(keys);
+    spec.group_column = QueryPosition(*rows_->GroupNumbersOf(keys));
   }
   spec.ts_column = QueryPosition(ts);
   spec.dur_column = QueryPosition(dur);
@@ -315,52 +335,64 @@ core::exec::IntervalLaneSpec Lowering::RequireIntervalLanes(
   return spec;
 }
 
-Lowering::TreeColumns Lowering::RequireTreeWalk(ColumnId node,
-                                                ColumnId parent,
-                                                TreeDirection direction) {
-  uint32_t node_position = QueryPosition(node);
-  uint32_t parent_position = QueryPosition(parent);
-  OutputProperties::RequiredSteps steps =
-      output_.RequireTreeWalk(node, parent, direction);
-  if (steps.drop_open_sort) {
-    EraseOpenSort();
-  }
-  TreeColumns columns = QueryTreeColumns();
-  if (steps.number_tree) {
-    AddOrderIndependent(
-        std::make_unique<ex::TreeNumberNodes>(node_position, parent_position));
-  }
-  if (steps.combine_batches) {
-    AddOrderIndependent(std::make_unique<ex::CombineBatches>());
-  }
-  if (steps.reorder) {
-    open_sort_.reset();
-    if (direction == TreeDirection::kUp) {
-      operators_.push_back(
-          std::make_unique<ex::TreeChildFirst>(columns.node, columns.parent));
-    } else {
-      operators_.push_back(
-          std::make_unique<ex::TreeParentFirst>(columns.node, columns.parent));
-    }
-  }
-  return columns;
+void Lowering::SetSource(std::unique_ptr<core::exec::Source> source) {
+  PERFETTO_DCHECK(!input_);
+  input_ = std::move(source);
 }
 
-void Lowering::DeclareType(ColumnId id, core::StorageType type) {
-  plan_->converted_[id] = type;
+void Lowering::SetSparseColumns(std::vector<uint32_t> columns) {
+  sparse_columns_ = std::move(columns);
 }
 
-Lowering::TreeColumns Lowering::QueryTreeColumns() const {
-  return {output_.tree->node_position, output_.tree->parent_position};
+void Lowering::AddOperator(std::unique_ptr<ex::Transform> step) {
+  operators_.emplace_back(std::move(step));
+}
+
+void Lowering::AddOperator(std::unique_ptr<ex::Operator> step) {
+  operators_.emplace_back(std::move(step));
+}
+
+void Lowering::AddOperator(std::unique_ptr<ex::Breaker> step) {
+  operators_.emplace_back(std::move(step));
+}
+
+Lowering& Lowering::AddSidePipeline() {
+  plan_->lowerings_.push_back(std::make_unique<Lowering>(plan_));
+  return *plan_->lowerings_.back();
+}
+
+uint32_t Lowering::FinishSide(std::unique_ptr<ex::Sink> sink) {
+  Built built = Build(nullptr);
+  return plan_->out_->pipelines_.Add(
+      std::move(built.input), std::move(built.pipeline), std::move(sink));
+}
+
+std::optional<uint32_t> Lowering::TakeParam(const PlanNode& node,
+                                            uint32_t condition) {
+  PlannedParam& value =
+      plan_->bound_.planned[plan().IdOf(node)].params[condition];
+  PERFETTO_CHECK(value.state != PlannedParam::State::kUnplanned &&
+                 value.state != PlannedParam::State::kTaken);
+  if (value.state == PlannedParam::State::kNone) {
+    return std::nullopt;
+  }
+  PhysicalPlan& out = *plan_->out_;
+  auto index = static_cast<uint32_t>(out.params_.size());
+  out.params_.push_back(std::move(value.value));
+  out.param_sources_.push_back(
+      {value.state, std::move(value.literals), value.type, value.op});
+  value.state = PlannedParam::State::kTaken;
+  return index;
+}
+
+const LoweringContext& Lowering::context() const {
+  return plan_->context_;
 }
 
 uint32_t Lowering::QueryPosition(ColumnId id) const {
-  PERFETTO_DCHECK(output_.positions[id] != OutputProperties::kNoPosition);
-  return output_.positions[id];
-}
-
-PlanType Lowering::QueryType(ColumnId id) const {
-  return plan_->TypeOf(id);
+  std::optional<uint32_t> position = rows_->PositionOf(id);
+  PERFETTO_DCHECK(position);
+  return *position;
 }
 
 const LogicalPlan& Lowering::plan() const {
@@ -375,107 +407,56 @@ const Bindings::Dataframe& Lowering::QueryDataframe(
   return *dataframe;
 }
 
-void Lowering::AddOrderIndependent(core::exec::Pipeline::Step step) {
-  operators_.push_back(std::move(step));
-}
-
-void Lowering::AddOrderDependent(core::exec::Pipeline::Step step) {
-  CloseOpenSort();
-  operators_.push_back(std::move(step));
-}
-
-void Lowering::AddBreaker(core::exec::Pipeline::Step breaker) {
-  RequireFullBatches();
-  CloseOpenSort();
-  operators_.push_back(std::move(breaker));
-}
-
-bool Lowering::DropOpenSort() {
-  if (!output_.DropOpenSort()) {
-    return false;
-  }
-  EraseOpenSort();
-  return true;
-}
-
-void Lowering::EraseOpenSort() {
-  operators_.erase(operators_.begin() + static_cast<ptrdiff_t>(*open_sort_));
-  open_sort_.reset();
-}
-
-void Lowering::CloseOpenSort() {
-  open_sort_.reset();
-  output_.CloseOpenSort();
-}
-
-void Lowering::GroupRows(const std::vector<ColumnId>& keys,
-                         const std::vector<SortKey>& sorted_by) {
-  ex::GroupedSortSpec spec;
-  for (ColumnId key : keys) {
-    spec.groups.push_back(QueryPosition(key));
-  }
-  for (const SortKey& key : sorted_by) {
-    if (!plan_->TypeOf(key.column).storage()) {
-      RequireType(key.column, core::Int64{});
+Lowering::Built Lowering::Build(const std::vector<uint32_t>* outputs) {
+  // Chosen first: a sort serving in place keeps sparse columns unexpanded.
+  if (outputs && !operators_.empty() &&
+      context().sorted_outputs == LoweringContext::SortedOutputs::kInPlace) {
+    auto* last = std::get_if<std::unique_ptr<ex::Breaker>>(&operators_.back());
+    if (last && (*last)->Is<ex::Sort>()) {
+      static_cast<ex::Sort&>(**last).ServeInPlace();
     }
-    spec.keys.push_back({QueryPosition(key.column), key.descending});
   }
-  AddBreaker(std::make_unique<ex::GroupedSort>(std::move(spec)));
-  output_.Group(keys, sorted_by);
-}
-
-void Lowering::Convert(const Side& side, const PlanType& type) {
-  PlanLowering& plan = *side.pipeline->plan_;
-  PlanType from = plan.TypeOf(side.column);
-  if (!type.storage() ||
-      (from.storage() && *from.storage() == *type.storage())) {
-    return;
-  }
-  plan.converted_[side.column] = *type.storage();
-  uint32_t position = side.pipeline->QueryPosition(side.column);
-  // TypeOf forgets a Null column once it has been converted.
-  if (plan.bound_.bindings.types[side.column].is_null()) {
-    side.pipeline->AddOrderIndependent(
-        std::make_unique<ex::NullColumn>(position, *type.storage()));
-    return;
-  }
-  ex::AssertTypeTarget target = core::String{};
-  if (type.Is<core::Int64>()) {
-    target = core::Int64{};
-  } else if (type.Is<core::Double>()) {
-    target = core::Double{};
-  }
-  PERFETTO_DCHECK(target.Is<core::String>() == type.Is<core::String>());
-  side.pipeline->AddOrderIndependent(std::make_unique<ex::AssertType>(
-      position, target,
-      plan.plan().names().text(plan.plan().columns()[side.column].name)));
-}
-
-std::unique_ptr<ex::Pipeline> Lowering::Build(
-    const std::vector<uint32_t>* outputs) {
+  PlaceExpands(std::move(sparse_columns_), outputs, context().sparse_outputs,
+               &operators_);
   SetUnreadColumns(*source_columns_, outputs, &operators_);
-  return std::make_unique<ex::Pipeline>(*input_, std::move(operators_));
+  // Cut at each breaker, which the pipeline so far ends in.
+  ex::Pipelines& pipelines = plan_->out_->pipelines_;
+  std::unique_ptr<ex::Source> input = std::move(input_);
+  std::vector<ex::Pipeline::Step> steps;
+  for (LoweredStep& step : operators_) {
+    if (auto* t = std::get_if<std::unique_ptr<ex::Transform>>(&step)) {
+      steps.emplace_back(std::move(*t));
+      continue;
+    }
+    if (auto* op = std::get_if<std::unique_ptr<ex::Operator>>(&step)) {
+      steps.emplace_back(std::move(*op));
+      continue;
+    }
+    auto pipeline = std::make_unique<ex::Pipeline>(*input, std::move(steps));
+    steps.clear();
+    std::unique_ptr<ex::Breaker> breaker =
+        std::move(std::get<std::unique_ptr<ex::Breaker>>(step));
+    const ex::Breaker& served = *breaker;
+    uint32_t id = pipelines.Add(std::move(input), std::move(pipeline),
+                                std::move(breaker));
+    input = std::make_unique<ex::Served>(id, served);
+  }
+  operators_.clear();
+  auto pipeline = std::make_unique<ex::Pipeline>(*input, std::move(steps));
+  return {std::move(input), std::move(pipeline)};
 }
 
-PlanLowering::PlanLowering(const BoundPlan& bound,
-                           const LoweringContext& context)
-    : bound_(bound),
+PlanLowering::PlanLowering(BoundPlan* bound, const LoweringContext& context)
+    : bound_(*bound),
       context_(context),
-      converted_(bound.plan.columns().size()),
       out_(std::make_unique<PhysicalPlan>()) {
-  pipelines_.push_back(std::make_unique<Lowering>(this));
+  out_->pool_ = context.pool;
+  lowerings_.push_back(std::make_unique<Lowering>(this));
 }
 
 PlanLowering::~PlanLowering() = default;
 
-void PlanLowering::Fail(base::Status status) {
-  if (status_.ok()) {
-    status_ = std::move(status);
-  }
-}
-
-base::StatusOr<std::unique_ptr<PhysicalPlan>> PlanLowering::Finish() {
-  RETURN_IF_ERROR(status_);
+std::unique_ptr<PhysicalPlan> PlanLowering::Finish() {
   Lowering& lowering = main();
   std::vector<uint32_t> outputs;
   for (const NamedColumn& column : plan().output()) {
@@ -483,26 +464,19 @@ base::StatusOr<std::unique_ptr<PhysicalPlan>> PlanLowering::Finish() {
     out_->columns_.push_back(
         {plan().names().text(column.name), outputs.back()});
   }
-  out_->pipeline_ = lowering.Build(&outputs);
-  out_->input_ = std::move(lowering.input_);
+  Lowering::Built built = lowering.Build(&outputs);
+  out_->input_ = std::move(built.input);
+  out_->pipeline_ = std::move(built.pipeline);
   return std::move(out_);
-}
-
-PlanType PlanLowering::TypeOf(ColumnId column) const {
-  if (converted_[column]) {
-    return *converted_[column];
-  }
-  return bound_.bindings.types[column];
 }
 
 PhysicalPlan::PhysicalPlan() = default;
 PhysicalPlan::~PhysicalPlan() = default;
 
-base::StatusOr<std::unique_ptr<PhysicalPlan>> Lower(
-    const BoundPlan& bound,
-    const LoweringContext& context) {
+std::unique_ptr<PhysicalPlan> Lower(BoundPlan* bound,
+                                    const LoweringContext& context) {
   PlanLowering lowering(bound, context);
-  lowering.main().LowerNode(bound.plan.root());
+  lowering.main().LowerNode(bound->plan.root());
   return lowering.Finish();
 }
 

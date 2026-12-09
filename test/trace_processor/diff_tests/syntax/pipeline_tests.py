@@ -47,6 +47,74 @@ class PerfettoPipeline(TestSuite):
         "root",10,100,10
         """))
 
+  def test_tree_key_paths(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE tree AS
+        SELECT 0 AS id, NULL AS parent_id, 'root' AS name, 'x' AS tag, 1 AS w
+        UNION ALL SELECT 1, 0, 'a', 'x', 2
+        UNION ALL SELECT 2, 0, 'a', 'x', 3
+        UNION ALL SELECT 3, 1, 'b', NULL, 4
+        UNION ALL SELECT 4, 2, 'b', NULL, 5
+        UNION ALL SELECT 5, 2, 'b', 'y', 6
+        UNION ALL SELECT 6, NULL, 'root', 'x', 7;
+
+        CREATE PERFETTO TABLE nodes AS
+        FROM tree
+        |> TREE KEY PATHS BY name, tag AS (node_id, parent_node_id)
+        |> AGGREGATE SUM(w) AS w, COUNT(*) AS objects
+           GROUP BY node_id, parent_node_id, name, tag;
+
+        SELECT n.name, n.tag, p.name AS parent, n.w, n.objects
+        FROM nodes n LEFT JOIN nodes p ON n.parent_node_id = p.node_id
+        ORDER BY n.w;
+        """,
+        out=Csv("""
+        "name","tag","parent","w","objects"
+        "a","x","root",5,2
+        "b","y","a",6,1
+        "root","x","[NULL]",8,2
+        "b","[NULL]","a",9,2
+        """))
+
+  def test_tree_key_paths_ids_are_dense(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE tree AS
+        WITH RECURSIVE n(id) AS (SELECT 1 UNION ALL SELECT id + 1 FROM n WHERE id < 5000)
+        SELECT id, IIF(id = 1, NULL, id - 1) AS parent_id, id % 2 AS k FROM n;
+
+        FROM tree
+        |> TREE KEY PATHS BY k AS (node_id, parent_node_id)
+        |> AGGREGATE MIN(node_id) AS lo, MAX(node_id) AS hi, COUNT(*) AS nodes,
+           MAX(parent_node_id) AS max_parent;
+        """,
+        out=Csv("""
+        "lo","hi","nodes","max_parent"
+        0,4999,5000,4998
+        """))
+
+  def test_tree_key_paths_output(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE tree AS SELECT 0 AS id, NULL AS parent_id, 1 AS k;
+        CREATE PERFETTO TABLE nodes AS
+        FROM tree
+        |> TREE KEY PATHS BY k AS (a, b)
+        |> SELECT id, a, b;
+        SELECT id, a, b FROM nodes;
+        """,
+        out=Csv("""
+        "id","a","b"
+        0,0,"[NULL]"
+        """))
+
   # A stage walks the tree its own id and parent_id describe, even when an
   # earlier stage walked another.
   def test_tree_accumulate_after_the_tree_changes(self):
@@ -467,16 +535,121 @@ class PerfettoPipeline(TestSuite):
         """,
         out=ExpectedError('aggregate AVG is not supported yet'))
 
-  # JOIN, INTERVAL MERGE and INTERVALS FROM EVENTS parse, but nothing lowers
-  # them yet.
-  def test_join_is_not_supported_yet(self):
+  # A JOIN whose right-side keys are consecutive, as a table's ids are.
+  def test_join_using_a_sequence(self):
     return DiffTestBlueprint(
         trace=TextProto(r''),
         query="""
         PERFETTO PRAGMA pipelines = 1;
-        FROM (SELECT 1 AS id) |> LEFT JOIN (SELECT 1 AS id) AS t USING (id);
+        CREATE PERFETTO TABLE l AS
+        SELECT 2 AS k, 'b' AS a UNION ALL SELECT 4, 'd'
+        UNION ALL SELECT NULL, 'n' UNION ALL SELECT 3, 'c';
+        CREATE PERFETTO TABLE r AS
+        SELECT 1 AS k, 'x' AS b UNION ALL SELECT 2, 'y' UNION ALL SELECT 3, 'z';
+        FROM l |> JOIN r USING (k) |> ORDER BY a;
         """,
-        out=ExpectedError('JOIN is not supported yet'))
+        out=Csv("""
+        "k","a","b"
+        2,"b","y"
+        3,"c","z"
+        """))
+
+  def test_left_join_keeps_rows_without_a_match(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE l AS
+        SELECT 2 AS k, 'b' AS a UNION ALL SELECT 4, 'd'
+        UNION ALL SELECT NULL, 'n' UNION ALL SELECT 3, 'c';
+        CREATE PERFETTO TABLE r AS
+        SELECT 1 AS k, 'x' AS b UNION ALL SELECT 2, 'y' UNION ALL SELECT 3, 'z';
+        FROM l |> LEFT JOIN r USING (k) |> ORDER BY a;
+        """,
+        out=Csv("""
+        "k","a","b"
+        2,"b","y"
+        3,"c","z"
+        4,"d","[NULL]"
+        "[NULL]","n","[NULL]"
+        """))
+
+  def test_join_on_columns_of_each_side(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE l AS SELECT 2 AS x UNION ALL SELECT 1;
+        CREATE PERFETTO TABLE r AS SELECT 1 AS id, 'x' AS b
+        UNION ALL SELECT 2, 'y';
+        FROM l |> JOIN r AS t ON t.id = x |> SELECT x, t.id, b |> ORDER BY x;
+        """,
+        out=Csv("""
+        "x","id","b"
+        1,1,"x"
+        2,2,"y"
+        """))
+
+  def test_join_on_double_equals(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE r AS SELECT 1 AS id, 'x' AS b
+        UNION ALL SELECT 2, 'y';
+        FROM (SELECT 2 AS x) |> JOIN r AS t ON x == t.id |> SELECT x, b;
+        """,
+        out=Csv("""
+        "x","b"
+        2,"y"
+        """))
+
+  def test_join_on_keys_not_a_sequence_is_not_supported_yet(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE r AS SELECT 1 AS k UNION ALL SELECT 5;
+        FROM (SELECT 1 AS k) |> JOIN r USING (k);
+        """,
+        out=ExpectedError('keys are a sequence'))
+
+  def test_join_on_a_string_right_side_key_is_an_error(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE r AS SELECT 'a' AS k;
+        FROM (SELECT 1 AS k) |> JOIN r USING (k);
+        """,
+        out=ExpectedError('an integer key'))
+
+  def test_join_on_a_null_first_key_is_not_supported_yet(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE r AS SELECT NULL AS k UNION ALL SELECT 1;
+        FROM (SELECT 1 AS k) |> JOIN r USING (k);
+        """,
+        out=ExpectedError('keys are a sequence'))
+
+  def test_join_using_case_insensitive_and_sql_right_side(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE l AS
+        SELECT 2 AS k, 'b' AS a UNION ALL SELECT 1, 'a';
+        FROM l
+        |> JOIN (SELECT 1 AS k, 'x' AS b UNION ALL SELECT 2, 'y') AS r USING (K)
+        |> ORDER BY k;
+        """,
+        out=Csv("""
+        "k","a","b"
+        1,"a","x"
+        2,"b","y"
+        """))
 
   def test_join_needs_on_or_using(self):
     return DiffTestBlueprint(
@@ -485,7 +658,7 @@ class PerfettoPipeline(TestSuite):
         PERFETTO PRAGMA pipelines = 1;
         FROM (SELECT 1 AS id) |> JOIN (SELECT 1 AS id) AS t;
         """,
-        out=ExpectedError('JOIN needs ON or USING'))
+        out=ExpectedError('ON or USING'))
 
   def test_interval_merge_is_not_supported_yet(self):
     return DiffTestBlueprint(
@@ -496,6 +669,16 @@ class PerfettoPipeline(TestSuite):
         |> INTERVAL MERGE OVERLAPPING AGGREGATE COUNT(*) AS n;
         """,
         out=ExpectedError('INTERVAL MERGE is not supported yet'))
+
+  def test_tree_merge_siblings_is_not_supported_yet(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        FROM (SELECT 0 AS id, NULL AS parent_id, 1 AS a)
+        |> TREE MERGE SIBLINGS BY a AGGREGATE COUNT(*) AS n;
+        """,
+        out=ExpectedError('TREE MERGE SIBLINGS is not supported yet'))
 
   def test_intervals_from_events_is_not_supported_yet(self):
     return DiffTestBlueprint(
@@ -535,6 +718,118 @@ class PerfettoPipeline(TestSuite):
         1,5
         """))
 
+  # A string is never a number: comparing the two is a mistake to report rather
+  # than a filter which keeps no rows, or every row.
+  def test_where_refuses_a_string_for_a_number_column(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 5 AS n, 'x' AS s;
+        FROM t |> WHERE n = '5';
+        """,
+        out=ExpectedError(
+            'expected a number to compare with a numeric column, but got a string'
+        ))
+
+  def test_where_refuses_an_order_against_a_string_for_a_number_column(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 5 AS n, 'x' AS s;
+        FROM t |> WHERE n < 'a';
+        """,
+        out=ExpectedError(
+            'expected a number to compare with a numeric column, but got a string'
+        ))
+
+  def test_where_refuses_a_number_for_a_string_column(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 5 AS n, 'x' AS s;
+        FROM t |> WHERE s = 5;
+        """,
+        out=ExpectedError(
+            'expected a string to compare with a string column, but got a number'
+        ))
+
+  def test_where_refuses_a_string_in_an_in_list_for_a_number_column(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 5 AS n, 'x' AS s;
+        FROM t |> WHERE n IN (5, 'a');
+        """,
+        out=ExpectedError(
+            'expected a number to compare with a numeric column, but got a string'
+        ))
+
+  # The type of a SQL source's column is only known once it has run.
+  def test_where_refuses_a_string_for_a_number_column_of_sql(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        FROM (SELECT 5 AS n) |> WHERE n = '5';
+        """,
+        out=ExpectedError(
+            'expected a number to compare with a numeric column, but got a string'
+        ))
+
+  def test_where_refuses_a_string_for_a_computed_number(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 5 AS n, 'x' AS s;
+        FROM t |> EXTEND n + 1 AS m |> WHERE m = 'a';
+        """,
+        out=ExpectedError(
+            'expected a number to compare with a numeric column, but got a string'
+        ))
+
+  # A condition on an indexed column must not be answered by searching instead.
+  def test_where_refuses_a_string_for_an_indexed_number_column(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 5 AS n, 'x' AS s;
+        CREATE PERFETTO INDEX t_n ON t(n);
+        FROM t |> WHERE n = '5' AND s = 'x';
+        """,
+        out=ExpectedError(
+            'expected a number to compare with a numeric column, but got a string'
+        ))
+
+  # What a comparison with a literal of the column's kind does is unchanged, as
+  # are GLOB and IS NULL, which do not compare values.
+  def test_where_keeps_conditions_of_the_column_kind(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+        SELECT 5 AS n, 'x' AS s UNION ALL SELECT 7, NULL;
+        CREATE PERFETTO TABLE a AS FROM t |> WHERE n = 5 AND s = 'x';
+        CREATE PERFETTO TABLE b AS FROM t |> WHERE n > 5.5;
+        CREATE PERFETTO TABLE c AS FROM t |> WHERE s GLOB 'x*';
+        CREATE PERFETTO TABLE d AS FROM t |> WHERE s IS NULL;
+        SELECT
+          (SELECT count(*) FROM a) AS a,
+          (SELECT count(*) FROM b) AS b,
+          (SELECT count(*) FROM c) AS c,
+          (SELECT count(*) FROM d) AS d;
+        """,
+        out=Csv("""
+        "a","b","c","d"
+        1,1,1,1
+        """))
+
   # Must match SQL's WHERE and DISTINCT, including comparing an integer
   # column with a fraction.
   def test_where_and_distinct_match_sql(self):
@@ -563,6 +858,34 @@ class PerfettoPipeline(TestSuite):
         out=Csv("""
         "rows","expected_rows","mismatches"
         126,126,0
+        """))
+
+  # Must match SQL's REGEXP, which matches part of a string unless anchored.
+  def test_where_regexp_matches_sql(self):
+    return DiffTestBlueprint(
+        trace=DataPath('chrome_input_with_frame_view.pftrace'),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE piped AS
+        FROM (SELECT id, name FROM slice)
+        |> WHERE name REGEXP 'Pipeline' AND name REGEXP '(Swap|line)$'
+        |> SELECT id;
+
+        CREATE PERFETTO TABLE expected AS
+        SELECT id FROM slice
+        WHERE name REGEXP 'Pipeline' AND name REGEXP '(Swap|line)$';
+
+        SELECT
+          (SELECT count(*) FROM piped) AS rows,
+          (SELECT count(*) FROM expected) AS expected_rows,
+          (SELECT count(*) FROM (
+            SELECT * FROM piped EXCEPT SELECT * FROM expected))
+          + (SELECT count(*) FROM (
+            SELECT * FROM expected EXCEPT SELECT * FROM piped)) AS mismatches;
+        """,
+        out=Csv("""
+        "rows","expected_rows","mismatches"
+        10151,10151,0
         """))
 
   # Must match SQL's WHERE on strings, GLOB, IN and IS NOT NULL.
@@ -1565,6 +1888,345 @@ class PerfettoPipeline(TestSuite):
         74228,0,0
         """))
 
+  # A string literal is a value like any other: later stages can compare, group
+  # and sort by it, including a string no table holds.
+  def test_computed_string_literals(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 1 AS id UNION ALL SELECT 2;
+        FROM t
+        |> EXTEND 'only in this query' AS s, 'it''s' AS q, '' AS empty
+        |> WHERE s = 'only in this query'
+        |> ORDER BY id DESC;
+        """,
+        out=Csv("""
+        "id","s","q","empty"
+        2,"only in this query","it's",""
+        1,"only in this query","it's",""
+        """))
+
+  def test_computed_string_literal_groups(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 1 AS id UNION ALL SELECT 2;
+        CREATE PERFETTO TABLE p AS
+        FROM t |> EXTEND 'a' AS s |> AGGREGATE COUNT(*) AS n GROUP BY s;
+        SELECT * FROM p;
+        """,
+        out=Csv("""
+        "s","n"
+        "a",2
+        """))
+
+  def test_computed_number_literals_are_unchanged(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 1 AS id;
+        FROM t
+        |> EXTEND 0x10 AS h, -5 AS n, 2.5 AS d, -2.5 AS e, -0x8000000000000000 AS m;
+        """,
+        out=Csv("""
+        "id","h","n","d","e","m"
+        1,16,-5,2.500000,-2.500000,-9223372036854775808
+        """))
+
+  def test_computed_string_refuses_arithmetic(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 1 AS id;
+        FROM t |> EXTEND 'a' + 1 AS s;
+        """,
+        out=ExpectedError('numbers, not strings, in arithmetic'))
+
+  def test_computed_string_refuses_negation(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 1 AS id;
+        FROM t |> EXTEND -'a' AS s;
+        """,
+        out=ExpectedError('a negated string'))
+
+  # A comparison must match what SQLite computes for the same SQL, including
+  # nulls, fractions and integers a double can't hold exactly.
+  def test_computed_comparisons_match_sqlite(self):
+    query = """
+        id, n > 5 AS a, n = 5 AS b, n != 5 AS c, n <> 5 AS d, n == 5 AS e,
+        n <= 5 AS f, n >= 5 AS g, n < 5 AS h,
+        n > 5.5 AS i, n < 5.5 AS j, n >= 5.5 AS k, n <= 5.5 AS l,
+        n = 5.5 AS m, n != 5.5 AS o, n = 5.0 AS p, n < 1e30 AS q, n > 1e30 AS r,
+        5 < n AS s, 5.5 > n AS t, n = m2 AS u, n < m2 AS v, d2 > 1 AS w,
+        d2 = 2.5 AS x, 3 > d2 AS y, d2 < e2 AS z,
+        s1 = 'foo' AS aa, s1 != 'foo' AS ab, s1 < 'c' AS ac, s1 >= 'foo' AS ad,
+        s1 = 'absent' AS ae, 'c' > s1 AS af, s1 = s2 AS ag, s1 < s2 AS ah,
+        big = 9007199254740992.0 AS ai, big > 9007199254740992.0 AS aj,
+        n + 1 > 5 AS ak, (n > 5) + 1 AS al, n > NULL AS am
+        """
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query=f"""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+        SELECT 1 AS id, 5 AS n, 6 AS m2, 2.5 AS d2, 3.5 AS e2, 'foo' AS s1,
+          'foo' AS s2, 9007199254740993 AS big
+        UNION ALL SELECT 2, NULL, 6, NULL, 1.0, NULL, 'bar', 1
+        UNION ALL SELECT 3, 7, 7, 0.5, NULL, 'bar', NULL, 9007199254740992
+        UNION ALL SELECT 4, -1, 0, 3.0, 3.0, 'a', 'b', -9007199254740993;
+
+        CREATE PERFETTO TABLE plain AS SELECT {query} FROM t;
+        CREATE PERFETTO TABLE piped AS FROM t |> SELECT {query};
+
+        SELECT
+          (SELECT count(*) FROM piped) AS n,
+          (SELECT count(*) FROM (SELECT * FROM piped EXCEPT SELECT * FROM plain))
+          + (SELECT count(*) FROM (SELECT * FROM plain EXCEPT SELECT * FROM piped))
+            AS mismatches;
+        """,
+        out=Csv("""
+        "n","mismatches"
+        4,0
+        """))
+
+  def test_computed_comparison_reads_a_later_where(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+        SELECT 1 AS id, 'foo' AS s UNION ALL SELECT 2, 'bar'
+        UNION ALL SELECT 3, 'foo';
+        FROM t
+        |> WHERE id > 1
+        |> EXTEND s = 'foo' AS is_foo
+        |> WHERE is_foo = 1
+        |> SELECT id, is_foo;
+        """,
+        out=Csv("""
+        "id","is_foo"
+        3,1
+        """))
+
+  def test_computed_comparison_refuses_a_string_for_a_number(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 5 AS n;
+        FROM t |> EXTEND n = '5' AS a;
+        """,
+        out=ExpectedError('values of one kind to compare'))
+
+  def test_computed_comparison_refuses_an_integer_with_a_double_value(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 5 AS n, 2.5 AS d;
+        FROM t |> EXTEND n > d AS a;
+        """,
+        out=ExpectedError('values of one type to compare'))
+
+  def test_computed_glob_and_is_null_match_sqlite(self):
+    query = """
+        id, s GLOB 'f*' AS a, s GLOB '*o' AS b, s GLOB '[a-f]?r' AS c,
+        s GLOB 'absent' AS d, s GLOB '*' AS e, 'foo' GLOB 'f*' AS f,
+        s IS NULL AS g, s IS NOT NULL AS h, s NOTNULL AS i, s ISNULL AS j,
+        n IS NULL AS k, n + 1 IS NULL AS l, NULL IS NULL AS m, n / 0 IS NULL AS o,
+        n > 5 IS NOT NULL AS p, d IS NULL AS q, (s GLOB 'f*') + 1 AS r
+        """
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query=f"""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+        SELECT 1 AS id, 'foo' AS s, 5 AS n, 2.5 AS d
+        UNION ALL SELECT 2, NULL, NULL, NULL
+        UNION ALL SELECT 3, 'bar', 7, 0.5
+        UNION ALL SELECT 4, '', 0, 0.0;
+
+        CREATE PERFETTO TABLE plain AS SELECT {query} FROM t;
+        CREATE PERFETTO TABLE piped AS FROM t |> SELECT {query};
+
+        SELECT
+          (SELECT count(*) FROM piped) AS n,
+          (SELECT count(*) FROM (SELECT * FROM piped EXCEPT SELECT * FROM plain))
+          + (SELECT count(*) FROM (SELECT * FROM plain EXCEPT SELECT * FROM piped))
+            AS mismatches;
+        """,
+        out=Csv("""
+        "n","mismatches"
+        4,0
+        """))
+
+  def test_computed_glob_refuses_a_number(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 5 AS n;
+        FROM t |> EXTEND n GLOB 'x' AS a;
+        """,
+        out=ExpectedError('expected a string to match with GLOB'))
+
+  def test_computed_glob_needs_a_string_pattern(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 'a' AS s;
+        FROM t |> EXTEND s GLOB 5 AS a;
+        """,
+        out=ExpectedError('a string as the pattern of GLOB'))
+
+  def test_computed_coalesce_and_iif_match_sqlite(self):
+    query = """
+        id, coalesce(s, '') AS a, coalesce(s, u, 'none') AS b, ifnull(n, 7) AS c,
+        COALESCE(d, 1.5) AS e, coalesce(n, m) AS f, coalesce(NULL, n) AS g,
+        coalesce(n, NULL) AS h, coalesce(NULL, NULL) AS i, coalesce(n * 2, 0) AS j,
+        iif(n, s, 'x') AS k, iif(d, 1, 2) AS l, iif(n > 2, NULL, id) AS o,
+        iif(n, id, NULL) AS p, iif(NULL, 1, 2) AS q, iif(n IS NULL, 'y', s) AS r,
+        iif(s = 'foo', d, 0.5) AS t, coalesce(iif(n, s, NULL), u) AS v,
+        coalesce(s, 'q') GLOB 'f*' AS w, iif(s GLOB 'f*', NULL, 1) AS x,
+        iif(d, n + 0.5, 0.0) AS y, coalesce(s, u) = 'a' AS z
+        """
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query=f"""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+        SELECT 1 AS id, 5 AS n, 6 AS m, 2.5 AS d, 'foo' AS s, 'a' AS u
+        UNION ALL SELECT 2, NULL, 6, 0.0, NULL, 'b'
+        UNION ALL SELECT 3, 0, NULL, NULL, 'bar', NULL
+        UNION ALL SELECT 4, NULL, NULL, 0.5, NULL, NULL;
+
+        CREATE PERFETTO TABLE plain AS SELECT {query} FROM t;
+        CREATE PERFETTO TABLE piped AS FROM t |> SELECT {query};
+
+        SELECT
+          (SELECT count(*) FROM piped) AS n,
+          (SELECT count(*) FROM (SELECT * FROM piped EXCEPT SELECT * FROM plain))
+          + (SELECT count(*) FROM (SELECT * FROM plain EXCEPT SELECT * FROM piped))
+            AS mismatches;
+        """,
+        out=Csv("""
+        "n","mismatches"
+        4,0
+        """))
+
+  # More rows than one word of validity holds, with nulls on both sides and not
+  # lined up with a word, so the choice between them crosses words.
+  def test_computed_coalesce_and_iif_match_sqlite_across_words(self):
+    query = """
+        id, coalesce(a, b) AS c1, coalesce(s, t) AS c2, coalesce(a, 0) AS c3,
+        iif(a, b, id) AS c4, iif(b, a, b) AS c5, iif(a, s, t) AS c6,
+        iif(a, NULL, b) AS c7, iif(d, e, 0.5) AS c8, a IS NULL AS c9,
+        a IS NOT NULL AS c10, s GLOB '*7' AS c11, a != b AS c12, a > b AS c13,
+        a >= b AS c14, s != t AS c15
+        """
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query=f"""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+        WITH RECURSIVE n(id) AS (SELECT 1 UNION ALL SELECT id + 1 FROM n WHERE id < 5000)
+        SELECT
+          id,
+          iif(id % 3 = 0, NULL, id % 5) AS a,
+          iif(id % 7 = 0, NULL, id % 4) AS b,
+          iif(id % 11 = 0, NULL, id * 0.5) AS d,
+          iif(id % 13 = 0, NULL, id * 0.25) AS e,
+          iif(id % 17 = 0, NULL, 's' || (id % 40)) AS s,
+          iif(id % 19 = 0, NULL, 't' || (id % 30)) AS t
+        FROM n;
+
+        CREATE PERFETTO TABLE plain AS SELECT {query} FROM t;
+        CREATE PERFETTO TABLE piped AS FROM t |> WHERE id > 3 |> SELECT {query};
+
+        SELECT
+          (SELECT count(*) FROM piped) AS n,
+          (SELECT count(*) FROM (SELECT * FROM piped EXCEPT SELECT * FROM plain))
+            AS mismatches;
+        """,
+        out=Csv("""
+        "n","mismatches"
+        4997,0
+        """))
+
+  def test_computed_coalesce_refuses_mixed_numbers(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 5 AS n;
+        FROM t |> EXTEND coalesce(n, 0.0) AS a;
+        """,
+        out=ExpectedError(
+            'expected the arguments of coalesce to have one type, but got integer and double'
+        ))
+
+  def test_computed_iif_refuses_a_string_and_a_number(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 5 AS n;
+        FROM t |> EXTEND iif(n, 1, 'x') AS a;
+        """,
+        out=ExpectedError(
+            'expected the arguments of iif to have one type, but got integer and string'
+        ))
+
+  def test_computed_iif_refuses_a_string_condition(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 'a' AS s;
+        FROM t |> EXTEND iif(s, 1, 2) AS a;
+        """,
+        out=ExpectedError('a number as the condition of iif'))
+
+  # SQLite would not compute the branch on rows which don't use it, but every
+  # step here runs for every row.
+  def test_computed_iif_refuses_integer_arithmetic_in_a_branch(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 5 AS n;
+        FROM t |> EXTEND iif(n, n * 2, 0) AS a;
+        """,
+        out=ExpectedError('no integer arithmetic in the arguments of iif'))
+
+  def test_computed_coalesce_refuses_integer_arithmetic_in_a_fallback(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 5 AS n;
+        FROM t |> EXTEND coalesce(n, n + 1) AS a;
+        """,
+        out=ExpectedError('no integer arithmetic in the arguments of coalesce'))
+
+  def test_computed_coalesce_needs_two_arguments(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 5 AS n;
+        FROM t |> EXTEND coalesce(n) AS a;
+        """,
+        out=ExpectedError('coalesce to have at least 2 arguments'))
+
   # A computed column's type is only known once the source's is, so later
   # stages must see it then.
   def test_computed_columns_feed_later_stages(self):
@@ -1634,7 +2296,7 @@ class PerfettoPipeline(TestSuite):
         FROM (SELECT -1 AS a)
         |> EXTEND abs(a) AS b;
         """,
-        out=ExpectedError('calling functions is not supported yet'))
+        out=ExpectedError('calling this function is not supported yet'))
 
   def test_a_computed_column_needs_a_name(self):
     return DiffTestBlueprint(

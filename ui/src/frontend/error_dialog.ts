@@ -175,8 +175,8 @@ class ErrorDialogComponent implements m.ClassComponent<ErrorDetails> {
       return;
     }
 
-    // If the user is not a googler, don't even offer the option to upload it.
-    if (!AppImpl.instance.isInternalUser) return;
+    // Only offer to upload the trace if the policy allows it.
+    if (!AppImpl.instance.policy.enableTraceUploadForBugReports) return;
 
     if (traceSource.type === 'FILE') {
       this.traceState = 'NOT_UPLOADED';
@@ -454,11 +454,9 @@ function extractTraceParseDetails(message: string): string {
 }
 
 // "If you think this is a Perfetto bug, please file a bug <attaching>."
-// pointing at go/perfetto-bug for internal users, GitHub issues otherwise.
+// pointing at the policy's bug tracker.
 function fileBugNote(attaching: string): m.Children {
-  const bugUrl = AppImpl.instance.isInternalUser
-    ? 'http://go/perfetto-bug'
-    : 'https://github.com/google/perfetto/issues';
+  const bugUrl = AppImpl.instance.policy.bugReportUrl;
   return m(
     'p.pf-error-dialog__note',
     'If you think this is a Perfetto bug, please ',
@@ -530,8 +528,153 @@ class TraceParseErrorComponent implements m.ClassComponent<TraceParseErrorAttrs>
   }
 }
 
+// Returns the URL if a trace on this computer failed with no HTTP response.
+function getBlockedLocalTraceUrl(message: string): string | undefined {
+  const match = /Could not fetch the trace at (\S+?): (.*)/.exec(message);
+  if (match === null) {
+    return undefined;
+  }
+  const url = match[1] ?? '';
+  const cause = match[2] ?? '';
+  if (/\bHTTP \d{3}\b/.test(cause)) {
+    // The server responded, so the browser did not block the request.
+    return undefined;
+  }
+  if (!isLocalUrl(url)) {
+    return undefined;
+  }
+  return url;
+}
+
+function isLocalUrl(url: string): boolean {
+  return /^https?:\/\/(localhost|127\.[\d.]+|\[::1\])(:\d+)?(\/|$)/.test(url);
+}
+
+type Browser = 'chrome' | 'edge' | 'firefox' | 'safari';
+
+function detectBrowser(): Browser {
+  const ua = navigator.userAgent;
+  if (ua.includes('Firefox/')) {
+    return 'firefox';
+  }
+  if (ua.includes('Edg/')) {
+    return 'edge';
+  }
+  if (ua.includes('Chrome/')) {
+    return 'chrome';
+  }
+  if (ua.includes('Safari/')) {
+    return 'safari';
+  }
+  return 'chrome';
+}
+
+function chromeSteps(): m.Children[] {
+  return [
+    ['Click the ', m('b', 'icon to the left of the address bar'), '.'],
+    ['Turn on ', m('b', 'Apps on device'), '.'],
+    ['Click ', m('b', 'Reload page'), '.'],
+  ];
+}
+
+function firefoxSteps(): m.Children[] {
+  return [
+    ['Click the ', m('b', 'settings icon'), ' in the address bar.'],
+    ['Clear the block next to ', m('b', 'Access this device'), '.'],
+    [
+      'Click ',
+      m('b', 'Reload page'),
+      ', then ',
+      m('b', 'Allow'),
+      ' when asked.',
+    ],
+  ];
+}
+
+function safariSteps(): m.Children[] {
+  return [
+    ['Open this link in ', m('b', 'Chrome'), ' or ', m('b', 'Firefox'), ', or'],
+    ['Save the trace to a file and ', m('b', 'open the file'), '.'],
+  ];
+}
+
+function showLocalTraceBlockedError(url: string, details: string) {
+  let title = 'Your browser blocked access to the trace';
+  let reason = 'but your browser blocked it.';
+  let heading: string;
+  let steps: m.Children[];
+  let canReload = true;
+  switch (detectBrowser()) {
+    case 'chrome':
+      heading = 'To fix this in Chrome:';
+      steps = chromeSteps();
+      break;
+    case 'edge':
+      heading = 'To fix this in Edge:';
+      steps = chromeSteps();
+      break;
+    case 'firefox':
+      heading = 'To fix this in Firefox:';
+      steps = firefoxSteps();
+      break;
+    case 'safari':
+      title = 'Safari blocked access to the trace';
+      reason =
+        "but Safari doesn't let websites load files from your computer " +
+        'this way.';
+      heading = 'To open this trace, either:';
+      steps = safariSteps();
+      canReload = false;
+      break;
+  }
+
+  showModal({
+    title,
+    content: () =>
+      m(
+        '.pf-error-dialog',
+        m(
+          'p.pf-error-dialog__note',
+          'Perfetto tried to load the trace from this computer (',
+          m('code', url),
+          '), ',
+          reason,
+        ),
+        m(
+          Callout,
+          {icon: 'build', intent: Intent.Primary},
+          m('b', heading),
+          m(
+            'ol.pf-error-dialog__list',
+            steps.map((step) => m('li', step)),
+          ),
+        ),
+        canReload &&
+          m(
+            'p.pf-error-dialog__note',
+            'Still not working? Check that the program serving the trace ' +
+              'is still running.',
+          ),
+        m(CodeSnippet, {
+          text: details,
+          language: 'Error details',
+          class: 'pf-error-dialog__code',
+        }),
+        askOnDiscordNote(),
+      ),
+    buttons: canReload
+      ? [{text: 'Reload page', primary: true, action: () => location.reload()}]
+      : [],
+  });
+}
+
 function showTraceFetchError(message: string) {
   const details = message.replace(/\s*\(ERR:trace_fetch\)/g, '').trim();
+  const blockedUrl = getBlockedLocalTraceUrl(message);
+  if (blockedUrl !== undefined) {
+    showLocalTraceBlockedError(blockedUrl, details);
+    return;
+  }
   showModal({
     title: 'Could not fetch the trace',
     content: () =>

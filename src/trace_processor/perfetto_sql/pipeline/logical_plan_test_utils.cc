@@ -37,6 +37,7 @@
 #include "src/trace_processor/perfetto_sql/pipeline/operations/order_by.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/scan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/tree_accumulate.h"
+#include "src/trace_processor/perfetto_sql/pipeline/operations/tree_key_paths.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/where.h"
 
 namespace perfetto::trace_processor::pipeline {
@@ -113,6 +114,9 @@ std::string OpString(const WherePredicate::Op& op) {
   if (op.Is<core::Glob>()) {
     return "GLOB";
   }
+  if (op.Is<core::Regex>()) {
+    return "REGEXP";
+  }
   if (op.Is<core::In>()) {
     return "IN";
   }
@@ -132,6 +136,8 @@ class LogicalPlanFormatter {
 
  private:
   static std::string ScanString(const LogicalPlan&, const Scan&);
+  static std::string TreeKeyPathsString(const LogicalPlan&,
+                                        const TreeKeyPaths&);
   static std::string TreeAccumulateString(const LogicalPlan&,
                                           const TreeAccumulate&);
   static std::string IntervalFlattenString(const LogicalPlan&,
@@ -158,10 +164,12 @@ std::string LogicalPlanFormatter::ExprString(const Expr& e, uint32_t i) {
   switch (node.op) {
     case Op::kColumn:
       return "#" + std::to_string(node.a);
-    case Op::kConstant:
-      return node.type == core::exec::ExprType::kDouble
-                 ? std::to_string(node.double_value)
-                 : std::to_string(node.int_value);
+    case Op::kConstant: {
+      const Literal& l = e.literals[node.a];
+      return l.is_string()   ? "'" + l.text + "'"
+             : l.is_double() ? std::to_string(l.double_value)
+                             : std::to_string(l.int_value);
+    }
     case Op::kNull:
       return "NULL";
     case Op::kAdd:
@@ -179,7 +187,39 @@ std::string LogicalPlanFormatter::ExprString(const Expr& e, uint32_t i) {
     case Op::kMod:
       op = "%";
       break;
+    case Op::kEq:
+      op = "=";
+      break;
+    case Op::kNe:
+      op = "!=";
+      break;
+    case Op::kLt:
+      op = "<";
+      break;
+    case Op::kLe:
+      op = "<=";
+      break;
+    case Op::kGt:
+      op = ">";
+      break;
+    case Op::kGe:
+      op = ">=";
+      break;
+    case Op::kCoalesce:
+      return "coalesce(" + ExprString(e, node.a) + ", " +
+             ExprString(e, node.b) + ")";
+    case Op::kIif:
+      return "iif(" + ExprString(e, node.a) + ", " + ExprString(e, node.b) +
+             ", " + ExprString(e, node.c) + ")";
+    case Op::kGlob:
+      return "(" + ExprString(e, node.a) + " GLOB '" + e.literals[node.b].text +
+             "')";
+    case Op::kIsNull:
+      return "(" + ExprString(e, node.a) + " IS NULL)";
+    case Op::kIsNotNull:
+      return "(" + ExprString(e, node.a) + " IS NOT NULL)";
     case Op::kToDouble:
+    case Op::kConstantWherePresent:
       PERFETTO_FATAL("Not a logical expression");
   }
   return "(" + ExprString(e, node.a) + " " + op + " " + ExprString(e, node.b) +
@@ -226,6 +266,19 @@ std::string LogicalPlanFormatter::TreeAccumulateString(
     out +=
         ", " + AggregateString(agg) + " -> " + ColumnString(plan, agg.output);
   }
+  return out + ")";
+}
+
+std::string LogicalPlanFormatter::TreeKeyPathsString(
+    const LogicalPlan& plan,
+    const TreeKeyPaths& paths) {
+  std::string out = "TreeKeyPaths(node=#" + std::to_string(paths.node_column_) +
+                    ", parent=#" + std::to_string(paths.parent_column_);
+  for (ColumnId key : paths.keys_) {
+    out += ", key=#" + std::to_string(key);
+  }
+  out += " -> " + ColumnString(plan, paths.path_) + ", " +
+         ColumnString(plan, paths.parent_path_);
   return out + ")";
 }
 
@@ -346,19 +399,11 @@ std::string LogicalPlanFormatter::WhereString(const Where& where) {
     out += (i ? ", #" : "#") + std::to_string(p.column) + " " + OpString(p.op);
     std::vector<std::string> literals;
     for (uint32_t j = 0; j < p.literal_count; ++j) {
-      const WhereLiteral& l = where.literals_[p.first_literal + j];
-      switch (l.type) {
-        case WhereLiteral::Type::kInt64:
-          literals.push_back(std::to_string(l.int_value));
-          break;
-        case WhereLiteral::Type::kDouble:
-          literals.push_back(std::to_string(l.double_value));
-          break;
-        case WhereLiteral::Type::kString:
-          literals.push_back(
-              "'" + where.strings_[static_cast<size_t>(l.int_value)] + "'");
-          break;
-      }
+      const Literal& l = where.literals_[p.first_literal + j];
+      literals.push_back(l.is_bound()    ? "?" + std::to_string(l.bound)
+                         : l.is_string() ? "'" + l.text + "'"
+                         : l.is_double() ? std::to_string(l.double_value)
+                                         : std::to_string(l.int_value));
     }
     if (p.op.Is<core::In>()) {
       out += " (" + base::Join(literals, ", ") + ")";
@@ -397,6 +442,10 @@ std::string LogicalPlanFormatter::SubtreeString(const LogicalPlan& plan,
   if (node.Is<TreeAccumulate>()) {
     return SubtreeString(plan, node.children()[0]) +
            TreeAccumulateString(plan, node.Cast<TreeAccumulate>()) + "\n";
+  }
+  if (node.Is<TreeKeyPaths>()) {
+    return SubtreeString(plan, node.children()[0]) +
+           TreeKeyPathsString(plan, node.Cast<TreeKeyPaths>()) + "\n";
   }
   if (node.Is<IntervalIntersect>()) {
     return IntervalIntersectString(plan, node) + "\n";

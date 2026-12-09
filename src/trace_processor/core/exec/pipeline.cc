@@ -116,6 +116,9 @@ void Pipeline::MakeStepStates(State& s) const {
       add(*s.operators[t], &s.held[seg]);
     }
   }
+  if (s.holds_any) {
+    s.AddHeld(&s, &Pipeline::EndStateRun);
+  }
 }
 
 void Pipeline::Rewind(OperatorState& state) const {
@@ -135,8 +138,11 @@ void Pipeline::Rewind(OperatorState& state) const {
 // segment, and that segment's transforms. Limits, combining, cancellation and
 // failure are NextSlow()'s.
 // Out of line, so GetData calls it rather than holding a copy.
-PERFETTO_NO_INLINE RowBatch* Pipeline::Next(RowBatch&,
-                                            OperatorState& state) const {
+RowBatch* Pipeline::Next(RowBatch&, OperatorState& state) const {
+  return Next(state);
+}
+
+PERFETTO_NO_INLINE RowBatch* Pipeline::Next(OperatorState& state) const {
   auto& s = state.Cast<State>();
   uint8_t flags = s.flags;
   if (PERFETTO_UNLIKELY(flags & State::kNextSlow)) {
@@ -166,8 +172,22 @@ PERFETTO_NO_INLINE RowBatch* Pipeline::Next(RowBatch&,
       TransformFailed(link, s);
       return nullptr;
     }
+    // A batch with no rows left has nothing for later transforms to do.
+    if (PERFETTO_UNLIKELY(!batch->size())) {
+      // Nor is there a next batch to pull, if the source said this was its
+      // last and nothing needs its run ended.
+      if (batch->last() && !(flags & State::kSegmented) && !s.holds_any) {
+        SourceDone(s);
+        return nullptr;
+      }
+      return NextSlow(s);
+    }
   }
-  return PERFETTO_LIKELY(batch->size()) ? batch : NextSlow(s);
+  // Whatever holds state must see the pull which finds the end.
+  if (PERFETTO_UNLIKELY(s.holds_any)) {
+    batch->SetLast(false);
+  }
+  return batch;
 }
 
 PERFETTO_NO_INLINE RowBatch* Pipeline::NextSlow(State& s) const {
@@ -175,6 +195,10 @@ PERFETTO_NO_INLINE RowBatch* Pipeline::NextSlow(State& s) const {
   RowBatch* batch = SegmentNext(last, s.output, s);
   if (!batch) {
     Stop(s);
+  } else {
+    // The slow path may be ending runs or holding rows, which only a pull
+    // finding the end stops.
+    batch->SetLast(false);
   }
   return batch;
 }
@@ -202,6 +226,10 @@ PERFETTO_ALWAYS_INLINE RowBatch* Pipeline::SegmentNext(uint32_t segment,
       if (PERFETTO_UNLIKELY(!link.op->Process(*batch, *link.state))) {
         TransformFailed(link, s);
         return nullptr;
+      }
+      // A batch with no rows left has nothing for later transforms to do.
+      if (PERFETTO_UNLIKELY(!batch->size())) {
+        break;
       }
     }
     if (PERFETTO_LIKELY(batch->size())) {
@@ -327,12 +355,19 @@ PERFETTO_NO_INLINE void Pipeline::SourceDone(State& s) const {
   EndUpTo(0, s);
 }
 
-PERFETTO_NO_INLINE void Pipeline::EndRunsUpTo(uint32_t segment,
-                                              State& s) const {
+PERFETTO_NO_INLINE void Pipeline::EndRunsUpTo(uint32_t segment, State& s) {
   for (uint32_t seg = s.ended_segments; seg <= segment; ++seg) {
     OperatorState::EndRuns(s.held[seg]);
   }
   s.ended_segments = segment + 1;
+}
+
+void Pipeline::EndStateRun(void* state) {
+  auto& s = *static_cast<State*>(state);
+  auto last = static_cast<uint32_t>(s.held.size() - 1);
+  if (s.ended_segments <= last) {
+    EndRunsUpTo(last, s);
+  }
 }
 
 void Pipeline::Fail(State& state, base::Status status) {
@@ -350,6 +385,27 @@ void Pipeline::StepFailed(base::Status status, State& state) {
 PERFETTO_NO_INLINE void Pipeline::TransformFailed(const State::Link& link,
                                                   State& state) {
   StepFailed(link.op->status(*link.state), state);
+}
+
+bool Pipeline::HasInPlace() const {
+  const Segment& last = segments_[last_segment_];
+  if (last.first != last.end) {
+    return false;
+  }
+  return last.start_op != nullptr || source_.HasInPlace();
+}
+
+const RowsInPlace* Pipeline::InPlace(const OperatorState& state) const {
+  const Segment& last = segments_[last_segment_];
+  if (last.first != last.end) {
+    return nullptr;
+  }
+  const auto& s = state.Cast<State>();
+  if (!last.start_op) {
+    return source_.InPlace(*s.source_state);
+  }
+  return last.start_op->InPlace(
+      *s.operators[static_cast<uint32_t>(last.start)]);
 }
 
 }  // namespace perfetto::trace_processor::core::exec

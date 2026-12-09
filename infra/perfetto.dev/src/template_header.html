@@ -29,6 +29,9 @@
 <% if (img) { %>
   <meta property="og:image" content="<%= img %>">
 <% } %>
+<% if (isPost && post.hidden) { %>
+  <meta name="robots" content="noindex">
+<% } %>
 <% if (isPost) { %>
   <meta property="article:published_time" content="<%= post.isoDate %>">
 <% } %>
@@ -76,6 +79,9 @@
   <% } %>
   <% if (!inDocs) { %>
   <a href="/docs/">Docs</a>
+  <% } %>
+  <% if (!inBlog) { %>
+  <a href="/blog/">Blog</a>
   <% } %>
   <%# The blog is deliberately unlisted for now: no top-bar link, reachable
       only by going to /blog/ directly. Re-add here to launch it. %>

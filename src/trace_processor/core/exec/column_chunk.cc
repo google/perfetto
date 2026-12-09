@@ -62,7 +62,6 @@ void CopyIndexed(const ColumnView& view,
   uint8_t* dest = chunk.Values<uint8_t>() + uint64_t{offset} * kWidth;
   if constexpr (kWidth == sizeof(uint32_t)) {
     // A sequence column has no storage: each value is where it is stored.
-    // Only Id columns are sequences.
     if (view.kind() == ColumnView::Kind::kSequence) {
       for (uint32_t i = 0; i < count; ++i) {
         uint32_t value = index(i);
@@ -95,6 +94,36 @@ void WriteValidity(Valid valid,
   }
 }
 
+// For each row r in `kept`, copies the value stored at `places[r]` in
+// `sources` to row r of `dest`. Each value is `kWidth` bytes. This is a
+// function rather than a lambda: through a closure, the compiler would assume
+// the bytes written could alias the arguments and reload them every row.
+// Sequences are only checked for when `kSequence` is set, so gathering any
+// other column has no per-row branch for them.
+template <uint32_t kWidth, bool kSequence>
+void GatherValues(const GatherSource* sources,
+                  const uint32_t* places,
+                  const uint16_t* kept,
+                  uint32_t kept_count,
+                  uint8_t* dest) {
+  for (uint32_t i = 0; i < kept_count; ++i) {
+    uint32_t r = kept[i];
+    uint32_t place = places[r];
+    const GatherSource& source = sources[place >> kPlaceRowBits];
+    uint32_t index = source.start + (place & kPlaceRowMask);
+    if constexpr (kSequence) {
+      // A sequence stores no values: a row's value is its index.
+      if (!source.data) {
+        memcpy(dest + r * kWidth, &index, kWidth);
+        continue;
+      }
+    }
+    memcpy(dest + r * kWidth,
+           static_cast<const uint8_t*>(source.data) + uint64_t{index} * kWidth,
+           kWidth);
+  }
+}
+
 }  // namespace
 
 void ColumnChunk::CopyFrom(const RowBatch& batch,
@@ -108,7 +137,8 @@ void ColumnChunk::CopyFrom(const RowBatch& batch,
   SizeValidity();
   const BitVector* source = view.validity();
   if (!selection.prefix()) {
-    auto index = [&](uint32_t i) { return start + selection[i]; };
+    const uint16_t* kept = selection.indices();
+    auto index = [start, kept](uint32_t i) { return start + kept[i]; };
     DispatchOnWidth(view, [&](auto width) {
       CopyIndexed<decltype(width)::value>(view, index, count, offset, *this);
     });
@@ -142,44 +172,39 @@ void ColumnChunk::CopyFrom(const RowBatch& batch,
 
 void ColumnChunk::Gather(const ColumnView& like,
                          const GatherSource* sources,
-                         const uint32_t* batches,
-                         const uint32_t* rows,
+                         const uint32_t* places,
+                         const uint16_t* kept,
+                         uint32_t kept_count,
                          uint32_t count,
-                         bool nullable) {
+                         bool nullable,
+                         bool sequence) {
   PERFETTO_DCHECK(uint64_t{ValueWidth(like)} * kMaxBatchRows <= storage.size());
-  DispatchOnWidth(like, [&](auto width) {
-    constexpr uint32_t kWidth = decltype(width)::value;
-    uint8_t* dest = Values<uint8_t>();
-    for (uint32_t i = 0; i < count; ++i) {
-      const GatherSource& source = sources[batches[i]];
-      uint32_t index = source.start + rows[i];
-      if constexpr (kWidth == sizeof(uint32_t)) {
-        // A sequence has no storage: its value is where it would be stored.
-        // Only Id columns are sequences.
-        if (PERFETTO_UNLIKELY(!source.data)) {
-          memcpy(dest + i * kWidth, &index, kWidth);
-          continue;
-        }
-      }
-      memcpy(
-          dest + i * kWidth,
-          static_cast<const uint8_t*>(source.data) + uint64_t{index} * kWidth,
-          kWidth);
-    }
-  });
+  if (sequence) {
+    // Only Id columns are sequences, and they're 32-bit.
+    PERFETTO_DCHECK(ValueWidth(like) == sizeof(uint32_t));
+    GatherValues<sizeof(uint32_t), true>(sources, places, kept, kept_count,
+                                         Values<uint8_t>());
+  } else {
+    DispatchOnWidth(like, [&](auto width) {
+      GatherValues<decltype(width)::value, false>(
+          sources, places, kept, kept_count, Values<uint8_t>());
+    });
+  }
 
   SizeValidity();
   if (!nullable) {
     validity.FillBits(0, count, true);
     return;
   }
-  WriteValidity(
-      [&](uint32_t i) {
-        const GatherSource& source = sources[batches[i]];
-        return !source.validity ||
-               source.validity->is_set(source.start + rows[i]);
-      },
-      count, 0, validity);
+  validity.FillBits(0, count, false);
+  for (uint32_t i = 0; i < kept_count; ++i) {
+    uint32_t place = places[kept[i]];
+    const GatherSource& source = sources[place >> kPlaceRowBits];
+    if (!source.validity ||
+        source.validity->is_set(source.start + (place & kPlaceRowMask))) {
+      validity.set(kept[i]);
+    }
+  }
 }
 
 void ColumnChunk::GrowValidity() {
@@ -190,8 +215,7 @@ ColumnView ColumnChunk::View(const ColumnView& source, bool nullable) const {
   if (source.kind() == ColumnView::Kind::kVariant) {
     return ColumnView::Variants(Values<Variant>());
   }
-  auto type = source.type().Is<Id>() ? StorageType{Uint32{}} : source.type();
-  return ColumnView::Reference(type, storage.data(),
+  return ColumnView::Reference(source.type(), storage.data(),
                                nullable ? &validity : nullptr);
 }
 }  // namespace perfetto::trace_processor::core::exec

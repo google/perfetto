@@ -50,7 +50,12 @@ namespace {
 
 // Record Types
 constexpr uint32_t kEvent = 4;
+constexpr uint32_t kKernelObject = 7;
 constexpr uint32_t kSchedulerEvent = 8;
+
+// Zircon object types
+constexpr uint32_t kZxObjTypeProcess = 1;
+constexpr uint32_t kZxObjTypeThread = 2;
 
 constexpr uint32_t kSchedulerEventLegacyContextSwitch = 0;
 constexpr uint32_t kSchedulerEventContextSwitch = 1;
@@ -133,6 +138,11 @@ FuchsiaTraceParser::ParseArgs(
         fuchsia_trace_utils::ReadField<uint32_t>(arg_header, 0, 3);
     uint32_t arg_size_words =
         fuchsia_trace_utils::ReadField<uint32_t>(arg_header, 4, 15);
+    // Every argument includes its header word, so a size of 0 is malformed
+    // and would rewind |cursor|.
+    if (arg_size_words == 0) {
+      return std::nullopt;
+    }
     uint32_t arg_name_ref =
         fuchsia_trace_utils::ReadField<uint32_t>(arg_header, 16, 31);
     Arg arg;
@@ -544,6 +554,10 @@ void FuchsiaTraceParser::Parse(int64_t, FuchsiaRecord fr) {
       }
       break;
     }
+    case kKernelObject: {
+      ParseKernelObject(header, cursor, fr);
+      break;
+    }
     case kSchedulerEvent: {
       auto event_type =
           fuchsia_trace_utils::ReadField<uint32_t>(header, 60, 63);
@@ -770,6 +784,62 @@ void FuchsiaTraceParser::Parse(int64_t, FuchsiaRecord fr) {
     default: {
       PERFETTO_DFATAL("Unknown record type %u in FuchsiaTraceParser",
                       record_type);
+      break;
+    }
+  }
+}
+
+void FuchsiaTraceParser::ParseKernelObject(
+    uint64_t header,
+    fuchsia_trace_utils::RecordCursor& cursor,
+    FuchsiaRecord& fr) {
+  auto obj_type = fuchsia_trace_utils::ReadField<uint32_t>(header, 16, 23);
+  auto name_ref = fuchsia_trace_utils::ReadField<uint32_t>(header, 24, 39);
+
+  uint64_t obj_id;
+  if (!cursor.ReadUint64(&obj_id)) {
+    context_->stats_tracker->IncrementStats(stats::fuchsia_record_read_error);
+    return;
+  }
+
+  StringId name = StringId::Null();
+  if (fuchsia_trace_utils::IsInlineString(name_ref)) {
+    base::StringView name_view;
+    if (!cursor.ReadInlineString(name_ref, &name_view)) {
+      context_->stats_tracker->IncrementStats(stats::fuchsia_record_read_error);
+      return;
+    }
+    name = context_->storage->InternString(name_view);
+  } else {
+    name = fr.GetString(name_ref);
+  }
+
+  ProcessTracker* procs = context_->process_tracker.get();
+  switch (obj_type) {
+    case kZxObjTypeProcess: {
+      // Note: Fuchsia pid/tids are 64 bits but Perfetto's tables only support
+      // 32 bits. This is usually not an issue except for artificial koids
+      // which have the 2^63 bit set. This is used for things such as virtual
+      // threads.
+      UniquePid upid = procs->GetOrCreateProcess(static_cast<uint32_t>(obj_id));
+      procs->SetProcessMetadata(
+          upid, base::StringView(context_->storage->GetString(name)),
+          base::StringView());
+      break;
+    }
+    case kZxObjTypeThread: {
+      // FuchsiaTraceTokenizer has already recorded the thread's process from
+      // its "process" argument.
+      UniqueTid utid = procs->UpdateThread(
+          static_cast<uint32_t>(obj_id),
+          static_cast<uint32_t>(GetThread(obj_id).info.pid));
+      auto& tt = *context_->storage->mutable_thread_table();
+      tt[utid].set_name(name);
+      break;
+    }
+    default: {
+      // FuchsiaTraceTokenizer only forwards process and thread objects.
+      PERFETTO_DFATAL("Unexpected KernelObject type %u", obj_type);
       break;
     }
   }

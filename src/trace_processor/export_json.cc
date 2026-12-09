@@ -55,8 +55,8 @@
 #include "src/trace_processor/types/trace_processor_context.h"
 #include "src/trace_processor/types/variadic.h"
 #include "src/trace_processor/util/args_utils.h"
-#include "src/trace_processor/util/cold_sort.h"
 #include "src/trace_processor/util/json_value.h"
+#include "src/trace_processor/util/sort.h"
 
 namespace perfetto::trace_processor::json {
 
@@ -214,7 +214,7 @@ class JsonExporter {
       // is emitted before its parent's end event, even if both end events have
       // the same timestamp. To accomplish this, we perform a stable sort in
       // descending order and later iterate via reverse iterators.
-      ColdStableSortByKeyDescending(
+      StableSortByKeyDescending(
           async_end_events_.begin(), async_end_events_.end(),
           [](const Dom& event) { return event["ts"].AsInt64(); });
 
@@ -1469,22 +1469,27 @@ class JsonExporter {
           region["sa"] = base::Uint64ToHexStringNoPrefix(
               static_cast<uint64_t>(it.start_address()));
           region["sz"] = base::Uint64ToHexStringNoPrefix(
-              static_cast<uint64_t>(it.size_kb()) * 1024);
+              static_cast<uint64_t>(it.size_kb().value_or(0)) * 1024);
           region["ts"] = static_cast<int64_t>(it.module_timestamp());
           region["id"] = GetNonNullString(storage_, it.module_debugid());
           region["df"] = GetNonNullString(storage_, it.module_debug_path());
           region["bs"]["pc"] = base::Uint64ToHexStringNoPrefix(
-              static_cast<uint64_t>(it.private_clean_resident_kb()) * 1024);
+              static_cast<uint64_t>(
+                  it.private_clean_resident_kb().value_or(0)) *
+              1024);
           region["bs"]["pd"] = base::Uint64ToHexStringNoPrefix(
-              static_cast<uint64_t>(it.private_dirty_kb()) * 1024);
+              static_cast<uint64_t>(it.private_dirty_kb().value_or(0)) * 1024);
           region["bs"]["pss"] = base::Uint64ToHexStringNoPrefix(
-              static_cast<uint64_t>(it.proportional_resident_kb()) * 1024);
+              static_cast<uint64_t>(it.proportional_resident_kb().value_or(0)) *
+              1024);
           region["bs"]["sc"] = base::Uint64ToHexStringNoPrefix(
-              static_cast<uint64_t>(it.shared_clean_resident_kb()) * 1024);
+              static_cast<uint64_t>(it.shared_clean_resident_kb().value_or(0)) *
+              1024);
           region["bs"]["sd"] = base::Uint64ToHexStringNoPrefix(
-              static_cast<uint64_t>(it.shared_dirty_resident_kb()) * 1024);
+              static_cast<uint64_t>(it.shared_dirty_resident_kb().value_or(0)) *
+              1024);
           region["bs"]["sw"] = base::Uint64ToHexStringNoPrefix(
-              static_cast<uint64_t>(it.swap_kb()) * 1024);
+              static_cast<uint64_t>(it.swap_kb().value_or(0)) * 1024);
           smaps->Append(std::move(region));
         }
 

@@ -129,6 +129,13 @@ void Compiler::AddAlias(Alias alias) {
   scope_.aliases.push_back(std::move(alias));
 }
 
+void Compiler::AddAlias(NameId name, size_t first_column) {
+  const std::vector<RowColumn>& row = scope_.row;
+  AddAlias(
+      {name,
+       {row.begin() + static_cast<std::ptrdiff_t>(first_column), row.end()}});
+}
+
 void Compiler::ReplaceAliasColumns(
     const std::vector<std::pair<ColumnId, ColumnId>>& replaced) {
   for (Alias& alias : scope_.aliases) {
@@ -163,18 +170,40 @@ base::Status Compiler::BuildOperation(uint32_t stage) {
       case SYNTAQLITE_NODE_PERFETTO_INTERVALS_FROM_EVENTS:
         name = "INTERVALS FROM EVENTS";
         break;
-      case SYNTAQLITE_NODE_PERFETTO_PIPE_JOIN: {
-        const auto* join = Node<SyntaqlitePerfettoPipeJoin>(p_, stage);
-        if (!syntaqlite_node_is_present(join->on_expr) &&
-            !syntaqlite_node_is_present(join->using_columns)) {
+      case SYNTAQLITE_NODE_PERFETTO_TREE_FIND: {
+        const auto* find = Node<SyntaqlitePerfettoTreeFind>(p_, stage);
+        if (find->join_type != SYNTAQLITE_JOIN_TYPE_INNER &&
+            find->join_type != SYNTAQLITE_JOIN_TYPE_LEFT) {
           return source_(stage).AddTraceback(
-              0, base::ErrStatus("JOIN needs ON or USING to say which rows "
-                                 "match; a join of every row with every "
-                                 "other is not supported"));
+              0, base::ErrStatus("TREE FIND can only be preceded by LEFT"));
         }
-        name = "JOIN";
+        name = "TREE FIND";
         break;
       }
+      case SYNTAQLITE_NODE_PERFETTO_TREE_FOLD:
+        name = Node<SyntaqlitePerfettoTreeFold>(p_, stage)->kind ==
+                       SYNTAQLITE_PERFETTO_TREE_FOLD_KIND_CONTRACT
+                   ? "TREE CONTRACT"
+                   : "TREE ABSORB";
+        break;
+      case SYNTAQLITE_NODE_PERFETTO_TREE_PRUNE:
+        name = "TREE PRUNE";
+        break;
+      case SYNTAQLITE_NODE_PERFETTO_TREE_REPARENT:
+        name = "TREE REPARENT";
+        break;
+      case SYNTAQLITE_NODE_PERFETTO_TREE_MERGE_SIBLINGS:
+        name = "TREE MERGE SIBLINGS";
+        break;
+      case SYNTAQLITE_NODE_PERFETTO_TREE_MERGE_INTO_PARENT:
+        name = "TREE MERGE INTO PARENT";
+        break;
+      case SYNTAQLITE_NODE_PERFETTO_TREE_INVERT:
+        name = "TREE INVERT";
+        break;
+      case SYNTAQLITE_NODE_PERFETTO_TREE_EXPAND:
+        name = "TREE EXPAND";
+        break;
       default: {
         std::string sql = source_(stage).sql();
         name = sql.substr(0, sql.find_first_of(" \n"));
@@ -392,8 +421,8 @@ base::StatusOr<Aggregate> Compiler::ResolveAggregate(uint32_t expr) {
   uint32_t arg_id = syntaqlite_list_child_id(args, 0);
   ASSIGN_OR_RETURN(aggregate.column, ResolveColumnExpr(arg_id));
   const auto& type = plan_.columns()[aggregate.column].type;
-  if (type.storage() && !(type.Is<core::Id>() || type.Is<core::Uint32>() ||
-                          type.Is<core::Int32>() || type.Is<core::Int64>())) {
+  if (type.storage() && !(type.Is<core::Uint32>() || type.Is<core::Int32>() ||
+                          type.Is<core::Int64>())) {
     return Expected(arg_id, "an integer column");
   }
   return aggregate;

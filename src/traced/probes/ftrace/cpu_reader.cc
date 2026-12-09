@@ -23,6 +23,7 @@
 #include <optional>
 #include <utility>
 
+#include "perfetto/base/compiler.h"
 #include "perfetto/base/logging.h"
 #include "perfetto/ext/base/metatrace.h"
 #include "perfetto/ext/base/utils.h"
@@ -596,21 +597,20 @@ std::optional<CpuReader::PageHeader> CpuReader::ParsePageHeader(
 
   uint32_t size_and_flags;
 
-  // On little endian, we can just read a uint32_t and reject the rest of the
-  // number later.
-  if (!CpuReader::ReadAndAdvance<uint32_t>(
-          ptr, end_of_page, base::AssumeLittleEndian(&size_and_flags)))
+  // Read the low 32 bits of the host-endian commit field and skip the rest.
+  PERFETTO_DCHECK(page_header_size_len >= 4);
+  const size_t rest_len = page_header_size_len - 4u;
+  constexpr bool kIsLittleEndian = PERFETTO_IS_LITTLE_ENDIAN();
+  const size_t low_word_off = kIsLittleEndian ? 0 : rest_len;
+  *ptr += low_word_off;
+  if (!CpuReader::ReadAndAdvance<uint32_t>(ptr, end_of_page, &size_and_flags))
     return std::nullopt;
 
   page_header.size = size_and_flags & kDataSizeMask;
   page_header.lost_events = bool(size_and_flags & kMissedEventsFlag);
   PERFETTO_DCHECK(page_header.size <= base::GetSysPageSize());
 
-  // Reject rest of the number, if applicable. On 32-bit, size_bytes - 4 will
-  // evaluate to 0 and this will be a no-op. On 64-bit, this will advance by 4
-  // bytes.
-  PERFETTO_DCHECK(page_header_size_len >= 4);
-  *ptr += page_header_size_len - 4;
+  *ptr += rest_len - low_word_off;
 
   return std::make_optional(page_header);
 }
@@ -839,12 +839,6 @@ bool CpuReader::ParseEvent(
     success &= ParseSysEnter(info, start, end, nested);
 
   } else if (PERFETTO_UNLIKELY(info.proto_field_id ==
-                               FtraceEvent::kSysExitFieldNumber)) {
-    // syscall sys_exit
-    protozero::Message* nested = begin_nested_message(info.proto_field_id);
-    success &= ParseSysExit(info, start, end, ds_config, nested, metadata);
-
-  } else if (PERFETTO_UNLIKELY(info.proto_field_id ==
                                FtraceEvent::kKprobeEventFieldNumber)) {
     // kprobes
     protozero::Message* nested = begin_nested_message(info.proto_field_id);
@@ -938,7 +932,9 @@ bool CpuReader::ParseField(const Field& field,
       // should avoid making things worse by corrupting the stack but we
       // don't need to handle it correctly.
       size_t size = std::min<size_t>(field.ftrace_size, sizeof(n));
-      memcpy(base::AssumeLittleEndian(&n),
+      constexpr bool kIsLittleEndian = PERFETTO_IS_LITTLE_ENDIAN();
+      const size_t low_bytes_off = kIsLittleEndian ? 0 : sizeof(n) - size;
+      memcpy(reinterpret_cast<uint8_t*>(&n) + low_bytes_off,
              reinterpret_cast<const void*>(field_start), size);
       // Look up the address in the printk format map and write it into the
       // proto.
@@ -1063,50 +1059,6 @@ bool CpuReader::ParseSysEnter(const Event& info,
       arg_value = ReadValue<uint32_t>(element_ptr);
     }
     message->AppendVarInt(args_field.proto_field_id, arg_value);
-  }
-  return true;
-}
-
-// static
-bool CpuReader::ParseSysExit(const Event& info,
-                             const uint8_t* start,
-                             const uint8_t* end,
-                             const FtraceDataSourceConfig* ds_config,
-                             protozero::Message* message,
-                             FtraceMetadata* metadata) {
-  if (info.fields.size() != 2) {
-    PERFETTO_DLOG("Unexpected number of fields for sys_exit");
-    return false;
-  }
-  const auto& id_field = info.fields[0];
-  const auto& ret_field = info.fields[1];
-  if (start + id_field.ftrace_size + ret_field.ftrace_size > end) {
-    return false;
-  }
-  //    field:long id;
-  if (id_field.ftrace_type != kFtraceInt32 &&
-      id_field.ftrace_type != kFtraceInt64) {
-    return false;
-  }
-  const int64_t syscall_id = ReadSignedFtraceValue(
-      start + id_field.ftrace_offset, id_field.ftrace_type);
-  message->AppendVarInt(id_field.proto_field_id, syscall_id);
-  //    field:long ret;
-  if (ret_field.ftrace_type != kFtraceInt32 &&
-      ret_field.ftrace_type != kFtraceInt64) {
-    return false;
-  }
-  const int64_t syscall_ret = ReadSignedFtraceValue(
-      start + ret_field.ftrace_offset, ret_field.ftrace_type);
-  message->AppendVarInt(ret_field.proto_field_id, syscall_ret);
-  // for any syscalls which return a new filedescriptor
-  // we mark the fd as potential candidate for scraping
-  // if the call succeeded and is within fd bounds
-  if (ds_config->syscalls_returning_fd.count(syscall_id) && syscall_ret >= 0 &&
-      syscall_ret <= std::numeric_limits<int>::max()) {
-    const auto pid = metadata->last_seen_common_pid;
-    const auto syscall_ret_u = static_cast<uint64_t>(syscall_ret);
-    metadata->fds.insert(std::make_pair(pid, syscall_ret_u));
   }
   return true;
 }

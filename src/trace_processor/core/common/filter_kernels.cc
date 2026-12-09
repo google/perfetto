@@ -16,11 +16,13 @@
 
 #include "src/trace_processor/core/common/filter_kernels.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <optional>
 #include <type_traits>
+#include <variant>
 
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/logging.h"
@@ -216,8 +218,12 @@ Range SearchSorted(const SortedColumn& column,
                    Range range) {
   switch (column.type.index()) {
     case StorageType::GetTypeIndex<Id>():
+      // The executor casts values for an id column as for a Uint32.
       return SearchId(
-          op, base::unchecked_get<CastFilterValueResult::Id>(value).value,
+          op,
+          std::holds_alternative<uint32_t>(value)
+              ? base::unchecked_get<uint32_t>(value)
+              : base::unchecked_get<CastFilterValueResult::Id>(value).value,
           range);
     case StorageType::GetTypeIndex<Uint32>():
       return SearchSortedOf<Uint32>(column, op, value, range);
@@ -335,8 +341,21 @@ uint32_t* StringFilterRegex(const StringPool* string_pool,
   if (!regex.ok()) {
     return output;
   }
-  return Filter(data, begin, end, output, regex.value(),
-                RegexComparator{string_pool});
+  return StringFilterRegex(string_pool, data, regex.value(), begin, end,
+                           output);
+}
+
+uint32_t* StringFilterRegex(const StringPool* string_pool,
+                            const StringPool::Id* data,
+                            const base::Regex& regex,
+                            const uint32_t* begin,
+                            const uint32_t* end,
+                            uint32_t* output) {
+  return Filter(data, begin, end, output, regex, RegexComparator{string_pool});
+}
+
+void SortRowIndices(uint32_t* begin, uint32_t* end) {
+  std::sort(begin, end);
 }
 
 }  // namespace perfetto::trace_processor::core::filter
