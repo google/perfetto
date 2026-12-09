@@ -55,7 +55,9 @@ class TreeNumberNodes final : public Transform {
     out->added = 2;
   }
 
-  TreeNumberNodes(uint32_t id_column, uint32_t parent_column);
+  TreeNumberNodes(uint32_t id_column,
+                  uint32_t parent_column,
+                  const char* stage);
 
   OperatorState* MakeState(Context& context) const override;
   bool Process(RowBatch&, OperatorState&) const override;
@@ -110,6 +112,7 @@ class TreeNumberNodes final : public Transform {
 
   uint32_t id_column_;
   uint32_t parent_column_;
+  const char* stage_;
 };
 
 }  // namespace perfetto::trace_processor::core::exec

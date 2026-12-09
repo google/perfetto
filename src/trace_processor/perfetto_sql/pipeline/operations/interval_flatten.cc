@@ -45,7 +45,7 @@ std::optional<uint32_t> IntervalFlatten::Prune(std::vector<bool>* needed) {
 }
 
 InputNeeds IntervalFlatten::Needs(uint32_t) const {
-  InputNeeds needs = IntervalLaneNeeds(ts_, dur_, keys_);
+  InputNeeds needs = IntervalLaneNeeds("INTERVAL FLATTEN", ts_, dur_, keys_);
   AddAggregateNeeds(aggregates_, &needs);
   needs.full_batches = true;
   return needs;

@@ -231,14 +231,16 @@ void Lowering::Apply(const input_step::Sort& step) {
   }
   if (step.keep) {
     AddOperator(New<ex::TopK>(
-        ex::TopKSpec{std::move(keys), context().pool, *step.keep}));
+        ex::TopKSpec{std::move(keys), context().pool, *step.keep, step.stage}));
     return;
   }
-  AddOperator(New<ex::Sort>(ex::SortSpec{std::move(keys), context().pool}));
+  AddOperator(
+      New<ex::Sort>(ex::SortSpec{std::move(keys), context().pool, step.stage}));
 }
 
 void Lowering::Apply(const input_step::Group& step) {
   ex::GroupedSortSpec spec;
+  spec.stage = step.stage;
   for (ColumnId key : step.keys) {
     spec.groups.push_back(QueryPosition(key));
   }
@@ -253,7 +255,7 @@ void Lowering::Apply(const input_step::Group& step) {
 
 void Lowering::Apply(const input_step::NumberTree& step) {
   AddOperator(New<ex::TreeNumberNodes>(QueryPosition(step.node),
-                                       QueryPosition(step.parent)));
+                                       QueryPosition(step.parent), step.stage));
 }
 
 void Lowering::Apply(const input_step::WalkTree& step) {
@@ -263,9 +265,9 @@ void Lowering::Apply(const input_step::WalkTree& step) {
   uint32_t node = QueryPosition(step.node_number);
   uint32_t parent = QueryPosition(step.parent_number);
   if (step.direction == TreeDirection::kUp) {
-    AddOperator(New<ex::TreeChildFirst>(node, parent));
+    AddOperator(New<ex::TreeChildFirst>(node, parent, step.stage));
   } else {
-    AddOperator(New<ex::TreeParentFirst>(node, parent));
+    AddOperator(New<ex::TreeParentFirst>(node, parent, step.stage));
   }
 }
 

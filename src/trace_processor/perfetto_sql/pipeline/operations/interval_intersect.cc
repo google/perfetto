@@ -58,7 +58,8 @@ std::optional<uint32_t> IntervalIntersect::Prune(std::vector<bool>* needed) {
 
 InputNeeds IntervalIntersect::Needs(uint32_t input) const {
   const Operand& operand = operands_[input];
-  return IntervalLaneNeeds(operand.ts, operand.dur, operand.keys);
+  return IntervalLaneNeeds("INTERVAL INTERSECTION", operand.ts, operand.dur,
+                           operand.keys);
 }
 
 std::vector<std::vector<InputColumn>> IntervalIntersect::CommonTypes() const {

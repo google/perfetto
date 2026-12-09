@@ -43,10 +43,6 @@ class Expand final : public Transform {
  private:
   friend class PipelineFormatter;
 
-  struct State : OperatorState {
-    explicit State(Context& context) : OperatorState(context) {}
-  };
-
   FlexVector<uint32_t> columns_;
 };
 

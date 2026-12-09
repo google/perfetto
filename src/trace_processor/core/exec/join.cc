@@ -47,9 +47,9 @@ constexpr uint32_t kNoBuildRow = UINT32_MAX;
 
 // For each of the first `rows` keys, writes its build row to `paired`. The
 // build keys run from `first` to `first + count - 1`, so a key's build row is
-// `key - first`, or kNoBuildRow if that's out of range. This is pipitdb's
-// Direct::pair. It covers every row, selected or not, so the loop vectorizes.
-// Returns true if any key has no match.
+// `key - first`, or kNoBuildRow if that's out of range. It covers every row,
+// selected or not, so the loop vectorizes. Returns true if any key has no
+// match.
 template <typename T>
 PERFETTO_NO_INLINE bool Pair(const T* keys,
                              uint32_t rows,
@@ -159,8 +159,8 @@ base::Status JoinBuild::ConsumeBatch(const RowBatch& in,
                                      OperatorState& state) const {
   Built& b = state.Cast<Built>();
   if (b.sequence && in.size()) {
-    // Like pipitdb's consecutive(), but not vectorized: the build side is
-    // read only once, so smaller code matters more than speed here.
+    // Not vectorized: the build side is read only once, so smaller code
+    // matters more than speed here.
     const ColumnView& key = in.column(key_);
     const int64_t* keys = Values<int64_t>(key);
     const Selection& selection = in.selection();

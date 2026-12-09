@@ -94,6 +94,7 @@ class InputPlanner {
   }
 
   void Meet(const InputNeeds& needs) {
+    stage_ = needs.stage;
     Types(needs.types_first);
     if (needs.arranged) {
       Arrange(needs.arranged->grouped_by, needs.arranged->sorted_by);
@@ -231,7 +232,8 @@ class InputPlanner {
       sort.walk = rows.tree->walk;
       rows.tree->walk.reset();
     }
-    out_.steps.push_back(input_step::Sort{keys, !rows.full_batches});
+    out_.steps.push_back(
+        input_step::Sort{keys, !rows.full_batches, std::nullopt, stage_});
     rows.reversible_scan.reset();
     rows.full_batches = true;
     rows.arrangements = {{{}, keys}};
@@ -243,8 +245,8 @@ class InputPlanner {
     RequireSortKeyTypes(sorted_by);
     OutputProperties& rows = out_.rows;
     ColumnId numbers = NewPlanColumn(bound_, node_);
-    out_.steps.push_back(
-        input_step::Group{keys, sorted_by, numbers, !rows.full_batches});
+    out_.steps.push_back(input_step::Group{keys, sorted_by, numbers,
+                                           !rows.full_batches, stage_});
     rows.columns.push_back({numbers, core::Uint32{}});
     rows.full_batches = true;
     rows.open_sort.reset();
@@ -284,8 +286,8 @@ class InputPlanner {
     if (!same_tree) {
       ColumnId node_number = NewPlanColumn(bound_, node_);
       ColumnId parent_number = NewPlanColumn(bound_, node_);
-      out_.steps.push_back(input_step::NumberTree{walk.node, walk.parent,
-                                                  node_number, parent_number});
+      out_.steps.push_back(input_step::NumberTree{
+          walk.node, walk.parent, node_number, parent_number, stage_});
       rows.columns.push_back({node_number, core::Uint32{}});
       rows.columns.push_back({parent_number, core::Uint32{}});
       rows.tree = OutputProperties::Tree{walk.node, walk.parent, std::nullopt,
@@ -296,7 +298,7 @@ class InputPlanner {
     bool up = walk.direction == TreeDirection::kUp;
     out_.steps.push_back(
         input_step::WalkTree{rows.tree->node_number, rows.tree->parent_number,
-                             walk.direction, up && !rows.full_batches});
+                             walk.direction, up && !rows.full_batches, stage_});
     rows.full_batches = up;
     rows.open_sort.reset();
     rows.reversible_scan.reset();
@@ -307,6 +309,7 @@ class InputPlanner {
   BoundPlan* bound_;
   PlanNodeId node_;
   uint32_t input_;
+  const char* stage_ = "";
   PlannedInput out_;
 };
 
@@ -449,10 +452,12 @@ void DeriveContext::Fail(base::Status status) {
   pipeline::Fail(bound_, std::move(status));
 }
 
-InputNeeds IntervalLaneNeeds(ColumnId ts,
+InputNeeds IntervalLaneNeeds(const char* stage,
+                             ColumnId ts,
                              ColumnId dur,
                              const std::vector<ColumnId>& keys) {
   InputNeeds needs;
+  needs.stage = stage;
   needs.types_first.push_back({ts, core::Int64{}, false});
   needs.types_first.push_back({dur, core::Int64{}, false});
   needs.arranged = OutputProperties::Arrangement{keys, {{ts, false}}};

@@ -73,7 +73,7 @@ void RunTreeNumberNodes(benchmark::State& state,
   DataframeScan scan({&df.column(0), &df.column(1)}, df.row_count(),
                      ReadDirection::kForwards);
   OperatorState* scan_state = scan.MakeState(context);
-  TreeNumberNodes op(0, 1);
+  TreeNumberNodes op(0, 1, "TREE");
   OperatorState* op_state = op.MakeState(context);
   RowBatch in;
   RowBatch out;

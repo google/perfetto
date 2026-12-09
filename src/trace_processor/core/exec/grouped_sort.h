@@ -38,6 +38,8 @@ struct GroupedSortSpec {
   // The keys to sort each group by. With no keys, each group keeps the input
   // order of its rows. The planner relies on this.
   FlexVector<SortKey> keys;
+  // The stage its errors name.
+  const char* stage = "";
 };
 
 // Groups rows by the group columns and stably sorts each group by the keys.
