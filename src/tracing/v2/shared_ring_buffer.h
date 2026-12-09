@@ -54,11 +54,6 @@ class SharedRingBufferInternalsForTest;
 // - For BeingWritten, Complete and RewriteRequested, those fields are format,
 //   flags, num_fragments and WriterID. Free contains the wrap count instead.
 // - In transition comments, N and M are published fragment counts.
-//
-// TODO(sashwinbalaji): CAS operations currently use the default seq_cst order.
-// Their implementation comments propose weaker orders for a later optimization
-// pass. Audit the synchronization guarantees and measure the benefit before
-// replacing seq_cst.
 class SharedRingBuffer {
  public:
   // Attaches to a ring buffer at |start|. Its layout is:
@@ -331,13 +326,22 @@ inline bool SharedRingBuffer::TryReleaseChunkAsComplete(ChunkIndex chunk_idx,
   // On failure, the reader requested a rewrite first. |*expected| receives
   // RewriteRequested(N), and the caller relocates any unpublished fragment.
   //
-  // Proposed memory ordering:
+  // Memory ordering:
   // - Success: release to publish M fragments and their sizes.
   //   The first publication also makes BufferID visible.
-  // - Failure: acquire to observe the reader's RewriteRequested(N).
+  // - Failure: acquire fence to observe the reader's RewriteRequested(N).
   //   The reader must finish copying N fragments before the writer relocates.
+  //   Using relaxed failure ordering + an acquire fence only on failure keeps
+  //   ARM64 outline atomics on __aarch64_cas4_rel instead of promoting the
+  //   common success path to __aarch64_cas4_acq_rel.
   std::atomic<uint32_t>* state_word = chunk_state_word_at(chunk_idx);
-  return state_word->compare_exchange_strong(*expected, complete_word);
+  if (PERFETTO_LIKELY(state_word->compare_exchange_strong(
+          *expected, complete_word, std::memory_order_release,
+          std::memory_order_relaxed))) {
+    return true;
+  }
+  std::atomic_thread_fence(std::memory_order_acquire);
+  return false;
 }
 
 inline bool SharedRingBuffer::TryReacquireChunkForWriting(ChunkIndex chunk_idx,
@@ -349,7 +353,7 @@ inline bool SharedRingBuffer::TryReacquireChunkForWriting(ChunkIndex chunk_idx,
   // On failure, the reader reclaimed the chunk first. The writer discards its
   // cached handle and acquires another chunk.
   //
-  // Proposed memory ordering:
+  // Memory ordering:
   // - Success: relaxed because reuse publishes no new bytes.
   //   The read-modify-write extends Complete(N)'s release sequence.
   //   The reader's acquire load still sees the N published fragments.
@@ -357,7 +361,8 @@ inline bool SharedRingBuffer::TryReacquireChunkForWriting(ChunkIndex chunk_idx,
   uint32_t expected = observed;
   std::atomic<uint32_t>* state_word = chunk_state_word_at(chunk_idx);
   return state_word->compare_exchange_strong(
-      expected, ReplaceChunkState(observed, ChunkState::kBeingWritten));
+      expected, ReplaceChunkState(observed, ChunkState::kBeingWritten),
+      std::memory_order_relaxed, std::memory_order_relaxed);
 }
 
 inline std::pair<uint32_t, uint32_t> SharedRingBuffer::LoadRwPositionsRelaxed()

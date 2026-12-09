@@ -103,7 +103,8 @@ TraceWriterV2Impl::~TraceWriterV2Impl() {
 
 TraceWriter::TracePacketHandle TraceWriterV2Impl::NewTracePacket() {
   PERFETTO_DCHECK(process_id_ == base::GetProcessId());
-  EnsurePacketClosed();
+  if (PERFETTO_UNLIKELY(packet_open_))
+    EnsurePacketClosed();
 
   stream_writer_.Reset(BeginPacketFragment(/*continues_from_prev=*/false));
   cur_packet_->Reset(&stream_writer_,
@@ -127,7 +128,11 @@ void TraceWriterV2Impl::FinishTracePacket() {
   // Finalize() can append closing bytes that cross a chunk boundary. Keep
   // packet_open_ true until it returns so GetNewBuffer() can obtain space for
   // those bytes. Then publish the final fragment without a continuation flag.
-  cur_packet_->Finalize();
+  // When called via MessageHandle::~MessageHandle() -> OnMessageFinalized(),
+  // the message is already finalized, so checking is_finalized() inline avoids
+  // a redundant out-of-line call to Message::Finalize().
+  if (PERFETTO_UNLIKELY(!cur_packet_->is_finalized()))
+    cur_packet_->Finalize();
   packet_open_ = false;
   EndPacketFragment(/*continues_on_next=*/false);
 }
