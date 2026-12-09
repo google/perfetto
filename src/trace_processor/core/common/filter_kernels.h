@@ -43,6 +43,7 @@
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/core/util/range.h"
+#include "src/trace_processor/util/glob.h"
 #include "src/trace_processor/util/sorted_search.h"
 
 // Keeping the rows of a column which compare true with a value already cast
@@ -239,6 +240,12 @@ inline PERFETTO_ALWAYS_INLINE uint32_t* StringFilterNe(
 
 // Keeps the strings which match the GLOB `pattern`. Compiled once, in
 // filter_kernels.cc, as it is too large to be worth inlining.
+// Sets in `matches` the small strings of `pool` which `matcher` matches, and
+// returns the id below which it covers them all.
+uint32_t MatchSmallStrings(const util::GlobMatcher& matcher,
+                           const StringPool& pool,
+                           BitVector* matches);
+
 uint32_t* StringFilterGlob(const StringPool* string_pool,
                            const StringPool::Id* data,
                            const char* pattern,
