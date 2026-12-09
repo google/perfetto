@@ -18,12 +18,12 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <map>
 #include <memory>
 #include <optional>
 #include <utility>
 #include <vector>
 
+#include "perfetto/ext/base/flat_hash_map.h"
 #include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/operator.h"
@@ -202,13 +202,13 @@ TEST(TreeKeyPathsTest, MatchesTheDefinitionAcrossBatchSizes) {
     keys.push_back(static_cast<int64_t>((rand >> 20) % 3));
   }
 
-  std::map<std::pair<int64_t, int64_t>, int64_t> numbers;
+  base::FlatHashMapV2<std::pair<int64_t, int64_t>, int64_t> numbers;
   std::vector<int64_t> expected;
   for (size_t i = 0; i < parents.size(); ++i) {
     int64_t parent = parents[i] < 0 ? -1 : expected[size_t(parents[i])];
-    auto [it, inserted] = numbers.emplace(std::make_pair(parent, keys[i]),
-                                          int64_t(numbers.size()));
-    expected.push_back(it->second);
+    auto [number, inserted] = numbers.Insert(std::make_pair(parent, keys[i]),
+                                             int64_t(numbers.size()));
+    expected.push_back(*number);
   }
 
   for (uint32_t chunk_rows : {1u, 13u, 2048u}) {
