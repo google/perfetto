@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "perfetto/base/logging.h"
 #include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/aggregate_function.h"
@@ -44,11 +45,33 @@ void PruneAggregates(std::vector<Aggregate>* aggregates,
   }
 }
 
+core::StorageType AggregateInputType(Aggregate::Input input) {
+  switch (input) {
+    case Aggregate::Input::kInt64:
+      return core::Int64{};
+    case Aggregate::Input::kDouble:
+      return core::Double{};
+    case Aggregate::Input::kString:
+      return core::String{};
+  }
+  PERFETTO_FATAL("For GCC");
+}
+
+core::StorageType AggregateOutputType(Aggregate::Function function,
+                                      Aggregate::Input input) {
+  if (function == Aggregate::Function::kCountStar ||
+      function == Aggregate::Function::kCount) {
+    return core::Int64{};
+  }
+  return AggregateInputType(input);
+}
+
 void AddAggregateNeeds(base::Span<const Aggregate> aggregates,
                        InputNeeds* needs) {
   for (const Aggregate& agg : aggregates) {
     if (agg.reads_column()) {
-      needs->types_then.push_back({agg.column, core::Int64{}, false});
+      needs->types_then.push_back(
+          {agg.column, AggregateInputType(agg.input), false});
     }
   }
 }
@@ -56,12 +79,12 @@ void AddAggregateNeeds(base::Span<const Aggregate> aggregates,
 core::exec::AggregateCall LowerAggregate(Lowering* c, const Aggregate& agg) {
   core::exec::AggregateCall call;
   call.function = agg.function;
+  call.input = agg.input;
   if (agg.reads_column()) {
-    // TODO(lalitm): Replace this with numeric normalization and support
-    // Double totals. With dynamically typed input, a Double in a later batch
-    // may require promoting earlier Int64 values. Picking one numeric type
-    // for the whole column may then need a breaker that buffers the input.
     call.column = c->QueryPosition(agg.column);
+  }
+  if (agg.input == Aggregate::Input::kString) {
+    call.pool = c->context().pool;
   }
   return call;
 }

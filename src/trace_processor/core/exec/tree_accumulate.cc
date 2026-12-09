@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <utility>
 
@@ -25,6 +26,7 @@
 #include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/aggregate_function.h"
+#include "src/trace_processor/core/exec/column_chunk.h"
 #include "src/trace_processor/core/exec/column_view.h"
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/operator.h"
@@ -95,7 +97,7 @@ FlexVector<const AggregateFunction*> MakeFunctions(
     const TreeAccumulateSpec& spec) {
   FlexVector<const AggregateFunction*> functions;
   for (const AggregateCall& call : spec.aggregates) {
-    functions.push_back(&GetAggregateFunction(call.function));
+    functions.push_back(&GetAggregateFunction(call));
   }
   return functions;
 }
@@ -146,6 +148,7 @@ bool Accumulate(const TreeAccumulateSpec& spec,
                    count, &input);
     }
     GroupStates states{s.states.data() + offset, stride};
+    states.pool = spec.aggregates[a].pool;
     offset += function.state_words();
     if (function.tracks_seen()) {
       states.seen = s.seen[a]->For(static_cast<uint32_t>(nodes_needed),
@@ -162,19 +165,23 @@ bool Accumulate(const TreeAccumulateSpec& spec,
     chunk.SizeValidity();
     if (selection.prefix()) {
       function.Finalize(states, nodes, count, values, &chunk.validity);
+      StoreResults(function, values, count);
     } else {
       s.values.resize(count);
       s.valid.resize(count);
       function.Finalize(states, nodes, count, s.values.data(), &s.valid);
+      StoreResults(function, s.values.data(), count);
       const uint16_t* indices = selection.indices();
-      const int64_t* kept_values = s.values.data();
+      const auto* kept = reinterpret_cast<const uint8_t*>(s.values.data());
+      auto* to = reinterpret_cast<uint8_t*>(values);
+      size_t width = ValueWidth(function.output());
       for (uint32_t row = 0; row < count; ++row) {
-        values[indices[row]] = kept_values[row];
+        memcpy(to + indices[row] * width, kept + row * width, width);
         chunk.validity.change(indices[row], s.valid.is_set(row));
       }
     }
     batch.AddColumn(
-        ColumnView::Reference(StorageType{Int64{}}, values, &chunk.validity),
+        ColumnView::Reference(function.output(), values, &chunk.validity),
         std::move(buffer));
   }
   if (overflow) {

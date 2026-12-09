@@ -89,9 +89,11 @@ class Builder {
   struct AggregateItem {
     using Function = core::exec::AggregateCall::Function;
     NameId name = 0;
+    using Input = core::exec::AggregateCall::Input;
     Function function = Function::kCountStar;
     // Ignored for kCountStar.
     ColumnId column = 0;
+    Input input = Input::kInt64;
   };
 
   struct IntervalOperand {
