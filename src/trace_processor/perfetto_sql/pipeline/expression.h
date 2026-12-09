@@ -35,6 +35,7 @@ class StringPool;
 namespace perfetto::trace_processor::pipeline {
 
 class Compiler;
+class LogicalPlan;
 struct OutputProperties;
 class PlanCodec;
 
@@ -69,6 +70,11 @@ base::Status CompileExpr(Compiler*, uint32_t expr, Expr* out);
 // is built allow. Unknown if it reads a column of unknown type. A failure
 // names what was expected, for Compiler::Expected.
 base::StatusOr<PlanType> CheckExprType(const Compiler&, const Expr&);
+
+// The type of `expr`, checked as far as the column types known in `plan`
+// allow. Unknown if it reads a column of unknown type. A failure names what
+// was expected.
+base::StatusOr<PlanType> CheckExprType(const LogicalPlan& plan, const Expr&);
 
 // Marks the columns `expr` reads.
 void MarkExprColumns(const Expr&, std::vector<bool>* needed);
