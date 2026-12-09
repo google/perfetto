@@ -39,6 +39,7 @@
 #include "src/trace_processor/perfetto_sql/pipeline/aggregate.h"
 #include "src/trace_processor/perfetto_sql/pipeline/column_pruning.h"
 #include "src/trace_processor/perfetto_sql/pipeline/expression.h"
+#include "src/trace_processor/perfetto_sql/pipeline/filter_placement.h"
 #include "src/trace_processor/perfetto_sql/pipeline/literal.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/aggregate_stage.h"
@@ -500,6 +501,7 @@ PreparedStatement Builder::Finish(Relation root,
   for (const NamedColumn& out : outputs) {
     PERFETTO_CHECK(out.id < plan_->columns().size());
   }
+  PlaceFilters(*plan_);
   PruneColumns(*plan_);
   return PreparedStatement(std::move(plan_));
 }

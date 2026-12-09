@@ -43,6 +43,7 @@
 #include "src/trace_processor/perfetto_sql/pipeline/column_pruning.h"
 #include "src/trace_processor/perfetto_sql/pipeline/iterator.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
+#include "src/trace_processor/perfetto_sql/pipeline/logical_plan_test_utils.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operation_registry.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/order_by.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/scan.h"
@@ -405,8 +406,8 @@ TEST_F(PhysicalPlanTest, ReordersHoldOnlyColumnsReadAfterThem) {
 
 // A LIMIT straight after a sort makes the sort output only the rows the LIMIT
 // reads, so with no offset the LIMIT needs no operator of its own. Steps
-// keeping every row may come between; a WHERE may not, as rows it drops would
-// have to be replaced.
+// keeping every row may come between; a WHERE left between may not, as rows it
+// drops would have to be replaced.
 TEST_F(PhysicalPlanTest, ALimitKeepsOnlyTheRowsItReadsFromASort) {
   Exec("CREATE TABLE t(id INTEGER, n INTEGER)");
   Exec("INSERT INTO t VALUES (1, 5), (2, 3), (3, 4), (4, 1), (5, 2)");
@@ -421,9 +422,13 @@ TEST_F(PhysicalPlanTest, ALimitKeepsOnlyTheRowsItReadsFromASort) {
             "main: DataframeScan | TopK(#1; 2) / Served");
   EXPECT_EQ(plan("FROM t |> ORDER BY n |> EXTEND n + 1 AS m |> LIMIT 2"),
             "main: DataframeScan | TopK(#1; 2) / Served | Compute((#1 + 1))");
-  EXPECT_EQ(
-      plan("FROM t |> ORDER BY n |> WHERE id > 1 |> LIMIT 2"),
-      "main: DataframeScan | Sort(#1) / Served | Filter(#0 > ?0) | Limit(2)");
+  EXPECT_EQ(plan("FROM t |> ORDER BY n |> EXTEND id + 0 AS j |> WHERE j > 1 "
+                 "|> LIMIT 2"),
+            "main: DataframeScan | Sort(#1) / Served | Compute((#0 + 0)) | "
+            "Filter(#2 > ?0) | Limit(2)");
+  // A WHERE below the sort leaves it free to keep only the rows read.
+  EXPECT_EQ(plan("FROM t |> ORDER BY n |> WHERE id > 1 |> LIMIT 2"),
+            "main: SortedScan | TopK(#1; 2) / Served");
   // Counts past what a batch or a sort holds are kept whole.
   EXPECT_EQ(plan("FROM t |> ORDER BY n |> LIMIT 5000000000"),
             "main: DataframeScan | Sort(#1) / Served | Limit(5000000000)");
@@ -1009,6 +1014,96 @@ TEST_F(PhysicalPlanTest, JoinKeepsSparseColumns) {
   ASSERT_TRUE(left_rows.ok()) << left_rows.status().message();
   EXPECT_THAT(*left_rows, ElementsAre(Pair(0, 1), Pair(1, std::nullopt),
                                       Pair(2, 3), Pair(5, 4)));
+}
+
+// A WHERE moves below every stage it commutes with, so a condition reaching a
+// scan searches it. A condition on a column a stage computes stays above it.
+TEST_F(PhysicalPlanTest, WhereMovesBelowStagesItCommutesWith) {
+  catalog_.AddTable("ix", {"id", "k", "v"},
+                    {{0, 7, 1}, {1, 5, 9}, {2, 7, 9}, {3, 5, 4}, {4, 7, 9}});
+  auto compiled = Compile(
+      "FROM ix |> EXTEND v + 1 AS w |> ORDER BY v |> WHERE id >= 1 "
+      "|> WHERE w > 5");
+  ASSERT_TRUE(compiled.ok()) << compiled.status().message();
+  EXPECT_EQ(LogicalPlanToString(*compiled),
+            "Scan(table ix) [#0:uint32 AS id, #1:uint32 AS k, #2:uint32 AS v]\n"
+            "Where(#0 >= 1)\n"
+            "Compute((#2 + 1) -> #3:int64)\n"
+            "Where(#3 > 5)\n"
+            "OrderBy(#2)\n"
+            "Output(#0 AS id, #1 AS k, #2 AS v, #3 AS w)\n");
+  auto plan = Plan(
+      "FROM ix |> EXTEND v + 1 AS w |> ORDER BY v |> WHERE id >= 1 "
+      "|> WHERE w > 5");
+  ASSERT_TRUE(plan.ok()) << plan.status().message();
+  EXPECT_EQ(PhysicalPlanToString(**plan),
+            "main: SortedScan | Compute((#2 + 1)) | Filter(#3 > ?1) | "
+            "CombineBatches | Sort(#2) / Served");
+  auto rows = Run(**plan, "w");
+  ASSERT_TRUE(rows.ok()) << rows.status().message();
+  EXPECT_THAT(*rows, ElementsAre(Pair(1, 10), Pair(2, 10), Pair(4, 10)));
+
+  // A condition on a group key keeps or drops whole groups; one on an
+  // aggregate stays above it.
+  auto grouped = Compile(
+      "FROM ix |> AGGREGATE COUNT(*) AS n GROUP BY k |> WHERE k = 7 "
+      "|> WHERE n > 1");
+  ASSERT_TRUE(grouped.ok()) << grouped.status().message();
+  EXPECT_EQ(LogicalPlanToString(*grouped),
+            "Scan(table ix) [#1:uint32 AS k]\n"
+            "Where(#1 = 7)\n"
+            "Aggregate(key=#1, COUNT(*) -> #3:int64)\n"
+            "Where(#3 > 1)\n"
+            "Output(#1 AS k, #3 AS n)\n");
+  // A WHERE above a LIMIT stays there: below, it would change which rows the
+  // LIMIT keeps.
+  auto limited = Compile("FROM ix |> LIMIT 2 |> WHERE id >= 1");
+  ASSERT_TRUE(limited.ok()) << limited.status().message();
+  EXPECT_EQ(LogicalPlanToString(*limited),
+            "Scan(table ix) [#0:uint32 AS id, #1:uint32 AS k, #2:uint32 AS v]\n"
+            "Limit(2, 0)\n"
+            "Where(#0 >= 1)\n"
+            "Output(#0 AS id, #1 AS k, #2 AS v)\n");
+}
+
+// A condition on either side of an inner join filters that side before it is
+// joined. A left join outputs each input row whatever its right side holds, so
+// a condition on a right side column stays above it.
+TEST_F(PhysicalPlanTest, WhereMovesToTheSideOfAJoinItReads) {
+  catalog_.AddTable("t", {"id", "v"}, {{0, 1}, {1, 2}, {2, 3}, {5, 4}});
+  catalog_.AddTable("u", {"id", "w"}, {{0, 10}, {1, 20}, {2, 30}});
+  auto plan = Plan(
+      "FROM t |> JOIN u ON u.id = t.id |> WHERE w = 20 |> WHERE v > 1 "
+      "|> SELECT t.id, w");
+  ASSERT_TRUE(plan.ok()) << plan.status().message();
+  EXPECT_EQ(PhysicalPlanToString(**plan),
+            "side: SortedScan\n"
+            "main: SortedScan | Join(inner; #0 = build 0)");
+  auto rows = Run(**plan, "w");
+  ASSERT_TRUE(rows.ok()) << rows.status().message();
+  EXPECT_THAT(*rows, ElementsAre(Pair(1, 20)));
+
+  auto left = Plan(
+      "FROM t |> LEFT JOIN u ON u.id = t.id |> WHERE w = 20 |> WHERE v > 1 "
+      "|> SELECT t.id, w");
+  ASSERT_TRUE(left.ok()) << left.status().message();
+  EXPECT_EQ(PhysicalPlanToString(**left),
+            "side: DataframeScan\n"
+            "main: SortedScan | Join(left; #0 = build 0) | Filter(#2 = ?1)");
+
+  // A condition of any shape moves if all its columns come from one side; one
+  // reading both sides stays above the join.
+  auto mixed = Plan(
+      "FROM t |> JOIN u ON u.id = t.id |> WHERE v = 1 OR v > 2 "
+      "|> WHERE v * 10 <= w |> SELECT t.id, w");
+  ASSERT_TRUE(mixed.ok()) << mixed.status().message();
+  EXPECT_EQ(PhysicalPlanToString(**mixed),
+            "side: DataframeScan\n"
+            "main: DataframeScan | Filter(((#1 = 1) OR (#1 > 2))) | "
+            "Join(inner; #0 = build 0) | Filter(((#1 * 10) <= #2))");
+  auto mixed_rows = Run(**mixed, "w");
+  ASSERT_TRUE(mixed_rows.ok()) << mixed_rows.status().message();
+  EXPECT_THAT(*mixed_rows, ElementsAre(Pair(0, 10), Pair(2, 30)));
 }
 
 // Each operand is grouped by its PER keys and sorted by ts within each group,

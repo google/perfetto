@@ -23,6 +23,8 @@ source_set("pipeline") {
   sources = [
     "builder.cc",
     "builder.h",
+    "filter_placement.cc",
+    "filter_placement.h",
     "operation_registry.cc",
   ]
   deps = [

@@ -49,6 +49,7 @@ class OrderBy final : public PlanOperation {
   // PlanOperation implementation. Dispatch goes through the base interface.
   std::optional<uint32_t> Prune(std::vector<bool>* needed) override;
   InputNeeds Needs(uint32_t input) const override;
+  std::optional<uint32_t> MovesCondition(ColumnId) const override { return 0; }
   OutputProperties Derive(DeriveContext&) const override;
   void Lower(Lowering*, const PlanNode&) const override;
   void Serialize(PlanCodec&) override;

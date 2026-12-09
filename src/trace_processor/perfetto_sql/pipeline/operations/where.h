@@ -18,6 +18,7 @@
 #define SRC_TRACE_PROCESSOR_PERFETTO_SQL_PIPELINE_OPERATIONS_WHERE_H_
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -50,6 +51,11 @@ class Where final : public PlanOperation {
 
   // Adds a WHERE testing `conjuncts` above the root of `plan`.
   static void AddToPlan(LogicalPlan* plan, std::vector<Expr> conjuncts);
+
+  // Removes the conjuncts `take` holds for, and returns them as a WHERE.
+  Where Take(const std::function<bool(const Expr&)>& take);
+  void Append(Where other);
+  bool empty() const { return conjuncts_.empty(); }
 
  private:
   friend class Builder;

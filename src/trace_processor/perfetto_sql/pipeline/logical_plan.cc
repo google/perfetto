@@ -16,6 +16,8 @@
 
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
 
+#include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -88,6 +90,63 @@ PlanNodeId LogicalPlan::AddNode(PlanOperation* operation,
   return id;
 }
 
+PlanNodeId LogicalPlan::InsertBelow(PlanNodeId parent,
+                                    uint32_t input,
+                                    PlanOperation* operation) {
+  auto id = static_cast<PlanNodeId>(nodes_.size());
+  PlanNodeId child = nodes_[parent].children()[input];
+  nodes_.emplace_back(operation, std::vector<PlanNodeId>{child});
+  nodes_[parent].children()[input] = id;
+  return id;
+}
+
+void LogicalPlan::SortInputsFirst() {
+  constexpr PlanNodeId kUnplaced = UINT32_MAX;
+  std::vector<PlanNodeId> new_ids(nodes_.size(), kUnplaced);
+  std::vector<PlanNodeId> order;
+  std::vector<std::pair<PlanNodeId, size_t>> walk;
+  for (PlanNodeId id = 0; id < nodes_.size(); ++id) {
+    if (new_ids[id] != kUnplaced) {
+      continue;
+    }
+    walk.emplace_back(id, 0);
+    while (!walk.empty()) {
+      auto& [node, next] = walk.back();
+      const std::vector<PlanNodeId>& children = nodes_[node].children();
+      if (next < children.size()) {
+        PlanNodeId child = children[next++];
+        if (new_ids[child] == kUnplaced) {
+          walk.emplace_back(child, 0);
+        }
+        continue;
+      }
+      new_ids[node] = static_cast<PlanNodeId>(order.size());
+      order.push_back(node);
+      walk.pop_back();
+    }
+  }
+  std::vector<PlanNode> sorted;
+  sorted.reserve(order.size());
+  for (PlanNodeId id : order) {
+    sorted.push_back(std::move(nodes_[id]));
+    for (PlanNodeId& child : sorted.back().children()) {
+      child = new_ids[child];
+    }
+  }
+  nodes_ = std::move(sorted);
+  root_ = new_ids[root_];
+}
+
+std::vector<uint32_t> LogicalPlan::ParentCounts() const {
+  std::vector<uint32_t> parents(nodes_.size());
+  for (const PlanNode& node : nodes_) {
+    for (PlanNodeId child : node.children()) {
+      parents[child]++;
+    }
+  }
+  return parents;
+}
+
 void LogicalPlan::Bypass(PlanNodeId node) {
   PlanNodeId input = nodes_[node].children()[0];
   for (PlanNode& other : nodes_) {
@@ -104,6 +163,10 @@ void LogicalPlan::Bypass(PlanNodeId node) {
 
 void PlanOperation::MoveSqlSourcesToDataframeArgs(const NameTable&,
                                                   std::vector<std::string>*) {}
+
+std::optional<uint32_t> PlanOperation::MovesCondition(ColumnId) const {
+  return std::nullopt;
+}
 
 void PlanOperation::Rewrite(BoundPlan*,
                             PlanNodeId,

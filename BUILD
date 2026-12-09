@@ -4142,6 +4142,8 @@ perfetto_filegroup(
     srcs = [
         "src/trace_processor/perfetto_sql/pipeline/builder.cc",
         "src/trace_processor/perfetto_sql/pipeline/builder.h",
+        "src/trace_processor/perfetto_sql/pipeline/filter_placement.cc",
+        "src/trace_processor/perfetto_sql/pipeline/filter_placement.h",
         "src/trace_processor/perfetto_sql/pipeline/operation_registry.cc",
     ],
 )

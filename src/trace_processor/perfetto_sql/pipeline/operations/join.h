@@ -43,6 +43,8 @@ class Join final : public PlanOperation {
   friend class Builder;
 
   std::optional<uint32_t> Prune(std::vector<bool>* needed) override;
+  // Not a LEFT JOIN's right side, whose NULLs a condition above must see.
+  std::optional<uint32_t> MovesCondition(ColumnId column) const override;
   std::vector<std::vector<InputColumn>> CommonTypes() const override;
   OutputProperties Derive(DeriveContext&) const override;
   void Lower(Lowering*, const PlanNode&) const override;
