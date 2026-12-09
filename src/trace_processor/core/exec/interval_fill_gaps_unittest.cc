@@ -94,7 +94,6 @@ IntervalFillGapsSpec MakeSpec(uint32_t background, bool keyed) {
   IntervalFillGapsSpec spec;
   spec.input.ts_column = 0;
   spec.input.dur_column = 1;
-  spec.input.forever = true;
   if (keyed) {
     spec.input.key_columns = {2};
     spec.input.group_column = 4;

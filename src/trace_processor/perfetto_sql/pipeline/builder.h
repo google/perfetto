@@ -216,6 +216,13 @@ class Builder {
       ColumnId bg_dur,
       base::Span<const ColumnId> bg_keys,
       base::Span<const FillGapsOutput> outputs);
+  // Every row with a dur to the next event in its lane, or to `close` if last.
+  base::StatusOr<RelationWithColumns> IntervalsFromEvents(
+      Relation input,
+      ColumnId ts,
+      base::Span<const ColumnId> keys,
+      std::optional<ColumnId> close,
+      NameId dur_name);
 
   // Consumes this builder into a PreparedStatement outputting `outputs`.
   PreparedStatement Finish(Relation root,
