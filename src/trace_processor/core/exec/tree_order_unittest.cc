@@ -25,6 +25,7 @@
 #include <variant>
 #include <vector>
 
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/dataframe/dataframe.h"
@@ -89,9 +90,9 @@ class RowSource final : public Source {
       }
     }
     out.Reset();
-    test::AddCopy(s.context(), s.ids, nullptr, &out);
-    test::AddCopy(s.context(), s.parents, &s.validity, &out);
-    test::AddCopy(s.context(), s.payloads, nullptr, &out);
+    test::AddCopy(s.context(), base::MakeSpan(s.ids), nullptr, &out);
+    test::AddCopy(s.context(), base::MakeSpan(s.parents), &s.validity, &out);
+    test::AddCopy(s.context(), base::MakeSpan(s.payloads), nullptr, &out);
     out.SetRowCount(count);
     s.offset += count;
     return true;

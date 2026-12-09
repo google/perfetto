@@ -22,6 +22,7 @@
 #include <benchmark/benchmark.h>
 
 #include <cstdint>
+#include <initializer_list>
 #include <memory>
 #include <random>
 #include <string>
@@ -184,7 +185,7 @@ class ExecLookup {
   // `scan` and the steps must outlive it.
   ExecLookup(const Source* scan,
              FlexVector<Pipeline::Step> steps,
-             const std::vector<Condition>& conditions,
+             std::initializer_list<Condition> conditions,
              const StringPool* pool)
       : scan_(scan),
         pipeline_(*scan_, std::move(steps)),

@@ -330,11 +330,12 @@ template <typename T, typename DataType, typename VL>
     const VL& vl) {
   using ValElem =
       StorageType::VariantTypeAtIndex<T, CastFilterValueListResult::Value>;
+  base::Span<const ValElem> values = vl.span();
   if constexpr (std::is_same_v<T, Id>) {
     struct Cmp {
       PERFETTO_ALWAYS_INLINE bool operator()(
           uint32_t lhs,
-          const FlexVector<ValElem>& k) const {
+          base::Span<const ValElem> k) const {
         for (const auto& v : k) {
           if (lhs == v.value)
             return true;
@@ -342,14 +343,14 @@ template <typename T, typename DataType, typename VL>
         return false;
       }
     };
-    return IdentityFilter(first_id, source_begin, source_end, dest, vl, Cmp());
+    return IdentityFilter(first_id, source_begin, source_end, dest, values,
+                          Cmp());
   } else {
     base::ignore_result(first_id);
     using D = std::remove_cv_t<std::remove_reference_t<decltype(*data)>>;
     struct Cmp {
-      PERFETTO_ALWAYS_INLINE bool operator()(
-          D lhs,
-          const FlexVector<ValElem>& k) const {
+      PERFETTO_ALWAYS_INLINE bool operator()(D lhs, base::Span<const ValElem> k)
+          const {
         for (const auto& v : k) {
           if (std::equal_to<>()(lhs, v))
             return true;
@@ -357,7 +358,7 @@ template <typename T, typename DataType, typename VL>
         return false;
       }
     };
-    return Filter(data, source_begin, source_end, dest, vl, Cmp());
+    return Filter(data, source_begin, source_end, dest, values, Cmp());
   }
 }
 

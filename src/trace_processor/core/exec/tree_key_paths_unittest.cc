@@ -24,6 +24,7 @@
 #include <utility>
 #include <vector>
 
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/pipeline.h"
@@ -80,9 +81,9 @@ class KeyedRows final : public Source {
       }
     }
     out.Reset();
-    test::AddCopy(s.context(), s.ids, nullptr, &out);
-    test::AddCopy(s.context(), s.parents, &s.validity, &out);
-    test::AddCopy(s.context(), s.keys, nullptr, &out);
+    test::AddCopy(s.context(), base::MakeSpan(s.ids), nullptr, &out);
+    test::AddCopy(s.context(), base::MakeSpan(s.parents), &s.validity, &out);
+    test::AddCopy(s.context(), base::MakeSpan(s.keys), nullptr, &out);
     out.SetRowCount(count);
     s.offset += count;
     return true;
@@ -108,11 +109,12 @@ struct Paths {
   std::vector<std::optional<int64_t>> parent_keys;
 };
 
-Paths KeyPaths(const std::vector<int64_t>& parents,
-               const std::vector<int64_t>& keys,
+Paths KeyPaths(std::vector<int64_t> parents,
+               std::vector<int64_t> keys,
                uint32_t chunk_rows) {
   ObjectArena arena;
-  KeyedRows source(parents, keys, chunk_rows);
+  size_t rows = parents.size();
+  KeyedRows source(std::move(parents), std::move(keys), chunk_rows);
   FlexVector<Pipeline::Step> ops;
   ops.push_back(arena.New<TreeNumberNodes>(0u, 1u, "TREE"));
   ops.push_back(arena.New<TreeParentFirst>(3u, 4u, "TREE"));
@@ -123,8 +125,8 @@ Paths KeyPaths(const std::vector<int64_t>& parents,
   OperatorState* state = pipeline.MakeState(context);
   RowBatch batch;
   Paths result;
-  result.keys.assign(parents.size(), -1);
-  result.parent_keys.assign(parents.size(), std::nullopt);
+  result.keys.assign(rows, -1);
+  result.parent_keys.assign(rows, std::nullopt);
   while (pipeline.GetData(batch, *state)) {
     FlatColumnReader<int64_t> ids(batch, 0);
     FlatColumnReader<int64_t> path(batch, 5);

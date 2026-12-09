@@ -17,9 +17,11 @@
 #include "src/trace_processor/core/exec/interval_lanes.h"
 
 #include <cstdint>
+#include <initializer_list>
 #include <limits>
 #include <vector>
 
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/group_table.h"
 #include "src/trace_processor/core/exec/row_batch.h"
@@ -35,21 +37,22 @@ using Result = LaneBatch::Result;
 // A batch of ts, dur, key and group number columns. A dur of `kNull` is null.
 constexpr int64_t kNull = std::numeric_limits<int64_t>::min();
 RowBatch Batch(Context& context,
-               const std::vector<int64_t>& ts,
-               const std::vector<int64_t>& dur,
-               const std::vector<int64_t>& keys,
-               const std::vector<uint32_t>& groups) {
+               std::initializer_list<int64_t> ts,
+               std::initializer_list<int64_t> dur,
+               std::initializer_list<int64_t> keys,
+               std::initializer_list<uint32_t> groups) {
   BitVector valid = BitVector::CreateWithSize(dur.size(), true);
   for (uint32_t i = 0; i < dur.size(); ++i) {
-    if (dur[i] == kNull) {
+    if (dur.begin()[i] == kNull) {
       valid.clear(i);
     }
   }
   RowBatch batch;
-  test::AddCopy(context, ts, nullptr, &batch);
-  test::AddCopy(context, dur, &valid, &batch);
-  test::AddCopy(context, keys, nullptr, &batch);
-  test::AddCopy(context, groups, nullptr, &batch);
+  test::AddCopy<int64_t>(context, {ts.begin(), ts.end()}, nullptr, &batch);
+  test::AddCopy<int64_t>(context, {dur.begin(), dur.end()}, &valid, &batch);
+  test::AddCopy<int64_t>(context, {keys.begin(), keys.end()}, nullptr, &batch);
+  test::AddCopy<uint32_t>(context, {groups.begin(), groups.end()}, nullptr,
+                          &batch);
   batch.SetRowCount(static_cast<uint32_t>(ts.size()));
   return batch;
 }

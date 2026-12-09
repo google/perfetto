@@ -18,11 +18,13 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <initializer_list>
 #include <limits>
 #include <optional>
 #include <tuple>
 #include <vector>
 
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/column_view.h"
 #include "src/trace_processor/core/exec/context.h"
@@ -122,11 +124,11 @@ TEST(IntervalFlattenTest, StreamsAcrossInputAndOutputBoundaries) {
         weight_valid.change(row, value.present);
       }
       in.Reset();
-      test::AddCopy(context, ts, nullptr, &in);
-      test::AddCopy(context, dur, nullptr, &in);
-      test::AddCopy(context, key, &key_valid, &in);
-      test::AddCopy(context, weight, &weight_valid, &in);
-      test::AddCopy(context, groups, nullptr, &in);
+      test::AddCopy(context, base::MakeSpan(ts), nullptr, &in);
+      test::AddCopy(context, base::MakeSpan(dur), nullptr, &in);
+      test::AddCopy(context, base::MakeSpan(key), &key_valid, &in);
+      test::AddCopy(context, base::MakeSpan(weight), &weight_valid, &in);
+      test::AddCopy(context, base::MakeSpan(groups), nullptr, &in);
       in.SetRowCount(count);
       OpResult result;
       uint32_t calls = 0;
@@ -164,11 +166,11 @@ TEST(IntervalFlattenTest, ErrorLeavesNoRowsForTheNextRun) {
   IntervalFlatten op(std::move(spec));
   auto state = op.MakeState(context);
   RowBatch in, out;
-  auto fill = [&](const std::vector<int64_t>& ts,
-                  const std::vector<int64_t>& dur) {
+  auto fill = [&](std::initializer_list<int64_t> ts,
+                  std::initializer_list<int64_t> dur) {
     in.Reset();
-    test::AddCopy(context, ts, nullptr, &in);
-    test::AddCopy(context, dur, nullptr, &in);
+    test::AddCopy<int64_t>(context, {ts.begin(), ts.end()}, nullptr, &in);
+    test::AddCopy<int64_t>(context, {dur.begin(), dur.end()}, nullptr, &in);
     in.SetRowCount(static_cast<uint32_t>(ts.size()));
   };
 
