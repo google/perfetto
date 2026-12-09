@@ -300,12 +300,12 @@ base::StatusOr<Builder::Relation> Builder::Join(
   PERFETTO_CHECK(plan_ != nullptr);
   PERFETTO_CHECK(!left_keys.empty() && left_keys.size() == right_keys.size());
   RETURN_IF_ERROR(CheckKeyCount(left_keys.size()));
-  pipeline::Join join;
-  join.kind_ = kind;
-  join.keys_[0].assign(left_keys.begin(), left_keys.end());
-  join.keys_[1].assign(right_keys.begin(), right_keys.end());
-  join.outputs_.assign(outputs.begin(), outputs.end());
-  return Relation{plan_->AddNode(std::move(join), {left.id, right.id})};
+  JoinDef def{kind,
+              {{left_keys.begin(), left_keys.end()},
+               {right_keys.begin(), right_keys.end()}},
+              {outputs.begin(), outputs.end()}};
+  return Relation{
+      plan_->AddNode(pipeline::Join(std::move(def)), {left.id, right.id})};
 }
 
 Builder::Relation Builder::OrderBy(Relation input, std::vector<SortKey> keys) {

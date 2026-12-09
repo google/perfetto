@@ -183,6 +183,23 @@ class PhysicalPlanTest : public ::testing::Test {
            std::to_string(static_cast<int64_t>(e->max()));
   }
 
+  base::StatusOr<std::vector<std::vector<std::optional<int64_t>>>> RunAll(
+      const std::string& sql) {
+    ASSIGN_OR_RETURN(std::unique_ptr<PhysicalPlan> plan, Plan(sql));
+    std::vector<std::vector<std::optional<int64_t>>> out;
+    RowCursor cursor(plan->source(), plan->pipelines());
+    for (bool row = cursor.Open(plan->params()); row; row = cursor.Next()) {
+      std::vector<std::optional<int64_t>> values;
+      for (const PhysicalPlan::Column& column : plan->columns()) {
+        values.push_back(IntAt(cursor, column.index));
+      }
+      out.push_back(std::move(values));
+    }
+    RETURN_IF_ERROR(cursor.status());
+    std::sort(out.begin(), out.end());
+    return out;
+  }
+
   std::vector<std::string> Names(const PhysicalPlan& plan) {
     std::vector<std::string> names;
     for (const PhysicalPlan::Column& column : plan.columns()) {
@@ -1127,6 +1144,38 @@ TEST_F(PhysicalPlanTest, JoinsEstimateTheirRowsFromTheirKeys) {
   EXPECT_EQ(EstimateOf("FROM fact |> LEFT JOIN dim ON dim.id = fact.dim "
                        "|> WHERE fact.id < 10"),
             "500/1000");
+}
+
+// A chain of joins is reordered to join the dimension a filter makes small
+// first, and the fact table probes the result.
+TEST_F(PhysicalPlanTest, JoinsAreReorderedToJoinSelectiveTablesFirst) {
+  std::vector<std::vector<std::optional<int64_t>>> facts;
+  for (int64_t i = 0; i < 1000; ++i) {
+    facts.push_back({i, i % 100});
+  }
+  catalog_.AddTable("fact", {"id", "mid"}, facts);
+  std::vector<std::vector<std::optional<int64_t>>> mids;
+  for (int64_t i = 0; i < 100; ++i) {
+    mids.push_back({i, i % 10});
+  }
+  catalog_.AddTable("mid", {"mid_id", "dim"}, mids);
+  catalog_.AddTable("dim", {"dim_id", "name"},
+                    {{0, 0}, {1, 1}, {2, 2}, {3, 3}, {4, 4}, {5, 5}});
+  const char* kSql =
+      "FROM fact |> JOIN mid ON mid_id = mid |> JOIN dim ON dim_id = dim "
+      "|> WHERE name = 3 |> SELECT id, name";
+  auto plan = [&]() -> std::string {
+    auto lowered = Plan(kSql);
+    EXPECT_TRUE(lowered.ok()) << lowered.status().message();
+    return lowered.ok() ? PhysicalPlanToString(**lowered) : "";
+  };
+  EXPECT_EQ(plan(),
+            "side: SortedScan\n"
+            "side: DataframeScan | Join(inner; #1 = build 0)\n"
+            "main: DataframeScan | Join(inner; #1 = build 1)");
+  auto rows = RunAll(kSql);
+  ASSERT_TRUE(rows.ok()) << rows.status().message();
+  EXPECT_EQ(rows->size(), 100u);
 }
 
 // A WHERE moves below every stage it commutes with, so a condition reaching a

@@ -4164,6 +4164,8 @@ perfetto_filegroup(
         "src/trace_processor/perfetto_sql/pipeline/iterator.h",
         "src/trace_processor/perfetto_sql/pipeline/join_planner.cc",
         "src/trace_processor/perfetto_sql/pipeline/join_planner.h",
+        "src/trace_processor/perfetto_sql/pipeline/join_regions.cc",
+        "src/trace_processor/perfetto_sql/pipeline/join_regions.h",
         "src/trace_processor/perfetto_sql/pipeline/literal.cc",
         "src/trace_processor/perfetto_sql/pipeline/literal.h",
         "src/trace_processor/perfetto_sql/pipeline/logical_plan.cc",

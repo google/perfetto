@@ -18,6 +18,7 @@
 #define SRC_TRACE_PROCESSOR_PERFETTO_SQL_PIPELINE_JOIN_PLANNER_H_
 
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 #include "perfetto/ext/base/span.h"
@@ -48,6 +49,46 @@ using JoinKind = core::exec::JoinSpec::Kind;
 // The largest of the known `distinct` counts (0 if unknown), else `fallback`.
 double Domain(base::Span<const double> distinct, double fallback);
 
+// Marks a side or node that is not one relation.
+inline constexpr uint32_t kNoRelation = UINT32_MAX;
+
+// An equality a join tests, between columns of equivalence set `set` from
+// relations `relations`, or kNoRelation where a side holds several.
+struct JoinEquality {
+  uint32_t set = 0;
+  double domain = 1;
+  uint32_t relations[2] = {kNoRelation, kNoRelation};
+  bool sequence[2] = {false, false};
+  bool unique[2] = {false, false};
+};
+
+// Relations joined by edges. Sets of relations are bits of a uint64_t, so a
+// graph has at most 64.
+struct Graph {
+  static constexpr uint32_t kMaxRelations = 64;
+
+  struct Relation {
+    double rows = 0;
+    double max_rows = 0;
+    // The columns it outputs, which a join building it stores.
+    double width = 0;
+  };
+
+  // An edge per inner equality; any other join is one edge, side 0 preserved.
+  struct Edge {
+    JoinKind kind = JoinKind::kInner;
+    // The relations each side's columns come from.
+    uint64_t ses[2] = {0, 0};
+    // The relations each side must hold when the edge applies: more than
+    // `ses` where reordering would change the rows (Moerkotte et al., 2013).
+    uint64_t tes[2] = {0, 0};
+    std::vector<JoinEquality> equalities;
+  };
+
+  std::vector<Relation> relations;
+  std::vector<Edge> edges;
+};
+
 // left × right divided by each key's domain; a composite key divides once by
 // `cap` instead. See the design doc.
 double EstimateJoinRows(JoinKind kind,
@@ -55,6 +96,53 @@ double EstimateJoinRows(JoinKind kind,
                         double right,
                         base::Span<const double> domains,
                         double cap);
+
+// As above, for a join in `graph`, dividing once per equivalence set.
+double EstimateJoinRows(const Graph& graph,
+                        JoinKind kind,
+                        double left,
+                        double right,
+                        base::Span<const JoinEquality> equalities);
+
+// A tree of joins of a graph's relations: each node a relation or a join of
+// two nodes before it. The root is last.
+struct JoinTree {
+  struct Node {
+    uint32_t relation = kNoRelation;
+    // For a join, its sides: for a non-inner join, the preserved one first.
+    uint32_t children[2] = {0, 0};
+    JoinKind kind = JoinKind::kInner;
+  };
+  std::vector<Node> nodes;
+};
+
+struct PricedTree {
+  uint64_t relations = 0;
+  double rows = 0;
+  // The rows every join in it makes, plus what each costs to build.
+  double cost = 0;
+};
+
+// The tree joining `a` and `b` makes, if SplitOf allows it, building the side
+// ChooseBuildSide would.
+std::optional<PricedTree> PriceJoin(const Graph& graph,
+                                    const PricedTree& a,
+                                    const PricedTree& b);
+
+// nullopt if the graph doesn't allow one of the tree's joins.
+std::optional<PricedTree> PriceTree(const Graph& graph, const JoinTree& tree);
+
+// The cheapest tree of every relation of `graph`, found by trying every split
+// of every set of relations (DPsub). nullopt if none is allowed.
+inline constexpr uint32_t kMaxExact = 10;
+struct PlannedTree {
+  JoinTree tree;
+  double cost = 0;
+};
+std::optional<PlannedTree> PlanExactly(const Graph& graph);
+
+// A cheap tree for regions too large to plan exactly (GOO, Fegaras 1998).
+std::optional<PlannedTree> PlanGreedily(const Graph& graph);
 
 }  // namespace perfetto::trace_processor::pipeline::join_planner
 

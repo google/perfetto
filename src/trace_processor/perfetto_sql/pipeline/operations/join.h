@@ -20,10 +20,12 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "src/trace_processor/core/exec/join.h"
 #include "src/trace_processor/perfetto_sql/pipeline/join_planner.h"
+#include "src/trace_processor/perfetto_sql/pipeline/join_regions.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_types.h"
 
@@ -39,6 +41,9 @@ class PlanNode;
 class Join final : public PlanOperation {
  public:
   static const OperationRegistration kRegistration;
+
+  Join() = default;
+  explicit Join(JoinDef def) : def_(std::move(def)) {}
 
  private:
   friend class Builder;
@@ -64,12 +69,7 @@ class Join final : public PlanOperation {
   join_planner::JoinSide SideOf(const OutputProperties& input,
                                 uint32_t side) const;
 
-  core::exec::JoinSpec::Kind kind_ = core::exec::JoinSpec::Kind::kInner;
-  // By input, its key columns: each is compared to the other input's key at
-  // the same index.
-  std::vector<ColumnId> keys_[2];
-  // The columns of the right side to output. All of the input's are.
-  std::vector<ColumnId> outputs_;
+  JoinDef def_;
 };
 
 }  // namespace perfetto::trace_processor::pipeline

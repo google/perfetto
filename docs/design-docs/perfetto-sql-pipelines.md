@@ -158,14 +158,6 @@ share of rows a filter left of the unique key's table. Two or more keys are a
 composite key and divide once, by the smaller table's rows. A left join keeps
 at least its input's rows.
 
-`JOIN`'s rewrite chooses which input to build from them
-(`join_planner::ChooseBuildSide`): the one cheaper to build, its rows times
-its stored columns plus one, ten times more when its key is not a sequence
-and so must be hashed, then one whose key is unique. A left join builds its
-right side. The choice is kept in `PlannedNode::build_input`, not in
-the plan, so it is made again for each run's inputs. Building the input stores
-all its columns, as probing with it passes them all on.
-
 ---
 
 ## `FROM` {#from}
@@ -496,16 +488,45 @@ all aliases.
 
 ## `JOIN`
 
-Code: `operations/join.cc`, `/src/trace_processor/core/exec/join.cc`
+Code: `operations/join.cc`, `join_planner.cc`, `join_regions.cc`,
+`/src/trace_processor/core/exec/join.cc`
 
-The build side, chosen as below, runs first, in a pipeline of its own ending
-in a `JoinBuild` sink, which stores its rows. While its key is one integer column counting up
+The build side runs first, in a pipeline of its own ending in a `JoinBuild`
+sink, which stores its rows. While its key is one integer column counting up
 by one, as a table's ids do, a key's row is found by subtracting the first
 key. Otherwise the keys are hashed in a `GroupTable`, and each key's rows are
 chained from the last to the first. The other side then streams through
-`Join`, which pairs each row with one build row per round, so no batch it outputs is
-bigger than its input. A left join outputs a batch's unmatched rows after its
-matched ones.
+`Join`, which pairs each row with one build row per round, so no batch it
+outputs is bigger than its input. A left join outputs a batch's unmatched rows
+after its matched ones.
+
+`JOIN`'s rewrite chooses which input to build from the estimates
+(`join_planner::ChooseBuildSide`): the one cheaper to build, its rows times
+its stored columns plus one, ten times more when its key is not a sequence
+and so must be hashed, then one whose key is unique. A left join builds its
+right side. The choice is kept in `PlannedNode::build_input`, not in
+the plan, so it is made again for each run's inputs. Building the input stores
+all its columns, as probing with it passes them all on.
+
+The root `JOIN` of a region of three or more relations joined by inner joins
+also chooses the order they are joined in (`PlanJoinRegion`,
+`join_regions.cc`). The region's equalities become a graph between its
+relations, with columns equal through several joins in one equivalence set
+when each is compared exactly: integers with integers, or columns of one
+type.
+`join_planner::PlanExactly` tries every split of every set of up to 10
+relations, both ways round, and keeps the cheapest tree. Larger regions, up to
+64 relations, are planned by `join_planner::PlanGreedily`, which repeatedly
+joins the two trees whose join makes the fewest rows. A tree costs the rows
+each of its joins makes plus what building one side costs
+(`join_planner::BuildCost` of the side `ChooseBuildSide` picks), so ordering
+and build-side choice price joins with one function. `join_planner::SplitOf`
+decides whether two sets may be joined, for every search. A tree no cheaper
+than the written one keeps the written order. The region is rebuilt in the
+nodes its joins held, keyed on one column pair per equivalence set crossing
+each join, and each new join outputs what is read above it. A join read by
+more than one node is a relation of its own region. A region with two columns
+of one relation in an equivalence set keeps its written order.
 
 ---
 

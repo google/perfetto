@@ -19650,6 +19650,7 @@ filegroup {
         "src/trace_processor/perfetto_sql/pipeline/expression.cc",
         "src/trace_processor/perfetto_sql/pipeline/iterator.cc",
         "src/trace_processor/perfetto_sql/pipeline/join_planner.cc",
+        "src/trace_processor/perfetto_sql/pipeline/join_regions.cc",
         "src/trace_processor/perfetto_sql/pipeline/literal.cc",
         "src/trace_processor/perfetto_sql/pipeline/logical_plan.cc",
         "src/trace_processor/perfetto_sql/pipeline/output_properties.cc",

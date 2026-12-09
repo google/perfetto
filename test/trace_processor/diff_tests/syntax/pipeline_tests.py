@@ -871,6 +871,59 @@ class PerfettoPipeline(TestSuite):
         2,0
         """))
 
+  def test_join_order_keeps_the_written_rows(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE fact AS
+        WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n
+                                WHERE i < 199)
+        SELECT i AS id, i % 20 AS mid FROM n;
+        CREATE PERFETTO TABLE mid AS
+        WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n
+                                WHERE i < 19)
+        SELECT i AS mid, i % 4 AS dim FROM n;
+        CREATE PERFETTO TABLE dim AS
+        SELECT 1 AS dim, 'a' AS name UNION ALL SELECT 2, 'b';
+        CREATE PERFETTO TABLE planned AS
+        FROM fact |> JOIN mid USING (mid) |> JOIN dim USING (dim)
+        |> WHERE name = 'b'
+        |> AGGREGATE COUNT(*) AS n, SUM(id) AS s GROUP BY name;
+        CREATE PERFETTO TABLE expected AS
+        SELECT name, COUNT(*) AS n, SUM(id) AS s
+        FROM fact JOIN mid USING (mid) JOIN dim USING (dim)
+        WHERE name = 'b' GROUP BY name;
+        SELECT p.name, p.n, p.s, e.n = p.n AND e.s = p.s AS same
+        FROM planned p JOIN expected e USING (name);
+        """,
+        out=Csv("""
+        "name","n","s","same"
+        "b",50,5000,1
+        """))
+
+  # An integer key equal to a double key isn't joined to other integer keys
+  # through it: 9007199254740993 has no exact double.
+  def test_join_order_keeps_integer_and_double_keys_apart(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE pa AS
+        SELECT 9007199254740993 AS ax UNION ALL SELECT 5;
+        CREATE PERFETTO TABLE pb AS
+        WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n
+                                WHERE i < 4999)
+        SELECT i AS bx FROM n;
+        CREATE PERFETTO TABLE pc AS SELECT 5.0 AS cd UNION ALL SELECT 7.0;
+        FROM pb |> JOIN pa ON ax = bx |> JOIN pc ON cd = bx
+        |> AGGREGATE COUNT(*) AS n;
+        """,
+        out=Csv("""
+        "n"
+        1
+        """))
+
   def test_join_needs_on_or_using(self):
     return DiffTestBlueprint(
         trace=TextProto(r''),

@@ -183,6 +183,9 @@ class PlanNode {
   PlanOperation& operation() { return *operation_; }
   const PlanOperation& operation() const { return *operation_; }
 
+  // `operation` must be made in the plan's arena.
+  void SetOperation(PlanOperation* operation) { operation_ = operation; }
+
   // Swaps the operations of this node and `other`, each keeping its children.
   void SwapOperation(PlanNode* other) {
     std::swap(operation_, other->operation_);

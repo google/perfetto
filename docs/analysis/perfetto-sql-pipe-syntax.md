@@ -394,9 +394,8 @@ Diagram(
 - `NULL`s come first when ascending and last when descending, as in SQLite.
 - Rows equal on every key keep their order.
 - Keeps all columns and aliases.
-- `INTERVAL FLATTEN`, `INTERVAL FILL GAPS`, `INTERVALS FROM EVENTS`,
-  `TREE ACCUMULATE` and `AGGREGATE` arrange rows their own way, so put
-  `ORDER BY` after them.
+- `JOIN`, the interval stages, `TREE ACCUMULATE`, `GRAPH TREE` and
+  `AGGREGATE` arrange rows their own way, so put `ORDER BY` after them.
 
 ### `LIMIT` {#limit}
 
@@ -444,6 +443,8 @@ Diagram(
 - An inner join holds in memory the side expected to be cheaper to hold
   after its `WHERE`s, and streams the other past it. A left join holds its
   right side.
+  Consecutive inner joins of three or more tables are joined in the order
+  expected to make the fewest rows, whatever the order written.
 - An inner join drops rows without a match, and a left join keeps them once,
   with nulls for the right side's columns.
 - Outputs the input's columns, then the right side's. The rows have no known

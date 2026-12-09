@@ -58,6 +58,8 @@ source_set("plan") {
     "iterator.h",
     "join_planner.cc",
     "join_planner.h",
+    "join_regions.cc",
+    "join_regions.h",
     "literal.cc",
     "literal.h",
     "logical_plan.cc",
