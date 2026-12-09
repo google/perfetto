@@ -104,7 +104,7 @@ A `<per-clause>` lists the columns that split rows into groups:
 Diagram(Terminal('PER'), OneOrMore(NonTerminal('column'), Terminal(',')))
 ```
 
-A column listed again groups nothing new.
+A column listed again groups nothing new and is output once.
 
 ### Limits
 
@@ -592,7 +592,7 @@ Diagram(
 - **Output:** The keys, then the aggregates. A key is named by its `AS` name,
   or else its column name without qualifier. Every other column and all aliases
   are dropped. A key listed twice, even as `cpu` and `t.cpu`, groups once
-  but is output twice.
+  and is output once, under the first name it is listed with.
 - **Order:** Groups come out in the order their first rows arrived.
 
 For example, CPU time per slice:

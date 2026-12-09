@@ -137,22 +137,9 @@ std::optional<GroupTable::Kind> GroupTable::Load(const ColumnView& column,
       }
     }
   } else if (column.type().Is<String>()) {
-    // A string is compared by its interned id. A null string has the null id
-    // and is not a null key.
+    // A string is compared by its interned id.
     kind = Kind::kString;
     Gather<uint32_t>(column, selection, count, keys);
-    if (const BitVector* validity = column.validity()) {
-      if (selection.prefix()) {
-        ForEachNull(*validity, column.start(), count,
-                    [keys](uint32_t row) { keys[row] = 0; });
-      } else {
-        for (uint32_t row = 0; row < count; ++row) {
-          bool valid = validity->is_set(column.Index(selection[row]));
-          keys[row] = valid ? keys[row] : 0;
-        }
-      }
-    }
-    return kind;
   } else {
     return std::nullopt;
   }
@@ -187,8 +174,7 @@ std::optional<uint32_t> GroupTable::FindOrCreate(
     const Selection& rows,
     base::Span<const uint32_t> columns,
     uint32_t* groups) {
-  // Nulls are stored as one bit per column in a 64-bit word.
-  PERFETTO_CHECK(columns.size() <= 64);
+  PERFETTO_CHECK(columns.size() <= kMaxKeys);
   PERFETTO_DCHECK(kinds_.empty() || kinds_.size() == columns.size());
   uint32_t count = rows.size();
   PERFETTO_DCHECK(count <= kMaxBatchRows);

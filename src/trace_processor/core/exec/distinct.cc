@@ -31,7 +31,7 @@ namespace perfetto::trace_processor::core::exec {
 
 Distinct::Distinct(FlexVector<uint32_t> columns)
     : columns_(std::move(columns)) {
-  PERFETTO_CHECK(!columns_.empty() && columns_.size() <= kMaxColumns);
+  PERFETTO_CHECK(!columns_.empty() && columns_.size() <= GroupTable::kMaxKeys);
 }
 
 OperatorState* Distinct::MakeState(Context& context) const {

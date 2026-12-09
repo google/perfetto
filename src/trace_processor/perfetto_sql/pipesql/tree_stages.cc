@@ -87,30 +87,18 @@ base::Status TranslateTreeKeyPaths(Translator* t, uint32_t stage) {
   ASSIGN_OR_RETURN(ColumnId parent_column,
                    t->Resolve(t->Name("parent_id"), stage));
 
-  std::vector<ColumnId> keys;
-  const auto* list =
-      Node<SyntaqlitePerfettoPipeColumnList>(t->parser(), n->columns);
-  for (uint32_t i = 0; i < syntaqlite_list_count(list); ++i) {
-    uint32_t item_id = syntaqlite_list_child_id(list, i);
-    const auto* item = Node<SyntaqlitePerfettoPipeColumn>(t->parser(), item_id);
-    std::optional<NameId> qualifier;
-    if (IsSpanPresent(item->qualifier)) {
-      qualifier = t->Name(item->qualifier);
-    }
-    ASSIGN_OR_RETURN(ColumnId key,
-                     t->Resolve(qualifier, t->Name(item->name), item_id));
-    if (std::find(keys.begin(), keys.end(), key) == keys.end()) {
-      keys.push_back(key);
-    }
-  }
+  ASSIGN_OR_RETURN(std::vector<Translator::ListedColumn> listed,
+                   t->ResolveList(n->columns));
+  std::vector<ColumnId> keys = Translator::IdsOf(listed);
 
   NameId path_name = t->Name(n->key_name);
   NameId parent_path_name = t->Name(n->parent_key_name);
-  auto built = t->builder().TreeKeyPaths(t->root(), node_column, parent_column,
-                                         keys, path_name, parent_path_name);
+  ASSIGN_OR_RETURN(auto built, t->builder().TreeKeyPaths(
+                                   t->root(), node_column, parent_column, keys,
+                                   path_name, parent_path_name));
   t->SetRoot(built.relation);
-  t->Append(NamedColumn{path_name, built.path}, stage);
-  t->Append(NamedColumn{parent_path_name, built.parent_path}, stage);
+  t->Append(NamedColumn{path_name, built.columns[0]}, stage);
+  t->Append(NamedColumn{parent_path_name, built.columns[1]}, stage);
   return base::OkStatus();
 }
 
@@ -162,11 +150,11 @@ base::Status TranslateGraphTree(Translator* t, uint32_t node) {
           t, *Node<SyntaqlitePerfettoPipeSource>(t->parser(), n->nodes))) {
     t->AddAlias(*qualifier, 0);
   }
-  auto built = t->builder().GraphTree(kind, nodes.relation, node_col, carried,
-                                      edges.relation, source_col, target_col,
-                                      seeds.relation, seed_col);
+  auto built = t->builder().GraphTree(
+      nodes.relation, node_col, carried, edges.relation, source_col, target_col,
+      seeds.relation, seed_col, kind, parent_name);
   t->SetRoot(built.relation);
-  t->Append({parent_name, built.parent}, node);
+  t->Append({parent_name, built.columns[0]}, node);
   return base::OkStatus();
 }
 

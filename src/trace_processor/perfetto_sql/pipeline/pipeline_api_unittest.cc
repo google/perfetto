@@ -291,7 +291,9 @@ TEST_F(PipelineApiTest, DistinctAggregateAndJoinViaBuilder) {
     Builder b;
     auto [rel, cols] = b.Scan(df);
     std::vector<ColumnId> keys = {cols[0].id};
-    rel = b.Distinct(rel, keys);
+    auto distinct = b.Distinct(rel, keys);
+    ASSERT_TRUE(distinct.ok());
+    rel = *distinct;
     rel = b.OrderBy(rel, {{cols[0].id, false}});
     PreparedStatement stmt = b.Finish(rel, keys);
 
@@ -310,7 +312,9 @@ TEST_F(PipelineApiTest, DistinctAggregateAndJoinViaBuilder) {
     std::vector<Builder::AggregateItem> aggs = {
         {b.InternName("cnt"), core::exec::AggregateCall::Function::kCountStar,
          0}};
-    auto agg = b.Aggregate(rel, keys, aggs);
+    auto agg_or = b.Aggregate(rel, keys, aggs);
+    ASSERT_TRUE(agg_or.ok());
+    auto agg = *agg_or;
     auto sorted = b.OrderBy(agg.relation, {{cols[0].id, false}});
     std::vector<ColumnId> out_cols = {cols[0].id, agg.columns[0]};
     PreparedStatement stmt = b.Finish(sorted, out_cols);

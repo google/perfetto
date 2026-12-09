@@ -118,6 +118,8 @@ class RowStore {
 
  private:
   static constexpr uint32_t kNotHeld = std::numeric_limits<uint32_t>::max();
+  // A place has 32 - kPlaceRowBits bits for its batch.
+  static constexpr uint32_t kMaxHeld = 1u << (32 - kPlaceRowBits);
 
   // Decides, from the first batch appended, which of its columns are held.
   void SetShape(const RowBatch& in, Context& context);

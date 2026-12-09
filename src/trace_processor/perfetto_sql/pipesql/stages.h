@@ -126,6 +126,16 @@ class Translator {
       pipeline::NameId name,
       uint32_t at) const;
 
+  // A column a PER or column list names, and the item naming it first.
+  struct ListedColumn {
+    pipeline::NamedColumn column;
+    uint32_t item = 0;
+  };
+  // The columns `list` names, each once however often it is listed.
+  base::StatusOr<std::vector<ListedColumn>> ResolveList(uint32_t list);
+  static std::vector<pipeline::ColumnId> IdsOf(
+      base::Span<const ListedColumn> listed);
+
   SqlSource SourceForNode(uint32_t node) const;
   base::Status Err(uint32_t at,
                    Error,

@@ -909,8 +909,8 @@ TEST_F(PerfettoSqlConnectionPipelineTest, IntervalFlatten) {
               testing::ElementsAre("0,5,1,1,1", "10,5,1,1,1", "15,5,1,1,1",
                                    "30,5,2,1,1", "40,5,NULL,1,1", "5,5,1,1,2"));
 
-  // Aliases can repeat a logical key. Grouping by (a, b) cannot be reused
-  // when the next stage groups by (a, a), even though both lists have length 2.
+  // Aliases can repeat a logical key, which is grouped by and output once.
+  // Grouping by (a, b) cannot be reused when the next stage groups by a.
   rows = Rows(R"(
     FROM (SELECT 0 AS ts, 10 AS dur, 1 AS a, 1 AS b
           UNION ALL SELECT 0, 10, 1, 2)
@@ -919,7 +919,7 @@ TEST_F(PerfettoSqlConnectionPipelineTest, IntervalFlatten) {
     |> INTERVAL FLATTEN PER x, y AGGREGATE SUM(n) AS n
   )");
   ASSERT_TRUE(rows.ok()) << rows.status().message();
-  EXPECT_THAT(*rows, testing::ElementsAre("0,10,1,1,2"));
+  EXPECT_THAT(*rows, testing::ElementsAre("0,10,1,2"));
 
   // Check accumulation, removal, instant/live combination and endpoint
   // arithmetic. Each case must fail rather than wrapping a signed integer.
@@ -1011,11 +1011,11 @@ TEST_F(PerfettoSqlConnectionPipelineTest, Aggregate) {
                   .status()
                   .message(),
               testing::HasSubstr("column 'cpu' is ambiguous"));
-  // A key listed again groups nothing new, but is another output column.
+  // A key listed again groups nothing new, and is output once.
   rows = Rows(
       "FROM spans AS s |> AGGREGATE COUNT(*) AS n GROUP BY cpu, s.cpu AS c");
   ASSERT_TRUE(rows.ok()) << rows.status().message();
-  EXPECT_THAT(*rows, testing::ElementsAre("1,1,2", "2,2,2", "NULL,NULL,2"));
+  EXPECT_THAT(*rows, testing::ElementsAre("1,2", "2,2", "NULL,2"));
 }
 
 // Every alias in pipe syntax needs AS, so a keyword after a relation, like

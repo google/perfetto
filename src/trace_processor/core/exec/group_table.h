@@ -40,6 +40,9 @@ namespace perfetto::trace_processor::core::exec {
 // must hold the same kind of key in every batch.
 class GroupTable {
  public:
+  // Nulls are stored as one bit per key column in a 64-bit word.
+  static constexpr uint32_t kMaxKeys = 64;
+
   // Writes the group number of each row of `batch` to `groups`, with
   // `columns` as the key. New keys get new groups. On error, returns the
   // index in `columns` of the bad column. A column is bad if it cannot be a
