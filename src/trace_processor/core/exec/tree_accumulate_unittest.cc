@@ -167,7 +167,7 @@ Result Accumulate(const std::vector<int64_t>& parent,
   RowSource source(parent, value, chunk_rows, std::move(order));
   // Ids become node numbers before anything else sees them.
   FlexVector<Pipeline::Step> number;
-  number.push_back(arena.New<TreeNumberNodes>(0u, 1u));
+  number.push_back(arena.New<TreeNumberNodes>(0u, 1u, "TREE"));
   FlexVector<Pipeline::Step> accumulate;
   if (up) {
     accumulate.push_back(
@@ -190,13 +190,13 @@ Result Accumulate(const std::vector<int64_t>& parent,
   if (up && !already_ordered) {
     // Child first holds every row, so ends the pipeline numbering them.
     test::AfterBreaker run(source, std::move(number),
-                           arena.New<TreeChildFirst>(3u, 4u),
+                           arena.New<TreeChildFirst>(3u, 4u, "TREE"),
                            std::move(accumulate));
     status = run.Drain(read);
   } else {
     FlexVector<Pipeline::Step> ops = std::move(number);
     if (!already_ordered) {
-      ops.push_back(arena.New<TreeParentFirst>(3u, 4u));
+      ops.push_back(arena.New<TreeParentFirst>(3u, 4u, "TREE"));
     }
     for (auto& step : accumulate) {
       ops.push_back(std::move(step));

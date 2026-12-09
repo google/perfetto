@@ -167,6 +167,9 @@ struct InputNeeds {
   std::vector<Type> types_then;
 
   bool full_batches = false;
+
+  // The stage the needs are for, as errors name it.
+  const char* stage = "";
 };
 
 // What it takes for an input to meet a node's needs, each step run in order
@@ -177,24 +180,28 @@ struct Sort {
   bool combine_first = false;
   // Only the first rows in order are read.
   std::optional<uint32_t> keep = std::nullopt;
+  const char* stage = "";
 };
 struct Group {
   std::vector<ColumnId> keys;
   std::vector<SortKey> sorted_by;
   ColumnId numbers = 0;
   bool combine_first = false;
+  const char* stage = "";
 };
 struct NumberTree {
   ColumnId node = 0;
   ColumnId parent = 0;
   ColumnId node_number = 0;
   ColumnId parent_number = 0;
+  const char* stage = "";
 };
 struct WalkTree {
   ColumnId node_number = 0;
   ColumnId parent_number = 0;
   TreeDirection direction = TreeDirection::kUp;
   bool combine_first = false;
+  const char* stage = "";
 };
 struct CombineBatches {};
 struct Convert {
@@ -305,7 +312,8 @@ class DeriveContext {
 
 // What an interval operator needs of its input: Int64 `ts` and `dur`, grouped
 // by `keys` with group numbers, and sorted by `ts` within each group.
-InputNeeds IntervalLaneNeeds(ColumnId ts,
+InputNeeds IntervalLaneNeeds(const char* stage,
+                             ColumnId ts,
                              ColumnId dur,
                              const std::vector<ColumnId>& keys);
 

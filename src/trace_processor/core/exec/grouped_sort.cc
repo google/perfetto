@@ -50,13 +50,13 @@ bool GroupedSort::Consume(const RowBatch& in, Breaker::State& state) const {
   if (std::optional<uint32_t> bad =
           s.group_table.FindOrCreate(in, spec_.groups, s.groups.data() + at)) {
     s.groups.resize(at);
-    s.Fail(base::ErrStatus(
-        "GROUPED SORT: group %u must be a column holding one type", *bad + 1));
+    s.Fail(base::ErrStatus("%s: group %u must be a column holding one type",
+                           spec_.stage, *bad + 1));
     return false;
   }
   base::Status status = s.rows.Append(in, spec_.keys, nullptr, s.context());
   if (!status.ok()) {
-    s.Fail(base::ErrStatus("GROUPED SORT: %s", status.c_message()));
+    s.Fail(base::ErrStatus("%s: %s", spec_.stage, status.c_message()));
     return false;
   }
   return true;
