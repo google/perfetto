@@ -748,6 +748,7 @@ class PerfettoPipeline(TestSuite):
         3,"c","z"
         """))
 
+  # A NULL key on either side matches nothing.
   def test_left_join_keeps_rows_without_a_match(self):
     return DiffTestBlueprint(
         trace=TextProto(r''),
@@ -757,7 +758,8 @@ class PerfettoPipeline(TestSuite):
         SELECT 2 AS k, 'b' AS a UNION ALL SELECT 4, 'd'
         UNION ALL SELECT NULL, 'n' UNION ALL SELECT 3, 'c';
         CREATE PERFETTO TABLE r AS
-        SELECT 1 AS k, 'x' AS b UNION ALL SELECT 2, 'y' UNION ALL SELECT 3, 'z';
+        SELECT 1 AS k, 'x' AS b UNION ALL SELECT 2, 'y' UNION ALL SELECT 3, 'z'
+        UNION ALL SELECT NULL, 'w';
         FROM l |> LEFT JOIN r USING (k) |> ORDER BY a;
         """,
         out=Csv("""
@@ -798,17 +800,49 @@ class PerfettoPipeline(TestSuite):
         2,"y"
         """))
 
-  def test_join_on_keys_not_a_sequence_is_not_supported_yet(self):
+  # Strings match by value, across tables and SQL relations.
+  def test_join_on_strings(self):
     return DiffTestBlueprint(
         trace=TextProto(r''),
         query="""
         PERFETTO PRAGMA pipelines = 1;
-        CREATE PERFETTO TABLE r AS SELECT 1 AS k UNION ALL SELECT 5;
-        FROM (SELECT 1 AS k) |> JOIN r USING (k);
+        CREATE PERFETTO TABLE l AS
+        SELECT 'foo' AS name, 1 AS a UNION ALL SELECT 'bar', 2
+        UNION ALL SELECT NULL, 3 UNION ALL SELECT 'baz', 4;
+        FROM l
+        |> JOIN (SELECT 'bar' AS name, 20 AS b UNION ALL SELECT 'foo', 10
+                 UNION ALL SELECT NULL, 30) AS r USING (name)
+        |> ORDER BY a;
         """,
-        out=ExpectedError('keys are a sequence'))
+        out=Csv("""
+        "name","a","b"
+        "foo",1,10
+        "bar",2,20
+        """))
 
-  def test_join_on_a_string_right_side_key_is_an_error(self):
+  # Keys repeat across many batches of each side.
+  def test_join_across_batch_boundaries(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE l AS
+        WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n
+                                WHERE i < 9999)
+        SELECT i AS id, i % 7 AS k FROM n;
+        CREATE PERFETTO TABLE r AS
+        WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n
+                                WHERE i < 4999)
+        SELECT i % 5 AS k, i AS v FROM n;
+        CREATE PERFETTO TABLE j AS FROM l |> LEFT JOIN r USING (k);
+        SELECT COUNT(*) AS n, COUNT(v) AS matched, SUM(v) AS total FROM j;
+        """,
+        out=Csv("""
+        "n","matched","total"
+        7146856,7144000,17856426000
+        """))
+
+  def test_join_on_a_string_and_a_number_is_an_error(self):
     return DiffTestBlueprint(
         trace=TextProto(r''),
         query="""
@@ -816,17 +850,36 @@ class PerfettoPipeline(TestSuite):
         CREATE PERFETTO TABLE r AS SELECT 'a' AS k;
         FROM (SELECT 1 AS k) |> JOIN r USING (k);
         """,
-        out=ExpectedError('an integer key'))
+        out=ExpectedError('holds strings in one input and numbers'))
 
-  def test_join_on_a_null_first_key_is_not_supported_yet(self):
+  def test_join_on_two_equalities(self):
     return DiffTestBlueprint(
         trace=TextProto(r''),
         query="""
         PERFETTO PRAGMA pipelines = 1;
-        CREATE PERFETTO TABLE r AS SELECT NULL AS k UNION ALL SELECT 1;
-        FROM (SELECT 1 AS k) |> JOIN r USING (k);
+        CREATE PERFETTO TABLE l AS
+        SELECT 1 AS utid, 'main' AS name UNION ALL SELECT 2, 'main'
+        UNION ALL SELECT 1, 'other';
+        CREATE PERFETTO TABLE r AS
+        SELECT 1 AS id, 'main' AS thread_name, 100 AS tid
+        UNION ALL SELECT 2, 'render', 200;
+        FROM l |> JOIN r ON utid = r.id AND r.thread_name = name
+        |> SELECT utid, name, tid;
         """,
-        out=ExpectedError('keys are a sequence'))
+        out=Csv("""
+        "utid","name","tid"
+        1,"main",100
+        """))
+
+  def test_join_on_a_condition_not_an_equality_is_not_supported(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        FROM (SELECT 1 AS k)
+        |> JOIN (SELECT 1 AS id) AS t ON k = t.id AND k < t.id;
+        """,
+        out=ExpectedError('columns equal to columns, joined by AND'))
 
   def test_join_using_case_insensitive_and_sql_right_side(self):
     return DiffTestBlueprint(

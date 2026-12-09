@@ -444,6 +444,21 @@ all aliases.
 
 ---
 
+## `JOIN`
+
+Code: `operations/join.cc`, `/src/trace_processor/core/exec/join.cc`
+
+The right side runs first, in a pipeline of its own ending in a `JoinBuild`
+sink, which stores its rows. While its key is one integer column counting up
+by one, as a table's ids do, a key's row is found by subtracting the first
+key. Otherwise the keys are hashed in a `GroupTable`, and each key's rows are
+chained from the last to the first. The input then streams through `Join`,
+which pairs each row with one build row per round, so no batch it outputs is
+bigger than its input. A left join outputs a batch's unmatched rows after its
+matched ones.
+
+---
+
 ## `WHERE`
 
 Code: `operations/where.cc`, `/src/trace_processor/core/exec/filter.cc`

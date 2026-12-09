@@ -35,7 +35,8 @@ using testing::ElementsAre;
 // Returns the group numbers for a batch of `count` rows of `columns`.
 std::vector<uint32_t> Groups(GroupTable& table,
                              std::vector<ColumnView> columns,
-                             uint32_t count) {
+                             uint32_t count,
+                             bool create = true) {
   RowBatch batch;
   std::vector<uint32_t> keys;
   for (ColumnView& column : columns) {
@@ -44,7 +45,9 @@ std::vector<uint32_t> Groups(GroupTable& table,
   }
   batch.SetRowCount(count);
   std::vector<uint32_t> groups(count);
-  EXPECT_EQ(table.FindOrCreate(batch, keys, groups.data()), std::nullopt);
+  EXPECT_EQ(create ? table.FindOrCreate(batch, keys, groups.data())
+                   : table.Find(batch, keys, groups.data()),
+            std::nullopt);
   return groups;
 }
 
@@ -190,6 +193,55 @@ TEST(GroupTableTest, GrowsPastManyGroups) {
       Groups(table, {ColumnView::Reference(StorageType{Int64{}}, first.data())},
              2),
       ElementsAre(0, 1));
+}
+
+TEST(GroupTableTest, FindAddsNoGroup) {
+  constexpr uint32_t kNo = GroupTable::kNoGroup;
+  {
+    GroupTable table;
+    std::vector<int64_t> keys = {7, 3};
+    Groups(table, {ColumnView::Reference(StorageType{Int64{}}, keys.data())},
+           2);
+    std::vector<uint32_t> probe = {3, 8, 7, 3};
+    EXPECT_THAT(
+        Groups(table,
+               {ColumnView::Reference(StorageType{Uint32{}}, probe.data())}, 4,
+               false),
+        ElementsAre(1, kNo, 0, 1));
+    EXPECT_EQ(table.size(), 2u);
+  }
+  {
+    // A null key finds the null group only if the table holds one.
+    GroupTable table;
+    std::vector<int64_t> keys = {0, 5};
+    BitVector valid = BitVector::CreateWithSize(2, true);
+    valid.clear(0);
+    Groups(table,
+           {ColumnView::Reference(StorageType{Int64{}}, keys.data(), &valid)},
+           2);
+    std::vector<int64_t> probe = {0, 0, 5};
+    BitVector probe_valid = BitVector::CreateWithSize(3, true);
+    probe_valid.clear(1);
+    EXPECT_THAT(Groups(table,
+                       {ColumnView::Reference(StorageType{Int64{}},
+                                              probe.data(), &probe_valid)},
+                       3, false),
+                ElementsAre(kNo, 0, 1));
+    EXPECT_EQ(table.size(), 2u);
+  }
+}
+
+// A null string is a null key.
+TEST(GroupTableTest, NullStringsAreNull) {
+  GroupTable table;
+  std::vector<StringPool::Id> keys = {StringPool::Id::Null(),
+                                      StringPool::Id::Raw(4)};
+  EXPECT_THAT(
+      Groups(table, {ColumnView::Reference(StorageType{String{}}, keys.data())},
+             2),
+      ElementsAre(0, 1));
+  EXPECT_TRUE(table.HasNull(0));
+  EXPECT_FALSE(table.HasNull(1));
 }
 
 }  // namespace
