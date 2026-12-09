@@ -64,9 +64,6 @@ class TreeNumberNodes final : public Transform {
   OperatorState* MakeState(Context& context) const override;
   bool Process(RowBatch&, OperatorState&) const override;
 
-  // Whether every id seen so far was already its own node number.
-  bool IsDenseForTesting(const OperatorState&) const;
-
  private:
   friend class PipelineFormatter;
 
