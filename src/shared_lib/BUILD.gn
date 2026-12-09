@@ -76,6 +76,9 @@ shared_library("libperfetto_c") {
     ":shared_lib",
     "../../gn:default_deps",
   ]
+  if (is_linux || is_android) {
+    ldflags = [ "-Wl,-Bsymbolic-functions" ]
+  }
   public_configs = [ ":shlib_config" ]
   public_deps = [ "../../include/perfetto/public" ]
 }

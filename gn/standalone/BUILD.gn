@@ -456,13 +456,17 @@ config("default") {
   }
 
   if (is_android) {
-    asmflags += [ "--target=$android_abi_target" ]
+    asmflags += [ "--target=${android_abi_target}${android_api_level}" ]
     cflags += [
       "--sysroot=$android_compile_sysroot",
       "-DANDROID",
-      "-D__ANDROID_API__=${android_api_level}",
-      "--target=$android_abi_target",
+      "--target=${android_abi_target}${android_api_level}",
     ]
+    if (android_api_level >= 29) {
+      # Android 10 (API 29) added native ELF TLS / TLSDESC in Bionic, avoiding
+      # __emutls_get_address calls on every thread_local access.
+      cflags += [ "-fno-emulated-tls" ]
+    }
     cflags_cc += [ "-isystem$android_compile_sysroot/c++/v1" ]
 
     android_lib_dir = "$android_compile_sysroot/usr/lib/$android_abi_target/$android_api_level"
@@ -470,7 +474,7 @@ config("default") {
       "-Wl,-z,nocopyreloc",
       "--sysroot=$android_compile_sysroot",
       "-B${android_lib_dir}",
-      "--target=$android_abi_target",
+      "--target=${android_abi_target}${android_api_level}",
       "-Wl,--no-undefined",
       "-Wl,-z,noexecstack",
       "-Wl,-z,relro",
