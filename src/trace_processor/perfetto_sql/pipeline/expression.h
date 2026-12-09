@@ -43,8 +43,8 @@ class PlanCodec;
 // It has the shape of the executor's program: nodes in post-order, each
 // reading only nodes before it, the last being the result. A kColumn node's
 // `a` is a ColumnId rather than a batch position, a kConstant node's `a` is its
-// index in `literals`, and so is a kGlob node's `b` for its pattern. Nodes are
-// typed when the plan is lowered.
+// index in `literals`, as is a pattern's or IN list's `b`. Nodes are typed
+// when the plan is lowered.
 //
 // Only expressions whose meaning is the same as SQLite's are accepted.
 // Anything else is refused when the plan is built, not answered

@@ -229,5 +229,39 @@ TEST_F(ExpressionTest, WindowedBatch) {
   EXPECT_THAT(Run(b.Take()), ElementsAre(kNull, 43, 54));
 }
 
+// SQL's three-valued logic: `n > 15` is false, true, null, true, true, and
+// `u` is true, false, true, false, true.
+TEST_F(ExpressionTest, LogicIsThreeValued) {
+  auto run = [this](Op op, bool null_left) {
+    Builder b;
+    uint32_t left =
+        null_left ? b.Null() : b.Binary(Op::kGt, b.Column(1), b.Int(15));
+    uint32_t right = b.Column(2);
+    if (op == Op::kNot) {
+      b.Binary(op, left, 0);
+    } else {
+      b.Binary(op, left, right);
+    }
+    return Run(b.Take());
+  };
+  EXPECT_THAT(run(Op::kAnd, false), ElementsAre(0, 0, kNull, 0, 1));
+  EXPECT_THAT(run(Op::kOr, false), ElementsAre(1, 1, 1, 1, 1));
+  EXPECT_THAT(run(Op::kNot, false), ElementsAre(1, 0, kNull, 0, 0));
+  EXPECT_THAT(run(Op::kAnd, true), ElementsAre(kNull, 0, kNull, 0, kNull));
+  EXPECT_THAT(run(Op::kOr, true), ElementsAre(1, kNull, 1, kNull, 1));
+  EXPECT_THAT(run(Op::kNot, true),
+              ElementsAre(kNull, kNull, kNull, kNull, kNull));
+}
+
+TEST_F(ExpressionTest, LogicOfAWindowedBatch) {
+  test::Window(&batch_, 2, 3);
+  Builder b;
+  b.Binary(Op::kOr, b.Column(1), b.Column(2));
+  EXPECT_THAT(Run(b.Take()), ElementsAre(1, 1, 1));
+  Builder a;
+  a.Binary(Op::kAnd, a.Column(1), a.Column(2));
+  EXPECT_THAT(Run(a.Take()), ElementsAre(kNull, 0, 1));
+}
+
 }  // namespace
 }  // namespace perfetto::trace_processor::core::exec
