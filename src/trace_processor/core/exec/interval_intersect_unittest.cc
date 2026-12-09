@@ -38,8 +38,6 @@
 namespace perfetto::trace_processor::core::exec {
 namespace {
 
-using ::testing::ElementsAre;
-
 using Row = std::vector<int64_t>;
 using Table = std::vector<Row>;
 
@@ -178,8 +176,8 @@ TEST(IntervalIntersectTest, TwoOperandsMeetOverTheirSharedSpan) {
   TableSource b({{10, 10, 0}, {35, 10, 1}}, 8);
 
   EXPECT_THAT(Intersect({Operand(a), Operand(b)}, nullptr),
-              ElementsAre(Row{10, 10, 0, 30, 0, 10, 10, 0},
-                          Row{40, 5, 40, 10, 1, 35, 10, 1}));
+              ::testing::ElementsAre(Row{10, 10, 0, 30, 0, 10, 10, 0},
+                                     Row{40, 5, 40, 10, 1, 35, 10, 1}));
 }
 
 TEST(IntervalIntersectTest, MoreRegionsThanABatchHolds) {

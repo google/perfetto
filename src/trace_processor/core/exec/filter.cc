@@ -53,9 +53,6 @@
 namespace perfetto::trace_processor::core::exec {
 namespace {
 
-using filter::CastFilterValueListResult;
-using filter::CastFilterValueResult;
-
 // The batch rows kept so far: `count` of them from `rows`, in the order they
 // are kept. Each condition narrows them in place.
 struct Rows {
@@ -192,7 +189,8 @@ Rows Compare(const ColumnView& column,
       }
     } else {
       using M =
-          StorageType::VariantTypeAtIndex<T, CastFilterValueResult::Value>;
+          StorageType::VariantTypeAtIndex<T,
+                                          filter::CastFilterValueResult::Value>;
       const auto* data = static_cast<const M*>(column.data()) + column.start();
       // A local, not to be reloaded after every row written.
       M value = base::unchecked_get<M>(cast.value);
@@ -232,7 +230,9 @@ Rows Compare(const ColumnView& column,
                                             cast.text().c_str());
     }
   } else {
-    using M = StorageType::VariantTypeAtIndex<T, CastFilterValueResult::Value>;
+    using M =
+        StorageType::VariantTypeAtIndex<T,
+                                        filter::CastFilterValueResult::Value>;
     const auto* data = static_cast<const M*>(column.data()) + column.start();
     M value = base::unchecked_get<M>(cast.value);
     kept =
@@ -251,7 +251,8 @@ Rows KeepIn(const ColumnView& column,
             const StringPool&,
             Rows r) {
   using M =
-      StorageType::VariantTypeAtIndex<T, CastFilterValueListResult::Value>;
+      StorageType::VariantTypeAtIndex<T,
+                                      filter::CastFilterValueListResult::Value>;
   const auto* data = static_cast<const M*>(column.data()) + column.start();
   r = MaybeMaterialize(r);
   base::Span<uint32_t> rows(r.rows, r.rows + r.count);
@@ -377,14 +378,14 @@ PERFETTO_NO_INLINE Rows ApplySlow(const ColumnView& lent,
                                   const StringPool& pool,
                                   uint64_t* sparse_values,
                                   Rows r) {
-  if (cast.validity == CastFilterValueResult::kNoneMatch) {
+  if (cast.validity == filter::CastFilterValueResult::kNoneMatch) {
     r.count = 0;
     return r;
   }
   if (lent.kind() == ColumnView::Kind::kVariant || lent.validity() != nullptr) {
     r = KeepNulls(lent, /*nulls=*/false, r);
   }
-  if (cast.validity != CastFilterValueResult::kValid || r.count == 0) {
+  if (cast.validity != filter::CastFilterValueResult::kValid || r.count == 0) {
     return r;
   }
   ColumnView column = lent;
@@ -472,9 +473,9 @@ PERFETTO_ALWAYS_INLINE void Filter::KeepConditions(RowBatch& batch,
       bool nulls_first = column.validity() != nullptr &&
                          column.type().Is<String>() && !c.op.Is<Eq>() &&
                          !c.op.Is<Ne>();
-      if (PERFETTO_UNLIKELY(cast.validity != CastFilterValueResult::kValid ||
-                            column.kind() != ColumnView::Kind::kFlat ||
-                            nulls_first)) {
+      if (PERFETTO_UNLIKELY(
+              cast.validity != filter::CastFilterValueResult::kValid ||
+              column.kind() != ColumnView::Kind::kFlat || nulls_first)) {
         r = ApplySlow(column, c.op, cast, *pool_, s.sparse_values.data(), r);
       } else {
         CompareFn fn = kCompareTable[c.op.index()][column.type().index()];

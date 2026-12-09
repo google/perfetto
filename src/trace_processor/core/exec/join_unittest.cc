@@ -41,9 +41,6 @@
 namespace perfetto::trace_processor::core::exec {
 namespace {
 
-using testing::ElementsAre;
-using testing::IsEmpty;
-
 // A probe row's value, then its build row's value, or null if it has none.
 using Row = std::pair<int64_t, std::optional<int64_t>>;
 
@@ -139,13 +136,14 @@ TEST(JoinTest, KeysWithSeveralBuildRows) {
   std::vector<int64_t> keys = {1, 3, 2, 1};
   std::vector<int64_t> values = {0, 1, 2, 3};
   RowBatch probe = Batch({Ints(keys), Ints(values)}, 4);
-  EXPECT_THAT(Rows(kInner, {&build}, {&probe}),
-              ElementsAre(Row{0, 10}, Row{0, 11}, Row{0, 12}, Row{2, 20},
-                          Row{3, 10}, Row{3, 11}, Row{3, 12}));
   EXPECT_THAT(
-      Rows(kLeft, {&build}, {&probe}),
-      ElementsAre(Row{0, 10}, Row{0, 11}, Row{0, 12}, Row{1, std::nullopt},
-                  Row{2, 20}, Row{3, 10}, Row{3, 11}, Row{3, 12}));
+      Rows(kInner, {&build}, {&probe}),
+      testing::ElementsAre(Row{0, 10}, Row{0, 11}, Row{0, 12}, Row{2, 20},
+                           Row{3, 10}, Row{3, 11}, Row{3, 12}));
+  EXPECT_THAT(Rows(kLeft, {&build}, {&probe}),
+              testing::ElementsAre(Row{0, 10}, Row{0, 11}, Row{0, 12},
+                                   Row{1, std::nullopt}, Row{2, 20}, Row{3, 10},
+                                   Row{3, 11}, Row{3, 12}));
 }
 
 // A probe batch can keep its rows in any order, as after a sort.
@@ -158,10 +156,10 @@ TEST(JoinTest, ProbeRowsReadBackwards) {
   RowBatch probe = Batch({Ints(keys), Ints(values)}, 4);
   probe.mutable_selection().Reverse();
   EXPECT_THAT(Rows(kInner, {&build}, {&probe}),
-              ElementsAre(Row{0, 1}, Row{2, 3}, Row{3, 4}));
-  EXPECT_THAT(
-      Rows(kLeft, {&build}, {&probe}),
-      ElementsAre(Row{0, 1}, Row{1, std::nullopt}, Row{2, 3}, Row{3, 4}));
+              testing::ElementsAre(Row{0, 1}, Row{2, 3}, Row{3, 4}));
+  EXPECT_THAT(Rows(kLeft, {&build}, {&probe}),
+              testing::ElementsAre(Row{0, 1}, Row{1, std::nullopt}, Row{2, 3},
+                                   Row{3, 4}));
 }
 
 // A build side which starts as a sequence and later breaks it is hashed from
@@ -178,9 +176,9 @@ TEST(JoinTest, SequenceBrokenInALaterBatch) {
   std::vector<int64_t> keys = {3, kNext, kNext + 8, 0};
   std::vector<int64_t> values = {0, 1, 2, 3};
   RowBatch probe = Batch({Ints(keys), Ints(values)}, 4);
-  EXPECT_THAT(
-      Rows(kInner, {&build_a, &build_b, &build_c}, {&probe}),
-      ElementsAre(Row{0, -3}, Row{0, 3}, Row{1, -1}, Row{1, kNext}, Row{3, 0}));
+  EXPECT_THAT(Rows(kInner, {&build_a, &build_b, &build_c}, {&probe}),
+              testing::ElementsAre(Row{0, -3}, Row{0, 3}, Row{1, -1},
+                                   Row{1, kNext}, Row{3, 0}));
 }
 
 // With no build rows, an inner join outputs nothing and a left join every
@@ -189,12 +187,12 @@ TEST(JoinTest, EmptyBuildSide) {
   std::vector<int64_t> keys = {4, 5};
   std::vector<int64_t> values = {0, 1};
   RowBatch probe = Batch({Ints(keys), Ints(values)}, 2);
-  EXPECT_THAT(Rows(kInner, {}, {&probe}), IsEmpty());
+  EXPECT_THAT(Rows(kInner, {}, {&probe}), testing::IsEmpty());
   EXPECT_THAT(Rows(kLeft, {}, {&probe}),
-              ElementsAre(Row{0, std::nullopt}, Row{1, std::nullopt}));
+              testing::ElementsAre(Row{0, std::nullopt}, Row{1, std::nullopt}));
   RowBatch empty = Batch({Ints(keys), Ints(values)}, 0);
   EXPECT_THAT(Rows(kLeft, {&empty}, {&probe}),
-              ElementsAre(Row{0, std::nullopt}, Row{1, std::nullopt}));
+              testing::ElementsAre(Row{0, std::nullopt}, Row{1, std::nullopt}));
 }
 
 }  // namespace

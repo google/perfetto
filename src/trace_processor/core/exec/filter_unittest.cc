@@ -48,13 +48,6 @@
 namespace perfetto::trace_processor::core::exec {
 namespace {
 
-using testing::Contains;
-using testing::ElementsAre;
-using testing::ElementsAreArray;
-using testing::HasSubstr;
-using testing::IsEmpty;
-using testing::Not;
-
 // A value as SQLite would pass it.
 using Value = std::variant<std::nullptr_t, int64_t, double, const char*>;
 
@@ -209,27 +202,29 @@ class FilterTest : public ::testing::Test {
 // As in SQL, no comparison is true of a null: only IS NULL keeps one.
 TEST_F(FilterTest, KeepsTheRowsEveryConditionHoldsFor) {
   std::vector<Value> twenty = {int64_t{20}};
-  EXPECT_THAT(Kept({{0, Eq{}}}, twenty), ElementsAre(20));
-  EXPECT_THAT(Kept({{0, Ne{}}}, twenty), ElementsAre(10, 40, 50));
-  EXPECT_THAT(Kept({{0, Le{}}}, twenty), ElementsAre(10, 20));
-  EXPECT_THAT(Kept({{0, Gt{}}}, twenty), ElementsAre(40, 50));
-  EXPECT_THAT(Kept({{0, IsNotNull{}}}, {}), ElementsAre(10, 20, 40, 50));
+  EXPECT_THAT(Kept({{0, Eq{}}}, twenty), testing::ElementsAre(20));
+  EXPECT_THAT(Kept({{0, Ne{}}}, twenty), testing::ElementsAre(10, 40, 50));
+  EXPECT_THAT(Kept({{0, Le{}}}, twenty), testing::ElementsAre(10, 20));
+  EXPECT_THAT(Kept({{0, Gt{}}}, twenty), testing::ElementsAre(40, 50));
+  EXPECT_THAT(Kept({{0, IsNotNull{}}}, {}),
+              testing::ElementsAre(10, 20, 40, 50));
   EXPECT_EQ(Kept({{0, IsNull{}}}, {}).size(), 1u);
 
   std::vector<Value> a = {"a"};
-  EXPECT_THAT(Kept({{1, Eq{}}}, a), ElementsAre(20, 40));
-  EXPECT_THAT(Kept({{1, Ne{}}}, a), ElementsAre(10, 0, 50));
-  EXPECT_THAT(Kept({{1, Gt{}}}, {"b"}), ElementsAre(0, 50));
-  EXPECT_THAT(Kept({{1, Glob{}}}, {"[ab]"}), ElementsAre(10, 20, 40));
-  EXPECT_THAT(Kept({{1, Glob{}}}, {"a"}), ElementsAre(20, 40));
-  EXPECT_THAT(Kept({{1, Regex{}}}, {"^[ab]$"}), ElementsAre(10, 20, 40));
-  EXPECT_THAT(Kept({{1, Regex{}}}, {"[cd]"}), ElementsAre(0, 50));
+  EXPECT_THAT(Kept({{1, Eq{}}}, a), testing::ElementsAre(20, 40));
+  EXPECT_THAT(Kept({{1, Ne{}}}, a), testing::ElementsAre(10, 0, 50));
+  EXPECT_THAT(Kept({{1, Gt{}}}, {"b"}), testing::ElementsAre(0, 50));
+  EXPECT_THAT(Kept({{1, Glob{}}}, {"[ab]"}), testing::ElementsAre(10, 20, 40));
+  EXPECT_THAT(Kept({{1, Glob{}}}, {"a"}), testing::ElementsAre(20, 40));
+  EXPECT_THAT(Kept({{1, Regex{}}}, {"^[ab]$"}),
+              testing::ElementsAre(10, 20, 40));
+  EXPECT_THAT(Kept({{1, Regex{}}}, {"[cd]"}), testing::ElementsAre(0, 50));
   // As in the interpreter, a pattern which does not compile matches nothing.
-  EXPECT_THAT(Kept({{1, Regex{}}}, {"("}), ElementsAre());
+  EXPECT_THAT(Kept({{1, Regex{}}}, {"("}), testing::ElementsAre());
 
   // Every condition must hold, each with its own value.
   EXPECT_THAT(Kept({{1, Eq{}, 0}, {0, Gt{}, 1}}, {"a", int64_t{20}}),
-              ElementsAre(40));
+              testing::ElementsAre(40));
 }
 
 // With every string in the pool matched before running, a string interned
@@ -247,7 +242,8 @@ TEST_F(FilterTest, GlobMatchesThePoolFirst) {
   RowBatch first;
   first.CopyFrom(batch_);
   ASSERT_TRUE(filter.Process(first, *state));
-  EXPECT_THAT(test::ReadColumn<int64_t>(first, 0), ElementsAre(10, 20, 40));
+  EXPECT_THAT(test::ReadColumn<int64_t>(first, 0),
+              testing::ElementsAre(10, 20, 40));
 
   std::vector<StringPool::Id> late;
   for (const char* s : {"bz", "c", "d", "bz", "a"}) {
@@ -260,7 +256,8 @@ TEST_F(FilterTest, GlobMatchesThePoolFirst) {
       ColumnView::Reference(StorageType{String{}}, late.data(), nullptr));
   batch.SetRowCount(5);
   ASSERT_TRUE(filter.Process(batch, *state));
-  EXPECT_THAT(test::ReadColumn<int64_t>(batch, 0), ElementsAre(10, 40, 50));
+  EXPECT_THAT(test::ReadColumn<int64_t>(batch, 0),
+              testing::ElementsAre(10, 40, 50));
 }
 
 // A batch whose rows are already narrowed keeps only rows among them, and
@@ -272,13 +269,14 @@ TEST_F(FilterTest, NarrowsTheRowsKeptOfAWindow) {
   narrowed.CopyFrom(batch_);
   uint32_t positions[] = {0, 3, 4};
   narrowed.mutable_selection().Keep(base::Span<const uint32_t>(positions));
-  EXPECT_THAT(Kept({{0, Gt{}}}, ten, &narrowed), ElementsAre(40, 50));
+  EXPECT_THAT(Kept({{0, Gt{}}}, ten, &narrowed), testing::ElementsAre(40, 50));
 
   // Rows 1 to 4: 20, null, 40, 50.
   RowBatch window;
   window.CopyFrom(batch_);
   test::Window(&window, 1, 4);
-  EXPECT_THAT(Kept({{0, Gt{}}}, ten, &window), ElementsAre(20, 40, 50));
+  EXPECT_THAT(Kept({{0, Gt{}}}, ten, &window),
+              testing::ElementsAre(20, 40, 50));
 }
 
 // Rows kept in another order stay in it: a filter keeps the rows it reads in
@@ -289,9 +287,10 @@ TEST_F(FilterTest, KeepsTheOrderOfTheRowsKept) {
   uint32_t rows[] = {4, 3, 2, 1, 0};
   reversed.mutable_selection().Reorder(base::Span<const uint32_t>(rows));
   // Rows 3 and 1 end at count - 1, but are not the first two rows.
-  EXPECT_THAT(Kept({{1, Eq{}}}, {"a"}, &reversed), ElementsAre(40, 20));
+  EXPECT_THAT(Kept({{1, Eq{}}}, {"a"}, &reversed),
+              testing::ElementsAre(40, 20));
   EXPECT_THAT(Kept({{0, Gt{}}}, {int64_t{10}}, &reversed),
-              ElementsAre(50, 40, 20));
+              testing::ElementsAre(50, 40, 20));
 }
 
 // A plan runs again with new values cast into the same ones, so strings of
@@ -310,9 +309,10 @@ TEST_F(FilterTest, RunsAgainWithNewValues) {
     EXPECT_TRUE(filter.Process(batch, *state));
     return test::ReadColumn<int64_t>(batch, 0);
   };
-  EXPECT_THAT(run("c", "a"), ElementsAre(10));
-  EXPECT_THAT(run("a long string sorting after a", "z"), ElementsAre(20, 40));
-  EXPECT_THAT(run("d", "b"), ElementsAre(20, 0, 40));
+  EXPECT_THAT(run("c", "a"), testing::ElementsAre(10));
+  EXPECT_THAT(run("a long string sorting after a", "z"),
+              testing::ElementsAre(20, 40));
+  EXPECT_THAT(run("d", "b"), testing::ElementsAre(20, 0, 40));
 }
 
 // A REGEXP pattern is compiled with each run's values, so a new pattern
@@ -331,10 +331,10 @@ TEST_F(FilterTest, RunsAgainWithANewPattern) {
     EXPECT_TRUE(filter.Process(batch, *state));
     return test::ReadColumn<int64_t>(batch, 0);
   };
-  EXPECT_THAT(run("a"), ElementsAre(20, 40));
-  EXPECT_THAT(run("^[bd]"), ElementsAre(10, 50));
-  EXPECT_THAT(run("("), ElementsAre());
-  EXPECT_THAT(run("c"), ElementsAre(0));
+  EXPECT_THAT(run("a"), testing::ElementsAre(20, 40));
+  EXPECT_THAT(run("^[bd]"), testing::ElementsAre(10, 50));
+  EXPECT_THAT(run("("), testing::ElementsAre());
+  EXPECT_THAT(run("c"), testing::ElementsAre(0));
 }
 
 // A sequence holds the row each value is stored at, from where the window
@@ -354,7 +354,8 @@ TEST(FilterIdTest, ComparesIdsByWhereTheyAre) {
   batch.AddBorrowedColumn(ColumnView::Sequence(nullptr, 10));
   batch.SetRowCount(4);
   ASSERT_TRUE(filter.Process(batch, *state));
-  EXPECT_THAT(test::ReadColumn<uint32_t>(batch, 0), ElementsAre(12u, 13u));
+  EXPECT_THAT(test::ReadColumn<uint32_t>(batch, 0),
+              testing::ElementsAre(12u, 13u));
 }
 
 // IN keeps the rows whose value is listed, and never a null. Sequences are
@@ -385,21 +386,21 @@ TEST(FilterInTest, KeepsTheRowsWhoseValueIsListed) {
       batch(ColumnView::Reference(StorageType{Int64{}}, numbers, &validity));
   EXPECT_THAT(KeptIn(by_number, StorageType{Int64{}},
                      {int64_t{40}, nullptr, int64_t{0}, 20.0}, pool),
-              ElementsAre(20, 40));
+              testing::ElementsAre(20, 40));
 
   RowBatch by_string = batch(
       ColumnView::Reference(StorageType{String{}}, strings.data(), nullptr));
   EXPECT_THAT(KeptIn(by_string, StorageType{String{}}, {"a", "zz"}, pool),
-              ElementsAre(20, 40));
+              testing::ElementsAre(20, 40));
 
   RowBatch dense = batch(ColumnView::Sequence(nullptr, 2));
   EXPECT_THAT(
       KeptIn(dense, StorageType{Uint32{}}, {int64_t{3}, int64_t{5}}, pool),
-      ElementsAre(20, 40));
+      testing::ElementsAre(20, 40));
   RowBatch sparse = batch(ColumnView::Sequence(nullptr, 1000));
   EXPECT_THAT(KeptIn(sparse, StorageType{Uint32{}},
                      {int64_t{1001}, int64_t{1003}, int64_t{7}}, pool),
-              ElementsAre(20, 40));
+              testing::ElementsAre(20, 40));
 }
 
 // IS [NOT] NULL also reads a column carrying a type per row, from where its
@@ -422,8 +423,8 @@ TEST(FilterNullTest, ReadsVariantColumns) {
     PERFETTO_CHECK(filter.Process(batch, *state));
     return test::ReadColumn<int64_t>(batch, 1);
   };
-  EXPECT_THAT(kept(IsNull{}), ElementsAre(10, 40));
-  EXPECT_THAT(kept(IsNotNull{}), ElementsAre(20, 30));
+  EXPECT_THAT(kept(IsNull{}), testing::ElementsAre(10, 40));
+  EXPECT_THAT(kept(IsNotNull{}), testing::ElementsAre(20, 30));
 }
 
 // A batch is checked for nulls as a whole before row by row, which must see a
@@ -461,13 +462,13 @@ TEST(FilterNullTest, FindsTheOnlyNullOfABatch) {
   };
   for (int64_t row : {0, 64, 149}) {
     uint32_t at = kStart + static_cast<uint32_t>(row);
-    EXPECT_THAT(kept(IsNull{}, at), ElementsAre(row));
-    EXPECT_THAT(kept(IsNotNull{}, at), Not(Contains(row)));
-    EXPECT_THAT(kept(Lt{}, at), Not(Contains(row)));
+    EXPECT_THAT(kept(IsNull{}, at), testing::ElementsAre(row));
+    EXPECT_THAT(kept(IsNotNull{}, at), testing::Not(testing::Contains(row)));
+    EXPECT_THAT(kept(Lt{}, at), testing::Not(testing::Contains(row)));
     EXPECT_EQ(kept(Lt{}, at).size(), kRows - 1);
   }
   for (uint32_t at : {kStart - 1, kStart + kRows}) {
-    EXPECT_THAT(kept(IsNull{}, at), IsEmpty());
+    EXPECT_THAT(kept(IsNull{}, at), testing::IsEmpty());
     EXPECT_EQ(kept(IsNotNull{}, at).size(), kRows);
     EXPECT_EQ(kept(Lt{}, at).size(), kRows);
   }
@@ -508,19 +509,20 @@ TEST(FilterNullTest, DenseNullDropsMatchingNullSlots) {
   ColumnView str_col =
       ColumnView::Reference(StorageType{String{}}, strings, &validity);
   EXPECT_THAT(run(str_col, StorageType{String{}}, Eq{}, "a"),
-              ElementsAre(0, 4));
-  EXPECT_THAT(run(str_col, StorageType{String{}}, Ne{}, "a"), ElementsAre(2));
+              testing::ElementsAre(0, 4));
+  EXPECT_THAT(run(str_col, StorageType{String{}}, Ne{}, "a"),
+              testing::ElementsAre(2));
   EXPECT_THAT(run(str_col, StorageType{String{}}, Lt{}, "b"),
-              ElementsAre(0, 4));
+              testing::ElementsAre(0, 4));
 
   ColumnView num_col =
       ColumnView::Reference(StorageType{Int64{}}, numbers, &validity);
   EXPECT_THAT(run(num_col, StorageType{Int64{}}, Eq{}, int64_t{0}),
-              ElementsAre(0));
+              testing::ElementsAre(0));
   EXPECT_THAT(run(num_col, StorageType{Int64{}}, Ne{}, int64_t{0}),
-              ElementsAre(2, 4));
+              testing::ElementsAre(2, 4));
   EXPECT_THAT(run(num_col, StorageType{Int64{}}, Lt{}, int64_t{15}),
-              ElementsAre(0, 2));
+              testing::ElementsAre(0, 2));
 }
 
 using ExprOp = ExprStep::Op;
@@ -624,7 +626,7 @@ TEST_F(FilterProgramTest, KeepsWhatSqlDoesWithNulls) {
   for (const auto& [build, kept] : cases) {
     B p;
     build(p);
-    EXPECT_THAT(Kept(p.Take()), ElementsAreArray(kept));
+    EXPECT_THAT(Kept(p.Take()), testing::ElementsAreArray(kept));
   }
 }
 

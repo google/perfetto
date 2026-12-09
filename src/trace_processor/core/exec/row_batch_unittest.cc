@@ -28,8 +28,6 @@
 namespace perfetto::trace_processor::core::exec {
 namespace {
 
-using testing::ElementsAre;
-
 // A batch's selection is its own: narrowing a copy of it, which shares its
 // columns, leaves the batch it came from as it was.
 TEST(RowBatchTest, NarrowingACopyLeavesTheOriginalAlone) {
@@ -42,14 +40,16 @@ TEST(RowBatchTest, NarrowingACopyLeavesTheOriginalAlone) {
       StorageType{Int64{}}, values.data(), nullptr, /*start=*/2));
   original.SetRowCount(5);
   original.mutable_selection().Keep(picks);
-  ASSERT_THAT(test::ReadColumn<int64_t>(original, 0), ElementsAre(2, 4, 6));
+  ASSERT_THAT(test::ReadColumn<int64_t>(original, 0),
+              testing::ElementsAre(2, 4, 6));
 
   RowBatch copy;
   copy.CopyFrom(original);
   copy.mutable_selection().Keep(narrower);
 
-  EXPECT_THAT(test::ReadColumn<int64_t>(copy, 0), ElementsAre(2, 6));
-  EXPECT_THAT(test::ReadColumn<int64_t>(original, 0), ElementsAre(2, 4, 6));
+  EXPECT_THAT(test::ReadColumn<int64_t>(copy, 0), testing::ElementsAre(2, 6));
+  EXPECT_THAT(test::ReadColumn<int64_t>(original, 0),
+              testing::ElementsAre(2, 4, 6));
 }
 
 // Keeping the first rows kept leaves the rest as they were: a prefix stays
@@ -82,18 +82,19 @@ TEST(RowBatchTest, KeepsRowsInAnyOrder) {
   std::vector<uint32_t> reversed = {3, 2, 1, 0};
   batch.mutable_selection().Reorder(reversed);
   EXPECT_FALSE(batch.selection().prefix());
-  EXPECT_THAT(test::ReadColumn<int64_t>(batch, 0), ElementsAre(30, 20, 10, 0));
+  EXPECT_THAT(test::ReadColumn<int64_t>(batch, 0),
+              testing::ElementsAre(30, 20, 10, 0));
 
   // The last two kept end at count - 1, but are not the first two rows.
   std::vector<uint32_t> last_two = {1, 0};
   batch.mutable_selection().KeepRows(last_two);
   EXPECT_FALSE(batch.selection().prefix());
-  EXPECT_THAT(test::ReadColumn<int64_t>(batch, 0), ElementsAre(10, 0));
+  EXPECT_THAT(test::ReadColumn<int64_t>(batch, 0), testing::ElementsAre(10, 0));
 
   std::vector<uint32_t> in_order = {0, 1};
   batch.mutable_selection().Reorder(in_order);
   EXPECT_TRUE(batch.selection().prefix());
-  EXPECT_THAT(test::ReadColumn<int64_t>(batch, 0), ElementsAre(0, 10));
+  EXPECT_THAT(test::ReadColumn<int64_t>(batch, 0), testing::ElementsAre(0, 10));
 }
 
 // Only the source which fills a batch says it is the last: anything which
@@ -131,15 +132,17 @@ TEST(RowBatchTest, ReversesSelection) {
   batch.SetRowCount(4);
   batch.mutable_selection().Reverse();
   EXPECT_FALSE(batch.selection().prefix());
-  EXPECT_THAT(test::ReadColumn<int64_t>(batch, 0), ElementsAre(30, 20, 10, 0));
+  EXPECT_THAT(test::ReadColumn<int64_t>(batch, 0),
+              testing::ElementsAre(30, 20, 10, 0));
 
   batch.mutable_selection().Reverse();
-  EXPECT_THAT(test::ReadColumn<int64_t>(batch, 0), ElementsAre(0, 10, 20, 30));
+  EXPECT_THAT(test::ReadColumn<int64_t>(batch, 0),
+              testing::ElementsAre(0, 10, 20, 30));
 
   batch.SetRowCount(1);
   batch.mutable_selection().Reverse();
   EXPECT_TRUE(batch.selection().prefix());
-  EXPECT_THAT(test::ReadColumn<int64_t>(batch, 0), ElementsAre(0));
+  EXPECT_THAT(test::ReadColumn<int64_t>(batch, 0), testing::ElementsAre(0));
 }
 
 }  // namespace
