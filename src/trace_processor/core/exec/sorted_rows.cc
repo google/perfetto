@@ -36,7 +36,6 @@
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/layout_column.h"
 #include "src/trace_processor/core/exec/row_batch.h"
-#include "src/trace_processor/core/exec/run_held.h"
 #include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
@@ -291,18 +290,18 @@ void SortedRows::Place() {
   placed_ = rows_.Place(order, &in_place_);
 }
 
-void SortedRows::EndRun() {
+void SortedRows::EndRun(uint64_t kept) {
   types_.clear();
   strings_.clear();
   ranks_.Clear();
   pool_ = nullptr;
-  EndRunOf(&keys_);
-  rows_.EndRun();
-  EndRunOf(&order_);
+  Empty(&keys_, kept);
+  Empty(&rows_, kept);
+  Empty(&order_, kept);
   in_place_.batches.clear();
   placed_ = false;
-  EndRunOf(&in_place_.batch);
-  EndRunOf(&in_place_.row);
+  Empty(&in_place_.batch, kept);
+  Empty(&in_place_.row, kept);
 }
 
 void SortedRows::Clear() {

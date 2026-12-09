@@ -56,7 +56,7 @@ class DataframeScan : public Source {
                 ReadDirection direction);
   ~DataframeScan() override;
 
-  std::unique_ptr<OperatorState> MakeState(Context& context) const override;
+  OperatorState* MakeState(Context& context) const override;
   bool GetData(RowBatch& out, OperatorState& state) const override;
   void Rewind(OperatorState& state) const override;
 
@@ -64,7 +64,7 @@ class DataframeScan : public Source {
   friend class PipelineFormatter;
 
   struct State : OperatorState {
-    ~State() override;
+    explicit State(Context& context) : OperatorState(context) {}
     RangeReader reader;
   };
 

@@ -59,9 +59,8 @@ class RowSource final : public Source {
   RowSource(std::vector<Row> rows, uint32_t chunk_rows)
       : rows_(std::move(rows)), chunk_rows_(chunk_rows) {}
 
-  std::unique_ptr<OperatorState> MakeState(Context& context) const override {
-    auto state = std::make_unique<State>();
-    state->context = &context;
+  OperatorState* MakeState(Context& context) const override {
+    auto state = context.NewState<State>();
     return state;
   }
   void Rewind(OperatorState& state) const override {
@@ -89,9 +88,9 @@ class RowSource final : public Source {
       }
     }
     out.Reset();
-    test::AddCopy(*s.context, s.ids, nullptr, &out);
-    test::AddCopy(*s.context, s.parents, &s.validity, &out);
-    test::AddCopy(*s.context, s.payloads, nullptr, &out);
+    test::AddCopy(s.context(), s.ids, nullptr, &out);
+    test::AddCopy(s.context(), s.parents, &s.validity, &out);
+    test::AddCopy(s.context(), s.payloads, nullptr, &out);
     out.SetRowCount(count);
     s.offset += count;
     return true;
@@ -99,8 +98,7 @@ class RowSource final : public Source {
 
  private:
   struct State : OperatorState {
-    ~State() override;
-    Context* context = nullptr;
+    explicit State(Context& context) : OperatorState(context) {}
     uint32_t offset = 0;
     std::vector<int64_t> ids;
     std::vector<int64_t> parents;
@@ -111,8 +109,6 @@ class RowSource final : public Source {
   std::vector<Row> rows_;
   uint32_t chunk_rows_;
 };
-
-RowSource::State::~State() = default;
 
 // Drives a plan the way an executor does: it creates the state and owns the
 // batch, leaving the plan const.
@@ -131,13 +127,13 @@ class Execution {
   RowBatch* Next() {
     return source_.GetData(batch_, *state_) ? &batch_ : nullptr;
   }
-  base::Status status() const { return source_.status(*state_); }
+  base::Status status() const { return state_->context().error(); }
   void Rewind() { Restart(source_, *state_); }
 
  private:
   const Source& source_;
   Context context_;
-  std::unique_ptr<OperatorState> state_;
+  OperatorState* state_;
   RowBatch batch_;
 };
 

@@ -52,9 +52,8 @@ class KeyedRows final : public Source {
         keys_(std::move(keys)),
         chunk_rows_(chunk_rows) {}
 
-  std::unique_ptr<OperatorState> MakeState(Context& context) const override {
-    auto state = std::make_unique<State>();
-    state->context = &context;
+  OperatorState* MakeState(Context& context) const override {
+    auto state = context.NewState<State>();
     return state;
   }
   void Rewind(OperatorState& state) const override {
@@ -82,9 +81,9 @@ class KeyedRows final : public Source {
       }
     }
     out.Reset();
-    test::AddCopy(*s.context, s.ids, nullptr, &out);
-    test::AddCopy(*s.context, s.parents, &s.validity, &out);
-    test::AddCopy(*s.context, s.keys, nullptr, &out);
+    test::AddCopy(s.context(), s.ids, nullptr, &out);
+    test::AddCopy(s.context(), s.parents, &s.validity, &out);
+    test::AddCopy(s.context(), s.keys, nullptr, &out);
     out.SetRowCount(count);
     s.offset += count;
     return true;
@@ -92,8 +91,7 @@ class KeyedRows final : public Source {
 
  private:
   struct State : OperatorState {
-    ~State() override;
-    Context* context = nullptr;
+    explicit State(Context& context) : OperatorState(context) {}
     uint32_t offset = 0;
     std::vector<int64_t> ids;
     std::vector<int64_t> parents;
@@ -105,8 +103,6 @@ class KeyedRows final : public Source {
   std::vector<int64_t> keys_;
   uint32_t chunk_rows_;
 };
-
-KeyedRows::State::~State() = default;
 
 struct Paths {
   std::vector<int64_t> keys;
@@ -124,7 +120,7 @@ Paths KeyPaths(const std::vector<int64_t>& parents,
   Pipeline pipeline(source, std::move(ops));
 
   Context context;
-  std::unique_ptr<OperatorState> state = pipeline.MakeState(context);
+  OperatorState* state = pipeline.MakeState(context);
   RowBatch batch;
   Paths result;
   result.keys.assign(parents.size(), -1);
@@ -144,8 +140,8 @@ Paths KeyPaths(const std::vector<int64_t>& parents,
       }
     }
   }
-  EXPECT_TRUE(pipeline.status(*state).ok())
-      << pipeline.status(*state).message();
+  EXPECT_TRUE(state->context().error().ok())
+      << state->context().error().message();
   return result;
 }
 

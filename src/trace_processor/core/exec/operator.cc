@@ -16,16 +16,37 @@
 
 #include "src/trace_processor/core/exec/operator.h"
 
+#include <utility>
+
+#include "src/trace_processor/core/exec/context.h"
+
 namespace perfetto::trace_processor::core::exec {
 
-OperatorState::~OperatorState() = default;
+OperatorState::OperatorState(Context& context) : context_(&context) {}
 
-void OperatorState::EndHeldRuns() {
-  EndRuns(*held_);
+OperatorState* Transform::MakeState(Context& context) const {
+  return context.NewState<OperatorState>();
 }
 
-void OperatorState::AddHeld(void* where, void (*end_run)(void*)) {
-  registry().held.push_back({where, end_run});
+OperatorState* Operator::MakeState(Context& context) const {
+  return context.NewState<OperatorState>();
+}
+
+void OperatorState::Fail(base::Status status) {
+  if (!status.ok()) {
+    context_->Fail(std::move(status));
+  }
+}
+
+bool OperatorState::failed() const {
+  return context_->failed();
+}
+
+void Restart(const Source& source, OperatorState& state) {
+  Context& context = state.context();
+  context.EndRun();
+  context.StartRun();
+  source.Rewind(state);
 }
 
 Operator::~Operator() = default;

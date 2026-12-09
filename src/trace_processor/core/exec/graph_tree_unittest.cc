@@ -50,9 +50,8 @@ class ColumnsSource final : public Source {
   explicit ColumnsSource(std::vector<Column> columns, uint32_t chunk_rows = 3)
       : columns_(std::move(columns)), chunk_rows_(chunk_rows) {}
 
-  std::unique_ptr<OperatorState> MakeState(Context& context) const override {
-    auto state = std::make_unique<State>();
-    state->context = &context;
+  OperatorState* MakeState(Context& context) const override {
+    auto state = context.NewState<State>();
     return state;
   }
   void Rewind(OperatorState& state) const override {
@@ -75,7 +74,7 @@ class ColumnsSource final : public Source {
         values[row] = value.value_or(0);
         present.change(row, value.has_value());
       }
-      test::AddCopy(*s.context, values, &present, &out);
+      test::AddCopy(s.context(), values, &present, &out);
     }
     out.SetRowCount(count);
     s.offset += count;
@@ -84,16 +83,13 @@ class ColumnsSource final : public Source {
 
  private:
   struct State : OperatorState {
-    ~State() override;
-    Context* context = nullptr;
+    explicit State(Context& context) : OperatorState(context) {}
     uint32_t offset = 0;
   };
 
   std::vector<Column> columns_;
   uint32_t chunk_rows_;
 };
-
-ColumnsSource::State::~State() = default;
 
 // A row out: the node's id and payload, its parent's id, and the row numbers.
 struct Row {
@@ -184,9 +180,10 @@ class GraphTreeTest : public ::testing::Test {
       }
     }
     if (status) {
-      *status = tree.status(state);
+      *status = state.context().error();
     } else {
-      EXPECT_TRUE(tree.status(state).ok()) << tree.status(state).message();
+      EXPECT_TRUE(state.context().error().ok())
+          << state.context().error().message();
     }
     return rows;
   }

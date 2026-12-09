@@ -92,16 +92,20 @@ struct IntervalInputName {
 
 // One batch of an interval input: each row's lane and interval. Small, so
 // callers keep it in a local while they loop over the rows. Without a
-// LaneReader, lanes are numbered by `group_column`.
+// LaneReader, lanes are numbered by `group_column`; with one, `lanes` holds
+// each row's lane.
 class LaneBatch {
  public:
   enum class Result { kOk, kSkip, kNegative, kOverflow };
 
-  LaneBatch(const RowBatch& batch, const IntervalLaneSpec& spec)
+  LaneBatch(const RowBatch& batch,
+            const IntervalLaneSpec& spec,
+            const uint32_t* lanes = nullptr)
       : ts_(batch, spec.ts_column),
         dur_(batch, spec.dur_column),
         indices_(batch.selection().prefix() ? nullptr
                                             : batch.selection().indices()),
+        lanes_(lanes),
         keyed_(!spec.key_columns.empty()),
         forever_(spec.forever) {
     if (keyed_) {
@@ -146,8 +150,6 @@ class LaneBatch {
   }
 
  private:
-  friend class LaneReader;
-
   // Static, so that callers' LaneBatch locals do not escape into it.
   static base::Status ErrorOf(Result, bool forever, const IntervalInputName&);
 
@@ -157,7 +159,7 @@ class LaneBatch {
   // A copy, so that it is not reloaded for every row.
   ColumnView group_;
   // The shared number of each row's lane, if a LaneReader numbered them.
-  const uint32_t* lanes_ = nullptr;
+  const uint32_t* lanes_;
   bool keyed_;
   bool forever_;
 };
@@ -175,17 +177,15 @@ class LaneReader {
 
   // The batch Start() was last given.
   LaneBatch batch() const {
-    LaneBatch batch(*batch_, *spec_);
-    batch.lanes_ = shared_ ? lanes_.data() : nullptr;
-    return batch;
+    return LaneBatch(*batch_, *spec_, shared_ ? lanes_.data() : nullptr);
   }
 
   const IntervalInputName& name() const { return name_; }
 
   // Forgets the last lane read, for a new run.
   void Reset() { last_group_ = kNoGroup; }
-  // Ends a run (see Held).
-  void EndRun() { Reset(); }
+  // Ends a run (see NewForRun()).
+  void EndRun(uint64_t) { Reset(); }
 
  private:
   const IntervalLaneSpec* spec_;
@@ -254,8 +254,8 @@ class CollectedLanes {
   const LaneReader& reader() const { return reader_; }
 
   void Clear();
-  // Clear(), keeping only small allocations for the next run (see Held).
-  void EndRun();
+  // Clear(), keeping at most `kept` bytes of each list for the next run.
+  void EndRun(uint64_t kept);
 
  private:
   struct Range {
@@ -307,8 +307,8 @@ class LaneKeys {
   void Gather(RowBatch* out, base::Span<const uint32_t> handles, Context&);
 
   void Clear();
-  // Clear(), keeping only small allocations for the next run (see Held).
-  void EndRun();
+  // Clear(), keeping at most `kept` bytes of each list for the next run.
+  void EndRun(uint64_t kept);
 
  private:
   base::Span<const uint32_t> key_columns_;
@@ -330,8 +330,8 @@ class BoundsColumns {
   void AddTsTo(RowBatch* out) const;
   void AddDurTo(RowBatch* out) const;
   void Clear();
-  // Clear(), keeping only small allocations for the next run (see Held).
-  void EndRun();
+  // Clear(), keeping at most `kept` bytes of each list for the next run.
+  void EndRun(uint64_t kept);
 
   int64_t* ts = nullptr;
   int64_t* dur = nullptr;

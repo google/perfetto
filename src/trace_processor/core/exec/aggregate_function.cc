@@ -25,7 +25,6 @@
 #include "perfetto/ext/base/utils.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/column_chunk.h"
-#include "src/trace_processor/core/exec/run_held.h"
 
 namespace perfetto::trace_processor::core::exec {
 
@@ -91,9 +90,9 @@ uint8_t* SeenBytes::For(uint32_t groups, bool nulls) {
   return bytes_.data();
 }
 
-void SeenBytes::EndRun() {
+void SeenBytes::EndRun(uint64_t kept) {
   Clear();
-  EndRunOf(&bytes_);
+  Empty(&bytes_, kept);
 }
 
 void SeenBytes::Clear() {

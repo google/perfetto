@@ -33,7 +33,6 @@
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/pipeline.h"
 #include "src/trace_processor/core/exec/row_batch.h"
-#include "src/trace_processor/core/exec/run_held.h"
 #include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/exec/sink.h"
 #include "src/trace_processor/core/util/flex_vector.h"
@@ -100,8 +99,8 @@ class ArraySource final : public Source {
   explicit ArraySource(std::vector<int64_t> values)
       : values_(std::move(values)) {}
 
-  std::unique_ptr<OperatorState> MakeState(Context&) const override {
-    return std::make_unique<State>();
+  OperatorState* MakeState(Context& context) const override {
+    return context.NewState<State>();
   }
   void Rewind(OperatorState& state) const override {
     state.Cast<State>().emitted = 0;
@@ -125,6 +124,7 @@ class ArraySource final : public Source {
 
  private:
   struct State : OperatorState {
+    explicit State(Context& context) : OperatorState(context) {}
     uint32_t emitted = 0;
   };
 
@@ -141,6 +141,13 @@ inline bool ProcessCopy(const Transform& transform,
   return transform.Process(out, state);
 }
 
+// Ends the run of every state made with `context`, and clears its failure, as
+// restarting the plan does.
+inline void NewRun(Context& context) {
+  context.EndRun();
+  context.StartRun();
+}
+
 inline std::vector<int64_t> Sequence(uint32_t count) {
   std::vector<int64_t> values(count);
   for (uint32_t i = 0; i < count; ++i) {
@@ -155,8 +162,8 @@ class FailingSource final : public Source {
   static constexpr char kType = 0;
   const void* type() const override { return &kType; }
 
-  std::unique_ptr<OperatorState> MakeState(Context&) const override {
-    return std::make_unique<State>();
+  OperatorState* MakeState(Context& context) const override {
+    return context.NewState<State>();
   }
   void Rewind(OperatorState& state) const override {
     state.Cast<State>().emitted = false;
@@ -164,6 +171,7 @@ class FailingSource final : public Source {
   bool GetData(RowBatch& out, OperatorState& state) const override {
     State& s = state.Cast<State>();
     if (s.emitted) {
+      s.Fail(base::ErrStatus("input broke"));
       return false;
     }
     out.Reset();
@@ -173,13 +181,10 @@ class FailingSource final : public Source {
     s.emitted = true;
     return true;
   }
-  base::Status status(const OperatorState& state) const override {
-    return state.Cast<const State>().emitted ? base::ErrStatus("input broke")
-                                             : base::OkStatus();
-  }
 
  private:
   struct State : OperatorState {
+    explicit State(Context& context) : OperatorState(context) {}
     bool emitted = false;
   };
   int64_t values_[2] = {1, 2};
@@ -202,8 +207,8 @@ class BatchesSource final : public Source {
   explicit BatchesSource(std::vector<const RowBatch*> batches)
       : batches_(std::move(batches)) {}
 
-  std::unique_ptr<OperatorState> MakeState(Context&) const override {
-    return std::make_unique<State>();
+  OperatorState* MakeState(Context& context) const override {
+    return context.NewState<State>();
   }
   void Rewind(OperatorState& state) const override {
     state.Cast<State>().next = 0;
@@ -219,6 +224,7 @@ class BatchesSource final : public Source {
 
  private:
   struct State : OperatorState {
+    explicit State(Context& context) : OperatorState(context) {}
     size_t next = 0;
   };
   std::vector<const RowBatch*> batches_;
@@ -249,12 +255,13 @@ class AfterBreaker {
   // Every batch it outputs, read by `read`, and how the run ended.
   template <typename Read>
   base::Status Drain(Read read) {
-    std::unique_ptr<OperatorState> state = pipeline_->MakeState(context_);
+    OperatorState* state = pipeline_->MakeState(context_);
+    Restart(*pipeline_, *state);
     RowBatch batch;
     while (pipeline_->GetData(batch, *state)) {
       read(batch);
     }
-    return pipeline_->status(*state);
+    return context_.error();
   }
 
  private:
@@ -297,7 +304,7 @@ class BreakerRun {
 
   BatchesSource source_;
   AfterBreaker run_;
-  std::unique_ptr<OperatorState> state_;
+  OperatorState* state_;
   RowBatch out_;
 };
 

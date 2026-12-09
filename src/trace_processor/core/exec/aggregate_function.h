@@ -24,7 +24,6 @@
 #include "src/trace_processor/core/exec/column_view.h"
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/operator.h"
-#include "src/trace_processor/core/exec/run_held.h"
 #include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
@@ -72,10 +71,10 @@ class AggregateInputLoader {
             uint32_t count,
             AggregateInput* out);
 
-  // Ends a run (see Held).
-  void EndRun() {
-    EndRunOf(&values_);
-    EndRunOf(&valid_);
+  // Ends a run (see NewForRun()).
+  void EndRun(uint64_t kept) {
+    Empty(&values_, kept);
+    Empty(&valid_, kept);
   }
 
  private:
@@ -103,8 +102,8 @@ class SeenBytes {
   // groups in all, whose input holds nulls if `nulls`.
   uint8_t* For(uint32_t groups, bool nulls);
   void Clear();
-  // Clear(), keeping only small allocations for the next run (see Held).
-  void EndRun();
+  // Clear(), keeping at most `kept` bytes for the next run.
+  void EndRun(uint64_t kept);
 
  private:
   FlexVector<uint8_t> bytes_;

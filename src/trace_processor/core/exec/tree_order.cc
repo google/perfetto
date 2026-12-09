@@ -18,7 +18,6 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <memory>
 
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/logging.h"
@@ -51,10 +50,9 @@ TreeChildFirst::TreeChildFirst(uint32_t node_column, uint32_t parent_column)
     : node_column_(node_column), parent_column_(parent_column) {}
 
 TreeChildFirst::~TreeChildFirst() = default;
-TreeChildFirst::State::~State() = default;
 
-std::unique_ptr<Breaker::State> TreeChildFirst::CreateState() const {
-  auto state = std::make_unique<State>();
+Breaker::State* TreeChildFirst::CreateState(Context& context) const {
+  auto state = context.NewState<State>();
   state->rows.SetUnread(unread_);
   return state;
 }
@@ -88,7 +86,7 @@ bool TreeChildFirst::Consume(const RowBatch& in, Breaker::State& state) const {
     parents[i] = parent;
     if (node == parent) {
       s.nodes_seen = nodes_seen;
-      s.status = base::ErrStatus("%s: a node is its own parent", kChildFirst);
+      s.Fail(base::ErrStatus("%s: a node is its own parent", kChildFirst));
       return false;
     }
     nodes_seen = std::max(nodes_seen, node + 1);
@@ -114,8 +112,8 @@ bool TreeChildFirst::Consume(const RowBatch& in, Breaker::State& state) const {
     s.has_row.set(node);
   }
   s.nodes_seen = nodes_seen;
-  s.status = s.rows.Append(in, *s.context);
-  return s.status.ok();
+  s.Fail(s.rows.Append(in, s.context()));
+  return !s.failed();
 }
 
 bool TreeChildFirst::Sort(State& s) const {
@@ -172,9 +170,9 @@ bool TreeChildFirst::Sort(State& s) const {
     }
   }
   if (s.order.size() != rows) {
-    s.status = base::ErrStatus(
+    s.Fail(base::ErrStatus(
         "%s: the rows are not a tree, because %u of them are in a cycle",
-        kChildFirst, rows - static_cast<uint32_t>(s.order.size()));
+        kChildFirst, rows - static_cast<uint32_t>(s.order.size())));
     s.order.clear();
     return false;
   }
@@ -185,9 +183,9 @@ bool TreeChildFirst::Sort(State& s) const {
 bool TreeChildFirst::Finalize(Breaker::State& state) const {
   State& s = state.Cast<State>();
   if (s.has_row.CountSetBits() != s.nodes_seen) {
-    s.status = base::ErrStatus(
+    s.Fail(base::ErrStatus(
         "%s: a row names a parent which is not itself a row in the input",
-        kChildFirst);
+        kChildFirst));
     return false;
   }
   if (s.child_first) {
@@ -220,7 +218,7 @@ bool TreeChildFirst::Serve(RowBatch& out, Breaker::State& state) const {
   } else {
     const uint32_t* begin = s.order.data() + s.emitted;
     count = s.rows.Gather(
-        &out, base::Span<const uint32_t>(begin, begin + count), *s.context);
+        &out, base::Span<const uint32_t>(begin, begin + count), s.context());
   }
   s.emitted += count;
   return true;
@@ -230,7 +228,6 @@ TreeParentFirst::TreeParentFirst(uint32_t node_column, uint32_t parent_column)
     : node_column_(node_column), parent_column_(parent_column) {}
 
 TreeParentFirst::~TreeParentFirst() = default;
-TreeParentFirst::State::~State() = default;
 
 PERFETTO_NO_INLINE void TreeParentFirst::State::Nodes::Grow(uint32_t count) {
   auto size = static_cast<uint32_t>(first_waiting.size());
@@ -243,21 +240,9 @@ PERFETTO_NO_INLINE void TreeParentFirst::State::Nodes::Grow(uint32_t count) {
             kNoNode);
 }
 
-void TreeParentFirst::State::Nodes::EndRun() {
-  EndRunOf(&out);
-  EndRunOf(&first_waiting);
-}
-
 void TreeParentFirst::State::Nodes::Clear() {
   out.clear();
   first_waiting.clear();
-}
-
-void TreeParentFirst::State::Waiting::EndRun() {
-  rows.EndRun();
-  EndRunOf(&node);
-  EndRunOf(&next_waiting);
-  let_go = 0;
 }
 
 void TreeParentFirst::State::Waiting::Clear() {
@@ -267,16 +252,10 @@ void TreeParentFirst::State::Waiting::Clear() {
   let_go = 0;
 }
 
-std::unique_ptr<OperatorState> TreeParentFirst::MakeState(
-    Context& context) const {
-  auto state = std::make_unique<State>();
-  state->context = &context;
+OperatorState* TreeParentFirst::MakeState(Context& context) const {
+  auto state = context.NewState<State>();
   state->held.rows.SetUnread(unread_);
   return state;
-}
-
-base::Status TreeParentFirst::status(const OperatorState& state) const {
-  return state.Cast<const State>().status;
 }
 
 PERFETTO_NO_INLINE void TreeParentFirst::Release(uint32_t node,
@@ -294,7 +273,7 @@ PERFETTO_NO_INLINE OpResult TreeParentFirst::LetGo(RowBatch& out,
   uint32_t count = std::min(kMaxBatchRows, total - s.served);
   const uint32_t* begin = s.letting_go.data() + s.served;
   count = s.held.rows.Gather(
-      &out, base::Span<const uint32_t>(begin, begin + count), *s.context);
+      &out, base::Span<const uint32_t>(begin, begin + count), s.context());
   s.served += count;
   if (s.served < total) {
     return OpResult::kHaveMoreOutput;
@@ -336,7 +315,7 @@ OpResult TreeParentFirst::Execute(const RowBatch& in,
     uint32_t node = node_data[index];
     uint32_t parent = parent_data[index];
     if (node == parent) {
-      s.status = base::ErrStatus("%s: a node is its own parent", kParentFirst);
+      s.Fail(base::ErrStatus("%s: a node is its own parent", kParentFirst));
       return OpResult::kError;
     }
     uint32_t needed = std::max(node, parent == kNoNode ? 0 : parent) + 1;
@@ -362,8 +341,8 @@ OpResult TreeParentFirst::Execute(const RowBatch& in,
   if (!s.holding.empty()) {
     s.held_batch.CopyFrom(in);
     s.held_batch.mutable_selection().Keep(s.holding.span());
-    s.status = s.held.rows.Append(s.held_batch, *s.context);
-    if (!s.status.ok()) {
+    s.Fail(s.held.rows.Append(s.held_batch, s.context()));
+    if (s.failed()) {
       return OpResult::kError;
     }
   }
@@ -402,15 +381,15 @@ OpResult TreeParentFirst::Finish(RowBatch& out, OperatorState& state) const {
   }
   for (uint32_t node = 0; node < s.nodes.first_waiting.size(); ++node) {
     if (s.nodes.first_waiting[node] != kNoNode) {
-      s.status = base::ErrStatus(
+      s.Fail(base::ErrStatus(
           "%s: a row names a parent which is not itself a row in the input",
-          kParentFirst);
+          kParentFirst));
       return OpResult::kError;
     }
   }
-  s.status = base::ErrStatus(
+  s.Fail(base::ErrStatus(
       "%s: the rows are not a tree, because %u of them are in a cycle",
-      kParentFirst, stuck);
+      kParentFirst, stuck));
   return OpResult::kError;
 }
 

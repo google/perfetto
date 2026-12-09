@@ -18,7 +18,6 @@
 #define SRC_TRACE_PROCESSOR_CORE_EXEC_JOIN_H_
 
 #include <cstdint>
-#include <memory>
 #include <vector>
 
 #include "perfetto/base/status.h"
@@ -42,15 +41,15 @@ class JoinBuild final : public Sink {
   JoinBuild(uint32_t key, std::vector<bool> unread);
   ~JoinBuild() override;
 
-  std::unique_ptr<OperatorState> MakeSinkState(Context&) const override;
+  OperatorState* MakeSinkState(Context& context) const override;
   base::Status ConsumeBatch(const RowBatch& in,
                             OperatorState& state) const override;
   base::Status FinalizeSink(OperatorState& state) const override;
 
- private:
-  friend class Join;
+  // The rows built and how to find them by key, which Join reads.
   struct Built;
 
+ private:
   uint32_t key_;
   std::vector<bool> unread_;
 };
@@ -86,11 +85,10 @@ class Join final : public Operator {
   ~Join() override;
 
   void DescribeColumns(StepColumns* out) const override;
-  std::unique_ptr<OperatorState> MakeState(Context&) const override;
+  OperatorState* MakeState(Context& context) const override;
   OpResult Execute(const RowBatch& in,
                    RowBatch& out,
                    OperatorState& state) const override;
-  base::Status status(const OperatorState& state) const override;
 
  private:
   friend class PipelineFormatter;

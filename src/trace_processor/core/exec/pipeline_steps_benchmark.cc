@@ -120,7 +120,7 @@ void Run(benchmark::State& state,
     pipeline = std::move(first);
   }
   context.SetPipelines(&pipelines);
-  std::unique_ptr<OperatorState> run = pipeline->MakeState(context);
+  OperatorState* run = pipeline->MakeState(context);
   RowBatch scratch;
   for (auto _ : state) {
     Restart(*pipeline, *run);
@@ -128,8 +128,8 @@ void Run(benchmark::State& state,
       benchmark::DoNotOptimize(batch->size());
     }
   }
-  if (!pipeline->status(*run).ok()) {
-    state.SkipWithError(pipeline->status(*run).c_message());
+  if (context.failed()) {
+    state.SkipWithError(context.error().c_message());
   }
   state.SetItemsProcessed(static_cast<int64_t>(state.iterations()) * rows);
 }

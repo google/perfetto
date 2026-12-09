@@ -50,14 +50,13 @@ class Pipeline final : public Source {
   Pipeline(Source&&, std::vector<Step>) = delete;
   ~Pipeline() override;
 
-  std::unique_ptr<OperatorState> MakeState(Context&) const override;
+  OperatorState* MakeState(Context& context) const override;
   RowBatch* Next(RowBatch& scratch, OperatorState& state) const override;
 
   // As Next(): a pipeline outputs batches it holds, so needs no scratch.
   RowBatch* Next(OperatorState& state) const;
   bool GetData(RowBatch& out, OperatorState& state) const override;
   void Rewind(OperatorState& state) const override;
-  base::Status status(const OperatorState& state) const override;
   // The last step's rows in place, if it is an operator serving them so.
   const RowsInPlace* InPlace(const OperatorState& state) const override;
   bool HasInPlace() const override;
@@ -81,12 +80,12 @@ class Pipeline final : public Source {
   };
 
   struct State : OperatorState {
-    ~State() override;
+    explicit State(Context& context) : OperatorState(context) {}
 
     // What a run has run into, and what the plan is, in one byte.
     enum Flag : uint8_t {
       kStopped = 1,
-      // Mirrors !status.ok().
+      // A step failed (see Context::Fail()).
       kFailed = 2,
       kSourceDone = 4,
       // The rest are the plan's, set again when a run starts.
@@ -97,8 +96,6 @@ class Pipeline final : public Source {
     static constexpr uint8_t kNextSlow = kStopped | kFailed;
     // Reasons to take the source's segment off its fast path.
     static constexpr uint8_t kAttention = kStopped | kFailed | kSourceDone;
-    // An operator may hold rows between batches.
-    static constexpr uint8_t kHolds = kSegmented;
 
     struct Link {
       const Transform* op;
@@ -107,20 +104,14 @@ class Pipeline final : public Source {
 
     // What Next() reads on its fast path, together.
     uint8_t flags = 0;
-    Context* context = nullptr;
     const Source* source = nullptr;
     OperatorState* source_state = nullptr;
     // The last segment's transforms, whichever segment that is.
     const std::vector<Link>* output_links = nullptr;
     std::vector<Link> source_links;
 
-    // Why the run failed, while kFailed is set.
-    base::Status status = base::OkStatus();
-
-    // The source's state and the steps' states, by step: made once, with
-    // each run ended as soon as its stream ends.
-    std::unique_ptr<OperatorState> owned_source_state;
-    std::vector<std::unique_ptr<OperatorState>> operators;
+    // The steps' states, by step: made once and kept for every run.
+    std::vector<OperatorState*> operators;
 
     // The segments starting with an operator, by segment.
     struct Start {
@@ -137,13 +128,6 @@ class Pipeline final : public Source {
     };
     std::vector<Start> starts;
     uint64_t run = 0;
-    // Everything the source and the steps hold for a run, merged by segment:
-    // all ending a segment's run touches.
-    std::vector<OperatorState::Registry> held;
-    bool holds_any = false;
-    bool source_holds = false;
-    // How many segments, from the first, have had their runs ended.
-    uint32_t ended_segments = 0;
 
     // The batch returned to the caller.
     RowBatch output;
@@ -163,27 +147,10 @@ class Pipeline final : public Source {
   // Stopping and failing.
   bool CanContinue(State&) const;
   void Stop(State&) const;
-  // The source has no batches left: records why, and ends its run and those
-  // of the first segment's transforms.
+  // The source has no batches left, or failed.
   void SourceDone(State&) const;
-  // Nothing more comes out of `segment`, nor of any segment before it: ends
-  // the run of the source and of every step up to its end, once a run.
-  PERFETTO_ALWAYS_INLINE void EndUpTo(uint32_t segment, State& s) const {
-    if (s.ended_segments > segment) {
-      return;
-    }
-    if (!s.holds_any) {
-      s.ended_segments = segment + 1;
-      return;
-    }
-    EndRunsUpTo(segment, s);
-  }
-  static void EndRunsUpTo(uint32_t segment, State&);
-  static void EndStateRun(void* state);
-  // Records a failure; an ok status records nothing.
-  static void Fail(State&, base::Status status);
-  static void StepFailed(base::Status status, State&);
-  static void TransformFailed(const State::Link& link, State&);
+  // A step failed, having said why with Context::Fail().
+  static void StepFailed(State&);
 
   // The plan.
   const Source& source_;
