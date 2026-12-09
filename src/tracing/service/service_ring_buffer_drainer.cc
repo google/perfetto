@@ -59,7 +59,9 @@ bool ServiceRingBufferDrainer::Drain() {
   // reserved during the pass.
   const SharedRingBufferReader::Stats stats_before = reader_.GetStats();
   const base::TimeNanos time_before = base::GetWallTimeNs();
+  cached_destination_buffer_ = nullptr;
   const auto result = reader_.Drain(ring_buffer_.num_chunks());
+  cached_destination_buffer_ = nullptr;
   const auto pass_time_ns =
       static_cast<uint64_t>((base::GetWallTimeNs() - time_before).count());
   ++drain_passes_;
@@ -128,8 +130,17 @@ void ServiceRingBufferDrainer::OnChunkRead(
     return;
   }
 
-  TraceBuffer* buffer =
-      delegate_->GetV2RingBufferDestination(chunk.target_buffer);
+  TraceBuffer* buffer;
+  if (PERFETTO_LIKELY(cached_destination_buffer_ &&
+                      chunk.target_buffer == cached_destination_id_)) {
+    buffer = cached_destination_buffer_;
+  } else {
+    buffer = delegate_->GetV2RingBufferDestination(chunk.target_buffer);
+    if (PERFETTO_LIKELY(buffer != nullptr)) {
+      cached_destination_id_ = chunk.target_buffer;
+      cached_destination_buffer_ = buffer;
+    }
+  }
   if (PERFETTO_UNLIKELY(!buffer)) {
     ++invalid_destination_chunks_;
     delegate_->OnRingBufferChunksDiscarded(1);

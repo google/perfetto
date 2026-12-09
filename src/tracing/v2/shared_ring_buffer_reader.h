@@ -20,6 +20,7 @@
 #include <stdint.h>
 
 #include <functional>
+#include <memory>
 #include <vector>
 
 #include "perfetto/ext/tracing/core/basic_types.h"
@@ -166,6 +167,7 @@ class SharedRingBufferReader {
 
   // Consumes at most one position. Drain() publishes read_pos once per pass.
   ConsumeResult ConsumeNextPosition();
+  ConsumeResult ConsumeNextPosition(uint32_t* cached_write_pos);
 
   enum class CopiedChunkStatus {
     kNoFragments,
@@ -218,8 +220,10 @@ class SharedRingBufferReader {
   // - Measure whether this + offset access improves the read/copy path over
   //   following pointers to separate vector allocations.
 
-  // Published fragment bytes copied out of shared memory.
-  std::vector<uint8_t> copied_payload_;
+  // Published fragment bytes copied out of shared memory (fixed address for
+  // single-pass fragment pointer setup).
+  std::unique_ptr<uint8_t[]> copied_payload_;
+  uint32_t copied_payload_size_ = 0;
 
   // Each fragment's decoded size and pointer into copied_payload_.
   std::vector<protozero::ConstBytes> copied_fragments_;
