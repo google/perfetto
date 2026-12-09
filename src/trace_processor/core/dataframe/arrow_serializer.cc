@@ -320,8 +320,8 @@ W::Offset BuildDictionaryBatch(W& w,
                                int64_t id,
                                uint32_t length,
                                base::Span<const ArrowBuffer> buffers) {
-  FlexVector<FieldNode> nodes = {FieldNode{length, 0}};
-  auto data = BuildRecordBatch(w, length, nodes, buffers);
+  FieldNode node{length, 0};
+  auto data = BuildRecordBatch(w, length, {&node, &node + 1}, buffers);
   w.StartTable();
   w.FieldI64(dictionary_batch_field::kId, id);
   w.FieldOffset(dictionary_batch_field::kData, data);
