@@ -522,6 +522,68 @@ void BM_Shlib_TeLlCustomProto(benchmark::State& state) {
   }
 }
 
+// Two alternating values, so every update is a real state change.
+const char* StateValue(uint64_t i) {
+  return (i & 1) ? "BUSY" : "IDLE";
+}
+
+void RunTeStateBenchmark(benchmark::State& state) {
+  struct PerfettoTeRegisteredTrack track;
+  PerfettoTeStateTrackRegister(&track, "MyState", PerfettoTeProcessTrackUuid(),
+                               true);
+  uint64_t i = 0;
+  for (auto _ : state) {
+    PERFETTO_TE(benchmark_cat, PERFETTO_TE_STATE(StateValue(i)),
+                PERFETTO_TE_REGISTERED_TRACK(&track),
+                PERFETTO_TE_ARG_UINT64("value", i));
+    i++;
+    benchmark::ClobberMemory();
+  }
+  PerfettoTeRegisteredTrackUnregister(&track);
+}
+
+void RunTePersistentStateBenchmark(benchmark::State& state) {
+  struct PerfettoTePersistentStateTrack track;
+  PerfettoTePersistentStateTrackRegister(&track, &benchmark_cat, "MyState",
+                                         PerfettoTeProcessTrackUuid(), true);
+  uint64_t i = 0;
+  for (auto _ : state) {
+    PERFETTO_TE_PERSISTENT_STATE(&track, StateValue(i),
+                                 PERFETTO_TE_ARG_UINT64("value", i));
+    i++;
+    benchmark::ClobberMemory();
+  }
+  PerfettoTePersistentStateTrackUnregister(&track);
+}
+
+void BM_Shlib_TeStateDisabled(benchmark::State& state) {
+  EnsureInitialized();
+  RunTeStateBenchmark(state);
+}
+
+void BM_Shlib_TePersistentStateDisabled(benchmark::State& state) {
+  EnsureInitialized();
+  RunTePersistentStateBenchmark(state);
+}
+
+void BM_Shlib_TeStateEnabled(benchmark::State& state) {
+  EnsureInitialized();
+  TracingSession tracing_session = TracingSession::Builder()
+                                       .set_data_source_name("track_event")
+                                       .add_enabled_category("*")
+                                       .Build();
+  RunTeStateBenchmark(state);
+}
+
+void BM_Shlib_TePersistentStateEnabled(benchmark::State& state) {
+  EnsureInitialized();
+  TracingSession tracing_session = TracingSession::Builder()
+                                       .set_data_source_name("track_event")
+                                       .add_enabled_category("*")
+                                       .Build();
+  RunTePersistentStateBenchmark(state);
+}
+
 }  // namespace
 
 // Replays the native side of Java SDK events on the v2 trace writer to compare
@@ -656,3 +718,7 @@ BENCHMARK(BM_Shlib_TeLlBasic);
 BENCHMARK(BM_Shlib_TeLlBasicNoIntern);
 BENCHMARK(BM_Shlib_TeLlDebugAnnotations);
 BENCHMARK(BM_Shlib_TeLlCustomProto);
+BENCHMARK(BM_Shlib_TeStateDisabled);
+BENCHMARK(BM_Shlib_TePersistentStateDisabled);
+BENCHMARK(BM_Shlib_TeStateEnabled);
+BENCHMARK(BM_Shlib_TePersistentStateEnabled);
