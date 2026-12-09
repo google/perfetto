@@ -44,11 +44,11 @@ base::Status TreeKeyPaths::BuildPlan(Compiler* c, uint32_t stage) {
   c->SetOperation("TREE KEY PATHS");
   const auto* n = Node<SyntaqlitePerfettoTreeKeyPaths>(c->parser(), stage);
 
-  TreeKeyPaths paths;
-  ASSIGN_OR_RETURN(paths.node_column_, c->Resolve(c->Name("id"), stage));
-  ASSIGN_OR_RETURN(paths.parent_column_,
+  ASSIGN_OR_RETURN(ColumnId node_column, c->Resolve(c->Name("id"), stage));
+  ASSIGN_OR_RETURN(ColumnId parent_column,
                    c->Resolve(c->Name("parent_id"), stage));
 
+  std::vector<ColumnId> keys;
   const auto* list =
       Node<SyntaqlitePerfettoPipeColumnList>(c->parser(), n->columns);
   for (uint32_t i = 0; i < syntaqlite_list_count(list); ++i) {
@@ -60,19 +60,18 @@ base::Status TreeKeyPaths::BuildPlan(Compiler* c, uint32_t stage) {
     }
     ASSIGN_OR_RETURN(ColumnId key,
                      c->Resolve(qualifier, c->Name(item->name), item_id));
-    if (std::find(paths.keys_.begin(), paths.keys_.end(), key) ==
-        paths.keys_.end()) {
-      paths.keys_.push_back(key);
+    if (std::find(keys.begin(), keys.end(), key) == keys.end()) {
+      keys.push_back(key);
     }
   }
 
   NameId path_name = c->Name(n->key_name);
   NameId parent_path_name = c->Name(n->parent_key_name);
-  paths.path_ = c->AddColumn(path_name, core::Int64{});
-  paths.parent_path_ = c->AddColumn(parent_path_name, core::Int64{});
-  c->Append(NamedColumn{path_name, paths.path_}, stage);
-  c->Append(NamedColumn{parent_path_name, paths.parent_path_}, stage);
-  c->AddNode(std::move(paths), {c->plan().root()});
+  auto built = c->builder().TreeKeyPaths(c->root(), node_column, parent_column,
+                                         keys, path_name, parent_path_name);
+  c->SetRoot(built.relation);
+  c->Append(NamedColumn{path_name, built.path}, stage);
+  c->Append(NamedColumn{parent_path_name, built.parent_path}, stage);
   return base::OkStatus();
 }
 
