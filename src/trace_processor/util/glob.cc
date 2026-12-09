@@ -25,6 +25,64 @@
 
 namespace perfetto::trace_processor::util {
 
+namespace {
+
+// Reads the UTF-8 character starting at |*pos| and moves |*pos| past it. As in
+// SQLite, a byte which cannot start a character is read as one on its own.
+uint32_t ReadUtf8(base::StringView str, size_t* pos) {
+  auto c = static_cast<uint8_t>(str.at((*pos)++));
+  if (c < 0xc0) {
+    return c;
+  }
+  uint32_t cp = c >= 0xf0 ? (c & 0x07u) : c >= 0xe0 ? (c & 0x0fu) : (c & 0x1fu);
+  while (*pos < str.size() &&
+         (static_cast<uint8_t>(str.at(*pos)) & 0xc0) == 0x80) {
+    cp = (cp << 6) | (static_cast<uint8_t>(str.at((*pos)++)) & 0x3fu);
+  }
+  return cp;
+}
+
+enum class ClassMatch { kMatch, kNoMatch, kUnterminated };
+
+// Matches |c| against the character class starting just after the '[' at
+// |*pos| and moves |*pos| past the closing ']'. Follows SQLite's
+// patternCompare.
+ClassMatch MatchCharacterClass(base::StringView pattern,
+                               size_t* pos,
+                               uint32_t c) {
+  size_t p = *pos;
+  size_t n = pattern.size();
+  bool invert = false;
+  bool seen = false;
+  if (p < n && pattern.at(p) == '^') {
+    invert = true;
+    ++p;
+  }
+  if (p < n && pattern.at(p) == ']') {
+    seen = c == ']';
+    ++p;
+  }
+  uint32_t prior = 0;
+  while (p < n && pattern.at(p) != ']') {
+    uint32_t c2 = ReadUtf8(pattern, &p);
+    if (c2 == '-' && p < n && pattern.at(p) != ']' && prior > 0) {
+      uint32_t end = ReadUtf8(pattern, &p);
+      seen |= prior <= c && c <= end;
+      prior = 0;
+    } else {
+      seen |= c == c2;
+      prior = c2;
+    }
+  }
+  if (p >= n) {
+    return ClassMatch::kUnterminated;
+  }
+  *pos = p + 1;
+  return seen != invert ? ClassMatch::kMatch : ClassMatch::kNoMatch;
+}
+
+}  // namespace
+
 GlobMatcher::GlobMatcher(base::StringView pattern_str)
     : pattern_(pattern_str.size() + 1) {
   base::StringCopy(pattern_.data(), pattern_str.data(), pattern_.size());
@@ -32,47 +90,22 @@ GlobMatcher::GlobMatcher(base::StringView pattern_str)
   base::StringView pattern(pattern_.data());
 
   // Note: see the class header for how this algorithm works.
-  uint32_t segment_start = 0;
-  uint32_t segment_potential_matched_chars = 0;
-  auto create_segment = [this, &segment_start, &segment_potential_matched_chars,
-                         &pattern](size_t i) {
+  size_t segment_start = 0;
+  auto create_segment = [this, &segment_start, &pattern](size_t i) {
     base::StringView segment = pattern.substr(segment_start, i - segment_start);
-    PERFETTO_DCHECK(segment_potential_matched_chars <= segment.size());
     if (!segment.empty()) {
-      PERFETTO_DCHECK(segment_potential_matched_chars > 0);
-      segments_.emplace_back(Segment{segment, segment_potential_matched_chars});
+      segments_.emplace_back(segment);
     }
     return segment.empty();
   };
 
-  for (uint32_t i = 0; i < pattern.size(); ++i) {
+  for (size_t i = 0; i < pattern.size(); ++i) {
     char c = pattern.at(i);
-
-    // If we don't have a star, we are only matching a single character (but
-    // potentially with a character class which contains >1 character).
-    if (c != '*') {
-      if (c == '[') {
-        base::StringView cclass = ExtractCharacterClass(pattern.substr(i + 1));
-        contains_char_class_or_question_ |= !cclass.empty();
-
-        // Skip the current '[' character.
-        ++i;
-
-        // Skip the whole character class. This will leave i pointing at the
-        // terminating character (i.e. ']'). With the ++i in the loop, this will
-        // correctly lead us going past the whole class.
-        i += cclass.size();
-      }
-
-      contains_char_class_or_question_ |= c == '?';
-      ++segment_potential_matched_chars;
-      continue;
+    contains_char_class_or_question_ |= c == '?' || c == '[';
+    if (c == '*') {
+      create_segment(i);
+      segment_start = i + 1;
     }
-
-    // Add the characters collected so far as a segment.
-    create_segment(i);
-    segment_start = i + 1;
-    segment_potential_matched_chars = 0;
   }
 
   // Ensure we add any remaining characters as a segment.
@@ -82,6 +115,10 @@ GlobMatcher::GlobMatcher(base::StringView pattern_str)
 }
 
 bool GlobMatcher::Matches(base::StringView in) const {
+  if (contains_char_class_or_question_) {
+    return MatchesByCharacter(in);
+  }
+
   // If there are no segments, that means the pattern is either '' or '*'
   // (or '**', '***' etc which is really the same as '*'). This means
   // we are match if either a) there is a leading star (== trailing star) or
@@ -92,25 +129,20 @@ bool GlobMatcher::Matches(base::StringView in) const {
   }
 
   // If there is only one segment and no stars we need an equality match.
-  // As we still need to handle '[..]' and '?', we cannot just use string
-  // equality. We *can* however use StartsWith and check the matched
-  // characters is equal to the length of the input: this is basically the
-  // same as checking equality.
   if (segments_.size() == 1 && !leading_star_ && !trailing_star_) {
-    return segments_.front().matched_chars == in.size() &&
-           StartsWith(in, segments_.front());
+    return in == segments_.front();
   }
 
   // If there's no leading star, the first segment needs to be handled
   // separately because it *needs* to be anchored to the left of the
   // string rather than appearing at some point later.
-  if (!leading_star_ && !StartsWith(in, segments_.front())) {
+  if (!leading_star_ && !base::StartsWith(in, segments_.front())) {
     return false;
   }
 
   // Similarly, if there's no trailing star, the last segment needs to be
   // "anchored" to the right of the string.
-  if (!trailing_star_ && !EndsWith(in, segments_.back())) {
+  if (!trailing_star_ && !base::EndsWith(in, segments_.back())) {
     return false;
   }
 
@@ -118,114 +150,79 @@ bool GlobMatcher::Matches(base::StringView in) const {
   // sequentially with possibly some characters separating them. To handle
   // this, we just need to iteratively find each segment, starting from the
   // previous segment.
-  const Segment* segment_start = segments_.begin() + (leading_star_ ? 0 : 1);
-  const Segment* segment_end = segments_.end() - (trailing_star_ ? 0 : 1);
-  size_t find_idx = leading_star_ ? 0 : segments_.front().matched_chars;
-  for (const auto* segment = segment_start; segment < segment_end; ++segment) {
-    size_t pos = Find(in, *segment, find_idx);
+  const base::StringView* segment_start =
+      segments_.begin() + (leading_star_ ? 0 : 1);
+  const base::StringView* segment_end =
+      segments_.end() - (trailing_star_ ? 0 : 1);
+  size_t find_idx = leading_star_ ? 0 : segments_.front().size();
+  for (const base::StringView* segment = segment_start; segment < segment_end;
+       ++segment) {
+    size_t pos = in.find(*segment, find_idx);
     if (pos == base::StringView::npos) {
       return false;
     }
-    find_idx = pos + segment->matched_chars;
+    find_idx = pos + segment->size();
   }
 
-  // Every segment has been found to match so far including the leading and
-  // trailing one so the entire string matches!
-  return true;
-}
-
-bool GlobMatcher::StartsWithSlow(base::StringView in, const Segment& segment) {
-  base::StringView pattern = segment.pattern;
-  for (uint32_t i = 0, p = 0; p < pattern.size(); ++i, ++p) {
-    // We've run out of characters to consume in the input but still have more
-    // to consume in the pattern: |in| cannot possibly start with |pattern|.
-    if (i >= in.size()) {
-      return false;
-    }
-
-    char in_c = in.at(i);
-    char pattern_c = pattern.at(p);
-
-    // '?' matches any character.
-    if (pattern_c == '?') {
-      continue;
-    }
-
-    // '[' signifies the start of a character class.
-    if (pattern_c == '[') {
-      base::StringView cclass = ExtractCharacterClass(pattern.substr(p + 1));
-      if (!MatchesCharacterClass(in_c, cclass)) {
-        return false;
-      }
-
-      // Skip the current '[' character.
-      p++;
-
-      // Skip the whole character class. This will leave i pointing at the
-      // terminating character (i.e. ']'). With the ++i in the loop, this will
-      // correctly lead us going past the whole class.
-      p += cclass.size();
-      continue;
-    }
-
-    // Anything else is just an ordinary character.
-    if (in_c != pattern_c) {
-      return false;
-    }
+  // The last segment must not overlap the ones found before it.
+  if (!trailing_star_ && find_idx + segments_.back().size() > in.size()) {
+    return false;
   }
   return true;
 }
 
-base::StringView GlobMatcher::ExtractCharacterClass(base::StringView in) {
-  if (in.empty())
-    return {};
-
-  // We should always skip the first real character: it could be ']' but if
-  // so, it is treated as a normal character because empty classes are not
-  // valid.
-  bool invert = in.at(0) == '^';
-  size_t end_idx = in.find(']', invert ? 2 : 1);
-  return end_idx == base::StringView::npos ? base::StringView()
-                                           : in.substr(0, end_idx);
-}
-
-bool GlobMatcher::MatchesCharacterClass(char in, base::StringView char_class) {
-  PERFETTO_DCHECK(!char_class.empty());
-
-  const char* start = char_class.data();
-  const char* end = start + char_class.size();
-
-  bool invert = *start == '^';
-  start += invert;
-
-  PERFETTO_DCHECK(start != end);
-
-  for (const char* ptr = start; ptr != end; ++ptr) {
-    char cur = *ptr;
-
-    // If we see a '-' at any point except at the start or end of the string,
-    // it represents a matching range (e.g. a-z represents matching any
-    // character between a and z).
-    if (cur == '-' && ptr != start && ptr != end - 1) {
-      // Look at the previous and next characters in the class and check if the
-      // character falls in the range.
-      char range_start = ptr[-1];
-      char range_end = ptr[1];
-      if (range_start <= in && in <= range_end) {
-        return !invert;
+bool GlobMatcher::MatchesByCharacter(base::StringView in) const {
+  base::StringView pattern(pattern_.data());
+  size_t t = 0;
+  size_t p = 0;
+  bool has_star = false;
+  size_t star_p = 0;
+  size_t star_t = 0;
+  while (t < in.size()) {
+    if (p < pattern.size()) {
+      char pc = pattern.at(p);
+      if (pc == '*') {
+        has_star = true;
+        star_p = ++p;
+        star_t = t;
+        continue;
       }
-      continue;
+      if (pc == '?') {
+        ReadUtf8(in, &t);
+        ++p;
+        continue;
+      }
+      if (pc == '[') {
+        size_t next_t = t;
+        uint32_t c = ReadUtf8(in, &next_t);
+        size_t next_p = p + 1;
+        ClassMatch m = MatchCharacterClass(pattern, &next_p, c);
+        if (m == ClassMatch::kUnterminated) {
+          return false;
+        }
+        if (m == ClassMatch::kMatch) {
+          t = next_t;
+          p = next_p;
+          continue;
+        }
+      } else if (pc == in.at(t)) {
+        ++t;
+        ++p;
+        continue;
+      }
     }
-
-    // We match a character in the class.
-    if (in == cur) {
-      return !invert;
+    if (!has_star) {
+      return false;
     }
+    // Retry with the last star taking one more character.
+    ReadUtf8(in, &star_t);
+    t = star_t;
+    p = star_p;
   }
-
-  // If we're here, nothing in the class matched: return whether the class was
-  // inverted as this would actually be a match.
-  return invert;
+  while (p < pattern.size() && pattern.at(p) == '*') {
+    ++p;
+  }
+  return p == pattern.size();
 }
 
 }  // namespace perfetto::trace_processor::util

@@ -851,3 +851,21 @@ class PerfettoFiltering(TestSuite):
         "eq_cnt","in_cnt"
         1,1
         """))
+
+  # GLOB's ? and [...] match one UTF-8 character, as in SQLite.
+  def test_glob_matches_utf8_characters(self):
+    return DiffTestBlueprint(
+        trace=TextProto(""),
+        query="""
+        CREATE PERFETTO TABLE t AS
+        SELECT 'é' AS s UNION ALL SELECT 'ab' UNION ALL SELECT 'aéb';
+
+        SELECT
+          (SELECT group_concat(s) FROM t WHERE s GLOB '??') AS two,
+          (SELECT group_concat(s) FROM t WHERE s GLOB 'a?b') AS middle,
+          (SELECT group_concat(s) FROM t WHERE s GLOB '[éa]*') AS class;
+        """,
+        out=Csv("""
+        "two","middle","class"
+        "ab","aéb","é,ab,aéb"
+        """))
