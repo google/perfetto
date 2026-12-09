@@ -38,6 +38,7 @@ import {
   makeDisplayUrl,
   normalizeHttpsUrl,
   sameServerLocation,
+  withoutServersAtUrls,
 } from './url_utils';
 import {copyToClipboard} from '../../base/clipboard';
 import {Router} from '../../core/router';
@@ -63,6 +64,14 @@ export default class ExtensionServersPlugin implements PerfettoPlugin {
       schema: extensionServersSchema,
       render: renderExtensionServersSettings,
     });
+
+    // Drop entries left behind when the embedder's server moved to a new URL.
+    const previousUrls = ctx.embedder.extensionServer?.previousUrls ?? [];
+    const servers = setting.get();
+    const kept = withoutServersAtUrls(servers, previousUrls);
+    if (kept.length !== servers.length) {
+      setting.set(kept);
+    }
 
     // Kick off embedder extension server manifest fetch eagerly.
     const embedder = loadEmbedderExtServer(ctx);

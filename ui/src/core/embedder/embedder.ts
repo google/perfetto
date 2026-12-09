@@ -18,6 +18,8 @@
 export interface EmbedderExtensionServer {
   readonly url: string;
   readonly authType: 'none' | 'https_sso';
+  // Old URLs of this server: saved entries pointing at them are removed.
+  readonly previousUrls?: ReadonlyArray<string>;
 }
 
 /**
