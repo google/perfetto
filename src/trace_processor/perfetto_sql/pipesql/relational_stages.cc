@@ -32,7 +32,6 @@
 #include "src/perfetto_sql/syntaqlite/syntaqlite_perfetto.h"
 #include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
-#include "src/trace_processor/core/exec/distinct.h"
 #include "src/trace_processor/core/exec/join.h"
 #include "src/trace_processor/perfetto_sql/pipeline/builder.h"
 #include "src/trace_processor/perfetto_sql/pipeline/literal.h"
@@ -124,6 +123,11 @@ class WhereParser {
   base::Status In(uint32_t expr, const SyntaqliteInExpr& node) {
     if (node.negated) {
       return t_->Unsupported(expr, "NOT IN");
+    }
+    if (!syntaqlite_node_is_present(node.source)) {
+      // An empty list, which no value is in.
+      ASSIGN_OR_RETURN(ColumnId column, t_->ResolveColumnExpr(node.operand));
+      return Add(expr, column, core::In{}, {});
     }
     const auto* source = Node<SyntaqliteNode>(t_->parser(), node.source);
     if (node.bare_source || source->tag != SYNTAQLITE_NODE_EXPR_LIST) {
@@ -288,42 +292,22 @@ base::Status TranslateAggregate(Translator* t, uint32_t stage) {
   t->SetOperation("AGGREGATE");
   const auto* n = Node<SyntaqlitePerfettoPipeAggregate>(t->parser(), stage);
 
-  std::vector<ColumnId> group_keys;
-  std::vector<std::pair<NamedColumn, uint32_t>> keys;
+  std::vector<Translator::ListedColumn> keys;
   if (syntaqlite_node_is_present(n->group_by)) {
-    const auto* list =
-        Node<SyntaqlitePerfettoPipeColumnList>(t->parser(), n->group_by);
-    for (uint32_t i = 0; i < syntaqlite_list_count(list); ++i) {
-      uint32_t item_id = syntaqlite_list_child_id(list, i);
-      const auto* item =
-          Node<SyntaqlitePerfettoPipeColumn>(t->parser(), item_id);
-      std::optional<NameId> qualifier;
-      if (IsSpanPresent(item->qualifier)) {
-        qualifier = t->Name(item->qualifier);
-      }
-      NameId name = t->Name(item->name);
-      ASSIGN_OR_RETURN(ColumnId key, t->Resolve(qualifier, name, item_id));
-      if (IsSpanPresent(item->alias)) {
-        name = t->Name(item->alias);
-      }
-      // Groups once by each column, but outputs one column per item listed.
-      if (std::find(group_keys.begin(), group_keys.end(), key) ==
-          group_keys.end()) {
-        group_keys.push_back(key);
-      }
-      keys.push_back({NamedColumn{name, key}, item_id});
-    }
+    ASSIGN_OR_RETURN(keys, t->ResolveList(n->group_by));
   }
+  std::vector<ColumnId> group_keys = Translator::IdsOf(keys);
 
   ASSIGN_OR_RETURN(Translator::TranslatedAggregates aggs,
                    t->TranslateAggregateList(n->aggregates));
-  auto built = t->builder().Aggregate(t->root(), group_keys, aggs.items);
+  ASSIGN_OR_RETURN(auto built,
+                   t->builder().Aggregate(t->root(), group_keys, aggs.items));
   t->SetRoot(built.relation);
 
   t->ReplaceRow({});
   t->ClearAliases();
-  for (auto& [column, node] : keys) {
-    t->Append(column, node);
+  for (const Translator::ListedColumn& key : keys) {
+    t->Append(key.column, key.item);
   }
   for (size_t i = 0; i < aggs.items.size(); ++i) {
     t->Append(NamedColumn{aggs.items[i].name, built.columns[i]}, aggs.nodes[i]);
@@ -331,7 +315,7 @@ base::Status TranslateAggregate(Translator* t, uint32_t stage) {
   return base::OkStatus();
 }
 
-base::Status TranslateDistinct(Translator* t, uint32_t stage) {
+base::Status TranslateDistinct(Translator* t, uint32_t) {
   t->SetOperation("DISTINCT");
   std::vector<ColumnId> keys;
   std::vector<Translator::RowColumn> row;
@@ -343,12 +327,11 @@ base::Status TranslateDistinct(Translator* t, uint32_t stage) {
       kept.emplace_back(column.column.id, column.column.id);
     }
   }
-  if (keys.size() > core::exec::Distinct::kMaxColumns) {
-    return t->Unsupported(stage, "a row of more than 64 columns");
-  }
   t->ReplaceRow(std::move(row));
   t->ReplaceAliasColumns(kept);
-  t->SetRoot(t->builder().Distinct(t->root(), keys));
+  ASSIGN_OR_RETURN(Builder::Relation distinct,
+                   t->builder().Distinct(t->root(), keys));
+  t->SetRoot(distinct);
   return base::OkStatus();
 }
 

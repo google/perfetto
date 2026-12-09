@@ -31,10 +31,15 @@ namespace perfetto::trace_processor::pipeline {
 namespace ex = core::exec;
 namespace {
 
-// Batches count rows in uint32_t, so more than that many is as good as all.
-uint32_t Clamp(int64_t value) {
-  return static_cast<uint32_t>(
-      std::min<int64_t>(value, std::numeric_limits<uint32_t>::max()));
+// The rows a sort must output for a LIMIT of `count` after `offset`, if a sort
+// can keep that many.
+std::optional<uint32_t> SortKeep(int64_t count, int64_t offset) {
+  uint64_t rows = static_cast<uint64_t>(count) +
+                  static_cast<uint64_t>(std::max<int64_t>(offset, 0));
+  if (rows > std::numeric_limits<uint32_t>::max()) {
+    return std::nullopt;
+  }
+  return static_cast<uint32_t>(rows);
 }
 
 }  // namespace
@@ -49,8 +54,9 @@ OutputProperties Limit::Derive(DeriveContext& c) const {
   OutputProperties out = c.input(0);
   if (count_ >= 0 && out.open_sort) {
     // The sort just before only needs to output the rows read here.
-    c.LimitSort(*out.open_sort, Clamp(int64_t{Clamp(count_)} +
-                                      Clamp(std::max<int64_t>(offset_, 0))));
+    if (std::optional<uint32_t> keep = SortKeep(count_, offset_)) {
+      c.LimitSort(*out.open_sort, *keep);
+    }
   }
   out.DropRows();
   return out;
@@ -58,17 +64,18 @@ OutputProperties Limit::Derive(DeriveContext& c) const {
 
 void Limit::Lower(Lowering* c, const PlanNode& node) const {
   c->LowerInput(node, 0);
-  std::optional<uint32_t> count;
+  std::optional<uint64_t> count;
   if (count_ >= 0) {
-    count = Clamp(count_);
+    count = static_cast<uint64_t>(count_);
   }
   // A sort which outputs only the rows read here leaves nothing to drop.
-  if (count && offset_ <= 0 && c->QuerySortKeep() == count) {
+  std::optional<uint32_t> sort_keep = c->QuerySortKeep();
+  if (count && offset_ <= 0 && sort_keep && *sort_keep == *count) {
     return;
   }
   // Rows kept stay in their input order, so any known arrangement survives.
-  c->AddOperator(
-      c->New<ex::Limit>(count, Clamp(std::max<int64_t>(offset_, 0))));
+  c->AddOperator(c->New<ex::Limit>(
+      count, static_cast<uint64_t>(std::max<int64_t>(offset_, 0))));
 }
 
 const OperationRegistration& Limit::registration() const {
