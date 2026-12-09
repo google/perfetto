@@ -6,19 +6,13 @@ summary: A heap dump with 61,752 strings turned out to hold about 48,000 copies 
 cover: cover.png
 ---
 
-## Hiding in Plain Sight
+If you've ever taken a heap dump of an Android app, you've probably seen `java.lang.String` near the top: tens of thousands of instances, often more than any other class in the process.
 
-If you've ever taken a heap dump of an Android app, you've almost certainly seen `java.lang.String` near the top: tens of thousands of instances, often more than any other class in your app.
+Most of the time it's easy to shrug and move on. Apps are text-heavy (user profiles, localized labels, API responses, URLs), so a high `String` count looks like normal overhead rather than a bug like a leaked `Activity` or a massive `Bitmap`.
 
-Most of us shrug and move on. Modern apps are text-heavy by nature (user profiles, localized labels, API responses, URLs), so it's easy to treat a high String count as an unavoidable cost of doing business on Android. Unlike a leaked Activity or a massive Bitmap, Strings don't set off alarm bells. They blend into the background.
+The catch is how heap dumps are usually browsed: class by class, instance by instance, sorted by size. Small repeated strings from API payloads (like `"Partly Cloudy"` or `"București"`) sink to the bottom and scatter across thousands of separate rows. You only see the duplication when you group instances by their value, which an instance-by-instance view doesn't do.
 
-But what if those thousands of objects aren't actually unique data? What if your app is holding tens of thousands of identical copies of the exact same words?
-
-Part of the reason this goes unnoticed is how heap data is usually browsed: class by class, instance by instance, sorted by size. Duplicated strings (repeated API values like "Partly Cloudy" or city names like "București") are small, so they sink to the bottom and end up scattered across thousands of separate rows. Duplication isn't a property of any single object. It only shows up when you group objects by what they contain, and an instance-by-instance view never does that.
-
-Everything here comes from a sample app built for this post. It shows an hourly weather forecast of 100 rows and reloads it again and again, the way a real app would. The code is ordinary on purpose: a JSON payload, a data class, a list. Nothing in it looks wrong.
-
-Yet a heap dump taken after a few minutes of use holds 61,752 `String` objects. Some of them are copies. The question is how many, and of what.
+Everything below comes from a small sample app built for this post. It displays an hourly weather forecast of 100 rows and reloads it repeatedly, the way a real app would. The code is intentionally ordinary: a JSON payload, a data class, a list. After a few minutes of use, a heap dump holds 61,752 `String` objects. Let's see how many of them are duplicates.
 
 ## Counting What the Instance View Won't
 
@@ -48,9 +42,9 @@ Perfetto is probably familiar as a systrace viewer, but its trace processor also
 
 ### Grouping by value
 
-Three tables do the work. heap\_graph\_object holds every object on the heap, with its size. heap\_graph\_class supplies each object's class name, so we can keep only the strings. heap\_graph\_object\_data holds the decoded contents, including the actual text of every java.lang.String.
+Three tables do the work: `heap_graph_object` holds every object on the heap with its size, `heap_graph_class` supplies each object's class name so we can filter to strings, and `heap_graph_object_data` holds the decoded contents, including the text of every `java.lang.String`.
 
-Joining them lets you do the one thing the instance view won't: GROUP BY the string's value.
+Joining them lets you do the one thing the instance view won't: `GROUP BY` the string's value.
 
 ```sql
 SELECT od.value_string AS value, COUNT(*) AS instances
@@ -78,9 +72,9 @@ That answers the question: roughly 48,000 of the 61,752 strings are copies of ju
 
 ### What the duplication costs
 
-The next step is to add `SUM(self_size)`. But every row comes back at exactly 16 bytes per instance. It stays 16 whether the string is 9 characters or 21\. That is the clue. In an HPROF dump, `self_size` measures only the `String` object header (its class pointer, lock word, `count`, and `hash`). To see the characters, you have to follow an object reference to a separate backing array.
+The next step is to add `SUM(self_size)`. Every row comes back at 16 bytes per instance, whether the string is 9 characters or 21. In an HPROF dump, `self_size` measures only the `String` object header (its class pointer, lock word, `count`, and `hash`). To see the characters, you have to follow an object reference to a separate backing array.
 
-> **Fun runtime detail:** In device memory, ART actually stores characters **inline** directly inside the `java.lang.String` allocation. If you inspect `s.charAt(i)` compiled with Android's dex2oat in [Compiler Explorer](https://godbolt.org/), the compiled ARM64 code reads directly from `[String_ptr + 16]` with zero pointer indirection. However, because the legacy JVM HPROF format cannot represent variable-length class instances, ART fabricates a synthetic `byte[]` or `char[]` primitive array when generating a heap dump so standard profiling tools can read it.
+(In device memory, ART actually stores characters inline inside the `java.lang.String` allocation. If you check `s.charAt(i)` compiled with `dex2oat` in [Compiler Explorer](https://godbolt.org/), the ARM64 code reads directly from `[String_ptr + 16]` with no pointer indirection. Because the legacy JVM HPROF format can't represent variable-length class instances, ART synthesizes a `byte[]` or `char[]` array when writing a heap dump so standard profiling tools can read it.)
 
 To count the characters in Perfetto, we follow that synthetic reference. It takes three more joins:
 
@@ -111,24 +105,23 @@ Run it. The same four values, now with their character data:
 
 *Figure 2: The same grouping, extended to follow each String to its character array.*
 
-Now `total_bytes` shows the full cost: **2.3 MiB for four values**, just over three times the 750 KiB from the objects alone.&nbsp;
+Now `total_bytes` shows the full cost: **2.3 MiB for four values**, just over three times the 750 KiB from the object headers alone.
 
-*Note: Notice that the 9-character string `"București"` costs more than the 13-character `"Partly Cloudy"`. Because `ș` is outside 7-bit ASCII, ART cannot use its 1-byte ASCII string compression and falls back to uncompressed UTF-16 (char\[\]) at 2 bytes per character for the entire string.*&nbsp;
+Notice that the 9-character string `"București"` costs more than the 13-character `"Partly Cloudy"`. Because `ș` is outside 7-bit ASCII, ART can't use 1-byte ASCII string compression and falls back to uncompressed UTF-16 (`char[]`) at 2 bytes per character for the entire string.
 
-None of this was hidden. All 48,000 objects were in the dump all along, thousands of rows apart. The data was there. The grouping was not.
+All 48,000 objects were in the dump all along, just scattered thousands of rows apart until we grouped them by value.
 
 ### Letting Perfetto do the work
 
 You don't have to write that SQL every time. Once a dump is loaded, click **Heapdump Explorer** in the sidebar. Its **Overview** tab groups duplicate strings by value for you.
 
-
 ![Heapdump Explorer Overview shows duplicate Strings](figure3.png)
 
 *Figure 3: Heapdump Explorer Overview shows duplicate Strings*
 
-The same four values, the same counts, in one click. The character arrays are here too, in a table of their own: **Duplicate Strings** counts the String objects, **Duplicate Primitive Arrays** counts the text. Nothing is missing. It is just split in two.
+You get the same four values and counts in one click, with the character arrays in a separate table: **Duplicate Strings** counts the `String` objects, and **Duplicate Primitive Arrays** counts the backing text arrays.
 
-That split is why the query still earns its place. The arrays table labels each group with a content hash, so you cannot tell which string a given byte\[\] or char\[\] belongs to. Only the query puts a value and its full cost on the same line.
+That split is why the SQL query is still useful. The arrays table labels each group with a content hash, so you can't tell which string a given `byte[]` or `char[]` belongs to. Only the query puts a value and its full byte cost on the same row.
 
 So where do 48,000 duplicate strings come from in an app that shows a hundred rows of weather?
 
@@ -218,19 +211,12 @@ In our sample app, `ForecastViewModel.forecastHistory` holds **12,000 `HourlyFor
 
 Because the JSON schema is flat, every hourly record carries the same `timezone` (`"Europe/Bucharest"`), `location` (`"Sectorul 2, București"`), `city` (`"București"`), and `condition` (`"Partly Cloudy"`). Since the parser allocates a fresh `String` for every value, each `HourlyForecast` instance brings **4 duplicate `String` allocations** along with it:
 
-* **12,000** `HourlyForecast` objects × **4** repeated string fields \= **48,000 `String` allocations** (**2.3 MiB**)  
-* Plus the 5th field, time: 100 distinct hourly timestamps × 120 reloads \= 12,000 more String allocations (the 120-copy rows just below the top four in Figure 3\)
+* **12,000** `HourlyForecast` objects × **4** repeated string fields = **48,000 `String` allocations** (**2.3 MiB**)
+* Plus the 5th field, `time`: 100 distinct hourly timestamps × 120 reloads = 12,000 more `String` allocations (the 120-copy rows just below the top four in Figure 3)
 
-Together, those 5 fields account for 60,000 of the 61,752 String instances in the dump.
+Together, those 5 fields account for 60,000 of the 61,752 `String` instances in the dump.
 
-
-This **`N objects × M repeated fields`** multiplier often shows up in production apps. It comes not from memory leaks, but from legitimate data held in memory:
-
-* **Product catalogs & feeds:** Thousands of items repeating the same category names, brand names, currency codes (`"EUR"`), or availability labels (`"In Stock"`).  
-* **Messaging & social timelines:** Thousands of cached messages repeating the same sender names, channel IDs, or delivery states (`"DELIVERED"`).  
-* **Offline caches & sync tables:** Thousands of deserialized JSON records or Room entities holding repeated timezones, locale strings, or status enums stored as text.
-
-Even if your app legitimately needs thousands of domain objects in memory, they shouldn't each own a separate copy of `"Partly Cloudy"`.
+This `N objects × M repeated fields` multiplier shows up all the time in production apps, not from memory leaks, just from legitimate cached data: product catalogs repeating category names, currency codes (`"EUR"`), or stock labels (`"In Stock"`); messaging timelines repeating sender names or delivery states (`"DELIVERED"`); offline caches and Room entities repeating timezones, locales, or status strings. Even when your app legitimately needs thousands of domain objects in memory, they don't each need their own copy of `"Partly Cloudy"`.
 
 ## Fixing It
 
@@ -314,11 +300,13 @@ val forecasts = rawForecasts.map { it.deduplicated(stringPool) }
 
 ### `LruCache` vs. `String.intern()` on ART
 
-You might wonder why `PooledStringSerializer` above uses an `LruCache` instead of calling Java's built-in `String.intern()` on every field. Both work on Android, but they have different runtime trade-offs:
+You might wonder why `PooledStringSerializer` uses an `LruCache` instead of calling Java's built-in `String.intern()` on every field. Both work on Android, with different trade-offs.
 
-* **What `String.intern()` gets right on ART:** Unlike a naive `static HashMap<String, String>` (which holds strong references), ART stores runtime-interned strings in a native **weak intern table** (`weak_interns_`). Once `forecastHistory` is cleared and nothing references `"Partly Cloudy"`, ART's garbage collector automatically sweeps it out of `weak_interns_` (`SweepInternTableWeaks`) and reclaims the memory. It also shares instances **process-wide** across every library and module in your app.  
-* **The catch with `String.intern()` in tight loops:** Every call to `.intern()` transitions into native code (`@FastNative`) and acquires ART's process-wide mutex (`Locks::intern_table_lock_`). Interning 5 fields across 12,000 rows means **60,000 global lock acquisitions** (contending with class loading and other background threads) and adds entries that the GC must scan during weak-root sweeps.  
-* **Why a scoped map or `LruCache` is faster for batch parsing:** A bounded `LruCache<String, String>` (or even simpler, a plain `HashMap<String, String>` created for a single JSON decode pass and discarded immediately after)  runs 100% in Kotlin memory with zero JNI overhead and zero global lock contention.
+Unlike a naive `static HashMap<String, String>` (which holds strong references), ART stores runtime-interned strings in a native weak intern table (`weak_interns_`). Once `forecastHistory` is cleared and nothing references `"Partly Cloudy"`, ART's GC sweeps it out of `weak_interns_` (`SweepInternTableWeaks`) and reclaims the memory, and `intern()` also shares instances process-wide across libraries and modules.
+
+The catch is tight loops: every `.intern()` call crosses into native code (`@FastNative`) and acquires ART's process-wide mutex (`Locks::intern_table_lock_`). Interning 5 fields across 12,000 rows means 60,000 global lock acquisitions (contending with class loading and other threads), plus extra entries for the GC to scan during weak-root sweeps.
+
+A bounded `LruCache<String, String>` (or a plain `HashMap<String, String>` created for a single JSON decode pass and discarded right after) stays 100% in Kotlin heap memory with no JNI transitions and no global lock contention.
 
 ### Verifying the fix
 
@@ -349,26 +337,18 @@ WHERE o.reachable = 1
 GROUP BY od.value_string;
 ```
 
-&nbsp;
-
 ![Every row now reports 1 string instance and 12,000 forecast references](figure7.png)
 
 *Figure 7: Every row now reports **`1` `string_instance`** and **`12,000` `forecast_references`**. All 12,000 `HourlyForecast` objects are pointing to the exact same four `String` addresses on the heap.*
 
 ### When not to deduplicate
 
-Before you pool every string in your app, keep three guardrails in mind:
+Before pooling every string in your app, keep three guardrails in mind:
 
-1. **Never pool truly unique strings:** In our forecast, `time` is quantized to whole hours (`"2026-03-05T03:00:00Z"`), so the same 100 distinct strings repeat across reloads. By contrast, if a field holds UUIDs, millisecond timestamps, search queries, or unique URLs where every row is different, pooling saves zero memory while paying the CPU and cache-eviction cost on every row.  
-2. **Never use an unbounded strong map:** A `static ConcurrentHashMap<String, String>` that never evicts is a memory leak in disguise. Always use a bounded `LruCache`, a short-lived `HashMap` scoped to a single parse pass, or `String.intern()` (for low-volume **process-wide** strings).  
-3. **Only optimize what stays reachable:** If a response is parsed, mapped to a small UI summary, and immediately discarded, short-lived duplicate strings are cleaned up in microseconds by ART's young-generation collector. Only target strings that survive in `WHERE o.reachable = 1`.
+1. Don't pool truly unique strings. In our forecast, `time` is quantized to whole hours (`"2026-03-05T03:00:00Z"`), so the same 100 strings repeat across reloads. If a field holds UUIDs, millisecond timestamps, search queries, or unique URLs, pooling saves zero memory while paying the CPU and cache-eviction cost on every row.
+2. Don't use an unbounded strong map. A `static ConcurrentHashMap<String, String>` that never evicts is a memory leak in disguise. Use a bounded `LruCache`, a short-lived `HashMap` scoped to a single parse pass, or `String.intern()` for low-volume process-wide strings.
+3. Only optimize what stays reachable. If a response is parsed, mapped to a small UI summary, and immediately discarded, ART's young-generation collector cleans up the short-lived duplicates in microseconds. Target strings that survive in `WHERE o.reachable = 1`.
 
-## Takeaways
+---
 
-Next time `String` is sitting at the top of your heap dump:
-
-* **Group by value, not by instance:** Drag your `.hprof` into [ui.perfetto.dev](https://ui.perfetto.dev/) and check **Heapdump Explorer → Overview**, or run a `GROUP BY value_string` query in [PerfettoSQL](https://perfetto.dev/docs/analysis/perfetto-sql-getting-started) to join each string with its backing `byte[]`/`char[]` array.  
-* **Trace back to the parser:** JSON and Protobuf deserializers optimize for speed, not string reuse. They allocate a fresh `String` on every row even when the text is identical.  
-* **Pool only what repeats and stays alive:** A small bounded `LruCache` inside your serializer (or a post-load pass on immutable sub-objects) collapses thousands of duplicate strings down to a single shared instance, without touching your UI or ViewModel.
-
-Grab a heap dump from your own app, drop it into [Perfetto](https://ui.perfetto.dev/), and see what's sitting at \#1 in **Duplicate Strings**. You can even point your coding agent at it with the [Perfetto AI Skill](https://perfetto.dev/docs/getting-started/using-ai). If you uncover a surprising duplication culprit don’t hesitate to share it.
+Next time `String` sits at the top of a heap dump, drag the `.hprof` into [ui.perfetto.dev](https://ui.perfetto.dev/) and check **Heapdump Explorer → Overview** (or run a `GROUP BY value_string` query in [PerfettoSQL](https://perfetto.dev/docs/analysis/perfetto-sql-getting-started) to include the backing `byte[]`/`char[]` arrays). You can also point a coding agent at it with the [Perfetto AI Skill](https://perfetto.dev/docs/getting-started/using-ai). If you find a surprising duplication culprit in your own app, share it on [Perfetto GitHub Discussions](https://github.com/google/perfetto/discussions).
