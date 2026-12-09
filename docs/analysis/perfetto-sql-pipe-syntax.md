@@ -290,13 +290,26 @@ Diagram(Choice(0,
   query where SQLite would answer with a double.
 
 - `=`, `==`, `!=`, `<>`, `<`, `<=`, `>` and `>=`, which give 0 or 1, or null if
-  either side is. Strings compare by their bytes. An integer can be compared with
-  a floating-point literal, as in [`WHERE`](#where). Comparing it with another
-  floating-point value is an error, as is comparing a string with a number.
+  either side is. Strings compare by their bytes. An integer is compared with a
+  floating-point literal exactly, as in [`WHERE`](#where), and with any other
+  floating-point value as a double. Comparing a string with a number is an
+  error.
 
-- `<expr> GLOB <string>`, which gives 0 or 1, or null if `<expr>` is. The pattern
-  must be a string literal, and `<expr>` a string.
+- `<expr> [NOT] GLOB <string>` and `<expr> [NOT] REGEXP <string>`, which give
+  0 or 1, or null if `<expr>` is. The pattern must be a string literal, and
+  `<expr>` a string. `REGEXP` matches part of a string unless the pattern is
+  anchored, as SQL's `REGEXP` does, and a pattern which does not compile is an
+  error.
 - `<expr> IS [NOT] NULL`, which gives 0 or 1.
+- `<expr> [NOT] IN (<literal>, ...)`, which gives 0 or 1, or null if `<expr>`
+  is. With a `NULL` in the list it is null rather than 0 where `<expr>` is not
+  listed. An integer is compared with a listed double exactly, so 2 matches
+  `2.0` and never `2.5`.
+- `<expr> [NOT] BETWEEN <expr> AND <expr>`, as `<expr> >= low AND <expr> <=
+  high`.
+- `AND`, `OR` and `NOT`, which give 0 or 1, or null where the answer is
+  unknown, as in SQL: `NULL AND 0` is 0 and `NULL OR 1` is 1. Their operands
+  are conditions, so must be numbers. `TRUE` and `FALSE` are 1 and 0.
 
 - `coalesce(<expr>, <expr>, ...)`, `ifnull(<expr>, <expr>)` and
   `iif(<condition>, <expr>, <expr>)`. Their results must have one type: mixing an
@@ -305,7 +318,7 @@ Diagram(Choice(0,
   some rows use is an error, as it could overflow on rows SQLite never computes it
   for. A condition is true if it is a number other than zero.
 
-Anything else, such as `AND` or calling another function, is not supported yet.
+Anything else, such as calling another function, is not supported yet.
 
 ---
 

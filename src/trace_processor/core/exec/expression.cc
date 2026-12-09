@@ -20,6 +20,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <string>
@@ -30,10 +31,12 @@
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/flat_hash_map.h"
+#include "perfetto/ext/base/regex.h"
 #include "perfetto/ext/base/string_view.h"
 #include "perfetto/ext/base/utils.h"
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/common/filter_kernels.h"
+#include "src/trace_processor/core/common/filter_value_cast.h"
 #include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/column_view.h"
@@ -195,8 +198,13 @@ bool IntArithmetic(Op op,
     case Op::kGe:
     case Op::kConstantWherePresent:
     case Op::kGlob:
+    case Op::kRegexp:
     case Op::kIsNull:
     case Op::kIsNotNull:
+    case Op::kAnd:
+    case Op::kOr:
+    case Op::kNot:
+    case Op::kIn:
     case Op::kCoalesce:
     case Op::kIif:
       break;
@@ -247,8 +255,13 @@ void DoubleArithmetic(Op op,
     case Op::kGe:
     case Op::kConstantWherePresent:
     case Op::kGlob:
+    case Op::kRegexp:
     case Op::kIsNull:
     case Op::kIsNotNull:
+    case Op::kAnd:
+    case Op::kOr:
+    case Op::kNot:
+    case Op::kIn:
     case Op::kCoalesce:
     case Op::kIif:
       break;
@@ -329,6 +342,15 @@ PERFETTO_NO_INLINE void FlipBools(int64_t* o, uint32_t rows) {
   }
 }
 
+// The bits of the `n` rows from `r` of `x` which are not zero.
+uint64_t NonZeroBits(const int64_t* x, uint32_t r, uint32_t n) {
+  uint64_t bits = 0;
+  for (uint32_t i = 0; i < n; ++i) {
+    bits |= static_cast<uint64_t>(x[r + i] != 0) << i;
+  }
+  return bits;
+}
+
 StorageType StorageFor(ExprType type) {
   switch (type) {
     case ExprType::kInt64:
@@ -341,6 +363,30 @@ StorageType StorageFor(ExprType type) {
   PERFETTO_FATAL("For GCC");
 }
 
+using InSet = base::FlatHashMapV2<int64_t, bool>;
+
+// Whether each row's key is one of `values`, looked up in `set` if given.
+template <typename Key>
+PERFETTO_NO_INLINE void InList(Key key,
+                               const int64_t* values,
+                               uint32_t count,
+                               const InSet* set,
+                               int64_t* o,
+                               uint32_t rows) {
+  for (uint32_t r = 0; r < rows; ++r) {
+    int64_t k = key(r);
+    bool found = false;
+    if (set) {
+      found = set->Find(k) != nullptr;
+    } else {
+      for (uint32_t i = 0; i < count; ++i) {
+        found |= values[i] == k;
+      }
+    }
+    o[r] = found;
+  }
+}
+
 // Runs one program over batches, keeping a register per step.
 class Evaluator {
  public:
@@ -349,13 +395,26 @@ class Evaluator {
             const StringPool* pool)
       : program_(&program), context_(&context), pool_(pool) {
     regs_.resize(program.steps.size());
-    globs_.reserve(program.patterns.size());
-    for (const std::string& pattern : program.patterns) {
-      globs_.push_back(std::make_unique<GlobMatch>(base::StringView(pattern)));
-    }
+    globs_.resize(program.patterns.size());
+    regexes_.resize(program.patterns.size());
     constants_.resize(program.steps.size());
+    sets_.resize(program.steps.size());
     for (uint32_t i = 0; i < program.steps.size(); ++i) {
       const ExprStep& step = program.steps[i];
+      if (step.op == Op::kGlob) {
+        globs_[step.b] = std::make_unique<GlobMatch>(
+            base::StringView(program.patterns[step.b]));
+      }
+      if (step.op == Op::kRegexp) {
+        regexes_[step.b] = std::make_unique<base::Regex>(
+            base::Regex::CreateOrCheck(program.patterns[step.b]));
+      }
+      if (step.op == Op::kIn && step.c > filter::kFilterInKeyScanThreshold) {
+        sets_[i] = std::make_unique<InSet>();
+        for (uint32_t k = 0; k < step.c; ++k) {
+          sets_[i]->Insert(program.values[step.b + k], true);
+        }
+      }
       if (step.op != Op::kConstant && step.op != Op::kNull) {
         continue;
       }
@@ -589,6 +648,17 @@ class Evaluator {
     }
   }
 
+  PERFETTO_NO_INLINE void Regexp(const ExprStep& step, Register& out) {
+    const Register& a = regs_[step.a];
+    int64_t* o = Alloc<int64_t>(out);
+    Validity(a, nullptr, false, false, out);
+    const StringPool::Id* x = a.Values<StringPool::Id>();
+    const base::Regex& regex = *regexes_[step.b];
+    for (uint32_t r = 0; r < rows_; ++r) {
+      o[r] = a.Valid(r) && regex.PartialMatch(pool_->Get(x[r]).c_str());
+    }
+  }
+
   // Everything is computed as Eq, Lt or Le: a > b is b < a, a >= b is b <= a
   // and a != b is the opposite of a == b, which holds for doubles too.
   PERFETTO_NO_INLINE void Compare(const ExprStep& step, Register& out) {
@@ -694,6 +764,86 @@ class Evaluator {
     }
   }
 
+  PERFETTO_NO_INLINE void In(const ExprStep& step, Register& out) {
+    const Register& a = regs_[step.a];
+    int64_t* o = Alloc<int64_t>(out);
+    Validity(a, nullptr, false, false, out);
+    const int64_t* values = program_->values.data() + step.b;
+    const InSet* set =
+        sets_[static_cast<size_t>(&step - program_->steps.data())].get();
+    switch (program_->steps[step.a].type) {
+      case ExprType::kInt64: {
+        const int64_t* x = a.Values<int64_t>();
+        InList([x](uint32_t r) { return x[r]; }, values, step.c, set, o, rows_);
+        return;
+      }
+      case ExprType::kDouble: {
+        const double* x = a.Values<double>();
+        InList([x](uint32_t r) { return InValueOf(x[r]); }, values, step.c, set,
+               o, rows_);
+        return;
+      }
+      case ExprType::kString: {
+        const StringPool::Id* x = a.Values<StringPool::Id>();
+        InList([x](uint32_t r) { return int64_t{x[r].raw_id()}; }, values,
+               step.c, set, o, rows_);
+        return;
+      }
+    }
+  }
+
+  // The rows of `n` from `r` where `reg` is true, and where it is false.
+  static void Truth(const Register& reg,
+                    uint32_t r,
+                    uint32_t n,
+                    uint64_t* is_true,
+                    uint64_t* is_false) {
+    uint64_t all = n == 64 ? ~uint64_t{0} : (uint64_t{1} << n) - 1;
+    uint64_t valid =
+        reg.validity ? reg.validity->ReadBits(reg.start + r, n) : all;
+    uint64_t nonzero = NonZeroBits(reg.Values<int64_t>(), r, n);
+    *is_true = valid & nonzero;
+    *is_false = valid & ~nonzero & all;
+  }
+
+  // AND, OR or NOT, 64 rows at a time: SQL's three-valued logic is that of
+  // the rows known true and those known false.
+  PERFETTO_NO_INLINE void Logic(const ExprStep& step, Register& out) {
+    const Register& a = regs_[step.a];
+    const Register* b = step.op == Op::kNot ? nullptr : &regs_[step.b];
+    int64_t* o = Alloc<int64_t>(out);
+    BitVector* known = nullptr;
+    for (uint32_t r = 0; r < rows_; r += 64) {
+      uint32_t n = std::min(64u, rows_ - r);
+      uint64_t a_true;
+      uint64_t a_false;
+      Truth(a, r, n, &a_true, &a_false);
+      uint64_t is_true = a_false;
+      uint64_t is_false = a_true;
+      if (b) {
+        uint64_t b_true;
+        uint64_t b_false;
+        Truth(*b, r, n, &b_true, &b_false);
+        bool both = step.op == Op::kAnd;
+        is_true = both ? a_true & b_true : a_true | b_true;
+        is_false = both ? a_false | b_false : a_false & b_false;
+      }
+      for (uint32_t i = 0; i < n; ++i) {
+        o[r + i] = static_cast<int64_t>((is_true >> i) & 1);
+      }
+      uint64_t all = n == 64 ? ~uint64_t{0} : (uint64_t{1} << n) - 1;
+      if ((is_true | is_false) == all && !known) {
+        continue;
+      }
+      if (!known) {
+        known = AllocValidity(out);
+        known->FillBits(0, r, true);
+      }
+      known->FillBits(r, n, false);
+      known->OrBits(r, is_true | is_false, n);
+    }
+  }
+
   PERFETTO_NO_INLINE void NullTest(const ExprStep& step, Register& out) {
     const Register& a = regs_[step.a];
     int64_t* o = Alloc<int64_t>(out);
@@ -752,6 +902,9 @@ class Evaluator {
       case Op::kGlob:
         Glob(step, out);
         return true;
+      case Op::kRegexp:
+        Regexp(step, out);
+        return true;
       case Op::kCoalesce:
         Coalesce(step, out);
         return true;
@@ -761,6 +914,14 @@ class Evaluator {
       case Op::kIsNull:
       case Op::kIsNotNull:
         NullTest(step, out);
+        return true;
+      case Op::kAnd:
+      case Op::kOr:
+      case Op::kNot:
+        Logic(step, out);
+        return true;
+      case Op::kIn:
+        In(step, out);
         return true;
       case Op::kConstantWherePresent:
         ConstantWherePresent(step, out);
@@ -774,9 +935,12 @@ class Evaluator {
   const StringPool* pool_;
   // By pattern of the program. Behind pointers so nothing moves them.
   std::vector<std::unique_ptr<GlobMatch>> globs_;
+  std::vector<std::unique_ptr<base::Regex>> regexes_;
   std::vector<Register> regs_;
   // By step, the register of each constant step, filled for every row once.
   std::vector<Register> constants_;
+  // By step, the values of each kIn step too long to scan.
+  std::vector<std::unique_ptr<InSet>> sets_;
   // The number of rows of the batch being run.
   uint32_t rows_ = 0;
 };
@@ -787,6 +951,14 @@ struct ComputeState : OperatorState {
 };
 
 }  // namespace
+
+int64_t InValueOf(double value) {
+  int64_t bits = 0;
+  if (!base::IsZero(value)) {
+    memcpy(&bits, &value, sizeof(bits));
+  }
+  return bits;
+}
 
 void Compute::DescribeColumns(StepColumns* out) const {
   for (const ExprProgram& program : programs_) {

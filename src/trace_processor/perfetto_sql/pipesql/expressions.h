@@ -40,6 +40,9 @@ base::StatusOr<bool> TranslateIsNull(Translator*,
                                      uint32_t expr,
                                      const SyntaqliteIsExpr& node);
 
+// Whether AST node `expr` reads a column: TRUE and FALSE are values.
+bool IsColumnRef(Translator*, uint32_t expr);
+
 // Translates scalar expression AST node `expr` into `out` in the builder's
 // arena.
 base::Status TranslateExpr(Translator*, uint32_t expr, pipeline::Expr* out);
