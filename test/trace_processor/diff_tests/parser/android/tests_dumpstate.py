@@ -104,3 +104,30 @@ class AndroidDumpstate(TestSuite):
         1732816430414000000,"*telephony-radio*",20000000
         1732816430424000000,"*telephony-radio*",20000000
         """))
+
+  # Events that refer to an hsp index that was never defined get uid -1 and an
+  # empty string.
+  def test_standalone_battery_stats_checkin_hsp_index_out_of_range(self):
+    return DiffTestBlueprint(
+        trace=RawText(
+            "9,0,i,vers,36,214,AP1A.240305.019.A1,AP2A.240805.005.S4\n"
+            "9,hsp,0,10216,\"com.android.chrome\"\n"
+            "9,h,0:RESET:TIME:1732816430344\n"
+            "9,h,0,+Epr=0\n"
+            "9,h,10,+Epr=1\n"
+            "9,h,10,+Epr=1000000000000000\n"
+            "9,h,10,+w=1\n"
+            "9,h,10,-w=1\n"),
+        # Drop the quotes from names, as the CSV output doesn't escape them.
+        query="""
+        SELECT ts, dur, REPLACE(name, '"', '') AS name
+        FROM slice
+        ORDER BY ts;
+        """,
+        out=Csv("""
+        "ts","dur","name"
+        1732816430344000000,0,"+proc=10216:com.android.chrome"
+        1732816430354000000,0,"+proc=-1:"
+        1732816430364000000,0,"+proc=-1:"
+        1732816430374000000,10000000,""
+        """))
