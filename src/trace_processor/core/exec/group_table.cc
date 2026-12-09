@@ -359,6 +359,9 @@ void GroupTable::EndRun(uint64_t kept) {
   Empty(&slots_, kept);
   Empty(&hashes_, kept);
   Empty(&group_rows_, kept);
+  Empty(&kinds_, kept);
+  Empty(&keys_, kept);
+  Empty(&nulls_, kept);
 }
 
 void GroupTable::Clear() {
