@@ -94,10 +94,10 @@ class KeyedRows final : public Source {
   struct State : OperatorState {
     explicit State(Context& context) : OperatorState(context) {}
     uint32_t offset = 0;
-    std::vector<int64_t> ids;
-    std::vector<int64_t> parents;
-    std::vector<int64_t> keys;
-    BitVector validity;
+    std::vector<int64_t>& ids = NewForState<std::vector<int64_t>>();
+    std::vector<int64_t>& parents = NewForState<std::vector<int64_t>>();
+    std::vector<int64_t>& keys = NewForState<std::vector<int64_t>>();
+    BitVector& validity = NewForState<BitVector>();
   };
 
   std::vector<int64_t> parents_;

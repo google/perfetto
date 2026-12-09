@@ -73,7 +73,7 @@ IndexScan::IndexScan(FlexVector<const dataframe::Column*> columns,
 
 OperatorState* IndexScan::MakeState(Context& context) const {
   auto state = context.NewState<State>();
-  state->reader.Init(columns_, &context);
+  state->reader.Init(columns_, context);
   for (uint32_t i = 0; i < equalities_.size(); ++i) {
     const dataframe::Column& column = *equalities_[i].column;
     const BitVector* nulls = column.null_storage.MaybeGetNullBitVector();

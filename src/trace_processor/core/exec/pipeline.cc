@@ -63,32 +63,41 @@ OperatorState* Pipeline::MakeState(Context& context) const {
   state->source = &source_;
   state->source_state = source_.MakeState(context);
   // Built at its size, the vector needs no code to grow.
-  state->starts = std::vector<State::Start>(segments_.size());
+  auto& starts =
+      state->NewForState<std::vector<State::Start>>(segments_.size());
+  state->starts = {starts.data(), starts.data() + starts.size()};
+  state->output = &state->NewForState<RowBatch>();
   MakeStepStates(*state);
-  state->output_links = last_segment_ == 0
-                            ? &state->source_links
-                            : &state->starts[last_segment_].links;
+  base::Span<const State::Link> output_links =
+      last_segment_ == 0 ? state->source_links
+                         : state->starts[last_segment_].links.span();
+  state->output_links = output_links.data();
+  state->output_link_count = static_cast<uint32_t>(output_links.size());
   state->flags = plan_flags_;
   return state;
 }
 
 void Pipeline::MakeStepStates(State& s) const {
-  s.operators.reserve(steps_.size());
+  auto& operators = s.NewForState<FlexVector<OperatorState*>>();
+  operators.reserve(steps_.size());
   for (const Step& step : steps_) {
     const auto* transform = std::get_if<const Transform*>(&step);
-    s.operators.push_back(
+    operators.push_back(
         transform ? (*transform)->MakeState(s.context())
                   : base::unchecked_get<const Operator*>(step)->MakeState(
                         s.context()));
   }
+  s.operators = operators.span();
+  auto& source_links = s.NewForState<FlexVector<State::Link>>();
   for (size_t seg = 0; seg < segments_.size(); ++seg) {
     const Segment& segment = segments_[seg];
-    auto& links = seg == 0 ? s.source_links : s.starts[seg].links;
+    auto& links = seg == 0 ? source_links : s.starts[seg].links;
     for (uint32_t t = segment.first; t < segment.end; ++t) {
       links.push_back(
-          {base::unchecked_get<const Transform*>(steps_[t]), s.operators[t]});
+          {base::unchecked_get<const Transform*>(steps_[t]), operators[t]});
     }
   }
+  s.source_links = source_links.span();
 }
 
 void Pipeline::Rewind(OperatorState& state) const {
@@ -118,7 +127,7 @@ PERFETTO_NO_INLINE RowBatch* Pipeline::Next(OperatorState& state) const {
     if (PERFETTO_UNLIKELY(flags & State::kSourceDone)) {
       return nullptr;
     }
-    batch = s.source->Next(s.output, *s.source_state);
+    batch = s.source->Next(*s.output, *s.source_state);
     if (PERFETTO_UNLIKELY(!batch)) {
       SourceDone(s);
       return nullptr;
@@ -130,8 +139,9 @@ PERFETTO_NO_INLINE RowBatch* Pipeline::Next(OperatorState& state) const {
       return nullptr;
     }
   }
-  for (const State::Link& link : *s.output_links) {
-    if (PERFETTO_UNLIKELY(!link.op->Process(*batch, *link.state))) {
+  const State::Link* end = s.output_links + s.output_link_count;
+  for (const State::Link* link = s.output_links; link != end; ++link) {
+    if (PERFETTO_UNLIKELY(!link->op->Process(*batch, *link->state))) {
       StepFailed(s);
       return nullptr;
     }
@@ -151,7 +161,7 @@ PERFETTO_NO_INLINE RowBatch* Pipeline::Next(OperatorState& state) const {
 
 PERFETTO_NO_INLINE RowBatch* Pipeline::NextSlow(State& s) const {
   auto last = static_cast<uint32_t>(segments_.size() - 1);
-  RowBatch* batch = SegmentNext(last, s.output, s);
+  RowBatch* batch = SegmentNext(last, *s.output, s);
   if (!batch) {
     Stop(s);
   } else {
@@ -165,8 +175,8 @@ PERFETTO_NO_INLINE RowBatch* Pipeline::NextSlow(State& s) const {
 PERFETTO_ALWAYS_INLINE RowBatch* Pipeline::SegmentNext(uint32_t segment,
                                                        RowBatch& scratch,
                                                        State& s) const {
-  const FlexVector<State::Link>& links =
-      segment == 0 ? s.source_links : s.starts[segment].links;
+  base::Span<const State::Link> links =
+      segment == 0 ? s.source_links : s.starts[segment].links.span();
   for (;;) {
     RowBatch* batch;
     if (PERFETTO_LIKELY(segment == 0 && !(s.flags & State::kAttention))) {

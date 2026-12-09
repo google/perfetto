@@ -88,7 +88,8 @@ class TableSource final : public Source {
   struct State : OperatorState {
     explicit State(Context& context) : OperatorState(context) {}
     uint32_t offset = 0;
-    std::vector<std::vector<int64_t>> columns;
+    std::vector<std::vector<int64_t>>& columns =
+        NewForState<std::vector<std::vector<int64_t>>>();
   };
 
   Table rows_;
