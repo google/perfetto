@@ -27,6 +27,8 @@ from python.generators.trace_processor_table.public import TableDoc
 from python.generators.trace_processor_table.public import WrappingSqlView
 from python.generators.trace_processor_table.public import CppDouble
 
+from src.trace_processor.tables.metadata_tables import PROCESS_TABLE
+
 WINSCOPE_RECT_TABLE = Table(
     python_module=__file__,
     class_name='WinscopeRectTable',
@@ -969,6 +971,11 @@ PROTOLOG_TABLE = Table(
             CppString(),
             cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
         ),
+        C(
+            'upid',
+            CppOptional(CppTableId(PROCESS_TABLE)),
+            cpp_access=CppAccess.READ,
+        ),
     ],
     tabledoc=TableDoc(
         doc='Protolog',
@@ -986,6 +993,8 @@ PROTOLOG_TABLE = Table(
                 'Stacktrace captured at the message\'s logpoint',
             'location':
                 'The location of the logpoint (only for processed messages)',
+            'upid':
+                'Unique process id of the producer that emitted the log message',
         }))
 
 # Keep this list sorted.
