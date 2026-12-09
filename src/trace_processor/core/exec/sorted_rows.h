@@ -114,9 +114,7 @@ class SortedRows {
   void EndRun(uint64_t kept);
 
   // Which columns are not held (see RowStore::SetUnread).
-  void SetUnread(std::vector<bool> unread) {
-    rows_.SetUnread(std::move(unread));
-  }
+  void SetUnread(const BitVector* unread) { rows_.SetUnread(unread); }
 
  private:
   struct KeyType {
@@ -140,14 +138,14 @@ class SortedRows {
                      Context& context,
                      const uint8_t* laid_out);
 
-  std::vector<KeyType> types_;
+  FlexVector<KeyType> types_;
   // By key; empty but for string keys.
   std::vector<Strings> strings_;
   StringRanks ranks_;
   const StringPool* pool_ = nullptr;
   RowLayout layout_;
   // What `layout_` is built from, kept for its capacity.
-  std::vector<RowLayout::Column> columns_;
+  FlexVector<RowLayout::Column> columns_;
   FlexVector<uint8_t> keys_;
   RowStore rows_;
   FlexVector<uint32_t> order_;

@@ -19,7 +19,6 @@
 
 #include <cstdint>
 #include <memory>
-#include <vector>
 
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/common/filter_kernels.h"
@@ -29,6 +28,7 @@
 #include "src/trace_processor/core/exec/dataframe_windows.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/core/util/range.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -56,7 +56,7 @@ class SortedSearches {
   };
 
   // `pool` must outlive the searches.
-  SortedSearches(std::vector<Search> searches, const StringPool* pool);
+  SortedSearches(FlexVector<Search> searches, const StringPool* pool);
   ~SortedSearches();
 
   // The rows of `rows` which every search keeps, for the run's params.
@@ -76,9 +76,9 @@ class SortedSearches {
   Range FindAll(const Context& context, Range rows) const;
   Range FindIdEq(const Context& context, Range rows) const;
 
-  std::vector<Search> searches_;
+  FlexVector<Search> searches_;
   // Parallel to searches_; read by binary searches and SetIdEq.
-  std::vector<Sorted> sorted_;
+  FlexVector<Sorted> sorted_;
   const StringPool* pool_;
   // The hottest lookup, id = ?, skips the general search loop.
   bool only_id_eq_ = false;
@@ -95,9 +95,9 @@ class SortedScan final : public Source {
   using Search = SortedSearches::Search;
 
   // `columns` and `pool` must outlive the scan.
-  SortedScan(std::vector<const dataframe::Column*> columns,
+  SortedScan(FlexVector<const dataframe::Column*> columns,
              uint32_t row_count,
-             std::vector<Search> searches,
+             FlexVector<Search> searches,
              const StringPool* pool,
              ReadDirection direction);
 
@@ -114,7 +114,7 @@ class SortedScan final : public Source {
     bool searched = false;
   };
 
-  std::vector<const dataframe::Column*> columns_;
+  FlexVector<const dataframe::Column*> columns_;
   uint32_t row_count_;
   SortedSearches searches_;
   ReadDirection direction_;

@@ -23,7 +23,6 @@
 #include <optional>
 #include <string_view>
 #include <utility>
-#include <vector>
 
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/status.h"
@@ -38,6 +37,7 @@
 #include "src/trace_processor/core/exec/row_store.h"
 #include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/exec/sink.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 
 // The input stage shared by the interval operators. Each reads one or more
 // interval inputs: rows with a ts and dur, grouped into lanes by PER columns
@@ -55,7 +55,7 @@ class Source;
 struct IntervalLaneSpec {
   uint32_t ts_column = 0;
   uint32_t dur_column = 0;
-  std::vector<uint32_t> key_columns;
+  FlexVector<uint32_t> key_columns;
   uint32_t group_column = 0;
   // Whether a dur of -1 is an interval which never ends.
   bool forever = false;
@@ -65,8 +65,7 @@ struct IntervalLaneSpec {
 inline void DescribeLaneReads(const IntervalLaneSpec& lanes, StepColumns* out) {
   out->reads.push_back(lanes.ts_column);
   out->reads.push_back(lanes.dur_column);
-  out->reads.insert(out->reads.end(), lanes.key_columns.begin(),
-                    lanes.key_columns.end());
+  out->reads.append(lanes.key_columns);
   if (!lanes.key_columns.empty()) {
     out->reads.push_back(lanes.group_column);
   }
@@ -79,7 +78,7 @@ struct CollectedInputSpec {
   // The plan pipeline streaming it in (see Pipelines).
   uint32_t pipeline = 0;
   IntervalLaneSpec lanes;
-  std::vector<uint32_t> retained_columns;
+  FlexVector<uint32_t> retained_columns;
 };
 
 // An interval input, as named in error messages: "<op>: <input> has ...".
@@ -193,7 +192,7 @@ class LaneReader {
 
   const RowBatch* batch_ = nullptr;
   bool shared_ = false;
-  std::vector<uint32_t> lanes_;
+  FlexVector<uint32_t> lanes_;
   // Group numbers count rows, so none is kNoGroup.
   static constexpr uint32_t kNoGroup = std::numeric_limits<uint32_t>::max();
   // The input's group number of the last row read, and its shared number.
@@ -202,8 +201,8 @@ class LaneReader {
 
   // Scratch: the first row of each group in the batch, and their numbers.
   Selection firsts_;
-  std::vector<uint32_t> first_rows_;
-  std::vector<uint32_t> first_lanes_;
+  FlexVector<uint32_t> first_rows_;
+  FlexVector<uint32_t> first_lanes_;
 };
 
 // An interval input read whole: its intervals in one vector, grouped by lane
@@ -241,13 +240,13 @@ class CollectedLanes {
   }
   // The index of the lane numbered `number`, if there is one.
   std::optional<uint32_t> Find(uint32_t number) const {
-    auto it = std::lower_bound(by_number_.begin(), by_number_.end(), number,
-                               [](const std::pair<uint32_t, uint32_t>& p,
-                                  uint32_t n) { return p.first < n; });
-    if (it == by_number_.end() || it->first != number) {
+    auto it = std::lower_bound(
+        by_number_.begin(), by_number_.end(), number,
+        [](const NumberedRange& r, uint32_t n) { return r.number < n; });
+    if (it == by_number_.end() || it->number != number) {
       return std::nullopt;
     }
-    return it->second;
+    return it->index;
   }
 
   RowStore& rows() { return rows_; }
@@ -269,10 +268,15 @@ class CollectedLanes {
 
   const CollectedInputSpec* input_;
   LaneReader reader_;
-  std::vector<Interval> intervals_;
-  std::vector<Range> ranges_;
+  struct NumberedRange {
+    uint32_t number;
+    uint32_t index;
+  };
+
+  FlexVector<Interval> intervals_;
+  FlexVector<Range> ranges_;
   // Each range's number and index, sorted by number.
-  std::vector<std::pair<uint32_t, uint32_t>> by_number_;
+  FlexVector<NumberedRange> by_number_;
   RowStore rows_;
 
   // Scratch: the part of a batch kept.

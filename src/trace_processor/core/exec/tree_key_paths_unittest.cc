@@ -32,6 +32,7 @@
 #include "src/trace_processor/core/exec/tree_number_nodes.h"
 #include "src/trace_processor/core/exec/tree_order.h"
 #include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "test/gtest_and_gmock.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -114,7 +115,7 @@ Paths KeyPaths(const std::vector<int64_t>& parents,
                uint32_t chunk_rows) {
   ObjectArena arena;
   KeyedRows source(parents, keys, chunk_rows);
-  std::vector<Pipeline::Step> ops;
+  FlexVector<Pipeline::Step> ops;
   ops.push_back(arena.New<TreeNumberNodes>(0u, 1u));
   ops.push_back(arena.New<TreeParentFirst>(3u, 4u));
   ops.push_back(arena.New<TreeKeyPaths>(TreeKeyPathsSpec{3, 4, {2}}));

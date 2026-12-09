@@ -21,6 +21,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 #include <type_traits>
 #include <utility>
 
@@ -110,6 +111,33 @@ class FlexVector {
 
   // Default constructor creates an empty vector.
   FlexVector() = default;
+  ~FlexVector() = default;
+
+  // Moving leaves `other` empty, as std::vector does.
+  FlexVector(FlexVector&& other) noexcept
+      : slab_(std::move(other.slab_)), size_(std::exchange(other.size_, 0)) {}
+  FlexVector& operator=(FlexVector&& other) noexcept {
+    slab_ = std::move(other.slab_);
+    size_ = std::exchange(other.size_, 0);
+    return *this;
+  }
+
+  // A vector holding `values`, for lists written out in full.
+  FlexVector(std::initializer_list<T> values) {
+    reserve(values.size());
+    for (const T& value : values) {
+      push_back(value);
+    }
+  }
+
+  // A vector holding a copy of `values`.
+  static FlexVector<T> CopyOf(base::Span<const T> values) {
+    FlexVector<T> v = CreateWithSize(values.size());
+    if (!values.empty()) {
+      memcpy(v.data(), values.data(), values.size() * sizeof(T));
+    }
+    return v;
+  }
 
   // Allocates a new FlexVector with the specified initial capacity.
   //
@@ -156,6 +184,21 @@ class FlexVector {
     T* begin = slab_.data() + size_;
     std::fill(begin, begin + count, value);
     size_ += count;
+  }
+
+  // Adds `values` to the end of the vector.
+  void append(base::Span<const T> values) {
+    reserve(size_ + values.size());
+    if (!values.empty()) {
+      memcpy(data() + size_, values.data(), values.size() * sizeof(T));
+    }
+    size_ += values.size();
+  }
+
+  // Replaces the contents with `count` copies of `value`.
+  void assign(uint64_t count, T value) {
+    clear();
+    push_back_multiple(value, count);
   }
 
   // Removes the last element from the vector. Should not be called on an
@@ -223,6 +266,7 @@ class FlexVector {
   PERFETTO_ALWAYS_INLINE base::Span<const T> span() const {
     return base::Span<const T>(data(), data() + size());
   }
+  operator base::Span<const T>() const { return span(); }
 
   // Iterators for range-based for loops.
   PERFETTO_ALWAYS_INLINE const T* begin() const { return slab_.data(); }

@@ -30,6 +30,7 @@
 #include "src/trace_processor/core/exec/column_chunk.h"
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/row_batch.h"
+#include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -38,7 +39,7 @@ namespace perfetto::trace_processor::core::exec {
 // RowStore::Place).
 struct RowsInPlace {
   // Each batch held, with every column: those not held read as nulls.
-  std::vector<const RowBatch*> batches;
+  FlexVector<const RowBatch*> batches;
   // By position, which of `batches` the row is in, and its batch row there.
   FlexVector<uint32_t> batch;
   FlexVector<uint32_t> row;
@@ -113,7 +114,7 @@ class RowStore {
   // By column of the batches appended, whether it is never read back: such
   // a column is not held, and reads back as nulls of its type. Variant
   // columns are always held. Applies from the next Append() after a Clear().
-  void SetUnread(std::vector<bool> unread) { unread_ = std::move(unread); }
+  void SetUnread(const BitVector* unread) { unread_ = unread; }
 
  private:
   static constexpr uint32_t kNotHeld = std::numeric_limits<uint32_t>::max();
@@ -194,10 +195,10 @@ class RowStore {
   // each column holds. A column not held is nulls.
   RowBatch shape_;
   bool has_shape_ = false;
-  std::vector<bool> unread_;
+  const BitVector* unread_ = nullptr;
   // The columns held, and by column, where it is among them or kNotHeld.
-  std::vector<uint32_t> held_columns_;
-  std::vector<uint32_t> stored_column_;
+  FlexVector<uint32_t> held_columns_;
+  FlexVector<uint32_t> stored_column_;
   // Whether any rows were packed.
   bool packed_ = false;
   // Whether a column held is sparse, which only Place() can read.

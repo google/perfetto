@@ -22,7 +22,6 @@
 #include <memory>
 #include <optional>
 #include <utility>
-#include <vector>
 
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/span.h"
@@ -41,8 +40,8 @@ TopK::TopK(TopKSpec spec) : spec_(std::move(spec)) {}
 
 Breaker::State* TopK::CreateState(Context& context) const {
   auto state = context.NewState<State>();
-  state->rows->SetUnread(unread_);
-  state->spare->SetUnread(unread_);
+  state->rows->SetUnread(&unread_);
+  state->spare->SetUnread(&unread_);
   return state;
 }
 
@@ -89,7 +88,8 @@ const RowBatch& TopK::BeforeCutoff(const RowBatch& in, State& s) const {
   s.strings.clear();
   for (uint32_t k = 0; k < spec_.keys.size(); ++k) {
     if (s.rows->is_string(k)) {
-      s.strings.emplace_back(in, spec_.keys[k].column);
+      s.strings.push_back(
+          FlatColumnReader<StringPool::Id>(in, spec_.keys[k].column));
     }
   }
   s.passing.clear();

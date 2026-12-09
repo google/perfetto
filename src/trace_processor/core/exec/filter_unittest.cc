@@ -37,6 +37,7 @@
 #include "src/trace_processor/core/exec/test_utils.h"
 #include "src/trace_processor/core/exec/variant.h"
 #include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "test/gtest_and_gmock.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -163,8 +164,8 @@ class FilterTest : public ::testing::Test {
     }
   }
 
-  static std::vector<Filter::Condition> Conditions(const std::vector<On>& on) {
-    std::vector<Filter::Condition> conditions;
+  static FlexVector<Filter::Condition> Conditions(const std::vector<On>& on) {
+    FlexVector<Filter::Condition> conditions;
     for (const On& c : on) {
       conditions.push_back({c.column, c.op, c.index});
     }

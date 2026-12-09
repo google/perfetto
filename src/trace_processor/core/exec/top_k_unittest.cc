@@ -35,6 +35,7 @@
 #include "src/trace_processor/core/exec/sort.h"
 #include "src/trace_processor/core/exec/test_utils.h"
 #include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "test/gtest_and_gmock.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -54,7 +55,7 @@ std::vector<uint32_t> RunOn(const Source& source, const Breaker* breaker) {
 }
 
 std::vector<uint32_t> FirstSorted(const Source& source,
-                                  std::vector<SortKey> keys,
+                                  FlexVector<SortKey> keys,
                                   uint32_t count) {
   ObjectArena arena;
   std::vector<uint32_t> ids =
@@ -199,10 +200,12 @@ TEST(TopKTest, OutputsTheFirstRowsByStringAndNumberKeys) {
                                               {{1, true}, {2, false}}};
   for (const std::vector<SortKey>& keys : orders) {
     for (uint32_t count : {1u, 50u, 3000u}) {
-      auto sort = arena.New<Sort>(SortSpec{keys, &pool});
+      auto sort =
+          arena.New<Sort>(SortSpec{FlexVector<SortKey>::CopyOf(keys), &pool});
       std::vector<uint32_t> expected = RunBatches(sort, kRows, columns);
       expected.resize(count);
-      auto top = arena.New<TopK>(TopKSpec{keys, &pool, count});
+      auto top = arena.New<TopK>(
+          TopKSpec{FlexVector<SortKey>::CopyOf(keys), &pool, count});
       EXPECT_EQ(RunBatches(top, kRows, columns), expected)
           << "count " << count << " first key " << keys[0].column;
     }
@@ -224,7 +227,7 @@ TEST(TopKTest, PrunesRowsWithAColumnNotHeld) {
   std::vector<uint32_t> expected = RunBatches(sort, kRows, columns);
   expected.resize(5);
   auto top = arena.New<TopK>(TopKSpec{{{1, false}}, nullptr, 5});
-  top->SetUnreadColumns({false, false, true});
+  top->SetUnreadColumns(test::Bits({false, false, true}));
   EXPECT_EQ(RunBatches(top, kRows, columns), expected);
 }
 

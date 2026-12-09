@@ -95,7 +95,7 @@ std::optional<GroupTable::Kind> GroupTable::Load(const ColumnView& column,
                                                  const Selection& selection,
                                                  uint32_t k,
                                                  uint32_t count) {
-  int64_t* keys = keys_[k].data();
+  int64_t* keys = Keys(k);
   Kind kind;
   if (column.kind() == ColumnView::Kind::kSequence) {
     kind = Kind::kInteger;
@@ -191,13 +191,14 @@ std::optional<uint32_t> GroupTable::FindOrCreate(
   PERFETTO_CHECK(columns.size() <= 64);
   PERFETTO_DCHECK(kinds_.empty() || kinds_.size() == columns.size());
   uint32_t count = rows.size();
-  keys_.resize(columns.size());
+  PERFETTO_DCHECK(count <= kMaxBatchRows);
+  key_count_ = static_cast<uint32_t>(columns.size());
+  keys_.resize(uint64_t{key_count_} * kMaxBatchRows);
   nulls_.resize(count);
   memset(nulls_.data(), 0, count * sizeof(uint64_t));
   bool first = kinds_.empty();
   bool may_be_null = false;
   for (uint32_t k = 0; k < columns.size(); ++k) {
-    keys_[k].resize(count);
     may_be_null |= batch.column(columns[k]).validity() != nullptr;
     std::optional<Kind> kind = Load(batch.column(columns[k]), rows, k, count);
     if (!kind || (!first && kinds_[k] != *kind)) {
@@ -214,7 +215,7 @@ std::optional<uint32_t> GroupTable::FindOrCreate(
   stride_ = static_cast<uint32_t>(columns.size()) + 1 + payload_words_;
 
   Grow(size() + count);
-  if (keys_.size() == 1 && !may_be_null) {
+  if (key_count_ == 1 && !may_be_null) {
     FindValues(count, groups);
     return std::nullopt;
   }
@@ -245,7 +246,7 @@ std::optional<uint32_t> GroupTable::FindOrCreate(
 }
 
 void GroupTable::FindValues(uint32_t count, uint32_t* groups) {
-  const int64_t* keys = keys_[0].data();
+  const int64_t* keys = Keys(0);
   uint64_t mask = slots_.size() - 1;
   const int64_t* stored_base = group_rows_.data();
   uint32_t stride = stride_;
@@ -280,23 +281,23 @@ uint32_t GroupTable::Add(uint32_t row, uint64_t hash) {
   uint32_t group = size();
   hashes_.push_back(hash);
   group_rows_.push_back(static_cast<int64_t>(nulls_[row]));
-  for (const FlexVector<int64_t>& keys : keys_) {
-    group_rows_.push_back(keys[row]);
+  for (uint32_t k = 0; k < key_count_; ++k) {
+    group_rows_.push_back(Keys(k)[row]);
   }
   group_rows_.push_back_multiple(0, payload_words_);
   return group;
 }
 
 uint64_t GroupTable::Hash(uint32_t row) const {
-  if (keys_.size() == 1 && !nulls_[row]) {
-    return base::MurmurHashValue(keys_[0][row]);
+  if (key_count_ == 1 && !nulls_[row]) {
+    return base::MurmurHashValue(Keys(0)[row]);
   }
-  if (keys_.size() == 2 && !nulls_[row]) {
-    return base::MurmurHashCombine(keys_[0][row], keys_[1][row]);
+  if (key_count_ == 2 && !nulls_[row]) {
+    return base::MurmurHashCombine(Keys(0)[row], Keys(1)[row]);
   }
   base::MurmurHashCombiner hasher;
-  for (const FlexVector<int64_t>& keys : keys_) {
-    hasher.Combine(keys[row]);
+  for (uint32_t k = 0; k < key_count_; ++k) {
+    hasher.Combine(Keys(k)[row]);
   }
   if (nulls_[row]) {
     hasher.Combine(nulls_[row]);
@@ -311,14 +312,14 @@ bool GroupTable::Equal(const int64_t* stored_base,
   if (static_cast<uint64_t>(stored[0]) != nulls_[row]) {
     return false;
   }
-  switch (keys_.size()) {
+  switch (key_count_) {
     case 1:
-      return stored[1] == keys_[0][row];
+      return stored[1] == Keys(0)[row];
     case 2:
-      return stored[1] == keys_[0][row] && stored[2] == keys_[1][row];
+      return stored[1] == Keys(0)[row] && stored[2] == Keys(1)[row];
     default:
-      for (uint32_t k = 0; k < keys_.size(); ++k) {
-        if (stored[k + 1] != keys_[k][row]) {
+      for (uint32_t k = 0; k < key_count_; ++k) {
+        if (stored[k + 1] != Keys(k)[row]) {
           return false;
         }
       }
@@ -358,6 +359,9 @@ void GroupTable::EndRun(uint64_t kept) {
   Empty(&slots_, kept);
   Empty(&hashes_, kept);
   Empty(&group_rows_, kept);
+  Empty(&kinds_, kept);
+  Empty(&keys_, kept);
+  Empty(&nulls_, kept);
 }
 
 void GroupTable::Clear() {

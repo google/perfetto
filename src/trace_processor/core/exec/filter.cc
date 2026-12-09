@@ -23,7 +23,6 @@
 #include <numeric>
 #include <type_traits>
 #include <utility>
-#include <vector>
 
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/logging.h"
@@ -45,6 +44,7 @@
 #include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/exec/variant.h"
 #include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/util/glob.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -423,7 +423,7 @@ PERFETTO_NO_INLINE Rows ApplySlow(const ColumnView& lent,
 
 }  // namespace
 
-Filter::Filter(std::vector<Condition> conditions, const StringPool* pool)
+Filter::Filter(FlexVector<Condition> conditions, const StringPool* pool)
     : conditions_(std::move(conditions)), pool_(pool) {
   for (const Condition& c : conditions_) {
     PERFETTO_CHECK(c.op.IsAnyOf<NonStringOp>() || c.op.IsAnyOf<NullOp>() ||

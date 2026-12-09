@@ -27,6 +27,7 @@
 #include "src/trace_processor/core/exec/batch_buffer.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::core::exec {
 
@@ -46,8 +47,8 @@ class Pipeline final : public Source {
   // A step, owned by whoever owns the plan, which must outlive the pipeline.
   using Step = std::variant<const Transform*, const Operator*>;
 
-  Pipeline(const Source&, std::vector<Step>);
-  Pipeline(Source&&, std::vector<Step>) = delete;
+  Pipeline(const Source&, FlexVector<Step>);
+  Pipeline(Source&&, FlexVector<Step>) = delete;
 
   OperatorState* MakeState(Context& context) const override;
   RowBatch* Next(RowBatch& scratch, OperatorState& state) const override;
@@ -64,7 +65,7 @@ class Pipeline final : public Source {
   const Source& input() const { return source_; }
 
   // The operators and transforms, in the order they run.
-  const std::vector<Step>& steps() const { return steps_; }
+  const FlexVector<Step>& steps() const { return steps_; }
 
  private:
   friend class PipelineFormatter;
@@ -106,15 +107,15 @@ class Pipeline final : public Source {
     const Source* source = nullptr;
     OperatorState* source_state = nullptr;
     // The last segment's transforms, whichever segment that is.
-    const std::vector<Link>* output_links = nullptr;
-    std::vector<Link> source_links;
+    const FlexVector<Link>* output_links = nullptr;
+    FlexVector<Link> source_links;
 
     // The steps' states, by step: made once and kept for every run.
-    std::vector<OperatorState*> operators;
+    FlexVector<OperatorState*> operators;
 
     // The segments starting with an operator, by segment.
     struct Start {
-      std::vector<Link> links;
+      FlexVector<Link> links;
       RowBatch input;
       // Kept across continuations.
       RowBatch* current = nullptr;
@@ -153,8 +154,8 @@ class Pipeline final : public Source {
 
   // The plan.
   const Source& source_;
-  std::vector<Step> steps_;
-  std::vector<Segment> segments_;
+  FlexVector<Step> steps_;
+  FlexVector<Segment> segments_;
   uint32_t last_segment_ = 0;
 
   // How it runs: the options, and the State::Flags every run starts with.

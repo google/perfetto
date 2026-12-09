@@ -25,6 +25,7 @@
 #include "src/trace_processor/core/exec/pipeline.h"
 #include "src/trace_processor/core/exec/row_cursor.h"
 #include "src/trace_processor/core/exec/test_utils.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "test/gtest_and_gmock.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -32,10 +33,10 @@ namespace {
 
 using testing::ElementsAre;
 
-std::vector<Pipeline::Step> Limited(ObjectArena& arena,
-                                    std::optional<uint32_t> limit,
-                                    uint32_t offset) {
-  std::vector<Pipeline::Step> steps;
+FlexVector<Pipeline::Step> Limited(ObjectArena& arena,
+                                   std::optional<uint32_t> limit,
+                                   uint32_t offset) {
+  FlexVector<Pipeline::Step> steps;
   steps.push_back(arena.New<Limit>(limit, offset));
   return steps;
 }

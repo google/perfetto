@@ -25,6 +25,7 @@
 #include "perfetto/base/status.h"
 #include "src/perfetto_sql/syntaqlite/syntaqlite_perfetto.h"
 #include "src/trace_processor/core/exec/distinct.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/perfetto_sql/pipeline/compiler.h"
 #include "src/trace_processor/perfetto_sql/pipeline/physical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_serialization.h"
@@ -73,7 +74,7 @@ OutputProperties Distinct::Derive(DeriveContext& c) const {
 
 void Distinct::Lower(Lowering* c, const PlanNode& node) const {
   c->LowerInput(node, 0);
-  std::vector<uint32_t> positions;
+  core::FlexVector<uint32_t> positions;
   positions.reserve(columns_.size());
   for (ColumnId column : columns_) {
     positions.push_back(c->QueryPosition(column));

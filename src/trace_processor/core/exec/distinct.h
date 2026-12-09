@@ -18,7 +18,6 @@
 #define SRC_TRACE_PROCESSOR_CORE_EXEC_DISTINCT_H_
 
 #include <cstdint>
-#include <vector>
 
 #include "perfetto/base/status.h"
 #include "src/trace_processor/core/exec/group_table.h"
@@ -42,12 +41,12 @@ class Distinct final : public Transform {
   static constexpr char kType = 0;
   const void* type() const override { return &kType; }
   void DescribeColumns(StepColumns* out) const override {
-    out->reads = columns_;
+    out->reads = FlexVector<uint32_t>::CopyOf(columns_);
   }
 
   static constexpr uint32_t kMaxColumns = 64;
 
-  explicit Distinct(std::vector<uint32_t> columns);
+  explicit Distinct(FlexVector<uint32_t> columns);
 
   OperatorState* MakeState(Context& context) const override;
   bool Process(RowBatch&, OperatorState&) const override;
@@ -67,7 +66,7 @@ class Distinct final : public Transform {
     FlexVector<uint32_t>& kept = NewScratch<FlexVector<uint32_t>>();
   };
 
-  std::vector<uint32_t> columns_;
+  FlexVector<uint32_t> columns_;
 };
 
 }  // namespace perfetto::trace_processor::core::exec

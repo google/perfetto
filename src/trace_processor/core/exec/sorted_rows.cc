@@ -174,7 +174,7 @@ base::Status SortedRows::CheckKeys(const RowBatch& in,
       types_.push_back(*GetKeyType(in.column(keys[k].column), true));
       columns_.push_back({types_[k].layout, true, keys[k].descending});
     }
-    layout_.Assign(columns_);
+    layout_.Assign(columns_.span());
     strings_.resize(keys.size());
     pool_ = pool;
   }

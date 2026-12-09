@@ -37,6 +37,7 @@
 #include "src/trace_processor/core/exec/test_utils.h"
 #include "src/trace_processor/core/exec/tree_number_nodes.h"
 #include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "test/gtest_and_gmock.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -173,8 +174,8 @@ Output Drain(const Source& source) {
   return Drain(&run);
 }
 
-std::vector<Pipeline::Step> Number(ObjectArena& arena) {
-  std::vector<Pipeline::Step> ops;
+FlexVector<Pipeline::Step> Number(ObjectArena& arena) {
+  FlexVector<Pipeline::Step> ops;
   ops.push_back(arena.New<TreeNumberNodes>(0u, 1u));
   return ops;
 }
@@ -203,7 +204,7 @@ Output NumberAndOrder(const Source& input, Direction direction) {
     Execution execution(run.pipeline(), run.pipelines());
     return Drain(&execution);
   }
-  std::vector<Pipeline::Step> ops = Number(arena);
+  FlexVector<Pipeline::Step> ops = Number(arena);
   ops.push_back(arena.New<TreeParentFirst>(3u, 4u));
   Pipeline order(input, std::move(ops));
   return Drain(order);

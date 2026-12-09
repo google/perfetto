@@ -18,7 +18,6 @@
 
 #include <cstdint>
 #include <utility>
-#include <vector>
 
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/logging.h"
@@ -147,12 +146,12 @@ struct JoinBuild::Built : OperatorState {
   bool& sequence = NewValue<bool>(true);
 };
 
-JoinBuild::JoinBuild(uint32_t key, std::vector<bool> unread)
+JoinBuild::JoinBuild(uint32_t key, BitVector unread)
     : key_(key), unread_(std::move(unread)) {}
 
 OperatorState* JoinBuild::MakeSinkState(Context& context) const {
   auto* built = context.NewState<Built>();
-  built->rows.SetUnread(unread_);
+  built->rows.SetUnread(&unread_);
   return built;
 }
 

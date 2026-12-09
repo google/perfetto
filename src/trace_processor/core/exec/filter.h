@@ -21,7 +21,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
-#include <vector>
 
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/common/op_types.h"
@@ -29,6 +28,7 @@
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/selection.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::core::exec {
 
@@ -65,7 +65,7 @@ class Filter final : public Transform {
   };
 
   // `pool` holds the strings of the columns, and must outlive the filter.
-  Filter(std::vector<Condition> conditions, const StringPool* pool);
+  Filter(FlexVector<Condition> conditions, const StringPool* pool);
 
   OperatorState* MakeState(Context& context) const override;
   bool Process(RowBatch& batch, OperatorState& state) const override;
@@ -84,7 +84,7 @@ class Filter final : public Transform {
         NewForState<std::array<uint64_t, kMaxBatchRows>>();
   };
 
-  std::vector<Condition> conditions_;
+  FlexVector<Condition> conditions_;
   const StringPool* pool_;
 };
 

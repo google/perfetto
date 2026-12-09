@@ -18,12 +18,13 @@
 #define SRC_TRACE_PROCESSOR_CORE_EXEC_JOIN_H_
 
 #include <cstdint>
-#include <vector>
 
 #include "perfetto/base/status.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/sink.h"
+#include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::core::exec {
 
@@ -38,7 +39,7 @@ class JoinBuild final : public Sink {
 
   // `key` is the column holding the Int64 join keys. `unread[c]` is true for
   // each column the join doesn't output; those columns aren't stored.
-  JoinBuild(uint32_t key, std::vector<bool> unread);
+  JoinBuild(uint32_t key, BitVector unread);
 
   OperatorState* MakeSinkState(Context& context) const override;
   base::Status ConsumeBatch(const RowBatch& in,
@@ -50,7 +51,7 @@ class JoinBuild final : public Sink {
 
  private:
   uint32_t key_;
-  std::vector<bool> unread_;
+  BitVector unread_;
 };
 
 struct JoinSpec {
@@ -67,7 +68,7 @@ struct JoinSpec {
   uint32_t probe_key = 0;
   // Which of the plan's pipelines ends in the JoinBuild.
   uint32_t build = 0;
-  std::vector<Output> outputs;
+  FlexVector<Output> outputs;
 };
 
 // Joins each input row to the build row with the same key (see JoinBuild) and
