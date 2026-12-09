@@ -1,6 +1,7 @@
 Unreleased:
   Tracing service and probes:
-   *
+   * Removed: "resolve_process_fds" option in "linux.process_stats" data
+     source (deprecated since v52). The option is now a no-op.
   Trace Processor:
    *
   UI:

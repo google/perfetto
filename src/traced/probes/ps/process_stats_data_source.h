@@ -60,7 +60,6 @@ class ProcessStatsDataSource : public ProbesDataSource {
   void WriteAllProcesses();
   void OnPids(const base::FlatSet<int32_t>& pids);
   void OnRenamePids(const base::FlatSet<int32_t>& pids);
-  void OnFds(const base::FlatSet<std::pair<pid_t, uint64_t>>& fds);
 
   // ProbesDataSource implementation.
   void Start() override;
@@ -70,7 +69,6 @@ class ProcessStatsDataSource : public ProbesDataSource {
   bool on_demand_dumps_enabled() const { return enable_on_demand_dumps_; }
 
   // Virtual for testing.
-  virtual const char* GetProcMountpoint();
   virtual base::ScopedDir OpenProcDir();
   virtual std::string ReadProcPidFile(int32_t pid, const std::string& file);
 
@@ -94,8 +92,6 @@ class ProcessStatsDataSource : public ProbesDataSource {
     uint64_t runtime_user_mode_ns = std::numeric_limits<uint64_t>::max();
     uint64_t runtime_kernel_mode_ns = std::numeric_limits<uint64_t>::max();
     uint32_t dmabuf_rss_kb = std::numeric_limits<uint32_t>::max();
-    // file descriptors
-    base::FlatSet<uint64_t> seen_fds;
   };
 
   // Common functions.
@@ -123,8 +119,6 @@ class ProcessStatsDataSource : public ProbesDataSource {
   void WriteAllProcessStats();
   bool WriteProcessRuntimes(int32_t pid, const std::string& proc_stat);
   bool WriteMemCounters(int32_t pid, const std::string& proc_status);
-  void WriteFds(int32_t pid);
-  void WriteSingleFd(int32_t pid, uint64_t fd);
 
   // Scans /proc/pid/status and writes the ProcessTree packet for input pids.
   void WriteProcessTree(const base::FlatSet<int32_t>&);
@@ -154,7 +148,6 @@ class ProcessStatsDataSource : public ProbesDataSource {
   bool record_thread_names_ = false;
   bool enable_on_demand_dumps_ = true;
   bool dump_all_procs_on_start_ = false;
-  bool resolve_process_fds_ = false;
   bool scan_smaps_rollup_ = false;
   bool record_process_age_ = false;
   bool record_process_runtime_ = false;
@@ -164,16 +157,7 @@ class ProcessStatsDataSource : public ProbesDataSource {
   // This set contains PIDs as per the Linux kernel notion of a PID (which is
   // really a TID). In practice this set will contain all TIDs for all processes
   // seen, not just the main thread id (aka thread group ID).
-  struct SeenPid {
-    int32_t pid;
-    int32_t tgid;
-
-    SeenPid(int32_t _pid, int32_t _tgid = 0) : pid(_pid), tgid(_tgid) {}
-    // TODO(rsavitski): add comparator support to FlatSet
-    bool operator==(const SeenPid& other) const { return pid == other.pid; }
-    bool operator<(const SeenPid& other) const { return pid < other.pid; }
-  };
-  base::FlatSet<SeenPid> seen_pids_;
+  base::FlatSet<int32_t> seen_pids_;
 
   // Fields for keeping track of the periodic stats/counters.
   uint32_t poll_period_ms_ = 0;
