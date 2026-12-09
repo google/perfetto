@@ -442,7 +442,7 @@ std::string PipelineFormatter::OperatorString(const Operator& op) {
     const JoinSpec& spec = static_cast<const Join&>(op).spec_;
     return std::string("Join(") +
            (spec.kind == JoinSpec::Kind::kLeft ? "left" : "inner") + "; " +
-           Column(spec.probe_key) + " = build " + std::to_string(spec.build) +
+           Columns(spec.probe_keys) + " = build " + std::to_string(spec.build) +
            ")";
   }
   if (op.Is<Limit>()) {

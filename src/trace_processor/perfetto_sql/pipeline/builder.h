@@ -159,12 +159,12 @@ class Builder {
       Relation input,
       base::Span<const ColumnId> keys,
       base::Span<const AggregateItem> aggregates);
-  Relation Join(Relation left,
-                Relation right,
-                core::exec::JoinSpec::Kind kind,
-                ColumnId probe_key,
-                ColumnId build_key,
-                base::Span<const ColumnId> outputs);
+  base::StatusOr<Relation> Join(Relation left,
+                                Relation right,
+                                core::exec::JoinSpec::Kind kind,
+                                base::Span<const ColumnId> left_keys,
+                                base::Span<const ColumnId> right_keys,
+                                base::Span<const ColumnId> outputs);
   Relation OrderBy(Relation input, std::vector<SortKey> keys);
   // Negative `count` keeps all rows; negative `offset` skips none.
   Relation Limit(Relation input, int64_t count, int64_t offset = 0);

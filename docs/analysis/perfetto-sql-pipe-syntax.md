@@ -449,7 +449,7 @@ Diagram(
 
 ### `JOIN` {#join}
 
-Adds to each row the columns of the row of another relation whose key
+Adds to each row the columns of each row of another relation whose key
 matches:
 
 ```railroad
@@ -457,19 +457,24 @@ Diagram(
   Optional(Choice(0, Terminal('INNER'), Terminal('LEFT'))), Terminal('JOIN'),
   NonTerminal('source'),
   Choice(0,
-    Sequence(Terminal('ON'), NonTerminal('column'), Terminal('='),
-             NonTerminal('column')),
-    Sequence(Terminal('USING'), Terminal('('), NonTerminal('column'),
+    Sequence(Terminal('ON'),
+             OneOrMore(Sequence(NonTerminal('column'), Terminal('='),
+                                NonTerminal('column')),
+                       Terminal('AND'))),
+    Sequence(Terminal('USING'), Terminal('('),
+             OneOrMore(NonTerminal('column'), Terminal(',')),
              Terminal(')'))))
 ```
 
-- `ON` names one column of each side, which must be equal. `USING` names a
-  column both sides have, and keeps only the input's.
-- The right side's keys must be a sequence, as a table's ids are: each one
-  more than the one before. Any other right side fails when the pipeline
-  runs. Keys are read as integers.
-- An inner join drops rows without a match, and a left join keeps them, with
-  nulls for the right side's columns.
+- Each equality of `ON` names one column of each side, which must be equal.
+  `USING` names columns both sides have, and keeps only the input's. A row
+  matches when every pair of columns is equal.
+- Keys can be integers, doubles or strings. An integer matches a double of
+  the same value. A string never matches a number: that is an error.
+- A null in any key column matches nothing, on either side.
+- A row is output once for each right side row with its key.
+- An inner join drops rows without a match, and a left join keeps them once,
+  with nulls for the right side's columns.
 - Outputs the input's columns, then the right side's. The rows have no known
   order. The right side's alias, if it has one, qualifies its columns.
 

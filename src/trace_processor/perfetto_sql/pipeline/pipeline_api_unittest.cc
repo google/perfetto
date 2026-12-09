@@ -345,10 +345,13 @@ TEST_F(PipelineApiTest, DistinctAggregateAndJoinViaBuilder) {
     auto [left, lcols] = b.Scan(df, left_cols);
     auto [right, rcols] = b.Scan(*right_df);
     std::vector<ColumnId> right_outs = {rcols[1].id};
+    std::vector<ColumnId> probe_keys = {lcols[0].id};
+    std::vector<ColumnId> build_keys = {rcols[0].id};
     auto joined = b.Join(left, right, core::exec::JoinSpec::Kind::kLeft,
-                         lcols[0].id, rcols[0].id, right_outs);
+                         probe_keys, build_keys, right_outs);
+    ASSERT_TRUE(joined.ok());
     std::vector<ColumnId> out_cols = {lcols[0].id, lcols[1].id, rcols[1].id};
-    PreparedStatement stmt = b.Finish(joined, out_cols);
+    PreparedStatement stmt = b.Finish(*joined, out_cols);
 
     const dataframe::Dataframe* args[] = {&df, &*right_df};
     auto it = std::move(stmt).ExecuteRows(
