@@ -72,11 +72,11 @@ class Pipeline final : public Source {
 
   struct Segment {
     // The step starting the segment, or -1 for the source.
-    int32_t start;
-    const Operator* start_op;
+    int32_t start = -1;
+    const Operator* start_op = nullptr;
     // Its transforms: the steps [first, end).
-    uint32_t first;
-    uint32_t end;
+    uint32_t first = 0;
+    uint32_t end = 0;
   };
 
   struct State : OperatorState {
