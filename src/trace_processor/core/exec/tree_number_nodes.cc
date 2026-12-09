@@ -177,10 +177,6 @@ OperatorState* TreeNumberNodes::MakeState(Context& context) const {
   return context.NewState<State>();
 }
 
-bool TreeNumberNodes::IsDenseForTesting(const OperatorState& state) const {
-  return state.Cast<const State>().dense;
-}
-
 uint32_t TreeNumberNodes::Number(State& s, const Variant& id) const {
   Key key = id.type == Variant::Type::kString
                 ? Key{id.AsString().raw_id(), true}
