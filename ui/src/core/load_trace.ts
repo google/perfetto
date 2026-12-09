@@ -646,7 +646,7 @@ async function getTraceInfo(
       break;
     case 'URL':
       traceUrl = traceSource.url;
-      traceTitle = traceUrl.split('/').pop()!;
+      traceTitle = traceSource.title ?? traceUrl.split('/').pop()!;
       fileSizeBytes = streamBytesRead;
       break;
     case 'ARRAY_BUFFER':
