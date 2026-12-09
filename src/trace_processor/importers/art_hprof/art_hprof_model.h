@@ -23,6 +23,7 @@
 #include "perfetto/ext/base/flat_hash_map.h"
 #include "perfetto/trace_processor/trace_blob_view.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -198,6 +199,9 @@ class Object {
 
   void SetReachable() { is_reachable_ = true; }
 
+  void SetElided() { is_elided_ = true; }
+  bool IsElided() const { return is_elided_; }
+
   void SetHeapType(StringId heap_type) { heap_type_ = heap_type; }
 
   bool IsRoot() const { return is_root_; }
@@ -232,6 +236,10 @@ class Object {
 
   const std::vector<Reference>& GetReferences() const { return references_; }
 
+  void RemoveReferenceAt(size_t index) {
+    references_.erase(references_.begin() + static_cast<std::ptrdiff_t>(index));
+  }
+
   const std::vector<PendingReference>& GetPendingReferences() const {
     return pending_references_;
   }
@@ -264,10 +272,8 @@ class Object {
                                      : std::make_optional(decoded_string_);
   }
 
-  void SetSelfSizeOverride(size_t size) { self_size_override_ = size; }
-  std::optional<size_t> GetSelfSizeOverride() const {
-    return self_size_override_;
-  }
+  void SetSelfSizeOverride(uint64_t size) { self_size_override_ = size; }
+  uint64_t GetSelfSizeOverride() const { return self_size_override_; }
 
   // Primitive array payload, decoded to native endianness at parse time. This
   // is the only copy of the data: it is handed to the storage as-is.
@@ -275,6 +281,8 @@ class Object {
     array_data_ = std::move(data);
     array_element_count_ = element_count;
   }
+
+  void ClearArrayData() { array_data_ = TraceBlobView(); }
 
   bool HasArrayData() const { return array_data_.size() > 0; }
 
@@ -288,6 +296,7 @@ class Object {
   ObjectType type_ = ObjectType::kInstance;
   bool is_root_ = false;
   bool is_reachable_ = false;
+  bool is_elided_ = false;
   int32_t root_distance_ = -1;
   std::optional<HprofHeapRootTag> root_type_;
   StringId heap_type_;
@@ -301,7 +310,7 @@ class Object {
   FieldType array_element_type_ = FieldType::kObject;
 
   int64_t native_size_ = 0;
-  std::optional<size_t> self_size_override_;
+  uint64_t self_size_override_ = 0;
   StringId decoded_string_ = StringId::Null();
 
   // Field values

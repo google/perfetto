@@ -191,7 +191,8 @@ TEST_F(TraceconvShellBundleTest, BundleWithProguardMap) {
 TEST_F(TraceconvShellBundleTest, HprofDeobfuscation) {
   auto mapping = WriteTempFile(
       "com.example.String -> java.lang.String:\n"
-      "    byte[] restoredValue -> value\n"
+      "com.example.Dumped -> DumpedStuff:\n"
+      "    java.lang.ref.WeakReference restoredDirect -> A\n"
       "com.example.Super -> SuperDumpedStuff:\n"
       "    java.lang.Object restoredField -> a\n");
   for (const std::string& package :
@@ -233,10 +234,10 @@ TEST_F(TraceconvShellBundleTest, HprofDeobfuscation) {
     auto fields = tp->ExecuteQuery(
         "SELECT field_name, deobfuscated_field_name, COUNT(*) "
         "FROM heap_graph_reference WHERE field_name IN "
-        "('java.lang.String.value', 'SuperDumpedStuff.a') GROUP BY 1, 2 "
+        "('DumpedStuff.A', 'SuperDumpedStuff.a') GROUP BY 1, 2 "
         "ORDER BY field_name");
-    for (const char* name : {"com.example.Super.restoredField",
-                             "com.example.String.restoredValue"}) {
+    for (const char* name : {"com.example.Dumped.restoredDirect",
+                             "com.example.Super.restoredField"}) {
       ASSERT_TRUE(fields.Next());
       ASSERT_EQ(fields.Get(1).type, SqlValue::kString);
       EXPECT_STREQ(fields.Get(1).string_value, name);

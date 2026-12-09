@@ -63,9 +63,14 @@ HeapGraphResolver::HeapGraphResolver(
 void HeapGraphResolver::ResolveGraph() {
   BuildClassFieldLayouts();
   ExtractAllObjectData();
+  // DecodeJavaStrings() reads String backing arrays before
+  // CollapseInlineStrings() clears and elides them; CalculateNativeSizes()
+  // populates native_size before CollapseInlineStrings() checks it;
+  // MarkReachableObjects() runs last so BFS never visits elided arrays.
   DecodeJavaStrings();
-  MarkReachableObjects();
   CalculateNativeSizes();
+  CollapseInlineStrings();
+  MarkReachableObjects();
 }
 
 void HeapGraphResolver::ExtractAllObjectData() {
@@ -102,8 +107,11 @@ void HeapGraphResolver::ExtractAllObjectData() {
         } else if (cls) {
           obj.SetSelfSizeOverride(cls->GetInstanceSize());
         }
-        // Collect string objects for DecodeJavaStrings().
-        if (string_class_id_ != 0 && obj.GetClassId() == string_class_id_) {
+        // Collect string instances for DecodeJavaStrings() and
+        // CollapseInlineStrings(). Exclude Class<java.lang.String>, whose
+        // class_id equals string_class_id_.
+        if (obj.GetObjectType() == ObjectType::kInstance &&
+            string_class_id_ != 0 && obj.GetClassId() == string_class_id_) {
           string_object_indices_.push_back(i);
         }
         // Collect sun.misc.Cleaner objects for CalculateNativeSizes().
@@ -342,6 +350,124 @@ void HeapGraphResolver::DecodeJavaStrings() {
     if (decoded) {
       obj.SetDecodedString(context_->storage->InternString(*decoded));
     }
+  }
+}
+
+void HeapGraphResolver::CollapseInlineStrings() {
+  // Android M+ ART stores String character data inline inside mirror::String
+  // (instance_size + payload, 8-byte aligned) and fabricates a synthetic
+  // byte[]/char[] in HPROF with a fake object ID inside the String itself:
+  //   non-empty: string_id + instance_size (16 bytes, or 12 with compact
+  //              object headers)
+  //   empty:     string_id + kObjectAlignment (8)
+  // Collapse those synthetic arrays back into their owning Strings to match
+  // real ART memory and perfetto_hprof proto heap graphs, while leaving
+  // pre-M Android and JVM dumps (which have real separate arrays) untouched.
+  constexpr uint32_t kArtStringBaseSizeFull = 16;
+  constexpr uint32_t kArtStringBaseSizeCompact = 12;
+  constexpr uint32_t kArtObjectAlignment = 8;
+
+  if (string_class_id_ == 0 || string_object_indices_.empty() ||
+      header_.GetFormat() != "JAVA PROFILE 1.0.3" || header_.GetIdSize() != 4) {
+    return;
+  }
+
+  const auto* string_cls = classes_.Find(string_class_id_);
+  if (!string_cls) {
+    return;
+  }
+  const uint32_t string_base_size = string_cls->GetInstanceSize();
+  if (string_base_size != kArtStringBaseSizeFull &&
+      string_base_size != kArtStringBaseSizeCompact) {
+    return;
+  }
+
+  const auto* layout = class_fields_.Find(string_class_id_);
+  if (!layout) {
+    return;
+  }
+
+  bool has_value = false;
+  bool has_offset = false;
+  for (const auto& f : layout->fields) {
+    if (f.GetName() == string_value_field_id_ &&
+        f.GetType() == FieldType::kObject) {
+      has_value = true;
+    } else if (f.GetName() == string_offset_field_id_) {
+      has_offset = true;
+    }
+  }
+  if (!has_value || has_offset) {
+    return;
+  }
+
+  // Count incoming references (capped at 2) so we only elide arrays referenced
+  // exclusively by a single java.lang.String.value edge.
+  std::vector<uint8_t> in_degree(objects_.size(), 0);
+  for (ObjectIndex i = 0; i < objects_.size(); ++i) {
+    for (const auto& ref : objects_.at(i).GetReferences()) {
+      if (ref.target_index != kInvalidObjectIndex &&
+          in_degree[ref.target_index] < 2) {
+        ++in_degree[ref.target_index];
+      }
+    }
+  }
+
+  for (ObjectIndex str_idx : string_object_indices_) {
+    Object& str_obj = objects_.at(str_idx);
+    if (str_obj.GetObjectType() != ObjectType::kInstance ||
+        str_obj.GetId() == 0 || !str_obj.GetDecodedString().has_value()) {
+      continue;
+    }
+
+    const auto& refs = str_obj.GetReferences();
+    size_t value_ref_idx = refs.size();
+    for (size_t i = 0; i < refs.size(); ++i) {
+      if (refs[i].field_name == string_value_field_id_) {
+        value_ref_idx = i;
+        break;
+      }
+    }
+    if (value_ref_idx == refs.size()) {
+      continue;
+    }
+
+    ObjectIndex arr_idx = refs[value_ref_idx].target_index;
+    if (arr_idx == kInvalidObjectIndex || in_degree[arr_idx] != 1) {
+      continue;
+    }
+
+    Object& arr_obj = objects_.at(arr_idx);
+    if (arr_obj.GetObjectType() != ObjectType::kPrimitiveArray) {
+      continue;
+    }
+    FieldType elem_type = arr_obj.GetArrayElementType();
+    if (elem_type != FieldType::kByte && elem_type != FieldType::kChar) {
+      continue;
+    }
+    if (arr_obj.IsRoot() || arr_obj.GetNativeSize() != 0 ||
+        arr_obj.GetHeapType() != str_obj.GetHeapType()) {
+      continue;
+    }
+    if (arr_obj.GetId() <= str_obj.GetId()) {
+      continue;
+    }
+
+    uint64_t expected_delta = arr_obj.GetArrayElementCount() > 0
+                                  ? string_base_size
+                                  : kArtObjectAlignment;
+    if (arr_obj.GetId() - str_obj.GetId() != expected_delta) {
+      continue;
+    }
+
+    uint64_t unaligned_size =
+        static_cast<uint64_t>(string_base_size) + arr_obj.GetArrayDataBytes();
+    uint64_t aligned_size = (unaligned_size + kArtObjectAlignment - 1) &
+                            ~static_cast<uint64_t>(kArtObjectAlignment - 1);
+    str_obj.SetSelfSizeOverride(aligned_size);
+    str_obj.RemoveReferenceAt(value_ref_idx);
+    arr_obj.SetElided();
+    arr_obj.ClearArrayData();
   }
 }
 
