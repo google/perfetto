@@ -251,24 +251,13 @@ class CpuReader {
   }
 
   template <typename T>
-  static void ReadInode(const uint8_t* start,
-                        uint32_t field_id,
-                        protozero::Message* out,
-                        FtraceMetadata* metadata) {
-    T t = ReadIntoVarInt<T>(start, field_id, out);
-    metadata->AddInode(static_cast<Inode>(t));
-  }
-
-  template <typename T>
   static void ReadDevId(const uint8_t* start,
                         uint32_t field_id,
-                        protozero::Message* out,
-                        FtraceMetadata* metadata) {
+                        protozero::Message* out) {
     T t;
     memcpy(&t, reinterpret_cast<const void*>(start), sizeof(T));
     BlockDeviceID dev_id = TranslateBlockDeviceIDToUserspace<T>(t);
     out->AppendVarInt<BlockDeviceID>(field_id, dev_id);
-    metadata->AddDevice(dev_id);
   }
 
   template <typename T>

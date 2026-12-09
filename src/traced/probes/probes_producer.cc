@@ -44,7 +44,6 @@
 #include "src/traced/probes/android_log/android_log_data_source.h"
 #include "src/traced/probes/android_system_property/android_system_property_data_source.h"
 #include "src/traced/probes/cgroup/cgroup_data_source.h"
-#include "src/traced/probes/filesystem/inode_file_data_source.h"
 #include "src/traced/probes/ftrace/frozen_ftrace_data_source.h"
 #include "src/traced/probes/ftrace/ftrace_data_source.h"
 #include "src/traced/probes/initial_display_state/initial_display_state_data_source.h"
@@ -171,20 +170,6 @@ ProbesProducer::CreateDSInstance<FtraceDataSource>(
     return nullptr;
   }
   return std::unique_ptr<ProbesDataSource>(std::move(data_source));
-}
-
-template <>
-std::unique_ptr<ProbesDataSource>
-ProbesProducer::CreateDSInstance<InodeFileDataSource>(
-    TracingSessionID session_id,
-    const DataSourceConfig& source_config) {
-  PERFETTO_LOG("Inode file map setup (target_buf=%" PRIu32 ")",
-               source_config.target_buffer());
-  if (system_inodes_.empty())
-    CreateStaticDeviceToInodeMap("/system", &system_inodes_);
-  return std::make_unique<InodeFileDataSource>(
-      source_config, task_runner_, session_id, &system_inodes_, &cache_,
-      CreateTraceWriter(source_config));
 }
 
 template <>
@@ -393,7 +378,6 @@ constexpr const DataSourceTraits kAllDataSources[] = {
     Ds<FrozenFtraceDataSource>(),
     Ds<FtraceDataSource>(),
     Ds<InitialDisplayStateDataSource>(),
-    Ds<InodeFileDataSource>(),
     Ds<JournaldDataSource>(),
     Ds<LinuxPowerSysfsDataSource>(),
     Ds<MetatraceDataSource>(),
@@ -727,7 +711,6 @@ void ProbesProducer::OnFtraceDataWrittenIntoDataSourceBuffers() {
         tracing_session.second;
     auto ft_range = ds_by_type.equal_range(&FtraceDataSource::descriptor);
 
-    auto ino_range = ds_by_type.equal_range(&InodeFileDataSource::descriptor);
     auto ps_range = ds_by_type.equal_range(&ProcessStatsDataSource::descriptor);
     for (auto ft_it = ft_range.first; ft_it != ft_range.second; ft_it++) {
       auto* ftrace_ds = static_cast<FtraceDataSource*>(ft_it->second);
@@ -744,12 +727,6 @@ void ProbesProducer::OnFtraceDataWrittenIntoDataSourceBuffers() {
           ps_ds->OnRenamePids(metadata->rename_pids);
         if (!metadata->pids.empty())
           ps_ds->OnPids(metadata->pids);
-      }
-      for (auto in_it = ino_range.first; in_it != ino_range.second; in_it++) {
-        auto* inode_ds = static_cast<InodeFileDataSource*>(in_it->second);
-        if (!inode_ds->started)
-          continue;
-        inode_ds->OnInodes(metadata->inode_and_device);
       }
       metadata->Clear();
     }  // for (FtraceDataSource)

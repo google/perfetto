@@ -691,7 +691,6 @@ cc_library_shared {
         ":perfetto_src_traced_probes_cgroup_memcg_reader",
         ":perfetto_src_traced_probes_common_common",
         ":perfetto_src_traced_probes_data_source",
-        ":perfetto_src_traced_probes_filesystem_filesystem",
         ":perfetto_src_traced_probes_ftrace_format_parser_format_parser",
         ":perfetto_src_traced_probes_ftrace_ftrace",
         ":perfetto_src_traced_probes_ftrace_tracefs",
@@ -2089,7 +2088,6 @@ cc_library_static {
         ":perfetto_src_traced_probes_cgroup_memcg_reader",
         ":perfetto_src_traced_probes_common_common",
         ":perfetto_src_traced_probes_data_source",
-        ":perfetto_src_traced_probes_filesystem_filesystem",
         ":perfetto_src_traced_probes_ftrace_format_parser_format_parser",
         ":perfetto_src_traced_probes_ftrace_ftrace",
         ":perfetto_src_traced_probes_ftrace_tracefs",
@@ -2486,7 +2484,6 @@ cc_library_static {
         ":perfetto_src_traced_probes_cgroup_memcg_reader",
         ":perfetto_src_traced_probes_common_common",
         ":perfetto_src_traced_probes_data_source",
-        ":perfetto_src_traced_probes_filesystem_filesystem",
         ":perfetto_src_traced_probes_ftrace_format_parser_format_parser",
         ":perfetto_src_traced_probes_ftrace_ftrace",
         ":perfetto_src_traced_probes_ftrace_tracefs",
@@ -3343,7 +3340,6 @@ cc_test {
         ":perfetto_src_traced_probes_cgroup_memcg_reader",
         ":perfetto_src_traced_probes_common_common",
         ":perfetto_src_traced_probes_data_source",
-        ":perfetto_src_traced_probes_filesystem_filesystem",
         ":perfetto_src_traced_probes_ftrace_format_parser_format_parser",
         ":perfetto_src_traced_probes_ftrace_ftrace",
         ":perfetto_src_traced_probes_ftrace_integrationtests",
@@ -23253,32 +23249,6 @@ filegroup {
     ],
 }
 
-// GN: //src/traced/probes/filesystem:filesystem
-filegroup {
-    name: "perfetto_src_traced_probes_filesystem_filesystem",
-    srcs: [
-        "src/traced/probes/filesystem/file_scanner.cc",
-        "src/traced/probes/filesystem/fs_mount.cc",
-        "src/traced/probes/filesystem/inode_file_data_source.cc",
-        "src/traced/probes/filesystem/lru_inode_cache.cc",
-        "src/traced/probes/filesystem/prefix_finder.cc",
-        "src/traced/probes/filesystem/range_tree.cc",
-    ],
-}
-
-// GN: //src/traced/probes/filesystem:unittests
-filegroup {
-    name: "perfetto_src_traced_probes_filesystem_unittests",
-    srcs: [
-        "src/traced/probes/filesystem/file_scanner_unittest.cc",
-        "src/traced/probes/filesystem/fs_mount_unittest.cc",
-        "src/traced/probes/filesystem/inode_file_data_source_unittest.cc",
-        "src/traced/probes/filesystem/lru_inode_cache_unittest.cc",
-        "src/traced/probes/filesystem/prefix_finder_unittest.cc",
-        "src/traced/probes/filesystem/range_tree_unittest.cc",
-    ],
-}
-
 // GN: //src/traced/probes/ftrace/format_parser:format_parser
 filegroup {
     name: "perfetto_src_traced_probes_ftrace_format_parser_format_parser",
@@ -25464,8 +25434,6 @@ cc_test {
         ":perfetto_src_traced_probes_common_test_support",
         ":perfetto_src_traced_probes_common_unittests",
         ":perfetto_src_traced_probes_data_source",
-        ":perfetto_src_traced_probes_filesystem_filesystem",
-        ":perfetto_src_traced_probes_filesystem_unittests",
         ":perfetto_src_traced_probes_ftrace_format_parser_format_parser",
         ":perfetto_src_traced_probes_ftrace_format_parser_unittests",
         ":perfetto_src_traced_probes_ftrace_ftrace",
@@ -25796,7 +25764,6 @@ cc_test {
         "protos/perfetto/trace/**/*",
         "protos/third_party/android/**/*",
         "src/profiling/memory/test/data/**/*",
-        "src/traced/probes/filesystem/testdata/**/*",
         "src/traced/probes/ftrace/test/data/**/*",
     ],
     data_libs: [
@@ -25964,7 +25931,6 @@ cc_library_static {
         ":perfetto_src_traced_probes_cgroup_memcg_reader",
         ":perfetto_src_traced_probes_common_common",
         ":perfetto_src_traced_probes_data_source",
-        ":perfetto_src_traced_probes_filesystem_filesystem",
         ":perfetto_src_traced_probes_ftrace_format_parser_format_parser",
         ":perfetto_src_traced_probes_ftrace_ftrace",
         ":perfetto_src_traced_probes_ftrace_tracefs",

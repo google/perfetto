@@ -34,7 +34,6 @@ namespace perfetto {
 
 class FtraceController;
 class ProcessStatsDataSource;
-class InodeFileDataSource;
 struct FtraceDataSourceConfig;
 
 namespace protos {
