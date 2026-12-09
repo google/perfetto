@@ -103,16 +103,17 @@ struct Row {
     return id == o.id && payload == o.payload && parent == o.parent &&
            number == o.number && parent_number == o.parent_number;
   }
-  friend std::ostream& operator<<(std::ostream& os, const Row& r) {
-    os << "{" << r.id << ", " << r.payload << ", ";
-    if (r.parent) {
-      os << *r.parent;
-    } else {
-      os << "null";
-    }
-    return os << ", " << r.number << ", " << r.parent_number << "}";
-  }
 };
+
+std::ostream& operator<<(std::ostream& os, const Row& r) {
+  os << "{" << r.id << ", " << r.payload << ", ";
+  if (r.parent) {
+    os << *r.parent;
+  } else {
+    os << "null";
+  }
+  return os << ", " << r.number << ", " << r.parent_number << "}";
+}
 
 class GraphTreeTest : public ::testing::Test {
  protected:
