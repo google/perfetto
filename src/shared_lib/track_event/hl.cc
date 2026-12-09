@@ -659,7 +659,7 @@ void InstanceOp(internal::DataSourceType* ds,
     WriteTrackEvent(incr_state, track_event, params, track_uuid);
     track_event->Finalize();
 
-    if (!incr_state->serialized_interned_data.empty()) {
+    if (PERFETTO_UNLIKELY(!incr_state->serialized_interned_data.empty())) {
       auto ranges = incr_state->serialized_interned_data.GetRanges();
       packet->AppendScatteredBytes(
           protos::pbzero::TracePacket::kInternedDataFieldNumber, ranges.data(),
@@ -684,17 +684,20 @@ class ActiveInstances {
  public:
   using Iterator = internal::DataSourceType::InstancesIterator;
 
-  explicit ActiveInstances(PerfettoTeCategoryImpl* cat) : cat_(cat) {
+  PERFETTO_ALWAYS_INLINE explicit ActiveInstances(PerfettoTeCategoryImpl* cat)
+      : cat_(cat) {
     uint32_t cached_instances =
         TracePointTraits::GetActiveInstances({cat})->load(
             std::memory_order_relaxed);
     if (PERFETTO_UNLIKELY(!cached_instances)) {
       return;
     }
+    ds_ = TrackEvent::GetType();
     internal::DataSourceThreadLocalState** tls_state =
         TrackEvent::GetTlsState();
-    if (!ds_->TracePrologue<TrackEventDataSourceTraits, TracePointTraits>(
-            tls_state, &cached_instances, {cat})) {
+    if (PERFETTO_UNLIKELY(
+            !ds_->TracePrologue<TrackEventDataSourceTraits, TracePointTraits>(
+                tls_state, &cached_instances, {cat}))) {
       return;
     }
     tls_state_ = *tls_state;
@@ -702,7 +705,7 @@ class ActiveInstances {
                                                 {cat});
   }
 
-  ~ActiveInstances() {
+  PERFETTO_ALWAYS_INLINE ~ActiveInstances() {
     if (tls_state_) {
       ds_->TraceEpilogue(tls_state_);
     }
@@ -712,19 +715,26 @@ class ActiveInstances {
   ActiveInstances& operator=(const ActiveInstances&) = delete;
 
   // The current instance, or nullptr when there is none left.
-  const Iterator* current() const { return it_.instance ? &it_ : nullptr; }
+  PERFETTO_ALWAYS_INLINE const Iterator* current() const {
+    return it_.instance ? &it_ : nullptr;
+  }
 
   // Advances to the next instance and returns it, or nullptr if there is none.
-  const Iterator* Next() {
+  PERFETTO_ALWAYS_INLINE const Iterator* Next() {
+    // kMaxDataSourceInstances == 8, so it_.i + 1 <= 8 < 32.
+    if (PERFETTO_LIKELY((it_.cached_instances >> (it_.i + 1)) == 0)) {
+      it_.instance = nullptr;
+      return nullptr;
+    }
     ds_->NextIteration<TracePointTraits>(&it_, tls_state_, {cat_});
     return current();
   }
 
-  internal::DataSourceType* ds() const { return ds_; }
+  PERFETTO_ALWAYS_INLINE internal::DataSourceType* ds() const { return ds_; }
 
  private:
   PerfettoTeCategoryImpl* const cat_;
-  internal::DataSourceType* const ds_ = TrackEvent::GetType();
+  internal::DataSourceType* ds_ = nullptr;
   // Set only if the prologue succeeded.
   internal::DataSourceThreadLocalState* tls_state_ = nullptr;
   Iterator it_{};

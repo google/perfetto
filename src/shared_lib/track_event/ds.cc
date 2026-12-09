@@ -17,6 +17,7 @@
 #include "src/shared_lib/track_event/ds.h"
 
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include "src/shared_lib/track_event/category_utils.h"
@@ -47,15 +48,23 @@ bool TrackEvent::IsDynamicCategoryEnabled(
     perfetto::shlib::TrackEventIncrementalState* incr_state,
     const struct PerfettoTeCategoryDescriptor& desc) {
   constexpr size_t kMaxCacheSize = 20;
-  // Only the name and tags affect whether a category is enabled.
-  std::string key = desc.name;
-  for (size_t i = 0; i < desc.num_tags; i++) {
-    // Names and tags are C strings, so '\0' unambiguously separates them.
-    key.push_back('\0');
-    key.append(desc.tags[i]);
-  }
   auto& cache = incr_state->dynamic_categories;
-  if (const bool* cached = cache.Find(key)) {
+  // Only the name and tags affect whether a category is enabled.
+  std::string key;
+  std::string_view key_view;
+  if (PERFETTO_LIKELY(desc.num_tags == 0)) {
+    // Fast path: look up tagless dynamic categories without allocating.
+    key_view = desc.name;
+  } else {
+    key = desc.name;
+    for (size_t i = 0; i < desc.num_tags; i++) {
+      // Names and tags are C strings, so '\0' unambiguously separates them.
+      key.push_back('\0');
+      key.append(desc.tags[i]);
+    }
+    key_view = key;
+  }
+  if (const bool* cached = cache.Find(key_view)) {
     return *cached;
   }
 
@@ -70,7 +79,8 @@ bool TrackEvent::IsDynamicCategoryEnabled(
 
   bool res = IsSingleCategoryEnabled(desc, sds->GetConfig());
   if (cache.size() < kMaxCacheSize) {
-    cache.Insert(std::move(key), res);
+    cache.Insert(desc.num_tags == 0 ? std::string(key_view) : std::move(key),
+                 res);
   }
   return res;
 }

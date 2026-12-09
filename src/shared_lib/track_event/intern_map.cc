@@ -21,17 +21,11 @@ InternMap::InternMap() = default;
 
 InternMap::~InternMap() = default;
 
-InternMap::FindOrAssignRes InternMap::FindOrAssign(int32_t type,
-                                                   const void* value,
-                                                   size_t value_size) {
-  // This would be more efficient with heterogeneous lookups, but C++17 doesn't
-  // support that.
-  auto* it = map_.Find(Key::NonOwning(type, value, value_size));
-  if (it != nullptr) {
-    return {*it, false};
-  }
+InternMap::FindOrAssignRes InternMap::InsertSlowPath(int32_t type,
+                                                     const void* value,
+                                                     size_t value_size) {
   uint64_t iid = ++last_iid_by_type_[type];
-  it = map_.Insert(Key::Owning(type, value, value_size), iid).first;
+  map_.Insert(KeyView{type, value, value_size}, iid);
   return {iid, true};
 }
 
