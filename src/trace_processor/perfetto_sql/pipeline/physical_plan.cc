@@ -27,6 +27,7 @@
 
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/assert_type.h"
 #include "src/trace_processor/core/exec/breaker.h"
@@ -296,7 +297,7 @@ void Lowering::Apply(const input_step::Convert& step) {
 core::exec::IntervalLaneSpec Lowering::QueryIntervalLanes(
     ColumnId ts,
     ColumnId dur,
-    const std::vector<ColumnId>& keys) const {
+    base::Span<const ColumnId> keys) const {
   core::exec::IntervalLaneSpec spec;
   if (!keys.empty()) {
     spec.group_column = QueryPosition(*rows_->GroupNumbersOf(keys));
@@ -314,8 +315,7 @@ void Lowering::Keep(std::shared_ptr<const void> object) {
 }
 
 core::FlexVector<const core::dataframe::Column*> Lowering::KeepColumns(
-    const std::vector<std::shared_ptr<const core::dataframe::Column>>&
-        columns) {
+    base::Span<const std::shared_ptr<const core::dataframe::Column>> columns) {
   core::FlexVector<const core::dataframe::Column*> out;
   out.reserve(columns.size());
   for (const auto& column : columns) {

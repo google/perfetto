@@ -26,6 +26,7 @@
 
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/physical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_types.h"
@@ -33,13 +34,13 @@
 namespace perfetto::trace_processor::pipeline {
 namespace {
 
-bool Contains(const std::vector<ColumnId>& columns, ColumnId column) {
+bool Contains(base::Span<const ColumnId> columns, ColumnId column) {
   return std::find(columns.begin(), columns.end(), column) != columns.end();
 }
 
 // Returns `keys` without the keys on columns in `drop`.
-std::vector<SortKey> Without(const std::vector<SortKey>& keys,
-                             const std::vector<ColumnId>& drop) {
+std::vector<SortKey> Without(base::Span<const SortKey> keys,
+                             base::Span<const ColumnId> drop) {
   std::vector<SortKey> kept;
   for (const SortKey& key : keys) {
     if (!Contains(drop, key.column)) {
@@ -118,7 +119,7 @@ class InputPlanner {
   PlannedInput Take() { return std::move(out_); }
 
  private:
-  void Types(const std::vector<InputNeeds::Type>& types) {
+  void Types(base::Span<const InputNeeds::Type> types) {
     for (const InputNeeds::Type& need : types) {
       if (!need.if_unknown || !out_.rows.TypeOf(need.column).storage()) {
         RequireType(need.column, need.type);
@@ -144,7 +145,7 @@ class InputPlanner {
   }
 
   // A sort key of unknown type must hold integers.
-  void RequireSortKeyTypes(const std::vector<SortKey>& keys) {
+  void RequireSortKeyTypes(base::Span<const SortKey> keys) {
     for (const SortKey& key : keys) {
       if (!out_.rows.TypeOf(key.column).storage()) {
         RequireType(key.column, core::Int64{});
@@ -174,7 +175,7 @@ class InputPlanner {
 
   // Reads the scan the rows come from backwards, if that sorts them by
   // `sorted_by`. Rows which tie come out in the reverse of the scan's order.
-  bool ReadBackwards(const std::vector<SortKey>& sorted_by) {
+  bool ReadBackwards(base::Span<const SortKey> sorted_by) {
     OutputProperties& rows = out_.rows;
     if (!rows.reversible_scan) {
       return false;
@@ -315,8 +316,8 @@ class InputPlanner {
 
 }  // namespace
 
-bool OutputProperties::IsArranged(const std::vector<ColumnId>& keys,
-                                  const std::vector<SortKey>& sorted_by) const {
+bool OutputProperties::IsArranged(base::Span<const ColumnId> keys,
+                                  base::Span<const SortKey> sorted_by) const {
   // Sort keys on group columns are constant within a group, so ignore them.
   std::vector<SortKey> wanted = Without(sorted_by, keys);
   if (keys.empty() && wanted.empty()) {
@@ -355,7 +356,7 @@ bool OutputProperties::IsArranged(const std::vector<ColumnId>& keys,
 }
 
 std::vector<SortKey> OutputProperties::SortedBy(
-    const std::vector<ColumnId>& allowed) const {
+    base::Span<const ColumnId> allowed) const {
   std::vector<SortKey> longest;
   for (const Arrangement& arrangement : arrangements) {
     if (!arrangement.grouped_by.empty()) {
@@ -399,7 +400,7 @@ const PlanType& OutputProperties::TypeOf(ColumnId column) const {
 }
 
 std::optional<ColumnId> OutputProperties::GroupNumbersOf(
-    const std::vector<ColumnId>& keys) const {
+    base::Span<const ColumnId> keys) const {
   for (const GroupNumbers& numbers : group_numbers) {
     if (std::is_permutation(numbers.keys.begin(), numbers.keys.end(),
                             keys.begin(), keys.end())) {

@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/perfetto_sql/pipesql/stages.h"
 
 #include <cstddef>
@@ -118,7 +119,7 @@ const dataframe::Dataframe* FindRenamedDataframe(
 }
 
 base::Status CheckSourceNames(Translator* t,
-                              const std::vector<NamedColumn>& columns,
+                              base::Span<const NamedColumn> columns,
                               uint32_t at) {
   for (size_t i = 0; i < columns.size(); ++i) {
     for (size_t j = 0; j < i; ++j) {

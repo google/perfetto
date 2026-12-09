@@ -381,7 +381,7 @@ Builder::GraphTreeResult Builder::GraphTree(
 }
 
 Builder::IntervalIntersectResult Builder::IntervalIntersect(
-    const std::vector<IntervalOperand>& operands,
+    base::Span<const IntervalOperand> operands,
     std::string_view ts_name,
     std::string_view dur_name) {
   PERFETTO_CHECK(plan_ != nullptr);
