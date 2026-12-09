@@ -15,7 +15,6 @@
  */
 
 #include "src/trace_processor/perfetto_sql/pipeline/operations/distinct.h"
-#include "src/trace_processor/core/util/flex_vector.h"
 
 #include <cstdint>
 #include <memory>
@@ -26,6 +25,7 @@
 #include "perfetto/base/status.h"
 #include "src/perfetto_sql/syntaqlite/syntaqlite_perfetto.h"
 #include "src/trace_processor/core/exec/distinct.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/perfetto_sql/pipeline/compiler.h"
 #include "src/trace_processor/perfetto_sql/pipeline/physical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_serialization.h"

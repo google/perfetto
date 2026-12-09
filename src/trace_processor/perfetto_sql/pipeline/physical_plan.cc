@@ -15,8 +15,6 @@
  */
 
 #include "src/trace_processor/perfetto_sql/pipeline/physical_plan.h"
-#include "src/trace_processor/core/util/bit_vector.h"
-#include "src/trace_processor/core/util/flex_vector.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -42,6 +40,8 @@
 #include "src/trace_processor/core/exec/top_k.h"
 #include "src/trace_processor/core/exec/tree_number_nodes.h"
 #include "src/trace_processor/core/exec/tree_order.h"
+#include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::pipeline {
 namespace ex = core::exec;

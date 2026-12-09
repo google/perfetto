@@ -15,7 +15,6 @@
  */
 
 #include "src/trace_processor/perfetto_sql/pipeline/operations/where.h"
-#include "src/trace_processor/core/util/flex_vector.h"
 
 #include <cstdint>
 #include <memory>
@@ -36,6 +35,7 @@
 #include "src/trace_processor/core/common/value_fetcher.h"
 #include "src/trace_processor/core/exec/filter.h"
 #include "src/trace_processor/core/exec/param_value.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/perfetto_sql/pipeline/compiler.h"
 #include "src/trace_processor/perfetto_sql/pipeline/expression.h"
 #include "src/trace_processor/perfetto_sql/pipeline/literal.h"

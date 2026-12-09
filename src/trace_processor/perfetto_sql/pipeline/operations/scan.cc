@@ -15,7 +15,6 @@
  */
 
 #include "src/trace_processor/perfetto_sql/pipeline/operations/scan.h"
-#include "src/trace_processor/core/util/flex_vector.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -54,6 +53,7 @@
 #include "src/trace_processor/core/exec/param_value.h"
 #include "src/trace_processor/core/exec/sorted_scan.h"
 #include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/perfetto_sql/pipeline/compiler.h"
 #include "src/trace_processor/perfetto_sql/pipeline/physical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/pipeline_sql.h"

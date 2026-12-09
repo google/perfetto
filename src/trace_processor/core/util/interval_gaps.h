@@ -24,8 +24,8 @@
 #include "perfetto/base/logging.h"
 #include "perfetto/ext/base/span.h"
 #include "src/trace_processor/containers/interval_tree.h"
-#include "src/trace_processor/core/util/run_arenas.h"
 #include "src/trace_processor/core/util/flex_vector.h"
+#include "src/trace_processor/core/util/run_arenas.h"
 
 namespace perfetto::trace_processor::core {
 
