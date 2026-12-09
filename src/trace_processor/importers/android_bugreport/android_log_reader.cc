@@ -117,7 +117,7 @@ AndroidLogReader::AndroidLogReader(
     bool wait_for_tz)
     : context_(context),
       stream_(std::move(stream)),
-      years_(years),
+      years_(std::move(years)),
       wait_for_tz_(wait_for_tz) {}
 
 AndroidLogReader::~AndroidLogReader() = default;
@@ -292,7 +292,7 @@ BufferingAndroidLogReader::BufferingAndroidLogReader(
     bool wait_for_tz)
     : BufferingAndroidLogReader(
           context,
-          years,
+          std::move(years),
           context->sorter->CreateStream(
               std::make_unique<AndroidLogEventParser>(context)),
           wait_for_tz) {}
@@ -302,7 +302,10 @@ BufferingAndroidLogReader::BufferingAndroidLogReader(
     YearlessTimeResolver years,
     std::unique_ptr<TraceSorter::Stream<AndroidLogEvent>> stream,
     bool wait_for_tz)
-    : AndroidLogReader(context, years, std::move(stream), wait_for_tz) {}
+    : AndroidLogReader(context,
+                       std::move(years),
+                       std::move(stream),
+                       wait_for_tz) {}
 
 BufferingAndroidLogReader::~BufferingAndroidLogReader() = default;
 
@@ -323,7 +326,7 @@ DedupingAndroidLogReader::DedupingAndroidLogReader(
     std::vector<TimestampedAndroidLogEvent> events)
     : DedupingAndroidLogReader(
           context,
-          years,
+          std::move(years),
           context->sorter->CreateStream(
               std::make_unique<AndroidLogEventParser>(context)),
           wait_for_tz,
@@ -335,7 +338,10 @@ DedupingAndroidLogReader::DedupingAndroidLogReader(
     std::unique_ptr<TraceSorter::Stream<AndroidLogEvent>> stream,
     bool wait_for_tz,
     std::vector<TimestampedAndroidLogEvent> events)
-    : AndroidLogReader(context, years, std::move(stream), wait_for_tz),
+    : AndroidLogReader(context,
+                       std::move(years),
+                       std::move(stream),
+                       wait_for_tz),
       events_(std::move(events)) {
   SortByKey(events_.begin(), events_.end(),
             [](const TimestampedAndroidLogEvent& e) { return e.ts.count(); });

@@ -157,7 +157,10 @@ class DedupingAndroidLogReader : public AndroidLogReader {
   DedupingAndroidLogReader(TraceProcessorContext* context,
                            YearlessTimeResolver years,
                            std::vector<TimestampedAndroidLogEvent> events)
-      : DedupingAndroidLogReader(context, years, false, std::move(events)) {}
+      : DedupingAndroidLogReader(context,
+                                 std::move(years),
+                                 false,
+                                 std::move(events)) {}
   ~DedupingAndroidLogReader() override;
 
   base::Status ProcessEvent(std::chrono::nanoseconds event_ts,
