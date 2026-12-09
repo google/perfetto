@@ -128,6 +128,12 @@ message GpuCounterDescriptor {
       VALUE_TYPE_PER_TIME_RATE = 2;
       // Percentage (0 to 100) of the interval.
       VALUE_TYPE_PERCENT = 3;
+      // Non-percent ratio or per-item average over the interval (for example,
+      // cycles per vertex, bytes per fragment, or average latency).
+      VALUE_TYPE_RATIO = 4;
+      // Point-in-time or constant measurement (for example, temperature,
+      // allocated memory, or shader core count).
+      VALUE_TYPE_INSTANTANEOUS = 5;
     }
     optional ValueType value_type = 13;
 
