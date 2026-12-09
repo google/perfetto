@@ -2510,3 +2510,120 @@ class PerfettoPipeline(TestSuite):
         SELECT * FROM (FROM t);
         """,
         out=ExpectedError('cannot be used inside SQL'))
+
+  # LEAD and LAG must match SQLite's on input with no ties.
+  def test_window_lead_lag_match_sql(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+        SELECT 1 AS id, 10 AS ts, 'a' AS k, 5 AS v
+        UNION ALL SELECT 2, 20, 'b', 6
+        UNION ALL SELECT 3, 35, 'a', NULL
+        UNION ALL SELECT 4, 40, 'b', 8
+        UNION ALL SELECT 5, 50, 'a', 9
+        UNION ALL SELECT 6, 45, 'c', 1;
+
+        CREATE PERFETTO TABLE w AS
+        FROM t
+        |> EXTEND LAG(ts) OVER (PARTITION BY k ORDER BY ts) AS prev_ts,
+             ts - LAG(ts) OVER (PARTITION BY k ORDER BY ts) AS gap,
+             LEAD(v, 1, -1) OVER (PARTITION BY k ORDER BY ts) AS next_v,
+             LAG(k, 2, 'none') OVER (ORDER BY ts DESC) AS k2,
+             LEAD(v * 2, 0) OVER (PARTITION BY k ORDER BY ts) AS same;
+
+        SELECT * FROM w ORDER BY id;
+        """,
+        out=Csv("""
+        "id","ts","k","v","prev_ts","gap","next_v","k2","same"
+        1,10,"a",5,"[NULL]","[NULL]","[NULL]","a",10
+        2,20,"b",6,"[NULL]","[NULL]",8,"b",12
+        3,35,"a","[NULL]",10,25,9,"c","[NULL]"
+        4,40,"b",8,20,20,-1,"a",16
+        5,50,"a",9,35,15,-1,"none",18
+        6,45,"c",1,"[NULL]","[NULL]",-1,"none",2
+        """))
+
+  # Rows already in the window's order are not sorted again.
+  def test_window_over_arranged_rows(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+        SELECT 1 AS id, 10 AS ts, 'a' AS k
+        UNION ALL SELECT 2, 20, 'b'
+        UNION ALL SELECT 3, 35, 'a'
+        UNION ALL SELECT 4, 40, 'b'
+        UNION ALL SELECT 5, 50, 'a';
+
+        CREATE PERFETTO TABLE w AS
+        FROM t
+        |> ORDER BY k, ts
+        |> SELECT id, LEAD(id, 2) OVER (PARTITION BY k ORDER BY ts) AS after2;
+
+        SELECT * FROM w ORDER BY id;
+        """,
+        out=Csv("""
+        "id","after2"
+        1,5
+        2,"[NULL]"
+        3,"[NULL]"
+        4,"[NULL]"
+        5,"[NULL]"
+        """))
+
+  # A WHERE after a window filters its output, not the rows it reads.
+  def test_window_then_where(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+        SELECT 1 AS id, 10 AS ts, 'a' AS k
+        UNION ALL SELECT 2, 20, 'b'
+        UNION ALL SELECT 3, 35, 'a'
+        UNION ALL SELECT 6, 45, 'c'
+        UNION ALL SELECT 5, 50, 'a';
+
+        CREATE PERFETTO TABLE w AS
+        FROM t
+        |> EXTEND LAG(id) OVER (ORDER BY ts) AS prev_id
+        |> WHERE k = 'a';
+
+        SELECT id, prev_id FROM w ORDER BY id;
+        """,
+        out=Csv("""
+        "id","prev_id"
+        1,"[NULL]"
+        3,2
+        5,6
+        """))
+
+  # Partitions spanning batches of 2048 rows, with nulls and offsets past
+  # their ends, as SQLite computes them.
+  def test_window_partitions_across_batches(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE big AS
+        WITH RECURSIVE r(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM r
+          WHERE i + 1 < 5000)
+        SELECT i, i % 3 AS p, IIF(i % 7 = 0, NULL, i) AS v FROM r;
+
+        CREATE PERFETTO TABLE w AS
+        FROM big
+        |> ORDER BY i DESC
+        |> EXTEND LAG(v, 2) OVER (PARTITION BY p ORDER BY i) AS prev,
+             LEAD(v, 1000, 0) OVER (PARTITION BY p ORDER BY i) AS nxt;
+
+        SELECT count(*) AS n, sum(prev) AS sum_prev, sum(nxt) AS sum_next,
+          count(prev) AS prevs, count(nxt) AS nexts
+        FROM w;
+        """,
+        out=Csv("""
+        "n","sum_prev","sum_next","prevs","nexts"
+        5000,10685734,6854857,4280,4714
+        """))
