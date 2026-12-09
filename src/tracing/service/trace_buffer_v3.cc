@@ -863,6 +863,10 @@ void TraceBufferV3::set_read_only() {
   staging_buf_->set_read_only();
 }
 
+void TraceBufferV3::ClearMaxRetentionMs() {
+  max_retention_ms_ = 0;
+}
+
 const TraceStats::BufferStats& TraceBufferV3::stats() const {
   stats_ = staging_buf_->stats();
   stats_.set_buffer_size(bundle_buf_.capacity());
