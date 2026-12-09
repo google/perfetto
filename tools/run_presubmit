@@ -726,6 +726,28 @@ def CheckBannedCpp(changed_files: List[str]) -> List[str]:
   return errors
 
 
+def CheckCoreRules(changed_files: List[str]) -> List[str]:
+  tool_rel_path = 'tools/check_core_rules'
+  files = filter_files(
+      changed_files,
+      files_to_check=[
+          'src/trace_processor/core/*.h', 'src/trace_processor/core/*.cc',
+          tool_rel_path
+      ])
+  if not files:
+    return []
+  try:
+    run_command(
+        [sys.executable, os.path.join(REPO_ROOT, tool_rel_path)] +
+        [f for f in files if f != tool_rel_path],
+        cwd=REPO_ROOT,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT)
+  except subprocess.CalledProcessError as e:
+    return [f'src/trace_processor/core/RULES.md violations:\n{e.stdout}']
+  return []
+
+
 def BuildPfsql() -> str:
   out_dir = PresubmitOutDir()
   BuildTargets(out_dir, ['pfsql'])
@@ -1160,6 +1182,7 @@ def main():
       (CheckBinaryDescriptors, [changed_files]),
       (CheckProtoEventList, [changed_files, merge_base]),  # Needs merge_base
       (CheckBannedCpp, [changed_files]),
+      (CheckCoreRules, [changed_files]),
       (CheckSqlModules, [changed_files]),  # Includes --check-includes
       (CheckSqlMetrics, [changed_files]),
       (CheckTestData, [changed_files
