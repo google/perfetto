@@ -44,6 +44,13 @@
 
 namespace perfetto::trace_processor::pipeline {
 
+class PhysicalPlan;
+
+namespace internal {
+struct ParamBindingLayout;
+ParamBindingLayout DescribeParams(const PhysicalPlan&);
+}  // namespace internal
+
 // -----------------------------------------------------------------------------
 // Execution plan
 // -----------------------------------------------------------------------------
@@ -83,11 +90,16 @@ class PhysicalPlan {
   // plan with bound params is run with RunParams instead.
   const std::vector<core::exec::ParamValue>& params() const { return params_; }
 
+  // The StringPool used to intern/read string columns of this plan.
+  const StringPool* pool() const { return pool_; }
+
  private:
   friend class Lowering;
   friend class PlanLowering;
   template <typename Fetcher>
   friend class RunParams;
+  friend internal::ParamBindingLayout internal::DescribeParams(
+      const PhysicalPlan&);
 
   struct ParamSource {
     PlannedParam::State state;

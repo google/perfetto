@@ -32,6 +32,10 @@ namespace perfetto::trace_processor::pipeline {
 // SQL integration
 // -----------------------------------------------------------------------------
 
+// Maximum number of output columns supported by the `__intrinsic_pipeline`
+// SQLite table function.
+inline constexpr uint32_t kMaxPipelineColumns = 256;
+
 // The table function which runs a serialized plan. It outputs at most
 // kMaxPipelineColumns columns.
 inline constexpr char kPipelineFunction[] = "__intrinsic_pipeline";
@@ -44,15 +48,6 @@ inline constexpr char kDataframeAggFunction[] = "__intrinsic_dataframe_agg";
 // argument the table function takes them in:
 // `__intrinsic_dataframes((SELECT ...), (SELECT ...))`.
 inline constexpr char kDataframesFunction[] = "__intrinsic_dataframes";
-
-// A plan whose SQL sources have been moved out into dataframe arguments: the
-// plan reads its i-th SQL source as dataframe argument i, and `args[i]` is the
-// SQL building it.
-struct PlanWithDataframeArgs {
-  LogicalPlan plan;
-  std::vector<std::string> args;
-};
-PlanWithDataframeArgs MoveSqlSourcesToDataframeArgs(LogicalPlan plan);
 
 // SQL reading `plan`'s output under its own column names. The plan is
 // serialized into the SQL, stamped with `key`, and each relation it reads from

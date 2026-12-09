@@ -42,6 +42,7 @@
 #include "src/trace_processor/perfetto_sql/pipeline/catalog.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/scan.h"
+#include "src/trace_processor/perfetto_sql/pipeline/prepared_statement.h"
 #include "src/trace_processor/perfetto_sql/schema/type_mapping.h"
 #include "src/trace_processor/sqlite/sql_source.h"
 #include "src/trace_processor/sqlite/sqlite_connection.h"
@@ -137,6 +138,11 @@ class TestCatalog : public Catalog {
   static base::StatusOr<std::vector<std::unique_ptr<dataframe::Dataframe>>>
   BuildSqlSources(SqliteConnection*, StringPool*, const LogicalPlan&);
 
+  // Test-only access to the internal LogicalPlan for internal pipeline tests.
+  static LogicalPlan ExtractPlan(PreparedStatement stmt) {
+    return std::move(*stmt.plan_);
+  }
+
  private:
   StringPool* pool_;
   SqliteConnection* connection_;
@@ -157,7 +163,7 @@ TestCatalog::BuildSqlSources(SqliteConnection* connection,
       continue;
     }
     const auto& scan = node.Cast<Scan>();
-    if (!std::holds_alternative<SqlSource>(scan.source_)) {
+    if (!std::holds_alternative<std::string>(scan.source_)) {
       continue;
     }
     std::vector<std::string> names;
@@ -169,7 +175,7 @@ TestCatalog::BuildSqlSources(SqliteConnection* connection,
     }
     auto statement = connection->PrepareStatement(SqlSource::FromExecuteQuery(
         "SELECT " + base::Join(references, ", ") + " FROM " +
-        base::unchecked_get<SqlSource>(scan.source_).sql()));
+        base::unchecked_get<std::string>(scan.source_)));
     statement.Step();
     RETURN_IF_ERROR(statement.status());
     ASSIGN_OR_RETURN(dataframe::RuntimeDataframeBuilder builder,
