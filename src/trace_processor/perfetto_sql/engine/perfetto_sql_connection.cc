@@ -56,11 +56,8 @@
 #include "src/trace_processor/perfetto_sql/engine/static_table_function_module.h"
 #include "src/trace_processor/perfetto_sql/parser/function_util.h"
 #include "src/trace_processor/perfetto_sql/parser/perfetto_sql_parser.h"
-#include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
-#include "src/trace_processor/perfetto_sql/pipeline/operation_registry.h"
-#include "src/trace_processor/perfetto_sql/pipeline/physical_plan.h"
+#include "src/trace_processor/perfetto_sql/pipeline/iterator.h"
 #include "src/trace_processor/perfetto_sql/pipeline/pipeline_sql.h"
-#include "src/trace_processor/perfetto_sql/pipeline/plan_serialization.h"
 #include "src/trace_processor/perfetto_sql/pipeline/prepared_statement.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_column.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_db.h"
@@ -370,7 +367,6 @@ PerfettoSqlConnection::PerfettoSqlConnection(
       catalog_(std::make_unique<ConnectionCatalog>(this)) {
   {
     auto ctx = std::make_unique<PipelineModule::Context>();
-    ctx->pool = pool_;
     ctx->connection = this;
     RegisterVirtualTableModule<PipelineModule>(pipeline::kPipelineFunction,
                                                std::move(ctx));
@@ -1115,21 +1111,15 @@ PerfettoSqlConnection::PreparePipeline(pipeline::PreparedStatement statement,
   return std::move(stmt);
 }
 
-base::StatusOr<std::unique_ptr<pipeline::PhysicalPlan>>
-PerfettoSqlConnection::LoadPipeline(
+base::StatusOr<pipeline::RowIterator> PerfettoSqlConnection::LoadPipeline(
     std::string_view serialized,
-    const std::vector<const dataframe::Dataframe*>& args) {
+    base::Span<const dataframe::Dataframe* const> args) {
   PERFETTO_TP_TRACE(metatrace::Category::QUERY_TIMELINE, "PIPELINE_LOAD");
-  ASSIGN_OR_RETURN(pipeline::BoundPlan plan,
-                   pipeline::DeserializePlan(serialized, plan_key_, *catalog_));
-  RETURN_IF_ERROR(pipeline::BindDataframeArgs(&plan, args, pool_));
-  pipeline::LoweringContext context;
-  context.pool = pool_;
-  // The pipeline module reads cells through ColumnResultFor, which reads
-  // sparse columns.
-  context.sparse_outputs = pipeline::LoweringContext::SparseOutputs::kLend;
-  RETURN_IF_ERROR(pipeline::RunBoundPasses(&plan, context));
-  return pipeline::Lower(&plan, context);
+  ASSIGN_OR_RETURN(
+      pipeline::PreparedStatement stmt,
+      pipeline::PreparedStatement::Deserialize(serialized, plan_key_));
+  return std::move(stmt).ExecuteRows(
+      pipeline::ExecutionContext{pool_, catalog_.get(), &plan_key_, args});
 }
 
 base::Status PerfettoSqlConnection::ExecuteCreateView(

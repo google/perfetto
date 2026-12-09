@@ -41,6 +41,7 @@
 #include "src/trace_processor/core/exec/variant.h"
 #include "src/trace_processor/perfetto_sql/parser/perfetto_sql_parser.h"
 #include "src/trace_processor/perfetto_sql/pipeline/column_pruning.h"
+#include "src/trace_processor/perfetto_sql/pipeline/iterator.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operation_registry.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/order_by.h"
@@ -683,12 +684,13 @@ TEST_F(PhysicalPlanTest, WhereComparesWithParametersEachRunBinds) {
             "main: IndexScan | Filter(#2 > ?1, #0 != ?2)");
 
   RowCursor cursor(physical->source(), physical->pipelines());
-  RunParams<Args> params(*physical);
+  ParamBindings<Args> params(*physical);
   auto ids = [&](int64_t k, int64_t v) {
     Args args;
     args.values = {k, v};
     std::vector<int64_t> out;
-    for (bool row = cursor.Open(params.Bind(args)); row; row = cursor.Next()) {
+    for (bool row = cursor.Open(params.BindSpan(args)); row;
+         row = cursor.Next()) {
       out.push_back(*IntAt(cursor, physical->columns()[0].index));
     }
     return out;
@@ -751,15 +753,16 @@ TEST_F(PhysicalPlanTest, WhereComparesWithExternalLiteralsSetOnce) {
   ASSERT_TRUE(bound.status.ok()) << bound.status.message();
 
   RowCursor cursor(physical->source(), physical->pipelines());
-  RunParams<Args> params(*physical);
+  ParamBindings<Args> params(*physical);
   Args literals;
   literals.values = {7, 0};
-  params.SetLiterals(literals);
+  params.SetExternalLiterals(literals);
   auto ids = [&](int64_t ignored_k, int64_t v) {
     Args args;
     args.values = {ignored_k, v};
     std::vector<int64_t> out;
-    for (bool row = cursor.Open(params.Bind(args)); row; row = cursor.Next()) {
+    for (bool row = cursor.Open(params.BindSpan(args)); row;
+         row = cursor.Next()) {
       out.push_back(*IntAt(cursor, physical->columns()[0].index));
     }
     return out;
@@ -821,11 +824,11 @@ TEST_F(PhysicalPlanTest, WhereMatchesAGlobLiteralOncePerExecution) {
   ASSERT_TRUE(bound_plan.status.ok()) << bound_plan.status.message();
 
   RowCursor cursor(physical->source(), physical->pipelines());
-  RunParams<StringArgs> params(*physical);
+  ParamBindings<StringArgs> params(*physical);
   auto ids = [&](const std::string& run_pattern) {
     StringArgs args;
     args.values = {"", run_pattern};
-    base::Span<const core::exec::ParamValue> run = params.Bind(args);
+    base::Span<const core::exec::ParamValue> run = params.BindSpan(args);
     EXPECT_NE(run[0].glob(), nullptr);
     EXPECT_EQ(run[1].glob(), nullptr);
     std::vector<int64_t> out;
@@ -836,11 +839,11 @@ TEST_F(PhysicalPlanTest, WhereMatchesAGlobLiteralOncePerExecution) {
   };
   StringArgs literals;
   literals.values = {"a*", ""};
-  params.SetLiterals(literals);
+  params.SetExternalLiterals(literals);
   EXPECT_THAT(ids("*"), ElementsAre(0, 2));
   EXPECT_THAT(ids("*o"), ElementsAre(2));
   literals.values = {"[bc]*", ""};
-  params.SetLiterals(literals);
+  params.SetExternalLiterals(literals);
   EXPECT_THAT(ids("*"), ElementsAre(1, 3));
 }
 
