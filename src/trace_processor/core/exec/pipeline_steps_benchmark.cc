@@ -169,7 +169,7 @@ void BM_StepsTreeNumberNodes(benchmark::State& state) {
       state, false, ReadDirection::kForwards,
       [&arena] {
         FlexVector<Pipeline::Step> steps;
-        steps.push_back(arena.New<TreeNumberNodes>(kId, kParent));
+        steps.push_back(arena.New<TreeNumberNodes>(kId, kParent, "TREE"));
         return steps;
       },
       nullptr);
@@ -182,7 +182,7 @@ void BM_StepsTreeAccumulateDown(benchmark::State& state) {
       state, false, ReadDirection::kForwards,
       [&arena] {
         FlexVector<Pipeline::Step> steps;
-        steps.push_back(arena.New<TreeNumberNodes>(kId, kParent));
+        steps.push_back(arena.New<TreeNumberNodes>(kId, kParent, "TREE"));
         steps.push_back(arena.New<TreeAccumulateDown>(TreeAccumulateSpec{
             kNode, kParentNode, {{AggregateCall::Function::kSum, kValue}}}));
         return steps;
@@ -197,7 +197,7 @@ void BM_StepsTreeAccumulateUp(benchmark::State& state) {
       state, true, ReadDirection::kForwards,
       [&arena] {
         FlexVector<Pipeline::Step> steps;
-        steps.push_back(arena.New<TreeNumberNodes>(kId, kParent));
+        steps.push_back(arena.New<TreeNumberNodes>(kId, kParent, "TREE"));
         steps.push_back(arena.New<TreeAccumulateUp>(TreeAccumulateSpec{
             kNode, kParentNode, {{AggregateCall::Function::kSum, kValue}}}));
         return steps;
@@ -212,7 +212,7 @@ void BM_StepsTreeKeyPaths(benchmark::State& state) {
       state, false, ReadDirection::kForwards,
       [&arena] {
         FlexVector<Pipeline::Step> steps;
-        steps.push_back(arena.New<TreeNumberNodes>(kId, kParent));
+        steps.push_back(arena.New<TreeNumberNodes>(kId, kParent, "TREE"));
         steps.push_back(arena.New<TreeKeyPaths>(
             TreeKeyPathsSpec{kNode, kParentNode, {kValue}}));
         return steps;

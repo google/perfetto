@@ -93,10 +93,10 @@ base::Status ReadKeys(const ColumnView& column,
     for (uint32_t i = 0; i < count; ++i) {
       const Variant& cell = cells[indices ? indices[i] : i];
       if (cell.type == Variant::Type::kDouble) {
-        return base::ErrStatus("TREE NUMBER NODES: an id cannot be a float");
+        return base::ErrStatus("an id cannot be a float");
       }
       if (cell.type == Variant::Type::kNull && !nullable) {
-        return base::ErrStatus("TREE NUMBER NODES: a row has no id");
+        return base::ErrStatus("a row has no id");
       }
       keys[i] = cell;
     }
@@ -115,7 +115,7 @@ base::Status ReadKeys(const ColumnView& column,
   } else if (type.Is<String>()) {
     KeysOf<StringPool::Id>(column, selection, keys);
   } else {
-    return base::ErrStatus("TREE NUMBER NODES: an id cannot be a float");
+    return base::ErrStatus("an id cannot be a float");
   }
   const BitVector* validity = column.validity();
   if (!validity) {
@@ -128,7 +128,7 @@ base::Status ReadKeys(const ColumnView& column,
       continue;
     }
     if (!nullable) {
-      return base::ErrStatus("TREE NUMBER NODES: a row has no id");
+      return base::ErrStatus("a row has no id");
     }
     keys[i] = Variant::Null();
   }
@@ -168,8 +168,10 @@ bool ParentsInOrder(const ColumnView& ids,
 
 }  // namespace
 
-TreeNumberNodes::TreeNumberNodes(uint32_t id_column, uint32_t parent_column)
-    : id_column_(id_column), parent_column_(parent_column) {}
+TreeNumberNodes::TreeNumberNodes(uint32_t id_column,
+                                 uint32_t parent_column,
+                                 const char* stage)
+    : id_column_(id_column), parent_column_(parent_column), stage_(stage) {}
 
 OperatorState* TreeNumberNodes::MakeState(Context& context) const {
   return context.NewState<State>();
@@ -191,8 +193,8 @@ uint32_t TreeNumberNodes::Number(State& s, const Variant& id) const {
       }
       if (key.value == static_cast<int64_t>(s.numbered)) {
         if (s.numbered == kNoNode) {
-          s.Fail(base::ErrStatus(
-              "TREE NUMBER NODES: the relation has too many nodes"));
+          s.Fail(
+              base::ErrStatus("%s: the relation has too many nodes", stage_));
           return kNoNode;
         }
         return s.numbered++;
@@ -208,8 +210,7 @@ uint32_t TreeNumberNodes::Number(State& s, const Variant& id) const {
     return *existing;
   }
   if (s.numbered == kNoNode) {
-    s.Fail(
-        base::ErrStatus("TREE NUMBER NODES: the relation has too many nodes"));
+    s.Fail(base::ErrStatus("%s: the relation has too many nodes", stage_));
     return kNoNode;
   }
   uint32_t assigned = s.numbered++;
@@ -248,7 +249,7 @@ bool TreeNumberNodes::NumberByKey(const RowBatch& in,
     status = ReadKeys(in.column(parent_column_), selection, true, &s.parents);
   }
   if (!status.ok()) {
-    s.Fail(status);
+    s.Fail(base::ErrStatus("%s: %s", stage_, status.c_message()));
     return false;
   }
   // Locals: Number() and the numbers written could otherwise change them.
@@ -266,8 +267,7 @@ bool TreeNumberNodes::NumberByKey(const RowBatch& in,
       s.has_row.resize(node + 1);
     }
     if (s.has_row.is_set(node)) {
-      s.Fail(base::ErrStatus(
-          "TREE NUMBER NODES: more than one row has the same id"));
+      s.Fail(base::ErrStatus("%s: more than one row has the same id", stage_));
       return false;
     }
     s.has_row.set(node);

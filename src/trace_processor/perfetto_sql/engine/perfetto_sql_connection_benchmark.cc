@@ -99,8 +99,7 @@ void BM_Connection_Pipeline_Scan(benchmark::State& state) {
 }
 BENCHMARK(BM_Connection_Pipeline_Scan);
 
-// Joins 1M slices to 64K threads by utid, matching pipitdb's first join
-// benchmark. The args pick the query:
+// Joins 1M slices to 64K threads by utid. The args pick the query:
 //   0: a pipeline JOIN.
 //   1: the same join in plain SQLite, for comparison.
 //   2, 3: scanning each side alone, to show the join's own cost.

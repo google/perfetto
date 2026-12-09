@@ -139,7 +139,7 @@ void Selection::KeepMatching(const uint32_t* values,
   if (prefix_) {
     uint32_t i = 0;
 #if PERFETTO_BUILDFLAG(PERFETTO_X64_CPU_OPT)
-    // Eight rows at a time, as pipitdb's keep_prefix does. Writing never gets
+    // Eight rows at a time. Writing never gets
     // ahead of reading, so it can't run past size_.
     uint32_t flip = equal ? 0 : 0xff;
     for (; i + 8 <= size_; i += 8) {

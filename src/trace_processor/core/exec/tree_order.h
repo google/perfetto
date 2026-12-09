@@ -56,7 +56,9 @@ class TreeChildFirst final : public Breaker {
     unread_ = std::move(unread);
   }
 
-  TreeChildFirst(uint32_t node_column, uint32_t parent_column);
+  TreeChildFirst(uint32_t node_column,
+                 uint32_t parent_column,
+                 const char* stage);
 
  private:
   friend class PipelineFormatter;
@@ -93,6 +95,7 @@ class TreeChildFirst final : public Breaker {
 
   uint32_t node_column_;
   uint32_t parent_column_;
+  const char* stage_;
   // Input columns no later step reads (see Operator::SetUnreadColumns).
   BitVector unread_;
 };
@@ -122,7 +125,9 @@ class TreeParentFirst final : public Operator {
     unread_ = std::move(unread);
   }
 
-  TreeParentFirst(uint32_t node_column, uint32_t parent_column);
+  TreeParentFirst(uint32_t node_column,
+                  uint32_t parent_column,
+                  const char* stage);
 
   OperatorState* MakeState(Context& context) const override;
   OpResult Execute(const RowBatch& in,
@@ -195,6 +200,7 @@ class TreeParentFirst final : public Operator {
 
   uint32_t node_column_;
   uint32_t parent_column_;
+  const char* stage_;
   // Input columns no later step reads (see Operator::SetUnreadColumns).
   BitVector unread_;
 };
