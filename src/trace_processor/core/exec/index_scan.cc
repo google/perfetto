@@ -54,14 +54,13 @@ bool StoresNoValueForNulls(const dataframe::Column& column) {
 
 }  // namespace
 
-IndexScan::IndexScan(
-    std::vector<std::shared_ptr<const dataframe::Column>> columns,
-    const dataframe::Index& index,
-    std::vector<Equality> equalities,
-    std::vector<SortedSearches::Search> searches,
-    const StringPool* pool)
+IndexScan::IndexScan(std::vector<const dataframe::Column*> columns,
+                     const dataframe::Index& index,
+                     std::vector<Equality> equalities,
+                     std::vector<SortedSearches::Search> searches,
+                     const StringPool* pool)
     : columns_(std::move(columns)),
-      permutation_(index.permutation_vector()),
+      permutation_(index.permutation_vector().get()),
       equalities_(std::move(equalities)),
       searches_(std::move(searches), pool),
       pool_(pool),
@@ -71,8 +70,6 @@ IndexScan::IndexScan(
     PERFETTO_CHECK(!eq.column->storage.type().Is<Id>());
   }
 }
-
-IndexScan::~IndexScan() = default;
 
 OperatorState* IndexScan::MakeState(Context& context) const {
   auto state = context.NewState<State>();

@@ -52,7 +52,6 @@ class TreeKeyPaths final : public Transform {
   }
 
   explicit TreeKeyPaths(TreeKeyPathsSpec);
-  ~TreeKeyPaths() override;
 
   OperatorState* MakeState(Context& context) const override;
   bool Process(RowBatch&, OperatorState&) const override;

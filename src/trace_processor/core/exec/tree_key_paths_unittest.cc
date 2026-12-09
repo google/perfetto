@@ -112,11 +112,12 @@ struct Paths {
 Paths KeyPaths(const std::vector<int64_t>& parents,
                const std::vector<int64_t>& keys,
                uint32_t chunk_rows) {
+  ObjectArena arena;
   KeyedRows source(parents, keys, chunk_rows);
   std::vector<Pipeline::Step> ops;
-  ops.push_back(std::make_unique<TreeNumberNodes>(0, 1));
-  ops.push_back(std::make_unique<TreeParentFirst>(3, 4));
-  ops.push_back(std::make_unique<TreeKeyPaths>(TreeKeyPathsSpec{3, 4, {2}}));
+  ops.push_back(arena.New<TreeNumberNodes>(0u, 1u));
+  ops.push_back(arena.New<TreeParentFirst>(3u, 4u));
+  ops.push_back(arena.New<TreeKeyPaths>(TreeKeyPathsSpec{3, 4, {2}}));
   Pipeline pipeline(source, std::move(ops));
 
   Context context;

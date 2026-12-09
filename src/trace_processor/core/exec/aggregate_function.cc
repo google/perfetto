@@ -101,8 +101,6 @@ void SeenBytes::Clear() {
   groups_ = 0;
 }
 
-AggregateFunction::~AggregateFunction() = default;
-
 void AggregateFunction::Subtract(const GroupMerge*,
                                  uint32_t,
                                  GroupStates,
@@ -131,25 +129,34 @@ uint32_t CountValid(const AggregateInput& in) {
   return count;
 }
 
-// COUNT(*): how many rows a group holds.
-class CountStar : public AggregateFunction {
+// COUNT(*), how many rows a group holds, or COUNT(column), how many of them
+// hold a value.
+class Count final : public AggregateFunction {
  public:
+  explicit Count(bool star) : star_(star) {}
   uint32_t state_words() const override { return 1; }
-  bool reads_input() const override { return false; }
+  bool reads_input() const override { return !star_; }
   bool tracks_seen() const override { return false; }
   void Update(const AggregateInput& in,
               const uint32_t* groups,
               GroupStates states,
               bool*) const override {
+    if (star_ || !in.valid) {
+      for (uint32_t row = 0; row < in.rows; ++row) {
+        ++states.words[groups[row] * states.stride];
+      }
+      return;
+    }
     for (uint32_t row = 0; row < in.rows; ++row) {
-      ++states.words[groups[row] * states.stride];
+      bool valid = (in.valid[row / 64] >> (row % 64)) & 1;
+      states.words[groups[row] * states.stride] += valid;
     }
   }
   void UpdateGroup(const AggregateInput& in,
                    uint32_t group,
                    GroupStates states,
                    bool*) const override {
-    states.words[group * states.stride] += in.rows;
+    states.words[group * states.stride] += star_ ? in.rows : CountValid(in);
   }
   void Combine(const GroupMerge* merges,
                uint32_t count,
@@ -188,28 +195,9 @@ class CountStar : public AggregateFunction {
     }
     valid->FillBits(0, count, true);
   }
-};
 
-// COUNT(column): how many of a group's rows hold a value. Merges and reads
-// as COUNT(*) does.
-class Count final : public CountStar {
- public:
-  bool reads_input() const override { return true; }
-  void Update(const AggregateInput& in,
-              const uint32_t* groups,
-              GroupStates states,
-              bool*) const override {
-    for (uint32_t row = 0; row < in.rows; ++row) {
-      bool valid = !in.valid || ((in.valid[row / 64] >> (row % 64)) & 1);
-      states.words[groups[row] * states.stride] += valid;
-    }
-  }
-  void UpdateGroup(const AggregateInput& in,
-                   uint32_t group,
-                   GroupStates states,
-                   bool*) const override {
-    states.words[group * states.stride] += CountValid(in);
-  }
+ private:
+  const bool star_;
 };
 
 // SUM: the total of a group's values, null if it holds none. State: the
@@ -425,23 +413,33 @@ class Extreme final : public AggregateFunction {
 
 }  // namespace
 
-std::unique_ptr<AggregateFunction> MakeAggregateFunction(
+const AggregateFunction& GetAggregateFunction(
     AggregateCall::Function function) {
   switch (function) {
-    case AggregateCall::Function::kCountStar:
-      return std::make_unique<CountStar>();
-    case AggregateCall::Function::kSum:
-      return std::make_unique<Sum>();
-    case AggregateCall::Function::kCount:
-      return std::make_unique<Count>();
-    case AggregateCall::Function::kMin:
+    case AggregateCall::Function::kCountStar: {
+      static const Count kCountStar(/*star=*/true);
+      return kCountStar;
+    }
+    case AggregateCall::Function::kSum: {
+      static const Sum kSum{};
+      return kSum;
+    }
+    case AggregateCall::Function::kCount: {
+      static const Count kCount(/*star=*/false);
+      return kCount;
+    }
+    case AggregateCall::Function::kMin: {
       // Flips every bit but the sign: the smallest value is the largest word.
-      return std::make_unique<Extreme>(~(uint64_t{1} << 63));
-    case AggregateCall::Function::kMax:
+      static const Extreme kMin(~(uint64_t{1} << 63));
+      return kMin;
+    }
+    case AggregateCall::Function::kMax: {
       // Flips the sign: words order as the values do, the least being zero.
-      return std::make_unique<Extreme>(uint64_t{1} << 63);
+      static const Extreme kMax(uint64_t{1} << 63);
+      return kMax;
+    }
   }
-  return nullptr;
+  PERFETTO_FATAL("For GCC");
 }
 
 ColumnBuffer FinalizeToBuffer(Context& context,

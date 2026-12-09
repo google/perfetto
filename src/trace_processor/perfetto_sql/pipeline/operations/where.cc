@@ -464,8 +464,7 @@ void Where::Lower(Lowering* c, const PlanNode& node) const {
     }
     conditions.push_back(condition);
   }
-  c->AddOperator(
-      std::make_unique<ex::Filter>(std::move(conditions), c->context().pool));
+  c->AddOperator(c->New<ex::Filter>(std::move(conditions), c->context().pool));
 }
 
 const OperationRegistration& Where::registration() const {

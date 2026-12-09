@@ -35,8 +35,6 @@ class Breaker : public Sink {
     explicit State(Context& context) : OperatorState(context) {}
   };
 
-  ~Breaker() override;
-
   // Which of its input's columns it reads and keeps (see StepColumns).
   virtual void DescribeColumns(StepColumns* out) const = 0;
 
@@ -60,6 +58,7 @@ class Breaker : public Sink {
 
  protected:
   Breaker() = default;
+  ~Breaker() = default;
 
  private:
   // Creates the state for the buffered data.

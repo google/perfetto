@@ -22,8 +22,6 @@
 
 namespace perfetto::trace_processor::core::exec {
 
-Breaker::~Breaker() = default;
-
 OperatorState* Breaker::MakeSinkState(Context& context) const {
   return CreateState(context);
 }

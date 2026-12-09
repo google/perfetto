@@ -122,12 +122,11 @@ class GraphTreeTest : public ::testing::Test {
                 Column sources,
                 Column targets,
                 Column seeds) {
-    nodes_ = std::make_unique<ColumnsSource>(
+    nodes_ = arena_.New<ColumnsSource>(
         std::vector<Column>{std::move(ids), std::move(payloads)});
-    edges_ = std::make_unique<ColumnsSource>(
+    edges_ = arena_.New<ColumnsSource>(
         std::vector<Column>{std::move(sources), std::move(targets)});
-    seeds_ =
-        std::make_unique<ColumnsSource>(std::vector<Column>{std::move(seeds)});
+    seeds_ = arena_.New<ColumnsSource>(std::vector<Column>{std::move(seeds)});
   }
 
   // A tree streaming its inputs in, as lowering plans them, and the Context
@@ -135,9 +134,9 @@ class GraphTreeTest : public ::testing::Test {
   struct Planned {
     std::unique_ptr<Pipelines> pipelines;
     std::unique_ptr<Context> context;
-    std::unique_ptr<GraphTree> tree;
+    const GraphTree* tree = nullptr;
 
-    const GraphTree* operator->() const { return tree.get(); }
+    const GraphTree* operator->() const { return tree; }
     const GraphTree& operator*() const { return *tree; }
   };
 
@@ -146,17 +145,17 @@ class GraphTreeTest : public ::testing::Test {
     planned.pipelines = std::make_unique<Pipelines>();
     GraphTreeSpec spec;
     spec.kind = kind;
-    spec.nodes = test::AddStream(*planned.pipelines, *nodes_);
+    spec.nodes = test::AddStream(arena_, *planned.pipelines, *nodes_);
     spec.node_column = 0;
     spec.retained_columns = {0, 1};
-    spec.edges = test::AddStream(*planned.pipelines, *edges_);
+    spec.edges = test::AddStream(arena_, *planned.pipelines, *edges_);
     spec.source_column = 0;
     spec.target_column = 1;
-    spec.seeds = test::AddStream(*planned.pipelines, *seeds_);
+    spec.seeds = test::AddStream(arena_, *planned.pipelines, *seeds_);
     spec.seed_column = 0;
     planned.context = std::make_unique<Context>();
     planned.context->SetPipelines(planned.pipelines.get());
-    planned.tree = std::make_unique<GraphTree>(std::move(spec));
+    planned.tree = arena_.New<GraphTree>(std::move(spec));
     return planned;
   }
 
@@ -201,9 +200,11 @@ class GraphTreeTest : public ::testing::Test {
              {7, 5, 1, 1, 7, 3}, std::move(seeds));
   }
 
-  std::unique_ptr<ColumnsSource> nodes_;
-  std::unique_ptr<ColumnsSource> edges_;
-  std::unique_ptr<ColumnsSource> seeds_;
+  // Owns the sources, pipelines and trees, so is declared first.
+  mutable ObjectArena arena_;
+  const ColumnsSource* nodes_ = nullptr;
+  const ColumnsSource* edges_ = nullptr;
+  const ColumnsSource* seeds_ = nullptr;
 };
 
 // 1 -> 5 arrives before 1 -> 3, so 5 is searched first and is 7's parent.

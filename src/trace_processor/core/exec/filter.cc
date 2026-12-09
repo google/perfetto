@@ -431,8 +431,6 @@ Filter::Filter(std::vector<Condition> conditions, const StringPool* pool)
   }
 }
 
-Filter::~Filter() = default;
-
 OperatorState* Filter::MakeState(Context& context) const {
   return context.NewState<State>();
 }

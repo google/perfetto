@@ -150,8 +150,6 @@ struct JoinBuild::Built : OperatorState {
 JoinBuild::JoinBuild(uint32_t key, std::vector<bool> unread)
     : key_(key), unread_(std::move(unread)) {}
 
-JoinBuild::~JoinBuild() = default;
-
 OperatorState* JoinBuild::MakeSinkState(Context& context) const {
   auto* built = context.NewState<Built>();
   built->rows.SetUnread(unread_);
@@ -211,8 +209,6 @@ struct Join::State : OperatorState {
 };
 
 Join::Join(JoinSpec spec) : spec_(std::move(spec)) {}
-
-Join::~Join() = default;
 
 void Join::DescribeColumns(StepColumns* out) const {
   out->keeps = StepColumns::Keeps::kAll;

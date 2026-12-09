@@ -66,7 +66,6 @@ class Filter final : public Transform {
 
   // `pool` holds the strings of the columns, and must outlive the filter.
   Filter(std::vector<Condition> conditions, const StringPool* pool);
-  ~Filter() override;
 
   OperatorState* MakeState(Context& context) const override;
   bool Process(RowBatch& batch, OperatorState& state) const override;

@@ -141,7 +141,6 @@ class OperatorState {
 // Produces the batches a plan runs over.
 class Source {
  public:
-  virtual ~Source();
   Source(const Source&) = delete;
   Source& operator=(const Source&) = delete;
 
@@ -174,7 +173,7 @@ class Source {
   }
   // Whether InPlace() can ever return non-null, so readers which cannot need
   // not ask after every batch.
-  virtual bool HasInPlace() const { return false; }
+  virtual bool HasInPlace() const;
 
   // Identifies the concrete class. Each class has a `static constexpr char
   // kType` and returns its address.
@@ -188,6 +187,7 @@ class Source {
 
  protected:
   Source() = default;
+  ~Source() = default;
 };
 
 // Ends the run of the plan's main pipeline, whose source is `source`, clears
@@ -199,7 +199,6 @@ void Restart(const Source& source, OperatorState& state);
 // holds rows back, so a pipeline runs it with nothing copied or buffered.
 class Transform {
  public:
-  virtual ~Transform();
   Transform(const Transform&) = delete;
   Transform& operator=(const Transform&) = delete;
 
@@ -224,6 +223,7 @@ class Transform {
 
  protected:
   Transform() = default;
+  ~Transform() = default;
 };
 
 enum class OpResult : uint8_t {
@@ -249,7 +249,6 @@ enum class OpResult : uint8_t {
 // Finish().
 class Operator {
  public:
-  virtual ~Operator();
   Operator(const Operator&) = delete;
   Operator& operator=(const Operator&) = delete;
 
@@ -293,6 +292,7 @@ class Operator {
 
  protected:
   Operator() = default;
+  ~Operator() = default;
 };
 
 }  // namespace perfetto::trace_processor::core::exec

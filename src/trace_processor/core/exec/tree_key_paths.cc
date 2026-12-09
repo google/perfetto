@@ -57,7 +57,6 @@ class KeyPathsState : public OperatorState {
 }  // namespace
 
 TreeKeyPaths::TreeKeyPaths(TreeKeyPathsSpec spec) : spec_(std::move(spec)) {}
-TreeKeyPaths::~TreeKeyPaths() = default;
 
 OperatorState* TreeKeyPaths::MakeState(Context& context) const {
   return context.NewState<KeyPathsState>();

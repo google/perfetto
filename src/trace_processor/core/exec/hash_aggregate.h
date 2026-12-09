@@ -46,7 +46,7 @@ struct HashAggregateSpec {
 // Input rows are not stored. Each row is added to its group's aggregate
 // state, which is stored next to the group's keys. Memory use grows with the
 // number of groups, not the number of rows.
-class HashAggregate : public Breaker {
+class HashAggregate final : public Breaker {
  public:
   static constexpr char kType = 0;
   const void* type() const override { return &kType; }
@@ -59,7 +59,6 @@ class HashAggregate : public Breaker {
   }
 
   explicit HashAggregate(HashAggregateSpec);
-  ~HashAggregate() override;
 
  private:
   friend class PipelineFormatter;
@@ -105,7 +104,7 @@ class HashAggregate : public Breaker {
   uint32_t GroupCount(const State&) const;
 
   HashAggregateSpec spec_;
-  std::vector<std::unique_ptr<AggregateFunction>> functions_;
+  std::vector<const AggregateFunction*> functions_;
   // The offset of each aggregate's state within a group's payload.
   std::vector<uint32_t> offsets_;
   uint32_t state_words_ = 0;

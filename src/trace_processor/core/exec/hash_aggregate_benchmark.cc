@@ -61,6 +61,7 @@ void Run(benchmark::State& state,
          uint32_t distinct,
          uint32_t batch_count,
          std::vector<AggregateCall> calls) {
+  ObjectArena arena;
   uint32_t rows = batch_count * kMaxBatchRows;
   std::vector<uint32_t> order(rows);
   std::iota(order.begin(), order.end(), 0);
@@ -87,7 +88,7 @@ void Run(benchmark::State& state,
     batch.SetRowCount(kMaxBatchRows);
   }
   test::BreakerRun run(
-      batches, std::make_unique<HashAggregate>(HashAggregateSpec{
+      batches, arena.New<HashAggregate>(HashAggregateSpec{
                    keyed ? std::vector<uint32_t>{0} : std::vector<uint32_t>{},
                    std::move(calls)}));
   for (auto _ : state) {

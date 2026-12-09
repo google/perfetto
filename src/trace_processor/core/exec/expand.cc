@@ -98,8 +98,6 @@ void ExpandColumn(const ColumnView& view,
 
 Expand::Expand(std::vector<uint32_t> columns) : columns_(std::move(columns)) {}
 
-Expand::~Expand() = default;
-
 void Expand::DescribeColumns(StepColumns* out) const {
   out->reads = columns_;
 }

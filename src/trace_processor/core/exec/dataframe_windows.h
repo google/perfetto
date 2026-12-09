@@ -52,7 +52,7 @@ class DataframeWindows {
 
   // Prepares windows onto `columns`. Called once, before any window is
   // filled.
-  void Init(base::Span<const std::shared_ptr<const dataframe::Column>>);
+  void Init(base::Span<const dataframe::Column* const>);
 
   // Points `out` at rows [from, from + count), all kept.
   PERFETTO_ALWAYS_INLINE void Fill(uint32_t from,
@@ -101,7 +101,7 @@ enum class ReadDirection : uint8_t {
 // which find the rows they read as a range.
 class RangeReader {
  public:
-  void Init(base::Span<const std::shared_ptr<const dataframe::Column>> columns);
+  void Init(base::Span<const dataframe::Column* const> columns);
 
   // Reads `range` in `direction`.
   void Start(Range range, ReadDirection direction) {
@@ -141,7 +141,7 @@ class RangeReader {
 class RowListReader {
  public:
   // `context` provides the buffers the rows are copied into.
-  void Init(base::Span<const std::shared_ptr<const dataframe::Column>> columns,
+  void Init(base::Span<const dataframe::Column* const> columns,
             Context* context) {
     windows_.Init(columns);
     context_ = context;

@@ -21,6 +21,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -35,6 +36,7 @@
 #include "src/trace_processor/core/exec/param_value.h"
 #include "src/trace_processor/core/exec/pipeline.h"
 #include "src/trace_processor/core/exec/sink.h"
+#include "src/trace_processor/core/util/object_arena.h"
 #include "src/trace_processor/perfetto_sql/pipeline/literal.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/output_properties.h"
@@ -93,11 +95,13 @@ class PhysicalPlan {
     core::Op op;
   };
 
-  // Declared first so they are destroyed last: each input must outlive the
-  // pipelines that read it, and a sink the source which serves it.
+  // What the operators read which the plan keeps alive, such as dataframe
+  // columns and index rows. Declared first so it is destroyed last.
+  std::vector<std::shared_ptr<const void>> kept_;
+  // Owns the plan's sources, operators and pipelines.
+  core::ObjectArena arena_;
   core::exec::Pipelines pipelines_;
-  std::unique_ptr<core::exec::Source> input_;
-  std::unique_ptr<core::exec::Pipeline> pipeline_;
+  const core::exec::Pipeline* pipeline_ = nullptr;
   std::vector<Column> columns_;
   std::vector<core::exec::ParamValue> params_;
   // By param.
@@ -216,9 +220,9 @@ class PlanLowering;
 // A step of a pipeline being lowered. A breaker ends the pipeline it is in,
 // as the sink of the steps before it, and the steps after it read what it
 // built (see core::exec::Served).
-using LoweredStep = std::variant<std::unique_ptr<core::exec::Transform>,
-                                 std::unique_ptr<core::exec::Operator>,
-                                 std::unique_ptr<core::exec::Breaker>>;
+using LoweredStep = std::variant<core::exec::Transform*,
+                                 core::exec::Operator*,
+                                 core::exec::Breaker*>;
 
 // Builds one pipeline. It is either the main pipeline or a side pipeline. A
 // side pipeline is an extra input that an operator reads, such as an
@@ -254,16 +258,27 @@ class Lowering {
   // Execution graph
   // ---------------------------------------------------------------------------
 
+  // Makes a source, operator or anything they read, owned by the plan.
+  template <typename T, typename... Args>
+  T* New(Args&&... args);
+
+  // Keeps `object` alive as long as the plan, for operators which read it.
+  void Keep(std::shared_ptr<const void> object);
+  // Pointers to `columns`, which the plan keeps alive.
+  std::vector<const core::dataframe::Column*> KeepColumns(
+      const std::vector<std::shared_ptr<const core::dataframe::Column>>&
+          columns);
+
   // Sets the pipeline's input. It must not already be set.
-  void SetSource(std::unique_ptr<core::exec::Source> source);
+  void SetSource(core::exec::Source* source);
   // The columns the source lends sparse (see ColumnView::Kind::kSparse),
   // which Build() expands where they are first needed laid out.
   void SetSparseColumns(std::vector<uint32_t> columns);
 
   // Adds an operator.
-  void AddOperator(std::unique_ptr<core::exec::Transform>);
-  void AddOperator(std::unique_ptr<core::exec::Operator>);
-  void AddOperator(std::unique_ptr<core::exec::Breaker>);
+  void AddOperator(core::exec::Transform*);
+  void AddOperator(core::exec::Operator*);
+  void AddOperator(core::exec::Breaker*);
 
   // Creates a new side pipeline.
   Lowering& AddSidePipeline();
@@ -273,7 +288,7 @@ class Lowering {
   // the pipeline uses the id to find it through the run's Context (see
   // core::exec::PipelineUse). Nothing can be added to the pipeline after
   // this.
-  uint32_t FinishSide(std::unique_ptr<core::exec::Sink> sink = nullptr);
+  uint32_t FinishSide(const core::exec::Sink* sink = nullptr);
 
   // Moves the value condition `condition` of `node` tests with into the plan,
   // if it has one, and returns its index into the run's params (see
@@ -331,17 +346,11 @@ class Lowering {
   void Apply(const input_step::CombineBatches&);
   void Apply(const input_step::Convert&);
 
-  // The last of the pipelines Build() cuts at each breaker, and the source it
-  // reads.
-  struct Built {
-    std::unique_ptr<core::exec::Source> input;
-    std::unique_ptr<core::exec::Pipeline> pipeline;
-  };
-
   // Builds the pipeline from the input and operators added so far, ending
-  // the pipeline so far in each breaker as a sink of the plan. `outputs` are
-  // the columns read after the pipeline, or null if any may be.
-  Built Build(const std::vector<uint32_t>* outputs);
+  // the pipeline so far in each breaker as a sink of the plan, and returns the
+  // last of the pipelines it cuts. `outputs` are the columns read after the
+  // pipeline, or null if any may be.
+  const core::exec::Pipeline* Build(const std::vector<uint32_t>* outputs);
 
   // Borrowed for the duration of lowering.
   PlanLowering* plan_;
@@ -358,7 +367,7 @@ class Lowering {
   // ---------------------------------------------------------------------------
 
   // The pipeline's input, and how many columns it produces.
-  std::unique_ptr<core::exec::Source> input_;
+  core::exec::Source* input_ = nullptr;
   std::optional<uint32_t> source_columns_;
 
   // The pipeline's operators, in the order they run.
@@ -397,6 +406,11 @@ class PlanLowering {
   // The main pipeline first, then every side pipeline.
   std::vector<std::unique_ptr<Lowering>> lowerings_;
 };
+
+template <typename T, typename... Args>
+T* Lowering::New(Args&&... args) {
+  return plan_->out_->arena_.New<T>(std::forward<Args>(args)...);
+}
 
 }  // namespace perfetto::trace_processor::pipeline
 

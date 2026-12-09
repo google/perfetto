@@ -31,7 +31,6 @@
 namespace perfetto::trace_processor::core::exec {
 
 GroupedSort::GroupedSort(GroupedSortSpec spec) : spec_(std::move(spec)) {}
-GroupedSort::~GroupedSort() = default;
 
 Breaker::State* GroupedSort::CreateState(Context& context) const {
   auto state = context.NewState<State>();

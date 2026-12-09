@@ -36,7 +36,7 @@ namespace perfetto::trace_processor::core::exec {
 namespace {
 
 constexpr size_t kTransformStep =
-    base::variant_index<Pipeline::Step, std::unique_ptr<Transform>>();
+    base::variant_index<Pipeline::Step, const Transform*>();
 
 }  // namespace
 
@@ -48,8 +48,7 @@ Pipeline::Pipeline(const Source& source, std::vector<Step> steps)
       segments_.back().end = i + 1;
       continue;
     }
-    const Operator* op =
-        base::unchecked_get<std::unique_ptr<Operator>>(steps_[i]).get();
+    const Operator* op = base::unchecked_get<const Operator*>(steps_[i]);
     segments_.push_back({static_cast<int32_t>(i), op, i + 1, i + 1});
   }
   last_segment_ = static_cast<uint32_t>(segments_.size() - 1);
@@ -57,7 +56,6 @@ Pipeline::Pipeline(const Source& source, std::vector<Step> steps)
     plan_flags_ |= State::kSegmented;
   }
 }
-Pipeline::~Pipeline() = default;
 
 OperatorState* Pipeline::MakeState(Context& context) const {
   auto state = context.NewState<State>();
@@ -76,20 +74,18 @@ OperatorState* Pipeline::MakeState(Context& context) const {
 void Pipeline::MakeStepStates(State& s) const {
   s.operators.reserve(steps_.size());
   for (const Step& step : steps_) {
-    const auto* transform = std::get_if<std::unique_ptr<Transform>>(&step);
+    const auto* transform = std::get_if<const Transform*>(&step);
     s.operators.push_back(
-        transform
-            ? (*transform)->MakeState(s.context())
-            : base::unchecked_get<std::unique_ptr<Operator>>(step)->MakeState(
-                  s.context()));
+        transform ? (*transform)->MakeState(s.context())
+                  : base::unchecked_get<const Operator*>(step)->MakeState(
+                        s.context()));
   }
   for (size_t seg = 0; seg < segments_.size(); ++seg) {
     const Segment& segment = segments_[seg];
     auto& links = seg == 0 ? s.source_links : s.starts[seg].links;
     for (uint32_t t = segment.first; t < segment.end; ++t) {
       links.push_back(
-          {base::unchecked_get<std::unique_ptr<Transform>>(steps_[t]).get(),
-           s.operators[t]});
+          {base::unchecked_get<const Transform*>(steps_[t]), s.operators[t]});
     }
   }
 }

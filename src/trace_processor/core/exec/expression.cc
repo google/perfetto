@@ -802,7 +802,6 @@ void Compute::DescribeColumns(StepColumns* out) const {
 
 Compute::Compute(std::vector<ExprProgram> programs, const StringPool* pool)
     : programs_(std::move(programs)), pool_(pool) {}
-Compute::~Compute() = default;
 
 OperatorState* Compute::MakeState(Context& context) const {
   auto state = context.NewState<ComputeState>();
