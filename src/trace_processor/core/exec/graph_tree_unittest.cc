@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
@@ -72,7 +73,7 @@ class ColumnsSource final : public Source {
         values[row] = value.value_or(0);
         present.change(row, value.has_value());
       }
-      test::AddCopy(s.context(), values, &present, &out);
+      test::AddCopy(s.context(), base::MakeSpan(values), &present, &out);
     }
     out.SetRowCount(count);
     s.offset += count;

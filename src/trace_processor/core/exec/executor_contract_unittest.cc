@@ -16,6 +16,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <random>
@@ -42,7 +43,7 @@ namespace perfetto::trace_processor::core::exec {
 namespace {
 
 // A buffer from `context` holding `values`.
-ColumnBuffer Filled(Context& context, const std::vector<int64_t>& values) {
+ColumnBuffer Filled(Context& context, std::initializer_list<int64_t> values) {
   ColumnBuffer buffer = context.TakeBuffer(sizeof(int64_t));
   std::copy(values.begin(), values.end(), buffer.chunk().Values<int64_t>());
   return buffer;

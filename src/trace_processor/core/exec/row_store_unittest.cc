@@ -17,6 +17,7 @@
 #include "src/trace_processor/core/exec/row_store.h"
 
 #include <cstdint>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -37,7 +38,7 @@ namespace {
 
 // Points a batch at a single int64 column, the way a source would.
 void Fill(RowBatch* batch,
-          const std::vector<int64_t>& values,
+          base::Span<const int64_t> values,
           uint32_t offset,
           uint32_t count) {
   batch->Reset();
@@ -50,7 +51,7 @@ void Fill(RowBatch* batch,
 // of its own, taken afresh for each batch.
 void FillBuffer(Context& context,
                 RowBatch* batch,
-                const std::vector<int64_t>& values) {
+                base::Span<const int64_t> values) {
   batch->Reset();
   ColumnBuffer buffer = context.TakeBuffer(sizeof(int64_t));
   int64_t* data = buffer.chunk().Values<int64_t>();
@@ -58,6 +59,13 @@ void FillBuffer(Context& context,
   batch->AddColumn(ColumnView::Reference(StorageType{Int64{}}, data),
                    std::move(buffer));
   batch->SetRowCount(static_cast<uint32_t>(values.size()));
+}
+
+void FillBuffer(Context& context,
+                RowBatch* batch,
+                std::initializer_list<int64_t> values) {
+  FillBuffer(context, batch,
+             base::Span<const int64_t>(values.begin(), values.end()));
 }
 
 // Gathers `rows` of the store.
