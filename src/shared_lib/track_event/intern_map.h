@@ -17,6 +17,12 @@
 #ifndef SRC_SHARED_LIB_TRACK_EVENT_INTERN_MAP_H_
 #define SRC_SHARED_LIB_TRACK_EVENT_INTERN_MAP_H_
 
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+
+#include "perfetto/base/compiler.h"
+#include "perfetto/base/logging.h"
 #include "perfetto/ext/base/flat_hash_map.h"
 #include "perfetto/public/fnv1a.h"
 
@@ -52,113 +58,118 @@ class InternMap {
     // was not seen before).
     bool newly_assigned;
   };
-  FindOrAssignRes FindOrAssign(int32_t type,
-                               const void* value,
-                               size_t value_size);
+  PERFETTO_ALWAYS_INLINE FindOrAssignRes FindOrAssign(int32_t type,
+                                                      const void* value,
+                                                      size_t value_size) {
+    if (auto* iid = map_.Find(KeyView{type, value, value_size});
+        PERFETTO_LIKELY(iid != nullptr)) {
+      return {*iid, false};
+    }
+    return InsertSlowPath(type, value, value_size);
+  }
 
  private:
-  // Stores a value of a specific type. If the value is small, it is stored
-  // inline, otherwise it is stored in an external buffer. The Key can own the
-  // external buffer (when the key is stored in the map) or not (when the key is
-  // just used for lookup).
+  FindOrAssignRes InsertSlowPath(int32_t type,
+                                 const void* value,
+                                 size_t value_size);
+
+  struct KeyView {
+    int32_t type;
+    const void* value;
+    size_t value_size;
+  };
+
+  // Stores an owned value of a specific type in a compact 24-byte key. Values
+  // up to 16 bytes are stored inline to avoid per-string heap allocations on
+  // typical event and debug annotation names without bloating table slots.
   class Key {
    public:
-    static Key NonOwning(int32_t type, const void* value, size_t value_size) {
-      Key key;
-      key.type_ = type;
-      key.val_type_ = ValueStorage::kNonOwnedPtr;
-      key.ptr_ = value;
-      key.value_size_ = value_size;
-      return key;
-    }
-    static Key Owning(int32_t type, const void* value, size_t value_size) {
-      Key key;
-      key.type_ = type;
-      key.value_size_ = value_size;
-      if (value_size < sizeof(value_buf_)) {
-        key.val_type_ = ValueStorage::kInline;
-        memcpy(key.value_buf_, value, value_size);
+    static constexpr size_t kInlineBufSize = 16;
+
+    explicit Key(const KeyView& view)
+        : type_(view.type),
+          value_size_(static_cast<uint32_t>(view.value_size)) {
+      PERFETTO_CHECK(view.value_size <= UINT32_MAX);
+      if (value_size_ <= kInlineBufSize) {
+        if (value_size_ > 0) {
+          memcpy(value_buf_, view.value, value_size_);
+        }
       } else {
-        key.val_type_ = ValueStorage::kOwnedPtr;
-        char* newvalue = new char[value_size];
-        memcpy(newvalue, value, value_size);
-        key.owned_ptr_ = newvalue;
+        char* new_value = new char[value_size_];
+        memcpy(new_value, view.value, value_size_);
+        owned_ptr_ = new_value;
       }
-      return key;
     }
     ~Key() {
-      if (val_type_ == ValueStorage::kOwnedPtr) {
+      if (value_size_ > kInlineBufSize) {
         delete[] owned_ptr_;
       }
     }
     Key(const Key&) = delete;
-    Key(Key&& other) noexcept {
-      type_ = other.type_;
-      value_size_ = other.value_size_;
-      switch (other.val_type_) {
-        case ValueStorage::kNonOwnedPtr:
-          val_type_ = ValueStorage::kNonOwnedPtr;
-          ptr_ = other.ptr_;
-          return;
-        case ValueStorage::kOwnedPtr:
-          val_type_ = ValueStorage::kOwnedPtr;
-          owned_ptr_ = other.owned_ptr_;
-          other.val_type_ = ValueStorage::kInline;
-          other.value_size_ = 0;
-          return;
-        case ValueStorage::kInline:
-          val_type_ = ValueStorage::kInline;
+    Key& operator=(const Key&) = delete;
+    Key(Key&& other) noexcept
+        : type_(other.type_), value_size_(other.value_size_) {
+      if (value_size_ <= kInlineBufSize) {
+        if (value_size_ > 0) {
           memcpy(value_buf_, other.value_buf_, value_size_);
-          return;
+        }
+      } else {
+        owned_ptr_ = other.owned_ptr_;
+        other.value_size_ = 0;
       }
     }
-    bool operator==(const Key& other) const {
-      if (type_ != other.type_) {
-        return false;
-      }
-      if (value_size_ != other.value_size_) {
-        return false;
-      }
-      return memcmp(value(), other.value(), value_size_) == 0;
-    }
+
+    int32_t type() const { return type_; }
+    size_t value_size() const { return value_size_; }
     const void* value() const {
-      switch (val_type_) {
-        case ValueStorage::kNonOwnedPtr:
-          return ptr_;
-        case ValueStorage::kOwnedPtr:
-          return owned_ptr_;
-        case ValueStorage::kInline:
-          break;
-      }
-      return &value_buf_;
+      return value_size_ <= kInlineBufSize
+                 ? static_cast<const void*>(value_buf_)
+                 : static_cast<const void*>(owned_ptr_);
     }
-    struct Hash {
-      size_t operator()(const Key& obj) const {
-        return std::hash<int32_t>()(obj.type_) ^
-               static_cast<size_t>(PerfettoFnv1a(obj.value(), obj.value_size_));
-      }
-    };
 
    private:
-    enum class ValueStorage {
-      kInline,       // `value_buf_` is used directly to store the value.
-      kNonOwnedPtr,  // `ptr_` points to an external buffer that stores the
-                     // value. Not owned by this Key.
-      kOwnedPtr,     // `owned_ptr_` points to an external buffer that stores
-                     // the value. Owned by this Key.
-    };
-    Key() = default;
     int32_t type_;
-    ValueStorage val_type_;
-    size_t value_size_;
+    uint32_t value_size_;
     union {
-      char value_buf_[sizeof(uint64_t)];
-      const void* ptr_;
+      char value_buf_[kInlineBufSize];
       char* owned_ptr_;
     };
   };
+  static_assert(sizeof(Key) == 24, "Keep InternMap::Key compact");
 
-  base::FlatHashMap<Key, uint64_t, Key::Hash> map_;
+  struct KeyHash {
+    using is_transparent = void;
+    size_t operator()(const Key& obj) const {
+      return HashParts(obj.type(), obj.value(), obj.value_size());
+    }
+    size_t operator()(const KeyView& obj) const {
+      return HashParts(obj.type, obj.value, obj.value_size);
+    }
+    static PERFETTO_ALWAYS_INLINE size_t HashParts(int32_t type,
+                                                   const void* value,
+                                                   size_t size) {
+      return (static_cast<size_t>(static_cast<uint32_t>(type)) *
+              0x9e3779b97f4a7c15ULL) ^
+             static_cast<size_t>(PerfettoFnv1a(value, size));
+    }
+  };
+
+  struct KeyEq {
+    using is_transparent = void;
+    bool operator()(const Key& a, const Key& b) const {
+      return a.type() == b.type() && a.value_size() == b.value_size() &&
+             (a.value_size() == 0 ||
+              memcmp(a.value(), b.value(), a.value_size()) == 0);
+    }
+    PERFETTO_ALWAYS_INLINE bool operator()(const Key& a,
+                                           const KeyView& b) const {
+      return a.type() == b.type && a.value_size() == b.value_size &&
+             (a.value_size() == 0 ||
+              memcmp(a.value(), b.value, a.value_size()) == 0);
+    }
+  };
+
+  base::FlatHashMapV2<Key, uint64_t, KeyHash, KeyEq> map_;
   base::FlatHashMap<int32_t, uint64_t> last_iid_by_type_;
 };
 

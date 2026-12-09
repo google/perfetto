@@ -19,16 +19,61 @@
 
 #include "perfetto/tracing/internal/track_event_internal.h"
 #include "perfetto/tracing/trace_writer_base.h"
+#include "protos/perfetto/trace/trace_packet.pbzero.h"
 #include "src/shared_lib/track_event/ds.h"
 
 namespace perfetto::shlib {
 
-protozero::MessageHandle<perfetto::protos::pbzero::TracePacket>
+inline protozero::MessageHandle<perfetto::protos::pbzero::TracePacket>
 NewTracePacketInternal(perfetto::TraceWriterBase* trace_writer,
                        perfetto::shlib::TrackEventIncrementalState* incr_state,
                        const perfetto::shlib::TrackEventTlsState& tls_state,
                        perfetto::TraceTimestamp timestamp,
-                       uint32_t seq_flags);
+                       uint32_t seq_flags) {
+  // PERFETTO_TE_TIMESTAMP_TYPE_INCREMENTAL is the default timestamp returned
+  // by TrackEventInternal::GetTraceTime(). If the configuration in `tls_state`
+  // uses a different clock, we have to use that instead.
+  if (PERFETTO_UNLIKELY(tls_state.default_clock_id !=
+                            PERFETTO_TE_TIMESTAMP_TYPE_INCREMENTAL &&
+                        timestamp.clock_id ==
+                            PERFETTO_TE_TIMESTAMP_TYPE_INCREMENTAL)) {
+    timestamp.clock_id = tls_state.default_clock_id;
+  }
+  auto packet = trace_writer->NewTracePacket();
+  const uint64_t ts_unit_multiplier = tls_state.timestamp_unit_multiplier;
+  if (PERFETTO_LIKELY(timestamp.clock_id ==
+                      PERFETTO_TE_TIMESTAMP_TYPE_INCREMENTAL)) {
+    if (PERFETTO_LIKELY(incr_state->last_timestamp_ns <= timestamp.value)) {
+      // No need to set the clock id here, since
+      // PERFETTO_TE_TIMESTAMP_TYPE_INCREMENTAL is the clock id assumed by
+      // default.
+      const uint64_t time_diff_ns =
+          timestamp.value - incr_state->last_timestamp_ns;
+      if (PERFETTO_LIKELY(ts_unit_multiplier == 1)) {
+        packet->set_timestamp(time_diff_ns);
+        incr_state->last_timestamp_ns = timestamp.value;
+      } else {
+        const uint64_t time_diff_units = time_diff_ns / ts_unit_multiplier;
+        packet->set_timestamp(time_diff_units);
+        incr_state->last_timestamp_ns += time_diff_units * ts_unit_multiplier;
+      }
+    } else {
+      packet->set_timestamp(timestamp.value / ts_unit_multiplier);
+      packet->set_timestamp_clock_id(
+          ts_unit_multiplier == 1
+              ? PerfettoDsGetDefaultClockId()
+              : static_cast<uint32_t>(PERFETTO_TE_TIMESTAMP_TYPE_ABSOLUTE));
+    }
+  } else if (PERFETTO_LIKELY(timestamp.clock_id ==
+                             tls_state.default_clock_id)) {
+    packet->set_timestamp(timestamp.value / ts_unit_multiplier);
+  } else {
+    packet->set_timestamp(timestamp.value);
+    packet->set_timestamp_clock_id(timestamp.clock_id);
+  }
+  packet->set_sequence_flags(seq_flags);
+  return packet;
+}
 
 // Implementation helper for ResetIncrementalStateIfRequired().
 // Only call it when `incr_state->was_cleared` is true.

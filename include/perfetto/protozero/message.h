@@ -237,8 +237,11 @@ class PERFETTO_EXPORT_COMPONENT Message {
 
   // |encode| writes at most kMaxSimpleFieldEncodedSize bytes and returns the
   // end. Encodes in place when the chunk has room, to avoid a copy.
+  // Outlining the cold fallback avoids both duplicating |encode| at every call
+  // site and triggering -fstack-protector-strong canaries in callers from the
+  // local stack buffer.
   template <typename EncodeFn>
-  void WriteSimpleField(EncodeFn encode) {
+  PERFETTO_ALWAYS_INLINE void WriteSimpleField(EncodeFn encode) {
     PERFETTO_DCHECK(!is_finalized());
     if (PERFETTO_LIKELY(stream_writer_->bytes_available() >=
                         proto_utils::kMaxSimpleFieldEncodedSize)) {
@@ -248,6 +251,11 @@ class PERFETTO_EXPORT_COMPONENT Message {
       size_ += static_cast<uint32_t>(end - begin);
       return;
     }
+    WriteSimpleFieldSlowPath(encode);
+  }
+
+  template <typename EncodeFn>
+  PERFETTO_NO_INLINE void WriteSimpleFieldSlowPath(EncodeFn encode) {
     uint8_t buffer[proto_utils::kMaxSimpleFieldEncodedSize];
     WriteToStream(buffer, encode(buffer));
   }

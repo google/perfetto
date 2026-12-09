@@ -58,7 +58,7 @@ struct TrackEventIncrementalState {
   std::vector<bool> seen_category_iids;
   // Map from the name and the tags of a dynamic category, joined with '\0', to
   // its enabled state.
-  base::FlatHashMap<std::string, bool> dynamic_categories;
+  base::FlatHashMapV2<std::string, bool> dynamic_categories;
   InternMap iids;
 
   // Marks cat_iid as seen in the current incremental state.
