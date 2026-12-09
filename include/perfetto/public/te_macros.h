@@ -580,9 +580,9 @@ struct PerfettoTeHlMacroNameAndType {
 //
 // Sets the state of the persistent state track
 // `struct PerfettoTePersistentStateTrack* T` (see track_event.h) to the
-// `const char*` value passed as the first parameter after `T`. Unlike
-// PERFETTO_TE(), this does something even if the category of `T` is disabled:
-// it records the new state.
+// `const char*` value passed as the first parameter after `T` (NULL clears the
+// state). Unlike PERFETTO_TE(), this does something even if the category of
+// `T` is disabled: it records the new state.
 //
 // The other parameters can be PERFETTO_TE_TIMESTAMP() (the start of the state),
 // debug args (PERFETTO_TE_ARG_*) and PERFETTO_TE_PROTO_FIELDS() (not interned),

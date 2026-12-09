@@ -169,8 +169,8 @@ PerfettoTePersistentStateTrackImplCreate(
     struct PerfettoTeCategoryImpl* cat,
     const struct PerfettoTeRegisteredTrackImpl* track);
 
-// Destroys a persistent state track. It must not be used concurrently with or
-// after this call.
+// Destroys a persistent state track, ending its state. It must not be used
+// concurrently with or after this call.
 PERFETTO_SDK_EXPORT void PerfettoTePersistentStateTrackImplDestroy(
     struct PerfettoTePersistentStateTrackImpl*);
 

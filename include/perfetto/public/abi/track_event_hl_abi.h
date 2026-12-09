@@ -428,8 +428,8 @@ PERFETTO_SDK_EXPORT void PerfettoTeHlEmitImpl(
     const char* name,
     struct PerfettoTeHlExtra* const* extra_data);
 
-// Sets the state of the persistent state track `track` to `value` (a non NULL
-// string), starting now or at the PERFETTO_TE_HL_EXTRA_TYPE_TIMESTAMP in
+// Sets the state of the persistent state track `track` to `value` (NULL clears
+// the state), starting now or at the PERFETTO_TE_HL_EXTRA_TYPE_TIMESTAMP in
 // `extra_data`. This works even if the category of `track` is disabled.
 //
 // On all the data source instances where the category of `track` is enabled,

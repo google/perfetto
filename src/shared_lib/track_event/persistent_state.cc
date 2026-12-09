@@ -16,14 +16,15 @@
 
 #include "src/shared_lib/track_event/persistent_state.h"
 
-#include <algorithm>
 #include <atomic>
+#include <cstddef>
 #include <memory>
 #include <mutex>
 #include <vector>
 
 #include "perfetto/base/logging.h"
 #include "perfetto/base/thread_annotations.h"
+#include "perfetto/ext/base/intrusive_list.h"
 #include "perfetto/ext/base/small_vector.h"
 #include "perfetto/public/abi/track_event_abi.h"
 #include "perfetto/public/abi/track_event_hl_abi.h"
@@ -38,6 +39,14 @@ struct PerfettoTePersistentStateTrackImpl {
     std::vector<uint8_t> fields;
   };
 
+  struct ListTraits {
+    static constexpr size_t node_offset() {
+      return offsetof(PerfettoTePersistentStateTrackImpl, list_node);
+    }
+  };
+
+  ~PerfettoTePersistentStateTrackImpl() { delete state.load(); }
+
   PerfettoTeCategoryImpl* cat = nullptr;
   // Copy of the track descriptor: `track.descriptor` points to it.
   std::vector<uint8_t> descriptor;
@@ -45,6 +54,8 @@ struct PerfettoTePersistentStateTrackImpl {
   // Owned. Only accessed by whoever took it out of here (with an exchange),
   // never in place.
   std::atomic<State*> state{nullptr};
+  // Links the track in `Registry::tracks`.
+  perfetto::base::IntrusiveListNode list_node{};
 };
 
 namespace perfetto::shlib {
@@ -60,7 +71,7 @@ struct Registry {
     return *instance;
   }
   std::mutex mu;
-  std::vector<Track*> tracks PERFETTO_GUARDED_BY(mu);
+  base::IntrusiveList<Track, Track::ListTraits> tracks PERFETTO_GUARDED_BY(mu);
 };
 
 // Emits the state `s` of the track `t` on the data source instances in
@@ -94,25 +105,25 @@ void EmitPersistentStates(uint32_t instance_index) {
   const uint32_t bit = 1u << instance_index;
   Registry& registry = Registry::Get();
   std::lock_guard<std::mutex> lock(registry.mu);
-  for (Track* t : registry.tracks) {
-    if (!(t->cat->instances.load(std::memory_order_relaxed) & bit)) {
+  for (Track& t : registry.tracks) {
+    if (!(t.cat->instances.load(std::memory_order_relaxed) & bit)) {
       continue;
     }
     // Take the state out while emitting it. A concurrent Set() will see no
     // previous state.
-    std::unique_ptr<State> s(t->state.exchange(nullptr));
+    std::unique_ptr<State> s(t.state.exchange(nullptr));
     if (!s) {
       continue;
     }
-    EmitState(*t, *s, bit);
+    EmitState(t, *s, bit);
     State* expected = nullptr;
-    if (t->state.compare_exchange_strong(expected, s.get())) {
+    if (t.state.compare_exchange_strong(expected, s.get())) {
       s.release();
       continue;
     }
     // A Set() replaced the state in the meantime, without emitting it as the
     // previous state: do it on its behalf (it was already emitted on `bit`).
-    EmitState(*t, *s, ~bit);
+    EmitState(t, *s, ~bit);
   }
 }
 
@@ -132,7 +143,7 @@ PerfettoTePersistentStateTrackImplCreate(
 
   auto& registry = perfetto::shlib::Registry::Get();
   std::lock_guard<std::mutex> lock(registry.mu);
-  registry.tracks.push_back(t);
+  registry.tracks.PushFront(*t);
   return t;
 }
 
@@ -141,11 +152,11 @@ void PerfettoTePersistentStateTrackImplDestroy(
   {
     auto& registry = perfetto::shlib::Registry::Get();
     std::lock_guard<std::mutex> lock(registry.mu);
-    registry.tracks.erase(
-        std::remove(registry.tracks.begin(), registry.tracks.end(), t),
-        registry.tracks.end());
+    registry.tracks.Erase(*t);
   }
-  delete t->state.load();
+  // The track goes away: end its state, like any other state change.
+  PerfettoTeHlExtra* no_extras[] = {nullptr};
+  PerfettoTePersistentStateTrackImplSet(t, /*value=*/nullptr, no_extras);
   delete t;
 }
 
@@ -155,7 +166,6 @@ void PerfettoTePersistentStateTrackImplSet(
     struct PerfettoTeHlExtra* const* extra_data) {
   using perfetto::shlib::EmitState;
   using perfetto::shlib::State;
-  PERFETTO_DCHECK(value);
   PerfettoTeHlExtraTimestamp ts{{PERFETTO_TE_HL_EXTRA_TYPE_TIMESTAMP}, {}};
   bool has_ts = false;
   perfetto::base::SmallVector<PerfettoTeHlExtra*, 8> persisted;

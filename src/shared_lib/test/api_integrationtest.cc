@@ -3298,6 +3298,29 @@ TEST_F(SharedLibPersistentStateTrackTest, OverlappingSessions) {
                                    StateEvent{"C", 300}, StateEvent{"C", 300}));
 }
 
+TEST_F(SharedLibPersistentStateTrackTest, NullValueClearsState) {
+  TracingSession session = StartSession();
+  SetState("A", 100);
+  SetState(nullptr, 200);
+  // "A" is ended by a state event without a value.
+  EXPECT_THAT(StopAndParse(session), testing::Contains(StateEvent{"", 200}));
+}
+
+TEST_F(SharedLibPersistentStateTrackTest, UnregisterEndsState) {
+  TracingSession session = StartSession();
+  PerfettoTePersistentStateTrack other;
+  PerfettoTePersistentStateTrackRegister(&other, &cat1, "Other",
+                                         PerfettoTeProcessTrackUuid(), true);
+  PERFETTO_TE_PERSISTENT_STATE(&other, "A", PERFETTO_TE_NO_INTERN());
+  PerfettoTePersistentStateTrackUnregister(&other);
+  session.StopBlocking();
+  // "A" is ended by a state event without a value.
+  EXPECT_THAT(ParseStateEvents(session.ReadBlocking(),
+                               PerfettoTeStateTrackUuid(
+                                   "Other", PerfettoTeProcessTrackUuid())),
+              testing::Contains(testing::Field(&StateEvent::value, "")));
+}
+
 // Exercises updates racing with snapshots, sessions starting and stopping and
 // tracks being registered and unregistered (mostly useful under sanitizers).
 TEST_F(SharedLibPersistentStateTrackTest, ConcurrentUpdatesAndSessions) {

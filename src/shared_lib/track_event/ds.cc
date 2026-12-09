@@ -44,8 +44,12 @@ void TrackEvent::OnStart(const DataSourceBase::StartArgs&) {
 
 void TrackEvent::OnFlush(const DataSourceBase::FlushArgs& args) {
   // A clone is the end of the trace for its consumer, even if the tracing
-  // session keeps going (e.g. long running ring buffer sessions).
-  if (args.flush_flags.reason() == FlushFlags::Reason::kTraceClone) {
+  // session keeps going (e.g. long running ring buffer sessions). The flush
+  // before a stop can also be the last chance to write: if the consumer is
+  // detached, the service frees the buffers without waiting for OnStop().
+  FlushFlags::Reason reason = args.flush_flags.reason();
+  if (reason == FlushFlags::Reason::kTraceClone ||
+      reason == FlushFlags::Reason::kTraceStop) {
     EmitPersistentStates(inst_id_);
   }
 }

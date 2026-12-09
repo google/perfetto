@@ -341,8 +341,8 @@ static inline void PerfettoTePersistentStateTrackRegister(
   PerfettoTeRegisteredTrackUnregister(&state_track);
 }
 
-// Unregisters the previously registered persistent state track `track`. It must
-// not be used concurrently with or after this call.
+// Unregisters the previously registered persistent state track `track`, ending
+// its state. It must not be used concurrently with or after this call.
 static inline void PerfettoTePersistentStateTrackUnregister(
     struct PerfettoTePersistentStateTrack* track) {
   PerfettoTePersistentStateTrackImplDestroy(track->impl);
