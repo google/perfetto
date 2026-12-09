@@ -483,9 +483,10 @@ class TraceBufferV2 : public TraceBuffer {
       uint32_t* previous_packet_on_sequence_dropped) override;
 
   // Compacts the buffer by moving live chunks to the front in ring order.
-  // It clears the unused tail and retains pages for the old |used_size_| plus
-  // 1/|kSpareCapacityDivisor| of it, capped at the buffer size.
-  // It advises the OS to release the whole pages after that range.
+  // It retains pages for the old |used_size_| plus 1/|kSpareCapacityDivisor|
+  // of it, capped at the buffer size, and advises the OS to release whole
+  // pages after that range. If the buffer becomes empty, it leaves an empty
+  // padding header at offset 0.
   // If live chunks are on both sides of the write cursor, it skips compaction.
   //
   // Compaction can invalidate packet slices from earlier reads, so the caller
@@ -600,6 +601,13 @@ class TraceBufferV2 : public TraceBuffer {
   // Retained chunks remain readable and can still receive patches.
   void StopAcceptingWrites();
 
+  // Out-of-line fallback for TryPatchChunkContents() when |chunk_id| is not
+  // the most recently committed chunk in |chunk_list|.
+  PERFETTO_NO_INLINE TBChunk* FindChunkToPatchSlowPath(
+      base::CircularQueue<size_t>& chunk_list,
+      ChunkID chunk_id,
+      ChunkID back_id);
+
   void MaybePruneSequences();
 
   uint8_t* begin() const { return reinterpret_cast<uint8_t*>(data_.Get()); }
@@ -612,7 +620,8 @@ class TraceBufferV2 : public TraceBuffer {
   // High watermark of the written bytes (<= |size_|).
   // Writes increase it until the write cursor wraps around, and MaybeCompact()
   // sets it to the total size of the remaining chunks.
-  // Reads and overwrites stop here, and [used_size_, size_) is zero-filled.
+  // Reads and overwrites stop here; bytes in [used_size_, size_) are unused
+  // (except the empty padding TBChunk header at offset 0 when used_size_ == 0).
   size_t used_size_ = 0;
 
   // Where the last madvise in MaybeCompact() began.

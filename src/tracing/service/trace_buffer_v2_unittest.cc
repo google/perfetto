@@ -86,10 +86,17 @@ class TraceBufferV2Test : public testing::Test {
 
   void TearDown() override {
     // Test that the used_size() logic works and that all the data after that
-    // is zero-filled.
+    // is zero-filled when compaction has not shrunk used_size_.
     if (trace_buffer_) {
       ASSERT_LE(trace_buffer_->used_size(), trace_buffer_->size());
-      ASSERT_TRUE(IsUnusedTailZero());
+      if (trace_buffer_->stats().compactions() == 0) {
+        ASSERT_TRUE(IsUnusedTailZero());
+      } else if (trace_buffer_->used_size() == 0) {
+        trace_buffer()->data_.EnsureCommitted(sizeof(TraceBufferV2::TBChunk));
+        const uint8_t* data = GetBufData(*trace_buffer_);
+        ASSERT_TRUE(std::all_of(data, data + sizeof(TraceBufferV2::TBChunk),
+                                [](uint8_t b) { return b == 0; }));
+      }
     }
   }
 
@@ -1130,6 +1137,75 @@ TEST_F(TraceBufferV2Test, PendingPatchesDataLossOnOverwrite) {
   EXPECT_FALSE(previous_packet_dropped);  // No data loss for this packet
 
   ASSERT_THAT(ReadPacket(), IsEmpty());
+}
+
+TEST_F(TraceBufferV2Test, Patching_LargeQueueContiguousGapsAndWraparound) {
+  for (bool with_gaps : {false, true}) {
+    for (ChunkID base_id : {ChunkID(100), kMaxChunkID - 20}) {
+      SCOPED_TRACE(with_gaps);
+      SCOPED_TRACE(base_id);
+      ResetBuffer(65536);
+      constexpr uint32_t kNumChunks = 32;
+      const uint32_t step = with_gaps ? 2 : 1;
+      for (uint32_t i = 0; i < kNumChunks; ++i) {
+        ChunkID cid = base_id + i * step;
+        CreateChunk(ProducerID(1), WriterID(1), cid)
+            .AddPacket(9, 'a')
+            .CopyIntoTraceBuffer();
+      }
+
+      const ChunkID front_id = base_id;
+      const ChunkID mid_id = base_id + 10 * step;
+      const ChunkID near_back_id = base_id + (kNumChunks - 11) * step;
+      const ChunkID back_id = base_id + (kNumChunks - 1) * step;
+
+      // Patch back (fast path), near-back (contiguous direct index or binary
+      // search), mid, and front.
+      EXPECT_TRUE(
+          TryPatchChunkContents(1, 1, back_id, {{5, {{'B', 'A', 'C', 'K'}}}}));
+      EXPECT_TRUE(TryPatchChunkContents(1, 1, near_back_id,
+                                        {{5, {{'N', 'E', 'A', 'R'}}}}));
+      EXPECT_TRUE(
+          TryPatchChunkContents(1, 1, mid_id, {{5, {{'M', 'I', 'D', '!'}}}}));
+      EXPECT_TRUE(
+          TryPatchChunkContents(1, 1, front_id, {{5, {{'F', 'R', 'N', 'T'}}}}));
+
+      // Missing IDs below front, above back, and inside gaps must fail cleanly.
+      EXPECT_FALSE(TryPatchChunkContents(1, 1, front_id - 1,
+                                         {{5, {{'X', 'X', 'X', 'X'}}}}));
+      EXPECT_FALSE(TryPatchChunkContents(1, 1, back_id + 1,
+                                         {{5, {{'X', 'X', 'X', 'X'}}}}));
+      if (with_gaps) {
+        EXPECT_FALSE(TryPatchChunkContents(1, 1, front_id + 1,
+                                           {{5, {{'X', 'X', 'X', 'X'}}}}));
+        EXPECT_FALSE(TryPatchChunkContents(1, 1, mid_id + 1,
+                                           {{5, {{'X', 'X', 'X', 'X'}}}}));
+        EXPECT_FALSE(TryPatchChunkContents(1, 1, back_id - 1,
+                                           {{5, {{'X', 'X', 'X', 'X'}}}}));
+      }
+
+      // Verify all 32 chunks read back with the expected patches applied.
+      trace_buffer()->BeginRead();
+      for (uint32_t i = 0; i < kNumChunks; ++i) {
+        if (i == 0) {
+          ASSERT_THAT(ReadPacket(),
+                      ElementsAre(FakePacketFragment("a00-FRNT", 8)));
+        } else if (i == 10) {
+          ASSERT_THAT(ReadPacket(),
+                      ElementsAre(FakePacketFragment("a00-MID!", 8)));
+        } else if (i == kNumChunks - 11) {
+          ASSERT_THAT(ReadPacket(),
+                      ElementsAre(FakePacketFragment("a00-NEAR", 8)));
+        } else if (i == kNumChunks - 1) {
+          ASSERT_THAT(ReadPacket(),
+                      ElementsAre(FakePacketFragment("a00-BACK", 8)));
+        } else {
+          ASSERT_THAT(ReadPacket(), ElementsAre(FakePacketFragment(9, 'a')));
+        }
+      }
+      ASSERT_THAT(ReadPacket(), IsEmpty());
+    }
+  }
 }
 
 // ----------------------------
@@ -5280,7 +5356,8 @@ TEST_F(TraceBufferV2Test, Compaction_RetainsPagesForNextWriteCycle) {
 #endif
 }
 
-// Smaller write cycles must leave the entire unused tail zero.
+// Smaller write cycles shrink used_size_ without corrupting subsequent writes
+// or reads into the reused space.
 TEST_F(TraceBufferV2Test, Compaction_ClearsTailAsUsedSizeShrinks) {
   ResetBuffer(128 * 1024);
   // An incomplete packet keeps the first chunk live across compactions.
@@ -5303,7 +5380,8 @@ TEST_F(TraceBufferV2Test, Compaction_ClearsTailAsUsedSizeShrinks) {
     ASSERT_THAT(ReadPacket(), IsEmpty());
     trace_buffer()->MaybeCompact();
     ASSERT_EQ(64u, trace_buffer()->used_size());
-    ASSERT_TRUE(IsUnusedTailZero());
+    trace_buffer()->BeginRead();
+    ASSERT_THAT(ReadPacket(), IsEmpty());
   }
 
   EXPECT_EQ(0u, trace_buffer()->stats().write_wrap_count());
