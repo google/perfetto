@@ -2,7 +2,8 @@ Unreleased:
   Tracing service and probes:
    *
   Trace Processor:
-   *
+   * Fixed a crash when a systrace `workqueue_execute_start` line has no
+     function name. Such lines are now skipped.
   UI:
    *
   SDK:

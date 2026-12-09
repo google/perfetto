@@ -37,10 +37,12 @@
 #include "src/trace_processor/types/task_state.h"
 
 #include <cctype>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace perfetto::trace_processor {
@@ -276,9 +278,17 @@ base::Status SystraceLineParser::ParseLine(const SystraceLine& line) {
         tracks::Dimensions(base::StringView(args["name"])));
     context_->event_tracker->PushCounter(line.ts, rate.value(), track);
   } else if (line.event_name == "workqueue_execute_start") {
-    auto split = base::SplitString(line.args_str, "function ");
-    StringId name_id =
-        context_->storage->InternString(base::StringView(split[1]));
+    // The kernel prints "work struct %p: function %ps".
+    constexpr std::string_view kFunction = "function ";
+    base::StringView args_str(line.args_str);
+    size_t pos = args_str.find(kFunction);
+    base::StringView function = pos == base::StringView::npos
+                                    ? base::StringView()
+                                    : args_str.substr(pos + kFunction.size());
+    if (function.empty()) {
+      return base::Status("Could not find workqueue function name");
+    }
+    StringId name_id = context_->storage->InternString(function);
     TrackId track = context_->track_tracker->InternThreadTrack(utid);
     context_->slice_tracker->Begin(line.ts, track, workqueue_name_id_, name_id);
   } else if (line.event_name == "workqueue_execute_end") {
