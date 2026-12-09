@@ -79,7 +79,8 @@ class Pipeline final : public Source {
     uint32_t end = 0;
   };
 
-  struct State : OperatorState {
+  // Aligned so that the fields Next() reads on its fast path share a line.
+  struct alignas(64) State : OperatorState {
     explicit State(Context& context) : OperatorState(context) {}
 
     // What a run has run into, and what the plan is, in one byte.
