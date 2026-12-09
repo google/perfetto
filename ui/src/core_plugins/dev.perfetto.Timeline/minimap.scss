@@ -33,6 +33,11 @@
     pointer-events: none;
   }
 
+  .pf-minimap__shade--full {
+    left: 0;
+    right: 0;
+  }
+
   .pf-minimap__selection-area {
     position: absolute;
     top: 0;
