@@ -46,6 +46,8 @@ source_set("operations") {
     "tree_key_paths.h",
     "where.cc",
     "where.h",
+    "window.cc",
+    "window.h",
   ]
   deps = [
     "..:plan",
