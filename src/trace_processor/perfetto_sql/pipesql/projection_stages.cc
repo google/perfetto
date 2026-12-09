@@ -43,17 +43,12 @@ using pipeline::PlanType;
 base::StatusOr<std::vector<Translator::RowColumn>>
 ExpandStar(Translator*, uint32_t star_id, bool allow_unqualified_star);
 
-bool IsColumn(Translator* t, uint32_t expr) {
-  return Node<SyntaqliteNode>(t->parser(), expr)->tag ==
-         SYNTAQLITE_NODE_COLUMN_REF;
-}
-
 base::StatusOr<std::optional<ColumnId>> ResolveValue(
     Translator* t,
     uint32_t expr,
     NameId name,
     std::vector<Builder::ComputeItem>* pending) {
-  if (IsColumn(t, expr)) {
+  if (IsColumnRef(t, expr)) {
     ASSIGN_OR_RETURN(ColumnId id, t->ResolveColumnExpr(expr));
     return std::optional<ColumnId>(id);
   }
@@ -88,7 +83,7 @@ ResolveItems(Translator* t, uint32_t list_id, bool allow_unqualified_star) {
     NameId name;
     if (IsSpanPresent(item->alias)) {
       name = t->Name(item->alias);
-    } else if (IsColumn(t, item->expr)) {
+    } else if (IsColumnRef(t, item->expr)) {
       name = t->Name(
           Node<SyntaqliteNode>(t->parser(), item->expr)->column_ref.column);
     } else {

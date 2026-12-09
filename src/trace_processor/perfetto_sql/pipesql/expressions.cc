@@ -25,6 +25,7 @@
 
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/regex.h"
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/status_or.h"
 #include "perfetto/ext/base/string_utils.h"
@@ -135,6 +136,10 @@ std::optional<Op> BinaryOp(SyntaqliteBinaryOp op) {
       return Op::kGt;
     case SYNTAQLITE_BINARY_OP_GE:
       return Op::kGe;
+    case SYNTAQLITE_BINARY_OP_AND:
+      return Op::kAnd;
+    case SYNTAQLITE_BINARY_OP_OR:
+      return Op::kOr;
     default:
       return std::nullopt;
   }
@@ -144,6 +149,74 @@ base::Status TranslateExprNode(Translator* t,
                                uint32_t at,
                                uint32_t depth,
                                Draft* e);
+
+uint32_t PushNot(Draft* e, uint32_t a) {
+  ex::ExprStep negated;
+  negated.op = Op::kNot;
+  negated.a = a;
+  return Push(e, negated);
+}
+
+uint32_t PushNull(Draft* e) {
+  ex::ExprStep null;
+  null.op = Op::kNull;
+  return Push(e, null);
+}
+
+bool IsNullLiteral(Translator* t, uint32_t at) {
+  const auto* node = Node<SyntaqliteNode>(t->parser(), at);
+  return node->tag == SYNTAQLITE_NODE_LITERAL &&
+         node->literal.literal_type == SYNTAQLITE_LITERAL_TYPE_NULL;
+}
+
+// `a IN (...)`, a list of literals. With a NULL too, it is never false, as in
+// SQL: null where it is not true.
+base::Status TranslateIn(Translator* t,
+                         uint32_t at,
+                         const SyntaqliteInExpr& n,
+                         uint32_t depth,
+                         Draft* e) {
+  const auto* source = syntaqlite_node_is_present(n.source)
+                           ? Node<SyntaqliteNode>(t->parser(), n.source)
+                           : nullptr;
+  if (source && (n.bare_source || source->tag != SYNTAQLITE_NODE_EXPR_LIST)) {
+    return t->Unsupported(at, "IN other than a list of literals");
+  }
+  if (!source || source->expr_list.count == 0) {
+    // An empty list, which no value is in, not even NULL.
+    PushConstant(e, Literal::Int64(n.negated));
+    return base::OkStatus();
+  }
+  const SyntaqliteExprList& list = source->expr_list;
+  RETURN_IF_ERROR(TranslateExprNode(t, n.operand, depth + 1, e));
+  auto operand = static_cast<uint32_t>(e->nodes.size() - 1);
+  ex::ExprStep in =
+      Node2(Op::kIn, operand, static_cast<uint32_t>(e->literals.size()));
+  bool nulls = false;
+  for (uint32_t i = 0; i < list.count; ++i) {
+    if (IsNullLiteral(t, list.children[i])) {
+      nulls = true;
+      continue;
+    }
+    ASSIGN_OR_RETURN(Literal literal, TranslateLiteral(t, list.children[i]));
+    e->literals.push_back(literal);
+    ++in.c;
+  }
+  uint32_t tested;
+  if (in.c == 0) {
+    // NULL, whatever the operand is.
+    tested = PushNull(e);
+  } else {
+    tested = Push(e, in);
+    if (nulls) {
+      tested = Push(e, Node2(Op::kOr, tested, PushNull(e)));
+    }
+  }
+  if (n.negated) {
+    PushNot(e, tested);
+  }
+  return base::OkStatus();
+}
 
 base::Status TranslateFunction(Translator* t,
                                uint32_t at,
@@ -200,6 +273,13 @@ base::Status TranslateExprNode(Translator* t,
   const auto* node = Node<SyntaqliteNode>(t->parser(), at);
   switch (static_cast<int>(node->tag)) {
     case SYNTAQLITE_NODE_COLUMN_REF: {
+      // TRUE and FALSE are 1 and 0, as comparisons make them.
+      if (!IsColumnRef(t, at)) {
+        std::string name =
+            base::ToLower(SpanText(t->parser(), node->column_ref.column));
+        PushConstant(e, Literal::Int64(name == "true"));
+        return base::OkStatus();
+      }
       ASSIGN_OR_RETURN(ColumnId column, t->ResolveColumnExpr(at));
       ex::ExprStep read;
       read.op = Op::kColumn;
@@ -222,6 +302,14 @@ base::Status TranslateExprNode(Translator* t,
       return TranslateExprNode(t, node->paren_expr.expr, depth + 1, e);
     case SYNTAQLITE_NODE_UNARY_EXPR: {
       const SyntaqliteUnaryExpr& n = node->unary_expr;
+      if (n.op == SYNTAQLITE_UNARY_OP_NOT) {
+        RETURN_IF_ERROR(TranslateExprNode(t, n.operand, depth + 1, e));
+        ex::ExprStep negated;
+        negated.op = Op::kNot;
+        negated.a = static_cast<uint32_t>(e->nodes.size() - 1);
+        Push(e, negated);
+        return base::OkStatus();
+      }
       if (n.op != SYNTAQLITE_UNARY_OP_PLUS &&
           n.op != SYNTAQLITE_UNARY_OP_MINUS) {
         return t->Unsupported(at, "this operator");
@@ -246,21 +334,35 @@ base::Status TranslateExprNode(Translator* t,
     }
     case SYNTAQLITE_NODE_LIKE_EXPR: {
       const SyntaqliteLikeExpr& n = node->like_expr;
-      if (n.keyword != SYNTAQLITE_LIKE_KEYWORD_GLOB) {
+      bool glob = n.keyword == SYNTAQLITE_LIKE_KEYWORD_GLOB;
+      if (!glob && n.keyword != SYNTAQLITE_LIKE_KEYWORD_REGEXP) {
         return t->Unsupported(at, "this operator");
-      }
-      if (n.negated) {
-        return t->Unsupported(at, "NOT GLOB");
       }
       RETURN_IF_ERROR(TranslateExprNode(t, n.operand, depth + 1, e));
       auto operand = static_cast<uint32_t>(e->nodes.size() - 1);
       ASSIGN_OR_RETURN(Literal pattern, TranslateLiteral(t, n.pattern));
       if (!pattern.is_string()) {
-        return t->Expected(n.pattern, "a string as the pattern of GLOB");
+        return t->Expected(n.pattern, glob ? "a string as the pattern of GLOB"
+                                           : "a string as the pattern of "
+                                             "REGEXP");
+      }
+      if (!glob) {
+        // As SQLite does, an invalid pattern fails before any row is read.
+        base::StatusOr<base::Regex> regex = base::Regex::Create(pattern.text);
+        if (!regex.ok()) {
+          return t->Expected(n.pattern,
+                             std::string("a regular expression which "
+                                         "compiles: ") +
+                                 regex.status().c_message());
+        }
       }
       auto index = static_cast<uint32_t>(e->literals.size());
       e->literals.push_back(pattern);
-      Push(e, Node2(Op::kGlob, operand, index));
+      uint32_t match =
+          Push(e, Node2(glob ? Op::kGlob : Op::kRegexp, operand, index));
+      if (n.negated) {
+        PushNot(e, match);
+      }
       return base::OkStatus();
     }
     case SYNTAQLITE_NODE_IS_EXPR: {
@@ -285,6 +387,26 @@ base::Status TranslateExprNode(Translator* t,
       RETURN_IF_ERROR(TranslateExprNode(t, n.right, depth + 1, e));
       auto b = static_cast<uint32_t>(e->nodes.size() - 1);
       Push(e, Node2(*op, a, b));
+      return base::OkStatus();
+    }
+    case SYNTAQLITE_NODE_IN_EXPR:
+      return TranslateIn(t, at, node->in_expr, depth, e);
+    case SYNTAQLITE_NODE_BETWEEN_EXPR: {
+      // `x >= low AND x <= high`, reading x once.
+      const SyntaqliteBetweenExpr& n = node->between_expr;
+      RETURN_IF_ERROR(TranslateExprNode(t, n.operand, depth + 1, e));
+      auto operand = static_cast<uint32_t>(e->nodes.size() - 1);
+      RETURN_IF_ERROR(TranslateExprNode(t, n.low, depth + 1, e));
+      uint32_t low = Push(e, Node2(Op::kGe, operand,
+                                   static_cast<uint32_t>(e->nodes.size() - 1)));
+      RETURN_IF_ERROR(TranslateExprNode(t, n.high, depth + 1, e));
+      uint32_t high = Push(
+          e,
+          Node2(Op::kLe, operand, static_cast<uint32_t>(e->nodes.size() - 1)));
+      uint32_t both = Push(e, Node2(Op::kAnd, low, high));
+      if (n.negated) {
+        PushNot(e, both);
+      }
       return base::OkStatus();
     }
     case SYNTAQLITE_NODE_FUNCTION_CALL:
@@ -365,6 +487,19 @@ base::StatusOr<bool> TranslateIsNull(Translator* t,
     default:
       return t->Unsupported(expr, "IS other than IS [NOT] NULL");
   }
+}
+
+bool IsColumnRef(Translator* t, uint32_t expr) {
+  const auto* node = Node<SyntaqliteNode>(t->parser(), expr);
+  if (node->tag != SYNTAQLITE_NODE_COLUMN_REF) {
+    return false;
+  }
+  const SyntaqliteColumnRef& ref = node->column_ref;
+  if (IsSpanPresent(ref.table) || IsSpanPresent(ref.schema)) {
+    return true;
+  }
+  std::string name = base::ToLower(SpanText(t->parser(), ref.column));
+  return name != "true" && name != "false";
 }
 
 base::Status TranslateExpr(Translator* t, uint32_t expr, pipeline::Expr* out) {
