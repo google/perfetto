@@ -33,26 +33,9 @@
 #include "src/trace_processor/core/common/filter_value_cast.h"
 #include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
-#include "src/trace_processor/core/util/bit_vector.h"
-#include "src/trace_processor/util/glob.h"
+#include "src/trace_processor/core/exec/match.h"
 
 namespace perfetto::trace_processor::core::exec {
-
-// A GLOB literal's pattern, compiled, and the strings matched with it so far:
-// a string's result depends only on the pattern, so whatever reads the literal
-// fills this in as it goes.
-struct GlobMatch {
-  explicit GlobMatch(base::StringView pattern)
-      : matcher(util::GlobMatcher::FromPattern(pattern)) {}
-
-  util::GlobMatcher matcher;
-  // Rows matched one at a time.
-  uint64_t rows = 0;
-  // The result of every string with an id below `matched_below`, once the
-  // pool has been matched. Strings interned after are above it.
-  BitVector matches;
-  uint32_t matched_below = 0;
-};
 
 // A param of a run: a value its operators compare a column with, already cast
 // to the column's storage type for one comparison (see filter_value_cast.h): a
