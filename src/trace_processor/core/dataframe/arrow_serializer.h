@@ -118,9 +118,9 @@ class ArrowSerializer {
                                  const WriteFn&);
   base::Status WriteBody(const Dataframe&, const WriteFn&);
 
-  std::vector<uint8_t> header_;
-  std::vector<uint8_t> batch_header_;
-  std::vector<uint8_t> trailer_;
+  FlexVector<uint8_t> header_;
+  FlexVector<uint8_t> batch_header_;
+  FlexVector<uint8_t> trailer_;
   std::vector<PreparedColumn> prepared_columns_;
   std::vector<DictionaryPlan> dictionaries_;
   FlexVector<uint8_t> scratch_;
