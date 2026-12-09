@@ -30,6 +30,7 @@ import {CodeSnippet} from '../widgets/code_snippet';
 import {Icons} from '../base/semantic_icons';
 import {mapStackTraceWithMinifiedSourceMap} from '../base/source_map_utils';
 import {DISCORD_URL} from '../public/utils';
+import {getLoopbackPermission} from '../base/loopback_permission';
 
 const MODAL_KEY = 'crash_modal';
 
@@ -668,10 +669,14 @@ function showLocalTraceBlockedError(url: string, details: string) {
   });
 }
 
-function showTraceFetchError(message: string) {
+async function showTraceFetchError(message: string) {
   const details = message.replace(/\s*\(ERR:trace_fetch\)/g, '').trim();
   const blockedUrl = getBlockedLocalTraceUrl(message);
-  if (blockedUrl !== undefined) {
+  // If access is granted, the browser did not block it: the server is down.
+  if (
+    blockedUrl !== undefined &&
+    (await getLoopbackPermission()) !== 'granted'
+  ) {
     showLocalTraceBlockedError(blockedUrl, details);
     return;
   }
