@@ -290,18 +290,18 @@ void SortedRows::Place() {
   placed_ = rows_.Place(order, &in_place_);
 }
 
-void SortedRows::EndRun() {
+void SortedRows::EndRun(uint64_t kept) {
   types_.clear();
   strings_.clear();
   ranks_.Clear();
   pool_ = nullptr;
-  Empty(&keys_, kRunKeptBytes);
-  rows_.EndRun();
-  Empty(&order_, kRunKeptBytes);
+  Empty(&keys_, kept);
+  Empty(&rows_, kept);
+  Empty(&order_, kept);
   in_place_.batches.clear();
   placed_ = false;
-  Empty(&in_place_.batch, kRunKeptBytes);
-  Empty(&in_place_.row, kRunKeptBytes);
+  Empty(&in_place_.batch, kept);
+  Empty(&in_place_.row, kept);
 }
 
 void SortedRows::Clear() {

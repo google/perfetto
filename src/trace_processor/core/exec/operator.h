@@ -59,16 +59,6 @@ struct StepColumns {
   bool keeps_sparse = false;
 };
 
-// Empties a batch a run fills (see RunArena).
-inline void Empty(RowBatch* batch, uint64_t) {
-  batch->Reset();
-}
-
-// Lets go of a buffer a run took.
-inline void Empty(ColumnBuffer* buffer, uint64_t) {
-  *buffer = ColumnBuffer();
-}
-
 // The mutable state of one step (Source, Transform or Operator) for one run
 // of a plan. Every step keeps to these rules, so that what a step holds, and
 // for how long, is decided in one place:
@@ -119,7 +109,6 @@ class OperatorState {
   }
 
   Context& context() const { return *context_; }
-  RunMemory& memory() const { return *memory_; }
 
   // Records `status` as the run's failure, unless it is ok (see
   // Context::Fail()).
@@ -127,36 +116,26 @@ class OperatorState {
   // Whether the run has failed.
   bool failed() const;
 
-  // A container the run fills, emptied when it ends.
+  // Same as Context's, for what this state keeps.
   template <typename T, typename... Args>
   T& NewForRun(Args&&... args) {
-    return *memory_->run.New<T>(std::forward<Args>(args)...);
+    return context_->NewForRun<T>(std::forward<Args>(args)...);
   }
-
-  // A container used within one call, emptied when the run ends but keeping
-  // its memory. A call must not depend on what an earlier call left in it.
   template <typename T, typename... Args>
   T& NewScratch(Args&&... args) {
-    return *memory_->scratch.New<T>(std::forward<Args>(args)...);
+    return context_->NewScratch<T>(std::forward<Args>(args)...);
   }
-
-  // A plain value the run changes, put back to `initial` when it ends.
   template <typename T>
   T& NewValue(T initial = T()) {
-    return *memory_->values.New<T>(initial);
+    return context_->NewValue<T>(initial);
   }
-
-  // A T which lives as long as the state and which runs leave alone, such as a
-  // list sized when the state is made.
   template <typename T, typename... Args>
   T& NewForState(Args&&... args) {
-    return *states_->New<T>(std::forward<Args>(args)...);
+    return context_->NewForState<T>(std::forward<Args>(args)...);
   }
 
  private:
   Context* context_;
-  RunMemory* memory_;
-  ObjectArena* states_;
 };
 
 // Produces the batches a plan runs over.

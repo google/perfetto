@@ -64,7 +64,7 @@ class DataframeScan : public Source {
   friend class PipelineFormatter;
 
   struct State : OperatorState {
-    using OperatorState::OperatorState;
+    explicit State(Context& context) : OperatorState(context) {}
     RangeReader reader;
   };
 

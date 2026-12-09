@@ -88,7 +88,6 @@ IntervalFlatten::~IntervalFlatten() = default;
 
 OperatorState* IntervalFlatten::MakeState(Context& context) const {
   auto state = context.NewState<State>(spec_.lanes);
-  state->context = &context;
   for (size_t i = 0; i < functions_.size(); ++i) {
     state->seen_bytes.push_back(&state->NewForRun<SeenBytes>());
     state->outputs.push_back(&state->NewForRun<ColumnBuffer>());
@@ -113,7 +112,7 @@ OpResult IntervalFlatten::Execute(const RowBatch& in,
   // keys in place until all rows have been consumed.
   if (!s.input_pending) {
     if (keyed_) {
-      s.Fail(s.keys.Hold(in, *s.context));
+      s.Fail(s.keys.Hold(in, s.context()));
       s.key_row = LaneKeys::kCarried;
     }
     s.input_pending = true;
@@ -274,8 +273,8 @@ PERFETTO_NO_INLINE void IntervalFlatten::GrowSegments(State& s) const {
 }
 
 PERFETTO_NO_INLINE void IntervalFlatten::TakeSegmentBuffers(State& s) const {
-  s.bounds.Take(*s.context);
-  s.group_buffer = s.context->TakeBuffer(sizeof(uint32_t));
+  s.bounds.Take(s.context());
+  s.group_buffer = s.context().TakeBuffer(sizeof(uint32_t));
   s.segment_groups = s.group_buffer.chunk().Values<uint32_t>();
 }
 
@@ -382,7 +381,7 @@ bool IntervalFlatten::AggregateDeltas(State& s) const {
   }
   const uint32_t* groups = GroupsUpTo(s.groups, count);
   for (uint32_t i = 0; i < functions_.size(); ++i) {
-    *s.outputs[i] = FinalizeToBuffer(*s.context, *functions_[i],
+    *s.outputs[i] = FinalizeToBuffer(s.context(), *functions_[i],
                                      States(s, i, false), groups, count);
   }
   return true;
@@ -432,7 +431,7 @@ void IntervalFlatten::AggregateTree(State& s, bool* overflow) const {
                      states, overflow);
     function.Combine(s.pushes.data(), 2 * leaves - 2, states, overflow);
     *s.outputs[i] =
-        FinalizeToBuffer(*s.context, function, states, leaf_groups, count);
+        FinalizeToBuffer(s.context(), function, states, leaf_groups, count);
   }
 }
 
@@ -465,7 +464,7 @@ OpResult IntervalFlatten::Yield(RowBatch& out,
   s.bounds.AddTo(&out);
   if (keyed_) {
     const uint32_t* rows = s.segment_key_rows.data();
-    s.keys.Gather(&s.served_keys, {rows, rows + count}, *s.context);
+    s.keys.Gather(&s.served_keys, {rows, rows + count}, s.context());
     for (uint32_t k = 0; k < s.served_keys.column_count(); ++k) {
       out.AddColumn(s.served_keys.column(k), s.served_keys.buffer(k));
     }

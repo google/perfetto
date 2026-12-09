@@ -124,7 +124,7 @@ class ArraySource final : public Source {
 
  private:
   struct State : OperatorState {
-    using OperatorState::OperatorState;
+    explicit State(Context& context) : OperatorState(context) {}
     uint32_t emitted = 0;
   };
 
@@ -184,7 +184,7 @@ class FailingSource final : public Source {
 
  private:
   struct State : OperatorState {
-    using OperatorState::OperatorState;
+    explicit State(Context& context) : OperatorState(context) {}
     bool emitted = false;
   };
   int64_t values_[2] = {1, 2};
@@ -224,7 +224,7 @@ class BatchesSource final : public Source {
 
  private:
   struct State : OperatorState {
-    using OperatorState::OperatorState;
+    explicit State(Context& context) : OperatorState(context) {}
     size_t next = 0;
   };
   std::vector<const RowBatch*> batches_;

@@ -138,9 +138,8 @@ void AddNullColumns(const JoinSpec& spec,
 // JoinBuild
 
 struct JoinBuild::Built : OperatorState {
-  explicit Built(Context& c) : OperatorState(c), context(&c) {}
+  explicit Built(Context& context) : OperatorState(context) {}
 
-  Context* context;
   RowStore& rows = NewForRun<RowStore>();
   // The first build key, and whether each key so far is one more than the
   // one before it.
@@ -184,7 +183,7 @@ base::Status JoinBuild::ConsumeBatch(const RowBatch& in,
     }
     b.sequence = all;
   }
-  return b.rows.Append(in, *b.context);
+  return b.rows.Append(in, b.context());
 }
 
 base::Status JoinBuild::FinalizeSink(OperatorState& state) const {
@@ -200,9 +199,8 @@ base::Status JoinBuild::FinalizeSink(OperatorState& state) const {
 
 struct Join::State : OperatorState {
   State(Context& c, uint32_t build)
-      : OperatorState(c), context(&c), build_use(*this, build) {}
+      : OperatorState(c), build_use(*this, build) {}
 
-  Context* context;
   PipelineUse build_use;
   RowBatch& gathered = NewForRun<RowBatch>();
   // Set for a left join when some rows didn't match. The next call outputs
@@ -265,13 +263,13 @@ void Join::OutputMatched(const RowBatch& in,
   }
   if (out.size() && !spec_.outputs.empty()) {
     b.rows.Gather(&s.gathered, {s.paired, s.paired + in.row_count()},
-                  &out.selection(), *s.context);
+                  &out.selection(), s.context());
     for (const JoinSpec::Output& output : spec_.outputs) {
       out.AddColumn(s.gathered.column(output.column),
                     s.gathered.buffer(output.column));
     }
   } else {
-    AddNullColumns(spec_, b.rows, *s.context, out);
+    AddNullColumns(spec_, b.rows, s.context(), out);
   }
   s.unmatched = spec_.kind == JoinSpec::Kind::kLeft && out.size() != in.size();
 }
@@ -281,7 +279,7 @@ void Join::OutputMissed(const JoinBuild::Built& b,
                         State& s) const {
   s.unmatched = false;
   out.mutable_selection().KeepMatching(s.paired, kNoBuildRow, /*equal=*/true);
-  AddNullColumns(spec_, b.rows, *s.context, out);
+  AddNullColumns(spec_, b.rows, s.context(), out);
 }
 
 }  // namespace perfetto::trace_processor::core::exec

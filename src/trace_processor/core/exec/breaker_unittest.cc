@@ -91,7 +91,7 @@ class Reverse final : public Breaker {
     uint32_t count = std::min(kMaxBatchRows, rows - s.served);
     out.Reset();
     // In a buffer, as the state can go before the batch does.
-    ColumnBuffer buffer = s.context->TakeBuffer(sizeof(int64_t));
+    ColumnBuffer buffer = s.context().TakeBuffer(sizeof(int64_t));
     int64_t* values = buffer.chunk().Values<int64_t>();
     std::copy_n(s.values.data() + s.served, count, values);
     out.AddColumn(ColumnView::Reference(StorageType{Int64{}}, values),
@@ -179,7 +179,7 @@ class Total final : public Sink {
   explicit Total(uint32_t* builds) : builds_(builds) {}
 
   struct Sum : OperatorState {
-    using OperatorState::OperatorState;
+    explicit Sum(Context& context) : OperatorState(context) {}
     int64_t& value = NewValue<int64_t>(0);
   };
 
@@ -212,9 +212,7 @@ class WithTotal final : public Transform {
   explicit WithTotal(uint32_t total) : total_(total) {}
 
   struct State : OperatorState {
-    State(Context& c, uint32_t total)
-        : OperatorState(c), context(&c), use(*this, total) {}
-    Context* context;
+    State(Context& c, uint32_t total) : OperatorState(c), use(*this, total) {}
     PipelineUse use;
   };
 
@@ -229,7 +227,7 @@ class WithTotal final : public Transform {
       s.Fail(built.status());
       return false;
     }
-    ColumnBuffer buffer = s.context->TakeBuffer(sizeof(int64_t));
+    ColumnBuffer buffer = s.context().TakeBuffer(sizeof(int64_t));
     int64_t* values = buffer.chunk().Values<int64_t>();
     std::fill_n(values, kMaxBatchRows, (*built)->Cast<Total::Sum>().value);
     batch.SetColumn(1, ColumnView::Reference(StorageType{Int64{}}, values),
@@ -288,7 +286,7 @@ class CountEndRuns final : public Transform {
 
   struct Counter {
     explicit Counter(uint32_t* e) : ends(e) {}
-    void EndRun() { ++*ends; }
+    void EndRun(uint64_t) { ++*ends; }
     uint32_t* ends;
   };
 

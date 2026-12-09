@@ -75,9 +75,7 @@ class Filter final : public Transform {
   friend class PipelineFormatter;
 
   struct State : OperatorState {
-    explicit State(Context& c) : OperatorState(c), context(&c) {}
-    // Where the run's params are.
-    const Context* context;
+    explicit State(Context& context) : OperatorState(context) {}
     // The batch rows still kept, increasing.
     std::array<uint32_t, kMaxBatchRows>& rows =
         NewForState<std::array<uint32_t, kMaxBatchRows>>();

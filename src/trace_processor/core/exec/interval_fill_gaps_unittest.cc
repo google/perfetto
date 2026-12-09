@@ -77,7 +77,7 @@ class RowsSource final : public Source {
 
  private:
   struct State : OperatorState {
-    using OperatorState::OperatorState;
+    explicit State(Context& context) : OperatorState(context) {}
     uint32_t emitted = 0;
   };
   std::vector<std::vector<int64_t>> rows_;

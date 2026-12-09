@@ -119,17 +119,15 @@ class NodeIndex {
 struct GraphTree::State : OperatorState {
   struct Tree : util::GraphTree {
     using util::GraphTree::operator=;
-    void EndRun() { static_cast<util::GraphTree&>(*this) = {}; }
+    void EndRun(uint64_t) { static_cast<util::GraphTree&>(*this) = {}; }
   };
 
   State(Context& c, const GraphTreeSpec& spec)
       : OperatorState(c),
-        context(&c),
         nodes(*this, spec.nodes),
         edges(*this, spec.edges),
         seeds(*this, spec.seeds) {}
 
-  Context* context;
   // The inputs, streamed in through the run's Context.
   PipelineUse nodes;
   PipelineUse edges;
@@ -180,9 +178,9 @@ base::Status GraphTree::Build(State& s) const {
       }
     }
     s.retained.Project(*batch, spec_.retained_columns);
-    RETURN_IF_ERROR(s.rows.Append(s.retained, *s.context));
+    RETURN_IF_ERROR(s.rows.Append(s.retained, s.context()));
   }
-  RETURN_IF_ERROR(s.context->error());
+  RETURN_IF_ERROR(s.context().error());
 
   auto node_count = static_cast<uint32_t>(s.id_of_node.size());
   NodeIndex index;
@@ -209,7 +207,7 @@ base::Status GraphTree::Build(State& s) const {
     }
     seeds.resize(found);
   }
-  RETURN_IF_ERROR(s.context->error());
+  RETURN_IF_ERROR(s.context().error());
 
   // A dominator tree has one root, so it grows from an extra node with an
   // edge to every seed.
@@ -242,7 +240,7 @@ base::Status GraphTree::Build(State& s) const {
     sources.resize(found);
     targets.resize(found);
   }
-  RETURN_IF_ERROR(s.context->error());
+  RETURN_IF_ERROR(s.context().error());
   if (dominator) {
     for (uint32_t seed : seeds) {
       sources.push_back(node_count);
@@ -296,9 +294,9 @@ bool GraphTree::GetData(RowBatch& out, OperatorState& state) const {
     return false;
   }
 
-  ColumnBuffer parent_ids = s.context->TakeBuffer(sizeof(int64_t));
-  ColumnBuffer numbers = s.context->TakeBuffer(sizeof(uint32_t));
-  ColumnBuffer parent_numbers = s.context->TakeBuffer(sizeof(uint32_t));
+  ColumnBuffer parent_ids = s.context().TakeBuffer(sizeof(int64_t));
+  ColumnBuffer numbers = s.context().TakeBuffer(sizeof(uint32_t));
+  ColumnBuffer parent_numbers = s.context().TakeBuffer(sizeof(uint32_t));
   ColumnChunk& parent_id_chunk = parent_ids.chunk();
   auto* parent_id = parent_id_chunk.Values<int64_t>();
   parent_id_chunk.validity.resize(kMaxBatchRows);
@@ -319,7 +317,7 @@ bool GraphTree::GetData(RowBatch& out, OperatorState& state) const {
   s.served += count;
 
   const uint32_t* rows = s.gather_rows.data();
-  s.rows.Gather(&s.gathered, {rows, rows + count}, *s.context);
+  s.rows.Gather(&s.gathered, {rows, rows + count}, s.context());
   for (uint32_t c = 0; c < s.gathered.column_count(); ++c) {
     out.AddColumn(s.gathered.column(c), s.gathered.buffer(c));
   }

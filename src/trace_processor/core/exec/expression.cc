@@ -399,7 +399,7 @@ class Evaluator {
 
   // Ends a run (see NewForRun()): the registers let go of their
   // buffers.
-  void EndRun() {
+  void EndRun(uint64_t) {
     for (Register& reg : regs_) {
       reg = Register();
     }
@@ -783,7 +783,7 @@ class Evaluator {
 };
 
 struct ComputeState : OperatorState {
-  using OperatorState::OperatorState;
+  explicit ComputeState(Context& context) : OperatorState(context) {}
   FlexVector<Evaluator*>& evaluators = NewForState<FlexVector<Evaluator*>>();
 };
 

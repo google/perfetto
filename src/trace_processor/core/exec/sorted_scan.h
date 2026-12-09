@@ -110,9 +110,8 @@ class SortedScan final : public Source {
   friend class PipelineFormatter;
 
   struct State : OperatorState {
-    using OperatorState::OperatorState;
+    explicit State(Context& context) : OperatorState(context) {}
     RangeReader reader;
-    const Context* context = nullptr;
     bool searched = false;
   };
 

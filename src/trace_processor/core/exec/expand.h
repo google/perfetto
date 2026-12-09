@@ -45,8 +45,7 @@ class Expand final : public Transform {
   friend class PipelineFormatter;
 
   struct State : OperatorState {
-    explicit State(Context& c) : OperatorState(c), context(&c) {}
-    Context* context;
+    explicit State(Context& context) : OperatorState(context) {}
   };
 
   std::vector<uint32_t> columns_;

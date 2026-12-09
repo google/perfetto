@@ -71,9 +71,8 @@ class IndexScan final : public Source {
   friend class PipelineFormatter;
 
   struct State : OperatorState {
-    using OperatorState::OperatorState;
+    explicit State(Context& context) : OperatorState(context) {}
     RowListReader reader;
-    const Context* context = nullptr;
     // By equality: prefix popcounts of sparse null columns.
     std::vector<Slab<uint32_t>> popcounts;
     // By equality: the column as filter::SearchIndexEqual takes it.

@@ -44,7 +44,7 @@ uint32_t Pipelines::Add(std::unique_ptr<Source> input,
 
 PipelineUse::PipelineUse(OperatorState& owner, uint32_t id)
     : context_(&owner.context()), id_(id) {
-  owner.memory().uses.push_back(id);
+  context_->AddUse(id);
 }
 
 base::StatusOr<OperatorState*> PipelineUse::Built() {
@@ -89,7 +89,7 @@ bool Served::GetData(RowBatch& out, OperatorState& state) const {
   // Built the first time, and then only looked up.
   base::StatusOr<OperatorState*> sink = s.use.Built();
   if (!sink.ok()) {
-    s.context().Fail(sink.status());
+    s.Fail(sink.status());
     s.done = true;
     return false;
   }

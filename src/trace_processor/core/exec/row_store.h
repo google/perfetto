@@ -107,9 +107,8 @@ class RowStore {
   // Lets go of every row held.
   void Clear();
 
-  // Clear(), keeping only small allocations for the next run (see
-  // OperatorState::NewForRun()).
-  void EndRun();
+  // Clear(), keeping at most `kept` bytes of each list for the next run.
+  void EndRun(uint64_t kept);
 
   // By column of the batches appended, whether it is never read back: such
   // a column is not held, and reads back as nulls of its type. Variant

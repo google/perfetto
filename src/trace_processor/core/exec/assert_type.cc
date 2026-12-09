@@ -233,7 +233,7 @@ bool AssertType::Process(RowBatch& batch, OperatorState& state) const {
   if (column.kind() != ColumnView::Kind::kVariant && column.type() == type_) {
     return true;
   }
-  ColumnBuffer buffer = s.context->TakeBuffer(ValueWidth(type_));
+  ColumnBuffer buffer = s.context().TakeBuffer(ValueWidth(type_));
   ColumnChunk& chunk = buffer.chunk();
   chunk.SizeValidity();
   if (column.kind() != ColumnView::Kind::kVariant) {
@@ -321,7 +321,7 @@ OperatorState* NullColumn::MakeState(Context& context) const {
 }
 
 bool NullColumn::Process(RowBatch& batch, OperatorState& state) const {
-  batch.SetNullColumn(column_, type_, *state.Cast<State>().context);
+  batch.SetNullColumn(column_, type_, state.Cast<State>().context());
   return true;
 }
 

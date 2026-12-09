@@ -149,8 +149,10 @@ class TreeParentFirst : public Operator {
       // Grows to at least `count` nodes, ahead of need.
       void Grow(uint32_t count);
       void Clear();
-      // Ends a run (see NewForRun()).
-      void EndRun();
+      void EndRun(uint64_t kept) {
+        Empty(&out, kept);
+        Empty(&first_waiting, kept);
+      }
     };
 
     // Rows which arrived before their parent. Each knows its node and the
@@ -164,12 +166,13 @@ class TreeParentFirst : public Operator {
       uint32_t let_go = 0;
 
       void Clear();
-      // Ends a run (see NewForRun()).
-      void EndRun();
+      void EndRun(uint64_t kept) {
+        Empty(&rows, kept);
+        Empty(&node, kept);
+        Empty(&next_waiting, kept);
+        let_go = 0;
+      }
     };
-
-    // What rows let go are gathered into.
-    Context* context = nullptr;
 
     // The nodes, and the rows waiting on them.
     Nodes& nodes = NewForRun<Nodes>();

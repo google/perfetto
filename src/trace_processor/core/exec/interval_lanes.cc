@@ -179,12 +179,12 @@ PERFETTO_ALWAYS_INLINE void CollectedLanes::Add(uint32_t number,
   range.end++;
 }
 
-void CollectedLanes::EndRun() {
+void CollectedLanes::EndRun(uint64_t kept) {
   reader_.Reset();
-  EmptyVector(&intervals_);
-  EmptyVector(&ranges_);
-  EmptyVector(&by_number_);
-  rows_.EndRun();
+  Empty(&intervals_, kept);
+  Empty(&ranges_, kept);
+  Empty(&by_number_, kept);
+  Empty(&rows_, kept);
 }
 
 void CollectedLanes::Clear() {
@@ -217,9 +217,9 @@ void LaneKeys::Gather(RowBatch* out,
   rows_.Gather(out, handles, c);
 }
 
-void LaneKeys::EndRun() {
+void LaneKeys::EndRun(uint64_t kept) {
   Clear();
-  rows_.EndRun();
+  Empty(&rows_, kept);
 }
 
 void LaneKeys::Clear() {
@@ -253,7 +253,7 @@ void BoundsColumns::AddDurTo(RowBatch* out) const {
   out->AddColumn(ColumnView::Reference(StorageType{Int64{}}, dur), dur_buffer_);
 }
 
-void BoundsColumns::EndRun() {
+void BoundsColumns::EndRun(uint64_t) {
   Clear();
 }
 

@@ -52,10 +52,7 @@ class CombineBatches final : public Operator {
 
  private:
   struct State : OperatorState {
-    explicit State(Context& c) : OperatorState(c), context(&c) {}
-
-    // Provides the buffers combined rows are copied into.
-    Context* context;
+    explicit State(Context& context) : OperatorState(context) {}
 
     // The buffered rows.
     BatchBuffer& buffered = NewForRun<BatchBuffer>();

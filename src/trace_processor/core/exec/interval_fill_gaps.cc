@@ -48,7 +48,6 @@ constexpr char kName[] = "INTERVAL FILL GAPS";
 struct IntervalFillGaps::State : OperatorState {
   State(Context& c, const IntervalFillGapsSpec& spec)
       : OperatorState(c),
-        context(&c),
         background_input(*this, spec.background.pipeline),
         background(NewForRun<CollectedLanes>(
             spec.background,
@@ -57,7 +56,6 @@ struct IntervalFillGaps::State : OperatorState {
                                     IntervalInputName{kName, "the input"})),
         keys(NewForRun<LaneKeys>(spec.input.key_columns)) {}
 
-  Context* context;
   // The background, streamed in through the run's Context.
   PipelineUse background_input;
 
@@ -85,7 +83,9 @@ struct IntervalFillGaps::State : OperatorState {
   // The shape of each output's input column, from the first input batch:
   // empty until then.
   struct Shapes : std::vector<ColumnShape> {
-    void EndRun() { EmptyVector(this); }
+    void EndRun(uint64_t kept) {
+      Empty(static_cast<std::vector<ColumnShape>*>(this), kept);
+    }
   };
   std::vector<ColumnShape>& shapes = NewForRun<Shapes>();
   // How many gaps have been output, and whether the current input batch has
@@ -141,7 +141,7 @@ bool IntervalFillGaps::EnsureBackgroundRead(State& s) const {
 }
 
 base::Status IntervalFillGaps::ReadBackground(State& s) const {
-  RETURN_IF_ERROR(s.background.Collect(s.background_input, *s.context,
+  RETURN_IF_ERROR(s.background.Collect(s.background_input, s.context(),
                                        shared_ ? &s.lanes : nullptr,
                                        std::numeric_limits<uint32_t>::max()));
   for (uint32_t i = 0; i < s.background.size(); ++i) {
@@ -184,7 +184,7 @@ base::Status IntervalFillGaps::Cover(const RowBatch& in, State& s) const {
   RETURN_IF_ERROR(s.input.Start(in, shared_ ? &s.lanes : nullptr));
   LaneBatch lanes = s.input.batch();
   if (broadcast_) {
-    RETURN_IF_ERROR(s.keys.Hold(in, *s.context));
+    RETURN_IF_ERROR(s.keys.Hold(in, s.context()));
     // The open lane's keys are now carried.
     s.lane_key = LaneKeys::kCarried;
     s.gaps.set_lane(s.lane_key);
@@ -268,7 +268,7 @@ OpResult IntervalFillGaps::ServeFillers(RowBatch& out, State& s) const {
   const IntervalGaps::Gap* fillers = gaps.data() + s.served;
 
   BoundsColumns bounds;
-  bounds.Take(*s.context);
+  bounds.Take(s.context());
   s.rows.resize(count);
   // Strided reads from the gaps, which vector instructions do not speed up.
   PERFETTO_NO_VECTORIZE_LOOP
@@ -278,13 +278,13 @@ OpResult IntervalFillGaps::ServeFillers(RowBatch& out, State& s) const {
     s.rows[i] = fillers[i].id;
   }
   const uint32_t* rows = s.rows.data();
-  s.background.rows().Gather(&s.gathered, {rows, rows + count}, *s.context);
+  s.background.rows().Gather(&s.gathered, {rows, rows + count}, s.context());
   if (broadcast_) {
     PERFETTO_NO_VECTORIZE_LOOP
     for (uint32_t i = 0; i < count; ++i) {
       s.rows[i] = fillers[i].lane;
     }
-    s.keys.Gather(&s.gathered_keys, {rows, rows + count}, *s.context);
+    s.keys.Gather(&s.gathered_keys, {rows, rows + count}, s.context());
   }
 
   for (size_t i = 0; i < spec_.outputs.size(); ++i) {
@@ -317,7 +317,7 @@ OpResult IntervalFillGaps::ServeFillers(RowBatch& out, State& s) const {
         break;
       case FillerSource::kNull:
         out.AddNullColumnLike(s.shapes.empty() ? nullptr : &s.shapes[i],
-                              spec_.outputs[i].fallback, *s.context);
+                              spec_.outputs[i].fallback, s.context());
         break;
     }
   }

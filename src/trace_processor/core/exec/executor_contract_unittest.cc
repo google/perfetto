@@ -229,7 +229,7 @@ class ContractSource final : public Source {
                  bool mark_last = false)
       : chunks_(std::move(chunks)), fail_(fail), mark_last_(mark_last) {}
   struct State : OperatorState {
-    using OperatorState::OperatorState;
+    explicit State(Context& context) : OperatorState(context) {}
     size_t next = 0;
     bool failed = false;
   };
@@ -273,7 +273,7 @@ class ContractFilter final : public Operator {
   void DescribeColumns(StepColumns*) const override {}
 
   struct State : OperatorState {
-    using OperatorState::OperatorState;
+    explicit State(Context& context) : OperatorState(context) {}
     std::vector<uint32_t> selected;
   };
   OperatorState* MakeState(Context& context) const override {
@@ -327,7 +327,7 @@ class KeepNonNegative final : public Transform {
   explicit KeepNonNegative(bool hold) : hold_(hold) {}
 
   struct State : OperatorState {
-    using OperatorState::OperatorState;
+    explicit State(Context& context) : OperatorState(context) {}
     std::vector<uint32_t> selected;
     FlexVector<int64_t>* seen = nullptr;
   };

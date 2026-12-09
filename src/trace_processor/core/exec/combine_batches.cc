@@ -45,7 +45,7 @@ OpResult CombineBatches::Execute(const RowBatch& in,
       return OpResult::kNeedMoreInput;
     }
   }
-  s.buffered.Append(in, *s.context);
+  s.buffered.Append(in, s.context());
   if (s.buffered.size() >= kTargetBatchRows) {
     s.buffered.Take(out);
   } else {

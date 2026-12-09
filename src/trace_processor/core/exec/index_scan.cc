@@ -77,7 +77,6 @@ IndexScan::~IndexScan() = default;
 OperatorState* IndexScan::MakeState(Context& context) const {
   auto state = context.NewState<State>();
   state->reader.Init(columns_, &context);
-  state->context = &context;
   state->popcounts.resize(equalities_.size());
   for (uint32_t i = 0; i < equalities_.size(); ++i) {
     const dataframe::Column& column = *equalities_[i].column;
@@ -103,11 +102,11 @@ base::Span<const uint32_t> IndexScan::Find(State& s,
   *rows_outlive_run = true;
   base::Span<const uint32_t> entries(
       permutation_->data(), permutation_->data() + permutation_->size());
-  const ParamValue* values = s.context->params().b;
+  const ParamValue* values = s.context().params().b;
   bool one_key = whole_key_;
   for (uint32_t i = 0; i < equalities_.size() && !entries.empty(); ++i) {
     const Equality& eq = equalities_[i];
-    PERFETTO_DCHECK(eq.param < s.context->params().size());
+    PERFETTO_DCHECK(eq.param < s.context().params().size());
     const ParamValue& cast = values[eq.param];
     if (cast.validity == CastFilterValueResult::kNoneMatch) {
       entries.e = entries.b;
@@ -135,13 +134,13 @@ base::Span<const uint32_t> IndexScan::Find(State& s,
     // The entries are rows in order, so only the rows between the first and
     // the last need searching.
     Range range =
-        searches_.Find(*s.context, {*entries.b, *(entries.e - 1) + 1});
+        searches_.Find(s.context(), {*entries.b, *(entries.e - 1) + 1});
     const uint32_t* b = std::lower_bound(entries.b, entries.e, range.b);
     const uint32_t* e = std::lower_bound(b, entries.e, range.e);
     return base::Span<const uint32_t>(b, e);
   }
   auto rows = static_cast<uint32_t>(permutation_->size());
-  Range range = searches_.Find(*s.context, {0, rows});
+  Range range = searches_.Find(s.context(), {0, rows});
   *rows_outlive_run = false;
   s.in_range.clear();
   for (const uint32_t* it = entries.b; it != entries.e; ++it) {

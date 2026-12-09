@@ -85,9 +85,7 @@ class TreeNumberNodes final : public Transform {
     uint32_t* parent_nodes;
   };
   struct State : OperatorState {
-    explicit State(Context& c) : OperatorState(c), context(&c) {}
-    // What the numbers are written in.
-    Context* context;
+    explicit State(Context& context) : OperatorState(context) {}
 
     // The number of each id seen.
     // While the ids arriving are 0, 1, 2, ... they are already node numbers,

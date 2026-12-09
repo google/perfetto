@@ -92,14 +92,12 @@ class IntervalFlatten : public Operator {
     // start of every run, and zeroed as used.
     struct TreeStates : FlexVector<int64_t> {
       uint64_t first = 0;
-      void EndRun() {
-        Empty(static_cast<FlexVector<int64_t>*>(this), kRunKeptBytes);
+      void EndRun(uint64_t kept) {
+        Empty(static_cast<FlexVector<int64_t>*>(this), kept);
         resize(first);
       }
     };
 
-    // What output columns are copied out to.
-    Context* context = nullptr;
     // Words of state a group.
     uint32_t stride = 0;
 

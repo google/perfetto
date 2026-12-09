@@ -353,11 +353,11 @@ void GroupTable::Grow(uint32_t groups) {
   }
 }
 
-void GroupTable::EndRun() {
+void GroupTable::EndRun(uint64_t kept) {
   Clear();
-  Empty(&slots_, kRunKeptBytes);
-  Empty(&hashes_, kRunKeptBytes);
-  Empty(&group_rows_, kRunKeptBytes);
+  Empty(&slots_, kept);
+  Empty(&hashes_, kept);
+  Empty(&group_rows_, kept);
 }
 
 void GroupTable::Clear() {

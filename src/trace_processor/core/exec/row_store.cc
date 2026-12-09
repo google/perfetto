@@ -203,22 +203,22 @@ void RowStore::Clear() {
   size_ = 0;
 }
 
-void RowStore::EndRun() {
+void RowStore::EndRun(uint64_t kept) {
   Clear();
-  Empty(&ends_, kRunKeptBytes);
-  Empty(&places_, kRunKeptBytes);
-  Empty(&nullable_, kRunKeptBytes);
-  Empty(&sequence_, kRunKeptBytes);
+  Empty(&ends_, kept);
+  Empty(&places_, kept);
+  Empty(&nullable_, kept);
+  Empty(&sequence_, kept);
   for (FlexVector<GatherSource>& sources : sources_) {
-    Empty(&sources, kRunKeptBytes);
+    Empty(&sources, kept);
   }
   // The batches kept for reuse take a few KB each.
-  size_t keep = kRunKeptBytes / sizeof(RowBatch);
+  uint64_t keep = kept / sizeof(RowBatch);
   if (batches_.size() > keep) {
-    batches_.resize(keep);
+    batches_.resize(static_cast<size_t>(keep));
   }
   if (views_.size() > keep) {
-    views_.resize(keep);
+    views_.resize(static_cast<size_t>(keep));
   }
 }
 

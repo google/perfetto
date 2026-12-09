@@ -40,9 +40,7 @@ namespace {
 
 class KeyPathsState : public OperatorState {
  public:
-  explicit KeyPathsState(Context& c) : OperatorState(c), context(&c) {}
-
-  Context* context;
+  explicit KeyPathsState(Context& context) : OperatorState(context) {}
 
   // Numbers the distinct values of the key columns.
   GroupTable& values = NewForRun<GroupTable>();
@@ -78,9 +76,9 @@ bool TreeKeyPaths::Process(RowBatch& batch, OperatorState& state) const {
     return false;
   }
 
-  ColumnBuffer path_buffer = s.context->TakeBuffer(sizeof(int64_t));
+  ColumnBuffer path_buffer = s.context().TakeBuffer(sizeof(int64_t));
   int64_t* path_values = path_buffer.chunk().Values<int64_t>();
-  ColumnBuffer parent_buffer = s.context->TakeBuffer(sizeof(int64_t));
+  ColumnBuffer parent_buffer = s.context().TakeBuffer(sizeof(int64_t));
   ColumnChunk& parent_chunk = parent_buffer.chunk();
   int64_t* parent_values = parent_chunk.Values<int64_t>();
   parent_chunk.SizeValidity();

@@ -70,7 +70,7 @@ class HashAggregate : public Breaker {
     // With no keys, the aggregate state of the single group: zero again once
     // a run ends.
     struct Total : FlexVector<int64_t> {
-      void EndRun() { std::fill(begin(), end(), 0); }
+      void EndRun(uint64_t) { std::fill(begin(), end(), 0); }
     };
 
     // The groups, and each one's aggregate states.

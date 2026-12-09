@@ -76,7 +76,7 @@ class Intervals final : public Source {
 
  private:
   struct State : OperatorState {
-    using OperatorState::OperatorState;
+    explicit State(Context& context) : OperatorState(context) {}
     uint32_t next = 0;
   };
   std::vector<int64_t> ts_;

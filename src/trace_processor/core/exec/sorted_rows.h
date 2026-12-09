@@ -110,9 +110,8 @@ class SortedRows {
   uint32_t GatherInPlace(RowBatch* out, uint32_t at, Context& context);
   void Clear();
 
-  // Clear(), keeping only small allocations for the next run (see
-  // OperatorState::NewForRun()).
-  void EndRun();
+  // Clear(), keeping at most `kept` bytes of each list for the next run.
+  void EndRun(uint64_t kept);
 
   // Which columns are not held (see RowStore::SetUnread).
   void SetUnread(std::vector<bool> unread) {

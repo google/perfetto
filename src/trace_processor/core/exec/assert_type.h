@@ -59,9 +59,7 @@ class AssertType final : public Transform {
   friend class PipelineFormatter;
 
   struct State : OperatorState {
-    explicit State(Context& c) : OperatorState(c), context(&c) {}
-    // What the converted column is written in.
-    Context* context;
+    explicit State(Context& context) : OperatorState(context) {}
   };
 
   bool Widen(const ColumnView&, const Selection&, ColumnChunk&, State&) const;
@@ -95,8 +93,7 @@ class NullColumn final : public Transform {
   friend class PipelineFormatter;
 
   struct State : OperatorState {
-    explicit State(Context& c) : OperatorState(c), context(&c) {}
-    Context* context;
+    explicit State(Context& context) : OperatorState(context) {}
   };
 
   uint32_t column_;

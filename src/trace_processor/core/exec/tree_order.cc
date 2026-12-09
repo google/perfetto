@@ -112,7 +112,7 @@ bool TreeChildFirst::Consume(const RowBatch& in, Breaker::State& state) const {
     s.has_row.set(node);
   }
   s.nodes_seen = nodes_seen;
-  s.Fail(s.rows.Append(in, *s.context));
+  s.Fail(s.rows.Append(in, s.context()));
   return !s.failed();
 }
 
@@ -218,7 +218,7 @@ bool TreeChildFirst::Serve(RowBatch& out, Breaker::State& state) const {
   } else {
     const uint32_t* begin = s.order.data() + s.emitted;
     count = s.rows.Gather(
-        &out, base::Span<const uint32_t>(begin, begin + count), *s.context);
+        &out, base::Span<const uint32_t>(begin, begin + count), s.context());
   }
   s.emitted += count;
   return true;
@@ -240,21 +240,9 @@ PERFETTO_NO_INLINE void TreeParentFirst::State::Nodes::Grow(uint32_t count) {
             kNoNode);
 }
 
-void TreeParentFirst::State::Nodes::EndRun() {
-  Empty(&out, kRunKeptBytes);
-  Empty(&first_waiting, kRunKeptBytes);
-}
-
 void TreeParentFirst::State::Nodes::Clear() {
   out.clear();
   first_waiting.clear();
-}
-
-void TreeParentFirst::State::Waiting::EndRun() {
-  rows.EndRun();
-  Empty(&node, kRunKeptBytes);
-  Empty(&next_waiting, kRunKeptBytes);
-  let_go = 0;
 }
 
 void TreeParentFirst::State::Waiting::Clear() {
@@ -266,7 +254,6 @@ void TreeParentFirst::State::Waiting::Clear() {
 
 OperatorState* TreeParentFirst::MakeState(Context& context) const {
   auto state = context.NewState<State>();
-  state->context = &context;
   state->held.rows.SetUnread(unread_);
   return state;
 }
@@ -286,7 +273,7 @@ PERFETTO_NO_INLINE OpResult TreeParentFirst::LetGo(RowBatch& out,
   uint32_t count = std::min(kMaxBatchRows, total - s.served);
   const uint32_t* begin = s.letting_go.data() + s.served;
   count = s.held.rows.Gather(
-      &out, base::Span<const uint32_t>(begin, begin + count), *s.context);
+      &out, base::Span<const uint32_t>(begin, begin + count), s.context());
   s.served += count;
   if (s.served < total) {
     return OpResult::kHaveMoreOutput;
@@ -354,7 +341,7 @@ OpResult TreeParentFirst::Execute(const RowBatch& in,
   if (!s.holding.empty()) {
     s.held_batch.CopyFrom(in);
     s.held_batch.mutable_selection().Keep(s.holding.span());
-    s.Fail(s.held.rows.Append(s.held_batch, *s.context));
+    s.Fail(s.held.rows.Append(s.held_batch, s.context()));
     if (s.failed()) {
       return OpResult::kError;
     }

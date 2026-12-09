@@ -45,15 +45,13 @@ class AccumulateState : public OperatorState {
   AccumulateState(
       Context& c,
       base::Span<const std::unique_ptr<AggregateFunction>> functions)
-      : OperatorState(c), context(&c) {
+      : OperatorState(c) {
     for (const auto& function : functions) {
       seen.push_back(&NewForRun<SeenBytes>());
       stride += function->state_words();
     }
   }
 
-  // What each batch's columns are written in.
-  Context* context;
   // Words of state per node.
   uint32_t stride = 0;
 
@@ -160,7 +158,7 @@ bool Accumulate(const TreeAccumulateSpec& spec,
                      states, &overflow);
 
     // Written at the batch's rows, as every column of it is.
-    ColumnBuffer buffer = s.context->TakeBuffer(sizeof(int64_t));
+    ColumnBuffer buffer = s.context().TakeBuffer(sizeof(int64_t));
     ColumnChunk& chunk = buffer.chunk();
     int64_t* values = chunk.Values<int64_t>();
     chunk.SizeValidity();

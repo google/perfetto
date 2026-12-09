@@ -109,7 +109,7 @@ OperatorState* Expand::MakeState(Context& context) const {
 }
 
 bool Expand::Process(RowBatch& batch, OperatorState& state) const {
-  Context& context = *state.Cast<State>().context;
+  Context& context = state.Cast<State>().context();
   for (uint32_t column : columns_) {
     ColumnView view = batch.column(column);
     PERFETTO_DCHECK(view.kind() == ColumnView::Kind::kSparse);

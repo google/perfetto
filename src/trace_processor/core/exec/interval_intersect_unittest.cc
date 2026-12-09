@@ -56,7 +56,6 @@ class TableSource final : public Source {
 
   OperatorState* MakeState(Context& context) const override {
     auto state = context.NewState<State>();
-    state->context = &context;
     return state;
   }
   void Rewind(OperatorState& state) const override {
@@ -78,7 +77,7 @@ class TableSource final : public Source {
     }
     out.Reset();
     for (uint32_t c = 0; c < columns_; ++c) {
-      test::AddCopy(*s.context, s.columns[c], nullptr, &out);
+      test::AddCopy(s.context(), s.columns[c], nullptr, &out);
     }
     out.SetRowCount(count);
     s.offset += count;
@@ -87,8 +86,7 @@ class TableSource final : public Source {
 
  private:
   struct State : OperatorState {
-    using OperatorState::OperatorState;
-    Context* context = nullptr;
+    explicit State(Context& context) : OperatorState(context) {}
     uint32_t offset = 0;
     std::vector<std::vector<int64_t>> columns;
   };

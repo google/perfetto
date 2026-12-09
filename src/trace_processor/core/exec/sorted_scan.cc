@@ -95,7 +95,6 @@ SortedScan::~SortedScan() = default;
 OperatorState* SortedScan::MakeState(Context& context) const {
   auto state = context.NewState<State>();
   state->reader.Init(columns_);
-  state->context = &context;
   return state;
 }
 
@@ -167,7 +166,7 @@ Range SortedSearches::FindIdEq(const Context& context, Range rows) const {
 bool SortedScan::GetData(RowBatch& out, OperatorState& state) const {
   State& s = state.Cast<State>();
   if (PERFETTO_UNLIKELY(!s.searched)) {
-    s.reader.Start(searches_.Find(*s.context, {0, row_count_}), direction_);
+    s.reader.Start(searches_.Find(s.context(), {0, row_count_}), direction_);
     s.searched = true;
   }
   return s.reader.Read(out);

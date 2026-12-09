@@ -52,7 +52,6 @@ class ColumnsSource final : public Source {
 
   OperatorState* MakeState(Context& context) const override {
     auto state = context.NewState<State>();
-    state->context = &context;
     return state;
   }
   void Rewind(OperatorState& state) const override {
@@ -75,7 +74,7 @@ class ColumnsSource final : public Source {
         values[row] = value.value_or(0);
         present.change(row, value.has_value());
       }
-      test::AddCopy(*s.context, values, &present, &out);
+      test::AddCopy(s.context(), values, &present, &out);
     }
     out.SetRowCount(count);
     s.offset += count;
@@ -84,8 +83,7 @@ class ColumnsSource final : public Source {
 
  private:
   struct State : OperatorState {
-    using OperatorState::OperatorState;
-    Context* context = nullptr;
+    explicit State(Context& context) : OperatorState(context) {}
     uint32_t offset = 0;
   };
 

@@ -31,10 +31,10 @@ OperatorState* Breaker::MakeSinkState(Context& context) const {
 base::Status Breaker::ConsumeBatch(const RowBatch& in,
                                    OperatorState& state) const {
   auto& s = state.Cast<State>();
-  if (!s.context->failed() && Consume(in, s)) {
+  if (!s.context().failed() && Consume(in, s)) {
     return base::OkStatus();
   }
-  return s.context->error();
+  return s.context().error();
 }
 
 base::Status Breaker::FinalizeSink(OperatorState& state) const {
@@ -42,7 +42,7 @@ base::Status Breaker::FinalizeSink(OperatorState& state) const {
   if (Finalize(s)) {
     return base::OkStatus();
   }
-  return s.context->error();
+  return s.context().error();
 }
 
 }  // namespace perfetto::trace_processor::core::exec

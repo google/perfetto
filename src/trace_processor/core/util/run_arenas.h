@@ -47,13 +47,27 @@ namespace perfetto::trace_processor::core {
 // is given back as soon as the run ends.
 inline constexpr uint64_t kRunKeptBytes = 64 * 1024;
 
-// Empties a container, keeping its memory only if that is at most `kept`
-// bytes. Each container type a RunArena or ScratchArena holds has one, unless
-// it empties itself with an EndRun() of its own.
+// Empties what a RunArena or ScratchArena holds, keeping its memory only if
+// that is at most `kept` bytes. A type of the executor's own does so with an
+// EndRun(kept) of its own; containers have overloads below.
+template <typename T>
+void Empty(T* t, uint64_t kept) {
+  t->EndRun(kept);
+}
+
 template <typename T>
 void Empty(FlexVector<T>* v, uint64_t kept) {
   if (v->capacity() * sizeof(T) > kept) {
     *v = FlexVector<T>();
+  } else {
+    v->clear();
+  }
+}
+
+template <typename T>
+void Empty(std::vector<T>* v, uint64_t kept) {
+  if (v->capacity() * sizeof(T) > kept) {
+    std::vector<T>().swap(*v);
   } else {
     v->clear();
   }
@@ -107,20 +121,7 @@ class EmptiedArena {
 
   template <typename T>
   static void EmptyOne(void* object) {
-    if constexpr (HasEndRun<T>(0)) {
-      static_cast<T*>(object)->EndRun();
-    } else {
-      Empty(static_cast<T*>(object), kKept);
-    }
-  }
-  template <typename T>
-  static constexpr auto HasEndRun(int)
-      -> decltype(std::declval<T&>().EndRun(), bool()) {
-    return true;
-  }
-  template <typename T>
-  static constexpr bool HasEndRun(...) {
-    return false;
+    Empty(static_cast<T*>(object), kKept);
   }
 
   ObjectArena objects_;
@@ -162,7 +163,7 @@ class ValueArena {
   }
 
   // Whether no value was made in the arena.
-  bool empty() const { return chunks_.empty(); }
+  bool empty() const { return !head_; }
 
   // Puts every value back to the value it was made with.
   void Clear();

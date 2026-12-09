@@ -82,8 +82,9 @@ base::Status ReadKeys(const ColumnView& column,
                       const Selection& selection,
                       bool nullable,
                       FlexVector<Variant>* out) {
-  Variant* keys = out->data();
   uint32_t count = selection.size();
+  out->resize(count);
+  Variant* keys = out->data();
   // Locals: the keys written could otherwise alias them.
   uint32_t start = column.start();
   const uint16_t* indices = selection.prefix() ? nullptr : selection.indices();
@@ -173,10 +174,7 @@ TreeNumberNodes::TreeNumberNodes(uint32_t id_column, uint32_t parent_column)
 TreeNumberNodes::~TreeNumberNodes() = default;
 
 OperatorState* TreeNumberNodes::MakeState(Context& context) const {
-  auto state = context.NewState<State>();
-  state->ids = FlexVector<Variant>::CreateWithSize(kMaxBatchRows);
-  state->parents = FlexVector<Variant>::CreateWithSize(kMaxBatchRows);
-  return state;
+  return context.NewState<State>();
 }
 
 bool TreeNumberNodes::IsDenseForTesting(const OperatorState& state) const {
@@ -293,8 +291,8 @@ bool TreeNumberNodes::NumberByKey(const RowBatch& in,
 bool TreeNumberNodes::Process(RowBatch& batch, OperatorState& state) const {
   State& s = state.Cast<State>();
   uint32_t count = batch.size();
-  ColumnBuffer nodes = s.context->TakeBuffer(sizeof(uint32_t));
-  ColumnBuffer parent_nodes = s.context->TakeBuffer(sizeof(uint32_t));
+  ColumnBuffer nodes = s.context().TakeBuffer(sizeof(uint32_t));
+  ColumnBuffer parent_nodes = s.context().TakeBuffer(sizeof(uint32_t));
   Numbers output{nodes.chunk().Values<uint32_t>(),
                  parent_nodes.chunk().Values<uint32_t>()};
   bool in_order = s.dense && NumberInOrder(batch, count, output, s);

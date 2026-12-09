@@ -32,10 +32,7 @@ namespace perfetto::trace_processor::core::exec {
 class Breaker : public Sink {
  public:
   struct State : OperatorState {
-    explicit State(Context& c) : OperatorState(c), context(&c) {}
-
-    // What the columns served are filled in.
-    Context* context;
+    explicit State(Context& context) : OperatorState(context) {}
   };
 
   ~Breaker() override;
@@ -45,6 +42,10 @@ class Breaker : public Sink {
 
   // Same as Operator::SetUnreadColumns().
   virtual void SetUnreadColumns(std::vector<bool>) {}
+
+  // Fills `out` from what was consumed, or returns false when nothing is
+  // left or on failure (see Context::failed()).
+  virtual bool Serve(RowBatch& out, State& state) const = 0;
 
   // As Source::InPlace(), for the batches Serve() outputs.
   virtual const RowsInPlace* InPlace(const OperatorState&) const {
@@ -61,8 +62,6 @@ class Breaker : public Sink {
   Breaker() = default;
 
  private:
-  friend class Served;
-
   // Creates the state for the buffered data.
   virtual State* CreateState(Context& context) const = 0;
 
@@ -70,10 +69,6 @@ class Breaker : public Sink {
   // Both return false on failure, having said why with Context::Fail().
   virtual bool Consume(const RowBatch& in, State& state) const = 0;
   virtual bool Finalize(State& state) const = 0;
-
-  // Fills `out` from what was consumed, or returns false when nothing is
-  // left or on failure (see Context::failed()).
-  virtual bool Serve(RowBatch& out, State& state) const = 0;
 };
 
 }  // namespace perfetto::trace_processor::core::exec

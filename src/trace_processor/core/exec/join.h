@@ -46,10 +46,10 @@ class JoinBuild final : public Sink {
                             OperatorState& state) const override;
   base::Status FinalizeSink(OperatorState& state) const override;
 
- private:
-  friend class Join;
+  // The rows built and how to find them by key, which Join reads.
   struct Built;
 
+ private:
   uint32_t key_;
   std::vector<bool> unread_;
 };

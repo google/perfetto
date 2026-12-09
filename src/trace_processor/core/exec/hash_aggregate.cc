@@ -182,7 +182,7 @@ bool HashAggregate::Serve(RowBatch& out, Breaker::State& state) const {
   std::iota(s.served_rows.begin(), s.served_rows.end(), s.emitted);
   const uint32_t* rows = s.served_rows.data();
   for (uint32_t k = 0; k < spec_.key_columns.size(); ++k) {
-    ColumnBuffer buffer = s.context->TakeBuffer(ValueWidth(s.key_types[k]));
+    ColumnBuffer buffer = s.context().TakeBuffer(ValueWidth(s.key_types[k]));
     ColumnView view =
         WriteKeys(s.groups, k, s.emitted, count, s.key_types[k], buffer);
     out.AddColumn(view, std::move(buffer));
@@ -197,7 +197,7 @@ bool HashAggregate::Serve(RowBatch& out, Breaker::State& state) const {
       states.seen = s.seen[a]->For(groups, !s.consumed);
     }
     ColumnBuffer buffer =
-        FinalizeToBuffer(*s.context, *functions_[a], states, rows, count);
+        FinalizeToBuffer(s.context(), *functions_[a], states, rows, count);
     // Take the view before moving the buffer, since argument evaluation order
     // is unspecified.
     ColumnView view = ResultView(buffer);

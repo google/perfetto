@@ -22,10 +22,7 @@
 
 namespace perfetto::trace_processor::core::exec {
 
-OperatorState::OperatorState(Context& context)
-    : context_(&context),
-      memory_(&context.making()),
-      states_(&context.states()) {}
+OperatorState::OperatorState(Context& context) : context_(&context) {}
 
 OperatorState* Transform::MakeState(Context& context) const {
   return context.NewState<OperatorState>();

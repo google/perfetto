@@ -90,9 +90,9 @@ uint8_t* SeenBytes::For(uint32_t groups, bool nulls) {
   return bytes_.data();
 }
 
-void SeenBytes::EndRun() {
+void SeenBytes::EndRun(uint64_t kept) {
   Clear();
-  Empty(&bytes_, kRunKeptBytes);
+  Empty(&bytes_, kept);
 }
 
 void SeenBytes::Clear() {

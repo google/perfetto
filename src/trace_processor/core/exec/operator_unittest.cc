@@ -67,7 +67,7 @@ class DropOddRows final : public Operator {
 
  private:
   struct State : OperatorState {
-    using OperatorState::OperatorState;
+    explicit State(Context& context) : OperatorState(context) {}
     uint32_t selected[kMaxBatchRows];
   };
 };
@@ -105,7 +105,7 @@ class Twice final : public Operator {
 
  private:
   struct State : OperatorState {
-    using OperatorState::OperatorState;
+    explicit State(Context& context) : OperatorState(context) {}
     bool& again = NewValue<bool>(false);
   };
 };
@@ -178,7 +178,7 @@ TEST(SinkTest, ReadsColumnsWhichDoNotShareARowView) {
 
    private:
     struct State : OperatorState {
-      using OperatorState::OperatorState;
+      explicit State(Context& context) : OperatorState(context) {}
       bool done = false;
     };
     const std::vector<int64_t>* payload_;
@@ -250,7 +250,7 @@ class Trailer final : public Operator {
 
  private:
   struct State : OperatorState {
-    using OperatorState::OperatorState;
+    explicit State(Context& context) : OperatorState(context) {}
     uint32_t& let_go = NewValue<uint32_t>();
   };
 
@@ -286,7 +286,7 @@ class Recording final : public Operator {
 
  private:
   struct State : OperatorState {
-    using OperatorState::OperatorState;
+    explicit State(Context& context) : OperatorState(context) {}
     FlexVector<uint32_t>& seen = NewForRun<FlexVector<uint32_t>>();
   };
 
@@ -386,7 +386,7 @@ class DropOddRowsInPlace final : public Transform {
 
  private:
   struct State : OperatorState {
-    using OperatorState::OperatorState;
+    explicit State(Context& context) : OperatorState(context) {}
     uint32_t selected[kMaxBatchRows];
   };
 };

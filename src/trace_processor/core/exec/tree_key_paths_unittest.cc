@@ -54,7 +54,6 @@ class KeyedRows final : public Source {
 
   OperatorState* MakeState(Context& context) const override {
     auto state = context.NewState<State>();
-    state->context = &context;
     return state;
   }
   void Rewind(OperatorState& state) const override {
@@ -82,9 +81,9 @@ class KeyedRows final : public Source {
       }
     }
     out.Reset();
-    test::AddCopy(*s.context, s.ids, nullptr, &out);
-    test::AddCopy(*s.context, s.parents, &s.validity, &out);
-    test::AddCopy(*s.context, s.keys, nullptr, &out);
+    test::AddCopy(s.context(), s.ids, nullptr, &out);
+    test::AddCopy(s.context(), s.parents, &s.validity, &out);
+    test::AddCopy(s.context(), s.keys, nullptr, &out);
     out.SetRowCount(count);
     s.offset += count;
     return true;
@@ -92,8 +91,7 @@ class KeyedRows final : public Source {
 
  private:
   struct State : OperatorState {
-    using OperatorState::OperatorState;
-    Context* context = nullptr;
+    explicit State(Context& context) : OperatorState(context) {}
     uint32_t offset = 0;
     std::vector<int64_t> ids;
     std::vector<int64_t> parents;

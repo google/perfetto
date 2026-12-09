@@ -61,7 +61,6 @@ Pipeline::~Pipeline() = default;
 
 OperatorState* Pipeline::MakeState(Context& context) const {
   auto state = context.NewState<State>();
-  state->context = &context;
   state->source = &source_;
   state->source_state = source_.MakeState(context);
   // Built at its size, the vector needs no code to grow.
@@ -80,9 +79,9 @@ void Pipeline::MakeStepStates(State& s) const {
     const auto* transform = std::get_if<std::unique_ptr<Transform>>(&step);
     s.operators.push_back(
         transform
-            ? (*transform)->MakeState(*s.context)
+            ? (*transform)->MakeState(s.context())
             : base::unchecked_get<std::unique_ptr<Operator>>(step)->MakeState(
-                  *s.context));
+                  s.context()));
   }
   for (size_t seg = 0; seg < segments_.size(); ++seg) {
     const Segment& segment = segments_[seg];
@@ -296,15 +295,15 @@ PERFETTO_NO_INLINE void Pipeline::Stop(State& state) const {
 
 PERFETTO_NO_INLINE void Pipeline::SourceDone(State& s) const {
   s.flags |= State::kSourceDone;
-  if (s.context->failed()) {
+  if (s.context().failed()) {
     s.flags |= State::kFailed;
   }
 }
 
 PERFETTO_NO_INLINE void Pipeline::StepFailed(State& s) {
   s.flags |= State::kFailed;
-  if (!s.context->failed()) {
-    s.context->Fail(base::ErrStatus("a step failed without saying why"));
+  if (!s.context().failed()) {
+    s.context().Fail(base::ErrStatus("a step failed without saying why"));
   }
 }
 

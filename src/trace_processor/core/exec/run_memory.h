@@ -25,18 +25,6 @@
 
 namespace perfetto::trace_processor::core::exec {
 
-// Empties a std::vector which a type of the executor's own keeps for a run,
-// where its elements cannot be in a FlexVector, keeping its memory only if it
-// is small (see kRunKeptBytes).
-template <typename T>
-void EmptyVector(std::vector<T>* v) {
-  if (v->capacity() * sizeof(T) > kRunKeptBytes) {
-    std::vector<T>().swap(*v);
-  } else {
-    v->clear();
-  }
-}
-
 // What one run of a pipeline holds, beyond the states of its steps: the
 // arenas its steps' run members are made in, which ending the run clears, and
 // the other pipelines it used, whose runs end with it.

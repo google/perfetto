@@ -56,9 +56,8 @@ class GroupTable {
 
   uint32_t size() const { return static_cast<uint32_t>(hashes_.size()); }
   void Clear();
-  // Clear(), keeping only small allocations for the next run (see
-  // OperatorState::NewForRun()).
-  void EndRun();
+  // Clear(), keeping at most `kept` bytes of each list for the next run.
+  void EndRun(uint64_t kept);
 
   // Reserves `words` zeroed words after each group's keys for the caller to
   // store per-group data. Must be called before the first batch.

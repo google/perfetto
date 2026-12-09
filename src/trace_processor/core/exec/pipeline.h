@@ -80,7 +80,7 @@ class Pipeline final : public Source {
   };
 
   struct State : OperatorState {
-    using OperatorState::OperatorState;
+    explicit State(Context& context) : OperatorState(context) {}
 
     // What a run has run into, and what the plan is, in one byte.
     enum Flag : uint8_t {
@@ -104,7 +104,6 @@ class Pipeline final : public Source {
 
     // What Next() reads on its fast path, together.
     uint8_t flags = 0;
-    Context* context = nullptr;
     const Source* source = nullptr;
     OperatorState* source_state = nullptr;
     // The last segment's transforms, whichever segment that is.

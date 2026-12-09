@@ -21,6 +21,7 @@
 #include <memory>
 #include <utility>
 
+#include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/span.h"
 #include "perfetto/ext/base/status_or.h"
@@ -127,13 +128,33 @@ class Context {
     return states_.New<T>(*this, std::forward<Args>(args)...);
   }
 
-  // The run memory of the pipeline whose states are being made.
-  RunMemory& making() { return *making_; }
+  // What a state being made keeps, in its pipeline's memory (see operator.h).
+  template <typename T, typename... Args>
+  T& NewForRun(Args&&... args) {
+    return *making().run.New<T>(std::forward<Args>(args)...);
+  }
+  template <typename T, typename... Args>
+  T& NewScratch(Args&&... args) {
+    return *making().scratch.New<T>(std::forward<Args>(args)...);
+  }
+  template <typename T>
+  T& NewValue(T initial = T()) {
+    return *making().values.New<T>(initial);
+  }
+  template <typename T, typename... Args>
+  T& NewForState(Args&&... args) {
+    return *states_.New<T>(std::forward<Args>(args)...);
+  }
 
-  // Where states, and what they keep for as long as they live, are made.
-  ObjectArena& states() { return states_; }
+  // Ends pipeline `id`'s run with the run of the pipeline being made.
+  void AddUse(uint32_t id) { making().uses.push_back(id); }
 
  private:
+  RunMemory& making() {
+    PERFETTO_DCHECK(making_);
+    return *making_;
+  }
+
   // A pipeline's states, made the first time it runs and kept for the next
   // runs, which end them instead.
   struct Slot {
