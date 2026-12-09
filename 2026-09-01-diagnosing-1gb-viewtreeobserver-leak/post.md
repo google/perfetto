@@ -6,7 +6,7 @@ summary: How a single background scrim view silently leaked nearly 1 GB of UI hi
 cover: cover.png
 ---
 
-A background scrim view—just a semi-transparent overlay that dims content behind a modal or drawer—ended up retaining nearly 900 MB of memory in a production Android app. Over 58 open-and-dismiss cycles, it pinned 58 dead view hierarchies and 50 high-resolution `Bitmap` buffers in a process whose Java heap was only 83 MB.
+A background scrim view (a semi-transparent overlay that dims content behind a modal or drawer) ended up retaining nearly 900 MB of memory in a production Android app. Over 58 open-and-dismiss cycles, it pinned 58 dead view hierarchies and 50 high-resolution `Bitmap` buffers in a process whose Java heap was only 83 MB.
 
 The culprit was a [ViewTreeObserver](https://developer.android.com/reference/kotlin/android/view/ViewTreeObserver) listener that never got unregistered. We've seen this same class of leak repeatedly across large Android apps (from 12.8 MB of stranded image thumbnails to 61.1 MB of orphaned audio player UI to this ~900 MB scrim bug), usually because of AOSP lifecycle details that aren't obvious from the public API.
 
@@ -131,7 +131,7 @@ override fun onDestroyView() {
 }
 ```
 
-By the time a Fragment runs [`onDestroyView()`](https://developer.android.com/reference/androidx/fragment/app/Fragment#onDestroyView\(\)), its view hierarchy has already been detached from the window (`mAttachInfo == null`). In AOSP, calling `view.viewTreeObserver` when `mAttachInfo` is `null` does not return the active window observer—it allocates a brand-new, empty `mFloatingTreeObserver`.
+By the time a Fragment runs [`onDestroyView()`](https://developer.android.com/reference/androidx/fragment/app/Fragment#onDestroyView\(\)), its view hierarchy has already been detached from the window (`mAttachInfo == null`). In AOSP, calling `view.viewTreeObserver` when `mAttachInfo` is `null` does not return the active window observer; it allocates a brand-new, empty `mFloatingTreeObserver`.
 
 Your `removeOnGlobalLayoutListener(...)` call runs against that empty floating observer and silently no-ops, while the live window `ViewTreeObserver` keeps holding your listener and the destroyed Fragment. Contrast that with `onDetachedFromWindow()`, where `mAttachInfo` is still non-null, so `viewTreeObserver` still resolves to the active window observer.
 
@@ -207,11 +207,11 @@ toolbar.addOnLayoutChangeListener(layoutListener)
 toolbar.removeOnLayoutChangeListener(layoutListener)
 ```
 
-`View.OnLayoutChangeListener` callbacks live inside the view itself (`View.mListenerInfo.mOnLayoutChangeListeners`) rather than on `ViewRootImpl`. Because the callback never escapes to the window root, it shares the view's lifetime—even if teardown is missed, it gets garbage-collected with the view.
+`View.OnLayoutChangeListener` callbacks live inside the view itself (`View.mListenerInfo.mOnLayoutChangeListeners`) rather than on `ViewRootImpl`. Because the callback never escapes to the window root, it shares the view's lifetime. Even if teardown is missed, it gets garbage-collected with the view.
 
 ### Wrap window-wide observers in `OnAttachStateChangeListener`
 
-Sometimes you genuinely need a window-scoped `ViewTreeObserver`—for example, tracking IME insets, observing scroll offsets across sibling views, or coordinating multi-view layouts. In those cases, bind registration to the host view's attach state:
+Sometimes you genuinely need a window-scoped `ViewTreeObserver`, for example to track IME insets, observe scroll offsets across sibling views, or coordinate multi-view layouts. In those cases, bind registration to the host view's attach state:
 
 ```kotlin
 /**

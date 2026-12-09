@@ -10,7 +10,7 @@ If you've ever taken a heap dump of an Android app, you've probably seen `java.l
 
 Most of the time it's easy to shrug and move on. Apps are text-heavy (user profiles, localized labels, API responses, URLs), so a high `String` count looks like normal overhead rather than a bug like a leaked `Activity` or a massive `Bitmap`.
 
-The catch is how heap dumps are usually browsed: class by class, instance by instance, sorted by size. Small repeated strings from API payloads—like `"Partly Cloudy"` or `"București"`—sink to the bottom and scatter across thousands of separate rows. You only see the duplication when you group instances by their value, which an instance-by-instance view doesn't do.
+The catch is how heap dumps are usually browsed: class by class, instance by instance, sorted by size. Small repeated strings from API payloads (like `"Partly Cloudy"` or `"București"`) sink to the bottom and scatter across thousands of separate rows. You only see the duplication when you group instances by their value, which an instance-by-instance view doesn't do.
 
 Everything below comes from a small sample app built for this post. It displays an hourly weather forecast of 100 rows and reloads it repeatedly, the way a real app would. The code is intentionally ordinary: a JSON payload, a data class, a list. After a few minutes of use, a heap dump holds 61,752 `String` objects. Let's see how many of them are duplicates.
 
@@ -72,9 +72,9 @@ That answers the question: roughly 48,000 of the 61,752 strings are copies of ju
 
 ### What the duplication costs
 
-The next step is to add `SUM(self_size)`. Every row comes back at 16 bytes per instance—whether the string is 9 characters or 21. In an HPROF dump, `self_size` measures only the `String` object header (its class pointer, lock word, `count`, and `hash`). To see the characters, you have to follow an object reference to a separate backing array.
+The next step is to add `SUM(self_size)`. Every row comes back at 16 bytes per instance, whether the string is 9 characters or 21. In an HPROF dump, `self_size` measures only the `String` object header (its class pointer, lock word, `count`, and `hash`). To see the characters, you have to follow an object reference to a separate backing array.
 
-(In device memory, ART actually stores characters inline inside the `java.lang.String` allocation—if you check `s.charAt(i)` compiled with `dex2oat` in [Compiler Explorer](https://godbolt.org/), the ARM64 code reads directly from `[String_ptr + 16]` with no pointer indirection. Because the legacy JVM HPROF format can't represent variable-length class instances, ART synthesizes a `byte[]` or `char[]` array when writing a heap dump so standard profiling tools can read it.)
+(In device memory, ART actually stores characters inline inside the `java.lang.String` allocation. If you check `s.charAt(i)` compiled with `dex2oat` in [Compiler Explorer](https://godbolt.org/), the ARM64 code reads directly from `[String_ptr + 16]` with no pointer indirection. Because the legacy JVM HPROF format can't represent variable-length class instances, ART synthesizes a `byte[]` or `char[]` array when writing a heap dump so standard profiling tools can read it.)
 
 To count the characters in Perfetto, we follow that synthetic reference. It takes three more joins:
 
@@ -216,7 +216,7 @@ Because the JSON schema is flat, every hourly record carries the same `timezone`
 
 Together, those 5 fields account for 60,000 of the 61,752 `String` instances in the dump.
 
-This `N objects × M repeated fields` multiplier shows up all the time in production apps—not from memory leaks, just from legitimate cached data: product catalogs repeating category names, currency codes (`"EUR"`), or stock labels (`"In Stock"`); messaging timelines repeating sender names or delivery states (`"DELIVERED"`); offline caches and Room entities repeating timezones, locales, or status strings. Even when your app legitimately needs thousands of domain objects in memory, they don't each need their own copy of `"Partly Cloudy"`.
+This `N objects × M repeated fields` multiplier shows up all the time in production apps, not from memory leaks, just from legitimate cached data: product catalogs repeating category names, currency codes (`"EUR"`), or stock labels (`"In Stock"`); messaging timelines repeating sender names or delivery states (`"DELIVERED"`); offline caches and Room entities repeating timezones, locales, or status strings. Even when your app legitimately needs thousands of domain objects in memory, they don't each need their own copy of `"Partly Cloudy"`.
 
 ## Fixing It
 
@@ -304,7 +304,7 @@ You might wonder why `PooledStringSerializer` uses an `LruCache` instead of call
 
 Unlike a naive `static HashMap<String, String>` (which holds strong references), ART stores runtime-interned strings in a native weak intern table (`weak_interns_`). Once `forecastHistory` is cleared and nothing references `"Partly Cloudy"`, ART's GC sweeps it out of `weak_interns_` (`SweepInternTableWeaks`) and reclaims the memory, and `intern()` also shares instances process-wide across libraries and modules.
 
-The catch is tight loops: every `.intern()` call crosses into native code (`@FastNative`) and acquires ART's process-wide mutex (`Locks::intern_table_lock_`). Interning 5 fields across 12,000 rows means 60,000 global lock acquisitions—contending with class loading and other threads—plus extra entries for the GC to scan during weak-root sweeps.
+The catch is tight loops: every `.intern()` call crosses into native code (`@FastNative`) and acquires ART's process-wide mutex (`Locks::intern_table_lock_`). Interning 5 fields across 12,000 rows means 60,000 global lock acquisitions (contending with class loading and other threads), plus extra entries for the GC to scan during weak-root sweeps.
 
 A bounded `LruCache<String, String>` (or a plain `HashMap<String, String>` created for a single JSON decode pass and discarded right after) stays 100% in Kotlin heap memory with no JNI transitions and no global lock contention.
 
