@@ -28,14 +28,23 @@ Each is described below.
 one of a fixed list of shapes, defined together in one type,
 `AdvancedAnalyticsEvent`. Each shape is a plain object with a `kind` and a
 fixed set of fields
-([`analytics_impl.ts`](https://github.com/google/perfetto/blob/4a09fe7ec81a5c162ad30467c6955f4418f501e6/ui/src/core/analytics/analytics_impl.ts#L73-L105)):
+([`analytics_impl.ts`](https://github.com/google/perfetto/blob/f3a66b7b72878642d89202e8964075c32a4c95f7/ui/src/core/analytics/analytics_impl.ts#L79-L128)):
 
 ```ts
 // ui/src/core/analytics/analytics_impl.ts
 export type AdvancedAnalyticsEvent =
   | {kind: 'trace_loaded'; traceLoadId; traceFormat; traceSizeBucket; loadMs}
   | {kind: 'plugin_loaded'; traceLoadId; plugin; loadMs; hasTracks}
-  | {kind: 'plugin_usage'; reportId; traceLoadId; plugin; feature; ...}; // planned
+  | {
+      kind: 'plugin_usage';
+      reportId;
+      traceLoadId;
+      intervalMs;
+      plugin;
+      screenSamples;
+      mouseMs;
+      interactions;
+    };
 ```
 
 This isn't an interface that other code can implement: the compiler only
@@ -50,7 +59,7 @@ of `core/` can call it directly. `AnalyticsInternal` extends the public
 `Analytics` interface and is only visible to core. It only exposes
 fact-reporting methods such as `traceLoaded(...)` and `trackRegistered(...)`,
 and `core/analytics/` decides what extended events to build and send
-([`analytics_impl.ts`](https://github.com/google/perfetto/blob/4a09fe7ec81a5c162ad30467c6955f4418f501e6/ui/src/core/analytics/analytics_impl.ts#L108-L133)):
+([`analytics_impl.ts`](https://github.com/google/perfetto/blob/f3a66b7b72878642d89202e8964075c32a4c95f7/ui/src/core/analytics/analytics_impl.ts#L131-L169)):
 
 ```ts
 // ui/src/public/analytics.ts: what plugins see
@@ -74,7 +83,7 @@ So no plugin can report facts, call `logAdvancedEvent`, or even refer to the
 
 **3. `logAdvancedEvent` checks the `useAdvancedAnalytics` setting before every
 send.** It sends nothing unless the setting is on
-([`analytics_impl.ts`](https://github.com/google/perfetto/blob/4a09fe7ec81a5c162ad30467c6955f4418f501e6/ui/src/core/analytics/analytics_impl.ts#L321-L328)):
+([`analytics_impl.ts`](https://github.com/google/perfetto/blob/f3a66b7b72878642d89202e8964075c32a4c95f7/ui/src/core/analytics/analytics_impl.ts#L411-L418)):
 
 ```ts
 // ui/src/core/analytics/analytics_impl.ts
@@ -87,10 +96,15 @@ private logAdvancedEvent(event: AdvancedAnalyticsEvent) {
 The setting is read on every call, rather than once at startup, because the UI
 only learns whether the user is a Google employee shortly after the page
 loads
-([test](https://github.com/google/perfetto/blob/4a09fe7ec81a5c162ad30467c6955f4418f501e6/ui/src/core/analytics/analytics_impl_unittest.ts#L132-L144)).
-A unit test checks that nothing is sent while the setting is off, so removing
+([test](https://github.com/google/perfetto/blob/f3a66b7b72878642d89202e8964075c32a4c95f7/ui/src/core/analytics/analytics_impl_unittest.ts#L136-L148)).
+Unit tests check that nothing is sent while the setting is off, so removing
 the check would fail CI
-([test](https://github.com/google/perfetto/blob/4a09fe7ec81a5c162ad30467c6955f4418f501e6/ui/src/core/analytics/analytics_impl_unittest.ts#L126-L130)).
+([trace/plugin load test](https://github.com/google/perfetto/blob/f3a66b7b72878642d89202e8964075c32a4c95f7/ui/src/core/analytics/analytics_impl_unittest.ts#L130-L134),
+[plugin usage test](https://github.com/google/perfetto/blob/f3a66b7b72878642d89202e8964075c32a4c95f7/ui/src/core/analytics/analytics_impl_unittest.ts#L352-L358)).
+Plugin usage measurement itself also only runs while `useAdvancedAnalytics` is
+on: when it is off, no listeners or timers are attached
+([`analytics_impl.ts`](https://github.com/google/perfetto/blob/f3a66b7b72878642d89202e8964075c32a4c95f7/ui/src/core/analytics/analytics_impl.ts#L394-L407),
+[test](https://github.com/google/perfetto/blob/f3a66b7b72878642d89202e8964075c32a4c95f7/ui/src/core/analytics/analytics_impl_unittest.ts#L239-L265)).
 
 **4. `useAdvancedAnalytics` is only on for Google employees.** This is the
 sequence of calls, from page load to the setting:
