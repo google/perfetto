@@ -1028,7 +1028,9 @@ CREATE PERFETTO VIEW protolog(
   -- Stacktrace captured at the message's logpoint.
   stacktrace STRING,
   -- The location of the logpoint.
-  location STRING
+  location STRING,
+  -- Unique process id of the producer that emitted the log message.
+  upid JOINID(process.id)
 )
 AS
 SELECT * FROM __intrinsic_protolog;
