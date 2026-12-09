@@ -393,6 +393,10 @@ std::optional<uint32_t> OutputProperties::PositionOf(ColumnId column) const {
   return static_cast<uint32_t>(it - columns.begin());
 }
 
+bool OutputProperties::IsUnique(ColumnId column) const {
+  return std::find(unique.begin(), unique.end(), column) != unique.end();
+}
+
 const PlanType& OutputProperties::TypeOf(ColumnId column) const {
   std::optional<uint32_t> position = PositionOf(column);
   PERFETTO_CHECK(position);

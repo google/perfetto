@@ -104,6 +104,7 @@ BENCHMARK(BM_Connection_Pipeline_Scan);
 //   1: the same join in plain SQLite, for comparison.
 //   2, 3: scanning each side alone, to show the join's own cost.
 //   4: a pipeline JOIN where about 1 slice in 10 has no matching thread.
+//   5: a pipeline JOIN on tid, whose keys aren't a sequence, so are hashed.
 // Each query sums a joined column, so it doesn't pay to return 1M rows.
 void BM_Connection_JoinSlicesThreads(benchmark::State& state) {
   StringPool pool;
@@ -122,7 +123,9 @@ void BM_Connection_JoinSlicesThreads(benchmark::State& state) {
     )
     SELECT n AS id, (n * 7919) % 65536 AS utid FROM numbers;
     CREATE PERFETTO TABLE strays AS
-    SELECT id, (id * 7919) % 72817 AS utid FROM slices
+    SELECT id, (id * 7919) % 72817 AS utid FROM slices;
+    CREATE PERFETTO TABLE by_tid AS
+    SELECT id, ((id * 7919) % 65536) * 3 AS tid FROM slices
   )"));
   PERFETTO_CHECK(setup.ok());
   const char* queries[] = {
@@ -130,7 +133,8 @@ void BM_Connection_JoinSlicesThreads(benchmark::State& state) {
       "SELECT SUM(tid) AS total FROM slices JOIN threads USING (utid)",
       "FROM slices |> AGGREGATE SUM(utid) AS total",
       "FROM threads |> AGGREGATE SUM(tid) AS total",
-      "FROM strays |> JOIN threads USING (utid) |> AGGREGATE SUM(tid) AS t"};
+      "FROM strays |> JOIN threads USING (utid) |> AGGREGATE SUM(tid) AS t",
+      "FROM by_tid |> JOIN threads USING (tid) |> AGGREGATE SUM(utid) AS t"};
   const char* query = queries[state.range(0)];
   for (auto _ : state) {
     auto res = conn->Execute(SqlSource::FromExecuteQuery(query));
@@ -138,7 +142,7 @@ void BM_Connection_JoinSlicesThreads(benchmark::State& state) {
   }
   state.SetItemsProcessed(static_cast<int64_t>(state.iterations()) * 1048576);
 }
-BENCHMARK(BM_Connection_JoinSlicesThreads)->DenseRange(0, 4);
+BENCHMARK(BM_Connection_JoinSlicesThreads)->DenseRange(0, 5);
 
 }  // namespace
 }  // namespace perfetto::trace_processor

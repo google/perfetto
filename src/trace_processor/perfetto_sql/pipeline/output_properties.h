@@ -106,6 +106,9 @@ struct OutputProperties {
   // The direction the rows walk the tree of `node` and `parent` in, if known.
   std::optional<TreeDirection> TreeWalk(ColumnId node, ColumnId parent) const;
 
+  // Whether no two rows hold the same value of `column`, other than null.
+  bool IsUnique(ColumnId column) const;
+
   // The column numbering the groups of `keys`, if the rows carry one.
   std::optional<ColumnId> GroupNumbersOf(base::Span<const ColumnId> keys) const;
 
@@ -122,6 +125,9 @@ struct OutputProperties {
 
   // The tree the rows are numbered as, if any.
   std::optional<Tree> tree;
+
+  // The columns no two rows hold the same value of, other than null.
+  std::vector<ColumnId> unique;
 
   // The group number columns, which stay valid when rows are reordered.
   std::vector<GroupNumbers> group_numbers;
