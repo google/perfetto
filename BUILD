@@ -32,6 +32,10 @@ load(
     "perfetto_go_proto_library",
     "perfetto_java_lite_proto_library",
     "perfetto_java_proto_library",
+    "perfetto_kt_jvm_lite_proto_group",
+    "perfetto_kt_jvm_lite_proto_library",
+    "perfetto_kt_jvm_proto_group",
+    "perfetto_kt_jvm_proto_library",
     "perfetto_proto_descriptor",
     "perfetto_proto_library",
     "perfetto_py_binary",
@@ -8587,6 +8591,1788 @@ perfetto_cc_library(
         ":protos_perfetto_trace_track_event_zero",
         ":protos_perfetto_trace_translation_zero",
         ":protozero",
+    ],
+)
+
+# GN target: [//protos/perfetto/config:source_set]
+perfetto_kt_jvm_proto_group(
+    name = "config_kt_proto",
+    visibility = [
+        "//visibility:public",
+    ],
+    exports = [
+        ":protos_perfetto_common_protos_kt_proto",
+        ":protos_perfetto_common_semantic_type_protos_kt_proto",
+        ":protos_perfetto_config_android_protos_kt_proto",
+        ":protos_perfetto_config_ftrace_protos_kt_proto",
+        ":protos_perfetto_config_gpu_protos_kt_proto",
+        ":protos_perfetto_config_inode_file_protos_kt_proto",
+        ":protos_perfetto_config_interceptors_protos_kt_proto",
+        ":protos_perfetto_config_linux_protos_kt_proto",
+        ":protos_perfetto_config_power_protos_kt_proto",
+        ":protos_perfetto_config_priority_boost_protos_kt_proto",
+        ":protos_perfetto_config_process_stats_protos_kt_proto",
+        ":protos_perfetto_config_profiling_protos_kt_proto",
+        ":protos_perfetto_config_protos_kt_proto",
+        ":protos_perfetto_config_protovm_protos_kt_proto",
+        ":protos_perfetto_config_qnx_protos_kt_proto",
+        ":protos_perfetto_config_statsd_protos_kt_proto",
+        ":protos_perfetto_config_sys_stats_protos_kt_proto",
+        ":protos_perfetto_config_system_info_protos_kt_proto",
+        ":protos_perfetto_config_track_event_protos_kt_proto",
+        ":protos_perfetto_protovm_protos_kt_proto",
+    ],
+)
+
+# GN target: [//protos/perfetto/config:source_set]
+perfetto_kt_jvm_lite_proto_group(
+    name = "config_kt_proto_lite",
+    visibility = [
+        "//visibility:public",
+    ],
+    exports = [
+        ":protos_perfetto_common_protos_kt_proto_lite",
+        ":protos_perfetto_common_semantic_type_protos_kt_proto_lite",
+        ":protos_perfetto_config_android_protos_kt_proto_lite",
+        ":protos_perfetto_config_ftrace_protos_kt_proto_lite",
+        ":protos_perfetto_config_gpu_protos_kt_proto_lite",
+        ":protos_perfetto_config_inode_file_protos_kt_proto_lite",
+        ":protos_perfetto_config_interceptors_protos_kt_proto_lite",
+        ":protos_perfetto_config_linux_protos_kt_proto_lite",
+        ":protos_perfetto_config_power_protos_kt_proto_lite",
+        ":protos_perfetto_config_priority_boost_protos_kt_proto_lite",
+        ":protos_perfetto_config_process_stats_protos_kt_proto_lite",
+        ":protos_perfetto_config_profiling_protos_kt_proto_lite",
+        ":protos_perfetto_config_protos_kt_proto_lite",
+        ":protos_perfetto_config_protovm_protos_kt_proto_lite",
+        ":protos_perfetto_config_qnx_protos_kt_proto_lite",
+        ":protos_perfetto_config_statsd_protos_kt_proto_lite",
+        ":protos_perfetto_config_sys_stats_protos_kt_proto_lite",
+        ":protos_perfetto_config_system_info_protos_kt_proto_lite",
+        ":protos_perfetto_config_track_event_protos_kt_proto_lite",
+        ":protos_perfetto_protovm_protos_kt_proto_lite",
+    ],
+)
+
+# GN target: [//protos/perfetto/trace:non_minimal_source_set, //protos/perfetto/trace:minimal_source_set]
+perfetto_kt_jvm_proto_group(
+    name = "trace_kt_proto",
+    visibility = PERFETTO_CONFIG.public_visibility,
+    exports = [
+        ":protos_perfetto_common_protos_kt_proto",
+        ":protos_perfetto_common_semantic_type_protos_kt_proto",
+        ":protos_perfetto_config_android_protos_kt_proto",
+        ":protos_perfetto_config_ftrace_protos_kt_proto",
+        ":protos_perfetto_config_gpu_protos_kt_proto",
+        ":protos_perfetto_config_inode_file_protos_kt_proto",
+        ":protos_perfetto_config_interceptors_protos_kt_proto",
+        ":protos_perfetto_config_linux_protos_kt_proto",
+        ":protos_perfetto_config_power_protos_kt_proto",
+        ":protos_perfetto_config_priority_boost_protos_kt_proto",
+        ":protos_perfetto_config_process_stats_protos_kt_proto",
+        ":protos_perfetto_config_profiling_protos_kt_proto",
+        ":protos_perfetto_config_protos_kt_proto",
+        ":protos_perfetto_config_protovm_protos_kt_proto",
+        ":protos_perfetto_config_qnx_protos_kt_proto",
+        ":protos_perfetto_config_statsd_protos_kt_proto",
+        ":protos_perfetto_config_sys_stats_protos_kt_proto",
+        ":protos_perfetto_config_system_info_protos_kt_proto",
+        ":protos_perfetto_config_track_event_protos_kt_proto",
+        ":protos_perfetto_protovm_protos_kt_proto",
+        ":protos_perfetto_trace_android_protos_kt_proto",
+        ":protos_perfetto_trace_chrome_protos_kt_proto",
+        ":protos_perfetto_trace_etw_protos_kt_proto",
+        ":protos_perfetto_trace_filesystem_protos_kt_proto",
+        ":protos_perfetto_trace_ftrace_protos_kt_proto",
+        ":protos_perfetto_trace_generic_kernel_protos_kt_proto",
+        ":protos_perfetto_trace_gpu_protos_kt_proto",
+        ":protos_perfetto_trace_interned_data_protos_kt_proto",
+        ":protos_perfetto_trace_linux_protos_kt_proto",
+        ":protos_perfetto_trace_minimal_protos_kt_proto",
+        ":protos_perfetto_trace_non_minimal_protos_kt_proto",
+        ":protos_perfetto_trace_perfetto_protos_kt_proto",
+        ":protos_perfetto_trace_power_protos_kt_proto",
+        ":protos_perfetto_trace_profiling_inline_callstack_protos_kt_proto",
+        ":protos_perfetto_trace_profiling_protos_kt_proto",
+        ":protos_perfetto_trace_ps_protos_kt_proto",
+        ":protos_perfetto_trace_statsd_protos_kt_proto",
+        ":protos_perfetto_trace_sys_stats_protos_kt_proto",
+        ":protos_perfetto_trace_system_info_protos_kt_proto",
+        ":protos_perfetto_trace_track_event_protos_kt_proto",
+        ":protos_perfetto_trace_translation_protos_kt_proto",
+    ],
+)
+
+# GN target: [//protos/perfetto/trace:non_minimal_source_set, //protos/perfetto/trace:minimal_source_set]
+perfetto_kt_jvm_lite_proto_group(
+    name = "trace_kt_proto_lite",
+    visibility = PERFETTO_CONFIG.public_visibility,
+    exports = [
+        ":protos_perfetto_common_protos_kt_proto_lite",
+        ":protos_perfetto_common_semantic_type_protos_kt_proto_lite",
+        ":protos_perfetto_config_android_protos_kt_proto_lite",
+        ":protos_perfetto_config_ftrace_protos_kt_proto_lite",
+        ":protos_perfetto_config_gpu_protos_kt_proto_lite",
+        ":protos_perfetto_config_inode_file_protos_kt_proto_lite",
+        ":protos_perfetto_config_interceptors_protos_kt_proto_lite",
+        ":protos_perfetto_config_linux_protos_kt_proto_lite",
+        ":protos_perfetto_config_power_protos_kt_proto_lite",
+        ":protos_perfetto_config_priority_boost_protos_kt_proto_lite",
+        ":protos_perfetto_config_process_stats_protos_kt_proto_lite",
+        ":protos_perfetto_config_profiling_protos_kt_proto_lite",
+        ":protos_perfetto_config_protos_kt_proto_lite",
+        ":protos_perfetto_config_protovm_protos_kt_proto_lite",
+        ":protos_perfetto_config_qnx_protos_kt_proto_lite",
+        ":protos_perfetto_config_statsd_protos_kt_proto_lite",
+        ":protos_perfetto_config_sys_stats_protos_kt_proto_lite",
+        ":protos_perfetto_config_system_info_protos_kt_proto_lite",
+        ":protos_perfetto_config_track_event_protos_kt_proto_lite",
+        ":protos_perfetto_protovm_protos_kt_proto_lite",
+        ":protos_perfetto_trace_android_protos_kt_proto_lite",
+        ":protos_perfetto_trace_chrome_protos_kt_proto_lite",
+        ":protos_perfetto_trace_etw_protos_kt_proto_lite",
+        ":protos_perfetto_trace_filesystem_protos_kt_proto_lite",
+        ":protos_perfetto_trace_ftrace_protos_kt_proto_lite",
+        ":protos_perfetto_trace_generic_kernel_protos_kt_proto_lite",
+        ":protos_perfetto_trace_gpu_protos_kt_proto_lite",
+        ":protos_perfetto_trace_interned_data_protos_kt_proto_lite",
+        ":protos_perfetto_trace_linux_protos_kt_proto_lite",
+        ":protos_perfetto_trace_minimal_protos_kt_proto_lite",
+        ":protos_perfetto_trace_non_minimal_protos_kt_proto_lite",
+        ":protos_perfetto_trace_perfetto_protos_kt_proto_lite",
+        ":protos_perfetto_trace_power_protos_kt_proto_lite",
+        ":protos_perfetto_trace_profiling_inline_callstack_protos_kt_proto_lite",
+        ":protos_perfetto_trace_profiling_protos_kt_proto_lite",
+        ":protos_perfetto_trace_ps_protos_kt_proto_lite",
+        ":protos_perfetto_trace_statsd_protos_kt_proto_lite",
+        ":protos_perfetto_trace_sys_stats_protos_kt_proto_lite",
+        ":protos_perfetto_trace_system_info_protos_kt_proto_lite",
+        ":protos_perfetto_trace_track_event_protos_kt_proto_lite",
+        ":protos_perfetto_trace_translation_protos_kt_proto_lite",
+    ],
+)
+
+# GN target: [//protos/perfetto/metrics:source_set]
+perfetto_kt_jvm_proto_group(
+    name = "metrics_kt_proto",
+    visibility = [
+        "//visibility:public",
+    ],
+    exports = [
+        ":protos_perfetto_metrics_android_protos_kt_proto",
+        ":protos_perfetto_metrics_common_protos_kt_proto",
+        ":protos_perfetto_metrics_protos_kt_proto",
+    ],
+)
+
+# GN target: [//protos/perfetto/metrics:source_set]
+perfetto_kt_jvm_lite_proto_group(
+    name = "metrics_kt_proto_lite",
+    visibility = [
+        "//visibility:public",
+    ],
+    exports = [
+        ":protos_perfetto_metrics_android_protos_kt_proto_lite",
+        ":protos_perfetto_metrics_common_protos_kt_proto_lite",
+        ":protos_perfetto_metrics_protos_kt_proto_lite",
+    ],
+)
+
+# GN target: [//protos/third_party/chromium:source_set]
+perfetto_kt_jvm_proto_group(
+    name = "chromium_kt_proto",
+    visibility = PERFETTO_CONFIG.public_visibility,
+    exports = [
+        ":protos_perfetto_trace_track_event_protos_kt_proto",
+        ":protos_third_party_chromium_protos_kt_proto",
+    ],
+)
+
+# GN target: [//protos/third_party/chromium:source_set]
+perfetto_kt_jvm_lite_proto_group(
+    name = "chromium_kt_proto_lite",
+    visibility = PERFETTO_CONFIG.public_visibility,
+    exports = [
+        ":protos_perfetto_trace_track_event_protos_kt_proto_lite",
+        ":protos_third_party_chromium_protos_kt_proto_lite",
+    ],
+)
+
+# GN target: [//protos/third_party/android:android_extensions_source_set]
+perfetto_kt_jvm_proto_group(
+    name = "android_extensions_kt_proto",
+    visibility = PERFETTO_CONFIG.public_visibility,
+    exports = [
+        ":protos_perfetto_common_protos_kt_proto",
+        ":protos_perfetto_common_semantic_type_protos_kt_proto",
+        ":protos_perfetto_config_android_protos_kt_proto",
+        ":protos_perfetto_config_ftrace_protos_kt_proto",
+        ":protos_perfetto_config_gpu_protos_kt_proto",
+        ":protos_perfetto_config_inode_file_protos_kt_proto",
+        ":protos_perfetto_config_interceptors_protos_kt_proto",
+        ":protos_perfetto_config_linux_protos_kt_proto",
+        ":protos_perfetto_config_power_protos_kt_proto",
+        ":protos_perfetto_config_priority_boost_protos_kt_proto",
+        ":protos_perfetto_config_process_stats_protos_kt_proto",
+        ":protos_perfetto_config_profiling_protos_kt_proto",
+        ":protos_perfetto_config_protos_kt_proto",
+        ":protos_perfetto_config_protovm_protos_kt_proto",
+        ":protos_perfetto_config_qnx_protos_kt_proto",
+        ":protos_perfetto_config_statsd_protos_kt_proto",
+        ":protos_perfetto_config_sys_stats_protos_kt_proto",
+        ":protos_perfetto_config_system_info_protos_kt_proto",
+        ":protos_perfetto_config_track_event_protos_kt_proto",
+        ":protos_perfetto_protovm_protos_kt_proto",
+        ":protos_perfetto_trace_android_protos_kt_proto",
+        ":protos_perfetto_trace_chrome_protos_kt_proto",
+        ":protos_perfetto_trace_etw_protos_kt_proto",
+        ":protos_perfetto_trace_field_options_protos_kt_proto",
+        ":protos_perfetto_trace_filesystem_protos_kt_proto",
+        ":protos_perfetto_trace_ftrace_protos_kt_proto",
+        ":protos_perfetto_trace_generic_kernel_protos_kt_proto",
+        ":protos_perfetto_trace_gpu_protos_kt_proto",
+        ":protos_perfetto_trace_interned_data_protos_kt_proto",
+        ":protos_perfetto_trace_linux_protos_kt_proto",
+        ":protos_perfetto_trace_minimal_protos_kt_proto",
+        ":protos_perfetto_trace_non_minimal_protos_kt_proto",
+        ":protos_perfetto_trace_perfetto_protos_kt_proto",
+        ":protos_perfetto_trace_power_protos_kt_proto",
+        ":protos_perfetto_trace_profiling_inline_callstack_protos_kt_proto",
+        ":protos_perfetto_trace_profiling_protos_kt_proto",
+        ":protos_perfetto_trace_ps_protos_kt_proto",
+        ":protos_perfetto_trace_statsd_protos_kt_proto",
+        ":protos_perfetto_trace_sys_stats_protos_kt_proto",
+        ":protos_perfetto_trace_system_info_protos_kt_proto",
+        ":protos_perfetto_trace_track_event_protos_kt_proto",
+        ":protos_perfetto_trace_translation_protos_kt_proto",
+        ":protos_third_party_android_android_extensions_protos_kt_proto",
+        ":protos_third_party_android_art_art_heap_graph_protos_kt_proto",
+        ":protos_third_party_android_connectivity_connectivity_network_trace_protos_kt_proto",
+        ":protos_third_party_android_frameworks_base_proto_tracing_frameworks_base_common_protos_kt_proto",
+        ":protos_third_party_android_frameworks_base_proto_tracing_frameworks_base_interned_data_protos_kt_proto",
+        ":protos_third_party_android_frameworks_base_proto_tracing_frameworks_base_trace_packet_protos_kt_proto",
+        ":protos_third_party_android_frameworks_base_proto_tracing_frameworks_base_track_event_protos_kt_proto",
+        ":protos_third_party_android_frameworks_base_proto_tracing_frameworks_base_wattson_soc_model_protos_kt_proto",
+        ":protos_third_party_android_frameworks_native_tracing_frameworks_native_interned_data_protos_kt_proto",
+        ":protos_third_party_android_frameworks_native_tracing_frameworks_native_trace_packet_protos_kt_proto",
+        ":protos_third_party_android_frameworks_native_tracing_frameworks_native_track_event_protos_kt_proto",
+        ":protos_third_party_android_frameworks_native_tracing_winscope_winscope_extensions_protos_kt_proto",
+        ":protos_third_party_android_frameworks_native_tracing_winscope_winscope_regular_protos_kt_proto",
+        ":protos_third_party_android_packages_modules_bluetooth_tracing_bluetooth_tracing_protos_kt_proto",
+    ],
+)
+
+# GN target: [//protos/third_party/android:android_extensions_source_set]
+perfetto_kt_jvm_lite_proto_group(
+    name = "android_extensions_kt_proto_lite",
+    visibility = PERFETTO_CONFIG.public_visibility,
+    exports = [
+        ":protos_perfetto_common_protos_kt_proto_lite",
+        ":protos_perfetto_common_semantic_type_protos_kt_proto_lite",
+        ":protos_perfetto_config_android_protos_kt_proto_lite",
+        ":protos_perfetto_config_ftrace_protos_kt_proto_lite",
+        ":protos_perfetto_config_gpu_protos_kt_proto_lite",
+        ":protos_perfetto_config_inode_file_protos_kt_proto_lite",
+        ":protos_perfetto_config_interceptors_protos_kt_proto_lite",
+        ":protos_perfetto_config_linux_protos_kt_proto_lite",
+        ":protos_perfetto_config_power_protos_kt_proto_lite",
+        ":protos_perfetto_config_priority_boost_protos_kt_proto_lite",
+        ":protos_perfetto_config_process_stats_protos_kt_proto_lite",
+        ":protos_perfetto_config_profiling_protos_kt_proto_lite",
+        ":protos_perfetto_config_protos_kt_proto_lite",
+        ":protos_perfetto_config_protovm_protos_kt_proto_lite",
+        ":protos_perfetto_config_qnx_protos_kt_proto_lite",
+        ":protos_perfetto_config_statsd_protos_kt_proto_lite",
+        ":protos_perfetto_config_sys_stats_protos_kt_proto_lite",
+        ":protos_perfetto_config_system_info_protos_kt_proto_lite",
+        ":protos_perfetto_config_track_event_protos_kt_proto_lite",
+        ":protos_perfetto_protovm_protos_kt_proto_lite",
+        ":protos_perfetto_trace_android_protos_kt_proto_lite",
+        ":protos_perfetto_trace_chrome_protos_kt_proto_lite",
+        ":protos_perfetto_trace_etw_protos_kt_proto_lite",
+        ":protos_perfetto_trace_field_options_protos_kt_proto_lite",
+        ":protos_perfetto_trace_filesystem_protos_kt_proto_lite",
+        ":protos_perfetto_trace_ftrace_protos_kt_proto_lite",
+        ":protos_perfetto_trace_generic_kernel_protos_kt_proto_lite",
+        ":protos_perfetto_trace_gpu_protos_kt_proto_lite",
+        ":protos_perfetto_trace_interned_data_protos_kt_proto_lite",
+        ":protos_perfetto_trace_linux_protos_kt_proto_lite",
+        ":protos_perfetto_trace_minimal_protos_kt_proto_lite",
+        ":protos_perfetto_trace_non_minimal_protos_kt_proto_lite",
+        ":protos_perfetto_trace_perfetto_protos_kt_proto_lite",
+        ":protos_perfetto_trace_power_protos_kt_proto_lite",
+        ":protos_perfetto_trace_profiling_inline_callstack_protos_kt_proto_lite",
+        ":protos_perfetto_trace_profiling_protos_kt_proto_lite",
+        ":protos_perfetto_trace_ps_protos_kt_proto_lite",
+        ":protos_perfetto_trace_statsd_protos_kt_proto_lite",
+        ":protos_perfetto_trace_sys_stats_protos_kt_proto_lite",
+        ":protos_perfetto_trace_system_info_protos_kt_proto_lite",
+        ":protos_perfetto_trace_track_event_protos_kt_proto_lite",
+        ":protos_perfetto_trace_translation_protos_kt_proto_lite",
+        ":protos_third_party_android_android_extensions_protos_kt_proto_lite",
+        ":protos_third_party_android_art_art_heap_graph_protos_kt_proto_lite",
+        ":protos_third_party_android_connectivity_connectivity_network_trace_protos_kt_proto_lite",
+        ":protos_third_party_android_frameworks_base_proto_tracing_frameworks_base_common_protos_kt_proto_lite",
+        ":protos_third_party_android_frameworks_base_proto_tracing_frameworks_base_interned_data_protos_kt_proto_lite",
+        ":protos_third_party_android_frameworks_base_proto_tracing_frameworks_base_trace_packet_protos_kt_proto_lite",
+        ":protos_third_party_android_frameworks_base_proto_tracing_frameworks_base_track_event_protos_kt_proto_lite",
+        ":protos_third_party_android_frameworks_base_proto_tracing_frameworks_base_wattson_soc_model_protos_kt_proto_lite",
+        ":protos_third_party_android_frameworks_native_tracing_frameworks_native_interned_data_protos_kt_proto_lite",
+        ":protos_third_party_android_frameworks_native_tracing_frameworks_native_trace_packet_protos_kt_proto_lite",
+        ":protos_third_party_android_frameworks_native_tracing_frameworks_native_track_event_protos_kt_proto_lite",
+        ":protos_third_party_android_frameworks_native_tracing_winscope_winscope_extensions_protos_kt_proto_lite",
+        ":protos_third_party_android_frameworks_native_tracing_winscope_winscope_regular_protos_kt_proto_lite",
+        ":protos_third_party_android_packages_modules_bluetooth_tracing_bluetooth_tracing_protos_kt_proto_lite",
+    ],
+)
+
+# GN target: [//protos/perfetto/metrics/chrome:source_set]
+perfetto_kt_jvm_proto_group(
+    name = "chrome_metrics_kt_proto",
+    visibility = PERFETTO_CONFIG.public_visibility,
+    exports = [
+        ":protos_perfetto_metrics_android_protos_kt_proto",
+        ":protos_perfetto_metrics_chrome_protos_kt_proto",
+        ":protos_perfetto_metrics_common_protos_kt_proto",
+        ":protos_perfetto_metrics_custom_options_protos_kt_proto",
+        ":protos_perfetto_metrics_protos_kt_proto",
+    ],
+)
+
+# GN target: [//protos/perfetto/metrics/chrome:source_set]
+perfetto_kt_jvm_lite_proto_group(
+    name = "chrome_metrics_kt_proto_lite",
+    visibility = PERFETTO_CONFIG.public_visibility,
+    exports = [
+        ":protos_perfetto_metrics_android_protos_kt_proto_lite",
+        ":protos_perfetto_metrics_chrome_protos_kt_proto_lite",
+        ":protos_perfetto_metrics_common_protos_kt_proto_lite",
+        ":protos_perfetto_metrics_custom_options_protos_kt_proto_lite",
+        ":protos_perfetto_metrics_protos_kt_proto_lite",
+    ],
+)
+
+# GN target: [//protos/perfetto/trace_processor:source_set]
+perfetto_kt_jvm_proto_group(
+    name = "trace_processor_kt_proto",
+    visibility = PERFETTO_CONFIG.trace_processor_proto_library_visibility,
+    exports = [
+        ":protos_perfetto_common_protos_kt_proto",
+        ":protos_perfetto_perfetto_sql_protos_kt_proto",
+        ":protos_perfetto_protovm_protos_kt_proto",
+        ":protos_perfetto_trace_processor_protos_kt_proto",
+        ":protos_perfetto_trace_summary_protos_kt_proto",
+    ],
+)
+
+# GN target: [//protos/perfetto/trace_processor:source_set]
+perfetto_kt_jvm_lite_proto_group(
+    name = "trace_processor_kt_proto_lite",
+    visibility = PERFETTO_CONFIG.trace_processor_proto_library_visibility,
+    exports = [
+        ":protos_perfetto_common_protos_kt_proto_lite",
+        ":protos_perfetto_perfetto_sql_protos_kt_proto_lite",
+        ":protos_perfetto_protovm_protos_kt_proto_lite",
+        ":protos_perfetto_trace_processor_protos_kt_proto_lite",
+        ":protos_perfetto_trace_summary_protos_kt_proto_lite",
+    ],
+)
+
+# GN target: [//protos/perfetto/trace_summary:source_set]
+perfetto_kt_jvm_proto_group(
+    name = "trace_summary_kt_proto",
+    visibility = [
+        "//visibility:public",
+    ],
+    exports = [
+        ":protos_perfetto_perfetto_sql_protos_kt_proto",
+        ":protos_perfetto_trace_summary_protos_kt_proto",
+    ],
+)
+
+# GN target: [//protos/perfetto/trace_summary:source_set]
+perfetto_kt_jvm_lite_proto_group(
+    name = "trace_summary_kt_proto_lite",
+    visibility = [
+        "//visibility:public",
+    ],
+    exports = [
+        ":protos_perfetto_perfetto_sql_protos_kt_proto_lite",
+        ":protos_perfetto_trace_summary_protos_kt_proto_lite",
+    ],
+)
+
+# GN target: [//protos/perfetto/proto_filtering:source_set]
+perfetto_kt_jvm_proto_group(
+    name = "proto_filter_options_kt_proto",
+    exports = [
+        ":protos_perfetto_common_semantic_type_protos_kt_proto",
+        ":protos_perfetto_proto_filtering_protos_kt_proto",
+    ],
+)
+
+# GN target: [//protos/perfetto/proto_filtering:source_set]
+perfetto_kt_jvm_lite_proto_group(
+    name = "proto_filter_options_kt_proto_lite",
+    exports = [
+        ":protos_perfetto_common_semantic_type_protos_kt_proto_lite",
+        ":protos_perfetto_proto_filtering_protos_kt_proto_lite",
+    ],
+)
+
+# GN target: [//protos/perfetto/common:passthrough_source_set]
+perfetto_kt_jvm_proto_group(
+    name = "passthrough_kt_proto",
+    exports = [
+        ":protos_perfetto_common_passthrough_protos_kt_proto",
+    ],
+)
+
+# GN target: [//protos/perfetto/common:passthrough_source_set]
+perfetto_kt_jvm_lite_proto_group(
+    name = "passthrough_kt_proto_lite",
+    exports = [
+        ":protos_perfetto_common_passthrough_protos_kt_proto_lite",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_common_passthrough_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_common_passthrough_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_common_passthrough_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_common_passthrough_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_common_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_common_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_common_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_common_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_common_semantic_type_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_common_semantic_type_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_common_semantic_type_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_common_semantic_type_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_config_android_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_config_android_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_config_android_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_config_android_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_config_ftrace_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_config_ftrace_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_config_ftrace_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_config_ftrace_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_config_gpu_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_config_gpu_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_config_gpu_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_config_gpu_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_config_inode_file_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_config_inode_file_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_config_inode_file_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_config_inode_file_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_config_interceptors_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_config_interceptors_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_config_interceptors_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_config_interceptors_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_config_linux_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_config_linux_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_config_linux_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_config_linux_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_config_power_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_config_power_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_config_power_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_config_power_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_config_priority_boost_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_config_priority_boost_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_config_priority_boost_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_config_priority_boost_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_config_process_stats_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_config_process_stats_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_config_process_stats_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_config_process_stats_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_config_profiling_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_config_profiling_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_config_profiling_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_config_profiling_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_config_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_config_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_config_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_config_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_config_protovm_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_config_protovm_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_config_protovm_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_config_protovm_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_config_qnx_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_config_qnx_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_config_qnx_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_config_qnx_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_config_statsd_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_config_statsd_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_config_statsd_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_config_statsd_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_config_sys_stats_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_config_sys_stats_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_config_sys_stats_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_config_sys_stats_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_config_system_info_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_config_system_info_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_config_system_info_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_config_system_info_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_config_track_event_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_config_track_event_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_config_track_event_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_config_track_event_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_metrics_android_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_metrics_android_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_metrics_android_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_metrics_android_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_metrics_chrome_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_metrics_chrome_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_metrics_chrome_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_metrics_chrome_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_metrics_common_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_metrics_common_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_metrics_common_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_metrics_common_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_metrics_custom_options_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_metrics_custom_options_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_metrics_custom_options_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_metrics_custom_options_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_metrics_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_metrics_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_metrics_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_metrics_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_perfetto_sql_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_perfetto_sql_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_perfetto_sql_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_perfetto_sql_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_proto_filtering_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_proto_filtering_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_proto_filtering_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_proto_filtering_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_protovm_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_protovm_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_protovm_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_protovm_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_trace_android_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_trace_android_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_trace_android_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_trace_android_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_trace_chrome_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_trace_chrome_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_trace_chrome_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_trace_chrome_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_trace_etw_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_trace_etw_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_trace_etw_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_trace_etw_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_trace_field_options_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_trace_field_options_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_trace_field_options_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_trace_field_options_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_trace_filesystem_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_trace_filesystem_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_trace_filesystem_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_trace_filesystem_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_trace_ftrace_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_trace_ftrace_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_trace_ftrace_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_trace_ftrace_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_trace_generic_kernel_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_trace_generic_kernel_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_trace_generic_kernel_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_trace_generic_kernel_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_trace_gpu_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_trace_gpu_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_trace_gpu_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_trace_gpu_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_trace_interned_data_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_trace_interned_data_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_trace_interned_data_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_trace_interned_data_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_trace_linux_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_trace_linux_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_trace_linux_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_trace_linux_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_trace_minimal_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_trace_minimal_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_trace_minimal_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_trace_minimal_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_trace_non_minimal_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_trace_non_minimal_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_trace_non_minimal_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_trace_non_minimal_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_trace_perfetto_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_trace_perfetto_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_trace_perfetto_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_trace_perfetto_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_trace_power_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_trace_power_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_trace_power_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_trace_power_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_trace_processor_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_trace_processor_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_trace_processor_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_trace_processor_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_trace_profiling_inline_callstack_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_trace_profiling_inline_callstack_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_trace_profiling_inline_callstack_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_trace_profiling_inline_callstack_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_trace_profiling_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_trace_profiling_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_trace_profiling_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_trace_profiling_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_trace_ps_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_trace_ps_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_trace_ps_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_trace_ps_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_trace_statsd_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_trace_statsd_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_trace_statsd_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_trace_statsd_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_trace_summary_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_trace_summary_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_trace_summary_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_trace_summary_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_trace_sys_stats_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_trace_sys_stats_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_trace_sys_stats_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_trace_sys_stats_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_trace_system_info_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_trace_system_info_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_trace_system_info_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_trace_system_info_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_trace_track_event_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_trace_track_event_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_trace_track_event_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_trace_track_event_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_perfetto_trace_translation_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_trace_translation_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_perfetto_trace_translation_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_perfetto_trace_translation_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_third_party_android_android_extensions_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_third_party_android_android_extensions_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_third_party_android_android_extensions_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_third_party_android_android_extensions_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_third_party_android_art_art_heap_graph_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_third_party_android_art_art_heap_graph_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_third_party_android_art_art_heap_graph_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_third_party_android_art_art_heap_graph_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_third_party_android_connectivity_connectivity_network_trace_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_third_party_android_connectivity_connectivity_network_trace_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_third_party_android_connectivity_connectivity_network_trace_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_third_party_android_connectivity_connectivity_network_trace_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_third_party_android_frameworks_base_proto_tracing_frameworks_base_common_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_third_party_android_frameworks_base_proto_tracing_frameworks_base_common_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_third_party_android_frameworks_base_proto_tracing_frameworks_base_common_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_third_party_android_frameworks_base_proto_tracing_frameworks_base_common_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_third_party_android_frameworks_base_proto_tracing_frameworks_base_interned_data_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_third_party_android_frameworks_base_proto_tracing_frameworks_base_interned_data_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_third_party_android_frameworks_base_proto_tracing_frameworks_base_interned_data_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_third_party_android_frameworks_base_proto_tracing_frameworks_base_interned_data_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_third_party_android_frameworks_base_proto_tracing_frameworks_base_trace_packet_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_third_party_android_frameworks_base_proto_tracing_frameworks_base_trace_packet_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_third_party_android_frameworks_base_proto_tracing_frameworks_base_trace_packet_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_third_party_android_frameworks_base_proto_tracing_frameworks_base_trace_packet_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_third_party_android_frameworks_base_proto_tracing_frameworks_base_track_event_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_third_party_android_frameworks_base_proto_tracing_frameworks_base_track_event_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_third_party_android_frameworks_base_proto_tracing_frameworks_base_track_event_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_third_party_android_frameworks_base_proto_tracing_frameworks_base_track_event_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_third_party_android_frameworks_base_proto_tracing_frameworks_base_wattson_soc_model_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_third_party_android_frameworks_base_proto_tracing_frameworks_base_wattson_soc_model_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_third_party_android_frameworks_base_proto_tracing_frameworks_base_wattson_soc_model_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_third_party_android_frameworks_base_proto_tracing_frameworks_base_wattson_soc_model_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_third_party_android_frameworks_native_tracing_frameworks_native_interned_data_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_third_party_android_frameworks_native_tracing_frameworks_native_interned_data_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_third_party_android_frameworks_native_tracing_frameworks_native_interned_data_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_third_party_android_frameworks_native_tracing_frameworks_native_interned_data_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_third_party_android_frameworks_native_tracing_frameworks_native_trace_packet_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_third_party_android_frameworks_native_tracing_frameworks_native_trace_packet_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_third_party_android_frameworks_native_tracing_frameworks_native_trace_packet_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_third_party_android_frameworks_native_tracing_frameworks_native_trace_packet_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_third_party_android_frameworks_native_tracing_frameworks_native_track_event_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_third_party_android_frameworks_native_tracing_frameworks_native_track_event_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_third_party_android_frameworks_native_tracing_frameworks_native_track_event_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_third_party_android_frameworks_native_tracing_frameworks_native_track_event_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_third_party_android_frameworks_native_tracing_winscope_winscope_extensions_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_third_party_android_frameworks_native_tracing_winscope_winscope_extensions_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_third_party_android_frameworks_native_tracing_winscope_winscope_extensions_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_third_party_android_frameworks_native_tracing_winscope_winscope_extensions_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_third_party_android_frameworks_native_tracing_winscope_winscope_regular_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_third_party_android_frameworks_native_tracing_winscope_winscope_regular_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_third_party_android_frameworks_native_tracing_winscope_winscope_regular_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_third_party_android_frameworks_native_tracing_winscope_winscope_regular_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_third_party_android_packages_modules_bluetooth_tracing_bluetooth_tracing_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_third_party_android_packages_modules_bluetooth_tracing_bluetooth_tracing_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_third_party_android_packages_modules_bluetooth_tracing_bluetooth_tracing_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_third_party_android_packages_modules_bluetooth_tracing_bluetooth_tracing_protos",
+    ],
+)
+
+perfetto_kt_jvm_proto_library(
+    name = "protos_third_party_chromium_protos_kt_proto",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_third_party_chromium_protos",
+    ],
+)
+
+perfetto_kt_jvm_lite_proto_library(
+    name = "protos_third_party_chromium_protos_kt_proto_lite",
+    visibility = [
+        "//visibility:private",
+    ],
+    deps = [
+        ":protos_third_party_chromium_protos",
     ],
 )
 
