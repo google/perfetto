@@ -51,6 +51,7 @@ bool DataSourceBase::CanAdoptStartupSession(
 
   startup_config_stripped.set_target_buffer(0);
   startup_config_stripped.set_supports_tracing_v2(false);
+  startup_config_stripped.set_shared_ring_buffer_size_kb(0);
   startup_config_stripped.set_tracing_session_id(0);
   startup_config_stripped.set_session_initiator(
       DataSourceConfig::SESSION_INITIATOR_UNSPECIFIED);
@@ -60,6 +61,7 @@ bool DataSourceBase::CanAdoptStartupSession(
 
   service_config_stripped.set_target_buffer(0);
   service_config_stripped.set_supports_tracing_v2(false);
+  service_config_stripped.set_shared_ring_buffer_size_kb(0);
   service_config_stripped.set_tracing_session_id(0);
   service_config_stripped.set_session_initiator(
       DataSourceConfig::SESSION_INITIATOR_UNSPECIFIED);

@@ -1073,6 +1073,7 @@ TraceProcessorImpl::InitPerfettoSqlConnection(
       storage->mutable_string_pool(), config.enable_extra_checks);
   connection->sqlite_connection()->SetAttachReadEnabled(
       config.enable_sql_file_access);
+  connection->SetInterruptIncludes(config.interrupt_includes);
 
   PerfettoSqlConnection::Initializer init;
   init.static_tables.reserve(plugin_dataframes.size());

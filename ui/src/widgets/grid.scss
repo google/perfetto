@@ -127,7 +127,7 @@ $indent-guide-offset: 12px;
   }
 
   &--align-right {
-    .pf-grid-cell__menu-button {
+    .pf-grid-cell__actions {
       margin-left: 0;
       margin-right: calc(-1 * var(--pf-cell-padding-inline));
       order: 2;

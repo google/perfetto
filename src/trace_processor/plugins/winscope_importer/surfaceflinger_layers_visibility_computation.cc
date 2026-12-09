@@ -31,12 +31,27 @@ using VisibilityReason = com::android::internal::pbzero::VisibilityReason;
 bool IsHiddenByParent(
     const LayerDecoder& layer,
     const std::unordered_map<int32_t, LayerDecoder>& layers_by_id) {
-  if (layer::IsRootLayer(layer)) {
-    return false;
+  const LayerDecoder* current = &layer;
+  for (size_t i = 0; i < layers_by_id.size(); ++i) {
+    if (layer::IsRootLayer(*current)) {
+      return false;
+    }
+    const auto parent_id = current->parent();
+    if ((current->has_id() && parent_id == current->id()) ||
+        (layer.has_id() && parent_id == layer.id())) {
+      return false;
+    }
+    auto it = layers_by_id.find(parent_id);
+    if (it == layers_by_id.end()) {
+      return false;
+    }
+    const auto& parent_layer = it->second;
+    if (layer::IsHiddenByPolicy(parent_layer)) {
+      return true;
+    }
+    current = &parent_layer;
   }
-  const auto& parent_layer = layers_by_id.find(layer.parent())->second;
-  return (layer::IsHiddenByPolicy(parent_layer) ||
-          IsHiddenByParent(parent_layer, layers_by_id));
+  return false;
 }
 
 bool IsActiveBufferEmpty(const LayerDecoder& layer) {

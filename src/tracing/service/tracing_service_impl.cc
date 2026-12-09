@@ -523,19 +523,6 @@ void TracingServiceImpl::DisconnectProducer(ProducerID id) {
     for (auto& session_id_and_session : tracing_sessions_) {
       ScrapeSharedMemoryBuffers(&session_id_and_session.second, producer);
     }
-
-    // Fire a disconnect trigger so pre-configured sessions can capture
-    // diagnostics when the host traced_probes crashes. Skip producers
-    // relayed from another machine (e.g. a VM): they share the same
-    // producer name but their disconnects are expected on VM teardown.
-    if constexpr (PERFETTO_FLAGS(
-                      TRIGGER_PERFETTO_ON_TRACED_PROBES_DISCONNECT)) {
-      if (producer->name_ == "perfetto.traced_probes" &&
-          producer->client_identity().machine_id() == kDefaultMachineID) {
-        PERFETTO_ELOG("traced_probes disconnected, firing disconnect trigger");
-        ActivateTriggers(id, {"perfetto.traced_probes.disconnect"});
-      }
-    }
   }
 
   for (auto it = data_sources_.begin(); it != data_sources_.end();) {
@@ -3229,6 +3216,8 @@ void TracingServiceImpl::FreeBuffers(TracingSessionID tsid,
   tracing_sessions_.erase(tsid);
   tracing_session = nullptr;
   UpdateMemoryGuardrail();
+  if (tracing_sessions_.empty())
+    base::MaybeReleaseAllocatorMemToOS();
 
   for (const auto& id_to_clone_op : pending_clones) {
     const PendingClone& clone_op = id_to_clone_op.second;
@@ -3649,6 +3638,18 @@ DataSourceInstance* TracingServiceImpl::SetupDataSource(
   // about whether this data source can use v2.
   if (supports_tracing_v2 || ds_config.has_supports_tracing_v2())
     ds_config.set_supports_tracing_v2(supports_tracing_v2);
+
+  uint32_t shared_ring_buffer_size_kb = 0;
+  if (supports_tracing_v2) {
+    shared_ring_buffer_size_kb =
+        producer_config.experimental_shared_ring_buffer_size_kb()
+            ? producer_config.experimental_shared_ring_buffer_size_kb()
+            : producer_config.shm_size_kb();
+  }
+  if (shared_ring_buffer_size_kb != 0 ||
+      ds_config.has_shared_ring_buffer_size_kb()) {
+    ds_config.set_shared_ring_buffer_size_kb(shared_ring_buffer_size_kb);
+  }
 
   ds_config.set_trace_duration_ms(tracing_session->config.duration_ms());
 

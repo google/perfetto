@@ -610,6 +610,38 @@ TEST_F(RwProtoTest, GetScalar_Success) {
   ASSERT_EQ(cursor.GetScalar().value(), Scalar::VarInt(10));
 }
 
+TEST(RwProtoMemoryLimitTest, ConvertRepeatedFieldFromBytes_OutOfMemory) {
+  // Each element takes two nodes, so the converted message spans more than one
+  // slab and freeing it on the error path releases whole slabs back to the
+  // heap.
+  constexpr int kNumElements = 800;
+  protos::TraceEntry entry;
+  for (int i = 0; i < kNumElements; ++i) {
+    entry.add_elements()->set_id(i);
+  }
+  auto proto = entry.SerializeAsString();
+
+  // Sweep the memory limit so that each allocation made while converting the
+  // bytes into a message (including the insertion of repeated elements) is the
+  // one that fails. The failure must be reported cleanly, without touching
+  // freed memory, and must release what was allocated.
+  auto max_limit = proto.size() + (2 * kNumElements + 8) * Allocator::kNodeSize;
+  for (size_t limit = proto.size(); limit <= max_limit;
+       limit += Allocator::kNodeSize) {
+    Allocator allocator(limit);
+    RwProto rw_proto(&allocator);
+    auto cursor = rw_proto.GetRoot();
+    if (!cursor.SetBytes(AsConstBytes(proto)).IsOk()) {
+      continue;
+    }
+    auto usage_before = allocator.GetMemoryUsageBytes();
+    auto status = cursor.HasField(protos::TraceEntry::kElementsFieldNumber);
+    if (!status.IsOk()) {
+      ASSERT_EQ(allocator.GetMemoryUsageBytes(), usage_before);
+    }
+  }
+}
+
 TEST_F(RwProtoTest, Delete_RootMessage) {
   auto cursor = data_trace_entry_with_two_elements_.GetRoot();
   ASSERT_TRUE(cursor.Delete().IsOk());
@@ -618,6 +650,30 @@ TEST_F(RwProtoTest, Delete_RootMessage) {
   entry.ParseFromString(SerializeAsString(data_trace_entry_with_two_elements_));
 
   ASSERT_EQ(entry.elements_size(), 0);
+}
+
+TEST_F(RwProtoTest, Delete_RootMessage_FreesMemory) {
+  ASSERT_GT(allocator_.GetMemoryUsageBytes(), 0u);
+
+  auto cursor = data_trace_entry_with_two_elements_.GetRoot();
+  ASSERT_TRUE(cursor.Delete().IsOk());
+
+  ASSERT_EQ(allocator_.GetMemoryUsageBytes(), 0u);
+}
+
+// TODO(keanmariotti): abort when Delete() runs on a cursor from
+// RepeatedFieldIterator::GetCursor(). ProtoVM should not support deleting
+// elements during iteration.
+TEST_F(RwProtoTest, Delete_RepeatedFieldElementWhileIterating_FreesMemory) {
+  auto cursor = data_trace_entry_with_two_elements_.GetRoot();
+  auto it =
+      *cursor.IterateRepeatedField(protos::TraceEntry::kElementsFieldNumber);
+  ASSERT_TRUE(static_cast<bool>(it));
+
+  auto usage_before = allocator_.GetMemoryUsageBytes();
+  ASSERT_TRUE(it.GetCursor().Delete().IsOk());
+
+  ASSERT_LT(allocator_.GetMemoryUsageBytes(), usage_before);
 }
 
 TEST_F(RwProtoTest, Delete_Scalar) {
@@ -1144,6 +1200,12 @@ TEST_F(RwProtoTest, SetScalar_Success) {
 TEST_F(RwProtoTest, SerializeAsString) {
   CheckProtoWithTwoElements(
       SerializeAsString(data_trace_entry_with_two_elements_));
+}
+
+TEST_F(RwProtoTest, Serialize_ScalarRoot) {
+  auto cursor = data_empty_.GetRoot();
+  ASSERT_TRUE(cursor.SetScalar(Scalar::VarInt(1)).IsOk());
+  ASSERT_EQ(SerializeAsString(data_empty_), "");
 }
 
 TEST_F(RwProtoTest, AccessNonRootFieldAfterDeleteAborts) {

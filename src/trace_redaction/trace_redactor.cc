@@ -16,11 +16,14 @@
 
 #include "src/trace_redaction/trace_redactor.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdio>
 #include <string>
 #include <string_view>
+#include <vector>
 
+#include "perfetto/base/compiler.h"
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/file_utils.h"
 #include "perfetto/ext/base/scoped_file.h"
@@ -34,20 +37,31 @@
 #include "src/trace_redaction/broadphase_packet_filter.h"
 #include "src/trace_redaction/collect_clocks.h"
 #include "src/trace_redaction/collect_frame_cookies.h"
+#include "src/trace_redaction/collect_heap_dumps.h"
 #include "src/trace_redaction/collect_system_info.h"
 #include "src/trace_redaction/collect_timeline_events.h"
 #include "src/trace_redaction/drop_empty_ftrace_events.h"
+#include "src/trace_redaction/filter_untrusted_app_packets.h"
+#include "src/trace_redaction/filtering.h"
 #include "src/trace_redaction/find_package_uid.h"
+#include "src/trace_redaction/heap_dump_util.h"
 #include "src/trace_redaction/merge_process_tree.h"
 #include "src/trace_redaction/merge_synthetic_sched.h"
 #include "src/trace_redaction/merge_threads.h"
+#include "src/trace_redaction/package_validation.h"
 #include "src/trace_redaction/populate_allow_lists.h"
+#include "src/trace_redaction/prune_heap_dumps.h"
+#include "src/trace_redaction/prune_missing_uid_packets.h"
 #include "src/trace_redaction/prune_package_list.h"
 #include "src/trace_redaction/prune_perf_events.h"
+#include "src/trace_redaction/prune_shell_packets.h"
 #include "src/trace_redaction/redact_ftrace_events.h"
 #include "src/trace_redaction/redact_process_events.h"
+#include "src/trace_redaction/redact_sched_events.h"
 #include "src/trace_redaction/reduce_threads_in_process_trees.h"
 #include "src/trace_redaction/scrub_process_stats.h"
+#include "src/trace_redaction/scrub_service_event.h"
+#include "src/trace_redaction/scrub_trigger.h"
 #include "src/trace_redaction/timeline_validation.h"
 #include "src/trace_redaction/trace_redaction_framework.h"
 #include "src/trace_redaction/verify_integrity.h"
@@ -113,6 +127,17 @@ TraceRedactorPass::TraceRedactorPass() = default;
 
 TraceRedactorPass::~TraceRedactorPass() = default;
 
+bool TraceRedactorPass::ShouldExecute(const Context& context) const {
+  auto any_active = [&context](const auto& primitives) {
+    return std::any_of(
+        primitives.begin(), primitives.end(),
+        [&context](const auto& p) { return p->ShouldExecute(context); });
+  };
+  return any_active(collectors_) || any_active(validators_) ||
+         any_active(builders_) || any_active(transformers_) ||
+         any_active(augmenters_);
+}
+
 base::Status TraceRedactorPass::Redact(std::string_view view,
                                        Context* context,
                                        std::string* output_buffer) const {
@@ -127,7 +152,18 @@ base::Status TraceRedactorPass::Redact(std::string_view view,
 
 base::Status TraceRedactorPass::Collect(Context* context,
                                         std::string_view view) const {
+  std::vector<const CollectPrimitive*> active;
+  active.reserve(collectors_.size());
   for (const auto& collector : collectors_) {
+    if (collector->ShouldExecute(*context)) {
+      active.push_back(collector.get());
+    }
+  }
+  if (active.empty()) {
+    return base::OkStatus();
+  }
+
+  for (const auto* collector : active) {
     RETURN_IF_ERROR(collector->Begin(context));
   }
 
@@ -137,12 +173,20 @@ base::Status TraceRedactorPass::Collect(Context* context,
   for (auto packet_it = trace_decoder.packet(); packet_it; ++packet_it) {
     const TracePacket::Decoder packet(packet_it->as_bytes());
 
-    for (auto& collector : collectors_) {
+    for (const auto* collector : active) {
       RETURN_IF_ERROR(collector->Collect(packet, context));
     }
   }
 
-  for (const auto& collector : collectors_) {
+  if (PERFETTO_UNLIKELY(reject_trailing_bytes_ &&
+                        trace_decoder.bytes_left() != 0)) {
+    return base::ErrStatus(
+        "TraceRedactorPass: trace has %zu trailing bytes that are not valid "
+        "packets (truncated or corrupt trace).",
+        trace_decoder.bytes_left());
+  }
+
+  for (const auto* collector : active) {
     RETURN_IF_ERROR(collector->End(context));
   }
 
@@ -151,14 +195,18 @@ base::Status TraceRedactorPass::Collect(Context* context,
 
 base::Status TraceRedactorPass::Validate(const Context& context) const {
   for (const auto& validator : validators_) {
-    RETURN_IF_ERROR(validator->Validate(context));
+    if (validator->ShouldExecute(context)) {
+      RETURN_IF_ERROR(validator->Validate(context));
+    }
   }
   return base::OkStatus();
 }
 
 base::Status TraceRedactorPass::Build(Context* context) const {
   for (const auto& builder : builders_) {
-    RETURN_IF_ERROR(builder->Build(context));
+    if (builder->ShouldExecute(*context)) {
+      RETURN_IF_ERROR(builder->Build(context));
+    }
   }
   return base::OkStatus();
 }
@@ -166,12 +214,20 @@ base::Status TraceRedactorPass::Build(Context* context) const {
 base::Status TraceRedactorPass::Transform(const Context& context,
                                           std::string_view view,
                                           std::string* output_buffer) const {
+  std::vector<const TransformPrimitive*> active;
+  active.reserve(transformers_.size());
+  for (const auto& transformer : transformers_) {
+    if (transformer->ShouldExecute(context)) {
+      active.push_back(transformer.get());
+    }
+  }
+
   const Trace::Decoder trace_decoder(
       reinterpret_cast<const uint8_t*>(view.data()), view.size());
   for (auto packet_it = trace_decoder.packet(); packet_it; ++packet_it) {
     auto packet = packet_it->as_std_string();
 
-    for (const auto& transformer : transformers_) {
+    for (const auto* transformer : active) {
       // If the packet has been cleared, it means a transformation has removed
       // it from the trace. Stop processing it. This saves transforms from
       // having to check and handle empty packets.
@@ -198,6 +254,9 @@ base::Status TraceRedactorPass::Augment(const Context& context,
                                         std::string* output_buffer) const {
   std::string packet;
   for (const auto& augmenter : augmenters_) {
+    if (!augmenter->ShouldExecute(context)) {
+      continue;
+    }
     // Keep augmenting until the augmenter returns an empty packet.
     while (true) {
       packet.clear();
@@ -216,10 +275,8 @@ TraceRedactor::TraceRedactor() = default;
 TraceRedactor::~TraceRedactor() = default;
 
 TraceRedactorPass* TraceRedactor::add_pass() {
-  auto pass = std::make_unique<TraceRedactorPass>();
-  auto* ptr = pass.get();
-  passes_.push_back(std::move(pass));
-  return ptr;
+  passes_.push_back(std::make_unique<TraceRedactorPass>());
+  return passes_.back().get();
 }
 
 base::Status TraceRedactor::Redact(std::string_view source_filename,
@@ -230,25 +287,52 @@ base::Status TraceRedactor::Redact(std::string_view source_filename,
   ASSIGN_OR_RETURN(trace_processor::TraceBlob blob,
                    LoadTrace(source_filename_str));
 
-  std::string buffer_a;
-  std::string buffer_b;
+  std::string output;
+  RETURN_IF_ERROR(RedactBuffer(
+      std::string_view(reinterpret_cast<const char*>(blob.data()), blob.size()),
+      &output, context));
 
-  std::string_view current_input(reinterpret_cast<const char*>(blob.data()),
-                                 blob.size());
-  std::string* current_output = &buffer_a;
+  return WriteTraceToFile(dest_filename_str, output);
+}
 
-  for (size_t i = 0; i < passes_.size(); ++i) {
+base::Status TraceRedactor::RedactBuffer(std::string_view input,
+                                         std::string* output,
+                                         Context* context) const {
+  PERFETTO_DCHECK(output);
+  output->clear();
+
+  // Double buffering: keep at most one buffer for reading and another one for
+  // writing, ping-ponging between `output` and `scratch`:
+  //   - Active pass 1 writes directly into `output` (`scratch` is never
+  //     allocated when a subsequent pass is skipped, e.g. heap dump traces).
+  //   - Active pass 2 reads `output`, writes into `scratch`, and swaps with
+  //     `output` in O(1) at the end.
+  std::string scratch;
+  std::string_view current_input = input;
+  std::string* last_written = nullptr;
+
+  for (const auto& pass : passes_) {
+    if (!pass->ShouldExecute(*context)) {
+      continue;
+    }
+
+    std::string* current_output = (last_written == output) ? &scratch : output;
     current_output->clear();
-    RETURN_IF_ERROR(passes_[i]->Redact(current_input, context, current_output));
+    // Redacted output is not expected to be larger than its input; reserving
+    // avoids reallocation spikes for large traces.
+    current_output->reserve(current_input.size());
+    RETURN_IF_ERROR(pass->Redact(current_input, context, current_output));
     current_input = *current_output;
-
-    // Double buffering, flip buffers for next pass to only keep at most
-    // one buffer for reading and another one for writting, ping-pong between
-    // buffer_a and buffer_b.
-    current_output = (current_output == &buffer_a) ? &buffer_b : &buffer_a;
+    last_written = current_output;
   }
 
-  return WriteTraceToFile(dest_filename_str, current_input);
+  if (PERFETTO_UNLIKELY(last_written == nullptr)) {
+    output->assign(input.data(), input.size());
+  } else if (last_written == &scratch) {
+    output->swap(scratch);
+  }
+
+  return base::OkStatus();
 }
 
 std::unique_ptr<TraceRedactor> TraceRedactor::CreateInstance(
@@ -257,6 +341,7 @@ std::unique_ptr<TraceRedactor> TraceRedactor::CreateInstance(
 
   // Pass 1:
   auto* pass1 = redactor->add_pass();
+  pass1->set_reject_trailing_bytes(true);
 
   // VerifyIntegrity breaks the CollectPrimitive pattern. Instead of writing to
   // the context, its job is to read trace packets and return errors if any
@@ -267,18 +352,37 @@ std::unique_ptr<TraceRedactor> TraceRedactor::CreateInstance(
   }
 
   // Add all collectors.
-  pass1->emplace_collect<FindPackageUid>();
-  pass1->emplace_collect<CollectTimelineEvents>();
-  pass1->emplace_collect<CollectFrameCookies>();
-  pass1->emplace_collect<CollectSystemInfo>();
+  // Attribution (package uid, pid -> uid) only trusts traced_probes, so
+  // packets written by apps can never change which pids belong to the target.
+  pass1->emplace_collect<FindPackageUid>()->set_attribution_writer_uid(
+      Context::kTracedProbesUid);
   pass1->emplace_collect<CollectClocks>();
+  pass1->emplace_collect<CollectSystemInfo>();
+  {
+    auto* timeline = pass1->emplace_collect<CollectTimelineEvents>();
+    timeline->set_timeline_writer_uid(Context::kTracedProbesUid);
+    timeline->set_backdate_first_open(true);
+  }
+  pass1->emplace_collect<CollectFrameCookies>();
+  pass1->emplace_collect<CollectHeapDumps>();
 
   // Add all validators.
+  pass1->emplace_validator<PackageValidation>();
   pass1->emplace_validator<TimelineValidation>();
 
   // Add all builders.
   pass1->emplace_build<ReduceFrameCookies>();
   pass1->emplace_build<BuildSyntheticThreads>();
+
+  // Writer gates first: cheap whole-packet decisions that discard other apps'
+  // (potentially multi-MB) packets and unexpected uid-less packets before
+  // anything inspects their payloads.
+  pass1->emplace_transform<FilterUntrustedAppPackets>();
+  // DeobfuscationMappings are currently the only packets allowed without a
+  // trusted_uid; any new uid-less packet type can be added to this allowlist.
+  pass1->emplace_transform<PruneMissingUidPackets>()
+      ->emplace_allow<AllowTargetDeobfuscationMapping>();
+  pass1->emplace_transform<PruneHeapDumps>();
 
   {
     // In order for BroadphasePacketFilter to work, something needs to populate
@@ -345,6 +449,10 @@ std::unique_ptr<TraceRedactor> TraceRedactor::CreateInstance(
     primitive->emplace_filter<ConnectedToPackage>();
   }
 
+  // Scrub other apps' identities from session-level trigger and service events.
+  pass1->emplace_transform<ScrubTrigger>();
+  pass1->emplace_transform<ScrubServiceEvent>();
+
   // Redacts all switch and waking events. This should use the same modifier and
   // filter as the process events (see below).
   {
@@ -404,11 +512,13 @@ std::unique_ptr<TraceRedactor> TraceRedactor::CreateInstance(
   // remove empty messages.
   {
     pass1->emplace_transform<DropEmptyFtraceEvents>();
+    pass1->emplace_transform<PruneShellPackets>();
   }
 
   // Pass 2: Merge process trees into a single deduplicated process tree packet
   // appended at the end of the trace, and coalesce duplicated synthetic sched
-  // events.
+  // events. Each primitive self-gates via ShouldExecute(context); when none are
+  // active, RedactBuffer() skips Pass 2 without allocating scratch buffers.
   TraceRedactorPass* pass2 = redactor->add_pass();
   pass2->emplace_collect<CollectProcessTrees>();
   pass2->emplace_validator<SyntheticProcessValidator>();

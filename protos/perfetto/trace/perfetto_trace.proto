@@ -5223,7 +5223,7 @@ message TrackEventConfig {
 // cpp classes and polluting tracing/core with data-source-specific classes.
 // Instead they are treated as opaque strings containing raw proto bytes.
 //
-// Next id: 152
+// Next id: 153
 message DataSourceConfig {
   enum SessionInitiator {
     SESSION_INITIATOR_UNSPECIFIED = 0;
@@ -5342,6 +5342,13 @@ message DataSourceConfig {
   // Not supported: a ProtoVM data source on the same buffer.
   // DO NOT SET in consumer as this will be overridden by the service.
   optional bool supports_tracing_v2 = 147;
+
+  // Size in KiB of the producer's tracing v2 shared ring buffer, excluding the
+  // header. Set by the service from TraceConfig.producers. Kept top-level
+  // because forwarding shm_size_kb stays needed after
+  // ExperimentalTracingV2Config is removed.
+  // DO NOT SET in consumer as this will be overridden by the service.
+  optional uint32 shared_ring_buffer_size_kb = 152;
 
   // Experimental.
   // Lets the producer write this data source through the tracing v2 ring
@@ -5803,6 +5810,14 @@ message TraceConfig {
     // Specifies the preferred size of each page in the shared memory buffer.
     // Must be an integer multiple of 4K.
     optional uint32 page_size_kb = 3;
+
+    // Overrides shm_size_kb for this producer's tracing v2 shared ring buffer
+    // (chunk budget in KiB, excluding the header) without changing the v1 SMB.
+    // When 0 or absent, v2 uses shm_size_kb, then the producer's size hint,
+    // then the default.
+    // Only for tuning v2 separately during rollout. This field will be removed
+    // once v2 replaces v1, so use shm_size_kb in the future.
+    optional uint32 experimental_shared_ring_buffer_size_kb = 4;
   }
 
   repeated ProducerConfig producers = 6;
@@ -14350,8 +14365,8 @@ message VulkanMemoryEventAnnotation {
 // essential to understand the memory usage. An example is the size and memory
 // types of the memory heaps.
 //
-// Next reserved id: 10 (up to 15).
-// Next id: 21.
+// Next reserved id: 11 (up to 15).
+// Next id: 22.
 message VulkanMemoryEvent {
   enum Source {
     SOURCE_UNSPECIFIED = 0;
@@ -14394,6 +14409,8 @@ message VulkanMemoryEvent {
   optional Operation operation = 2;
   optional int64 timestamp = 3;
   optional uint32 pid = 4;
+  // Thread ID (tid) of the thread that emitted this event.
+  optional uint32 tid = 10;
   optional fixed64 memory_address = 5;
   optional uint64 memory_size = 6;
   // Interned string. Original string value is stored in function_names from
@@ -14409,6 +14426,10 @@ message VulkanMemoryEvent {
   optional uint32 memory_type = 18;
   optional uint32 heap = 19;
   optional fixed64 object_handle = 20;
+  // Offset within device_memory (in bytes). Producers typically set this only
+  // on OP_BIND / OP_DESTROY_BOUND events; Trace Processor imports it whenever
+  // present.
+  optional uint64 offset = 21;
 }
 
 // End of protos/perfetto/trace/gpu/vulkan_memory_event.proto

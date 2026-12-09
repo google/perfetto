@@ -104,6 +104,7 @@ public_targets = [
 allowlist_public_targets = [
     '//src/shared_lib:libperfetto_c',
     '//src/shared_lib:libperfetto_c_headers',
+    '//src/trace_redaction:trace_redactor',
     '//src/traceconv:libpprofbuilder',
 ]
 

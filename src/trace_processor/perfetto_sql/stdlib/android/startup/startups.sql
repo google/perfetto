@@ -57,27 +57,10 @@ WHERE
 -- Create a table containing only the slices which are necessary for determining
 -- whether a startup happened.
 CREATE PERFETTO TABLE _startup_indicator_slices AS
-SELECT ts, name, track_id
+SELECT ts, dur, name, track_id
 FROM slice
 WHERE
   name IN ('bindApplication', 'activityStart', 'activityResume');
-
-CREATE PERFETTO FUNCTION _startup_indicator_slice_count(
-  start_ts TIMESTAMP,
-  end_ts TIMESTAMP,
-  utid JOINID(thread.id),
-  name STRING
-)
-RETURNS LONG
-AS
-SELECT count(1)
-FROM thread_track AS t
-JOIN _startup_indicator_slices AS s ON s.track_id = t.id
-WHERE
-  t.utid = $utid
-  AND s.ts >= $start_ts
-  AND s.ts < $end_ts
-  AND s.name = $name;
 
 -- Maps a startup to the set of processes that handled the activity start.
 --
@@ -91,7 +74,16 @@ CREATE PERFETTO TABLE android_startup_processes(
   -- Pid of process on which activity started.
   pid LONG,
   -- Type of the startup.
-  startup_type STRING
+  startup_type STRING,
+  -- Total duration of `bindApplication` slices on the main thread during
+  -- startup. NULL if no `bindApplication` slice with positive duration occurred.
+  bind_application_dur DURATION,
+  -- Total duration of `activityStart` slices on the main thread during
+  -- startup. NULL if no `activityStart` slice with positive duration occurred.
+  activity_start_dur DURATION,
+  -- Total duration of `activityResume` slices on the main thread during
+  -- startup. NULL if no `activityResume` slice with positive duration occurred.
+  activity_resume_dur DURATION
 )
 AS
 -- This is intentionally a materialized query. For some reason, if we don't
@@ -110,23 +102,23 @@ WITH
         AND a_resume > 0 THEN 'cold'
         WHEN a_start > 0
         AND a_resume > 0 THEN 'warm'
-        WHEN a_resume > 0 THEN 'hot'
-        ELSE NULL
-      END AS startup_type
+        ELSE 'hot'
+      END AS startup_type,
+      bind_application_dur,
+      activity_start_dur,
+      activity_resume_dur
     FROM (
       SELECT
         l.startup_id,
         l.startup_type,
         p.upid,
         p.pid,
-        _startup_indicator_slice_count(
-          l.ts,
-          l.ts_end,
-          t.utid,
-          'bindApplication'
-        ) AS bind_app,
-        _startup_indicator_slice_count(l.ts, l.ts_end, t.utid, 'activityStart') AS a_start,
-        _startup_indicator_slice_count(l.ts, l.ts_end, t.utid, 'activityResume') AS a_resume
+        count(CASE WHEN s.name = 'bindApplication' THEN 1 END) AS bind_app,
+        count(CASE WHEN s.name = 'activityStart' THEN 1 END) AS a_start,
+        count(CASE WHEN s.name = 'activityResume' THEN 1 END) AS a_resume,
+        sum(CASE WHEN s.name = 'bindApplication' AND s.dur > 0 THEN s.dur END) AS bind_application_dur,
+        sum(CASE WHEN s.name = 'activityStart' AND s.dur > 0 THEN s.dur END) AS activity_start_dur,
+        sum(CASE WHEN s.name = 'activityResume' AND s.dur > 0 THEN s.dur END) AS activity_resume_dur
       FROM _android_startups_raw AS l
       JOIN android_process_metadata AS p
         ON (l.package = p.package_name
@@ -135,14 +127,23 @@ WITH
         -- is a prefix of the package name.
         OR ((SELECT count(1) = 0 FROM package_list)
         AND p.process_name GLOB l.package || '*'))
-      JOIN thread AS t
-        ON (p.upid = t.upid AND t.is_main_thread)
+      JOIN thread AS t ON (p.upid = t.upid AND t.is_main_thread)
+      JOIN thread_track AS tt ON tt.utid = t.utid
+      JOIN _startup_indicator_slices AS s
+        ON s.track_id = tt.id
+        AND s.ts >= l.ts
+        AND s.ts < l.ts_end
+      GROUP BY
+        l.startup_id,
+        l.startup_type,
+        p.upid,
+        p.pid
       -- Filter out the non-startup processes with the same package name as that of a startup.
-      WHERE
+      HAVING
         a_resume > 0
     )
   )
-SELECT * FROM startup_with_type WHERE startup_type IS NOT NULL;
+SELECT * FROM startup_with_type;
 
 -- All activity startups in the trace by startup id.
 -- Populated by different scripts depending on the platform version/contents.
@@ -285,8 +286,7 @@ SELECT
   slice.dur AS slice_dur
 FROM android_startup_threads AS st
 JOIN thread_track USING (utid)
-JOIN slice
-  ON (slice.track_id = thread_track.id)
+JOIN slice ON (slice.track_id = thread_track.id)
 WHERE
   slice.ts BETWEEN st.ts AND st.ts + st.dur;
 
@@ -383,8 +383,7 @@ SELECT
   s.arg_set_id,
   is_main_thread
 FROM android_thread_slices_for_all_startups AS s
-JOIN process
-  ON (extract_arg(s.arg_set_id, "destination process") = process.pid)
+JOIN process ON (extract_arg(s.arg_set_id, "destination process") = process.pid)
 WHERE
   startup_id = $startup_id
   AND slice_name GLOB "binder transaction"

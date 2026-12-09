@@ -23,6 +23,7 @@
 #include "src/trace_processor/importers/common/stats_tracker.h"
 #include "src/trace_processor/plugins/winscope_importer/windowmanager_hierarchy_walker.h"
 #include "src/trace_processor/plugins/winscope_importer/windowmanager_proto_clone.h"
+#include "src/trace_processor/plugins/winscope_importer/windowmanager_walk_strategy.h"
 #include "src/trace_processor/plugins/winscope_importer/winscope_proto_mapping.h"
 #include "src/trace_processor/storage/stats.h"
 #include "src/trace_processor/tables/winscope_tables_py.h"
@@ -32,19 +33,23 @@ namespace perfetto::trace_processor::winscope {
 
 WindowManagerParser::WindowManagerParser(WinscopeContext* context)
     : context_{context},
-      hierarchy_walker_{
-          context_->trace_processor_context_->storage->mutable_string_pool()},
       args_parser_{
           *context->trace_processor_context_->descriptor_pool_,
           *context->trace_processor_context_->storage->mutable_string_pool()} {}
 
-void WindowManagerParser::Parse(int64_t timestamp, protozero::ConstBytes blob) {
+void WindowManagerParser::Parse(int64_t timestamp,
+                                protozero::ConstBytes blob,
+                                std::optional<uint32_t> sequence_id) {
   com::android::internal::pbzero::WindowManagerTraceEntry::Decoder
       entry_decoder(blob);
 
-  auto snapshot_id = InsertSnapshotRow(timestamp, entry_decoder);
+  auto snapshot_id = InsertSnapshotRow(timestamp, entry_decoder, sequence_id);
 
-  auto result = hierarchy_walker_.ExtractWindowContainers(entry_decoder);
+  WindowManagerHierarchyWalker hierarchy_walker(
+      context_->trace_processor_context_->storage->mutable_string_pool());
+  auto walk_strategy = CreateWalkStrategy(entry_decoder);
+  auto result =
+      hierarchy_walker.ExtractWindowContainers(*walk_strategy, entry_decoder);
   if (result.has_parse_error) {
     context_->trace_processor_context_->stats_tracker->IncrementStats(
         stats::winscope_windowmanager_parse_errors);
@@ -57,7 +62,8 @@ void WindowManagerParser::Parse(int64_t timestamp, protozero::ConstBytes blob) {
 tables::WindowManagerTable::Id WindowManagerParser::InsertSnapshotRow(
     int64_t timestamp,
     com::android::internal::pbzero::WindowManagerTraceEntry::Decoder&
-        entry_decoder) {
+        entry_decoder,
+    std::optional<uint32_t> sequence_id) {
   const auto pruned_entry_proto =
       windowmanager_proto_clone::CloneEntryProtoPruningChildren(entry_decoder);
   protozero::ConstBytes pruned_proto_bytes{pruned_entry_proto.data(),
@@ -77,6 +83,9 @@ tables::WindowManagerTable::Id WindowManagerParser::InsertSnapshotRow(
   com::android::internal::pbzero::WindowManagerServiceDumpProto::Decoder
       service(entry_decoder.window_manager_service());
   row.focused_display_id = static_cast<uint32_t>(service.focused_display_id());
+  if (sequence_id) {
+    row.sequence_id = *sequence_id;
+  }
   auto row_id = trace_processor_context->storage->mutable_windowmanager_table()
                     ->Insert(row)
                     .id;
@@ -96,6 +105,18 @@ tables::WindowManagerTable::Id WindowManagerParser::InsertSnapshotRow(
   }
 
   return row_id;
+}
+
+std::unique_ptr<WalkStrategy> WindowManagerParser::CreateWalkStrategy(
+    const com::android::internal::pbzero::WindowManagerTraceEntry::Decoder&
+        entry) const {
+  com::android::internal::pbzero::WindowManagerServiceDumpProto::Decoder
+      service(entry.window_manager_service());
+  bool is_incremental_trace = service.has_version() && service.version() >= 2;
+  if (is_incremental_trace) {
+    return std::make_unique<FlatListWalkStrategy>();
+  }
+  return std::make_unique<HierarchyWalkStrategy>();
 }
 
 void WindowManagerParser::InsertWindowContainerRows(

@@ -18,6 +18,7 @@
 #define SRC_TRACE_PROCESSOR_PLUGINS_WINSCOPE_IMPORTER_WINSCOPE_MODULE_H_
 
 #include <cstdint>
+#include <optional>
 #include "perfetto/protozero/field.h"
 #include "perfetto/trace_processor/ref_counted.h"
 #include "protos/perfetto/trace/trace_packet.pbzero.h"
@@ -50,7 +51,8 @@ class WinscopeModule : public ProtoImporterModule {
  private:
   void ParseWinscopeExtensionsData(protozero::ConstBytes blob,
                                    int64_t timestamp,
-                                   const TracePacketData&);
+                                   const TracePacketData&,
+                                   std::optional<uint32_t> sequence_id);
   void ParseInputMethodClientsData(int64_t timestamp,
                                    protozero::ConstBytes blob);
   void ParseInputMethodManagerServiceData(int64_t timestamp,
