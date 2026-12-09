@@ -28,6 +28,7 @@
 #include "perfetto/ext/base/string_view.h"
 #include "src/trace_processor/importers/android_bugreport/android_log_event.h"
 #include "src/trace_processor/importers/android_bugreport/chunked_line_reader.h"
+#include "src/trace_processor/importers/common/yearless_time.h"
 #include "src/trace_processor/sorter/trace_sorter.h"
 
 namespace perfetto::trace_processor {
@@ -64,11 +65,11 @@ struct TimestampedAndroidLogEvent {
 //    This is typically found in the recent logcat dump in bugreport-xxx.txt
 class AndroidLogReader : public ChunkedLineReader {
  public:
-  // Log cat will not write year into the trace so the caller needs to figure it
-  // out. If not provided the reader will make a best guess.
+  // Logcat lines may have no year; `years` gives them one. If not provided,
+  // it is guessed from the trace imported before (see YearlessTimeResolver).
   explicit AndroidLogReader(TraceProcessorContext* context);
   AndroidLogReader(TraceProcessorContext* context,
-                   int32_t year,
+                   YearlessTimeResolver years,
                    std::unique_ptr<TraceSorter::Stream<AndroidLogEvent>> stream,
                    bool wait_for_tz = false);
 
@@ -76,6 +77,10 @@ class AndroidLogReader : public ChunkedLineReader {
 
   base::Status ParseLine(base::StringView line) override;
   void EndOfStream(base::StringView leftovers) override;
+
+  // Starts a new log (a file or a dumpstate section): its first line picks
+  // its year again, against `reference_s` (local wall time) if given.
+  void RestartYears(std::optional<int64_t> reference_s = std::nullopt);
 
   // Called for each event parsed from the stream.
   // `event_ts_ns` is the ts of the event as read from the log.
@@ -100,7 +105,7 @@ class AndroidLogReader : public ChunkedLineReader {
 
  private:
   std::optional<AndroidLogEvent::Format> format_;
-  int32_t default_year_;
+  YearlessTimeResolver years_;
   bool wait_for_tz_;
   std::vector<TimestampedAndroidLogEvent> non_tz_adjusted_events_;
 };
@@ -110,11 +115,11 @@ class AndroidLogReader : public ChunkedLineReader {
 class BufferingAndroidLogReader : public AndroidLogReader {
  public:
   explicit BufferingAndroidLogReader(TraceProcessorContext* context,
-                                     int32_t year,
+                                     YearlessTimeResolver years,
                                      bool wait_for_tz = false);
   BufferingAndroidLogReader(
       TraceProcessorContext* context,
-      int32_t year,
+      YearlessTimeResolver years,
       std::unique_ptr<TraceSorter::Stream<AndroidLogEvent>> stream,
       bool wait_for_tz = false);
   ~BufferingAndroidLogReader() override;
@@ -140,19 +145,19 @@ class DedupingAndroidLogReader : public AndroidLogReader {
   // but the event is removed from the vector (seen flag is set to true) so that
   // subsequent event will not match that entry.
   DedupingAndroidLogReader(TraceProcessorContext* context,
-                           int32_t year,
+                           YearlessTimeResolver years,
                            bool wait_for_tz,
                            std::vector<TimestampedAndroidLogEvent> events);
   DedupingAndroidLogReader(
       TraceProcessorContext* context,
-      int32_t year,
+      YearlessTimeResolver years,
       std::unique_ptr<TraceSorter::Stream<AndroidLogEvent>> stream,
       bool wait_for_tz,
       std::vector<TimestampedAndroidLogEvent> events);
   DedupingAndroidLogReader(TraceProcessorContext* context,
-                           int32_t year,
+                           YearlessTimeResolver years,
                            std::vector<TimestampedAndroidLogEvent> events)
-      : DedupingAndroidLogReader(context, year, false, std::move(events)) {}
+      : DedupingAndroidLogReader(context, years, false, std::move(events)) {}
   ~DedupingAndroidLogReader() override;
 
   base::Status ProcessEvent(std::chrono::nanoseconds event_ts,

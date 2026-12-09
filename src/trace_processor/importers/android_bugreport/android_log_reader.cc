@@ -37,9 +37,9 @@
 #include "src/trace_processor/importers/android_bugreport/android_log_event.h"
 #include "src/trace_processor/importers/android_bugreport/android_log_event_parser.h"
 #include "src/trace_processor/importers/common/builtin_trace_importers.h"
-#include "src/trace_processor/importers/common/clock_converter.h"
 #include "src/trace_processor/importers/common/clock_tracker.h"
 #include "src/trace_processor/importers/common/stats_tracker.h"
+#include "src/trace_processor/importers/common/yearless_time.h"
 #include "src/trace_processor/sorter/trace_sorter.h"
 #include "src/trace_processor/storage/stats.h"
 #include "src/trace_processor/types/trace_processor_context.h"
@@ -102,45 +102,22 @@ std::optional<int> ReadNumAndAdvance(base::StringView* it,
   return num;
 }
 
-int32_t ToYear(std::chrono::seconds epoch) {
-  time_t time = static_cast<time_t>(epoch.count());
-  auto* time_tm = gmtime(&time);
-  return time_tm->tm_year + 1900;
-}
-
-int32_t GetCurrentYear() {
-  return ToYear(base::GetWallTimeS());
-}
-
-int32_t GuessYear(TraceProcessorContext* context) {
-  if (context->sorter->max_timestamp() == 0) {
-    return GetCurrentYear();
-  }
-  auto time =
-      context->clock_converter->ToRealtime(context->sorter->max_timestamp());
-  if (!time.ok()) {
-    return GetCurrentYear();
-  }
-  std::chrono::nanoseconds ns(*time);
-  return ToYear(std::chrono::duration_cast<std::chrono::seconds>(ns));
-}
-
 }  // namespace
 
 AndroidLogReader::AndroidLogReader(TraceProcessorContext* context)
     : AndroidLogReader(context,
-                       GuessYear(context),
+                       YearlessTimeResolver::FromContext(context),
                        context->sorter->CreateStream(
                            std::make_unique<AndroidLogEventParser>(context))) {}
 
 AndroidLogReader::AndroidLogReader(
     TraceProcessorContext* context,
-    int32_t year,
+    YearlessTimeResolver years,
     std::unique_ptr<TraceSorter::Stream<AndroidLogEvent>> stream,
     bool wait_for_tz)
     : context_(context),
       stream_(std::move(stream)),
-      default_year_(year),
+      years_(years),
       wait_for_tz_(wait_for_tz) {}
 
 AndroidLogReader::~AndroidLogReader() = default;
@@ -245,9 +222,10 @@ base::Status AndroidLogReader::ParseLine(base::StringView line) {
 
   base::StringView msg = it;  // The rest is the log message.
 
-  // Use parsed year if available, otherwise fall back to guessed year
-  int final_year = year.has_value() ? *year : default_year_;
-  int64_t secs = base::MkTime(final_year, *month, *day, *hour, *minute, *sec);
+  // Use the parsed year if there is one, else guess it.
+  int64_t secs = year.has_value()
+                     ? base::MkTime(*year, *month, *day, *hour, *minute, *sec)
+                     : years_.ToEpochS(*month, *day, *hour, *minute, *sec);
   std::chrono::nanoseconds event_ts((secs * 1000000000ll) + *ns);
 
   AndroidLogEvent event;
@@ -294,6 +272,14 @@ base::Status AndroidLogReader::FlushNonTzAdjustedEvents() {
   return base::OkStatus();
 }
 
+void AndroidLogReader::RestartYears(std::optional<int64_t> reference_s) {
+  if (reference_s) {
+    years_ = YearlessTimeResolver(*reference_s);
+  } else {
+    years_.Restart();
+  }
+}
+
 void AndroidLogReader::EndOfStream(base::StringView) {
   // Flush all events once we reach the end of input, regarddless of if we got
   // a TZ offset or not.
@@ -302,21 +288,21 @@ void AndroidLogReader::EndOfStream(base::StringView) {
 
 BufferingAndroidLogReader::BufferingAndroidLogReader(
     TraceProcessorContext* context,
-    int32_t year,
+    YearlessTimeResolver years,
     bool wait_for_tz)
     : BufferingAndroidLogReader(
           context,
-          year,
+          years,
           context->sorter->CreateStream(
               std::make_unique<AndroidLogEventParser>(context)),
           wait_for_tz) {}
 
 BufferingAndroidLogReader::BufferingAndroidLogReader(
     TraceProcessorContext* context,
-    int32_t year,
+    YearlessTimeResolver years,
     std::unique_ptr<TraceSorter::Stream<AndroidLogEvent>> stream,
     bool wait_for_tz)
-    : AndroidLogReader(context, year, std::move(stream), wait_for_tz) {}
+    : AndroidLogReader(context, years, std::move(stream), wait_for_tz) {}
 
 BufferingAndroidLogReader::~BufferingAndroidLogReader() = default;
 
@@ -332,12 +318,12 @@ base::Status BufferingAndroidLogReader::ProcessEvent(
 
 DedupingAndroidLogReader::DedupingAndroidLogReader(
     TraceProcessorContext* context,
-    int32_t year,
+    YearlessTimeResolver years,
     bool wait_for_tz,
     std::vector<TimestampedAndroidLogEvent> events)
     : DedupingAndroidLogReader(
           context,
-          year,
+          years,
           context->sorter->CreateStream(
               std::make_unique<AndroidLogEventParser>(context)),
           wait_for_tz,
@@ -345,11 +331,11 @@ DedupingAndroidLogReader::DedupingAndroidLogReader(
 
 DedupingAndroidLogReader::DedupingAndroidLogReader(
     TraceProcessorContext* context,
-    int32_t year,
+    YearlessTimeResolver years,
     std::unique_ptr<TraceSorter::Stream<AndroidLogEvent>> stream,
     bool wait_for_tz,
     std::vector<TimestampedAndroidLogEvent> events)
-    : AndroidLogReader(context, year, std::move(stream), wait_for_tz),
+    : AndroidLogReader(context, years, std::move(stream), wait_for_tz),
       events_(std::move(events)) {
   SortByKey(events_.begin(), events_.end(),
             [](const TimestampedAndroidLogEvent& e) { return e.ts.count(); });

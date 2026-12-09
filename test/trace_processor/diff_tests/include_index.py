@@ -57,6 +57,7 @@ from diff_tests.parser.android.tests_games import AndroidGames
 from diff_tests.parser.android.tests_inputmethod_clients import InputMethodClients
 from diff_tests.parser.android.tests_inputmethod_manager_service import InputMethodManagerService
 from diff_tests.parser.android.tests_inputmethod_service import InputMethodService
+from diff_tests.parser.android.tests_logcat import AndroidLogcat
 from diff_tests.parser.android.tests_protolog import ProtoLog
 from diff_tests.parser.android.tests_protovm_incremental_tracing import ProtoVmIncrementalTracing
 from diff_tests.parser.android.tests_shell_transitions import ShellTransitions
@@ -228,6 +229,7 @@ def fetch_all_diff_tests(
       AndroidDumpstate,
       AndroidFs,
       AndroidGames,
+      AndroidLogcat,
       AndroidParser,
       Atrace,
       AtraceErrorHandling,

@@ -51,7 +51,8 @@ class AndroidBugreportReader {
  private:
   struct BugReportFile {
     tables::TraceFileTable::Id id;
-    int32_t year;
+    // Local wall time the bug report was taken, in seconds since the epoch.
+    int64_t time_s;
     util::ZipFile file;
   };
   struct LogFile {

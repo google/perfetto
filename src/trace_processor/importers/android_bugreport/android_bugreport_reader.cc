@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "perfetto/base/status.h"
+#include "perfetto/base/time.h"
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/status_or.h"
 #include "perfetto/ext/base/string_utils.h"
@@ -38,6 +39,7 @@
 #include "src/trace_processor/importers/common/builtin_trace_importers.h"
 #include "src/trace_processor/importers/common/clock_tracker.h"
 #include "src/trace_processor/importers/common/trace_file_tracker.h"
+#include "src/trace_processor/importers/common/yearless_time.h"
 #include "src/trace_processor/types/trace_processor_context.h"
 #include "src/trace_processor/util/clock_synchronizer.h"
 #include "src/trace_processor/util/trace_type.h"
@@ -58,21 +60,34 @@ bool IsLogFile(const util::ZipFile& file) {
          !base::EndsWith(file.name(), "logcat.id");
 }
 
-// Extracts the year field from the bugreport-xxx.txt file name.
-// This is because logcat events have only the month and day.
-// This is obviously bugged for cases of bugreports collected across new year
-// but we'll live with that.
-std::optional<int32_t> ExtractYearFromBugReportFilename(
+// Extracts the time the bug report was taken from the bugreport-xxx.txt file
+// name, as the reference for the year of logcat lines, which have only the
+// month and day.
+std::optional<int64_t> ExtractTimeFromBugReportFilename(
     const std::string& filename) {
   // Typical name: "bugreport-product-TP1A.220623.001-2022-06-24-16-24-37.txt".
-  auto year_str =
-      filename.substr(filename.size() - strlen("2022-12-31-23-59-00.txt"), 4);
-  return base::StringToInt32(year_str);
+  constexpr size_t kSuffixLen = sizeof("2022-12-31-23-59-00.txt") - 1;
+  if (filename.size() < kSuffixLen)
+    return std::nullopt;
+  std::vector<std::string> parts = base::SplitString(
+      filename.substr(filename.size() - kSuffixLen, kSuffixLen - 4), "-");
+  if (parts.size() != 6)
+    return std::nullopt;
+  int f[6];
+  for (size_t i = 0; i < 6; ++i) {
+    std::optional<int32_t> v = base::StringToInt32(parts[i]);
+    if (!v)
+      return std::nullopt;
+    f[i] = *v;
+  }
+  if (f[0] < 1900 || f[1] < 1 || f[1] > 12 || f[2] < 1 || f[2] > 31)
+    return std::nullopt;
+  return base::MkTime(f[0], f[1], f[2], f[3], f[4], f[5]);
 }
 
 struct FindBugReportFileResult {
   size_t file_index;
-  int32_t year;
+  int64_t time_s;
 };
 
 std::optional<FindBugReportFileResult> FindBugReportFile(
@@ -81,13 +96,13 @@ std::optional<FindBugReportFileResult> FindBugReportFile(
     if (!IsBugReportFile(files[i])) {
       continue;
     }
-    std::optional<int32_t> year =
-        ExtractYearFromBugReportFilename(files[i].name());
-    if (!year.has_value()) {
+    std::optional<int64_t> time_s =
+        ExtractTimeFromBugReportFilename(files[i].name());
+    if (!time_s.has_value()) {
       continue;
     }
 
-    return FindBugReportFileResult{i, *year};
+    return FindBugReportFileResult{i, *time_s};
   }
 
   return std::nullopt;
@@ -122,7 +137,7 @@ base::Status AndroidBugreportReader::Parse(std::vector<util::ZipFile> files) {
   // Move the file to the end move it out of the list and pop the back.
   std::swap(files[res->file_index], files.back());
   auto id = context_->trace_file_tracker->AddFile(files.back().name());
-  BugReportFile bug_report{id, res->year, std::move(files.back())};
+  BugReportFile bug_report{id, res->time_s, std::move(files.back())};
   files.pop_back();
 
   std::set<LogFile> ordered_log_files;
@@ -146,7 +161,8 @@ base::Status AndroidBugreportReader::Parse(std::vector<util::ZipFile> files) {
 
 base::StatusOr<std::vector<TimestampedAndroidLogEvent>>
 AndroidBugreportReader::ParseDumpstateTxt(const BugReportFile& bug_report) {
-  BufferingAndroidLogReader log_reader(context_, bug_report.year, true);
+  BufferingAndroidLogReader log_reader(
+      context_, YearlessTimeResolver(bug_report.time_s), true);
   context_->trace_file_tracker->StartParsing(
       bug_report.id, CreateAndroidDumpstateImporter()->id());
   base::Status status = bug_report.file.DecompressLines(
@@ -168,7 +184,8 @@ base::Status AndroidBugreportReader::ParsePersistentLogcat(
     const BugReportFile& bug_report,
     const std::set<LogFile>& ordered_log_files,
     std::vector<TimestampedAndroidLogEvent> logcat_events) {
-  DedupingAndroidLogReader log_reader(context_, bug_report.year,
+  DedupingAndroidLogReader log_reader(context_,
+                                      YearlessTimeResolver(bug_report.time_s),
                                       std::move(logcat_events));
 
   // Push all events into the AndroidLogParser. It will take care of string
@@ -176,6 +193,7 @@ base::Status AndroidBugreportReader::ParsePersistentLogcat(
   for (const auto& log_file : ordered_log_files) {
     context_->trace_file_tracker->StartParsing(
         log_file.id, CreateAndroidLogcatImporter()->id());
+    log_reader.RestartYears();
     RETURN_IF_ERROR(log_file.file.DecompressLines(
         [&](const std::vector<base::StringView>& lines) {
           for (const auto& line : lines) {

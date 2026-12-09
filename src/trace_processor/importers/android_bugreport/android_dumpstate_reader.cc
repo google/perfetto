@@ -34,12 +34,40 @@
 #include "src/trace_processor/importers/android_bugreport/android_log_reader.h"
 #include "src/trace_processor/importers/common/builtin_trace_importers.h"
 #include "src/trace_processor/importers/common/clock_tracker.h"
+#include "src/trace_processor/importers/common/yearless_time.h"
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/tables/android_tables_py.h"
 #include "src/trace_processor/types/trace_processor_context.h"
 #include "src/trace_processor/util/trace_type.h"
 
 namespace perfetto::trace_processor {
+namespace {
+
+// "== dumpstate: 2021-08-24 23:35:40": the local time of the dump.
+std::optional<int64_t> ParseDumpstateHeaderTime(base::StringView line) {
+  constexpr char kPrefix[] = "== dumpstate: ";
+  if (!base::StartsWith(line, kPrefix)) {
+    return std::nullopt;
+  }
+  base::StringViewSplitter date_time(line.substr(sizeof(kPrefix) - 1), ' ');
+  base::StringViewSplitter date(date_time.NextToken(), '-');
+  base::StringViewSplitter time(date_time.NextToken(), ':');
+  int f[6];
+  for (size_t i = 0; i < 6; ++i) {
+    std::optional<int32_t> v =
+        base::StringViewToInt32(i < 3 ? date.NextToken() : time.NextToken());
+    if (!v) {
+      return std::nullopt;
+    }
+    f[i] = *v;
+  }
+  if (f[0] < 1970 || f[1] < 1 || f[1] > 12 || f[2] < 1 || f[2] > 31) {
+    return std::nullopt;
+  }
+  return base::MkTime(f[0], f[1], f[2], f[3], f[4], f[5]);
+}
+
+}  // namespace
 
 AndroidDumpstateReader::AndroidDumpstateReader(TraceProcessorContext* context)
     : context_(context), battery_stats_reader_(context) {}
@@ -49,7 +77,8 @@ AndroidDumpstateReader::~AndroidDumpstateReader() = default;
 base::Status AndroidDumpstateReader::ParseLine(base::StringView line) {
   if (!default_log_reader_) {
     default_log_reader_ = std::make_unique<BufferingAndroidLogReader>(
-        context_, /* year */ 0, /*wait_for_tz*/ true);
+        context_, YearlessTimeResolver::FromContext(context_),
+        /*wait_for_tz*/ true);
   }
   return ParseLine(default_log_reader_.get(), line);
 }
@@ -87,6 +116,11 @@ base::Status AndroidDumpstateReader::ParseLine(
   // Here we put each line in a dedicated table, android_dumpstate, keeping
   // track of the dumpstate `section` and dumpsys `service`.
   static constexpr size_t npos = base::StringView::npos;
+  if (std::optional<int64_t> dump_s = ParseDumpstateHeaderTime(line);
+      dump_s && log_reader) {
+    // The logs end at the dump: a better year reference than the clock.
+    log_reader->RestartYears(*dump_s);
+  }
   if (base::StartsWith(line, "------ ") && base::EndsWith(line, " ------")) {
     // These lines mark the beginning and end of dumpstate sections:
     // ------ DUMPSYS CRITICAL (/system/bin/dumpsys) ------
@@ -109,6 +143,10 @@ base::Status AndroidDumpstateReader::ParseLine(
         // KERNEL LOG is deliberately omitted because SYSTEM LOG is a
         // superset. KERNEL LOG contains all dupes.
         current_section_ = Section::kLog;
+        // Each log section starts its own timeline.
+        if (log_reader) {
+          log_reader->RestartYears();
+        }
       } else if (base::StartsWith(section, "BLOCK STAT")) {
         // Coalesce all the block stats into one section. Otherwise they
         // pollute the table with one section per block device.
