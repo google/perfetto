@@ -73,6 +73,7 @@ source_set("exec") {
     "layout_column.h",
     "limit.cc",
     "limit.h",
+    "match.h",
     "operator.cc",
     "operator.h",
     "param_value.h",

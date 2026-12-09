@@ -38,6 +38,7 @@
 #include "src/trace_processor/core/exec/column_chunk.h"
 #include "src/trace_processor/core/exec/column_view.h"
 #include "src/trace_processor/core/exec/context.h"
+#include "src/trace_processor/core/exec/match.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/param_value.h"
 #include "src/trace_processor/core/exec/row_batch.h"
@@ -276,9 +277,6 @@ constexpr CompareTable MakeCompareTable() {
 constexpr CompareTable kCompareTable = MakeCompareTable();
 
 // Keeps the rows of a string `column` whose value `glob`'s pattern matches.
-// Rows are matched one at a time until as many have been as a quarter of the
-// pool's strings; then, as the interpreter does for a large input, every
-// string in the pool is matched in one pass, and each row after is a bit test.
 PERFETTO_NO_INLINE Rows KeepGlobMatches(const ColumnView& column,
                                         GlobMatch& glob,
                                         const StringPool& pool,
@@ -288,25 +286,10 @@ PERFETTO_NO_INLINE Rows KeepGlobMatches(const ColumnView& column,
   const auto* data =
       static_cast<const StringPool::Id*>(column.data()) + column.start();
   uint32_t kept = 0;
-  if (!glob.matched_below && glob.rows >= pool.size() / 4) {
-    uint32_t ids = pool.MaxSmallStringId().raw_id() + 1;
-    glob.matches = BitVector::CreateWithSize(ids);
-    for (auto it = pool.CreateSmallStringIterator(); it; ++it) {
-      uint32_t raw = it.StringId().raw_id();
-      if (raw >= ids) {
-        break;
-      }
-      if (matcher.Matches(it.StringView())) {
-        glob.matches.set(raw);
-      }
-      glob.matched_below = raw + 1;
-    }
-  }
+  glob.WillMatch(r.count, pool);
   uint32_t* rows = r.rows;
   uint32_t count = r.count;
-  uint32_t matched_below = glob.matched_below;
-  if (!matched_below) {
-    glob.rows += count;
+  if (!glob.matched_below) {
     for (uint32_t i = 0; i < count; ++i) {
       uint32_t row = rows[i];
       rows[kept] = row;
@@ -315,16 +298,10 @@ PERFETTO_NO_INLINE Rows KeepGlobMatches(const ColumnView& column,
     r.count = kept;
     return r;
   }
-  const BitVector& matches = glob.matches;
   for (uint32_t i = 0; i < count; ++i) {
     uint32_t row = rows[i];
-    StringPool::Id id = data[row];
-    uint32_t raw = id.raw_id();
-    bool match = id.is_large_string() || raw >= matched_below
-                     ? matcher.Matches(pool.Get(id))
-                     : matches.is_set(raw);
     rows[kept] = row;
-    kept += match;
+    kept += glob.MatchesAfterPool(data[row], pool);
   }
   r.count = kept;
   return r;
