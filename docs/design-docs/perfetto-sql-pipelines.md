@@ -138,6 +138,34 @@ operation it rewrites. One sweep from the inputs up runs the rewrites and
 derives what each node outputs, so a rewrite at a node sees everything below it
 as final, and nothing above it has been derived yet.
 
+What a node derives includes how many rows it is expected to output
+(`OutputProperties::estimate`) and what is known of its columns' values
+(`ColumnStats`), which choices between plans read. A scan knows its rows
+exactly, and each column's distinct values and whether it is a sequence, as a
+table's ids are. A `WHERE`, or the conditions a scan searches, keeps the rows
+the dataframe's planner expects (`core::RowModel`): one row for an equality on
+a unique column, the rows of one distinct value for an equality on another
+column, and half for anything else. Conditions on one table don't compound.
+`LIMIT` caps the rows, `AGGREGATE` and `DISTINCT` keep one row per group as
+far as the keys' distinct values allow, `INTERVAL INTERSECTION` keeps its
+smallest operand's, `INTERVAL FILL GAPS` adds its background's, and other
+stages keep their first input's.
+
+A join estimates its rows from its keys (`join_planner::EstimateJoinRows`):
+its inputs' rows multiplied, divided by each key's domain, the most distinct
+values either key column has. A foreign key into a unique key thus keeps the
+share of rows a filter left of the unique key's table. Two or more keys are a
+composite key and divide once, by the smaller table's rows. A left join keeps
+at least its input's rows.
+
+`JOIN`'s rewrite chooses which input to build from them
+(`join_planner::ChooseBuildSide`): the one cheaper to build, its rows times
+its stored columns plus one, ten times more when its key is not a sequence
+and so must be hashed, then one whose key is unique. A left join builds its
+right side. The choice is kept in `PlannedNode::build_input`, not in
+the plan, so it is made again for each run's inputs. Building the input stores
+all its columns, as probing with it passes them all on.
+
 ---
 
 ## `FROM` {#from}
@@ -470,12 +498,12 @@ all aliases.
 
 Code: `operations/join.cc`, `/src/trace_processor/core/exec/join.cc`
 
-The right side runs first, in a pipeline of its own ending in a `JoinBuild`
-sink, which stores its rows. While its key is one integer column counting up
+The build side, chosen as below, runs first, in a pipeline of its own ending
+in a `JoinBuild` sink, which stores its rows. While its key is one integer column counting up
 by one, as a table's ids do, a key's row is found by subtracting the first
 key. Otherwise the keys are hashed in a `GroupTable`, and each key's rows are
-chained from the last to the first. The input then streams through `Join`,
-which pairs each row with one build row per round, so no batch it outputs is
+chained from the last to the first. The other side then streams through
+`Join`, which pairs each row with one build row per round, so no batch it outputs is
 bigger than its input. A left join outputs a batch's unmatched rows after its
 matched ones.
 

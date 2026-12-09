@@ -78,6 +78,9 @@ class PlanOperation {
   // instead, with the same rows coming out, if any.
   virtual std::optional<uint32_t> MovesCondition(ColumnId column) const;
 
+  // Whether the node only drops rows by conditions on its input's columns.
+  virtual bool FiltersRows() const { return false; }
+
   // Binding, which records what it finds in `bindings` for node `self`,
   // holding this operation, and leaves the plan as it is.
   //

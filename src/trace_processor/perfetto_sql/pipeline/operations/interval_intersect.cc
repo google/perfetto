@@ -18,12 +18,14 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <utility>
 #include <vector>
 
 #include "perfetto/base/logging.h"
+#include "src/trace_processor/core/common/row_estimate.h"
 #include "src/trace_processor/core/exec/interval_intersect.h"
 #include "src/trace_processor/core/exec/interval_lanes.h"
 #include "src/trace_processor/core/exec/pipeline.h"
@@ -105,6 +107,18 @@ OutputProperties IntervalIntersect::Derive(DeriveContext& c) const {
   if (key_count > 0 && carried_keys.size() == key_count) {
     out.arrangements.push_back({carried_keys, {}});
   }
+  // Each region starts at an operand's bound.
+  double max = 0;
+  double estimated = std::numeric_limits<double>::infinity();
+  for (uint32_t i = 0; i < operands_.size(); ++i) {
+    const std::optional<core::RowModel>& in = c.input(i).estimate;
+    if (!in) {
+      return out;
+    }
+    max += in->max();
+    estimated = std::min(estimated, in->estimated());
+  }
+  out.estimate = core::RowModel(max, std::min(estimated, max));
   return out;
 }
 

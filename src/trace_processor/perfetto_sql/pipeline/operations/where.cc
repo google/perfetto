@@ -155,6 +155,16 @@ InputNeeds Where::Needs(uint32_t) const {
 OutputProperties Where::Derive(DeriveContext& c) const {
   OutputProperties out = c.input(0);
   out.DropRows();
+  for (const Expr& conjunct : conjuncts_) {
+    if (std::optional<WherePredicate> p = MatchPredicate(conjunct)) {
+      out.EstimateCondition(p->column, p->op, LiteralsOf(*p, conjunct));
+    } else if (out.estimate) {
+      out.estimate->ApplyNonEqualityFilter();
+    }
+  }
+  for (OutputProperties::ColumnStats& s : out.stats) {
+    s.sequence = false;
+  }
   std::vector<PlannedParam>& values = c.params();
   values.resize(conjuncts_.size());
   std::vector<ex::ExprProgram> programs;

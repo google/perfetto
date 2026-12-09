@@ -167,6 +167,7 @@ class Scan final : public PlanOperation {
   friend class TestCatalog;
 
   // PlanOperation implementation. Dispatch goes through the base interface.
+  bool FiltersRows() const override { return true; }
   std::optional<uint32_t> Prune(std::vector<bool>* needed) override;
   OutputProperties Derive(DeriveContext&) const override;
   void Lower(Lowering*, const PlanNode&) const override;

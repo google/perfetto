@@ -59,6 +59,12 @@ OutputProperties Limit::Derive(DeriveContext& c) const {
     }
   }
   out.DropRows();
+  if (out.estimate) {
+    out.estimate->ApplyLimitOffset(
+        count_ >= 0 ? static_cast<double>(count_)
+                    : std::numeric_limits<double>::infinity(),
+        static_cast<double>(std::max<int64_t>(offset_, 0)));
+  }
   return out;
 }
 

@@ -441,6 +441,9 @@ Diagram(
   the same value. A string never matches a number: that is an error.
 - A null in any key column matches nothing, on either side.
 - A row is output once for each right side row with its key.
+- An inner join holds in memory the side expected to be cheaper to hold
+  after its `WHERE`s, and streams the other past it. A left join holds its
+  right side.
 - An inner join drops rows without a match, and a left join keeps them once,
   with nulls for the right side's columns.
 - Outputs the input's columns, then the right side's. The rows have no known

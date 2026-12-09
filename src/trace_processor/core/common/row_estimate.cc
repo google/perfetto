@@ -27,18 +27,13 @@ namespace perfetto::trace_processor::core {
 
 namespace {
 
-// Assumed number of distinct values matched by an IN filter when the list size
-// is not known at plan time. Scales the single-value equality estimate. Matches
-// SQLite's own tuning constant for "x IN (SELECT ...)" (see whereLoopAddBtree).
-constexpr double kAssumedInListSize = 25;
-
 // Rows surviving a scalar equality filter on a HasDuplicates column with
 // `estimated_distinct` distinct values (0 = unknown). With a known count, a
 // uniform column keeps ~1/estimated_distinct of the rows; otherwise fall back
 // to the data-blind heuristic.
-double EqualityFilterRows(uint32_t row_count, uint32_t estimated_distinct) {
+double EqualityFilterRows(double row_count, double estimated_distinct) {
   if (estimated_distinct > 0) {
-    return static_cast<double>(row_count) / estimated_distinct;
+    return row_count / estimated_distinct;
   }
   return row_count / (2 * log2(row_count));
 }
@@ -46,73 +41,53 @@ double EqualityFilterRows(uint32_t row_count, uint32_t estimated_distinct) {
 }  // namespace
 
 void RowModel::ApplyNonEqualityFilter() {
-  if (rows_.estimated > 1) {
-    rows_.estimated = rows_.estimated / 2;
+  if (estimated_ > 1) {
+    estimated_ = std::floor(estimated_ / 2);
   }
 }
 
 void RowModel::ApplyEqualityFilter(DuplicateState duplicate_state,
-                                   uint32_t estimated_distinct) {
-  if (duplicate_state.Is<HasDuplicates>()) {
-    if (rows_.estimated > 1) {
-      // Estimate against the pre-selective-filter row count and keep the most
-      // selective result: correlated filters on one scan shouldn't compound
-      // and collapse the estimate toward 1.
-      SetSelectiveBase();
-      rows_.estimated =
-          std::min(rows_.estimated,
-                   std::max(1u, static_cast<uint32_t>(EqualityFilterRows(
-                                    *selective_base_, estimated_distinct))));
-    }
+                                   double estimated_distinct) {
+  if (duplicate_state.Is<NoDuplicates>()) {
+    ApplyOneRow();
     return;
   }
-  PERFETTO_CHECK(duplicate_state.Is<NoDuplicates>());
-  rows_.estimated = std::min(1u, rows_.estimated);
-  rows_.max = std::min(1u, rows_.max);
+  ApplyInFilter(duplicate_state, estimated_distinct, 1);
 }
 
 void RowModel::ApplyInFilter(DuplicateState duplicate_state,
-                             uint32_t estimated_distinct) {
-  if (!duplicate_state.Is<HasDuplicates>() || rows_.estimated <= 1) {
+                             double estimated_distinct,
+                             double values) {
+  if (!duplicate_state.Is<HasDuplicates>() || estimated_ <= 1) {
     return;
   }
-  // An IN is a union of equalities over the list values. The list size is
-  // unknown at plan time, so scale the single-value estimate by an assumed
-  // distinct-value count. As with equality, estimate against the
-  // pre-selective-filter row count and keep the most selective result.
+  // Estimate against the pre-selective-filter row count and keep the most
+  // selective result: correlated filters on one scan shouldn't compound.
   SetSelectiveBase();
   double per_value = EqualityFilterRows(*selective_base_, estimated_distinct);
-  double new_count = std::min(static_cast<double>(*selective_base_),
-                              per_value * kAssumedInListSize);
-  rows_.estimated =
-      std::min(rows_.estimated, std::max(1u, static_cast<uint32_t>(new_count)));
+  double rows = std::min(*selective_base_, std::floor(per_value * values));
+  estimated_ = std::min(estimated_, std::max(1.0, rows));
 }
 
 void RowModel::ApplyOneRow() {
-  rows_.estimated = std::min(1u, rows_.estimated);
-  rows_.max = std::min(1u, rows_.max);
+  estimated_ = std::min(1.0, estimated_);
+  max_ = std::min(1.0, max_);
 }
 
 void RowModel::ApplyZeroRows() {
-  rows_.estimated = 0;
-  rows_.max = 0;
+  estimated_ = 0;
+  max_ = 0;
 }
 
-void RowModel::ApplyLimitOffset(uint32_t limit, uint32_t offset) {
-  // Offset will cut out `offset` rows from the start of indices.
-  rows_.max -= std::min(rows_.max, offset);
-
-  // Limit will only preserve at most `limit` rows.
-  rows_.max = std::min(limit, rows_.max);
-
-  // The max row count is also the best possible estimate we can make for the
-  // row count.
-  rows_.estimated = rows_.max;
+void RowModel::ApplyLimitOffset(double limit, double offset) {
+  max_ = std::min(limit, std::max(0.0, max_ - offset));
+  // The max row count is also the best possible estimate.
+  estimated_ = max_;
 }
 
 void RowModel::SetSelectiveBase() {
   if (!selective_base_) {
-    selective_base_ = rows_.estimated;
+    selective_base_ = estimated_;
   }
 }
 

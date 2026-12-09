@@ -294,16 +294,16 @@ base::StatusOr<Builder::Relation> Builder::Join(
     Relation left,
     Relation right,
     core::exec::JoinSpec::Kind kind,
-    base::Span<const ColumnId> probe_keys,
-    base::Span<const ColumnId> build_keys,
+    base::Span<const ColumnId> left_keys,
+    base::Span<const ColumnId> right_keys,
     base::Span<const ColumnId> outputs) {
   PERFETTO_CHECK(plan_ != nullptr);
-  PERFETTO_CHECK(!probe_keys.empty() && probe_keys.size() == build_keys.size());
-  RETURN_IF_ERROR(CheckKeyCount(probe_keys.size()));
+  PERFETTO_CHECK(!left_keys.empty() && left_keys.size() == right_keys.size());
+  RETURN_IF_ERROR(CheckKeyCount(left_keys.size()));
   pipeline::Join join;
   join.kind_ = kind;
-  join.probe_keys_.assign(probe_keys.begin(), probe_keys.end());
-  join.build_keys_.assign(build_keys.begin(), build_keys.end());
+  join.keys_[0].assign(left_keys.begin(), left_keys.end());
+  join.keys_[1].assign(right_keys.begin(), right_keys.end());
   join.outputs_.assign(outputs.begin(), outputs.end());
   return Relation{plan_->AddNode(std::move(join), {left.id, right.id})};
 }

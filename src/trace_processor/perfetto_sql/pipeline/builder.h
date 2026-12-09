@@ -161,8 +161,8 @@ class Builder {
   base::StatusOr<Relation> Join(Relation left,
                                 Relation right,
                                 core::exec::JoinSpec::Kind kind,
-                                base::Span<const ColumnId> probe_keys,
-                                base::Span<const ColumnId> build_keys,
+                                base::Span<const ColumnId> left_keys,
+                                base::Span<const ColumnId> right_keys,
                                 base::Span<const ColumnId> outputs);
   Relation OrderBy(Relation input, std::vector<SortKey> keys);
   // Negative `count` keeps all rows; negative `offset` skips none.

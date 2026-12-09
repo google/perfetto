@@ -92,29 +92,29 @@ base::Status ResolveUsingKey(Translator* t,
                              const Builder::ScanResult& relation,
                              uint32_t node,
                              NameId name,
-                             std::vector<ColumnId>* probe_keys,
-                             std::vector<ColumnId>* build_keys) {
+                             std::vector<ColumnId>* left_keys,
+                             std::vector<ColumnId>* right_keys) {
   ASSIGN_OR_RETURN(ColumnId left, t->Resolve(name, node));
   std::optional<ColumnId> right = t->FindColumn(relation.columns, name);
   if (!right) {
     return t->Expected(node, "a column of each side to be equal");
   }
-  probe_keys->push_back(left);
-  build_keys->push_back(*right);
+  left_keys->push_back(left);
+  right_keys->push_back(*right);
   return base::OkStatus();
 }
 
 base::Status ResolveOnKeys(Translator* t,
                            const Builder::ScanResult& relation,
                            uint32_t node,
-                           std::vector<ColumnId>* probe_keys,
-                           std::vector<ColumnId>* build_keys) {
+                           std::vector<ColumnId>* left_keys,
+                           std::vector<ColumnId>* right_keys) {
   const auto* eq = Node<SyntaqliteBinaryExpr>(t->parser(), node);
   if (eq->tag == SYNTAQLITE_NODE_BINARY_EXPR &&
       eq->op == SYNTAQLITE_BINARY_OP_AND) {
     RETURN_IF_ERROR(
-        ResolveOnKeys(t, relation, eq->left, probe_keys, build_keys));
-    return ResolveOnKeys(t, relation, eq->right, probe_keys, build_keys);
+        ResolveOnKeys(t, relation, eq->left, left_keys, right_keys));
+    return ResolveOnKeys(t, relation, eq->right, left_keys, right_keys);
   }
   if (eq->tag != SYNTAQLITE_NODE_BINARY_EXPR ||
       (eq->op != SYNTAQLITE_BINARY_OP_EQ &&
@@ -129,8 +129,8 @@ base::Status ResolveOnKeys(Translator* t,
   if (a_right == HasColumn(relation.columns, b)) {
     return t->Expected(node, "a column of each side to be equal");
   }
-  probe_keys->push_back(a_right ? b : a);
-  build_keys->push_back(a_right ? a : b);
+  left_keys->push_back(a_right ? b : a);
+  right_keys->push_back(a_right ? a : b);
   return base::OkStatus();
 }
 
@@ -227,21 +227,21 @@ base::Status TranslateJoin(Translator* t, uint32_t stage) {
   std::vector<ColumnId> outputs;
   ASSIGN_OR_RETURN(Builder::ScanResult relation,
                    AppendJoinRelation(t, n, using_names, &outputs));
-  std::vector<ColumnId> probe_keys;
-  std::vector<ColumnId> build_keys;
+  std::vector<ColumnId> left_keys;
+  std::vector<ColumnId> right_keys;
   if (has_on) {
     RETURN_IF_ERROR(
-        ResolveOnKeys(t, relation, n.on_expr, &probe_keys, &build_keys));
+        ResolveOnKeys(t, relation, n.on_expr, &left_keys, &right_keys));
   }
   for (size_t i = 0; i < using_nodes.size(); ++i) {
     RETURN_IF_ERROR(ResolveUsingKey(t, relation, using_nodes[i], using_names[i],
-                                    &probe_keys, &build_keys));
+                                    &left_keys, &right_keys));
   }
   base::StatusOr<Builder::Relation> joined =
       t->builder().Join(input, relation.relation,
                         left ? core::exec::JoinSpec::Kind::kLeft
                              : core::exec::JoinSpec::Kind::kInner,
-                        probe_keys, build_keys, outputs);
+                        left_keys, right_keys, outputs);
   if (!joined.ok()) {
     return t->Unsupported(has_on ? n.on_expr : n.using_columns,
                           joined.status().message());
