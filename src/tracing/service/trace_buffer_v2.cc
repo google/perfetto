@@ -820,13 +820,12 @@ void TraceBufferV2::MaybeCompact() {
   wr_ = dst;
   used_size_ = dst;
 
-  // Bytes beyond |old_used_size| are zero from allocation or earlier
-  // compactions.
-  // Clear [dst, old_used_size) on each compaction so the unused tail stays zero
-  // even when used_size_ shrinks.
-  // ReadNextTracePacket() visits offset 0 even when the buffer is empty and so
-  // if dst == 0, this also leaves the empty padding chunk that it needs.
-  memset(begin() + dst, 0, old_used_size - dst);
+  // ReadNextTracePacket() visits offset 0 even when the buffer is empty, so
+  // when dst == 0 leave an empty padding TBChunk header at offset 0. Bytes in
+  // [used_size_, size_) are never read otherwise, avoiding a large memset.
+  if (dst == 0 && old_used_size > 0) {
+    memset(begin(), 0, sizeof(TBChunk));
+  }
 
   const size_t spare_size =
       std::min(old_used_size / kSpareCapacityDivisor, size_ - old_used_size);
@@ -1383,6 +1382,7 @@ void TraceBufferV2::DeleteNextChunksFor(size_t bytes_to_clear) {
   PERFETTO_DCHECK(clear_end <= size_);
 
   // This loop erases all the existing chunks in the clear range.
+  size_t last_chunk_end = wr_;
   for (size_t off = wr_, next_off = 0; off < clear_end; off = next_off) {
     if (PERFETTO_UNLIKELY(off >= used_size_)) {
       // This happens on the first round of writing, or after MaybeCompact()
@@ -1393,6 +1393,7 @@ void TraceBufferV2::DeleteNextChunksFor(size_t bytes_to_clear) {
     TBChunk* chunk = GetTBChunkAt(off);
     const auto chunk_outer_size = chunk->outer_size();
     next_off = off + chunk_outer_size;
+    last_chunk_end = next_off;
     if (chunk->is_padding()) {
       stats_.set_padding_bytes_cleared(stats_.padding_bytes_cleared() +
                                        chunk_outer_size);
@@ -1434,22 +1435,78 @@ void TraceBufferV2::DeleteNextChunksFor(size_t bytes_to_clear) {
     PERFETTO_DCHECK(chunk->is_padding());
   }
 
-  // Having consumed the packets above, this loop wipes out the contents of the
-  // chunks in a second pass.
-  for (size_t off = wr_; off < clear_end && off < used_size_;) {
-    TBChunk* chunk = GetTBChunkAt(off);
-    PERFETTO_DCHECK(chunk->is_padding());
-    size_t chunk_end = off + chunk->outer_size();
-    if (clear_end > off && clear_end < chunk_end) {
-      PERFETTO_DCHECK(chunk_end - clear_end >= sizeof(TBChunk));
-      // Create a zero padding chunk at the end.
-      TBChunk* pad_chunk =
-          CreateTBChunk(clear_end, chunk_end - clear_end - sizeof(TBChunk));
-      stats_.set_padding_bytes_written(stats_.padding_bytes_written() +
-                                       pad_chunk->outer_size());
-    }
-    off += chunk->outer_size();
+  // If the last erased chunk extended past |clear_end|, write a single padding
+  // chunk covering [clear_end, last_chunk_end).
+  if (last_chunk_end > clear_end) {
+    PERFETTO_DCHECK(last_chunk_end - clear_end >= sizeof(TBChunk));
+    TBChunk* pad_chunk =
+        CreateTBChunk(clear_end, last_chunk_end - clear_end - sizeof(TBChunk));
+    stats_.set_padding_bytes_written(stats_.padding_bytes_written() +
+                                     pad_chunk->outer_size());
   }
+}
+
+TraceBufferV2::TBChunk* TraceBufferV2::FindChunkToPatchSlowPath(
+    base::CircularQueue<size_t>& chunk_list,
+    ChunkID chunk_id,
+    ChunkID back_id) {
+  const size_t n = chunk_list.size();
+  if (n <= 1)
+    return nullptr;
+
+  // Fast path for contiguous ChunkIDs (no gaps between |chunk_id| and
+  // |back_id|): |chunk_id| sits directly at index (n - 1) - (back_id -
+  // chunk_id). This resolves recent and mid-buffer patches in O(1) without
+  // touching chunk_list.front().
+  const uint32_t dist = back_id - chunk_id;
+  if (PERFETTO_LIKELY(dist < n)) {
+    TBChunk* candidate = GetTBChunkAt(chunk_list.at(n - 1 - dist));
+    if (PERFETTO_LIKELY(candidate->chunk_id == chunk_id))
+      return candidate;
+  }
+
+  if (n <= 16) {
+    for (size_t i = n - 1; i > 0; --i) {
+      TBChunk* it_chunk = GetTBChunkAt(chunk_list.at(i - 1));
+      if (it_chunk->chunk_id == chunk_id)
+        return it_chunk;
+    }
+    return nullptr;
+  }
+
+  const ChunkID front_id = GetTBChunkAt(chunk_list.front())->chunk_id;
+  const uint32_t span = back_id - front_id;
+  const uint32_t target_off = chunk_id - front_id;
+  if (PERFETTO_LIKELY(span < 0x80000000u)) {
+    if (target_off >= span)
+      return nullptr;
+    size_t lo = 0;
+    size_t hi = n - 1;
+    while (lo < hi) {
+      const size_t mid = lo + (hi - lo) / 2;
+      TBChunk* mid_chunk = GetTBChunkAt(chunk_list.at(mid));
+      const uint32_t mid_off = mid_chunk->chunk_id - front_id;
+      if (PERFETTO_UNLIKELY(mid_off > span)) {
+        break;  // Wide wrap: fall through to linear scan below.
+      }
+      if (mid_off < target_off) {
+        lo = mid + 1;
+      } else if (mid_off > target_off) {
+        hi = mid;
+      } else {
+        return mid_chunk;
+      }
+    }
+    if (lo == hi)
+      return nullptr;
+  }
+
+  for (size_t i = n - 1; i > 0; --i) {
+    TBChunk* it_chunk = GetTBChunkAt(chunk_list.at(i - 1));
+    if (it_chunk->chunk_id == chunk_id)
+      return it_chunk;
+  }
+  return nullptr;
 }
 
 bool TraceBufferV2::TryPatchChunkContents(ProducerID producer_id,
@@ -1467,16 +1524,20 @@ bool TraceBufferV2::TryPatchChunkContents(ProducerID producer_id,
     return false;
   }
 
-  // We have to do a linear search to find the chunk to patch. In the majority
-  // of cases the chunk to patch is one of the last ones committed, so we walk
-  // the list backwards.
+  // Locate the chunk to patch. In the common case the target is the newest
+  // chunk (back()); check it directly without touching front() or setting up a
+  // search loop. Older and missing ChunkIDs are resolved out-of-line in
+  // FindChunkToPatchSlowPath() via direct contiguous-ID indexing, O(1)
+  // [front, back] rejection, and O(log N) binary search.
   auto& chunk_list = seq->chunks;
   TBChunk* chunk = nullptr;
-  for (auto it = chunk_list.rbegin(); it != chunk_list.rend(); ++it) {
-    TBChunk* it_chunk = GetTBChunkAt(*it);
-    if (it_chunk->chunk_id == chunk_id) {
-      chunk = it_chunk;
-      break;
+  if (PERFETTO_LIKELY(!chunk_list.empty())) {
+    TBChunk* back_chunk = GetTBChunkAt(chunk_list.back());
+    if (PERFETTO_LIKELY(back_chunk->chunk_id == chunk_id)) {
+      chunk = back_chunk;
+    } else {
+      chunk =
+          FindChunkToPatchSlowPath(chunk_list, chunk_id, back_chunk->chunk_id);
     }
   }
 
