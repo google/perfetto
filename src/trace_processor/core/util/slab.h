@@ -20,6 +20,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
+#include <utility>
 
 #include "perfetto/base/logging.h"
 #include "perfetto/ext/base/span.h"
@@ -74,9 +75,14 @@ class Slab {
   // Default constructor creates an empty slab.
   Slab() = default;
 
-  // Move operations are supported.
-  constexpr Slab(Slab&&) = default;
-  constexpr Slab& operator=(Slab&&) = default;
+  // Moving leaves `other` empty.
+  Slab(Slab&& other) noexcept
+      : data_(std::move(other.data_)), size_(std::exchange(other.size_, 0)) {}
+  Slab& operator=(Slab&& other) noexcept {
+    data_ = std::move(other.data_);
+    size_ = std::exchange(other.size_, 0);
+    return *this;
+  }
 
   // Copy operations are deleted to avoid accidental copies.
   Slab(const Slab&) = delete;

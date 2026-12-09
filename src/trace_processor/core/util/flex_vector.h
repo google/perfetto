@@ -115,10 +115,9 @@ class FlexVector {
 
   // Moving leaves `other` empty, as std::vector does.
   FlexVector(FlexVector&& other) noexcept
-      : slab_(std::exchange(other.slab_, Slab<T>())),
-        size_(std::exchange(other.size_, 0)) {}
+      : slab_(std::move(other.slab_)), size_(std::exchange(other.size_, 0)) {}
   FlexVector& operator=(FlexVector&& other) noexcept {
-    slab_ = std::exchange(other.slab_, Slab<T>());
+    slab_ = std::move(other.slab_);
     size_ = std::exchange(other.size_, 0);
     return *this;
   }
