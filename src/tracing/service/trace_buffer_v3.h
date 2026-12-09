@@ -392,9 +392,13 @@ class TraceBufferV3 : public TraceBuffer {
   // Reads the next nonempty packet from |staging_buf_|.
   // Returns false if no packet is readable, and records the staging drain point
   // in |staging_bytes_written_at_last_drain_| for OnWriteCheckpoint().
+  // When |use_rewriter_scratch| is true, rewritten SMB v2 packets point into
+  // |staging_buf_|'s scratch buffer and are valid only until the next call or
+  // compaction.
   bool ReadNextStagedPacket(TracePacket* packet,
                             PacketSequenceProperties* sequence_properties,
-                            uint32_t* loss_reasons);
+                            uint32_t* loss_reasons,
+                            bool use_rewriter_scratch);
 
   // Builds one bundle from complete packets in |staging_buf_|.
   // |open_bundle_| holds metadata, while |codec_| receives the packet data.

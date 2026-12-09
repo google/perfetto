@@ -19,6 +19,7 @@
 
 #include <stddef.h>
 
+#include <memory>
 #include <optional>
 
 #include "perfetto/ext/base/small_vector.h"
@@ -27,7 +28,8 @@
 namespace perfetto::tracing_v2 {
 
 enum class RewriteResult {
-  // The output slice owns the rewritten packet.
+  // The output slice contains the rewritten packet (owned for Rewrite(), or
+  // pointing into internal scratch for RewriteIntoScratch()).
   kRewritten,
   // The packet has no groups. The caller must keep the input slices.
   kUnchanged,
@@ -54,8 +56,8 @@ enum class RewriteResult {
 // or a 4-byte padded varint for larger contents. The maximum is 256 MiB - 1.
 // A packet can have at most kMaxNestingDepth open groups, excluding the root.
 //
-// Each rewritten packet owns its output buffer. Packets without groups need
-// no copy or output allocation. The rewriter never returns partial output.
+// Packets without groups need no copy or output allocation. The rewriter never
+// returns partial output.
 class ProtoGroupRewriter {
  public:
   // Maximum number of groups open at once.
@@ -67,9 +69,26 @@ class ProtoGroupRewriter {
   // - For any other result, Rewrite() keeps |*output| unchanged.
   RewriteResult Rewrite(const Slices& input, std::optional<Slice>* output);
 
+  // RewriteIntoScratch() converts the packet in |input| into an internal
+  // reusable scratch buffer to avoid per-packet heap allocations when the
+  // caller consumes each packet before rewriting the next one.
+  // - On kRewritten, |*output| is a non-owning slice backed by this rewriter,
+  //   valid until the next RewriteIntoScratch(), ShrinkScratch(), or
+  //   destruction of this rewriter.
+  // - For any other result, RewriteIntoScratch() keeps |*output| unchanged.
+  RewriteResult RewriteIntoScratch(const Slices& input,
+                                   std::optional<Slice>* output);
+
+  // Releases the internal scratch buffer if its capacity exceeds
+  // |max_retained_bytes|.
+  void ShrinkScratch(size_t max_retained_bytes = 64 * 1024);
+
  private:
   // Each entry holds the output offset of an open group's length slot.
   base::SmallVector<size_t, 128> open_group_length_offsets_;
+  // Reusable scratch storage for RewriteIntoScratch().
+  std::unique_ptr<uint8_t[]> scratch_buffer_;
+  size_t scratch_capacity_ = 0;
 };
 
 }  // namespace perfetto::tracing_v2

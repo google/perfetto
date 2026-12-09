@@ -555,14 +555,27 @@ class TraceBufferV2 : public TraceBuffer {
   bool MakeSpaceToWrite(size_t size);
   void DeleteNextChunksFor(size_t bytes_to_clear);
 
+  // Same as ReadNextTracePacket(), except rewritten SMB v2 packets point into
+  // |rewriter_|'s reusable scratch buffer (valid only until the next call or
+  // MaybeCompact()). Used by TraceBufferV3::FillNextBundle().
+  bool ReadNextTracePacketIntoScratch(
+      TracePacket*,
+      PacketSequenceProperties* sequence_properties,
+      uint32_t* previous_packet_on_sequence_dropped);
+
+  bool ReadNextTracePacketImpl(TracePacket*,
+                               PacketSequenceProperties* sequence_properties,
+                               uint32_t* previous_packet_on_sequence_dropped,
+                               bool use_rewriter_scratch);
+
   // Makes a reassembled SMB v2 packet length-delimited protobuf. A packet
   // without nested messages keeps its slices into the buffer, as an SMB
-  // packet does. Otherwise the packet gets one owned slice. Returns false,
-  // leaving the packet unchanged, for:
+  // packet does. Otherwise the packet gets one owned (or scratch) slice.
+  // Returns false, leaving the packet unchanged, for:
   // - malformed input, counted in abi_violations.
   // - a packet that length-delimited protobuf cannot encode, counted in
   //   oversized_packets_dropped.
-  bool RewriteProtoGroupPacket(TracePacket*);
+  bool RewriteProtoGroupPacket(TracePacket*, bool use_scratch);
 
   void DcheckIsAlignedAndWithinBounds(size_t off) const {
     PERFETTO_DCHECK((off & (alignof(TBChunk) - 1)) == 0);

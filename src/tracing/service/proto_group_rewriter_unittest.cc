@@ -672,5 +672,46 @@ TEST(ProtoGroupRewriterRandomTest, MatchesReferenceOnRandomPacketsAndSplits) {
   EXPECT_GT(rejections, 0u);
 }
 
+TEST(ProtoGroupRewriterRandomTest, ScratchMatchesReferenceAndReusesBuffer) {
+  std::minstd_rand rng(5678);
+  auto rand = [&rng](uint32_t n) { return static_cast<uint32_t>(rng() % n); };
+  ProtoGroupRewriter rewriter;
+  size_t successes = 0;
+
+  for (uint32_t i = 0; i < 1000; ++i) {
+    std::vector<uint8_t> in;
+    const uint32_t fields = rand(8);
+    for (uint32_t f = 0; f < fields; ++f)
+      AppendRandomField(&rng, 4, &in);
+    if (!in.empty() && rand(4) == 0)
+      in[rand(static_cast<uint32_t>(in.size()))] =
+          static_cast<uint8_t>(rand(256));
+
+    std::vector<Slice> slices;
+    for (size_t begin = 0; begin < in.size();) {
+      const size_t n = std::min<size_t>(1 + rand(64), in.size() - begin);
+      slices.emplace_back(in.data() + begin, n);
+      begin += n;
+    }
+
+    std::vector<uint8_t> expected;
+    const RewriteResult expected_result =
+        ReferenceRewriteForTesting(in, &expected);
+    std::optional<Slice> output;
+    ASSERT_EQ(rewriter.RewriteIntoScratch(slices, &output), expected_result)
+        << i;
+    ASSERT_EQ(output.has_value(), expected_result == RewriteResult::kRewritten)
+        << i;
+    if (output) {
+      const auto* begin = static_cast<const uint8_t*>(output->start);
+      ASSERT_EQ(std::vector<uint8_t>(begin, begin + output->size), expected)
+          << i;
+      ++successes;
+    }
+  }
+  EXPECT_GT(successes, 0u);
+  rewriter.ShrinkScratch(0);
+}
+
 }  // namespace
 }  // namespace perfetto::tracing_v2
