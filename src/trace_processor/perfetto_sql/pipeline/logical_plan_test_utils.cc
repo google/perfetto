@@ -211,12 +211,18 @@ std::string LogicalPlanFormatter::ExprString(const Expr& e, uint32_t i) {
     case Op::kGe:
       op = ">=";
       break;
-    case Op::kCoalesce:
-      return "coalesce(" + ExprString(e, node.a) + ", " +
-             ExprString(e, node.b) + ")";
-    case Op::kIif:
-      return "iif(" + ExprString(e, node.a) + ", " + ExprString(e, node.b) +
-             ", " + ExprString(e, node.c) + ")";
+    case Op::kWhen:
+      return (node.a == core::exec::ExprStep::kPresent
+                  ? "WHEN PRESENT"
+                  : "WHEN " + ExprString(e, node.a)) +
+             " THEN " + ExprString(e, node.b);
+    case Op::kCase: {
+      std::string text = "CASE";
+      for (uint32_t k = 0; k < node.b; ++k) {
+        text += " " + ExprString(e, node.a + k);
+      }
+      return text + " ELSE " + ExprString(e, node.c) + " END";
+    }
     case Op::kGlob:
     case Op::kRegexp:
       return "(" + ExprString(e, node.a) +

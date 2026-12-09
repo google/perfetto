@@ -2709,19 +2709,64 @@ class PerfettoPipeline(TestSuite):
         """,
         out=ExpectedError('expected numbers, not strings, as conditions'))
 
-  def test_computed_coalesce_refuses_mixed_numbers(self):
+  # CASE, iif, ifnull and coalesce give what SQLite's do.
+  def test_computed_case_matches_sqlite(self):
+    query = """
+        id,
+        CASE WHEN a > 2 THEN a * 10 WHEN b THEN b ELSE -1 END AS c1,
+        CASE a WHEN 1 THEN 'one' WHEN 3 THEN 'three' END AS c2,
+        CASE WHEN a IS NULL THEN b END AS c3,
+        CASE WHEN d THEN d WHEN NULL THEN 1.0 ELSE d * 2 END AS c4,
+        iif(a = b, a + b, a - b) AS c5,
+        ifnull(a, b * 3) AS c6,
+        coalesce(a, b, id) AS c7,
+        CASE WHEN a > 1 THEN CASE WHEN b > 1 THEN 'x' ELSE s END END AS c8
+        """
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query=f"""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+        WITH RECURSIVE n(id) AS (SELECT 1 UNION ALL SELECT id + 1 FROM n WHERE id < 500)
+        SELECT
+          id,
+          iif(id % 3 = 0, NULL, id % 5) AS a,
+          iif(id % 7 = 0, NULL, id % 4) AS b,
+          iif(id % 11 = 0, NULL, (id % 6) * 0.5) AS d,
+          iif(id % 13 = 0, NULL, 's' || (id % 3)) AS s
+        FROM n;
+
+        CREATE PERFETTO TABLE plain AS SELECT {query} FROM t;
+        CREATE PERFETTO TABLE piped AS FROM t |> SELECT {query};
+
+        SELECT
+          (SELECT count(*) FROM piped) AS n,
+          (SELECT count(*) FROM (SELECT * FROM piped EXCEPT SELECT * FROM plain))
+          + (SELECT count(*) FROM (SELECT * FROM plain EXCEPT SELECT * FROM piped))
+            AS mismatches;
+        """,
+        out=Csv("""
+        "n","mismatches"
+        500,0
+        """))
+
+  # A choice between an integer and a double is a double.
+  def test_computed_choices_widen_integers_to_doubles(self):
     return DiffTestBlueprint(
         trace=TextProto(r''),
         query="""
         PERFETTO PRAGMA pipelines = 1;
-        CREATE PERFETTO TABLE t AS SELECT 5 AS n;
-        FROM t |> EXTEND coalesce(n, 0.0) AS a;
+        CREATE PERFETTO TABLE t AS SELECT 5 AS n UNION ALL SELECT NULL;
+        FROM t |> EXTEND coalesce(n, 0.5) AS a,
+          CASE WHEN n > 9 THEN 1.5 ELSE n END AS b;
         """,
-        out=ExpectedError(
-            'expected the arguments of coalesce to have one type, but got integer and double'
-        ))
+        out=Csv("""
+        "n","a","b"
+        5,5.000000,5.000000
+        "[NULL]",0.500000,"[NULL]"
+        """))
 
-  def test_computed_iif_refuses_a_string_and_a_number(self):
+  def test_computed_case_refuses_a_string_and_a_number(self):
     return DiffTestBlueprint(
         trace=TextProto(r''),
         query="""
@@ -2730,40 +2775,18 @@ class PerfettoPipeline(TestSuite):
         FROM t |> EXTEND iif(n, 1, 'x') AS a;
         """,
         out=ExpectedError(
-            'expected the arguments of iif to have one type, but got integer and string'
+            'expected values of one kind to choose from, but got a number and a string'
         ))
 
-  def test_computed_iif_refuses_a_string_condition(self):
+  def test_computed_case_refuses_a_string_condition(self):
     return DiffTestBlueprint(
         trace=TextProto(r''),
         query="""
         PERFETTO PRAGMA pipelines = 1;
         CREATE PERFETTO TABLE t AS SELECT 'a' AS s;
-        FROM t |> EXTEND iif(s, 1, 2) AS a;
+        FROM t |> EXTEND CASE WHEN s THEN 1 ELSE 2 END AS a;
         """,
-        out=ExpectedError('a number as the condition of iif'))
-
-  # SQLite would not compute the branch on rows which don't use it, but every
-  # step here runs for every row.
-  def test_computed_iif_refuses_integer_arithmetic_in_a_branch(self):
-    return DiffTestBlueprint(
-        trace=TextProto(r''),
-        query="""
-        PERFETTO PRAGMA pipelines = 1;
-        CREATE PERFETTO TABLE t AS SELECT 5 AS n;
-        FROM t |> EXTEND iif(n, n * 2, 0) AS a;
-        """,
-        out=ExpectedError('no integer arithmetic in the arguments of iif'))
-
-  def test_computed_coalesce_refuses_integer_arithmetic_in_a_fallback(self):
-    return DiffTestBlueprint(
-        trace=TextProto(r''),
-        query="""
-        PERFETTO PRAGMA pipelines = 1;
-        CREATE PERFETTO TABLE t AS SELECT 5 AS n;
-        FROM t |> EXTEND coalesce(n, n + 1) AS a;
-        """,
-        out=ExpectedError('no integer arithmetic in the arguments of coalesce'))
+        out=ExpectedError('expected numbers, not strings, as conditions'))
 
   def test_computed_coalesce_needs_two_arguments(self):
     return DiffTestBlueprint(

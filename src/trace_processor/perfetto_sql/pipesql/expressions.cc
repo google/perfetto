@@ -27,6 +27,7 @@
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/regex.h"
+#include "perfetto/ext/base/span.h"
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/status_or.h"
 #include "perfetto/ext/base/string_utils.h"
@@ -322,6 +323,28 @@ base::StatusOr<bool> TranslateIsNull(Translator* t,
   }
 }
 
+// A branch of a CASE: its condition, or ExprStep::kPresent to take the rows
+// where its value is not null, and its value.
+struct Branch {
+  uint32_t condition;
+  uint32_t value;
+};
+
+// The CASE of `branches`, else `otherwise`. Its kWhens come together, before
+// it.
+uint32_t PushCase(Draft* e,
+                  base::Span<const Branch> branches,
+                  uint32_t otherwise) {
+  auto first = static_cast<uint32_t>(e->nodes.size());
+  for (const Branch& branch : branches) {
+    Push(e, ex::MakeStep(Op::kWhen, branch.condition, branch.value));
+  }
+  ex::ExprStep node =
+      ex::MakeStep(Op::kCase, first, static_cast<uint32_t>(branches.size()));
+  node.c = otherwise;
+  return Push(e, node);
+}
+
 // `a IN (...)`, a list of literals. With a NULL too, it is never false, as in
 // SQL: null where it is not true.
 base::Status TranslateIn(Translator* t,
@@ -409,16 +432,53 @@ base::Status TranslateFunction(Translator* t,
     RETURN_IF_ERROR(TranslateExprNode(t, args.children[i], depth + 1, e));
     values.push_back(static_cast<uint32_t>(e->nodes.size() - 1));
   }
+  // They choose between their arguments, so are CASEs, as in SQL: iif's
+  // value after its condition, else the first argument which is not null.
+  std::vector<Branch> branches;
   if (iif) {
-    ex::ExprStep node = ex::MakeStep(Op::kIif, values[0], values[1]);
-    node.c = values[2];
-    Push(e, node);
-    return base::OkStatus();
+    branches.push_back({values[0], values[1]});
+  } else {
+    for (uint32_t i = 0; i + 1 < args.count; ++i) {
+      branches.push_back({ex::ExprStep::kPresent, values[i]});
+    }
   }
-  uint32_t rest = values.back();
-  for (uint32_t i = args.count - 1; i-- > 0;) {
-    rest = Push(e, ex::MakeStep(Op::kCoalesce, values[i], rest));
+  PushCase(e, branches, values.back());
+  return base::OkStatus();
+}
+
+// CASE [subject] WHEN ... THEN ... [ELSE ...] END. With a subject, each WHEN
+// compares it with its value.
+base::Status TranslateCase(Translator* t,
+                           const SyntaqliteCaseExpr& n,
+                           uint32_t depth,
+                           Draft* e) {
+  std::optional<uint32_t> subject;
+  if (syntaqlite_node_is_present(n.operand)) {
+    RETURN_IF_ERROR(TranslateExprNode(t, n.operand, depth + 1, e));
+    subject = static_cast<uint32_t>(e->nodes.size() - 1);
   }
+  const auto& whens =
+      Node<SyntaqliteNode>(t->parser(), n.whens)->case_when_list;
+  std::vector<Branch> branches;
+  for (uint32_t i = 0; i < whens.count; ++i) {
+    const auto& when =
+        Node<SyntaqliteNode>(t->parser(), whens.children[i])->case_when;
+    RETURN_IF_ERROR(TranslateExprNode(t, when.when_expr, depth + 1, e));
+    auto condition = static_cast<uint32_t>(e->nodes.size() - 1);
+    if (subject) {
+      condition = Push(e, ex::MakeStep(Op::kEq, *subject, condition));
+    }
+    RETURN_IF_ERROR(TranslateExprNode(t, when.then_expr, depth + 1, e));
+    branches.push_back({condition, static_cast<uint32_t>(e->nodes.size() - 1)});
+  }
+  uint32_t otherwise;
+  if (syntaqlite_node_is_present(n.else_expr)) {
+    RETURN_IF_ERROR(TranslateExprNode(t, n.else_expr, depth + 1, e));
+    otherwise = static_cast<uint32_t>(e->nodes.size() - 1);
+  } else {
+    otherwise = PushNull(e);
+  }
+  PushCase(e, branches, otherwise);
   return base::OkStatus();
 }
 
@@ -564,6 +624,8 @@ base::Status TranslateExprNode(Translator* t,
     }
     case SYNTAQLITE_NODE_FUNCTION_CALL:
       return TranslateFunction(t, at, node->function_call, depth, e);
+    case SYNTAQLITE_NODE_CASE_EXPR:
+      return TranslateCase(t, node->case_expr, depth, e);
     default:
       return t->Unsupported(at, "this expression");
   }

@@ -77,6 +77,11 @@ class ExprBuilder {
     step.type = type;
     return Add(step);
   }
+  uint32_t Case(uint32_t first_when, uint32_t whens, uint32_t otherwise) {
+    ExprStep step = MakeStep(Op::kCase, first_when, whens);
+    step.c = otherwise;
+    return Add(step);
+  }
   ExprProgram Take() { return std::move(program_); }
 
  private:
