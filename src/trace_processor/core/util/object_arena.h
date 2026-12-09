@@ -50,7 +50,7 @@ class ObjectArena {
 
   template <typename T, typename... Args>
   T* New(Args&&... args) {
-    void* memory = base::AlignedAlloc(Align<T>(), sizeof(T));
+    void* memory = base::AlignedAlloc(alignof(T), sizeof(T));
     T* object = new (memory) T(std::forward<Args>(args)...);
     if constexpr (std::is_trivially_destructible_v<T>) {
       objects_.push_back({object, nullptr});
@@ -67,10 +67,6 @@ class ObjectArena {
     void (*destroy)(void*);
   };
 
-  template <typename T>
-  static constexpr size_t Align() {
-    return alignof(T) < sizeof(void*) ? sizeof(void*) : alignof(T);
-  }
   template <typename T>
   static void Destroy(void* object) {
     static_cast<T*>(object)->~T();

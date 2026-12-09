@@ -18,29 +18,31 @@
 
 #include <cstddef>
 #include <cstring>
+#include <utility>
 
 #include "perfetto/ext/base/utils.h"
 
 namespace perfetto::trace_processor::core {
 
 ValueArena::~ValueArena() {
-  for (Chunk* chunk : chunks_) {
-    delete chunk;
+  while (head_) {
+    delete std::exchange(head_, head_->next);
   }
 }
 
 void ValueArena::Clear() {
-  for (Chunk* chunk : chunks_) {
+  for (Chunk* chunk = head_; chunk; chunk = chunk->next) {
     memcpy(chunk->values, chunk->initial, chunk->used);
   }
 }
 
 ValueArena::Slot ValueArena::Allocate(size_t size, size_t align) {
-  Chunk* chunk = chunks_.empty() ? nullptr : chunks_.back();
+  Chunk* chunk = head_;
   size_t at = chunk ? base::AlignUp(chunk->used, align) : 0;
   if (!chunk || at + size > kChunkBytes) {
     chunk = new Chunk();
-    chunks_.push_back(chunk);
+    chunk->next = head_;
+    head_ = chunk;
     at = 0;
   }
   chunk->used = at + size;

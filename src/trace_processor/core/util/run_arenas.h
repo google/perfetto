@@ -59,7 +59,7 @@ void Empty(FlexVector<T>* v, uint64_t kept) {
 }
 
 inline void Empty(BitVector* v, uint64_t kept) {
-  if (v->size() / 8 > kept) {
+  if (v->capacity() / 8 > kept) {
     *v = BitVector();
   } else {
     v->clear();
@@ -129,6 +129,8 @@ class ValueArena {
   ~ValueArena();
   ValueArena(const ValueArena&) = delete;
   ValueArena& operator=(const ValueArena&) = delete;
+  ValueArena(ValueArena&&) = delete;
+  ValueArena& operator=(ValueArena&&) = delete;
 
   template <typename T>
   T* New(T initial) {
@@ -153,6 +155,7 @@ class ValueArena {
     alignas(kChunkAlign) uint8_t values[kChunkBytes];
     uint8_t initial[kChunkBytes];
     size_t used;
+    Chunk* next;
   };
 
   struct Slot {
@@ -161,7 +164,8 @@ class ValueArena {
   };
   Slot Allocate(size_t size, size_t align);
 
-  FlexVector<Chunk*> chunks_;
+  // The newest chunk, which values are added to.
+  Chunk* head_ = nullptr;
 };
 
 }  // namespace perfetto::trace_processor::core
