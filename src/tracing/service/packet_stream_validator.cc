@@ -32,7 +32,7 @@ namespace {
 
 using protozero::proto_utils::ProtoWireType;
 
-const uint32_t kReservedFieldIds[] = {
+constexpr uint32_t kReservedFieldIds[] = {
     protos::pbzero::TracePacket::kTrustedUidFieldNumber,
     protos::pbzero::TracePacket::kTrustedPacketSequenceIdFieldNumber,
     protos::pbzero::TracePacket::kTraceConfigFieldNumber,
@@ -50,6 +50,40 @@ const uint32_t kReservedFieldIds[] = {
     protos::pbzero::TracePacket::kAuthoritativeTriggerFieldNumber,
     protos::pbzero::TracePacket::kTriggerFieldNumber,
 };
+
+constexpr uint32_t ComputeMaxReservedFieldId() {
+  uint32_t max_id = 0;
+  for (uint32_t id : kReservedFieldIds) {
+    if (id > max_id)
+      max_id = id;
+  }
+  return max_id;
+}
+
+constexpr uint32_t kMaxReservedFieldId = ComputeMaxReservedFieldId();
+constexpr size_t kReservedMaskWords = (kMaxReservedFieldId / 64) + 1;
+static_assert(kReservedMaskWords <= 16,
+              "kReservedFieldIds contains an unexpectedly large field ID");
+
+struct ReservedFieldMask {
+  uint64_t words[kReservedMaskWords] = {};
+};
+
+constexpr ReservedFieldMask BuildReservedFieldMask() {
+  ReservedFieldMask mask{};
+  for (uint32_t id : kReservedFieldIds) {
+    mask.words[id >> 6] |= uint64_t{1} << (id & 63);
+  }
+  return mask;
+}
+
+constexpr ReservedFieldMask kReservedFieldMask = BuildReservedFieldMask();
+
+PERFETTO_ALWAYS_INLINE bool IsReservedFieldId(uint32_t field_id) {
+  return field_id <= kMaxReservedFieldId &&
+         ((kReservedFieldMask.words[field_id >> 6] >> (field_id & 63)) & 1u) !=
+             0;
+}
 
 // This translation unit is quite subtle and perf-sensitive. Remember to check
 // BM_PacketStreamValidator in perfetto_benchmarks when making changes.
@@ -79,7 +113,7 @@ class ProtoFieldParserFSM {
   // This method effectively continuously parses varints (either for the field
   // preamble or the payload or the submessage length) and tells the caller
   // (the Validate() method) how many bytes to skip until the next field.
-  size_t Push(uint8_t octet) {
+  PERFETTO_ALWAYS_INLINE size_t Push(uint8_t octet) {
     varint_ |= static_cast<uint64_t>(octet & 0x7F) << varint_shift_;
     if (octet & 0x80) {
       varint_shift_ += 7;
@@ -90,6 +124,7 @@ class ProtoFieldParserFSM {
       }
       return 0;
     }
+
     uint64_t varint = varint_;
     varint_ = 0;
     varint_shift_ = 0;
@@ -99,11 +134,9 @@ class ProtoFieldParserFSM {
         uint64_t field_type = varint & 7;  // 7 = 0..0111
         auto field_id = static_cast<uint32_t>(varint >> 3);
         // Check if the field id is reserved, go into an error state if it is.
-        for (size_t i = 0; i < base::ArraySize(kReservedFieldIds); ++i) {
-          if (field_id == kReservedFieldIds[i]) {
-            state_ = kWroteReservedField;
-            return 0;
-          }
+        if (PERFETTO_UNLIKELY(IsReservedFieldId(field_id))) {
+          state_ = kWroteReservedField;
+          return 0;
         }
         // The field type is legit, now check it's well formed and within
         // boundaries.
@@ -131,7 +164,8 @@ class ProtoFieldParserFSM {
       }
 
       case kLenDelimitedLen: {
-        if (varint > protozero::proto_utils::kMaxMessageLength) {
+        if (PERFETTO_UNLIKELY(varint >
+                              protozero::proto_utils::kMaxMessageLength)) {
           state_ = kMessageTooBig;
           return 0;
         }
@@ -181,15 +215,23 @@ bool PacketStreamValidator::Validate(const Slices& slices) {
   ProtoFieldParserFSM parser;
   size_t skip_bytes = 0;
   for (const Slice& slice : slices) {
-    for (size_t i = 0; i < slice.size;) {
-      const size_t skip_bytes_cur_slice = std::min(skip_bytes, slice.size - i);
-      if (skip_bytes_cur_slice > 0) {
+    const size_t size = slice.size;
+    if (skip_bytes >= size) {
+      skip_bytes -= size;
+      continue;
+    }
+    const auto* const data = reinterpret_cast<const uint8_t*>(slice.start);
+    for (size_t i = skip_bytes;;) {
+      skip_bytes = 0;
+      if (i >= size)
+        break;
+      skip_bytes = parser.Push(data[i++]);
+      if (skip_bytes > 0) {
+        const size_t skip_bytes_cur_slice = std::min(skip_bytes, size - i);
         i += skip_bytes_cur_slice;
         skip_bytes -= skip_bytes_cur_slice;
-      } else {
-        uint8_t octet = *(reinterpret_cast<const uint8_t*>(slice.start) + i);
-        skip_bytes = parser.Push(octet);
-        i++;
+        if (skip_bytes > 0)
+          break;
       }
     }
   }
