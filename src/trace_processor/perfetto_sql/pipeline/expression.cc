@@ -691,6 +691,26 @@ std::optional<WherePredicate> MatchPredicate(const Expr& conjunct) {
   return p;
 }
 
+std::vector<ColumnId> NullRejectingColumns(const Expr& conjunct) {
+  if (std::optional<WherePredicate> p = MatchPredicate(conjunct)) {
+    if (p->op.Is<core::IsNull>()) {
+      return {};
+    }
+    return {p->column};
+  }
+  const ex::ExprStep& root = conjunct.nodes.back();
+  std::vector<ColumnId> columns;
+  if (!IsComparison(root.op)) {
+    return columns;
+  }
+  for (uint32_t operand : {root.a, root.b}) {
+    if (conjunct.nodes[operand].op == Op::kColumn) {
+      columns.push_back(conjunct.nodes[operand].a);
+    }
+  }
+  return columns;
+}
+
 base::Span<const Literal> LiteralsOf(const WherePredicate& p,
                                      const Expr& conjunct) {
   const Literal* first = conjunct.literals.data() + p.first_literal;

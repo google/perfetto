@@ -442,9 +442,10 @@ Diagram(
 - A row is output once for each right side row with its key.
 - An inner join holds in memory the side expected to be cheaper to hold
   after its `WHERE`s, and streams the other past it. A left join holds its
-  right side.
-  Consecutive inner joins of three or more tables are joined in the order
-  expected to make the fewest rows, whatever the order written.
+  right side. A `LEFT JOIN` whose unmatched rows a later `WHERE` or `JOIN`
+  drops anyway runs as an inner join. Consecutive joins of three or more
+  tables are joined in the order expected to make the fewest rows, whatever
+  the order written.
 - An inner join drops rows without a match, and a left join keeps them once,
   with nulls for the right side's columns.
 - Outputs the input's columns, then the right side's. The rows have no known

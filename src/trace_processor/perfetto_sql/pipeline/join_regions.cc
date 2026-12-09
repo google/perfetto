@@ -17,6 +17,7 @@
 #include "src/trace_processor/perfetto_sql/pipeline/join_regions.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <numeric>
 #include <optional>
@@ -61,6 +62,7 @@ class JoinRegions {
     if (!Plannable(root) || InRegionOfParent(root, ParentOf(root))) {
       return {};
     }
+    under_.assign(plan_.nodes().size(), 0);
     Collect(root);
     if (leaves_.size() < 3 || leaves_.size() > jp::Graph::kMaxRelations ||
         !BuildGraph()) {
@@ -85,13 +87,15 @@ class JoinRegions {
     uint32_t relations[2];
     bool exact = false;
     uint32_t set = 0;
+    PlanNodeId join = 0;
   };
 
   const JoinDef* JoinAt(PlanNodeId id) const { return joins_by_node_[id]; }
 
-  bool Plannable(PlanNodeId id) const {
-    const JoinDef* join = JoinAt(id);
-    return join && join->kind == jp::JoinKind::kInner;
+  bool Plannable(PlanNodeId id) const { return JoinAt(id) != nullptr; }
+
+  bool IsLeft(PlanNodeId id) const {
+    return JoinAt(id)->kind == jp::JoinKind::kLeft;
   }
 
   std::optional<PlanNodeId> ParentOf(PlanNodeId id) const {
@@ -105,9 +109,12 @@ class JoinRegions {
   }
 
   // Whether `id` joins into the region of `parent`. A node read by several
-  // others can't move, so it is a relation of its own.
+  // others, or a LEFT JOIN's right side, is a relation of its own.
   bool InRegionOfParent(PlanNodeId id, std::optional<PlanNodeId> parent) const {
-    return Plannable(id) && parents_[id] == 1 && parent && Plannable(*parent);
+    if (!Plannable(id) || parents_[id] != 1 || !parent || !Plannable(*parent)) {
+      return false;
+    }
+    return !(IsLeft(*parent) && plan_.nodes()[*parent].children()[1] == id);
   }
 
   // Adds the region's joins and relations under `id` to the written tree, in
@@ -119,11 +126,14 @@ class JoinRegions {
       PlanNodeId child = plan_.nodes()[id].children()[s];
       if (InRegionOfParent(child, id)) {
         node.children[s] = Collect(child);
+        under_[id] |= under_[child];
         continue;
       }
       jp::JoinTree::Node leaf;
       leaf.relation = static_cast<uint32_t>(leaves_.size());
       relation_of_node_[child] = leaf.relation;
+      under_[child] = uint64_t{1} << leaf.relation;
+      under_[id] |= under_[child];
       leaves_.push_back(child);
       written_.nodes.push_back(leaf);
       node.children[s] = static_cast<uint32_t>(written_.nodes.size() - 1);
@@ -166,19 +176,22 @@ class JoinRegions {
         Equality e{
             {join.keys[0][k], join.keys[1][k]},
             {relation_of_[join.keys[0][k]], relation_of_[join.keys[1][k]]}};
+        e.join = id;
         if (e.relations[0] == jp::kNoRelation ||
             e.relations[1] == jp::kNoRelation ||
             e.relations[0] == e.relations[1]) {
           return false;
         }
-        e.exact = ComparedExactly(TypeOf(e.columns[0]), TypeOf(e.columns[1]));
+        // A LEFT JOIN's right column can be null where the left isn't.
+        e.exact = !IsLeft(id) &&
+                  ComparedExactly(TypeOf(e.columns[0]), TypeOf(e.columns[1]));
         if (e.exact) {
           root[find(e.columns[0])] = find(e.columns[1]);
         }
         equalities_.push_back(e);
       }
     }
-    // An equality not compared exactly is a set of its own.
+    // Any other equality is a set of its own.
     std::vector<std::optional<uint32_t>> set_of_root(root.size());
     for (Equality& e : equalities_) {
       auto next = static_cast<uint32_t>(set_columns_.size());
@@ -216,31 +229,82 @@ class JoinRegions {
       }
       domains.push_back(jp::Domain(distinct, fallback));
     }
-    for (const Equality& e : equalities_) {
-      jp::Graph::Edge edge;
-      for (uint32_t i = 0; i < 2; ++i) {
-        edge.ses[i] = edge.tes[i] = uint64_t{1} << e.relations[i];
+    AddInnerEdges(domains);
+    for (PlanNodeId id : joins_) {
+      if (IsLeft(id)) {
+        AddLeftEdge(id, domains);
       }
-      edge.equalities.push_back(PlannerEquality(e, domains[e.set]));
-      graph_.edges.push_back(std::move(edge));
     }
     return true;
+  }
+
+  // An edge per pair of columns of each inner set, so any two of its
+  // relations can be joined directly.
+  void AddInnerEdges(base::Span<const double> domains) {
+    std::vector<bool> left(set_columns_.size());
+    for (const Equality& e : equalities_) {
+      left[e.set] = IsLeft(e.join);
+    }
+    for (uint32_t set = 0; set < set_columns_.size(); ++set) {
+      const std::vector<ColumnId>& columns = set_columns_[set];
+      for (size_t i = 0; !left[set] && i < columns.size(); ++i) {
+        for (size_t j = i + 1; j < columns.size(); ++j) {
+          jp::Graph::Edge edge;
+          edge.equalities.push_back(
+              PlannerEquality({columns[i], columns[j]}, set, domains[set]));
+          for (uint32_t k = 0; k < 2; ++k) {
+            edge.ses[k] = edge.tes[k] = uint64_t{1}
+                                        << edge.equalities[0].relations[k];
+          }
+          graph_.edges.push_back(std::move(edge));
+        }
+      }
+    }
+  }
+
+  // The one edge of the LEFT JOIN at `id`: its right side is joined as
+  // written, and its left side holds what its equalities read.
+  void AddLeftEdge(PlanNodeId id, base::Span<const double> domains) {
+    jp::Graph::Edge edge;
+    edge.kind = jp::JoinKind::kLeft;
+    for (const Equality& e : equalities_) {
+      if (e.join == id) {
+        for (uint32_t i = 0; i < 2; ++i) {
+          edge.ses[i] |= uint64_t{1} << e.relations[i];
+        }
+        edge.equalities.push_back(PlannerEquality({e.columns[0], e.columns[1]},
+                                                  e.set, domains[e.set]));
+      }
+    }
+    edge.tes[0] = edge.ses[0];
+    edge.tes[1] = under_[plan_.nodes()[id].children()[1]];
+    // Reading the right side of a LEFT JOIN below keeps their written order.
+    for (PlanNodeId d : joins_) {
+      bool below = d != id && (under_[d] & ~under_[id]) == 0;
+      if (below && IsLeft(d) &&
+          (edge.ses[0] & under_[plan_.nodes()[d].children()[1]])) {
+        edge.tes[0] |= under_[d];
+      }
+    }
+    graph_.edges.push_back(std::move(edge));
   }
 
   const PlanType& TypeOf(ColumnId column) const {
     return Output(leaves_[relation_of_[column]]).TypeOf(column);
   }
 
-  jp::JoinEquality PlannerEquality(const Equality& e, double domain) const {
+  jp::JoinEquality PlannerEquality(const std::array<ColumnId, 2>& columns,
+                                   uint32_t set,
+                                   double domain) const {
     jp::JoinEquality q;
-    q.set = e.set;
+    q.set = set;
     q.domain = domain;
     for (uint32_t i = 0; i < 2; ++i) {
-      const OutputProperties& out = Output(leaves_[e.relations[i]]);
-      const OutputProperties::ColumnStats* stats = out.StatsOf(e.columns[i]);
-      q.relations[i] = e.relations[i];
+      q.relations[i] = relation_of_[columns[i]];
+      const OutputProperties& out = Output(leaves_[q.relations[i]]);
+      const OutputProperties::ColumnStats* stats = out.StatsOf(columns[i]);
       q.sequence[i] = stats && stats->sequence;
-      q.unique[i] = out.IsUnique(e.columns[i]);
+      q.unique[i] = out.IsUnique(columns[i]);
     }
     return q;
   }
@@ -359,6 +423,8 @@ class JoinRegions {
   std::vector<PlanNodeId> joins_;
   std::vector<PlanNodeId> leaves_;
   jp::JoinTree written_;
+  // By plan node of the region, the relations under it.
+  std::vector<uint64_t> under_;
   std::vector<uint32_t> relation_of_;
   std::vector<Equality> equalities_;
   // By equivalence set, its columns and the relations they come from.

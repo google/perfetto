@@ -104,6 +104,9 @@ double EstimateJoinRows(const Graph& graph,
                         double right,
                         base::Span<const JoinEquality> equalities);
 
+// The rows `set`'s relations make joined in written order, whatever the tree.
+double SetRows(const Graph& graph, uint64_t set);
+
 // A tree of joins of a graph's relations: each node a relation or a join of
 // two nodes before it. The root is last.
 struct JoinTree {

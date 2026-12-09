@@ -57,6 +57,7 @@
 #include "src/trace_processor/perfetto_sql/pipeline/operations/tree_accumulate.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/tree_key_paths.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/where.h"
+#include "src/trace_processor/perfetto_sql/pipeline/outer_join_simplification.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_types.h"
 
 namespace perfetto::trace_processor::pipeline {
@@ -501,6 +502,7 @@ PreparedStatement Builder::Finish(Relation root,
   for (const NamedColumn& out : outputs) {
     PERFETTO_CHECK(out.id < plan_->columns().size());
   }
+  SimplifyOuterJoins(*plan_);
   PlaceFilters(*plan_);
   PruneColumns(*plan_);
   return PreparedStatement(std::move(plan_));

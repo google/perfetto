@@ -52,17 +52,37 @@ std::optional<uint32_t> Join::Prune(std::vector<bool>* needed) {
   return std::nullopt;
 }
 
-std::optional<uint32_t> Join::MovesCondition(ColumnId column) const {
+bool Join::IsRightColumn(ColumnId column) const {
   auto has = [column](base::Span<const ColumnId> columns) {
     return std::find(columns.begin(), columns.end(), column) != columns.end();
   };
-  if (!has(def_.outputs) && !has(def_.keys[1])) {
+  return has(def_.outputs) || has(def_.keys[1]);
+}
+
+std::optional<uint32_t> Join::MovesCondition(ColumnId column) const {
+  if (!IsRightColumn(column)) {
     return 0;
   }
   if (def_.kind == ex::JoinSpec::Kind::kInner) {
     return 1;
   }
   return std::nullopt;
+}
+
+std::vector<ColumnId> Join::RejectedNulls() const {
+  if (def_.kind != ex::JoinSpec::Kind::kInner) {
+    return {};
+  }
+  std::vector<ColumnId> out = def_.keys[0];
+  out.insert(out.end(), def_.keys[1].begin(), def_.keys[1].end());
+  return out;
+}
+
+void Join::RejectNulls(ColumnId column) {
+  // A left join's unmatched rows have nulls in every right column.
+  if (IsRightColumn(column)) {
+    def_.kind = ex::JoinSpec::Kind::kInner;
+  }
 }
 
 std::vector<std::vector<InputColumn>> Join::CommonTypes() const {

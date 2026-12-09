@@ -126,6 +126,34 @@ double EstimateJoinRows(const Graph& graph,
   return kind == JoinKind::kLeft ? std::max(rows, left) : rows;
 }
 
+double SetRows(const Graph& graph, uint64_t set) {
+  uint64_t joined = 0;
+  double rows = 1;
+  for (uint64_t rest = set; rest; rest &= rest - 1) {
+    uint64_t bit = rest & ~(rest - 1);
+    double next = graph.relations[base::CountTrailZeros64(bit)].rows;
+    if (!joined) {
+      joined = bit;
+      rows = next;
+      continue;
+    }
+    JoinKind kind = JoinKind::kInner;
+    std::vector<JoinEquality> equalities;
+    for (const Graph::Edge& e : graph.edges) {
+      uint64_t all = e.ses[0] | e.ses[1];
+      if ((all & ~(joined | bit)) || !(all & bit) || !(all & joined)) {
+        continue;
+      }
+      kind = e.kind == JoinKind::kInner ? kind : e.kind;
+      equalities.insert(equalities.end(), e.equalities.begin(),
+                        e.equalities.end());
+    }
+    rows = EstimateJoinRows(graph, kind, rows, next, equalities);
+    joined |= bit;
+  }
+  return rows;
+}
+
 namespace {
 
 // How joining trees `a` and `b` would go, if the graph allows it.
@@ -214,8 +242,7 @@ std::optional<PricedTree> PriceJoin(const Graph& graph,
   const PricedTree& second = split->swap ? a : b;
   PricedTree out;
   out.relations = a.relations | b.relations;
-  out.rows = EstimateJoinRows(graph, split->kind, first.rows, second.rows,
-                              split->equalities);
+  out.rows = SetRows(graph, out.relations);
   JoinSide sides[2] = {SideOf(graph, first, split->equalities),
                        SideOf(graph, second, split->equalities)};
   // Only an inner join chooses: any other builds its second side.

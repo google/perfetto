@@ -108,6 +108,9 @@ base::Span<const Literal> LiteralsOf(const WherePredicate& p,
 // `conjunct` as a predicate, if it has the form of one.
 std::optional<WherePredicate> MatchPredicate(const Expr& conjunct);
 
+// The columns whose nulls `conjunct` certainly rejects, so a WHERE drops them.
+std::vector<ColumnId> NullRejectingColumns(const Expr& conjunct);
+
 // The conjunct testing `column` with `literals` by `op`.
 Expr MakePredicate(ColumnId column, core::Op op, std::vector<Literal> literals);
 

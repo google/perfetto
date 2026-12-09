@@ -65,6 +65,8 @@ source_set("plan") {
     "logical_plan.cc",
     "logical_plan.h",
     "operation_registry.h",
+    "outer_join_simplification.cc",
+    "outer_join_simplification.h",
     "output_properties.cc",
     "output_properties.h",
     "physical_plan.cc",

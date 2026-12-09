@@ -23,8 +23,10 @@ Code: `/src/trace_processor/perfetto_sql/pipeline/`
    tree of `PlanNode`s, one per source or stage, each holding a
    `PlanOperation`. Names are resolved and types checked here, so errors point
    at the token at fault.
-2. **Place filters.** `PlaceFilters` moves each `WHERE` condition down past
-   the stages it commutes with (see [Filter placement](#filter-placement)).
+2. **Place filters.** `SimplifyOuterJoins` makes inner each `LEFT JOIN` whose
+   unmatched rows a condition above drops, then `PlaceFilters` moves each
+   `WHERE` condition down past the stages it commutes with (see
+   [Filter placement](#filter-placement)).
 3. **Prune.** `PruneColumns` drops what nothing reads (see
    [Column pruning](#column-pruning)).
 4. **Serialize.** `SelectPipelineSql` writes the plan to bytes and wraps it in
@@ -106,6 +108,18 @@ side's columns moves to that side, and a comparison of columns from both sides
 stays above the join. `WHERE`s which meet are merged. A condition moved to one
 input of a join adds a node below a node added before it, so the pass then
 renumbers the nodes inputs first (`LogicalPlan::SortInputsFirst`).
+
+Before that, `SimplifyOuterJoins` walks down the plan collecting the columns
+whose nulls a condition drops (`RejectedNulls`): the column of every `WHERE`
+predicate but `IS NULL`, the columns compared directly by any other conjunct
+which is a comparison, and the keys of an inner join. Other conjuncts, such
+as an `OR`, may keep a null, so they reject none. A column is passed to an input
+where `MovesCondition` would move a condition on it. A `LEFT JOIN` told one of
+its right side columns is dropped when null (`RejectNulls`) becomes an inner
+join, as its unmatched rows, with nulls in every right column, would all be
+dropped. The `WHERE` stays, so a matched row with a null in the column is
+still dropped. Inner joins can then take conditions on either side, be
+reordered and build either side.
 
 ### Column pruning
 
@@ -508,12 +522,22 @@ right side. The choice is kept in `PlannedNode::build_input`, not in
 the plan, so it is made again for each run's inputs. Building the input stores
 all its columns, as probing with it passes them all on.
 
-The root `JOIN` of a region of three or more relations joined by inner joins
-also chooses the order they are joined in (`PlanJoinRegion`,
-`join_regions.cc`). The region's equalities become a graph between its
-relations, with columns equal through several joins in one equivalence set
-when each is compared exactly: integers with integers, or columns of one
-type.
+The root `JOIN` of a region of three or more relations joined by joins also
+chooses the order they are joined in (`PlanJoinRegion`, `join_regions.cc`).
+The region's equalities become a graph between its relations. Columns equal
+through several inner joins are one equivalence set, with an edge between
+each pair of its relations, when each is compared exactly: integers with
+integers, or columns of one type. A join read by more than one node is a
+relation of its own. A `LEFT JOIN` is one edge holding all its
+equalities, whose right side is frozen as written: it is one relation of the
+region, and nothing joins into it. Its left side needs only the relations its
+keys read, so inner joins move across it, and two `LEFT JOIN`s off one
+relation commute. One that reads the right side of a `LEFT JOIN` below keeps
+their written order. These are a conservative form of Moerkotte, Fender and
+Eich's conflict rules. An inner join never reads a `LEFT JOIN`'s right side
+here, as `SimplifyOuterJoins` has made such a `LEFT JOIN` inner. The rows of a
+set of relations are estimated once, joining them in written order
+(`join_planner::SetRows`), so every tree of the set agrees on them.
 `join_planner::PlanExactly` tries every split of every set of up to 10
 relations, both ways round, and keeps the cheapest tree. Larger regions, up to
 64 relations, are planned by `join_planner::PlanGreedily`, which repeatedly
@@ -524,9 +548,8 @@ and build-side choice price joins with one function. `join_planner::SplitOf`
 decides whether two sets may be joined, for every search. A tree no cheaper
 than the written one keeps the written order. The region is rebuilt in the
 nodes its joins held, keyed on one column pair per equivalence set crossing
-each join, and each new join outputs what is read above it. A join read by
-more than one node is a relation of its own region. A region with two columns
-of one relation in an equivalence set keeps its written order.
+each join, and each new join outputs what is read above it. A region with two
+columns of one relation in an equivalence set keeps its written order.
 
 ---
 
