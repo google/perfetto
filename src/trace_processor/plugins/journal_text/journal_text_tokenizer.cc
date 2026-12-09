@@ -325,7 +325,7 @@ JournalTextTokenizer::JournalTextTokenizer(TraceProcessorContext* ctx,
     : context_(ctx),
       stream_(
           ctx->sorter->CreateStream(std::make_unique<JournalTextParser>(ctx))),
-      years_(years),
+      years_(std::move(years)),
       // Archives import the Perfetto trace, and with it the zone, before any
       // text log. With no trace, the zone is unknown and times are taken as
       // UTC.
