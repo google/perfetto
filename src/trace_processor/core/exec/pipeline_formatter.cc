@@ -54,6 +54,7 @@
 #include "src/trace_processor/core/exec/tree_key_paths.h"
 #include "src/trace_processor/core/exec/tree_number_nodes.h"
 #include "src/trace_processor/core/exec/tree_order.h"
+#include "src/trace_processor/core/exec/window.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
 
@@ -420,6 +421,22 @@ std::string PipelineFormatter::OperatorString(const Operator& op) {
     const auto& order = static_cast<const TreeParentFirst&>(op);
     return "TreeParentFirst(" + Column(order.node_column_) + ", " +
            Column(order.parent_column_) + Unread(order.unread_) + ")";
+  }
+  if (op.Is<Window>()) {
+    const auto& window = static_cast<const Window&>(op);
+    std::string out = "Window(";
+    for (const WindowCall& call : window.spec_.calls) {
+      out +=
+          (call.function == WindowCall::Function::kLead ? "lead " : "lag ") +
+          Column(call.column) + " by " + std::to_string(call.offset) +
+          (call.default_column ? " else " + Column(*call.default_column) : "") +
+          ", ";
+    }
+    out.resize(out.size() - 2);
+    if (window.spec_.group_column) {
+      out += "; groups: " + Column(*window.spec_.group_column);
+    }
+    return out + Unread(window.unread_) + ")";
   }
   return "Operator";
 }
