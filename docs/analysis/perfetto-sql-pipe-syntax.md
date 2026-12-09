@@ -358,43 +358,28 @@ are not supported yet.
 
 ### `WHERE` {#where}
 
-Keeps the rows that match a condition:
+Keeps the rows for which a condition is true:
 
 ```railroad
-Diagram(
-  Terminal('WHERE'),
-  OneOrMore(
-    Sequence(
-      NonTerminal('column'),
-      Choice(0,
-        Sequence(NonTerminal('op'), NonTerminal('literal')),
-        Sequence(Terminal('GLOB'), NonTerminal('string')),
-        Sequence(Terminal('REGEXP'), NonTerminal('string')),
-        Sequence(Terminal('IN'), Terminal('('),
-                 OneOrMore(NonTerminal('literal'), Terminal(',')),
-                 Terminal(')')),
-        Sequence(Terminal('BETWEEN'), NonTerminal('literal'), Terminal('AND'),
-                 NonTerminal('literal')),
-        Sequence(Terminal('IS'), Optional(Terminal('NOT')), Terminal('NULL')))),
-    Terminal('AND')))
+Diagram(Terminal('WHERE'), NonTerminal('expr'))
 ```
 
-- `<op>` is one of `=`, `==`, `!=`, `<>`, `<`, `<=`, `>` and `>=`.
-- `<literal>` is an integer, floating-point or string literal.
-- `GLOB` and `REGEXP` match only string columns.
-- `REGEXP` matches part of a string unless the pattern is anchored, as SQL's
-  `REGEXP` does. A pattern which does not compile is an error.
-- `NULL` never matches a comparison, `GLOB`, `REGEXP` or `IN`. Integers compare
-  with fractions as in SQL.
+- The condition is any [expression](#expressions) giving a number. A row is
+  kept if it is neither null nor zero, as in SQL, so `NULL` matches nothing,
+  and neither does `NOT NULL`.
+- Conditions joined by `AND` that test a column against literals, such as
+  `dur > 1000`, `name GLOB 'Graphics*'`, `name REGEXP '^a'`,
+  `track_id IN (1, 2)`, `ts BETWEEN 0 AND 10` or `parent_id IS NULL`, are
+  tested first, by searching the table's sorted columns and indexes where they
+  can. The others, such as `a > 2 OR b > 2` or `ts + dur > end_ts`, are tested
+  after. The order conditions are computed in is otherwise unspecified, so an
+  overflow on a row another condition drops may still fail the query.
 - A string is never converted to a number or a number to a string. Comparing a
   numeric column with a string, or a string column with a number, is an error:
   `dur = '5'` fails with `expected a number to compare with a numeric column,
   but got a string`. Plain SQL over a Perfetto table does not fail here: it
   matches nothing.
-- Keeps all columns and aliases.
-- Not supported yet: `OR`, `NOT`, `NOT IN`, `NOT GLOB`, `NOT REGEXP`, `LIKE`,
-  parentheses, functions, arithmetic, and a literal on the left. Filter in the
-  source subquery instead.
+- Keeps all columns and aliases, and the order of the rows.
 
 ### `DISTINCT` {#distinct}
 

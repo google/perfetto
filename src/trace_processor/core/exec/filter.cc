@@ -16,6 +16,7 @@
 
 #include "src/trace_processor/core/exec/filter.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
@@ -23,6 +24,7 @@
 #include <numeric>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/logging.h"
@@ -38,6 +40,7 @@
 #include "src/trace_processor/core/exec/column_chunk.h"
 #include "src/trace_processor/core/exec/column_view.h"
 #include "src/trace_processor/core/exec/context.h"
+#include "src/trace_processor/core/exec/expression.h"
 #include "src/trace_processor/core/exec/match.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/param_value.h"
@@ -415,24 +418,52 @@ PERFETTO_NO_INLINE Rows ApplySlow(const ColumnView& lent,
 
 }  // namespace
 
-Filter::Filter(FlexVector<Condition> conditions, const StringPool* pool)
-    : conditions_(std::move(conditions)), pool_(pool) {
+Filter::Filter(FlexVector<Condition> conditions,
+               const StringPool* pool,
+               std::vector<ExprProgram> programs)
+    : conditions_(std::move(conditions)),
+      programs_(std::move(programs)),
+      pool_(pool) {
   for (const Condition& c : conditions_) {
     PERFETTO_CHECK(c.op.IsAnyOf<NonStringOp>() || c.op.IsAnyOf<NullOp>() ||
                    c.op.Is<In>() || c.op.IsAnyOf<OnlyStringOp>());
   }
 }
 
+void Filter::DescribeColumns(StepColumns* out) const {
+  DescribeReads(programs_, out);
+  // A column a program reads too is expanded for it.
+  size_t expanded = out->reads.size();
+  for (const Condition& condition : conditions_) {
+    out->reads.push_back(condition.column);
+    if (std::find(out->reads.begin(), out->reads.begin() + expanded,
+                  condition.column) == out->reads.begin() + expanded) {
+      out->reads_sparse.push_back(condition.column);
+    }
+  }
+}
+
 OperatorState* Filter::MakeState(Context& context) const {
-  return context.NewState<State>();
+  auto* state = context.NewState<State>();
+  for (const ExprProgram& program : programs_) {
+    state->evaluators.push_back(
+        &NewExprEvaluator(*state, program, context, pool_));
+  }
+  return state;
 }
 
 bool Filter::Process(RowBatch& batch, OperatorState& state) const {
   State& s = state.Cast<State>();
+  KeepConditions(batch, s);
+  return PERFETTO_LIKELY(programs_.empty()) || KeepPrograms(batch, s);
+}
+
+PERFETTO_ALWAYS_INLINE void Filter::KeepConditions(RowBatch& batch,
+                                                   State& s) const {
   const Selection& selection = batch.selection();
   Rows r{s.rows.data(), selection.size(), selection.prefix()};
   if (PERFETTO_UNLIKELY(r.count == 0 || conditions_.empty())) {
-    return true;
+    return;
   }
   if (PERFETTO_UNLIKELY(!r.contiguous)) {
     UnpackSelection(selection.indices(), r.count, r.rows);
@@ -473,10 +504,21 @@ bool Filter::Process(RowBatch& batch, OperatorState& state) const {
   if (PERFETTO_UNLIKELY(r.contiguous)) {
     // Still contiguous, the rows kept are the first r.count.
     batch.mutable_selection().KeepRange(0, r.count);
-    return true;
+    return;
   }
   batch.mutable_selection().KeepRows(
       base::Span<const uint32_t>(r.rows, r.rows + r.count));
+}
+
+bool Filter::KeepPrograms(RowBatch& batch, State& s) const {
+  for (ExprEvaluator* evaluator : s.evaluators) {
+    if (batch.selection().size() == 0) {
+      break;
+    }
+    if (!KeepWhereTrue(*evaluator, &batch, &s)) {
+      return false;
+    }
+  }
   return true;
 }
 

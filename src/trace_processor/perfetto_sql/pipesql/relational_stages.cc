@@ -25,15 +25,14 @@
 
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
-#include "perfetto/ext/base/regex.h"
-#include "perfetto/ext/base/span.h"
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/status_or.h"
+#include "perfetto/ext/base/string_utils.h"
 #include "src/perfetto_sql/syntaqlite/syntaqlite_perfetto.h"
-#include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/join.h"
 #include "src/trace_processor/perfetto_sql/pipeline/builder.h"
+#include "src/trace_processor/perfetto_sql/pipeline/expression.h"
 #include "src/trace_processor/perfetto_sql/pipeline/literal.h"
 #include "src/trace_processor/perfetto_sql/pipesql/expressions.h"
 
@@ -42,166 +41,10 @@ namespace {
 
 using pipeline::Builder;
 using pipeline::ColumnId;
-using pipeline::Literal;
 using pipeline::NamedColumn;
 using pipeline::NameId;
 using pipeline::PlanType;
 using pipeline::SortKey;
-
-constexpr char kWhereOperators[] =
-    "an operator other than =, !=, <, <=, >, >=, GLOB, REGEXP, IN, BETWEEN "
-    "and IS [NOT] NULL";
-
-class WhereParser {
- public:
-  WhereParser(Translator* t, std::vector<Builder::WhereCondition>* out)
-      : t_(t), out_(out) {}
-
-  base::Status Condition(uint32_t expr) {
-    const auto* node = Node<SyntaqliteNode>(t_->parser(), expr);
-    if (node->tag == SYNTAQLITE_NODE_BINARY_EXPR &&
-        node->binary_expr.op == SYNTAQLITE_BINARY_OP_AND) {
-      RETURN_IF_ERROR(Condition(node->binary_expr.left));
-      return Condition(node->binary_expr.right);
-    }
-    switch (static_cast<int>(node->tag)) {
-      case SYNTAQLITE_NODE_BINARY_EXPR:
-        return Comparison(expr, node->binary_expr);
-      case SYNTAQLITE_NODE_LIKE_EXPR:
-        return Like(expr, node->like_expr);
-      case SYNTAQLITE_NODE_IN_EXPR:
-        return In(expr, node->in_expr);
-      case SYNTAQLITE_NODE_IS_EXPR:
-        return Is(expr, node->is_expr);
-      case SYNTAQLITE_NODE_BETWEEN_EXPR:
-        return Between(expr, node->between_expr);
-      default:
-        return t_->Unsupported(expr, "a condition other than column OP value");
-    }
-  }
-
- private:
-  base::Status Comparison(uint32_t expr, const SyntaqliteBinaryExpr& node) {
-    std::optional<core::Op> op = ComparisonOp(node.op);
-    if (!op) {
-      return t_->Unsupported(expr, kWhereOperators);
-    }
-    ASSIGN_OR_RETURN(ColumnId column, t_->ResolveColumnExpr(node.left));
-    return Add(expr, column, *op, {&node.right, &node.right + 1});
-  }
-
-  base::Status Like(uint32_t expr, const SyntaqliteLikeExpr& node) {
-    core::Op op = core::Glob{};
-    switch (static_cast<int>(node.keyword)) {
-      case SYNTAQLITE_LIKE_KEYWORD_GLOB:
-        break;
-      case SYNTAQLITE_LIKE_KEYWORD_REGEXP:
-        op = core::Regex{};
-        break;
-      default:
-        return t_->Unsupported(expr, kWhereOperators);
-    }
-    if (node.negated) {
-      return t_->Unsupported(expr,
-                             op.Is<core::Glob>() ? "NOT GLOB" : "NOT REGEXP");
-    }
-    ASSIGN_OR_RETURN(ColumnId column, t_->ResolveColumnExpr(node.operand));
-    RETURN_IF_ERROR(Add(expr, column, op, {&node.pattern, &node.pattern + 1}));
-    const Literal& pattern = out_->back().values.back();
-    if (op.Is<core::Regex>() && pattern.is_string()) {
-      // Match SQLite REGEXP semantics: invalid patterns fail early.
-      base::StatusOr<base::Regex> regex = base::Regex::Create(pattern.text);
-      if (!regex.ok()) {
-        return t_->Expected(
-            node.pattern, std::string("a regular expression which compiles: ") +
-                              regex.status().c_message());
-      }
-    }
-    return base::OkStatus();
-  }
-
-  base::Status In(uint32_t expr, const SyntaqliteInExpr& node) {
-    if (node.negated) {
-      return t_->Unsupported(expr, "NOT IN");
-    }
-    if (!syntaqlite_node_is_present(node.source)) {
-      // An empty list, which no value is in.
-      ASSIGN_OR_RETURN(ColumnId column, t_->ResolveColumnExpr(node.operand));
-      return Add(expr, column, core::In{}, {});
-    }
-    const auto* source = Node<SyntaqliteNode>(t_->parser(), node.source);
-    if (node.bare_source || source->tag != SYNTAQLITE_NODE_EXPR_LIST) {
-      return t_->Unsupported(expr, "IN other than a list of literals");
-    }
-    ASSIGN_OR_RETURN(ColumnId column, t_->ResolveColumnExpr(node.operand));
-    const SyntaqliteExprList& list = source->expr_list;
-    return Add(expr, column, core::In{},
-               {list.children, list.children + list.count});
-  }
-
-  base::Status Is(uint32_t expr, const SyntaqliteIsExpr& node) {
-    ASSIGN_OR_RETURN(bool null, TranslateIsNull(t_, expr, node, 0));
-    ASSIGN_OR_RETURN(ColumnId column, t_->ResolveColumnExpr(node.left));
-    core::Op op = null ? core::Op(core::IsNull{}) : core::Op(core::IsNotNull{});
-    return Add(expr, column, op, {});
-  }
-
-  base::Status Between(uint32_t expr, const SyntaqliteBetweenExpr& node) {
-    if (node.negated) {
-      return t_->Unsupported(expr, "NOT BETWEEN");
-    }
-    ASSIGN_OR_RETURN(ColumnId column, t_->ResolveColumnExpr(node.operand));
-    RETURN_IF_ERROR(Add(expr, column, core::Ge{}, {&node.low, &node.low + 1}));
-    return Add(expr, column, core::Le{}, {&node.high, &node.high + 1});
-  }
-
-  base::Status Add(uint32_t at,
-                   ColumnId column,
-                   core::Op op,
-                   base::Span<const uint32_t> exprs) {
-    Builder::WhereCondition cond;
-    cond.column = column;
-    cond.op = op;
-    cond.values.reserve(exprs.size());
-    for (uint32_t expr : exprs) {
-      ASSIGN_OR_RETURN(Literal literal, TranslateLiteral(t_, expr));
-      cond.values.push_back(std::move(literal));
-    }
-    if (std::optional<core::StorageType> type =
-            t_->ColumnType(column).storage()) {
-      if (std::optional<std::string> mismatch =
-              pipeline::CheckLiteralTypes(op, cond.values, *type)) {
-        return t_->Expected(at, *mismatch);
-      }
-    }
-    out_->push_back(std::move(cond));
-    return base::OkStatus();
-  }
-
-  static std::optional<core::Op> ComparisonOp(SyntaqliteBinaryOp op) {
-    switch (static_cast<int>(op)) {
-      case SYNTAQLITE_BINARY_OP_EQ:
-      case SYNTAQLITE_BINARY_OP_EQ_DOUBLE:
-        return core::Eq{};
-      case SYNTAQLITE_BINARY_OP_NE:
-      case SYNTAQLITE_BINARY_OP_NE_ANGLE:
-        return core::Ne{};
-      case SYNTAQLITE_BINARY_OP_LT:
-        return core::Lt{};
-      case SYNTAQLITE_BINARY_OP_LE:
-        return core::Le{};
-      case SYNTAQLITE_BINARY_OP_GT:
-        return core::Gt{};
-      case SYNTAQLITE_BINARY_OP_GE:
-        return core::Ge{};
-      default:
-        return std::nullopt;
-    }
-  }
-
-  Translator* t_;
-  std::vector<Builder::WhereCondition>* out_;
-};
 
 // Adds the right side's columns to the row under the right side's alias.
 // With USING, the right side's copy of the column is only reachable through
@@ -281,10 +124,16 @@ base::Status ResolveJoinKeys(Translator* t,
 base::Status TranslateWhere(Translator* t, uint32_t stage) {
   t->SetOperation("WHERE");
   const auto* n = Node<SyntaqlitePerfettoPipeWhere>(t->parser(), stage);
-  std::vector<Builder::WhereCondition> conditions;
-  WhereParser parser(t, &conditions);
-  RETURN_IF_ERROR(parser.Condition(n->condition));
-  t->SetRoot(t->builder().Where(t->root(), std::move(conditions)));
+  pipeline::Expr condition;
+  RETURN_IF_ERROR(TranslateExpr(t, n->condition, &condition));
+  std::vector<pipeline::Expr> conjuncts = pipeline::Conjuncts(condition);
+  for (const pipeline::Expr& conjunct : conjuncts) {
+    if (base::Status status = t->builder().CheckCondition(conjunct);
+        !status.ok()) {
+      return t->Expected(n->condition, status.message());
+    }
+  }
+  t->SetRoot(t->builder().Where(t->root(), std::move(conjuncts)));
   return base::OkStatus();
 }
 
