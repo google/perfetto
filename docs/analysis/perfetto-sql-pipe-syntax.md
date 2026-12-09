@@ -319,12 +319,14 @@ Diagram(Choice(0,
   unknown, as in SQL: `NULL AND 0` is 0 and `NULL OR 1` is 1. Their operands
   are conditions, so must be numbers. `TRUE` and `FALSE` are 1 and 0.
 
-- `coalesce(<expr>, <expr>, ...)`, `ifnull(<expr>, <expr>)` and
-  `iif(<condition>, <expr>, <expr>)`. Their results must have one type: mixing an
-  integer and a double is an error rather than a widening, so write `1.0` rather
-  than `1`. `NULL` goes with any type. Integer arithmetic in an argument which only
-  some rows use is an error, as it could overflow on rows SQLite never computes it
-  for. A condition is true if it is a number other than zero.
+- `CASE [<expr>] WHEN <expr> THEN <expr> ... [ELSE <expr>] END`, and
+  `coalesce(<expr>, <expr>, ...)`, `ifnull(<expr>, <expr>)` and
+  `iif(<condition>, <expr>, <expr>)`, which are `CASE`s. A `CASE` without
+  `ELSE` gives `NULL` where no `WHEN` holds. Its values must be all numbers or
+  all strings: an integer and a double give a double, and `NULL` goes with any
+  type. A condition is true if it is a number other than zero. Every branch is
+  computed for every row, so integer arithmetic in a branch can overflow and fail
+  the query on a row which does not take it.
 
 Anything else, such as calling another function, is not supported yet.
 
