@@ -493,7 +493,6 @@ std::vector<FrameData> Unwinder::SymbolizeKernelCallchain(
       kernel_map_info(
           std::make_shared<const UnwoundMapping>(UnwoundMapping{"kernel"}));
   std::vector<FrameData> ret;
-
   if (sample.kernel_ips.empty())
     return ret;
 
