@@ -43,7 +43,7 @@ struct LentWindows {
   // Points `out` at rows [from, from + count), all kept.
   PERFETTO_ALWAYS_INLINE void Fill(uint32_t from,
                                    uint32_t count,
-                                   RowBatch& out) const {
+                                   RowBatch& out) {
     // Only the windows move: the views stay as they were lent.
     for (ColumnView* view = views; view != views + columns; ++view) {
       view->set_start(from);
