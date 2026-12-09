@@ -214,7 +214,7 @@ class Builder {
                             ColumnId seed,
                             std::string_view parent_name = "parent_id");
   IntervalIntersectResult IntervalIntersect(
-      const std::vector<IntervalOperand>& operands,
+      base::Span<const IntervalOperand> operands,
       std::string_view ts_name = "ts",
       std::string_view dur_name = "dur");
   IntervalFlattenResult IntervalFlatten(

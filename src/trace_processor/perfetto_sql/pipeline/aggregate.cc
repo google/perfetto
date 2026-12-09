@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/aggregate_function.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
@@ -43,7 +44,7 @@ void PruneAggregates(std::vector<Aggregate>* aggregates,
   }
 }
 
-void AddAggregateNeeds(const std::vector<Aggregate>& aggregates,
+void AddAggregateNeeds(base::Span<const Aggregate> aggregates,
                        InputNeeds* needs) {
   for (const Aggregate& agg : aggregates) {
     if (agg.reads_column()) {

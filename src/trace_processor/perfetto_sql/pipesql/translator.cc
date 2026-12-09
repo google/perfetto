@@ -27,6 +27,7 @@
 
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/span.h"
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/status_or.h"
 #include "perfetto/ext/base/string_utils.h"
@@ -146,7 +147,7 @@ void Translator::AddAlias(NameId name, size_t first_column) {
 }
 
 void Translator::ReplaceAliasColumns(
-    const std::vector<std::pair<ColumnId, ColumnId>>& replaced) {
+    base::Span<const std::pair<ColumnId, ColumnId>> replaced) {
   for (Alias& alias : scope_.aliases) {
     std::vector<RowColumn> columns;
     for (RowColumn column : alias.columns) {
@@ -297,7 +298,7 @@ std::string Translator::Origin(const RowColumn& column) const {
 }
 
 std::string Translator::AmbiguousCandidates(
-    const std::vector<const RowColumn*>& matches) const {
+    base::Span<const RowColumn* const> matches) const {
   std::string candidates;
   for (const RowColumn* match : matches) {
     candidates += (candidates.empty() ? ": it could be " : " or ");
@@ -316,7 +317,7 @@ const Translator::Alias* Translator::FindAlias(NameId name) const {
 }
 
 std::optional<ColumnId> Translator::FindColumn(
-    const std::vector<NamedColumn>& columns,
+    base::Span<const NamedColumn> columns,
     NameId name) const {
   for (const NamedColumn& column : columns) {
     if (Same(column.name, name)) {

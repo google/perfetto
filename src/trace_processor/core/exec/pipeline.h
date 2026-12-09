@@ -65,7 +65,7 @@ class Pipeline final : public Source {
   const Source& input() const { return source_; }
 
   // The operators and transforms, in the order they run.
-  const FlexVector<Step>& steps() const { return steps_; }
+  base::Span<const Step> steps() const { return steps_; }
 
  private:
   friend class PipelineFormatter;
