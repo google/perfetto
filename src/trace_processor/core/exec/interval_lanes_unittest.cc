@@ -82,17 +82,11 @@ TEST(LaneBatchTest, ReadsEachKindOfRow) {
   EXPECT_EQ(end, 0);
   EXPECT_EQ(lanes.Read(2, &start, &end), Result::kSkip);
   EXPECT_EQ(lanes.Read(3, &start, &end), Result::kNegative);
-  EXPECT_THAT(lanes.Error(Result::kNegative, name).message(),
+  EXPECT_THAT(LaneBatch::ErrorOf(Result::kNegative, name).message(),
               HasSubstr("OP: operand 2 has a row whose ts or dur"));
   EXPECT_EQ(lanes.Read(4, &start, &end), Result::kOverflow);
-  EXPECT_THAT(lanes.Error(Result::kOverflow, name).message(),
+  EXPECT_THAT(LaneBatch::ErrorOf(Result::kOverflow, name).message(),
               HasSubstr("integer overflow"));
-
-  // With `forever`, a dur of -1 never ends.
-  spec.forever = true;
-  LaneBatch forever(batch, spec);
-  ASSERT_EQ(forever.Read(3, &start, &end), Result::kOk);
-  EXPECT_EQ(end, std::numeric_limits<int64_t>::max());
 }
 
 std::vector<uint32_t> Lanes(LaneReader& reader,

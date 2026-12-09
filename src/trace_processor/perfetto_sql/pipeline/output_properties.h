@@ -310,6 +310,11 @@ class DeriveContext {
   const LoweringContext& context_;
 };
 
+// An Int64 `ts`, grouped by `keys` and sorted by `ts` within each group.
+InputNeeds EventLaneNeeds(const char* stage,
+                          ColumnId ts,
+                          const std::vector<ColumnId>& keys);
+
 // What an interval operator needs of its input: Int64 `ts` and `dur`, grouped
 // by `keys` with group numbers, and sorted by `ts` within each group.
 InputNeeds IntervalLaneNeeds(const char* stage,

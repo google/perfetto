@@ -328,6 +328,38 @@ TEST_F(PhysicalPlanTest, ScansBackwardsToSortTheOtherWay) {
   EXPECT_THAT(values, ElementsAre(1, 3, 2, 4));
 }
 
+// INTERVALS FROM EVENTS sorts its input into lanes only if needed, and keeps
+// them, with their numbers, for a later interval stage.
+TEST_F(PhysicalPlanTest, IntervalsFromEventsKeepTheirLanes) {
+  Exec("CREATE TABLE t(ts INTEGER, cpu INTEGER, end_ts INTEGER)");
+  Exec("INSERT INTO t VALUES (5, 1, 9), (0, 0, 9), (7, 1, 9), (2, 0, 9)");
+  auto plan = [&](const std::string& sql) -> std::string {
+    auto lowered = Plan(sql);
+    EXPECT_TRUE(lowered.ok()) << lowered.status().message();
+    return lowered.ok() ? PhysicalPlanToString(**lowered) : "";
+  };
+  EXPECT_EQ(plan("FROM t |> INTERVALS FROM EVENTS PER cpu KEEPING LAST OPEN"),
+            "main: DataframeScan | AssertType(#0 to Int64) | "
+            "GroupedSort(#1; #0) / Served | "
+            "IntervalsFromEvents(#0, groups: #3; close: open)");
+  // Rows already in order are only numbered.
+  EXPECT_EQ(plan("FROM t |> ORDER BY cpu, ts |> INTERVALS FROM EVENTS PER cpu "
+                 "CLOSING LAST AT (end_ts + 1)"),
+            "main: DataframeScan | Sort(#1, #0) / Served | Compute((#2 + 1)) | "
+            "AssertType(#0 to Int64) | GroupedSort(#1) / Served | "
+            "IntervalsFromEvents(#0, groups: #4; close: #3)");
+  EXPECT_EQ(plan("FROM t |> INTERVALS FROM EVENTS PER cpu CLOSING LAST AT (9) "
+                 "|> INTERVAL FLATTEN PER cpu AGGREGATE COUNT(*) AS n"),
+            "main: DataframeScan | Compute(9) | AssertType(#0 to Int64) | "
+            "GroupedSort(#1; #0) / Served | "
+            "IntervalsFromEvents(#0, groups: #3; close: #2) | "
+            "IntervalFlatten(#0, #4, keys: #1, groups: #3; COUNT(*))");
+  // Without its dur read, it changes nothing.
+  EXPECT_EQ(plan("FROM t |> INTERVALS FROM EVENTS KEEPING LAST OPEN "
+                 "|> SELECT ts"),
+            "main: DataframeScan");
+}
+
 // Small batches are combined only after a step that may output them, and only
 // before an operator that works best on full batches.
 TEST_F(PhysicalPlanTest, OnlySmallBatchesAreCombined) {

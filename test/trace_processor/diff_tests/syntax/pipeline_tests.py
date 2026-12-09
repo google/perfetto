@@ -680,15 +680,150 @@ class PerfettoPipeline(TestSuite):
         """,
         out=ExpectedError('TREE MERGE SIBLINGS is not supported yet'))
 
-  def test_intervals_from_events_is_not_supported_yet(self):
+  # Must match the LEAD(ts) intervals counter_leading_intervals! builds, the
+  # last of each track ending at the trace's end. Counter tracks here run to
+  # thousands of rows, so lanes cross batches.
+  def test_intervals_from_events_matches_lead(self):
+    return DiffTestBlueprint(
+        trace=DataPath('example_android_trace_30s.pb'),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE events AS
+        SELECT ts, track_id, value, trace_end() AS trace_end FROM counter;
+
+        CREATE PERFETTO TABLE piped AS
+        FROM events
+        |> INTERVALS FROM EVENTS PER track_id CLOSING LAST AT (trace_end);
+
+        CREATE PERFETTO TABLE expected AS
+        SELECT
+          ts,
+          track_id,
+          value,
+          max(lead(ts, 1, trace_end()) OVER (PARTITION BY track_id ORDER BY ts)
+            - ts, 0) AS dur
+        FROM counter;
+
+        SELECT
+          (SELECT count(*) FROM piped) AS piped_rows,
+          (SELECT count(*) FROM expected) AS expected_rows,
+          (
+            SELECT max(n) FROM (SELECT count(*) AS n FROM counter GROUP BY track_id)
+          ) AS largest_track,
+          (
+            SELECT count(*) FROM (
+              SELECT ts, track_id, value, dur FROM piped
+              EXCEPT
+              SELECT ts, track_id, value, dur FROM expected
+            )
+          ) AS only_piped,
+          (
+            SELECT count(*) FROM (
+              SELECT ts, track_id, value, dur FROM expected
+              EXCEPT
+              SELECT ts, track_id, value, dur FROM piped
+            )
+          ) AS only_expected;
+        """,
+        out=Csv("""
+        "piped_rows","expected_rows","largest_track","only_piped","only_expected"
+        15457,15457,4380,0,0
+        """))
+
+  # Each event lasts until the next in its lane, and the last stays open with
+  # dur -1. An input dur is replaced where it is.
+  def test_intervals_from_events_keeping_last_open(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE events AS
+        SELECT 'a' AS state, 10 AS ts, 99 AS dur, 0 AS cpu
+        UNION ALL SELECT 'b', 20, 99, 0
+        UNION ALL SELECT 'c', 15, 99, 0
+        UNION ALL SELECT 'x', 12, 99, 1
+        UNION ALL SELECT 'y', 30, 99, 1
+        UNION ALL SELECT 'z', 7, 99, NULL;
+
+        FROM events
+        |> INTERVALS FROM EVENTS PER cpu KEEPING LAST OPEN
+        |> ORDER BY cpu, ts;
+        """,
+        out=Csv("""
+        "state","ts","dur","cpu"
+        "z",7,-1,"[NULL]"
+        "a",10,5,0
+        "c",15,5,0
+        "b",20,-1,0
+        "x",12,18,1
+        "y",30,-1,1
+        """))
+
+  # Around a full batch of 2048 rows, an event's interval must reach the first
+  # event of the next batch.
+  def test_intervals_from_events_batch_boundaries(self):
+    sizes = [2047, 2048, 2049]
+    tables = ''.join(f"""
+        CREATE PERFETTO TABLE lane_{n} AS
+        FROM (
+          WITH RECURSIVE r(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM r
+            WHERE i + 1 < {n})
+          SELECT 2 * i AS ts FROM r
+        )
+        |> INTERVALS FROM EVENTS CLOSING LAST AT (ts + 1);
+        """ for n in sizes)
+    selects = '\n        UNION ALL '.join(
+        f"SELECT {n} AS n, (SELECT count(*) FROM lane_{n} WHERE dur = 2) "
+        f"AS twos, (SELECT ts FROM lane_{n} WHERE dur = 1) AS last_ts"
+        for n in sizes)
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query=f"""
+        PERFETTO PRAGMA pipelines = 1;
+        {tables}
+        {selects};
+        """,
+        out=Csv("""
+        "n","twos","last_ts"
+        2047,2046,4092
+        2048,2047,4094
+        2049,2048,4096
+        """))
+
+  def test_intervals_from_events_negative_ts_errors(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        FROM (SELECT -1 AS ts)
+        |> INTERVALS FROM EVENTS KEEPING LAST OPEN;
+        """,
+        out=ExpectedError(
+            'INTERVALS FROM EVENTS: the input has a row whose ts or dur is '
+            'below zero'))
+
+  def test_intervals_from_events_non_integer_close_errors(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        FROM (SELECT 1 AS ts)
+        |> INTERVALS FROM EVENTS CLOSING LAST AT (1.5);
+        """,
+        out=ExpectedError(
+            'INTERVALS FROM EVENTS: expected an integer timestamp to close '
+            'the last interval at'))
+
+  def test_intervals_from_events_stop_is_not_supported_yet(self):
     return DiffTestBlueprint(
         trace=TextProto(r''),
         query="""
         PERFETTO PRAGMA pipelines = 1;
         FROM (SELECT 0 AS ts, 1 AS cpu)
-        |> INTERVALS FROM EVENTS PER cpu CLOSING LAST AT (10);
+        |> INTERVALS FROM EVENTS PER cpu STOP (SELECT 5 AS ts, 1 AS cpu)
+           KEEPING LAST OPEN;
         """,
-        out=ExpectedError('INTERVALS FROM EVENTS is not supported yet'))
+        out=ExpectedError('INTERVALS FROM EVENTS: STOP is not supported yet'))
 
   # Must match SQL's LIMIT and OFFSET after an ORDER BY, which the LIMIT
   # keeps in front of it.
@@ -1659,8 +1794,8 @@ class PerfettoPipeline(TestSuite):
         0,4,"idle"
         """))
 
-  # Overlapping input covers its union, a dur of -1 covers to the end, and a
-  # row with a null ts covers nothing.
+  # Overlapping input covers its union, and a row with a null ts covers
+  # nothing.
   def test_interval_fill_gaps_coverage(self):
     return DiffTestBlueprint(
         trace=TextProto(r''),
@@ -1669,7 +1804,6 @@ class PerfettoPipeline(TestSuite):
         CREATE PERFETTO TABLE spans AS
         SELECT 2 AS ts, 3 AS dur, 1 AS id
         UNION ALL SELECT 4, 3, 2
-        UNION ALL SELECT 25, -1, 3
         UNION ALL SELECT NULL, 5, 4;
 
         FROM spans
@@ -1684,8 +1818,7 @@ class PerfettoPipeline(TestSuite):
         2,3,1
         4,3,2
         7,3,"[NULL]"
-        20,5,"[NULL]"
-        25,-1,3
+        20,10,"[NULL]"
         """))
 
   # An alias still reaches its columns.
@@ -1799,15 +1932,18 @@ class PerfettoPipeline(TestSuite):
         """,
         out=ExpectedError('holds strings in one input and numbers in another'))
 
-  def test_interval_fill_gaps_refuses_a_negative_ts(self):
+  # As every interval stage, FILL GAPS refuses a dur of -1.
+  def test_interval_fill_gaps_refuses_an_unfinished_interval(self):
     return DiffTestBlueprint(
         trace=TextProto(r''),
         query="""
         PERFETTO PRAGMA pipelines = 1;
-        FROM (SELECT -1 AS ts, 2 AS dur)
+        FROM (SELECT 5 AS ts, -1 AS dur)
         |> INTERVAL FILL GAPS WITH (SELECT 0 AS ts, 10 AS dur);
         """,
-        out=ExpectedError('ts is below zero'))
+        out=ExpectedError(
+            'INTERVAL FILL GAPS: the input has a row whose ts or dur is '
+            'below zero'))
 
   def test_interval_fill_gaps_refuses_overlapping_background(self):
     return DiffTestBlueprint(

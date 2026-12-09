@@ -51,10 +51,10 @@ Diagram(
 ```
 
 - `|>` must be written with no space between `|` and `>`.
-- `TREE`, `ACCUMULATE`, `UP`, `DOWN`, `INTERVAL`, `INTERSECTION`, `FLATTEN`,
-  `FILL`, `GAPS`, `AGGREGATE`, `PER`, `EXTEND`, `GRAPH`, `BFS`, `DFS`,
-  `DOMINATOR`, `NODES` and `EDGES` are not reserved, so they can still be used
-  as names in SQL.
+- `TREE`, `ACCUMULATE`, `UP`, `DOWN`, `INTERVAL`, `INTERVALS`, `INTERSECTION`,
+  `FLATTEN`, `FILL`, `GAPS`, `EVENTS`, `KEEPING`, `OPEN`, `CLOSING`,
+  `AGGREGATE`, `PER`, `EXTEND`, `GRAPH`, `BFS`, `DFS`, `DOMINATOR`, `NODES` and
+  `EDGES` are not reserved, so they can still be used as names in SQL.
 - An alias always needs `AS`: `FROM slice AS s`, not `FROM slice s`.
 
 A `<source-clause>` is [`FROM`](#from),
@@ -69,6 +69,7 @@ Diagram(Choice(0,
   Link(Terminal('LIMIT'), '#limit'),
   Link(Terminal('INTERVAL FLATTEN'), '#interval-flatten'),
   Link(Terminal('INTERVAL FILL GAPS'), '#interval-fill-gaps'),
+  Link(Terminal('INTERVALS FROM EVENTS'), '#intervals-from-events'),
   Link(Terminal('TREE ACCUMULATE'), '#tree-accumulate'),
   Link(Terminal('TREE KEY PATHS'), '#tree-key-paths'),
   Link(Terminal('AGGREGATE'), '#aggregate'),
@@ -176,15 +177,17 @@ intersection all hold the columns found by bare name: the region's `ts` and
 name, both copies are in the result, which then cannot be saved as a table. Add
 a `|> SELECT` naming them through their aliases.
 
-#### Interval rules
+Interval rules:
 
 - **Half-open:** `[0, 10)` and `[10, 20)` do not overlap.
 - **Points:** A row with `dur = 0` is the instant `ts`. It overlaps `[a, b)`
   when `a <= ts < b`, and another point at the same instant. The region has
   `dur = 0`.
 - **`NULL` bounds:** A row with a `NULL` `ts` or `dur` is skipped.
-- **Negative bounds:** A negative `ts` or `dur` fails with `ts or dur is below
-  zero`.
+- **Negative bounds:** A negative `ts` or `dur` is an error, `ts or dur is
+  below zero`. That includes the `dur = -1` of an unfinished slice or of
+  `INTERVALS FROM EVENTS ... KEEPING LAST OPEN`: filter those out, or close
+  them with `CLOSING LAST AT`, first.
 - **Overflow:** `ts + dur` beyond the 64-bit range fails with `integer
   overflow`.
 - **`NULL` in `PER` columns:** Rows holding `NULL` in a `PER` column agree on
@@ -384,8 +387,9 @@ Diagram(
 - `NULL`s come first when ascending and last when descending, as in SQLite.
 - Rows equal on every key keep their order.
 - Keeps all columns and aliases.
-- `INTERVAL FLATTEN`, `INTERVAL FILL GAPS`, `TREE ACCUMULATE` and `AGGREGATE`
-  arrange rows their own way, so put `ORDER BY` after them.
+- `INTERVAL FLATTEN`, `INTERVAL FILL GAPS`, `INTERVALS FROM EVENTS`,
+  `TREE ACCUMULATE` and `AGGREGATE` arrange rows their own way, so put
+  `ORDER BY` after them.
 
 ### `LIMIT` {#limit}
 
@@ -449,7 +453,7 @@ Diagram(
   over the rows covering a segment.
 - **Output:** `ts`, `dur`, the `PER` columns, then the aggregates. Every other
   column and all aliases are dropped. A `PER` column listed twice is output
-  twice, so its name is then ambiguous.
+  once.
 
 Interval rules:
 
@@ -461,9 +465,12 @@ Interval rules:
   instant: intervals starting there count, intervals ending there do not.
   Points do not count towards other segments.
 - **`NULL` bounds:** Rows with a `NULL` `ts` or `dur` are skipped.
-- **Negative bounds** are an error. Filter out unfinished slices, which have
-  `dur = -1`, first.
-- **Overflow** is an error.
+- **Negative bounds:** A negative `ts` or `dur` is an error, `ts or dur is
+  below zero`. That includes the `dur = -1` of an unfinished slice or of
+  `INTERVALS FROM EVENTS ... KEEPING LAST OPEN`: filter those out, or close
+  them with `CLOSING LAST AT`, first.
+- **Overflow:** `ts + dur` beyond the 64-bit range fails with `integer
+  overflow`.
 
 For an example, see
 [Flattening Overlapping Intervals](/docs/analysis/perfetto-sql-pipe-getting-started.md#flattening-overlapping-intervals-interval-flatten).
@@ -497,15 +504,66 @@ Diagram(
 
 Interval rules:
 
-- Overlapping input rows cover their union.
-- An input row with `dur = -1` covers everything after its `ts`.
-- An input row with a `NULL` `ts` covers nothing, but is still output.
-- A point does not split a filler.
-- A negative input `ts` is an error.
-- Background rows which overlap within a lane are an error.
+- **Coverage:** Overlapping input rows cover their union. A point does not
+  split a filler.
+- **`NULL` bounds:** An input row with a `NULL` `ts` or `dur` covers nothing,
+  but is still output.
+- **Negative bounds:** A negative `ts` or `dur` is an error, `ts or dur is
+  below zero`. That includes the `dur = -1` of an unfinished slice or of
+  `INTERVALS FROM EVENTS ... KEEPING LAST OPEN`: filter those out, or close
+  them with `CLOSING LAST AT`, first.
+- **Overflow:** `ts + dur` beyond the 64-bit range fails with `integer
+  overflow`.
+- **Overlapping background:** Background rows which overlap within a lane are
+  an error.
 
 For an example, see
 [Filling Gaps](/docs/analysis/perfetto-sql-pipe-getting-started.md#filling-gaps-interval-fill-gaps).
+
+### `INTERVALS FROM EVENTS` {#intervals-from-events}
+
+Turns each event into the interval until the next event in its lane:
+
+```railroad
+Diagram(
+  Terminal('INTERVALS'), Terminal('FROM'), Terminal('EVENTS'),
+  Optional(NonTerminal('per-clause')),
+  Choice(0,
+    Sequence(Terminal('KEEPING'), Terminal('LAST'), Terminal('OPEN')),
+    Sequence(Terminal('CLOSING'), Terminal('LAST'), Terminal('AT'),
+             Terminal('('), NonTerminal('expr'), Terminal(')'))))
+```
+
+```sql
+FROM (SELECT ts, track_id, value, trace_end() AS trace_end FROM counter)
+|> INTERVALS FROM EVENTS PER track_id CLOSING LAST AT (trace_end)
+```
+
+- **Events:** A bare `ts`, which must be an integer column. Input does not need
+  to be sorted.
+- **Lanes:** Each combination of `PER` values is a lane of its own. Without
+  `PER`, all rows are one lane. `NULL` keys group together.
+- **Last event:** `KEEPING LAST OPEN` gives the last event of each lane
+  `dur = -1`, an interval which never ends. Other interval stages refuse it,
+  so close it with `CLOSING LAST AT` before one. `CLOSING LAST AT (<expr>)` ends it
+  at `<expr>`, an [expression](#expressions) evaluated on that event's row, so
+  it can read the row's columns. Functions such as `trace_end()` cannot be
+  called in it yet: select them as a column of the source, as above.
+- **Output:** Every input row, with `dur` replacing the input's `dur` if it has
+  one, or else right after `ts`. Aliases are kept.
+
+Interval rules:
+
+- **Durations:** An event's `dur` is the next event's `ts` in its lane minus
+  its own. Events at the same `ts` are not merged: all but the last of them
+  get `dur = 0`. Which of them comes last is not specified. Equal values in
+  consecutive events are not merged either: each event is its own interval.
+- **Last event:** A close before the last event's `ts` gives `dur = 0`. A
+  `NULL` close gives `dur = -1`, which other interval stages refuse.
+- **`NULL` bounds:** A row with a `NULL` `ts` is not an event, but is still
+  output, with a `NULL` `dur`.
+- **Negative bounds:** A negative `ts` is an error, `ts or dur is below zero`.
+- **`STOP`** events, which the grammar accepts, are not supported yet.
 
 ### `TREE ACCUMULATE` {#tree-accumulate}
 
