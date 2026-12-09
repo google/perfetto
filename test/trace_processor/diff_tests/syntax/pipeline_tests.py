@@ -938,6 +938,57 @@ class PerfettoPipeline(TestSuite):
         2,"b","y"
         """))
 
+  # A left join's right side stays whole, as a condition on its columns still
+  # sees the NULLs of rows without a match.
+  def test_where_after_left_join_sees_its_nulls(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE l AS
+        SELECT 1 AS k, 10 AS a UNION ALL SELECT 2, 20
+        UNION ALL SELECT 3, 30 UNION ALL SELECT 4, 40;
+        CREATE PERFETTO TABLE r AS
+        SELECT 1 AS k, 'x' AS b UNION ALL SELECT 2, 'y' UNION ALL SELECT 3, 'z';
+        FROM l |> LEFT JOIN r USING (k) |> WHERE b IS NULL |> WHERE a > 10
+        |> SELECT k, b, a;
+        """,
+        out=Csv("""
+        "k","b","a"
+        4,"[NULL]",40
+        """))
+
+  # An OR on one side's columns moves to that side, with the rows SQL gives.
+  def test_where_or_after_join_matches_sql(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE l AS
+        SELECT 1 AS k, 10 AS a UNION ALL SELECT 2, NULL
+        UNION ALL SELECT 3, 30 UNION ALL SELECT 4, 40;
+        CREATE PERFETTO TABLE r AS
+        SELECT 1 AS k, 'x' AS b UNION ALL SELECT 2, 'y'
+        UNION ALL SELECT 3, NULL UNION ALL SELECT 4, 'z';
+
+        CREATE PERFETTO TABLE piped AS
+        FROM l |> JOIN r USING (k) |> WHERE a < 15 OR a IS NULL OR a > 35
+        |> WHERE b = 'x' OR NOT b < 'z' |> SELECT k, a, b;
+        CREATE PERFETTO TABLE plain AS
+        SELECT k, a, b FROM l JOIN r USING (k)
+        WHERE (a < 15 OR a IS NULL OR a > 35) AND (b = 'x' OR NOT b < 'z');
+
+        SELECT
+          (SELECT count(*) FROM piped) AS rows,
+          (SELECT count(*) FROM (SELECT * FROM piped EXCEPT SELECT * FROM plain))
+          + (SELECT count(*) FROM (SELECT * FROM plain EXCEPT SELECT * FROM piped))
+          AS mismatches;
+        """,
+        out=Csv("""
+        "rows","mismatches"
+        2,0
+        """))
+
   def test_join_needs_on_or_using(self):
     return DiffTestBlueprint(
         trace=TextProto(r''),
