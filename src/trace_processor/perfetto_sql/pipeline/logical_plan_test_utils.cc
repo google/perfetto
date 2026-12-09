@@ -20,6 +20,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <variant>
 
@@ -431,25 +432,30 @@ std::string LogicalPlanFormatter::LimitString(const Limit& limit) {
 }
 
 std::string LogicalPlanFormatter::WhereString(const Where& where) {
-  std::string out = "Where(";
-  for (size_t i = 0; i < where.predicates_.size(); ++i) {
-    const WherePredicate& p = where.predicates_[i];
-    out += (i ? ", #" : "#") + std::to_string(p.column) + " " + OpString(p.op);
+  std::vector<std::string> conjuncts;
+  for (const Expr& e : where.conjuncts_) {
+    std::optional<WherePredicate> p = MatchPredicate(e);
+    if (!p) {
+      conjuncts.push_back(
+          ExprString(e, static_cast<uint32_t>(e.nodes.size() - 1)));
+      continue;
+    }
+    std::string out = "#" + std::to_string(p->column) + " " + OpString(p->op);
     std::vector<std::string> literals;
-    for (uint32_t j = 0; j < p.literal_count; ++j) {
-      const Literal& l = where.literals_[p.first_literal + j];
+    for (const Literal& l : LiteralsOf(*p, e)) {
       literals.push_back(l.is_bound()    ? "?" + std::to_string(l.bound)
                          : l.is_string() ? "'" + l.text + "'"
                          : l.is_double() ? std::to_string(l.double_value)
                                          : std::to_string(l.int_value));
     }
-    if (p.op.Is<core::In>()) {
+    if (p->op.Is<core::In>()) {
       out += " (" + base::Join(literals, ", ") + ")";
     } else if (!literals.empty()) {
       out += " " + literals[0];
     }
+    conjuncts.push_back(out);
   }
-  return out + ")";
+  return "Where(" + base::Join(conjuncts, ", ") + ")";
 }
 
 std::string LogicalPlanFormatter::AggregateStageString(

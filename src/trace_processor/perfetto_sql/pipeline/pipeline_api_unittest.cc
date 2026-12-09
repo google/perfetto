@@ -155,8 +155,9 @@ TEST_F(PipelineApiTest, BuilderExecuteBatchesAndRowsMatch) {
   dataframe::Dataframe df = MakeSampleDataframe();
   Builder b;
   auto [rel, cols] = b.Scan(df);
-  rel = b.Where(rel, {{cols[0].id, core::Ge{}, {Literal::Int64(10)}},
-                      {cols[3].id, core::IsNotNull{}, {}}});
+  rel =
+      b.Where(rel, {MakePredicate(cols[0].id, core::Ge{}, {Literal::Int64(10)}),
+                    MakePredicate(cols[3].id, core::IsNotNull{}, {})});
   rel = b.OrderBy(rel, {{cols[3].id, /*descending=*/true}});
   rel = b.Limit(rel, 10, 0);
   std::vector<ColumnId> outputs = {cols[0].id, cols[2].id, cols[3].id};
@@ -202,8 +203,9 @@ TEST_F(PipelineApiTest, UnstampedSerializationRoundTripAndParams) {
   Builder b;
   std::vector<uint32_t> scan_cols = {0, 2, 3, 4};  // includes hidden _auto_id
   auto [rel, cols] = b.Scan(df, scan_cols);
-  rel = b.Where(rel, {{cols[0].id, core::Eq{}, {Literal::Bound(0)}},
-                      {cols[1].id, core::Glob{}, {Literal::External(1)}}});
+  rel = b.Where(
+      rel, {MakePredicate(cols[0].id, core::Eq{}, {Literal::Bound(0)}),
+            MakePredicate(cols[1].id, core::Glob{}, {Literal::External(1)})});
   std::vector<ColumnId> out_cols = {cols[3].id, cols[1].id, cols[2].id};
   PreparedStatement original = b.Finish(rel, out_cols);
 

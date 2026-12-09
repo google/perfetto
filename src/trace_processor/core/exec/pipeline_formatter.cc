@@ -357,6 +357,11 @@ std::string PipelineFormatter::TransformString(const Transform& transform) {
         out += " ?" + std::to_string(c.param);
       }
     }
+    for (const ExprProgram& program : filter.programs_) {
+      out +=
+          (out.empty() ? "" : ", ") +
+          StepString(program, static_cast<uint32_t>(program.steps.size() - 1));
+    }
     return "Filter(" + out + ")";
   }
   if (transform.Is<Expand>()) {

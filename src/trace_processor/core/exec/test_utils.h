@@ -31,6 +31,7 @@
 #include "src/trace_processor/core/exec/column_chunk.h"
 #include "src/trace_processor/core/exec/column_view.h"
 #include "src/trace_processor/core/exec/context.h"
+#include "src/trace_processor/core/exec/expression.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/pipeline.h"
 #include "src/trace_processor/core/exec/row_batch.h"
@@ -41,6 +42,64 @@
 #include "src/trace_processor/core/util/object_arena.h"
 
 namespace perfetto::trace_processor::core::exec::test {
+
+// Builds expression programs a step at a time; each call returns the step's
+// register.
+class ExprBuilder {
+ public:
+  using Op = ExprStep::Op;
+
+  uint32_t Column(uint32_t column) {
+    ExprStep step;
+    step.op = Op::kColumn;
+    step.a = column;
+    return Add(step);
+  }
+  uint32_t Int(int64_t value) {
+    ExprStep step;
+    step.op = Op::kConstant;
+    step.int_value = value;
+    return Add(step);
+  }
+  uint32_t Double(double value) {
+    ExprStep step;
+    step.op = Op::kConstant;
+    step.type = ExprType::kDouble;
+    step.double_value = value;
+    return Add(step);
+  }
+  uint32_t Null() {
+    ExprStep step;
+    step.op = Op::kNull;
+    return Add(step);
+  }
+  uint32_t ToDouble(uint32_t a) {
+    ExprStep step;
+    step.op = Op::kToDouble;
+    step.type = ExprType::kDouble;
+    step.a = a;
+    return Add(step);
+  }
+  uint32_t Binary(Op op,
+                  uint32_t a,
+                  uint32_t b,
+                  ExprType type = ExprType::kInt64) {
+    ExprStep step;
+    step.op = op;
+    step.type = type;
+    step.a = a;
+    step.b = b;
+    return Add(step);
+  }
+  ExprProgram Take() { return std::move(program_); }
+
+ private:
+  uint32_t Add(const ExprStep& step) {
+    program_.steps.push_back(step);
+    return static_cast<uint32_t>(program_.steps.size() - 1);
+  }
+  ExprProgram program_;
+};
 
 // Adds to `out` a copy of `values`, present where `validity` says if not
 // null, in a buffer from `context`: how a source refilling its storage each

@@ -18,10 +18,13 @@
 #define SRC_TRACE_PROCESSOR_PERFETTO_SQL_PIPELINE_EXPRESSION_H_
 
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/span.h"
 #include "perfetto/ext/base/status_or.h"
+#include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/expression.h"
 #include "src/trace_processor/perfetto_sql/pipeline/literal.h"
@@ -60,6 +63,10 @@ struct Expr {
 // was expected.
 base::StatusOr<PlanType> CheckExprType(const LogicalPlan& plan, const Expr&);
 
+// Checks `conjunct` as a WHERE condition as far as the column types known in
+// `plan` allow. A failure names what was expected.
+base::Status CheckCondition(const LogicalPlan& plan, const Expr& conjunct);
+
 // Marks the columns `expr` reads.
 void MarkExprColumns(const Expr&, std::vector<bool>* needed);
 
@@ -75,6 +82,38 @@ struct TypedExpr {
 base::StatusOr<TypedExpr> TypeExpr(const OutputProperties& rows,
                                    const Expr&,
                                    StringPool* pool);
+
+// The operands of `expr`'s top-level ANDs, with `x OR NULL` taken as `x`.
+std::vector<Expr> Conjuncts(const Expr& expr);
+
+// A conjunct a dataframe filter can test: a column compared with literals,
+// one of which may be a value each run gives.
+struct WherePredicate {
+  using Op = core::Op;
+
+  ColumnId column = 0;
+  Op op{core::Eq{}};
+  // The conjunct's literals compared with: none for IS [NOT] NULL, the list
+  // for IN and one otherwise.
+  uint32_t first_literal = 0;
+  uint32_t literal_count = 0;
+};
+
+// The literals of `conjunct` which `p`, its predicate, compares with.
+base::Span<const Literal> LiteralsOf(const WherePredicate& p,
+                                     const Expr& conjunct);
+
+// `conjunct` as a predicate, if it has the form of one.
+std::optional<WherePredicate> MatchPredicate(const Expr& conjunct);
+
+// The conjunct testing `column` with `literals` by `op`.
+Expr MakePredicate(ColumnId column, core::Op op, std::vector<Literal> literals);
+
+// The executor's program testing `condition`, a number true unless zero.
+base::StatusOr<core::exec::ExprProgram> TypeCondition(
+    const OutputProperties& rows,
+    const Expr& condition,
+    StringPool* pool);
 
 // Writes or reads `expr`.
 void SerializeExpr(PlanCodec&, Expr* expr);

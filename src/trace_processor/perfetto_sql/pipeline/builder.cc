@@ -114,6 +114,11 @@ base::StatusOr<PlanType> Builder::CheckExprType(const Expr& expr) const {
   return pipeline::CheckExprType(*plan_, expr);
 }
 
+base::Status Builder::CheckCondition(const Expr& conjunct) const {
+  PERFETTO_CHECK(plan_ != nullptr);
+  return pipeline::CheckCondition(*plan_, conjunct);
+}
+
 Literal Builder::StringLiteral(std::string_view text) {
   PERFETTO_CHECK(plan_ != nullptr);
   return Literal::String(text);
@@ -215,29 +220,13 @@ Builder::ScanResult Builder::ScanSql(std::string_view sql,
   return {Relation{node}, std::move(out_cols)};
 }
 
-Builder::Relation Builder::Where(Relation input,
-                                 std::vector<WhereCondition> conditions) {
+Builder::Relation Builder::Where(Relation input, std::vector<Expr> conjuncts) {
   PERFETTO_CHECK(plan_ != nullptr);
-  if (conditions.empty()) {
+  if (conjuncts.empty()) {
     return input;
   }
-  uint32_t total_literals = 0;
-  for (const WhereCondition& cond : conditions) {
-    total_literals += static_cast<uint32_t>(cond.values.size());
-  }
   pipeline::Where where;
-  where.predicates_ =
-      std::vector<WherePredicate>(static_cast<uint32_t>(conditions.size()));
-  where.literals_ = std::vector<Literal>(total_literals);
-  uint32_t lit_idx = 0;
-  for (uint32_t i = 0; i < conditions.size(); ++i) {
-    const WhereCondition& cond = conditions[i];
-    where.predicates_[i] = {cond.column, cond.op, lit_idx,
-                            static_cast<uint32_t>(cond.values.size())};
-    for (const Literal& lit : cond.values) {
-      where.literals_[lit_idx++] = lit;
-    }
-  }
+  where.conjuncts_ = std::move(conjuncts);
   return Relation{plan_->AddNode(std::move(where), {input.id})};
 }
 
