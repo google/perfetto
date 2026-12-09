@@ -29,6 +29,7 @@ The perfetto repo contains several projects. These are the major ones
    - The (newer) C SDK: reachable via include/perfetto/public.
 
 3. TraceProcessor: a C++ project that lives in src/trace_processor/. This code is typically NOT shipped on device and is used by offline tools. It is internally based on sqlite and it extends its query engine via the vtable API. The UI uses this building in Wasm (Web Assembly).
+   Before changing anything under src/trace_processor/core/, read src/trace_processor/core/RULES.md and run tools/check_core_rules.
 
 4. Perfetto UI: This is a Single Page Web Application, client-only (no server component) written in TypeScript that powers ui.perfetto.dev. It lives in ui/. It embeds TraceProcessor via Wasm. If you plan to make UI changes, look at /docs/AGENTS-ui.md and stop looking at the rest of this file.
 
