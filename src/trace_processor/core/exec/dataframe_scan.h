@@ -43,9 +43,9 @@ namespace perfetto::trace_processor::core::exec {
 // bounded amount for the rest. Nothing is materialised ahead of being asked
 // for, so a query which reads one batch and stops does one batch of work.
 //
-// The scan holds shared ownership of the columns rather than a pointer to the
-// dataframe, so it keeps working if the table is replaced. The dataframe must
-// have been finalized before its columns were captured.
+// The scan reads plain column pointers, which the plan keeps alive (see
+// PhysicalPlan). The dataframe must have been finalized before its columns
+// were captured.
 class DataframeScan final : public Source {
  public:
   static constexpr char kType = 0;

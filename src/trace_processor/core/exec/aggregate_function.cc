@@ -141,14 +141,14 @@ class Count final : public AggregateFunction {
               const uint32_t* groups,
               GroupStates states,
               bool*) const override {
-    if (star_) {
+    if (star_ || !in.valid) {
       for (uint32_t row = 0; row < in.rows; ++row) {
         ++states.words[groups[row] * states.stride];
       }
       return;
     }
     for (uint32_t row = 0; row < in.rows; ++row) {
-      bool valid = !in.valid || ((in.valid[row / 64] >> (row % 64)) & 1);
+      bool valid = (in.valid[row / 64] >> (row % 64)) & 1;
       states.words[groups[row] * states.stride] += valid;
     }
   }
@@ -415,24 +415,29 @@ class Extreme final : public AggregateFunction {
 
 const AggregateFunction& GetAggregateFunction(
     AggregateCall::Function function) {
-  static const Count kCountStar(true);
-  static const Sum kSum{};
-  static const Count kCount(false);
-  // Flips every bit but the sign: the smallest value is the largest word.
-  static const Extreme kMin(~(uint64_t{1} << 63));
-  // Flips the sign: words order as the values do, the least being zero.
-  static const Extreme kMax(uint64_t{1} << 63);
   switch (function) {
-    case AggregateCall::Function::kCountStar:
+    case AggregateCall::Function::kCountStar: {
+      static const Count kCountStar(/*star=*/true);
       return kCountStar;
-    case AggregateCall::Function::kSum:
+    }
+    case AggregateCall::Function::kSum: {
+      static const Sum kSum{};
       return kSum;
-    case AggregateCall::Function::kCount:
+    }
+    case AggregateCall::Function::kCount: {
+      static const Count kCount(/*star=*/false);
       return kCount;
-    case AggregateCall::Function::kMin:
+    }
+    case AggregateCall::Function::kMin: {
+      // Flips every bit but the sign: the smallest value is the largest word.
+      static const Extreme kMin(~(uint64_t{1} << 63));
       return kMin;
-    case AggregateCall::Function::kMax:
+    }
+    case AggregateCall::Function::kMax: {
+      // Flips the sign: words order as the values do, the least being zero.
+      static const Extreme kMax(uint64_t{1} << 63);
       return kMax;
+    }
   }
   PERFETTO_FATAL("For GCC");
 }
