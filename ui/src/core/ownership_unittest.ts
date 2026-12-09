@@ -18,6 +18,7 @@ import {Portal} from '../widgets/portal';
 import {
   carryOwner,
   findAttributionForElement,
+  findAttributionForEventTarget,
   getOwner,
   setOwner,
   UNATTRIBUTED,
@@ -157,5 +158,19 @@ describe('findAttributionForElement', () => {
       m('', {'data-owner': 'com.example.A'}, m(Portal, m('.target'))),
     );
     expect(ownerOf('.target')).toBe('com.example.A');
+  });
+});
+
+describe('findAttributionForEventTarget', () => {
+  test('resolves an Element, a Text node inside it, and non-Node targets', () => {
+    const el = document.createElement('div');
+    el.setAttribute('data-owner', 'com.example.A');
+    const text = document.createTextNode('hello');
+    el.appendChild(text);
+
+    expect(findAttributionForEventTarget(el).owner).toBe('com.example.A');
+    expect(findAttributionForEventTarget(text).owner).toBe('com.example.A');
+    expect(findAttributionForEventTarget(window).owner).toBe(UNATTRIBUTED);
+    expect(findAttributionForEventTarget(null).owner).toBe(UNATTRIBUTED);
   });
 });

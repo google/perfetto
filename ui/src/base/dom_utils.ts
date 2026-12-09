@@ -147,7 +147,7 @@ export function bindEventListener(
   element.addEventListener(event, handler as EventListener, options);
   return {
     [Symbol.dispose]() {
-      element.removeEventListener(event, handler as EventListener);
+      element.removeEventListener(event, handler as EventListener, options);
     },
   };
 }
