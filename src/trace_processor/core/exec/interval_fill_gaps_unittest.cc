@@ -23,6 +23,7 @@
 #include <utility>
 #include <vector>
 
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/column_view.h"
 #include "src/trace_processor/core/exec/context.h"
@@ -136,7 +137,7 @@ std::vector<Row> RunFill(
     Context& context,
     const IntervalFillGaps& op,
     OperatorState& state,
-    const std::vector<std::vector<std::optional<int64_t>>>& input,
+    base::Span<const std::vector<std::optional<int64_t>>> input,
     uint32_t chunk) {
   RowBatch in, out;
   std::vector<Row> rows;
@@ -172,11 +173,11 @@ std::vector<Row> RunFill(
       group[row] = groups - 1;
     }
     in.Reset();
-    test::AddCopy(context, ts, &ts_valid, &in);
-    test::AddCopy(context, dur, nullptr, &in);
-    test::AddCopy(context, key, nullptr, &in);
-    test::AddCopy(context, value, nullptr, &in);
-    test::AddCopy(context, group, nullptr, &in);
+    test::AddCopy(context, base::MakeSpan(ts), &ts_valid, &in);
+    test::AddCopy(context, base::MakeSpan(dur), nullptr, &in);
+    test::AddCopy(context, base::MakeSpan(key), nullptr, &in);
+    test::AddCopy(context, base::MakeSpan(value), nullptr, &in);
+    test::AddCopy(context, base::MakeSpan(group), nullptr, &in);
     in.SetRowCount(count);
     OpResult result;
     do {
@@ -240,9 +241,9 @@ TEST(IntervalFillGapsTest, OverlappingRowsCoverTheirUnion) {
   auto state = op.MakeState(fill.context());
   // Some rows overlap and some touch. Together they cover [10, 30) and
   // [50, 60).
-  std::vector<Row> rows = RunFill(
-      fill.context(), op, *state,
-      {{10, 10, 0, 3}, {12, 3, 0, 4}, {20, 10, 0, 2}, {50, 10, 0, 1}}, 2);
+  std::vector<std::vector<std::optional<int64_t>>> input = {
+      {10, 10, 0, 3}, {12, 3, 0, 4}, {20, 10, 0, 2}, {50, 10, 0, 1}};
+  std::vector<Row> rows = RunFill(fill.context(), op, *state, input, 2);
   EXPECT_EQ(rows, (std::vector<Row>{{0, 10, std::nullopt, 7},
                                     {10, 10, 0, 3},
                                     {12, 3, 0, 4},

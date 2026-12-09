@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/column_view.h"
 #include "src/trace_processor/core/exec/operator.h"
@@ -87,9 +88,9 @@ class TableSource final : public Source {
     for (uint32_t c = 0; c < columns_; ++c) {
       if (c == group_column_) {
         s.groups.assign(s.columns[c].begin(), s.columns[c].end());
-        test::AddCopy(s.context(), s.groups, nullptr, &out);
+        test::AddCopy(s.context(), base::MakeSpan(s.groups), nullptr, &out);
       } else {
-        test::AddCopy(s.context(), s.columns[c], nullptr, &out);
+        test::AddCopy(s.context(), base::MakeSpan(s.columns[c]), nullptr, &out);
       }
     }
     out.SetRowCount(count);
@@ -204,7 +205,7 @@ TEST(IntervalIntersectTest, MoreRegionsThanABatchHolds) {
 
 // Adds to `out` every region where the rows of `operands` from `i` meet
 // [start, end), the region of the rows before them, which are `row`.
-void BruteForce(const std::vector<Table>& operands,
+void BruteForce(base::Span<const Table> operands,
                 size_t i,
                 int64_t start,
                 int64_t end,
@@ -232,7 +233,7 @@ void BruteForce(const std::vector<Table>& operands,
   }
 }
 
-Table BruteForce(const std::vector<Table>& operands) {
+Table BruteForce(base::Span<const Table> operands) {
   Table rows;
   Row row;
   BruteForce(operands, 0, 0, 0, &row, &rows);
@@ -240,7 +241,7 @@ Table BruteForce(const std::vector<Table>& operands) {
   return rows;
 }
 
-Table IntersectTables(const std::vector<Table>& tables) {
+Table IntersectTables(base::Span<const Table> tables) {
   std::vector<std::unique_ptr<TableSource>> sources;
   std::vector<Operand> operands;
   for (const Table& table : tables) {
@@ -343,7 +344,8 @@ TEST(IntervalIntersectTest, GallopsToFewRegionsInALargeOperand) {
   for (int64_t i = 0; i < 40; ++i) {
     few.push_back({i * 1230 + (i % 3 == 2 ? 5 : 0), i % 2 == 0 ? 0 : 15, i});
   }
-  EXPECT_EQ(IntersectTables({few, large}), BruteForce({few, large}));
+  const Table operands[] = {few, large};
+  EXPECT_EQ(IntersectTables(operands), BruteForce(operands));
 }
 
 TEST(IntervalIntersectTest, BatchFillsMidRegion) {
@@ -356,7 +358,8 @@ TEST(IntervalIntersectTest, BatchFillsMidRegion) {
     b.push_back({(i < kRows ? 0 : 100) + i % 100, 1000, i});
   }
   std::sort(b.begin(), b.end());
-  EXPECT_EQ(IntersectTables({a, b}), BruteForce({a, b}));
+  const Table operands[] = {a, b};
+  EXPECT_EQ(IntersectTables(operands), BruteForce(operands));
 }
 
 TEST(IntervalIntersectTest, NonOverlappingOperandsMergedOrSwept) {
@@ -369,9 +372,12 @@ TEST(IntervalIntersectTest, NonOverlappingOperandsMergedOrSwept) {
     b.push_back({i * 5, i % 4 == 0 ? 0 : 5, i});
   }
   Table few(a.begin(), a.begin() + 20);
-  EXPECT_EQ(IntersectTables({a, b}), BruteForce({a, b}));
-  EXPECT_EQ(IntersectTables({few, b}), BruteForce({few, b}));
-  EXPECT_EQ(IntersectTables({few, a, b}), BruteForce({few, a, b}));
+  const Table similar[] = {a, b};
+  EXPECT_EQ(IntersectTables(similar), BruteForce(similar));
+  const Table smaller[] = {few, b};
+  EXPECT_EQ(IntersectTables(smaller), BruteForce(smaller));
+  const Table three[] = {few, a, b};
+  EXPECT_EQ(IntersectTables(three), BruteForce(three));
 }
 
 }  // namespace

@@ -20,6 +20,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <initializer_list>
 #include <numeric>
 #include <optional>
 #include <string>
@@ -146,13 +147,13 @@ class FilterTest : public ::testing::Test {
 
   // Casts `values` for `on` into `cast`, as the SQLite layer would with the
   // casters it picked for each condition.
-  void CastAll(const std::vector<On>& on,
-               const std::vector<Value>& values,
+  void CastAll(base::Span<const On> on,
+               std::vector<Value> values,
                std::vector<ParamValue>* cast,
                bool match_pool = false) {
-    Values fetcher;
-    fetcher.v = values;
     cast->resize(values.size());
+    Values fetcher;
+    fetcher.v = std::move(values);
     for (const On& c : on) {
       if (c.op.IsAnyOf<NullOp>()) {
         continue;
@@ -168,7 +169,7 @@ class FilterTest : public ::testing::Test {
     }
   }
 
-  static FlexVector<Filter::Condition> Conditions(const std::vector<On>& on) {
+  static FlexVector<Filter::Condition> Conditions(base::Span<const On> on) {
     FlexVector<Filter::Condition> conditions;
     for (const On& c : on) {
       conditions.push_back({c.column, c.op, c.index});
@@ -177,14 +178,15 @@ class FilterTest : public ::testing::Test {
   }
 
   // The values of `n` in the rows of `in` every condition keeps.
-  std::vector<int64_t> Kept(const std::vector<On>& on,
-                            const std::vector<Value>& values,
+  std::vector<int64_t> Kept(std::initializer_list<On> on_list,
+                            std::vector<Value> values,
                             const RowBatch* in = nullptr) {
+    base::Span<const On> on(on_list.begin(), on_list.end());
     Filter filter(Conditions(on), &pool_);
     Context context;
     OperatorState* state = filter.MakeState(context);
     std::vector<ParamValue> cast;
-    CastAll(on, values, &cast);
+    CastAll(on, std::move(values), &cast);
     context.SetParams(base::Span<const ParamValue>(cast));
     RowBatch batch;
     batch.CopyFrom(in ? *in : batch_);

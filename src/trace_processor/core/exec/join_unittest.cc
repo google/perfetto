@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/column_view.h"
@@ -54,7 +55,7 @@ RowBatch Batch(std::vector<ColumnView> columns, uint32_t count) {
   return batch;
 }
 
-ColumnView Ints(const std::vector<int64_t>& values,
+ColumnView Ints(base::Span<const int64_t> values,
                 const BitVector* validity = nullptr) {
   return ColumnView::Reference(StorageType{Int64{}}, values.data(), validity);
 }
