@@ -20,20 +20,25 @@ import time
 from enum import Enum
 import multiprocessing
 from collections.abc import Callable
-from typing import Any, Optional, final
+from typing import TYPE_CHECKING, Any, Final, Literal, Optional, TypeVar, Union, final
 
 import pandas as pd
 
-try:
+if TYPE_CHECKING:
   import polars as pl
-  HAS_POLARS = True
-except ModuleNotFoundError:
-  HAS_POLARS = False
-except ImportError:
-  HAS_POLARS = False
+  HAS_POLARS: Final[bool] = True
+else:
+  try:
+    import polars as pl
+    HAS_POLARS = True
+  except ModuleNotFoundError:
+    HAS_POLARS = False
+  except ImportError:
+    HAS_POLARS = False
 
 from perfetto.batch_trace_processor.platform import PlatformDelegate
 from perfetto.common.exceptions import PerfettoException
+from perfetto.trace_processor import platform as tp_platform
 from perfetto.trace_processor.api import PLATFORM_DELEGATE as TP_PLATFORM_DELEGATE
 from perfetto.trace_processor.api import TraceProcessor
 from perfetto.trace_processor.api import TraceProcessorException
@@ -41,6 +46,8 @@ from perfetto.trace_processor.api import TraceProcessorConfig
 from perfetto.trace_uri_resolver import registry
 from perfetto.trace_uri_resolver.registry import ResolverRegistry
 from perfetto.trace_uri_resolver.resolver import TraceUriResolver
+
+_SelfT = TypeVar("_SelfT", bound="BatchTraceProcessor")
 
 # Defining this field as a module variable means this can be changed by
 # implementations at startup and used for all BatchTraceProcessor objects
@@ -117,8 +124,6 @@ class BatchTraceProcessor:
         print(df)
   """
 
-  tps_and_metadata: Optional[list[tuple[TraceProcessor, Metadata]]]
-
   class Observer(abc.ABC):
     """Observer that can be used to provide side-channel information about
     processed traces.
@@ -126,7 +131,7 @@ class BatchTraceProcessor:
 
     @abc.abstractmethod
     def trace_processed(self, metadata: Metadata,
-                        execution_time_seconds: float):
+                        execution_time_seconds: float) -> None:
       """Invoked every time query has been executed on a trace.
 
       Args:
@@ -136,6 +141,15 @@ class BatchTraceProcessor:
         execution_time_seconds: Query execution time, in seconds.
       """
       raise NotImplementedError
+
+  tps_and_metadata: Optional[list[tuple[TraceProcessor, Metadata]]]
+  closed: bool
+  platform_delegate: PlatformDelegate
+  tp_platform_delegate: tp_platform.PlatformDelegate
+  config: BatchTraceProcessorConfig
+  observer: Optional[Observer]
+  resolver_registry: ResolverRegistry
+  query_executor: cf.ThreadPoolExecutor
 
   def __init__(self,
                traces: TraceListReference,
@@ -209,7 +223,7 @@ class BatchTraceProcessor:
         x for x in load_executor.map(self._create_tp, resolved) if x is not None
     ]
 
-  def metric(self, metrics: list[str]):
+  def metric(self, metrics: list[str]) -> list[Any]:
     """Computes the provided metrics.
 
     The computation happens in parallel across all the traces.
@@ -222,7 +236,7 @@ class BatchTraceProcessor:
     """
     return self.execute(lambda tp: tp.metric(metrics))
 
-  def query(self, sql: str):
+  def query(self, sql: str) -> list[pd.DataFrame]:
     """Executes the provided SQL statement (returning a single row).
 
     The execution happens in parallel across all the traces.
@@ -239,7 +253,7 @@ class BatchTraceProcessor:
     """
     return self.execute(lambda tp: tp.query(sql).as_pandas_dataframe())
 
-  def query_and_flatten(self, sql: str):
+  def query_and_flatten(self, sql: str) -> pd.DataFrame:
     """Executes the provided SQL statement and flattens the result.
 
     The execution happens in parallel across all the traces and the
@@ -279,7 +293,7 @@ class BatchTraceProcessor:
     return self.execute_and_flatten(
         lambda tp: tp.query(sql).as_pandas_dataframe())
 
-  def query_polars(self, sql: str):
+  def query_polars(self, sql: str) -> list["pl.DataFrame"]:
     """Executes the provided SQL statement across all traces.
 
     The execution happens in parallel across all the traces.
@@ -297,7 +311,7 @@ class BatchTraceProcessor:
     """
     return self.execute(lambda tp: tp.query(sql).as_polars_dataframe())
 
-  def query_and_flatten_polars(self, sql: str):
+  def query_and_flatten_polars(self, sql: str) -> "pl.DataFrame":
     """Executes the provided SQL statement and flattens the result.
 
     The execution happens in parallel across all the traces and the
@@ -322,7 +336,7 @@ class BatchTraceProcessor:
     return self.execute_and_flatten_polars(
         lambda tp: tp.query(sql).as_polars_dataframe())
 
-  def query_single_result(self, sql: str):
+  def query_single_result(self, sql: str) -> list[Any]:
     """Executes the provided SQL statement (returning a single row).
 
     The execution happens in parallel across all the traces.
@@ -406,8 +420,8 @@ class BatchTraceProcessor:
         list(self.query_executor.map(wrapped, self.tps_and_metadata)))
     return df.reset_index(drop=True)
 
-  def execute_and_flatten_polars(self, fn: Callable[[TraceProcessor],
-                                                    Any]) -> Any:
+  def execute_and_flatten_polars(
+      self, fn: Callable[[TraceProcessor], "pl.DataFrame"]) -> "pl.DataFrame":
     """Executes the provided function and flattens the result into a Polars
     dataframe.
 
@@ -430,7 +444,9 @@ class BatchTraceProcessor:
       raise PerfettoException(
           'polars dependency missing. Please run `pip3 install polars`')
 
-    def wrapped(pair: tuple[TraceProcessor, Metadata]):
+    def wrapped(
+        pair: tuple[TraceProcessor, Metadata]
+    ) -> Union["pl.DataFrame", _QueryFailed]:
       (tp, metadata) = pair
       start = time.time()
       df = self._execute_handling_failure(
@@ -450,7 +466,7 @@ class BatchTraceProcessor:
     dfs = [df for df in results if not isinstance(df, _QueryFailed)]
     return pl.DataFrame() if results and not dfs else pl.concat(dfs)
 
-  def close(self):
+  def close(self) -> None:
     """Closes this batch trace processor instance.
 
     This closes all spawned trace processor instances, releasing all the memory
@@ -467,7 +483,7 @@ class BatchTraceProcessor:
       for tp, _ in self.tps_and_metadata:
         tp.close()
 
-  def stats(self):
+  def stats(self) -> Stats:
     """Statistics about the operation of this batch trace processor instance.
     
     See |Stats| class definition for the list of the statistics available."""
@@ -513,13 +529,13 @@ class BatchTraceProcessor:
       self._stats.execute_failures += 1
       return on_failure()
 
-  def __enter__(self):
+  def __enter__(self: _SelfT) -> _SelfT:
     return self
 
-  def __exit__(self, a, b, c):
+  def __exit__(self, a: Any, b: Any, c: Any) -> Literal[False]:
     del a, b, c  # Unused.
     self.close()
     return False
 
-  def __del__(self):
+  def __del__(self) -> None:
     self.close()

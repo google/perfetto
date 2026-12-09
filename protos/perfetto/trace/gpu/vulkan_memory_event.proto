@@ -41,8 +41,8 @@ message VulkanMemoryEventAnnotation {
 // essential to understand the memory usage. An example is the size and memory
 // types of the memory heaps.
 //
-// Next reserved id: 10 (up to 15).
-// Next id: 21.
+// Next reserved id: 11 (up to 15).
+// Next id: 22.
 message VulkanMemoryEvent {
   enum Source {
     SOURCE_UNSPECIFIED = 0;
@@ -85,6 +85,8 @@ message VulkanMemoryEvent {
   optional Operation operation = 2;
   optional int64 timestamp = 3;
   optional uint32 pid = 4;
+  // Thread ID (tid) of the thread that emitted this event.
+  optional uint32 tid = 10;
   optional fixed64 memory_address = 5;
   optional uint64 memory_size = 6;
   // Interned string. Original string value is stored in function_names from
@@ -100,4 +102,8 @@ message VulkanMemoryEvent {
   optional uint32 memory_type = 18;
   optional uint32 heap = 19;
   optional fixed64 object_handle = 20;
+  // Offset within device_memory (in bytes). Producers typically set this only
+  // on OP_BIND / OP_DESTROY_BOUND events; Trace Processor imports it whenever
+  // present.
+  optional uint64 offset = 21;
 }

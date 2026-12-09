@@ -16,6 +16,12 @@
 
 #include "src/trace_redaction/trace_redactor.h"
 
+#include <cstddef>
+#include <cstdint>
+#include <ostream>
+#include <string>
+#include <vector>
+
 #include "perfetto/base/build_config.h"
 #include "perfetto/ext/base/file_utils.h"
 #include "perfetto/ext/base/temp_file.h"
@@ -27,10 +33,13 @@
 #include "protos/perfetto/trace/ftrace/ftrace_event_bundle.pbzero.h"
 #include "protos/perfetto/trace/ftrace/oom.gen.h"
 #include "protos/perfetto/trace/ftrace/oom.pbzero.h"
+#include "protos/perfetto/trace/ftrace/power.gen.h"
+#include "protos/perfetto/trace/ftrace/power.pbzero.h"
 #include "protos/perfetto/trace/ftrace/sched.gen.h"
 #include "protos/perfetto/trace/ftrace/sched.pbzero.h"
 #include "protos/perfetto/trace/ftrace/task.gen.h"
 #include "protos/perfetto/trace/ftrace/task.pbzero.h"
+#include "protos/perfetto/trace/ps/process_stats.gen.h"
 #include "protos/perfetto/trace/ps/process_tree.gen.h"
 #include "protos/perfetto/trace/ps/process_tree.pbzero.h"
 #include "protos/perfetto/trace/trace.gen.h"
@@ -38,6 +47,7 @@
 #include "protos/perfetto/trace/trace_packet.gen.h"
 #include "protos/perfetto/trace/trace_packet.pbzero.h"
 #include "src/base/test/status_matchers.h"
+#include "src/trace_redaction/redact_ftrace_events.h"
 #include "src/trace_redaction/timeline_validation.h"
 #include "test/gtest_and_gmock.h"
 
@@ -448,6 +458,7 @@ TEST(TraceRedactorTest, MAYBE_RedactTrace_IsolatesMultiUserInstances) {
   {
     auto* packet = trace.add_packet();
     packet->set_timestamp(20);
+    packet->set_trusted_uid(9999);
     auto* pt = packet->mutable_process_tree();
 
     auto* pA = pt->add_processes();
@@ -465,6 +476,7 @@ TEST(TraceRedactorTest, MAYBE_RedactTrace_IsolatesMultiUserInstances) {
   {
     auto* packet = trace.add_packet();
     packet->set_timestamp(30);
+    packet->set_trusted_uid(9999);
     auto* bundle = packet->mutable_ftrace_events();
     bundle->set_cpu(0);
 
@@ -521,7 +533,6 @@ TEST(TraceRedactorTest, MAYBE_RedactTrace_IsolatesMultiUserInstances) {
       static_cast<ssize_t>(serialized.size()));
 
   TraceRedactor::Config config;
-  config.verify = false;
   auto redactor = TraceRedactor::CreateInstance(config);
 
   Context context;
@@ -628,6 +639,7 @@ TEST(TraceRedactorTest,
   {
     auto* packet = trace.add_packet();
     packet->set_timestamp(20);
+    packet->set_trusted_uid(9999);
     auto* pt = packet->mutable_process_tree();
 
     auto* pA = pt->add_processes();
@@ -645,6 +657,7 @@ TEST(TraceRedactorTest,
   {
     auto* packet = trace.add_packet();
     packet->set_timestamp(30);
+    packet->set_trusted_uid(9999);
     auto* bundle = packet->mutable_ftrace_events();
     bundle->set_cpu(0);
 
@@ -701,7 +714,6 @@ TEST(TraceRedactorTest,
       static_cast<ssize_t>(serialized.size()));
 
   TraceRedactor::Config config;
-  config.verify = false;
   auto redactor = TraceRedactor::CreateInstance(config);
 
   Context context;
@@ -809,6 +821,7 @@ TEST(TraceRedactorTest, MAYBE_RedactTrace_SecondaryUserAboveTen) {
   {
     auto* packet = trace.add_packet();
     packet->set_timestamp(20);
+    packet->set_trusted_uid(9999);
     auto* pt = packet->mutable_process_tree();
 
     auto* pC = pt->add_processes();
@@ -826,6 +839,7 @@ TEST(TraceRedactorTest, MAYBE_RedactTrace_SecondaryUserAboveTen) {
   {
     auto* packet = trace.add_packet();
     packet->set_timestamp(30);
+    packet->set_trusted_uid(9999);
     auto* bundle = packet->mutable_ftrace_events();
     bundle->set_cpu(0);
 
@@ -882,7 +896,6 @@ TEST(TraceRedactorTest, MAYBE_RedactTrace_SecondaryUserAboveTen) {
       static_cast<ssize_t>(serialized.size()));
 
   TraceRedactor::Config config;
-  config.verify = false;
   auto redactor = TraceRedactor::CreateInstance(config);
 
   Context context;
@@ -998,6 +1011,7 @@ TEST(TraceRedactorTest,
   {
     auto* packet = trace.add_packet();
     packet->set_timestamp(20);
+    packet->set_trusted_uid(9999);
     auto* pt = packet->mutable_process_tree();
 
     auto* pA = pt->add_processes();
@@ -1020,6 +1034,7 @@ TEST(TraceRedactorTest,
   {
     auto* packet = trace.add_packet();
     packet->set_timestamp(30);
+    packet->set_trusted_uid(9999);
     auto* bundle = packet->mutable_ftrace_events();
     bundle->set_cpu(0);
 
@@ -1093,7 +1108,6 @@ TEST(TraceRedactorTest,
       static_cast<ssize_t>(serialized.size()));
 
   TraceRedactor::Config config;
-  config.verify = false;
   auto redactor = TraceRedactor::CreateInstance(config);
 
   Context context;
@@ -1222,6 +1236,7 @@ TEST(
   {
     auto* packet = trace.add_packet();
     packet->set_timestamp(10);
+    packet->set_trusted_uid(9999);
     auto* pt = packet->mutable_process_tree();
 
     auto* pB = pt->add_processes();
@@ -1246,6 +1261,7 @@ TEST(
   {
     auto* packet = trace.add_packet();
     packet->set_timestamp(25);
+    packet->set_trusted_uid(9999);
     auto* pt = packet->mutable_process_tree();
 
     auto* pC = pt->add_processes();
@@ -1258,6 +1274,7 @@ TEST(
   {
     auto* packet = trace.add_packet();
     packet->set_timestamp(30);
+    packet->set_trusted_uid(9999);
     auto* bundle = packet->mutable_ftrace_events();
     bundle->set_cpu(0);
 
@@ -1286,7 +1303,6 @@ TEST(
       static_cast<ssize_t>(serialized.size()));
 
   TraceRedactor::Config config;
-  config.verify = false;
   auto redactor = TraceRedactor::CreateInstance(config);
 
   Context context;
@@ -1362,6 +1378,7 @@ TEST(TraceRedactorTest, MAYBE_RedactsOomScoreAdjUpdateEvents) {
   {
     auto* packet = trace.add_packet();
     packet->set_timestamp(20);
+    packet->set_trusted_uid(9999);
     auto* pt = packet->mutable_process_tree();
 
     auto* sys_proc = pt->add_processes();
@@ -1385,6 +1402,7 @@ TEST(TraceRedactorTest, MAYBE_RedactsOomScoreAdjUpdateEvents) {
   {
     auto* packet = trace.add_packet();
     packet->set_timestamp(30);
+    packet->set_trusted_uid(9999);
     auto* bundle = packet->mutable_ftrace_events();
     bundle->set_cpu(0);
 
@@ -1460,6 +1478,514 @@ TEST(TraceRedactorTest, MAYBE_RedactsOomScoreAdjUpdateEvents) {
     EXPECT_FALSE(oom.has_comm());
     EXPECT_EQ(oom.oom_score_adj(), 0);
   }
+}
+
+TEST(TraceRedactorTest,
+     PassSkippedWhenNoPrimitiveShouldExecuteAndRunsWhenActive) {
+  class ConditionalAugment final : public DummyAugmentTimestamp<200> {
+   public:
+    bool ShouldExecute(const Context& ctx) const override {
+      return ctx.synthetic_process != nullptr;
+    }
+  };
+
+  protos::gen::Trace trace;
+  {
+    auto* packet = trace.add_packet();
+    packet->set_timestamp(10);
+    packet->set_trusted_uid(500);
+  }
+  std::string serialized = trace.SerializeAsString();
+
+  auto make_redactor = []() {
+    auto redactor = std::make_unique<TraceRedactor>();
+    auto* pass1 = redactor->add_pass();
+    pass1->emplace_collect<DummyCollect>();
+    pass1->emplace_augment<DummyAugmentTimestamp<100>>();
+
+    auto* pass2 = redactor->add_pass();
+    pass2->emplace_augment<ConditionalAugment>();
+    return redactor;
+  };
+
+  // Case 1: synthetic_process is null -> Pass 2 has no active primitives and
+  // is skipped.
+  {
+    auto redactor = make_redactor();
+    Context context;
+    std::string output;
+    ASSERT_OK(redactor->RedactBuffer(serialized, &output, &context));
+
+    protos::pbzero::Trace::Decoder decoded(output);
+    std::vector<uint64_t> timestamps;
+    for (auto it = decoded.packet(); it; ++it) {
+      timestamps.push_back(
+          protos::pbzero::TracePacket::Decoder(it->as_bytes()).timestamp());
+    }
+    EXPECT_THAT(timestamps, testing::ElementsAre(10u, 100u));
+  }
+
+  // Case 2: synthetic_process is set -> Pass 2 runs ConditionalAugment.
+  {
+    auto redactor = make_redactor();
+    Context context;
+    context.synthetic_process = std::make_unique<SyntheticProcess>(
+        4194305, std::vector<int32_t>{4194306});
+    std::string output;
+    ASSERT_OK(redactor->RedactBuffer(serialized, &output, &context));
+
+    protos::pbzero::Trace::Decoder decoded(output);
+    std::vector<uint64_t> timestamps;
+    for (auto it = decoded.packet(); it; ++it) {
+      timestamps.push_back(
+          protos::pbzero::TracePacket::Decoder(it->as_bytes()).timestamp());
+    }
+    EXPECT_THAT(timestamps, testing::ElementsAre(10u, 100u, 200u));
+  }
+}
+
+TEST(TraceRedactorTest, CompressedPacketsFail) {
+  protos::gen::Trace trace;
+  {
+    auto* pkt = trace.add_packet();
+    pkt->set_trusted_uid(Context::kTracedProbesUid);
+    auto* pkg = pkt->mutable_packages_list()->add_packages();
+    pkg->set_name("com.example.app");
+    pkg->set_uid(10234);
+  }
+  {
+    auto* pkt = trace.add_packet();
+    pkt->set_trusted_uid(Context::kTracedProbesUid);
+    pkt->set_timestamp(10);
+    auto* proc = pkt->mutable_process_tree()->add_processes();
+    proc->set_pid(100);
+    proc->set_uid(10234);
+  }
+  {
+    auto* pkt = trace.add_packet();
+    pkt->set_trusted_uid(Context::kTracedProbesUid);
+    pkt->set_compressed_packets("xyz");
+  }
+
+  auto redactor = TraceRedactor::CreateInstance(TraceRedactor::Config());
+  Context context;
+  context.package_name = "com.example.app";
+  std::string output;
+  auto status =
+      redactor->RedactBuffer(trace.SerializeAsString(), &output, &context);
+  ASSERT_FALSE(status.ok());
+  EXPECT_THAT(status.message(), testing::HasSubstr("compressed"));
+}
+
+TEST(TraceRedactorTest, TruncatedTraceFails) {
+  protos::gen::Trace trace;
+  {
+    auto* pkt = trace.add_packet();
+    pkt->set_trusted_uid(Context::kTracedProbesUid);
+    auto* pkg = pkt->mutable_packages_list()->add_packages();
+    pkg->set_name("com.example.app");
+    pkg->set_uid(10234);
+  }
+  {
+    auto* pkt = trace.add_packet();
+    pkt->set_trusted_uid(Context::kTracedProbesUid);
+    pkt->set_timestamp(10);
+    auto* proc = pkt->mutable_process_tree()->add_processes();
+    proc->set_pid(100);
+    proc->set_uid(10234);
+  }
+
+  std::string serialized = trace.SerializeAsString();
+  serialized.resize(serialized.size() - 5);
+
+  auto redactor = TraceRedactor::CreateInstance(TraceRedactor::Config());
+  Context context;
+  context.package_name = "com.example.app";
+  std::string output;
+  auto status = redactor->RedactBuffer(serialized, &output, &context);
+  ASSERT_FALSE(status.ok());
+  EXPECT_THAT(status.message(), testing::HasSubstr("trailing bytes"));
+}
+
+TEST(TraceRedactorTest, MalformedSystemProcessStatsMissingPidFails) {
+  protos::gen::Trace trace;
+  {
+    auto* pkt = trace.add_packet();
+    pkt->set_trusted_uid(Context::kTracedProbesUid);
+    auto* pkg = pkt->mutable_packages_list()->add_packages();
+    pkg->set_name("com.example.app");
+    pkg->set_uid(10234);
+  }
+  {
+    auto* pkt = trace.add_packet();
+    pkt->set_trusted_uid(Context::kTracedProbesUid);
+    pkt->set_timestamp(10);
+    auto* proc = pkt->mutable_process_tree()->add_processes();
+    proc->set_pid(100);
+    proc->set_uid(10234);
+  }
+  {
+    auto* pkt = trace.add_packet();
+    pkt->set_trusted_uid(Context::kTracedProbesUid);
+    pkt->set_timestamp(20);
+    pkt->mutable_process_stats()->add_processes();  // Missing pid.
+  }
+
+  auto redactor = TraceRedactor::CreateInstance(TraceRedactor::Config());
+  Context context;
+  context.package_name = "com.example.app";
+  std::string output;
+  EXPECT_FALSE(
+      redactor->RedactBuffer(trace.SerializeAsString(), &output, &context)
+          .ok());
+}
+
+namespace {
+
+struct ParsedSuspendResumeEvent {
+  uint64_t ts = 0;
+  uint32_t pid = 0;
+  std::string action;
+  uint32_t start = 0;
+  int32_t val = 0;
+
+  bool operator==(const ParsedSuspendResumeEvent& other) const {
+    return ts == other.ts && pid == other.pid && action == other.action &&
+           start == other.start && val == other.val;
+  }
+};
+
+std::ostream& operator<<(std::ostream& os,
+                         const ParsedSuspendResumeEvent& event) {
+  return os << "{ts=" << event.ts << ", pid=" << event.pid << ", action=\""
+            << event.action << "\", start=" << event.start
+            << ", val=" << event.val << "}";
+}
+
+void AddSuspendResumeEvent(protos::gen::FtraceEventBundle* bundle,
+                           uint64_t ts,
+                           uint32_t pid,
+                           const char* action,
+                           uint32_t start,
+                           int32_t val) {
+  auto* event = bundle->add_event();
+  event->set_timestamp(ts);
+  event->set_pid(pid);
+  auto* sr = event->mutable_suspend_resume();
+  sr->set_action(action);
+  sr->set_start(start);
+  sr->set_val(val);
+}
+
+std::vector<ParsedSuspendResumeEvent> ExtractSuspendResumeEvents(
+    const protos::gen::FtraceEventBundle& bundle) {
+  std::vector<ParsedSuspendResumeEvent> parsed;
+  for (const auto& event : bundle.event()) {
+    if (!event.has_suspend_resume()) {
+      continue;
+    }
+    const auto& sr = event.suspend_resume();
+    parsed.push_back(ParsedSuspendResumeEvent{
+        event.timestamp(), event.pid(), sr.action(), sr.start(), sr.val()});
+  }
+  return parsed;
+}
+
+struct ExtractedTraceFtraceEvents {
+  size_t total_events = 0;
+  std::vector<ParsedSuspendResumeEvent> suspend_resume_events;
+};
+
+ExtractedTraceFtraceEvents ExtractTraceFtraceEvents(
+    const std::string& trace_bytes) {
+  ExtractedTraceFtraceEvents extracted;
+  protos::pbzero::Trace::Decoder output_trace(trace_bytes);
+  for (auto it = output_trace.packet(); it; ++it) {
+    protos::pbzero::TracePacket::Decoder p(it->as_bytes());
+    if (!p.has_ftrace_events()) {
+      continue;
+    }
+    protos::pbzero::FtraceEventBundle::Decoder bundle(p.ftrace_events());
+    for (auto e_it = bundle.event(); e_it; ++e_it) {
+      ++extracted.total_events;
+      protos::pbzero::FtraceEvent::Decoder e(e_it->as_bytes());
+      if (!e.has_suspend_resume()) {
+        continue;
+      }
+      protos::pbzero::SuspendResumeFtraceEvent::Decoder sr(e.suspend_resume());
+      extracted.suspend_resume_events.push_back(ParsedSuspendResumeEvent{
+          e.timestamp(), e.pid(), sr.action().ToStdString(), sr.start(),
+          sr.val()});
+    }
+  }
+  return extracted;
+}
+
+// Builds a minimal trace containing a target package, a non-app kernel
+// autosleep thread, allowed S2RAM/S2idle suspend_resume events, and disallowed
+// suspend_resume events emitted on kernel/swapper PIDs.
+std::string BuildSuspendResumePipelineTrace(int32_t cpu,
+                                            uint64_t target_uid,
+                                            int32_t target_pid,
+                                            int32_t kernel_pid) {
+  constexpr uint32_t kKernelUid = 0;
+  protos::gen::Trace trace;
+
+  // Packet 1: PackagesList
+  {
+    auto* packet = trace.add_packet();
+    packet->set_timestamp(10);
+    packet->set_trusted_uid(Context::kTracedProbesUid);
+    auto* target_pkg = packet->mutable_packages_list()->add_packages();
+    target_pkg->set_name("com.example.target");
+    target_pkg->set_uid(target_uid);
+  }
+
+  // Packet 2: ProcessTree (target app and non-app kernel autosleep thread)
+  {
+    auto* packet = trace.add_packet();
+    packet->set_timestamp(20);
+    packet->set_trusted_uid(Context::kTracedProbesUid);
+    auto* pt = packet->mutable_process_tree();
+
+    auto* kernel_proc = pt->add_processes();
+    kernel_proc->set_pid(kernel_pid);
+    kernel_proc->set_ppid(2);
+    kernel_proc->set_uid(kKernelUid);
+
+    auto* target_proc = pt->add_processes();
+    target_proc->set_pid(target_pid);
+    target_proc->set_ppid(1);
+    target_proc->set_uid(static_cast<int32_t>(target_uid));
+  }
+
+  // Packet 3: FtraceEventBundle with allowed S2RAM/S2idle and disallowed
+  // suspend_resume events emitted by pid 0 and kernel_pid.
+  {
+    auto* packet = trace.add_packet();
+    packet->set_timestamp(30);
+    packet->set_trusted_uid(Context::kTracedProbesUid);
+    auto* bundle = packet->mutable_ftrace_events();
+    bundle->set_cpu(static_cast<uint32_t>(cpu));
+
+    const auto kernel_pid_u32 = static_cast<uint32_t>(kernel_pid);
+    // Allowed S2RAM pair (syscore_suspend / syscore_resume)
+    AddSuspendResumeEvent(bundle, 30, kernel_pid_u32, "syscore_suspend", 1, 0);
+    AddSuspendResumeEvent(bundle, 31, 0, "syscore_suspend", 0, 0);
+    AddSuspendResumeEvent(bundle, 32, 0, "syscore_resume", 1, 0);
+    AddSuspendResumeEvent(bundle, 33, kernel_pid_u32, "syscore_resume", 0, 0);
+
+    // Allowed S2idle pair (timekeeping_freeze)
+    AddSuspendResumeEvent(bundle, 34, kernel_pid_u32, "timekeeping_freeze", 1,
+                          7);
+    AddSuspendResumeEvent(bundle, 35, 0, "timekeeping_freeze", 0, 7);
+
+    // Disallowed actions (must be dropped with no empty shell remaining)
+    AddSuspendResumeEvent(bundle, 36, kernel_pid_u32, "dpm_prepare", 1, 2);
+    AddSuspendResumeEvent(bundle, 37, 0, "freeze_processes", 1, 4);
+  }
+
+  return trace.SerializeAsString();
+}
+
+base::Status RedactTraceToString(const std::string& input_trace,
+                                 Context* context,
+                                 std::string* output_trace) {
+  auto input_file = base::TempFile::Create().ValueOrDie();
+  auto output_file = base::TempFile::Create().ValueOrDie();
+  if (base::WriteAll(input_file.fd(), input_trace.data(), input_trace.size()) !=
+      static_cast<ssize_t>(input_trace.size())) {
+    return base::ErrStatus("Failed to write input trace temp file");
+  }
+
+  TraceRedactor::Config config;
+  config.verify = false;
+  auto redactor = TraceRedactor::CreateInstance(config);
+  auto status =
+      redactor->Redact(input_file.path(), output_file.path(), context);
+  if (!status.ok()) {
+    return status;
+  }
+
+  if (!base::ReadFile(output_file.path(), output_trace)) {
+    return base::ErrStatus("Failed to read redacted output trace temp file");
+  }
+  return base::OkStatus();
+}
+
+}  // namespace
+
+class RedactFtraceEventsSuspendResumeTest : public testing::Test {
+ protected:
+  void SetUp() override {
+    transform_.emplace_ftrace_filter<FilterFtraceUsingSuspendResume>();
+    transform_.emplace_post_filter_modifier<DoNothing>();
+  }
+
+  RedactFtraceEvents transform_;
+  Context context_;
+};
+
+TEST_F(RedactFtraceEventsSuspendResumeTest,
+       AllowsApprovedActionsForKernelAndNonAppPids) {
+  protos::gen::TracePacket packet;
+  auto* bundle = packet.mutable_ftrace_events();
+  bundle->set_cpu(0);
+
+  AddSuspendResumeEvent(bundle, 100, 0, "syscore_suspend", 1, 0);
+  AddSuspendResumeEvent(bundle, 101, 555, "syscore_resume", 0, 0);
+  AddSuspendResumeEvent(bundle, 102, 555, "timekeeping_freeze", 1, 3);
+
+  auto packet_str = packet.SerializeAsString();
+  ASSERT_OK(transform_.Transform(context_, &packet_str));
+
+  protos::gen::TracePacket out_packet;
+  ASSERT_TRUE(out_packet.ParseFromString(packet_str));
+  ASSERT_TRUE(out_packet.has_ftrace_events());
+  EXPECT_EQ(out_packet.ftrace_events().event().size(), 3u);
+  EXPECT_THAT(
+      ExtractSuspendResumeEvents(out_packet.ftrace_events()),
+      testing::ElementsAre(
+          ParsedSuspendResumeEvent{100, 0, "syscore_suspend", 1, 0},
+          ParsedSuspendResumeEvent{101, 555, "syscore_resume", 0, 0},
+          ParsedSuspendResumeEvent{102, 555, "timekeeping_freeze", 1, 3}));
+}
+
+TEST_F(RedactFtraceEventsSuspendResumeTest, DropsDisallowedActions) {
+  protos::gen::TracePacket packet;
+  auto* bundle = packet.mutable_ftrace_events();
+  bundle->set_cpu(0);
+
+  AddSuspendResumeEvent(bundle, 100, 555, "dpm_prepare", 1, 0);
+  AddSuspendResumeEvent(bundle, 101, 555, "freeze_processes", 1, 0);
+  AddSuspendResumeEvent(bundle, 102, 555, "not-allowed", 1, 0);
+  // Explicit empty action string is dropped (unlike an unset action field).
+  AddSuspendResumeEvent(bundle, 103, 555, "", 1, 0);
+
+  auto packet_str = packet.SerializeAsString();
+  ASSERT_OK(transform_.Transform(context_, &packet_str));
+
+  protos::gen::TracePacket out_packet;
+  ASSERT_TRUE(out_packet.ParseFromString(packet_str));
+  ASSERT_TRUE(out_packet.has_ftrace_events());
+  EXPECT_THAT(out_packet.ftrace_events().event(), testing::IsEmpty());
+}
+
+TEST_F(RedactFtraceEventsSuspendResumeTest, DefersNonSuspendResumeEvents) {
+  protos::gen::TracePacket packet;
+  auto* bundle = packet.mutable_ftrace_events();
+  bundle->set_cpu(0);
+
+  auto* event = bundle->add_event();
+  event->set_timestamp(100);
+  event->set_pid(555);
+  auto* sched = event->mutable_sched_switch();
+  sched->set_prev_pid(555);
+  sched->set_prev_comm("kworker");
+  sched->set_prev_prio(120);
+  sched->set_prev_state(0);
+  sched->set_next_pid(0);
+  sched->set_next_comm("swapper");
+  sched->set_next_prio(120);
+
+  auto packet_str = packet.SerializeAsString();
+  ASSERT_OK(transform_.Transform(context_, &packet_str));
+
+  protos::gen::TracePacket out_packet;
+  ASSERT_TRUE(out_packet.ParseFromString(packet_str));
+  ASSERT_TRUE(out_packet.has_ftrace_events());
+  ASSERT_EQ(out_packet.ftrace_events().event().size(), 1u);
+  EXPECT_TRUE(out_packet.ftrace_events().event().at(0).has_sched_switch());
+}
+
+TEST_F(RedactFtraceEventsSuspendResumeTest, AllowsSuspendResumeWithoutAction) {
+  protos::gen::TracePacket packet;
+  auto* bundle = packet.mutable_ftrace_events();
+  bundle->set_cpu(0);
+
+  auto* event = bundle->add_event();
+  event->set_timestamp(100);
+  event->set_pid(0);
+  auto* sr = event->mutable_suspend_resume();
+  sr->set_start(1);
+  sr->set_val(0);
+
+  auto packet_str = packet.SerializeAsString();
+  ASSERT_OK(transform_.Transform(context_, &packet_str));
+
+  protos::gen::TracePacket out_packet;
+  ASSERT_TRUE(out_packet.ParseFromString(packet_str));
+  ASSERT_TRUE(out_packet.has_ftrace_events());
+  ASSERT_EQ(out_packet.ftrace_events().event().size(), 1u);
+  EXPECT_TRUE(out_packet.ftrace_events().event().at(0).has_suspend_resume());
+}
+
+namespace {
+
+void VerifyRedactsSuspendResumeEvents(bool use_explicit_uid) {
+  constexpr int32_t kCpu = 0;
+  constexpr uint64_t kTargetAppUid = 10256;
+  constexpr int32_t kTargetAppPid = 7120;
+  constexpr int32_t kKernelAutosleepPid = 555;
+
+  const std::string input_trace = BuildSuspendResumePipelineTrace(
+      kCpu, kTargetAppUid, kTargetAppPid, kKernelAutosleepPid);
+
+  Context context;
+  context.package_name = "com.example.target";
+  if (use_explicit_uid) {
+    context.package_uid = kTargetAppUid;
+    context.normalize_uid = false;
+  }
+
+  std::string output_trace;
+  ASSERT_OK(RedactTraceToString(input_trace, &context, &output_trace));
+  EXPECT_EQ(context.normalize_uid, !use_explicit_uid);
+  ASSERT_NE(context.synthetic_process, nullptr);
+
+  const auto expected_synth_pid =
+      static_cast<uint32_t>(context.synthetic_process->RunningOn(kCpu));
+  ASSERT_NE(expected_synth_pid, static_cast<uint32_t>(kKernelAutosleepPid));
+
+  const auto extracted = ExtractTraceFtraceEvents(output_trace);
+  // Only the 6 allowed suspend_resume events should survive; the 2 disallowed
+  // events must be dropped with no empty FtraceEvent shells left behind.
+  EXPECT_EQ(extracted.total_events, 6u);
+  EXPECT_THAT(extracted.suspend_resume_events,
+              testing::ElementsAre(
+                  ParsedSuspendResumeEvent{30, expected_synth_pid,
+                                           "syscore_suspend", 1, 0},
+                  ParsedSuspendResumeEvent{31, 0, "syscore_suspend", 0, 0},
+                  ParsedSuspendResumeEvent{32, 0, "syscore_resume", 1, 0},
+                  ParsedSuspendResumeEvent{33, expected_synth_pid,
+                                           "syscore_resume", 0, 0},
+                  ParsedSuspendResumeEvent{34, expected_synth_pid,
+                                           "timekeeping_freeze", 1, 7},
+                  ParsedSuspendResumeEvent{35, 0, "timekeeping_freeze", 0, 7}));
+}
+
+}  // namespace
+
+#if PERFETTO_BUILDFLAG(PERFETTO_OS_WIN)
+#define MAYBE_RedactsSuspendResumeEvents_PackageNameFallback \
+  DISABLED_RedactsSuspendResumeEvents_PackageNameFallback
+#else
+#define MAYBE_RedactsSuspendResumeEvents_PackageNameFallback \
+  RedactsSuspendResumeEvents_PackageNameFallback
+#endif
+TEST(TraceRedactorTest, MAYBE_RedactsSuspendResumeEvents_PackageNameFallback) {
+  VerifyRedactsSuspendResumeEvents(/*use_explicit_uid=*/false);
+}
+
+#if PERFETTO_BUILDFLAG(PERFETTO_OS_WIN)
+#define MAYBE_RedactsSuspendResumeEvents_ExplicitUid \
+  DISABLED_RedactsSuspendResumeEvents_ExplicitUid
+#else
+#define MAYBE_RedactsSuspendResumeEvents_ExplicitUid \
+  RedactsSuspendResumeEvents_ExplicitUid
+#endif
+TEST(TraceRedactorTest, MAYBE_RedactsSuspendResumeEvents_ExplicitUid) {
+  VerifyRedactsSuspendResumeEvents(/*use_explicit_uid=*/true);
 }
 
 }  // namespace perfetto::trace_redaction

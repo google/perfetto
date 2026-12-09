@@ -457,9 +457,37 @@ CREATE PERFETTO VIEW profiler_smaps(
   swap_pss_kb LONG
 )
 AS
-SELECT * FROM __intrinsic_profiler_smaps;
+SELECT
+  id,
+  upid,
+  ts,
+  path,
+  path_trimmed,
+  aggregate_count,
+  is_deleted,
+  coalesce(size_kb, 0) AS size_kb,
+  coalesce(private_dirty_kb, 0) AS private_dirty_kb,
+  coalesce(swap_kb, 0) AS swap_kb,
+  file_name,
+  start_address,
+  module_timestamp,
+  module_debugid,
+  module_debug_path,
+  protection_flags,
+  coalesce(private_clean_resident_kb, 0) AS private_clean_resident_kb,
+  coalesce(shared_dirty_resident_kb, 0) AS shared_dirty_resident_kb,
+  coalesce(shared_clean_resident_kb, 0) AS shared_clean_resident_kb,
+  coalesce(locked_kb, 0) AS locked_kb,
+  coalesce(proportional_resident_kb, 0) AS proportional_resident_kb,
+  coalesce(rss_kb, 0) AS rss_kb,
+  coalesce(anonymous_kb, 0) AS anonymous_kb,
+  coalesce(pss_dirty_kb, 0) AS pss_dirty_kb,
+  coalesce(swap_pss_kb, 0) AS swap_pss_kb
+FROM __intrinsic_profiler_smaps;
 
 -- Per-VMA memory mapping stats.
+--
+-- Metric columns are NULL when not recorded in the trace.
 CREATE PERFETTO VIEW process_memory_mappings(
   -- The id of the row.
   id ID,
@@ -618,8 +646,7 @@ SELECT
   tc.utid,
   coalesce(x.process_priority, 0) AS process_priority
 FROM __intrinsic_profiler_sample AS ps
-LEFT JOIN __intrinsic_profiler_task_context AS tc
-  ON tc.id = ps.task_context_id
+LEFT JOIN __intrinsic_profiler_task_context AS tc ON tc.id = ps.task_context_id
 LEFT JOIN __intrinsic_chrome_stack_sample_extras AS x
   ON x.profiler_sample_id = ps.id
 WHERE
@@ -641,12 +668,10 @@ CREATE PERFETTO VIEW instruments_sample(
 AS
 SELECT ps.id, ps.ts, tc.utid, ps.callsite_id, c.cpu
 FROM __intrinsic_profiler_sample AS ps
-LEFT JOIN __intrinsic_profiler_task_context AS tc
-  ON tc.id = ps.task_context_id
+LEFT JOIN __intrinsic_profiler_task_context AS tc ON tc.id = ps.task_context_id
 LEFT JOIN __intrinsic_profiler_execution_context AS ec
   ON ec.id = ps.execution_context_id
-LEFT JOIN __intrinsic_cpu AS c
-  ON c.id = ec.ucpu
+LEFT JOIN __intrinsic_cpu AS c ON c.id = ec.ucpu
 WHERE
   ps.source = 'instruments';
 
@@ -702,6 +727,8 @@ CREATE PERFETTO VIEW vulkan_memory_allocations(
   timestamp LONG,
   -- Unique process id.
   upid LONG,
+  -- Unique thread id of the emitting thread.
+  utid JOINID(thread.id),
   -- Device.
   device LONG,
   -- Device memory.
@@ -718,6 +745,8 @@ CREATE PERFETTO VIEW vulkan_memory_allocations(
   memory_address LONG,
   -- Memory size.
   memory_size LONG,
+  -- Offset within device_memory (in bytes).
+  offset LONG,
   -- Scope.
   scope STRING
 )
@@ -1028,5 +1057,4 @@ CREATE PERFETTO VIEW _trace_import_logs(
 AS
 SELECT l.id, l.trace_id, l.ts, l.byte_offset, s.severity, s.name, l.arg_set_id
 FROM __intrinsic_trace_import_logs AS l
-JOIN _stat_key_to_severity_and_name AS s
-  ON l.stat_key = s.key;
+JOIN _stat_key_to_severity_and_name AS s ON l.stat_key = s.key;
