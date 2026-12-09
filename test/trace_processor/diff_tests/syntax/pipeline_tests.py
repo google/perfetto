@@ -1191,6 +1191,124 @@ class PerfettoPipeline(TestSuite):
         1,11815,26670,0,0,11815,26670
         """))
 
+  # Conditions other than a column tested against literals: each must keep the
+  # rows SQL's WHERE keeps.
+  def test_where_any_condition_matches_sql(self):
+    conditions = [
+        "a > 2 OR b > 2",
+        "NOT a > 2",
+        "NOT (a > 2 OR b > 2)",
+        "(a > 2 AND b IS NULL) OR (a IS NULL AND b > 2)",
+        "a > 1 AND (b = 2 OR b = 5)",
+        "a < b",
+        "a + b > 5",
+        "3 < a",
+        "a IN (3, NULL)",
+        "a NOT IN (3, NULL)",
+        "a IN (NULL)",
+        "b IN (2, 4) OR a IN (5)",
+        "a != NULL OR b = 2",
+        "a BETWEEN b AND 5",
+        "a NOT BETWEEN 2 AND 4",
+        "s NOT GLOB 'f*'",
+        "s GLOB 'f*' OR s IS NULL",
+        "s REGEXP '^f' OR a = 5",
+        "s NOT REGEXP 'a'",
+        "(a + b) IS NULL",
+        "a",
+        "NOT a - 3",
+        "d",
+        "d > 1.5 OR a = 1",
+        "a < d OR b = d",
+        "a != 0 AND 10 / a > 2",
+        "NOT FALSE AND a > 2",
+        "a IN (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18) "
+        "AND b IS NOT NULL",
+    ]
+    tables = "\n".join(f"""
+        CREATE PERFETTO TABLE p{i} AS FROM t |> WHERE {c} |> SELECT id;
+        CREATE PERFETTO TABLE e{i} AS SELECT id FROM t WHERE {c};"""
+                       for i, c in enumerate(conditions))
+    counts = " + ".join(
+        f"(SELECT count(*) FROM p{i})" for i in range(len(conditions)))
+    mismatches = " + ".join(
+        f"(SELECT count(*) FROM (SELECT * FROM p{i} EXCEPT SELECT * FROM e{i}))"
+        f" + (SELECT count(*) FROM (SELECT * FROM e{i} EXCEPT SELECT * FROM p{i}))"
+        for i in range(len(conditions)))
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query=f"""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+        SELECT 0 AS id, 1 AS a, NULL AS b, 0.5 AS d, 'foo' AS s
+        UNION ALL SELECT 1, NULL, 2, 2.0, 'bar'
+        UNION ALL SELECT 2, 3, NULL, NULL, NULL
+        UNION ALL SELECT 3, NULL, 4, 0.0, 'fig'
+        UNION ALL SELECT 4, 5, 5, -1.5, 'baz'
+        UNION ALL SELECT 5, 3, 1, 3.0, NULL
+        UNION ALL SELECT 6, 0, 0, NULL, 'f';
+        {tables}
+
+        SELECT {counts} AS kept, {mismatches} AS mismatches;
+        """,
+        out=Csv("""
+        "kept","mismatches"
+        64,0
+        """))
+
+  # The conditions a search answers and those it cannot, together, on a table
+  # with an index, a sorted column and many rows.
+  def test_where_any_condition_on_a_table_matches_sql(self):
+    return DiffTestBlueprint(
+        trace=DataPath('chrome_input_with_frame_view.pftrace'),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE s AS SELECT id, ts, dur, track_id, depth, name FROM slice;
+        CREATE PERFETTO INDEX s_track ON s(track_id);
+
+        CREATE PERFETTO TABLE p_or AS
+        FROM s |> WHERE track_id = 7 AND (dur > 1000 OR depth = 0) |> SELECT id;
+        CREATE PERFETTO TABLE p_ts AS
+        FROM s |> WHERE ts >= 1035866000000000 AND NOT (depth > 1 OR dur < 100)
+        |> SELECT id;
+        CREATE PERFETTO TABLE p_names AS
+        FROM s |> WHERE name GLOB 'Graphics*' OR name IN ('PipelineReporter', 'x')
+        |> SELECT id;
+
+        CREATE PERFETTO TABLE e_or AS
+        SELECT id FROM s WHERE track_id = 7 AND (dur > 1000 OR depth = 0);
+        CREATE PERFETTO TABLE e_ts AS SELECT id FROM s
+        WHERE ts >= 1035866000000000 AND NOT (depth > 1 OR dur < 100);
+        CREATE PERFETTO TABLE e_names AS SELECT id FROM s
+        WHERE name GLOB 'Graphics*' OR name IN ('PipelineReporter', 'x');
+
+        SELECT
+          (SELECT count(*) FROM p_or) AS or_rows,
+          (SELECT count(*) FROM p_ts) AS ts_rows,
+          (SELECT count(*) FROM p_names) AS name_rows,
+          (SELECT count(*) FROM (SELECT * FROM p_or EXCEPT SELECT * FROM e_or))
+          + (SELECT count(*) FROM (SELECT * FROM e_or EXCEPT SELECT * FROM p_or))
+          + (SELECT count(*) FROM (SELECT * FROM p_ts EXCEPT SELECT * FROM e_ts))
+          + (SELECT count(*) FROM (SELECT * FROM e_ts EXCEPT SELECT * FROM p_ts))
+          + (SELECT count(*) FROM (SELECT * FROM p_names EXCEPT SELECT * FROM e_names))
+          + (SELECT count(*) FROM (SELECT * FROM e_names EXCEPT SELECT * FROM p_names))
+            AS mismatches;
+        """,
+        out=Csv("""
+        "or_rows","ts_rows","name_rows","mismatches"
+        26781,37350,11462,0
+        """))
+
+  def test_where_refuses_a_bare_string(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 'a' AS s;
+        FROM t |> WHERE s;
+        """,
+        out=ExpectedError('expected a number as a condition, not a string'))
+
   # DISTINCT compares the columns a bare name finds, so two rows of `a`
   # meeting `b` over one region give one row.
   def test_distinct_after_intersection(self):
