@@ -26,7 +26,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
-#include <list>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -43,140 +43,87 @@ inline static jlong toJLong(T* ptr) {
   return static_cast<jlong>(reinterpret_cast<uintptr_t>(ptr));
 }
 
-/**
- * @brief A thread-safe utility class for converting Java UTF-16 strings to
- * ASCII in JNI environment.
- *
- * StringBuffer provides efficient conversion of Java strings to ASCII with
- * optimized memory handling. It uses a two-tiered buffering strategy:
- * 1. A fast path using pre-allocated thread-local buffers for strings up to 128
- * characters
- * 2. A fallback path using dynamic allocation for longer strings
- *
- * Non-ASCII characters (>255) are replaced with '?' during conversion. The
- * class maintains thread safety through thread-local storage and provides
- * zero-copy string views for optimal performance.
- *
- * Memory Management:
- * - Uses fixed-size thread-local buffers for both UTF-16 and ASCII characters
- * - Overflow strings are stored in a thread-local list to maintain valid string
- * views
- * - Avoids unnecessary allocations in the common case of small strings
- *
- * Usage example:
- * @code
- * JNIEnv* env = ...;
- * jstring java_string = ...;
- * std::string_view ascii = StringBuffer::utf16_to_ascii(env, java_string);
- * // Use the ASCII string...
- * StringBuffer::reset(); // Clean up when done
- * @endcode
- *
- * Thread Safety: All methods are thread-safe due to thread-local storage.
- */
-class StringBuffer {
- private:
-  static constexpr size_t BASE_SIZE = 128;
-  // Temporarily stores the UTF-16 characters retrieved from the Java
-  // string before they are converted to ASCII.
-  static thread_local inline char char_buffer[BASE_SIZE];
-  // For fast-path conversions when the resulting ASCII string fits within
-  // the pre-allocated space. All ascii strings in a trace event will be stored
-  // here until emitted.
-  static thread_local inline jchar jchar_buffer[BASE_SIZE];
-  // When the fast-path conversion is not possible (because char_buffer
-  // doesn't have enough space), the converted ASCII string is stored
-  // in this list. We use list here to avoid moving the strings on resize
-  // with vector. This way, we can give out string_views from the stored
-  // strings. The additional overhead from list node allocations is fine cos we
-  // are already in an extremely unlikely path here and there are other bigger
-  // problems if here.
-  static thread_local inline std::list<std::string> overflow_strings;
-  // current offset into the char_buffer.
-  static thread_local inline size_t current_offset{0};
-  // This allows us avoid touching the overflow_strings directly in the fast
-  // path. Touching it causes some thread local init routine to run which shows
-  // up in profiles.
-  static thread_local inline bool is_overflow_strings_empty = true;
-
-  static void copy_utf16_to_ascii(const jchar* src,
-                                  size_t len,
-                                  char* dst,
-                                  JNIEnv* env,
-                                  jstring str) {
-    std::transform(src, src + len, dst, [](jchar c) {
-      return (c <= 0xFF) ? static_cast<char>(c) : '?';
-    });
-
-    if (src != jchar_buffer) {
-      // We hit the slow path to populate src, so we have to release.
-      env->ReleaseStringCritical(str, src);
-    }
+// Converts UTF-16 code units into ASCII bytes, replacing code units > 0xFF
+// with '?'. Simple indexed loop allows NEON/SSE auto-vectorization.
+inline void CopyUtf16ToAscii(const jchar* src, size_t len, char* dst) {
+  for (size_t i = 0; i < len; ++i) {
+    const jchar c = src[i];
+    dst[i] = (c <= 0xFF) ? static_cast<char>(c) : '?';
   }
+}
 
- public:
-  static void reset() {
-    if (!is_overflow_strings_empty) {
-      overflow_strings.clear();
-      is_overflow_strings_empty = true;
-    }
-    current_offset = 0;
+// Converts |val| directly into |*out| without intermediate TLS buffering or
+// strlen() calls. Reuses |out|'s existing capacity.
+static void Utf16ToAsciiInto(JNIEnv* env, jstring val, std::string* out) {
+  if (!val) {
+    out->clear();
+    return;
   }
+  const jsize jlen = env->GetStringLength(val);
+  if (jlen <= 0) {
+    out->clear();
+    return;
+  }
+  const auto len = static_cast<size_t>(jlen);
+  out->resize(len);
+  constexpr size_t kStackChars = 128;
+  if (len <= kStackChars) {
+    PERFETTO_JNI_NO_AUTO_INIT jchar jchar_buf[kStackChars];
+    env->GetStringRegion(val, 0, jlen, jchar_buf);
+    CopyUtf16ToAscii(jchar_buf, len, out->data());
+  } else {
+    const jchar* chars = env->GetStringCritical(val, nullptr);
+    CopyUtf16ToAscii(chars, len, out->data());
+    env->ReleaseStringCritical(val, chars);
+  }
+}
 
-  // Converts a Java string (jstring) to an ASCII string_view. Characters
-  // outside the ASCII range (0-255) are replaced with '?'.
-  //
-  // @param env The JNI environment.
-  // @param val The Java string to convert.
-  // @return A string_view representing the ASCII version of the string.
-  //         Returns an empty string_view if the input is null or empty.
-  static std::string_view utf16_to_ascii(JNIEnv* env, jstring val) {
-    if (!val)
-      return "";
+static std::string Utf16ToAscii(JNIEnv* env, jstring val) {
+  std::string out;
+  Utf16ToAsciiInto(env, val, &out);
+  return out;
+}
 
-    const jsize len = env->GetStringLength(val);
-    if (len == 0)
-      return "";
-
-    const jchar* temp_buffer;
-
-    // Fast path: Enough space in jchar_buffer
-    if (static_cast<size_t>(len) <= BASE_SIZE) {
-      env->GetStringRegion(val, 0, len, jchar_buffer);
-      temp_buffer = jchar_buffer;
+// Converts |val| into |stack_buf| if it fits (with NUL terminator), otherwise
+// into |*heap_buf|. Returns a NUL-terminated pointer valid for the lifetime of
+// |stack_buf| and |*heap_buf|.
+static const char* Utf16ToAsciiCstr(JNIEnv* env,
+                                    jstring val,
+                                    char* stack_buf,
+                                    size_t stack_buf_size,
+                                    std::string* heap_buf) {
+  if (!val) {
+    return "";
+  }
+  const jsize jlen = env->GetStringLength(val);
+  if (jlen <= 0) {
+    return "";
+  }
+  const auto len = static_cast<size_t>(jlen);
+  if (len < stack_buf_size) {
+    PERFETTO_JNI_NO_AUTO_INIT jchar jchar_buf[256];
+    if (len <= sizeof(jchar_buf) / sizeof(jchar_buf[0])) {
+      env->GetStringRegion(val, 0, jlen, jchar_buf);
+      CopyUtf16ToAscii(jchar_buf, len, stack_buf);
     } else {
-      // Slow path: Fallback to asking ART for the string which will likely
-      // allocate and return a copy.
-      temp_buffer = env->GetStringCritical(val, nullptr);
+      const jchar* chars = env->GetStringCritical(val, nullptr);
+      CopyUtf16ToAscii(chars, len, stack_buf);
+      env->ReleaseStringCritical(val, chars);
     }
-
-    const size_t next_offset = current_offset + len + 1;
-    // Fast path: Enough space in char_buffer
-    if (BASE_SIZE > next_offset) {
-      copy_utf16_to_ascii(temp_buffer, len, char_buffer + current_offset, env,
-                          val);
-      char_buffer[current_offset + len] = '\0';
-
-      auto res = std::string_view(char_buffer + current_offset, len);
-      current_offset = next_offset;
-      return res;
-    } else {
-      // Slow path: Not enough space in char_buffer. Use overflow_strings.
-      // This will cause a string alloc but should be very unlikely to hit.
-      std::string& str = overflow_strings.emplace_back(len + 1, '\0');
-
-      copy_utf16_to_ascii(temp_buffer, len, str.data(), env, val);
-      is_overflow_strings_empty = false;
-      return std::string_view(str);
-    }
+    stack_buf[len] = '\0';
+    return stack_buf;
   }
-};
+  heap_buf->resize(len);
+  const jchar* chars = env->GetStringCritical(val, nullptr);
+  CopyUtf16ToAscii(chars, len, heap_buf->data());
+  env->ReleaseStringCritical(val, chars);
+  return heap_buf->c_str();
+}
 
 static jlong dev_perfetto_sdk_PerfettoTrackEventExtraArg_init(JNIEnv* env,
                                                               jclass,
                                                               jstring name) {
-  return toJLong(new sdk_for_jni::DebugArg(
-      StringBuffer::utf16_to_ascii(env, name).data()));
+  return toJLong(new sdk_for_jni::DebugArg(Utf16ToAscii(env, name)));
 }
 
 static jlong dev_perfetto_sdk_PerfettoTrackEventExtraArg_delete(
@@ -229,7 +176,8 @@ static void dev_perfetto_sdk_PerfettoTrackEventExtraArg_set_value_string(
   auto& arg_string = arg->get()->arg_string;
   arg_string.header.type = PERFETTO_TE_HL_EXTRA_TYPE_DEBUG_ARG_STRING;
   arg_string.name = arg->name();
-  arg_string.value = arg->set_value(StringBuffer::utf16_to_ascii(env, val));
+  Utf16ToAsciiInto(env, val, arg->mutable_value());
+  arg_string.value = arg->mutable_value()->c_str();
 }
 
 static jlong dev_perfetto_sdk_PerfettoTrackEventExtraField_init(
@@ -297,7 +245,8 @@ static void dev_perfetto_sdk_PerfettoTrackEventExtraField_set_value_string(
   auto& field_cstr = field->get()->field_cstr;
   field_cstr.header.type = PERFETTO_TE_HL_PROTO_TYPE_CSTR;
   field_cstr.header.id = static_cast<uint32_t>(id);
-  field_cstr.str = field->set_str(StringBuffer::utf16_to_ascii(env, val));
+  Utf16ToAsciiInto(env, val, field->mutable_str());
+  field_cstr.str = field->mutable_str()->c_str();
 }
 
 static void dev_perfetto_sdk_PerfettoTrackEventExtraField_set_value_bytes(
@@ -333,7 +282,8 @@ dev_perfetto_sdk_PerfettoTrackEventExtraField_set_value_with_interning(
   auto& field_cstr = field->get()->field_cstr_interned;
   field_cstr.header.type = PERFETTO_TE_HL_PROTO_TYPE_CSTR_INTERNED;
   field_cstr.header.id = static_cast<uint32_t>(id);
-  field_cstr.str = field->set_str(StringBuffer::utf16_to_ascii(env, val));
+  Utf16ToAsciiInto(env, val, field->mutable_str());
+  field_cstr.str = field->mutable_str()->c_str();
   field_cstr.interned_type_id = static_cast<uint32_t>(interned_type_id);
 }
 
@@ -392,8 +342,7 @@ static jlong dev_perfetto_sdk_PerfettoTrackEventExtraNamedTrack_init(
     jlong parent_uuid,
     jboolean is_name_static) {
   return toJLong(new sdk_for_jni::NamedTrack(
-      id, parent_uuid, StringBuffer::utf16_to_ascii(env, name).data(),
-      is_name_static));
+      id, parent_uuid, Utf16ToAscii(env, name), is_name_static));
 }
 
 static jlong dev_perfetto_sdk_PerfettoTrackEventExtraNamedTrack_delete(
@@ -460,7 +409,7 @@ static jlong dev_perfetto_sdk_PerfettoTrackEventExtraNestedTracks_init(
   for (jsize i = 0; i < n; i++) {
     sdk_for_jni::NestedLevel& level = levels[static_cast<size_t>(i)];
     jstring s = static_cast<jstring>(env->GetObjectArrayElement(names, i));
-    level.name = StringBuffer::utf16_to_ascii(env, s);
+    Utf16ToAsciiInto(env, s, &level.name);
     env->DeleteLocalRef(s);
     level.id = ids_vec[static_cast<size_t>(i)];
     level.sibling_order_rank = ranks_vec[static_cast<size_t>(i)];
@@ -471,7 +420,7 @@ static jlong dev_perfetto_sdk_PerfettoTrackEventExtraNestedTracks_init(
     if (key == nullptr) {
       level.sibling_merge_key_str = std::nullopt;
     } else {
-      level.sibling_merge_key_str = StringBuffer::utf16_to_ascii(env, key);
+      level.sibling_merge_key_str = Utf16ToAscii(env, key);
       env->DeleteLocalRef(key);
     }
     level.sibling_merge_key_int = merge_keys_int_vec[static_cast<size_t>(i)];
@@ -499,7 +448,7 @@ static jlong dev_perfetto_sdk_PerfettoTrackEventExtraCounterTrack_init(
     jboolean is_name_static) {
   return toJLong(new sdk_for_jni::RegisteredTrack(
       // id disambiguates same-named named-tracks; unused for counter/state.
-      /*id=*/0, parent_uuid, StringBuffer::utf16_to_ascii(env, name).data(),
+      /*id=*/0, parent_uuid, Utf16ToAscii(env, name),
       /*is_counter=*/true, is_name_static, /*is_state=*/false));
 }
 
@@ -523,7 +472,7 @@ static jlong dev_perfetto_sdk_PerfettoTrackEventExtraStateTrack_init(
     jboolean is_name_static) {
   return toJLong(new sdk_for_jni::RegisteredTrack(
       // id disambiguates same-named named-tracks; unused for counter/state.
-      /*id=*/0, parent_uuid, StringBuffer::utf16_to_ascii(env, name).data(),
+      /*id=*/0, parent_uuid, Utf16ToAscii(env, name),
       /*is_counter=*/false, is_name_static, /*is_state=*/true));
 }
 
@@ -578,7 +527,8 @@ dev_perfetto_sdk_PerfettoTrackEventExtraCorrelationId_set_value_string(
       toPointer<sdk_for_jni::CorrelationId>(ptr);
   auto& id_str = correlation_id->get()->correlation_id_str;
   id_str.header.type = PERFETTO_TE_HL_EXTRA_TYPE_CORRELATION_ID_STR;
-  id_str.str = correlation_id->set_str(StringBuffer::utf16_to_ascii(env, val));
+  Utf16ToAsciiInto(env, val, correlation_id->mutable_str());
+  id_str.str = correlation_id->mutable_str()->c_str();
 }
 
 static jlong dev_perfetto_sdk_PerfettoTrackEventExtraCounter_init(
@@ -645,10 +595,16 @@ static void dev_perfetto_sdk_PerfettoTrackEventExtra_emit(JNIEnv* env,
                                                           jstring name,
                                                           jlong extra_ptr) {
   sdk_for_jni::Category* category = toPointer<sdk_for_jni::Category>(cat_ptr);
-  trace_event(type, category->get(),
-              StringBuffer::utf16_to_ascii(env, name).data(),
-              toPointer<sdk_for_jni::Extra>(extra_ptr));
-  StringBuffer::reset();
+  sdk_for_jni::Extra* extra = toPointer<sdk_for_jni::Extra>(extra_ptr);
+  if (type == PERFETTO_TE_TYPE_COUNTER) {
+    trace_event(type, category->get(), nullptr, extra);
+    return;
+  }
+  PERFETTO_JNI_NO_AUTO_INIT char stack_buf[256];
+  std::string heap_buf;
+  const char* ascii_name =
+      Utf16ToAsciiCstr(env, name, stack_buf, sizeof(stack_buf), &heap_buf);
+  trace_event(type, category->get(), ascii_name, extra);
 }
 
 // Raw-proto layout (see PerfettoRawProtoEvent): [0, fields_size) are serialized
@@ -707,6 +663,9 @@ static jboolean dev_perfetto_sdk_PerfettoTrackEventExtra_emit_with_formats(
       static_cast<int64_t>(fields_size) + name_size <= size;
   if (!valid_layout ||
       (size && !address && (!buffer || size > env->GetArrayLength(buffer)))) {
+    if (extras_ptr) {
+      toPointer<sdk_for_jni::Extra>(extras_ptr)->clear_extras();
+    }
     return false;
   }
 
@@ -741,11 +700,8 @@ static jboolean dev_perfetto_sdk_PerfettoTrackEventExtra_emit_with_formats(
         toPointer<sdk_for_jni::Extra>(extras_ptr), bytes,
         static_cast<size_t>(fields_size),
         toPointer<PerfettoTeHlExtra>(track_ptr));
-  }
-
-  if (extras_ptr) {
-    // EXTRAS payloads may hold strings converted via StringBuffer.
-    StringBuffer::reset();
+  } else if (extras_ptr) {
+    toPointer<sdk_for_jni::Extra>(extras_ptr)->clear_extras();
   }
 
   // Free oversized thread-local buffers so a single large event (up to 1 MiB)

@@ -57,10 +57,15 @@ void GlobalState::OnStart(const perfetto::protos::gen::TrackEventConfig& config,
                                    std::memory_order_relaxed);
   }
 
+  const uint8_t raw_proto_mask =
+      raw_proto_instances_.load(std::memory_order_relaxed);
+
   perfetto_te_any_categories->EnableInstance(instance_id);
+  perfetto_te_any_categories->UpdateActiveFormats(raw_proto_mask);
   for (PerfettoTeCategoryImpl* cat : categories_) {
     if (IsRegisteredCategoryEnabled(*cat, config)) {
       cat->EnableInstance(instance_id);
+      cat->UpdateActiveFormats(raw_proto_mask);
     }
   }
   active_configs_[instance_id] = config;
@@ -68,10 +73,14 @@ void GlobalState::OnStart(const perfetto::protos::gen::TrackEventConfig& config,
 
 void GlobalState::OnStop(uint32_t instance_id) PERFETTO_LOCKS_EXCLUDED(mu_) {
   std::lock_guard<std::mutex> lock(mu_);
+  const uint8_t raw_proto_mask =
+      raw_proto_instances_.load(std::memory_order_relaxed);
   for (PerfettoTeCategoryImpl* cat : categories_) {
     cat->DisableInstance(instance_id);
+    cat->UpdateActiveFormats(raw_proto_mask);
   }
   perfetto_te_any_categories->DisableInstance(instance_id);
+  perfetto_te_any_categories->UpdateActiveFormats(raw_proto_mask);
   // Clear after DisableInstance(). A racing GetEventFormats() can still
   // briefly report EXTRAS for a stopping RAW_PROTO session, which is harmless
   // because emit re-checks each session's TLS format.
@@ -89,6 +98,8 @@ void GlobalState::RegisterCategory(PerfettoTeCategoryImpl* cat)
         cat->EnableInstance(instance_id);
       }
     }
+    cat->UpdateActiveFormats(
+        raw_proto_instances_.load(std::memory_order_relaxed));
     categories_.push_back(cat);
     cat->cat_iid = ++interned_categories_;
   }

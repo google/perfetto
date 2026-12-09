@@ -25,6 +25,9 @@
 struct PerfettoTeCategoryImpl {
   std::atomic<bool> flag{false};
   std::atomic<uint8_t> instances{0};
+  // Precomputed bitmask of active PERFETTO_TE_EVENT_FORMAT_* bits for this
+  // category, updated under GlobalState::mu_ whenever instances change.
+  std::atomic<uint8_t> active_formats{0};
   PerfettoTeCategoryDescriptor* desc = nullptr;
   // Byte length of `desc->name` without NUL (0 if null), cached at creation.
   size_t name_size = 0;
@@ -34,6 +37,18 @@ struct PerfettoTeCategoryImpl {
 
   void EnableInstance(uint32_t instance_index);
   void DisableInstance(uint32_t instance_index);
+
+  void UpdateActiveFormats(uint8_t raw_proto_instances) {
+    const uint8_t enabled = instances.load(std::memory_order_relaxed);
+    uint8_t formats = 0;
+    if (enabled & raw_proto_instances) {
+      formats |= PERFETTO_TE_EVENT_FORMAT_RAW_PROTO;
+    }
+    if (enabled & static_cast<uint8_t>(~raw_proto_instances)) {
+      formats |= PERFETTO_TE_EVENT_FORMAT_EXTRAS;
+    }
+    active_formats.store(formats, std::memory_order_relaxed);
+  }
 };
 
 #endif  // SRC_SHARED_LIB_TRACK_EVENT_CATEGORY_IMPL_H_
