@@ -38,8 +38,6 @@
 namespace perfetto::trace_processor::core::exec {
 namespace {
 
-using ::testing::ElementsAre;
-
 // Emits id, parent id and a key, `chunk_rows` rows at a time.
 class KeyedRows final : public Source {
  public:
@@ -152,8 +150,9 @@ constexpr int64_t kRoot = -1;
 TEST(TreeKeyPathsTest, CousinsWithSamePathShareAKey) {
   // Two 1 nodes under the root, and a 2 under each.
   Paths paths = KeyPaths({kRoot, 0, 0, 1, 2}, {0, 1, 1, 2, 2}, 2048);
-  EXPECT_THAT(paths.keys, ElementsAre(0, 1, 1, 2, 2));
-  EXPECT_THAT(paths.parent_keys, ElementsAre(std::nullopt, 0, 0, 1, 1));
+  EXPECT_THAT(paths.keys, ::testing::ElementsAre(0, 1, 1, 2, 2));
+  EXPECT_THAT(paths.parent_keys,
+              ::testing::ElementsAre(std::nullopt, 0, 0, 1, 1));
 }
 
 TEST(TreeKeyPathsTest, SameKeyUnderDifferentPathsDiffers) {
@@ -161,15 +160,15 @@ TEST(TreeKeyPathsTest, SameKeyUnderDifferentPathsDiffers) {
   Paths paths = KeyPaths({kRoot, 0, 0, 1, 2}, {0, 1, 2, 7, 7}, 2048);
   EXPECT_NE(paths.keys[3], paths.keys[4]);
   EXPECT_THAT(paths.parent_keys,
-              ElementsAre(std::nullopt, paths.keys[0], paths.keys[0],
-                          paths.keys[1], paths.keys[2]));
+              ::testing::ElementsAre(std::nullopt, paths.keys[0], paths.keys[0],
+                                     paths.keys[1], paths.keys[2]));
 }
 
 TEST(TreeKeyPathsTest, RootsAreKeyedByTheirColumns) {
   Paths paths = KeyPaths({kRoot, kRoot, kRoot}, {5, 6, 5}, 2048);
-  EXPECT_THAT(paths.keys, ElementsAre(0, 1, 0));
+  EXPECT_THAT(paths.keys, ::testing::ElementsAre(0, 1, 0));
   EXPECT_THAT(paths.parent_keys,
-              ElementsAre(std::nullopt, std::nullopt, std::nullopt));
+              ::testing::ElementsAre(std::nullopt, std::nullopt, std::nullopt));
 }
 
 TEST(TreeKeyPathsTest, ChainWithinABatchAndAcrossBatches) {

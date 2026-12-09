@@ -35,8 +35,6 @@
 namespace perfetto::trace_processor::core::exec {
 namespace {
 
-using testing::ElementsAre;
-
 struct Output {
   std::vector<uint32_t> ids;
   std::vector<uint32_t> groups;
@@ -71,13 +69,13 @@ TEST(GroupedSortTest, GroupsInOrderOfFirstRow) {
   test::ArraySource source({7, 3, 7, 5, 3, 7});
   Output out = Drain(source, GroupOn(1));
   ASSERT_TRUE(out.status.ok()) << out.status.message();
-  EXPECT_THAT(out.ids, ElementsAre(0, 2, 5, 1, 4, 3));
-  EXPECT_THAT(out.groups, ElementsAre(0, 0, 0, 1, 1, 2));
+  EXPECT_THAT(out.ids, testing::ElementsAre(0, 2, 5, 1, 4, 3));
+  EXPECT_THAT(out.groups, testing::ElementsAre(0, 0, 0, 1, 1, 2));
 
   out = Drain(source, GroupOn(1, {{0, /*descending=*/true}}));
   ASSERT_TRUE(out.status.ok()) << out.status.message();
-  EXPECT_THAT(out.ids, ElementsAre(5, 2, 0, 4, 1, 3));
-  EXPECT_THAT(out.groups, ElementsAre(0, 0, 0, 1, 1, 2));
+  EXPECT_THAT(out.ids, testing::ElementsAre(5, 2, 0, 4, 1, 3));
+  EXPECT_THAT(out.groups, testing::ElementsAre(0, 0, 0, 1, 1, 2));
 }
 
 }  // namespace
