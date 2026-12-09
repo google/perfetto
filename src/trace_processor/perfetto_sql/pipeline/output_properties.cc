@@ -453,16 +453,23 @@ void DeriveContext::Fail(base::Status status) {
   pipeline::Fail(bound_, std::move(status));
 }
 
+InputNeeds EventLaneNeeds(const char* stage,
+                          ColumnId ts,
+                          const std::vector<ColumnId>& keys) {
+  InputNeeds needs;
+  needs.stage = stage;
+  needs.types_first.push_back({ts, core::Int64{}, false});
+  needs.arranged = OutputProperties::Arrangement{keys, {{ts, false}}};
+  needs.group_numbers = true;
+  return needs;
+}
+
 InputNeeds IntervalLaneNeeds(const char* stage,
                              ColumnId ts,
                              ColumnId dur,
                              const std::vector<ColumnId>& keys) {
-  InputNeeds needs;
-  needs.stage = stage;
-  needs.types_first.push_back({ts, core::Int64{}, false});
+  InputNeeds needs = EventLaneNeeds(stage, ts, keys);
   needs.types_first.push_back({dur, core::Int64{}, false});
-  needs.arranged = OutputProperties::Arrangement{keys, {{ts, false}}};
-  needs.group_numbers = true;
   return needs;
 }
 

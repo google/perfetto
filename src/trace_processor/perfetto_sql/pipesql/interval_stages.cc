@@ -30,6 +30,8 @@
 #include "src/perfetto_sql/syntaqlite/syntaqlite_perfetto.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/perfetto_sql/pipeline/builder.h"
+#include "src/trace_processor/perfetto_sql/pipeline/expression.h"
+#include "src/trace_processor/perfetto_sql/pipesql/expressions.h"
 
 namespace perfetto::trace_processor::pipesql {
 namespace {
@@ -49,6 +51,25 @@ std::optional<PlanType> FillGapsOutputType(const PlanType& input,
   return background ? pipeline::CommonType(input, *background) : input;
 }
 
+// The names of a PER list, each once, with their nodes.
+std::vector<std::pair<NameId, uint32_t>> PerNames(Translator* t, uint32_t per) {
+  std::vector<std::pair<NameId, uint32_t>> names;
+  if (!syntaqlite_node_is_present(per)) {
+    return names;
+  }
+  const auto* list = Node<SyntaqlitePerfettoPerColumnList>(t->parser(), per);
+  for (uint32_t i = 0; i < syntaqlite_list_count(list); ++i) {
+    uint32_t col_id = syntaqlite_list_child_id(list, i);
+    NameId name =
+        t->Name(Node<SyntaqlitePerfettoPerColumn>(t->parser(), col_id)->name);
+    if (std::none_of(names.begin(), names.end(),
+                     [&](const auto& n) { return t->Same(n.first, name); })) {
+      names.emplace_back(name, col_id);
+    }
+  }
+  return names;
+}
+
 }  // namespace
 
 base::Status TranslateIntervalIntersect(Translator* t, uint32_t node) {
@@ -61,20 +82,7 @@ base::Status TranslateIntervalIntersect(Translator* t, uint32_t node) {
   if (count < 2) {
     return t->Expected(node, "at least two relations to intersect");
   }
-  const SyntaqlitePerfettoPerColumnList* per =
-      syntaqlite_node_is_present(n->per)
-          ? Node<SyntaqlitePerfettoPerColumnList>(t->parser(), n->per)
-          : nullptr;
-  std::vector<std::pair<NameId, uint32_t>> per_columns;
-  for (uint32_t k = 0; per && k < syntaqlite_list_count(per); k++) {
-    uint32_t col_id = syntaqlite_list_child_id(per, k);
-    NameId name =
-        t->Name(Node<SyntaqlitePerfettoPerColumn>(t->parser(), col_id)->name);
-    if (std::none_of(per_columns.begin(), per_columns.end(),
-                     [&](const auto& p) { return t->Same(p.first, name); })) {
-      per_columns.emplace_back(name, col_id);
-    }
-  }
+  std::vector<std::pair<NameId, uint32_t>> per_columns = PerNames(t, n->per);
 
   NameId ts_name = t->Name("ts");
   NameId dur_name = t->Name("dur");
@@ -271,6 +279,75 @@ base::Status TranslateIntervalFillGaps(Translator* t, uint32_t stage) {
     out.column.id = built.columns[i];
     row.push_back(std::move(out));
   }
+  t->ReplaceRow(std::move(row));
+  t->ReplaceAliasColumns(replaced);
+  return base::OkStatus();
+}
+
+base::Status TranslateIntervalsFromEvents(Translator* t, uint32_t stage) {
+  t->SetOperation("INTERVALS FROM EVENTS");
+  const auto* n =
+      Node<SyntaqlitePerfettoIntervalsFromEvents>(t->parser(), stage);
+  if (syntaqlite_node_is_present(n->stop)) {
+    return t->Unsupported(n->stop, "STOP");
+  }
+
+  NameId ts_name = t->Name("ts");
+  NameId dur_name = t->Name("dur");
+  ASSIGN_OR_RETURN(ColumnId ts_col, t->Resolve(ts_name, stage));
+  std::vector<Translator::ListedColumn> per;
+  if (syntaqlite_node_is_present(n->per)) {
+    ASSIGN_OR_RETURN(per, t->ResolveList(n->per));
+  }
+  std::vector<ColumnId> keys = Translator::IdsOf(per);
+
+  // The close is computed on every row, and read on each lane's last.
+  std::optional<ColumnId> close;
+  if (n->last == SYNTAQLITE_PERFETTO_EVENTS_LAST_CLOSE_AT) {
+    pipeline::Expr expr;
+    RETURN_IF_ERROR(TranslateExpr(t, n->close_at, &expr));
+    base::StatusOr<PlanType> type = t->builder().CheckExprType(expr);
+    if (!type.ok()) {
+      return t->Expected(n->close_at, type.status().message());
+    }
+    if (type->storage() && !type->Is<core::Int64>()) {
+      return t->Expected(n->close_at,
+                         "an integer timestamp to close the last interval at");
+    }
+    auto computed = t->builder().Compute(
+        t->root(), {{t->Name("closing_last_at"), *type, expr}});
+    t->SetRoot(computed.relation);
+    close = computed.columns[0];
+  }
+
+  ASSIGN_OR_RETURN(auto built, t->builder().IntervalsFromEvents(
+                                   t->root(), ts_col, keys, close, dur_name));
+  t->SetRoot(built.relation);
+
+  // dur replaces the input's, if it has one, or else follows ts.
+  Translator::RowColumn dur{
+      {dur_name, built.columns[0]}, t->operation(), stage, false};
+  std::vector<Translator::RowColumn> row(t->row().begin(), t->row().end());
+  auto named = [&](const Translator::RowColumn& column, NameId name) {
+    return !column.qualified_only && t->Same(column.column.name, name);
+  };
+  auto old_dur = std::find_if(row.begin(), row.end(), [&](const auto& column) {
+    return named(column, dur_name);
+  });
+  if (old_dur == row.end()) {
+    auto ts = std::find_if(row.begin(), row.end(), [&](const auto& column) {
+      return column.column.id == ts_col && named(column, ts_name);
+    });
+    row.insert(ts == row.end() ? ts : ts + 1, dur);
+    t->ReplaceRow(std::move(row));
+    return base::OkStatus();
+  }
+  std::vector<std::pair<ColumnId, ColumnId>> replaced;
+  for (const Translator::RowColumn& column : row) {
+    ColumnId id = column.column.id;
+    replaced.emplace_back(id, id == old_dur->column.id ? built.columns[0] : id);
+  }
+  *old_dur = dur;
   t->ReplaceRow(std::move(row));
   t->ReplaceAliasColumns(replaced);
   return base::OkStatus();
