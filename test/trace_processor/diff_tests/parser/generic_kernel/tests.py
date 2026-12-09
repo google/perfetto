@@ -1353,3 +1353,38 @@ class GenericKernelParser(TestSuite):
         2,5678,"task2",3,0,0
         3,9012,"idle",4,0,1
         """))
+
+  def test_error_stats_cpu_out_of_range(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          timestamp: 360831239274
+          generic_kernel_task_state_event {
+            cpu: -1
+            comm: "task1"
+            tid: 101
+            state: TASK_STATE_RUNNING
+            prio: 100
+          }
+        }
+        packet {
+          timestamp: 361831239274
+          generic_kernel_task_state_event {
+            cpu: 0
+            comm: "task2"
+            tid: 102
+            state: TASK_STATE_RUNNING
+            prio: 100
+          }
+        }
+        """),
+        query="""
+        select
+          (select group_concat(utid) from sched_slice) as sched_utids,
+          (select value from stats where name = "task_state_invalid")
+            as invalid;
+        """,
+        out=Csv("""
+        "sched_utids","invalid"
+        "1",1
+        """))

@@ -16,6 +16,7 @@
 
 #include "src/trace_processor/importers/generic_kernel/generic_kernel_module.h"
 
+#include "src/trace_processor/importers/common/cpu_tracker.h"
 #include "src/trace_processor/importers/common/gpu_tracker.h"
 #include "src/trace_processor/importers/common/process_tracker.h"
 #include "src/trace_processor/importers/common/sched_event_tracker.h"
@@ -86,8 +87,15 @@ void GenericKernelParser::ParseGenericTaskStateEvent(
     protozero::ConstBytes data) {
   protos::pbzero::GenericKernelTaskStateEvent::Decoder task_event(data);
 
-  StringId comm_id = context_->storage->InternString(task_event.comm());
+  // The cpu indexes per-cpu vectors downstream, and a negative proto value
+  // becomes a huge uint32_t here. CpuTracker CHECKs the same limit.
   const uint32_t cpu = static_cast<uint32_t>(task_event.cpu());
+  if (PERFETTO_UNLIKELY(cpu >= CpuTracker::kMaxCpusPerMachine)) {
+    context_->stats_tracker->IncrementStats(stats::task_state_invalid);
+    return;
+  }
+
+  StringId comm_id = context_->storage->InternString(task_event.comm());
   const int64_t tid = task_event.tid();
   const int32_t prio = task_event.prio();
   const size_t state = static_cast<size_t>(task_event.state());

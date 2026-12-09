@@ -177,6 +177,25 @@ task-1234-567    ( 567) [000] ....   100.001000: tracing_mark_write: E|567
         1
         """))
 
+  # A cpu number at or above CpuTracker::kMaxCpusPerMachine is rejected as a
+  # parse failure; lower cpu numbers are still accepted.
+  def test_cpu_number_out_of_range(self):
+    return DiffTestBlueprint(
+        trace=Systrace("""cpus=8
+swapper-0     (    0) [2000] d..2   100.000000: sched_switch: prev_comm=swapper prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=foo next_pid=10 next_prio=120
+swapper-0     (    0) [4294967295] d..2   100.000010: sched_switch: prev_comm=swapper prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=bar next_pid=11 next_prio=120
+        """),
+        query="""
+        SELECT
+          (SELECT GROUP_CONCAT(cpu) FROM sched_slice) AS sched_cpus,
+          (SELECT value FROM stats WHERE name = 'systrace_parse_failure')
+            AS parse_failures;
+        """,
+        out=Csv("""
+        "sched_cpus","parse_failures"
+        "2000",1
+        """))
+
   def test_hex_preempt_count(self):
     return DiffTestBlueprint(
         trace=Systrace("""cpus=8
