@@ -2136,14 +2136,14 @@ TEST_F(TraceBufferV3Test, RetentionDropsExpiredBundlesOnRead) {
   AdvanceSeconds(20);
   WriteBatch(Packet("new"));
 
-  // "old" is 40 s older than "newest", and "new" 20 s.
+  // "old" is 40 s older than "last", and "new" 20 s.
   AdvanceSeconds(20);
-  WriteBatch(Packet("newest"));
+  WriteBatch(Packet("last"));
   ASSERT_EQ(v3_stats().bundles_written(), 3u);
   EXPECT_EQ(v3_stats().bundles_expired(), 0u);
 
   const std::vector<TestPacket> packets = ReadAll();
-  ASSERT_THAT(Strs(packets), ElementsAre("new", "newest"));
+  ASSERT_THAT(Strs(packets), ElementsAre("new", "last"));
   EXPECT_EQ(packets[0].loss, kLossPresent);
   EXPECT_EQ(packets[1].loss, 0u);
   EXPECT_EQ(v3_stats().bundles_expired(), 1u);
@@ -2186,9 +2186,9 @@ TEST_F(TraceBufferV3Test, RetentionKeepsStagedPackets) {
   EXPECT_EQ(v3_stats().bundles_expired(), 1u);
 }
 
-// The window ends at the newest bundle rather than now, so it stays put once
-// writes stop, as on a clone or an idle buffer.
-TEST_F(TraceBufferV3Test, RetentionEndsAtNewestBundle) {
+// The window ends at the last stored bundle rather than now, so it stays put
+// once writes stop, as on a clone or an idle buffer.
+TEST_F(TraceBufferV3Test, RetentionEndsAtLastBundle) {
   ResetBuffer(4096, kOneBundlePerPacket, TraceBuffer::kOverwrite, 30000);
   WriteBatch(Packet("a"));
   AdvanceSeconds(35);
@@ -2196,7 +2196,7 @@ TEST_F(TraceBufferV3Test, RetentionEndsAtNewestBundle) {
   std::unique_ptr<TraceBuffer> clone = trace_buffer_->CloneReadOnly();
   ASSERT_TRUE(clone);
 
-  // "b" is 10 min old now, but it's the newest bundle, so reads keep it.
+  // "b" is 10 min old now, but it's the last stored bundle, so reads keep it.
   // "a" is 35 s older than "b", so reads drop it.
   AdvanceSeconds(600);
   for (TraceBuffer* buffer :

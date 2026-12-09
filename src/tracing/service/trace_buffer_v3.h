@@ -228,7 +228,7 @@ class TraceBufferV3 : public TraceBuffer {
   // Reserves |size_in_bytes| each for |bundle_buf_| and the staging
   // TraceBufferV2, and compresses bundles with |codec|.
   // If |max_retention_ms| is nonzero, reads drop the bundles stored more than
-  // that before the newest one. This only works with kOverwrite.
+  // that before the last stored bundle. This only works with kOverwrite.
   // Returns nullptr if memory allocation fails.
   static std::unique_ptr<TraceBufferV3> Create(
       size_t size_in_bytes,
@@ -413,7 +413,7 @@ class TraceBufferV3 : public TraceBuffer {
   // Why PopFrontBundle() removes a bundle.
   enum class PopReason {
     kOverwrite,  // A new bundle needs the space.
-    kExpired,    // Stored more than |max_retention_ms_| before the newest.
+    kExpired,    // Stored more than |max_retention_ms_| before the last one.
   };
 
   // Passes the front bundle to |protovms_|, then removes it from |bundle_buf_|.
@@ -423,7 +423,7 @@ class TraceBufferV3 : public TraceBuffer {
   void PopFrontBundle(PopReason reason);
 
   // Pops the front bundles stored more than |max_retention_ms_| before the
-  // newest one. Bundles are in time order, so this drops a prefix.
+  // last stored bundle. Bundles are in time order, so this drops a prefix.
   // Staged packets have no store time yet, so they're never dropped.
   void DropExpiredBundles();
 
@@ -525,7 +525,7 @@ class TraceBufferV3 : public TraceBuffer {
   };
   DecodedBundle decoded_bundle_;
 
-  // How far back from the newest bundle reads keep bundles. 0 disables expiry.
+  // How far back from last stored bundle reads keep bundles. 0 disables expiry.
   uint32_t max_retention_ms_ = 0;
 
   // Stamps bundles. It's a pointer rather than a direct base::GetWallTimeMs()
@@ -533,8 +533,8 @@ class TraceBufferV3 : public TraceBuffer {
   using ClockFunction = base::TimeMillis (*)();
   ClockFunction get_time_ms_ = &base::GetWallTimeMs;
 
-  // |store_time_ms| of the newest bundle. Set by FinalizeNextBundle().
-  int64_t newest_store_time_ms_ = 0;
+  // |store_time_ms| of the last stored bundle. Set by FinalizeNextBundle().
+  int64_t last_store_time_ms_ = 0;
 
   // Bundle counters and maximum bundling time.
   TraceStats::BufferStats::ExperimentalV3Stats v3_stats_;

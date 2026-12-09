@@ -615,9 +615,9 @@ void TraceBufferV3::FinalizeNextBundle() {
     StopAcceptingWrites();
   }
 
-  newest_store_time_ms_ = get_time_ms_().count();
+  last_store_time_ms_ = get_time_ms_().count();
   bundle_buf_.PushBack(num_sequences, packet_data_size, compressed_packet_data,
-                       newest_store_time_ms_);
+                       last_store_time_ms_);
 }
 
 void TraceBufferV3::PopFrontBundle(PopReason reason) {
@@ -696,11 +696,11 @@ void TraceBufferV3::PopFrontBundle(PopReason reason) {
 void TraceBufferV3::DropExpiredBundles() {
   if (max_retention_ms_ == 0)
     return;
-  // Measure from |newest_store_time_ms_| rather than now, because only a new
+  // Measure from |last_store_time_ms_| rather than now, because only a new
   // bundle moves it. So a clone or an idle buffer keeps the same window.
   while (!bundle_buf_.empty()) {
     const int64_t age_ms =
-        newest_store_time_ms_ - bundle_buf_.PeekFrontHeader().store_time_ms;
+        last_store_time_ms_ - bundle_buf_.PeekFrontHeader().store_time_ms;
     if (age_ms <= max_retention_ms_)
       return;
     PopFrontBundle(PopReason::kExpired);
@@ -841,7 +841,7 @@ std::unique_ptr<TraceBuffer> TraceBufferV3::CloneReadOnly() const {
   clone->protovms_.CloneReadOnlyFrom(protovms_);
   clone->v3_stats_ = v3_stats_;
   clone->bundling_time_us_histogram_ = bundling_time_us_histogram_;
-  clone->newest_store_time_ms_ = newest_store_time_ms_;
+  clone->last_store_time_ms_ = last_store_time_ms_;
 
   DecodedBundle& decoded = clone->decoded_bundle_;
   decoded.sequences = decoded_bundle_.sequences;

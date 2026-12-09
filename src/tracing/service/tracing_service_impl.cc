@@ -835,6 +835,9 @@ base::Status TracingServiceImpl::EnableTracing(ConsumerEndpointImpl* consumer,
     const auto& buf = cfg.buffers()[i];
     if (buf.buffer_type().v3().max_retention_ms() > 0 &&
         buf.fill_policy() == TraceConfig::BufferConfig::DISCARD) {
+      MaybeLogUploadEvent(
+          cfg, uuid,
+          PerfettoStatsdAtom::kTracedEnableTracingInvalidMaxRetention);
       return PERFETTO_SVC_ERR(
           "buffers[%zu]: max_retention_ms requires fill_policy RING_BUFFER", i);
     }
@@ -917,6 +920,9 @@ base::Status TracingServiceImpl::EnableTracing(ConsumerEndpointImpl* consumer,
     if (tracing_v2_config.use_v2_probability_percent() > 0)
       tracing_v2_source[target_buffer] = &ds_config.name();
     if (protovm_source[target_buffer] && tracing_v2_source[target_buffer]) {
+      MaybeLogUploadEvent(
+          cfg, uuid,
+          PerfettoStatsdAtom::kTracedEnableTracingProtovmConfigInvalid);
       return PERFETTO_SVC_ERR(
           "Data source \"%s\" has a ProtoVM and data source \"%s\" has "
           "experimental_tracing_v2 on the same buffer %zu. Tracing v2 does not "
@@ -931,6 +937,9 @@ base::Status TracingServiceImpl::EnableTracing(ConsumerEndpointImpl* consumer,
     const auto& buffer_type = cfg.buffers()[target_buffer].buffer_type();
     if (ds_config.has_protovm_config() &&
         buffer_type.v3().max_retention_ms() > 0) {
+      MaybeLogUploadEvent(
+          cfg, uuid,
+          PerfettoStatsdAtom::kTracedEnableTracingProtovmConfigInvalid);
       return PERFETTO_SVC_ERR(
           "Data source \"%s\" has a ProtoVM, but buffer %zu sets "
           "max_retention_ms, which doesn't support ProtoVMs yet",
