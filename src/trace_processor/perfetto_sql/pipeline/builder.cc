@@ -48,6 +48,7 @@
 #include "src/trace_processor/perfetto_sql/pipeline/operations/interval_fill_gaps.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/interval_flatten.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/interval_intersect.h"
+#include "src/trace_processor/perfetto_sql/pipeline/operations/intervals_from_events.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/join.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/limit.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/order_by.h"
@@ -474,6 +475,24 @@ base::StatusOr<Builder::RelationWithColumns> Builder::IntervalFillGaps(
   PlanNodeId node_id =
       plan_->AddNode(std::move(fill), {input.id, background.id});
   return RelationWithColumns{Relation{node_id}, std::move(out_cols)};
+}
+
+base::StatusOr<Builder::RelationWithColumns> Builder::IntervalsFromEvents(
+    Relation input,
+    ColumnId ts,
+    base::Span<const ColumnId> keys,
+    std::optional<ColumnId> close,
+    NameId dur_name) {
+  PERFETTO_CHECK(plan_ != nullptr);
+  RETURN_IF_ERROR(CheckKeyCount(keys.size()));
+  pipeline::IntervalsFromEvents events;
+  events.ts_ = ts;
+  events.keys_.assign(keys.begin(), keys.end());
+  events.close_ = close;
+  events.dur_ = plan_->AddColumn(dur_name, core::Int64{});
+  ColumnId dur = events.dur_;
+  PlanNodeId node_id = plan_->AddNode(std::move(events), {input.id});
+  return RelationWithColumns{Relation{node_id}, {dur}};
 }
 
 PreparedStatement Builder::Finish(Relation root,

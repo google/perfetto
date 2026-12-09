@@ -225,6 +225,7 @@ base::Status TranslateGraphTree(Translator*, uint32_t node);
 base::Status TranslateIntervalIntersect(Translator*, uint32_t node);
 base::Status TranslateIntervalFlatten(Translator*, uint32_t stage);
 base::Status TranslateIntervalFillGaps(Translator*, uint32_t stage);
+base::Status TranslateIntervalsFromEvents(Translator*, uint32_t stage);
 
 }  // namespace perfetto::trace_processor::pipesql
 
