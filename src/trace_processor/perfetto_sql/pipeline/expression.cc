@@ -166,7 +166,6 @@ class Typer {
     for (const ex::ExprStep& node : e.nodes) {
       uint32_t reg = 0;
       ASSIGN_OR_RETURN(Kind kind, Type(node, &reg));
-      can_fail_.push_back(CanFail(node, kind));
       kinds_.push_back(kind);
       regs_.push_back(reg);
     }
@@ -269,11 +268,12 @@ class Typer {
     if (node.op == Op::kIn) {
       return TypeIn(node, reg);
     }
-    if (node.op == Op::kCoalesce) {
-      return TypeChoice(node, "coalesce", node.a, node.b, reg);
+    if (node.op == Op::kWhen) {
+      // Its kCase types it.
+      return Kind::kNull;
     }
-    if (node.op == Op::kIif) {
-      return TypeChoice(node, "iif", node.b, node.c, reg);
+    if (node.op == Op::kCase) {
+      return TypeCase(node, reg);
     }
     if (node.op == Op::kIsNull || node.op == Op::kIsNotNull) {
       if (rows_) {
@@ -374,68 +374,65 @@ class Typer {
     return Add(step);
   }
 
-  // Whether computing `node` can fail: only integer arithmetic can.
-  bool CanFail(const ex::ExprStep& node, Kind kind) const {
-    if (IsArithmetic(node.op)) {
-      return kind == Kind::kInt64 || can_fail_[node.a] || can_fail_[node.b];
+  // A CASE's values share one type, an integer widening to a double.
+  base::StatusOr<Kind> TypeCase(const ex::ExprStep& node, uint32_t* reg) {
+    const ex::ExprStep* whens = &expr_->nodes[node.a];
+    for (uint32_t k = 0; k < node.b; ++k) {
+      if (whens[k].a != ex::ExprStep::kPresent &&
+          kinds_[whens[k].a] == Kind::kString) {
+        return base::ErrStatus("numbers, not strings, as conditions");
+      }
     }
-    if (IsComparison(node.op) || node.op == Op::kAnd || node.op == Op::kOr) {
-      return can_fail_[node.a] || can_fail_[node.b];
+    Kind kind = Kind::kNull;
+    bool unknown = false;
+    for (uint32_t k = 0; k <= node.b; ++k) {
+      Kind value = kinds_[k < node.b ? whens[k].b : node.c];
+      if (value == Kind::kUnknown) {
+        unknown = true;
+        continue;
+      }
+      if (value == Kind::kNull || value == kind) {
+        continue;
+      }
+      if (kind == Kind::kNull) {
+        kind = value;
+        continue;
+      }
+      if (kind == Kind::kString || value == Kind::kString) {
+        return base::ErrStatus(
+            "values of one kind to choose from, but got a number and a "
+            "string");
+      }
+      kind = Kind::kDouble;
     }
-    bool reads_a = node.op == Op::kGlob || node.op == Op::kRegexp ||
-                   node.op == Op::kNot || node.op == Op::kIn ||
-                   node.op == Op::kIsNull || node.op == Op::kIsNotNull ||
-                   node.op == Op::kCoalesce || node.op == Op::kIif;
-    return reads_a && can_fail_[node.a];
-  }
-
-  static const char* KindName(Kind kind) {
-    return kind == Kind::kDouble   ? "double"
-           : kind == Kind::kString ? "string"
-                                   : "integer";
-  }
-
-  // A coalesce or iif, choosing between nodes `x` and `y`. Every step runs for
-  // every row, so one only some rows choose must not be able to fail.
-  base::StatusOr<Kind> TypeChoice(const ex::ExprStep& node,
-                                  const char* name,
-                                  uint32_t x,
-                                  uint32_t y,
-                                  uint32_t* reg) {
-    bool iif = node.op == Op::kIif;
-    if ((iif && can_fail_[x]) || can_fail_[y]) {
-      return base::ErrStatus(
-          "no integer arithmetic in the arguments of %s which only some rows "
-          "use, as it could overflow on the others",
-          name);
+    if (unknown && kind == Kind::kNull) {
+      kind = Kind::kUnknown;
     }
-    if (iif && kinds_[node.a] == Kind::kString) {
-      return base::ErrStatus("a number as the condition of iif");
-    }
-    Kind a = kinds_[x];
-    Kind b = kinds_[y];
-    if (a != Kind::kNull && b != Kind::kNull && a != Kind::kUnknown &&
-        b != Kind::kUnknown && a != b) {
-      return base::ErrStatus(
-          "the arguments of %s to have one type, but got %s and %s", name,
-          KindName(a), KindName(b));
-    }
-    Kind kind = a == Kind::kNull || a == Kind::kUnknown ? b : a;
     if (!rows_) {
       return kind;
     }
     // A result which is only ever NULL is a column of Int64 nulls.
     Kind typed = kind == Kind::kNull ? Kind::kInt64 : kind;
+    std::vector<ex::ExprStep> branches;
+    for (uint32_t k = 0; k < node.b; ++k) {
+      ex::ExprStep when;
+      when.op = Op::kWhen;
+      when.type = TypeOf(typed);
+      when.a = whens[k].a == ex::ExprStep::kPresent ? ex::ExprStep::kPresent
+                                                    : AddCondition(whens[k].a);
+      when.b = Materialize(whens[k].b, typed);
+      branches.push_back(when);
+    }
     ex::ExprStep step;
-    step.op = node.op;
+    step.op = Op::kCase;
     step.type = TypeOf(typed);
-    if (iif) {
-      step.a = AddCondition(node.a);
-      step.b = Materialize(x, typed);
-      step.c = Materialize(y, typed);
-    } else {
-      step.a = Materialize(x, typed);
-      step.b = Materialize(y, typed);
+    step.c = Materialize(node.c, typed);
+    step.b = node.b;
+    for (const ex::ExprStep& when : branches) {
+      uint32_t at = Add(when);
+      if (&when == &branches.front()) {
+        step.a = at;
+      }
     }
     *reg = Add(step);
     return kind;
@@ -546,7 +543,6 @@ class Typer {
   StringPool* pool_ = nullptr;
   const Expr* expr_ = nullptr;
   // By node, whether computing it can fail.
-  std::vector<bool> can_fail_;
   // By node, its kind and the register holding it.
   std::vector<Kind> kinds_;
   std::vector<uint32_t> regs_;

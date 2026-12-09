@@ -210,5 +210,18 @@ TEST_F(ExpressionTest, LogicOfAWindowedBatch) {
   EXPECT_THAT(Run(a.Take()), ElementsAre(kNull, 0, 1));
 }
 
+TEST_F(ExpressionTest, CaseOfPresentValuesIsCoalesce) {
+  auto coalesce = [] {
+    Builder b;
+    uint32_t n = b.Column(1);
+    uint32_t u = b.Column(2);
+    b.Case(b.Binary(Op::kWhen, ExprStep::kPresent, n), 1, u);
+    return b.Take();
+  };
+  EXPECT_THAT(Run(coalesce()), ElementsAre(10, 20, 3, 40, 50));
+  test::Window(&batch_, 2, 3);
+  EXPECT_THAT(Run(coalesce()), ElementsAre(3, 40, 50));
+}
+
 }  // namespace
 }  // namespace perfetto::trace_processor::core::exec

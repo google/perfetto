@@ -382,7 +382,8 @@ void RunCoalesce(benchmark::State& state,
   ExprProgram p;
   uint32_t x = Read(&p, a, type);
   uint32_t y = Read(&p, b, type);
-  Apply(&p, Op::kCoalesce, type, x, y);
+  uint32_t when = Apply(&p, Op::kWhen, type, ExprStep::kPresent, x);
+  Apply(&p, Op::kCase, type, when, 1, y);
   RunProgram(state, std::move(p), nulls);
 }
 
@@ -410,7 +411,8 @@ void RunIif(benchmark::State& state,
   uint32_t c = Read(&p, kIntA, ExprType::kInt64);
   uint32_t x = Read(&p, a, type);
   uint32_t y = Read(&p, b, type);
-  Apply(&p, Op::kIif, type, c, x, y);
+  uint32_t when = Apply(&p, Op::kWhen, type, c, x);
+  Apply(&p, Op::kCase, type, when, 1, y);
   RunProgram(state, std::move(p), nulls);
 }
 

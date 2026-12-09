@@ -91,6 +91,14 @@ class ExprBuilder {
     step.b = b;
     return Add(step);
   }
+  uint32_t Case(uint32_t first_when, uint32_t whens, uint32_t otherwise) {
+    ExprStep step;
+    step.op = Op::kCase;
+    step.a = first_when;
+    step.b = whens;
+    step.c = otherwise;
+    return Add(step);
+  }
   ExprProgram Take() { return std::move(program_); }
 
  private:
