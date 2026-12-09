@@ -42,8 +42,6 @@
 namespace perfetto::trace_processor::core::exec {
 namespace {
 
-using ::testing::ElementsAre;
-
 AggregateCall Sum(uint32_t column) {
   return {AggregateCall::Function::kSum, column};
 }
@@ -223,7 +221,7 @@ TEST(TreeAccumulateTest, ChildFirstDoesNotRequireDfsPostOrder) {
                            /*up=*/true, {3, 4, 1, 2, 0},
                            /*already_ordered=*/true)
                     .totals,
-                ElementsAre(15, 6, 8, 4, 5))
+                ::testing::ElementsAre(15, 6, 8, 4, 5))
         << "chunk " << chunk;
   }
 }
@@ -291,8 +289,9 @@ TEST(TreeAccumulateTest, NullsAreSkipped) {
   RowBatch in = Batch(up_nodes, up_parents, up_values, &up_valid);
   ASSERT_TRUE(test::ProcessCopy(up, in, out, *up_state));
   EXPECT_THAT(test::ReadNullableColumn<int64_t>(out, 3),
-              ElementsAre(-3, 4, -3));
-  EXPECT_THAT(test::ReadNullableColumn<int64_t>(out, 4), ElementsAre(-3, 4, 4));
+              ::testing::ElementsAre(-3, 4, -3));
+  EXPECT_THAT(test::ReadNullableColumn<int64_t>(out, 4),
+              ::testing::ElementsAre(-3, 4, 4));
 
   std::vector<uint32_t> down_nodes = {0, 1, 2};
   std::vector<uint32_t> down_parents = {kNoNode, 0, 0};
@@ -305,11 +304,11 @@ TEST(TreeAccumulateTest, NullsAreSkipped) {
   in = Batch(down_nodes, down_parents, down_values, &down_valid);
   ASSERT_TRUE(test::ProcessCopy(down, in, out, *down_state));
   EXPECT_THAT(test::ReadNullableColumn<int64_t>(out, 3),
-              ElementsAre(std::nullopt, -3, 4));
+              ::testing::ElementsAre(std::nullopt, -3, 4));
   EXPECT_THAT(test::ReadNullableColumn<int64_t>(out, 4),
-              ElementsAre(std::nullopt, -3, 4));
+              ::testing::ElementsAre(std::nullopt, -3, 4));
   EXPECT_THAT(test::ReadNullableColumn<int64_t>(out, 5),
-              ElementsAre(std::nullopt, -3, 4));
+              ::testing::ElementsAre(std::nullopt, -3, 4));
 }
 
 TEST(TreeAccumulateTest, NullsFirstMetInALaterBatchKeepEarlierValues) {
@@ -329,7 +328,8 @@ TEST(TreeAccumulateTest, NullsFirstMetInALaterBatchKeepEarlierValues) {
   ASSERT_TRUE(test::ProcessCopy(op, first, out, *state));
   RowBatch second = Batch(root, no_parent, root_value, &none);
   ASSERT_TRUE(test::ProcessCopy(op, second, out, *state));
-  EXPECT_THAT(test::ReadNullableColumn<int64_t>(out, 3), ElementsAre(7));
+  EXPECT_THAT(test::ReadNullableColumn<int64_t>(out, 3),
+              ::testing::ElementsAre(7));
 }
 
 std::vector<int64_t> RandomParents(std::mt19937& rng, uint32_t rows) {

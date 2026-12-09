@@ -33,10 +33,6 @@
 
 namespace perfetto::trace_processor::core::exec {
 namespace {
-using testing::Eq;
-using testing::Optional;
-
-using testing::ElementsAre;
 
 // Runs the step over a single batch of variants, in place.
 struct Asserted {
@@ -80,8 +76,10 @@ TEST(AssertTypeTest, TurnsVariantsIntoAFlatColumn) {
 
   EXPECT_EQ(run.batch.column(0).kind(), ColumnView::Kind::kFlat);
   EXPECT_TRUE(run.batch.column(0).type().Is<Int64>());
-  EXPECT_THAT(test::ReadNullableColumn<int64_t>(run.batch, 0),
-              ElementsAre(Optional(7), Eq(std::nullopt), Optional(9)));
+  EXPECT_THAT(
+      test::ReadNullableColumn<int64_t>(run.batch, 0),
+      testing::ElementsAre(testing::Optional(7), testing::Eq(std::nullopt),
+                           testing::Optional(9)));
 }
 
 // A value the target type cannot hold, either in a Variant or in a flat
@@ -149,19 +147,20 @@ TEST(AssertTypeTest, WideningASelectedFlatColumnRemapsValidity) {
   test::Window(&batch, 1, 2);
 
   ASSERT_TRUE(op.Process(batch, *state));
-  EXPECT_THAT(test::ReadNullableColumn<int64_t>(batch, 0),
-              ElementsAre(Optional(8), Eq(std::nullopt)));
-  EXPECT_THAT(test::ReadColumn<int64_t>(batch, 0), ElementsAre(8, 0));
+  EXPECT_THAT(
+      test::ReadNullableColumn<int64_t>(batch, 0),
+      testing::ElementsAre(testing::Optional(8), testing::Eq(std::nullopt)));
+  EXPECT_THAT(test::ReadColumn<int64_t>(batch, 0), testing::ElementsAre(8, 0));
 }
 
 TEST(AssertTypeTest, AReusedNullSlotIsCleared) {
   Asserted run({Variant::Int64(7)}, AssertTypeTarget{Int64{}});
   ASSERT_TRUE(run.Process());
-  EXPECT_THAT(run.Read<int64_t>(), ElementsAre(7));
+  EXPECT_THAT(run.Read<int64_t>(), testing::ElementsAre(7));
 
   run.values[0] = Variant::Null();
   ASSERT_TRUE(run.Process());
-  EXPECT_THAT(run.Read<int64_t>(), ElementsAre(0));
+  EXPECT_THAT(run.Read<int64_t>(), testing::ElementsAre(0));
   EXPECT_FALSE(run.batch.column(0).validity()->is_set(0));
 }
 

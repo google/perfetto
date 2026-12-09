@@ -35,10 +35,6 @@
 namespace perfetto::trace_processor::core::exec {
 namespace {
 
-using test::ReadColumn;
-using test::ReadNullableColumn;
-using testing::ElementsAre;
-
 using F = AggregateCall::Function;
 
 using Columns = std::vector<std::vector<std::optional<int64_t>>>;
@@ -60,7 +56,7 @@ Columns Aggregate(const HashAggregateSpec& spec,
   base::Status ended = run.Drain([&](const RowBatch& batch) {
     EXPECT_TRUE(out.empty());
     for (uint32_t c = 0; c < batch.column_count(); ++c) {
-      out.push_back(ReadNullableColumn<int64_t>(batch, c));
+      out.push_back(test::ReadNullableColumn<int64_t>(batch, c));
     }
   });
   if (status) {
@@ -94,17 +90,17 @@ TEST(HashAggregateTest, FoldsGroupsInTheOrderFirstSeen) {
       Aggregate(HashAggregateSpec{{0}, {{F::kCountStar, 0}, {F::kSum, 1}}},
                 {&in[0], &in[1]});
   // Groups 3, 1, 2 and null. A sum of only nulls is null.
-  EXPECT_THAT(out[0], ElementsAre(3, 1, 2, std::nullopt));
-  EXPECT_THAT(out[1], ElementsAre(2, 2, 1, 2));
-  EXPECT_THAT(out[2], ElementsAre(40, 20, std::nullopt, 120));
+  EXPECT_THAT(out[0], testing::ElementsAre(3, 1, 2, std::nullopt));
+  EXPECT_THAT(out[1], testing::ElementsAre(2, 2, 1, 2));
+  EXPECT_THAT(out[2], testing::ElementsAre(40, 20, std::nullopt, 120));
 }
 
 TEST(HashAggregateTest, NoKeysIsOneGroupEvenWithoutRows) {
   HashAggregateSpec spec{{}, {{F::kCountStar, 0}, {F::kSum, 0}}};
   // With no rows, COUNT is 0 and SUM is null.
   Columns out = Aggregate(spec, {});
-  EXPECT_THAT(out[0], ElementsAre(0));
-  EXPECT_THAT(out[1], ElementsAre(std::nullopt));
+  EXPECT_THAT(out[0], testing::ElementsAre(0));
+  EXPECT_THAT(out[1], testing::ElementsAre(std::nullopt));
 
   std::vector<int64_t> values = {4, 5, 6};
   RowBatch in;
@@ -112,8 +108,8 @@ TEST(HashAggregateTest, NoKeysIsOneGroupEvenWithoutRows) {
       ColumnView::Reference(StorageType{Int64{}}, values.data()));
   in.SetRowCount(3);
   out = Aggregate(spec, {&in});
-  EXPECT_THAT(out[0], ElementsAre(3));
-  EXPECT_THAT(out[1], ElementsAre(15));
+  EXPECT_THAT(out[0], testing::ElementsAre(3));
+  EXPECT_THAT(out[1], testing::ElementsAre(15));
 }
 
 TEST(HashAggregateTest, NoKeysFoldsEachBatchAtOnce) {
@@ -137,11 +133,11 @@ TEST(HashAggregateTest, NoKeysFoldsEachBatchAtOnce) {
                                              {F::kMin, 0},
                                              {F::kMax, 0}}},
                           {&in[0], &in[1]});
-  EXPECT_THAT(out[0], ElementsAre(7));
-  EXPECT_THAT(out[1], ElementsAre(5));
-  EXPECT_THAT(out[2], ElementsAre(-4));
-  EXPECT_THAT(out[3], ElementsAre(-kHalf));
-  EXPECT_THAT(out[4], ElementsAre(kHalf));
+  EXPECT_THAT(out[0], testing::ElementsAre(7));
+  EXPECT_THAT(out[1], testing::ElementsAre(5));
+  EXPECT_THAT(out[2], testing::ElementsAre(-4));
+  EXPECT_THAT(out[3], testing::ElementsAre(-kHalf));
+  EXPECT_THAT(out[4], testing::ElementsAre(kHalf));
 }
 
 TEST(HashAggregateTest, NoKeysSumFailsPastInt64) {

@@ -73,7 +73,7 @@ class GroupedSort final : public Breaker {
   friend class PipelineFormatter;
 
   struct State : Breaker::State {
-    using Breaker::State::State;
+    explicit State(Context& context) : Breaker::State(context) {}
 
     // The rows, as they arrive, and the group of each.
     SortedRows& rows = NewForRun<SortedRows>();

@@ -31,8 +31,6 @@
 namespace perfetto::trace_processor::core::exec {
 namespace {
 
-using testing::ElementsAre;
-
 FlexVector<Pipeline::Step> Limited(ObjectArena& arena,
                                    std::optional<uint64_t> limit,
                                    uint64_t offset) {
@@ -71,7 +69,7 @@ TEST(LimitTest, StopsReadingOnceItHasItsRows) {
   test::FailingSource source;
   Pipeline enough(source, Limited(arena, 2, 0));
   RowCursor first(enough);
-  EXPECT_THAT(Read(first), ElementsAre(1, 2));
+  EXPECT_THAT(Read(first), testing::ElementsAre(1, 2));
   EXPECT_TRUE(first.status().ok());
 
   Pipeline more(source, Limited(arena, 3, 0));

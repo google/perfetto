@@ -41,16 +41,14 @@
 namespace perfetto::trace_processor::core::exec {
 namespace {
 
-using filter::CastFilterValueResult;
-
-// Out of line, so that FindAll builds no CastFilterValueResult::Value on the
-// path of every other search.
+// Out of line, so that FindAll builds no filter::CastFilterValueResult::Value
+// on the path of every other search.
 PERFETTO_NO_INLINE Range SearchSortedString(const filter::SortedColumn& column,
                                             RangeOp op,
                                             const char* str,
                                             Range range) {
-  return filter::SearchSorted(column, op, CastFilterValueResult::Value(str),
-                              range);
+  return filter::SearchSorted(column, op,
+                              filter::CastFilterValueResult::Value(str), range);
 }
 
 }  // namespace
@@ -106,11 +104,11 @@ Range SortedSearches::FindAll(const Context& context, Range rows) const {
     const Search& s = searches_[i];
     PERFETTO_DCHECK(s.param < context.params().size());
     const ParamValue& cast = values[s.param];
-    if (cast.validity == CastFilterValueResult::kNoneMatch) {
+    if (cast.validity == filter::CastFilterValueResult::kNoneMatch) {
       range.e = range.b;
       break;
     }
-    if (cast.validity == CastFilterValueResult::kAllMatch) {
+    if (cast.validity == filter::CastFilterValueResult::kAllMatch) {
       continue;
     }
     switch (s.kind) {
@@ -152,9 +150,9 @@ Range SortedSearches::FindAll(const Context& context, Range rows) const {
 Range SortedSearches::FindIdEq(const Context& context, Range rows) const {
   Range range = rows;
   const ParamValue& cast = context.params().b[searches_[0].param];
-  if (PERFETTO_LIKELY(cast.validity == CastFilterValueResult::kValid)) {
+  if (PERFETTO_LIKELY(cast.validity == filter::CastFilterValueResult::kValid)) {
     filter::IdEqualRange(base::unchecked_get<uint32_t>(cast.value), range);
-  } else if (cast.validity == CastFilterValueResult::kNoneMatch) {
+  } else if (cast.validity == filter::CastFilterValueResult::kNoneMatch) {
     range.e = range.b;
   }
   return range;

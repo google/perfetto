@@ -72,7 +72,7 @@ class Sort final : public Breaker {
   friend class PipelineFormatter;
 
   struct State : Breaker::State {
-    using Breaker::State::State;
+    explicit State(Context& context) : Breaker::State(context) {}
 
     SortedRows& rows = NewForRun<SortedRows>();
     uint32_t& emitted = NewValue<uint32_t>();

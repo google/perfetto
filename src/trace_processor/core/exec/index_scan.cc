@@ -44,8 +44,6 @@
 namespace perfetto::trace_processor::core::exec {
 namespace {
 
-using filter::CastFilterValueResult;
-
 bool StoresNoValueForNulls(const dataframe::Column& column) {
   const auto& n = column.null_storage.nullability();
   return n.Is<SparseNull>() || n.Is<SparseNullWithPopcountAlways>() ||
@@ -105,21 +103,22 @@ base::Span<const uint32_t> IndexScan::Find(State& s,
     const Equality& eq = equalities_[i];
     PERFETTO_DCHECK(eq.param < s.context().params().size());
     const ParamValue& cast = values[eq.param];
-    if (cast.validity == CastFilterValueResult::kNoneMatch) {
+    if (cast.validity == filter::CastFilterValueResult::kNoneMatch) {
       entries.e = entries.b;
       break;
     }
-    if (cast.validity == CastFilterValueResult::kAllMatch) {
+    if (cast.validity == filter::CastFilterValueResult::kAllMatch) {
       one_key = false;
       continue;
     }
     const filter::IndexColumn& column = s.columns[i];
     if (column.type.Is<String>()) {
       // String = values are cast to an interned id.
-      entries = filter::SearchIndexEqual(
-          column,
-          CastFilterValueResult::Value(pool_->Get(cast.string_id).c_str()),
-          entries);
+      entries =
+          filter::SearchIndexEqual(column,
+                                   filter::CastFilterValueResult::Value(
+                                       pool_->Get(cast.string_id).c_str()),
+                                   entries);
     } else {
       entries = filter::SearchIndexEqual(column, cast.value, entries);
     }

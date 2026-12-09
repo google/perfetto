@@ -40,8 +40,6 @@
 namespace perfetto::trace_processor::core::exec {
 namespace {
 
-using ::testing::ElementsAre;
-
 // Runs one batch of ids and parent ids, of any type, through the operator.
 template <typename T>
 struct Numbered {
@@ -137,7 +135,8 @@ TEST(TreeNumberNodesTest, VariantStringsAndIntegersHaveSeparateKeys) {
 
   RowBatch out;
   ASSERT_TRUE(test::ProcessCopy(op, in, out, *state));
-  EXPECT_THAT(test::ReadColumn<uint32_t>(out, 2), ElementsAre(0u, 1u));
+  EXPECT_THAT(test::ReadColumn<uint32_t>(out, 2),
+              ::testing::ElementsAre(0u, 1u));
 }
 
 // Batches of a table's id column and Uint32 parent ids, run through one
@@ -195,9 +194,9 @@ TEST(TreeNumberNodesTest, AParentPointingForwardIsNumberedTheSameWay) {
   ASSERT_TRUE(run.Process(0, 4));
 
   EXPECT_THAT(test::ReadColumn<uint32_t>(run.out, 2),
-              ElementsAre(0u, 1u, 2u, 3u));
+              ::testing::ElementsAre(0u, 1u, 2u, 3u));
   EXPECT_THAT(test::ReadColumn<uint32_t>(run.out, 3),
-              ElementsAre(kNoNode, 2u, 0u, 1u));
+              ::testing::ElementsAre(kNoNode, 2u, 0u, 1u));
   EXPECT_TRUE(run.op.IsDenseForTesting(*run.state));
 }
 
@@ -207,14 +206,18 @@ TEST(TreeNumberNodesTest, AParentNumberedAheadStillGetsItsRow) {
   // Rows 0, 2, 3 in order, then the row with id 1, which row 0 referred to.
   Scanned run({1, 0, 0, 2}, {true, false, true, true});
   ASSERT_TRUE(run.Process(0, 1));
-  EXPECT_THAT(test::ReadColumn<uint32_t>(run.out, 3), ElementsAre(1u));
+  EXPECT_THAT(test::ReadColumn<uint32_t>(run.out, 3),
+              ::testing::ElementsAre(1u));
 
   ASSERT_TRUE(run.Process(2, 2));
-  EXPECT_THAT(test::ReadColumn<uint32_t>(run.out, 2), ElementsAre(2u, 3u));
+  EXPECT_THAT(test::ReadColumn<uint32_t>(run.out, 2),
+              ::testing::ElementsAre(2u, 3u));
 
   ASSERT_TRUE(run.Process(1, 1));
-  EXPECT_THAT(test::ReadColumn<uint32_t>(run.out, 2), ElementsAre(1u));
-  EXPECT_THAT(test::ReadColumn<uint32_t>(run.out, 3), ElementsAre(kNoNode));
+  EXPECT_THAT(test::ReadColumn<uint32_t>(run.out, 2),
+              ::testing::ElementsAre(1u));
+  EXPECT_THAT(test::ReadColumn<uint32_t>(run.out, 3),
+              ::testing::ElementsAre(kNoNode));
   EXPECT_TRUE(run.op.IsDenseForTesting(*run.state));
 }
 

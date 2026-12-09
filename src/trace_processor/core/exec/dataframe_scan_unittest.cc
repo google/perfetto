@@ -43,10 +43,6 @@
 namespace perfetto::trace_processor::core::exec {
 namespace {
 
-using ::testing::ElementsAre;
-using ::testing::Eq;
-using ::testing::Optional;
-
 // Bigger than an int32, so a column holding it is stored as an int64.
 constexpr int64_t kBig = int64_t{1} << 40;
 
@@ -149,13 +145,18 @@ TEST_F(DataframeScanTest, ReadsEveryStorageType) {
   EXPECT_TRUE(batch.column(3).type().Is<Int64>());
   EXPECT_TRUE(batch.column(4).type().Is<Double>());
   EXPECT_TRUE(batch.column(5).type().Is<String>());
-  EXPECT_THAT(test::ReadColumn<uint32_t>(batch, 0), ElementsAre(0u, 1u));
-  EXPECT_THAT(test::ReadColumn<uint32_t>(batch, 1), ElementsAre(7u, 9u));
-  EXPECT_THAT(test::ReadColumn<int32_t>(batch, 2), ElementsAre(-3, 4));
-  EXPECT_THAT(test::ReadColumn<int64_t>(batch, 3), ElementsAre(kBig, kBig + 1));
-  EXPECT_THAT(test::ReadColumn<double>(batch, 4), ElementsAre(1.5, 2.5));
+  EXPECT_THAT(test::ReadColumn<uint32_t>(batch, 0),
+              ::testing::ElementsAre(0u, 1u));
+  EXPECT_THAT(test::ReadColumn<uint32_t>(batch, 1),
+              ::testing::ElementsAre(7u, 9u));
+  EXPECT_THAT(test::ReadColumn<int32_t>(batch, 2),
+              ::testing::ElementsAre(-3, 4));
+  EXPECT_THAT(test::ReadColumn<int64_t>(batch, 3),
+              ::testing::ElementsAre(kBig, kBig + 1));
+  EXPECT_THAT(test::ReadColumn<double>(batch, 4),
+              ::testing::ElementsAre(1.5, 2.5));
   EXPECT_THAT(test::ReadColumn<StringPool::Id>(batch, 5),
-              ElementsAre(first, second));
+              ::testing::ElementsAre(first, second));
 }
 
 TEST_F(DataframeScanTest, PreservesNullableIdSemantics) {
@@ -177,7 +178,9 @@ TEST_F(DataframeScanTest, PreservesNullableIdSemantics) {
   ExpandSparse(batch);
   EXPECT_TRUE(batch.column(0).type().Is<Uint32>());
   EXPECT_THAT(test::ReadNullableColumn<uint32_t>(batch, 0),
-              ElementsAre(Optional(0u), Eq(std::nullopt), Optional(1u)));
+              ::testing::ElementsAre(::testing::Optional(0u),
+                                     ::testing::Eq(std::nullopt),
+                                     ::testing::Optional(1u)));
 
   dataframe::Dataframe dense =
       dataframe::Dataframe::CreateFromTypedSpec(kDenseId, &pool_);
@@ -195,7 +198,9 @@ TEST_F(DataframeScanTest, PreservesNullableIdSemantics) {
   EXPECT_EQ(batch.column(0).kind(), ColumnView::Kind::kSequence);
   EXPECT_TRUE(batch.column(0).type().Is<Uint32>());
   EXPECT_THAT(test::ReadNullableColumn<uint32_t>(batch, 0),
-              ElementsAre(Optional(0u), Eq(std::nullopt), Optional(2u)));
+              ::testing::ElementsAre(::testing::Optional(0u),
+                                     ::testing::Eq(std::nullopt),
+                                     ::testing::Optional(2u)));
 }
 
 // The rows an index finds are copied into one batch, however far apart they
@@ -233,10 +238,11 @@ TEST_F(DataframeScanTest, IndexScanCopiesScatteredRowsIntoOneBatch) {
   ASSERT_TRUE(scan.GetData(batch, *state));
   EXPECT_EQ(batch.column(1).kind(), ColumnView::Kind::kFlat);
   EXPECT_THAT(test::ReadColumn<int64_t>(batch, 0),
-              ElementsAre(kBig + 7, kBig + 7, kBig + 7));
-  EXPECT_THAT(
-      test::ReadNullableColumn<int64_t>(batch, 1),
-      ElementsAre(Optional(kBig), Eq(std::nullopt), Optional(kBig + 5000)));
+              ::testing::ElementsAre(kBig + 7, kBig + 7, kBig + 7));
+  EXPECT_THAT(test::ReadNullableColumn<int64_t>(batch, 1),
+              ::testing::ElementsAre(::testing::Optional(kBig),
+                                     ::testing::Eq(std::nullopt),
+                                     ::testing::Optional(kBig + 5000)));
   EXPECT_FALSE(scan.GetData(batch, *state));
 }
 

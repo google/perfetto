@@ -35,8 +35,6 @@
 namespace perfetto::trace_processor::core::exec {
 namespace {
 
-using std::nullopt;
-
 // An input row: ts, lane key and close value.
 struct Event {
   std::optional<int64_t> ts;

@@ -30,8 +30,6 @@
 namespace perfetto::trace_processor::core::exec {
 namespace {
 
-using testing::ElementsAre;
-
 // Returns the group numbers for a batch of `count` rows of `columns`.
 std::vector<uint32_t> Groups(GroupTable& table,
                              std::vector<ColumnView> columns,
@@ -57,13 +55,13 @@ TEST(GroupTableTest, NumbersKeysInTheOrderFirstSeen) {
   EXPECT_THAT(
       Groups(table, {ColumnView::Reference(StorageType{Int64{}}, keys.data())},
              5),
-      ElementsAre(0, 1, 0, 2, 1));
+      testing::ElementsAre(0, 1, 0, 2, 1));
   // A later batch gets the same numbers for keys seen in an earlier one.
   std::vector<int64_t> more = {9, 11};
   EXPECT_THAT(
       Groups(table, {ColumnView::Reference(StorageType{Int64{}}, more.data())},
              2),
-      ElementsAre(2, 3));
+      testing::ElementsAre(2, 3));
   EXPECT_EQ(table.size(), 4u);
 }
 
@@ -81,7 +79,7 @@ TEST(GroupTableTest, WhichKeysAgree) {
         Groups(table,
                {ColumnView::Reference(StorageType{Uint32{}}, narrow.data())},
                2),
-        ElementsAre(1, 0));
+        testing::ElementsAre(1, 0));
   }
   {
     GroupTable table;
@@ -93,7 +91,7 @@ TEST(GroupTableTest, WhichKeysAgree) {
                        {ColumnView::Reference(StorageType{Int64{}}, keys.data(),
                                               &valid)},
                        4),
-                ElementsAre(0, 1, 1, 2));
+                testing::ElementsAre(0, 1, 1, 2));
   }
   {
     GroupTable table;
@@ -101,7 +99,7 @@ TEST(GroupTableTest, WhichKeysAgree) {
     EXPECT_THAT(
         Groups(table,
                {ColumnView::Reference(StorageType{Double{}}, keys.data())}, 4),
-        ElementsAre(0, 1, 1, 0));
+        testing::ElementsAre(0, 1, 1, 0));
   }
   {
     GroupTable table;
@@ -110,7 +108,7 @@ TEST(GroupTableTest, WhichKeysAgree) {
     EXPECT_THAT(
         Groups(table,
                {ColumnView::Reference(StorageType{String{}}, keys.data())}, 3),
-        ElementsAre(0, 1, 0));
+        testing::ElementsAre(0, 1, 0));
   }
   {
     GroupTable table;
@@ -120,7 +118,7 @@ TEST(GroupTableTest, WhichKeysAgree) {
                        {ColumnView::Reference(StorageType{Int64{}}, a.data()),
                         ColumnView::Reference(StorageType{Int64{}}, b.data())},
                        4),
-                ElementsAre(0, 1, 2, 0));
+                testing::ElementsAre(0, 1, 2, 0));
   }
 }
 
@@ -135,12 +133,12 @@ TEST(GroupTableTest, ZeroAfterNullInEarlierBatch) {
       Groups(table,
              {ColumnView::Reference(StorageType{Int64{}}, keys.data(), &valid)},
              2),
-      ElementsAre(0, 1));
+      testing::ElementsAre(0, 1));
   std::vector<int64_t> zero = {0, 5};
   EXPECT_THAT(
       Groups(table, {ColumnView::Reference(StorageType{Int64{}}, zero.data())},
              2),
-      ElementsAre(2, 1));
+      testing::ElementsAre(2, 1));
 }
 
 // Nulls are read 64 rows at a time: those at the edges of a word and in a
@@ -192,7 +190,7 @@ TEST(GroupTableTest, GrowsPastManyGroups) {
   EXPECT_THAT(
       Groups(table, {ColumnView::Reference(StorageType{Int64{}}, first.data())},
              2),
-      ElementsAre(0, 1));
+      testing::ElementsAre(0, 1));
 }
 
 TEST(GroupTableTest, FindAddsNoGroup) {
@@ -207,7 +205,7 @@ TEST(GroupTableTest, FindAddsNoGroup) {
         Groups(table,
                {ColumnView::Reference(StorageType{Uint32{}}, probe.data())}, 4,
                false),
-        ElementsAre(1, kNo, 0, 1));
+        testing::ElementsAre(1, kNo, 0, 1));
     EXPECT_EQ(table.size(), 2u);
   }
   {
@@ -226,7 +224,7 @@ TEST(GroupTableTest, FindAddsNoGroup) {
                        {ColumnView::Reference(StorageType{Int64{}},
                                               probe.data(), &probe_valid)},
                        3, false),
-                ElementsAre(kNo, 0, 1));
+                testing::ElementsAre(kNo, 0, 1));
     EXPECT_EQ(table.size(), 2u);
   }
 }
@@ -239,7 +237,7 @@ TEST(GroupTableTest, NullStringsAreNull) {
   EXPECT_THAT(
       Groups(table, {ColumnView::Reference(StorageType{String{}}, keys.data())},
              2),
-      ElementsAre(0, 1));
+      testing::ElementsAre(0, 1));
   EXPECT_TRUE(table.HasNull(0));
   EXPECT_FALSE(table.HasNull(1));
 }
