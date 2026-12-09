@@ -2269,3 +2269,38 @@ class JsonParser(TestSuite):
           "flow_count","slice_count","neg_dur_count","flow_end_without_start"
           0,3,3,1
         """))
+
+  def test_json_v1_flow_skips_ended_child_and_instant(self):
+    return DiffTestBlueprint(
+        trace=Json('''
+          {
+            "traceEvents": [
+              {"ph": "X", "cat": "c", "pid": 1, "tid": 1, "ts": 100, "dur": 100, "name": "ParentA"},
+              {"ph": "X", "cat": "c", "pid": 1, "tid": 1, "ts": 110, "dur": 30, "name": "ChildA"},
+              {"ph": "i", "cat": "c", "pid": 1, "tid": 1, "ts": 120, "s": "t", "name": "InstA"},
+              {"ph": "s", "cat": "c", "pid": 1, "tid": 1, "ts": 150, "id": "0x1", "name": "Flow"},
+              {"ph": "X", "cat": "c", "pid": 1, "tid": 2, "ts": 200, "dur": 100, "name": "ParentB"},
+              {"ph": "X", "cat": "c", "pid": 1, "tid": 2, "ts": 210, "dur": 10, "name": "ChildB"},
+              {"ph": "t", "cat": "c", "pid": 1, "tid": 2, "ts": 250, "id": "0x1", "name": "Flow"},
+              {"ph": "X", "cat": "c", "pid": 1, "tid": 1, "ts": 300, "dur": 100, "name": "ParentC"},
+              {"ph": "i", "cat": "c", "pid": 1, "tid": 1, "ts": 330, "s": "t", "name": "InstC"},
+              {"ph": "f", "cat": "c", "pid": 1, "tid": 1, "ts": 350, "id": "0x1", "bp": "e", "name": "Flow"}
+            ]
+          }
+        '''),
+        query='''
+          SELECT
+            s_out.name AS slice_out,
+            s_out.ts AS out_ts,
+            s_in.name AS slice_in,
+            s_in.ts AS in_ts
+          FROM flow AS f
+          JOIN slice AS s_out ON f.slice_out = s_out.id
+          JOIN slice AS s_in ON f.slice_in = s_in.id
+          ORDER BY s_out.ts, s_in.ts;
+        ''',
+        out=Csv("""
+          "slice_out","out_ts","slice_in","in_ts"
+          "ParentA",100000,"ParentB",200000
+          "ParentB",200000,"ParentC",300000
+        """))

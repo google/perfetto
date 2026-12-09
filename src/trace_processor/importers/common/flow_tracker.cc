@@ -44,9 +44,9 @@ FlowTracker::~FlowTracker() = default;
   timestamps were equal. But because of our sequential processing of a trace
   it is a bit tricky to make it here.
   We suspect that this case is too rare or impossible */
-void FlowTracker::Begin(TrackId track_id, FlowId flow_id) {
+void FlowTracker::Begin(int64_t ts, TrackId track_id, FlowId flow_id) {
   std::optional<SliceId> open_slice_id =
-      context_->slice_tracker->GetTopmostSliceOnTrack(track_id);
+      context_->slice_tracker->GetTopmostSliceOnTrack(track_id, ts);
   if (!open_slice_id) {
     context_->stats_tracker->IncrementStats(stats::flow_no_enclosing_slice);
     return;
@@ -62,9 +62,9 @@ void FlowTracker::Begin(SliceId slice_id, FlowId flow_id) {
   }
 }
 
-void FlowTracker::Step(TrackId track_id, FlowId flow_id) {
+void FlowTracker::Step(int64_t ts, TrackId track_id, FlowId flow_id) {
   std::optional<SliceId> open_slice_id =
-      context_->slice_tracker->GetTopmostSliceOnTrack(track_id);
+      context_->slice_tracker->GetTopmostSliceOnTrack(track_id, ts);
   if (!open_slice_id) {
     context_->stats_tracker->IncrementStats(stats::flow_no_enclosing_slice);
     return;
@@ -87,7 +87,8 @@ void FlowTracker::Step(SliceId new_id, FlowId flow_id) {
   *it = new_id;
 }
 
-void FlowTracker::End(TrackId track_id,
+void FlowTracker::End(int64_t ts,
+                      TrackId track_id,
                       FlowId flow_id,
                       bool bind_enclosing_slice,
                       bool close_flow) {
@@ -96,8 +97,11 @@ void FlowTracker::End(TrackId track_id,
     return;
   }
   std::optional<SliceId> open_slice_id =
-      context_->slice_tracker->GetTopmostSliceOnTrack(track_id);
+      context_->slice_tracker->GetTopmostSliceOnTrack(track_id, ts);
   if (!open_slice_id) {
+    if (close_flow) {
+      flow_to_slice_map_.Erase(flow_id);
+    }
     context_->stats_tracker->IncrementStats(stats::flow_no_enclosing_slice);
     return;
   }
@@ -144,8 +148,12 @@ void FlowTracker::ClosePendingEventsOnTrack(TrackId track_id,
     return;
 
   for (FlowId flow_id : *iter) {
-    SliceId slice_out_id = flow_to_slice_map_[flow_id];
-    InsertFlow(flow_id, slice_out_id, slice_id);
+    SliceId* slice_out_id = flow_to_slice_map_.Find(flow_id);
+    if (!slice_out_id) {
+      context_->stats_tracker->IncrementStats(stats::flow_end_without_start);
+      continue;
+    }
+    InsertFlow(flow_id, *slice_out_id, slice_id);
   }
 
   pending_flow_ids_map_.Erase(track_id);

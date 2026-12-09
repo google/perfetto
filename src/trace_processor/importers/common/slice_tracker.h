@@ -175,7 +175,13 @@ class SliceTracker {
 
   void SetOnSliceBeginCallback(OnSliceBeginCallback callback);
 
-  std::optional<SliceId> GetTopmostSliceOnTrack(TrackId track_id) const;
+  // Returns the innermost slice on |track_id|'s stack that is open at
+  // |timestamp|: pending (Begin) slices that started at or before
+  // |timestamp|, Scoped slices whose half-open [ts, ts + dur) contains
+  // |timestamp|, and instant (dur == 0) slices only at exactly their ts.
+  // Has no side effects on the stack.
+  std::optional<SliceId> GetTopmostSliceOnTrack(TrackId track_id,
+                                                int64_t timestamp) const;
 
  private:
   // Slices which have been opened but haven't been closed yet will be marked

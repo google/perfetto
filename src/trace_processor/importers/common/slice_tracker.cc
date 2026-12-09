@@ -339,15 +339,37 @@ void SliceTracker::SetOnSliceBeginCallback(OnSliceBeginCallback callback) {
 }
 
 std::optional<SliceId> SliceTracker::GetTopmostSliceOnTrack(
-    TrackId track_id) const {
+    TrackId track_id,
+    int64_t timestamp) const {
   const auto* iter = stacks_.Find(track_id);
   if (!iter)
     return std::nullopt;
   const auto& stack = iter->slice_stack;
-  if (stack.empty())
-    return std::nullopt;
-  const auto& slice = context_->storage->slice_table();
-  return stack.back().row.ToRowReference(slice).id();
+  const auto& slices = context_->storage->slice_table();
+  for (auto it = stack.rbegin(); it != stack.rend(); ++it) {
+    tables::SliceTable::ConstRowReference ref = it->row.ToRowReference(slices);
+    int64_t start_ts = ref.ts();
+    if (timestamp < start_ts)
+      continue;
+    int64_t dur = ref.dur();
+    if (dur == kPendingDuration)
+      return ref.id();
+    if (dur == 0) {
+      // Match MaybeCloseStack's instant semantics (new_dur == 0): an instant
+      // slice is open at its exact timestamp and closed strictly after it.
+      if (timestamp == start_ts)
+        return ref.id();
+      continue;
+    }
+    // Scoped slices occupy half-open [start_ts, start_ts + dur). Use unsigned
+    // subtraction to avoid signed overflow on extreme timestamps/durations.
+    if (dur > 0 &&
+        static_cast<uint64_t>(timestamp) - static_cast<uint64_t>(start_ts) <
+            static_cast<uint64_t>(dur)) {
+      return ref.id();
+    }
+  }
+  return std::nullopt;
 }
 
 bool SliceTracker::MaybeCloseStack(TrackInfo& track_info,
