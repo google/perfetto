@@ -488,6 +488,7 @@ void ConsumerIPCClientImpl::CloneSession(CloneSessionArgs args) {
   if (!args.unique_session_name.empty()) {
     req.set_unique_session_name(args.unique_session_name);
   }
+  req.set_skip_max_retention_ms(args.skip_max_retention_ms);
   req.set_skip_trace_filter(args.skip_trace_filter);
   req.set_for_bugreport(args.for_bugreport);
   if (!args.clone_trigger_name.empty()) {

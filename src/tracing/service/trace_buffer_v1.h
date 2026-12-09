@@ -278,6 +278,7 @@ class TraceBufferV1 : public TraceBuffer {
   TraceBufferProtoVms* protovms() override;
 
   void set_read_only() override { read_only_ = true; }
+  void ClearMaxRetentionMs() override;
   const TraceStats::BufferStats& stats() const override { return stats_; }
   const WriterStats& writer_stats() const override { return writer_stats_; }
   size_t size() const override { return size_; }

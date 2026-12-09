@@ -323,16 +323,9 @@ class TracingServiceImpl : public TracingService {
   bool DoCloneBuffers(const TracingSession&,
                       const std::set<BufferID>&,
                       PendingClone*);
-  base::Status FinishCloneSession(ConsumerEndpointImpl*,
-                                  TracingSessionID,
-                                  std::vector<std::unique_ptr<TraceBuffer>>,
-                                  std::vector<int64_t> buf_cloned_timestamps,
-                                  bool skip_filter,
-                                  bool final_flush_outcome,
-                                  std::optional<TriggerInfo> clone_trigger,
-                                  base::Uuid*,
-                                  int64_t clone_started_timestamp_ns,
-                                  base::ScopedFile output_file_fd);
+  base::Status FinishCloneSession(TracingSessionID src_tsid,
+                                  PendingClone*,
+                                  base::Uuid* new_uuid);
   void OnFlushDoneForClone(TracingSessionID src_tsid,
                            PendingCloneID clone_id,
                            const std::set<BufferID>& buf_ids,
