@@ -2818,6 +2818,8 @@ perfetto_filegroup(
         "src/trace_processor/core/exec/tree_order.cc",
         "src/trace_processor/core/exec/tree_order.h",
         "src/trace_processor/core/exec/variant.h",
+        "src/trace_processor/core/exec/window.cc",
+        "src/trace_processor/core/exec/window.h",
     ],
 )
 

@@ -104,6 +104,8 @@ source_set("exec") {
     "tree_order.cc",
     "tree_order.h",
     "variant.h",
+    "window.cc",
+    "window.h",
   ]
   deps = [
     "../../../../gn:default_deps",
@@ -167,6 +169,7 @@ perfetto_unittest_source_set("unittests") {
     "tree_key_paths_unittest.cc",
     "tree_number_nodes_unittest.cc",
     "tree_order_unittest.cc",
+    "window_unittest.cc",
   ]
   deps = [
     ":exec",
