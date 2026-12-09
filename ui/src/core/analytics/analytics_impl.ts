@@ -24,7 +24,11 @@ import type {Command} from '../../public/commands';
 import type {Policy} from '../../public/policy';
 import type {TraceInfoImpl} from '../trace_info_impl';
 import {PluginLoadedReporter} from './plugin_loaded_reporter';
-import {PluginUsageReporter, type UsagePreview} from './plugin_usage_reporter';
+import {
+  PluginUsageReporter,
+  toPluginUsageEvents,
+  type UsagePreview,
+} from './plugin_usage_reporter';
 import {buildTraceLoadedEvent} from './trace_loaded_reporter';
 
 const PAGE_TITLE = 'no-page-title';
@@ -72,7 +76,8 @@ function getReferrer(): string {
 // of event from the facts the rest of core reports. These are only sent when
 // Policy.useAdvancedAnalytics is on. Each kind of event has a unique `kind`,
 // which is how code tells them apart.
-export type AdvancedAnalyticsEvent = TraceLoadedEvent | PluginLoadedEvent;
+export type AdvancedAnalyticsEvent =
+  TraceLoadedEvent | PluginLoadedEvent | PluginUsageEvent;
 
 // A random ID for one trace load, shared by all of its events.
 export type TraceLoadId = Brand<string, 'TraceLoadId'>;
@@ -104,6 +109,22 @@ export interface PluginLoadedEvent {
   readonly loadMs: number;
   // Whether the plugin had registered at least one track at trace load time.
   readonly hasTracks: boolean;
+}
+
+// One owner's usage during one interval. The events of one interval share a
+// report ID.
+export interface PluginUsageEvent {
+  readonly kind: 'plugin_usage';
+  readonly reportId: string;
+  // The trace that was open, if any.
+  readonly traceLoadId?: TraceLoadId;
+  readonly intervalMs: number;
+  // A plugin ID, or 'core' or 'unattributed'.
+  readonly plugin: string;
+  // Usage statistics.
+  readonly screenSamples: number;
+  readonly mouseMs: number;
+  readonly interactions: number;
 }
 
 // Interface exposed only to core (for the initialize method).
@@ -374,8 +395,10 @@ class AnalyticsImpl implements AnalyticsInternal {
     if (!this.initialized_) return;
     const allowed = this.getPolicy().useAdvancedAnalytics;
     if (allowed && this.usageReporter === undefined) {
-      this.usageReporter = new PluginUsageReporter(() => {
-        // Reports are only recorded for now. Sending them comes next.
+      this.usageReporter = new PluginUsageReporter((report) => {
+        for (const event of toPluginUsageEvents(report)) {
+          this.logAdvancedEvent(event);
+        }
       }, this.getCurrentTraceLoadId);
     } else if (!allowed && this.usageReporter !== undefined) {
       this.usageReporter[Symbol.dispose]();
@@ -437,6 +460,19 @@ function toGoogleAnalyticsParams(
         plugin: event.plugin,
         load_ms: event.loadMs,
         has_tracks: event.hasTracks ? 1 : 0,
+      };
+    case 'plugin_usage':
+      return {
+        report_id: event.reportId,
+        // Left out before any trace is loaded.
+        ...(event.traceLoadId !== undefined && {
+          trace_load_id: event.traceLoadId,
+        }),
+        interval_ms: event.intervalMs,
+        plugin: event.plugin,
+        screen_samples: event.screenSamples,
+        mouse_ms: event.mouseMs,
+        interactions: event.interactions,
       };
     default:
       assertUnreachable(event);
