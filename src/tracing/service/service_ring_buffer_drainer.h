@@ -154,6 +154,10 @@ class ServiceRingBufferDrainer : public SharedRingBufferReader::Delegate {
   uint64_t drain_time_ns_ = 0;
   uint64_t drain_max_time_ns_ = 0;
 
+  // Transient single-entry destination cache valid only during Drain().
+  TraceBuffer* cached_destination_buffer_ = nullptr;
+  BufferID cached_destination_id_ = 0;
+
   PERFETTO_THREAD_CHECKER(thread_checker_)
 };
 
