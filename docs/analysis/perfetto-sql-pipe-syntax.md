@@ -263,17 +263,24 @@ Diagram(OneOrMore(
 Diagram(Choice(0,
   Sequence(Terminal('COUNT'), Terminal('('), Terminal('*'), Terminal(')')),
   Sequence(
-    Choice(0, Terminal('SUM'), Terminal('MIN'), Terminal('MAX')),
+    Choice(0, Terminal('COUNT'), Terminal('SUM'), Terminal('MIN'),
+           Terminal('MAX')),
     Terminal('('), NonTerminal('column'), Terminal(')'))))
 ```
 
 - **Forms:** Each aggregate needs an `AS` name. Expressions, `DISTINCT`,
   `FILTER`, `OVER` and other functions are rejected.
-- **`COUNT(*)`** counts rows.
-- **`SUM`, `MIN` and `MAX`** take an integer column. They skip `NULL`s and
-  return `NULL` if every value is `NULL`. A column from a SQL source whose type
-  is not known in advance is checked when the query runs.
-- **Results** are `LONG` columns. Overflow is an error.
+- **`COUNT(*)`** counts rows, and **`COUNT(column)`** the rows where the column
+  is not `NULL`.
+- **`SUM`, `MIN` and `MAX`** skip `NULL`s and return `NULL` if every value is
+  `NULL`.
+- **Types:** `COUNT`, `MIN` and `MAX` take any column, and `SUM` a numeric one.
+  A column from a SQL source whose type is not known in advance is read as
+  integers, checked when the query runs.
+- **Results:** Counts are `LONG`. `SUM`, `MIN` and `MAX` give the type of their
+  column: `MIN` and `MAX` compare strings by their bytes, and doubles with
+  `-0.0` equal to `0.0`. An integer `SUM` which overflows is an error; a double
+  `SUM` adds its values in the order they arrive.
 - **Scope:** Every aggregate reads the row from before the stage, so one
   aggregate cannot read another.
 - **Names:** An aggregate can take a name another column has. That name is then

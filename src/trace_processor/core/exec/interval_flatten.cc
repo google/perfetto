@@ -77,7 +77,7 @@ IntervalFlatten::IntervalFlatten(IntervalFlattenSpec spec)
     : spec_(std::move(spec)), keyed_(!spec_.lanes.key_columns.empty()) {
   subtract_ = true;
   for (const AggregateCall& call : spec_.aggregates) {
-    functions_.push_back(&GetAggregateFunction(call.function));
+    functions_.push_back(&GetAggregateFunction(call));
     subtract_ &= functions_.back()->can_subtract();
     offsets_.push_back(stride_);
     stride_ += functions_.back()->state_words();
@@ -341,6 +341,7 @@ bool IntervalFlatten::Apply(State& s, const RowBatch* in) const {
 // it has if `nulls`.
 GroupStates IntervalFlatten::States(State& s, uint32_t i, bool nulls) const {
   GroupStates states{s.states.data() + offsets_[i], stride_};
+  states.pool = spec_.aggregates[i].pool;
   if (functions_[i]->tracks_seen()) {
     states.seen = s.seen_bytes[i]->For(kFirstSlot + s.slots, nulls);
   }
@@ -467,11 +468,11 @@ OpResult IntervalFlatten::Yield(RowBatch& out,
       out.AddColumn(s.served_keys.column(k), s.served_keys.buffer(k));
     }
   }
-  for (ColumnBuffer* output : s.outputs) {
-    ColumnBuffer& buffer = *output;
+  for (uint32_t i = 0; i < s.outputs.size(); ++i) {
+    ColumnBuffer& buffer = *s.outputs[i];
     // Take the view before moving the buffer, since argument evaluation order
     // is unspecified.
-    ColumnView view = ResultView(buffer);
+    ColumnView view = ResultView(*functions_[i], buffer);
     out.AddColumn(view, std::move(buffer));
   }
   out.AddColumn(ColumnView::Reference(StorageType{Uint32{}}, s.segment_groups),
