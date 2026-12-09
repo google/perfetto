@@ -102,8 +102,7 @@ WITH
         AND a_resume > 0 THEN 'cold'
         WHEN a_start > 0
         AND a_resume > 0 THEN 'warm'
-        WHEN a_resume > 0 THEN 'hot'
-        ELSE NULL
+        ELSE 'hot'
       END AS startup_type,
       bind_application_dur,
       activity_start_dur,
@@ -144,7 +143,7 @@ WITH
         a_resume > 0
     )
   )
-SELECT * FROM startup_with_type WHERE startup_type IS NOT NULL;
+SELECT * FROM startup_with_type;
 
 -- All activity startups in the trace by startup id.
 -- Populated by different scripts depending on the platform version/contents.
