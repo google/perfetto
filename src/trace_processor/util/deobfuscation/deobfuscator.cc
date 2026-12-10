@@ -522,6 +522,9 @@ base::Status ProguardParser::AddLine(std::string line) {
   }
 
   bool is_member = line[0] == ' ';
+  if (is_member && skipping_removed_class_) {
+    return base::Status();
+  }
   if (is_member && !current_class_) {
     return base::Status(
         "Failed to parse proguard map. Saw member before class.");
@@ -530,6 +533,18 @@ base::Status ProguardParser::AddLine(std::string line) {
     auto opt_cls = ParseClass(std::move(line));
     if (!opt_cls)
       return base::Status("Class not found.");
+    // R8 maps every class it removes to the same synthetic name
+    // (R8$$REMOVED$$CLASS$$<n>, or L8$$REMOVED$$CLASS$$<n> in the
+    // "# L8 Desugaring Mapping" section). The placeholder does not exist in
+    // the dex, so skip these classes and their members instead of reporting
+    // them as duplicates.
+    if (base::StartsWith(opt_cls->obfuscated_name, "R8$$REMOVED$$CLASS$$") ||
+        base::StartsWith(opt_cls->obfuscated_name, "L8$$REMOVED$$CLASS$$")) {
+      current_class_ = nullptr;
+      skipping_removed_class_ = true;
+      return base::Status();
+    }
+    skipping_removed_class_ = false;
     auto p = mapping_.emplace(std::move(opt_cls->obfuscated_name),
                               std::move(opt_cls->deobfuscated_name));
     if (!p.second) {
@@ -579,7 +594,11 @@ base::Status ProguardParser::AddLine(std::string line) {
 
 bool ProguardParser::AddLines(std::string contents) {
   size_t lineno = 1;
-  for (base::StringSplitter lines(std::move(contents), '\n'); lines.Next();) {
+  // Keep empty lines so that lineno matches the line numbers in the file.
+  for (base::StringSplitter lines(
+           std::move(contents), '\n',
+           base::StringSplitter::EmptyTokenMode::ALLOW_EMPTY_TOKENS);
+       lines.Next();) {
     auto status = AddLine(lines.cur_token());
     if (!status.ok()) {
       PERFETTO_ELOG("Failed to parse proguard map (line %zu): %s", lineno,

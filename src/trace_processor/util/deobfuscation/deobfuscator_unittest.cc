@@ -16,9 +16,12 @@
 
 #include "src/trace_processor/util/deobfuscation/deobfuscator.h"
 
+#include <cstring>
 #include <string>
 #include <utility>
 
+#include "perfetto/base/logging.h"
+#include "perfetto/ext/base/string_utils.h"
 #include "protos/perfetto/trace/profiling/deobfuscation.pbzero.h"
 #include "protos/perfetto/trace/trace.pbzero.h"
 #include "protos/perfetto/trace/trace_packet.pbzero.h"
@@ -39,6 +42,8 @@ using ::testing::_;
 using ::testing::ElementsAre;
 using ::testing::Eq;
 using ::testing::Pair;
+
+char g_last_log_message[256];
 
 TEST(ProguardParserTest, ReadClass) {
   ProguardParser p;
@@ -659,6 +664,54 @@ com.example.B -> a:
                           Pair("b", "com.example.A.bar"),
                           Pair("c", "com.example.A.baz"),
                           Pair("d", "com.example.A.foo")));
+}
+
+TEST(ProguardParserTest, R8RemovedClassDuplicates) {
+  ProguardParser p;
+  const char input[] = R"(
+com.example.Kept -> a:
+    int field -> b
+
+# L8 Desugaring Mapping
+j$.util.DesugarA -> R8$$REMOVED$$CLASS$$0:
+    int x -> c
+j$.util.DesugarB -> R8$$REMOVED$$CLASS$$0:
+    int y -> c
+    void z() -> d
+j$.util.DesugarC -> L8$$REMOVED$$CLASS$$0:
+com.example.After -> e:
+    int field -> f
+)";
+
+  ASSERT_TRUE(p.AddLines(std::string(input)));
+  auto mapping = p.ConsumeMapping();
+  EXPECT_THAT(mapping, ElementsAre(Pair("a", _), Pair("e", _)));
+  EXPECT_THAT(mapping.find("a")->second.deobfuscated_fields(),
+              ElementsAre(Pair("b", "field")));
+  EXPECT_THAT(mapping.find("e")->second.deobfuscated_fields(),
+              ElementsAre(Pair("f", "field")));
+}
+
+TEST(ProguardParserTest, ErrorLineNumberCountsBlankLines) {
+  ProguardParser p;
+  // Line 1: com.example.A, line 2: blank, line 3: com.example.B,
+  // line 4: com.example.C (duplicate of a).
+  const char input[] =
+      "com.example.A -> a:\n"
+      "\n"
+      "com.example.B -> b:\n"
+      "com.example.C -> a:\n";
+
+  g_last_log_message[0] = '\0';
+  base::SetLogMessageCallback(+[](base::LogMessageCallbackArgs args) {
+    base::SprintfTrunc(g_last_log_message, sizeof(g_last_log_message), "%s",
+                       args.message);
+  });
+  bool ok = p.AddLines(std::string(input));
+  base::SetLogMessageCallback(nullptr);
+  EXPECT_FALSE(ok);
+  EXPECT_NE(strstr(g_last_log_message, "(line 4): Duplicate class."), nullptr)
+      << g_last_log_message;
 }
 
 }  // namespace
