@@ -950,12 +950,6 @@ bool CpuReader::ParseField(const Field& field,
     case kBoolToUint64:
       ReadIntoVarInt<uint8_t>(field_start, field_id, message);
       return true;
-    case kInode32ToUint64:
-      ReadIntoVarInt<uint32_t>(field_start, field_id, message);
-      return true;
-    case kInode64ToUint64:
-      ReadIntoVarInt<uint64_t>(field_start, field_id, message);
-      return true;
     case kPid32ToInt32:
     case kPid32ToInt64:
       ReadPid(field_start, field_id, message, metadata);
