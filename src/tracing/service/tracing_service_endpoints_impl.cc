@@ -49,6 +49,7 @@ namespace {
 // We retry a drain pass that hit its limit after this delay, so writers that
 // keep winning chunk state transitions can't keep the service thread busy.
 constexpr uint32_t kV2DrainRetryDelayMs = 1;
+constexpr uint32_t kV2MaxImmediateRechecks = 64;
 
 // Partially encodes a CommitDataRequest in an int32 for the purposes of
 // metatracing. Note that it encodes only the bottom 10 bits of the producer id
@@ -891,15 +892,25 @@ void ProducerEndpointImpl::DrainV2RingBufferImpl(bool scrape_active_chunks) {
     return;
   const bool needs_another_drain =
       v2_ring_buffer_drainer_->Drain(scrape_active_chunks);
+  // Active writers fill a chunk in microseconds, so recheck before backing off.
+  const bool waiting_on_writer =
+      v2_ring_buffer_drainer_->stopped_at_active_chunk();
+  if (!waiting_on_writer)
+    v2_active_chunk_rechecks_ = 0;
   if (needs_another_drain && !v2_drain_retry_scheduled_) {
     v2_drain_retry_scheduled_ = true;
-    weak_runner_.PostDelayedTask(
-        [this, scrape_active_chunks] {
-          // The next pass can request another retry if it also hits a limit.
-          v2_drain_retry_scheduled_ = false;
-          DrainV2RingBufferImpl(scrape_active_chunks);
-        },
-        kV2DrainRetryDelayMs);
+    auto retry = [this, scrape_active_chunks] {
+      // The next pass can request another retry if it also hits a limit.
+      v2_drain_retry_scheduled_ = false;
+      DrainV2RingBufferImpl(scrape_active_chunks);
+    };
+    if (waiting_on_writer &&
+        v2_active_chunk_rechecks_ < kV2MaxImmediateRechecks) {
+      ++v2_active_chunk_rechecks_;
+      weak_runner_.PostTask(std::move(retry));
+    } else {
+      weak_runner_.PostDelayedTask(std::move(retry), kV2DrainRetryDelayMs);
+    }
   }
   // SMB v2 chunks arrive in write order, so this producer's write batch is
   // complete after each pass, even if another pass follows.

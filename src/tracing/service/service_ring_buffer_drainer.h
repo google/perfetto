@@ -110,6 +110,9 @@ class ServiceRingBufferDrainer : public SharedRingBufferReader::Delegate {
   // fills, its writers drop packets, or stall and time out.
   bool Drain(bool scrape_active_chunks = true);
 
+  // Whether the last Drain() stopped at a chunk its writer is still filling.
+  bool stopped_at_active_chunk() const { return stopped_at_active_chunk_; }
+
   // Mapping size for the service's memory guardrail.
   size_t size_bytes() const { return memory_->size(); }
 
@@ -153,6 +156,7 @@ class ServiceRingBufferDrainer : public SharedRingBufferReader::Delegate {
   // Calls to Drain() that ran the reader, and their total and longest time on
   // the monotonic clock.
   uint64_t drain_passes_ = 0;
+  bool stopped_at_active_chunk_ = false;
   uint64_t drain_time_ns_ = 0;
   uint64_t drain_max_time_ns_ = 0;
 

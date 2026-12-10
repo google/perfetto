@@ -232,6 +232,8 @@ class ProducerEndpointImpl
   std::unique_ptr<tracing_v2::ServiceRingBufferDrainer> v2_ring_buffer_drainer_;
   // True while a delayed DrainV2RingBuffer() retry is pending.
   bool v2_drain_retry_scheduled_ = false;
+  // Consecutive immediate retries while waiting on an active chunk.
+  uint32_t v2_active_chunk_rechecks_ = 0;
 
   void DrainV2RingBufferImpl(bool scrape_active_chunks);
   PERFETTO_THREAD_CHECKER(thread_checker_)

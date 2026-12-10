@@ -61,6 +61,7 @@ bool ServiceRingBufferDrainer::Drain(bool scrape_active_chunks) {
   const base::TimeNanos time_before = base::GetWallTimeNs();
   reader_.set_scrape_only_stalled_chunks(!scrape_active_chunks);
   const auto result = reader_.Drain(ring_buffer_.num_chunks());
+  stopped_at_active_chunk_ = result.stopped_at_active_chunk;
   const auto pass_time_ns =
       static_cast<uint64_t>((base::GetWallTimeNs() - time_before).count());
   ++drain_passes_;
