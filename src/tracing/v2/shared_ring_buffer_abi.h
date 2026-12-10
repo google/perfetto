@@ -836,18 +836,17 @@ inline uint32_t MaxFragmentSizeForEmptyChunk(uint32_t chunk_size) {
 // |size| must be at most protozero::proto_utils::kMaxMessageLength.
 inline uint8_t* WriteFragmentSizeReversed(uint8_t* sizes_begin, uint32_t size) {
   PERFETTO_DCHECK(size <= protozero::proto_utils::kMaxMessageLength);
-  // TODO(sashwinbalaji): Add proto_utils::WriteVarIntReversed to write directly
-  // into the directory. This would avoid the temporary buffer and copy below.
-  uint8_t encoded[kMaxFragmentSizeVarIntBytes];
-  const uint8_t* const encoded_end =
-      protozero::proto_utils::WriteVarInt(size, encoded);
-  const size_t encoded_size = static_cast<size_t>(encoded_end - encoded);
+  if (PERFETTO_LIKELY(size < 0x80)) {
+    *--sizes_begin = static_cast<uint8_t>(size);
+    return sizes_begin;
+  }
   // Put the first varint byte at the highest address: the reader starts
   // there and reads towards lower addresses (see ReadFragmentSizeReversed()).
-  for (size_t i = 0; i < encoded_size; ++i) {
-    --sizes_begin;
-    *sizes_begin = encoded[i];
+  while (size >= 0x80) {
+    *--sizes_begin = static_cast<uint8_t>((size & 0x7fu) | 0x80u);
+    size >>= 7;
   }
+  *--sizes_begin = static_cast<uint8_t>(size);
   return sizes_begin;
 }
 
@@ -878,23 +877,25 @@ inline std::optional<uint32_t> ReadFragmentSizeReversed(
     const uint8_t** sizes_cursor) {
   PERFETTO_DCHECK(lower_bound <= *sizes_cursor);
   const uint8_t* cursor = *sizes_cursor;
-  uint32_t value = 0;
-  uint32_t num_bytes = 0;
-  // TODO(sashwinbalaji): Benchmark alternatives:
-  // - Increment a running shift by seven instead of multiplying each time.
-  // - Find the terminator first, then decode forwards with shift-and-or.
+  if (PERFETTO_UNLIKELY(cursor == lower_bound))
+    return std::nullopt;
+  const uint8_t first = *--cursor;
+  if (PERFETTO_LIKELY((first & 0x80) == 0)) {
+    *sizes_cursor = cursor;
+    return first;
+  }
+
+  uint32_t value = first & 0x7fu;
+  uint32_t shift = 7;
   for (;;) {
-    if (cursor == lower_bound || num_bytes == kMaxFragmentSizeVarIntBytes)
+    if (cursor == lower_bound || shift == 7 * kMaxFragmentSizeVarIntBytes)
       return std::nullopt;
-    --cursor;
-    const uint8_t cur = *cursor;
+    const uint8_t cur = *--cursor;
     // Reading down the directory yields the least significant group first.
-    const uint32_t data_bits = cur & 0x7f;
-    const uint32_t shift = 7 * num_bytes;
-    value |= data_bits << shift;
-    ++num_bytes;
+    value |= static_cast<uint32_t>(cur & 0x7fu) << shift;
     if ((cur & 0x80) == 0)
       break;
+    shift += 7;
   }
 
   *sizes_cursor = cursor;
