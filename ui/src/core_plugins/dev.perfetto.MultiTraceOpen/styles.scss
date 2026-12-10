@@ -17,13 +17,9 @@
 $padding-inline: 4px;
 
 .pf-multi-trace-modal {
-  .pf-text-paragraph {
-    padding-block: 8px;
-  }
-
   &__description {
     border-bottom: 1px solid var(--pf-color-border);
-    padding: 0 $padding-inline;
+    padding: 8px $padding-inline;
     font-size: var(--pf-font-size-s);
   }
 

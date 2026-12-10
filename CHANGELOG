@@ -8,7 +8,11 @@ Unreleased:
      some traces, enough to run out of memory (regression introduced in
      v59.1).
   UI:
-   *
+   * Implemented the Trace Comparison tab of the Open Multiple Traces
+     dialog. It lines up the starts of traces recorded at different times,
+     such as before and after a change, so their tracks can be pinned side
+     by side on one timeline. The same alignment is available per file in
+     the merge tab as "by start time".
   SDK:
    *
 

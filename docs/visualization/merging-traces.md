@@ -24,9 +24,8 @@ and belong on one timeline. Typical cases:
 - Several independently recorded traces from one fleet machine.
 
 Comparing runs from different points in time (before/after a regression) is
-a different task; the dialog's "Trace Comparison" tab is not yet implemented
-and links to the tracking
-[GitHub issue](https://github.com/google/perfetto/issues/2780).
+a different task: use the dialog's **Trace Comparison** tab, described in
+[Comparing traces recorded at different times](#comparing).
 
 ## Opening multiple traces
 
@@ -69,6 +68,10 @@ Traces that carry their own clock snapshots are placed automatically and say
 so on their card. For the rest, the **Align:** dropdown offers:
 
 - **automatically**: line the trace up using its clocks.
+- **by start time**: shift the trace so its first event lines up with the
+  baseline trace's first event, for example when the two recording devices'
+  clocks are unrelated but the recordings were started together. A trace
+  that shares a clock with the baseline must be on its own machine.
 - **by a fixed offset**: enter an offset in nanoseconds relative to the
   baseline trace. A positive value moves the trace later.
 
@@ -104,6 +107,23 @@ a debounce) and reports the verdict:
 Blocking errors (duplicate file names, files that failed to analyze, a
 non-integer offset) disable the **Open Traces** button until fixed. Two
 files with the same name cannot be merged; rename one on disk first.
+
+## Comparing traces recorded at different times {#comparing}
+
+The **Trace Comparison** tab overlays traces recorded at different times,
+such as the same workload run with an old and a new toolchain. Pick a
+**Baseline:** trace; every other trace is shifted so that its first event
+lines up with the baseline's first event. Each card says how far apart the
+recordings were.
+
+Each trace's tracks are kept separate and labelled with its file name, for
+example `main (old.pftrace)` and `main (new.pftrace)`. Pin the matching
+tracks from each trace to see them next to each other on one time axis.
+
+Comparison works on traces recorded with a single clock, which covers most
+SDK and JSON traces. Traces with several clocks or machines, such as system
+traces, are not supported yet. A richer comparison view is tracked in this
+[GitHub issue](https://github.com/google/perfetto/issues/2780).
 
 ## Opening and reading the result
 
