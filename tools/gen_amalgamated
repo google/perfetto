@@ -403,7 +403,7 @@ class AmalgamatedProject(object):
       if 'include_dirs' in target:
         include_dirs.update(
             [gn_utils.label_to_path(d) for d in target['include_dirs']])
-    return include_dirs
+    return sorted(include_dirs)
 
   def _add_source_included_header(self, include_dirs, allowed_files,
                                   header_name):
@@ -576,7 +576,7 @@ class AmalgamatedProject(object):
       self.source_defines.append('#define %s' % name)
       self.source_defines.append('#endif')
 
-    for name in self.defines:
+    for name in sorted(self.defines):
       add_define(name)
     for target_name, source_name in self.get_source_files():
       self._add_source(target_name, source_name)
@@ -633,8 +633,8 @@ Build settings:
 Example build command:
 
 %s
-""" % (header_file, source_file, ' '.join(self.cflags), ' '.join(
-        self.ldflags), ' '.join(self.libs), ' '.join(build_cmd))
+""" % (header_file, source_file, ' '.join(sorted(self.cflags)), ' '.join(
+        sorted(self.ldflags)), ' '.join(sorted(self.libs)), ' '.join(build_cmd))
 
   def get_build_command(self, output_prefix, system_buildtools=False):
     """Returns an example command line for building the output source."""
