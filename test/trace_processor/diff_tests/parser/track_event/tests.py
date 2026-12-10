@@ -3151,3 +3151,138 @@ class TrackEvent(TestSuite):
         "track_descriptor_reserved_dimension_name",1
         "track_dimension_conflicting_value",1
         """))
+
+  def test_flow_events_proto_v1_skips_ended_child_and_instant(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          trusted_packet_sequence_id: 1
+          timestamp: 0
+          track_descriptor { uuid: 1 thread { pid: 1 tid: 1 thread_name: "t1" } }
+        }
+        packet {
+          trusted_packet_sequence_id: 1
+          timestamp: 0
+          track_descriptor { uuid: 2 thread { pid: 1 tid: 2 thread_name: "t2" } }
+        }
+        packet {
+          timestamp: 10000
+          trusted_packet_sequence_id: 1
+          track_event {
+            name: "ParentA"
+            categories: "test"
+            track_uuid: 1
+            legacy_event { duration_us: 100 phase: 88 }  # 'X'
+          }
+        }
+        packet {
+          timestamp: 20000
+          trusted_packet_sequence_id: 1
+          track_event {
+            name: "ChildA"
+            categories: "test"
+            track_uuid: 1
+            legacy_event { duration_us: 30 phase: 88 }  # 'X'
+          }
+        }
+        packet {
+          timestamp: 30000
+          trusted_packet_sequence_id: 1
+          track_event {
+            name: "InstA"
+            categories: "test"
+            track_uuid: 1
+            legacy_event { phase: 73 }  # 'I'
+          }
+        }
+        packet {
+          timestamp: 55000
+          trusted_packet_sequence_id: 1
+          track_event {
+            name: "Flow"
+            categories: "test"
+            track_uuid: 1
+            legacy_event { phase: 115 unscoped_id: 400 }  # 's'
+          }
+        }
+        packet {
+          timestamp: 60000
+          trusted_packet_sequence_id: 1
+          track_event {
+            name: "ParentB"
+            categories: "test"
+            track_uuid: 2
+            legacy_event { duration_us: 100 phase: 88 }  # 'X'
+          }
+        }
+        packet {
+          timestamp: 70000
+          trusted_packet_sequence_id: 1
+          track_event {
+            name: "ChildB"
+            categories: "test"
+            track_uuid: 2
+            legacy_event { duration_us: 10 phase: 88 }  # 'X'
+          }
+        }
+        packet {
+          timestamp: 90000
+          trusted_packet_sequence_id: 1
+          track_event {
+            name: "Flow"
+            categories: "test"
+            track_uuid: 2
+            legacy_event { phase: 116 unscoped_id: 400 }  # 't'
+          }
+        }
+        packet {
+          timestamp: 200000
+          trusted_packet_sequence_id: 1
+          track_event {
+            name: "ParentC"
+            categories: "test"
+            track_uuid: 1
+            legacy_event { duration_us: 100 phase: 88 }  # 'X'
+          }
+        }
+        packet {
+          timestamp: 230000
+          trusted_packet_sequence_id: 1
+          track_event {
+            name: "InstC"
+            categories: "test"
+            track_uuid: 1
+            legacy_event { phase: 73 }  # 'I'
+          }
+        }
+        packet {
+          timestamp: 250000
+          trusted_packet_sequence_id: 1
+          track_event {
+            name: "Flow"
+            categories: "test"
+            track_uuid: 1
+            legacy_event {
+              phase: 102  # 'f'
+              bind_to_enclosing: true
+              unscoped_id: 400
+            }
+          }
+        }
+        """),
+        query="""
+        SELECT
+          s_out.name AS slice_out,
+          s_out.ts AS out_ts,
+          s_in.name AS slice_in,
+          s_in.ts AS in_ts
+        FROM flow AS f
+        JOIN slice AS s_out ON f.slice_out = s_out.id
+        JOIN slice AS s_in ON f.slice_in = s_in.id
+        ORDER BY s_out.ts, s_in.ts;
+        """,
+        out=Csv("""
+        "slice_out","out_ts","slice_in","in_ts"
+        "ParentA",10000,"ParentB",60000
+        "ParentB",60000,"ParentC",200000
+        """))

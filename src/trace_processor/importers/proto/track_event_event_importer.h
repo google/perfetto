@@ -920,13 +920,13 @@ class TrackEventEventImporter {
     ASSIGN_OR_RETURN(auto track_id, ParseTrackAssociationForLegacy());
     switch (phase) {
       case 's':
-        context_->flow_tracker->Begin(track_id, flow_id);
+        context_->flow_tracker->Begin(ts_, track_id, flow_id);
         break;
       case 't':
-        context_->flow_tracker->Step(track_id, flow_id);
+        context_->flow_tracker->Step(ts_, track_id, flow_id);
         break;
       case 'f':
-        context_->flow_tracker->End(track_id, flow_id,
+        context_->flow_tracker->End(ts_, track_id, flow_id,
                                     legacy_event_.bind_to_enclosing(),
                                     /* close_flow = */ false);
         break;

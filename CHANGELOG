@@ -3,7 +3,11 @@ Unreleased:
    * Removed: "resolve_process_fds" option in "linux.process_stats" data
      source (deprecated since v52). The option is now a no-op.
   Trace Processor:
-   *
+   * Fixed track-scoped flow events (Fuchsia FXT, JSON v1, and TrackEvent
+     v1) binding to already-ended complete (duration) or instant child slices
+     instead of the enclosing slice open at the flow event's timestamp, and
+     stopped unmatched pending flow ends from emitting spurious flows from
+     slice 0 (recording `flow_end_without_start` instead).
   UI:
    *
   SDK:
