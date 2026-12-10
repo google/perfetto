@@ -4242,7 +4242,6 @@ TEST_F(TracingServiceImplTest, WriteIntoFileAndStopOnMaxSize) {
 
   // The preamble packets are:
   // Trace start clock snapshot
-  // Trace most recent clock snapshot
   // Trace synchronisation
   // TraceUuid
   // Config
@@ -4251,7 +4250,7 @@ TEST_F(TracingServiceImplTest, WriteIntoFileAndStopOnMaxSize) {
   // Tracing started (TracingServiceEvent)
   // All data source started (TracingServiceEvent)
   // Tracing disabled (TracingServiceEvent)
-  static const int kNumPreamblePackets = 10;
+  static const int kNumPreamblePackets = 9;
   static const int kNumTestPackets = 9;
   static const char kPayload[] = "1234567890abcdef-";
 
@@ -11078,6 +11077,50 @@ TEST_F(TracingServiceImplTest, ExtensionDescriptors) {
   consumer->DisableTracing();
   producer->WaitForDataSourceStop("data_source");
   consumer->WaitForTracingDisabled();
+}
+
+TEST_F(TracingServiceImplTest,
+       PeriodicFlushDoesNotEmitRedundantClockSnapshots) {
+  std::unique_ptr<MockConsumer> consumer = CreateMockConsumer();
+  consumer->Connect(svc.get());
+
+  std::unique_ptr<MockProducer> producer = CreateMockProducer();
+  producer->Connect(svc.get(), "mock_producer");
+  producer->RegisterDataSource("data_source");
+
+  TraceConfig trace_config;
+  trace_config.add_buffers()->set_size_kb(128);
+  trace_config.add_data_sources()->mutable_config()->set_name("data_source");
+  consumer->EnableTracing(trace_config);
+
+  producer->WaitForTracingSetup();
+  producer->WaitForDataSourceSetup("data_source");
+  producer->WaitForDataSourceStart("data_source");
+
+  auto count_clock_snapshots =
+      [](const std::vector<protos::gen::TracePacket>& pkts) {
+        size_t count = 0;
+        for (const auto& pkt : pkts) {
+          if (pkt.has_clock_snapshot())
+            count++;
+        }
+        return count;
+      };
+
+  for (int i = 0; i < 3; i++) {
+    producer->ExpectFlush(nullptr, /*reply=*/true);
+    auto flush_req = consumer->Flush();
+    ASSERT_TRUE(flush_req.WaitForReply());
+
+    auto packets = consumer->ReadBuffers();
+    EXPECT_EQ(count_clock_snapshots(packets), i == 0 ? 1u : 0u);
+  }
+
+  consumer->DisableTracing();
+  producer->WaitForDataSourceStop("data_source");
+  consumer->WaitForTracingDisabled();
+
+  EXPECT_EQ(count_clock_snapshots(consumer->ReadBuffers()), 0u);
 }
 
 }  // namespace
