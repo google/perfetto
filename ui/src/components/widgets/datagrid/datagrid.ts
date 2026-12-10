@@ -38,6 +38,7 @@ import {Icon} from '../../../widgets/icon';
 import {LinearProgress} from '../../../widgets/linear_progress';
 import {MenuDivider, MenuItem} from '../../../widgets/menu';
 import {TextInput} from '../../../widgets/text_input';
+import {Tooltip} from '../../../widgets/tooltip';
 import {
   AggregateMenu,
   ColumnMenu,
@@ -1634,7 +1635,7 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
 
       // Build column title with chevron separators
       const titleParts = colInfo?.titleParts ?? splitPath(field);
-      const titleContent = buildColumnTitle(titleParts);
+      const titleContent = buildColumnTitle(titleParts, colInfo?.description);
 
       // Build menu items
       const columnType = colInfo?.columnType;
@@ -1973,7 +1974,7 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
       // Get column info from schema
       const colInfo = getColumnInfo(schema, field);
       const titleParts = colInfo?.titleParts ?? splitPath(field);
-      const titleContent = buildColumnTitle(titleParts);
+      const titleContent = buildColumnTitle(titleParts, colInfo?.description);
 
       // Build menu items for groupBy column
       const columnType = colInfo?.columnType;
@@ -2055,8 +2056,8 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
         title = 'Count';
       } else {
         colInfo = getColumnInfo(schema, agg.field);
-        const fieldTitle = colInfo?.titleParts ?? [agg.field];
-        title = buildColumnTitle(fieldTitle);
+        const fieldTitle = colInfo?.titleParts ?? splitPath(agg.field);
+        title = buildColumnTitle(fieldTitle, colInfo?.description);
       }
 
       // Build "Change function" submenu for field-based aggregates
@@ -2409,7 +2410,7 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
       for (const groupByCol of pivot.groupBy) {
         const {id, field} = groupByCol;
         const colInfo = getColumnInfo(schema, field);
-        columnNames[id] = colInfo?.def.titleString ?? field;
+        columnNames[id] = colInfo?.titleString ?? field;
       }
 
       // Add aggregate column names with function wrapped around title
@@ -2419,7 +2420,7 @@ export class DataGrid implements m.ClassComponent<DataGridAttrs> {
           columnNames[alias] = 'COUNT';
         } else if ('field' in agg) {
           const colInfo = getColumnInfo(schema, agg.field);
-          const fieldTitle = colInfo?.def.titleString ?? agg.field;
+          const fieldTitle = colInfo?.titleString ?? agg.field;
           columnNames[alias] = `${agg.function}(${fieldTitle})`;
         }
       }
@@ -2548,14 +2549,39 @@ function getAligment(value: SqlValue): 'left' | 'right' | 'center' {
 
 /**
  * Builds a column title from title parts, interspersing chevron separators.
+ * When `description` is provided, appends an info icon with a Tooltip.
  */
-function buildColumnTitle(titleParts: m.ChildArray): m.Children[] {
-  return intersperse(
-    titleParts,
-    m(Icon, {
-      icon: 'chevron_right',
-      className: 'pf-data-grid__title-separator',
-    }),
+function buildColumnTitle(
+  titleParts: m.ChildArray,
+  description?: string,
+): m.Children {
+  const parts = titleParts.flatMap((part, i) =>
+    i === 0
+      ? [part]
+      : [
+          m(Icon, {
+            icon: 'chevron_right',
+            className: 'pf-data-grid__title-separator',
+          }),
+          part,
+        ],
+  );
+  if (description === undefined || description === '') {
+    return parts;
+  }
+  return m(
+    'span.pf-data-grid__col-title',
+    parts,
+    m(
+      Tooltip,
+      {
+        trigger: m(Icon, {
+          className: 'pf-data-grid__col-info',
+          icon: 'info',
+        }),
+      },
+      description,
+    ),
   );
 }
 

@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {defaultValueFormatter} from './export_utils';
+import {buildColumnNames, defaultValueFormatter} from './export_utils';
+import type {ColumnSchema} from './datagrid_schema';
 
 describe('export_utils', () => {
   describe('defaultValueFormatter', () => {
@@ -36,6 +37,51 @@ describe('export_utils', () => {
     it('formats Uint8Array values', () => {
       const blob = new Uint8Array([1, 2, 3, 4, 5]);
       expect(defaultValueFormatter(blob)).toEqual('Blob: 5 bytes');
+    });
+  });
+
+  describe('buildColumnNames', () => {
+    it('uses column title when defined and falls back to column path', () => {
+      const schema: ColumnSchema = {
+        shallow: {title: 'Shallow', description: 'Own bytes'},
+        unnamed: {},
+      };
+      expect(buildColumnNames(schema, ['shallow', 'unnamed', 'other'])).toEqual(
+        {
+          shallow: 'Shallow',
+          unnamed: 'unnamed',
+          other: 'other',
+        },
+      );
+    });
+
+    it('produces distinct names for parameterized and nested columns', () => {
+      const schema: ColumnSchema = {
+        name: {title: 'Name'},
+        parent: {
+          title: 'Parent',
+          schema: {
+            name: {title: 'Name'},
+          },
+        },
+        args: {
+          parameterized: true,
+          title: 'Args',
+        },
+      };
+      expect(
+        buildColumnNames(schema, [
+          'name',
+          'parent.name',
+          'args.foo',
+          'args.bar',
+        ]),
+      ).toEqual({
+        'name': 'Name',
+        'parent.name': 'Parent > Name',
+        'args.foo': 'Args[foo]',
+        'args.bar': 'Args[bar]',
+      });
     });
   });
 });
