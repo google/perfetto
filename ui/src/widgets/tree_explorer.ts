@@ -506,10 +506,21 @@ export function displayRelativeChange(
 
 // Formats a relative change, or "new" when undefined. It is rounded first so
 // that a tiny shrink reads "0.00%" rather than "-0.00%".
-function formatRelativeChange(change: number | undefined): string {
+export function formatRelativeChange(change: number | undefined): string {
   if (change === undefined) return 'new';
   const rounded = Number(change.toFixed(2)) || 0;
   return `${rounded > 0 ? '+' : ''}${rounded.toFixed(2)}%`;
+}
+
+// relativeChange for exports: a number with two decimals, or "new".
+export function exportRelativeChange(
+  baseline: number,
+  current: number,
+): string {
+  const change = relativeChange(baseline, current);
+  return change === undefined
+    ? 'new'
+    : (Number(change.toFixed(2)) || 0).toFixed(2);
 }
 
 export function getUnitDisplayName(unit: string | undefined): string {
