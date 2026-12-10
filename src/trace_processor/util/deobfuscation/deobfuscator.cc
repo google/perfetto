@@ -522,6 +522,17 @@ base::Status ProguardParser::AddLine(std::string line) {
   }
 
   bool is_member = line[0] == ' ';
+  // Skip members that belong to a removed class. For example:
+  //
+  //   com.example.Kept -> a:
+  //       int field -> b
+  //   j$.util.DesugarA -> R8$$REMOVED$$CLASS$$0:
+  //       int x -> b
+  //
+  // The placeholder class line clears current_class_, so without this check
+  // `int x -> b` would fail with "Saw member before class". Keeping the
+  // previous class instead would attach it to com.example.Kept and report a
+  // false "Member redefinition" for obfuscated field `b`.
   if (is_member && skipping_removed_class_) {
     return base::Status();
   }
