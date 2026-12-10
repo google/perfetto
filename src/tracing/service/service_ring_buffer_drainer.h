@@ -99,8 +99,8 @@ class ServiceRingBufferDrainer : public SharedRingBufferReader::Delegate {
   ServiceRingBufferDrainer& operator=(ServiceRingBufferDrainer&&) = delete;
 
   // Reads at most |ring_buffer_.num_chunks()| logical positions. Returns true
-  // if the position or retry limit was reached, so the owner should schedule
-  // another pass after a delay.
+  // if the pass read anything or reached the position or retry limit, so the
+  // owner should schedule another pass after a delay.
   //
   // A protocol error stops all future reads and records one ABI violation in
   // each authorized destination. Data already copied is kept. The producer

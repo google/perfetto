@@ -84,7 +84,9 @@ bool ServiceRingBufferDrainer::Drain() {
     return false;
   }
 
-  return result.needs_another_drain();
+  // Writers only ask at occupancy thresholds, so follow up until a pass is
+  // idle.
+  return result.needs_another_drain() || result.positions_consumed != 0;
 }
 
 void ServiceRingBufferDrainer::FillStats(

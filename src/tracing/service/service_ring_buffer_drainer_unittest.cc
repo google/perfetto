@@ -145,7 +145,8 @@ TEST_F(ServiceRingBufferDrainerTest, DrainsIntoDestination) {
   ASSERT_TRUE(WriteFragment(&writer, Packet("second")));
   writer.FinishCurrentChunk();
 
-  EXPECT_FALSE(drainer_->Drain());
+  // A pass that read data asks for a follow-up.
+  EXPECT_TRUE(drainer_->Drain());
 
   EXPECT_EQ(ReadPos(), 1u);
   EXPECT_EQ(delegate_.chunks_discarded, 0u);
@@ -168,6 +169,9 @@ TEST_F(ServiceRingBufferDrainerTest, DrainsIntoDestination) {
             Packet("first").size() + Packet("second").size());
   EXPECT_EQ(stats.drain_passes(), 1u);
   EXPECT_EQ(stats.drain_max_time_ns(), stats.drain_time_ns());
+
+  // The follow-up finds nothing and asks for no more.
+  EXPECT_FALSE(drainer_->Drain());
 }
 
 TEST_F(ServiceRingBufferDrainerTest, DiscardsInvalidWriterIds) {
@@ -343,8 +347,9 @@ TEST_F(ServiceRingBufferDrainerTest, LostRacesRequestAnotherDrain) {
 
   // The caller can retry once the writer stops winning the transition.
   Internals::SetBeforeStateTransitionCallback(reader, {});
-  EXPECT_FALSE(drainer_->Drain());
+  EXPECT_TRUE(drainer_->Drain());
   EXPECT_EQ(ReadPos(), 2u);
+  EXPECT_FALSE(drainer_->Drain());
 
   const auto packets = ReadPackets();
   ASSERT_EQ(packets.size(), 2u);
