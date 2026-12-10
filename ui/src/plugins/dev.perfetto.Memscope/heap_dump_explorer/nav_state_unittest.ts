@@ -15,8 +15,10 @@
 import {describe, expect, it} from 'vitest';
 import {matchRoute} from '../../../widgets/router';
 import {
+  formatBitmapDimensions,
   HEAP_SUBROUTES,
   normalizePathHashes,
+  parseBitmapDimensions,
   parseClassMatchMode,
   parseDominatorFlag,
   parseHexOrDecId,
@@ -91,14 +93,17 @@ describe('nav_state', () => {
 
     const bitmaps = stateToSubpage({
       view: 'bitmaps',
-      params: {filterKey: 'hash1'},
+      params: {
+        filterKey: 'hash1',
+        dimensions: {width: 1080, height: 2400},
+      },
     });
-    expect(bitmaps).toBe('bitmaps;fk=hash1');
+    expect(bitmaps).toBe('bitmaps;fk=hash1;dimensions=1080x2400');
     expect(matchRoute(bitmaps, patterns, ';')).toEqual({
       pattern: 'bitmaps',
       cacheKey: 'bitmaps',
       params: {},
-      query: {fk: 'hash1'},
+      query: {fk: 'hash1', dimensions: '1080x2400'},
     });
 
     const strings = stateToSubpage({view: 'strings', params: {q: 'a/b;c=d'}});
@@ -204,6 +209,38 @@ describe('nav_state', () => {
     expect(parseClassMatchMode(undefined)).toBe('contains');
     expect(parseClassMatchMode('')).toBe('contains');
     expect(parseClassMatchMode('other')).toBe('contains');
+  });
+
+  it('parses and formats bitmap dimensions strictly', () => {
+    expect(formatBitmapDimensions({width: 1080, height: 2400})).toBe(
+      '1080x2400',
+    );
+    expect(formatBitmapDimensions({width: 1080})).toBe('1080x');
+    expect(formatBitmapDimensions({height: 2400})).toBe('x2400');
+    expect(formatBitmapDimensions({})).toBe('');
+    expect(parseBitmapDimensions('1080x2400')).toEqual({
+      width: 1080,
+      height: 2400,
+    });
+    expect(parseBitmapDimensions('1080x')).toEqual({width: 1080});
+    expect(parseBitmapDimensions('x2400')).toEqual({height: 2400});
+    expect(parseBitmapDimensions('1080\u00d7')).toEqual({width: 1080});
+    expect(parseBitmapDimensions('\u00d72400')).toEqual({height: 2400});
+    expect(parseBitmapDimensions('512X512')).toEqual({width: 512, height: 512});
+    expect(parseBitmapDimensions('64\u00d7128')).toEqual({
+      width: 64,
+      height: 128,
+    });
+    expect(parseBitmapDimensions('0x0')).toEqual({width: 0, height: 0});
+    expect(parseBitmapDimensions('0x')).toEqual({width: 0});
+    expect(parseBitmapDimensions(undefined)).toBeUndefined();
+    expect(parseBitmapDimensions('')).toBeUndefined();
+    expect(parseBitmapDimensions('x')).toBeUndefined();
+    expect(parseBitmapDimensions('1080')).toBeUndefined();
+    expect(parseBitmapDimensions('-10x20')).toBeUndefined();
+    expect(parseBitmapDimensions('10x20x30')).toBeUndefined();
+    expect(parseBitmapDimensions('abcxdef')).toBeUndefined();
+    expect(parseBitmapDimensions('9007199254740992x10')).toBeUndefined();
   });
 
   it('replaces hash path while preserving route args and trailing fragments', () => {

@@ -29,6 +29,7 @@ import type {
 import type {HeapLinks} from './components';
 import {
   normalizePathHashes,
+  parseBitmapDimensions,
   parseClassMatchMode,
   parseDominatorFlag,
   parseHexOrDecId,
@@ -315,6 +316,12 @@ export function createHeapViews(opts: HeapViewsOpts): HeapViews {
         clearNavParam,
         hasFieldValues: session.hasFieldValues,
         filterKey: ctx.query.fk,
+        dimensions: parseBitmapDimensions(ctx.query.dimensions),
+        onDimensionsChange: (dimensions) =>
+          session.replaceNavState(upid, snapSelection, {
+            view: 'bitmaps',
+            params: {dimensions},
+          }),
       }),
     ),
 

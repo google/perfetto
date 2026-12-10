@@ -172,7 +172,7 @@ describe('memory_overview_route', () => {
     });
     expect(
       matchMemoryOverviewSubpage(
-        '/upid/3/snapshot/2/java/bitmaps;id=0x2a;fk=hash1',
+        '/upid/3/snapshot/2/java/bitmaps;id=0x2a;fk=hash1;dimensions=1080x2400',
       ),
     ).toEqual({
       upid: 3,
@@ -180,7 +180,7 @@ describe('memory_overview_route', () => {
       pattern: MEMORY_ROUTES.javaBitmaps,
       cacheKey: 'memory/upid/3/snapshot/2/java/bitmaps',
       params: {upid: '3', snap: '2'},
-      query: {id: '0x2a', fk: 'hash1'},
+      query: {id: '0x2a', fk: 'hash1', dimensions: '1080x2400'},
     });
     expect(
       matchMemoryOverviewSubpage(
@@ -460,6 +460,19 @@ describe('memory_overview_route', () => {
     expect(
       memoryOverviewHref.javaBitmaps(5, {id: 2}, {filterKey: 'hash1'}),
     ).toBe('#!/memory/upid/5/snapshot/2/java/bitmaps;fk=hash1');
+    expect(
+      memoryOverviewHref.javaBitmaps(
+        5,
+        {id: 2},
+        {dimensions: {width: 1080, height: 2400}},
+      ),
+    ).toBe('#!/memory/upid/5/snapshot/2/java/bitmaps;dimensions=1080x2400');
+    expect(
+      memoryOverviewHref.javaBitmaps(5, {id: 2}, {dimensions: {width: 1080}}),
+    ).toBe('#!/memory/upid/5/snapshot/2/java/bitmaps;dimensions=1080x');
+    expect(
+      memoryOverviewHref.javaBitmaps(5, {id: 2}, {dimensions: {height: 2400}}),
+    ).toBe('#!/memory/upid/5/snapshot/2/java/bitmaps;dimensions=x2400');
     expect(memoryOverviewHref.javaObject(5, {id: 2}, 0x2a)).toBe(
       '#!/memory/upid/5/snapshot/2/java/object/0x2a',
     );

@@ -16,6 +16,11 @@ import {assertUnreachable} from '../../../base/assert';
 
 export type ClassSearchMatchMode = 'contains' | 'exact';
 
+export interface BitmapDimensions {
+  readonly width?: number;
+  readonly height?: number;
+}
+
 export type NavState =
   | {view: 'overview'; params: Record<string, never>}
   | {view: 'classes'; params: {rootClass?: string}}
@@ -25,7 +30,10 @@ export type NavState =
       params: {cls?: string; matchMode?: ClassSearchMatchMode};
     }
   | {view: 'object'; params: {id: number}}
-  | {view: 'bitmaps'; params: {filterKey?: string}}
+  | {
+      view: 'bitmaps';
+      params: {filterKey?: string; dimensions?: BitmapDimensions};
+    }
   | {view: 'strings'; params: {q?: string}}
   | {view: 'arrays'; params: {arrayHash?: string}}
   | {
@@ -186,6 +194,42 @@ export function parseClassMatchMode(
   return raw === 'exact' ? 'exact' : 'contains';
 }
 
+export function formatBitmapDimensions(dims: BitmapDimensions): string {
+  if (dims.width === undefined && dims.height === undefined) return '';
+  return `${dims.width ?? ''}x${dims.height ?? ''}`;
+}
+
+// Parses a `WxH` dimension string (accepting ASCII `x`/`X` or `×`) where
+// either or both non-negative safe integers may be specified (e.g. `1080x2400`,
+// `1080x`, `x2400`).
+export function parseBitmapDimensions(
+  raw: string | undefined,
+): BitmapDimensions | undefined {
+  if (raw === undefined || raw === '') return undefined;
+  const match = /^(\d*)[xX\u00d7](\d*)$/.exec(raw.trim());
+  if (match === null) return undefined;
+  const [, rawW, rawH] = match;
+  const hasW = rawW !== undefined && rawW !== '';
+  const hasH = rawH !== undefined && rawH !== '';
+  if (!hasW && !hasH) return undefined;
+  let width: number | undefined;
+  if (hasW) {
+    const w = BigInt(rawW);
+    if (w > MAX_SAFE_INT_BIGINT) return undefined;
+    width = Number(w);
+  }
+  let height: number | undefined;
+  if (hasH) {
+    const h = BigInt(rawH);
+    if (h > MAX_SAFE_INT_BIGINT) return undefined;
+    height = Number(h);
+  }
+  return {
+    ...(width !== undefined ? {width} : {}),
+    ...(height !== undefined ? {height} : {}),
+  };
+}
+
 // Replaces the path (and any matrix params) in a `#!...` hash with
 // `nextBaseHash`, preserving any `?` route args (e.g. `local_cache_key`) or
 // trailing `#` fragment.
@@ -224,7 +268,15 @@ export function stateToSubpage(state: NavState): string {
     case 'bitmaps':
       return (
         HEAP_SUBROUTES.bitmaps +
-        formatMatrixParams([['fk', state.params.filterKey]])
+        formatMatrixParams([
+          ['fk', state.params.filterKey],
+          [
+            'dimensions',
+            state.params.dimensions !== undefined
+              ? formatBitmapDimensions(state.params.dimensions)
+              : undefined,
+          ],
+        ])
       );
     case 'strings':
       return (

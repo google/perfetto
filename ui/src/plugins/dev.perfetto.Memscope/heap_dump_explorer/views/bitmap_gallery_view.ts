@@ -37,6 +37,11 @@ import {
 import type {PathEntry} from '../types';
 import * as queries from '../queries';
 import type {HeapDump} from '../types';
+import {
+  type BitmapDimensions,
+  formatBitmapDimensions,
+  parseBitmapDimensions,
+} from '../nav_state';
 import {Anchor} from '../../../../widgets/anchor';
 import {DetailsShell} from '../../../../widgets/details_shell';
 
@@ -44,6 +49,20 @@ const SUMMARY_SCHEMA: ColumnSchema = {
   property: {title: 'Property', columnType: 'text'},
   value: {title: 'Value', columnType: 'text'},
 };
+
+function describeDimensionsFilter(dims: BitmapDimensions): string {
+  if (dims.width !== undefined && dims.height !== undefined) {
+    return `dimensions ${dims.width}\u00d7${dims.height}`;
+  }
+  if (dims.width !== undefined) {
+    return `width ${dims.width}`;
+  }
+  return `height ${dims.height}`;
+}
+
+function formatDimensionsLabel(dims: BitmapDimensions): string {
+  return `${dims.width ?? '*'}\u00d7${dims.height ?? '*'}`;
+}
 
 function bitmapRowToRow(r: BitmapListRow): Row {
   let retained = 0;
@@ -328,6 +347,8 @@ interface BitmapGalleryViewAttrs {
   readonly clearNavParam: (key: string) => void;
   readonly hasFieldValues?: boolean;
   readonly filterKey?: string;
+  readonly dimensions?: BitmapDimensions;
+  readonly onDimensionsChange: (dimensions?: BitmapDimensions) => void;
 }
 
 export function BitmapGalleryView(): m.Component<BitmapGalleryViewAttrs> {
@@ -403,7 +424,8 @@ export function BitmapGalleryView(): m.Component<BitmapGalleryViewAttrs> {
       alive = false;
     },
     view(vnode) {
-      const {engine, activeDump, links} = vnode.attrs;
+      const {engine, activeDump, links, dimensions, onDimensionsChange} =
+        vnode.attrs;
 
       if (!rows) {
         return m(
@@ -412,13 +434,6 @@ export function BitmapGalleryView(): m.Component<BitmapGalleryViewAttrs> {
           m('.pf-hde-loading', m(Spinner, {easing: true})),
         );
       }
-
-      const totalRetained = rows.reduce(
-        (sum, r) => sum + r.row.retainedTotal,
-        0,
-      );
-      const withPixels = rows.filter((r) => r.hasPixelData);
-      const withoutPixels = rows.filter((r) => !r.hasPixelData);
 
       if (vnode.attrs.hasFieldValues === false || rows.length === 0) {
         return m(
@@ -434,6 +449,78 @@ export function BitmapGalleryView(): m.Component<BitmapGalleryViewAttrs> {
           }),
         );
       }
+
+      const dimCounts = new Map<
+        string,
+        {width: number; height: number; count: number; bytes: number}
+      >();
+      for (const r of rows) {
+        const value = formatBitmapDimensions({
+          width: r.width,
+          height: r.height,
+        });
+        const existing = dimCounts.get(value);
+        if (existing !== undefined) {
+          existing.count += 1;
+          existing.bytes += r.row.retainedTotal;
+        } else {
+          dimCounts.set(value, {
+            width: r.width,
+            height: r.height,
+            count: 1,
+            bytes: r.row.retainedTotal,
+          });
+        }
+      }
+      const dimOptions = Array.from(dimCounts.entries())
+        .map(([value, d]) => ({
+          value,
+          label: `${d.width}\u00d7${d.height} (${d.count})`,
+          count: d.count,
+          bytes: d.bytes,
+          pixels: d.width * d.height,
+        }))
+        .sort(
+          (a, b) =>
+            b.bytes - a.bytes ||
+            b.count - a.count ||
+            b.pixels - a.pixels ||
+            a.value.localeCompare(b.value),
+        );
+
+      const hasDimFilter =
+        dimensions !== undefined &&
+        (dimensions.width !== undefined || dimensions.height !== undefined);
+
+      const visibleRows = hasDimFilter
+        ? rows.filter(
+            (r) =>
+              (dimensions.width === undefined ||
+                r.width === dimensions.width) &&
+              (dimensions.height === undefined ||
+                r.height === dimensions.height),
+          )
+        : rows;
+
+      const selectedDimValue = hasDimFilter
+        ? formatBitmapDimensions(dimensions)
+        : '';
+      if (hasDimFilter && !dimCounts.has(selectedDimValue)) {
+        dimOptions.unshift({
+          value: selectedDimValue,
+          label: `${formatDimensionsLabel(dimensions)} (${visibleRows.length})`,
+          count: visibleRows.length,
+          bytes: 0,
+          pixels: 0,
+        });
+      }
+
+      const totalRetained = visibleRows.reduce(
+        (sum, r) => sum + r.row.retainedTotal,
+        0,
+      );
+      const withPixels = visibleRows.filter((r) => r.hasPixelData);
+      const withoutPixels = visibleRows.filter((r) => !r.hasPixelData);
 
       const bitmapSchema = makeBitmapListSchema(links);
       const bitmapColumns = [
@@ -460,124 +547,173 @@ export function BitmapGalleryView(): m.Component<BitmapGalleryViewAttrs> {
         filters = [...f];
       };
 
+      const title = hasDimFilter
+        ? `Bitmaps (${visibleRows.length.toLocaleString()} / ${rows.length.toLocaleString()})`
+        : `Bitmaps (${rows.length.toLocaleString()})`;
+
       return m(
         DetailsShell,
         {
-          title: `Bitmaps (${rows.length.toLocaleString()})`,
+          title,
           fillHeight: true,
           className: 'pf-hde-tab--padded',
-          buttons: m(
-            'label',
-            {class: 'pf-hde-heading-control'},
-            m('span.pf-hde-heading-control__label', 'Path'),
+          buttons: [
             m(
-              Select,
-              {
-                onchange: (e: Event) => {
-                  const value = (e.target as HTMLSelectElement)
-                    .value as PathMode;
-                  pathMode = value;
-                  if (value !== 'none' && !pathsFetched[value]) {
-                    fetchPaths(engine, rows!, value);
-                  }
+              'label',
+              {class: 'pf-hde-heading-control'},
+              m('span.pf-hde-heading-control__label', 'Dimensions'),
+              m(
+                Select,
+                {
+                  value: selectedDimValue,
+                  onchange: (e: Event) => {
+                    const value = (e.target as HTMLSelectElement).value;
+                    onDimensionsChange(parseBitmapDimensions(value));
+                  },
                 },
-              },
-              [
-                m(
-                  'option',
-                  {value: 'none', selected: pathMode === 'none'},
-                  'None',
-                ),
-                m(
-                  'option',
-                  {value: 'shortest', selected: pathMode === 'shortest'},
-                  'Shortest path',
-                ),
-                m(
-                  'option',
-                  {value: 'dominator', selected: pathMode === 'dominator'},
-                  'Dominator path',
-                ),
-              ],
-            ),
-          ),
-        },
-        [
-          m('.pf-hde-card.pf-hde-mb-4', [
-            m(DataGrid, {
-              schema: SUMMARY_SCHEMA,
-              data: [
-                {property: 'Total bitmaps', value: String(rows.length)},
-                ...(withPixels.length > 0
-                  ? [
+                [
+                  m(
+                    'option',
+                    {value: '', selected: selectedDimValue === ''},
+                    `All (${rows.length.toLocaleString()})`,
+                  ),
+                  ...dimOptions.map((opt) =>
+                    m(
+                      'option',
                       {
-                        property: 'With pixel data',
-                        value: String(withPixels.length),
+                        value: opt.value,
+                        selected: selectedDimValue === opt.value,
                       },
-                    ]
-                  : []),
-                {property: 'Total retained', value: fmtSize(totalRetained)},
-              ],
-              initialColumns: [
-                {id: 'property', field: 'property'},
-                {id: 'value', field: 'value'},
-              ],
-            }),
-          ]),
-          withPixels.length > 0
-            ? m(
-                '.pf-hde-mb-4',
-                withPixels.map((r) =>
-                  m(BitmapCard, {
-                    key: r.row.id,
-                    row: r,
-                    engine,
-                    activeDump,
-                    links,
-                    pathMode,
-                    pathData:
-                      pathMode === 'none'
-                        ? undefined
-                        : (pathMaps[pathMode].get(r.row.id) ?? null),
-                  }),
-                ),
-              )
-            : null,
-          withPixels.length > 0
-            ? m('.pf-hde-mb-4', [
-                m(
-                  'h3',
-                  {class: 'pf-hde-muted-heading'},
-                  `${withPixels.length} bitmap${withPixels.length > 1 ? 's' : ''} with pixel data`,
-                ),
+                      opt.label,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            m(
+              'label',
+              {class: 'pf-hde-heading-control'},
+              m('span.pf-hde-heading-control__label', 'Path'),
+              m(
+                Select,
+                {
+                  onchange: (e: Event) => {
+                    const value = (e.target as HTMLSelectElement)
+                      .value as PathMode;
+                    pathMode = value;
+                    if (value !== 'none' && !pathsFetched[value]) {
+                      fetchPaths(engine, rows!, value);
+                    }
+                  },
+                },
+                [
+                  m(
+                    'option',
+                    {value: 'none', selected: pathMode === 'none'},
+                    'None',
+                  ),
+                  m(
+                    'option',
+                    {value: 'shortest', selected: pathMode === 'shortest'},
+                    'Shortest path',
+                  ),
+                  m(
+                    'option',
+                    {value: 'dominator', selected: pathMode === 'dominator'},
+                    'Dominator path',
+                  ),
+                ],
+              ),
+            ),
+          ],
+        },
+        visibleRows.length === 0 && hasDimFilter
+          ? m(EmptyState, {
+              icon: 'image',
+              title: `No bitmaps with ${describeDimensionsFilter(dimensions)}`,
+              fillHeight: true,
+            })
+          : [
+              m('.pf-hde-card.pf-hde-mb-4', [
                 m(DataGrid, {
-                  schema: bitmapSchema,
-                  data: withPixels.map(bitmapRowToRow),
-                  initialColumns: bitmapColumns,
-                  filters,
-                  onFiltersChanged,
-                  showExportButton: true,
+                  schema: SUMMARY_SCHEMA,
+                  data: [
+                    {
+                      property: 'Total bitmaps',
+                      value: hasDimFilter
+                        ? `${visibleRows.length} / ${rows.length}`
+                        : String(rows.length),
+                    },
+                    ...(withPixels.length > 0
+                      ? [
+                          {
+                            property: 'With pixel data',
+                            value: String(withPixels.length),
+                          },
+                        ]
+                      : []),
+                    {property: 'Total retained', value: fmtSize(totalRetained)},
+                  ],
+                  initialColumns: [
+                    {id: 'property', field: 'property'},
+                    {id: 'value', field: 'value'},
+                  ],
                 }),
-              ])
-            : null,
-          withoutPixels.length > 0
-            ? m('.pf-hde-mb-4', [
-                m(
-                  'h3',
-                  {class: 'pf-hde-muted-heading pf-hde-mt-4'},
-                  `${withoutPixels.length} bitmap${withoutPixels.length > 1 ? 's' : ''} without pixel data`,
-                ),
-                m(DataGrid, {
-                  schema: bitmapSchema,
-                  data: withoutPixels.map(bitmapRowToRow),
-                  initialColumns: bitmapColumns,
-                  filters,
-                  onFiltersChanged,
-                  showExportButton: true,
-                }),
-              ])
-            : null,
-        ],
+              ]),
+              withPixels.length > 0
+                ? m(
+                    '.pf-hde-mb-4',
+                    withPixels.map((r) =>
+                      m(BitmapCard, {
+                        key: r.row.id,
+                        row: r,
+                        engine,
+                        activeDump,
+                        links,
+                        pathMode,
+                        pathData:
+                          pathMode === 'none'
+                            ? undefined
+                            : (pathMaps[pathMode].get(r.row.id) ?? null),
+                      }),
+                    ),
+                  )
+                : null,
+              withPixels.length > 0
+                ? m('.pf-hde-mb-4', [
+                    m(
+                      'h3',
+                      {class: 'pf-hde-muted-heading'},
+                      `${withPixels.length} bitmap${withPixels.length > 1 ? 's' : ''} with pixel data`,
+                    ),
+                    m(DataGrid, {
+                      schema: bitmapSchema,
+                      data: withPixels.map(bitmapRowToRow),
+                      initialColumns: bitmapColumns,
+                      filters,
+                      onFiltersChanged,
+                      showExportButton: true,
+                    }),
+                  ])
+                : null,
+              withoutPixels.length > 0
+                ? m('.pf-hde-mb-4', [
+                    m(
+                      'h3',
+                      {class: 'pf-hde-muted-heading pf-hde-mt-4'},
+                      `${withoutPixels.length} bitmap${withoutPixels.length > 1 ? 's' : ''} without pixel data`,
+                    ),
+                    m(DataGrid, {
+                      schema: bitmapSchema,
+                      data: withoutPixels.map(bitmapRowToRow),
+                      initialColumns: bitmapColumns,
+                      filters,
+                      onFiltersChanged,
+                      showExportButton: true,
+                    }),
+                  ])
+                : null,
+            ],
       );
     },
   };

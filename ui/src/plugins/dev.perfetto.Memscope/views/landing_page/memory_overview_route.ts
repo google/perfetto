@@ -14,6 +14,7 @@
 
 import {matchRoute, type RouteMatch} from '../../../../widgets/router';
 import {
+  type BitmapDimensions,
   type ClassSearchMatchMode,
   type DefaultNavView,
   type HeapDynamicTab,
@@ -202,7 +203,10 @@ export const memoryOverviewHref = {
   javaBitmaps: (
     upid: number,
     snap: SnapshotSelection,
-    params: {readonly filterKey?: string} = {},
+    params: {
+      readonly filterKey?: string;
+      readonly dimensions?: BitmapDimensions;
+    } = {},
   ): string =>
     memoryOverviewHref.java(upid, snap, {
       view: 'bitmaps',

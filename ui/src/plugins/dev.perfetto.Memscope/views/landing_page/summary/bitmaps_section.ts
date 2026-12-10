@@ -42,6 +42,7 @@ import {
 import {nearestByTs} from '../selection';
 import {memoryOverviewHref} from '../memory_overview_route';
 import type {SnapshotSelection} from '../snapshot_clusters';
+import type {BitmapDimensions} from '../../../heap_dump_explorer/nav_state';
 import {
   deltaCell,
   emptyPanel,
@@ -241,17 +242,22 @@ function bytesOf(g: BitmapGroup): number {
   return g.selfSize + g.nativeSize + estPixels;
 }
 
+interface DimGroupEntry {
+  readonly dims?: BitmapDimensions;
+  count: number;
+  bytes: number;
+}
+
 // Group bitmaps by dimensions only (current dump's count + bytes per size).
-function groupByDims(
-  groups: BitmapGroup[],
-): Map<string, {count: number; bytes: number}> {
-  const byDims = new Map<string, {count: number; bytes: number}>();
+function groupByDims(groups: BitmapGroup[]): Map<string, DimGroupEntry> {
+  const byDims = new Map<string, DimGroupEntry>();
   for (const g of groups) {
-    const key =
+    const dims =
       g.width !== undefined && g.height !== undefined
-        ? `${g.width}×${g.height}`
-        : 'unknown';
-    const e = byDims.get(key) ?? {count: 0, bytes: 0};
+        ? {width: g.width, height: g.height}
+        : undefined;
+    const key = dims !== undefined ? `${dims.width}×${dims.height}` : 'unknown';
+    const e = byDims.get(key) ?? {dims, count: 0, bytes: 0};
     e.count += g.count;
     e.bytes += bytesOf(g);
     byDims.set(key, e);
@@ -381,14 +387,24 @@ export class BitmapsSection implements m.ClassComponent<BitmapsSectionAttrs> {
             'counts and sizes are available.',
         ];
 
-    const dimRows = (list: {key: string; count: number; bytes: number}[]) =>
+    const dimRows = (list: ({key: string} & DimGroupEntry)[]) =>
       list.slice(0, 5).map((d) => {
         const base = byDimsBase?.get(d.key);
         const shareFrac = totalBytes > 0 ? d.bytes / totalBytes : 0;
         const baseShareFrac =
           base !== undefined && baseBytes > 0 ? base.bytes / baseBytes : 0;
         return [
-          d.key,
+          d.dims !== undefined
+            ? m(
+                Anchor,
+                {
+                  href: memoryOverviewHref.javaBitmaps(upid, snapSelection, {
+                    dimensions: d.dims,
+                  }),
+                },
+                d.key,
+              )
+            : d.key,
           deltaCell(
             d.count.toLocaleString(),
             base !== undefined ? d.count - base.count : undefined,

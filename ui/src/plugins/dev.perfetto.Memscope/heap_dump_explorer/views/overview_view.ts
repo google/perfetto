@@ -66,6 +66,23 @@ function makeDuplicateBitmapSchema(links: HeapLinks): ColumnSchema {
     dimensions: {
       title: 'Dimensions',
       columnType: 'text',
+      cellRenderer: (value: SqlValue, row) => {
+        const width = Number(row.width);
+        const height = Number(row.height);
+        if (!Number.isFinite(width) || !Number.isFinite(height)) {
+          return String(value ?? '');
+        }
+        return m(
+          Anchor,
+          {
+            href: links.href({
+              view: 'bitmaps',
+              params: {dimensions: {width, height}},
+            }),
+          },
+          String(value ?? ''),
+        );
+      },
     },
     copies: {
       title: 'Copies',
@@ -357,6 +374,8 @@ export function OverviewView(): m.Component<OverviewViewAttrs> {
                 makeDuplicateBitmapSchema(links),
                 overview.duplicateBitmaps.map((g) => ({
                   dimensions: `${g.width} \u00d7 ${g.height}`,
+                  width: g.width,
+                  height: g.height,
                   groupKey: g.groupKey,
                   copies: g.count,
                   total_bytes: g.totalBytes,
