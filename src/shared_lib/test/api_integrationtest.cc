@@ -3795,4 +3795,64 @@ TEST_F(SharedLibTrackEventTest, TrackEventIsCategoryEnabled) {
   EXPECT_FALSE(PERFETTO_TE_IS_CATEGORY_ENABLED(cat1));
 }
 
+TEST_F(SharedLibTrackEventTest, SlowAndDebugTagsDisabledByDefault) {
+  const char* debug_tags[] = {"debug"};
+  const char* slow_tags[] = {"slow"};
+  struct PerfettoTeCategory plain = {
+      &perfetto_atomic_false, nullptr, {"pref.plain", nullptr, nullptr, 0}, 0};
+  struct PerfettoTeCategory dbg = {
+      &perfetto_atomic_false, nullptr, {"pref.dbg", nullptr, debug_tags, 1}, 0};
+  struct PerfettoTeCategory slow = {
+      &perfetto_atomic_false, nullptr, {"pref.slow", nullptr, slow_tags, 1}, 0};
+  struct PerfettoTeCategory* cats[] = {&plain, &dbg, &slow};
+  PerfettoTeRegisterCategories(cats, 3);
+
+  // Prefix pattern leaves slow and debug categories disabled by default.
+  {
+    TracingSession s = TracingSession::Builder()
+                           .set_data_source_name("track_event")
+                           .add_enabled_category("pref*")
+                           .Build();
+    EXPECT_TRUE(PERFETTO_TE_IS_CATEGORY_ENABLED(plain));
+    EXPECT_FALSE(PERFETTO_TE_IS_CATEGORY_ENABLED(dbg));
+    EXPECT_FALSE(PERFETTO_TE_IS_CATEGORY_ENABLED(slow));
+  }
+
+  // Exact category name still enables a debug-tagged category.
+  {
+    TracingSession s = TracingSession::Builder()
+                           .set_data_source_name("track_event")
+                           .add_enabled_category("pref.dbg")
+                           .Build();
+    EXPECT_FALSE(PERFETTO_TE_IS_CATEGORY_ENABLED(plain));
+    EXPECT_TRUE(PERFETTO_TE_IS_CATEGORY_ENABLED(dbg));
+    EXPECT_FALSE(PERFETTO_TE_IS_CATEGORY_ENABLED(slow));
+  }
+
+  // Explicit enabled_tags enables matching tagged categories.
+  {
+    TracingSession s = TracingSession::Builder()
+                           .set_data_source_name("track_event")
+                           .add_enabled_tag("debug")
+                           .Build();
+    EXPECT_FALSE(PERFETTO_TE_IS_CATEGORY_ENABLED(plain));
+    EXPECT_TRUE(PERFETTO_TE_IS_CATEGORY_ENABLED(dbg));
+    EXPECT_FALSE(PERFETTO_TE_IS_CATEGORY_ENABLED(slow));
+  }
+
+  // Explicit disabled_tags overrides the default slow/debug disable list.
+  {
+    TracingSession s = TracingSession::Builder()
+                           .set_data_source_name("track_event")
+                           .add_enabled_category("pref*")
+                           .add_disabled_tag("other")
+                           .Build();
+    EXPECT_TRUE(PERFETTO_TE_IS_CATEGORY_ENABLED(plain));
+    EXPECT_TRUE(PERFETTO_TE_IS_CATEGORY_ENABLED(dbg));
+    EXPECT_TRUE(PERFETTO_TE_IS_CATEGORY_ENABLED(slow));
+  }
+
+  PerfettoTeUnregisterCategories(cats, 3);
+}
+
 }  // namespace

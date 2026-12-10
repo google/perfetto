@@ -398,7 +398,10 @@ struct PerfettoTeHlMacroNameAndType {
 //
 // The first macro at the left specifies the outermost track, the last macro at
 // the right specifies the innermost track (the one the event should be directly
-// emitted on).
+// emitted on). The chain starts at the global root (uuid = 0), so omitting a
+// leading PERFETTO_TE_NESTED_TRACK_PROCESS(),
+// PERFETTO_TE_NESTED_TRACK_THREAD(), or PERFETTO_TE_NESTED_TRACK_REGISTERED()
+// creates a global track shared across processes.
 //
 // For example:
 //
@@ -498,6 +501,12 @@ struct PerfettoTeHlMacroNameAndType {
 
 // A counter track named `NAME` (const char*). `NAME` and its parent hierarchy
 // uniquely identify this track.
+//
+// Without a preceding parent track (such as PERFETTO_TE_NESTED_TRACK_PROCESS()
+// or PERFETTO_TE_NESTED_TRACK_THREAD()), the track UUID depends only on
+// `NAME`, so processes emitting the same `NAME` merge onto one global track.
+// Put PERFETTO_TE_NESTED_TRACK_PROCESS() first for per-process counters, or
+// use PERFETTO_TE_COUNTER_TRACK(NAME, PerfettoTeProcessTrackUuid()).
 #define PERFETTO_TE_NESTED_TRACK_COUNTER(NAME)                                 \
   PERFETTO_TE_NESTED_TRACK_PROTO(                                              \
       PerfettoTeCounterTrackUuid(NAME, 0),                                     \

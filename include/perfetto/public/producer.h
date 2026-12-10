@@ -43,8 +43,9 @@ struct PerfettoProducerInitArgs {
 
 // Initializes the global perfetto producer.
 //
-// It's ok to call this function multiple times, but if a backend was already
-// initialized, most of `args` would be ignored.
+// Initialization is tracked per backend, so calling this multiple times is
+// safe. Any backend in `args.backends` that is not initialized yet is added
+// using `args`. Already-initialized backends stay unchanged and ignore `args`.
 static inline void PerfettoProducerInit(struct PerfettoProducerInitArgs args) {
   struct PerfettoProducerBackendInitArgs* backend_args =
       PerfettoProducerBackendInitArgsCreate();
