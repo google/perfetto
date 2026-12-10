@@ -137,7 +137,8 @@ class SharedRingBufferReader {
   //   A separate attempt limit bounds retries at each position. Reaching it
   //   leaves that position unchanged and requests another drain.
   //
-  // Publishes read_pos once and wakes writers parked on a full ring buffer.
+  // Publishes read_pos every 1/64 of the ring and at the end of the pass, and
+  // wakes writers parked on a full ring buffer.
   // The budget bounds copying and delegate callbacks in this pass.
   // This lets other tasks run between passes over a large ring buffer.
   DrainResult Drain(uint32_t max_positions);
@@ -195,6 +196,7 @@ class SharedRingBufferReader {
   Delegate* const delegate_;
   const uint32_t num_chunks_;
   const uint32_t chunk_size_;
+  const uint32_t publish_interval_;
 
   // The reader owns this value and publishes it once per Drain().
   uint32_t read_pos_ = 0;
