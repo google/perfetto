@@ -11,12 +11,9 @@ Unreleased:
      mode of the session.
    * TraceBufferV2 is now the default trace buffer.
   Trace Processor:
-   * Logcat, bugreport and dumpstate log lines without a year now share one
-     rule: no line is put more than a week after the end of the trace (or
-     now, or the dumpstate header's time), the first line gets the latest
-     such year, and later lines run forward across New Year. Before, all
-     lines of a logcat file got the same year, and a logcat file opened on
-     its own took its year from a monotonic clock (usually 1970).
+   * Fixed the year guessed for year-less logcat, bugreport and dumpstate
+     lines: a logcat file opened on its own got 1970, and logs spanning
+     New Year came out of order.
    * Fixed `android_auto_multiuser_timing` (and the `android_auto_multiuser`
      metric) truncating 3+ digit user IDs and treating user IDs starting with
      `10` (e.g. 100-109) as user 10.
