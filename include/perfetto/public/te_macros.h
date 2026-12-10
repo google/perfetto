@@ -335,6 +335,14 @@ struct PerfettoTeHlMacroNameAndType {
 #define PERFETTO_TE_NO_INTERN() \
   PERFETTO_I_TE_EXTRA(PerfettoTeHlExtra, {PERFETTO_TE_HL_EXTRA_TYPE_NO_INTERN})
 
+// Tells the high-level API that the event name pointer stays valid and
+// constant for the lifetime of the tracing session (e.g. a string literal).
+// Interning keys on the pointer address instead of hashing the string
+// contents on every event. Ignored when PERFETTO_TE_NO_INTERN() is set.
+#define PERFETTO_TE_STATIC_NAME()        \
+  PERFETTO_I_TE_EXTRA(PerfettoTeHlExtra, \
+                      {PERFETTO_TE_HL_EXTRA_TYPE_STATIC_NAME})
+
 // Invokes `CB(ctx, USER_ARG)` while writing the TrackEvent when the category
 // is enabled. Inside `CB`, use PerfettoTeHlEventContextAddArg*() to copy
 // dynamic strings and values directly into the trace buffer without allocating.
