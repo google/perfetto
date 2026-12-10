@@ -1,0 +1,5 @@
+Sep 08 12:00:00.000000 myhost kernel: Booting Linux
+Sep 08 12:00:00.250000 myhost sshd[1441]: ERR: auth failed
+Sep 08 12:00:01.000000 myhost mydaemon[2836]: W0908 12:00:01.000000  3197 Utils.cpp:38] slow frame
+Sep 08 12:00:01.500000 myhost myservice[4610]: [D/mytag] tick
+Sep 08 12:00:02.000000 myhost cron[4625]: Session 551 ended

@@ -543,6 +543,7 @@ perfetto_cc_library(
         ":src_trace_processor_plugins_graph_traversal_tables",
         ":src_trace_processor_plugins_import_import",
         ":src_trace_processor_plugins_interval_intersect_interval_intersect",
+        ":src_trace_processor_plugins_journal_text_journal_text",
         ":src_trace_processor_plugins_layout_functions_layout_functions",
         ":src_trace_processor_plugins_math_functions_math_functions",
         ":src_trace_processor_plugins_metadata_metadata",
@@ -875,6 +876,7 @@ perfetto_cc_library(
         ":src_trace_processor_plugins_graph_traversal_tables",
         ":src_trace_processor_plugins_import_import",
         ":src_trace_processor_plugins_interval_intersect_interval_intersect",
+        ":src_trace_processor_plugins_journal_text_journal_text",
         ":src_trace_processor_plugins_layout_functions_layout_functions",
         ":src_trace_processor_plugins_math_functions_math_functions",
         ":src_trace_processor_plugins_metadata_metadata",
@@ -5338,6 +5340,20 @@ perfetto_filegroup(
     srcs = [
         "src/trace_processor/plugins/interval_intersect/interval_intersect.cc",
         "src/trace_processor/plugins/interval_intersect/interval_intersect.h",
+    ],
+)
+
+# GN target: //src/trace_processor/plugins/journal_text:journal_text
+perfetto_filegroup(
+    name = "src_trace_processor_plugins_journal_text_journal_text",
+    srcs = [
+        "src/trace_processor/plugins/journal_text/journal_text.cc",
+        "src/trace_processor/plugins/journal_text/journal_text.h",
+        "src/trace_processor/plugins/journal_text/journal_text_event.h",
+        "src/trace_processor/plugins/journal_text/journal_text_parser.cc",
+        "src/trace_processor/plugins/journal_text/journal_text_parser.h",
+        "src/trace_processor/plugins/journal_text/journal_text_tokenizer.cc",
+        "src/trace_processor/plugins/journal_text/journal_text_tokenizer.h",
     ],
 )
 
@@ -12426,6 +12442,7 @@ perfetto_cc_library(
         ":src_trace_processor_plugins_graph_traversal_tables",
         ":src_trace_processor_plugins_import_import",
         ":src_trace_processor_plugins_interval_intersect_interval_intersect",
+        ":src_trace_processor_plugins_journal_text_journal_text",
         ":src_trace_processor_plugins_layout_functions_layout_functions",
         ":src_trace_processor_plugins_math_functions_math_functions",
         ":src_trace_processor_plugins_metadata_metadata",

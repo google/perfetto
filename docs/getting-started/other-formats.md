@@ -1046,6 +1046,48 @@ occasionally adding fields.
   [ninja-build.org/manual.html#\_log_file](https://ninja-build.org/manual.html#_log_file)
 - **Ninja Build System Home:** [ninja-build.org](https://ninja-build.org/)
 
+## {#journalctl-format} systemd journal and syslog textual format (`journalctl`)
+
+**Description:** `journalctl` prints the systemd journal of a Linux machine as
+text. Perfetto imports its default `short` output and `short-precise`, which
+adds microseconds. Syslog files in rsyslog's traditional file format use the
+same layout with a space-padded day:
+
+```
+Sep 08 12:54:45.601910 myhost sshd[1441]: Accepted publickey for user
+Sep  8 12:54:45 myhost kernel: Booting Linux
+```
+
+**Perfetto Support:**
+
+- Entries go into the `logs` table with `log_source = 'systemd_journald'`, the
+  source the native journald data source uses, so the `linux.systemd_journald`
+  module reads both. The text has fewer fields than the native source: only
+  the hostname is kept as an arg, and the priority is inferred (below).
+- The lines carry no year and no time zone. When the file is opened in a zip
+  together with a trace, the zone comes from the trace's recorded time zone and
+  the year from the end of the trace; on its own, the times are taken as UTC
+  and the year comes from the current date. No entry is put more than a week
+  after that reference: the first entry gets the latest such year, and later
+  entries run forward from it, across New Year. Android logcat text uses the
+  same rule.
+- The text has no priority field, so the level is read from a marker at the
+  start of the message (`ERR:`, `[W/tag]`, a glog `E0908` prefix). Unmarked
+  messages are INFO.
+- Lines indented under an entry are joined to its message. journalctl's
+  `-- ... --` lines (`-- Boot <id> --`, `-- Reboot --`, the `-- Logs begin
+  at ... --` banner) end the entry above and are skipped. Other lines are
+  skipped and counted in the `journal_text_parse_failure` stat.
+- Other output modes (`-o short-iso`, `-o json`, `-o export`) and syslog files
+  in the RFC 5424 or high-precision (`2026-09-08T12:54:45.601910+02:00`)
+  formats are not parsed.
+
+**How to Generate:**
+
+```bash
+journalctl -o short-precise --no-pager > journal.txt
+```
+
 ## {#logcat-format} Android logcat textual format
 
 **Description:** Android logcat is the command-line tool used to access messages
