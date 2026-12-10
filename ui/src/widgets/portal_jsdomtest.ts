@@ -37,6 +37,13 @@ function ownerOf(selector: string): string | null | undefined {
     ?.getAttribute('data-owner');
 }
 
+function featureOf(selector: string): string | null | undefined {
+  return document
+    .querySelector(selector)
+    ?.closest('[data-feature]')
+    ?.getAttribute('data-feature');
+}
+
 describe('Portal', () => {
   test('gives moved content the owner of the area that opened it', () => {
     m.render(
@@ -73,5 +80,47 @@ describe('Portal', () => {
 
     render(undefined);
     expect(ownerOf('.popup')).toBeUndefined();
+  });
+
+  test('copies and updates data-feature within the enclosing owner', () => {
+    const render = (owner: string | undefined, feature: string | undefined) =>
+      m.render(
+        container,
+        m(
+          '',
+          {'data-owner': owner},
+          m('', {'data-feature': feature}, m(Portal, m('.popup'))),
+        ),
+      );
+
+    render('com.example.A', 'estimates_tab');
+    expect(ownerOf('.popup')).toBe('com.example.A');
+    expect(featureOf('.popup')).toBe('estimates_tab');
+
+    render('com.example.A', undefined);
+    expect(ownerOf('.popup')).toBe('com.example.A');
+    expect(featureOf('.popup')).toBeUndefined();
+
+    render('com.example.A', 'estimates_tab');
+    render(undefined, 'estimates_tab');
+    expect(ownerOf('.popup')).toBeUndefined();
+    expect(featureOf('.popup')).toBeUndefined();
+  });
+
+  test('does not copy a feature from outside a nested owner', () => {
+    m.render(
+      container,
+      m(
+        '',
+        {'data-owner': 'com.example.Outer'},
+        m(
+          '',
+          {'data-feature': 'outer_feature'},
+          m('', {'data-owner': 'com.example.Inner'}, m(Portal, m('.popup'))),
+        ),
+      ),
+    );
+    expect(ownerOf('.popup')).toBe('com.example.Inner');
+    expect(featureOf('.popup')).toBeUndefined();
   });
 });

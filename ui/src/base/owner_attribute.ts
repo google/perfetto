@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import m from 'mithril';
+import {FEATURE_ATTRIBUTE, type FeatureName} from './feature_name';
 
 // The DOM attribute that names the owner of an area of the screen. When labels
 // are nested, the innermost one wins. Core writes it wherever it draws
@@ -26,16 +27,22 @@ export const OWNER_ATTRIBUTE = 'data-owner';
 export const OWNER_IS_OVERLAY_ATTRIBUTE = 'data-owner-is-overlay';
 
 /**
- * Wraps `children` in an element that names their owner. The element uses
- * display: contents, so it doesn't affect layout.
+ * Wraps `children` in an element that names their owner (and optional
+ * sub-feature). The element uses display: contents, so it doesn't affect
+ * layout.
  */
 export function withOwner(
   owner: string | undefined,
   children: m.Children,
+  feature?: FeatureName,
 ): m.Vnode {
   return m(
     '',
-    {style: {display: 'contents'}, [OWNER_ATTRIBUTE]: owner},
+    {
+      style: {display: 'contents'},
+      [OWNER_ATTRIBUTE]: owner,
+      [FEATURE_ATTRIBUTE]: owner ? feature : undefined,
+    },
     children,
   );
 }
