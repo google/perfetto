@@ -53,7 +53,7 @@ class JsonTraceParser {
 
   void MaybeAddFlow(int64_t timestamp,
                     StringPool* pool,
-                    TrackId track_id,
+                    SliceId slice_id,
                     const JsonEvent& event);
 
   // Records a parser error against |event| at |timestamp|, attaching the event
