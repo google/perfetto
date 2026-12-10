@@ -20,9 +20,12 @@
 #include <memory>
 
 #include "perfetto/base/compiler.h"
+#include "perfetto/ext/base/flat_hash_map.h"
 #include "protos/perfetto/trace/gpu/gpu_track_event.pbzero.h"
 #include "src/trace_processor/core/plugin/plugin.h"
 #include "src/trace_processor/importers/common/gpu_tracker.h"
+#include "src/trace_processor/importers/common/stats_tracker.h"
+#include "src/trace_processor/importers/proto/packet_sequence_state_generation.h"
 #include "src/trace_processor/importers/proto/track_event_extension_parser.h"
 #include "src/trace_processor/importers/proto/typed_proto_field.h"
 #include "src/trace_processor/storage/stats.h"
@@ -71,13 +74,41 @@ class GpuTrackDescriptorParser : public TrackEventExtensionParser {
     if (gpu.has_gpu_domain_id()) {
       descriptor->dimensions.push_back({gpu_domain_key_, gpu.gpu_domain_id()});
     }
+    if (gpu.has_hw_queue_iid()) {
+      BindHwQueue(gpu.hw_queue_iid(), descriptor);
+    }
   }
 
  private:
+  // Binds the GPU hardware queue |hw_queue_iid| of the descriptor's packet
+  // sequence to its track, which then takes the queue's render stage events.
+  void BindHwQueue(uint64_t hw_queue_iid,
+                   TrackDescriptorFieldContext* descriptor) {
+    // The queue of a track is the one of its first descriptor.
+    auto [first_hw_queue_iid, inserted] =
+        hw_queue_iid_by_uuid_.Insert(descriptor->uuid, hw_queue_iid);
+    if (!inserted) {
+      if (*first_hw_queue_iid != hw_queue_iid) {
+        trace_context_->stats_tracker->IncrementStats(
+            stats::track_descriptor_gpu_queue_conflict);
+      }
+      return;
+    }
+    if (!trace_context_->gpu_tracker->BindHwQueueToTrackDescriptor(
+            trace_context_->trace_id().value,
+            descriptor->sequence_state->trusted_packet_sequence_id(),
+            hw_queue_iid, descriptor->uuid)) {
+      descriptor->errors.push_back(stats::track_descriptor_gpu_queue_conflict);
+    }
+  }
+
   TraceProcessorContext* const trace_context_;
   const StringId ugpu_key_;
   const StringId gpu_key_;
   const StringId gpu_domain_key_;
+
+  // The hw_queue_iid of the first descriptor of each track which binds one.
+  base::FlatHashMap<uint64_t, uint64_t> hw_queue_iid_by_uuid_;
 };
 
 class GpuTrackDescriptorPlugin : public Plugin<GpuTrackDescriptorPlugin> {

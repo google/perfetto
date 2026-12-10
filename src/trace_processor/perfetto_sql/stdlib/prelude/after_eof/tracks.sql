@@ -260,4 +260,5 @@ WHERE
     'vulkan_events',
     'gpu_log',
     'graphics_frame_event'
-  );
+  )
+  OR id IN (SELECT DISTINCT track_id FROM __intrinsic_gpu_render_stage_slice);

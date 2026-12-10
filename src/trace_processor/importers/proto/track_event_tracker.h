@@ -387,6 +387,23 @@ class TrackEventTracker {
 
   void OnFirstPacketOnSequence(uint32_t packet_sequence_id);
 
+  // Interns the descriptor track |uuid| for a scoped slice spanning
+  // [ts, ts + dur], reusing its TrackCompressor track group when merged with
+  // sibling or TrackEvent slices. Returns nullopt if the descriptor is not a
+  // slice track (counter, state, process, or thread track) or its hierarchy is
+  // invalid.
+  std::optional<TrackId> InternDescriptorTrackScoped(
+      uint64_t uuid,
+      StringId default_name,
+      std::optional<uint32_t> packet_sequence_id,
+      int64_t ts,
+      int64_t dur);
+
+  // Returns the value of the integer dimension |name| of the TrackDescriptor
+  // |uuid|, declared by it or inherited from a parent_uuid ancestor.
+  std::optional<int64_t> GetDescriptorIntDimension(uint64_t uuid,
+                                                   StringId name);
+
   std::optional<int64_t> range_of_interest_start_us() const {
     return range_of_interest_start_us_;
   }

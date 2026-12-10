@@ -26,6 +26,7 @@
 #include "src/trace_processor/importers/common/stats_tracker.h"
 #include "src/trace_processor/importers/proto/gpu_counter_sequence_state.h"
 #include "src/trace_processor/importers/proto/packet_sequence_state_generation.h"
+#include "src/trace_processor/importers/proto/track_event_module.h"
 #include "src/trace_processor/storage/stats.h"
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/types/trace_processor_context.h"
@@ -236,7 +237,10 @@ void GraphicsEventModule::ParseField(const ParseFieldArgs& args) {
     case TracePacket::kGpuRenderStageEventFieldNumber:
       parser_.ParseGpuRenderStageEvent(
           args.ts, args.data.sequence_state.get(),
-          args.field.Cast<TracePacket::kGpuRenderStageEvent>());
+          args.field.Cast<TracePacket::kGpuRenderStageEvent>(),
+          module_context_->track_module
+              ? module_context_->track_module->track_event_tracker()
+              : nullptr);
       return;
     case TracePacket::kGpuLogFieldNumber:
       parser_.ParseGpuLog(args.ts, args.field.Cast<TracePacket::kGpuLog>());

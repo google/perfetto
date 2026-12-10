@@ -706,6 +706,48 @@ void TrackEventTracker::OnFirstPacketOnSequence(uint32_t packet_sequence_id) {
   sequences_with_first_packet_.insert(packet_sequence_id);
 }
 
+std::optional<TrackId> TrackEventTracker::InternDescriptorTrackScoped(
+    uint64_t uuid,
+    StringId default_name,
+    std::optional<uint32_t> packet_sequence_id,
+    int64_t ts,
+    int64_t dur) {
+  State* state = descriptor_tracks_state_.Find(uuid);
+  if (!state) {
+    return std::nullopt;
+  }
+  const DescriptorTrackReservation& reservation = state->reservation;
+  if (reservation.is_counter || reservation.is_state || reservation.pid ||
+      reservation.tid) {
+    return std::nullopt;
+  }
+  State* s =
+      EnsureDescriptorTrackInterned(uuid, default_name, packet_sequence_id);
+  if (!s) {
+    return std::nullopt;
+  }
+  if (std::holds_alternative<TrackId>(*s->track_id_or_factory)) {
+    return base::unchecked_get<TrackId>(*s->track_id_or_factory);
+  }
+  const auto& factory = base::unchecked_get<TrackCompressor::TrackFactory>(
+      *s->track_id_or_factory);
+  return context_->track_compressor->Scoped(factory, ts, dur);
+}
+
+std::optional<int64_t> TrackEventTracker::GetDescriptorIntDimension(
+    uint64_t uuid,
+    StringId name) {
+  if (!descriptor_tracks_state_.Find(uuid)) {
+    return std::nullopt;
+  }
+  for (const auto& dim : ResolveDimensions(uuid)) {
+    if (dim.name == name) {
+      return dim.int_value;
+    }
+  }
+  return std::nullopt;
+}
+
 void TrackEventTracker::AddTrackArgs(
     uint64_t uuid,
     std::optional<uint32_t> packet_sequence_id,

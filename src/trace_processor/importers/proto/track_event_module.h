@@ -57,6 +57,10 @@ class TrackEventModule : public ProtoImporterModule {
     return &extension_parser_context_;
   }
 
+  TrackEventTracker* track_event_tracker() {
+    return track_event_tracker_.get();
+  }
+
  private:
   std::unique_ptr<TrackEventTracker> track_event_tracker_;
   TrackEventTokenizer tokenizer_;

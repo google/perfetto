@@ -1310,3 +1310,161 @@ class GraphicsGpuTrace(TestSuite):
           "gpufreq","gpu_frequency",1000,1500000.000000
           "gpufreq","gpu_frequency",2000,2100000.000000
         '''))
+
+  # A GpuTrackDescriptor binding a hardware queue (hw_queue_iid) is the track
+  # of the queue: its render stage events are placed directly on the
+  # descriptor's TrackEvent track (with its name, parent and dimensions) and
+  # exposed in `gpu_slice` and `gpu_track`. Overlapping events spill across
+  # sibling tracks; TrackEvent slices on the same descriptor coexist without
+  # appearing in `gpu_slice`. Unbound queues keep their default track, and a
+  # bound queue doesn't need a specification.
+  def test_gpu_render_stage_hw_queue_track_descriptor(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          trusted_packet_sequence_id: 1
+          timestamp: 0
+          sequence_flags: 1
+          interned_data {
+            graphics_contexts { iid: 1 pid: 100 api: VULKAN }
+            gpu_specifications { iid: 1 name: "queue A" }
+            gpu_specifications { iid: 2 name: "queue B" }
+          }
+        }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 10 process { pid: 100 process_name: "p" }
+            dimensions { name: "rank" int_value: 1 } } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 20 parent_uuid: 10 name: "GPU 0"
+            sibling_merge_behavior: SIBLING_MERGE_BEHAVIOR_NONE
+            [perfetto.protos.GpuTrackDescriptorExtension.gpu_track] { gpu_id: 0 } } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 21 parent_uuid: 20 name: "Stream 7"
+            [perfetto.protos.GpuTrackDescriptorExtension.gpu_track] {
+              gpu_domain_id: 2 hw_queue_iid: 1 } } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 22 parent_uuid: 20 name: "Stream 8"
+            [perfetto.protos.GpuTrackDescriptorExtension.gpu_track] {
+              hw_queue_iid: 4 } } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 80 sequence_flags: 2
+          track_event { track_uuid: 21 type: TYPE_SLICE_BEGIN name: "ann" } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 90 sequence_flags: 2
+          track_event { track_uuid: 21 type: TYPE_SLICE_END } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 100 sequence_flags: 2
+          gpu_render_stage_event { event_id: 1 duration: 10 hw_queue_iid: 1
+            context: 1 gpu_id: 0 name: "k1" } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 105 sequence_flags: 2
+          gpu_render_stage_event { event_id: 2 duration: 10 hw_queue_iid: 1
+            context: 1 gpu_id: 0 name: "k2" } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 200 sequence_flags: 2
+          gpu_render_stage_event { event_id: 3 duration: 10 hw_queue_iid: 2
+            context: 1 gpu_id: 0 name: "k3" } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 300 sequence_flags: 2
+          gpu_render_stage_event { event_id: 4 duration: 10 hw_queue_iid: 4
+            context: 1 gpu_id: 0 name: "k4" } }
+        """),
+        query="""
+        SELECT
+          t.name,
+          p.name AS parent,
+          extract_arg(t.dimension_arg_set_id, 'gpu') AS gpu,
+          extract_arg(t.dimension_arg_set_id, 'gpu_domain') AS gpu_domain,
+          extract_arg(t.dimension_arg_set_id, 'custom_dimension.rank') AS rank,
+          (
+            SELECT group_concat(name)
+            FROM (SELECT name FROM gpu_slice WHERE track_id = t.id ORDER BY ts)
+          ) AS gpu_slices,
+          (
+            SELECT group_concat(s.name)
+            FROM (
+              SELECT s.name
+              FROM slice AS s
+              JOIN track AS t2 ON t2.id = s.track_id
+              WHERE t2.track_group_id = tr.track_group_id
+              ORDER BY s.ts
+            ) AS s
+          ) AS group_slices
+        FROM gpu_track AS t
+        JOIN track AS tr ON tr.id = t.id
+        LEFT JOIN track AS p ON p.id = t.parent_id
+        ORDER BY t.name, gpu_slices;
+        """,
+        out=Csv("""
+        "name","parent","gpu","gpu_domain","rank","gpu_slices","group_slices"
+        "Stream 7","GPU 0",0,2,1,"k1","ann,k1,k2"
+        "Stream 7","GPU 0",0,2,1,"k2","ann,k1,k2"
+        "Stream 8","GPU 0",0,"[NULL]",1,"k4","k4"
+        "queue B","[NULL]",0,"[NULL]","[NULL]","k3","k3"
+        """))
+
+  # A hardware queue binding is ignored, and the queue's events stay on its
+  # default track, if another descriptor already binds the queue, if the
+  # descriptor has no gpu or is not a slice track, or (per event) if the event
+  # is on another gpu.
+  def test_gpu_render_stage_hw_queue_track_descriptor_errors(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          trusted_packet_sequence_id: 1
+          timestamp: 0
+          sequence_flags: 1
+          interned_data {
+            graphics_contexts { iid: 1 pid: 100 api: VULKAN }
+            gpu_specifications { iid: 1 name: "queue A" }
+            gpu_specifications { iid: 2 name: "queue B" }
+            gpu_specifications { iid: 3 name: "queue C" }
+          }
+        }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 30 name: "first"
+            [perfetto.protos.GpuTrackDescriptorExtension.gpu_track] {
+              gpu_id: 0 hw_queue_iid: 1 } } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 31 name: "second"
+            [perfetto.protos.GpuTrackDescriptorExtension.gpu_track] {
+              gpu_id: 0 hw_queue_iid: 1 } } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 40 name: "no gpu"
+            [perfetto.protos.GpuTrackDescriptorExtension.gpu_track] {
+              hw_queue_iid: 2 } } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 41 name: "counter" counter {}
+            [perfetto.protos.GpuTrackDescriptorExtension.gpu_track] {
+              gpu_id: 0 hw_queue_iid: 3 } } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 100 sequence_flags: 2
+          gpu_render_stage_event { event_id: 1 duration: 10 hw_queue_iid: 1
+            context: 1 gpu_id: 0 name: "k1" } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 200 sequence_flags: 2
+          gpu_render_stage_event { event_id: 2 duration: 10 hw_queue_iid: 1
+            context: 1 gpu_id: 1 name: "k2" } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 300 sequence_flags: 2
+          gpu_render_stage_event { event_id: 3 duration: 10 hw_queue_iid: 2
+            context: 1 gpu_id: 0 name: "k3" } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 400 sequence_flags: 2
+          gpu_render_stage_event { event_id: 4 duration: 10 hw_queue_iid: 3
+            context: 1 gpu_id: 0 name: "k4" } }
+        """),
+        query="""
+        SELECT t.name AS name, group_concat(s.name) AS value
+        FROM gpu_slice AS s
+        JOIN track AS t ON t.id = s.track_id
+        GROUP BY t.id
+        UNION ALL
+        SELECT name, value
+        FROM stats
+        WHERE name IN (
+          'gpu_render_stage_queue_gpu_mismatch',
+          'track_descriptor_gpu_queue_conflict',
+          'track_descriptor_invalid_gpu_queue')
+        ORDER BY name;
+        """,
+        out=Csv("""
+        "name","value"
+        "first","k1"
+        "gpu_render_stage_queue_gpu_mismatch",1
+        "queue A","k2"
+        "queue B","k3"
+        "queue C","k4"
+        "track_descriptor_gpu_queue_conflict",1
+        "track_descriptor_invalid_gpu_queue",2
+        """))

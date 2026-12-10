@@ -1182,6 +1182,23 @@ namespace perfetto::trace_processor::stats {
   F(track_descriptor_invalid_gpu_id,            kSingle,  kError,  kAnalysis, Scope::kMachineAndTrace,  \
       "A GpuTrackDescriptor declared a negative gpu_id. The gpu_id is "       \
       "ignored. This is a bug in the trace producer."),                        \
+  F(track_descriptor_gpu_queue_conflict,        kSingle,  kError,  kAnalysis, Scope::kMachineAndTrace,  \
+      "A GpuTrackDescriptor bound a GPU hardware queue (hw_queue_iid on its "  \
+      "packet sequence) which another TrackDescriptor already binds, or a "    \
+      "re-emitted descriptor bound a different queue. The first binding is "   \
+      "kept and the other one is ignored. This is a bug in the trace "         \
+      "producer."),                                                            \
+  F(track_descriptor_invalid_gpu_queue,         kSingle,  kError,  kAnalysis, Scope::kMachineAndTrace,  \
+      "A GpuTrackDescriptor bound a GPU hardware queue, but it is not a "      \
+      "slice track with a gpu (a gpu_id declared by it or by a parent_uuid "   \
+      "ancestor): process, thread, counter and state tracks cannot bind a "    \
+      "queue. The binding is ignored and the track is imported as a regular "  \
+      "track. This is a bug in the trace producer."),                          \
+  F(gpu_render_stage_queue_gpu_mismatch,        kSingle,  kError,  kAnalysis, Scope::kMachineAndTrace,  \
+      "A GpuRenderStageEvent was on a GPU hardware queue bound by a "          \
+      "GpuTrackDescriptor whose gpu differs from the gpu_id of the event. "    \
+      "The event is placed on the default track of its queue instead. This "   \
+      "is a bug in the trace producer."),                                      \
   F(track_descriptor_invalid_child_ordering,    kSingle,  kError,  kAnalysis, Scope::kMachineAndTrace,  \
       "A TrackDescriptor specified an invalid or unrecognized value for "      \
       "child_tracks_ordering. The descriptor is ignored. This is a bug in "    \

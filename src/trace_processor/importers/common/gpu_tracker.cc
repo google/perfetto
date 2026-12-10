@@ -17,6 +17,7 @@
 #include "src/trace_processor/importers/common/gpu_tracker.h"
 
 #include <cstdint>
+#include <optional>
 #include <string_view>
 #include <vector>
 
@@ -146,6 +147,24 @@ void GpuTracker::AddEventWait(uint64_t waited_event_id, SliceId slice_id) {
   } else {
     waiting->push_back(slice_id);
   }
+}
+
+bool GpuTracker::BindHwQueueToTrackDescriptor(uint32_t trace_id,
+                                              uint32_t packet_sequence_id,
+                                              uint64_t hw_queue_iid,
+                                              uint64_t uuid) {
+  auto [bound_uuid, inserted] = hw_queue_track_descriptors_.Insert(
+      {trace_id, packet_sequence_id, hw_queue_iid}, uuid);
+  return inserted || *bound_uuid == uuid;
+}
+
+std::optional<uint64_t> GpuTracker::GetHwQueueTrackDescriptor(
+    uint32_t trace_id,
+    uint32_t packet_sequence_id,
+    uint64_t hw_queue_iid) const {
+  const uint64_t* uuid = hw_queue_track_descriptors_.Find(
+      {trace_id, packet_sequence_id, hw_queue_iid});
+  return uuid ? std::make_optional(*uuid) : std::nullopt;
 }
 
 }  // namespace perfetto::trace_processor

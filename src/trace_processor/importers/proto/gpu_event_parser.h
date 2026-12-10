@@ -49,6 +49,7 @@ class GpuRenderStageEvent_Decoder;
 namespace trace_processor {
 
 class TraceProcessorContext;
+class TrackEventTracker;
 
 struct ProtoEnumHasher {
   template <typename T>
@@ -99,9 +100,12 @@ class GpuEventParser {
       const CounterTrackMap& counter_map,
       bool report_missing,
       const protos::pbzero::GpuCounterEvent::Decoder& event);
+  // |track_event_tracker| places the events of GPU hardware queues bound by
+  // GpuTrackDescriptors on their tracks. Can be null.
   void ParseGpuRenderStageEvent(int64_t ts,
                                 PacketSequenceStateGeneration*,
-                                ConstBytes);
+                                ConstBytes,
+                                TrackEventTracker* track_event_tracker);
   void ParseGraphicsFrameEvent(int64_t timestamp, ConstBytes);
   void ParseGpuLog(int64_t ts, ConstBytes);
 
@@ -115,6 +119,19 @@ class GpuEventParser {
   void ParseGpuMemTotalEvent(int64_t, ConstBytes);
 
  private:
+  // Interns the descriptor track for the GPU hardware queue |hw_queue_iid| on
+  // |packet_sequence_id| for an event on |gpu_id| spanning [ts, ts + dur], if
+  // a GpuTrackDescriptor binds the queue. |queue_name| names it if the
+  // descriptor doesn't. Returns nullopt otherwise.
+  std::optional<TrackId> GetBoundHwQueueTrackId(
+      TrackEventTracker* track_event_tracker,
+      uint32_t packet_sequence_id,
+      uint64_t hw_queue_iid,
+      uint32_t gpu_id,
+      StringId queue_name,
+      int64_t ts,
+      int64_t dur);
+
   StringId GetFullStageName(
       PacketSequenceStateGeneration* sequence_state,
       const protos::pbzero::GpuRenderStageEvent_Decoder& event) const;
@@ -142,6 +159,10 @@ class GpuEventParser {
                            std::optional<tables::CounterTable::Id>* last_id);
 
   TraceProcessorContext* const context_;
+
+  // Validated gpu_id for GPU hardware queue TrackDescriptors, by descriptor
+  // uuid. Nullopt caches invalid descriptors so the error is logged once.
+  base::FlatHashMap<uint64_t, std::optional<uint32_t>> bound_hw_queue_gpus_;
   VulkanMemoryTracker vulkan_memory_tracker_;
 
   const StringId context_id_id_;
@@ -157,6 +178,8 @@ class GpuEventParser {
   const StringId submission_id_id_;
   const StringId hw_queue_id_id_;
   const StringId upid_id_;
+  const StringId gpu_id_;
+  const StringId track_uuid_id_;
   const StringId pid_id_;
   const StringId tid_id_;
 

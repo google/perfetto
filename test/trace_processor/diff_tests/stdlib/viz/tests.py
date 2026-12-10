@@ -665,3 +665,58 @@ class Viz(TestSuite):
           "C","Track C's description"
         """),
     )
+
+  # The track of a GPU queue bound by a GpuTrackDescriptor is part of the track
+  # event hierarchy: its parent has children, and its tracks (including the
+  # ones overlapping events spill to) are one group. Default render stage
+  # tracks are not.
+  def test_track_event_tracks_gpu_queue(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          trusted_packet_sequence_id: 1
+          timestamp: 0
+          sequence_flags: 1
+          interned_data {
+            gpu_specifications { iid: 1 name: "queue A" }
+            gpu_specifications { iid: 2 name: "queue B" }
+          }
+        }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 1 name: "GPU 0"
+            [perfetto.protos.GpuTrackDescriptorExtension.gpu_track] { gpu_id: 0 } } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 2 parent_uuid: 1 name: "Channels" } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 3 parent_uuid: 2 name: "Channel #1"
+            [perfetto.protos.GpuTrackDescriptorExtension.gpu_track] {
+              hw_queue_iid: 1 } } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 100 sequence_flags: 2
+          gpu_render_stage_event { event_id: 1 duration: 10 hw_queue_iid: 1
+            gpu_id: 0 name: "k1" } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 105 sequence_flags: 2
+          gpu_render_stage_event { event_id: 2 duration: 10 hw_queue_iid: 1
+            gpu_id: 0 name: "k2" } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 200 sequence_flags: 2
+          gpu_render_stage_event { event_id: 3 duration: 10 hw_queue_iid: 2
+            gpu_id: 0 name: "k3" } }
+        """),
+        query="""
+        INCLUDE PERFETTO MODULE viz.summary.track_event;
+        SELECT
+          g.name,
+          p.name AS parent,
+          g.has_data,
+          g.has_children,
+          (length(g.track_ids) - length(replace(g.track_ids, ',', '')) + 1)
+            AS track_count
+        FROM _track_event_tracks_ordered_groups g
+        LEFT JOIN track p ON p.id = g.parent_id
+        ORDER BY g.name;
+        """,
+        out=Csv("""
+        "name","parent","has_data","has_children","track_count"
+        "Channel #1","Channels",1,0,2
+        "Channels","GPU 0",0,1,1
+        "GPU 0","[NULL]",0,1,1
+        """))
