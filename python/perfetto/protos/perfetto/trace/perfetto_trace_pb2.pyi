@@ -5302,8 +5302,10 @@ class TraceConfig(_message.Message):
                 __slots__ = ()
                 def __init__(self) -> None: ...
             class V3(_message.Message):
-                __slots__ = ()
-                def __init__(self) -> None: ...
+                __slots__ = ("max_retention_ms",)
+                MAX_RETENTION_MS_FIELD_NUMBER: _ClassVar[int]
+                max_retention_ms: int
+                def __init__(self, max_retention_ms: _Optional[int] = ...) -> None: ...
             V1_FIELD_NUMBER: _ClassVar[int]
             V2_FIELD_NUMBER: _ClassVar[int]
             V3_FIELD_NUMBER: _ClassVar[int]
@@ -5692,12 +5694,14 @@ class TraceStats(_message.Message):
         BUFFER_TYPE_V2: TraceStats.BufferStats.BufferType
         BUFFER_TYPE_V3: TraceStats.BufferStats.BufferType
         class ExperimentalV3Stats(_message.Message):
-            __slots__ = ("bundles_written", "uncompressed_bytes_written", "compressed_bytes_written", "bundles_overwritten", "uncompressed_bytes_overwritten", "bundles_too_large", "bundling_max_us", "bundling_time_us_histogram_def", "bundling_time_us_histogram_counts", "bundling_time_us_histogram_sum", "staging_space_passes")
+            __slots__ = ("bundles_written", "uncompressed_bytes_written", "compressed_bytes_written", "bundles_overwritten", "uncompressed_bytes_overwritten", "bundles_expired", "uncompressed_bytes_expired", "bundles_too_large", "bundling_max_us", "bundling_time_us_histogram_def", "bundling_time_us_histogram_counts", "bundling_time_us_histogram_sum", "staging_space_passes")
             BUNDLES_WRITTEN_FIELD_NUMBER: _ClassVar[int]
             UNCOMPRESSED_BYTES_WRITTEN_FIELD_NUMBER: _ClassVar[int]
             COMPRESSED_BYTES_WRITTEN_FIELD_NUMBER: _ClassVar[int]
             BUNDLES_OVERWRITTEN_FIELD_NUMBER: _ClassVar[int]
             UNCOMPRESSED_BYTES_OVERWRITTEN_FIELD_NUMBER: _ClassVar[int]
+            BUNDLES_EXPIRED_FIELD_NUMBER: _ClassVar[int]
+            UNCOMPRESSED_BYTES_EXPIRED_FIELD_NUMBER: _ClassVar[int]
             BUNDLES_TOO_LARGE_FIELD_NUMBER: _ClassVar[int]
             BUNDLING_MAX_US_FIELD_NUMBER: _ClassVar[int]
             BUNDLING_TIME_US_HISTOGRAM_DEF_FIELD_NUMBER: _ClassVar[int]
@@ -5709,13 +5713,15 @@ class TraceStats(_message.Message):
             compressed_bytes_written: int
             bundles_overwritten: int
             uncompressed_bytes_overwritten: int
+            bundles_expired: int
+            uncompressed_bytes_expired: int
             bundles_too_large: int
             bundling_max_us: int
             bundling_time_us_histogram_def: _containers.RepeatedScalarFieldContainer[int]
             bundling_time_us_histogram_counts: _containers.RepeatedScalarFieldContainer[int]
             bundling_time_us_histogram_sum: _containers.RepeatedScalarFieldContainer[int]
             staging_space_passes: int
-            def __init__(self, bundles_written: _Optional[int] = ..., uncompressed_bytes_written: _Optional[int] = ..., compressed_bytes_written: _Optional[int] = ..., bundles_overwritten: _Optional[int] = ..., uncompressed_bytes_overwritten: _Optional[int] = ..., bundles_too_large: _Optional[int] = ..., bundling_max_us: _Optional[int] = ..., bundling_time_us_histogram_def: _Optional[_Iterable[int]] = ..., bundling_time_us_histogram_counts: _Optional[_Iterable[int]] = ..., bundling_time_us_histogram_sum: _Optional[_Iterable[int]] = ..., staging_space_passes: _Optional[int] = ...) -> None: ...
+            def __init__(self, bundles_written: _Optional[int] = ..., uncompressed_bytes_written: _Optional[int] = ..., compressed_bytes_written: _Optional[int] = ..., bundles_overwritten: _Optional[int] = ..., uncompressed_bytes_overwritten: _Optional[int] = ..., bundles_expired: _Optional[int] = ..., uncompressed_bytes_expired: _Optional[int] = ..., bundles_too_large: _Optional[int] = ..., bundling_max_us: _Optional[int] = ..., bundling_time_us_histogram_def: _Optional[_Iterable[int]] = ..., bundling_time_us_histogram_counts: _Optional[_Iterable[int]] = ..., bundling_time_us_histogram_sum: _Optional[_Iterable[int]] = ..., staging_space_passes: _Optional[int] = ...) -> None: ...
         BUFFER_SIZE_FIELD_NUMBER: _ClassVar[int]
         BUFFER_TYPE_FIELD_NUMBER: _ClassVar[int]
         BYTES_WRITTEN_FIELD_NUMBER: _ClassVar[int]
