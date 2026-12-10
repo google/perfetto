@@ -227,6 +227,20 @@ class SharedRingBufferReader {
   // Chunk metadata and a view of copied_fragments_ passed to OnChunkRead().
   ChunkContents copied_chunk_;
 
+  // What a failed attempt at read_pos_ already copied. Published fragments
+  // are append-only, so a retry decodes and copies only the new ones. Values
+  // come from the reader's own copy, never re-read from shared memory.
+  struct ResumeState {
+    bool valid = false;
+    uint32_t chunk_pos = 0;
+    WriterID writer_id = 0;
+    BufferID target_buffer = 0;
+    uint32_t num_fragments = 0;
+    uint32_t payload_bytes = 0;
+    uint32_t sizes_bytes = 0;
+  };
+  ResumeState resume_;
+
   Stats stats_;
 };
 
