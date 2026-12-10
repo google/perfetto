@@ -55,6 +55,10 @@ import {Popup} from '../../widgets/popup';
 import type {CanvasColors} from '../../public/canvas_colors';
 import {CodeSnippet} from '../../widgets/code_snippet';
 import type {Renderer} from '../../base/renderer';
+import {
+  filterableTracks,
+  SliceFilterForm,
+} from '../../components/tracks/slice_filter';
 
 export const TRACK_MIN_HEIGHT_SETTING = 'dev.perfetto.TrackMinHeightPx';
 export const DEFAULT_TRACK_MIN_HEIGHT_PX = 18;
@@ -721,6 +725,7 @@ const TrackPopupMenu = {
           },
         }),
       ),
+      renderFilterSlicesMenu(attrs.trace, attrs.node),
       m(MenuDivider),
       m(MenuItem, {
         label: 'Rename',
@@ -745,6 +750,17 @@ const TrackPopupMenu = {
     ];
   },
 };
+
+function renderFilterSlicesMenu(trace: Trace, node: TrackNode): m.Children {
+  const tracks = filterableTracks(trace, node);
+  if (tracks.length === 0) return undefined;
+  const kinds = new Set(tracks.map((t) => t.kind));
+  return m(
+    MenuItem,
+    {label: 'Filter into new track', icon: Icons.Filter},
+    m(SliceFilterForm, {trace, node, kinds}),
+  );
+}
 
 // Only nodes with children can be expanded or collapsed.
 function renderExpandCollapseAllButtons(node: TrackNode): m.Children[] {

@@ -24,6 +24,12 @@ import type {TrackNode, Workspace} from '../../public/workspace';
 import type {App} from '../../public/app';
 import type {Setting} from '../../public/settings';
 import {Time} from '../../base/time';
+import {
+  addFilteredTracks,
+  filterableTracks,
+  isValidNameFilter,
+  parseDepth,
+} from '../../components/tracks/slice_filter';
 
 export default class TrackUtilsPlugin implements PerfettoPlugin {
   static readonly id = 'dev.perfetto.TrackUtils';
@@ -64,6 +70,59 @@ export default class TrackUtilsPlugin implements PerfettoPlugin {
 
     // Register this command up front to block the print dialog from appearing
     // when pressing the hotkey before the trace is loaded.
+    ctx.commands.registerCommand({
+      id: 'dev.perfetto.AddFilteredTrack',
+      name: 'Filter a track or group into a new track',
+      callback: async (
+        trackArg: unknown,
+        nameArg: unknown,
+        minDepthArg: unknown,
+        maxDepthArg: unknown,
+        titleArg: unknown,
+      ) => {
+        // With a track or group, missing filter args mean "no constraint" so
+        // the command can run unattended from macros and startup commands.
+        const fromArgs = typeof trackArg === 'string';
+        const node = fromArgs
+          ? findFilterableNode(ctx, trackArg)
+          : await chooseFilterableNode(ctx);
+        if (node === undefined) {
+          if (fromArgs) throw new Error(`No filterable track: ${trackArg}`);
+          return;
+        }
+
+        let name: string | undefined;
+        let minDepth: number | undefined;
+        let maxDepth: number | undefined;
+        if (fromArgs) {
+          name = typeof nameArg === 'string' ? nameArg : undefined;
+          minDepth = depthFromArg(minDepthArg);
+          maxDepth = depthFromArg(maxDepthArg);
+        } else {
+          name = await ctx.omnibox.prompt(
+            'Slice, thread or process name: substring or /regex/',
+          );
+          if (name === undefined) return;
+          const range = await ctx.omnibox.prompt(
+            'Slice depth range, e.g. 2..5 or ..3 (empty for any)',
+          );
+          if (range === undefined) return;
+          const [lo = '', hi = lo] = range.split('..');
+          minDepth = parseDepth(lo);
+          maxDepth = parseDepth(hi);
+        }
+        if (name !== undefined && !isValidNameFilter(name)) {
+          throw new Error(`Invalid name pattern: ${name}`);
+        }
+        addFilteredTracks(
+          ctx,
+          node,
+          {name: name || undefined, minDepth, maxDepth},
+          typeof titleArg === 'string' ? titleArg : undefined,
+        );
+      },
+    });
+
     ctx.commands.registerCommand({
       id: 'dev.perfetto.FindTrackByName',
       name: 'Find track by name',
@@ -702,4 +761,41 @@ function copyMainThreadTracksToWorkspace(
 
   copyTracksWithAncestors(tracks, targetWorkspace);
   ctx.workspaces.switchWorkspace(targetWorkspace);
+}
+
+function isFilterable(ctx: TraceImpl, node: TrackNode): boolean {
+  return filterableTracks(ctx, node).length > 0;
+}
+
+// Matches a track URI first, then the first track or group with that name.
+function findFilterableNode(
+  ctx: TraceImpl,
+  uriOrName: string,
+): TrackNode | undefined {
+  const nodes = ctx.currentWorkspace.flatTracksOrdered;
+  return (
+    nodes.find((n) => n.uri === uriOrName && isFilterable(ctx, n)) ??
+    nodes.find((n) => n.name === uriOrName && isFilterable(ctx, n))
+  );
+}
+
+async function chooseFilterableNode(
+  ctx: TraceImpl,
+): Promise<TrackNode | undefined> {
+  const sel = ctx.selection.selection;
+  if (sel.kind === 'track') {
+    const node = ctx.currentWorkspace.getTrackByUri(sel.trackUri);
+    if (node !== undefined && isFilterable(ctx, node)) return node;
+  }
+  return await ctx.omnibox.prompt('Choose a track or group...', {
+    values: ctx.currentWorkspace.flatTracksOrdered.filter((n) =>
+      isFilterable(ctx, n),
+    ),
+    getName: (n) => n.fullPath.join(' \u2023 '),
+  });
+}
+
+function depthFromArg(arg: unknown): number | undefined {
+  if (typeof arg === 'number') return parseDepth(String(arg));
+  return typeof arg === 'string' ? parseDepth(arg) : undefined;
 }

@@ -223,6 +223,48 @@ will cause the command to fail.
 
 ---
 
+#### `dev.perfetto.AddFilteredTrack`
+
+Copies a slice track, or every slice track in a group, keeping only the
+slices that match a name pattern and/or depth range. The copies keep the
+original track's rendering and details panel, and the remaining slices are
+laid out again so they pack into as few rows as their nesting allows. A
+single track is pinned; a group becomes a new group at the top of the
+workspace. The same action is available as "Filter into new track" in a
+track's or group's menu.
+
+On CPU scheduling tracks the name pattern matches the thread or process
+name, and depth is ignored.
+
+**Arguments:**
+
+1. `track` (string, required): URI or name of the track or group. If several
+   share the name, the first one that can be filtered is used.
+2. `name` (string, optional): Substring to match, case-insensitive, or a
+   regex written as `/regex/`.
+3. `minDepth` (number, optional): Minimum slice depth to keep, 0 being the
+   top level.
+4. `maxDepth` (number, optional): Maximum slice depth to keep.
+5. `title` (string, optional): Name for the new track or group.
+
+**Examples:**
+
+```json
+{
+  "id": "dev.perfetto.AddFilteredTrack",
+  "args": ["rustc main", "/^(typeck|codegen_crate)$/", 0, 3, "Passes"]
+}
+```
+
+```json
+{
+  "id": "dev.perfetto.AddFilteredTrack",
+  "args": ["CPU Scheduling", "surfaceflinger"]
+}
+```
+
+---
+
 #### `dev.perfetto.AddDebugCounterTrack`
 
 Creates a counter track from a SQL query returning time-series data.
