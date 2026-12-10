@@ -3,7 +3,10 @@ Unreleased:
    * Removed: "resolve_process_fds" option in "linux.process_stats" data
      source (deprecated since v52). The option is now a no-op.
   Trace Processor:
-   *
+   * Fixed the `android_startup` metric, and anything else that includes
+     `android.frames.timeline`, using over 10x more memory than in v58 on
+     some traces, enough to run out of memory (regression introduced in
+     v59.1).
   UI:
    *
   SDK:
