@@ -2794,6 +2794,96 @@ TEST_P(SharedLibTrackEventEncodingTest, TrackEventLlInstant) {
   EXPECT_TRUE(found);
 }
 
+TEST_F(SharedLibTrackEventTest, TrackEventLlInternDbgArgName) {
+  TracingSession tracing_session = TracingSession::Builder()
+                                       .set_data_source_name("track_event")
+                                       .add_enabled_category("*")
+                                       .Build();
+
+  uint64_t dbg_arg_iid = 0;
+  if (PERFETTO_UNLIKELY(PERFETTO_ATOMIC_LOAD_EXPLICIT(
+          cat1.enabled, PERFETTO_MEMORY_ORDER_RELAXED))) {
+    struct PerfettoTeTimestamp timestamp = PerfettoTeGetTimestamp();
+    for (struct PerfettoTeLlIterator ctx =
+             PerfettoTeLlBeginSlowPath(&cat1, timestamp);
+         ctx.impl.ds.tracer != nullptr;
+         PerfettoTeLlNext(&cat1, timestamp, &ctx)) {
+      uint64_t name_iid = 0;
+      struct PerfettoDsRootTracePacket trace_packet;
+      PerfettoTeLlPacketBegin(&ctx, &trace_packet);
+      PerfettoTeLlWriteTimestamp(&trace_packet.msg, &timestamp);
+      perfetto_protos_TracePacket_set_sequence_flags(
+          &trace_packet.msg,
+          perfetto_protos_TracePacket_SEQ_NEEDS_INCREMENTAL_STATE);
+      {
+        struct PerfettoTeLlInternContext intern_ctx;
+        PerfettoTeLlInternContextInit(&intern_ctx, ctx.impl.incr,
+                                      &trace_packet.msg);
+        PerfettoTeLlInternRegisteredCat(&intern_ctx, &cat1);
+        name_iid = PerfettoTeLlInternEventName(&intern_ctx, "event");
+        dbg_arg_iid = PerfettoTeLlInternDbgArgName(&intern_ctx, "my_arg");
+        PerfettoTeLlInternContextDestroy(&intern_ctx);
+      }
+      {
+        struct perfetto_protos_TrackEvent te_msg;
+        perfetto_protos_TracePacket_begin_track_event(&trace_packet.msg,
+                                                      &te_msg);
+        perfetto_protos_TrackEvent_set_type(
+            &te_msg, perfetto_protos_TrackEvent_TYPE_INSTANT);
+        PerfettoTeLlWriteRegisteredCat(&te_msg, &cat1);
+        PerfettoTeLlWriteInternedEventName(&te_msg, name_iid);
+        {
+          struct perfetto_protos_DebugAnnotation dbg_arg;
+          perfetto_protos_TrackEvent_begin_debug_annotations(&te_msg, &dbg_arg);
+          perfetto_protos_DebugAnnotation_set_name_iid(&dbg_arg, dbg_arg_iid);
+          perfetto_protos_DebugAnnotation_set_uint_value(&dbg_arg, 42);
+          perfetto_protos_TrackEvent_end_debug_annotations(&te_msg, &dbg_arg);
+        }
+        perfetto_protos_TracePacket_end_track_event(&trace_packet.msg, &te_msg);
+      }
+      PerfettoTeLlPacketEnd(&ctx, &trace_packet);
+    }
+  }
+
+  ASSERT_NE(dbg_arg_iid, 0u);
+
+  tracing_session.StopBlocking();
+  std::vector<uint8_t> data = tracing_session.ReadBlocking();
+  bool found = false;
+  for (struct PerfettoPbDecoderField trace_field : FieldView(data)) {
+    ASSERT_THAT(trace_field, PbField(perfetto_protos_Trace_packet_field_number,
+                                     MsgField(_)));
+    IdFieldView track_event(
+        trace_field, perfetto_protos_TracePacket_track_event_field_number);
+    if (track_event.size() == 0) {
+      continue;
+    }
+    found = true;
+    EXPECT_THAT(
+        trace_field,
+        AllFieldsWithId(
+            perfetto_protos_TracePacket_interned_data_field_number,
+            ElementsAre(AllOf(
+                AllFieldsWithId(
+                    perfetto_protos_InternedData_debug_annotation_names_field_number,
+                    ElementsAre(MsgField(UnorderedElementsAre(
+                        PbField(
+                            perfetto_protos_DebugAnnotationName_iid_field_number,
+                            VarIntField(dbg_arg_iid)),
+                        PbField(
+                            perfetto_protos_DebugAnnotationName_name_field_number,
+                            StringField("my_arg")))))),
+                AllFieldsWithId(
+                    perfetto_protos_InternedData_event_names_field_number,
+                    ElementsAre(MsgField(UnorderedElementsAre(
+                        PbField(perfetto_protos_EventName_iid_field_number,
+                                VarIntField(_)),
+                        PbField(perfetto_protos_EventName_name_field_number,
+                                StringField("event"))))))))));
+  }
+  EXPECT_TRUE(found);
+}
+
 INSTANTIATE_TEST_SUITE_P(
     Encoding,
     SharedLibTrackEventEncodingTest,
