@@ -143,6 +143,16 @@ export interface AnalyticsInternal extends Analytics {
   // Records whether the user is internal on every event. Must be called before
   // initialize(), which waits for the answer before it starts sending.
   setIsInternalUser(isInternalUser: Promise<boolean>): void;
+  /**
+   * Sets a GA4 user property that GA attaches to all subsequent events.
+   * Safe to call before or after initialize().
+   *
+   * GA4 user properties are meant for a small set (max 25) of global user
+   * preferences that are sticky across sessions (theme, keyboard layout, etc).
+   * They're used to slice every event without needing JOINs. Do not add
+   * plugin-specific settings or per-visit state here.
+   */
+  setUserProperty(name: string, value: string): void;
   initialize(): Promise<void>;
 
   // Facts about what happens in the UI. Core reports them here and analytics
@@ -208,6 +218,7 @@ class NullAnalytics implements AnalyticsInternal {
     _arg: {key: string; value: string} | Promise<{key: string; value: string}>,
   ) {}
   setIsInternalUser(_isInternalUser: Promise<boolean>) {}
+  setUserProperty(_name: string, _value: string) {}
   async initialize() {}
   activeTraceChanged() {}
   traceLoaded(
@@ -298,6 +309,10 @@ class AnalyticsImpl implements AnalyticsInternal {
       // Without an answer, the policy doesn't change.
       () => {},
     );
+  }
+
+  setUserProperty(name: string, value: string) {
+    gtagGlobals.gtag('set', 'user_properties', {[name]: value});
   }
 
   // It is fine to call updatePath() and log*() functions before initialize().
