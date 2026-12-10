@@ -106,7 +106,7 @@ function makeDuplicateArraySchema(links: HeapLinks): ColumnSchema {
           {
             href: links.href({
               view: 'objects',
-              params: {cls: String(value ?? '')},
+              params: {cls: String(value ?? ''), matchMode: 'exact'},
             }),
           },
           String(value ?? ''),

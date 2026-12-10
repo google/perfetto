@@ -21,6 +21,8 @@ import type {ColumnSchema} from '../../../../components/widgets/datagrid/datagri
 import {fmtHex} from '../format';
 import type {Filter} from '../../../../components/widgets/datagrid/model';
 import {
+  ClassSearchFilter,
+  type ClassSearchMatchMode,
   type HeapLinks,
   sizeRenderer,
   countRenderer,
@@ -37,13 +39,19 @@ import type {HeapDump} from '../types';
 import {Anchor} from '../../../../widgets/anchor';
 import {DetailsShell} from '../../../../widgets/details_shell';
 
+const EMPTY_FILTERS: readonly Filter[] = [];
+
 interface AllObjectsViewAttrs {
   readonly engine: Engine;
   readonly activeDump: HeapDump;
   readonly links: HeapLinks;
-  readonly clearNavParam: (key: string) => void;
-  readonly initialClass?: string;
   readonly potentiallyMergedClasses: ReadonlySet<string>;
+  readonly classFilter: string;
+  readonly matchMode: ClassSearchMatchMode;
+  readonly onClassFilterChange: (
+    cls: string,
+    matchMode: ClassSearchMatchMode,
+  ) => void;
 }
 
 function buildQuery(activeDump: HeapDump): string {
@@ -167,42 +175,39 @@ export function AllObjectsView({
   attrs: {engine, activeDump},
 }: m.Vnode<AllObjectsViewAttrs>): m.Component<AllObjectsViewAttrs> {
   const query = buildQuery(activeDump);
-  const datasource = new SQLDataSource({
+  const rawDatasource = new SQLDataSource({
     engine,
     tableOrSubquery: query,
     preamble: SQL_PREAMBLE,
   });
+  const classSearch = new ClassSearchFilter({
+    placeholder: 'Filter by class',
+    allowExactMatch: true,
+  });
+  const datasource = classSearch.wrapDataSource(rawDatasource);
   const counter = new RowCounter();
 
-  let filters: Filter[] = [];
-
-  function applyNavFilter(
-    cls: string | undefined,
-    clearNavParam: (key: string) => void,
-  ) {
-    if (!cls) return;
-    filters = [{field: 'cls', op: '=' as const, value: cls}];
-    clearNavParam('class');
-  }
-
   return {
-    oninit(vnode) {
-      applyNavFilter(vnode.attrs.initialClass, vnode.attrs.clearNavParam);
-    },
-    onbeforeupdate(vnode) {
-      applyNavFilter(vnode.attrs.initialClass, vnode.attrs.clearNavParam);
-    },
     onremove() {
-      datasource.dispose();
+      classSearch.dispose();
+      rawDatasource.dispose();
       counter.dispose();
     },
     view(vnode) {
-      const {links, potentiallyMergedClasses} = vnode.attrs;
+      const {
+        links,
+        potentiallyMergedClasses,
+        classFilter,
+        matchMode,
+        onClassFilterChange,
+      } = vnode.attrs;
+      classSearch.sync(classFilter, matchMode, onClassFilterChange);
+
       const count = counter.use({
         engine,
         query,
         preamble: SQL_PREAMBLE,
-        filters,
+        filters: classSearch.combineFilters(EMPTY_FILTERS),
       });
 
       return m(
@@ -228,11 +233,11 @@ export function AllObjectsView({
             {id: 'reachable_count', field: 'reachable_count'},
             {id: 'heap', field: 'heap'},
           ],
-          filters,
+          filters: EMPTY_FILTERS,
+          disableFilterControls: true,
+          toolbarItemsLeft: classSearch.renderToolbarInput(),
+          emptyStateMessage: classSearch.emptyStateMessage('objects'),
           showExportButton: true,
-          onFiltersChanged: (f) => {
-            filters = [...f];
-          },
         }),
       );
     },

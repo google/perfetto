@@ -29,6 +29,7 @@ import type {
 import type {HeapLinks} from './components';
 import {
   normalizePathHashes,
+  parseClassMatchMode,
   parseDominatorFlag,
   parseHexOrDecId,
 } from './nav_state';
@@ -271,9 +272,13 @@ export function createHeapViews(opts: HeapViewsOpts): HeapViews {
         engine,
         activeDump,
         links,
-        clearNavParam,
         potentiallyMergedClasses,
-        initialRootClass: ctx.query.root,
+        rootClass: ctx.query.root ?? '',
+        onRootClassChange: (rootClass) =>
+          session.replaceNavState(upid, snapSelection, {
+            view: 'classes',
+            params: {rootClass: rootClass !== '' ? rootClass : undefined},
+          }),
       }),
     ),
 
@@ -282,9 +287,14 @@ export function createHeapViews(opts: HeapViewsOpts): HeapViews {
         engine,
         activeDump,
         links,
-        clearNavParam,
         potentiallyMergedClasses,
-        initialClass: ctx.query.class,
+        classFilter: ctx.query.class ?? '',
+        matchMode: parseClassMatchMode(ctx.query.match),
+        onClassFilterChange: (cls, matchMode) =>
+          session.replaceNavState(upid, snapSelection, {
+            view: 'objects',
+            params: {cls: cls !== '' ? cls : undefined, matchMode},
+          }),
       }),
     ),
 

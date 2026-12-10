@@ -49,6 +49,14 @@
     color: var(--pf-color-text-muted);
   }
 
+  &__right {
+    display: inline-flex;
+    align-items: center;
+    align-self: center;
+    gap: 2px;
+    flex-shrink: 0;
+  }
+
   // The gentle hover effect indicates this component is interactive
   &:hover {
     border-color: var(--pf-color-border);

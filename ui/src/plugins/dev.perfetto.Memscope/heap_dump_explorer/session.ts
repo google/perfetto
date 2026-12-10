@@ -30,6 +30,7 @@ import {
   type NavState,
   type NavView,
   normalizePathHashes,
+  replaceHashPath,
   stripMatrixParamFromHash,
 } from './nav_state';
 import type {TreeExplorerState} from '../../../widgets/tree_explorer';
@@ -161,6 +162,24 @@ export class HeapDumpExplorerSession {
     this.trace.navigate(
       memoryOverviewHref.java(upid, snap, {view, params} as NavState),
     );
+  }
+
+  // Updates the current URL in place for URL-backed view state (e.g. search
+  // filters) without pushing browser history entries or firing hashchange,
+  // while preserving `?` route args such as `local_cache_key`.
+  replaceNavState(
+    upid: number,
+    snap: SnapshotSelection,
+    state: NavState,
+  ): void {
+    const currentHash = location.hash;
+    const nextHash = replaceHashPath(
+      currentHash,
+      memoryOverviewHref.java(upid, snap, state),
+    );
+    if (nextHash !== currentHash) {
+      history.replaceState(null, '', nextHash);
+    }
   }
 
   // Records an object tab (with its human-readable label) before the browser

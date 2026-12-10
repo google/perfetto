@@ -1363,21 +1363,21 @@ export async function getClassHierarchy(
 }
 
 /**
- * `rootName`'s transitive subclasses that have objects in `activeDump`. The graph
- * is walked over all of heap_graph_class so it passes through abstract classes
- * (which have no objects); the object join then scopes the result to the dump.
+ * `rootName`'s transitive subclass `type_id`s that have objects in `activeDump`.
+ * The graph is walked over all of heap_graph_class so it passes through
+ * abstract classes (which have no objects); the object join then scopes the
+ * result to the dump.
  */
-export async function getSubclassNames(
+export async function getSubclassTypeIds(
   engine: Engine,
   activeDump: HeapDump,
   rootName: string,
-): Promise<readonly string[]> {
+): Promise<readonly number[]> {
   const res = await engine.query(`
     GRAPH DFS TREE
       NODES (
         SELECT
           c.id,
-          coalesce(c.deobfuscated_name, c.name) AS name,
           c.id IN (
             SELECT o.type_id FROM heap_graph_object o
             WHERE ${dumpFilterSql(activeDump, 'o')}
@@ -1392,11 +1392,55 @@ export async function getSubclassNames(
       FROM (
         SELECT id FROM heap_graph_class
         WHERE coalesce(deobfuscated_name, name) = '${sqlEsc(rootName)}'
-        LIMIT 1
       )
     |> WHERE in_dump = 1
-    |> SELECT name
+    |> SELECT id
     |> DISTINCT
+  `);
+  const ids: number[] = [];
+  for (const it = res.iter({id: NUM}); it.valid(); it.next()) {
+    ids.push(it.id);
+  }
+  return ids;
+}
+
+/**
+ * Distinct ancestor (base) class names in `activeDump` that have at least one
+ * subclass in `heap_graph_class`, ordered by direct subclass count descending.
+ */
+export async function getBaseClassNames(
+  engine: Engine,
+  activeDump: HeapDump,
+): Promise<readonly string[]> {
+  const res = await engine.query(`
+    GRAPH DFS TREE
+      NODES (
+        SELECT
+          p.id,
+          coalesce(p.deobfuscated_name, p.name) AS name,
+          ifnull(sc.cnt, 0) AS sub_count
+        FROM heap_graph_class p
+        LEFT JOIN (
+          SELECT superclass_id AS id, COUNT(*) AS cnt
+          FROM heap_graph_class
+          WHERE superclass_id IS NOT NULL
+          GROUP BY superclass_id
+        ) sc USING (id)
+      )
+      EDGES (
+        SELECT id AS src, superclass_id AS dst
+        FROM heap_graph_class
+        WHERE superclass_id IS NOT NULL
+      )
+      FROM (
+        SELECT DISTINCT o.type_id AS id
+        FROM heap_graph_object o
+        WHERE o.reachable != 0 AND ${dumpFilterSql(activeDump, 'o')}
+      )
+    |> WHERE sub_count > 0
+    |> AGGREGATE MAX(sub_count) AS max_sub_count GROUP BY name
+    |> ORDER BY max_sub_count DESC, name ASC
+    |> SELECT name
   `);
   const names: string[] = [];
   for (const it = res.iter({name: STR}); it.valid(); it.next()) {

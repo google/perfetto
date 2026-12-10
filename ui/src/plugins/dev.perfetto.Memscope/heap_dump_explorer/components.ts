@@ -14,17 +14,25 @@
 
 import m from 'mithril';
 import {AsyncMemo} from '../../../base/async_memo';
+import {Icons} from '../../../base/semantic_icons';
 import {ClassNameWithWarning} from '../../../components/merged_class_warning';
+import type {
+  DataSource,
+  DataSourceModel,
+} from '../../../components/widgets/datagrid/data_source';
 import type {CellRenderResult} from '../../../components/widgets/datagrid/datagrid_schema';
 import type {Filter} from '../../../components/widgets/datagrid/model';
+import type {SQLDataSource} from '../../../components/widgets/datagrid/sql_data_source';
 import {filterToSql} from '../../../components/widgets/datagrid/sql_utils';
 import type {Engine} from '../../../trace_processor/engine';
 import {NUM, type SqlValue} from '../../../trace_processor/query_result';
 import {Anchor} from '../../../widgets/anchor';
+import {Button, ButtonVariant} from '../../../widgets/button';
 import {Icon} from '../../../widgets/icon';
+import {TextInput} from '../../../widgets/text_input';
 import {Tooltip} from '../../../widgets/tooltip';
 import {fmtSize} from './format';
-import type {NavState} from './nav_state';
+import type {ClassSearchMatchMode, NavState} from './nav_state';
 import type {InstanceRow, PathEntry, PrimOrRef} from './types';
 
 export interface HeapLinks {
@@ -439,4 +447,183 @@ export function renderPath(
       ),
     ),
   );
+}
+
+const CLASS_SEARCH_DEBOUNCE_MS = 150;
+
+// Builds a case-insensitive SQLite GLOB substring pattern for `cls`, escaping
+// glob metacharacters so literal class syntax like `byte[]` matches cleanly.
+function classSearchGlob(query: string): string {
+  const escaped = query
+    .replaceAll('[', '[[]')
+    .replace(/[a-zA-Z]/g, (ch) => `[${ch.toLowerCase()}${ch.toUpperCase()}]`)
+    .replaceAll('?', '[?]')
+    .replaceAll('*', '[*]');
+  return `*${escaped}*`;
+}
+
+export type {ClassSearchMatchMode};
+
+export interface ClassSearchFilterOpts {
+  readonly field?: string;
+  readonly placeholder?: string;
+  readonly allowExactMatch?: boolean;
+}
+
+/**
+ * Reusable debounced class-name search box for SQL-backed Heap Dump Explorer
+ * DataGrid views. Injects a substring or exact filter on `cls` into the
+ * DataSource and RowCounter without adding a filter chip to the toolbar.
+ */
+export class ClassSearchFilter {
+  private readonly field: string;
+  private readonly placeholder: string;
+  private readonly allowExactMatch: boolean;
+  private input = '';
+  private applied = '';
+  private matchMode: ClassSearchMatchMode = 'contains';
+  private debounceTimer: ReturnType<typeof setTimeout> | undefined;
+  private onChange?: (value: string, matchMode: ClassSearchMatchMode) => void;
+
+  constructor(opts: ClassSearchFilterOpts = {}) {
+    this.field = opts.field ?? 'cls';
+    this.placeholder = opts.placeholder ?? 'Search classes\u2026';
+    this.allowExactMatch = opts.allowExactMatch ?? false;
+  }
+
+  /**
+   * Synchronizes the filter with external (e.g. URL-driven) state. External
+   * changes (initial load, link navigation, back/forward) apply immediately
+   * and cancel any pending debounce; matching state preserves the active
+   * typing debounce timer.
+   */
+  sync(
+    value: string,
+    matchMode: ClassSearchMatchMode,
+    onChange: (value: string, matchMode: ClassSearchMatchMode) => void,
+  ): void {
+    this.onChange = onChange;
+    if (value !== this.input || matchMode !== this.matchMode) {
+      clearTimeout(this.debounceTimer);
+      this.debounceTimer = undefined;
+      this.input = value;
+      this.applied = value;
+      this.matchMode = matchMode;
+    }
+  }
+
+  private activeFilter(): Filter | undefined {
+    const trimmed = this.applied.trim();
+    if (trimmed === '') return undefined;
+    if (this.matchMode === 'exact') {
+      return {field: this.field, op: '=', value: trimmed};
+    }
+    return {field: this.field, op: 'glob', value: classSearchGlob(trimmed)};
+  }
+
+  private withFilter(model: DataSourceModel): DataSourceModel {
+    const f = this.activeFilter();
+    if (f === undefined) return model;
+    return {
+      ...model,
+      filters: [...(model.filters ?? []), f],
+    };
+  }
+
+  wrapDataSource(raw: SQLDataSource): DataSource {
+    return {
+      useRows: (model) => raw.useRows(this.withFilter(model)),
+      useAggregateSummaries: (model) =>
+        raw.useAggregateSummaries(this.withFilter(model)),
+      useDistinctValues: (col) => raw.useDistinctValues(col),
+      useParameterKeys: (prefix) => raw.useParameterKeys(prefix),
+      exportData: (model) => raw.exportData(this.withFilter(model)),
+    };
+  }
+
+  combineFilters(filters: readonly Filter[]): readonly Filter[] {
+    const f = this.activeFilter();
+    return f !== undefined ? [...filters, f] : filters;
+  }
+
+  emptyStateMessage(noun: string): string | undefined {
+    const trimmed = this.applied.trim();
+    if (trimmed === '') return undefined;
+    return this.matchMode === 'exact'
+      ? `No ${noun} with class "${trimmed}"`
+      : `No ${noun} match "${trimmed}"`;
+  }
+
+  private setImmediate(text: string): void {
+    clearTimeout(this.debounceTimer);
+    this.debounceTimer = undefined;
+    this.input = text;
+    this.applied = text;
+    this.onChange?.(text, this.matchMode);
+  }
+
+  private toggleMatchMode(): void {
+    this.matchMode = this.matchMode === 'exact' ? 'contains' : 'exact';
+    if (this.debounceTimer !== undefined) {
+      clearTimeout(this.debounceTimer);
+      this.debounceTimer = undefined;
+      this.applied = this.input;
+    }
+    this.onChange?.(this.input, this.matchMode);
+  }
+
+  private onInput(text: string): void {
+    this.input = text;
+    clearTimeout(this.debounceTimer);
+    this.debounceTimer = setTimeout(() => {
+      this.debounceTimer = undefined;
+      this.applied = this.input;
+      m.redraw();
+    }, CLASS_SEARCH_DEBOUNCE_MS);
+    this.onChange?.(text, this.matchMode);
+  }
+
+  renderToolbarInput(placeholder = this.placeholder): m.Children {
+    return m('.pf-hde-class-search', [
+      m(TextInput, {
+        className: 'pf-hde-class-search__input',
+        leftIcon: Icons.Search,
+        rightContent:
+          this.input !== '' &&
+          m(Button, {
+            icon: Icons.Close,
+            variant: ButtonVariant.Minimal,
+            compact: true,
+            title: 'Clear search',
+            onclick: () => this.setImmediate(''),
+          }),
+        placeholder,
+        value: this.input,
+        onInput: (text: string) => this.onInput(text),
+        onkeydown: (e: KeyboardEvent) => {
+          if (e.key === 'Escape' && this.input !== '') {
+            this.setImmediate('');
+          }
+        },
+      }),
+      this.allowExactMatch &&
+        m(Button, {
+          'icon': 'match_word',
+          'variant': ButtonVariant.Outlined,
+          'active': this.matchMode === 'exact',
+          'aria-label': 'Exact match',
+          'aria-pressed': this.matchMode === 'exact',
+          'tooltip':
+            this.matchMode === 'exact'
+              ? 'Exact match (on) — matching exact class name; click for contains'
+              : 'Exact match (off) — matching classes containing text; click for exact match',
+          'onclick': () => this.toggleMatchMode(),
+        }),
+    ]);
+  }
+
+  dispose(): void {
+    clearTimeout(this.debounceTimer);
+    this.debounceTimer = undefined;
+  }
 }

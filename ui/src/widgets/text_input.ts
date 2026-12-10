@@ -14,6 +14,7 @@
 
 import './text_input.scss';
 import m from 'mithril';
+import {isEmptyVnodes} from '../base/mithril_utils';
 import type {HTMLInputAttrs} from './common';
 import {Icon} from './icon'; // Import Icon component
 
@@ -22,6 +23,9 @@ export type TextInputAttrs = HTMLInputAttrs & {
   readonly autofocus?: boolean;
   // Optional icon to display on the left of the text field.
   readonly leftIcon?: string;
+  // Optional content (e.g. clear or toggle buttons) to display on the right
+  // inside the text field.
+  readonly rightContent?: m.Children;
   // Callback fired when the input value changes (on every keystroke).
   readonly onInput?: (value: string) => void;
   // Callback fired when the input loses focus or enter is pressed.
@@ -40,8 +44,15 @@ export class TextInput implements m.ClassComponent<TextInputAttrs> {
   }
 
   view({attrs}: m.CVnode<TextInputAttrs>) {
-    const {leftIcon, className, style, onInput, onChange, ...inputAttrs} =
-      attrs;
+    const {
+      leftIcon,
+      rightContent,
+      className,
+      style,
+      onInput,
+      onChange,
+      ...inputAttrs
+    } = attrs;
 
     return m(
       '.pf-text-input',
@@ -68,6 +79,7 @@ export class TextInput implements m.ClassComponent<TextInputAttrs> {
             }
           : inputAttrs.onchange,
       }),
+      !isEmptyVnodes(rightContent) && m('.pf-text-input__right', rightContent),
     );
   }
 }

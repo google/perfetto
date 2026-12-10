@@ -14,6 +14,7 @@
 
 import {matchRoute, type RouteMatch} from '../../../../widgets/router';
 import {
+  type ClassSearchMatchMode,
   type DefaultNavView,
   type HeapDynamicTab,
   type NavState,
@@ -191,10 +192,11 @@ export const memoryOverviewHref = {
     upid: number,
     snap: SnapshotSelection,
     cls: string,
+    matchMode: ClassSearchMatchMode = 'exact',
   ): string =>
     memoryOverviewHref.java(upid, snap, {
       view: 'objects',
-      params: {cls},
+      params: {cls, matchMode},
     }),
 
   javaBitmaps: (

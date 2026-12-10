@@ -160,7 +160,7 @@ describe('memory_overview_route', () => {
     });
     expect(
       matchMemoryOverviewSubpage(
-        '/upid/3/snapshot/1..2/java/objects;class=java.lang.String%5B%5D',
+        '/upid/3/snapshot/1..2/java/objects;class=java.lang.String%5B%5D;match=exact',
       ),
     ).toEqual({
       upid: 3,
@@ -168,7 +168,7 @@ describe('memory_overview_route', () => {
       pattern: MEMORY_ROUTES.javaObjects,
       cacheKey: 'memory/upid/3/snapshot/1..2/java/objects',
       params: {upid: '3', snap: '1..2'},
-      query: {class: 'java.lang.String[]'},
+      query: {class: 'java.lang.String[]', match: 'exact'},
     });
     expect(
       matchMemoryOverviewSubpage(
@@ -316,7 +316,7 @@ describe('memory_overview_route', () => {
     expect(
       retargetSubpageForSnapshot({
         match: matchMemoryOverviewSubpage(
-          '/upid/5/snapshot/3/java/objects;class=Foo',
+          '/upid/5/snapshot/3/java/objects;class=Foo;match=exact',
         ),
         upid: 5,
         nextSnap: {id: 2},
@@ -444,8 +444,16 @@ describe('memory_overview_route', () => {
         'java.lang.String[]',
       ),
     ).toBe(
-      '#!/memory/upid/5/snapshot/1..2/java/objects;class=java.lang.String%5B%5D',
+      '#!/memory/upid/5/snapshot/1..2/java/objects;class=java.lang.String%5B%5D;match=exact',
     );
+    expect(
+      memoryOverviewHref.javaClassObjects(
+        5,
+        {baseId: 1, id: 2},
+        'String',
+        'contains',
+      ),
+    ).toBe('#!/memory/upid/5/snapshot/1..2/java/objects;class=String');
     expect(memoryOverviewHref.javaBitmaps(5, {id: 2})).toBe(
       '#!/memory/upid/5/snapshot/2/java/bitmaps',
     );

@@ -66,6 +66,22 @@
   }
 }
 
+.pf-hde-class-search {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+
+  &__input {
+    width: 260px;
+  }
+}
+
+.pf-hde-base-class-menu {
+  max-height: 280px;
+  max-width: 480px;
+  overflow-y: auto;
+}
+
 .pf-hde-loading {
   color: var(--pf-color-text-hint);
   padding: 1rem;

@@ -14,11 +14,16 @@
 
 import {assertUnreachable} from '../../../base/assert';
 
+export type ClassSearchMatchMode = 'contains' | 'exact';
+
 export type NavState =
   | {view: 'overview'; params: Record<string, never>}
   | {view: 'classes'; params: {rootClass?: string}}
   | {view: 'dominators'; params: Record<string, never>}
-  | {view: 'objects'; params: {cls?: string}}
+  | {
+      view: 'objects';
+      params: {cls?: string; matchMode?: ClassSearchMatchMode};
+    }
   | {view: 'object'; params: {id: number}}
   | {view: 'bitmaps'; params: {filterKey?: string}}
   | {view: 'strings'; params: {q?: string}}
@@ -173,6 +178,28 @@ export function stripMatrixParamFromHash(hash: string, key: string): string {
   return `${prefix}${cleanedPath}${suffix}`;
 }
 
+// Parses the class-filter match mode from the `match` matrix param,
+// defaulting to substring ('contains') when absent or unrecognized.
+export function parseClassMatchMode(
+  raw: string | undefined,
+): ClassSearchMatchMode {
+  return raw === 'exact' ? 'exact' : 'contains';
+}
+
+// Replaces the path (and any matrix params) in a `#!...` hash with
+// `nextBaseHash`, preserving any `?` route args (e.g. `local_cache_key`) or
+// trailing `#` fragment.
+export function replaceHashPath(
+  currentHash: string,
+  nextBaseHash: string,
+): string {
+  if (!currentHash.startsWith('#!')) return nextBaseHash;
+  const body = currentHash.slice(2);
+  const suffixIdx = body.search(/[?#]/);
+  const suffix = suffixIdx === -1 ? '' : body.slice(suffixIdx);
+  return `${nextBaseHash}${suffix}`;
+}
+
 export function stateToSubpage(state: NavState): string {
   switch (state.view) {
     case 'overview':
@@ -187,7 +214,10 @@ export function stateToSubpage(state: NavState): string {
     case 'objects':
       return (
         HEAP_SUBROUTES.objects +
-        formatMatrixParams([['class', state.params.cls]])
+        formatMatrixParams([
+          ['class', state.params.cls],
+          ['match', state.params.matchMode === 'exact' ? 'exact' : undefined],
+        ])
       );
     case 'object':
       return `object/0x${state.params.id.toString(16)}`;

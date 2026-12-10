@@ -17,10 +17,12 @@ import {matchRoute} from '../../../widgets/router';
 import {
   HEAP_SUBROUTES,
   normalizePathHashes,
+  parseClassMatchMode,
   parseDominatorFlag,
   parseHexOrDecId,
   parseInt64,
   parsePathHashes,
+  replaceHashPath,
   stateToSubpage,
   stripMatrixParamFromHash,
 } from './nav_state';
@@ -59,6 +61,32 @@ describe('nav_state', () => {
       cacheKey: 'objects',
       params: {},
       query: {class: 'java.lang.String[]'},
+    });
+
+    const objectsExact = stateToSubpage({
+      view: 'objects',
+      params: {cls: 'java.lang.String[]', matchMode: 'exact'},
+    });
+    expect(objectsExact).toBe(
+      'objects;class=java.lang.String%5B%5D;match=exact',
+    );
+    expect(matchRoute(objectsExact, patterns, ';')).toEqual({
+      pattern: 'objects',
+      cacheKey: 'objects',
+      params: {},
+      query: {class: 'java.lang.String[]', match: 'exact'},
+    });
+
+    const objectsExactOnly = stateToSubpage({
+      view: 'objects',
+      params: {matchMode: 'exact'},
+    });
+    expect(objectsExactOnly).toBe('objects;match=exact');
+    expect(matchRoute(objectsExactOnly, patterns, ';')).toEqual({
+      pattern: 'objects',
+      cacheKey: 'objects',
+      params: {},
+      query: {match: 'exact'},
     });
 
     const bitmaps = stateToSubpage({
@@ -168,6 +196,43 @@ describe('nav_state', () => {
     expect(
       flamegraphQuery('1); DROP TABLE heap_graph; --', false),
     ).toBeUndefined();
+  });
+
+  it('parses class match mode with contains as default', () => {
+    expect(parseClassMatchMode('exact')).toBe('exact');
+    expect(parseClassMatchMode('contains')).toBe('contains');
+    expect(parseClassMatchMode(undefined)).toBe('contains');
+    expect(parseClassMatchMode('')).toBe('contains');
+    expect(parseClassMatchMode('other')).toBe('contains');
+  });
+
+  it('replaces hash path while preserving route args and trailing fragments', () => {
+    expect(
+      replaceHashPath(
+        '#!/memory/5/1/java/objects?local_cache_key=abc',
+        '#!/memory/5/1/java/objects;class=String;match=exact',
+      ),
+    ).toBe(
+      '#!/memory/5/1/java/objects;class=String;match=exact?local_cache_key=abc',
+    );
+
+    expect(
+      replaceHashPath(
+        '#!/memory/5/1/java/objects;class=Foo?local_cache_key=abc#frag',
+        '#!/memory/5/1/java/objects',
+      ),
+    ).toBe('#!/memory/5/1/java/objects?local_cache_key=abc#frag');
+
+    expect(
+      replaceHashPath(
+        '#!/memory/5/1/java/objects;class=a%2Fb%3Bc%3Dd%3Fe%23f',
+        '#!/memory/5/1/java/objects;class=Bar',
+      ),
+    ).toBe('#!/memory/5/1/java/objects;class=Bar');
+
+    expect(replaceHashPath('', '#!/memory/5/1/java/objects;class=Bar')).toBe(
+      '#!/memory/5/1/java/objects;class=Bar',
+    );
   });
 
   it('strips a single matrix param from a hash while preserving route args', () => {
