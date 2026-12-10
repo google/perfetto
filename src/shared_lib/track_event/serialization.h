@@ -38,15 +38,28 @@ void ResetIncrementalState(
     const perfetto::shlib::TrackEventTlsState& tls_state,
     const perfetto::TraceTimestamp& timestamp);
 
-// If the incremental state was cleared, emits packet defaults, any needed
-// clock snapshot and track descriptors.
+// If the incremental state was cleared or the writer dropped packets since the
+// last reset, emits packet defaults, any needed clock snapshot, and track
+// descriptors.
 inline void ResetIncrementalStateIfRequired(
     perfetto::TraceWriterBase* trace_writer,
     perfetto::shlib::TrackEventIncrementalState* incr_state,
     const perfetto::shlib::TrackEventTlsState& tls_state,
     const perfetto::TraceTimestamp& timestamp) {
-  if (PERFETTO_UNLIKELY(incr_state->was_cleared))
+  const uint64_t drop_count = trace_writer->drop_count();
+  if (PERFETTO_UNLIKELY(incr_state->was_cleared ||
+                        drop_count != incr_state->last_drop_count)) {
+    const uint64_t prev_drop_count = incr_state->last_drop_count;
+    if (drop_count != prev_drop_count) {
+      incr_state->Clear();
+    }
+    incr_state->last_drop_count = drop_count;
     ResetIncrementalState(trace_writer, incr_state, tls_state, timestamp);
+    if (PERFETTO_UNLIKELY(trace_writer->is_dropping() ||
+                          trace_writer->drop_count() != drop_count)) {
+      incr_state->last_drop_count = prev_drop_count;
+    }
+  }
 }
 
 }  // namespace perfetto::shlib

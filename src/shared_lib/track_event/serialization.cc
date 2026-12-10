@@ -158,6 +158,12 @@ void ResetIncrementalState(
     }
   }
 
+  if (PERFETTO_UNLIKELY(trace_writer->is_dropping())) {
+    // The reset packet went to the drop buffer. ResetIncrementalStateIfRequired
+    // keeps last_drop_count behind drop_count() so the next event retries.
+    return;
+  }
+
   // Every thread should write a descriptor for its default track, because most
   // trace points won't explicitly reference it. We also write the process
   // descriptor from every thread that writes trace events to ensure it gets
@@ -176,6 +182,9 @@ void ResetIncrementalState(
     std::string thread_name;
     if (perfetto::base::GetThreadName(thread_name))
       td->set_thread_name(thread_name);
+  }
+  if (PERFETTO_UNLIKELY(trace_writer->is_dropping())) {
+    return;
   }
   {
     auto packet = NewTracePacketInternal(

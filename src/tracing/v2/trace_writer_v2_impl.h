@@ -144,6 +144,7 @@ class TraceWriterV2Impl : public TraceWriter,
   }
   uint64_t written() const override { return stream_writer_.written(); }
   uint64_t drop_count() const override { return drop_count_; }
+  bool is_dropping() const override { return in_drop_mode_; }
 
  private:
   friend class test::TraceWriterV2ImplTestPeer;
