@@ -293,6 +293,14 @@ struct PerfettoTeHlMacroNameAndType {
       PerfettoTeHlExtraDebugArgString,      \
       {{PERFETTO_TE_HL_EXTRA_TYPE_DEBUG_ARG_STRING}, NAME, VALUE})
 
+// Adds the debug annotation named `const char* NAME` with string value
+// `const char* VALUE` of length `size_t LEN` bytes. `VALUE` does not need to
+// be NUL-terminated.
+#define PERFETTO_TE_ARG_STRING_LEN(NAME, VALUE, LEN) \
+  PERFETTO_I_TE_EXTRA(                               \
+      PerfettoTeHlExtraDebugArgStringLen,            \
+      {{PERFETTO_TE_HL_EXTRA_TYPE_DEBUG_ARG_STRING_LEN}, NAME, VALUE, LEN})
+
 // Adds the debug annotation named `const char * NAME` with value `void* VALUE`.
 #define PERFETTO_TE_ARG_POINTER(NAME, VALUE) \
   PERFETTO_I_TE_EXTRA(                       \
@@ -334,6 +342,14 @@ struct PerfettoTeHlMacroNameAndType {
 // Turns off interning for event names.
 #define PERFETTO_TE_NO_INTERN() \
   PERFETTO_I_TE_EXTRA(PerfettoTeHlExtra, {PERFETTO_TE_HL_EXTRA_TYPE_NO_INTERN})
+
+// When the event category is enabled, calls `CB(ctx, USER_ARG)` while writing
+// the TrackEvent. Inside `CB`, pass PERFETTO_TE_ARG_* or other per-event extras
+// to PerfettoTeHlEventContextAddExtra().
+#define PERFETTO_TE_EVENT_CALLBACK(CB, USER_ARG) \
+  PERFETTO_I_TE_EXTRA(                           \
+      PerfettoTeHlExtraEventCallback,            \
+      {{PERFETTO_TE_HL_EXTRA_TYPE_EVENT_CALLBACK}, CB, USER_ARG})
 
 // Adds some proto fields to the event. The arguments should use the
 // PERFETTO_TE_PROTO_FIELD_* macros and should be fields of the

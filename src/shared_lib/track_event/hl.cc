@@ -30,6 +30,12 @@
 #include "src/shared_lib/track_event/raw_proto_fields.h"
 #include "src/shared_lib/track_event/serialization.h"
 
+struct PerfettoTeHlEventContext {
+  perfetto::shlib::TrackEventIncrementalState* incr;
+  perfetto::protos::pbzero::TrackEvent* event;
+  perfetto::protos::pbzero::TrackEvent::Type type;
+};
+
 namespace perfetto::shlib {
 namespace {
 
@@ -291,6 +297,107 @@ void WriteDebugAnnotationName(TrackEventIncrementalState* incr,
   dbg->set_name_iid(res.iid);
 }
 
+// Writes a single per-event extra into `event`. Returns false for pre-packet
+// extras (tracks, timestamps, dynamic categories, flush, no-intern),
+// PROTO_FIELDS, or EVENT_CALLBACK.
+bool WriteTrackEventExtra(TrackEventIncrementalState* incr,
+                          protos::pbzero::TrackEvent* event,
+                          protos::pbzero::TrackEvent::Type type,
+                          const PerfettoTeHlExtra& extra) {
+  switch (extra.type) {
+    case PERFETTO_TE_HL_EXTRA_TYPE_COUNTER_INT64:
+      if (type == protos::pbzero::TrackEvent::TYPE_COUNTER) {
+        event->set_counter_value(
+            reinterpret_cast<const PerfettoTeHlExtraCounterInt64&>(extra)
+                .value);
+      }
+      return true;
+    case PERFETTO_TE_HL_EXTRA_TYPE_COUNTER_DOUBLE:
+      if (type == protos::pbzero::TrackEvent::TYPE_COUNTER) {
+        event->set_double_counter_value(
+            reinterpret_cast<const PerfettoTeHlExtraCounterDouble&>(extra)
+                .value);
+      }
+      return true;
+    case PERFETTO_TE_HL_EXTRA_TYPE_DEBUG_ARG_BOOL: {
+      const auto& arg =
+          reinterpret_cast<const PerfettoTeHlExtraDebugArgBool&>(extra);
+      auto* dbg = event->add_debug_annotations();
+      dbg->set_bool_value(arg.value);
+      WriteDebugAnnotationName(incr, dbg, arg.name);
+      return true;
+    }
+    case PERFETTO_TE_HL_EXTRA_TYPE_DEBUG_ARG_UINT64: {
+      const auto& arg =
+          reinterpret_cast<const PerfettoTeHlExtraDebugArgUint64&>(extra);
+      auto* dbg = event->add_debug_annotations();
+      dbg->set_uint_value(arg.value);
+      WriteDebugAnnotationName(incr, dbg, arg.name);
+      return true;
+    }
+    case PERFETTO_TE_HL_EXTRA_TYPE_DEBUG_ARG_INT64: {
+      const auto& arg =
+          reinterpret_cast<const PerfettoTeHlExtraDebugArgInt64&>(extra);
+      auto* dbg = event->add_debug_annotations();
+      dbg->set_int_value(arg.value);
+      WriteDebugAnnotationName(incr, dbg, arg.name);
+      return true;
+    }
+    case PERFETTO_TE_HL_EXTRA_TYPE_DEBUG_ARG_DOUBLE: {
+      const auto& arg =
+          reinterpret_cast<const PerfettoTeHlExtraDebugArgDouble&>(extra);
+      auto* dbg = event->add_debug_annotations();
+      dbg->set_double_value(arg.value);
+      WriteDebugAnnotationName(incr, dbg, arg.name);
+      return true;
+    }
+    case PERFETTO_TE_HL_EXTRA_TYPE_DEBUG_ARG_STRING: {
+      const auto& arg =
+          reinterpret_cast<const PerfettoTeHlExtraDebugArgString&>(extra);
+      auto* dbg = event->add_debug_annotations();
+      dbg->set_string_value(arg.value);
+      WriteDebugAnnotationName(incr, dbg, arg.name);
+      return true;
+    }
+    case PERFETTO_TE_HL_EXTRA_TYPE_DEBUG_ARG_STRING_LEN: {
+      const auto& arg =
+          reinterpret_cast<const PerfettoTeHlExtraDebugArgStringLen&>(extra);
+      PERFETTO_CHECK(arg.value || arg.len == 0);
+      auto* dbg = event->add_debug_annotations();
+      dbg->set_string_value(arg.value ? arg.value : "", arg.len);
+      WriteDebugAnnotationName(incr, dbg, arg.name);
+      return true;
+    }
+    case PERFETTO_TE_HL_EXTRA_TYPE_DEBUG_ARG_POINTER: {
+      const auto& arg =
+          reinterpret_cast<const PerfettoTeHlExtraDebugArgPointer&>(extra);
+      auto* dbg = event->add_debug_annotations();
+      dbg->set_pointer_value(arg.value);
+      WriteDebugAnnotationName(incr, dbg, arg.name);
+      return true;
+    }
+    case PERFETTO_TE_HL_EXTRA_TYPE_FLOW:
+      event->add_flow_ids(
+          reinterpret_cast<const PerfettoTeHlExtraFlow&>(extra).id);
+      return true;
+    case PERFETTO_TE_HL_EXTRA_TYPE_TERMINATING_FLOW:
+      event->add_terminating_flow_ids(
+          reinterpret_cast<const PerfettoTeHlExtraFlow&>(extra).id);
+      return true;
+    case PERFETTO_TE_HL_EXTRA_TYPE_CORRELATION_ID:
+      event->set_correlation_id(
+          reinterpret_cast<const PerfettoTeHlExtraCorrelationId&>(extra).id);
+      return true;
+    case PERFETTO_TE_HL_EXTRA_TYPE_CORRELATION_ID_STR:
+      event->set_correlation_id_str(
+          reinterpret_cast<const PerfettoTeHlExtraCorrelationIdStr&>(extra)
+              .str);
+      return true;
+    default:
+      return false;
+  }
+}
+
 void WriteTrackEvent(TrackEventIncrementalState* incr,
                      protos::pbzero::TrackEvent* event,
                      const EventParams& params,
@@ -355,89 +462,16 @@ void WriteTrackEvent(TrackEventIncrementalState* incr,
 
   for (const auto* it = params.extra_data; *it != nullptr; it++) {
     const auto& extra = **it;
-    switch (extra.type) {
-      case PERFETTO_TE_HL_EXTRA_TYPE_COUNTER_INT64:
-        if (params.type == protos::pbzero::TrackEvent::TYPE_COUNTER) {
-          event->set_counter_value(
-              reinterpret_cast<const PerfettoTeHlExtraCounterInt64&>(extra)
-                  .value);
-        }
-        break;
-      case PERFETTO_TE_HL_EXTRA_TYPE_COUNTER_DOUBLE:
-        if (params.type == protos::pbzero::TrackEvent::TYPE_COUNTER) {
-          event->set_double_counter_value(
-              reinterpret_cast<const PerfettoTeHlExtraCounterDouble&>(extra)
-                  .value);
-        }
-        break;
-      case PERFETTO_TE_HL_EXTRA_TYPE_DEBUG_ARG_BOOL: {
-        const auto& arg =
-            reinterpret_cast<const PerfettoTeHlExtraDebugArgBool&>(extra);
-        auto* dbg = event->add_debug_annotations();
-        dbg->set_bool_value(arg.value);
-        WriteDebugAnnotationName(incr, dbg, arg.name);
-        break;
+    if (extra.type == PERFETTO_TE_HL_EXTRA_TYPE_EVENT_CALLBACK) {
+      const auto& cb_extra =
+          reinterpret_cast<const PerfettoTeHlExtraEventCallback&>(extra);
+      if (cb_extra.cb) {
+        PerfettoTeHlEventContext ctx{incr, event, params.type};
+        cb_extra.cb(&ctx, cb_extra.user_arg);
       }
-      case PERFETTO_TE_HL_EXTRA_TYPE_DEBUG_ARG_UINT64: {
-        const auto& arg =
-            reinterpret_cast<const PerfettoTeHlExtraDebugArgUint64&>(extra);
-        auto* dbg = event->add_debug_annotations();
-        dbg->set_uint_value(arg.value);
-        WriteDebugAnnotationName(incr, dbg, arg.name);
-        break;
-      }
-      case PERFETTO_TE_HL_EXTRA_TYPE_DEBUG_ARG_INT64: {
-        const auto& arg =
-            reinterpret_cast<const PerfettoTeHlExtraDebugArgInt64&>(extra);
-        auto* dbg = event->add_debug_annotations();
-        dbg->set_int_value(arg.value);
-        WriteDebugAnnotationName(incr, dbg, arg.name);
-        break;
-      }
-      case PERFETTO_TE_HL_EXTRA_TYPE_DEBUG_ARG_DOUBLE: {
-        const auto& arg =
-            reinterpret_cast<const PerfettoTeHlExtraDebugArgDouble&>(extra);
-        auto* dbg = event->add_debug_annotations();
-        dbg->set_double_value(arg.value);
-        WriteDebugAnnotationName(incr, dbg, arg.name);
-        break;
-      }
-      case PERFETTO_TE_HL_EXTRA_TYPE_DEBUG_ARG_STRING: {
-        const auto& arg =
-            reinterpret_cast<const PerfettoTeHlExtraDebugArgString&>(extra);
-        auto* dbg = event->add_debug_annotations();
-        dbg->set_string_value(arg.value);
-        WriteDebugAnnotationName(incr, dbg, arg.name);
-        break;
-      }
-      case PERFETTO_TE_HL_EXTRA_TYPE_DEBUG_ARG_POINTER: {
-        const auto& arg =
-            reinterpret_cast<const PerfettoTeHlExtraDebugArgPointer&>(extra);
-        auto* dbg = event->add_debug_annotations();
-        dbg->set_pointer_value(arg.value);
-        WriteDebugAnnotationName(incr, dbg, arg.name);
-        break;
-      }
-      case PERFETTO_TE_HL_EXTRA_TYPE_FLOW:
-        event->add_flow_ids(
-            reinterpret_cast<const PerfettoTeHlExtraFlow&>(extra).id);
-        break;
-      case PERFETTO_TE_HL_EXTRA_TYPE_TERMINATING_FLOW:
-        event->add_terminating_flow_ids(
-            reinterpret_cast<const PerfettoTeHlExtraFlow&>(extra).id);
-        break;
-      case PERFETTO_TE_HL_EXTRA_TYPE_CORRELATION_ID:
-        event->set_correlation_id(
-            reinterpret_cast<const PerfettoTeHlExtraCorrelationId&>(extra).id);
-        break;
-      case PERFETTO_TE_HL_EXTRA_TYPE_CORRELATION_ID_STR:
-        event->set_correlation_id_str(
-            reinterpret_cast<const PerfettoTeHlExtraCorrelationIdStr&>(extra)
-                .str);
-        break;
-      default:
-        break;
+      continue;
     }
+    WriteTrackEventExtra(incr, event, params.type, extra);
   }
 
   // Custom fields go last so they can override the built-in fields.
@@ -854,6 +888,20 @@ bool EmitWithFormats(PerfettoTeCategoryImpl* cat,
 
 }  // namespace
 }  // namespace perfetto::shlib
+
+void PerfettoTeHlEventContextAddExtra(struct PerfettoTeHlEventContext* ctx,
+                                      const struct PerfettoTeHlExtra* extra) {
+  PERFETTO_CHECK(ctx);
+  PERFETTO_CHECK(extra);
+  if (extra->type == PERFETTO_TE_HL_EXTRA_TYPE_PROTO_FIELDS) {
+    const auto* fields =
+        reinterpret_cast<const PerfettoTeHlExtraProtoFields*>(extra)->fields;
+    perfetto::shlib::AppendHlProtoFields(ctx->incr, ctx->event, fields);
+    return;
+  }
+  PERFETTO_CHECK(perfetto::shlib::WriteTrackEventExtra(ctx->incr, ctx->event,
+                                                       ctx->type, *extra));
+}
 
 void PerfettoTeHlEmitImpl(struct PerfettoTeCategoryImpl* cat,
                           int32_t type,
