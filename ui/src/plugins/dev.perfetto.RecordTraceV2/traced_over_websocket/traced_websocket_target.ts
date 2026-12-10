@@ -67,25 +67,21 @@ export class TracedWebsocketTarget implements RecordingTarget {
 
     yield {
       name: 'Traced version',
-      status: ((): Result<string> => {
-        if (!svcStatus.ok) return svcStatus;
-        return okResult(svcStatus.value.tracingServiceVersion ?? 'N/A');
-      })(),
+      status: svcStatus.ok
+        ? okResult(svcStatus.value.tracingServiceVersion ?? 'N/A')
+        : svcStatus,
     };
 
-    if (svcStatus === undefined) return;
+    if (!svcStatus.ok) return;
 
+    const tss = svcStatus.value;
     yield {
       name: 'Traced state',
-      status: ((): Result<string> => {
-        if (!svcStatus.ok) return svcStatus;
-        const tss = svcStatus.value;
-        return okResult(
-          `#producers: ${tss.producers?.length ?? 'N/A'}, ` +
-            `#datasources: ${tss.dataSources?.length ?? 'N/A'}, ` +
-            `#sessions: ${tss.numSessionsStarted ?? 'N/A'}`,
-        );
-      })(),
+      status: okResult(
+        `#producers: ${tss.producers?.length ?? 'N/A'}, ` +
+          `#datasources: ${tss.dataSources?.length ?? 'N/A'}, ` +
+          `#sessions: ${tss.numSessionsStarted ?? 'N/A'}`,
+      ),
     };
   }
 
@@ -102,6 +98,11 @@ export class TracedWebsocketTarget implements RecordingTarget {
     const ipcStatus = await this.connectIfNeeded();
     if (!ipcStatus.ok) return ipcStatus;
     const consumerIpc = ipcStatus.value;
+    if (!consumerIpc.hasMethod('QueryServiceState')) {
+      return errResult(
+        'QueryServiceState is not supported by this version of traced',
+      );
+    }
     const req = new protos.QueryServiceStateRequest({});
     const rpcCall = consumerIpc.invokeStreaming('QueryServiceState', req);
     const resp = await rpcCall.promise;

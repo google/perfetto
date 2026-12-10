@@ -118,6 +118,7 @@ export class ConsumerIpcTracingSession implements TracingSession {
 
   async getBufferUsagePct(): Promise<number | undefined> {
     if (this._state !== 'RECORDING') return undefined;
+    if (!this.consumerIpc.hasMethod('GetTraceStats')) return undefined;
     const req = new protos.GetTraceStatsRequest({});
     const resp = await this.consumerIpc.invoke('GetTraceStats', req);
     let totSize = 0;
@@ -127,6 +128,7 @@ export class ConsumerIpcTracingSession implements TracingSession {
       // bytesWritten can be >> bufferSize for ring buffer traces.
       usedSize += Math.min(buf.bytesWritten ?? 0, buf.bufferSize ?? 0);
     }
+    if (totSize === 0) return undefined;
     return Math.min(Math.round((100 * usedSize) / totSize), 100);
   }
 
@@ -204,6 +206,11 @@ export class ConsumerIpcTracingSession implements TracingSession {
     if (!ipcStatus.ok) return ipcStatus;
     const consumerIpc = ipcStatus.value;
     try {
+      if (!consumerIpc.hasMethod('CloneSession')) {
+        return errResult(
+          'CloneSession is not supported by this version of traced',
+        );
+      }
       let cloneResp = await consumerIpc.invoke(
         'CloneSession',
         this.cachedSessionId !== undefined
@@ -213,7 +220,11 @@ export class ConsumerIpcTracingSession implements TracingSession {
       // Pre-v48 traced (e.g. Android 15 QPR1) only supports CloneSession by
       // numeric session_id, not unique_session_name. Fall back via
       // QueryServiceState(sessions_only=true) and cache the resolved ID.
-      if (!cloneResp.success && this.cachedSessionId === undefined) {
+      if (
+        !cloneResp.success &&
+        this.cachedSessionId === undefined &&
+        consumerIpc.hasMethod('QueryServiceState')
+      ) {
         const stateResp = await consumerIpc.invokeStreaming(
           'QueryServiceState',
           new protos.QueryServiceStateRequest({sessionsOnly: true}),

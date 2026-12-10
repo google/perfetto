@@ -56,22 +56,18 @@ export async function* checkAndroidTarget(
   const svcStatus = await getAdbTracingServiceState(adbDevice);
   yield {
     name: 'Traced version',
-    status: await (async (): Promise<Result<string>> => {
-      if (!svcStatus.ok) return svcStatus;
-      return okResult(svcStatus.value.tracingServiceVersion ?? 'N/A');
-    })(),
+    status: svcStatus.ok
+      ? okResult(svcStatus.value.tracingServiceVersion ?? 'N/A')
+      : svcStatus,
   };
-  if (svcStatus === undefined) return;
+  if (!svcStatus.ok) return;
+  const tss: protos.ITracingServiceState = svcStatus.value;
   yield {
     name: 'Traced state',
-    status: await (async (): Promise<Result<string>> => {
-      if (!svcStatus.ok) return svcStatus;
-      const tss: protos.ITracingServiceState = svcStatus.value;
-      return okResult(
-        `#producers: ${tss.producers?.length ?? 'N/A'}, ` +
-          `#datasources: ${tss.dataSources?.length ?? 'N/A'}, ` +
-          `#sessions: ${tss.numSessionsStarted ?? 'N/A'}`,
-      );
-    })(),
+    status: okResult(
+      `#producers: ${tss.producers?.length ?? 'N/A'}, ` +
+        `#datasources: ${tss.dataSources?.length ?? 'N/A'}, ` +
+        `#sessions: ${tss.numSessionsStarted ?? 'N/A'}`,
+    ),
   };
 }
