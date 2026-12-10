@@ -142,14 +142,17 @@ perfetto_unittest_source_set("unittests") {
     ":client_api_without_backends",
     "../../gn:default_deps",
     "../../gn:gtest_and_gmock",
+    "../../include/perfetto/protozero",
     "../../protos/perfetto/trace:lite",
+    "../../protos/perfetto/trace:zero",
     "../../protos/perfetto/trace/track_event:lite",
+    "../../protos/perfetto/trace/track_event:zero",
     "../base",
     "../base:test_support",
     "test:test_support",
   ]
 
-  sources = []
+  sources = [ "track_event_state_tracker_unittest.cc" ]
 
   # TODO(lalitm): this tests appear to be failing on Chromium for unknown
   # reasons. Figure out why and reenable them.

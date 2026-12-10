@@ -17,7 +17,6 @@
 #include "perfetto/tracing/track_event_state_tracker.h"
 
 #include "perfetto/ext/base/fnv_hash.h"
-#include "perfetto/tracing/internal/track_event_internal.h"
 
 #include "protos/perfetto/common/interceptor_descriptor.gen.h"
 #include "protos/perfetto/trace/clock_snapshot.pbzero.h"
@@ -32,7 +31,19 @@
 
 namespace perfetto {
 
-using internal::TrackEventIncrementalState;
+namespace {
+
+TrackEventStateTracker::ClockState* FindClock(
+    TrackEventStateTracker::SequenceState& sequence_state,
+    uint32_t clock_id) {
+  for (auto& clock : sequence_state.clocks) {
+    if (clock.clock_id == clock_id)
+      return &clock;
+  }
+  return nullptr;
+}
+
+}  // namespace
 
 TrackEventStateTracker::~TrackEventStateTracker() = default;
 TrackEventStateTracker::Delegate::~Delegate() = default;
@@ -44,20 +55,24 @@ void TrackEventStateTracker::ProcessTracePacket(
     const protos::pbzero::TracePacket_Decoder& packet) {
   UpdateIncrementalState(delegate, sequence_state, packet);
 
+  // Advance incremental clocks even on non-TrackEvent packets (such as
+  // TrackDescriptor packets) that carry a delta timestamp.
+  uint32_t clock_id = packet.has_timestamp_clock_id()
+                          ? packet.timestamp_clock_id()
+                          : sequence_state.default_clock_id;
+  uint64_t timestamp = packet.timestamp();
+  if (ClockState* clock = FindClock(sequence_state, clock_id)) {
+    timestamp *= clock->unit_multiplier_ns;
+    if (clock->is_incremental) {
+      timestamp += clock->timestamp_ns;
+      clock->timestamp_ns = timestamp;
+    }
+  }
+
   if (!packet.has_track_event())
     return;
   perfetto::protos::pbzero::TrackEvent::Decoder track_event(
       packet.track_event());
-
-  auto clock_id = packet.timestamp_clock_id();
-  if (!packet.has_timestamp_clock_id())
-    clock_id = sequence_state.default_clock_id;
-  uint64_t timestamp = packet.timestamp();
-  // TODO(mohitms): Incorporate unit multiplier as well.
-  if (clock_id == internal::TrackEventIncrementalState::kClockIdIncremental) {
-    timestamp += sequence_state.most_recent_absolute_time_ns;
-    sequence_state.most_recent_absolute_time_ns = timestamp;
-  }
 
   Track* track = &sequence_state.track;
   if (track_event.has_track_uuid()) {
@@ -174,20 +189,6 @@ void TrackEventStateTracker::UpdateIncrementalState(
   }
 #endif
 
-  perfetto::protos::pbzero::ClockSnapshot::Decoder snapshot(
-      packet.clock_snapshot());
-  for (auto it = snapshot.clocks(); it; ++it) {
-    perfetto::protos::pbzero::ClockSnapshot::Clock::Decoder clock(*it);
-    // TODO(mohitms) : Handle the incremental clock other than default one.
-    if (clock.is_incremental() &&
-        clock.clock_id() ==
-            internal::TrackEventIncrementalState::kClockIdIncremental) {
-      sequence_state.most_recent_absolute_time_ns =
-          clock.timestamp() * clock.unit_multiplier_ns();
-      break;
-    }
-  }
-
   if (packet.sequence_flags() &
       perfetto::protos::pbzero::TracePacket::SEQ_INCREMENTAL_STATE_CLEARED) {
     // Convert any existing event names and categories on the stack to
@@ -206,8 +207,31 @@ void TrackEventStateTracker::UpdateIncrementalState(
     sequence_state.event_names.clear();
     sequence_state.event_categories.clear();
     sequence_state.debug_annotation_names.clear();
+    sequence_state.clocks.clear();
+    sequence_state.default_clock_id = 0;
     sequence_state.track.uuid = 0u;
     sequence_state.track.index = 0u;
+  }
+  if (packet.has_clock_snapshot()) {
+    perfetto::protos::pbzero::ClockSnapshot::Decoder snapshot(
+        packet.clock_snapshot());
+    for (auto it = snapshot.clocks(); it; ++it) {
+      perfetto::protos::pbzero::ClockSnapshot::Clock::Decoder clock(*it);
+      if (!clock.has_clock_id())
+        continue;
+      uint64_t unit_multiplier_ns = clock.unit_multiplier_ns();
+      if (unit_multiplier_ns == 0)
+        unit_multiplier_ns = 1;
+      ClockState* state = FindClock(sequence_state, clock.clock_id());
+      if (!state) {
+        sequence_state.clocks.push_back(ClockState{});
+        state = &sequence_state.clocks.back();
+        state->clock_id = clock.clock_id();
+      }
+      state->timestamp_ns = clock.timestamp() * unit_multiplier_ns;
+      state->unit_multiplier_ns = unit_multiplier_ns;
+      state->is_incremental = clock.is_incremental();
+    }
   }
   if (packet.has_interned_data()) {
     perfetto::protos::pbzero::InternedData::Decoder interned_data(
@@ -229,12 +253,12 @@ void TrackEventStateTracker::UpdateIncrementalState(
   if (packet.has_trace_packet_defaults()) {
     perfetto::protos::pbzero::TracePacketDefaults::Decoder defaults(
         packet.trace_packet_defaults());
+    if (defaults.has_timestamp_clock_id())
+      sequence_state.default_clock_id = defaults.timestamp_clock_id();
     if (defaults.has_track_event_defaults()) {
       perfetto::protos::pbzero::TrackEventDefaults::Decoder
           track_event_defaults(defaults.track_event_defaults());
       sequence_state.track.uuid = track_event_defaults.track_uuid();
-      if (defaults.has_timestamp_clock_id())
-        sequence_state.default_clock_id = defaults.timestamp_clock_id();
     }
   }
   if (packet.has_track_descriptor()) {

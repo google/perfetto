@@ -6510,6 +6510,62 @@ TEST_P(PerfettoApiTest, ConsoleInterceptorVerify) {
   EXPECT_THAT(lines, ContainerEq(golden_lines));
 }
 
+TEST_P(PerfettoApiTest, ConsoleInterceptorTimestampUnitMultiplier) {
+  perfetto::ConsoleInterceptor::Register();
+  constexpr uint64_t kNsPerMs = 1000000;
+  constexpr uint32_t kClockIdIncremental =
+      perfetto::internal::TrackEventIncrementalState::kClockIdIncremental;
+
+  for (bool disable_incremental : {false, true}) {
+    auto temp_file = perfetto::test::CreateTempFile();
+    perfetto::ConsoleInterceptor::SetOutputFdForTesting(temp_file.fd);
+
+    perfetto::TraceConfig cfg;
+    cfg.set_duration_ms(500);
+    cfg.add_buffers()->set_size_kb(1024);
+    auto* ds_cfg = cfg.add_data_sources()->mutable_config();
+    ds_cfg->set_name("track_event");
+    ds_cfg->mutable_interceptor_config()->set_name("console");
+    perfetto::protos::gen::TrackEventConfig te_cfg;
+    te_cfg.set_timestamp_unit_multiplier(1000);
+    te_cfg.set_disable_incremental_timestamps(disable_incremental);
+    ds_cfg->set_track_event_config_raw(te_cfg.SerializeAsString());
+
+    auto* tracing_session = NewTrace(cfg);
+    tracing_session->get()->StartBlocking();
+    uint64_t base_ns = perfetto::TrackEvent::GetTraceTimeNs();
+    TRACE_EVENT_BEGIN(
+        "foo", "ScaledSlice",
+        perfetto::TraceTimestamp{kClockIdIncremental, base_ns + 10 * kNsPerMs});
+    TRACE_EVENT_INSTANT(
+        "foo", "OutOfOrder",
+        perfetto::TraceTimestamp{kClockIdIncremental, base_ns + 5 * kNsPerMs});
+    TRACE_EVENT_END("foo", perfetto::TraceTimestamp{kClockIdIncremental,
+                                                    base_ns + 35 * kNsPerMs});
+    tracing_session->get()->StopBlocking();
+    perfetto::ConsoleInterceptor::SetOutputFdForTesting(0);
+
+    std::vector<std::string> lines;
+    FILE* f = fdopen(temp_file.fd, "r");
+    fseek(f, 0u, SEEK_SET);
+    std::array<char, 128> line{};
+    while (fgets(line.data(), line.size(), f)) {
+      // Ignore timestamps and process/thread ids.
+      ASSERT_GT(strlen(line.data()), 28u);
+      lines.emplace_back(line.data() + 28);
+    }
+    fclose(f);
+    EXPECT_EQ(0, remove(temp_file.path.c_str()));
+
+    std::vector<std::string> golden_lines = {
+        "foo   ScaledSlice {\n",
+        "foo   -  OutOfOrder\n",
+        "foo   } ScaledSlice +25ms\n",
+    };
+    EXPECT_THAT(lines, ContainerEq(golden_lines));
+  }
+}
+
 TEST_P(PerfettoApiTest, TrackEventObserver) {
   class Observer : public perfetto::TrackEventSessionObserver {
    public:

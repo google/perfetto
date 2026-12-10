@@ -68,6 +68,13 @@ class PERFETTO_EXPORT_COMPONENT TrackEventStateTracker {
     std::vector<StackFrame> stack;
   };
 
+  struct ClockState {
+    uint64_t timestamp_ns = 0;
+    uint64_t unit_multiplier_ns = 1;
+    uint32_t clock_id = 0;
+    bool is_incremental = false;
+  };
+
   // State for a single trace writer sequence (typically a single thread).
   struct SequenceState {
     // Trace packet sequence defaults.
@@ -80,9 +87,9 @@ class PERFETTO_EXPORT_COMPONENT TrackEventStateTracker {
     std::map<uint64_t /*iid*/, std::string> event_names;
     std::map<uint64_t /*iid*/, std::string> event_categories;
     std::map<uint64_t /*iid*/, std::string> debug_annotation_names;
-    // Current absolute timestamp of the incremental clock.
-    uint64_t most_recent_absolute_time_ns = 0;
-    // default_clock_id == 0 means, no default clock_id is set.
+    // Per-clock state from ClockSnapshot packets on this sequence.
+    std::vector<ClockState> clocks;
+    // default_clock_id == 0 means no default clock_id is set.
     uint32_t default_clock_id = 0;
   };
 
