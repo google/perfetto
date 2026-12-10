@@ -14,6 +14,7 @@
 
 import {expect, test, type Locator, type Page} from '@playwright/test';
 import {ensureExists} from '../base/assert';
+import type {time} from '../base/time';
 import {PerfettoTestHelper} from './perfetto_ui_test_helper';
 
 let pth: PerfettoTestHelper;
@@ -59,6 +60,46 @@ function detailValue(label: string): Locator {
       }),
     })
     .locator('.pf-tree-right');
+}
+
+async function selectCounterArea(
+  trackNames: ReadonlyArray<string>,
+  startNs: number,
+  endNs: number,
+) {
+  await page.evaluate(
+    async ({trackNames, startNs, endNs}) => {
+      const trace = self.app.trace!;
+      const res = await trace.engine.query(`
+        SELECT id, name FROM counter_track
+      `);
+      const nameToId = new Map<string, number>();
+      for (const it = res.iter({}); it.valid(); it.next()) {
+        nameToId.set(String(it.get('name')), Number(it.get('id')));
+      }
+      const trackUris = trackNames.map((name) => {
+        const trackId = nameToId.get(name);
+        if (trackId === undefined) {
+          throw new Error(`Counter track '${name}' not found`);
+        }
+        const track = trace.tracks
+          .getAllTracks()
+          .find((t) => t.tags?.trackIds?.includes(trackId));
+        if (!track) {
+          throw new Error(`Registered track for '${name}' not found`);
+        }
+        return track.uri;
+      });
+      trace.selection.selectArea({
+        start: BigInt(startNs) as time,
+        end: BigInt(endNs) as time,
+        trackUris,
+      });
+      self.app.raf.scheduleFullRedraw();
+    },
+    {trackNames, startNs, endNs},
+  );
+  await pth.waitForPerfettoIdle();
 }
 
 test('counter tracks handle NULL gaps and trailing NULLs', async () => {
@@ -115,11 +156,9 @@ test('counter tracks handle NULL gaps and trailing NULLs', async () => {
     await expect(detailValue('Delta')).toHaveText('N/A (next sample is NULL)');
     await expect(detailValue('Rate')).toHaveText('N/A (next sample is NULL)');
 
-    // Trailing NULL sample.
+    // Clicking a trailing NULL gap does not select it and clears selection.
     await clickTrackAtFraction(endingEarly, 0.8);
-    await expect(detailValue('Value')).toHaveText('NULL');
-    await expect(detailValue('Delta')).toHaveText('N/A');
-    await expect(detailValue('Rate')).toHaveText('N/A');
+    await expect(page.locator('.pf-details-shell')).toBeHidden();
   });
 
   await pth.step('select samples on counter with gaps', async () => {
@@ -130,16 +169,145 @@ test('counter tracks handle NULL gaps and trailing NULLs', async () => {
     await expect(detailValue('Delta')).toHaveText('N/A (next sample is NULL)');
     await expect(detailValue('Rate')).toHaveText('N/A (next sample is NULL)');
 
-    // NULL gap sample.
+    // Clicking a NULL gap does not select it and clears selection.
     await clickTrackAtFraction(withGaps, 0.3);
-    await expect(detailValue('Value')).toHaveText('NULL');
-    await expect(detailValue('Delta')).toHaveText('N/A');
-    await expect(detailValue('Rate')).toHaveText('N/A');
+    await expect(page.locator('.pf-details-shell')).toBeHidden();
 
     // Sample after gaps.
     await clickTrackAtFraction(withGaps, 0.9);
     await expect(detailValue('Value')).toHaveText('60');
     await expect(detailValue('Delta')).toHaveText('0 \u0394');
     await expect(detailValue('Rate')).toHaveText('0 \u0394/s');
+  });
+
+  await pth.step('programmatically select a NULL sample', async () => {
+    await page.evaluate(async () => {
+      const trace = self.app.trace!;
+      const res = await trace.engine.query(`
+        SELECT c.id, c.track_id
+        FROM counter c
+        JOIN counter_track t ON c.track_id = t.id
+        WHERE t.name = 'Counter with gaps' AND typeof(c.value) = 'null'
+        ORDER BY c.ts
+        LIMIT 1
+      `);
+      const it = res.iter({});
+      if (!it.valid()) {
+        throw new Error('Expected a NULL counter sample');
+      }
+      const id = Number(it.get('id'));
+      const trackId = Number(it.get('track_id'));
+      const track = trace.tracks
+        .getAllTracks()
+        .find((t) => t.tags?.trackIds?.includes(trackId));
+      if (!track) {
+        throw new Error(`Track ${trackId} not found`);
+      }
+      await trace.selection.selectTrackEvent(track.uri, id);
+      self.app.raf.scheduleFullRedraw();
+    });
+    await pth.waitForPerfettoIdle();
+    await expect(detailValue('Name')).toHaveText('Counter with gaps');
+    await expect(detailValue('Value')).toHaveText('NULL');
+    await expect(detailValue('Delta')).toHaveText('N/A');
+    await expect(detailValue('Rate')).toHaveText('N/A');
+  });
+
+  await pth.step('area selection excludes NULL intervals', async () => {
+    const dataGrid = page.locator('.pf-data-grid');
+    const dataRows = dataGrid.getByRole('row').filter({
+      has: page.getByRole('cell'),
+    });
+
+    // Single track: half non-null (50 on [1.4s, 1.6s)) + half NULL ([1.6s, 1.8s]).
+    // Weighted avg should be 50, not 25.
+    await selectCounterArea(
+      ['Counter ending early'],
+      1_400_000_000,
+      1_800_000_000,
+    );
+    await expect(dataRows).toHaveCount(1);
+    await expect(dataRows.nth(0).locator('.pf-grid-cell__content')).toHaveText([
+      'Counter ending early',
+      '0',
+      '0',
+      '50',
+      '1',
+      '50',
+      '50',
+      '50',
+      '50',
+    ]);
+
+    // Single track: entirely inside trailing NULL gap.
+    await selectCounterArea(
+      ['Counter ending early'],
+      1_650_000_000,
+      1_950_000_000,
+    );
+    await expect(dataRows).toHaveCount(0);
+    await expect(dataGrid.locator('.pf-empty-state__title')).toHaveText(
+      'No data available',
+    );
+
+    // Multi-track across the full trace [1.0s, 2.0s].
+    await selectCounterArea(
+      ['Counter ending early', 'Counter with gaps'],
+      1_000_000_000,
+      2_000_000_000,
+    );
+    await expect(dataRows).toHaveCount(2);
+    await expect(dataRows.nth(0).locator('.pf-grid-cell__content')).toHaveText([
+      'Counter with gaps',
+      '30',
+      '30',
+      '60',
+      '4',
+      '30',
+      '60',
+      '30',
+      '90',
+    ]);
+    await expect(dataRows.nth(1).locator('.pf-grid-cell__content')).toHaveText([
+      'Counter ending early',
+      '10',
+      '10',
+      '56.67',
+      '3',
+      '40',
+      '50',
+      '40',
+      '80',
+    ]);
+
+    // Multi-track where one track is in a NULL gap ([1.25s, 1.35s]).
+    await selectCounterArea(
+      ['Counter ending early', 'Counter with gaps'],
+      1_250_000_000,
+      1_350_000_000,
+    );
+    await expect(dataRows).toHaveCount(1);
+    await expect(dataRows.nth(0).locator('.pf-grid-cell__content')).toHaveText([
+      'Counter ending early',
+      '0',
+      '0',
+      '80',
+      '1',
+      '80',
+      '80',
+      '80',
+      '80',
+    ]);
+
+    // Multi-track where both tracks are in NULL gaps ([1.65s, 1.75s]).
+    await selectCounterArea(
+      ['Counter ending early', 'Counter with gaps'],
+      1_650_000_000,
+      1_750_000_000,
+    );
+    await expect(dataRows).toHaveCount(0);
+    await expect(dataGrid.locator('.pf-empty-state__title')).toHaveText(
+      'No data available',
+    );
   });
 });
