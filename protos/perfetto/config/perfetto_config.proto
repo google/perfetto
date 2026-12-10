@@ -2508,12 +2508,8 @@ message ProcessStatsConfig {
   // Android kernels.
   optional bool record_process_dmabuf_rss = 13;
 
-  // WARNING: unmaintained and deprecated. If true this will resolve file
-  // descriptors for each process so these can be mapped to their actual device
-  // or file. Requires raw_syscalls/sys_{enter,exit} ftrace events to be enabled
-  // or new fds opened after initially scanning a process will not be
-  // recognized.
-  optional bool resolve_process_fds = 9;
+  // No-op in perfetto v61+.
+  optional bool resolve_process_fds = 9 [deprecated = true];
 
   // If true, do *not* write a ProcessTree::Thread message for the main thread
   // of a process. This was the default behaviour before perfetto v58.

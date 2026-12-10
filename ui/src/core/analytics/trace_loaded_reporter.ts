@@ -12,16 +12,24 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import type {TraceLoadedEvent, TraceSizeBucket} from './analytics_impl';
+import {assertUnreachable} from '../../base/assert';
+import type {
+  TraceLoadedEvent,
+  TraceSizeBucket,
+  TraceSourceKind,
+} from './analytics_impl';
 import type {TraceInfoImpl} from '../trace_info_impl';
+import type {TraceSource} from '../trace_source';
 
 const MB = 1e6;
 
 // Builds the trace_loaded analytics event for a trace that took |loadMs| to
-// load, from the start of loading until every plugin's onTraceLoad finished.
+// load, from the start of loading until every plugin's onTraceLoad finished,
+// with |streamReadMs| spent waiting on the input stream.
 export function buildTraceLoadedEvent(
   traceInfo: TraceInfoImpl,
   loadMs: number,
+  streamReadMs: number,
 ): TraceLoadedEvent {
   return {
     kind: 'trace_loaded',
@@ -30,8 +38,29 @@ export function buildTraceLoadedEvent(
     // together. Sorting keeps the same mix of types reported the same way.
     traceFormat: [...traceInfo.traceTypes].sort().join('+'),
     traceSizeBucket: toSizeBucket(traceInfo.fileSizeBytes),
+    traceSource: toTraceSourceKind(traceInfo.source.type),
     loadMs: Math.round(loadMs),
+    streamReadMs: Math.round(streamReadMs),
   };
+}
+
+function toTraceSourceKind(sourceType: TraceSource['type']): TraceSourceKind {
+  switch (sourceType) {
+    case 'FILE':
+      return 'file';
+    case 'URL':
+      return 'url';
+    case 'ARRAY_BUFFER':
+      return 'array_buffer';
+    case 'HTTP_RPC':
+      return 'http_rpc';
+    case 'STREAM':
+      return 'stream';
+    case 'MULTIPLE_FILES':
+      return 'multiple_files';
+    default:
+      assertUnreachable(sourceType);
+  }
 }
 
 function toSizeBucket(bytes: number | undefined): TraceSizeBucket {
