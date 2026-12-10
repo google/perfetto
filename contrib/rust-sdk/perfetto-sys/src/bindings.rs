@@ -788,6 +788,7 @@ pub const PerfettoTeHlExtraType_PERFETTO_TE_HL_EXTRA_TYPE_EVENT_CALLBACK: Perfet
     22;
 pub const PerfettoTeHlExtraType_PERFETTO_TE_HL_EXTRA_TYPE_DEBUG_ARG_STRING_LEN:
     PerfettoTeHlExtraType = 23;
+pub const PerfettoTeHlExtraType_PERFETTO_TE_HL_EXTRA_TYPE_STATIC_NAME: PerfettoTeHlExtraType = 24;
 pub type PerfettoTeHlExtraType = ::std::os::raw::c_uint;
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]

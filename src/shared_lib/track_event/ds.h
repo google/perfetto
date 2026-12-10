@@ -59,6 +59,10 @@ struct TrackEventIncrementalState {
   // Map from the name and the tags of a dynamic category, joined with '\0', to
   // its enabled state.
   base::FlatHashMap<std::string, bool> dynamic_categories;
+  // Pointer-keyed cache for PERFETTO_TE_STATIC_NAME() event names. Keyed by
+  // uintptr_t (not const char*) because base::MurmurHash<const char*> hashes
+  // string bytes via strlen.
+  base::FlatHashMap<uintptr_t, uint64_t> static_event_name_iids;
   InternMap iids;
 
   // Marks cat_iid as seen in the current incremental state.
@@ -82,6 +86,7 @@ struct TrackEventIncrementalState {
     seen_track_uuids.clear();
     seen_category_iids.assign(seen_category_iids.size(), false);
     dynamic_categories.Clear();
+    static_event_name_iids.Clear();
     iids.Clear();
   }
 };
