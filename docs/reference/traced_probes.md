@@ -161,7 +161,6 @@ data_sources: {
     *   `record_thread_names`: Record thread names.
     *   `scan_all_processes_on_start`: Dump the entire process tree at the
         start.
-    *   `resolve_process_fds`: Resolve file descriptor paths.
     *   `scan_smaps_rollup`: Read `/proc/[pid]/smaps_rollup`.
     *   `record_process_age`: Record process start time.
     *   `record_process_runtime`: Record user and kernel mode CPU times.

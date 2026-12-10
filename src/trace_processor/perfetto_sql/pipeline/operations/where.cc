@@ -35,6 +35,7 @@
 #include "src/trace_processor/core/common/value_fetcher.h"
 #include "src/trace_processor/core/exec/filter.h"
 #include "src/trace_processor/core/exec/param_value.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/perfetto_sql/pipeline/compiler.h"
 #include "src/trace_processor/perfetto_sql/pipeline/expression.h"
 #include "src/trace_processor/perfetto_sql/pipeline/literal.h"
@@ -453,7 +454,7 @@ void Where::Rewrite(BoundPlan* bound,
 
 void Where::Lower(Lowering* c, const PlanNode& node) const {
   c->LowerInput(node, 0);
-  std::vector<ex::Filter::Condition> conditions;
+  core::FlexVector<ex::Filter::Condition> conditions;
   conditions.reserve(predicates_.size());
   for (uint32_t i = 0; i < predicates_.size(); ++i) {
     ex::Filter::Condition condition;
@@ -464,8 +465,7 @@ void Where::Lower(Lowering* c, const PlanNode& node) const {
     }
     conditions.push_back(condition);
   }
-  c->AddOperator(
-      std::make_unique<ex::Filter>(std::move(conditions), c->context().pool));
+  c->AddOperator(c->New<ex::Filter>(std::move(conditions), c->context().pool));
 }
 
 const OperationRegistration& Where::registration() const {

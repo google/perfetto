@@ -40,6 +40,8 @@
 #include "src/trace_processor/core/exec/top_k.h"
 #include "src/trace_processor/core/exec/tree_number_nodes.h"
 #include "src/trace_processor/core/exec/tree_order.h"
+#include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::pipeline {
 namespace ex = core::exec;
@@ -52,7 +54,7 @@ void Describe(const LoweredStep& step, ex::StepColumns* out) {
 // Whether `step` holds or rebuilds the batches it is given, so is not run on
 // them in place.
 bool Holds(const LoweredStep& step) {
-  return !std::holds_alternative<std::unique_ptr<ex::Transform>>(step);
+  return !std::holds_alternative<ex::Transform*>(step);
 }
 
 // Puts an Expand in front of each step which needs a `sparse` column of the
@@ -61,7 +63,8 @@ bool Holds(const LoweredStep& step) {
 // rebuilds its batches. The columns still sparse after the steps are expanded
 // for `outputs`, or all of them if it is null, unless `mode` is kLend and
 // `outputs` is known.
-void PlaceExpands(std::vector<uint32_t> sparse,
+void PlaceExpands(core::ObjectArena& arena,
+                  std::vector<uint32_t> sparse,
                   const std::vector<uint32_t>* outputs,
                   LoweringContext::SparseOutputs mode,
                   std::vector<LoweredStep>* steps) {
@@ -70,11 +73,11 @@ void PlaceExpands(std::vector<uint32_t> sparse,
   }
   std::vector<LoweredStep> placed;
   for (LoweredStep& step : *steps) {
-    std::vector<uint32_t> expand;
+    core::FlexVector<uint32_t> expand;
     ex::StepColumns columns;
     Describe(step, &columns);
     if (Holds(step) && !columns.keeps_sparse) {
-      expand = std::move(sparse);
+      expand = core::FlexVector<uint32_t>::CopyOf(sparse);
       sparse.clear();
     } else {
       for (auto it = sparse.begin(); it != sparse.end();) {
@@ -92,15 +95,15 @@ void PlaceExpands(std::vector<uint32_t> sparse,
       }
     }
     if (!expand.empty()) {
-      placed.emplace_back(std::make_unique<ex::Expand>(std::move(expand)));
+      placed.emplace_back(arena.New<ex::Expand>(std::move(expand)));
     }
-    placed.push_back(std::move(step));
+    placed.push_back(step);
   }
   if (outputs && mode == LoweringContext::SparseOutputs::kLend) {
     *steps = std::move(placed);
     return;
   }
-  std::vector<uint32_t> expand;
+  core::FlexVector<uint32_t> expand;
   for (uint32_t column : sparse) {
     if (!outputs ||
         std::find(outputs->begin(), outputs->end(), column) != outputs->end()) {
@@ -108,7 +111,7 @@ void PlaceExpands(std::vector<uint32_t> sparse,
     }
   }
   if (!expand.empty()) {
-    placed.emplace_back(std::make_unique<ex::Expand>(std::move(expand)));
+    placed.emplace_back(arena.New<ex::Expand>(std::move(expand)));
   }
   *steps = std::move(placed);
 }
@@ -151,15 +154,16 @@ void SetUnreadColumns(uint32_t source_columns,
       read[column] = true;
     }
     if (Holds(held) && keeps_all) {
-      std::vector<bool> unread(widths[i]);
+      core::BitVector unread = core::BitVector::CreateWithSize(widths[i]);
       for (uint32_t c = 0; c < widths[i]; ++c) {
-        unread[c] = !read[c];
+        if (!read[c]) {
+          unread.set(c);
+        }
       }
-      if (auto* op = std::get_if<std::unique_ptr<ex::Operator>>(&held)) {
+      if (auto* op = std::get_if<ex::Operator*>(&held)) {
         (*op)->SetUnreadColumns(std::move(unread));
       } else {
-        std::get<std::unique_ptr<ex::Breaker>>(held)->SetUnreadColumns(
-            std::move(unread));
+        std::get<ex::Breaker*>(held)->SetUnreadColumns(std::move(unread));
       }
     }
     for (uint32_t column : step.reads) {
@@ -249,20 +253,19 @@ std::optional<uint32_t> Lowering::QuerySortKeep() const {
 }
 
 void Lowering::Apply(const input_step::Sort& step) {
-  std::vector<ex::SortKey> keys;
+  core::FlexVector<ex::SortKey> keys;
   for (const SortKey& key : step.keys) {
     keys.push_back({QueryPosition(key.column), key.descending});
   }
   if (step.combine_first) {
-    AddOperator(std::make_unique<ex::CombineBatches>());
+    AddOperator(New<ex::CombineBatches>());
   }
   if (step.keep) {
-    AddOperator(std::make_unique<ex::TopK>(
+    AddOperator(New<ex::TopK>(
         ex::TopKSpec{std::move(keys), context().pool, *step.keep}));
     return;
   }
-  AddOperator(std::make_unique<ex::Sort>(
-      ex::SortSpec{std::move(keys), context().pool}));
+  AddOperator(New<ex::Sort>(ex::SortSpec{std::move(keys), context().pool}));
 }
 
 void Lowering::Apply(const input_step::Group& step) {
@@ -274,37 +277,37 @@ void Lowering::Apply(const input_step::Group& step) {
     spec.keys.push_back({QueryPosition(key.column), key.descending});
   }
   if (step.combine_first) {
-    AddOperator(std::make_unique<ex::CombineBatches>());
+    AddOperator(New<ex::CombineBatches>());
   }
-  AddOperator(std::make_unique<ex::GroupedSort>(std::move(spec)));
+  AddOperator(New<ex::GroupedSort>(std::move(spec)));
 }
 
 void Lowering::Apply(const input_step::NumberTree& step) {
-  AddOperator(std::make_unique<ex::TreeNumberNodes>(
-      QueryPosition(step.node), QueryPosition(step.parent)));
+  AddOperator(New<ex::TreeNumberNodes>(QueryPosition(step.node),
+                                       QueryPosition(step.parent)));
 }
 
 void Lowering::Apply(const input_step::WalkTree& step) {
   if (step.combine_first) {
-    AddOperator(std::make_unique<ex::CombineBatches>());
+    AddOperator(New<ex::CombineBatches>());
   }
   uint32_t node = QueryPosition(step.node_number);
   uint32_t parent = QueryPosition(step.parent_number);
   if (step.direction == TreeDirection::kUp) {
-    AddOperator(std::make_unique<ex::TreeChildFirst>(node, parent));
+    AddOperator(New<ex::TreeChildFirst>(node, parent));
   } else {
-    AddOperator(std::make_unique<ex::TreeParentFirst>(node, parent));
+    AddOperator(New<ex::TreeParentFirst>(node, parent));
   }
 }
 
 void Lowering::Apply(const input_step::CombineBatches&) {
-  AddOperator(std::make_unique<ex::CombineBatches>());
+  AddOperator(New<ex::CombineBatches>());
 }
 
 void Lowering::Apply(const input_step::Convert& step) {
   uint32_t position = QueryPosition(step.column);
   if (step.all_null) {
-    AddOperator(std::make_unique<ex::NullColumn>(position, step.type));
+    AddOperator(New<ex::NullColumn>(position, step.type));
     return;
   }
   ex::AssertTypeTarget target = core::String{};
@@ -314,7 +317,7 @@ void Lowering::Apply(const input_step::Convert& step) {
     target = core::Double{};
   }
   PERFETTO_DCHECK(target.Is<core::String>() == step.type.Is<core::String>());
-  AddOperator(std::make_unique<ex::AssertType>(
+  AddOperator(New<ex::AssertType>(
       position, target,
       plan().names().text(plan().columns()[step.column].name)));
 }
@@ -335,25 +338,41 @@ core::exec::IntervalLaneSpec Lowering::QueryIntervalLanes(
   return spec;
 }
 
-void Lowering::SetSource(std::unique_ptr<core::exec::Source> source) {
+void Lowering::Keep(std::shared_ptr<const void> object) {
+  plan_->out_->kept_.push_back(std::move(object));
+}
+
+core::FlexVector<const core::dataframe::Column*> Lowering::KeepColumns(
+    const std::vector<std::shared_ptr<const core::dataframe::Column>>&
+        columns) {
+  core::FlexVector<const core::dataframe::Column*> out;
+  out.reserve(columns.size());
+  for (const auto& column : columns) {
+    out.push_back(column.get());
+    Keep(column);
+  }
+  return out;
+}
+
+void Lowering::SetSource(core::exec::Source* source) {
   PERFETTO_DCHECK(!input_);
-  input_ = std::move(source);
+  input_ = source;
 }
 
 void Lowering::SetSparseColumns(std::vector<uint32_t> columns) {
   sparse_columns_ = std::move(columns);
 }
 
-void Lowering::AddOperator(std::unique_ptr<ex::Transform> step) {
-  operators_.emplace_back(std::move(step));
+void Lowering::AddOperator(ex::Transform* step) {
+  operators_.emplace_back(step);
 }
 
-void Lowering::AddOperator(std::unique_ptr<ex::Operator> step) {
-  operators_.emplace_back(std::move(step));
+void Lowering::AddOperator(ex::Operator* step) {
+  operators_.emplace_back(step);
 }
 
-void Lowering::AddOperator(std::unique_ptr<ex::Breaker> step) {
-  operators_.emplace_back(std::move(step));
+void Lowering::AddOperator(ex::Breaker* step) {
+  operators_.emplace_back(step);
 }
 
 Lowering& Lowering::AddSidePipeline() {
@@ -361,10 +380,8 @@ Lowering& Lowering::AddSidePipeline() {
   return *plan_->lowerings_.back();
 }
 
-uint32_t Lowering::FinishSide(std::unique_ptr<ex::Sink> sink) {
-  Built built = Build(nullptr);
-  return plan_->out_->pipelines_.Add(
-      std::move(built.input), std::move(built.pipeline), std::move(sink));
+uint32_t Lowering::FinishSide(const ex::Sink* sink) {
+  return plan_->out_->pipelines_.Add(Build(nullptr), sink);
 }
 
 std::optional<uint32_t> Lowering::TakeParam(const PlanNode& node,
@@ -407,43 +424,41 @@ const Bindings::Dataframe& Lowering::QueryDataframe(
   return *dataframe;
 }
 
-Lowering::Built Lowering::Build(const std::vector<uint32_t>* outputs) {
+const ex::Pipeline* Lowering::Build(const std::vector<uint32_t>* outputs) {
   // Chosen first: a sort serving in place keeps sparse columns unexpanded.
   if (outputs && !operators_.empty() &&
       context().sorted_outputs == LoweringContext::SortedOutputs::kInPlace) {
-    auto* last = std::get_if<std::unique_ptr<ex::Breaker>>(&operators_.back());
+    auto* last = std::get_if<ex::Breaker*>(&operators_.back());
     if (last && (*last)->Is<ex::Sort>()) {
       static_cast<ex::Sort&>(**last).ServeInPlace();
     }
   }
-  PlaceExpands(std::move(sparse_columns_), outputs, context().sparse_outputs,
-               &operators_);
+  core::ObjectArena& arena = plan_->out_->arena_;
+  PlaceExpands(arena, std::move(sparse_columns_), outputs,
+               context().sparse_outputs, &operators_);
   SetUnreadColumns(*source_columns_, outputs, &operators_);
   // Cut at each breaker, which the pipeline so far ends in.
   ex::Pipelines& pipelines = plan_->out_->pipelines_;
-  std::unique_ptr<ex::Source> input = std::move(input_);
-  std::vector<ex::Pipeline::Step> steps;
-  for (LoweredStep& step : operators_) {
-    if (auto* t = std::get_if<std::unique_ptr<ex::Transform>>(&step)) {
-      steps.emplace_back(std::move(*t));
+  const ex::Source* input = input_;
+  input_ = nullptr;
+  core::FlexVector<ex::Pipeline::Step> steps;
+  for (const LoweredStep& step : operators_) {
+    if (auto* const* t = std::get_if<ex::Transform*>(&step)) {
+      steps.push_back(ex::Pipeline::Step(*t));
       continue;
     }
-    if (auto* op = std::get_if<std::unique_ptr<ex::Operator>>(&step)) {
-      steps.emplace_back(std::move(*op));
+    if (auto* const* op = std::get_if<ex::Operator*>(&step)) {
+      steps.push_back(ex::Pipeline::Step(*op));
       continue;
     }
-    auto pipeline = std::make_unique<ex::Pipeline>(*input, std::move(steps));
+    auto* pipeline = arena.New<ex::Pipeline>(*input, std::move(steps));
     steps.clear();
-    std::unique_ptr<ex::Breaker> breaker =
-        std::move(std::get<std::unique_ptr<ex::Breaker>>(step));
-    const ex::Breaker& served = *breaker;
-    uint32_t id = pipelines.Add(std::move(input), std::move(pipeline),
-                                std::move(breaker));
-    input = std::make_unique<ex::Served>(id, served);
+    const ex::Breaker* breaker = std::get<ex::Breaker*>(step);
+    uint32_t id = pipelines.Add(pipeline, breaker);
+    input = arena.New<ex::Served>(id, *breaker);
   }
   operators_.clear();
-  auto pipeline = std::make_unique<ex::Pipeline>(*input, std::move(steps));
-  return {std::move(input), std::move(pipeline)};
+  return arena.New<ex::Pipeline>(*input, std::move(steps));
 }
 
 PlanLowering::PlanLowering(BoundPlan* bound, const LoweringContext& context)
@@ -464,9 +479,7 @@ std::unique_ptr<PhysicalPlan> PlanLowering::Finish() {
     out_->columns_.push_back(
         {plan().names().text(column.name), outputs.back()});
   }
-  Lowering::Built built = lowering.Build(&outputs);
-  out_->input_ = std::move(built.input);
-  out_->pipeline_ = std::move(built.pipeline);
+  out_->pipeline_ = lowering.Build(&outputs);
   return std::move(out_);
 }
 

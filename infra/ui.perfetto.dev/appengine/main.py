@@ -13,7 +13,9 @@
 # limitations under the License.
 
 import flask
+import re
 import requests
+import urllib.parse
 
 BUCKET_NAME = 'ui.perfetto.dev'
 
@@ -34,6 +36,8 @@ RESP_HEADERS = [
     'Expires',
 ]
 
+SAFE_PATH_RE = re.compile(r'^(/[A-Za-z0-9_.~@+=,-]+)+$')
+
 # Cache-control response header for everything but index.html.
 CACHE_CONTROL = 'public, max-age=3600, no-transform'
 
@@ -41,6 +45,12 @@ CACHE_CONTROL = 'public, max-age=3600, no-transform'
 CACHE_CONTROL_INDEX_HTML = 'no-cache, no-transform'
 
 app = flask.Flask(__name__)
+
+
+def is_safe_path(path):
+  if not SAFE_PATH_RE.match(path):
+    return False
+  return all(seg not in ('.', '..') for seg in path.split('/'))
 
 
 # Redirect v1.2.3 to v.1.2.3/
@@ -55,6 +65,8 @@ def version_redirect(x, y, z):
 def main(path=''):
   path = '/' + path
   path += 'index.html' if path.endswith('/') else ''
+  if not is_safe_path(path):
+    return flask.abort(400)
 
   # If the HTTP client didn't ask for compression, pass it to the requests
   # module so it doesn't automatically try to use gzip encoding.
@@ -62,7 +74,9 @@ def main(path=''):
   for key in set(flask.request.headers.keys()).intersection(REQ_HEADERS):
     req_headers[key] = flask.request.headers.get(key)
 
-  url = 'https://commondatastorage.googleapis.com/' + BUCKET_NAME + path
+  # |path| has been validated above, quote() is just defense in depth.
+  url = ('https://commondatastorage.googleapis.com/' + BUCKET_NAME +
+         urllib.parse.quote(path, safe='/'))
   req = requests.get(url, headers=req_headers, stream=True)
   if (req.status_code != 200):
     return flask.abort(req.status_code)

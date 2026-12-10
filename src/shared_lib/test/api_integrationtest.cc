@@ -855,6 +855,12 @@ class SharedLibDataSourceTest : public testing::Test {
                        PerfettoDsParamsDefault());
     RegisterDataSource2();
     RegisterDataSourceProtoVm();
+    // Claim the thread-local state at the indexes of these data sources, in
+    // case an earlier test on this thread left it.
+    for (struct PerfettoDsImpl* impl :
+         {data_source_1.impl, data_source_2.impl, data_source_protovm.impl}) {
+      perfetto::shlib::ClaimDataSourceTls(impl);
+    }
   }
 
   void TearDown() override {

@@ -117,6 +117,7 @@ source_set("common") {
     "../../../../include/perfetto/trace_processor:basic_types",
     "../../../../protos/perfetto/config:zero",
     "../../../../protos/perfetto/config/ftrace:zero",
+    "../../../../protos/perfetto/config/process_stats:zero",
     "../../../../protos/perfetto/config/profiling:zero",
     "../../../../protos/perfetto/trace:zero",
     "../../../../protos/perfetto/trace/profiling:zero",

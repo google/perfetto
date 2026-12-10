@@ -92,7 +92,6 @@ FtraceDataSourceConfig ConfigForTesting(
       /*atrace_categories_sdk_optout=*/{},
       /*symbolize_ksyms=*/false,
       /*buffer_percent=*/50u,
-      /*syscalls_returning_fd=*/{},
       /*kprobes=*/
       base::FlatHashMap<uint32_t, protos::pbzero::KprobeEvent::KprobeType>{0},
       /*debug_ftrace_abi=*/false, write_generic_evt_descriptors};
@@ -1593,34 +1592,22 @@ TEST(CpuReaderTest, SysEnterEvent) {
   }
 }
 
-// MacOS fails on this ...but MacOS will never use cpu_reader so it's
-// not a big problem.
-#if PERFETTO_BUILDFLAG(PERFETTO_OS_APPLE)
-#define MAYBE_SysExitEvent DISABLED_SysExitEvent
-#else
-#define MAYBE_SysExitEvent SysExitEvent
-#endif
-TEST(CpuReaderTest, MAYBE_SysExitEvent) {
+TEST(CpuReaderTest, SysExitEvent) {
   BinaryWriter writer;
   ProtoTranslationTable* table = GetTable("synthetic");
   FtraceDataSourceConfig ds_config = EmptyConfig();
-  const auto syscalls = SyscallTable::FromCurrentArch();
 
   const auto kSysExitId = static_cast<uint16_t>(
       table->EventToFtraceId(GroupAndName("raw_syscalls", "sys_exit")));
   ASSERT_GT(kSysExitId, 0ul);
   constexpr pid_t kPid = 23;
-  constexpr int64_t kFd = 2;
-
-  ds_config.syscalls_returning_fd =
-      FtraceConfigMuxer::GetSyscallsReturningFds(syscalls);
-  ASSERT_FALSE(ds_config.syscalls_returning_fd.empty());
-  const auto syscall_id = *ds_config.syscalls_returning_fd.begin();
+  constexpr int64_t kSyscallId = 56;
+  constexpr int64_t kRet = -2;
 
   writer.Write<int32_t>(1001);        // Common field.
   writer.Write<int32_t>(kPid);        // Common pid
-  writer.Write<int64_t>(syscall_id);  // id
-  writer.Write<int64_t>(kFd);         // ret
+  writer.Write<int64_t>(kSyscallId);  // id
+  writer.Write<int64_t>(kRet);        // ret
 
   auto input = writer.GetCopy();
   auto length = writer.written();
@@ -1638,9 +1625,48 @@ TEST(CpuReaderTest, MAYBE_SysExitEvent) {
   ASSERT_NE(a, nullptr);
   ASSERT_EQ(a->event().size(), 1u);
   const auto& event = a->event()[0].sys_exit();
-  EXPECT_EQ(event.id(), syscall_id);
-  EXPECT_EQ(event.ret(), kFd);
-  EXPECT_THAT(metadata.fds, Contains(std::make_pair(kPid, kFd)));
+  EXPECT_EQ(event.id(), kSyscallId);
+  EXPECT_EQ(event.ret(), kRet);
+}
+
+// Same as above, but on a 32-bit kernel where the "long" fields are 4 bytes.
+// The negative return value must be sign-extended.
+TEST(CpuReaderTest, SysExitEvent32Bit) {
+  BinaryWriter writer;
+  ProtoTranslationTable* table = GetTable("android_seed_N2F62_3.10.49");
+  FtraceDataSourceConfig ds_config = EmptyConfig();
+
+  const auto kSysExitId = static_cast<uint16_t>(
+      table->EventToFtraceId(GroupAndName("raw_syscalls", "sys_exit")));
+  ASSERT_GT(kSysExitId, 0ul);
+  constexpr pid_t kPid = 23;
+  constexpr int32_t kSyscallId = 56;
+  constexpr int32_t kRet = -2;
+
+  writer.Write<int32_t>(1001);        // Common field.
+  writer.Write<int32_t>(kPid);        // Common pid
+  writer.Write<int32_t>(kSyscallId);  // id
+  writer.Write<int32_t>(kRet);        // ret
+
+  auto input = writer.GetCopy();
+  auto length = writer.written();
+  BundleProvider bundle_provider(base::GetSysPageSize());
+  FtraceMetadata metadata{};
+  base::FlatSet<uint32_t> generic_descriptors_to_write;
+
+  ASSERT_TRUE(CpuReader::ParseEvent(kSysExitId, input.get(),
+                                    input.get() + length, table, &ds_config,
+                                    bundle_provider.writer()->add_event(),
+                                    &metadata, &generic_descriptors_to_write));
+
+  std::unique_ptr<protos::gen::FtraceEventBundle> a =
+      bundle_provider.ParseProto();
+  ASSERT_NE(a, nullptr);
+  ASSERT_EQ(a->event().size(), 1u);
+  EXPECT_EQ(a->event()[0].pid(), static_cast<uint32_t>(kPid));
+  const auto& event = a->event()[0].sys_exit();
+  EXPECT_EQ(event.id(), kSyscallId);
+  EXPECT_EQ(event.ret(), kRet);
 }
 
 TEST(CpuReaderTest, TaskRenameEvent) {

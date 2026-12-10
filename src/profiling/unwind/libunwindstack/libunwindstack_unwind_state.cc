@@ -14,7 +14,9 @@
  * limitations under the License.
  */
 
-#include "src/profiling/common/unwind_support.h"
+#include "src/profiling/unwind/libunwindstack/libunwindstack_unwind_state.h"
+
+#include <unistd.h>
 
 #include <cinttypes>
 
@@ -25,13 +27,15 @@
 #include <unwindstack/MachineX86.h>
 #include <unwindstack/MachineX86_64.h>
 #include <unwindstack/Maps.h>
-#include <unwindstack/Memory.h>
+#include <unwindstack/Regs.h>
 #include <unwindstack/RegsArm.h>
 #include <unwindstack/RegsArm64.h>
 #include <unwindstack/RegsRiscv64.h>
 #include <unwindstack/RegsX86.h>
 #include <unwindstack/RegsX86_64.h>
+#include <unwindstack/Unwinder.h>
 
+#include "perfetto/base/logging.h"
 #include "perfetto/ext/base/file_utils.h"
 
 namespace perfetto {
@@ -153,7 +157,7 @@ bool FDMaps::Parse() {
   unwindstack::SharedString name("");
   std::shared_ptr<unwindstack::MapInfo> prev_map;
   return android::procinfo::ReadMapFileContent(
-      &content[0], [&](const android::procinfo::MapInfo& mapinfo) {
+      content.data(), [&](const android::procinfo::MapInfo& mapinfo) {
         // Mark a device map in /dev/ and not in /dev/ashmem/ specially.
         auto flags = mapinfo.flags;
         if (strncmp(mapinfo.name.c_str(), "/dev/", 5) == 0 &&
@@ -183,7 +187,6 @@ UnwindingMetadata::UnwindingMetadata(base::ScopedFile maps_fd,
 }
 
 void UnwindingMetadata::ReparseMaps() {
-  reparses++;
   fd_maps.Reset();
   fd_maps.Parse();
 #if PERFETTO_BUILDFLAG(PERFETTO_ANDROID_BUILD)
@@ -212,48 +215,178 @@ unwindstack::DexFiles* UnwindingMetadata::GetDexFiles(
 }
 #endif
 
-std::string UnwindingMetadata::GetBuildId(const unwindstack::FrameData& frame) {
-  if (frame.map_info != nullptr && !frame.map_info->name().empty() &&
-      !(frame.map_info->flags() & unwindstack::MAPS_FLAGS_DEVICE_MAP)) {
-    return frame.map_info->GetBuildID();
-  }
+// Implemention of the unwinding interface
 
-  return "";
+LibunwindstackProcessState::LibunwindstackProcessState(base::ScopedFile maps_fd,
+                                                       base::ScopedFile mem_fd)
+    : metadata_(std::move(maps_fd), std::move(mem_fd)) {}
+
+LibunwindstackProcessState::~LibunwindstackProcessState() = default;
+
+void LibunwindstackProcessState::ReparseMaps() {
+  mapping_cache_.Clear();
+  metadata_.ReparseMaps();
 }
 
-std::string StringifyLibUnwindstackError(unwindstack::ErrorCode e) {
+void LibunwindstackProcessState::ResetMaps() {
+  // Reassign instead of Clear() to release backing bucket arrays, since
+  // ResetMaps() is used by periodic memory reclamation.
+  mapping_cache_ = MappingCache();
+  metadata_.fd_maps.Reset();
+}
+
+std::unique_ptr<ProcessUnwindState> ProcessUnwindState::Create(
+    base::ScopedFile maps_fd,
+    base::ScopedFile mem_fd) {
+  return std::make_unique<LibunwindstackProcessState>(std::move(maps_fd),
+                                                      std::move(mem_fd));
+}
+
+namespace {
+
+inline UnwindErrorCode FromLibunwindStackErrorCode(unwindstack::ErrorCode e) {
   switch (e) {
     case unwindstack::ERROR_NONE:
-      return "NONE";
+      return UnwindErrorCode::kNone;
     case unwindstack::ERROR_MEMORY_INVALID:
-      return "MEMORY_INVALID";
+      return UnwindErrorCode::kMemoryInvalid;
     case unwindstack::ERROR_UNWIND_INFO:
-      return "UNWIND_INFO";
+      return UnwindErrorCode::kInvalidUnwindInfo;
     case unwindstack::ERROR_UNSUPPORTED:
-      return "UNSUPPORTED";
+      return UnwindErrorCode::kUnsupported;
     case unwindstack::ERROR_INVALID_MAP:
-      return "INVALID_MAP";
+      return UnwindErrorCode::kInvalidMap;
     case unwindstack::ERROR_MAX_FRAMES_EXCEEDED:
-      return "MAX_FRAME_EXCEEDED";
+      return UnwindErrorCode::kMaxFramesExceeded;
     case unwindstack::ERROR_REPEATED_FRAME:
-      return "REPEATED_FRAME";
+      return UnwindErrorCode::kRepeatedFrame;
     case unwindstack::ERROR_INVALID_ELF:
-      return "INVALID_ELF";
+      return UnwindErrorCode::kInvalidElf;
     case unwindstack::ERROR_SYSTEM_CALL:
-      return "SYSTEM_CALL";
+      return UnwindErrorCode::kSystemCall;
     case unwindstack::ERROR_THREAD_DOES_NOT_EXIST:
-      return "THREAD_DOES_NOT_EXIST";
+      return UnwindErrorCode::kThreadDoesNotExist;
     case unwindstack::ERROR_THREAD_TIMEOUT:
-      return "THREAD_TIMEOUT";
+      return UnwindErrorCode::kThreadTimeout;
     case unwindstack::ERROR_BAD_ARCH:
-      return "BAD_ARCH";
+      return UnwindErrorCode::kBadArch;
     case unwindstack::ERROR_MAPS_PARSE:
-      return "MAPS_PARSE";
+      return UnwindErrorCode::kMapParseError;
     case unwindstack::ERROR_INVALID_PARAMETER:
-      return "INVALID_PARAMETER";
+      return UnwindErrorCode::kInvalidParam;
     case unwindstack::ERROR_PTRACE_CALL:
-      return "PTRACE_CALL";
+      return UnwindErrorCode::kPtraceCall;
   }
+  return UnwindErrorCode::kUnknownError;
+}
+
+}  // namespace
+
+const std::shared_ptr<const UnwoundMapping>&
+LibunwindstackProcessState::WrapMapping(unwindstack::MapInfo* map_info) {
+  if (auto* found = mapping_cache_.Find(map_info))
+    return *found;
+  auto wrapped = std::make_shared<UnwoundMapping>();
+  wrapped->map_name = map_info->GetFullName();
+  wrapped->map_start = map_info->start();
+  wrapped->map_end = map_info->end();
+  wrapped->map_offset = map_info->offset();
+  wrapped->map_start_offset = map_info->elf_start_offset();
+  wrapped->map_load_bias = map_info->GetLoadBias();
+  if (!map_info->name().empty() &&
+      !(map_info->flags() & unwindstack::MAPS_FLAGS_DEVICE_MAP)) {
+    wrapped->build_id =
+        std::string(static_cast<std::string_view>(map_info->GetBuildID()));
+  }
+  return *mapping_cache_.Insert(map_info, std::move(wrapped)).first;
+}
+
+FrameData LibunwindstackProcessState::BuildFrameFromPc(uint64_t pc,
+                                                       CpuArch arch,
+                                                       bool resolve_names) {
+  unwindstack::FrameData raw_frame =
+      unwindstack::Unwinder::BuildFrameFromPcOnly(
+          pc, ToLibUnwindstackArch(arch), &metadata_.fd_maps,
+          /*jit_debug=*/nullptr, metadata_.fd_mem, resolve_names);
+
+  FrameData frame{};
+  frame.pc = raw_frame.pc;
+  frame.rel_pc = raw_frame.rel_pc;
+  if (!raw_frame.function_name.empty()) {
+    frame.function_name = std::string(raw_frame.function_name);
+    frame.symbol_status = SymbolStatus::kResolved;
+  } else if (resolve_names && raw_frame.map_info != nullptr) {
+    frame.symbol_status = SymbolStatus::kFailure;
+  }
+  if (raw_frame.map_info != nullptr) {
+    frame.map_info = WrapMapping(raw_frame.map_info.get());
+  }
+  return frame;
+}
+
+UnwindResult LibunwindstackProcessState::Unwind(
+    const UnwindInputSample& sample,
+    const UnwindOptions& options,
+    std::vector<FrameData>* out_frames) {
+  PERFETTO_DCHECK(out_frames != nullptr);
+  std::unique_ptr<unwindstack::Regs> regs(ToLibUnwindstackRegs(*sample.regs));
+  if (regs == nullptr) {
+    PERFETTO_DLOG("Unable to construct unwindstack::Regs");
+    out_frames->clear();
+    return {UnwindErrorCode::kInvalidParam, /*maps_stale=*/false};
+  }
+  std::shared_ptr<unwindstack::Memory> mems =
+      std::make_shared<StackOverlayMemory>(metadata_.fd_mem, sample.stack_base,
+                                           sample.stack_data,
+                                           sample.stack_size);
+
+  unwindstack::Unwinder unwinder(options.max_frames, &metadata_.fd_maps,
+                                 regs.get(), mems);
+  unwinder.SetResolveNames(options.resolve_names);
+#if PERFETTO_BUILDFLAG(PERFETTO_ANDROID_BUILD)
+  unwinder.SetJitDebug(metadata_.GetJitDebug(regs->Arch()));
+  unwinder.SetDexFiles(metadata_.GetDexFiles(regs->Arch()));
+#endif
+  // Reuse the scratch vector so unwindstack retains its allocated capacity
+  // across unwinds instead of growing geometrically on each sample.
+  raw_frames_scratch_.swap(unwinder.frames());
+  unwinder.Unwind(options.skip_initial_maps,
+                  /*map_suffixes_to_ignore=*/nullptr);
+  raw_frames_scratch_.swap(unwinder.frames());
+  UnwindErrorCode error_code =
+      FromLibunwindStackErrorCode(unwinder.LastErrorCode());
+  bool maps_stale =
+      ((error_code == UnwindErrorCode::kInvalidMap) ||
+       (unwinder.warnings() & unwindstack::WARNING_DEX_PC_NOT_IN_MAP) != 0);
+
+  const size_t num_frames = raw_frames_scratch_.size();
+  out_frames->resize(num_frames);
+  for (size_t i = 0; i < num_frames; ++i) {
+    const unwindstack::FrameData& raw_frame = raw_frames_scratch_[i];
+    FrameData& frame = (*out_frames)[i];
+    frame.pc = raw_frame.pc;
+    frame.rel_pc = raw_frame.rel_pc;
+    if (!raw_frame.function_name.empty()) {
+      // TODO(b/590844145): Avoid copying unwindstack::SharedString per frame.
+      frame.function_name = std::string(raw_frame.function_name);
+      frame.symbol_status = SymbolStatus::kResolved;
+    } else {
+      frame.function_name.clear();
+      frame.symbol_status = options.resolve_names ? SymbolStatus::kFailure
+                                                  : SymbolStatus::kNotAttempted;
+    }
+    if (raw_frame.map_info != nullptr) {
+      const auto& mapping = WrapMapping(raw_frame.map_info.get());
+      if (frame.map_info != mapping)
+        frame.map_info = mapping;
+    } else {
+      frame.map_info.reset();
+    }
+  }
+  // Drop MapInfo/SharedString refs while keeping buffer capacity.
+  raw_frames_scratch_.clear();
+
+  return {error_code, maps_stale};
 }
 
 }  // namespace profiling

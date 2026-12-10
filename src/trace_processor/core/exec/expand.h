@@ -18,12 +18,11 @@
 #define SRC_TRACE_PROCESSOR_CORE_EXEC_EXPAND_H_
 
 #include <cstdint>
-#include <memory>
-#include <vector>
 
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::core::exec {
 
@@ -35,23 +34,20 @@ class Expand final : public Transform {
   static constexpr char kType = 0;
   const void* type() const override { return &kType; }
 
-  explicit Expand(std::vector<uint32_t> columns);
-  ~Expand() override;
+  explicit Expand(FlexVector<uint32_t> columns);
 
   void DescribeColumns(StepColumns* out) const override;
-  std::unique_ptr<OperatorState> MakeState(Context&) const override;
+  OperatorState* MakeState(Context& context) const override;
   bool Process(RowBatch& batch, OperatorState& state) const override;
 
  private:
   friend class PipelineFormatter;
 
   struct State : OperatorState {
-    explicit State(Context& c) : context(&c) {}
-    ~State() override;
-    Context* context;
+    explicit State(Context& context) : OperatorState(context) {}
   };
 
-  std::vector<uint32_t> columns_;
+  FlexVector<uint32_t> columns_;
 };
 
 }  // namespace perfetto::trace_processor::core::exec

@@ -1,118 +1,179 @@
 Unreleased:
   Tracing service and probes:
-   * Added an s390x syscall table.
-   * `traced` and `traced_probes` now signal readiness to systemd (`READY=1` on
-     `$NOTIFY_SOCKET`) when run as `Type=notify` services.
-   * Added `TracePacket.authoritative_trigger`, emitted uncompressed together
-     with the other initial packets. It reports the trigger that caused the
-     trace to be finalized (START_TRACING, STOP_TRACING or CLONE_SNAPSHOT).
-   * Added `Trigger.trigger_mode` to the `trigger`, `clone_snapshot_trigger`
-     and `authoritative_trigger` packets, reporting the effective trigger
-     mode of the session.
-   * TraceBufferV2 is now the default trace buffer.
+   * Removed: "resolve_process_fds" option in "linux.process_stats" data
+     source (deprecated since v52). The option is now a no-op.
   Trace Processor:
-   * Fixed `android_auto_multiuser_timing` (and the `android_auto_multiuser`
-     metric) truncating 3+ digit user IDs and treating user IDs starting with
-     `10` (e.g. 100-109) as user 10.
-   * Fixed ART method v2 traces in the earlier, pre-TSC layout (Android
-     15/16) being parsed with the newer TSC record layout, which produced
-     unnamed slices with wrong timestamps.
-   * Fixed PerfettoSQL `RETURNS TABLE` functions failing on every call after
-     one call failed (e.g. an interrupted query), until they were redefined.
-   * Fixed `InterruptQuery()` (e.g. Ctrl-C in `trace_processor_shell`) being
-     lost when it arrived between two statements of a query, which let the
-     rest of the query run to the end.
-   * `InterruptQuery()` now needs SQLite progress handlers: if SQLite is built
-     without them (`SQLITE_OMIT_PROGRESS_CALLBACK`), it does nothing.
-   * An interrupt (`InterruptQuery()`, e.g. Ctrl-C) now lets a running
-     `INCLUDE` finish before the query stops, so the module stays usable
-     instead of failing until the trace is reloaded.
-   * Fixed `heap_graph_object.root_distance` always being `-1` for
-     `android.java_hprof` heap graphs (regression introduced in v59.0).
-   * Fixed `android.cujs` jank CUJ frame metrics (e.g.
-     `android_jank_cuj_slice_summary`, `android_jank_cuj` timeline metrics)
-     counting frames that do not overlap with the CUJ, e.g. frames that
-     finished before the CUJ started when the CUJ's `FT#beginVsync` is stale.
-   * Fixed `android_jank_cuj_layer_name` returning `NULL` for CUJs without
-     `DrawFrame` slices, which made their timeline metrics count the frames of
-     all layers.
-   * Fixed `android_sysui_jank_cujs` (and `android_jank_latency_cujs` and
-     `android_cuj_blocking_calls`) dropping jank CUJs, or truncating them to
-     a few frames, when their `Choreographer#doFrame`s have no `DrawFrame` or
-     no actual frame timeline slice (e.g. WM Shell transitions that only
-     apply SurfaceControl transactions). CUJ boundaries now cover every
-     `Choreographer#doFrame` of the CUJ.
-   * Fixed `android_cuj_frame_boundaries` and `android_cuj_frame_blocking_calls`
-     (and the `android_blocking_calls_cuj_per_frame` metric) dropping frames
-     that have an actual frame timeline slice but no RenderThread `DrawFrame`
-     slice, e.g. WM Shell animations that only move a leash. Such frames now
-     have a row with a NULL `render_thread_utid`.
-   * Fixed `android_frames_layers.layer_id` for layer names with more than one
-     `#`.
-   * The `trace_trigger` metadata is now taken from the
-     `authoritative_trigger` packet, when present. Older traces fall back on
-     the previous logic.
-   * Added producer-declared track dimensions (`TrackDescriptor.dimensions`).
-     Canonical values are available in `track.dimension_arg_set_id` under
-     `custom_dimension.<name>`. Optional display labels are available in
-     `track.source_arg_set_id` under `custom_dimension_display_name.<name>`.
-   * The Python `TraceProcessor` now supports `metric()` over `remote` Unix
-     socket sessions.
-   * `arrow_tar` and `perfetto` exports now write columns which are null in
-     every row with the Arrow Null type, which stores no data. On large
-     traces this makes exports up to 23% smaller.
-   * Python query results can now be converted to typed Arrow tables with
-     `as_arrow_table()`, and implement the Arrow PyCapsule interface so they
-     can be passed straight to pyarrow, polars and DuckDB.
-   * Added `heap_graph_shortest_path_tree` in
-     `android.memory.heap_graph.shortest_path_tree`, exposing each reachable
-     Java heap object's shortest strong-reference path parent, depth and
-     subtree sizes from GC roots.
-   * Fixed Fuchsia trace (FXT) strings with NUL bytes inside their declared
-     length (e.g. trailing NUL padding) not matching string equality filters.
-     Such strings are now truncated at the first NUL byte.
-   * Fixed Breakpad symbolization of Chrome traces: Chrome's 33-character
-     module IDs were hex-encoded a second time, so `<module_id>.breakpad`
-     symbol files were never found.
-   * Fixed Python `BatchTraceProcessor.query_and_flatten_polars()` and
-     `execute_and_flatten_polars()` crashing when a query failed with
-     `execute_failure_handling=FailureHandling.INCREMENT_STAT`. Failed traces
-     are now skipped.
-   * Added `offset` and `tid` to `VulkanMemoryEvent`. They are imported into
-     the new `vulkan_memory_allocations.offset` and `utid` columns.
    * `.ninja_log` import now reads v6 and v7 logs (ninja 1.12 and later).
      Builds appended to the same log are laid out one after the other
      instead of on top of each other, recompacted logs are handled, the
      outputs of a multi-output rule are one slice, and each build gets a
      slice on a "Builds" track plus an "Active jobs" counter.
   UI:
-    * AndroidInputLifecycle arrows are now drawn as soon as an input slice is
-      selected, with the latency grid in an "Input Lifecycle" details tab.
-    * Embedders can now hide the status bar with the `hideStatusbar` route
-      arg.
-    * Added the `com.android.ProcessState` plugin (enabled by default),
-      visualizing Android framework process states and freezer state per
-      process and per state, with residency and transition breakdowns for area
-      selections.
-    * Added a Google Drive plugin (disabled by default).
-    * Fixed the area selection slice flamegraph dropping slices which had not
-      ended by the end of the trace, along with all their descendants. This
-      left the flamegraph empty for ART method traces.
-    * Fixed `Convert to .json` and `Switch to legacy UI` crashing with a Wasm
-      out-of-bounds memory access in `traceconv.wasm` (regression since v58).
+   *
   SDK:
-    * Android Java SDK: events started while another event is being built on
-      the same thread are no longer dropped.
-    * TracingSession::StartBlocking() and SetOnStartCallback() now rely solely
-      on TYPE_ALL_DATA_SOURCES_STARTED instead of TYPE_DATA_SOURCES_INSTANCES,
-      fixing hangs when a data source unregisters or disconnects during start
-      (requires an Android 11+ tracing service).
+   *
+
+v60.0 - 2026-12-09:
+  Tracing service and probes:
+    * TraceBufferV2 is now the default trace buffer, with left-shift
+      compaction enabled. Added BufferConfig.buffer_type and deprecated
+      experimental_mode and
+      TraceConfig.experimental_trace_buffer_v2_compaction. Set
+      `buffer_type { v1 {} }` to keep TraceBufferV1 until it is removed in
+      27Q2.
+    * Added TracePacket.authoritative_trigger and Trigger.trigger_mode. The
+      service writes authoritative_trigger uncompressed with the initial
+      packets, and Trace Processor uses it for the trace_trigger row in the
+      metadata table.
+    * When run as `Type=notify` systemd services, traced and traced_probes now
+      send `READY=1` to `$NOTIFY_SOCKET` once ready.
+    * Added skip_frozen_processes to HeapprofdConfig and JavaHprofConfig so
+      profiling skips Android processes frozen in cgroup.freeze.
+    * Reduced CPU usage in traced and traced_probes for linux.sys_stats
+      polling, TraceConfig.trace_filter, and Zstd trace compression.
+  Trace Processor:
+    * SQL ATTACH DATABASE and DETACH DATABASE now fail unless
+      `--allow-sql-file-access` or Config::enable_sql_file_access is set
+      (breaking change). When enabled, ATTACH opens existing files read-only.
+      VACUUM and VACUUM INTO always fail.
+    * sys_stats devfreq counters from devfreq_period_ms now write to
+      `devfreq_<dev>` tracks of type linux_device_frequency instead of
+      `<dev> Frequency` clock_frequency tracks, so they share a track with
+      ftrace devfreq (breaking change).
+    * ART .hprof dumps now add the `ROOT_` prefix to
+      heap_graph_object.root_type values like ROOT_JNI_GLOBAL to match proto
+      heap graphs (breaking change).
+    * InterruptQuery() now needs SQLite progress handlers, so it does nothing
+      when SQLite is built with SQLITE_OMIT_PROGRESS_CALLBACK.
+    * Added producer-declared track dimensions (TrackDescriptor.dimensions)
+      under `custom_dimension.<name>` and
+      `custom_dimension_display_name.<name>`. Thread descriptors must set
+      disallow_merging_with_system_tracks to use them.
+    * Added StackSample.error so profilers can report failed or unwind-failed
+      samples. Trace Processor records these samples in the stats table
+      (`stack_sample_error.<name>` for producer-defined kinds) and import
+      logs.
+    * Added histogram stats via the stats_histogram_bucket view and
+      heapprofd_unwind_time_us_histogram. Also stopped
+      heapprofd_unwind_time_us from double-counting split ProfilePacket
+      messages.
+    * Added parsing for the Android WindowManager v2 trace format.
+    * `arrow_tar` and `perfetto` exports now write all-null columns with the
+      Arrow Null type, which makes large trace exports up to 23% smaller.
+      `perfetto` exports also split sparse columns into `.__validity` and
+      `.__values` (format version 3).
+    * Updated the Python API and package.
+      - TraceProcessor supports metric() and trace_summary() over `remote`
+        Unix socket sessions.
+      - Query results expose as_arrow_table() and the Arrow PyCapsule
+        interface for PyArrow, Polars, and DuckDB.
+      - The `perfetto` package ships a `py.typed` marker for inline type
+        checking.
+    * Added Android stdlib tables and modules.
+      - heap_graph_shortest_path_tree in
+        android.memory.heap_graph.shortest_path_tree, plus
+        android.memory.heap_graph.binder (android_heap_graph_binder_stub) and
+        binder_proxy (android_heap_graph_binder_proxy).
+      - android_process_state_intervals, android_cuj_frame_boundaries,
+        android_cuj_frame_blocking_calls, and
+        android.frame_blocking_calls.instructions.
+    * Reduced peak memory and load time for android.memory.heap_graph, and
+      sped up stdlib tables (cpu_frequency_counters,
+      memory_rss_and_swap_per_process, `thread_slice_*`,
+      android.startup.startup_breakdowns, critical paths, Wattson), SQL
+      ORDER BY, and regexp_replace_simple().
+    * Fixed trace import bugs.
+      - Merged archives no longer drop packets when proto files without a
+        ClockSnapshot sort first, or in non-BOOTTIME traces like perf.data.
+      - Stopped rss_stat_throttled hist-trigger races from attributing memory
+        to the wrong process, and added `curr` to the trigger key in
+        traced_probes.
+    * Fixed Android CUJ metric bugs.
+      - Resolved a v59.0 slowdown in android_jank_cuj metrics on large traces.
+      - Stopped android.cujs, android_sysui_jank_cujs,
+        android_jank_latency_cujs, android_cuj_blocking_calls, and
+        android_blocking_calls_cuj_per_frame_metric from dropping CUJs or
+        frames without DrawFrame slices, or counting non-overlapping frames
+        when `FT#beginVsync` is stale.
+  UI:
+    * Added the dev.perfetto.GoogleDrive plugin to open and share traces via
+      Google Drive (currently available to Googlers only).
+    * Added dev.perfetto.TrackDimensions to show custom track dimensions
+      (TrackDescriptor.dimensions) as chips on timeline tracks and in the
+      slice details panel.
+    * Enabled com.android.ProcessState by default. The plugin shows Android
+      process state, Freezer, Capabilities, and OOM score tracks, with
+      residency, transition, start, and exit tabs for area selections.
+    * Enabled com.android.AndroidInputLifecycle by default. Selecting an
+      input slice draws lifecycle arrows and opens the "Input Lifecycle"
+      details tab. Removed the old standalone tab and command.
+    * Added range brushing and an "Add debug track for selection" button to
+      the slice duration histogram, plus bucketed histograms on
+      Overview > Statistics.
+    * Embedders can now hide the status bar with the hideStatusbar route arg,
+      and open a specific heap profile by passing `process`, `type`, and
+      `metric` in dev.perfetto.HeapProfile postMessage pluginArgs.
+    * Memscope now symbolizes and demangles native allocation stacks, with
+      toggles to hide System and Runtime frames. Live sessions use a 60-second
+      chart window, reuse paired WebUSB devices, list emulators, and clean up
+      on "Stop & open trace".
+    * Tightened `script-src` CSP to `wasm-unsafe-eval` and dropped wildcard
+      Google domains. Removed `*://localhost/*` and `*://127.0.0.1/*` from the
+      Chrome extension externally_connectable list, so local UI work now needs
+      an unpacked extension.
+    * Fixed UI crash and rendering bugs.
+      - The area-selection slice flamegraph now includes slices still open at
+        trace end, which previously left ART method flamegraphs empty.
+      - "Convert to .json" and "Switch to legacy UI" no longer hit a v58.0
+        Wasm out-of-bounds crash in traceconv.wasm.
+  SDK:
+    * Reduced per-thread SDK memory by allocating data source TLS lazily and
+      shrinking libperfetto_c static TLS.
+    * TracingSession::StartBlocking() and SetOnStartCallback() no longer hang
+      when a data source unregisters or disconnects during start. Both now
+      wait only on TYPE_ALL_DATA_SOURCES_STARTED, which needs an Android 11+
+      tracing service.
+    * In the C SDK, PerfettoTeInit() can now be called more than once and from
+      multiple threads. Added PerfettoDsSetWillClearIncrementalStateCallback(),
+      PerfettoDsOnFlushArgsGetCloneTarget(), PerfettoTeNamedGlobalFlow(), and
+      PerfettoTeNamedProcessScopedFlow().
+    * Reduced C and C++ SDK track event overhead, and stopped
+      PERFETTO_TE_DOUBLE_COUNTER() from writing values on non-counter events.
   Tools:
-    * Removed the standalone `traceconv` binary. The `traceconv` build
-      target now builds `trace_processor_shell` running its
-      traceconv-compatible CLI, so existing invocations keep working.
+    * Removed the standalone traceconv binary. Its build target now produces
+      trace_processor_shell in traceconv-compatible mode, and
+      `tools/cpu_profile` and `tools/heap_profile` call trace_processor_shell
+      directly.
+    * `tools/download_trace` now only fetches permalink traces from
+      https://storage.googleapis.com/perfetto-ui-data/ and
+      https://storage.googleapis.com/perfetto-misc/.
+  AI:
+    * Added Android system-trace memory workflows (system_trace_memory.md,
+      system_trace_memory_compare.md, and recording_memory_signals.md) to the
+      Perfetto AI skill.
+    * Added Java heap dump retention triage scripts
+      (triage_retention_hotspots.sql, triage_leaked_activities.sql, and
+      explain_retention.sql) to the Perfetto AI skill.
+    * Updated diff_heap_dumps.py to split Java and native bytes, list added or
+      removed classes, accept `--top` and `--class-glob`, and query dumps in
+      parallel.
   Misc:
-    * Added s390x cross-compilation support.
+    * Official Linux release binaries now build against Debian Bullseye
+      sysroots. The linux-amd64 glibc requirement drops from GLIBC_2.34 to
+      GLIBC_2.23 for trace_processor_shell and traceconv, and to GLIBC_2.17
+      for all other binaries.
+    * Added big-endian host support (such as s390x) to trace_processor_shell,
+      traced, traced_relay, and traced_probes, along with `--linux-s390x`
+      cross-compilation and an s390x syscall table.
+    * Added 64 KiB ELF page-size support for Linux ARM64 and PPC64.
+
+v59.2 - 2026-12-04:
+  UI:
+    * Hardened the Service Worker `/_open_trace/` endpoint to restrict
+      requests to same-origin programmatic fetches and enforce safe binary
+      response headers.
+    * Fixed grouping the Slices area-selection aggregation by Category failing
+      with `no such column: base.category`.
 
 v59.1 - 2026-10-23:
   Misc:

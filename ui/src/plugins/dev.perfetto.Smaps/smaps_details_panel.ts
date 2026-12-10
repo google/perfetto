@@ -16,7 +16,6 @@ import m from 'mithril';
 import type {time} from '../../base/time';
 import {DataGrid} from '../../components/widgets/datagrid/datagrid';
 import type {ColumnSchema} from '../../components/widgets/datagrid/datagrid_schema';
-import type {Column} from '../../components/widgets/datagrid/model';
 import {SQLDataSource} from '../../components/widgets/datagrid/sql_data_source';
 import {asUpid} from '../../components/sql_utils/core_types';
 import {
@@ -48,9 +47,35 @@ const COLUMNS: ReadonlyArray<{name: string; title: string}> = [
   {name: 'locked_kb', title: 'Locked (KB)'},
 ];
 
-function buildGridSchema(): ColumnSchema {
+// Computes the datagrid schema for a single snapshot. Nullable metric columns
+// are included whenever at least one row is non-NULL (MAX returns NULL iff
+// every row is NULL). The aggregate count is only included if any row has
+// aggregate_count != 1.
+async function loadSnapshotSchema(
+  engine: Engine,
+  upid: number,
+  ts: time,
+): Promise<ColumnSchema> {
+  const numeric = COLUMNS.filter((c) => c.name !== 'path');
+  const result = await engine.query(`
+    SELECT ${numeric.map((c) => `MAX(${c.name}) AS ${c.name}`).join(', ')}
+    FROM process_memory_mappings
+    WHERE upid = ${upid} AND ts = ${ts}
+  `);
+  const spec: SpecType = {};
+  for (const c of numeric) {
+    spec[c.name] = NUM_NULL;
+  }
+  const agg = result.firstRow(spec);
+
   const schema: ColumnSchema = {};
   for (const col of COLUMNS) {
+    if (col.name !== 'path') {
+      const max = agg[col.name];
+      const show =
+        col.name === 'aggregate_count' ? Number(max ?? 0) !== 1 : max !== null;
+      if (!show) continue;
+    }
     schema[col.name] = {
       title: col.title,
       columnType: col.name === 'path' ? 'text' : 'quantitative',
@@ -59,51 +84,15 @@ function buildGridSchema(): ColumnSchema {
   return schema;
 }
 
-// Datagrid schema with all possible underlying columns.
-const SMAPS_SCHEMA = buildGridSchema();
-
-// Computes the columns worth showing in the datagrid, using the entire table
-// of memory mapping snapshots. For the memory value columns, which might not
-// all be recorded: the sql columns are not nullable, so instead we show any
-// column that has non-zero values (which is indistinguishable from truly
-// all-zeroes readings). Similarly, the aggregate count is only shown if it's
-// ever >1.
-export async function computeInitialColumns(
-  engine: Engine,
-): Promise<ReadonlyArray<Column>> {
-  const numeric = COLUMNS.filter((c) => c.name !== 'path');
-  const result = await engine.query(`
-    SELECT ${numeric.map((c) => `MAX(${c.name}) AS ${c.name}`).join(', ')}
-    FROM process_memory_mappings
-  `);
-  const spec: SpecType = {};
-  for (const c of numeric) {
-    spec[c.name] = NUM_NULL;
-  }
-  const agg = result.firstRow(spec);
-
-  const initialColumns: Column[] = [];
-  for (const col of COLUMNS) {
-    if (col.name !== 'path') {
-      const max = Number(agg[col.name] ?? 0);
-      const show = col.name === 'aggregate_count' ? max !== 1 : max !== 0;
-      if (!show) continue;
-    }
-    initialColumns.push({id: col.name, field: col.name});
-  }
-  return initialColumns;
-}
-
 export class SmapsDetailsPanel implements TrackEventDetailsPanel {
   private processName?: string;
-  private initialColumns?: ReadonlyArray<Column>;
+  private schema?: ColumnSchema;
   private readonly dataSource: SQLDataSource;
 
   constructor(
     private readonly trace: Trace,
     private readonly upid: number,
     private readonly ts: time,
-    private readonly getInitialColumns: () => Promise<ReadonlyArray<Column>>,
   ) {
     // Instead of showing an is_deleted column, use it to reconstruct the
     // original VMA name as reported by the kernel (i.e. suffix it with
@@ -124,12 +113,12 @@ export class SmapsDetailsPanel implements TrackEventDetailsPanel {
   }
 
   async load(): Promise<void> {
-    const [info, initialColumns] = await Promise.all([
+    const [info, schema] = await Promise.all([
       getProcessInfo(this.trace.engine, asUpid(this.upid)),
-      this.getInitialColumns(),
+      loadSnapshotSchema(this.trace.engine, this.upid, this.ts),
     ]);
     this.processName = getProcessName(info) ?? `upid: ${this.upid}`;
-    this.initialColumns = initialColumns;
+    this.schema = schema;
   }
 
   render(): m.Children {
@@ -148,14 +137,13 @@ export class SmapsDetailsPanel implements TrackEventDetailsPanel {
   }
 
   private renderContent(): m.Children {
-    const {initialColumns} = this;
-    if (initialColumns === undefined) {
+    const {schema} = this;
+    if (schema === undefined) {
       return m(Spinner);
     }
     return m(DataGrid, {
       fillHeight: true,
-      schema: SMAPS_SCHEMA,
-      initialColumns,
+      schema,
       data: this.dataSource,
       showExportButton: true,
     });

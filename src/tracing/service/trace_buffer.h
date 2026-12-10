@@ -195,6 +195,11 @@ class TraceBuffer {
   virtual TraceBufferProtoVms* protovms() = 0;
 
   virtual void set_read_only() = 0;
+
+  // Removes the buffer's time limit on how far back reads go, so later reads
+  // keep every packet the buffer holds. Does nothing on a buffer without one.
+  virtual void ClearMaxRetentionMs() = 0;
+
   virtual const TraceStats::BufferStats& stats() const = 0;
   virtual const WriterStats& writer_stats() const = 0;
   virtual size_t size() const = 0;

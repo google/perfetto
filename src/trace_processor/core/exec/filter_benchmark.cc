@@ -20,7 +20,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -124,8 +123,8 @@ void RunExecutor(benchmark::State& state,
   const Slices s;
   const dataframe::Dataframe& df = s.df();
   Filter filter({{1, op, 0}}, &s.pool());
-  DataframeScan scan({df.shared_column(kId), df.shared_column(column)},
-                     df.row_count(), ReadDirection::kForwards);
+  DataframeScan scan({&df.column(kId), &df.column(column)}, df.row_count(),
+                     ReadDirection::kForwards);
   ParamCaster<OneValue> caster =
       GetParamCaster<OneValue>(df.column_type(column), op);
   OneValue fetcher(value);
@@ -133,8 +132,8 @@ void RunExecutor(benchmark::State& state,
 
   Context context;
   context.SetParams(base::Span<const ParamValue>(cast));
-  std::unique_ptr<OperatorState> scan_state = scan.MakeState(context);
-  std::unique_ptr<OperatorState> filter_state = filter.MakeState(context);
+  OperatorState* scan_state = scan.MakeState(context);
+  OperatorState* filter_state = filter.MakeState(context);
   RowBatch batch;
   for (auto _ : state) {
     caster(fetcher, 0, s.pool(), &cast[0]);

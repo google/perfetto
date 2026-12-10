@@ -413,10 +413,12 @@ StatusOr<void> RwProtoCursor::ConvertToMessageIfNeeded(Node* node) {
     auto status_or_it = MapInsert(&index_to_node, index_to_node.Size(),
                                   std::move(*status_or_map_value));
     if (!status_or_it.IsOk()) {
+      // index_to_node is freed by DeleteReferencedData(), read it first.
+      auto inserted_count = static_cast<int>(index_to_node.Size());
       allocator_->DeleteReferencedData(&message);
       PROTOVM_RETURN(status_or_it,
                      "Insert repeated field (id = %u, index = %d)", field.id(),
-                     static_cast<int>(index_to_node.Size()));
+                     inserted_count);
     }
   }
 

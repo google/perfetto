@@ -157,9 +157,9 @@ void TreeAccumulate::Lower(Lowering* c, const PlanNode& node) const {
     spec.aggregates.push_back(LowerAggregate(c, agg));
   }
   if (acc.direction_ == TreeDirection::kUp) {
-    c->AddOperator(std::make_unique<ex::TreeAccumulateUp>(std::move(spec)));
+    c->AddOperator(c->New<ex::TreeAccumulateUp>(std::move(spec)));
   } else {
-    c->AddOperator(std::make_unique<ex::TreeAccumulateDown>(std::move(spec)));
+    c->AddOperator(c->New<ex::TreeAccumulateDown>(std::move(spec)));
   }
 }
 

@@ -482,6 +482,9 @@ void TraceBufferV1::RecordAbiViolation() {
 
 void TraceBufferV1::OnWriteCheckpoint() {}
 
+// TraceBufferV1 has no time limit to clear.
+void TraceBufferV1::ClearMaxRetentionMs() {}
+
 void TraceBufferV1::BeginRead() {
   read_iter_ = GetReadIterForSequence(index_.begin());
 #if PERFETTO_DCHECK_IS_ON()

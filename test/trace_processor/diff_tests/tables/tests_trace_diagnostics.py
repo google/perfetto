@@ -475,3 +475,29 @@ class TraceDiagnostics(TestSuite):
         "n"
         0
         """))
+
+  # resolve_process_fds was removed from linux.process_stats.
+  def test_resolve_process_fds_removed(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          trace_config {
+            data_sources {
+              config {
+                name: "linux.process_stats"
+                process_stats_config {
+                  scan_all_processes_on_start: true
+                  resolve_process_fds: true
+                }
+              }
+            }
+          }
+        }
+        """),
+        query="""
+        SELECT key FROM __intrinsic_trace_diagnostics;
+        """,
+        out=Csv("""
+        "key"
+        "resolve_process_fds_removed"
+        """))

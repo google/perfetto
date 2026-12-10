@@ -19,7 +19,6 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <memory>
 #include <utility>
 #include <vector>
 
@@ -55,9 +54,8 @@ class TableSource final : public Source {
 
   uint32_t columns() const { return columns_; }
 
-  std::unique_ptr<OperatorState> MakeState(Context& context) const override {
-    auto state = std::make_unique<State>();
-    state->context = &context;
+  OperatorState* MakeState(Context& context) const override {
+    auto state = context.NewState<State>();
     return state;
   }
   void Rewind(OperatorState& state) const override {
@@ -79,7 +77,7 @@ class TableSource final : public Source {
     }
     out.Reset();
     for (uint32_t c = 0; c < columns_; ++c) {
-      test::AddCopy(*s.context, s.columns[c], nullptr, &out);
+      test::AddCopy(s.context(), s.columns[c], nullptr, &out);
     }
     out.SetRowCount(count);
     s.offset += count;
@@ -88,18 +86,16 @@ class TableSource final : public Source {
 
  private:
   struct State : OperatorState {
-    Context* context = nullptr;
-    ~State() override;
+    explicit State(Context& context) : OperatorState(context) {}
     uint32_t offset = 0;
-    std::vector<std::vector<int64_t>> columns;
+    std::vector<std::vector<int64_t>>& columns =
+        NewForState<std::vector<std::vector<int64_t>>>();
   };
 
   Table rows_;
   uint32_t columns_;
   uint32_t chunk_rows_;
 };
-
-TableSource::State::~State() = default;
 
 // An operand whose ts and dur are its first two columns, the rest being
 // whatever the table carries along. Every column is retained.
@@ -111,6 +107,7 @@ struct Operand {
       spec.retained_columns.push_back(c);
     }
   }
+  Operand(const Operand& other) : Operand(*other.source) {}
   const TableSource* source;
   CollectedInputSpec spec;
 };
@@ -132,10 +129,10 @@ Table Collect(const IntervalIntersect& intersect,
     }
   }
   if (status) {
-    *status = intersect.status(state);
+    *status = state.context().error();
   } else {
-    EXPECT_TRUE(intersect.status(state).ok())
-        << intersect.status(state).message();
+    EXPECT_TRUE(state.context().error().ok())
+        << state.context().error().message();
   }
   std::sort(rows.begin(), rows.end());
   return rows;
@@ -143,16 +140,17 @@ Table Collect(const IntervalIntersect& intersect,
 
 // Streams each operand in, as lowering plans them, and intersects them.
 Table Intersect(std::vector<Operand> operands, base::Status* status) {
+  ObjectArena arena;
   Pipelines pipelines;
   std::vector<CollectedInputSpec> specs;
-  for (const Operand& operand : operands) {
-    specs.push_back(operand.spec);
-    specs.back().pipeline = test::AddStream(pipelines, *operand.source);
+  for (Operand& operand : operands) {
+    specs.push_back(std::move(operand.spec));
+    specs.back().pipeline = test::AddStream(arena, pipelines, *operand.source);
   }
   IntervalIntersect intersect(std::move(specs));
   Context context;
   context.SetPipelines(&pipelines);
-  std::unique_ptr<OperatorState> state = intersect.MakeState(context);
+  OperatorState* state = intersect.MakeState(context);
   return Collect(intersect, *state, status);
 }
 

@@ -371,14 +371,6 @@ class CpuReader {
                             const uint8_t* end,
                             protozero::Message* message);
 
-  // Parse a sys_exit event according to the pre-validated expected format
-  static bool ParseSysExit(const Event& info,
-                           const uint8_t* start,
-                           const uint8_t* end,
-                           const FtraceDataSourceConfig* ds_config,
-                           protozero::Message* message,
-                           FtraceMetadata* metadata);
-
   static bool ParseGenericEventLegacy(const Event& info,
                                       const uint8_t* start,
                                       const uint8_t* end,

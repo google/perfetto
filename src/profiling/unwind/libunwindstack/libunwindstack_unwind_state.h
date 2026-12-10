@@ -14,26 +14,30 @@
  * limitations under the License.
  */
 
-#ifndef SRC_PROFILING_COMMON_UNWIND_SUPPORT_H_
-#define SRC_PROFILING_COMMON_UNWIND_SUPPORT_H_
+#ifndef SRC_PROFILING_UNWIND_LIBUNWINDSTACK_LIBUNWINDSTACK_UNWIND_STATE_H_
+#define SRC_PROFILING_UNWIND_LIBUNWINDSTACK_LIBUNWINDSTACK_UNWIND_STATE_H_
 
 // defines PERFETTO_BUILDFLAG
 #include "perfetto/base/build_config.h"
 
+#include <cstddef>
+#include <cstdint>
 #include <memory>
-#include <string>
+#include <vector>
 
 #include <unwindstack/Maps.h>
+#include <unwindstack/Memory.h>
 #include <unwindstack/Unwinder.h>
 #if PERFETTO_BUILDFLAG(PERFETTO_ANDROID_BUILD)
 #include <unwindstack/DexFiles.h>
 #include <unwindstack/JitDebug.h>
 #endif
 
-#include "perfetto/base/logging.h"
-#include "perfetto/base/time.h"
+#include "perfetto/ext/base/flat_hash_map.h"
 #include "perfetto/ext/base/scoped_file.h"
 #include "src/profiling/unwind/cpu_registers.h"
+#include "src/profiling/unwind/unwind_state.h"
+#include "src/profiling/unwind/unwind_types.h"
 
 namespace perfetto {
 namespace profiling {
@@ -115,22 +119,48 @@ struct UnwindingMetadata {
   unwindstack::DexFiles* GetDexFiles(unwindstack::ArchEnum arch);
 #endif
 
-  std::string GetBuildId(const unwindstack::FrameData& frame);
-
   FDMaps fd_maps;
   // The API of libunwindstack expects shared_ptr for Memory.
   std::shared_ptr<unwindstack::Memory> fd_mem;
-  uint64_t reparses = 0;
-  base::TimeMillis last_maps_reparse_time{0};
 #if PERFETTO_BUILDFLAG(PERFETTO_ANDROID_BUILD)
   std::unique_ptr<unwindstack::JitDebug> jit_debug;
   std::unique_ptr<unwindstack::DexFiles> dex_files;
 #endif
 };
 
-std::string StringifyLibUnwindstackError(unwindstack::ErrorCode);
+class LibunwindstackProcessState : public ProcessUnwindState {
+ public:
+  LibunwindstackProcessState(base::ScopedFile maps_fd, base::ScopedFile mem_fd);
+  ~LibunwindstackProcessState() override;
+
+  FrameData BuildFrameFromPc(uint64_t pc,
+                             CpuArch arch,
+                             bool resolve_names) override;
+
+  UnwindResult Unwind(const UnwindInputSample& sample,
+                      const UnwindOptions& options,
+                      std::vector<FrameData>* out_frames) override;
+
+  void ReparseMaps() override;
+  void ResetMaps() override;
+
+ private:
+  const std::shared_ptr<const UnwoundMapping>& WrapMapping(
+      unwindstack::MapInfo* map_info);
+
+  using MappingCache = base::FlatHashMap<const unwindstack::MapInfo*,
+                                         std::shared_ptr<const UnwoundMapping>>;
+
+  UnwindingMetadata metadata_;
+  // Cache of plain UnwoundMapping structs keyed by raw MapInfo* for the
+  // current parsed maps generation; cleared on ReparseMaps() and ResetMaps().
+  MappingCache mapping_cache_;
+  // Reusable scratch vector swapped into unwindstack::Unwinder to retain
+  // buffer capacity across unwinds without holding refs between calls.
+  std::vector<unwindstack::FrameData> raw_frames_scratch_;
+};
 
 }  // namespace profiling
 }  // namespace perfetto
 
-#endif  // SRC_PROFILING_COMMON_UNWIND_SUPPORT_H_
+#endif  // SRC_PROFILING_UNWIND_LIBUNWINDSTACK_LIBUNWINDSTACK_UNWIND_STATE_H_

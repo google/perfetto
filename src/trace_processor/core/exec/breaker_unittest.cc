@@ -31,10 +31,10 @@
 #include "src/trace_processor/core/exec/pipeline.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/row_cursor.h"
-#include "src/trace_processor/core/exec/run_held.h"
 #include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/exec/sink.h"
 #include "src/trace_processor/core/exec/test_utils.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "test/gtest_and_gmock.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -58,20 +58,20 @@ class Reverse final : public Breaker {
   uint32_t column_;
 
   struct State : Breaker::State {
-    ~State() override;
-    Held<std::vector<int64_t>> values{this};
-    RunValue<uint32_t> served{this};
+    using Breaker::State::State;
+    FlexVector<int64_t>& values = NewForRun<FlexVector<int64_t>>();
+    uint32_t& served = NewValue<uint32_t>();
   };
 
-  std::unique_ptr<Breaker::State> CreateState() const override {
-    return std::make_unique<State>();
+  Breaker::State* CreateState(Context& context) const override {
+    return context.NewState<State>();
   }
   bool Consume(const RowBatch& in, Breaker::State& state) const override {
     State& s = state.Cast<State>();
     for (uint32_t row = 0; row < in.size(); ++row) {
       int64_t value = in.Value<int64_t>(column_, row);
       if (value < 0) {
-        s.status = base::ErrStatus("negative value");
+        s.Fail(base::ErrStatus("negative value"));
         return false;
       }
       s.values.push_back(value);
@@ -92,7 +92,7 @@ class Reverse final : public Breaker {
     uint32_t count = std::min(kMaxBatchRows, rows - s.served);
     out.Reset();
     // In a buffer, as the state can go before the batch does.
-    ColumnBuffer buffer = s.context->TakeBuffer(sizeof(int64_t));
+    ColumnBuffer buffer = s.context().TakeBuffer(sizeof(int64_t));
     int64_t* values = buffer.chunk().Values<int64_t>();
     std::copy_n(s.values.data() + s.served, count, values);
     out.AddColumn(ColumnView::Reference(StorageType{Int64{}}, values),
@@ -102,8 +102,6 @@ class Reverse final : public Breaker {
     return true;
   }
 };
-
-Reverse::State::~State() = default;
 
 std::vector<int64_t> DrainValues(const Source& source,
                                  const Pipelines& pipelines) {
@@ -118,21 +116,20 @@ std::vector<int64_t> DrainValues(const Source& source,
 
 // Ends a pipeline of `input`, with no steps, in `breaker`, and returns the
 // source which serves what it builds.
-std::unique_ptr<Served> EndIn(Pipelines& pipelines,
-                              const Source& input,
-                              std::unique_ptr<Breaker> breaker) {
-  const Breaker& served = *breaker;
+const Served* EndIn(ObjectArena& arena,
+                    Pipelines& pipelines,
+                    const Source& input,
+                    const Breaker* breaker) {
   uint32_t id = pipelines.Add(
-      nullptr, std::make_unique<Pipeline>(input, std::vector<Pipeline::Step>()),
-      std::move(breaker));
-  return std::make_unique<Served>(id, served);
+      arena.New<Pipeline>(input, FlexVector<Pipeline::Step>()), breaker);
+  return arena.New<Served>(id, *breaker);
 }
 
 TEST(BreakerTest, ServesOnlyOnceTheWholeInputIsIn) {
+  ObjectArena arena;
   ArraySource source(Sequence(kMaxBatchRows * 2 + 7));
   Pipelines pipelines;
-  std::unique_ptr<Served> reverse =
-      EndIn(pipelines, source, std::make_unique<Reverse>());
+  const Served* reverse = EndIn(arena, pipelines, source, arena.New<Reverse>());
   std::vector<int64_t> values = DrainValues(*reverse, pipelines);
   ASSERT_EQ(values.size(), kMaxBatchRows * 2u + 7u);
   EXPECT_EQ(values.front(), kMaxBatchRows * 2 + 6);
@@ -142,13 +139,13 @@ TEST(BreakerTest, ServesOnlyOnceTheWholeInputIsIn) {
 // The first breaker's pipeline ends before the second's starts, which reads
 // all the first serves before serving anything itself.
 TEST(BreakerTest, ConsecutiveBreakersEachEndAPipeline) {
+  ObjectArena arena;
   auto expected = Sequence(kMaxBatchRows * 2 + 7);
   ArraySource source(expected);
   Pipelines pipelines;
-  std::unique_ptr<Served> first =
-      EndIn(pipelines, source, std::make_unique<Reverse>());
-  std::unique_ptr<Served> second =
-      EndIn(pipelines, *first, std::make_unique<Reverse>(0));
+  const Served* first = EndIn(arena, pipelines, source, arena.New<Reverse>());
+  const Served* second =
+      EndIn(arena, pipelines, *first, arena.New<Reverse>(0u));
   RowCursor cursor(*second, pipelines);
   // Restart while a breaker still has buffered output to serve.
   ASSERT_TRUE(cursor.Open());
@@ -163,10 +160,10 @@ TEST(BreakerTest, ConsecutiveBreakersEachEndAPipeline) {
 }
 
 TEST(BreakerTest, AFailedInputFailsTheSourceServingIt) {
+  ObjectArena arena;
   FailingSource source;
   Pipelines pipelines;
-  std::unique_ptr<Served> reverse =
-      EndIn(pipelines, source, std::make_unique<Reverse>());
+  const Served* reverse = EndIn(arena, pipelines, source, arena.New<Reverse>());
   RowCursor cursor(*reverse, pipelines);
   EXPECT_FALSE(cursor.Open());
   EXPECT_EQ(cursor.status().message(), "input broke");
@@ -182,12 +179,12 @@ class Total final : public Sink {
   explicit Total(uint32_t* builds) : builds_(builds) {}
 
   struct Sum : OperatorState {
-    ~Sum() override;
-    RunValue<int64_t> value{this, 0};
+    explicit Sum(Context& context) : OperatorState(context) {}
+    int64_t& value = NewValue<int64_t>(0);
   };
 
-  std::unique_ptr<OperatorState> MakeSinkState(Context&) const override {
-    return std::make_unique<Sum>();
+  OperatorState* MakeSinkState(Context& context) const override {
+    return context.NewState<Sum>();
   }
   base::Status ConsumeBatch(const RowBatch& in,
                             OperatorState& state) const override {
@@ -206,8 +203,6 @@ class Total final : public Sink {
   uint32_t* builds_;
 };
 
-Total::Sum::~Sum() = default;
-
 // Replaces column 1 of each batch with sink `total`'s sum.
 class WithTotal final : public Transform {
  public:
@@ -217,52 +212,44 @@ class WithTotal final : public Transform {
   explicit WithTotal(uint32_t total) : total_(total) {}
 
   struct State : OperatorState {
-    State(Context& c, uint32_t total) : context(&c), use(this, total) {}
-    ~State() override;
-    Context* context;
+    State(Context& c, uint32_t total) : OperatorState(c), use(*this, total) {}
     PipelineUse use;
-    base::Status status;
   };
 
   void DescribeColumns(StepColumns* out) const override { out->reads = {1}; }
-  std::unique_ptr<OperatorState> MakeState(Context& context) const override {
-    return std::make_unique<State>(context, total_);
+  OperatorState* MakeState(Context& context) const override {
+    return context.NewState<State>(total_);
   }
   bool Process(RowBatch& batch, OperatorState& state) const override {
     State& s = state.Cast<State>();
-    base::StatusOr<OperatorState*> built = s.use.Built(*s.context);
+    base::StatusOr<OperatorState*> built = s.use.Built();
     if (!built.ok()) {
-      s.status = built.status();
+      s.Fail(built.status());
       return false;
     }
-    ColumnBuffer buffer = s.context->TakeBuffer(sizeof(int64_t));
+    ColumnBuffer buffer = s.context().TakeBuffer(sizeof(int64_t));
     int64_t* values = buffer.chunk().Values<int64_t>();
-    std::fill_n(values, kMaxBatchRows, *(*built)->Cast<Total::Sum>().value);
+    std::fill_n(values, kMaxBatchRows, (*built)->Cast<Total::Sum>().value);
     batch.SetColumn(1, ColumnView::Reference(StorageType{Int64{}}, values),
                     std::move(buffer));
     return true;
-  }
-  base::Status status(const OperatorState& state) const override {
-    return state.Cast<const State>().status;
   }
 
  private:
   uint32_t total_;
 };
 
-WithTotal::State::~State() = default;
-
 TEST(SinkTest, BuildsOnceARunWhenFirstRead) {
+  ObjectArena arena;
   uint32_t builds = 0;
   ArraySource summed(Sequence(kMaxBatchRows + 4));
   Pipelines pipelines;
-  uint32_t total = pipelines.Add(
-      nullptr,
-      std::make_unique<Pipeline>(summed, std::vector<Pipeline::Step>()),
-      std::make_unique<Total>(&builds));
+  uint32_t total =
+      pipelines.Add(arena.New<Pipeline>(summed, FlexVector<Pipeline::Step>()),
+                    arena.New<Total>(&builds));
   ArraySource rows(Sequence(kMaxBatchRows * 2));
-  std::vector<Pipeline::Step> steps;
-  steps.push_back(std::make_unique<WithTotal>(total));
+  FlexVector<Pipeline::Step> steps;
+  steps.push_back(arena.New<WithTotal>(total));
   Pipeline reads(rows, std::move(steps));
 
   int64_t sum = (kMaxBatchRows + 4) * (kMaxBatchRows + 3) / 2;
@@ -280,8 +267,8 @@ TEST(SinkTest, BuildsOnceARunWhenFirstRead) {
 
   // A step given no rows never reads it, so it is not built.
   ArraySource none(std::vector<int64_t>{});
-  std::vector<Pipeline::Step> empty_steps;
-  empty_steps.push_back(std::make_unique<WithTotal>(total));
+  FlexVector<Pipeline::Step> empty_steps;
+  empty_steps.push_back(arena.New<WithTotal>(total));
   Pipeline empty(none, std::move(empty_steps));
   RowCursor empty_cursor(empty, pipelines);
   EXPECT_FALSE(empty_cursor.Open());
@@ -299,18 +286,18 @@ class CountEndRuns final : public Transform {
 
   struct Counter {
     explicit Counter(uint32_t* e) : ends(e) {}
-    void EndRun() { ++*ends; }
+    void EndRun(uint64_t) { ++*ends; }
     uint32_t* ends;
   };
 
   struct State : OperatorState {
-    explicit State(uint32_t* ends) : counter(this, ends) {}
-    ~State() override;
-    Held<Counter> counter;
+    State(Context& c, uint32_t* ends)
+        : OperatorState(c), counter(NewForRun<Counter>(ends)) {}
+    Counter& counter;
   };
 
-  std::unique_ptr<OperatorState> MakeState(Context&) const override {
-    return std::make_unique<State>(ends_);
+  OperatorState* MakeState(Context& context) const override {
+    return context.NewState<State>(ends_);
   }
   bool Process(RowBatch&, OperatorState&) const override { return true; }
 
@@ -318,16 +305,15 @@ class CountEndRuns final : public Transform {
   uint32_t* ends_;
 };
 
-CountEndRuns::State::~State() = default;
-
-TEST(SinkTest, EndPipelineRunEndsHeldStepsBeforeExhaustion) {
+TEST(SinkTest, EndPipelineRunEndsItsStepsRunsOnce) {
+  ObjectArena arena;
   uint32_t ends = 0;
   ArraySource rows(Sequence(kMaxBatchRows * 2));
-  std::vector<Pipeline::Step> steps;
-  steps.push_back(std::make_unique<CountEndRuns>(&ends));
+  FlexVector<Pipeline::Step> steps;
+  steps.push_back(arena.New<CountEndRuns>(&ends));
   Pipelines pipelines;
-  uint32_t id = pipelines.Add(
-      nullptr, std::make_unique<Pipeline>(rows, std::move(steps)), nullptr);
+  uint32_t id =
+      pipelines.Add(arena.New<Pipeline>(rows, std::move(steps)), nullptr);
 
   Context context;
   context.SetPipelines(&pipelines);
@@ -341,8 +327,11 @@ TEST(SinkTest, EndPipelineRunEndsHeldStepsBeforeExhaustion) {
   // Starting a new run must not end the already-ended run a second time.
   ASSERT_NE(context.NextBatch(id), nullptr);
   EXPECT_EQ(ends, 1u);
+  // Running out of batches does not end the run: the step reading it does.
   while (context.NextBatch(id) != nullptr) {
   }
+  EXPECT_EQ(ends, 1u);
+  context.EndPipelineRun(id);
   EXPECT_EQ(ends, 2u);
 }
 

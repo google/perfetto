@@ -1532,6 +1532,9 @@ void TraceBufferV2::StopAcceptingWrites() {
 
 void TraceBufferV2::OnWriteCheckpoint() {}
 
+// TraceBufferV2 has no time limit to clear.
+void TraceBufferV2::ClearMaxRetentionMs() {}
+
 // We have to defer the deletion of SequenceState outside of
 // ReadNextTracePacket() calls, as that caches SequenceState* pointers in
 // chunk_seq_reader_. This is called only at the end of CopyChunkUntrusted()

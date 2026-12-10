@@ -44,8 +44,9 @@ class BatchBuffer {
       column.nullable = false;
     }
   }
-  // Ends a run (see Held): the buffers go back to the pool.
-  void EndRun() { Clear(); }
+  // Ends a run (see NewForRun()): the buffers go back to the
+  // pool.
+  void EndRun(uint64_t) { Clear(); }
 
  private:
   struct Column {

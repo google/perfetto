@@ -184,11 +184,13 @@ bool ExperimentalSliceLayout::Cursor::Run(
 //
 // Each stalactite is reduced to a bounding box (start, end, max depth) and the
 // boxes are packed into rows. Two choices keep the layout compact:
-//  1. Boxes are placed tallest first, ties broken by start ts. Packing a wide
-//     shallow box before a tall box it overlaps would wedge the tall box (and
-//     its whole subtree) downwards; placing tall boxes first avoids this. When
-//     every box has the same height this reduces to start ts order, matching
-//     the historical behaviour so single-depth tracks are unchanged.
+//  1. Boxes are placed tallest first, ties broken by start ts, then longest
+//     span (end ts descending), then id. Packing a wide shallow box before a
+//     tall box it overlaps would wedge the tall box (and its whole subtree)
+//     downwards; placing tall boxes first avoids this. Among equal-height
+//     boxes starting at the same timestamp, placing the longer span first
+//     keeps an enclosing slice above shorter slices regardless of slice id
+//     order.
 //  2. Each box takes the lowest run of (max depth + 1) rows that are free over
 //     its whole time range. Slices on one track never overlap, so at any point
 //     in time at most one box per track is live and at most 'number of tracks'
@@ -233,7 +235,8 @@ ExperimentalSliceLayout::Cursor::ComputeLayoutTable(
     slice_group.push_back(group_idx);
   }
 
-  // Step 2: order the groups tallest first, ties broken by start ts then id.
+  // Step 2: order the groups tallest first, ties broken by start ts, then
+  // longest span (end ts descending), then id.
   std::vector<uint32_t> order(groups.size());
   for (uint32_t i = 0; i < groups.size(); ++i) {
     order[i] = i;
@@ -243,6 +246,34 @@ ExperimentalSliceLayout::Cursor::ComputeLayoutTable(
                   [&](uint32_t g) { return groups[g].start; });
   StableSortByKeyDescending(order.begin(), order.end(),
                             [&](uint32_t g) { return groups[g].max_depth; });
+  // Break equal-(max_depth, start) ties by end descending (longer span first).
+  // Scanning for out-of-order tied runs avoids extra work when starts are
+  // distinct or tied spans are already longest-first (or equal-length).
+  for (size_t i = 0; i < order.size();) {
+    const GroupInfo& first = groups[order[i]];
+    size_t j = i + 1;
+    int64_t prev_end = first.end;
+    bool needs_sort = false;
+    while (j < order.size() && groups[order[j]].max_depth == first.max_depth &&
+           groups[order[j]].start == first.start) {
+      int64_t cur_end = groups[order[j]].end;
+      if (cur_end > prev_end) {
+        needs_sort = true;
+      }
+      prev_end = cur_end;
+      ++j;
+    }
+    if (needs_sort) {
+      if (j - i == 2) {
+        std::swap(order[i], order[i + 1]);
+      } else {
+        StableSortByKeyDescending(order.begin() + static_cast<ptrdiff_t>(i),
+                                  order.begin() + static_cast<ptrdiff_t>(j),
+                                  [&](uint32_t g) { return groups[g].end; });
+      }
+    }
+    i = j;
+  }
 
   // Step 3: place each group at the lowest run of (max depth + 1) rows that is
   // free over its whole time range, then mark those rows occupied.

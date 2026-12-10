@@ -168,6 +168,87 @@ TEST(SfVisibilityComputation, NotVisibleHiddenByParent) {
   CheckLayerNotVisibleInIsolation(result, {"hidden by parent 2"}, pool);
 }
 
+TEST(SfVisibilityComputation, VisibleWithMissingParent) {
+  const auto snapshot =
+      SnapshotProtoBuilder()
+          .AddLayer(MakeVisibleLayer().SetParent(99).SetZOrderRelativeOf(2))
+          .AddLayer(MakeVisibleLayer())  // z parent
+          .Build();
+  StringPool pool;
+
+  auto result = ComputeVisibility(snapshot, &pool);
+  CheckLayerVisible(result, 1);
+}
+
+TEST(SfVisibilityComputation, NotVisibleWithMissingParent) {
+  const auto snapshot = SnapshotProtoBuilder()
+                            .AddLayer(MakeVisibleLayer()
+                                          .SetColor(Color{0, 0, 0, 0})
+                                          .SetParent(99)
+                                          .SetZOrderRelativeOf(2))
+                            .AddLayer(MakeVisibleLayer())  // z parent
+                            .Build();
+  StringPool pool;
+
+  auto result = ComputeVisibility(snapshot, &pool);
+  CheckLayerNotVisibleInIsolation(result, {"alpha is 0"}, pool);
+}
+
+TEST(SfVisibilityComputation, VisibleWithMissingAncestor) {
+  const auto snapshot =
+      SnapshotProtoBuilder()
+          .AddLayer(MakeVisibleLayer().SetParent(2).SetZOrderRelativeOf(3))
+          .AddLayer(
+              MakeVisibleLayer().SetParent(99))  // parent's parent missing
+          .AddLayer(MakeVisibleLayer())          // z parent
+          .Build();
+  StringPool pool;
+
+  auto result = ComputeVisibility(snapshot, &pool);
+  CheckLayerVisible(result, 1);
+}
+
+TEST(SfVisibilityComputation, VisibleWithSelfParent) {
+  const auto snapshot =
+      SnapshotProtoBuilder()
+          .AddLayer(MakeVisibleLayer().SetParent(1).SetZOrderRelativeOf(2))
+          .AddLayer(MakeVisibleLayer())  // z parent
+          .Build();
+  StringPool pool;
+
+  auto result = ComputeVisibility(snapshot, &pool);
+  CheckLayerVisible(result, 1);
+}
+
+TEST(SfVisibilityComputation, NotVisibleHiddenSelfParent) {
+  const auto snapshot =
+      SnapshotProtoBuilder()
+          .AddLayer(
+              MakeVisibleLayer().SetFlags(1).SetParent(1).SetZOrderRelativeOf(
+                  2))
+          .AddLayer(MakeVisibleLayer())  // z parent
+          .Build();
+  StringPool pool;
+
+  auto result = ComputeVisibility(snapshot, &pool);
+  CheckLayerNotVisibleInIsolation(result, {"flag is hidden"}, pool);
+}
+
+TEST(SfVisibilityComputation, VisibleWithParentCycle) {
+  const auto snapshot =
+      SnapshotProtoBuilder()
+          .AddLayer(MakeVisibleLayer().SetParent(2).SetZOrderRelativeOf(3))
+          .AddLayer(MakeVisibleLayer().SetParent(1).SetLayerStack(
+              1))                        // cycle: 1 -> 2 -> 1
+          .AddLayer(MakeVisibleLayer())  // z parent
+          .Build();
+  StringPool pool;
+
+  auto result = ComputeVisibility(snapshot, &pool);
+  CheckLayerVisible(result, 1);
+  CheckLayerVisible(result, 2);
+}
+
 TEST(SfVisibilityComputation, NotVisibleZeroAlpha) {
   const auto snapshot =
       SnapshotProtoBuilder()
