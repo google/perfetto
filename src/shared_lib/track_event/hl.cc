@@ -21,12 +21,15 @@
 #include <cstdint>
 #include <cstring>
 #include <optional>
+#include <vector>
 
 #include "perfetto/base/logging.h"
 #include "perfetto/protozero/field.h"
+#include "perfetto/protozero/scattered_heap_buffer.h"
 #include "perfetto/public/track_event.h"
 #include "perfetto/tracing/internal/track_event_internal.h"
 #include "src/shared_lib/track_event/ds.h"
+#include "src/shared_lib/track_event/hl.h"
 #include "src/shared_lib/track_event/raw_proto_fields.h"
 #include "src/shared_lib/track_event/serialization.h"
 
@@ -200,7 +203,8 @@ EventParams PrepareRawProtoEvent(const PerfettoTeCategoryImpl* cat,
   return params;
 }
 
-// Appends the fields described by `fields` to `msg`.
+// Appends the fields described by `fields` to `msg`. If `incr` is nullptr,
+// interned fields are not supported.
 void AppendHlProtoFields(TrackEventIncrementalState* incr,
                          protozero::Message* msg,
                          PerfettoTeHlProtoField* const* fields) {
@@ -214,7 +218,8 @@ void AppendHlProtoFields(TrackEventIncrementalState* incr,
       case PERFETTO_TE_HL_PROTO_TYPE_CSTR_INTERNED: {
         auto field = reinterpret_cast<PerfettoTeHlProtoFieldCstrInterned*>(*p);
         PERFETTO_DCHECK(field->interned_type_id != 0);
-        if (field->interned_type_id) {
+        PERFETTO_DCHECK(incr);
+        if (field->interned_type_id && incr) {
           const char* str = field->str;
           size_t len = strlen(field->str);
           auto res = incr->iids.FindOrAssign(
@@ -272,11 +277,16 @@ void AppendHlProtoFields(TrackEventIncrementalState* incr,
   }
 }
 
-// Interns `name` (if not null) as a debug annotation name and sets it on `dbg`.
+// Sets `name` (if not null) as the name of `dbg`: interned, or inline if `incr`
+// is nullptr.
 void WriteDebugAnnotationName(TrackEventIncrementalState* incr,
                               protos::pbzero::DebugAnnotation* dbg,
                               const char* name) {
   if (!name) {
+    return;
+  }
+  if (!incr) {
+    dbg->set_name(name);
     return;
   }
   size_t len = strlen(name);
@@ -291,6 +301,11 @@ void WriteDebugAnnotationName(TrackEventIncrementalState* incr,
   dbg->set_name_iid(res.iid);
 }
 
+// Writes the fields of the event described by `params`.
+//
+// If `incr` is nullptr, only writes the fields that don't depend on the
+// sequence: no category and no interning (`params.intern_name` must be false
+// and interned proto fields are not supported).
 void WriteTrackEvent(TrackEventIncrementalState* incr,
                      protos::pbzero::TrackEvent* event,
                      const EventParams& params,
@@ -299,7 +314,7 @@ void WriteTrackEvent(TrackEventIncrementalState* incr,
     event->set_type(params.type);
   }
 
-  if (!params.dynamic_cat &&
+  if (incr && !params.dynamic_cat &&
       params.type != protos::pbzero::TrackEvent::TYPE_SLICE_END &&
       params.type != protos::pbzero::TrackEvent::TYPE_COUNTER) {
     if (params.intern_category) {
@@ -673,7 +688,8 @@ void InstanceOp(internal::DataSourceType* ds,
   }
 }
 
-// Iterates over the track event data source instances that enable `cat`.
+// Iterates over the track event data source instances in `instance_mask` that
+// enable `cat`.
 // Runs the data source prologue in the constructor and the epilogue in the
 // destructor if the prologue succeeded.
 // If current() is null right after construction, callers can skip all per-event
@@ -684,10 +700,13 @@ class ActiveInstances {
  public:
   using Iterator = internal::DataSourceType::InstancesIterator;
 
-  explicit ActiveInstances(PerfettoTeCategoryImpl* cat) : cat_(cat) {
+  explicit ActiveInstances(PerfettoTeCategoryImpl* cat,
+                           uint32_t instance_mask = ~0u)
+      : cat_(cat) {
     uint32_t cached_instances =
         TracePointTraits::GetActiveInstances({cat})->load(
-            std::memory_order_relaxed);
+            std::memory_order_relaxed) &
+        instance_mask;
     if (PERFETTO_UNLIKELY(!cached_instances)) {
       return;
     }
@@ -851,6 +870,43 @@ bool EmitWithFormats(PerfettoTeCategoryImpl* cat,
 }
 
 }  // namespace
+
+void EmitRawProtoOnInstances(PerfettoTeCategoryImpl* cat,
+                             int32_t type,
+                             protozero::ConstBytes raw_proto_fields,
+                             const PerfettoTeHlExtra* track,
+                             PerfettoTeTimestamp timestamp,
+                             uint32_t instance_mask) {
+  ActiveInstances instances(cat, instance_mask);
+  if (!instances.current()) {
+    return;
+  }
+  const TraceTimestamp ts{timestamp.clock_id, timestamp.value};
+  EventParams params = PrepareRawProtoEvent(
+      cat, type, /*name=*/nullptr, /*name_size=*/0, raw_proto_fields.data,
+      raw_proto_fields.size, track, &ts);
+  // Only the raw fields have to be free of interned data.
+  params.intern_category = true;
+  for (const auto* ii = instances.current(); ii; ii = instances.Next()) {
+    InstanceOp(instances.ds(), ii, params);
+  }
+}
+
+std::vector<uint8_t> SerializeTeHlEventFields(
+    const char* name,
+    PerfettoTeHlExtra* const* extra_data) {
+  EventParams params;
+  params.name = name;
+  params.name_size = name ? strlen(name) : 0;
+  params.intern_name = false;
+  params.extra_data = extra_data;
+  params.has_proto_fields = true;
+  protozero::HeapBuffered<protos::pbzero::TrackEvent> event;
+  WriteTrackEvent(/*incr=*/nullptr, event.get(), params,
+                  /*track_uuid=*/std::nullopt);
+  return event.SerializeAsArray();
+}
+
 }  // namespace perfetto::shlib
 
 void PerfettoTeHlEmitImpl(struct PerfettoTeCategoryImpl* cat,
