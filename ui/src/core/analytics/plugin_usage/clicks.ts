@@ -15,7 +15,7 @@
 import {DisposableStack} from '../../../base/disposable_stack';
 import {bindEventListener} from '../../../base/dom_utils';
 import {Vector2D} from '../../../base/geom';
-import {findAttributionForEventTarget} from '../../ownership';
+import {type Attribution, findAttributionForEventTarget} from '../../ownership';
 
 // A press and release this far apart or more is a drag, not a click. It's
 // the rule the timeline uses (`minDistance: 1` in its drag handlers).
@@ -39,12 +39,12 @@ export class Clicks implements Disposable {
   private press?: {
     readonly position: Vector2D;
     readonly button: number;
-    readonly owner: string;
+    readonly attribution: Attribution;
   };
 
   constructor(
-    // Called whenever a click is recorded for an owner.
-    private readonly onClick: (owner: string) => void,
+    // Called whenever a click is recorded.
+    private readonly onClick: (attribution: Attribution) => void,
   ) {
     // Listened for in the capture phase, so that handlers which stop
     // propagation don't hide the event.
@@ -66,7 +66,7 @@ export class Clicks implements Disposable {
     this.press = {
       position: new Vector2D({x: e.clientX, y: e.clientY}),
       button: e.button,
-      owner: findAttributionForEventTarget(e.target).owner,
+      attribution: findAttributionForEventTarget(e.target),
     };
   }
 
@@ -78,6 +78,6 @@ export class Clicks implements Disposable {
       press.position,
     ).manhattanDistance;
     if (moved >= MIN_DRAG_DISTANCE_PX) return;
-    this.onClick(press.owner);
+    this.onClick(press.attribution);
   }
 }

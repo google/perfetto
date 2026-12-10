@@ -18,6 +18,7 @@ import {VERSION} from '../../virtual/version';
 import {Router} from '../router';
 import {assertUnreachable} from '../../base/assert';
 import type {Brand} from '../../base/brand';
+import type {FeatureName} from '../../base/feature_name';
 import {uuidv4} from '../../base/uuid';
 import type {Analytics, BasicAnalyticsEvent} from '../../public/analytics';
 import type {Command} from '../../public/commands';
@@ -129,6 +130,8 @@ export interface PluginUsageEvent {
   readonly intervalMs: number;
   // A plugin ID, or 'core' or 'unattributed'.
   readonly plugin: string;
+  // Optional sub-feature within the plugin, omitted when unlabeled.
+  readonly feature?: FeatureName;
   // Usage statistics.
   readonly screenSamples: number;
   readonly mouseMs: number;
@@ -501,6 +504,10 @@ function toGoogleAnalyticsParams(
         }),
         interval_ms: event.intervalMs,
         plugin: event.plugin,
+        // Left out when no sub-feature label applies.
+        ...(event.feature !== undefined && {
+          feature: event.feature,
+        }),
         screen_samples: event.screenSamples,
         mouse_ms: event.mouseMs,
         interactions: event.interactions,

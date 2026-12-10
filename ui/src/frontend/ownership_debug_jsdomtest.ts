@@ -13,8 +13,10 @@
 // limitations under the License.
 
 import {vi} from 'vitest';
+import {featureName} from '../base/feature_name';
 import type {TraceLoadId} from '../core/analytics/analytics_impl';
 import type {UsagePreview} from '../core/analytics/plugin_usage_reporter';
+import {attributionKey} from '../core/ownership';
 import {buildOwnersTable, OwnershipOverlay} from './ownership_debug';
 
 // jsdom has no layout: no element has a box, so the boxes leave the whole
@@ -128,6 +130,23 @@ describe('ownershipOverlay', () => {
     expect(removed).toEqual(expect.arrayContaining(['keydown', 'keyup']));
   });
 
+  test('shows owner/feature in the cursor readout and disagreements', () => {
+    labeled.setAttribute('data-feature', 'estimates_tab');
+    ownershipOverlay.toggle();
+    window.dispatchEvent(
+      new MouseEvent('pointermove', {bubbles: true, clientX: 10, clientY: 10}),
+    );
+    expect(
+      document.querySelector('.pf-ownership-overlay__cursor')?.textContent,
+    ).toContain('page: com.example.A/estimates_tab');
+    expect(
+      document.querySelector('.pf-ownership-overlay__diff')?.textContent,
+    ).toMatch(
+      /^\d+ × div: page com\.example\.A\/estimates_tab ≠ snapshot unattributed$/,
+    );
+    ownershipOverlay.toggle();
+  });
+
   test('is removed when toggled off', () => {
     ownershipOverlay.toggle();
     expect(document.querySelector('.pf-ownership-overlay')).not.toBeNull();
@@ -207,6 +226,24 @@ describe('buildOwnersTable', () => {
       'p3',
     ]);
     expect(table.more).toBe(3);
+  });
+
+  test('formats attribution keys with features as owner/feature', () => {
+    const key = attributionKey({
+      owner: 'org.kernel.Wattson',
+      feature: featureName('estimates_tab/cpu_chart'),
+    });
+    const table = buildOwnersTable(
+      new Map([[key, 400]]),
+      usage(new Map([[key, counts(600, 1000, 3)]])),
+      false,
+    );
+    expect(table.rows).toEqual([
+      {
+        owner: 'org.kernel.Wattson/estimates_tab/cpu_chart',
+        cells: ['40', '100', '1.0', '3'],
+      },
+    ]);
   });
 
   test('hides owners neither on screen nor active', () => {
