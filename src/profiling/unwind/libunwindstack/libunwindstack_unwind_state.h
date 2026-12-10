@@ -23,6 +23,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include <unwindstack/Maps.h>
@@ -145,16 +148,48 @@ class LibunwindstackProcessState : public ProcessUnwindState {
   void ResetMaps() override;
 
  private:
+  // Identifies a resolved function within the current parsed maps.
+  // Keying by (MapInfo*, function entry = rel_pc - function_offset)
+  // deduplicates different PCs within the same function without relying on
+  // unwindstack::SharedString internals. Invalidated on ReparseMaps() /
+  // ResetMaps() so raw MapInfo* keys never dangle.
+  struct SymbolCacheKey {
+    const unwindstack::MapInfo* map_info;
+    uint64_t func_entry;
+
+    bool operator==(const SymbolCacheKey& other) const {
+      return map_info == other.map_info && func_entry == other.func_entry;
+    }
+
+    // Hook used by perfetto::base::MurmurHash<SymbolCacheKey> (default hasher).
+    template <typename H>
+    friend H PerfettoHashValue(H h, const SymbolCacheKey& k) {
+      return H::Combine(std::move(h), reinterpret_cast<uintptr_t>(k.map_info),
+                        k.func_entry);
+    }
+  };
+
   const std::shared_ptr<const UnwoundMapping>& WrapMapping(
       unwindstack::MapInfo* map_info);
+  // Takes std::string_view (using unwindstack::SharedString's public implicit
+  // conversion at call sites) to avoid coupling this helper to SharedString.
+  std::shared_ptr<const std::string> InternSymbol(
+      const unwindstack::MapInfo* map_info,
+      uint64_t func_entry,
+      std::string_view name);
 
   using MappingCache = base::FlatHashMap<const unwindstack::MapInfo*,
                                          std::shared_ptr<const UnwoundMapping>>;
+  using SymbolCache =
+      base::FlatHashMap<SymbolCacheKey, std::shared_ptr<const std::string>>;
 
   UnwindingMetadata metadata_;
   // Cache of plain UnwoundMapping structs keyed by raw MapInfo* for the
   // current parsed maps generation; cleared on ReparseMaps() and ResetMaps().
   MappingCache mapping_cache_;
+  // Bounded cache of symbol names keyed by (MapInfo*, function entry offset);
+  // cleared on ReparseMaps(), ResetMaps(), or when full.
+  SymbolCache symbol_cache_;
   // Reusable scratch vector swapped into unwindstack::Unwinder to retain
   // buffer capacity across unwinds without holding refs between calls.
   std::vector<unwindstack::FrameData> raw_frames_scratch_;
