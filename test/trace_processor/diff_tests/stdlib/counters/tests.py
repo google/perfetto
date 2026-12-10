@@ -72,6 +72,35 @@ class StdlibCounterIntervals(TestSuite):
         6,60,19940,1,12.000000,"[NULL]",1.000000
         """))
 
+  def test_intervals_counter_leading_nulls(self):
+    return DiffTestBlueprint(
+        trace=DataPath('counters.json'),
+        query="""
+        INCLUDE PERFETTO MODULE counters.intervals;
+
+          WITH data(id, ts, value, track_id) AS (
+            VALUES
+            (0, 0, 0, 1),
+            (1, 10, 0, 1),
+            (2, 20, 0, 1),
+            (3, 30, NULL, 1),
+            (4, 40, 10, 1),
+            (5, 50, 25, 1),
+            (6, 60, NULL, 1)
+          )
+          SELECT * FROM counter_leading_intervals!(data);
+        """,
+        out=Csv("""
+        "id","ts","dur","track_id","value","next_value","delta_value"
+        0,0,10,1,0.000000,0.000000,"[NULL]"
+        1,10,10,1,0.000000,0.000000,0.000000
+        2,20,10,1,0.000000,"[NULL]",0.000000
+        3,30,10,1,"[NULL]",10.000000,"[NULL]"
+        4,40,10,1,10.000000,25.000000,"[NULL]"
+        5,50,10,1,25.000000,"[NULL]",15.000000
+        6,60,19940,1,"[NULL]","[NULL]","[NULL]"
+        """))
+
   # A counter track nested under another track should expose its parent via
   # counter_track.parent_id, mirroring the track table.
   def test_counter_track_parent_id(self):
