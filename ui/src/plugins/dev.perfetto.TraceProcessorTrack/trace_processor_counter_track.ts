@@ -19,7 +19,12 @@ import {
 } from '../../components/tracks/counter_track';
 import type {TrackEventDetails} from '../../public/selection';
 import type {TrackMouseEvent} from '../../public/track';
-import {LONG, LONG_NULL, NUM} from '../../trace_processor/query_result';
+import {
+  LONG,
+  LONG_NULL,
+  NUM,
+  NUM_NULL,
+} from '../../trace_processor/query_result';
 import {CounterDetailsPanel} from './counter_details_panel';
 
 export interface TraceProcessorCounterTrackAttrs extends Omit<
@@ -67,7 +72,8 @@ export class TraceProcessorCounterTrack extends CounterTrack {
 
     const query = `
       select
-        id
+        id,
+        value
       from ${this.rootTable}
       where
         track_id = ${this.trackId}
@@ -79,8 +85,10 @@ export class TraceProcessorCounterTrack extends CounterTrack {
     this.engine.query(query).then((result) => {
       const it = result.iter({
         id: NUM,
+        value: NUM_NULL,
       });
-      if (!it.valid()) {
+      if (!it.valid() || it.value === null) {
+        this.trace.selection.clearSelection();
         return;
       }
       const id = it.id;
