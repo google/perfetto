@@ -194,6 +194,7 @@ SharedRingBufferReader::ConsumeNextPosition() {
       if (!ring_->TryRequestRewrite(chunk_idx, &state_word))
         return ConsumeResult::kRetryImmediately;
       ++read_pos_;
+      resume_.valid = false;
       ++stats_.rewrite_requests;
       return HandleCopiedChunk(status);
     }
@@ -210,6 +211,7 @@ SharedRingBufferReader::ConsumeNextPosition() {
       if (!ring_->TryReleaseCompleteChunkAsFree(chunk_pos, &state_word))
         return ConsumeResult::kRetryImmediately;
       ++read_pos_;
+      resume_.valid = false;
       // Report loss even if the Complete chunk has no fragments. The writer
       // cannot reuse the reclaimed chunk, so no later publication can report
       // its flag.
@@ -263,12 +265,22 @@ SharedRingBufferReader::ConsumeNextPosition() {
 SharedRingBufferReader::CopiedChunkStatus
 SharedRingBufferReader::CopyPublishedFragments(ChunkIndex chunk_idx,
                                                uint32_t state_word) {
-  copied_fragments_.clear();
   copied_chunk_ = ChunkContents{};
   copied_chunk_.writer_id = WriterIDOf(state_word);
   copied_chunk_.payload_flags = PayloadFlagsOf(state_word);
 
+  // A retry may only extend the previous attempt's copy. Anything else, from
+  // a legal writer or not, falls back to a fresh copy.
   const uint32_t num_fragments = NumFragmentsOf(state_word);
+  const bool resume = resume_.valid && resume_.chunk_pos == read_pos_ &&
+                      resume_.writer_id == copied_chunk_.writer_id &&
+                      resume_.num_fragments <= num_fragments;
+  resume_.valid = false;
+  if (!resume) {
+    copied_fragments_.clear();
+    copied_payload_.clear();
+  }
+
   if (num_fragments == 0) {
     // A writer may still be storing BufferID after claiming BeingWritten(0).
     // Only its first fragment publication makes that store visible. Do not
@@ -293,9 +305,12 @@ SharedRingBufferReader::CopyPublishedFragments(ChunkIndex chunk_idx,
   const uint32_t capacity = chunk_size_ - kTargetBufferPayloadOffset;
   const uint8_t* chunk = ring_->chunk_at(chunk_idx);
   const uint8_t* const payload_begin = chunk + kTargetBufferPayloadOffset;
-  const uint8_t* sizes_cursor = chunk + chunk_size_;
-  uint32_t total = 0;
-  for (uint32_t i = 0; i < num_fragments; ++i) {
+  const uint32_t old_fragments = resume ? resume_.num_fragments : 0;
+  const uint32_t old_total = resume ? resume_.payload_bytes : 0;
+  const uint8_t* sizes_cursor =
+      chunk + chunk_size_ - (resume ? resume_.sizes_bytes : 0);
+  uint32_t total = old_total;
+  for (uint32_t i = old_fragments; i < num_fragments; ++i) {
     const auto fragment_size =
         ReadFragmentSizeReversed(payload_begin, &sizes_cursor);
     if (!fragment_size || *fragment_size > capacity - total) {
@@ -309,23 +324,29 @@ SharedRingBufferReader::CopyPublishedFragments(ChunkIndex chunk_idx,
   // directory:
   // - Count the bytes actually read, including non-minimal size encodings.
   // - On overlap, reject the chunk before copying or delivering any payload.
-  // - sizes_cursor is local to this read attempt. Returning discards it.
-  //   No cursor change needs to be undone.
   const uint32_t sizes_bytes =
       static_cast<uint32_t>(chunk + chunk_size_ - sizes_cursor);
   if (total > capacity - sizes_bytes)
     return CopiedChunkStatus::kMalformed;
 
-  // Copy the published payload out of shared memory.
-  copied_payload_.assign(payload_begin, payload_begin + total);
+  // Copy only the newly published payload out of shared memory. The buffer
+  // is reserved for a whole chunk, so earlier fragment pointers stay valid.
+  PERFETTO_DCHECK(copied_payload_.capacity() >= capacity);
+  copied_payload_.insert(copied_payload_.end(), payload_begin + old_total,
+                         payload_begin + total);
 
-  // Point each fragment at its copy and collect the chunk metadata.
-  size_t offset = 0;
-  for (protozero::ConstBytes& fragment : copied_fragments_) {
-    fragment.data = copied_payload_.data() + offset;
-    offset += fragment.size;
+  // Point each new fragment at its copy and collect the chunk metadata.
+  size_t offset = old_total;
+  for (uint32_t i = old_fragments; i < num_fragments; ++i) {
+    copied_fragments_[i].data = copied_payload_.data() + offset;
+    offset += copied_fragments_[i].size;
   }
-  copied_chunk_.target_buffer = LoadTargetBufferId(chunk);
+  const BufferID target_buffer =
+      resume ? resume_.target_buffer : LoadTargetBufferId(chunk);
+  resume_ = ResumeState{true,          read_pos_,     copied_chunk_.writer_id,
+                        target_buffer, num_fragments, total,
+                        sizes_bytes};
+  copied_chunk_.target_buffer = target_buffer;
   copied_chunk_.fragments = copied_fragments_.data();
   copied_chunk_.num_fragments = num_fragments;
   return CopiedChunkStatus::kReady;

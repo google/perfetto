@@ -331,6 +331,68 @@ TEST(SharedRingBufferReaderTest, RetryLimitPublishesEarlierProgress) {
   EXPECT_EQ(delegate.AllFragments(), std::vector<std::string>{"first"});
 }
 
+// A retry resumes after the fragments the previous attempt copied. Bytes the
+// writer changes after that copy, including the target buffer, are ignored.
+TEST(SharedRingBufferReaderTest, RetryKeepsEarlierCopy) {
+  test::SharedRingBufferForTesting ring(4, 256);
+  RecordingDelegate delegate;
+  SharedRingBufferReader reader(ring.get(), &delegate);
+  SharedRingBufferWriter writer = MakeWriter(ring.arbiter(), kWriterA, kBuffer);
+  ASSERT_TRUE(WriteFragment(&writer, "before"));
+
+  uint32_t attempts = 0;
+  Internals::SetBeforeStateTransitionCallback(&reader, [&] {
+    if (++attempts != 1)
+      return;
+    uint8_t* chunk = ring->chunk_at(ChunkIndex::FromIndex(0));
+    memcpy(chunk + kTargetBufferPayloadOffset, "XXXXXX", 6);
+    StoreTargetBufferId(chunk, 99);
+    ASSERT_TRUE(WriteFragment(&writer, "after"));
+  });
+
+  reader.Drain(1);
+  EXPECT_EQ(attempts, 2u);
+  ASSERT_EQ(delegate.chunks.size(), 1u);
+  EXPECT_EQ(delegate.chunks[0].target_buffer, kBuffer);
+  EXPECT_EQ(delegate.AllFragments(),
+            (std::vector<std::string>{"before", "after"}));
+}
+
+// A retry that sees fewer fragments or another writer starts a fresh copy.
+TEST(SharedRingBufferReaderTest, RetryRestartsOnShrunkOrForeignChunk) {
+  for (bool change_writer : {false, true}) {
+    SCOPED_TRACE(change_writer);
+    test::SharedRingBufferForTesting ring(4, 256);
+    RecordingDelegate delegate;
+    SharedRingBufferReader reader(ring.get(), &delegate);
+    SharedRingBufferWriter writer =
+        MakeWriter(ring.arbiter(), kWriterA, kBuffer);
+    ASSERT_TRUE(WriteFragment(&writer, "one"));
+    ASSERT_TRUE(WriteFragment(&writer, "two"));
+
+    const ChunkIndex idx = ChunkIndex::FromIndex(0);
+    uint32_t attempts = 0;
+    Internals::SetBeforeStateTransitionCallback(&reader, [&] {
+      if (++attempts != 1)
+        return;
+      uint8_t* chunk = ring->chunk_at(idx);
+      memcpy(chunk + kTargetBufferPayloadOffset, "ONE", 3);
+      Internals::SetChunkStateWord(
+          ring.get(), idx,
+          MakeDataStateWord(ChunkState::kComplete, ChunkFormat::kTargetBuffer,
+                            0, change_writer ? 2 : 1,
+                            change_writer ? kWriterB : kWriterA));
+    });
+
+    reader.Drain(1);
+    EXPECT_EQ(attempts, 2u);
+    const std::vector<std::string> expected =
+        change_writer ? std::vector<std::string>{"ONE", "two"}
+                      : std::vector<std::string>{"ONE"};
+    EXPECT_EQ(delegate.AllFragments(), expected);
+  }
+}
+
 TEST(SharedRingBufferReaderTest, DrainPublishesOnce) {
   test::SharedRingBufferForTesting ring(8, 256);
   RecordingDelegate delegate;
