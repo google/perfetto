@@ -101,12 +101,13 @@ SharedRingBuffer::Reservation SharedRingBuffer::TryReserveWritePosFromSnapshot(
     //
     // compare_exchange_weak can also fail spuriously.
     //
-    // Proposed memory ordering:
+    // Memory ordering:
     // - Success: acquire to observe the Free words published with read_pos.
     // - Failure: acquire for the same reason. The refreshed read_pos feeds
     //   the next capacity check.
     if (ring_header->rw_positions.compare_exchange_weak(
-            rw_positions, PackRwPositions(write_pos + 1, read_pos))) {
+            rw_positions, PackRwPositions(write_pos + 1, read_pos),
+            std::memory_order_acquire, std::memory_order_acquire)) {
       reservation.result = ReserveResult::kReserved;
       reservation.chunk_pos = write_pos;
       return reservation;
@@ -132,13 +133,15 @@ bool SharedRingBuffer::TryAcquireChunkForWriting(uint32_t chunk_pos,
   // The caller must reserve a new position. A retry against the returned word
   // can claim a consumed position or overwrite another writer's chunk.
   //
-  // Proposed memory ordering:
+  // Memory ordering:
   // - Success: acquire to observe the reader's release of Free.
   //   The reader must finish copying before this writer overwrites the chunk.
   // - Failure: relaxed because the returned word is ignored.
   uint32_t expected = MakeFreeStateWordForPosition(chunk_pos, num_chunks_);
   std::atomic<uint32_t>* state_word = chunk_state_word_for_position(chunk_pos);
-  return state_word->compare_exchange_strong(expected, being_written_word);
+  return state_word->compare_exchange_strong(expected, being_written_word,
+                                             std::memory_order_acquire,
+                                             std::memory_order_relaxed);
 }
 
 bool SharedRingBuffer::TryAcknowledgeRewrite(ChunkIndex chunk_idx,
@@ -150,14 +153,15 @@ bool SharedRingBuffer::TryAcknowledgeRewrite(ChunkIndex chunk_idx,
   // On failure, report a protocol error. Only this writer can change
   // RewriteRequested, so the observed word must still match.
   //
-  // Proposed memory ordering:
+  // Memory ordering:
   // - Success: release to save the unpublished fragment before
   //   acknowledgement. The reader can then reclaim the chunk.
   // - Failure: relaxed because it only reports a protocol error.
   uint32_t expected = observed;
   std::atomic<uint32_t>* state_word = chunk_state_word_at(chunk_idx);
-  return state_word->compare_exchange_strong(expected,
-                                             kRewriteAcknowledgedStateWord);
+  return state_word->compare_exchange_strong(
+      expected, kRewriteAcknowledgedStateWord, std::memory_order_release,
+      std::memory_order_relaxed);
 }
 
 // --- Reader-side chunk transitions. ---
@@ -183,14 +187,15 @@ bool SharedRingBuffer::TryRequestRewrite(ChunkIndex chunk_idx,
   // On failure, the writer published first. The reader discards its copy and
   // retries this position immediately in Drain() to include the new fragments.
   //
-  // Proposed memory ordering:
+  // Memory ordering:
   // - Success: release to finish that copy before the writer observes
   //   RewriteRequested and relocates its unpublished fragment.
   // - Failure: relaxed because the copy is discarded. The next attempt
   //   acquire-loads the state word again before reading any payload.
   std::atomic<uint32_t>* state_word = chunk_state_word_at(chunk_idx);
   return state_word->compare_exchange_strong(
-      *expected, ReplaceChunkState(*expected, ChunkState::kRewriteRequested));
+      *expected, ReplaceChunkState(*expected, ChunkState::kRewriteRequested),
+      std::memory_order_release, std::memory_order_relaxed);
 }
 
 bool SharedRingBuffer::TryMoveFreeChunkToNextWrap(uint32_t chunk_pos,
@@ -202,13 +207,14 @@ bool SharedRingBuffer::TryMoveFreeChunkToNextWrap(uint32_t chunk_pos,
   // On failure, the delayed writer claimed the chunk first. The reader retries
   // this position immediately in Drain() to consume BeingWritten or Complete.
   //
-  // Proposed memory ordering:
+  // Memory ordering:
   // - Success: release to publish the next Free wrap to a claiming writer.
   // - Failure: relaxed because the next attempt acquire-loads the state
   //   word again before reading any payload.
   std::atomic<uint32_t>* state_word = chunk_state_word_for_position(chunk_pos);
   return state_word->compare_exchange_strong(
-      *expected, MakeFreeWordForNextWrap(chunk_pos));
+      *expected, MakeFreeWordForNextWrap(chunk_pos), std::memory_order_release,
+      std::memory_order_relaxed);
 }
 
 bool SharedRingBuffer::TryReleaseCompleteChunkAsFree(uint32_t chunk_pos,
@@ -225,14 +231,15 @@ bool SharedRingBuffer::TryReleaseCompleteChunkAsFree(uint32_t chunk_pos,
   // Otherwise, it tries to release Complete again. The reader delivers the
   // copy only after a successful transition, so retries cannot duplicate data.
   //
-  // Proposed memory ordering:
+  // Memory ordering:
   // - Success: release to finish the copy before another writer acquires
   //   Free and overwrites the chunk.
   // - Failure: relaxed because the copy is discarded. The next attempt
   //   acquire-loads the state word again before reading any payload.
   std::atomic<uint32_t>* state_word = chunk_state_word_for_position(chunk_pos);
   return state_word->compare_exchange_strong(
-      *expected, MakeFreeWordForNextWrap(chunk_pos));
+      *expected, MakeFreeWordForNextWrap(chunk_pos), std::memory_order_release,
+      std::memory_order_relaxed);
 }
 
 bool SharedRingBuffer::TryReleaseRewriteAcknowledgedChunkAsFree(
@@ -244,7 +251,7 @@ bool SharedRingBuffer::TryReleaseRewriteAcknowledgedChunkAsFree(
   // On failure, |*observed| receives the unexpected word. This is a protocol
   // error because only this reader can change an acknowledged chunk.
   //
-  // Proposed memory ordering:
+  // Memory ordering:
   // - Success: acq_rel for two handoffs:
   //   - Acquire observes the writer's acknowledgement after it saves its
   //     unpublished fragment.
@@ -254,7 +261,8 @@ bool SharedRingBuffer::TryReleaseRewriteAcknowledgedChunkAsFree(
   uint32_t expected = kRewriteAcknowledgedStateWord;
   std::atomic<uint32_t>* state_word = chunk_state_word_for_position(chunk_pos);
   const bool reclaimed = state_word->compare_exchange_strong(
-      expected, MakeFreeWordForNextWrap(chunk_pos));
+      expected, MakeFreeWordForNextWrap(chunk_pos), std::memory_order_acq_rel,
+      std::memory_order_relaxed);
   if (PERFETTO_UNLIKELY(!reclaimed))
     *observed = expected;
   return reclaimed;
@@ -331,13 +339,14 @@ void SharedRingBuffer::PublishReadPosFromSnapshot(uint64_t rw_positions,
   // spuriously. The loop preserves that write_pos and retries the read_pos
   // update.
   //
-  // Proposed memory ordering:
+  // Memory ordering:
   // - Success: release so writers that acquire the new read_pos also see
   //   this pass's Free words.
   // - Failure: relaxed because the returned word only supplies the next
   //   CAS attempt. No payload access depends on it.
   while (!ring_header->rw_positions.compare_exchange_weak(
-      rw_positions, ReplaceReadPos(rw_positions, read_pos))) {
+      rw_positions, ReplaceReadPos(rw_positions, read_pos),
+      std::memory_order_release, std::memory_order_relaxed)) {
   }
 
   if (!SupportsWriterWait())
