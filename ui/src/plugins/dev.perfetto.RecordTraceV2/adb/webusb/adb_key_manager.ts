@@ -39,6 +39,7 @@ export class AdbKeyManager {
       // notification and does not require the user to click on anything.
       // If we had set mediation to 'required', the user would have been
       // asked to click on a button every time.
+      let credentialCorrupted = false;
       if (hasPasswordCredential()) {
         const options: PasswordCredentialRequestOptions = {
           password: true,
@@ -47,19 +48,41 @@ export class AdbKeyManager {
         const credential = await navigator.credentials.get(options);
         await navigator.credentials.preventSilentAccess();
         if (exists(credential) && 'password' in credential) {
-          return okResult(AdbKey.deserialize(credential.password as string));
+          const password = credential.password;
+          const keyRes =
+            typeof password === 'string'
+              ? AdbKey.deserialize(password)
+              : errResult('Stored credential has no password');
+          if (keyRes.ok) {
+            return keyRes;
+          }
+          // The Credential Management API has no delete() method, so fall
+          // through to generate a new key and overwrite the corrupted entry
+          // via navigator.credentials.store() with the same id.
+          console.warn(
+            'Stored WebUSB ADB key is corrupted, ignoring it:',
+            keyRes.error,
+          );
+          credentialCorrupted = true;
         }
       }
 
-      // This can happen in two cases:
+      // This can happen in three cases:
       // 1. The very first time when we have no credentials saved.
       // 2. If the user (accidentally) dismisses the "sign in" dialog.
+      // 3. If the stored credential is corrupted and cannot be deserialized.
       // We use this UX to prevent that if the user accidentally clicks Escape,
-      // we invalidate the key and generates a new one, which would be
+      // we invalidate the key and generate a new one, which would be
       // unauthorized.
-      if (!confirm("Couldn't load the ADB key. Generate a new key?")) {
+      const confirmMsg = credentialCorrupted
+        ? 'The stored ADB key is corrupted. Generate a new key?'
+        : "Couldn't load the ADB key. Generate a new key?";
+      if (!confirm(confirmMsg)) {
         return errResult(
-          "Couldn't load the ADB Key. " + 'Did you dismiss the sign-in dialog',
+          credentialCorrupted
+            ? 'The stored ADB key is corrupted and could not be loaded.'
+            : "Couldn't load the ADB Key. " +
+                'Did you dismiss the sign-in dialog',
         );
       }
 
