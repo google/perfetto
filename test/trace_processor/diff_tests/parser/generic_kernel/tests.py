@@ -1381,10 +1381,15 @@ class GenericKernelParser(TestSuite):
         query="""
         select
           (select group_concat(utid) from sched_slice) as sched_utids,
-          (select value from stats where name = "task_state_invalid")
-            as invalid;
+          (select value from stats
+           where name = "generic_task_state_invalid_cpu") as invalid,
+          (select group_concat(a.int_value)
+           from _trace_import_logs as l
+           join args as a using (arg_set_id)
+           where l.name = "generic_task_state_invalid_cpu"
+             and a.key = "cpu") as logged_cpus;
         """,
         out=Csv("""
-        "sched_utids","invalid"
-        "1",1
+        "sched_utids","invalid","logged_cpus"
+        "1",1,"-1"
         """))

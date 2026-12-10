@@ -16,8 +16,10 @@
 
 #include "src/trace_processor/importers/generic_kernel/generic_kernel_module.h"
 
+#include "src/trace_processor/importers/common/args_tracker.h"
 #include "src/trace_processor/importers/common/cpu_tracker.h"
 #include "src/trace_processor/importers/common/gpu_tracker.h"
+#include "src/trace_processor/importers/common/import_logs_tracker.h"
 #include "src/trace_processor/importers/common/process_tracker.h"
 #include "src/trace_processor/importers/common/sched_event_tracker.h"
 #include "src/trace_processor/importers/common/stats_tracker.h"
@@ -27,6 +29,7 @@
 #include "src/trace_processor/storage/stats.h"
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/types/trace_processor_context.h"
+#include "src/trace_processor/types/variadic.h"
 
 #include "protos/perfetto/trace/generic_kernel/generic_gpu_frequency.pbzero.h"
 #include "protos/perfetto/trace/generic_kernel/generic_power.pbzero.h"
@@ -70,6 +73,7 @@ GenericKernelParser::GenericKernelParser(TraceProcessorContext* context)
       running_string_id_(context_->storage->InternString("Running")),
       dead_string_id_(context_->storage->InternString("Z")),
       destroyed_string_id_(context_->storage->InternString("X")),
+      cpu_string_id_(context_->storage->InternString("cpu")),
       task_states_({
           context_->storage->InternString("Unknown"),
           context_->storage->InternString("Created"),
@@ -91,7 +95,10 @@ void GenericKernelParser::ParseGenericTaskStateEvent(
   // becomes a huge uint32_t here. CpuTracker CHECKs the same limit.
   const uint32_t cpu = static_cast<uint32_t>(task_event.cpu());
   if (PERFETTO_UNLIKELY(cpu >= CpuTracker::kMaxCpusPerMachine)) {
-    context_->stats_tracker->IncrementStats(stats::task_state_invalid);
+    context_->import_logs_tracker->RecordParserLog(
+        stats::generic_task_state_invalid_cpu, ts, [&](ArgsInserter& inserter) {
+          inserter.AddArg(cpu_string_id_, Variadic::Integer(task_event.cpu()));
+        });
     return;
   }
 

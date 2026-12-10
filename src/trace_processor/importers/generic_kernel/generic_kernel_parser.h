@@ -94,6 +94,7 @@ class GenericKernelParser {
   StringId running_string_id_;
   StringId dead_string_id_;
   StringId destroyed_string_id_;
+  StringId cpu_string_id_;
   const std::vector<StringId> task_states_;
 };
 

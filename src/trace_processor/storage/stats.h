@@ -172,6 +172,9 @@ namespace perfetto::trace_processor::stats {
        "thread kernel objects are imported. Indexed by object type."),         \
   F(generic_task_state_invalid_order,     kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace,      \
        "Invalid order of generic task state events. Should never happen."),    \
+  F(generic_task_state_invalid_cpu,       kSingle,  kDataLoss, kAnalysis, Scope::kMachineAndTrace,      \
+       "A generic task state event had a cpu outside [0, 4096). The event "    \
+       "was dropped."),                                                        \
   F(gpu_counters_invalid_spec,            kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace, ""), \
   F(gpu_counters_missing_spec,            kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace, ""), \
   F(gpu_counters_missing_timestamp,       kSingle,  kError,    kTrace, Scope::kMachineAndTrace,           \
