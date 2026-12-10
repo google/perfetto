@@ -18,6 +18,7 @@
 
 #include <stdint.h>
 
+#include <algorithm>
 #include <tuple>
 
 #include "perfetto/base/logging.h"
@@ -41,6 +42,9 @@ namespace {
 // The limit also bounds work if another producer keeps changing the state
 // without increasing the fragment count.
 constexpr uint32_t kMaxAttemptsPerPosition = 2 * kMaxFragmentsPerChunk + 2;
+
+// Writers reuse chunks only behind the published read_pos.
+constexpr uint32_t kReadPosPublicationsPerRing = 64;
 
 // For the protocol-error log only.
 const char* ChunkStateName(ChunkState state) {
@@ -72,7 +76,9 @@ SharedRingBufferReader::SharedRingBufferReader(SharedRingBuffer* ring,
     : ring_(ring),
       delegate_(delegate),
       num_chunks_(ring->num_chunks()),
-      chunk_size_(ring->chunk_size()) {
+      chunk_size_(ring->chunk_size()),
+      publish_interval_(
+          std::max(1u, num_chunks_ / kReadPosPublicationsPerRing)) {
   // Reserve enough scratch for any chunk format so draining does not allocate.
   copied_payload_.reserve(chunk_size_);
   copied_fragments_.reserve(kMaxFragmentsPerChunk);
@@ -99,16 +105,16 @@ SharedRingBufferReader::DrainResult SharedRingBufferReader::Drain(
         result.last_result != ConsumeResult::kPositionSkipped) {
       break;
     }
+    if ((read_pos_ - start_pos) % publish_interval_ == 0)
+      ring_->PublishReadPos(read_pos_);
   }
 
   // Unsigned subtraction also counts positions across uint32_t rollover.
   // Advancing from UINT32_MAX to zero consumes one position.
   result.positions_consumed = read_pos_ - start_pos;
-  if (result.positions_consumed != 0) {
-    // One publication and at most one wake cover the whole pass. Until this
-    // point writers can only under-estimate free capacity.
+  // Between publications writers can only under-estimate free capacity.
+  if (result.positions_consumed % publish_interval_ != 0)
     ring_->PublishReadPos(read_pos_);
-  }
   return result;
 }
 
