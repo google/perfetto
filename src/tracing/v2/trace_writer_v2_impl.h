@@ -209,10 +209,16 @@ class TraceWriterV2Impl : public TraceWriter,
   // positions stay unused until the reader moves past them. So a drop also
   // asks for a drain.
   //
+  // |claim_retries|: failed claims retried at a new position in the current
+  // acquisition. A failed claim means a pinned chunk, not a full ring buffer,
+  // so under kDrop the first kMaxClaimRetries of them retry instead of
+  // dropping. The other policies already wait and retry.
+  //
   // |stall_deadline|: the deadline of the current chunk acquisition. Pass an
   // unset value on the first call for an acquisition, and the same value on
   // each retry. The first wait sets it.
   bool TryStallForSpace(bool claim_failed,
+                        uint32_t* claim_retries,
                         std::optional<base::TimeMillis>* stall_deadline);
 
   // Drops the rest of the open packet: its bytes go to GetDropBuffer() from now

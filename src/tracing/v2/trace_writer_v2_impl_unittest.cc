@@ -812,44 +812,30 @@ TEST_F(TraceWriterV2ImplTest, RelocationWaitsForSpaceThenPublishes) {
     EXPECT_EQ(read.previous_dropped, 0u);
 }
 
-// Under kDrop, a relocation that finds no free chunk drops the fragment. The
-// rest of the packet goes to the drop buffer, and the next chunk reports the
-// loss.
-TEST_F(TraceWriterV2ImplTest, RelocationDropDiscardsPacketAndReportsLoss) {
+// Under kDrop, a relocation whose claim fails asks for a drain and retries at
+// a new position instead of dropping. The drain frees a chunk, and every
+// packet arrives.
+TEST_F(TraceWriterV2ImplTest, RelocationRetriesFailedClaimUnderDrop) {
   CreateRingBufferArbiterWithReader(/*num_chunks=*/2);
   auto writer = CreateWriter(BufferExhaustedPolicy::kDrop);
   {
     auto packet = OpenPacketInScrapedChunk(writer.get());
-    // This field does not fit the chunk. Closing the fragment needs the
-    // relocation, which drops it. The rest goes to the drop buffer.
     packet->set_for_testing()->set_str(std::string(300, 'x'));
-    EXPECT_EQ(writer->drop_count(), 1u);
   }
-  // kDrop does not wait, and the drop asked for a drain right away.
-  EXPECT_EQ(num_drain_requests_, 1u);
+  EXPECT_EQ(writer->drop_count(), 0u);
+  EXPECT_GE(num_drain_requests_, 1u);
   EXPECT_EQ(NumStalls(), 0u);
 
-  // The drain freed the ring buffer. The first chunk after the loss carries
-  // kFlagDataLoss and is not reused, so the next packet lands in a chunk
-  // without the flag without Flush().
-  WritePacket(writer.get(), "in flagged chunk");
-  WritePacket(writer.get(), "recovered");
+  WritePacket(writer.get(), "after");
   writer.reset();
   task_runner_.RunUntilIdle();
 
   const auto packets = ReadPackets();
   EXPECT_THAT(StringsOf(packets),
               UnorderedElementsAre(std::string(200, 'a'), std::string(200, 'b'),
-                                   "recovered"));
-  for (const ReadPacket& read : packets) {
-    if (read.packet.for_testing().str() == "recovered")
-      EXPECT_NE(read.previous_dropped, 0u);
-  }
-
-  // The writer counted the packet that it dropped.
-  const SharedRingBuffer::RingBufferFullStats full =
-      reader_ring_buffer_->LoadRingBufferFullStatsRelaxed();
-  EXPECT_EQ(full.dropped_packets, 1u);
+                                   std::string(300, 'x'), "after"));
+  for (const ReadPacket& read : packets)
+    EXPECT_EQ(read.previous_dropped, 0u);
 }
 
 // --- Counters ---

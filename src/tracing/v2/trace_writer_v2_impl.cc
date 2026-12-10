@@ -36,6 +36,9 @@
 namespace perfetto::tracing_v2 {
 namespace {
 
+// Under kDrop, failed claims retried at a new position before dropping.
+constexpr uint32_t kMaxClaimRetries = 4;
+
 // A new fragment must fit Protozero's largest scalar field.
 constexpr uint32_t kMinFragmentPayloadSize =
     static_cast<uint32_t>(protozero::proto_utils::kMaxSimpleFieldEncodedSize);
@@ -206,6 +209,7 @@ protozero::ContiguousMemoryRange TraceWriterV2Impl::BeginPacketFragmentSlowPath(
                       SharedRingBufferWriter::BeginFragmentResult::kSuccess ||
                   in_drop_mode_);
   std::optional<base::TimeMillis> stall_deadline;
+  uint32_t claim_retries = 0;
   while (range.result !=
          SharedRingBufferWriter::BeginFragmentResult::kSuccess) {
     // Every valid chunk size holds kMinFragmentPayloadSize.
@@ -215,7 +219,7 @@ protozero::ContiguousMemoryRange TraceWriterV2Impl::BeginPacketFragmentSlowPath(
     const bool claim_failed =
         range.result ==
         SharedRingBufferWriter::BeginFragmentResult::kClaimFailed;
-    if (!TryStallForSpace(claim_failed, &stall_deadline)) {
+    if (!TryStallForSpace(claim_failed, &claim_retries, &stall_deadline)) {
       EnterDropMode();
       return GetDropBuffer();
     }
@@ -259,10 +263,11 @@ void TraceWriterV2Impl::RetryEndPacketFragment(
   // The stall deadline of the current replacement acquisition. It starts at
   // the first wait after EndFragment() returns.
   std::optional<base::TimeMillis> stall_deadline;
+  uint32_t claim_retries = 0;
   while (result != SharedRingBufferWriter::EndFragmentResult::kSuccess) {
     const bool claim_failed =
         result == SharedRingBufferWriter::EndFragmentResult::kClaimFailed;
-    if (!TryStallForSpace(claim_failed, &stall_deadline)) {
+    if (!TryStallForSpace(claim_failed, &claim_retries, &stall_deadline)) {
       // Discard the saved fragment and the rest of the packet.
       ring_buffer_writer_.DropRelocation();
       EnterDropMode();
@@ -280,7 +285,17 @@ void TraceWriterV2Impl::RetryEndPacketFragment(
 
 bool TraceWriterV2Impl::TryStallForSpace(
     bool claim_failed,
+    uint32_t* claim_retries,
     std::optional<base::TimeMillis>* stall_deadline) {
+  if (claim_failed &&
+      buffer_exhausted_policy_ == BufferExhaustedPolicy::kDrop &&
+      *claim_retries < kMaxClaimRetries) {
+    ++*claim_retries;
+    // Let the reader move past the unused position.
+    ring_buffer_arbiter_->RequestDrain();
+    return true;
+  }
+
   // While a loss waits for its report, kStallThenDrop acts as kDrop.
   // Otherwise each dropped packet can cost another full timeout.
   //
