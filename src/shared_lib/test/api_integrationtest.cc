@@ -27,7 +27,9 @@
 
 #include "perfetto/base/endian.h"
 #include "perfetto/base/time.h"
+#include "perfetto/ext/base/file_utils.h"
 #include "perfetto/ext/base/flags.h"
+#include "perfetto/ext/base/temp_file.h"
 #include "perfetto/public/abi/atomic.h"
 #include "perfetto/public/abi/backend_type.h"
 #include "perfetto/public/abi/data_source_abi.h"
@@ -1910,6 +1912,10 @@ TEST(SharedLibNonInitializedTest, DataSourceTrace) {
 TEST(SharedLibNonInitializedTest, TeMacro) {
   EXPECT_FALSE(std::atomic_load(cat1.enabled));
   PERFETTO_TE(cat1, PERFETTO_TE_INSTANT(""));
+}
+
+TEST(SharedLibNonInitializedTest, SessionCreateReturnsNull) {
+  EXPECT_EQ(PerfettoTracingSessionCreate(PERFETTO_BACKEND_IN_PROCESS), nullptr);
 }
 
 class SharedLibTrackEventTest : public testing::Test {
@@ -3853,6 +3859,103 @@ TEST_F(SharedLibTrackEventTest, SlowAndDebugTagsDisabledByDefault) {
   }
 
   PerfettoTeUnregisterCategories(cats, 3);
+}
+
+TEST_F(SharedLibTrackEventTest, TracingSessionSetupWithFd) {
+  auto tmp = perfetto::base::TempFile::Create();
+  ASSERT_TRUE(tmp.ok()) << tmp.status().message();
+  std::vector<uint8_t> cfg = TracingSession::Builder()
+                                 .set_data_source_name("track_event")
+                                 .add_enabled_category("*")
+                                 .BuildProtoConfig();
+
+  struct PerfettoTracingSessionImpl* ts =
+      PerfettoTracingSessionCreate(PERFETTO_BACKEND_IN_PROCESS);
+  ASSERT_NE(ts, nullptr);
+  ASSERT_EQ(
+      PerfettoTracingSessionSetupWithFd(ts, cfg.data(), cfg.size(), tmp->fd()),
+      PERFETTO_TRACING_SESSION_OK);
+  ASSERT_EQ(PerfettoTracingSessionStartBlockingWithStatus(ts),
+            PERFETTO_TRACING_SESSION_OK);
+
+  TracingSession session = TracingSession::Adopt(ts);
+  PERFETTO_TE(cat1, PERFETTO_TE_INSTANT("fd_event"));
+  session.StopBlocking();
+  session.WaitForStopped();
+
+  std::string raw;
+  ASSERT_TRUE(perfetto::base::ReadFile(tmp->path(), &raw));
+  std::vector<uint8_t> data(raw.begin(), raw.end());
+  EXPECT_THAT(InternedStrings(
+                  data, perfetto_protos_InternedData_event_names_field_number),
+              testing::Contains(testing::Pair(_, "fd_event")));
+}
+
+TEST_F(SharedLibTrackEventTest, TracingSessionErrorStatusAndCallback) {
+  struct CallbackState {
+    WaitableEvent called;
+    uint32_t status = PERFETTO_TRACING_SESSION_OK;
+    std::string message;
+  } cb_state;
+
+  struct PerfettoTracingSessionImpl* ts =
+      PerfettoTracingSessionCreate(PERFETTO_BACKEND_IN_PROCESS);
+  ASSERT_NE(ts, nullptr);
+  PerfettoTracingSessionSetErrorCb(
+      ts,
+      [](struct PerfettoTracingSessionImpl*, uint32_t status,
+         const char* message, void* user_arg) {
+        auto* state = static_cast<CallbackState*>(user_arg);
+        state->status = status;
+        state->message = message ? message : "";
+        state->called.Notify();
+      },
+      &cb_state);
+
+  // Calling StartBlockingWithStatus before Setup returns INVALID_ARG instead of
+  // blocking forever.
+  EXPECT_EQ(PerfettoTracingSessionStartBlockingWithStatus(ts),
+            PERFETTO_TRACING_SESSION_ERROR_INVALID_ARG);
+  EXPECT_EQ(PerfettoTracingSessionGetErrorStatus(ts),
+            PERFETTO_TRACING_SESSION_ERROR_INVALID_ARG);
+
+  // Malformed protobuf bytes fail SetupWithFd synchronously.
+  const uint8_t bad_cfg[] = {0xFF, 0xFF, 0xFF};
+  EXPECT_EQ(PerfettoTracingSessionSetupWithFd(ts, bad_cfg, sizeof(bad_cfg), -1),
+            PERFETTO_TRACING_SESSION_ERROR_INVALID_ARG);
+  char msg_buf[128];
+  size_t msg_len =
+      PerfettoTracingSessionGetErrorMessage(ts, msg_buf, sizeof(msg_buf));
+  EXPECT_GT(msg_len, 0u);
+  EXPECT_GT(strlen(msg_buf), 0u);
+
+  // Requesting a duration_ms above the service limit causes EnableTracing() to
+  // fail asynchronously with TRACING_FAILED.
+  struct PerfettoPbMsgWriter writer;
+  struct PerfettoHeapBuffer* hb = PerfettoHeapBufferCreate(&writer);
+  struct perfetto_protos_TraceConfig invalid_dur_cfg;
+  PerfettoPbMsgInit(&invalid_dur_cfg.msg, &writer);
+  perfetto_protos_TraceConfig_set_duration_ms(&invalid_dur_cfg, UINT32_MAX);
+  size_t cfg_size = PerfettoPbMsgWriterGetWrittenSize(&writer);
+  std::vector<uint8_t> cfg_bytes(cfg_size);
+  PerfettoHeapBufferCopyInto(hb, &writer, cfg_bytes.data(), cfg_size);
+  PerfettoHeapBufferDestroy(hb, &writer);
+
+  EXPECT_EQ(
+      PerfettoTracingSessionSetupWithFd(ts, cfg_bytes.data(), cfg_size, -1),
+      PERFETTO_TRACING_SESSION_OK);
+  EXPECT_EQ(PerfettoTracingSessionStartBlockingWithStatus(ts),
+            PERFETTO_TRACING_SESSION_ERROR_TRACING_FAILED);
+  EXPECT_EQ(PerfettoTracingSessionGetErrorStatus(ts),
+            PERFETTO_TRACING_SESSION_ERROR_TRACING_FAILED);
+  EXPECT_GT(PerfettoTracingSessionGetErrorMessage(ts, msg_buf, sizeof(msg_buf)),
+            0u);
+
+  cb_state.called.WaitForNotification();
+  EXPECT_EQ(cb_state.status, PERFETTO_TRACING_SESSION_ERROR_TRACING_FAILED);
+  EXPECT_FALSE(cb_state.message.empty());
+
+  PerfettoTracingSessionDestroy(ts);
 }
 
 }  // namespace

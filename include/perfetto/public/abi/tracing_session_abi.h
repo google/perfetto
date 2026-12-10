@@ -30,16 +30,57 @@ extern "C" {
 // Opaque pointer to the internal representation of a tracing session.
 struct PerfettoTracingSessionImpl;
 
+// Status codes returned by tracing session setup, start, and error queries.
+enum PerfettoTracingSessionStatus {
+  PERFETTO_TRACING_SESSION_OK = 0,
+  PERFETTO_TRACING_SESSION_ERROR_INVALID_ARG = 1,
+  PERFETTO_TRACING_SESSION_ERROR_DISCONNECTED = 2,
+  PERFETTO_TRACING_SESSION_ERROR_TRACING_FAILED = 3,
+};
+
+// Creates a tracing session using the system backend.
+// Returns NULL if PerfettoProducerInit() has not been called yet.
 PERFETTO_SDK_EXPORT struct PerfettoTracingSessionImpl*
 PerfettoTracingSessionSystemCreate(void);
 
+// Creates a tracing session using the in-process backend.
+// Returns NULL if PerfettoProducerInit() has not been called yet.
 PERFETTO_SDK_EXPORT struct PerfettoTracingSessionImpl*
 PerfettoTracingSessionInProcessCreate(void);
 
+// Configures the tracing session with a serialized TraceConfig protobuf.
 PERFETTO_SDK_EXPORT void PerfettoTracingSessionSetup(
     struct PerfettoTracingSessionImpl*,
     void* cfg_begin,
     size_t cfg_len);
+
+// Like PerfettoTracingSessionSetup(), but also writes the trace directly to
+// `fd` when `fd >= 0`, and returns an enum PerfettoTracingSessionStatus.
+//
+// When `fd >= 0`, sets `write_into_file` on the config and duplicates `fd`
+// internally, so the caller keeps ownership of `fd`. Pass -1 to read back via
+// PerfettoTracingSessionReadTraceBlocking().
+PERFETTO_SDK_EXPORT uint32_t
+PerfettoTracingSessionSetupWithFd(struct PerfettoTracingSessionImpl* session,
+                                  const void* cfg_begin,
+                                  size_t cfg_len,
+                                  int fd);
+
+// Called back on an internal perfetto thread when a session error occurs.
+// `status` is an enum PerfettoTracingSessionStatus value. `message` is a
+// NUL-terminated string valid only during the callback.
+typedef void (*PerfettoTracingSessionErrorCb)(
+    struct PerfettoTracingSessionImpl*,
+    uint32_t status,
+    const char* message,
+    void* user_arg);
+
+// Registers `*cb` to be called with `user_arg` when a session error occurs.
+// `cb` can be NULL to clear the callback.
+PERFETTO_SDK_EXPORT void PerfettoTracingSessionSetErrorCb(
+    struct PerfettoTracingSessionImpl*,
+    PerfettoTracingSessionErrorCb cb,
+    void* user_arg);
 
 typedef void (*PerfettoTracingSessionStopCb)(struct PerfettoTracingSessionImpl*,
                                              void* user_arg);
@@ -55,6 +96,25 @@ PERFETTO_SDK_EXPORT void PerfettoTracingSessionStartAsync(
 
 PERFETTO_SDK_EXPORT void PerfettoTracingSessionStartBlocking(
     struct PerfettoTracingSessionImpl*);
+
+// Like PerfettoTracingSessionStartBlocking(), but returns an enum
+// PerfettoTracingSessionStatus (for example INVALID_ARG, DISCONNECTED, or
+// TRACING_FAILED).
+PERFETTO_SDK_EXPORT uint32_t PerfettoTracingSessionStartBlockingWithStatus(
+    struct PerfettoTracingSessionImpl*);
+
+// Returns the last error status recorded on `session` (enum
+// PerfettoTracingSessionStatus), or PERFETTO_TRACING_SESSION_OK if none.
+PERFETTO_SDK_EXPORT uint32_t PerfettoTracingSessionGetErrorStatus(
+    struct PerfettoTracingSessionImpl* session);
+
+// Copies the last error message recorded on `session` into `buf` (at most
+// `buf_size - 1` bytes plus a terminating NUL when `buf` and `buf_size > 0`).
+// Returns the full length of the stored error message excluding the NUL byte.
+PERFETTO_SDK_EXPORT size_t PerfettoTracingSessionGetErrorMessage(
+    struct PerfettoTracingSessionImpl* session,
+    char* buf,
+    size_t buf_size);
 
 PERFETTO_SDK_EXPORT void PerfettoTracingSessionStopAsync(
     struct PerfettoTracingSessionImpl*);
