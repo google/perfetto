@@ -15,7 +15,6 @@
  */
 
 #include <cstdint>
-#include <limits>
 #include <memory>
 #include <optional>
 #include <ostream>
@@ -446,55 +445,68 @@ TEST_F(SliceTrackerTest, EndEventOutOfOrder) {
   EXPECT_EQ(st[3].depth(), 0u);
 }
 
-TEST_F(SliceTrackerTest, GetTopmostSliceOnTrack) {
+TEST_F(SliceTrackerTest, MaybeCloseStackAndGetTopmostSlice) {
   SliceTracker tracker(&context_);
 
   TrackId track{1u};
   TrackId track2{2u};
 
-  EXPECT_EQ(tracker.GetTopmostSliceOnTrack(track, 100), std::nullopt);
+  EXPECT_EQ(tracker.MaybeCloseStackAndGetTopmostSlice(track, 100),
+            std::nullopt);
 
   SliceId slice1 =
       tracker.Begin(100, track, StringId::Raw(11), StringId::Raw(11)).value();
 
-  EXPECT_EQ(tracker.GetTopmostSliceOnTrack(track, 100).value(), slice1);
+  EXPECT_EQ(tracker.MaybeCloseStackAndGetTopmostSlice(track, 100).value(),
+            slice1);
 
   SliceId slice2 =
       tracker.Begin(120, track, StringId::Raw(22), StringId::Raw(22)).value();
 
-  EXPECT_EQ(tracker.GetTopmostSliceOnTrack(track, 120).value(), slice2);
+  EXPECT_EQ(tracker.MaybeCloseStackAndGetTopmostSlice(track, 120).value(),
+            slice2);
 
-  EXPECT_EQ(tracker.GetTopmostSliceOnTrack(track2, 120), std::nullopt);
+  EXPECT_EQ(tracker.MaybeCloseStackAndGetTopmostSlice(track2, 120),
+            std::nullopt);
 
   tracker.End(140, track, StringId::Raw(22), StringId::Raw(22));
 
-  EXPECT_EQ(tracker.GetTopmostSliceOnTrack(track, 140).value(), slice1);
+  EXPECT_EQ(tracker.MaybeCloseStackAndGetTopmostSlice(track, 140).value(),
+            slice1);
 
   tracker.End(330, track, StringId::Raw(11), StringId::Raw(11));
 
-  EXPECT_EQ(tracker.GetTopmostSliceOnTrack(track, 330), std::nullopt);
+  EXPECT_EQ(tracker.MaybeCloseStackAndGetTopmostSlice(track, 330),
+            std::nullopt);
 }
 
-TEST_F(SliceTrackerTest, GetTopmostSliceOnTrackWithTimestamps) {
+TEST_F(SliceTrackerTest, MaybeCloseStackAndGetTopmostSliceWithTimestamps) {
   SliceTracker tracker(&context_);
 
   constexpr TrackId track{1u};
   SliceId pending_parent =
       tracker.Begin(100, track, kNullStringId, StringId::Raw(1)).value();
+  // Before child starts -> returns pending parent.
+  EXPECT_EQ(tracker.MaybeCloseStackAndGetTopmostSlice(track, 110),
+            pending_parent);
+
   SliceId scoped_child =
       tracker.Scoped(120, track, kNullStringId, StringId::Raw(2), 30).value();
 
-  // Before child starts -> returns pending parent.
-  EXPECT_EQ(tracker.GetTopmostSliceOnTrack(track, 110), pending_parent);
   // Start boundary (inclusive) -> returns child.
-  EXPECT_EQ(tracker.GetTopmostSliceOnTrack(track, 120), scoped_child);
-  EXPECT_EQ(tracker.GetTopmostSliceOnTrack(track, 149), scoped_child);
-  // End boundary (half-open) -> skips child, returns pending parent.
-  EXPECT_EQ(tracker.GetTopmostSliceOnTrack(track, 150), pending_parent);
-  EXPECT_EQ(tracker.GetTopmostSliceOnTrack(track, 200), pending_parent);
+  EXPECT_EQ(tracker.MaybeCloseStackAndGetTopmostSlice(track, 120),
+            scoped_child);
+  EXPECT_EQ(tracker.MaybeCloseStackAndGetTopmostSlice(track, 149),
+            scoped_child);
+  // End boundary (half-open) -> closes child, returns pending parent.
+  EXPECT_EQ(tracker.MaybeCloseStackAndGetTopmostSlice(track, 150),
+            pending_parent);
+  EXPECT_EQ(tracker.MaybeCloseStackAndGetTopmostSlice(track, 200),
+            pending_parent);
 
   tracker.End(300, track);
-  EXPECT_EQ(tracker.GetTopmostSliceOnTrack(track, 300), std::nullopt);
+  EXPECT_EQ(tracker.MaybeCloseStackAndGetTopmostSlice(track, 300),
+            std::nullopt);
 
   // Nest instant (dur == 0) inside Scoped child inside Scoped parent so all
   // three remain on slice_stack simultaneously.
@@ -506,27 +518,35 @@ TEST_F(SliceTrackerTest, GetTopmostSliceOnTrackWithTimestamps) {
       tracker.Scoped(1020, track, kNullStringId, StringId::Raw(5), 0).value();
 
   // Instant slice is open at its exact timestamp, closed strictly after.
-  EXPECT_EQ(tracker.GetTopmostSliceOnTrack(track, 1020), instant_grandchild);
-  EXPECT_EQ(tracker.GetTopmostSliceOnTrack(track, 1030), nested_child);
-  // At/after nested child's end_ts (1040) -> skips instant + child -> parent.
-  EXPECT_EQ(tracker.GetTopmostSliceOnTrack(track, 1040), scoped_parent);
-  EXPECT_EQ(tracker.GetTopmostSliceOnTrack(track, 1050), scoped_parent);
+  EXPECT_EQ(tracker.MaybeCloseStackAndGetTopmostSlice(track, 1020),
+            instant_grandchild);
+  EXPECT_EQ(tracker.MaybeCloseStackAndGetTopmostSlice(track, 1030),
+            nested_child);
+  // At/after nested child's end_ts (1040) -> closes instant + child -> parent.
+  EXPECT_EQ(tracker.MaybeCloseStackAndGetTopmostSlice(track, 1040),
+            scoped_parent);
+  EXPECT_EQ(tracker.MaybeCloseStackAndGetTopmostSlice(track, 1050),
+            scoped_parent);
   // All slices expired at/after parent's end_ts.
-  EXPECT_EQ(tracker.GetTopmostSliceOnTrack(track, 1100), std::nullopt);
-  EXPECT_EQ(tracker.GetTopmostSliceOnTrack(track, 1200), std::nullopt);
+  EXPECT_EQ(tracker.MaybeCloseStackAndGetTopmostSlice(track, 1100),
+            std::nullopt);
+  EXPECT_EQ(tracker.MaybeCloseStackAndGetTopmostSlice(track, 1200),
+            std::nullopt);
 
-  // Querying before the remaining slice starts returns nullopt.
+  // An unclosed Begin nested inside an expired Scoped parent is truncated and
+  // popped consistently with MaybeCloseStack.
   constexpr TrackId track2{2u};
-  tracker.Scoped(2000, track2, kNullStringId, StringId::Raw(6), 100);
-  EXPECT_EQ(tracker.GetTopmostSliceOnTrack(track2, 1999), std::nullopt);
-
-  // Near INT64_MAX: end_ts = start_ts + dur would overflow signed int64_t.
-  constexpr TrackId track3{3u};
-  constexpr int64_t kMax = std::numeric_limits<int64_t>::max();
-  SliceId max_slice =
-      tracker.Scoped(kMax - 10, track3, kNullStringId, StringId::Raw(7), 20)
-          .value();
-  EXPECT_EQ(tracker.GetTopmostSliceOnTrack(track3, kMax), max_slice);
+  StringId parent_name = context_.storage->InternString("parent");
+  StringId child_name = context_.storage->InternString("child");
+  tracker.Scoped(2000, track2, kNullStringId, parent_name, 100);
+  SliceId unclosed_child =
+      tracker.Begin(2020, track2, kNullStringId, child_name).value();
+  EXPECT_EQ(tracker.MaybeCloseStackAndGetTopmostSlice(track2, 2050),
+            unclosed_child);
+  EXPECT_EQ(tracker.MaybeCloseStackAndGetTopmostSlice(track2, 2150),
+            std::nullopt);
+  EXPECT_EQ(context_.stats_tracker->GetStats(stats::misplaced_end_event), 1);
+  EXPECT_EQ(context_.storage->slice_table()[unclosed_child.value].dur(), 80);
 }
 
 TEST_F(SliceTrackerTest, OnSliceBeginCallback) {

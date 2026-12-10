@@ -46,7 +46,7 @@ FlowTracker::~FlowTracker() = default;
   We suspect that this case is too rare or impossible */
 void FlowTracker::Begin(int64_t ts, TrackId track_id, FlowId flow_id) {
   std::optional<SliceId> open_slice_id =
-      context_->slice_tracker->GetTopmostSliceOnTrack(track_id, ts);
+      context_->slice_tracker->MaybeCloseStackAndGetTopmostSlice(track_id, ts);
   if (!open_slice_id) {
     context_->stats_tracker->IncrementStats(stats::flow_no_enclosing_slice);
     return;
@@ -64,7 +64,7 @@ void FlowTracker::Begin(SliceId slice_id, FlowId flow_id) {
 
 void FlowTracker::Step(int64_t ts, TrackId track_id, FlowId flow_id) {
   std::optional<SliceId> open_slice_id =
-      context_->slice_tracker->GetTopmostSliceOnTrack(track_id, ts);
+      context_->slice_tracker->MaybeCloseStackAndGetTopmostSlice(track_id, ts);
   if (!open_slice_id) {
     context_->stats_tracker->IncrementStats(stats::flow_no_enclosing_slice);
     return;
@@ -97,7 +97,7 @@ void FlowTracker::End(int64_t ts,
     return;
   }
   std::optional<SliceId> open_slice_id =
-      context_->slice_tracker->GetTopmostSliceOnTrack(track_id, ts);
+      context_->slice_tracker->MaybeCloseStackAndGetTopmostSlice(track_id, ts);
   if (!open_slice_id) {
     if (close_flow) {
       flow_to_slice_map_.Erase(flow_id);

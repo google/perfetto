@@ -70,13 +70,13 @@ TEST_F(FlowTrackerTest, SingleFlowEventExplicitInSliceBinding) {
 
   slice_tracker->Begin(100, track_1, StringId::Raw(1), StringId::Raw(1));
   SliceId out_slice_id =
-      slice_tracker->GetTopmostSliceOnTrack(track_1, 100).value();
+      slice_tracker->MaybeCloseStackAndGetTopmostSlice(track_1, 100).value();
   tracker.Begin(100, track_1, flow_id);
   slice_tracker->End(120, track_1, StringId::Raw(1), StringId::Raw(1));
 
   slice_tracker->Begin(140, track_2, StringId::Raw(2), StringId::Raw(2));
   SliceId in_slice_id =
-      slice_tracker->GetTopmostSliceOnTrack(track_2, 140).value();
+      slice_tracker->MaybeCloseStackAndGetTopmostSlice(track_2, 140).value();
   tracker.End(140, track_2, flow_id, /* bind_enclosing = */ true,
               /* close_flow = */ false);
   slice_tracker->End(160, track_2, StringId::Raw(2), StringId::Raw(2));
@@ -103,7 +103,7 @@ TEST_F(FlowTrackerTest, SingleFlowEventWaitForNextSlice) {
 
   slice_tracker->Begin(100, track_1, StringId::Raw(1), StringId::Raw(1));
   SliceId out_slice_id =
-      slice_tracker->GetTopmostSliceOnTrack(track_1, 100).value();
+      slice_tracker->MaybeCloseStackAndGetTopmostSlice(track_1, 100).value();
   tracker.Begin(100, track_1, flow_id);
   slice_tracker->End(120, track_1, StringId::Raw(1), StringId::Raw(1));
 
@@ -116,7 +116,7 @@ TEST_F(FlowTrackerTest, SingleFlowEventWaitForNextSlice) {
 
   slice_tracker->Begin(140, track_2, StringId::Raw(2), StringId::Raw(2));
   SliceId in_slice_id =
-      slice_tracker->GetTopmostSliceOnTrack(track_2, 140).value();
+      slice_tracker->MaybeCloseStackAndGetTopmostSlice(track_2, 140).value();
   slice_tracker->End(160, track_2, StringId::Raw(2), StringId::Raw(2));
 
   EXPECT_EQ(flows.row_count(), 1u);
@@ -140,7 +140,7 @@ TEST_F(FlowTrackerTest, SingleFlowEventWaitForNextSliceScoped) {
 
   slice_tracker->Begin(100, track_1, StringId::Raw(1), StringId::Raw(1));
   SliceId out_slice_id =
-      slice_tracker->GetTopmostSliceOnTrack(track_1, 100).value();
+      slice_tracker->MaybeCloseStackAndGetTopmostSlice(track_1, 100).value();
   tracker.Begin(100, track_1, flow_id);
   slice_tracker->End(120, track_1, StringId::Raw(1), StringId::Raw(1));
 
@@ -153,7 +153,7 @@ TEST_F(FlowTrackerTest, SingleFlowEventWaitForNextSliceScoped) {
 
   slice_tracker->Scoped(140, track_2, StringId::Raw(2), StringId::Raw(2), 100);
   SliceId in_slice_id =
-      slice_tracker->GetTopmostSliceOnTrack(track_2, 140).value();
+      slice_tracker->MaybeCloseStackAndGetTopmostSlice(track_2, 140).value();
 
   EXPECT_EQ(flows.row_count(), 1u);
 
@@ -178,7 +178,7 @@ TEST_F(FlowTrackerTest, TwoFlowEventsWaitForNextSlice) {
   // begin flow1 in enclosing slice1
   slice_tracker->Begin(100, track_1, StringId::Raw(1), StringId::Raw(1));
   SliceId out_slice1_id =
-      slice_tracker->GetTopmostSliceOnTrack(track_1, 100).value();
+      slice_tracker->MaybeCloseStackAndGetTopmostSlice(track_1, 100).value();
   tracker.Begin(100, track_1, flow1_id);
   tracker.End(110, track_2, flow1_id, /* bind_enclosing = */ false,
               /* close_flow = */ false);
@@ -187,7 +187,7 @@ TEST_F(FlowTrackerTest, TwoFlowEventsWaitForNextSlice) {
   // begin flow2 in enclosing slice2
   slice_tracker->Begin(130, track_1, StringId::Raw(2), StringId::Raw(2));
   SliceId out_slice2_id =
-      slice_tracker->GetTopmostSliceOnTrack(track_1, 130).value();
+      slice_tracker->MaybeCloseStackAndGetTopmostSlice(track_1, 130).value();
   tracker.Begin(130, track_1, flow2_id);
   tracker.End(135, track_2, flow2_id, /* bind_enclosing = */ false,
               /* close_flow = */ false);
@@ -200,7 +200,7 @@ TEST_F(FlowTrackerTest, TwoFlowEventsWaitForNextSlice) {
   // close all pending flows
   slice_tracker->Begin(160, track_2, StringId::Raw(3), StringId::Raw(3));
   SliceId in_slice_id =
-      slice_tracker->GetTopmostSliceOnTrack(track_2, 160).value();
+      slice_tracker->MaybeCloseStackAndGetTopmostSlice(track_2, 160).value();
   slice_tracker->End(170, track_2, StringId::Raw(3), StringId::Raw(3));
 
   EXPECT_EQ(flows.row_count(), 2u);
@@ -230,10 +230,10 @@ TEST_F(FlowTrackerTest, TwoFlowEventsSliceInSlice) {
   // start two nested slices
   slice_tracker->Begin(100, track_1, StringId::Raw(1), StringId::Raw(1));
   SliceId out_slice1_id =
-      slice_tracker->GetTopmostSliceOnTrack(track_1, 100).value();
+      slice_tracker->MaybeCloseStackAndGetTopmostSlice(track_1, 100).value();
   slice_tracker->Begin(120, track_1, StringId::Raw(2), StringId::Raw(2));
   SliceId out_slice2_id =
-      slice_tracker->GetTopmostSliceOnTrack(track_1, 120).value();
+      slice_tracker->MaybeCloseStackAndGetTopmostSlice(track_1, 120).value();
 
   tracker.Begin(120, track_1, flow1_id);
 
@@ -245,7 +245,7 @@ TEST_F(FlowTrackerTest, TwoFlowEventsSliceInSlice) {
 
   slice_tracker->Begin(160, track_2, StringId::Raw(3), StringId::Raw(3));
   SliceId in_slice_id =
-      slice_tracker->GetTopmostSliceOnTrack(track_2, 160).value();
+      slice_tracker->MaybeCloseStackAndGetTopmostSlice(track_2, 160).value();
 
   tracker.End(160, track_2, flow1_id, /* bind_enclosing = */ true,
               /* close_flow = */ false);
@@ -281,21 +281,21 @@ TEST_F(FlowTrackerTest, FlowEventsWithStep) {
   // flow begin inside slice1 on track1
   slice_tracker->Begin(100, track_1, StringId::Raw(1), StringId::Raw(1));
   SliceId out_slice1_id =
-      slice_tracker->GetTopmostSliceOnTrack(track_1, 100).value();
+      slice_tracker->MaybeCloseStackAndGetTopmostSlice(track_1, 100).value();
   tracker.Begin(100, track_1, flow_id);
   slice_tracker->End(140, track_1, StringId::Raw(1), StringId::Raw(1));
 
   // flow step inside slice2 on track2
   slice_tracker->Begin(160, track_2, StringId::Raw(2), StringId::Raw(2));
   SliceId inout_slice2_id =
-      slice_tracker->GetTopmostSliceOnTrack(track_2, 160).value();
+      slice_tracker->MaybeCloseStackAndGetTopmostSlice(track_2, 160).value();
   tracker.Step(160, track_2, flow_id);
   slice_tracker->End(170, track_2, StringId::Raw(2), StringId::Raw(2));
 
   // flow end inside slice3 on track3
   slice_tracker->Begin(180, track_1, StringId::Raw(3), StringId::Raw(3));
   SliceId in_slice_id =
-      slice_tracker->GetTopmostSliceOnTrack(track_1, 180).value();
+      slice_tracker->MaybeCloseStackAndGetTopmostSlice(track_1, 180).value();
   tracker.End(180, track_1, flow_id, /* bind_enclosing = */ true,
               /* close_flow = */ false);
   slice_tracker->End(190, track_1, StringId::Raw(3), StringId::Raw(3));
@@ -327,7 +327,7 @@ TEST_F(FlowTrackerTest, FlowDirectionCorrectedByTimestamp) {
   // Create first slice (ts=200) and begin flow from it
   slice_tracker->Begin(200, track_1, StringId::Raw(1), StringId::Raw(1));
   SliceId first_slice_id =
-      slice_tracker->GetTopmostSliceOnTrack(track_1, 200).value();
+      slice_tracker->MaybeCloseStackAndGetTopmostSlice(track_1, 200).value();
   tracker.Begin(200, track_1, flow_id);
   slice_tracker->End(220, track_1, StringId::Raw(1), StringId::Raw(1));
 
@@ -335,14 +335,14 @@ TEST_F(FlowTrackerTest, FlowDirectionCorrectedByTimestamp) {
   // This tests the scenario where Step() gets called with earlier timestamp
   slice_tracker->Begin(100, track_2, StringId::Raw(2), StringId::Raw(2));
   SliceId second_slice_id =
-      slice_tracker->GetTopmostSliceOnTrack(track_2, 100).value();
+      slice_tracker->MaybeCloseStackAndGetTopmostSlice(track_2, 100).value();
   tracker.Step(100, track_2, flow_id);
   slice_tracker->End(120, track_2, StringId::Raw(2), StringId::Raw(2));
 
   // End flow in another slice (ts=300)
   slice_tracker->Begin(300, track_1, StringId::Raw(3), StringId::Raw(3));
   SliceId third_slice_id =
-      slice_tracker->GetTopmostSliceOnTrack(track_1, 300).value();
+      slice_tracker->MaybeCloseStackAndGetTopmostSlice(track_1, 300).value();
   tracker.End(300, track_1, flow_id, /* bind_enclosing = */ true,
               /* close_flow = */ true);
   slice_tracker->End(320, track_1, StringId::Raw(3), StringId::Raw(3));
