@@ -1014,6 +1014,10 @@ base::Status TraceProcessorImpl::ExtendMetricsProto(
 base::Status TraceProcessorImpl::ComputeMetric(
     const std::vector<std::string>& metric_names,
     std::vector<uint8_t>* metrics_proto) {
+  // As in ExecuteQuery(): an interrupt which arrived before this call, e.g. a
+  // cancel landing just as the previous request ended, must not stop it.
+  engine_->ClearInterrupt();
+
   auto opt_idx = metrics_descriptor_pool_.FindDescriptorIdx(
       ".perfetto.protos.TraceMetrics");
   if (!opt_idx.has_value())
