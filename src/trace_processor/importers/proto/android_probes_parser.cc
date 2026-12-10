@@ -238,6 +238,13 @@ void AndroidProbesParser::ParseBatteryCounters(int64_t ts, ConstBytes blob) {
           ts, static_cast<double>(energy * 1000000 / voltage), track);
     }
   }
+  if (evt.has_energy_counter_uwh()) {
+    TrackId track = context_->track_tracker->InternTrack(
+        tracks::kBatteryCounterBlueprint,
+        tracks::Dimensions(evt.name(), "energy_counter_uwh"));
+    context_->event_tracker->PushCounter(
+        ts, static_cast<double>(evt.energy_counter_uwh()), track);
+  }
   if (evt.has_capacity_percent()) {
     TrackId track = context_->track_tracker->InternTrack(
         tracks::kBatteryCounterBlueprint,

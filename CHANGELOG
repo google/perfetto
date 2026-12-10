@@ -7,6 +7,9 @@ Unreleased:
      `android.frames.timeline`, using over 10x more memory than in v58 on
      some traces, enough to run out of memory (regression introduced in
      v59.1).
+   * Fixed `android_battery_charge.energy_counter_uwh` always being NULL.
+     The battery's energy counter is now imported as the
+     `batt.energy_counter_uwh` counter track.
   UI:
    *
   SDK:
