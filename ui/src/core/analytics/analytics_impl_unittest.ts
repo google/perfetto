@@ -59,8 +59,8 @@ function traceInfo(traceLoadId: string): TraceInfoImpl {
   };
 }
 
-// Reports a trace load that took 8420 ms, in which 'dev.perfetto.Sched' took
-// 312 ms and registered tracks.
+// Reports a trace load that took 8420 ms (5100 ms reading the stream), in which
+// 'dev.perfetto.Sched' took 312 ms and registered tracks.
 function loadTrace(
   analytics: ReturnType<typeof initAnalytics>,
   traceLoadId = 'load-1',
@@ -68,6 +68,7 @@ function loadTrace(
   analytics.traceLoaded(
     traceInfo(traceLoadId),
     8420,
+    5100,
     new Map([['dev.perfetto.Sched', 312]]),
     new Set(['dev.perfetto.Sched']),
   );
@@ -107,7 +108,9 @@ describe('AnalyticsImpl', () => {
           trace_load_id: 'load-1',
           trace_format: 'json+proto',
           trace_size_bucket: '100MB-1GB',
+          trace_source: 'url',
           load_ms: 8420,
+          stream_read_ms: 5100,
         },
       ]);
     });
@@ -166,6 +169,7 @@ describe('AnalyticsImpl', () => {
       analytics.traceLoaded(
         traceInfo(traceLoadId),
         1000,
+        0,
         new Map([...SLOW_PLUGINS, ['late', 20]]),
         new Set(),
       );
@@ -450,6 +454,68 @@ describe('AnalyticsImpl', () => {
       answer.resolve(true);
       await initialized;
       expect(gaConfig()?.perfetto_is_internal_user).toBe('1');
+    });
+  });
+
+  describe('setUserProperty', () => {
+    beforeEach(() => {
+      gtagGlobals.dataLayer = [];
+    });
+
+    function gaUserPropertyCalls(): Array<Record<string, unknown>> {
+      return gtagGlobals.dataLayer
+        .map((entry) => Array.from(entry))
+        .filter(([command, target]) => {
+          return command === 'set' && target === 'user_properties';
+        })
+        .map(([, , fields]) => fields as Record<string, unknown>);
+    }
+
+    test('enqueues user_properties before config and page_view when called before initialize()', async () => {
+      const analytics = createAnalytics(() => POLICY_OFF);
+      analytics.setUserProperty('perfetto_theme', 'dark');
+      await analytics.initialize();
+
+      const commands = gtagGlobals.dataLayer.map((entry) => {
+        const [command, target] = Array.from(entry);
+        return `${command}:${String(target)}`;
+      });
+      const setIdx = commands.indexOf('set:user_properties');
+      const configIdx = commands.indexOf('config:G-TEST');
+      const pageViewIdx = commands.indexOf('event:page_view');
+
+      expect(setIdx).toBeGreaterThanOrEqual(0);
+      expect(setIdx).toBeLessThan(configIdx);
+      expect(configIdx).toBeLessThan(pageViewIdx);
+      expect(gaUserPropertyCalls()).toEqual([{perfetto_theme: 'dark'}]);
+    });
+
+    test('updates user_properties after initialize() without sending an event', async () => {
+      const analytics = createAnalytics(() => POLICY_OFF);
+      analytics.setUserProperty('perfetto_theme', 'light');
+      await analytics.initialize();
+      const eventsBefore = gaEvents().length;
+
+      analytics.setUserProperty('perfetto_theme', 'dark');
+
+      expect(gaUserPropertyCalls()).toEqual([
+        {perfetto_theme: 'light'},
+        {perfetto_theme: 'dark'},
+      ]);
+      expect(gaEvents().length).toBe(eventsBefore);
+    });
+
+    test('is a no-op when analytics is disabled', () => {
+      const analytics = initAnalytics(
+        /* testingMode= */ false,
+        /* embeddedMode= */ false,
+        /* enable= */ false,
+        /* analyticsId= */ 'G-TEST',
+        () => POLICY_OFF,
+        () => undefined,
+      );
+      analytics.setUserProperty('perfetto_theme', 'dark');
+      expect(gtagGlobals.dataLayer).toEqual([]);
     });
   });
 });

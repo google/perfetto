@@ -31,6 +31,7 @@
 #include "perfetto/public/protos/trace/interned_data/interned_data.pzc.h"
 #include "perfetto/public/protos/trace/trace_packet.pzc.h"
 #include "perfetto/public/protos/trace/track_event/counter_descriptor.pzc.h"
+#include "perfetto/public/protos/trace/track_event/debug_annotation.pzc.h"
 #include "perfetto/public/protos/trace/track_event/state_descriptor.pzc.h"
 #include "perfetto/public/protos/trace/track_event/track_descriptor.pzc.h"
 #include "perfetto/public/protos/trace/track_event/track_event.pzc.h"
@@ -576,13 +577,14 @@ static inline uint64_t PerfettoTeLlInternDbgArgName(
         perfetto_protos_InternedData_debug_annotation_names_field_number, name,
         strlen(name), &seen);
     if (!seen) {
-      struct perfetto_protos_EventName event_name;
+      struct perfetto_protos_DebugAnnotationName dbg_arg_name;
       PerfettoTeLlInternContextStartIfNeeded(ctx);
-      perfetto_protos_InternedData_begin_event_names(&ctx->interned,
-                                                     &event_name);
-      perfetto_protos_EventName_set_iid(&event_name, iid);
-      perfetto_protos_EventName_set_cstr_name(&event_name, name);
-      perfetto_protos_InternedData_end_event_names(&ctx->interned, &event_name);
+      perfetto_protos_InternedData_begin_debug_annotation_names(&ctx->interned,
+                                                                &dbg_arg_name);
+      perfetto_protos_DebugAnnotationName_set_iid(&dbg_arg_name, iid);
+      perfetto_protos_DebugAnnotationName_set_cstr_name(&dbg_arg_name, name);
+      perfetto_protos_InternedData_end_debug_annotation_names(&ctx->interned,
+                                                              &dbg_arg_name);
     }
   }
   return iid;

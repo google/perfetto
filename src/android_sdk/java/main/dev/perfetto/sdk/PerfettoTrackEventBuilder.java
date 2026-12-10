@@ -694,8 +694,7 @@ public final class PerfettoTrackEventBuilder {
   }
 
   /**
-   * Adds the events to a named track with a dynamic name (populated in field 10 of
-   * TrackDescriptor).
+   * Adds the events to a named track with a dynamic name (populated in TrackDescriptor.name).
    */
   public PerfettoTrackEventBuilder usingNamedTrackWithDynamicName(
       long id, String name, long parentUuid) {
@@ -787,7 +786,7 @@ public final class PerfettoTrackEventBuilder {
   }
 
   /**
-   * Adds the events to a counter track with a static name instead. This is required for setting
+   * Adds the events to a counter track with a dynamic name instead. This is required for setting
    * counter values.
    */
   public PerfettoTrackEventBuilder usingCounterTrackWithDynamicName(
@@ -831,7 +830,7 @@ public final class PerfettoTrackEventBuilder {
   }
 
   /**
-   * Adds the events to a process scoped counter track with a static name instead. This is required
+   * Adds the events to a process scoped counter track with a dynamic name instead. This is required
    * for setting counter values.
    */
   public PerfettoTrackEventBuilder usingProcessCounterTrackWithDynamicName(
@@ -907,8 +906,8 @@ public final class PerfettoTrackEventBuilder {
   }
 
   /**
-   * Adds the events to a thread scoped counter track with a static name instead. This is required for
-   * setting counter values.
+   * Adds the events to a thread scoped counter track with a dynamic name instead. This is required
+   * for setting counter values.
    */
   public PerfettoTrackEventBuilder usingThreadCounterTrackWithDynamicName(
       long tid,  String name) {

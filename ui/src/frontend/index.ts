@@ -527,6 +527,7 @@ function onCssLoaded(app: AppImpl) {
 
   // Initialize analytics after plugins have been activated, so that plugins
   // (e.g. ExtensionServers) can add dimensions before GA is configured.
+  app.analytics.setUserProperty('perfetto_theme', themeSetting.get());
   app.analytics.initialize();
 }
 

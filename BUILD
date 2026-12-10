@@ -7467,6 +7467,7 @@ perfetto_filegroup(
         "src/tracing/service/sequence_state_map.h",
         "src/tracing/service/service_ring_buffer_drainer.cc",
         "src/tracing/service/service_ring_buffer_drainer.h",
+        "src/tracing/service/trace_buffer.cc",
         "src/tracing/service/trace_buffer.h",
         "src/tracing/service/trace_buffer_factory.cc",
         "src/tracing/service/trace_buffer_factory.h",

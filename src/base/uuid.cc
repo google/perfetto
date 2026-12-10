@@ -16,10 +16,16 @@
 
 #include "perfetto/ext/base/uuid.h"
 
-#include <random>
+#include <atomic>
+#include <cstdint>
+#include <cstring>
+#include <string>
+#include <string_view>
 
+#include "perfetto/base/build_config.h"
+#include "perfetto/base/proc_utils.h"
 #include "perfetto/base/time.h"
-#include "perfetto/ext/base/utils.h"
+#include "perfetto/ext/base/murmur_hash.h"
 
 namespace perfetto {
 namespace base {
@@ -28,6 +34,8 @@ namespace {
 constexpr char kHexmap[] = {'0', '1', '2', '3', '4', '5', '6', '7',
                             '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'};
 
+std::atomic<uint64_t> g_uuid_counter{0};
+
 }  // namespace
 
 // A globally unique 128-bit number.
@@ -35,39 +43,41 @@ constexpr char kHexmap[] = {'0', '1', '2', '3', '4', '5', '6', '7',
 // started replacing the LSB of the UUID with the statsd subscription ID in
 // other parts of the codebase (see perfetto_cmd.cc) for the convenience of
 // trace lookups, so rfc4122 made no sense as it just reduced entropy.
+//
+// We deliberately don't use /dev/urandom or getrandom(): opening files or
+// issuing extra syscalls can fail (or crash, with seccomp) in sandboxed
+// processes that host the tracing service.
 Uuid Uuidv4() {
-  // Mix different sources of entropy to reduce the chances of collisions.
-  // Only using boot time is not enough. Under the assumption that most traces
-  // are started around the same time at boot, within a 1s window, the birthday
-  // paradox gives a chance of 90% collisions with 70k traces over a 1e9 space
-  // (Number of ns in a 1s window).
-  // We deliberately don't use /dev/urandom as that might block for
-  // unpredictable time if the system is idle (and is not portable).
-  // The UUID does NOT need to be cryptographically secure, but random enough
-  // to avoid collisions across a large number of devices.
-  uint64_t boot_ns = static_cast<uint64_t>(GetBootTimeNs().count());
-  uint64_t epoch_ns = static_cast<uint64_t>(GetWallTimeNs().count());
+  struct Inputs {
+    uint64_t tag;
+    uint64_t counter;
+    uint64_t boot_ns;
+    uint64_t wall_ns;
+    uint64_t cycles;
+    uint64_t pid;
+  };
+  // All fields are uint64_t: no padding bytes can end up in the hash.
+  static_assert(sizeof(Inputs) == 6 * sizeof(uint64_t), "Inputs has padding");
 
-  // Use code ASLR as entropy source.
-  uint32_t code_ptr =
-      static_cast<uint32_t>(reinterpret_cast<uint64_t>(&Uuidv4) >> 12);
+  Inputs in{};
+  in.tag = 0;
+  in.counter = g_uuid_counter.fetch_add(1, std::memory_order_relaxed);
+  in.boot_ns = static_cast<uint64_t>(GetBootTimeNs().count());
+  in.wall_ns = static_cast<uint64_t>(GetWallTimeNs().count());
+#if PERFETTO_HAS_CPU_CYCLE_COUNTER()
+  in.cycles = GetCpuCycleCounter();
+#else
+  in.cycles = 0;
+#endif
+  in.pid = static_cast<uint64_t>(GetProcessId());
 
-  // Use stack ASLR as a further entropy source.
-  uint32_t stack_ptr =
-      static_cast<uint32_t>(reinterpret_cast<uint64_t>(&code_ptr) >> 12);
-
-  uint32_t entropy[] = {static_cast<uint32_t>(boot_ns >> 32),
-                        static_cast<uint32_t>(boot_ns),
-                        static_cast<uint32_t>(epoch_ns >> 32),
-                        static_cast<uint32_t>(epoch_ns),
-                        code_ptr,
-                        stack_ptr};
-  std::seed_seq entropy_seq(entropy, entropy + ArraySize(entropy));
-
-  auto words = std::array<uint32_t, 4>();
-  entropy_seq.generate(words.begin(), words.end());
-  uint64_t msb = static_cast<uint64_t>(words[0]) << 32u | words[1];
-  uint64_t lsb = static_cast<uint64_t>(words[2]) << 32u | words[3];
+  // Hash the same inputs twice, with a different tag, to get 128 bits.
+  // The second tag is a large 64-bit prime (xxHash's PRIME64_1), so that the
+  // two hashed buffers differ in many bits rather than one.
+  std::string_view bytes(reinterpret_cast<const char*>(&in), sizeof(in));
+  uint64_t msb = MurmurHashValue(bytes);
+  in.tag = 0x9E3779B185EBCA87ull;
+  uint64_t lsb = MurmurHashValue(bytes);
   return Uuid(static_cast<int64_t>(lsb), static_cast<int64_t>(msb));
 }
 

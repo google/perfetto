@@ -1624,7 +1624,7 @@ public class PerfettoTraceTest {
   public void testRegisterSystemBackendOnHost() {
     // On host / default variant, system backend registration is unrestricted.
     assertThat(PerfettoTrace.register(false)).isTrue();
-    assertThat(PerfettoTrace.getAttempedSystemRegistration()).isTrue();
+    assertThat(PerfettoTrace.getAttemptedSystemRegistration()).isTrue();
   }
 
   @Test

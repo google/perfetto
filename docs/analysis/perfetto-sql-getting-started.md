@@ -29,10 +29,10 @@ of how Perfetto structures trace data.
 
 In the most general sense, a trace is simply a collection of timestamped
 "events". Events can have associated metadata and context which allows them to
-be interpreted and analyzed. Timestamps are in nanoseconds; the values
-themselves depend on the
-[clock](https://cs.android.com/android/platform/superproject/main/+/main:external/perfetto/protos/perfetto/config/trace_config.proto;l=114;drc=c74c8cf69e20d7b3261fb8c5ab4d057e8badce3e)
-selected in TraceConfig.
+be interpreted and analyzed. Event timestamps (`ts`) are raw nanosecond values
+from the trace's primary clock (typically `CLOCK_BOOTTIME`, not 0-based from the
+start of the trace); see [Timestamps](#timestamps) below for how to work with
+them and compute trace-relative timestamps.
 
 Events form the foundation of trace processor and are one of two types: slices
 and counters.
@@ -254,6 +254,66 @@ threads and `upid` (_unique_ pid) for processes. All references to threads and
 processes (e.g. in CPU scheduling data, thread tracks) uses `utid` and `upid`
 instead of the system identifiers.
 
+### Timestamps
+
+All `ts` (timestamp) and `dur` (duration) columns in Trace Processor tables are
+in **nanoseconds**.
+
+Unlike the Perfetto UI timeline — which displays timestamps relative to the
+start of the trace by default — `ts` values in SQL tables are raw timestamps in
+the trace's primary clock domain. On Linux and Android, this defaults to
+`CLOCK_BOOTTIME` (time since device boot), so `ts` values are typically very
+large numbers (e.g. representing days of uptime in nanoseconds) rather than
+starting at `0`. See [Clock Synchronization](/docs/concepts/clock-sync.md) for
+details on how Trace Processor synchronizes events onto the trace clock.
+
+#### {#trace-relative-timestamps} Trace-relative timestamps
+
+To compute timestamps relative to the start of the trace, subtract
+`trace_start()`:
+
+```sql
+SELECT
+  ts - trace_start() AS rel_ts,
+  dur,
+  name
+FROM slice
+LIMIT 10;
+```
+
+`trace_start()`, `trace_end()`, and `trace_dur()` are prelude functions
+available automatically without any `INCLUDE PERFETTO MODULE` statement. The
+underlying `trace_bounds` view also exposes `start_ts` and `end_ts`, though
+`trace_start()` and `trace_end()` are recommended.
+
+NOTE: Keep the raw `ts` column (not `ts - trace_start()`) when passing
+timestamps to features that position events on the timeline, such as
+[Debug Tracks](debug-tracks.md), `SPAN_JOIN`, or clickable slice links in the
+Perfetto UI.
+
+#### Formatting and converting timestamps
+
+To convert nanosecond values into larger units, use the `time.conversion`
+standard library module (`time_to_ms`, `time_to_s`, `time_from_ms`, etc.). To
+format a trace-relative timestamp in the `HH:MM:SS mmm uuu nnn` format shown in
+the Perfetto UI timeline, use the prelude function `to_timecode()`:
+
+```sql
+INCLUDE PERFETTO MODULE time.conversion;
+
+SELECT
+  time_to_ms(ts - trace_start()) AS rel_ts_ms,
+  to_timecode(ts - trace_start()) AS rel_timecode,
+  time_to_ms(dur) AS dur_ms,
+  name
+FROM slice
+LIMIT 10;
+```
+
+When the trace contains clock snapshots for other system clocks, the prelude
+also provides `to_realtime(ts)`, `abs_time_str(ts)` (ISO 8601 string), and
+`to_monotonic(ts)` to convert trace timestamps into those clock domains.
+
 ### Querying traces in the Perfetto UI
 
 Now that you understand the core concepts, you can start writing queries.
@@ -407,13 +467,18 @@ SELECT * FROM slice LIMIT 10;
 
 ### Timestamps are in nanoseconds
 
-All `ts` and `dur` values are in nanoseconds. For human-readable output, use the
-`time.conversion` stdlib module:
+All `ts` and `dur` values are in nanoseconds, and `ts` is in the trace's primary
+clock (typically `CLOCK_BOOTTIME`), not relative to the start of the trace. Use
+`trace_start()` for trace-relative timestamps and the `time.conversion` stdlib
+module for human-readable units (see [Timestamps](#timestamps)):
 
 ```sql
 INCLUDE PERFETTO MODULE time.conversion;
 
-SELECT name, time_to_ms(dur) AS dur_ms
+SELECT
+  time_to_ms(ts - trace_start()) AS rel_ts_ms,
+  name,
+  time_to_ms(dur) AS dur_ms
 FROM slice
 WHERE dur > time_from_ms(10);
 ```
