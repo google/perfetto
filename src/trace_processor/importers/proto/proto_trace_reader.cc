@@ -555,6 +555,13 @@ base::Status ProtoTraceReader::TimestampTokenizeAndPushToSorter(
     }
   }
 
+  // An untimestamped packet's inferred ts only orders it for parsing, so a
+  // tokenize-only pass skips it rather than count it in the trace bounds.
+  if (!decoder.has_timestamp() &&
+      context_->sorter->event_handling() == TraceSorter::EventHandling::kDrop) {
+    return base::OkStatus();
+  }
+
   // Use parent data and length because we want to parse this again
   // later to get the exact type of the packet.
   module_context_.trace_packet_stream->Push(

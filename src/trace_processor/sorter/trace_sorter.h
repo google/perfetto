@@ -135,7 +135,10 @@ class TraceSorter {
     flushes_since_extraction_ = 0;
   }
 
+  int64_t min_timestamp() const { return append_min_ts_; }
   int64_t max_timestamp() const { return append_max_ts_; }
+
+  EventHandling event_handling() const { return event_handling_; }
 
   // The most events in a block. 64K events (1MB): small enough to sort in
   // cache, large enough that blocks are few to merge.
@@ -245,6 +248,7 @@ class TraceSorter {
     } else {
       block.sorted = false;
     }
+    append_min_ts_ = std::min(append_min_ts_, ts);
     append_max_ts_ = std::max(append_max_ts_, ts);
   }
 
@@ -283,7 +287,9 @@ class TraceSorter {
   SortingMode sorting_mode_ = SortingMode::kDefault;
 
   TraceStorage* storage_;
-  void RecordNegativeTimestampDropped();
+  // Out of line: called for every event in tokenize-only mode, and for events
+  // with a negative ts.
+  void DropEvent(int64_t ts);
 
   GlobalStatsTracker* global_stats_tracker_;
 
@@ -300,7 +306,8 @@ class TraceSorter {
   // extraction.
   uint32_t flushes_since_extraction_ = 0;
 
-  // max(e.ts for e appended to the sorter)
+  // min/max(e.ts for e appended to the sorter, or dropped under kDrop)
+  int64_t append_min_ts_ = std::numeric_limits<int64_t>::max();
   int64_t append_max_ts_ = 0;
 
   // How events pushed into the sorter should be handled.
@@ -358,14 +365,9 @@ class TraceSorter::Stream {
  public:
   // Public API for tokenizers.
   void Push(int64_t ts, T data) {
-    // Record the negative timestamp drop even when events are dropped
-    // (tokenize-only mode): the UI's merge dialog dry-runs a tokenize-only
-    // pass and relies on this stat to warn about misconfigured offsets.
-    if (PERFETTO_UNLIKELY(ts < 0)) {
-      sorter_->RecordNegativeTimestampDropped();
-      return;
-    }
-    if (PERFETTO_UNLIKELY(sorter_->event_handling_ == EventHandling::kDrop)) {
+    if (PERFETTO_UNLIKELY(ts < 0 ||
+                          sorter_->event_handling_ == EventHandling::kDrop)) {
+      sorter_->DropEvent(ts);
       return;
     }
     if constexpr (std::is_same_v<T, JsonEvent>) {
