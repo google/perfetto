@@ -30,6 +30,11 @@
 #include "src/shared_lib/track_event/raw_proto_fields.h"
 #include "src/shared_lib/track_event/serialization.h"
 
+struct PerfettoTeHlEventContext {
+  perfetto::shlib::TrackEventIncrementalState* incr;
+  perfetto::protos::pbzero::TrackEvent* event;
+};
+
 namespace perfetto::shlib {
 namespace {
 
@@ -291,6 +296,14 @@ void WriteDebugAnnotationName(TrackEventIncrementalState* incr,
   dbg->set_name_iid(res.iid);
 }
 
+protos::pbzero::DebugAnnotation* AddDebugAnnotation(
+    PerfettoTeHlEventContext* ctx,
+    const char* name) {
+  auto* dbg = ctx->event->add_debug_annotations();
+  WriteDebugAnnotationName(ctx->incr, dbg, name);
+  return dbg;
+}
+
 void WriteTrackEvent(TrackEventIncrementalState* incr,
                      protos::pbzero::TrackEvent* event,
                      const EventParams& params,
@@ -435,6 +448,15 @@ void WriteTrackEvent(TrackEventIncrementalState* incr,
             reinterpret_cast<const PerfettoTeHlExtraCorrelationIdStr&>(extra)
                 .str);
         break;
+      case PERFETTO_TE_HL_EXTRA_TYPE_WRITE_CB: {
+        const auto& cb_extra =
+            reinterpret_cast<const PerfettoTeHlExtraWriteCb&>(extra);
+        if (cb_extra.cb) {
+          PerfettoTeHlEventContext ctx{incr, event};
+          cb_extra.cb(&ctx, cb_extra.user_arg);
+        }
+        break;
+      }
       default:
         break;
     }
@@ -854,6 +876,63 @@ bool EmitWithFormats(PerfettoTeCategoryImpl* cat,
 
 }  // namespace
 }  // namespace perfetto::shlib
+
+void PerfettoTeHlEventContextAddArgBool(struct PerfettoTeHlEventContext* ctx,
+                                        const char* name,
+                                        bool value) {
+  if (!ctx) {
+    return;
+  }
+  perfetto::shlib::AddDebugAnnotation(ctx, name)->set_bool_value(value);
+}
+
+void PerfettoTeHlEventContextAddArgUint64(struct PerfettoTeHlEventContext* ctx,
+                                          const char* name,
+                                          uint64_t value) {
+  if (!ctx) {
+    return;
+  }
+  perfetto::shlib::AddDebugAnnotation(ctx, name)->set_uint_value(value);
+}
+
+void PerfettoTeHlEventContextAddArgInt64(struct PerfettoTeHlEventContext* ctx,
+                                         const char* name,
+                                         int64_t value) {
+  if (!ctx) {
+    return;
+  }
+  perfetto::shlib::AddDebugAnnotation(ctx, name)->set_int_value(value);
+}
+
+void PerfettoTeHlEventContextAddArgDouble(struct PerfettoTeHlEventContext* ctx,
+                                          const char* name,
+                                          double value) {
+  if (!ctx) {
+    return;
+  }
+  perfetto::shlib::AddDebugAnnotation(ctx, name)->set_double_value(value);
+}
+
+void PerfettoTeHlEventContextAddArgString(struct PerfettoTeHlEventContext* ctx,
+                                          const char* name,
+                                          const char* value,
+                                          size_t value_len) {
+  if (!ctx || (!value && value_len > 0)) {
+    return;
+  }
+  perfetto::shlib::AddDebugAnnotation(ctx, name)->set_string_value(
+      value ? value : "", value_len);
+}
+
+void PerfettoTeHlEventContextAddArgPointer(struct PerfettoTeHlEventContext* ctx,
+                                           const char* name,
+                                           uintptr_t value) {
+  if (!ctx) {
+    return;
+  }
+  perfetto::shlib::AddDebugAnnotation(ctx, name)->set_pointer_value(
+      static_cast<uint64_t>(value));
+}
 
 void PerfettoTeHlEmitImpl(struct PerfettoTeCategoryImpl* cat,
                           int32_t type,

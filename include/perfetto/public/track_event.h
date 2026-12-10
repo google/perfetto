@@ -19,6 +19,7 @@
 
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "perfetto/public/abi/heap_buffer.h"
 #include "perfetto/public/abi/track_event_abi.h"     // IWYU pragma: export
@@ -586,6 +587,17 @@ static inline uint64_t PerfettoTeLlInternDbgArgName(
     }
   }
   return iid;
+}
+
+// Appends a NUL-terminated string debug annotation inside a
+// PerfettoTeHlWriteCb callback. Copies `value` into the trace buffer
+// immediately.
+static inline void PerfettoTeHlEventContextAddArgCStr(
+    struct PerfettoTeHlEventContext* ctx,
+    const char* name,
+    const char* value) {
+  PerfettoTeHlEventContextAddArgString(ctx, name, value,
+                                       value ? strlen(value) : 0);
 }
 
 #endif  // INCLUDE_PERFETTO_PUBLIC_TRACK_EVENT_H_
