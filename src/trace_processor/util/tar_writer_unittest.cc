@@ -56,7 +56,7 @@ class TarWriterTest : public ::testing::Test {
   std::string CreateTestFile(const std::string& content) {
     base::TempFile temp_test_file = base::TempFile::Create().ValueOrDie();
     std::string path = temp_test_file.path();
-    std::ofstream file(path);
+    std::ofstream file(path, std::ios::binary);
     file << content;
     file.close();
     created_test_files_.push_back(std::move(temp_test_file));
@@ -129,14 +129,7 @@ class TarWriterTest : public ::testing::Test {
   std::vector<base::TempFile> created_test_files_;
 };
 
-// TODO(lalitm|sashwinbalaji): Fix test on windows
-#if PERFETTO_BUILDFLAG(PERFETTO_OS_WIN)
-#define DisableWindows(x) DISABLED_##x
-#else
-#define DisableWindows(x) x
-#endif
-
-TEST_F(TarWriterTest, DisableWindows(CreateEmptyTar)) {
+TEST_F(TarWriterTest, CreateEmptyTar) {
   {
     TarWriter writer(output_path_);
   }
@@ -152,7 +145,7 @@ TEST_F(TarWriterTest, DisableWindows(CreateEmptyTar)) {
   }
 }
 
-TEST_F(TarWriterTest, DisableWindows(AddSingleFile)) {
+TEST_F(TarWriterTest, AddSingleFile) {
   const std::string test_content = "Hello, TAR world!";
 
   {
@@ -174,7 +167,7 @@ TEST_F(TarWriterTest, DisableWindows(AddSingleFile)) {
   EXPECT_EQ(extracted_content, test_content);
 }
 
-TEST_F(TarWriterTest, DisableWindows(AddMultipleFiles)) {
+TEST_F(TarWriterTest, AddMultipleFiles) {
   const std::string content1 = "First file content";
   const std::string content2 = "Second file with different content";
 
@@ -194,7 +187,7 @@ TEST_F(TarWriterTest, DisableWindows(AddMultipleFiles)) {
   EXPECT_EQ(headers[1].size, content2.size());
 }
 
-TEST_F(TarWriterTest, DisableWindows(AddFileFromPath)) {
+TEST_F(TarWriterTest, AddFileFromPath) {
   const std::string test_content = "File from filesystem";
   std::string test_file_path = CreateTestFile(test_content);
 
@@ -217,7 +210,7 @@ TEST_F(TarWriterTest, DisableWindows(AddFileFromPath)) {
   EXPECT_EQ(extracted_content, test_content);
 }
 
-TEST_F(TarWriterTest, DisableWindows(AddFileFromNonexistentPath)) {
+TEST_F(TarWriterTest, AddFileFromNonexistentPath) {
   std::string nonexistent_path = "/nonexistent/path/file.txt";
 
   TarWriter writer(output_path_);
@@ -225,7 +218,7 @@ TEST_F(TarWriterTest, DisableWindows(AddFileFromNonexistentPath)) {
   EXPECT_THAT(status, IsError());
 }
 
-TEST_F(TarWriterTest, DisableWindows(AddLargeFile)) {
+TEST_F(TarWriterTest, AddLargeFile) {
   // Create a large file (larger than typical buffer sizes)
   std::string large_content(100000, 'X');  // 100KB of X's
 
@@ -248,7 +241,7 @@ TEST_F(TarWriterTest, DisableWindows(AddLargeFile)) {
   EXPECT_EQ(extracted_content, large_content);
 }
 
-TEST_F(TarWriterTest, DisableWindows(ValidateFilenameConstraints)) {
+TEST_F(TarWriterTest, ValidateFilenameConstraints) {
   TarWriter writer(temp_file_.ReleaseFD());
 
   // Empty filename should fail
@@ -263,7 +256,7 @@ TEST_F(TarWriterTest, DisableWindows(ValidateFilenameConstraints)) {
   EXPECT_OK(writer.AddFile(boundary_name, "content"));
 }
 
-TEST_F(TarWriterTest, DisableWindows(HandleBinaryContent)) {
+TEST_F(TarWriterTest, HandleBinaryContent) {
   // Test with binary data containing null bytes
   std::string binary_content = "Binarydata";
   binary_content[6] = '\0';  // null byte
@@ -290,7 +283,7 @@ TEST_F(TarWriterTest, DisableWindows(HandleBinaryContent)) {
   EXPECT_EQ(extracted_content, binary_content);
 }
 
-TEST_F(TarWriterTest, DisableWindows(PaddingAlignment)) {
+TEST_F(TarWriterTest, PaddingAlignment) {
   // Test that files are properly padded to 512-byte boundaries
   const std::string content = "X";  // 1 byte content
 
@@ -311,7 +304,7 @@ TEST_F(TarWriterTest, DisableWindows(PaddingAlignment)) {
   }
 }
 
-TEST_F(TarWriterTest, DisableWindows(AutomaticFinalization)) {
+TEST_F(TarWriterTest, AutomaticFinalization) {
   // Test that destructor calls Finalize if not already called
   {
     TarWriter writer(output_path_);
@@ -328,7 +321,7 @@ TEST_F(TarWriterTest, DisableWindows(AutomaticFinalization)) {
   EXPECT_EQ(headers[0].name, "test.txt");
 }
 
-TEST_F(TarWriterTest, DisableWindows(ExplicitFinalizeThenDestructorNoop)) {
+TEST_F(TarWriterTest, ExplicitFinalizeThenDestructorNoop) {
   {
     TarWriter writer(output_path_);
     ASSERT_OK(writer.AddFile("test.txt", "content"));
@@ -387,7 +380,7 @@ TEST_F(TarWriterTest, BufferSinkMultipleFiles) {
   EXPECT_EQ(headers[1].size, 13u);
 }
 
-TEST_F(TarWriterTest, DisableWindows(AddFileRawBytes)) {
+TEST_F(TarWriterTest, AddFileRawBytes) {
   const uint8_t data[] = {0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x42};
 
   {
@@ -406,7 +399,7 @@ TEST_F(TarWriterTest, DisableWindows(AddFileRawBytes)) {
   EXPECT_EQ(memcmp(tar_content.data() + content_offset, data, sizeof(data)), 0);
 }
 
-TEST_F(TarWriterTest, DisableWindows(StreamFileRoundTrip)) {
+TEST_F(TarWriterTest, StreamFileRoundTrip) {
   const std::string part1 = "Hello, ";
   const std::string part2 = "streamed TAR world!";
   const std::string full_content = part1 + part2;
@@ -443,7 +436,7 @@ TEST_F(TarWriterTest, DisableWindows(StreamFileRoundTrip)) {
   }
 }
 
-TEST_F(TarWriterTest, DisableWindows(StreamFileAutomaticFinalize)) {
+TEST_F(TarWriterTest, StreamFileAutomaticFinalize) {
   const std::string content = "no explicit Finalize() call";
 
   {
@@ -572,7 +565,7 @@ TEST_F(TarWriterTest, CustomSinkFinalizeErrorPropagates) {
 // exist) must produce a descriptive error from the first write instead of
 // crashing on a PERFETTO_CHECK deep in the sink constructor, and teardown
 // must not crash either.
-TEST_F(TarWriterTest, DisableWindows(UnopenableOutputPathFailsGracefully)) {
+TEST_F(TarWriterTest, UnopenableOutputPathFailsGracefully) {
   TarWriter writer("/nonexistent_dir_xyz/out.tar");
 
   auto status = writer.AddFile("f.txt", "content");
