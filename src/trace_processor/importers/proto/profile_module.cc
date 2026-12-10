@@ -542,6 +542,26 @@ void ProfileModule::ParseProfilePacket(
     context_->stats_tracker->IncrementIndexedStats(
         stats::heapprofd_client_spinlock_blocked, pid,
         static_cast<int64_t>(stats.client_spinlock_blocked_us()));
+    if (stats.has_stale_map_samples()) {
+      context_->stats_tracker->SetIndexedStats(
+          stats::heapprofd_stale_map_samples, pid,
+          static_cast<int64_t>(stats.stale_map_samples()));
+    }
+    if (stats.has_stale_map_after_reparse_samples()) {
+      context_->stats_tracker->SetIndexedStats(
+          stats::heapprofd_stale_map_after_reparse_samples, pid,
+          static_cast<int64_t>(stats.stale_map_after_reparse_samples()));
+    }
+    if (stats.has_unknown_mapping_samples()) {
+      context_->stats_tracker->SetIndexedStats(
+          stats::heapprofd_unknown_mapping_samples, pid,
+          static_cast<int64_t>(stats.unknown_mapping_samples()));
+    }
+    if (stats.has_unknown_mapping_frames()) {
+      context_->stats_tracker->SetIndexedStats(
+          stats::heapprofd_unknown_mapping_frames, pid,
+          static_cast<int64_t>(stats.unknown_mapping_frames()));
+    }
 
     if (stats.has_unwinding_time_us()) {
       protos::pbzero::ProfilePacket::Histogram::Decoder hist(

@@ -735,6 +735,11 @@ void HeapprofdProducer::SetStats(
   stats->set_unwinding_errors(process_state.unwinding_errors);
   stats->set_heap_samples(process_state.heap_samples);
   stats->set_map_reparses(process_state.map_reparses);
+  stats->set_stale_map_samples(process_state.stale_map_samples);
+  stats->set_stale_map_after_reparse_samples(
+      process_state.stale_map_after_reparse_samples);
+  stats->set_unknown_mapping_samples(process_state.unknown_mapping_samples);
+  stats->set_unknown_mapping_frames(process_state.unknown_mapping_frames);
   stats->set_total_unwinding_time_us(process_state.total_unwinding_time_us);
   stats->set_client_spinlock_blocked_us(
       process_state.client_spinlock_blocked_us);
@@ -1147,17 +1152,28 @@ void HeapprofdProducer::HandleAllocRecord(AllocRecord* alloc_rec) {
   HeapTracker& heap_tracker =
       process_state.GetHeapTracker(alloc_rec->alloc_metadata.heap_id);
 
-  if (alloc_rec->error)
+  const AllocRecord::UnwindStats& unwind_stats = alloc_rec->unwind_stats;
+  if (unwind_stats.error)
     process_state.unwinding_errors++;
-  if (alloc_rec->reparsed_map)
+  if (unwind_stats.reparsed_map)
     process_state.map_reparses++;
+  if (unwind_stats.stale_maps != AllocRecord::StaleMapsStatus::kNone) {
+    process_state.stale_map_samples++;
+  }
+  if (unwind_stats.stale_maps == AllocRecord::StaleMapsStatus::kAfterReparse) {
+    process_state.stale_map_after_reparse_samples++;
+  }
+  if (unwind_stats.unknown_mapping_frames > 0) {
+    process_state.unknown_mapping_samples++;
+    process_state.unknown_mapping_frames += unwind_stats.unknown_mapping_frames;
+  }
   process_state.heap_samples++;
   process_state.unwinding_time_us.Add(alloc_rec->unwinding_time_us);
   process_state.total_unwinding_time_us += alloc_rec->unwinding_time_us;
 
   // abspc may no longer refer to the same functions, as we had to reparse
   // maps. Reset the cache.
-  if (alloc_rec->reparsed_map)
+  if (unwind_stats.reparsed_map)
     heap_tracker.ClearFrameCache();
 
   heap_tracker.RecordMalloc(

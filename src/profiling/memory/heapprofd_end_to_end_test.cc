@@ -635,6 +635,13 @@ std::string FormatStats(const protos::gen::ProfilePacket_ProcessStats& stats) {
          std::to_string(stats.unwinding_errors()) + "\n" +
          "heap_samples: " + std::to_string(stats.heap_samples()) + "\n" +
          "map_reparses: " + std::to_string(stats.map_reparses()) + "\n" +
+         "stale_map_samples: " + std::to_string(stats.stale_map_samples()) +
+         "\n" + "stale_map_after_reparse_samples: " +
+         std::to_string(stats.stale_map_after_reparse_samples()) + "\n" +
+         "unknown_mapping_samples: " +
+         std::to_string(stats.unknown_mapping_samples()) + "\n" +
+         "unknown_mapping_frames: " +
+         std::to_string(stats.unknown_mapping_frames()) + "\n" +
          "unwinding_time_us: " + FormatHistogram(stats.unwinding_time_us());
 }
 

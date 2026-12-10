@@ -696,6 +696,19 @@ namespace perfetto::trace_processor::stats {
       "Histogram of callstack unwinding times (us), per pid."),                \
   F(heapprofd_unwind_samples,             kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,         \
       "Number of samples unwound."),                                           \
+  F(heapprofd_stale_map_samples,          kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,         \
+      "Samples whose first unwind found stale maps, triggering a maps "       \
+      "reparse unless rate limited. Indexed by target pid."),                 \
+  F(heapprofd_stale_map_after_reparse_samples,                                \
+    kIndexed, kInfo,    kTrace, Scope::kMachineAndTrace,                      \
+      "Samples that still found stale maps after reparsing maps and "         \
+      "retrying the unwind. Indexed by target pid."),                         \
+  F(heapprofd_unknown_mapping_samples,    kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,         \
+      "Samples with at least one frame without a known mapping (shown as "    \
+      "unknown). Indexed by target pid."),                                    \
+  F(heapprofd_unknown_mapping_frames,     kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,         \
+      "Total frames without a known mapping, summed over samples. "           \
+      "Indexed by target pid."),                                              \
   F(heapprofd_client_spinlock_blocked,    kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,         \
        "Time (us) the heapprofd client was blocked on the spinlock."),         \
   F(heapprofd_last_profile_timestamp,     kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,         \

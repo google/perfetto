@@ -196,11 +196,21 @@ class ProfilingHeapProfiling(TestSuite):
               pid: 42
               stats {
                 total_unwinding_time_us: 100
+                stale_map_samples: 3
+                stale_map_after_reparse_samples: 1
+                unknown_mapping_samples: 2
+                unknown_mapping_frames: 5
                 unwinding_time_us {
                   buckets { upper_limit: 2 count: 3 }
                   buckets { upper_limit: 4 count: 5 }
                   buckets { max_bucket: true count: 1 }
                 }
+              }
+            }
+            process_dumps {
+              pid: 43
+              stats {
+                total_unwinding_time_us: 10
               }
             }
           }
@@ -214,6 +224,10 @@ class ProfilingHeapProfiling(TestSuite):
               pid: 42
               stats {
                 total_unwinding_time_us: 150
+                stale_map_samples: 5
+                stale_map_after_reparse_samples: 1
+                unknown_mapping_samples: 4
+                unknown_mapping_frames: 9
                 unwinding_time_us {
                   buckets { upper_limit: 2 count: 4 }
                   buckets { upper_limit: 4 count: 7 }
@@ -229,12 +243,21 @@ class ProfilingHeapProfiling(TestSuite):
         FROM stats s
         LEFT JOIN stats_histogram_bucket b ON b.stat_id = s.id
         WHERE s.name IN ('heapprofd_unwind_time_us',
-                         'heapprofd_unwind_time_us_histogram')
-        ORDER BY s.name, b.upper_bound;
+                         'heapprofd_unwind_time_us_histogram',
+                         'heapprofd_stale_map_samples',
+                         'heapprofd_stale_map_after_reparse_samples',
+                         'heapprofd_unknown_mapping_samples',
+                         'heapprofd_unknown_mapping_frames')
+        ORDER BY s.name, s.idx, b.upper_bound;
         """,
         out=Csv("""
         "name","idx","value","lower_bound","upper_bound","count"
+        "heapprofd_stale_map_after_reparse_samples",42,1,"[NULL]","[NULL]","[NULL]"
+        "heapprofd_stale_map_samples",42,5,"[NULL]","[NULL]","[NULL]"
+        "heapprofd_unknown_mapping_frames",42,9,"[NULL]","[NULL]","[NULL]"
+        "heapprofd_unknown_mapping_samples",42,4,"[NULL]","[NULL]","[NULL]"
         "heapprofd_unwind_time_us",42,150,"[NULL]","[NULL]","[NULL]"
+        "heapprofd_unwind_time_us",43,10,"[NULL]","[NULL]","[NULL]"
         "heapprofd_unwind_time_us_histogram",42,12,0,2,4
         "heapprofd_unwind_time_us_histogram",42,12,2,4,7
         "heapprofd_unwind_time_us_histogram",42,12,4,9223372036854775807,1
