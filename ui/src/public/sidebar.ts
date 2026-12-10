@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import type {FeatureName} from '../base/feature_name';
+
 // For now sections are fixed and cannot be extended by plugins.
 export const SIDEBAR_SECTIONS = {
   current_trace: {
@@ -81,6 +83,9 @@ export type SidebarMenuItem = {
   // If true the item isn't shown. Pass a callback for items that should only
   // appear in some states, e.g. only for some users.
   readonly hidden?: boolean | (() => boolean);
+
+  // Optional sub-feature name for usage attribution, created with featureName().
+  readonly feature?: FeatureName;
 
   // One of the three following arguments must be specified.
 } & (

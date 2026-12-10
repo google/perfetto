@@ -59,9 +59,9 @@ function renderTabs(
         {
           id: tab.id,
           name: tab.name,
-          content: withOwner(owner, content.content),
+          content: withOwner(owner, content.content, tab.feature),
           isLoading: content.isLoading,
-          buttons: withOwner(owner, content.buttons),
+          buttons: withOwner(owner, content.buttons, tab.feature),
         },
       ];
     });
@@ -172,14 +172,20 @@ export class CurrentSelectionTab implements m.ClassComponent<CurrentSelectionTab
     const detailsPanel = trace.selection.getDetailsPanelForSelection();
     const extraTabs = renderTabs(trace.selection.selectionTabs, selection);
     // The details panel comes from the selected event's track, so it belongs
-    // to the plugin that registered that track.
-    const detailsOwner = trace.tracks.getTrack(selection.trackUri)?.pluginId;
+    // to the plugin (and optional feature) that registered that track.
+    const detailsTrack = trace.tracks.getTrack(selection.trackUri);
+    const detailsOwner = detailsTrack?.pluginId;
+    const detailsFeature = detailsTrack?.feature;
 
     if (extraTabs.length === 0) {
       if (detailsPanel) {
         return {
           isLoading: detailsPanel.isLoading,
-          content: withOwner(detailsOwner, detailsPanel.render()),
+          content: withOwner(
+            detailsOwner,
+            detailsPanel.render(),
+            detailsFeature,
+          ),
         };
       }
       return {
@@ -193,7 +199,7 @@ export class CurrentSelectionTab implements m.ClassComponent<CurrentSelectionTab
         id: 'overview',
         name: 'Details',
         content: detailsPanel
-          ? withOwner(detailsOwner, detailsPanel.render())
+          ? withOwner(detailsOwner, detailsPanel.render(), detailsFeature)
           : 'Loading...',
         isLoading: detailsPanel ? detailsPanel.isLoading : true,
       },
