@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "perfetto/base/compiler.h"
 #include "src/trace_processor/containers/implicit_segment_forest.h"
 #include "src/trace_processor/perfetto_sql/engine/perfetto_sql_connection.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_module.h"
@@ -59,11 +60,8 @@ struct CounterMipmapOperator : sqlite::Module<CounterMipmapOperator> {
   };
   struct Agg {
     Counter operator()(const Counter& a, const Counter& b) {
-      if (std::isnan(a.min)) {
-        return b;
-      }
-      if (std::isnan(b.min)) {
-        return a;
+      if (PERFETTO_UNLIKELY(std::isnan(a.min) || std::isnan(b.min))) {
+        return std::isnan(a.min) ? b : a;
       }
       Counter res;
       res.min = b.min < a.min ? b.min : a.min;

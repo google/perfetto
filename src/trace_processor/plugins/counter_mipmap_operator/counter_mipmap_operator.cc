@@ -109,9 +109,10 @@ int CounterMipmapOperator::Create(sqlite3* db,
     do {
       sqlite3_stmt* stmt = res->stmt.sqlite_stmt();
       int64_t ts = sqlite3_column_int64(stmt, 0);
-      double value = sqlite3_column_type(stmt, 1) == SQLITE_NULL
+      sqlite3_value* val = sqlite3_column_value(stmt, 1);
+      double value = PERFETTO_UNLIKELY(sqlite3_value_type(val) == SQLITE_NULL)
                          ? std::numeric_limits<double>::quiet_NaN()
-                         : sqlite3_column_double(stmt, 1);
+                         : sqlite3_value_double(val);
       state->timestamps.push_back(ts);
       state->forest.Push(Counter{value, value});
     } while (res->stmt.Step());
