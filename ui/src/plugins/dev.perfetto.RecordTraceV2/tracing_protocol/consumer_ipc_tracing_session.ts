@@ -117,7 +117,9 @@ export class ConsumerIpcTracingSession implements TracingSession {
   }
 
   async getBufferUsagePct(): Promise<number | undefined> {
-    if (this._state !== 'RECORDING') return undefined;
+    if (this._state !== 'RECORDING' || !this.consumerIpc.connected) {
+      return undefined;
+    }
     const req = new protos.GetTraceStatsRequest({});
     const resp = await this.consumerIpc.invoke('GetTraceStats', req);
     let totSize = 0;
@@ -127,6 +129,7 @@ export class ConsumerIpcTracingSession implements TracingSession {
       // bytesWritten can be >> bufferSize for ring buffer traces.
       usedSize += Math.min(buf.bytesWritten ?? 0, buf.bufferSize ?? 0);
     }
+    if (totSize === 0) return undefined;
     return Math.min(Math.round((100 * usedSize) / totSize), 100);
   }
 
