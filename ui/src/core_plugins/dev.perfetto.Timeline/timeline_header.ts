@@ -30,10 +30,7 @@ import {NotesPanel} from './notes_panel';
 import {TickmarkPanel} from './tickmark_panel';
 import {TimeAxisPanel} from './time_axis_panel';
 import {TimeSelectionPanel} from './time_selection_panel';
-import {
-  shiftDragPanInteraction,
-  wheelNavigationInteraction,
-} from './timeline_interactions';
+import {shiftDragPanInteraction} from './timeline_interactions';
 
 export interface TimelineHeaderAttrs {
   // The trace to use for timeline access et al.
@@ -143,7 +140,6 @@ export class TimelineHeader implements m.ClassComponent<TimelineHeaderAttrs> {
 
     ensureExists(this.interactions).update([
       shiftDragPanInteraction(this.trace, timelineRect, timescale),
-      wheelNavigationInteraction(this.trace, timelineRect, timescale),
       {
         // Allow making area selections (no tracks) by dragging on the header
         // timeline.

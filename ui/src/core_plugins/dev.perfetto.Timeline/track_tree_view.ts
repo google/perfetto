@@ -61,10 +61,7 @@ import {
   TRACK_SHELL_WIDTH,
 } from '../../frontend/css_constants';
 import {generateTicks, getMaxMajorTicks, TickType} from './gridline_helper';
-import {
-  shiftDragPanInteraction,
-  wheelNavigationInteraction,
-} from './timeline_interactions';
+import {shiftDragPanInteraction} from './timeline_interactions';
 import {TrackView} from './track_view';
 import {drawVerticalLineAtTime} from '../../base/vertical_line_helper';
 import {featureFlags} from '../../core/feature_flags';
@@ -817,7 +814,6 @@ export class TrackTreeView implements m.ClassComponent<TrackTreeViewAttrs> {
           },
         },
       },
-      wheelNavigationInteraction(trace, timelineRect, timescale),
     ]);
   }
 

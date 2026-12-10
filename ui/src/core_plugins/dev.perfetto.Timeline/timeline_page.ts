@@ -13,9 +13,11 @@
 // limitations under the License.
 
 import m from 'mithril';
+import {ensureExists} from '../../base/assert';
 import {DisposableStack} from '../../base/disposable_stack';
-import {toHTMLElement} from '../../base/dom_utils';
+import {findRef, toHTMLElement} from '../../base/dom_utils';
 import type {Rect2D} from '../../base/geom';
+import {clamp} from '../../base/math_utils';
 import {TimeScale} from '../../base/time_scale';
 import {AppImpl} from '../../core/app_impl';
 import {raf} from '../../core/raf_scheduler';
@@ -31,12 +33,14 @@ import {CORE_OWNER} from '../../core/ownership';
 import {Minimap} from './minimap';
 import {TabPanel} from './tab_panel';
 import {TimelineHeader} from './timeline_header';
+import {bindWheelNavigation} from './timeline_interactions';
 import './timeline_page.scss';
 import {TrackTreeView} from './track_tree_view';
 import {KeyboardNavigationHandler} from './wasd_navigation_handler';
 
 const MIN_TRACK_SHELL_WIDTH = 100;
 const MAX_TRACK_SHELL_WIDTH = 1000;
+const TIMELINE_REF = 'timeline';
 
 interface TimelinePageAttrs {
   readonly trace: TraceImpl;
@@ -64,6 +68,7 @@ export class TimelinePage implements m.ClassComponent<TimelinePageAttrs> {
   private renderTimeline(trace: TraceImpl): m.Children {
     return m(
       '.pf-timeline-page__timeline',
+      {ref: TIMELINE_REF},
       this.renderHeader(trace),
       this.renderTracks(trace),
       this.renderTrackShellResizeHandle(),
@@ -168,30 +173,44 @@ export class TimelinePage implements m.ClassComponent<TimelinePageAttrs> {
   oncreate(vnode: m.VnodeDOM<TimelinePageAttrs>) {
     const {attrs, dom} = vnode;
 
+    const onPanned = (pannedPx: number) => {
+      if (!this.timelineBounds || this.timelineBounds.width <= 0) return;
+      const timeline = attrs.trace.timeline;
+      const timescale = new TimeScale(
+        timeline.visibleWindow,
+        this.timelineBounds,
+      );
+      const tDelta = timescale.pxToDuration(pannedPx);
+      timeline.pan(tDelta);
+      raf.scheduleCanvasRedraw();
+    };
+
+    const onZoomed = (zoomedPositionPx: number, zoomRatio: number) => {
+      if (!this.timelineBounds || this.timelineBounds.width <= 0) return;
+      const timeline = attrs.trace.timeline;
+      const zoomPx = zoomedPositionPx - this.timelineBounds.left;
+      const centerPoint = clamp(zoomPx / this.timelineBounds.width, 0, 1);
+      timeline.zoom(1 - zoomRatio, centerPoint);
+      raf.scheduleCanvasRedraw();
+    };
+
     // Handles WASD keybindings to pan & zoom
     const panZoomHandler = new KeyboardNavigationHandler({
       element: toHTMLElement(dom),
-      onPanned: (pannedPx: number) => {
-        if (!this.timelineBounds) return;
-        const timeline = attrs.trace.timeline;
-        const timescale = new TimeScale(
-          timeline.visibleWindow,
-          this.timelineBounds,
-        );
-        const tDelta = timescale.pxToDuration(pannedPx);
-        timeline.pan(tDelta);
-        raf.scheduleCanvasRedraw();
-      },
-      onZoomed: (zoomedPositionPx: number, zoomRatio: number) => {
-        if (!this.timelineBounds) return;
-        const timeline = attrs.trace.timeline;
-        const zoomPx = zoomedPositionPx - this.timelineBounds.left;
-        const centerPoint = zoomPx / this.timelineBounds.width;
-        timeline.zoom(1 - zoomRatio, centerPoint);
-        raf.scheduleCanvasRedraw();
-      },
+      onPanned,
+      onZoomed,
     });
     this.trash.use(panZoomHandler);
+
+    // Handles mouse wheel, trackpad pinch-zoom, and touch pan/pinch across the
+    // entire timeline area (header, track names, tracks, and empty space).
+    const timelineEl = toHTMLElement(ensureExists(findRef(dom, TIMELINE_REF)));
+    this.trash.use(
+      bindWheelNavigation(timelineEl, {
+        onPanned,
+        onZoomed,
+      }),
+    );
   }
 
   onremove() {

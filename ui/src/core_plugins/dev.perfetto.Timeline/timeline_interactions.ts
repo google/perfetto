@@ -13,13 +13,15 @@
 // limitations under the License.
 
 /**
- * These interactions may be added to a ZonedInteractionHandler. They define
- * some common operations that are used by several parts of the timeline such as
- * shift+drag to pan and mouse wheel navigation.
+ * Common pan and zoom interactions shared across the timeline page, such as
+ * shift+drag panning and mouse wheel / trackpad / touch navigation.
  */
 
+import {DisposableStack} from '../../base/disposable_stack';
+import {bindEventListener} from '../../base/dom_utils';
 import type {Rect2D} from '../../base/geom';
 import type {TimeScale} from '../../base/time_scale';
+import {convertTouchIntoMouseEvents} from '../../base/touchscreen_handler';
 import type {Zone} from '../../base/zoned_interaction_handler';
 import type {TraceImpl} from '../../core/trace_impl';
 
@@ -41,36 +43,53 @@ export function shiftDragPanInteraction(
         trace.timeline.pan(timescale.pxToDuration(-e.deltaSinceLastEvent.x));
       },
     },
-    onWheel: (e) => {
-      // We know shift is held so we translate Y scrolling into X scrolling instead
-      const tDelta = timescale.pxToDuration(e.deltaY);
-      trace.timeline.pan(tDelta);
-      return true; // Return true to prevent vertical scroll
-    },
   };
 }
 
-export function wheelNavigationInteraction(
-  trace: TraceImpl,
-  rect: Rect2D,
-  timescale: TimeScale,
-): Zone {
-  return {
-    id: 'mouse-wheel-navigation',
-    area: rect,
-    onWheel: (e) => {
-      if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
-        const tDelta = timescale.pxToDuration(e.deltaX);
-        trace.timeline.pan(tDelta);
-      } else {
+export interface WheelNavigationCallbacks {
+  readonly onPanned: (pannedPx: number) => void;
+  readonly onZoomed: (zoomedPositionPx: number, zoomRatio: number) => void;
+}
+
+export function bindWheelNavigation(
+  element: HTMLElement,
+  callbacks: WheelNavigationCallbacks,
+): Disposable {
+  const trash = new DisposableStack();
+  trash.use(
+    bindEventListener(
+      element,
+      'wheel',
+      (e: WheelEvent) => {
+        if (e.defaultPrevented) return;
+
         if (e.ctrlKey) {
-          const sign = e.deltaY < 0 ? -1 : 1;
-          const deltaY = sign * Math.log2(1 + Math.abs(e.deltaY));
-          const zoomPx = e.position.x - rect.left;
-          const centerPoint = zoomPx / rect.width;
-          trace.timeline.zoom(1 - deltaY * WHEEL_ZOOM_SPEED, centerPoint);
+          if (e.deltaY !== 0) {
+            const sign = e.deltaY < 0 ? -1 : 1;
+            const deltaY = sign * Math.log2(1 + Math.abs(e.deltaY));
+            const mouseX = e.clientX - element.getBoundingClientRect().left;
+            callbacks.onZoomed(mouseX, deltaY * WHEEL_ZOOM_SPEED);
+          }
+          e.preventDefault();
+        } else if (e.shiftKey) {
+          // Translate vertical scrolling into horizontal panning when Shift is
+          // held (or use deltaX directly if the browser already mapped
+          // Shift+wheel to horizontal deltas).
+          const deltaPx =
+            Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+          if (deltaPx !== 0) {
+            callbacks.onPanned(deltaPx);
+          }
+          e.preventDefault();
+        } else if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+          callbacks.onPanned(e.deltaX);
         }
-      }
-    },
-  };
+      },
+      {passive: false},
+    ),
+  );
+  trash.use(
+    convertTouchIntoMouseEvents(element, ['pan-x', 'pinch-zoom-as-ctrl-wheel']),
+  );
+  return trash;
 }
