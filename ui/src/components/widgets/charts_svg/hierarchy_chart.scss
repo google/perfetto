@@ -1,0 +1,307 @@
+// Copyright (C) 2026 The Android Open Source Project
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Shared chrome styles (zoom breadcrumbs, synchronized breakdown legend, and
+// cursor tooltips) for hierarchical SVG charts such as SunburstSvg and
+// TreemapSvg.
+
+.pf-hierarchy-chart__crumbs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: color-mix(
+    in srgb,
+    var(--pf-col-inset, var(--pf-color-background-secondary)) 65%,
+    transparent
+  );
+  border: 1px solid
+    color-mix(
+      in srgb,
+      var(--pf-col-border, var(--pf-color-border)) 55%,
+      transparent
+    );
+  font-size: var(--pf-font-size-xs, 12px);
+}
+
+.pf-hierarchy-chart__crumb-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.pf-hierarchy-chart__crumb-sep {
+  font-size: 14px;
+  color: var(--pf-color-text-hint);
+}
+
+.pf-hierarchy-chart__crumb {
+  border: none;
+  background: transparent;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font: inherit;
+  font-weight: 500;
+  color: var(--pf-color-primary);
+  cursor: pointer;
+
+  &:hover:not(:disabled) {
+    background: var(--pf-col-surface, var(--pf-color-background));
+  }
+
+  &--current {
+    color: var(--pf-color-text);
+    font-weight: 600;
+    cursor: default;
+  }
+}
+
+.pf-hierarchy-chart__crumb-tail {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.pf-hierarchy-chart__crumb-reset {
+  border: none;
+  background: transparent;
+  padding: 2px 7px;
+  border-radius: 4px;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--pf-color-text-muted);
+  cursor: pointer;
+
+  &:hover {
+    background: var(--pf-col-surface, var(--pf-color-background));
+    color: var(--pf-color-text);
+  }
+}
+
+// Synchronized side breakdown legend
+.pf-hierarchy-chart__legend {
+  flex: 1 1 320px;
+  min-width: 260px;
+  max-height: 460px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-right: 4px;
+}
+
+.pf-hierarchy-chart__legend-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pf-hierarchy-chart__legend-children {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding-left: 16px;
+  margin-left: 5px;
+  border-left: 1px solid
+    color-mix(
+      in srgb,
+      var(--pf-col-border, var(--pf-color-border)) 65%,
+      transparent
+    );
+}
+
+.pf-hierarchy-chart__legend-item {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  width: 100%;
+}
+
+.pf-hierarchy-chart__legend-row {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--pf-color-text);
+  font: inherit;
+  text-align: left;
+  cursor: default;
+  transition: background-color 0.1s ease;
+
+  &--zoomable {
+    cursor: pointer;
+  }
+
+  &--parent {
+    font-size: var(--pf-font-size-s, 13px);
+
+    .pf-hierarchy-chart__legend-name {
+      font-weight: 600;
+    }
+  }
+
+  &--child {
+    font-size: var(--pf-font-size-xs, 12px);
+    color: var(--pf-color-text-muted);
+    padding-block: 3px;
+  }
+
+  &--active,
+  &:hover {
+    background: color-mix(
+      in srgb,
+      var(--pf-col-inset, var(--pf-color-background-secondary)) 85%,
+      transparent
+    );
+    color: var(--pf-color-text);
+  }
+}
+
+.pf-hierarchy-chart__legend-slot {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.pf-hierarchy-chart__swatch {
+  flex-shrink: 0;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+
+  &--sm {
+    width: 8px;
+    height: 8px;
+    border-radius: 2px;
+  }
+}
+
+.pf-hierarchy-chart__legend-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pf-hierarchy-chart__legend-bar {
+  flex: 0 0 56px;
+  height: 5px;
+  border-radius: 999px;
+  background: color-mix(
+    in srgb,
+    var(--pf-col-border, var(--pf-color-border)) 40%,
+    transparent
+  );
+  overflow: hidden;
+}
+
+.pf-hierarchy-chart__legend-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+}
+
+.pf-hierarchy-chart__legend-val {
+  flex-shrink: 0;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--pf-color-text);
+}
+
+.pf-hierarchy-chart__legend-delta {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.pf-hierarchy-chart__legend-pct {
+  flex-shrink: 0;
+  width: 44px;
+  text-align: right;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--pf-color-text-muted);
+}
+
+.pf-hierarchy-chart__legend-chevron {
+  flex-shrink: 0;
+  font-size: 15px;
+  color: var(--pf-color-text-hint);
+  margin-left: -4px;
+}
+
+.pf-hierarchy-tooltip {
+  &__name {
+    font-weight: 600;
+    font-size: var(--pf-font-size-s, 12px);
+    color: var(--pf-color-text, rgb(0 0 0 / 85%));
+    word-break: break-word;
+  }
+
+  &__value {
+    margin-top: 2px;
+    font-size: var(--pf-font-size-xs, 11px);
+    font-variant-numeric: tabular-nums;
+    color: var(--pf-color-text-muted, rgb(0 0 0 / 60%));
+  }
+
+  &__meta {
+    margin-top: 3px;
+    font-size: var(--pf-font-size-xs, 11px);
+    font-variant-numeric: tabular-nums;
+    color: var(--pf-color-text-muted, rgb(0 0 0 / 70%));
+  }
+
+  &__stack {
+    margin-top: 5px;
+    max-width: 340px;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    font-family: var(--pf-font-monospace, monospace);
+    font-size: 10px;
+    line-height: 1.35;
+    color: var(--pf-color-text-muted, rgb(0 0 0 / 70%));
+    word-break: break-all;
+  }
+
+  &__desc {
+    margin-top: 6px;
+    max-width: 280px;
+    white-space: normal;
+    font-size: var(--pf-font-size-xs, 11px);
+    line-height: 1.4;
+    color: var(--pf-color-text-muted, rgb(0 0 0 / 60%));
+  }
+
+  &__hint {
+    margin-top: 5px;
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--pf-color-primary);
+  }
+}
