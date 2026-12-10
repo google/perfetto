@@ -137,12 +137,18 @@ class HeapGraphTracker : public Destructible {
 
   ~HeapGraphTracker() override;
 
-  // Class rows for one type name in one package. A missing package means the
-  // class had no location information.
-  struct ClassRows {
+  // Rows for one class or field name in one package. A missing package means
+  // the class or declaring class had no resolvable package.
+  template <typename RowNumber>
+  struct RowsInPackage {
     std::optional<StringId> package;
-    std::vector<tables::HeapGraphClassTable::RowNumber> rows;
+    std::vector<RowNumber> rows;
   };
+  template <typename RowNumber>
+  using RowsByName =
+      base::FlatHashMap<StringId, std::vector<RowsInPackage<RowNumber>>>;
+  using ClassRows = RowsInPackage<tables::HeapGraphClassTable::RowNumber>;
+  using FieldRows = RowsInPackage<tables::HeapGraphReferenceTable::RowNumber>;
 
   // Returns the rows for |type_name| grouped by package, or nullptr if no
   // class has that name.
@@ -150,8 +156,9 @@ class HeapGraphTracker : public Destructible {
     return class_to_rows_.Find(type_name);
   }
 
-  const std::vector<tables::HeapGraphReferenceTable::RowNumber>* RowsForField(
-      StringId field_name) const {
+  // Returns the rows for |field_name| grouped by declaring package, or nullptr
+  // if no reference has that field name.
+  const std::vector<FieldRows>* RowsForField(StringId field_name) const {
     return field_to_rows_.Find(field_name);
   }
 
@@ -165,12 +172,11 @@ class HeapGraphTracker : public Destructible {
   }
 
  private:
-  // Index names when they become available without rewriting stored columns.
+  // Index class names when they become available without rewriting stored
+  // columns.
   void IndexClassName(tables::HeapGraphClassTable::RowNumber row,
                       StringId name,
                       std::optional<StringId> package);
-  void IndexReferenceField(tables::HeapGraphReferenceTable::RowNumber row,
-                           StringId name);
 
   struct InternedField {
     StringId name;
@@ -179,6 +185,8 @@ class HeapGraphTracker : public Destructible {
   struct InternedType {
     StringId name;
     std::optional<uint64_t> location_id;
+    // Resolved in FinalizeProfile from location_id or the process package.
+    std::optional<StringId> package;
     uint64_t object_size;
     std::vector<uint64_t> field_name_ids;
     uint64_t superclass_id;
@@ -242,6 +250,14 @@ class HeapGraphTracker : public Destructible {
       uint64_t type_id);
   bool SetPidAndTimestamp(SequenceState* seq, UniquePid upid, int64_t ts);
   void PopulateSuperClasses(const SequenceState& seq);
+  // Indexes references whose object carried its own reference_field_id (every
+  // object pre-S, class objects on S+). Walks superclass_id to the declaring
+  // class, so call after PopulateSuperClasses.
+  void IndexExplicitFieldReferences(
+      const SequenceState& sequence_state,
+      const base::FlatHashMap<tables::HeapGraphClassTable::Id,
+                              const InternedType*>& class_id_to_interned_type,
+      std::optional<StringId> process_package);
   InternedType* GetSuperClass(SequenceState* sequence_state,
                               const InternedType* current_type);
   StringId InternRootTypeString(
@@ -277,10 +293,8 @@ class HeapGraphTracker : public Destructible {
   tables::HeapGraphReferenceTable::Cursor referred_cursor_;
   tables::HeapGraphTable::Cursor heap_graph_cursor_;
 
-  base::FlatHashMap<StringId, std::vector<ClassRows>> class_to_rows_;
-  base::FlatHashMap<StringId,
-                    std::vector<tables::HeapGraphReferenceTable::RowNumber>>
-      field_to_rows_;
+  RowsByName<tables::HeapGraphClassTable::RowNumber> class_to_rows_;
+  RowsByName<tables::HeapGraphReferenceTable::RowNumber> field_to_rows_;
 
   StringId cleaner_thunk_str_id_;
   StringId referent_str_id_;

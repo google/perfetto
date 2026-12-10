@@ -1079,3 +1079,350 @@ class ProfilingHeapGraph(TestSuite):
         "WeakRef",1,"[NULL]",1
         "WeakTarget",0,"[NULL]",-1
         """))
+
+  # com.example.app and com.example.lib both define class a with instance field
+  # a.b and static field a.s. AppSub inherits a.b from com.example.lib's a so
+  # it must get the lib name, while location 3 fails to parse and falls back to
+  # com.example.app.
+  def test_heap_graph_field_deobfuscation_per_package(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          process_tree {
+            processes {
+              pid: 2
+              ppid: 1
+              cmdline: "com.example.app"
+              uid: 10001
+            }
+          }
+        }
+        packet {
+          packages_list {
+            packages {
+              name: "com.example.app"
+              uid: 10001
+            }
+          }
+        }
+        packet {
+          trusted_packet_sequence_id: 999
+          timestamp: 10
+          [com.android.art.tracing.ArtHeapGraphTracePacket.heap_graph] {
+            pid: 2
+            location_names {
+              iid: 1
+              str: "/data/app/~~ASDFG==/com.example.app-SDASD/base.apk"
+            }
+            location_names {
+              iid: 2
+              str: "/data/app/~~ASDFG==/com.example.lib-SDASD/module.apk"
+            }
+            location_names {
+              iid: 3
+              str: "base.apk!classes.dex"
+            }
+            field_names {
+              iid: 1
+              str: "java.lang.Object a.b"
+            }
+            field_names {
+              iid: 2
+              str: "java.lang.Object a.s"
+            }
+            types {
+              id: 1
+              class_name: "a"
+              location_id: 1
+              reference_field_id: 1
+            }
+            types {
+              id: 2
+              class_name: "java.lang.Class<a>"
+              location_id: 1
+            }
+            types {
+              id: 3
+              class_name: "a"
+              location_id: 2
+              reference_field_id: 1
+            }
+            types {
+              id: 4
+              class_name: "java.lang.Class<a>"
+              location_id: 2
+            }
+            types {
+              id: 5
+              class_name: "AppSub"
+              location_id: 1
+              superclass_id: 3
+            }
+            types {
+              id: 6
+              class_name: "a"
+              location_id: 3
+              reference_field_id: 1
+            }
+            types {
+              id: 7
+              class_name: "java.lang.Object"
+              location_id: 1
+            }
+            objects {
+              id: 1
+              type_id: 1
+              self_size: 32
+              reference_object_id: 7
+            }
+            objects {
+              id: 2
+              type_id: 2
+              self_size: 32
+              reference_field_id: 2
+              reference_object_id: 7
+            }
+            objects {
+              id: 3
+              type_id: 3
+              self_size: 32
+              reference_object_id: 7
+            }
+            objects {
+              id: 4
+              type_id: 4
+              self_size: 32
+              reference_field_id: 2
+              reference_object_id: 7
+            }
+            objects {
+              id: 5
+              type_id: 5
+              self_size: 32
+              reference_object_id: 7
+            }
+            objects {
+              id: 6
+              type_id: 6
+              self_size: 32
+              reference_object_id: 7
+            }
+            objects {
+              id: 7
+              type_id: 7
+              self_size: 16
+            }
+            continued: false
+            index: 0
+          }
+        }
+        packet {
+          deobfuscation_mapping {
+            package_name: "com.example.app"
+            obfuscated_classes {
+              obfuscated_name: "a"
+              deobfuscated_name: "AppModel"
+              obfuscated_members {
+                obfuscated_name: "b"
+                deobfuscated_name: "item"
+              }
+              obfuscated_members {
+                obfuscated_name: "s"
+                deobfuscated_name: "defaultModel"
+              }
+            }
+          }
+        }
+        packet {
+          deobfuscation_mapping {
+            package_name: "com.example.lib"
+            obfuscated_classes {
+              obfuscated_name: "a"
+              deobfuscated_name: "LibClient"
+              obfuscated_members {
+                obfuscated_name: "b"
+                deobfuscated_name: "token"
+              }
+              obfuscated_members {
+                obfuscated_name: "s"
+                deobfuscated_name: "instance"
+              }
+            }
+          }
+        }
+        """),
+        query="""
+        SELECT
+          coalesce(c.deobfuscated_name, c.name) AS owner_class,
+          c.location AS owner_location,
+          r.field_name,
+          r.deobfuscated_field_name
+        FROM heap_graph_reference r
+        JOIN heap_graph_object o ON r.owner_id = o.id
+        JOIN heap_graph_class c ON o.type_id = c.id
+        ORDER BY 1, 2, 3;
+        """,
+        out=Csv("""
+        "owner_class","owner_location","field_name","deobfuscated_field_name"
+        "AppModel","/data/app/~~ASDFG==/com.example.app-SDASD/base.apk","a.b","AppModel.item"
+        "AppModel","base.apk!classes.dex","a.b","AppModel.item"
+        "AppSub","/data/app/~~ASDFG==/com.example.app-SDASD/base.apk","a.b","LibClient.token"
+        "LibClient","/data/app/~~ASDFG==/com.example.lib-SDASD/module.apk","a.b","LibClient.token"
+        "java.lang.Class<AppModel>","/data/app/~~ASDFG==/com.example.app-SDASD/base.apk","a.s","AppModel.defaultModel"
+        "java.lang.Class<LibClient>","/data/app/~~ASDFG==/com.example.lib-SDASD/module.apk","a.s","LibClient.instance"
+        """))
+
+  # Pre-S style heap graph using objects.reference_field_id and
+  # java.lang.Class.superClass. AppSub inherits a.b from com.example.lib's a
+  # and must get the lib name while com.example.app's own a.b keeps the app
+  # name.
+  def test_heap_graph_field_deobfuscation_legacy_inherited(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          process_tree {
+            processes {
+              pid: 2
+              ppid: 1
+              cmdline: "com.example.app"
+              uid: 10001
+            }
+          }
+        }
+        packet {
+          packages_list {
+            packages {
+              name: "com.example.app"
+              uid: 10001
+            }
+          }
+        }
+        packet {
+          trusted_packet_sequence_id: 999
+          timestamp: 10
+          [com.android.art.tracing.ArtHeapGraphTracePacket.heap_graph] {
+            pid: 2
+            location_names {
+              iid: 1
+              str: "/data/app/~~ASDFG==/com.example.app-SDASD/base.apk"
+            }
+            location_names {
+              iid: 2
+              str: "/data/app/~~ASDFG==/com.example.lib-SDASD/module.apk"
+            }
+            field_names {
+              iid: 1
+              str: "java.lang.Class.superClass"
+            }
+            field_names {
+              iid: 2
+              str: "java.lang.Object a.b"
+            }
+            types {
+              id: 1
+              class_name: "java.lang.Class<a>"
+              location_id: 2
+            }
+            types {
+              id: 2
+              class_name: "java.lang.Class<AppSub>"
+              location_id: 1
+            }
+            types {
+              id: 3
+              class_name: "a"
+              location_id: 2
+            }
+            types {
+              id: 4
+              class_name: "AppSub"
+              location_id: 1
+            }
+            types {
+              id: 5
+              class_name: "a"
+              location_id: 1
+            }
+            types {
+              id: 6
+              class_name: "java.lang.Object"
+              location_id: 1
+            }
+            objects {
+              id: 1
+              type_id: 1
+              self_size: 40
+            }
+            objects {
+              id: 2
+              type_id: 2
+              self_size: 40
+              reference_field_id: 1
+              reference_object_id: 1
+            }
+            objects {
+              id: 3
+              type_id: 4
+              self_size: 32
+              reference_field_id: 2
+              reference_object_id: 5
+            }
+            objects {
+              id: 4
+              type_id: 5
+              self_size: 32
+              reference_field_id: 2
+              reference_object_id: 5
+            }
+            objects {
+              id: 5
+              type_id: 6
+              self_size: 16
+            }
+            continued: false
+            index: 0
+          }
+        }
+        packet {
+          deobfuscation_mapping {
+            package_name: "com.example.app"
+            obfuscated_classes {
+              obfuscated_name: "a"
+              deobfuscated_name: "AppModel"
+              obfuscated_members {
+                obfuscated_name: "b"
+                deobfuscated_name: "item"
+              }
+            }
+          }
+        }
+        packet {
+          deobfuscation_mapping {
+            package_name: "com.example.lib"
+            obfuscated_classes {
+              obfuscated_name: "a"
+              deobfuscated_name: "LibClient"
+              obfuscated_members {
+                obfuscated_name: "b"
+                deobfuscated_name: "token"
+              }
+            }
+          }
+        }
+        """),
+        query="""
+        SELECT
+          coalesce(c.deobfuscated_name, c.name) AS owner_class,
+          r.field_name,
+          r.deobfuscated_field_name
+        FROM heap_graph_reference r
+        JOIN heap_graph_object o ON r.owner_id = o.id
+        JOIN heap_graph_class c ON o.type_id = c.id
+        WHERE r.field_name = 'a.b'
+        ORDER BY 1;
+        """,
+        out=Csv("""
+        "owner_class","field_name","deobfuscated_field_name"
+        "AppModel","a.b","AppModel.item"
+        "AppSub","a.b","LibClient.token"
+        """))
