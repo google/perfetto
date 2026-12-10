@@ -90,6 +90,160 @@ struct Regions {
   }
 };
 
+// Finds the intervals of one lane overlapping each of a series of regions in
+// a single pass over the lane, which is sorted by start, so the regions'
+// starts must never decrease. A region's overlaps are the intervals running
+// at its start followed by those starting inside it. A lane which does not
+// overlap itself also ends in order, so the sweep gallops past what ended
+// before a region, and few regions cost little against a large lane.
+class Sweep {
+ public:
+  void Reset(const CollectedLanes::Lane& lane) {
+    lane_ = lane.intervals;
+    ends_in_order_ = lane.nonoverlapping;
+    next_ = 0;
+    active_.clear();
+  }
+
+  // Moves to the region [start, end).
+  void Begin(Ts start, Ts end) {
+    start_ = start;
+    end_ = end;
+    const Interval* lane = lane_.data();
+    size_t size = lane_.size();
+    if (ends_in_order_) {
+      next_ = SkipEnded(lane, size, next_, start);
+    }
+    for (; next_ < size && lane[next_].start <= start; ++next_) {
+      if (!Ended(lane[next_])) {
+        active_.push_back(lane[next_]);
+      }
+    }
+    active_at_ = 0;
+    kept_ = 0;
+    inside_at_ = next_;
+  }
+
+  // Adds the region's overlaps to `out`, with the rows `from` and the lane's
+  // as operand `which`, until it holds `limit` regions. Returns whether the
+  // region has none left.
+  bool Emit(const uint32_t* from,
+            uint32_t which,
+            uint32_t limit,
+            Regions& out) {
+    uint32_t room = limit - out.size();
+    Interval* active = active_.data();
+    auto count = static_cast<uint32_t>(active_.size());
+    uint32_t r = active_at_;
+    uint32_t w = kept_;
+    for (; r < count; ++r) {
+      Interval interval = active[r];
+      if (Ended(interval)) {
+        continue;
+      }
+      if (room == 0) {
+        std::copy(active + r, active + count, active + w);
+        active_.resize(w + (count - r));
+        active_at_ = kept_ = w;
+        return false;
+      }
+      if (w != r) {
+        active[w] = interval;
+      }
+      ++w;
+      out.Push(start_, std::min(end_, interval.end), from)[which] = interval.id;
+      --room;
+    }
+    active_.resize(w);
+    active_at_ = kept_ = w;
+    // A point meets nothing starting after it.
+    if (start_ == end_) {
+      return true;
+    }
+    for (; inside_at_ < lane_.size() && lane_[inside_at_].start < end_;
+         ++inside_at_) {
+      if (room == 0) {
+        return false;
+      }
+      const Interval& interval = lane_[inside_at_];
+      out.Push(interval.start, std::min(end_, interval.end), from)[which] =
+          interval.id;
+      --room;
+    }
+    return true;
+  }
+
+  void EndRun(uint64_t kept) {
+    Empty(&active_, kept);
+    lane_ = {};
+    next_ = 0;
+  }
+
+ private:
+  // Whether `interval` ended before the region, and so before every later
+  // one too. A point still meets a region starting at its own instant.
+  bool Ended(const Interval& interval) const {
+    return interval.end <= start_ && interval.start != start_;
+  }
+
+  // The first of `lane` from `at` ending at or after `start`, found by
+  // galloping, as the lane's ends are in order.
+  static size_t SkipEnded(const Interval* lane,
+                          size_t size,
+                          size_t at,
+                          Ts start) {
+    if (at == size || lane[at].end >= start) {
+      return at;
+    }
+    size_t lo = at;
+    size_t hi = size;
+    for (size_t step = 1; lo + step < size; step *= 2) {
+      if (lane[lo + step].end >= start) {
+        hi = lo + step;
+        break;
+      }
+      lo += step;
+    }
+    return static_cast<size_t>(
+        std::lower_bound(lane + lo + 1, lane + hi, start,
+                         [](const Interval& i, Ts s) { return i.end < s; }) -
+        lane);
+  }
+
+  base::Span<const Interval> lane_;
+  bool ends_in_order_ = false;
+  // The next interval of the lane not yet begun.
+  size_t next_ = 0;
+  // Intervals begun by the region's start, some of which may have ended.
+  FlexVector<Interval> active_;
+  Ts start_ = 0;
+  Ts end_ = 0;
+  // Where the region's overlaps are up to: `active_` from `active_at_`, of
+  // which those before `kept_` are still running, then the lane from
+  // `inside_at_`.
+  uint32_t active_at_ = 0;
+  uint32_t kept_ = 0;
+  size_t inside_at_ = 0;
+};
+
+// Orders `regions` by start, as a Sweep needs.
+void SortByStart(Regions& regions,
+                 Regions& spare,
+                 FlexVector<uint32_t>& order) {
+  if (std::is_sorted(regions.starts.begin(), regions.starts.end())) {
+    return;
+  }
+  order.resize(regions.size());
+  std::iota(order.begin(), order.end(), 0u);
+  const Ts* starts = regions.starts.data();
+  SortByKey(order.begin(), order.end(), [&](uint32_t i) { return starts[i]; });
+  spare.Clear();
+  for (uint32_t i : order) {
+    spare.Push(starts[i], regions.ends[i], regions.RowsOf(i));
+  }
+  std::swap(regions, spare);
+}
+
 class IntersectState : public OperatorState {
  public:
   explicit IntersectState(Context& context) : OperatorState(context) {}
@@ -130,16 +284,18 @@ class IntersectState : public OperatorState {
     Regions narrowed;
     // The order in which a key's operands narrow its regions.
     FlexVector<uint32_t> order;
-    // The intervals of one operand overlapping a region. A std::vector, as
-    // the interval tree fills one.
-    std::vector<Interval> overlaps;
+    // The regions by start, while sorting them.
+    FlexVector<uint32_t> by_start;
+    // The operand narrowing the key's regions.
+    Sweep sweep;
     // Per operand, its lane of the key being narrowed.
     FlexVector<CollectedLanes::Lane> key_lanes;
 
     void EndRun(uint64_t kept) {
       Empty(&narrowed, kept);
       Empty(&order, kept);
-      Empty(&overlaps, kept);
+      Empty(&by_start, kept);
+      Empty(&sweep, kept);
       Empty(&key_lanes, kept);
     }
   };
@@ -147,63 +303,77 @@ class IntersectState : public OperatorState {
 
   // Where making the open key's regions is up to, kept across calls.
   struct Making {
-    // When every operand is non-overlapping, the key's regions swept in full,
-    // served from `swept_at`.
-    Regions swept;
-    uint32_t swept_at = 0;
-    bool sweeping = false;
+    // When the key's operands are merged, its regions in full, served from
+    // `merged_at`.
+    Regions merged;
+    uint32_t merged_at = 0;
+    bool merging = false;
     // Otherwise the key's regions narrowed by every operand but `last`, which
-    // narrows each as it is served: `running_at` is the next region, and
-    // `overlaps` from `overlaps_at` the rest of the one before it.
+    // narrows each as it is served: `running_at` is the region being
+    // narrowed, already begun in `last_sweep` if `region_open`.
     Regions running;
-    std::optional<IntervalIntersector> last_intersector;
+    Sweep last_sweep;
     uint32_t last = 0;
     uint32_t running_at = 0;
-    std::vector<Interval> overlaps;
-    uint32_t overlaps_at = 0;
+    bool region_open = false;
 
     void EndRun(uint64_t kept) {
-      Empty(&swept, kept);
+      Empty(&merged, kept);
       Empty(&running, kept);
-      Empty(&overlaps, kept);
-      last_intersector.reset();
-      swept_at = last = running_at = overlaps_at = 0;
-      sweeping = false;
+      Empty(&last_sweep, kept);
+      merged_at = last = running_at = 0;
+      merging = region_open = false;
     }
   };
   Making& making = NewForRun<Making>();
 };
 
-// Starts making the regions of one key. If every operand is non-overlapping,
-// runs a fast k-pointer sweep over the whole key. Otherwise, narrows through
-// operands pairwise, smallest first so the running set starts as small as it
-// can, all but the last, which MakeRegions narrows by as regions are asked
-// for.
+// Past this ratio between two non-overlapping operands, galloping through the
+// larger for each interval of the smaller beats merging the two.
+constexpr size_t kMergeRatio = 16;
+
+// Whether to make a key's regions by merging its operands, which needs every
+// one of them non-overlapping and none much larger than the rest.
+bool ShouldMerge(base::Span<const CollectedLanes::Lane> groups) {
+  size_t smallest = std::numeric_limits<size_t>::max();
+  size_t largest = 0;
+  for (const CollectedLanes::Lane& group : groups) {
+    if (!group.nonoverlapping) {
+      return false;
+    }
+    smallest = std::min(smallest, group.intervals.size());
+    largest = std::max(largest, group.intervals.size());
+  }
+  return groups.size() > 2 || largest / kMergeRatio <= smallest;
+}
+
+// Starts making the regions of one key. If every operand is non-overlapping
+// and of a similar size, merges them with a k-pointer sweep over the whole
+// key. Otherwise, narrows through operands pairwise, smallest first so the
+// running set starts as small as it can, by sweeping each in turn, all but
+// the last, which MakeRegions narrows by as regions are asked for.
 void OpenKey(base::Span<const CollectedLanes::Lane> groups,
              IntersectState::Scratch& scratch,
              IntersectState::Making& making) {
-  if (std::all_of(
-          groups.begin(), groups.end(),
-          [](const CollectedLanes::Lane& g) { return g.nonoverlapping; })) {
+  if (ShouldMerge(groups)) {
     base::SmallVector<const base::Span<const Interval>*, 16> tables;
     for (const CollectedLanes::Lane& group : groups) {
       tables.emplace_back(&group.intervals);
     }
-    making.swept.Clear();
-    making.swept_at = 0;
-    making.sweeping = true;
+    making.merged.Clear();
+    making.merged_at = 0;
+    making.merging = true;
     IntervalIntersector::IntersectNonOverlapping(
         tables, [&](uint64_t start, uint64_t end, const uint32_t* ids) {
-          making.swept.Push(start, end, ids);
+          making.merged.Push(start, end, ids);
         });
     return;
   }
-  making.sweeping = false;
+  making.merging = false;
 
   Regions& running = making.running;
   Regions& narrowed = scratch.narrowed;
   FlexVector<uint32_t>& order = scratch.order;
-  std::vector<Interval>& overlaps = scratch.overlaps;
 
   auto count = static_cast<uint32_t>(groups.size());
   order.resize(count);
@@ -218,69 +388,53 @@ void OpenKey(base::Span<const CollectedLanes::Lane> groups,
 
   for (uint32_t i = 1; i + 1 < count && running.size() > 0; ++i) {
     uint32_t which = order[i];
-    const CollectedLanes::Lane& group = groups[which];
-    IntervalIntersector intersector(
-        group.intervals.data(), group.intervals.size(),
-        IntervalIntersector::DecideMode(group.nonoverlapping, running.size()));
+    SortByStart(running, narrowed, scratch.by_start);
+    scratch.sweep.Reset(groups[which]);
     narrowed.Clear();
     uint32_t n = running.size();
-    const Ts* starts = running.starts.data();
-    const Ts* ends = running.ends.data();
-    const uint32_t* from = running.RowsOf(0);
-    for (uint32_t r = 0; r < n; ++r, from += count) {
-      overlaps.clear();
-      intersector.FindOverlaps(starts[r], ends[r], overlaps);
-      for (const Interval& overlap : overlaps) {
-        narrowed.Push(overlap.start, overlap.end, from)[which] = overlap.id;
-      }
+    for (uint32_t r = 0; r < n; ++r) {
+      scratch.sweep.Begin(running.starts[r], running.ends[r]);
+      scratch.sweep.Emit(running.RowsOf(r), which,
+                         std::numeric_limits<uint32_t>::max(), narrowed);
     }
     std::swap(running, narrowed);
   }
 
+  SortByStart(running, narrowed, scratch.by_start);
   making.last = order[count - 1];
-  const CollectedLanes::Lane& group = groups[making.last];
-  making.last_intersector.emplace(
-      group.intervals.data(), group.intervals.size(),
-      IntervalIntersector::DecideMode(group.nonoverlapping, running.size()));
+  making.last_sweep.Reset(groups[making.last]);
   making.running_at = 0;
-  making.overlaps.clear();
-  making.overlaps_at = 0;
+  making.region_open = false;
 }
 
 // Adds the open key's next regions to `out` until it holds `limit` of them.
 // Returns whether the key has none left.
 bool MakeRegions(IntersectState::Making& making, uint32_t limit, Regions& out) {
-  if (making.sweeping) {
-    const Regions& swept = making.swept;
-    for (; making.swept_at < swept.size() && out.size() < limit;
-         ++making.swept_at) {
-      uint32_t r = making.swept_at;
-      out.Push(swept.starts[r], swept.ends[r], swept.RowsOf(r));
+  if (making.merging) {
+    const Regions& merged = making.merged;
+    for (; making.merged_at < merged.size() && out.size() < limit;
+         ++making.merged_at) {
+      uint32_t r = making.merged_at;
+      out.Push(merged.starts[r], merged.ends[r], merged.RowsOf(r));
     }
-    return making.swept_at == swept.size();
+    return making.merged_at == merged.size();
   }
   const Regions& running = making.running;
-  std::vector<Interval>& overlaps = making.overlaps;
-  uint32_t which = making.last;
-  while (out.size() < limit) {
-    if (making.overlaps_at == overlaps.size()) {
-      if (making.running_at == running.size()) {
+  Sweep& sweep = making.last_sweep;
+  for (;; ++making.running_at) {
+    uint32_t r = making.running_at;
+    if (!making.region_open) {
+      if (r == running.size()) {
         return true;
       }
-      uint32_t r = making.running_at;
-      overlaps.clear();
-      making.last_intersector->FindOverlaps(running.starts[r], running.ends[r],
-                                            overlaps);
-      making.overlaps_at = 0;
-      ++making.running_at;
-      continue;
+      sweep.Begin(running.starts[r], running.ends[r]);
+      making.region_open = true;
     }
-    const Interval& overlap = overlaps[making.overlaps_at++];
-    out.Push(overlap.start, overlap.end,
-             running.RowsOf(making.running_at - 1))[which] = overlap.id;
+    if (!sweep.Emit(running.RowsOf(r), making.last, limit, out)) {
+      return false;
+    }
+    making.region_open = false;
   }
-  return making.overlaps_at == overlaps.size() &&
-         making.running_at == running.size();
 }
 
 }  // namespace
@@ -314,7 +468,7 @@ bool IntervalIntersect::GetData(RowBatch& out, OperatorState& state) const {
   auto count = static_cast<uint32_t>(operands_.size());
   if (!s.collected) {
     s.regions.operands = count;
-    s.making.swept.operands = count;
+    s.making.merged.operands = count;
     s.making.running.operands = count;
     s.scratch.narrowed.operands = count;
     for (uint32_t i = 0; i < count; ++i) {
