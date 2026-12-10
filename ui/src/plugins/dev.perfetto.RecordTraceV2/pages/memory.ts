@@ -28,6 +28,9 @@ import {Textarea} from './widgets/textarea';
 import {Toggle} from './widgets/toggle';
 
 const SYS_STAT_DS = 'linux.sys_stats';
+// Large Java object graphs can take well over the default 5s stop timeout to
+// finish dumping. Matches tools/java_heap_dump and Android field configs.
+const JAVA_HPROF_STOP_TIMEOUT_MS = 100_000;
 
 export function memoryRecordSection(): RecordSubpage {
   return {
@@ -197,6 +200,7 @@ function heapDumps(): RecordProbe {
               },
         smapsConfig: s.smaps.enabled ? {} : undefined,
       };
+      tc.requestDataSourceStopTimeoutMs(JAVA_HPROF_STOP_TIMEOUT_MS);
     },
   };
 }
