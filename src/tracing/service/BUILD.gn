@@ -62,6 +62,7 @@ source_set("service") {
     "sequence_state_map.h",
     "service_ring_buffer_drainer.cc",
     "service_ring_buffer_drainer.h",
+    "trace_buffer.cc",
     "trace_buffer.h",
     "trace_buffer_factory.cc",
     "trace_buffer_factory.h",
