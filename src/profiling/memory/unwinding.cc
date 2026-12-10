@@ -109,9 +109,7 @@ bool DoUnwind(WireMessage* msg,
     frame_data.function_name = "ERROR READING REGISTERS";
 
     out->frames.clear();
-    out->build_ids.clear();
     out->frames.emplace_back(std::move(frame_data));
-    out->build_ids.emplace_back("");
     out->error = true;
     return false;
   }
@@ -150,13 +148,6 @@ bool DoUnwind(WireMessage* msg,
     }
   }
 
-  out->build_ids.resize(out->frames.size());
-  for (size_t i = 0; i < out->frames.size(); ++i) {
-    out->build_ids[i] = out->frames[i].map_info != nullptr
-                            ? out->frames[i].map_info->build_id
-                            : "";
-  }
-
   if (result.error_code != UnwindErrorCode::kNone) {
     PERFETTO_DLOG("Unwinding error %" PRIu8,
                   static_cast<uint8_t>(result.error_code));
@@ -165,7 +156,6 @@ bool DoUnwind(WireMessage* msg,
         std::string("ERROR ") + StringifyUnwindError(result.error_code);
 
     out->frames.emplace_back(std::move(frame_data));
-    out->build_ids.emplace_back("");
     out->error = true;
   }
   return true;
