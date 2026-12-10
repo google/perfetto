@@ -70,11 +70,7 @@ export type CellAlignment = 'left' | 'right' | 'center';
  */
 export interface ColumnDef {
   // Human readable title to display instead of the column name.
-  readonly title?: m.Children;
-
-  // Plain string title for exports. Used when title is m.Children.
-  // Falls back to column path if not provided.
-  readonly titleString?: string;
+  readonly title?: string;
 
   // Optional description displayed in an info-icon tooltip in the column header.
   readonly description?: string;
@@ -103,7 +99,7 @@ export interface SchemaRef {
   readonly schema: ColumnSchema;
 
   // Override the title for this reference (e.g., "Parent Slice" instead of "Slice")
-  readonly title?: m.Children;
+  readonly title?: string;
 
   // Override filter type for all columns accessed through this reference
   readonly filterType?: 'quantitative' | 'text';
@@ -116,11 +112,8 @@ export interface SchemaRef {
 export interface ParameterizedColumnDef {
   readonly parameterized: true;
 
-  // Title can be a static string or a function that takes the key
-  readonly title?: m.Children;
-
-  // Plain string title for exports. Falls back to column path if not provided.
-  readonly titleString?: string;
+  // Human readable title prefix for this parameterized column.
+  readonly title?: string;
 
   readonly filterType?: 'quantitative' | 'text';
   readonly cellRenderer?: CellRenderer;
@@ -253,10 +246,9 @@ export function getColumnInfo(
 
     if ('schema' in entry) {
       // Add title for this ref
-      titleParts.push(entry.title ?? part);
-      titleStringParts.push(
-        typeof entry.title === 'string' ? entry.title : part,
-      );
+      const refTitle = entry.title ?? part;
+      titleParts.push(refTitle);
+      titleStringParts.push(refTitle);
       // Follow the reference
       currentSchema = entry.schema;
     } else if ('parameterized' in entry) {
@@ -265,10 +257,7 @@ export function getColumnInfo(
       const paramKey =
         remainingParts.length > 0 ? remainingParts.join('.') : undefined;
 
-      const baseName =
-        typeof entry.title === 'string'
-          ? entry.title
-          : (entry.titleString ?? part);
+      const baseName = entry.title ?? part;
       if (paramKey) {
         // Format as "Name[key]" - single element with index-style notation
         titleParts.push(
@@ -292,12 +281,9 @@ export function getColumnInfo(
     } else {
       // Leaf column - should be the last part of the path
       if (i === parts.length - 1) {
-        titleParts.push(entry.title ?? part);
-        titleStringParts.push(
-          typeof entry.title === 'string'
-            ? entry.title
-            : (entry.titleString ?? part),
-        );
+        const leafTitle = entry.title ?? part;
+        titleParts.push(leafTitle);
+        titleStringParts.push(leafTitle);
         return {
           def: entry,
           titleParts,

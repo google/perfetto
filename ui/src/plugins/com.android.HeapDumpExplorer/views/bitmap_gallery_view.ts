@@ -31,7 +31,6 @@ import {
   shortClassName,
   BitmapImage,
   renderPath,
-  colHeader,
   COL_INFO,
 } from '../components';
 import type {PathEntry} from '../types';
@@ -157,37 +156,43 @@ function makeBitmapListSchema(navigate: NavFn): ColumnSchema {
       columnType: 'quantitative',
     },
     storage: {
-      title: colHeader('Storage', COL_INFO.bitmapStorage),
+      title: 'Storage',
+      description: COL_INFO.bitmapStorage,
       columnType: 'text',
       cellRenderer: (value: SqlValue) =>
         m('span.pf-hde-mono', String(value ?? '')),
     },
     bitmap_id: {
-      title: colHeader('Bitmap ID', COL_INFO.bitmapId),
+      title: 'Bitmap ID',
+      description: COL_INFO.bitmapId,
       columnType: 'text',
       cellRenderer: (value: SqlValue) =>
         m('span.pf-hde-mono', String(value ?? '')),
     },
     source_id: {
-      title: colHeader('Source ID', COL_INFO.bitmapSource),
+      title: 'Source ID',
+      description: COL_INFO.bitmapSource,
       columnType: 'text',
       cellRenderer: (value: SqlValue) =>
         m('span.pf-hde-mono', String(value ?? '')),
     },
     source_process_name: {
-      title: colHeader('Source Process', COL_INFO.bitmapSource),
+      title: 'Source Process',
+      description: COL_INFO.bitmapSource,
       columnType: 'text',
       cellRenderer: (value: SqlValue) =>
         m('span.pf-hde-mono', String(value ?? '')),
     },
     source_pid: {
-      title: colHeader('Source PID', COL_INFO.bitmapSource),
+      title: 'Source PID',
+      description: COL_INFO.bitmapSource,
       columnType: 'quantitative',
       cellRenderer: (value: SqlValue) =>
         m('span.pf-hde-mono', String(value ?? '')),
     },
     source_storage: {
-      title: colHeader('Source Storage', COL_INFO.bitmapSource),
+      title: 'Source Storage',
+      description: COL_INFO.bitmapSource,
       columnType: 'text',
       cellRenderer: (value: SqlValue) =>
         m('span.pf-hde-mono', String(value ?? '')),

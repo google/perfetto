@@ -29,7 +29,6 @@ import {
   RowCounter,
   rowCountHeading,
   COL_INFO,
-  colHeader,
 } from '../components';
 import {dumpFilterSql} from '../queries';
 import type {HeapDump} from '../types';
@@ -78,14 +77,14 @@ function makeUiSchema(navigate: NavFn): ColumnSchema {
       columnType: 'text',
     },
     self_size: {
-      title: colHeader('Shallow', COL_INFO.shallow),
-      titleString: 'Shallow',
+      title: 'Shallow',
+      description: COL_INFO.shallow,
       columnType: 'quantitative',
       cellRenderer: sizeRenderer,
     },
     native_size: {
-      title: colHeader('Native', COL_INFO.shallowNative),
-      titleString: 'Native',
+      title: 'Native',
+      description: COL_INFO.shallowNative,
       columnType: 'quantitative',
       cellRenderer: sizeRenderer,
     },
