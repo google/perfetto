@@ -53,6 +53,10 @@ struct TrackEventIncrementalState {
   uint64_t last_timestamp_ns = 0;
   // Cached uuid of the current thread's track, also used by nested tracks.
   uint64_t thread_track_uuid = 0;
+  // Last trace_writer->drop_count() for which we successfully emitted a
+  // SEQ_INCREMENTAL_STATE_CLEARED packet. Not reset in Clear() so recovery
+  // keeps retrying until a reset packet is written without hitting drop mode.
+  uint64_t last_drop_count = 0;
   bool was_cleared = true;
   base::FlatSet<uint64_t> seen_track_uuids;
   std::vector<bool> seen_category_iids;

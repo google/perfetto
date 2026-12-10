@@ -152,6 +152,10 @@ struct TrackEventIncrementalState {
   static constexpr uint32_t kClockIdAbsolute = 65;
 
   bool was_cleared = true;
+  // Last trace_writer->drop_count() for which we successfully emitted a
+  // SEQ_INCREMENTAL_STATE_CLEARED packet. Not reset in Clear() so recovery
+  // keeps retrying until a reset packet is written without hitting drop mode.
+  uint64_t last_drop_count = 0;
 
   // A heap-allocated message for storing newly seen interned data while we are
   // in the middle of writing a track event. When a track event wants to write
@@ -269,9 +273,22 @@ class PERFETTO_EXPORT_COMPONENT TrackEventInternal {
       TrackEventIncrementalState* incr_state,
       const TrackEventTlsState& tls_state,
       const TraceTimestamp& timestamp) {
-    if (incr_state->was_cleared) {
+    const uint64_t drop_count = trace_writer->drop_count();
+    if (PERFETTO_UNLIKELY(incr_state->was_cleared ||
+                          drop_count != incr_state->last_drop_count)) {
+      const uint64_t prev_drop_count = incr_state->last_drop_count;
+      if (drop_count != prev_drop_count) {
+        incr_state->Clear();
+      }
       incr_state->was_cleared = false;
+      // Set last_drop_count before ResetIncrementalState() so nested
+      // WriteTrackDescriptor() calls do not re-enter ResetIncrementalState().
+      incr_state->last_drop_count = drop_count;
       ResetIncrementalState(trace_writer, incr_state, tls_state, timestamp);
+      if (PERFETTO_UNLIKELY(trace_writer->is_dropping() ||
+                            trace_writer->drop_count() != drop_count)) {
+        incr_state->last_drop_count = prev_drop_count;
+      }
     }
   }
 
