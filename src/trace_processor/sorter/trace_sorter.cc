@@ -249,9 +249,16 @@ void TraceSorter::SortAndExtractEventsUntilAllocId(
 
 TraceSorter::UntypedSink::~UntypedSink() = default;
 
-void TraceSorter::RecordNegativeTimestampDropped() {
-  global_stats_tracker_->IncrementGlobalStats(
-      stats::trace_sorter_negative_timestamp_dropped);
+void TraceSorter::DropEvent(int64_t ts) {
+  // Counted even in tokenize-only mode: the UI's merge dialog dry-runs a
+  // tokenize-only pass and relies on this stat to warn about bad offsets.
+  if (ts < 0) {
+    global_stats_tracker_->IncrementGlobalStats(
+        stats::trace_sorter_negative_timestamp_dropped);
+    return;
+  }
+  append_min_ts_ = std::min(append_min_ts_, ts);
+  append_max_ts_ = std::max(append_max_ts_, ts);
 }
 
 }  // namespace perfetto::trace_processor
