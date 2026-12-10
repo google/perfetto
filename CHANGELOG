@@ -7,6 +7,11 @@ Unreleased:
      `android.frames.timeline`, using over 10x more memory than in v58 on
      some traces, enough to run out of memory (regression introduced in
      v59.1).
+   * `.ninja_log` import now reads v6 and v7 logs (ninja 1.12 and later).
+     Builds appended to the same log are laid out one after the other
+     instead of on top of each other, recompacted logs are handled, the
+     outputs of a multi-output rule are one slice, and each build gets a
+     slice on a "Builds" track plus an "Active jobs" counter.
   UI:
    *
   SDK:
