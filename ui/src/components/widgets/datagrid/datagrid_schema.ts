@@ -76,6 +76,9 @@ export interface ColumnDef {
   // Falls back to column path if not provided.
   readonly titleString?: string;
 
+  // Optional description displayed in an info-icon tooltip in the column header.
+  readonly description?: string;
+
   // Control which types of filters are available for this column.
   // - 'numeric': Shows comparison filters (=, !=, <, <=, >, >=) and null filters
   // - 'string': Shows text filters (contains, glob) and equals/null filters
@@ -159,6 +162,12 @@ export interface ColumnInfo {
   // Title parts for building the column header (e.g., ["Parent", "Name"])
   readonly titleParts: m.Children[];
 
+  // Full plain-text title for exports (e.g., "Parent > Name" or "Args[foo]").
+  readonly titleString: string;
+
+  // Optional column description shown in a header info-icon tooltip.
+  readonly description?: string;
+
   // Convenience properties extracted from def:
   readonly columnType?: ColumnType;
   readonly cellRenderer?: CellRenderer;
@@ -232,6 +241,7 @@ export function getColumnInfo(
   const parts = splitPath(path);
 
   const titleParts: m.Children[] = [];
+  const titleStringParts: string[] = [];
   let currentSchema = schema;
 
   for (const [i, part] of parts.entries()) {
@@ -244,6 +254,9 @@ export function getColumnInfo(
     if ('schema' in entry) {
       // Add title for this ref
       titleParts.push(entry.title ?? part);
+      titleStringParts.push(
+        typeof entry.title === 'string' ? entry.title : part,
+      );
       // Follow the reference
       currentSchema = entry.schema;
     } else if ('parameterized' in entry) {
@@ -252,20 +265,26 @@ export function getColumnInfo(
       const paramKey =
         remainingParts.length > 0 ? remainingParts.join('.') : undefined;
 
-      const baseName = typeof entry.title === 'string' ? entry.title : part;
+      const baseName =
+        typeof entry.title === 'string'
+          ? entry.title
+          : (entry.titleString ?? part);
       if (paramKey) {
         // Format as "Name[key]" - single element with index-style notation
         titleParts.push(
           m('span', [baseName, m('span.pf-param-key', `[${paramKey}]`)]),
         );
+        titleStringParts.push(`${baseName}[${paramKey}]`);
       } else {
         titleParts.push(baseName);
+        titleStringParts.push(baseName);
       }
 
       return {
         def: entry,
         paramKey,
         titleParts,
+        titleString: titleStringParts.join(' > '),
         columnType: entry.filterType,
         cellRenderer: entry.cellRenderer,
         cellFormatter: entry.cellFormatter,
@@ -274,9 +293,16 @@ export function getColumnInfo(
       // Leaf column - should be the last part of the path
       if (i === parts.length - 1) {
         titleParts.push(entry.title ?? part);
+        titleStringParts.push(
+          typeof entry.title === 'string'
+            ? entry.title
+            : (entry.titleString ?? part),
+        );
         return {
           def: entry,
           titleParts,
+          titleString: titleStringParts.join(' > '),
+          description: entry.description,
           columnType: entry.columnType,
           cellRenderer: entry.cellRenderer,
           cellFormatter: entry.cellFormatter,
