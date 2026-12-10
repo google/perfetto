@@ -34,12 +34,36 @@ export class TraceConfigBuilder {
   fileWritePeriodMs = 0;
   compression = false;
 
+  private dataSourceStopTimeoutMs?: number;
+
   constructor() {
     this.buffers.set(DEFAULT_BUFFER_ID, {sizeKb: 64 * 1024});
   }
 
   get defaultBuffer(): BufferConfig {
     return ensureExists(this.buffers.get(DEFAULT_BUFFER_ID));
+  }
+
+  // Clears probe-contributed state (data sources, extra buffers, stop timeout)
+  // while preserving session-level settings (mode, duration, default buffer).
+  clearProbeConfig() {
+    this.dataSources.clear();
+    for (const bufId of this.buffers.keys()) {
+      if (bufId !== DEFAULT_BUFFER_ID) {
+        this.buffers.delete(bufId);
+      }
+    }
+    this.dataSourceStopTimeoutMs = undefined;
+  }
+
+  // Ensures data_source_stop_timeout_ms is at least `timeoutMs`. If multiple
+  // probes request a stop timeout, the largest one wins.
+  requestDataSourceStopTimeoutMs(timeoutMs: number) {
+    if (timeoutMs <= 0) return;
+    this.dataSourceStopTimeoutMs = Math.max(
+      this.dataSourceStopTimeoutMs ?? 0,
+      timeoutMs,
+    );
   }
 
   // It has get-or-create semantics.
@@ -102,6 +126,10 @@ export class TraceConfigBuilder {
     if (this.compression) {
       traceCfg.compressionType =
         protos.TraceConfig.CompressionType.COMPRESSION_TYPE_DEFLATE;
+    }
+
+    if (this.dataSourceStopTimeoutMs !== undefined) {
+      traceCfg.dataSourceStopTimeoutMs = this.dataSourceStopTimeoutMs;
     }
 
     const orderedBufIds = [];
