@@ -317,6 +317,9 @@ namespace perfetto::trace_processor::stats {
   F(systemd_journal_num_failed,           kSingle,  kError,    kTrace, Scope::kMachineAndTrace,    ""), \
   F(systemd_journal_num_total,            kSingle,  kInfo,     kTrace, Scope::kMachineAndTrace,    ""), \
   F(systrace_parse_failure,               kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace, ""), \
+  F(systrace_sched_switch_invalid_cpu,    kSingle,  kDataLoss, kAnalysis, Scope::kMachineAndTrace,      \
+       "A systrace sched_switch line had a cpu at or above 4096. The event "   \
+       "was dropped."),                                                        \
   F(task_state_invalid,                   kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace, ""), \
   F(traced_buf_abi_violations,            kIndexed, kDataLoss, kTrace, Scope::kMachineAndTrace,    ""), \
   F(traced_buf_buffer_size,               kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,    ""), \

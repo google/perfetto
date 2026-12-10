@@ -24,7 +24,6 @@
 
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/string_utils.h"
-#include "src/trace_processor/importers/common/cpu_tracker.h"
 #include "src/trace_processor/importers/systrace/systrace_line.h"
 
 namespace perfetto::trace_processor {
@@ -97,12 +96,6 @@ base::Status SystraceLineTokenizer::Tokenize(const std::string& buffer,
   std::optional<uint32_t> maybe_cpu = base::StringToUInt32(cpu_str);
   if (!maybe_cpu.has_value()) {
     return base::Status("Could not convert cpu " + cpu_str);
-  }
-  // The cpu indexes per-cpu vectors downstream. CpuTracker CHECKs the same
-  // limit.
-  if (PERFETTO_UNLIKELY(maybe_cpu.value() >= CpuTracker::kMaxCpusPerMachine)) {
-    return base::ErrStatus("CPU %u is greater than maximum allowed of %u",
-                           maybe_cpu.value(), CpuTracker::kMaxCpusPerMachine);
   }
   line->cpu = maybe_cpu.value();
 
