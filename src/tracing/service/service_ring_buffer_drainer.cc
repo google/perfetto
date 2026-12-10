@@ -49,7 +49,7 @@ ServiceRingBufferDrainer::~ServiceRingBufferDrainer() {
   PERFETTO_DCHECK_THREAD(thread_checker_);
 }
 
-bool ServiceRingBufferDrainer::Drain() {
+bool ServiceRingBufferDrainer::Drain(bool scrape_active_chunks) {
   PERFETTO_DCHECK_THREAD(thread_checker_);
 
   if (PERFETTO_UNLIKELY(reader_.has_protocol_error()))
@@ -59,6 +59,7 @@ bool ServiceRingBufferDrainer::Drain() {
   // reserved during the pass.
   const SharedRingBufferReader::Stats stats_before = reader_.GetStats();
   const base::TimeNanos time_before = base::GetWallTimeNs();
+  reader_.set_scrape_only_stalled_chunks(!scrape_active_chunks);
   const auto result = reader_.Drain(ring_buffer_.num_chunks());
   const auto pass_time_ns =
       static_cast<uint64_t>((base::GetWallTimeNs() - time_before).count());
@@ -86,7 +87,8 @@ bool ServiceRingBufferDrainer::Drain() {
 
   // Writers only ask at occupancy thresholds, so follow up until a pass is
   // idle.
-  return result.needs_another_drain() || result.positions_consumed != 0;
+  return result.needs_another_drain() || result.positions_consumed != 0 ||
+         result.stopped_at_active_chunk;
 }
 
 void ServiceRingBufferDrainer::FillStats(

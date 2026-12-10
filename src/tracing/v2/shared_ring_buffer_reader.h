@@ -22,6 +22,7 @@
 #include <functional>
 #include <vector>
 
+#include "perfetto/base/time.h"
 #include "perfetto/ext/tracing/core/basic_types.h"
 #include "perfetto/protozero/field.h"
 #include "src/tracing/v2/shared_ring_buffer.h"
@@ -90,6 +91,8 @@ class SharedRingBufferReader {
   struct DrainResult {
     uint32_t positions_consumed = 0;
     ConsumeResult last_result = ConsumeResult::kNoData;
+    // The pass stopped at a BeingWritten chunk it left to its writer.
+    bool stopped_at_active_chunk = false;
 
     // The caller should schedule another Drain() call.
     bool needs_another_drain() const {
@@ -141,6 +144,14 @@ class SharedRingBufferReader {
   // The budget bounds copying and delegate callbacks in this pass.
   // This lets other tasks run between passes over a large ring buffer.
   DrainResult Drain(uint32_t max_positions);
+
+  // When set, a pass stops at a BeingWritten chunk instead of requesting a
+  // rewrite, unless the chunk has not changed for kStalledChunkTimeout or the
+  // ring buffer is at least 3/4 full. A rewrite forces the writer to relocate
+  // and pins the chunk until the writer acknowledges it.
+  void set_scrape_only_stalled_chunks(bool value) {
+    scrape_only_stalled_chunks_ = value;
+  }
 
   bool has_protocol_error() const { return has_protocol_error_; }
   uint32_t read_pos() const { return read_pos_; }
@@ -240,6 +251,16 @@ class SharedRingBufferReader {
     uint32_t sizes_bytes = 0;
   };
   ResumeState resume_;
+
+  // The BeingWritten chunk a pass last stopped at, and since when it has had
+  // this state word.
+  bool scrape_only_stalled_chunks_ = false;
+  bool has_stop_ = false;
+  uint32_t stop_pos_ = 0;
+  uint32_t stop_state_word_ = 0;
+  base::TimeNanos stop_since_{};
+  bool stopped_at_active_chunk_ = false;
+  std::function<base::TimeNanos()> now_for_testing_;
 
   Stats stats_;
 };

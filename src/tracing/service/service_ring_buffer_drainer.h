@@ -99,14 +99,16 @@ class ServiceRingBufferDrainer : public SharedRingBufferReader::Delegate {
   ServiceRingBufferDrainer& operator=(ServiceRingBufferDrainer&&) = delete;
 
   // Reads at most |ring_buffer_.num_chunks()| logical positions. Returns true
-  // if the pass read anything or reached the position or retry limit, so the
-  // owner should schedule another pass after a delay.
+  // if the pass read anything, stopped at an active chunk, or reached the
+  // position or retry limit, so the owner should schedule another pass after a
+  // delay. Unless |scrape_active_chunks|, only stalled BeingWritten chunks are
+  // read.
   //
   // A protocol error stops all future reads and records one ABI violation in
   // each authorized destination. Data already copied is kept. The producer
   // stays connected without notification or a v1 fallback. When the ring buffer
   // fills, its writers drop packets, or stall and time out.
-  bool Drain();
+  bool Drain(bool scrape_active_chunks = true);
 
   // Mapping size for the service's memory guardrail.
   size_t size_bytes() const { return memory_->size(); }

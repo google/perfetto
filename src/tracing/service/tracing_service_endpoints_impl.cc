@@ -878,17 +878,26 @@ void ProducerEndpointImpl::AttachV2RingBuffer(
 }
 
 void ProducerEndpointImpl::DrainV2RingBuffer() {
+  DrainV2RingBufferImpl(/*scrape_active_chunks=*/false);
+}
+
+void ProducerEndpointImpl::ScrapeV2RingBuffer() {
+  DrainV2RingBufferImpl(/*scrape_active_chunks=*/true);
+}
+
+void ProducerEndpointImpl::DrainV2RingBufferImpl(bool scrape_active_chunks) {
   PERFETTO_DCHECK_THREAD(thread_checker_);
   if (!v2_ring_buffer_drainer_)
     return;
-  const bool needs_another_drain = v2_ring_buffer_drainer_->Drain();
+  const bool needs_another_drain =
+      v2_ring_buffer_drainer_->Drain(scrape_active_chunks);
   if (needs_another_drain && !v2_drain_retry_scheduled_) {
     v2_drain_retry_scheduled_ = true;
     weak_runner_.PostDelayedTask(
-        [this] {
+        [this, scrape_active_chunks] {
           // The next pass can request another retry if it also hits a limit.
           v2_drain_retry_scheduled_ = false;
-          DrainV2RingBuffer();
+          DrainV2RingBufferImpl(scrape_active_chunks);
         },
         kV2DrainRetryDelayMs);
   }

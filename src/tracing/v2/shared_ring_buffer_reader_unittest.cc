@@ -393,6 +393,60 @@ TEST(SharedRingBufferReaderTest, RetryRestartsOnShrunkOrForeignChunk) {
   }
 }
 
+// A writer that keeps publishing keeps its chunk. Once the chunk stays
+// unchanged for the stall timeout, the reader requests its rewrite.
+TEST(SharedRingBufferReaderTest, ScrapesOnlyStalledChunks) {
+  test::SharedRingBufferForTesting ring(8, 256);
+  RecordingDelegate delegate;
+  SharedRingBufferReader reader(ring.get(), &delegate);
+  reader.set_scrape_only_stalled_chunks(true);
+  int64_t now_ms = 0;
+  Internals::SetNowCallback(&reader,
+                            [&] { return base::TimeNanos(now_ms * 1000000); });
+  SharedRingBufferWriter writer = MakeWriter(ring.arbiter(), kWriterA, kBuffer);
+  ASSERT_TRUE(WriteFragment(&writer, "one"));
+  auto range = writer.BeginFragment(3, false);
+  ASSERT_EQ(range.result, BeginFragmentResult::kSuccess);
+  memcpy(range.begin, "two", 3);
+
+  auto result = reader.Drain(8);
+  EXPECT_EQ(result.last_result, ConsumeResult::kNoData);
+  EXPECT_TRUE(result.stopped_at_active_chunk);
+
+  // Progress restarts the timeout.
+  now_ms = 1;
+  ASSERT_EQ(writer.EndFragment(3, false), EndFragmentResult::kSuccess);
+  ASSERT_EQ(writer.BeginFragment(5, false).result,
+            BeginFragmentResult::kSuccess);
+  EXPECT_TRUE(reader.Drain(8).stopped_at_active_chunk);
+  EXPECT_EQ(reader.read_pos(), 0u);
+  EXPECT_TRUE(delegate.chunks.empty());
+
+  now_ms = 2;
+  result = reader.Drain(8);
+  EXPECT_FALSE(result.stopped_at_active_chunk);
+  EXPECT_EQ(reader.read_pos(), 1u);
+  EXPECT_EQ(reader.GetStats().rewrite_requests, 1u);
+  EXPECT_EQ(delegate.AllFragments(), (std::vector<std::string>{"one", "two"}));
+}
+
+// Once the ring buffer is 3/4 full, an active chunk is scraped at once.
+TEST(SharedRingBufferReaderTest, ScrapesActiveChunkWhenRingFills) {
+  test::SharedRingBufferForTesting ring(4, 256);
+  RecordingDelegate delegate;
+  SharedRingBufferReader reader(ring.get(), &delegate);
+  reader.set_scrape_only_stalled_chunks(true);
+  Internals::SetNowCallback(&reader, [] { return base::TimeNanos(0); });
+  SharedRingBufferWriter writer = MakeWriter(ring.arbiter(), kWriterA, kBuffer);
+  ASSERT_TRUE(WriteFragment(&writer, "one"));
+  for (uint32_t i = 1; i < 3; ++i)
+    ASSERT_EQ(ring->TryReserveWritePos().chunk_pos, i);
+
+  reader.Drain(1);
+  EXPECT_EQ(reader.read_pos(), 1u);
+  EXPECT_EQ(delegate.AllFragments(), std::vector<std::string>{"one"});
+}
+
 TEST(SharedRingBufferReaderTest, DrainPublishesOnce) {
   test::SharedRingBufferForTesting ring(8, 256);
   RecordingDelegate delegate;

@@ -2409,7 +2409,7 @@ void TracingServiceImpl::ScrapeSharedMemoryBuffers(
     return;
 
   // Drain v2 data even when v1 SMB scraping is disabled.
-  producer->DrainV2RingBuffer();
+  producer->ScrapeV2RingBuffer();
 
   if (!producer->smb_scraping_enabled_ || producer->IsShmemEmulated())
     return;

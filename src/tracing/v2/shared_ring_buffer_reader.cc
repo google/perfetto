@@ -27,6 +27,10 @@
 namespace perfetto::tracing_v2 {
 namespace {
 
+// How long a BeingWritten chunk must stay unchanged before a writer-requested
+// drain requests its rewrite.
+constexpr base::TimeNanos kStalledChunkTimeout = base::TimeNanos(1000000);
+
 // Bound attempts at one position. For M = kMaxFragmentsPerChunk:
 // - Each fragment can defeat the reader's CAS twice:
 //   1. Publication: BeingWritten(N) -> Complete(N + 1).
@@ -84,6 +88,7 @@ SharedRingBufferReader::DrainResult SharedRingBufferReader::Drain(
     uint32_t max_positions) {
   const uint32_t start_pos = read_pos_;
   DrainResult result{};
+  stopped_at_active_chunk_ = false;
   for (uint32_t i = 0; i < max_positions; ++i) {
     // A failed CAS leaves read_pos_ unchanged. Retry the same position with
     // a fresh state and fragment copy before it counts towards max_positions.
@@ -109,6 +114,7 @@ SharedRingBufferReader::DrainResult SharedRingBufferReader::Drain(
     // point writers can only under-estimate free capacity.
     ring_->PublishReadPos(read_pos_);
   }
+  result.stopped_at_active_chunk = stopped_at_active_chunk_;
   return result;
 }
 
@@ -185,6 +191,22 @@ SharedRingBufferReader::ConsumeNextPosition() {
     }
 
     case ChunkState::kBeingWritten: {
+      if (scrape_only_stalled_chunks_ &&
+          outstanding < num_chunks_ - num_chunks_ / 4) {
+        const base::TimeNanos now =
+            now_for_testing_ ? now_for_testing_() : base::GetBootTimeNs();
+        if (!has_stop_ || stop_pos_ != chunk_pos ||
+            stop_state_word_ != state_word) {
+          has_stop_ = true;
+          stop_pos_ = chunk_pos;
+          stop_state_word_ = state_word;
+          stop_since_ = now;
+        }
+        if (now - stop_since_ < kStalledChunkTimeout) {
+          stopped_at_active_chunk_ = true;
+          return ConsumeResult::kNoData;
+        }
+      }
       const auto status = CopyPublishedFragments(chunk_idx, state_word);
       if (before_state_transition_for_testing_)
         before_state_transition_for_testing_();

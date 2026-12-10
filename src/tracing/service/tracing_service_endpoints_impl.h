@@ -133,6 +133,8 @@ class ProducerEndpointImpl
                           uint32_t chunk_size_bytes,
                           std::function<void(bool)>) override;
   void DrainV2RingBuffer() override;
+  // Like DrainV2RingBuffer(), but also reads chunks still being written.
+  void ScrapeV2RingBuffer();
 
   // tracing_v2::ServiceRingBufferDrainer::Delegate implementation.
   TraceBuffer* GetV2RingBufferDestination(BufferID) override;
@@ -230,6 +232,8 @@ class ProducerEndpointImpl
   std::unique_ptr<tracing_v2::ServiceRingBufferDrainer> v2_ring_buffer_drainer_;
   // True while a delayed DrainV2RingBuffer() retry is pending.
   bool v2_drain_retry_scheduled_ = false;
+
+  void DrainV2RingBufferImpl(bool scrape_active_chunks);
   PERFETTO_THREAD_CHECKER(thread_checker_)
   base::WeakRunner weak_runner_;
 };

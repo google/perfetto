@@ -167,6 +167,11 @@ class SharedRingBufferInternalsForTest {
                                                std::function<void()> callback) {
     reader->before_state_transition_for_testing_ = std::move(callback);
   }
+
+  static void SetNowCallback(SharedRingBufferReader* reader,
+                             std::function<base::TimeNanos()> now) {
+    reader->now_for_testing_ = std::move(now);
+  }
 };
 
 inline SharedRingBufferWriter MakeWriter(
