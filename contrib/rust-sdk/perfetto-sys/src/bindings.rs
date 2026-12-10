@@ -470,6 +470,12 @@ unsafe extern "C" {
 pub struct PerfettoTracingSessionImpl {
     _unused: [u8; 0],
 }
+pub const PerfettoTracingErrorCode_PERFETTO_TRACING_ERROR_UNSPECIFIED: PerfettoTracingErrorCode = 0;
+pub const PerfettoTracingErrorCode_PERFETTO_TRACING_ERROR_DISCONNECTED: PerfettoTracingErrorCode =
+    1;
+pub const PerfettoTracingErrorCode_PERFETTO_TRACING_ERROR_TRACING_FAILED: PerfettoTracingErrorCode =
+    2;
+pub type PerfettoTracingErrorCode = ::std::os::raw::c_uint;
 unsafe extern "C" {
     pub fn PerfettoTracingSessionSystemCreate() -> *mut PerfettoTracingSessionImpl;
 }
@@ -481,6 +487,21 @@ unsafe extern "C" {
         arg1: *mut PerfettoTracingSessionImpl,
         cfg_begin: *mut ::std::os::raw::c_void,
         cfg_len: usize,
+    );
+}
+pub type PerfettoTracingSessionErrorCb = ::std::option::Option<
+    unsafe extern "C" fn(
+        arg1: *mut PerfettoTracingSessionImpl,
+        code: u32,
+        message: *const ::std::os::raw::c_char,
+        user_arg: *mut ::std::os::raw::c_void,
+    ),
+>;
+unsafe extern "C" {
+    pub fn PerfettoTracingSessionSetErrorCb(
+        arg1: *mut PerfettoTracingSessionImpl,
+        cb: PerfettoTracingSessionErrorCb,
+        user_arg: *mut ::std::os::raw::c_void,
     );
 }
 pub type PerfettoTracingSessionStopCb = ::std::option::Option<
