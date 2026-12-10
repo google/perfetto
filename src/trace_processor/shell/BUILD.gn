@@ -36,6 +36,8 @@ source_set("shell") {
     "interactive_subcommand.h",
     "markdown_result_formatter.cc",
     "markdown_result_formatter.h",
+    "merge_align.cc",
+    "merge_align.h",
     "metatrace.cc",
     "metatrace.h",
     "metrics.cc",
@@ -126,6 +128,7 @@ source_set("unittests") {
     "csv_result_formatter_unittest.cc",
     "find_subcommand_unittest.cc",
     "markdown_result_formatter_unittest.cc",
+    "merge_align_unittest.cc",
     "shell_utils_unittest.cc",
     "subcommand_flags_unittest.cc",
     "table_result_formatter_unittest.cc",
@@ -141,6 +144,7 @@ source_set("unittests") {
     "../../../include/perfetto/ext/trace_processor:trace_processor_shell",
     "../../../include/perfetto/trace_processor:io",
     "../../base",
+    "../util:json_value",
   ]
 }
 if (enable_perfetto_integration_tests) {

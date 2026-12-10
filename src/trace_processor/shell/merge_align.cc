@@ -1,0 +1,215 @@
+/*
+ * Copyright (C) 2026 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#include "src/trace_processor/shell/merge_align.h"
+
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <memory>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "perfetto/base/status.h"
+#include "perfetto/ext/base/status_macros.h"
+#include "perfetto/ext/base/status_or.h"
+#include "perfetto/trace_processor/basic_types.h"
+#include "perfetto/trace_processor/iterator.h"
+#include "perfetto/trace_processor/read_trace.h"
+#include "perfetto/trace_processor/trace_processor.h"
+#include "src/trace_processor/util/json_value.h"
+
+namespace perfetto::trace_processor::shell {
+namespace {
+
+const char* BuiltinClockName(int64_t id) {
+  switch (id) {
+    case 1:
+      return "REALTIME";
+    case 2:
+      return "REALTIME_COARSE";
+    case 3:
+      return "MONOTONIC";
+    case 4:
+      return "MONOTONIC_COARSE";
+    case 5:
+      return "MONOTONIC_RAW";
+    case 6:
+      return "BOOTTIME";
+    default:
+      return nullptr;
+  }
+}
+
+// e.g. 300000000000 -> "300s", 1500000 -> "1.5ms".
+std::string FormatDurationNs(int64_t ns) {
+  static constexpr const char* kUnits[] = {"ns", "us", "ms", "s"};
+  double v = static_cast<double>(std::llabs(ns));
+  size_t unit = 0;
+  while (v >= 1000 && unit + 1 < 4) {
+    v /= 1000;
+    ++unit;
+  }
+  char buf[32];
+  snprintf(buf, sizeof(buf), "%.4g%s", v, kUnits[unit]);
+  return buf;
+}
+
+std::string ManifestMachine(const json::Dom& entry) {
+  return entry.HasMember("machine") ? entry["machine"]["name"].AsString() : "";
+}
+
+}  // namespace
+
+base::StatusOr<std::string> AlignStartsInManifest(
+    const std::string& manifest,
+    const std::vector<std::string>& members,
+    const std::vector<MergeInputStart>& starts,
+    bool compare,
+    std::vector<std::string>* report) {
+  json::Dom root;
+  if (manifest.empty()) {
+    ASSIGN_OR_RETURN(root,
+                     json::Parse(R"({"perfetto_manifest":{"version":1}})"));
+  } else {
+    ASSIGN_OR_RETURN(root, json::Parse(manifest));
+  }
+  json::Dom& files = root["perfetto_manifest"]["files"];
+  if (!files.IsArray()) {
+    files = json::Dom(json::Type::kArray);
+  }
+
+  std::vector<size_t> entry_idx;
+  for (const std::string& member : members) {
+    size_t idx = files.size();
+    for (size_t i = 0; i < files.size(); ++i) {
+      if (files[i]["path"].IsString() &&
+          files[i]["path"].AsString() == member) {
+        idx = i;
+        break;
+      }
+    }
+    if (idx == files.size()) {
+      json::Dom entry(json::Type::kObject);
+      entry["path"] = json::Dom(member);
+      files.Append(std::move(entry));
+    }
+    entry_idx.push_back(idx);
+  }
+
+  if (compare) {
+    for (size_t i = 0; i < members.size(); ++i) {
+      json::Dom& entry = files[entry_idx[i]];
+      if (!entry.HasMember("machine") && !entry.HasMember("machines")) {
+        entry["machine"]["name"] = json::Dom(members[i]);
+      }
+    }
+  }
+
+  const std::string& baseline = members[0];
+  const MergeInputStart& base_start = starts[0];
+  const std::string baseline_machine = ManifestMachine(files[entry_idx[0]]);
+  for (size_t i = 1; i < members.size(); ++i) {
+    json::Dom& entry = files[entry_idx[i]];
+    if (entry.HasMember("clocks")) {
+      report->push_back(members[i] + ": keeping its clocks from the manifest.");
+      continue;
+    }
+    // An offset relates two different clocks, so a file with a real clock
+    // cannot share a machine with the baseline.
+    if (starts[i].clock && ManifestMachine(entry) == baseline_machine) {
+      return base::ErrStatus(
+          "merge: '%s' shares a machine with '%s', so an offset cannot place "
+          "it. Use --compare, or give it a machine in --manifest.",
+          members[i].c_str(), baseline.c_str());
+    }
+    int64_t offset = base_start.start_ts - starts[i].start_ts;
+    json::Dom& clocks = entry["clocks"];
+    if (starts[i].clock) {
+      clocks["clock"] = json::Dom(*starts[i].clock);
+    }
+    clocks["sync_to"]["file"] = json::Dom(baseline);
+    if (base_start.clock) {
+      clocks["sync_to"]["clock"] = json::Dom(*base_start.clock);
+    }
+    clocks["offset_ns"] = json::Dom(offset);
+    if (offset == 0) {
+      report->push_back(members[i] + ": starts together with " + baseline +
+                        ".");
+    } else {
+      report->push_back(members[i] + ": recorded " + FormatDurationNs(offset) +
+                        (offset < 0 ? " after " : " before ") + baseline +
+                        "; shifted to start with it.");
+    }
+  }
+  return json::Serialize(root);
+}
+
+base::StatusOr<MergeInputStart> ScanMergeInput(const std::string& path,
+                                               const std::string& name) {
+  Config config;
+  config.parsing_mode = ParsingMode::kTokenizeOnly;
+  std::unique_ptr<TraceProcessor> tp = TraceProcessor::CreateInstance(config);
+  RETURN_IF_ERROR(ReadTrace(tp.get(), path.c_str()));
+  Iterator it = tp->ExecuteQuery(R"(
+    SELECT
+      (SELECT start_ts FROM trace_bounds),
+      (SELECT end_ts FROM trace_bounds),
+      (SELECT int_value FROM metadata WHERE name = 'trace_time_clock_id'),
+      (SELECT COUNT(*) FROM machine WHERE raw_id != 0),
+      (SELECT COUNT(DISTINCT clock_id) FROM clock_snapshot
+        WHERE clock_id BETWEEN 1 AND 6),
+      (SELECT MIN(clock_id) FROM clock_snapshot
+        WHERE clock_id BETWEEN 1 AND 6)
+  )");
+  if (!it.Next()) {
+    RETURN_IF_ERROR(it.Status());
+    return base::ErrStatus("merge: scanning '%s' returned no rows.",
+                           name.c_str());
+  }
+  if (it.Get(1).long_value == 0) {
+    return base::ErrStatus(
+        "merge: cannot find when '%s' starts: it has no timestamped events.",
+        name.c_str());
+  }
+  if (it.Get(3).long_value > 0) {
+    return base::ErrStatus(
+        "merge: '%s' was recorded across several machines, which "
+        "--align-starts and --compare do not support.",
+        name.c_str());
+  }
+  MergeInputStart out;
+  out.start_ts = it.Get(0).long_value;
+  const char* clock =
+      it.Get(2).is_null() ? nullptr : BuiltinClockName(it.Get(2).long_value);
+  int64_t real_clocks = it.Get(4).long_value;
+  if (!clock && real_clocks == 1) {
+    clock = BuiltinClockName(it.Get(5).long_value);
+  } else if (!clock && real_clocks > 1) {
+    return base::ErrStatus(
+        "merge: cannot tell which of its clocks '%s' is timed in.",
+        name.c_str());
+  }
+  if (clock) {
+    out.clock = clock;
+  }
+  return out;
+}
+
+}  // namespace perfetto::trace_processor::shell

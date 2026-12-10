@@ -181,6 +181,50 @@ the manifest as `perfetto_manifest.json` whatever the file passed via
 the archive would not merge cleanly. `--strict` turns the warnings into a
 failing exit code, useful in CI; `--no-validate` skips the checks.
 
+### {#aligning-starts} Lining up traces by their first event
+
+When the traces' clocks cannot place them, `util merge` can work out the
+offsets itself by lining up each trace's first event with the first event
+of a baseline trace:
+
+```bash
+trace_processor util merge -o merged.tar --align-starts \
+    --manifest manifest.json phone.pftrace watch.pftrace
+```
+
+The baseline is the first trace given, or the one named by `--baseline`.
+Each trace is read once more to find its first event, and the computed
+`offset_ns` values are written into the archive's manifest. An offset
+relates two different clocks, so a trace with a real clock must be on a
+different machine from the baseline: give it one in `--manifest`, or use
+`--compare`.
+
+### {#comparing} Comparing traces recorded at different times
+
+To compare runs of the same workload recorded at different times, such as
+before and after a change, use `--compare`:
+
+```bash
+trace_processor util merge -o compare.tar --compare old.pftrace new.pftrace
+```
+
+```
+new.pftrace: recorded 300s after old.pftrace; shifted to start with it.
+```
+
+This lines up the traces' starts like `--align-starts` and also puts each
+trace on its own machine named after its file, so its tracks stay separate
+and are labelled with the file name, for example `main (old.pftrace)` and
+`main (new.pftrace)`. It is the command-line equivalent of the UI's
+[Trace Comparison](/docs/visualization/merging-traces.md#comparing) tab.
+
+Both flags only fill in what `--manifest` leaves out: a file that already
+has a `clocks` block keeps it, and with `--compare` a machine named in the
+manifest takes precedence over the file name. To see the manifest that was
+written, run `tar -xOf compare.tar perfetto_manifest.json`.
+
+Traces recorded across several machines are not supported by either flag.
+
 ## {#checking} Checking the result
 
 The merged trace exposes what happened during the merge:
