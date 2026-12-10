@@ -91,6 +91,10 @@ export function createTraceLoadId(): TraceLoadId {
 export type TraceSizeBucket =
   '<10MB' | '10-100MB' | '100MB-1GB' | '>1GB' | 'unknown';
 
+// How a trace was supplied to the UI.
+export type TraceSourceKind =
+  'file' | 'url' | 'array_buffer' | 'http_rpc' | 'stream' | 'multiple_files';
+
 // A trace finished loading.
 export interface TraceLoadedEvent {
   readonly kind: 'trace_loaded';
@@ -98,7 +102,11 @@ export interface TraceLoadedEvent {
   // The trace's types, sorted and joined with '+', e.g. 'json+proto'.
   readonly traceFormat: string;
   readonly traceSizeBucket: TraceSizeBucket;
+  readonly traceSource: TraceSourceKind;
   readonly loadMs: number;
+  // Wall-clock time spent waiting on the trace input stream (0 when no stream
+  // was read, e.g. HTTP+RPC).
+  readonly streamReadMs: number;
 }
 
 // One plugin's part in a trace load.
@@ -147,12 +155,14 @@ export interface AnalyticsInternal extends Analytics {
   activeTraceChanged(): void;
 
   // A trace finished loading, `loadMs` after it started: every plugin's
-  // onTraceLoad() is done. `pluginLoadTimesMs` is how long each plugin took,
-  // by plugin ID. `pluginsWithTracks` are the plugins that registered at least
-  // one track.
+  // onTraceLoad() is done. `streamReadMs` is how much of `loadMs` was spent
+  // waiting on the trace input stream (0 when no stream was read, e.g.
+  // HTTP+RPC). `pluginLoadTimesMs` is how long each plugin took, by plugin ID.
+  // `pluginsWithTracks` are the plugins that registered at least one track.
   traceLoaded(
     traceInfo: TraceInfoImpl,
     loadMs: number,
+    streamReadMs: number,
     pluginLoadTimesMs: ReadonlyMap<string, number>,
     pluginsWithTracks: ReadonlySet<string>,
   ): void;
@@ -203,6 +213,7 @@ class NullAnalytics implements AnalyticsInternal {
   traceLoaded(
     _traceInfo: TraceInfoImpl,
     _loadMs: number,
+    _streamReadMs: number,
     _pluginLoadTimesMs: ReadonlyMap<string, number>,
     _pluginsWithTracks: ReadonlySet<string>,
   ) {}
@@ -362,10 +373,13 @@ class AnalyticsImpl implements AnalyticsInternal {
   traceLoaded(
     traceInfo: TraceInfoImpl,
     loadMs: number,
+    streamReadMs: number,
     pluginLoadTimesMs: ReadonlyMap<string, number>,
     pluginsWithTracks: ReadonlySet<string>,
   ) {
-    this.logAdvancedEvent(buildTraceLoadedEvent(traceInfo, loadMs));
+    this.logAdvancedEvent(
+      buildTraceLoadedEvent(traceInfo, loadMs, streamReadMs),
+    );
     this.pluginLoadedReporter = new PluginLoadedReporter(
       traceInfo.traceLoadId,
       (e) => this.logAdvancedEvent(e),
@@ -452,7 +466,9 @@ function toGoogleAnalyticsParams(
         trace_load_id: event.traceLoadId,
         trace_format: event.traceFormat,
         trace_size_bucket: event.traceSizeBucket,
+        trace_source: event.traceSource,
         load_ms: event.loadMs,
+        stream_read_ms: event.streamReadMs,
       };
     case 'plugin_loaded':
       return {
