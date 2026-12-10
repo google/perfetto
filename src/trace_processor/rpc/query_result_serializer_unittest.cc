@@ -298,7 +298,7 @@ TEST(QueryResultSerializerTest, RandomSizes) {
         rndstr[n] = static_cast<char>(rnd_engine() % 256);
       auto rndstr_hex = base::ToHex(rndstr);
       if (type == 3) {
-        insert_values += "\"" + rndstr_hex + "\"";
+        insert_values += "'" + rndstr_hex + "'";
         string_buf.emplace_back(std::move(rndstr_hex));
         expected.emplace_back(SqlValue::String(string_buf.back().c_str()));
 
