@@ -25,16 +25,11 @@
   border-radius: 6px;
   background: color-mix(
     in srgb,
-    var(--pf-col-inset, var(--pf-color-background-secondary)) 65%,
+    var(--pf-color-background-secondary) 65%,
     transparent
   );
-  border: 1px solid
-    color-mix(
-      in srgb,
-      var(--pf-col-border, var(--pf-color-border)) 55%,
-      transparent
-    );
-  font-size: var(--pf-font-size-xs, 12px);
+  border: 1px solid color-mix(in srgb, var(--pf-color-border) 55%, transparent);
+  font-size: var(--pf-font-size-xs);
 }
 
 .pf-hierarchy-chart__crumb-item {
@@ -59,7 +54,7 @@
   cursor: pointer;
 
   &:hover:not(:disabled) {
-    background: var(--pf-col-surface, var(--pf-color-background));
+    background: var(--pf-color-background);
   }
 
   &--current {
@@ -89,7 +84,7 @@
   cursor: pointer;
 
   &:hover {
-    background: var(--pf-col-surface, var(--pf-color-background));
+    background: var(--pf-color-background);
     color: var(--pf-color-text);
   }
 }
@@ -119,11 +114,7 @@
   padding-left: 16px;
   margin-left: 5px;
   border-left: 1px solid
-    color-mix(
-      in srgb,
-      var(--pf-col-border, var(--pf-color-border)) 65%,
-      transparent
-    );
+    color-mix(in srgb, var(--pf-color-border) 65%, transparent);
 }
 
 .pf-hierarchy-chart__legend-item {
@@ -154,7 +145,7 @@
   }
 
   &--parent {
-    font-size: var(--pf-font-size-s, 13px);
+    font-size: var(--pf-font-size-s);
 
     .pf-hierarchy-chart__legend-name {
       font-weight: 600;
@@ -162,7 +153,7 @@
   }
 
   &--child {
-    font-size: var(--pf-font-size-xs, 12px);
+    font-size: var(--pf-font-size-s);
     color: var(--pf-color-text-muted);
     padding-block: 3px;
   }
@@ -171,7 +162,7 @@
   &:hover {
     background: color-mix(
       in srgb,
-      var(--pf-col-inset, var(--pf-color-background-secondary)) 85%,
+      var(--pf-color-background-secondary) 85%,
       transparent
     );
     color: var(--pf-color-text);
@@ -210,11 +201,7 @@
   flex: 0 0 56px;
   height: 5px;
   border-radius: 999px;
-  background: color-mix(
-    in srgb,
-    var(--pf-col-border, var(--pf-color-border)) 40%,
-    transparent
-  );
+  background: color-mix(in srgb, var(--pf-color-border) 40%, transparent);
   overflow: hidden;
 }
 
@@ -257,23 +244,23 @@
 .pf-hierarchy-tooltip {
   &__name {
     font-weight: 600;
-    font-size: var(--pf-font-size-s, 12px);
-    color: var(--pf-color-text, rgb(0 0 0 / 85%));
+    font-size: var(--pf-font-size-s);
+    color: var(--pf-color-text);
     word-break: break-word;
   }
 
   &__value {
     margin-top: 2px;
-    font-size: var(--pf-font-size-xs, 11px);
+    font-size: var(--pf-font-size-xs);
     font-variant-numeric: tabular-nums;
-    color: var(--pf-color-text-muted, rgb(0 0 0 / 60%));
+    color: var(--pf-color-text-muted);
   }
 
   &__meta {
     margin-top: 3px;
-    font-size: var(--pf-font-size-xs, 11px);
+    font-size: var(--pf-font-size-xs);
     font-variant-numeric: tabular-nums;
-    color: var(--pf-color-text-muted, rgb(0 0 0 / 70%));
+    color: var(--pf-color-text-muted);
   }
 
   &__stack {
@@ -282,10 +269,10 @@
     display: flex;
     flex-direction: column;
     gap: 1px;
-    font-family: var(--pf-font-monospace, monospace);
-    font-size: 10px;
+    font-family: var(--pf-font-monospace);
+    font-size: var(--pf-font-size-xs);
     line-height: 1.35;
-    color: var(--pf-color-text-muted, rgb(0 0 0 / 70%));
+    color: var(--pf-color-text-muted);
     word-break: break-all;
   }
 
@@ -293,14 +280,14 @@
     margin-top: 6px;
     max-width: 280px;
     white-space: normal;
-    font-size: var(--pf-font-size-xs, 11px);
+    font-size: var(--pf-font-size-xs);
     line-height: 1.4;
-    color: var(--pf-color-text-muted, rgb(0 0 0 / 60%));
+    color: var(--pf-color-text-muted);
   }
 
   &__hint {
     margin-top: 5px;
-    font-size: 10px;
+    font-size: var(--pf-font-size-xs);
     font-weight: 600;
     color: var(--pf-color-primary);
   }

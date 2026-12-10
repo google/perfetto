@@ -76,12 +76,11 @@ export function makeMemoryBreakdownData(
   return {
     name: 'Resident + swap',
     value: 256 * MIB,
-    cssColor: '#757575',
     children: [
       {
         name: 'Anonymous',
         value: 148 * MIB,
-        cssColor: '#4285f4',
+        color: 'var(--pf-chart-color-1)',
         delta: d(24.5 * MIB),
         rightContent: m(Button, {
           icon: 'table_rows',
@@ -93,7 +92,7 @@ export function makeMemoryBreakdownData(
           {
             name: 'Native heap',
             value: 76 * MIB,
-            cssColor: '#1a73e8',
+            color: 'var(--pf-chart-color-8)',
             delta: d(18.2 * MIB),
             rightContent: [
               m(Button, {
@@ -115,7 +114,6 @@ export function makeMemoryBreakdownData(
               {
                 name: 'libhwui.so',
                 value: 34 * MIB,
-                cssColor: '#4a8df8',
                 delta: d(12.4 * MIB),
                 tooltip: [
                   m('.pf-hierarchy-tooltip__name', 'libhwui.so'),
@@ -141,14 +139,12 @@ export function makeMemoryBreakdownData(
               {
                 name: 'libskia.so',
                 value: 22 * MIB,
-                cssColor: '#6ba4fa',
                 delta: d(5.1 * MIB),
                 children: [],
               },
               {
                 name: 'Allocator overhead',
                 value: 20 * MIB,
-                cssColor: '#a6c8fa',
                 delta: d(0.7 * MIB),
                 tooltip: [
                   m('.pf-hierarchy-tooltip__name', 'Allocator overhead'),
@@ -166,7 +162,7 @@ export function makeMemoryBreakdownData(
           {
             name: 'Java heap',
             value: 46 * MIB,
-            cssColor: '#f4b400',
+            color: 'var(--pf-chart-color-3)',
             delta: d(4.8 * MIB),
             rightContent: m(Button, {
               icon: 'donut_large',
@@ -179,7 +175,6 @@ export function makeMemoryBreakdownData(
               {
                 name: 'Bitmaps',
                 value: 21 * MIB,
-                cssColor: '#f6c230',
                 delta: d(6.2 * MIB),
                 rightContent: m(Button, {
                   icon: 'photo_library',
@@ -192,14 +187,12 @@ export function makeMemoryBreakdownData(
               {
                 name: 'Strings & arrays',
                 value: 14 * MIB,
-                cssColor: '#f8d05e',
                 delta: d(-1.4 * MIB),
                 children: [],
               },
               {
                 name: 'Unreachable / GC',
                 value: 11 * MIB,
-                cssColor: '#fce49c',
                 delta: d(0),
                 children: [],
               },
@@ -208,14 +201,14 @@ export function makeMemoryBreakdownData(
           {
             name: 'Thread stacks',
             value: 16 * MIB,
-            cssColor: '#26c6da',
+            color: 'var(--pf-chart-color-6)',
             delta: d(1.5 * MIB),
             children: [],
           },
           {
             name: 'Other anon',
             value: 10 * MIB,
-            cssColor: '#80868b',
+            color: 'var(--pf-chart-color-neutral)',
             delta: d(0),
             children: [],
           },
@@ -224,34 +217,30 @@ export function makeMemoryBreakdownData(
       {
         name: 'File-backed',
         value: 68 * MIB,
-        cssColor: '#34a853',
+        color: 'var(--pf-chart-color-4)',
         delta: d(-2.1 * MIB),
         children: [
           {
             name: 'Native libs (.so)',
             value: 29 * MIB,
-            cssColor: '#2e7d46',
             delta: d(-1.2 * MIB),
             children: [],
           },
           {
             name: 'Java code (.oat/.dex)',
             value: 21 * MIB,
-            cssColor: '#46b966',
             delta: d(-0.9 * MIB),
             children: [],
           },
           {
             name: 'Resources / APK',
             value: 12 * MIB,
-            cssColor: '#7cc596',
             delta: d(0),
             children: [],
           },
           {
             name: 'Other files',
             value: 6 * MIB,
-            cssColor: '#a8dab5',
             delta: d(0),
             children: [],
           },
@@ -260,20 +249,18 @@ export function makeMemoryBreakdownData(
       {
         name: 'Graphics',
         value: 30 * MIB,
-        cssColor: '#a142f4',
+        color: 'var(--pf-chart-color-7)',
         delta: d(8.0 * MIB),
         children: [
           {
             name: 'dmabuf / ashmem',
             value: 20 * MIB,
-            cssColor: '#b56af6',
             delta: d(6.0 * MIB),
             children: [],
           },
           {
             name: 'GPU driver',
             value: 10 * MIB,
-            cssColor: '#cfa0fa',
             delta: d(2.0 * MIB),
             children: [],
           },
@@ -282,7 +269,7 @@ export function makeMemoryBreakdownData(
       {
         name: 'Other',
         value: 10 * MIB,
-        cssColor: '#9aa0a6',
+        color: 'var(--pf-chart-color-neutral)',
         delta: d(-0.5 * MIB),
         children: [],
       },
@@ -296,32 +283,26 @@ export function makeDeepHierarchyData(
   return {
     name: 'Java Heap',
     value: 100 * MIB,
-    cssColor: '#5f6368',
     children: [
       {
         name: 'com.example.app',
         value: 64 * MIB,
-        cssColor: '#1a73e8',
         children: [
           {
             name: 'media',
             value: 40 * MIB,
-            cssColor: '#3b82f6',
             children: [
               {
                 name: 'ImageCache',
                 value: 26 * MIB,
-                cssColor: '#60a5fa',
                 children: [
                   {
                     name: 'LruEntry',
                     value: 18 * MIB,
-                    cssColor: '#93c5fd',
                     children: [
                       {
                         name: 'Bitmap (1080x1920)',
                         value: 12 * MIB,
-                        cssColor: '#bfdbfe',
                         rightContent: m(Button, {
                           icon: 'photo_library',
                           tooltip: 'Inspect Bitmap',
@@ -333,7 +314,6 @@ export function makeDeepHierarchyData(
                       {
                         name: 'Bitmap (512x512)',
                         value: 6 * MIB,
-                        cssColor: '#dbeafe',
                         children: [],
                       },
                     ],
@@ -341,7 +321,6 @@ export function makeDeepHierarchyData(
                   {
                     name: 'Metadata',
                     value: 8 * MIB,
-                    cssColor: '#7dd3fc',
                     children: [],
                   },
                 ],
@@ -349,7 +328,6 @@ export function makeDeepHierarchyData(
               {
                 name: 'VideoDecoder',
                 value: 14 * MIB,
-                cssColor: '#38bdf8',
                 children: [],
               },
             ],
@@ -357,18 +335,15 @@ export function makeDeepHierarchyData(
           {
             name: 'ui',
             value: 24 * MIB,
-            cssColor: '#0ea5e9',
             children: [
               {
                 name: 'RecyclerView',
                 value: 16 * MIB,
-                cssColor: '#38bdf8',
                 children: [],
               },
               {
                 name: 'ComposeSlotTable',
                 value: 8 * MIB,
-                cssColor: '#7dd3fc',
                 children: [],
               },
             ],
@@ -378,18 +353,15 @@ export function makeDeepHierarchyData(
       {
         name: 'android.*',
         value: 24 * MIB,
-        cssColor: '#34a853',
         children: [
           {
             name: 'graphics',
             value: 15 * MIB,
-            cssColor: '#5bb974',
             children: [],
           },
           {
             name: 'view',
             value: 9 * MIB,
-            cssColor: '#81c995',
             children: [],
           },
         ],
@@ -397,18 +369,15 @@ export function makeDeepHierarchyData(
       {
         name: 'java.*',
         value: 12 * MIB,
-        cssColor: '#f4b400',
         children: [
           {
             name: 'lang.String',
             value: 7 * MIB,
-            cssColor: '#f7c948',
             children: [],
           },
           {
             name: 'util.HashMap',
             value: 5 * MIB,
-            cssColor: '#fbe08c',
             children: [],
           },
         ],
@@ -420,28 +389,23 @@ export function makeDeepHierarchyData(
 export const SINGLE_CHAIN_DATA: HierarchySegment = {
   name: 'Process',
   value: 64 * MIB,
-  cssColor: '#5f6368',
   children: [
     {
       name: 'Anonymous',
       value: 64 * MIB,
-      cssColor: '#4285f4',
       children: [
         {
           name: 'Single giant arena',
           value: 64 * MIB,
-          cssColor: '#6ba4fa',
           children: [
             {
               name: 'DirectByteBuffer',
               value: 48 * MIB,
-              cssColor: '#93c5fd',
               children: [],
             },
             {
               name: 'Remaining',
               value: 16 * MIB,
-              cssColor: '#dbeafe',
               children: [],
             },
           ],
@@ -454,71 +418,57 @@ export const SINGLE_CHAIN_DATA: HierarchySegment = {
 export const MANY_TINY_ITEMS_DATA: HierarchySegment = {
   name: 'All Mappings',
   value: 150 * MIB,
-  cssColor: '#757575',
   children: [
     {
       name: 'Primary Heap Arena (dominant)',
       value: 96 * MIB,
-      cssColor: '#4285f4',
       children: [],
     },
-    ...Array.from({length: 18}, (_, i) => {
-      const palette = [
-        '#34a853',
-        '#f4b400',
-        '#a142f4',
-        '#ea4335',
-        '#26c6da',
-        '#ff7043',
-      ];
-      return {
-        name: `lib_module_${String(i + 1).padStart(2, '0')}_with_a_very_long_library_name.so`,
-        value: (3.8 - i * 0.14) * MIB,
-        cssColor: palette[i % palette.length] ?? '#80868b',
-        children: [],
-      };
-    }),
+    ...Array.from({length: 18}, (_, i) => ({
+      name: `lib_module_${String(i + 1).padStart(2, '0')}_with_a_very_long_library_name.so`,
+      value: (3.8 - i * 0.14) * MIB,
+      children: [],
+    })),
   ],
 };
 
 export const DUPLICATE_NAMES_AND_CONTRAST_DATA: HierarchySegment = {
   name: 'Duplicate & Contrast Test',
   value: 100 * MIB,
-  cssColor: '#5f6368',
   children: [
     {
       name: 'Shared Bucket',
       value: 35 * MIB,
-      cssColor: '#111827', // Very dark -> expects light label text
+      color: 'var(--pf-chart-color-8)',
       children: [
-        {name: 'Worker', value: 20 * MIB, cssColor: '#1f2937', children: []},
-        {name: 'Worker', value: 15 * MIB, cssColor: '#374151', children: []},
+        {name: 'Worker', value: 20 * MIB, children: []},
+        {name: 'Worker', value: 15 * MIB, children: []},
       ],
     },
     {
       name: 'Shared Bucket',
       value: 35 * MIB,
-      cssColor: '#fef08a', // Very light -> expects dark label text
+      color: 'var(--pf-chart-color-3)',
       children: [
-        {name: 'Buffer', value: 20 * MIB, cssColor: '#fde047', children: []},
-        {name: 'Buffer', value: 15 * MIB, cssColor: '#fef9c3', children: []},
+        {name: 'Buffer', value: 20 * MIB, children: []},
+        {name: 'Buffer', value: 15 * MIB, children: []},
       ],
     },
     {
-      name: 'Short Hex & Var',
+      name: 'Theme Tokens',
       value: 30 * MIB,
-      cssColor: '#0af', // 3-digit hex
+      color: 'var(--pf-chart-color-6)',
       children: [
         {
-          name: 'CSS Var Color',
+          name: 'Primary Token',
           value: 15 * MIB,
-          cssColor: 'var(--pf-color-primary)',
+          color: 'var(--pf-color-primary)',
           children: [],
         },
         {
-          name: 'White-ish',
+          name: 'Neutral Token',
           value: 15 * MIB,
-          cssColor: '#f3f4f6',
+          color: 'var(--pf-chart-color-neutral)',
           children: [],
         },
       ],
@@ -529,24 +479,22 @@ export const DUPLICATE_NAMES_AND_CONTRAST_DATA: HierarchySegment = {
 export const EMPTY_HIERARCHY_DATA: HierarchySegment = {
   name: 'Empty Process',
   value: 0,
-  cssColor: '#757575',
   children: [],
 };
 
 export const MINIMAL_SWITCH_DATA: HierarchySegment = {
   name: 'Resident + swap',
   value: 148 * MIB,
-  cssColor: '#757575',
   children: [
     {
       name: 'Anonymous',
       value: 148 * MIB,
-      cssColor: '#4285f4',
+      color: 'var(--pf-chart-color-1)',
       children: [
         {
           name: 'Other anon',
           value: 148 * MIB,
-          cssColor: '#80868b',
+          color: 'var(--pf-chart-color-neutral)',
           children: [],
         },
       ],

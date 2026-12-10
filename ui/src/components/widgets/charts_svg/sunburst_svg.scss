@@ -42,7 +42,9 @@
   display: block;
   user-select: none;
   overflow: visible;
-  filter: drop-shadow(0 4px 14px rgba(0, 0, 0, 0.06));
+  filter: drop-shadow(
+    0 4px 14px color-mix(in srgb, var(--pf-color-box-shadow) 60%, transparent)
+  );
 
   &--animating .pf-sunburst__slice {
     transition: none;
@@ -72,7 +74,8 @@
 }
 
 .pf-sunburst__arc {
-  stroke: var(--pf-col-surface, var(--pf-color-background));
+  fill: var(--pf-seg-color);
+  stroke: var(--pf-color-background);
   stroke-width: 1.5;
   stroke-linejoin: round;
 }
@@ -80,6 +83,10 @@
 .pf-sunburst__arc-label {
   font-size: 10px;
   font-weight: 600;
+  fill: var(--pf-chart-color-on);
+  fill: oklch(
+    from var(--pf-seg-color) clamp(0.18, (0.67 - l) * 1000, 0.96) 0 0
+  );
   text-anchor: middle;
   dominant-baseline: central;
   pointer-events: none;
@@ -90,18 +97,14 @@
     cursor: pointer;
 
     &:hover .pf-sunburst__center-bg {
-      fill: var(--pf-col-inset, var(--pf-color-background-secondary));
+      fill: var(--pf-color-background-secondary);
     }
   }
 }
 
 .pf-sunburst__center-bg {
-  fill: var(--pf-col-surface, var(--pf-color-background));
-  stroke: color-mix(
-    in srgb,
-    var(--pf-col-border, var(--pf-color-border)) 55%,
-    transparent
-  );
+  fill: var(--pf-color-background);
+  stroke: color-mix(in srgb, var(--pf-color-border) 55%, transparent);
   stroke-width: 1;
   transition: fill 0.12s ease;
 }

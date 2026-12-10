@@ -44,29 +44,27 @@ import {
 const UNACCOUNTED_REMAINDER_DATA: SunburstSegment = {
   name: 'Total RSS',
   value: 200 * MIB,
-  cssColor: '#757575',
   children: [
     {
       name: 'Native (partially profiled)',
       value: 100 * MIB,
-      cssColor: '#4285f4',
+      color: 'var(--pf-chart-color-1)',
       // Children sum to 55 MiB out of 100 MiB, leaving 45 MiB empty gap in the
       // outer ring to visually show unaccounted memory.
       children: [
-        {name: 'libfoo.so', value: 35 * MIB, cssColor: '#6ba4fa', children: []},
-        {name: 'libbar.so', value: 20 * MIB, cssColor: '#93c5fd', children: []},
+        {name: 'libfoo.so', value: 35 * MIB, children: []},
+        {name: 'libbar.so', value: 20 * MIB, children: []},
       ],
     },
     {
       name: 'Java (partially profiled)',
       value: 60 * MIB,
-      cssColor: '#f4b400',
+      color: 'var(--pf-chart-color-3)',
       // Children sum to 36 MiB out of 60 MiB.
       children: [
         {
           name: 'Reachable',
           value: 36 * MIB,
-          cssColor: '#f7c948',
           children: [],
         },
       ],

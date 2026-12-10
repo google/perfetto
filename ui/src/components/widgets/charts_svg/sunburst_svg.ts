@@ -21,7 +21,6 @@
 import m from 'mithril';
 import {classNames} from '../../../base/classnames';
 import {
-  contrastLabelFill,
   easeOutCubic,
   HierarchyBreadcrumbs,
   HierarchyLegend,
@@ -29,6 +28,8 @@ import {
   type HierarchySegment,
   HierarchyTooltip,
   prefersReducedMotion,
+  resolveHierarchyColor,
+  ROOT_DEFAULT_COLOR,
   segmentKey,
   truncateLabel,
 } from './hierarchy_chart';
@@ -68,11 +69,13 @@ export interface SunburstSvgAttrs {
   readonly className?: string;
 }
 
-interface TreeNode {
+// Exported for testing.
+export interface TreeNode {
   readonly index: number;
   readonly id: string;
   readonly parentId?: string;
   readonly seg: SunburstSegment;
+  readonly color: string;
   readonly depth: number; // 0 for root, 1+ for descendants
   readonly x0: number; // normalized angular start in [0, 1]
   readonly x1: number; // normalized angular end in [0, 1]
@@ -98,7 +101,8 @@ interface ZoomAnimation {
   readonly durationMs: number;
 }
 
-function collectTree(root: SunburstSegment): {
+// Exported for testing.
+export function collectTree(root: SunburstSegment): {
   readonly rootNode: TreeNode;
   readonly nodes: TreeNode[];
   readonly nodesByParent: Map<string, TreeNode[]>;
@@ -118,6 +122,10 @@ function collectTree(root: SunburstSegment): {
     stepKey: string,
     fullPathKeys: readonly string[],
     ancestorIds: ReadonlySet<string>,
+    siblingIndex: number,
+    siblingCount: number,
+    parentBranchColor: string,
+    parentDepthFromBranch: number,
   ): TreeNode => {
     const id = fullPathKeys.join('\u001f');
     const nextAncestors = new Set(ancestorIds);
@@ -125,10 +133,27 @@ function collectTree(root: SunburstSegment): {
       nextAncestors.add(id);
     }
 
-    const childTotal = seg.children.reduce(
-      (s, c) => s + Math.max(0, c.value),
-      0,
+    const {color, branchColor, depthFromBranch} = resolveHierarchyColor(
+      seg,
+      depth,
+      siblingIndex,
+      siblingCount,
+      parentBranchColor,
+      parentDepthFromBranch,
     );
+
+    const positiveChildren: {
+      readonly seg: SunburstSegment;
+      readonly origIdx: number;
+    }[] = [];
+    let childTotal = 0;
+    for (let i = 0; i < seg.children.length; i++) {
+      const child = seg.children[i];
+      if (child !== undefined && child.value > 0) {
+        positiveChildren.push({seg: child, origIdx: i});
+        childTotal += child.value;
+      }
+    }
     const hasPositiveChildren = childTotal > 0;
     const childNodes: TreeNode[] = [];
     let maxDescendantDepth = depth;
@@ -140,6 +165,7 @@ function collectTree(root: SunburstSegment): {
       id,
       parentId,
       seg,
+      color,
       depth,
       x0,
       x1,
@@ -166,14 +192,15 @@ function collectTree(root: SunburstSegment): {
       const span = x1 - x0;
       let cursor = x0;
 
-      for (let i = 0; i < seg.children.length; i++) {
-        const child = seg.children[i];
-        if (child === undefined || child.value <= 0) continue;
+      for (let i = 0; i < positiveChildren.length; i++) {
+        const entry = positiveChildren[i];
+        if (entry === undefined) continue;
+        const child = entry.seg;
         const nextCursor = cursor + (child.value / denom) * span;
         const cRawKey = child.key ?? child.name;
         const cStepKey = segmentKey(
           child,
-          i,
+          entry.origIdx,
           (keyCounts.get(cRawKey) ?? 0) > 1,
         );
         const childNode = build(
@@ -186,6 +213,10 @@ function collectTree(root: SunburstSegment): {
           cStepKey,
           [...fullPathKeys, cStepKey],
           nextAncestors,
+          i,
+          positiveChildren.length,
+          branchColor,
+          depthFromBranch,
         );
         childNodes.push(childNode);
         if (childNode.maxDescendantDepth > maxDescendantDepth) {
@@ -218,6 +249,10 @@ function collectTree(root: SunburstSegment): {
     rootRawKey,
     [],
     new Set(),
+    0,
+    1,
+    ROOT_DEFAULT_COLOR,
+    0,
   );
   return {rootNode, nodes, nodesByParent, nodeById};
 }
@@ -237,7 +272,8 @@ function polarToCartesian(
 // Builds an SVG path for an annular sector (wedge) between [r0, r1] and
 // [startAngle, endAngle]. Splits near-360° rings into two 180° arcs so SVG
 // arc rendering never collapses when start and end points coincide.
-function annularArcPath(
+// Exported for testing.
+export function annularArcPath(
   cx: number,
   cy: number,
   r0: number,
@@ -282,7 +318,8 @@ function annularArcPath(
 // labels. Reverses arcs whose midpoint sits in the bottom half of the circle
 // so text always reads upright left-to-right, and places near-360° rings along
 // the upper semicircle centered at 12 o'clock.
-function labelArcPath(
+// Exported for testing.
+export function labelArcPath(
   cx: number,
   cy: number,
   r: number,
@@ -338,7 +375,8 @@ function viewportsEqual(a: SunburstViewport, b: SunburstViewport): boolean {
 
 // Walks a saved zoom path (list of child keys) against the latest normalized
 // tree. Falls back to the deepest still-matching ancestor if data changed.
-function resolveZoomTrail(
+// Exported for testing.
+export function resolveZoomTrail(
   rootNode: TreeNode,
   nodesByParent: Map<string, TreeNode[]>,
   zoomPath: readonly string[],
@@ -560,6 +598,7 @@ export class SunburstSvg implements m.ClassComponent<SunburstSvgAttrs> {
       return {
         id: rootArc.id,
         seg: rootArc.seg,
+        color: rootArc.color,
         barShare: rootShare,
         displayShare: rootShare,
         isHovered:
@@ -572,6 +611,7 @@ export class SunburstSvg implements m.ClassComponent<SunburstSvgAttrs> {
         children: subs.map((subArc) => ({
           id: subArc.id,
           seg: subArc.seg,
+          color: subArc.color,
           displayShare: shareOfFocus(subArc),
           isHovered:
             hoveredNode !== undefined &&
@@ -651,6 +691,7 @@ export class SunburstSvg implements m.ClassComponent<SunburstSvgAttrs> {
             'g.pf-sunburst__slice',
             {
               key: node.id,
+              style: {'--pf-seg-color': node.color},
               opacity:
                 isAnimating && ringOpacity < 0.999
                   ? ringOpacity.toFixed(3)
@@ -667,16 +708,10 @@ export class SunburstSvg implements m.ClassComponent<SunburstSvgAttrs> {
               onclick: () => zoomInto(node.fullPathKeys, node.seg),
             },
             [
-              m('path.pf-sunburst__arc', {
-                d,
-                fill: node.seg.cssColor,
-              }),
+              m('path.pf-sunburst__arc', {d}),
               labelPathId !== undefined &&
                 m(
                   'text.pf-sunburst__arc-label',
-                  {
-                    fill: contrastLabelFill(node.seg.cssColor),
-                  },
                   m(
                     'textPath',
                     {

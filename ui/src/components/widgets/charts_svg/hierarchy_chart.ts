@@ -21,9 +21,11 @@ import {classNames} from '../../../base/classnames';
 import {CursorTooltip} from '../../../widgets/cursor_tooltip';
 import {Icon} from '../../../widgets/icon';
 import {PopupPosition} from '../../../widgets/popup';
+import {chartColorVar} from './common';
 import './hierarchy_chart.scss';
 
 const TOOLTIP_OFFSET_PX = 14;
+export const ROOT_DEFAULT_COLOR = 'var(--pf-chart-color-neutral)';
 
 export interface HierarchySegment {
   // Optional stable key to disambiguate siblings that share the same display
@@ -31,7 +33,10 @@ export interface HierarchySegment {
   readonly key?: string;
   readonly name: string;
   readonly value: number;
-  readonly cssColor: string;
+  // Optional CSS color (typically a `--pf-chart-color-*` variable). When
+  // omitted, top-level segments cycle through the theme chart palette and
+  // nested segments derive graded tints from their parent via `color-mix()`.
+  readonly color?: string;
   readonly children: readonly HierarchySegment[];
   // Optional signed delta badge displayed inline in the synchronized legend
   // (e.g. when comparing two snapshots).
@@ -44,6 +49,43 @@ export interface HierarchySegment {
   readonly rightContent?: m.Children;
 }
 
+export interface ResolvedHierarchyColor {
+  readonly color: string;
+  readonly branchColor: string;
+  readonly depthFromBranch: number;
+}
+
+// Resolves a segment's CSS color using the standard theme chart palette.
+// Explicit `seg.color` starts a new color branch; depth-1 segments without an
+// explicit color cycle through `--pf-chart-color-1..8`; deeper segments derive
+// flat `color-mix()` tints from their nearest branch color.
+export function resolveHierarchyColor(
+  seg: HierarchySegment,
+  depth: number,
+  siblingIndex: number,
+  siblingCount: number,
+  parentBranchColor: string,
+  parentDepthFromBranch: number,
+): ResolvedHierarchyColor {
+  if (seg.color !== undefined) {
+    return {color: seg.color, branchColor: seg.color, depthFromBranch: 0};
+  }
+  if (depth <= 1) {
+    const base = depth === 0 ? ROOT_DEFAULT_COLOR : chartColorVar(siblingIndex);
+    return {color: base, branchColor: base, depthFromBranch: 0};
+  }
+  const depthFromBranch = parentDepthFromBranch + 1;
+  const basePct = Math.max(46, 86 - (depthFromBranch - 1) * 12);
+  const stepRange = Math.min(26, basePct - 38);
+  const ratio = siblingCount > 1 ? siblingIndex / (siblingCount - 1) : 0;
+  const pct = Math.round(basePct - ratio * stepRange);
+  return {
+    color: `color-mix(in srgb, ${parentBranchColor} ${pct}%, var(--pf-color-background))`,
+    branchColor: parentBranchColor,
+    depthFromBranch,
+  };
+}
+
 export function segmentKey(
   seg: HierarchySegment,
   index: number,
@@ -51,41 +93,6 @@ export function segmentKey(
 ): string {
   const base = seg.key ?? seg.name;
   return dup ? `${base}#${index}` : base;
-}
-
-export function parseHexColor(c: string): [number, number, number] | undefined {
-  const short = /^#([0-9a-f])([0-9a-f])([0-9a-f])$/i.exec(c);
-  if (short !== null) {
-    const r = short[1] ?? '0';
-    const g = short[2] ?? '0';
-    const b = short[3] ?? '0';
-    return [parseInt(r + r, 16), parseInt(g + g, 16), parseInt(b + b, 16)];
-  }
-  const long = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(c);
-  if (long !== null) {
-    return [
-      parseInt(long[1] ?? '00', 16),
-      parseInt(long[2] ?? '00', 16),
-      parseInt(long[3] ?? '00', 16),
-    ];
-  }
-  return undefined;
-}
-
-export function isLightColor(bg: string): boolean {
-  const rgb = parseHexColor(bg);
-  if (rgb === undefined) return true;
-  const [r, g, b] = rgb;
-  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-  return luminance > 0.62;
-}
-
-export function contrastLabelFill(bg: string): string {
-  return isLightColor(bg) ? 'rgba(0, 0, 0, 0.84)' : 'rgba(255, 255, 255, 0.96)';
-}
-
-export function contrastSubLabelFill(bg: string): string {
-  return isLightColor(bg) ? 'rgba(0, 0, 0, 0.65)' : 'rgba(255, 255, 255, 0.82)';
 }
 
 export function truncateLabel(
@@ -174,6 +181,7 @@ export const HierarchyBreadcrumbs: m.Component<HierarchyBreadcrumbsAttrs> = {
 export interface HierarchyLegendChild {
   readonly id: string;
   readonly seg: HierarchySegment;
+  readonly color: string;
   readonly displayShare: number;
   readonly isHovered: boolean;
   readonly canZoom: boolean;
@@ -184,6 +192,7 @@ export interface HierarchyLegendChild {
 export interface HierarchyLegendItem {
   readonly id: string;
   readonly seg: HierarchySegment;
+  readonly color: string;
   readonly barShare: number;
   readonly displayShare: number;
   readonly isHovered: boolean;
@@ -222,7 +231,7 @@ export const HierarchyLegend: m.Component<HierarchyLegendAttrs> = {
               },
               [
                 m('span.pf-hierarchy-chart__swatch', {
-                  style: {background: item.seg.cssColor},
+                  style: {background: item.color},
                 }),
                 m('span.pf-hierarchy-chart__legend-name', item.seg.name),
                 m(
@@ -230,7 +239,7 @@ export const HierarchyLegend: m.Component<HierarchyLegendAttrs> = {
                   m('span.pf-hierarchy-chart__legend-bar-fill', {
                     style: {
                       width: `${Math.min(100, Math.max(2, item.barShare * 100)).toFixed(1)}%`,
-                      background: item.seg.cssColor,
+                      background: item.color,
                     },
                   }),
                 ),
@@ -277,7 +286,7 @@ export const HierarchyLegend: m.Component<HierarchyLegendAttrs> = {
                       m(
                         'span.pf-hierarchy-chart__swatch.pf-hierarchy-chart__swatch--sm',
                         {
-                          style: {background: child.seg.cssColor},
+                          style: {background: child.color},
                         },
                       ),
                       m('span.pf-hierarchy-chart__legend-name', child.seg.name),
