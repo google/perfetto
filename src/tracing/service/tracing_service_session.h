@@ -240,6 +240,11 @@ struct TracingSession {
   // and cleared when the consumer next calls ReadBuffers().
   base::CircularQueue<ClockSnapshotData> clock_snapshot_ring_buffer;
 
+  // Last clock snapshot captured for this session. Kept across ReadBuffers()
+  // so MaybeSnapshotClocksIntoRingBuffer() only emits a new snapshot when
+  // clocks actually drift.
+  ClockSnapshotData last_clock_snapshot;
+
   State state = DISABLED;
 
   // BOOTTIME (ns) when this session entered its current state. Maintained
