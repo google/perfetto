@@ -18,9 +18,14 @@
 
 #include <cstdint>
 #include <cstring>
+#include <functional>
+#include <mutex>
 #include <string>
 #include <vector>
 
+#include "perfetto/base/thread_utils.h"
+#include "perfetto/ext/base/thread_task_runner.h"
+#include "perfetto/ext/base/waitable_event.h"
 #include "perfetto/protozero/scattered_heap_buffer.h"
 #include "test/gtest_and_gmock.h"
 
@@ -182,6 +187,188 @@ TEST(RpcStreamTest, FramingErrorIsScopedToOneStream) {
   Write(b, RpcMessage(1, RpcProto::TPM_GET_STATUS));
   EXPECT_FALSE(sink_b.disconnected);
   EXPECT_THAT(sink_b.AsString(), ::testing::Not(HasSubstr("framing error")));
+}
+
+// A fake connection: records every call a Stream makes to it, and the thread
+// that made it. With a task runner, the calls come from the transport thread,
+// which owns the connection.
+class RecordingSink {
+ public:
+  enum class Kind { kBytes, kClose, kRequestDone };
+  struct Call {
+    Kind kind;
+    std::vector<uint8_t> bytes;
+    base::PlatformThreadId thread;
+  };
+
+  Rpc::RpcResponseFunction Fn() {
+    return [this](const void* data, uint32_t len) {
+      if (data == nullptr) {
+        Record(Kind::kClose, {});
+        return;
+      }
+      auto* p = static_cast<const uint8_t*>(data);
+      Record(Kind::kBytes, std::vector<uint8_t>(p, p + len));
+    };
+  }
+
+  std::function<void()> RequestDoneFn() {
+    return [this] { Record(Kind::kRequestDone, {}); };
+  }
+
+  std::vector<Call> calls() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return calls_;
+  }
+
+ private:
+  void Record(Kind kind, std::vector<uint8_t> bytes) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    calls_.push_back({kind, std::move(bytes), base::GetThreadId()});
+  }
+
+  std::mutex mutex_;
+  std::vector<Call> calls_;
+};
+
+// The bytes of every kBytes call, concatenated: a TraceProcessorRpcStream.
+std::vector<uint8_t> AllBytes(const std::vector<RecordingSink::Call>& calls) {
+  std::vector<uint8_t> bytes;
+  for (const auto& call : calls)
+    bytes.insert(bytes.end(), call.bytes.begin(), call.bytes.end());
+  return bytes;
+}
+
+// The seq of every response in |calls|, in the order they were written.
+std::vector<int64_t> ResponseSeqs(
+    const std::vector<RecordingSink::Call>& calls) {
+  std::vector<uint8_t> bytes = AllBytes(calls);
+  protos::pbzero::TraceProcessorRpcStream::Decoder stream(bytes.data(),
+                                                          bytes.size());
+  std::vector<int64_t> seqs;
+  for (auto it = stream.msg(); it; ++it)
+    seqs.push_back(RpcProto::Decoder(*it).seq());
+  return seqs;
+}
+
+// With a task runner, replies sent from another thread (here, the test's own)
+// are written on the transport thread, in the order they were sent.
+TEST(RpcStreamTest, QueuedResponsesAreWrittenOnTheTransportThreadInOrder) {
+  Rpc rpc;
+  RecordingSink sink;
+  auto transport_thread = base::ThreadTaskRunner::CreateAndStart();
+  Rpc::Stream stream(rpc, sink.Fn(), transport_thread.get());
+
+  for (int64_t seq = 1; seq <= 3; seq++)
+    Write(stream, RpcMessage(seq, RpcProto::TPM_GET_STATUS));
+  transport_thread.PostTaskAndWaitForTesting([] {});
+
+  auto calls = sink.calls();
+  ASSERT_FALSE(calls.empty());
+  for (const auto& call : calls) {
+    EXPECT_EQ(call.kind, RecordingSink::Kind::kBytes);
+    EXPECT_EQ(call.thread, transport_thread.GetThreadIdForTesting());
+  }
+  auto seqs = ResponseSeqs(calls);
+  ASSERT_EQ(seqs.size(), 3u);
+  EXPECT_LT(seqs[0], seqs[1]);
+  EXPECT_LT(seqs[1], seqs[2]);
+}
+
+// The close after a framing error's fatal_error response is queued like any
+// other item, so it is written after that response.
+TEST(RpcStreamTest, QueuedCloseFollowsTheErrorResponse) {
+  Rpc rpc;
+  RecordingSink sink;
+  auto transport_thread = base::ThreadTaskRunner::CreateAndStart();
+  Rpc::Stream stream(rpc, sink.Fn(), transport_thread.get());
+
+  // Field 1 with a non-length-delimited wire type: a fatal framing error.
+  Write(stream, {0x08, 0x00});
+  transport_thread.PostTaskAndWaitForTesting([] {});
+
+  auto calls = sink.calls();
+  ASSERT_GE(calls.size(), 2u);
+  EXPECT_EQ(calls.back().kind, RecordingSink::Kind::kClose);
+  calls.pop_back();
+  for (const auto& call : calls)
+    EXPECT_EQ(call.kind, RecordingSink::Kind::kBytes);
+  std::vector<uint8_t> bytes = AllBytes(calls);
+  EXPECT_THAT(std::string(bytes.begin(), bytes.end()),
+              HasSubstr("RPC framing error"));
+}
+
+// Responses still queued when the stream goes away are dropped: the task that
+// would have written them finds the outbox gone.
+TEST(RpcStreamTest, NothingIsWrittenAfterTheStreamIsDestroyed) {
+  Rpc rpc;
+  RecordingSink sink;
+  auto transport_thread = base::ThreadTaskRunner::CreateAndStart();
+  base::WaitableEvent release;
+  // Park the transport thread, so that the drain task can't run before the
+  // stream dies.
+  transport_thread.PostTask([&release] { release.Wait(); });
+  {
+    Rpc::Stream stream(rpc, sink.Fn(), transport_thread.get());
+    Write(stream, RpcMessage(1, RpcProto::TPM_GET_STATUS));
+  }
+  release.Notify();
+  transport_thread.PostTaskAndWaitForTesting([] {});
+
+  EXPECT_TRUE(sink.calls().empty());
+}
+
+// Two TPM_GET_STATUS requests, in one write.
+std::vector<uint8_t> TwoRequests() {
+  std::vector<uint8_t> bytes = RpcMessage(1, RpcProto::TPM_GET_STATUS);
+  std::vector<uint8_t> second = RpcMessage(2, RpcProto::TPM_GET_STATUS);
+  bytes.insert(bytes.end(), second.begin(), second.end());
+  return bytes;
+}
+
+// The request-done function runs after the responses to the messages each
+// EndRequest() completed. Without a task runner, it runs inline, before
+// EndRequest() returns.
+TEST(RpcStreamTest, RequestDoneRunsInlineAfterTheResponses) {
+  Rpc rpc;
+  RecordingSink sink;
+  Rpc::Stream stream(rpc, sink.Fn(), /*task_runner=*/nullptr,
+                     sink.RequestDoneFn());
+
+  Write(stream, TwoRequests());
+
+  auto calls = sink.calls();
+  ASSERT_GE(calls.size(), 3u);
+  EXPECT_EQ(calls.back().kind, RecordingSink::Kind::kRequestDone);
+  calls.pop_back();
+  for (const auto& call : calls) {
+    EXPECT_EQ(call.kind, RecordingSink::Kind::kBytes);
+    EXPECT_EQ(call.thread, base::GetThreadId());
+  }
+  EXPECT_EQ(ResponseSeqs(calls).size(), 2u);
+}
+
+// With a task runner, the end of a request is queued behind its responses, so
+// it still comes after them.
+TEST(RpcStreamTest, QueuedRequestDoneFollowsItsResponses) {
+  Rpc rpc;
+  RecordingSink sink;
+  auto transport_thread = base::ThreadTaskRunner::CreateAndStart();
+  Rpc::Stream stream(rpc, sink.Fn(), transport_thread.get(),
+                     sink.RequestDoneFn());
+
+  Write(stream, TwoRequests());
+  transport_thread.PostTaskAndWaitForTesting([] {});
+
+  auto calls = sink.calls();
+  ASSERT_GE(calls.size(), 3u);
+  for (const auto& call : calls)
+    EXPECT_EQ(call.thread, transport_thread.GetThreadIdForTesting());
+  EXPECT_EQ(calls.back().kind, RecordingSink::Kind::kRequestDone);
+  calls.pop_back();
+  for (const auto& call : calls)
+    EXPECT_EQ(call.kind, RecordingSink::Kind::kBytes);
+  EXPECT_EQ(ResponseSeqs(calls).size(), 2u);
 }
 
 }  // namespace
