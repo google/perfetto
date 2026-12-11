@@ -55,6 +55,11 @@ export async function getAdbTracingServiceState(
   }
   const stream = status.value;
   using consumerPort = await TracingProtocol.create(stream);
+  if (!consumerPort.hasMethod('QueryServiceState')) {
+    return errResult(
+      'QueryServiceState is not supported by this version of traced',
+    );
+  }
   const req = new protos.QueryServiceStateRequest({});
   const rpcCall = consumerPort.invokeStreaming('QueryServiceState', req);
   const resp = await rpcCall.promise;
