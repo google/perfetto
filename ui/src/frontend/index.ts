@@ -68,6 +68,8 @@ import {type HotkeyConfig, HotkeyContext} from '../widgets/hotkey_context';
 import {sleepMs} from '../base/utils';
 import type {Route} from '../public/app';
 
+// DNS: Test change.
+
 // =============================================================================
 // UI INITIALIZATION STAGES
 // =============================================================================
