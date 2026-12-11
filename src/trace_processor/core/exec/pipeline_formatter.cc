@@ -223,12 +223,27 @@ std::string StepString(const ExprProgram& program, uint32_t i) {
              StepString(program, step.b) + ", " + StepString(program, step.c) +
              ")";
     case ExprOp::kGlob:
-      return "(" + StepString(program, step.a) + " GLOB '" +
+    case ExprOp::kRegexp:
+      return "(" + StepString(program, step.a) +
+             (step.op == ExprOp::kGlob ? " GLOB '" : " REGEXP '") +
              program.patterns[step.b] + "')";
     case ExprOp::kIsNull:
       return "(" + StepString(program, step.a) + " IS NULL)";
     case ExprOp::kIsNotNull:
       return "(" + StepString(program, step.a) + " IS NOT NULL)";
+    case ExprOp::kAnd:
+      return binary("AND");
+    case ExprOp::kOr:
+      return binary("OR");
+    case ExprOp::kNot:
+      return "(NOT " + StepString(program, step.a) + ")";
+    case ExprOp::kIn: {
+      std::string list = "(" + StepString(program, step.a) + " IN (";
+      for (uint32_t k = 0; k < step.c; ++k) {
+        list += (k ? ", " : "") + std::to_string(program.values[step.b + k]);
+      }
+      return list + "))";
+    }
     case ExprOp::kConstantWherePresent:
       return "if_present(" + StepString(program, step.a) + ", " +
              std::to_string(step.int_value) + ")";
