@@ -29,6 +29,8 @@
 #include "src/perfetto_sql/syntaqlite/syntaqlite_perfetto.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/join.h"
+#include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/perfetto_sql/pipeline/compiler.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/scan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/physical_plan.h"
@@ -203,22 +205,23 @@ void Join::Lower(Lowering* c, const PlanNode& node) const {
   build.LowerInput(node, 1);
   uint32_t key = build.QueryPosition(build_key_);
   // The build side stores only the columns the join outputs.
-  std::vector<bool> unread(build.QueryRows().columns.size(), true);
-  // Sized up front: resize() would instantiate its own growth code.
-  std::vector<ex::JoinSpec::Output> outputs(outputs_.size());
+  core::BitVector unread =
+      core::BitVector::CreateWithSize(build.QueryRows().columns.size(), true);
+  auto outputs =
+      core::FlexVector<ex::JoinSpec::Output>::CreateWithSize(outputs_.size());
   for (size_t i = 0; i < outputs_.size(); ++i) {
     uint32_t position = build.QueryPosition(outputs_[i]);
-    unread[position] = false;
+    unread.clear(position);
     const PlanType& type = build.QueryRows().columns[position].type;
     outputs[i] = {position,
                   type.storage().value_or(core::StorageType{core::Int64{}})};
   }
   uint32_t build_pipeline =
-      build.FinishSide(std::make_unique<ex::JoinBuild>(key, std::move(unread)));
+      build.FinishSide(c->New<ex::JoinBuild>(key, std::move(unread)));
   ex::JoinSpec spec{
       left_ ? ex::JoinSpec::Kind::kLeft : ex::JoinSpec::Kind::kInner,
       c->QueryPosition(probe_key_), build_pipeline, std::move(outputs)};
-  c->AddOperator(std::make_unique<ex::Join>(std::move(spec)));
+  c->AddOperator(c->New<ex::Join>(std::move(spec)));
 }
 
 void Join::Serialize(PlanCodec& c) {

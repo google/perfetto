@@ -48,7 +48,10 @@
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/row_cursor.h"
 #include "src/trace_processor/core/exec/selection.h"
+#include "src/trace_processor/core/exec/sort.h"
 #include "src/trace_processor/core/exec/sorted_scan.h"
+#include "src/trace_processor/core/exec/test_utils.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "test/gtest_and_gmock.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -221,8 +224,8 @@ class SearchScansDiffTest : public ::testing::Test {
   // Lowers a filter-only logical plan to a scan and a Filter, reading the
   // scan in `direction`. An index is only read forwards.
   struct ExecPlan {
-    std::unique_ptr<Source> scan;
-    std::unique_ptr<Pipeline> pipeline;
+    const Source* scan = nullptr;
+    const Pipeline* pipeline = nullptr;
     std::vector<std::optional<ParamCaster<Values>>> casters;
   };
   // Params are cast for the type a column is read as: an id is a Uint32.
@@ -232,15 +235,15 @@ class SearchScansDiffTest : public ::testing::Test {
 
   std::optional<ExecPlan> Lower(const dataframe::LogicalPlan& plan,
                                 ReadDirection direction) {
-    std::vector<std::shared_ptr<const dataframe::Column>> columns;
+    FlexVector<const dataframe::Column*> columns;
     for (uint32_t i = 0; i < df_->column_names().size(); ++i) {
-      columns.push_back(df_->shared_column(i));
+      columns.push_back(&df_->column(i));
     }
     ExecPlan out;
     out.casters.resize(plan.filter_value_count);
-    std::vector<SortedScan::Search> searches;
-    std::vector<Filter::Condition> conditions;
-    std::vector<IndexScan::Equality> equalities;
+    FlexVector<SortedScan::Search> searches;
+    FlexVector<Filter::Condition> conditions;
+    FlexVector<IndexScan::Equality> equalities;
     const dataframe::Index* index = nullptr;
     bool empty = false;
     for (const auto& op : plan.ops) {
@@ -275,7 +278,7 @@ class SearchScansDiffTest : public ::testing::Test {
         }
         if (kind) {
           searches.push_back(
-              {df_->shared_column(f->col), *kind, f->op, *f->value_index});
+              {&df_->column(f->col), *kind, f->op, *f->value_index});
         } else {
           conditions.push_back({f->col, f->op, f->value_index.value_or(0)});
         }
@@ -287,7 +290,7 @@ class SearchScansDiffTest : public ::testing::Test {
           }
           out.casters[*p.value_index] =
               GetParamCaster<Values>(ReadAs(p.storage), p.op);
-          equalities.push_back({df_->shared_column(p.col), *p.value_index});
+          equalities.push_back({&df_->column(p.col), *p.value_index});
         }
         index = &df_->indexes()[idx->index];
       } else if (std::holds_alternative<dataframe::logical::Empty>(op)) {
@@ -300,46 +303,45 @@ class SearchScansDiffTest : public ::testing::Test {
     uint32_t rows = empty ? 0 : df_->row_count();
     if (empty) {
       // Provably empty, whatever else the plan does.
-      out.scan =
-          std::make_unique<DataframeScan>(std::move(columns), 0, direction);
+      out.scan = arena_.New<DataframeScan>(std::move(columns), 0u, direction);
     } else if (index) {
       if (direction == ReadDirection::kBackwards) {
         return std::nullopt;
       }
       // Searches of sorted columns cut the index's rows to their range.
-      out.scan = std::make_unique<IndexScan>(std::move(columns), *index,
-                                             std::move(equalities),
-                                             std::move(searches), &pool_);
+      out.scan = arena_.New<IndexScan>(std::move(columns), *index,
+                                       std::move(equalities),
+                                       std::move(searches), &pool_);
       ++index_scans_;
     } else if (searches.empty()) {
-      out.scan =
-          std::make_unique<DataframeScan>(std::move(columns), rows, direction);
+      out.scan = arena_.New<DataframeScan>(std::move(columns), rows, direction);
     } else {
-      out.scan = std::make_unique<SortedScan>(
-          std::move(columns), rows, std::move(searches), &pool_, direction);
+      out.scan = arena_.New<SortedScan>(std::move(columns), rows,
+                                        std::move(searches), &pool_, direction);
       ++sorted_scans_;
     }
-    std::vector<Pipeline::Step> steps;
+    FlexVector<Pipeline::Step> steps;
     // A scan lends nullable columns sparse, unless it copies the rows as an
     // index scan does; lay them out before anything reads them, as lowering
     // would.
-    std::vector<uint32_t> sparse;
+    FlexVector<uint32_t> sparse;
     for (uint32_t i = 0; i < df_->column_names().size() && !index; ++i) {
       if (!df_->column(i).null_storage.nullability().Is<NonNull>()) {
         sparse.push_back(i);
       }
     }
     if (!sparse.empty()) {
-      steps.emplace_back(std::make_unique<Expand>(std::move(sparse)));
+      steps.push_back(arena_.New<Expand>(std::move(sparse)));
     }
     if (!conditions.empty()) {
-      steps.emplace_back(
-          std::make_unique<Filter>(std::move(conditions), &pool_));
+      steps.push_back(arena_.New<Filter>(std::move(conditions), &pool_));
     }
-    out.pipeline = std::make_unique<Pipeline>(*out.scan, std::move(steps));
+    out.pipeline = arena_.New<Pipeline>(*out.scan, std::move(steps));
     return out;
   }
 
+  // Owns the scans and pipelines, so is declared first.
+  ObjectArena arena_;
   StringPool pool_;
   std::minstd_rand rng_{42};
   std::unique_ptr<dataframe::Dataframe> df_;
@@ -472,6 +474,53 @@ TEST_F(SearchScansDiffTest, FindsWhatTheInterpreterFinds) {
   EXPECT_GT(small_value_searches_, 0u);
   EXPECT_GT(sorted_scans_, 0u);
   EXPECT_GT(index_scans_, 0u);
+}
+
+// An index scan whose sorted searches can't cut its entries copies the rows
+// into its state, which is gone once its run ends. A breaker reading its
+// batches after that must still see the right ids.
+TEST_F(SearchScansDiffTest, IndexScanBatchesOutliveItsRun) {
+  ObjectArena arena;
+  // Enough rows of one tag that the copy is freed, not cleared, at run end.
+  Build(500000);
+  std::vector<const dataframe::Column*> columns;
+  for (uint32_t i = 0; i < df_->column_names().size(); ++i) {
+    columns.push_back(&df_->column(i));
+  }
+  // The {tag, dur} index, searched by tag alone.
+  const dataframe::Index& index = df_->indexes()[2];
+  ASSERT_EQ(index.columns().size(), 2u);
+  ASSERT_EQ(index.columns()[0], kTag);
+  IndexScan scan(
+      FlexVector<const dataframe::Column*>::CopyOf(columns), index,
+      {{&df_->column(kTag), 0}},
+      {{&df_->column(kTs), SortedScan::Search::Kind::kBinarySearch, Ge{}, 1}},
+      &pool_);
+  test::AfterBreaker run(scan, {}, arena.New<Sort>(SortSpec{{{kId, true}}}));
+
+  std::vector<Value> slots = {std::string("t0"), int64_t{0}};
+  Values fetcher;
+  fetcher.values = &slots;
+  std::vector<ParamValue> params(2);
+  GetParamCaster<Values>(StorageType{String{}}, Eq{})(fetcher, 0, pool_,
+                                                      &params[0]);
+  GetParamCaster<Values>(StorageType{Int64{}}, Ge{})(fetcher, 1, pool_,
+                                                     &params[1]);
+  run.context().SetParams(base::Span<const ParamValue>(
+      params.data(), params.data() + params.size()));
+
+  std::vector<uint32_t> expected =
+      RunInterpreter({{kTag, 0, Eq{}, std::nullopt}}, {slots[0]});
+  ASSERT_GT(expected.size() * sizeof(uint32_t), kRunKeptBytes);
+  std::sort(expected.rbegin(), expected.rend());
+  std::vector<uint32_t> actual;
+  base::Status status = run.Drain([&](const RowBatch& batch) {
+    for (uint32_t id : test::ReadColumn<uint32_t>(batch, kId)) {
+      actual.push_back(id);
+    }
+  });
+  ASSERT_TRUE(status.ok()) << status.message();
+  ASSERT_EQ(actual, expected);
 }
 
 }  // namespace

@@ -19,6 +19,7 @@ import {
   remapHotkeys,
 } from './command_manager';
 import {OmniboxManagerImpl} from './omnibox_manager';
+import {CORE_OWNER, getOwner, setOwner} from './ownership';
 
 describe('remapHotkeys', () => {
   test('single layer', () => {
@@ -173,6 +174,31 @@ describe('CommandManagerImpl error wrapping', () => {
   });
 });
 
+describe('CommandManagerImpl owners', () => {
+  let commandManager: CommandManagerImpl;
+
+  beforeEach(() => {
+    commandManager = new CommandManagerImpl(new OmniboxManagerImpl());
+  });
+
+  test('gives a command registered directly the owner core', () => {
+    commandManager.registerCommand({
+      id: 'cmd.direct',
+      name: 'Direct',
+      callback: () => {},
+    });
+    const cmd = commandManager.getCommand('cmd.direct');
+    expect(getOwner(cmd!)).toBe(CORE_OWNER);
+  });
+
+  test('keeps the owner of a command that already has one', () => {
+    const cmd = {id: 'cmd.owned', name: 'Owned', callback: () => {}};
+    setOwner(cmd, 'com.example.Owner');
+    commandManager.registerCommand(cmd);
+    expect(getOwner(cmd)).toBe('com.example.Owner');
+  });
+});
+
 describe('CommandManagerImpl macro execution', () => {
   let commandManager: CommandManagerImpl;
 
@@ -244,5 +270,62 @@ describe('CommandManagerImpl macro execution', () => {
     expect(cmdErr.cause.message).toContain(
       'Startup command "dev.perfetto.NonExistentCommand" is not on the allowlist and was blocked',
     );
+  });
+});
+
+describe('CommandManagerImpl.runCommandFromUser', () => {
+  let commandManager: CommandManagerImpl;
+  let reported: string[];
+
+  beforeEach(() => {
+    reported = [];
+    commandManager = new CommandManagerImpl(new OmniboxManagerImpl(), (cmd) =>
+      reported.push(cmd.id),
+    );
+  });
+
+  test('reports the command via onUserCommand and runs it', async () => {
+    let ran = false;
+    commandManager.registerCommand({
+      id: 'cmd.ok',
+      name: 'OK',
+      callback: () => {
+        ran = true;
+      },
+    });
+    await commandManager.runCommandFromUser('cmd.ok');
+    expect(reported).toEqual(['cmd.ok']);
+    expect(ran).toBe(true);
+  });
+
+  test('reports a command that fails, as an attempt', async () => {
+    commandManager.registerCommand({
+      id: 'cmd.fail',
+      name: 'Fail',
+      callback: () => {
+        throw new Error('failed');
+      },
+    });
+    await expect(commandManager.runCommandFromUser('cmd.fail')).rejects.toThrow(
+      CommandError,
+    );
+    expect(reported).toEqual(['cmd.fail']);
+  });
+
+  test("doesn't report an unknown command", async () => {
+    await expect(
+      commandManager.runCommandFromUser('cmd.unknown'),
+    ).rejects.toThrow();
+    expect(reported).toEqual([]);
+  });
+
+  test("runCommand doesn't report anything", async () => {
+    commandManager.registerCommand({
+      id: 'cmd.ok',
+      name: 'OK',
+      callback: () => {},
+    });
+    await commandManager.runCommand('cmd.ok');
+    expect(reported).toEqual([]);
   });
 });

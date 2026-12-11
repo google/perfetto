@@ -220,6 +220,16 @@ struct PERFETTO_EXPORT_COMPONENT Config {
   // TraceProcessor platform. Disabled by default. Do not enable this when
   // executing untrusted SQL.
   bool enable_sql_file_access = false;
+
+  // DO NOT SET: for internal use only, by trace_processor_shell and BigTrace.
+  //
+  // If true, InterruptQuery() also stops a running INCLUDE PERFETTO MODULE,
+  // which leaves that module failing until the trace is reloaded. By default
+  // a running INCLUDE finishes first, and the query stops right after it.
+  //
+  // TODO(b/592960324): remove once an INCLUDE can be interrupted without
+  // breaking its module.
+  bool interrupt_includes = false;
 };
 
 // Represents a dynamically typed value returned by SQL.

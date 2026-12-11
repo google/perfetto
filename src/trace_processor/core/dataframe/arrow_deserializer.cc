@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/span.h"
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/status_or.h"
 #include "perfetto/ext/base/string_view.h"
@@ -37,6 +38,7 @@
 #include "src/trace_processor/core/dataframe/dataframe.h"
 #include "src/trace_processor/core/dataframe/types.h"
 #include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/util/flatbuffer_reader.h"
 #include "src/trace_processor/util/trace_blob_view_reader.h"
 
@@ -255,7 +257,7 @@ void VisitNumericStorage(Storage* storage, Fn fn) {
 }
 
 template <typename T>
-void CopyDenseValues(const std::vector<TraceBlobView>& pieces,
+void CopyDenseValues(base::Span<const TraceBlobView> pieces,
                      uint32_t rows,
                      FlexVector<T>* output) {
   output->resize(rows);
@@ -346,10 +348,10 @@ void InstallValidity(Nullability nullability,
 }
 
 struct LocatedBatches {
-  std::vector<Block> dictionaries;
+  FlexVector<Block> dictionaries;
   Block block;
   size_t message_offset;
-  std::vector<uint8_t> field_types;
+  FlexVector<uint8_t> field_types;
 };
 
 // Phase 1: validate the outer file framing and locate the dictionary batches
@@ -400,7 +402,7 @@ base::StatusOr<LocatedBatches> LocateBatches(
     return InvalidFile();
   }
   auto fields = schema.VecTable(schema_field::kFields);
-  std::vector<uint8_t> field_types;
+  FlexVector<uint8_t> field_types;
   field_types.reserve(fields.size());
   for (uint32_t i = 0; i < fields.size(); ++i) {
     field_types.push_back(fields[i].Scalar<uint8_t>(field_field::kTypeType));
@@ -424,7 +426,7 @@ base::StatusOr<LocatedBatches> LocateBatches(
     return InvalidFile();
   }
 
-  std::vector<Block> dictionaries;
+  FlexVector<Block> dictionaries;
   dictionaries.reserve(dictionary_blocks.size());
   for (uint32_t i = 0; i < dictionary_blocks.size(); ++i) {
     Block dictionary = dictionary_blocks[i];
@@ -600,7 +602,7 @@ base::StatusOr<Dataframe> DeserializeFromArrow(
       spec.column_names.size() > std::numeric_limits<uint32_t>::max()) {
     return base::ErrStatus("Invalid dataframe spec");
   }
-  std::vector<const char*> column_names;
+  FlexVector<const char*> column_names;
   column_names.reserve(spec.column_names.size());
   for (const std::string& name : spec.column_names) {
     column_names.push_back(name.c_str());

@@ -46,10 +46,6 @@ inline void ProgressHandler(sqlite3* db,
 #endif
 }
 
-inline void Interrupt(sqlite3* db) {
-  sqlite3_interrupt(db);
-}
-
 }  // namespace perfetto::trace_processor::sqlite::db
 
 #endif  // SRC_TRACE_PROCESSOR_SQLITE_BINDINGS_SQLITE_DB_H_

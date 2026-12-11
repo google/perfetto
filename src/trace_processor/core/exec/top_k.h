@@ -21,20 +21,19 @@
 #include <memory>
 #include <optional>
 #include <utility>
-#include <vector>
 
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/exec/breaker.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
-#include "src/trace_processor/core/exec/run_held.h"
 #include "src/trace_processor/core/exec/sorted_rows.h"
+#include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::core::exec {
 
 struct TopKSpec {
-  std::vector<SortKey> keys;
+  FlexVector<SortKey> keys;
   // Holds the strings of the string keys, as for SortSpec.
   const StringPool* pool = nullptr;
   // How many rows to output.
@@ -49,7 +48,7 @@ struct TopKSpec {
 // order to rows held afresh. The last of those becomes the cutoff: from then
 // on, rows which do not come before it are dropped as they arrive, so on most
 // inputs pruning soon becomes rare.
-class TopK : public Breaker {
+class TopK final : public Breaker {
  public:
   static constexpr char kType = 0;
   const void* type() const override { return &kType; }
@@ -59,39 +58,41 @@ class TopK : public Breaker {
       out->held_reads.push_back(key.column);
     }
   }
-  void SetUnreadColumns(std::vector<bool> unread) override {
+  void SetUnreadColumns(BitVector unread) override {
     unread_ = std::move(unread);
   }
 
   explicit TopK(TopKSpec);
-  ~TopK() override;
 
  private:
   friend class PipelineFormatter;
 
   struct State : Breaker::State {
-    ~State() override;
+    using Breaker::State::State;
 
     // The rows held. Pruning appends the first of them to `spare`, which
-    // then takes over.
-    Held<std::unique_ptr<SortedRows>> rows{this};
-    Held<std::unique_ptr<SortedRows>> spare{this};
+    // then takes over. Either may hold the rows when a run starts, as both
+    // are emptied when one ends.
+    SortedRows* rows = &NewForRun<SortedRows>();
+    SortedRows* spare = &NewForRun<SortedRows>();
     // The cutoff's keys, laid out, and the strings of its string keys, by
-    // key. Set once the rows are first pruned.
-    RunValue<bool> has_cutoff{this};
-    Held<FlexVector<uint8_t>> cutoff{this};
-    Held<std::vector<std::optional<StringPool::Id>>> cutoff_strings{this};
+    // key. Set once the rows are first pruned, and only read after.
+    bool& has_cutoff = NewValue<bool>();
+    FlexVector<uint8_t>& cutoff = NewForRun<FlexVector<uint8_t>>();
+    FlexVector<std::optional<StringPool::Id>>& cutoff_strings =
+        NewForRun<FlexVector<std::optional<StringPool::Id>>>();
 
     // The keys of a batch, and the rows of it which come before the cutoff.
-    CallScratch<FlexVector<uint8_t>> keys;
-    CallScratch<FlexVector<uint32_t>> passing;
-    CallScratch<RowBatch> passed;
-    CallScratch<std::vector<FlatColumnReader<StringPool::Id>>> strings;
+    FlexVector<uint8_t>& keys = NewScratch<FlexVector<uint8_t>>();
+    FlexVector<uint32_t>& passing = NewScratch<FlexVector<uint32_t>>();
+    RowBatch& passed = NewScratch<RowBatch>();
+    FlexVector<FlatColumnReader<StringPool::Id>>& strings =
+        NewScratch<FlexVector<FlatColumnReader<StringPool::Id>>>();
 
-    RunValue<uint32_t> emitted{this};
+    uint32_t& emitted = NewValue<uint32_t>();
   };
 
-  std::unique_ptr<Breaker::State> CreateState() const override;
+  Breaker::State* CreateState(Context& context) const override;
   bool Consume(const RowBatch& in, Breaker::State& state) const override;
   bool Finalize(Breaker::State& state) const override;
   bool Serve(RowBatch& out, Breaker::State& state) const override;
@@ -106,7 +107,7 @@ class TopK : public Breaker {
 
   TopKSpec spec_;
   // Input columns no later step reads (see Operator::SetUnreadColumns).
-  std::vector<bool> unread_;
+  BitVector unread_;
 };
 
 }  // namespace perfetto::trace_processor::core::exec

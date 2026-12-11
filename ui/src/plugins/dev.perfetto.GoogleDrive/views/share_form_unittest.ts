@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import m from 'mithril';
+import {GDRIVE_PICKER_DOCS_URL} from '../dialogs';
 import {ShareForm, type ShareFormAttrs, type ShareState} from './share_form';
 
 function renderForm(
@@ -150,6 +151,9 @@ describe('ShareForm', () => {
       '.pf-gdrive-share__unsearchable-warning',
     );
     expect(warning).not.toBeNull();
+    expect(warning?.querySelector<HTMLAnchorElement>('a')?.href).toBe(
+      GDRIVE_PICKER_DOCS_URL,
+    );
     const makeSearchableBtn = warning?.querySelector('button');
     expect(makeSearchableBtn?.textContent).toContain('Make searchable');
     makeSearchableBtn!.click();
@@ -188,6 +192,9 @@ describe('ShareForm', () => {
       '.pf-gdrive-share__unsearchable-warning',
     );
     expect(warning).not.toBeNull();
+    expect(warning?.querySelector<HTMLAnchorElement>('a')?.href).toBe(
+      GDRIVE_PICKER_DOCS_URL,
+    );
     expect(warning?.querySelector('button')).toBeNull();
   });
 
@@ -235,7 +242,12 @@ describe('ShareForm', () => {
     expect(dismissBtn).not.toBeNull();
     dismissBtn!.click();
     expect(onDismiss).toHaveBeenCalledTimes(1);
-    expect(callout?.querySelector('a')).toBeNull();
+    const nonGooglerLinks = Array.from(
+      callout?.querySelectorAll<HTMLAnchorElement>('a') ?? [],
+    );
+    expect(nonGooglerLinks.map((a) => a.href)).toEqual([
+      GDRIVE_PICKER_DOCS_URL,
+    ]);
 
     const withBugLink = renderForm(
       {fileId: 'file123', permissions: []},
@@ -243,10 +255,15 @@ describe('ShareForm', () => {
       vi.fn(),
       {autoMadeSearchable: true, googlerOnlyFeatures: true},
     );
-    const link = withBugLink.querySelector<HTMLAnchorElement>(
-      '.pf-gdrive-share__permissions-info a',
+    const googlerLinks = Array.from(
+      withBugLink.querySelectorAll<HTMLAnchorElement>(
+        '.pf-gdrive-share__permissions-info a',
+      ),
     );
-    expect(link?.textContent).toContain('b/589689655');
-    expect(link?.href).toBe('https://b.corp.google.com/issues/589689655');
+    expect(googlerLinks.map((a) => a.href)).toEqual([
+      GDRIVE_PICKER_DOCS_URL,
+      'https://b.corp.google.com/issues/589689655',
+    ]);
+    expect(googlerLinks[1]?.textContent).toContain('b/589689655');
   });
 });

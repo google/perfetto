@@ -18,6 +18,12 @@
 
 namespace perfetto::trace_redaction {
 
+RedactionPrimitive::~RedactionPrimitive() = default;
+
+bool RedactionPrimitive::ShouldExecute(const Context&) const {
+  return true;
+}
+
 CollectPrimitive::~CollectPrimitive() = default;
 
 base::Status CollectPrimitive::Begin(Context*) const {

@@ -21,7 +21,6 @@
 #include <cstring>
 #include <numeric>
 #include <optional>
-#include <vector>
 
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
@@ -37,7 +36,6 @@
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/layout_column.h"
 #include "src/trace_processor/core/exec/row_batch.h"
-#include "src/trace_processor/core/exec/run_held.h"
 #include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
@@ -113,14 +111,14 @@ std::optional<SortedRows::KeyType> SortedRows::GetKeyType(
 }
 
 base::Status SortedRows::Append(const RowBatch& in,
-                                const std::vector<SortKey>& keys,
+                                base::Span<const SortKey> keys,
                                 const StringPool* pool,
                                 Context& context) {
   return Store(in, keys, pool, context, nullptr);
 }
 
 base::Status SortedRows::AppendLaidOut(const RowBatch& in,
-                                       const std::vector<SortKey>& keys,
+                                       base::Span<const SortKey> keys,
                                        const StringPool* pool,
                                        Context& context,
                                        const uint8_t* laid_out) {
@@ -128,7 +126,7 @@ base::Status SortedRows::AppendLaidOut(const RowBatch& in,
 }
 
 base::Status SortedRows::Store(const RowBatch& in,
-                               const std::vector<SortKey>& keys,
+                               base::Span<const SortKey> keys,
                                const StringPool* pool,
                                Context& context,
                                const uint8_t* laid_out) {
@@ -154,7 +152,7 @@ base::Status SortedRows::Store(const RowBatch& in,
 }
 
 base::Status SortedRows::CheckKeys(const RowBatch& in,
-                                   const std::vector<SortKey>& keys,
+                                   base::Span<const SortKey> keys,
                                    const StringPool* pool) {
   bool first = types_.empty() && !keys.empty();
   for (uint32_t k = 0; k < keys.size(); ++k) {
@@ -176,7 +174,7 @@ base::Status SortedRows::CheckKeys(const RowBatch& in,
       types_.push_back(*GetKeyType(in.column(keys[k].column), true));
       columns_.push_back({types_[k].layout, true, keys[k].descending});
     }
-    layout_.Assign(columns_);
+    layout_.Assign(columns_.span());
     strings_.resize(keys.size());
     pool_ = pool;
   }
@@ -184,7 +182,7 @@ base::Status SortedRows::CheckKeys(const RowBatch& in,
 }
 
 void SortedRows::LayOutKeys(const RowBatch& in,
-                            const std::vector<SortKey>& keys,
+                            base::Span<const SortKey> keys,
                             uint8_t* rows) const {
   for (uint32_t k = 0; k < keys.size(); ++k) {
     const ColumnView& column = in.column(keys[k].column);
@@ -292,18 +290,18 @@ void SortedRows::Place() {
   placed_ = rows_.Place(order, &in_place_);
 }
 
-void SortedRows::EndRun() {
+void SortedRows::EndRun(uint64_t kept) {
   types_.clear();
   strings_.clear();
   ranks_.Clear();
   pool_ = nullptr;
-  EndRunOf(&keys_);
-  rows_.EndRun();
-  EndRunOf(&order_);
+  Empty(&keys_, kept);
+  Empty(&rows_, kept);
+  Empty(&order_, kept);
   in_place_.batches.clear();
   placed_ = false;
-  EndRunOf(&in_place_.batch);
-  EndRunOf(&in_place_.row);
+  Empty(&in_place_.batch, kept);
+  Empty(&in_place_.row, kept);
 }
 
 void SortedRows::Clear() {

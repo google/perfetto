@@ -782,116 +782,68 @@ TEST_F(RedactPrintTest, DropTaskOutsidePackage) {
   ASSERT_FALSE(event.has_print());
 }
 
-class RedactSuspendResumeTest : public testing::Test {
- protected:
-  void SetUp() {
-    auto* events = packet_.mutable_ftrace_events();
-    events->set_cpu(kCpu);
-
-    for (const auto& action : {"syscore_suspend", "syscore_resume",
-                               "timekeeping_freeze", "not-allowed"}) {
-      auto* event = events->add_event();
-      event->set_timestamp(kTimeB);
-      event->set_pid(kPidA);
-
-      auto* suspend_resume = event->mutable_suspend_resume();
-      suspend_resume->set_action(action);
-      suspend_resume->set_start(0);
-      suspend_resume->set_val(3);
-    }
-
-    context_.timeline = std::make_unique<ProcessThreadTimeline>();
-
-    context_.timeline->Append(
-        ProcessThreadTimeline::Event::Open(kTimeA, kPidA, kNoParent, kUidA));
-    context_.timeline->Append(
-        ProcessThreadTimeline::Event::Open(kTimeA, kPidB, kNoParent, kUidB));
-    context_.timeline->Sort();
-
-    redact_.emplace_modifier<DoNothing>();
-    redact_.emplace_filter<AllowAll>();
-  }
-
-  RedactProcessEvents redact_;
-  protos::gen::TracePacket packet_;
-  Context context_;
-};
-
-TEST_F(RedactSuspendResumeTest, KeepTaskInsidePackage) {
+// Suspend/resume filtering is handled by FilterFtraceUsingSuspendResume and
+// non-app PID scrubbing is handled by MergeThreadsPids. RedactProcessEvents
+// passes suspend_resume events through untouched regardless of
+// ConnectedToPackage.
+TEST_F(RedactProcessEventsTest, PassesThroughSuspendResumeRegardlessOfPackage) {
   redact_.emplace_filter<ConnectedToPackage>();
+  redact_.emplace_modifier<ClearComms>();
 
-  context_.package_uid = kUidA;
-
-  auto packet_str = packet_.SerializeAsString();
-  ASSERT_OK(redact_.Transform(context_, &packet_str));
+  Context context;
+  context.timeline = std::make_unique<ProcessThreadTimeline>();
+  context.timeline->Append(
+      ProcessThreadTimeline::Event::Open(kTimeA, kPidA, kNoParent, kUidA));
+  context.timeline->Append(
+      ProcessThreadTimeline::Event::Open(kTimeA, kPidB, kNoParent, kUidB));
+  context.timeline->Sort();
+  context.package_uid = kUidB;
 
   protos::gen::TracePacket packet;
-  ASSERT_TRUE(packet.ParseFromString(packet_str));
+  auto* events = packet.mutable_ftrace_events();
+  events->set_cpu(kCpu);
 
-  ASSERT_TRUE(packet.has_ftrace_events());
-  ASSERT_EQ(packet.ftrace_events().event().size(), 4u);
-}
-
-// Only actions in the allowlist should be allowed.
-//
-// TODO(vaage): The allowlist is not configurable right now. If moved into the
-// context, it could be configured.
-TEST_F(RedactSuspendResumeTest, FiltersByAllowlist) {
-  redact_.emplace_filter<ConnectedToPackage>();
-
-  context_.package_uid = kUidA;
-
-  auto packet_str = packet_.SerializeAsString();
-  ASSERT_OK(redact_.Transform(context_, &packet_str));
-
-  protos::gen::TracePacket packet;
-  ASSERT_TRUE(packet.ParseFromString(packet_str));
-
-  ASSERT_TRUE(packet.has_ftrace_events());
-  ASSERT_EQ(packet.ftrace_events().event().size(), 4u);
-
+  // Outside-package PID (kPidA belongs to kUidA, target is kUidB).
   {
-    const auto& event = packet.ftrace_events().event().at(0);
-    ASSERT_TRUE(event.has_suspend_resume());
-    ASSERT_EQ(event.suspend_resume().action(), "syscore_suspend");
+    auto* event = events->add_event();
+    event->set_timestamp(kTimeB);
+    event->set_pid(kPidA);
+    auto* suspend_resume = event->mutable_suspend_resume();
+    suspend_resume->set_action("syscore_suspend");
+    suspend_resume->set_start(1);
+    suspend_resume->set_val(0);
   }
 
+  // Kernel swapper PID (0).
   {
-    const auto& event = packet.ftrace_events().event().at(1);
-    ASSERT_TRUE(event.has_suspend_resume());
-    ASSERT_EQ(event.suspend_resume().action(), "syscore_resume");
+    auto* event = events->add_event();
+    event->set_timestamp(kTimeB + 1);
+    event->set_pid(0);
+    auto* suspend_resume = event->mutable_suspend_resume();
+    suspend_resume->set_action("timekeeping_freeze");
+    suspend_resume->set_start(0);
+    suspend_resume->set_val(3);
   }
 
-  {
-    const auto& event = packet.ftrace_events().event().at(2);
-    ASSERT_TRUE(event.has_suspend_resume());
-    ASSERT_EQ(event.suspend_resume().action(), "timekeeping_freeze");
-  }
+  auto packet_str = packet.SerializeAsString();
+  ASSERT_OK(redact_.Transform(context, &packet_str));
 
-  // The fourth entry is an invalid action. While the other entries are valid
-  // and are retained, this one should be dropped.
-  ASSERT_FALSE(packet.ftrace_events().event().at(3).has_suspend_resume());
-}
+  protos::gen::TracePacket out_packet;
+  ASSERT_TRUE(out_packet.ParseFromString(packet_str));
+  ASSERT_TRUE(out_packet.has_ftrace_events());
+  ASSERT_EQ(out_packet.ftrace_events().event().size(), 2u);
 
-TEST_F(RedactSuspendResumeTest, DropTaskOutsidePackage) {
-  redact_.emplace_filter<ConnectedToPackage>();
+  const auto& e0 = out_packet.ftrace_events().event().at(0);
+  ASSERT_TRUE(e0.has_suspend_resume());
+  EXPECT_EQ(e0.suspend_resume().action(), "syscore_suspend");
+  EXPECT_EQ(e0.suspend_resume().start(), 1u);
+  EXPECT_EQ(e0.suspend_resume().val(), 0);
 
-  context_.package_uid = kUidB;
-
-  auto packet_str = packet_.SerializeAsString();
-  ASSERT_OK(redact_.Transform(context_, &packet_str));
-
-  protos::gen::TracePacket packet;
-  ASSERT_TRUE(packet.ParseFromString(packet_str));
-
-  ASSERT_TRUE(packet.has_ftrace_events());
-  ASSERT_EQ(packet.ftrace_events().event().size(), 4u);
-
-  // The task should have been removed, but the event will still remain.
-  ASSERT_FALSE(packet.ftrace_events().event().at(0).has_suspend_resume());
-  ASSERT_FALSE(packet.ftrace_events().event().at(1).has_suspend_resume());
-  ASSERT_FALSE(packet.ftrace_events().event().at(2).has_suspend_resume());
-  ASSERT_FALSE(packet.ftrace_events().event().at(3).has_suspend_resume());
+  const auto& e1 = out_packet.ftrace_events().event().at(1);
+  ASSERT_TRUE(e1.has_suspend_resume());
+  EXPECT_EQ(e1.suspend_resume().action(), "timekeeping_freeze");
+  EXPECT_EQ(e1.suspend_resume().start(), 0u);
+  EXPECT_EQ(e1.suspend_resume().val(), 3);
 }
 
 class RedactSchedBlockReasonTest : public testing::Test {

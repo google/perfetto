@@ -331,6 +331,11 @@ StatusOr<void> RwProtoCursor::Delete() {
 
   PROTOVM_ASSIGN_OR_RETURN(bool is_root, IsRoot());
   if (is_root) {
+    // Free the node's referenced data before dropping it. Cursors from
+    // RepeatedFieldIterator::GetCursor() have no parent link, so deleting an
+    // element during iteration also lands here and would otherwise leak the
+    // element's children.
+    allocator_->DeleteReferencedData(node_);
     node_->value = Node::Empty{};
     return StatusOr<void>::Ok();
   }
@@ -408,10 +413,12 @@ StatusOr<void> RwProtoCursor::ConvertToMessageIfNeeded(Node* node) {
     auto status_or_it = MapInsert(&index_to_node, index_to_node.Size(),
                                   std::move(*status_or_map_value));
     if (!status_or_it.IsOk()) {
+      // index_to_node is freed by DeleteReferencedData(), read it first.
+      auto inserted_count = static_cast<int>(index_to_node.Size());
       allocator_->DeleteReferencedData(&message);
       PROTOVM_RETURN(status_or_it,
                      "Insert repeated field (id = %u, index = %d)", field.id(),
-                     static_cast<int>(index_to_node.Size()));
+                     inserted_count);
     }
   }
 

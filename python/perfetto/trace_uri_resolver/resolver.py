@@ -14,9 +14,10 @@
 
 import dataclasses as dc
 import enum
-from typing import BinaryIO, Dict, Generator, List, Type, Union
+from collections.abc import Generator
+from typing import BinaryIO, Union
 from typing import Any, ClassVar, Optional
-from typing import Generic, Tuple, TypeVar, get_type_hints
+from typing import Generic, TypeVar, get_type_hints
 
 from perfetto.trace_uri_resolver import util
 
@@ -48,7 +49,7 @@ Constraint = Union[_T, ConstraintClass[_T]]
 # Not used in this repo, but part of the public API: external resolvers
 # (e.g. Google-internal ones) use it in their __init__ type hints and inspect
 # its structure at runtime via get_type_hints().
-ConstraintWithList = Union[Constraint[_T], Constraint[List[_T]]]
+ConstraintWithList = Union[Constraint[_T], Constraint[list[_T]]]
 
 
 class TraceUriResolver:
@@ -61,7 +62,7 @@ class TraceUriResolver:
     class CustomTraceResolver(TraceUriResolver):
       PREFIX = 'custom'
 
-      def __init__(self, build_branch: List[str] = None, id: str = None):
+      def __init__(self, build_branch: list[str] = None, id: str = None):
         self.build_branch = build_branch
         self.id = id
         self.db = init_db()
@@ -102,15 +103,15 @@ class TraceUriResolver:
     # metadata allows additional key-value pairs to be provided which are
     # associated for trace. For example, test names and iteration numbers
     # could be provivded for traces originating from lab tests.
-    metadata: Dict[str, str]
+    metadata: dict[str, str]
 
     def __init__(self,
                  trace: Union[TraceUri, TraceContent],
-                 metadata: Dict[str, str] = dict()):
+                 metadata: dict[str, str] = dict()):
       self.trace = trace
       self.metadata = metadata
 
-  def resolve(self) -> List['TraceUriResolver.Result']:
+  def resolve(self) -> list['TraceUriResolver.Result']:
     """Resolves a list of traces.
 
     Subclasses should implement this method and resolve the parameters
@@ -119,7 +120,7 @@ class TraceUriResolver:
     raise Exception('resolve is unimplemented for this resolver')
 
   @classmethod
-  def from_trace_uri(cls: Type['TraceUriResolver'],
+  def from_trace_uri(cls: type['TraceUriResolver'],
                      uri: TraceUri) -> 'TraceUriResolver':
     """Creates a resolver from a URI.
 
@@ -167,7 +168,7 @@ def _read_op(arg_str: str, op_start_ind: int) -> ConstraintClass.Op:
   raise ValueError('Could not find valid operator in uri arg_str: ' + arg_str)
 
 
-def _parse_arg(arg_str: str) -> Tuple[str, ConstraintClass.Op, str]:
+def _parse_arg(arg_str: str) -> tuple[str, ConstraintClass.Op, str]:
   """Parse argument string and return a tuple (key, operator, value).
 
   Given a string like 'branch_num>=4000', it returns a tuple ('branch_num',

@@ -654,7 +654,7 @@ async function fetchFieldValues(
     `);
     for (
       const rit = rRes.iter({
-        fname: STR,
+        fname: STR_NULL,
         ftype: STR_NULL,
         owned_id: NUM_NULL,
         ref_cls: STR_NULL,
@@ -670,14 +670,14 @@ async function fetchFieldValues(
     ) {
       if (rit.owned_id === null || rit.owned_id === 0) {
         fields.push({
-          name: rit.fname,
+          name: rit.fname ?? '',
           typeName: rit.ftype ?? '',
           value: {kind: 'prim', v: 'null'},
         });
       } else {
         const refCls = className(rit.ref_cls, rit.ref_deob);
         fields.push({
-          name: rit.fname,
+          name: rit.fname ?? '',
           typeName: rit.ftype ?? '',
           value: {
             kind: 'ref',
@@ -834,11 +834,13 @@ export async function fetchShortestPaths(
         ON r.reference_set_id = o.reference_set_id AND r.owned_id = e.cid
     `);
     for (
-      const it = fRes.iter({pid: NUM, cid: NUM, fname: STR});
+      const it = fRes.iter({pid: NUM, cid: NUM, fname: STR_NULL});
       it.valid();
       it.next()
     ) {
-      fieldMap.set(`${it.pid}:${it.cid}`, '.' + it.fname);
+      if (it.fname !== null) {
+        fieldMap.set(`${it.pid}:${it.cid}`, '.' + it.fname);
+      }
     }
   }
 
@@ -975,11 +977,13 @@ export async function fetchDominatorPaths(
         ON r.reference_set_id = o.reference_set_id AND r.owned_id = e.cid
     `);
     for (
-      const it = fRes.iter({pid: NUM, cid: NUM, fname: STR});
+      const it = fRes.iter({pid: NUM, cid: NUM, fname: STR_NULL});
       it.valid();
       it.next()
     ) {
-      fieldMap.set(`${it.pid}:${it.cid}`, '.' + it.fname);
+      if (it.fname !== null) {
+        fieldMap.set(`${it.pid}:${it.cid}`, '.' + it.fname);
+      }
     }
   }
 
@@ -1192,7 +1196,7 @@ export async function getInstance(
       let seqIdx = 0;
       for (
         const oait = oaRes.iter({
-          fname: STR,
+          fname: STR_NULL,
           owned_id: NUM_NULL,
           ref_cls: STR_NULL,
           ref_deob: STR_NULL,
@@ -1205,7 +1209,7 @@ export async function getInstance(
         oait.valid();
         oait.next()
       ) {
-        const raw = oait.fname;
+        const raw = oait.fname ?? '';
         let idx: number;
         if (raw.startsWith('[') && raw.endsWith(']')) {
           idx = parseInt(raw.slice(1, raw.length - 1), 10);

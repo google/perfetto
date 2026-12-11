@@ -16,8 +16,9 @@
 import inspect
 import os
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import Any, Optional, Union
 
 from google.protobuf import text_format
 
@@ -110,7 +111,7 @@ class Zip:
     - TextProto: serialized as a binary perfetto.protos.Trace
     - Path/DataPath: the raw bytes of an external file
   """
-  members: Dict[str, Union[str, bytes, 'TextProto', Path, DataPath]]
+  members: dict[str, Union[str, bytes, 'TextProto', Path, DataPath]]
 
 
 @dataclass
@@ -124,7 +125,7 @@ class Tar:
   (e.g. size) with a trailing space rather than a NUL, exactly as libarchive
   does. This exercises the parser's handling of such archives.
   """
-  members: Dict[str, Union[str, bytes, 'TextProto', Path, DataPath]]
+  members: dict[str, Union[str, bytes, 'TextProto', Path, DataPath]]
   macos_style: bool = False
 
 
@@ -142,7 +143,7 @@ class ExpectedError:
 @dataclass
 class SimpleperfProto:
   """Represents a simpleperf_proto binary file with inline generation."""
-  records: List[str]  # List of textproto strings for Record messages
+  records: list[str]  # list of textproto strings for Record messages
 
 
 @dataclass
@@ -179,7 +180,7 @@ class TraceInjector:
   ({'machine_id': 1001}, trusted_uid=123).
   '''
 
-  def __init__(self, packet_data_types: List[str], injected_fields: Dict[str,
+  def __init__(self, packet_data_types: list[str], injected_fields: dict[str,
                                                                          Any]):
     self.packet_data_types = packet_data_types
     self.injected_fields = injected_fields
@@ -209,7 +210,7 @@ class DiffTestBlueprint:
   trace_modifier: Union[TraceInjector, None] = None
   register_files_dir: Optional[DataPath] = None
   # If set, this test will only be run if all of these module_dependencies are enabled.
-  module_dependencies: Optional[List[str]] = None
+  module_dependencies: Optional[list[str]] = None
   index_dir: str = ''
   test_data_dir: str = ''
 
@@ -303,7 +304,7 @@ class TestSuite:
   def __test_name(self, method_name: str) -> str:
     return f"{self.class_name}:{method_name.split('test_',1)[1]}"
 
-  def fetch(self) -> List[Tuple[str, 'DiffTestBlueprint']]:
+  def fetch(self) -> list[tuple[str, 'DiffTestBlueprint']]:
     attrs = (getattr(self, name) for name in dir(self))
     methods = [attr for attr in attrs if inspect.ismethod(attr)]
     tests = []

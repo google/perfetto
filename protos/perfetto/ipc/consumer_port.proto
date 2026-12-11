@@ -302,6 +302,12 @@ message CloneSessionRequest {
     string unique_session_name = 4;
   }
 
+  // If set, reads of the cloned buffers keep packets older than
+  // BufferTypeConfig.V3.max_retention_ms. Used for bugreports, so they get all
+  // the history in the buffer.
+  // Introduced in: perfetto v60.
+  optional bool skip_max_retention_ms = 10;
+
   // If set, the trace filter will not have effect on the cloned session.
   // Used for bugreports.
   optional bool skip_trace_filter = 2;

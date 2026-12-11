@@ -183,7 +183,6 @@ class TraceWriterV2Impl : public TraceWriter,
 
   // Publishes the open fragment, if any.
   // - |continues_on_next| sets kFlagContinuesOnNextChunk.
-  // - After the publication, asks for a drain at the threshold.
   // - If a relocation needs a new chunk, applies the policy through
   //   TryStallForSpace(), with one stall deadline for each replacement
   //   acquisition.
@@ -193,8 +192,8 @@ class TraceWriterV2Impl : public TraceWriter,
   PERFETTO_ALWAYS_INLINE void EndPacketFragment(bool continues_on_next);
 
   // EndPacketFragment() after EndFragment() returned |result|, which is not
-  // kSuccess. Returns false if the rest of the packet is dropped.
-  bool RetryEndPacketFragment(SharedRingBufferWriter::EndFragmentResult result);
+  // kSuccess.
+  void RetryEndPacketFragment(SharedRingBufferWriter::EndFragmentResult result);
 
   // Decides what to do after |ring_buffer_writer_| found no free chunk: wait
   // for the reader, or drop the data.

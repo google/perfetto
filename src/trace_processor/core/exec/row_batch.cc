@@ -18,9 +18,9 @@
 
 #include <cstdint>
 #include <utility>
-#include <vector>
 
 #include "perfetto/base/logging.h"
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/exec/column_view.h"
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/variant.h"
@@ -52,6 +52,7 @@ RowBatch& RowBatch::operator=(RowBatch&& other) noexcept {
                other.buffer_count_);
   }
   selection_.CopyFrom(other.selection_);
+  last_ = false;
   other.Reset();
   return *this;
 }
@@ -62,10 +63,11 @@ void RowBatch::CopyFrom(const RowBatch& other) {
   own_buffers_.assign(other.buffers_, other.buffers_ + other.buffer_count_);
   Repoint();
   selection_.CopyFrom(other.selection_);
+  last_ = false;
 }
 
 void RowBatch::Project(const RowBatch& other,
-                       const std::vector<uint32_t>& columns) {
+                       base::Span<const uint32_t> columns) {
   Reset();
   for (uint32_t column : columns) {
     AddColumn(other.column(column), other.buffer(column));
@@ -94,6 +96,7 @@ void RowBatch::Reset() {
   own_buffers_.clear();
   Repoint();
   selection_.Reset(0);
+  last_ = false;
 }
 
 void RowBatch::Own() {

@@ -68,6 +68,7 @@ function derivePolicy(isInternalUser: boolean): Policy {
       : 'https://github.com/google/perfetto/issues/new',
     googlerOnlyFeatures: isInternalUser,
     defaultPlugins: isInternalUser ? ['dev.perfetto.GoogleDrive'] : [],
+    useAdvancedAnalytics: isInternalUser,
   };
 }
 
@@ -99,7 +100,7 @@ export interface AppInitArgs {
  */
 export class AppImpl implements App {
   readonly omnibox = new OmniboxManagerImpl();
-  readonly commands = new CommandManagerImpl(this.omnibox);
+  readonly commands: CommandManagerImpl;
   readonly pages: PageManagerImpl;
   readonly sidebar: SidebarManagerImpl;
   readonly plugins: PluginManagerImpl;
@@ -191,16 +192,30 @@ export class AppImpl implements App {
       this.embeddedMode,
       initArgs.analyticsSetting.get(),
       this.embedder.analyticsId,
+      () => this.policy,
+      () => this.trace?.traceInfo.traceLoadId,
     );
     this.pages = new PageManagerImpl(this.analytics);
+    this.commands = new CommandManagerImpl(this.omnibox, (cmd) =>
+      this.analytics.userRanCommand(cmd),
+    );
   }
 
   setActiveTrace(trace: TraceImpl) {
-    this.closeCurrentTrace();
+    this.disposeActiveTrace();
     this._activeTrace = trace;
+    this.analytics.activeTraceChanged();
   }
 
   closeCurrentTrace() {
+    const hadTrace = this._activeTrace !== undefined;
+    this.disposeActiveTrace();
+    if (hadTrace) {
+      this.analytics.activeTraceChanged();
+    }
+  }
+
+  private disposeActiveTrace() {
     this.omnibox.reset(/* focus= */ false);
 
     if (this._activeTrace) {
@@ -225,12 +240,15 @@ export class AppImpl implements App {
   // Must be called before analytics.initialize(), so that analytics can wait
   // for the answer before it starts sending.
   setIsInternalUser(promise: Promise<boolean>) {
-    this.analytics.setIsInternalUser(promise);
-    promise.then((value) => {
+    // Analytics gets the answer once the policy has been updated with it, so
+    // it can switch usage measuring on or off.
+    const policyUpdated = promise.then((value) => {
       this._policy = derivePolicy(value);
       localStorage.setItem(IS_INTERNAL_USER_KEY, value ? '1' : '0');
       raf.scheduleFullRedraw();
+      return value;
     });
+    this.analytics.setIsInternalUser(policyUpdated);
   }
 
   get trace(): TraceImpl | undefined {

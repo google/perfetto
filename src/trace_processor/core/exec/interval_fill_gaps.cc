@@ -18,10 +18,8 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <memory>
 #include <optional>
 #include <utility>
-#include <vector>
 
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/logging.h"
@@ -34,9 +32,10 @@
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/group_table.h"
 #include "src/trace_processor/core/exec/interval_lanes.h"
-#include "src/trace_processor/core/exec/run_held.h"
 #include "src/trace_processor/core/exec/sink.h"
 #include "src/trace_processor/core/exec/variant.h"
+#include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/core/util/interval_gaps.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -47,57 +46,53 @@ constexpr char kName[] = "INTERVAL FILL GAPS";
 }  // namespace
 
 struct IntervalFillGaps::State : OperatorState {
-  State(const IntervalFillGapsSpec& spec, Context& c)
-      : context(&c),
-        background_input(this, spec.background.pipeline),
-        background(this,
-                   spec.background,
-                   IntervalInputName{kName, "the background"}),
-        input(this, spec.input, IntervalInputName{kName, "the input"}),
-        keys(this, spec.input.key_columns) {}
-  ~State() override;
+  State(Context& c, const IntervalFillGapsSpec& spec)
+      : OperatorState(c),
+        background_input(*this, spec.background.pipeline),
+        background(NewForRun<CollectedLanes>(
+            spec.background,
+            IntervalInputName{kName, "the background"})),
+        input(NewForRun<LaneReader>(spec.input,
+                                    IntervalInputName{kName, "the input"})),
+        keys(NewForRun<LaneKeys>(spec.input.key_columns)) {}
 
-  Context* context;
   // The background, streamed in through the run's Context.
   PipelineUse background_input;
 
-  Held<base::Status> status{this};
   // Numbers lanes by key on both sides, if both have PER columns.
-  Held<GroupTable> lanes{this};
+  GroupTable& lanes = NewForRun<GroupTable>();
 
   // The background, read in full before any input.
-  RunValue<bool> background_read{this, false};
-  Held<CollectedLanes> background;
+  bool& background_read = NewValue<bool>(false);
+  CollectedLanes& background;
   // Whether each background lane had any input.
-  Held<std::vector<bool>> visited{this};
+  BitVector& visited = NewForRun<BitVector>();
 
   // The input, a lane at a time.
-  RunValue<bool> finished{this, false};
-  Held<LaneReader> input;
+  bool& finished = NewValue<bool>(false);
+  LaneReader& input;
   // If broadcasting, the PER values of the input batch's lanes, and the
   // handle of the current lane's.
-  Held<LaneKeys> keys;
-  RunValue<uint32_t> lane_key{this};
+  LaneKeys& keys;
+  uint32_t& lane_key = NewValue<uint32_t>();
   // The current input lane.
-  RunValue<uint32_t> lane{this};
-  Held<IntervalGaps> gaps{this};
+  uint32_t& lane = NewValue<uint32_t>();
+  IntervalGaps& gaps = NewForRun<IntervalGaps>();
 
   // The fillers served.
   // The shape of each output's input column, from the first input batch:
   // empty until then.
-  Held<std::vector<ColumnShape>> shapes{this};
+  FlexVector<ColumnShape>& shapes = NewForRun<FlexVector<ColumnShape>>();
   // How many gaps have been output, and whether the current input batch has
   // been output but its gaps have not.
-  RunValue<size_t> served{this};
-  RunValue<bool> serving{this, false};
-  Held<RowBatch> gathered{this};
-  Held<RowBatch> gathered_keys{this};
+  size_t& served = NewValue<size_t>();
+  bool& serving = NewValue<bool>(false);
+  RowBatch& gathered = NewForRun<RowBatch>();
+  RowBatch& gathered_keys = NewForRun<RowBatch>();
 
   // Scratch for one call: the rows of a filler being gathered.
-  CallScratch<std::vector<uint32_t>> rows;
+  FlexVector<uint32_t>& rows = NewScratch<FlexVector<uint32_t>>();
 };
-
-IntervalFillGaps::State::~State() = default;
 
 IntervalFillGaps::IntervalFillGaps(IntervalFillGapsSpec spec)
     : spec_(std::move(spec)) {
@@ -126,27 +121,20 @@ IntervalFillGaps::IntervalFillGaps(IntervalFillGapsSpec spec)
   }
 }
 
-IntervalFillGaps::~IntervalFillGaps() = default;
-
-std::unique_ptr<OperatorState> IntervalFillGaps::MakeState(
-    Context& context) const {
-  return std::make_unique<State>(spec_, context);
-}
-
-base::Status IntervalFillGaps::status(const OperatorState& state) const {
-  return state.Cast<const State>().status;
+OperatorState* IntervalFillGaps::MakeState(Context& context) const {
+  return context.NewState<State>(spec_);
 }
 
 bool IntervalFillGaps::EnsureBackgroundRead(State& s) const {
   if (!s.background_read) {
-    s.status = ReadBackground(s);
+    s.Fail(ReadBackground(s));
     s.background_read = true;
   }
-  return s.status.ok();
+  return !s.failed();
 }
 
 base::Status IntervalFillGaps::ReadBackground(State& s) const {
-  RETURN_IF_ERROR(s.background.Collect(s.background_input, *s.context,
+  RETURN_IF_ERROR(s.background.Collect(s.background_input, s.context(),
                                        shared_ ? &s.lanes : nullptr,
                                        std::numeric_limits<uint32_t>::max()));
   for (uint32_t i = 0; i < s.background.size(); ++i) {
@@ -164,7 +152,8 @@ base::Status IntervalFillGaps::ReadBackground(State& s) const {
       end = interval.end;
     }
   }
-  s.visited.assign(s.background.size(), false);
+  s.visited.clear();
+  s.visited.resize(s.background.size(), false);
   return base::OkStatus();
 }
 
@@ -178,7 +167,7 @@ void IntervalFillGaps::StartLane(uint32_t lane, uint32_t row, State& s) const {
   const uint32_t background_lane = broadcast_ ? 0 : lane;
   base::Span<const Interval> background;
   if (std::optional<uint32_t> i = s.background.Find(background_lane)) {
-    s.visited[*i] = true;
+    s.visited.set(*i);
     background = s.background.lane(*i).intervals;
   }
   s.gaps.StartLane(tag, background);
@@ -188,7 +177,7 @@ base::Status IntervalFillGaps::Cover(const RowBatch& in, State& s) const {
   RETURN_IF_ERROR(s.input.Start(in, shared_ ? &s.lanes : nullptr));
   LaneBatch lanes = s.input.batch();
   if (broadcast_) {
-    RETURN_IF_ERROR(s.keys.Hold(in, *s.context));
+    RETURN_IF_ERROR(s.keys.Hold(in, s.context()));
     // The open lane's keys are now carried.
     s.lane_key = LaneKeys::kCarried;
     s.gaps.set_lane(s.lane_key);
@@ -228,8 +217,8 @@ OpResult IntervalFillGaps::Execute(const RowBatch& in,
   if (!EnsureBackgroundRead(s)) {
     return OpResult::kError;
   }
-  s.status = Cover(in, s);
-  if (!s.status.ok()) {
+  s.Fail(Cover(in, s));
+  if (s.failed()) {
     return OpResult::kError;
   }
   if (s.shapes.empty()) {
@@ -252,7 +241,7 @@ OpResult IntervalFillGaps::Finish(RowBatch& out, OperatorState& state) const {
     s.gaps.EndLane();
     // Background lanes with no input are filled completely.
     for (uint32_t i = 0; i < s.visited.size() && !broadcast_; ++i) {
-      if (!s.visited[i]) {
+      if (!s.visited.is_set(i)) {
         s.gaps.StartLane(0, s.background.lane(i).intervals);
         s.gaps.EndLane();
       }
@@ -266,13 +255,13 @@ OpResult IntervalFillGaps::Finish(RowBatch& out, OperatorState& state) const {
 }
 
 OpResult IntervalFillGaps::ServeFillers(RowBatch& out, State& s) const {
-  std::vector<IntervalGaps::Gap>& gaps = s.gaps.gaps();
+  FlexVector<IntervalGaps::Gap>& gaps = s.gaps.gaps();
   auto count = static_cast<uint32_t>(
       std::min<size_t>(gaps.size() - s.served, kMaxBatchRows));
   const IntervalGaps::Gap* fillers = gaps.data() + s.served;
 
   BoundsColumns bounds;
-  bounds.Take(*s.context);
+  bounds.Take(s.context());
   s.rows.resize(count);
   // Strided reads from the gaps, which vector instructions do not speed up.
   PERFETTO_NO_VECTORIZE_LOOP
@@ -282,13 +271,13 @@ OpResult IntervalFillGaps::ServeFillers(RowBatch& out, State& s) const {
     s.rows[i] = fillers[i].id;
   }
   const uint32_t* rows = s.rows.data();
-  s.background.rows().Gather(&s.gathered, {rows, rows + count}, *s.context);
+  s.background.rows().Gather(&s.gathered, {rows, rows + count}, s.context());
   if (broadcast_) {
     PERFETTO_NO_VECTORIZE_LOOP
     for (uint32_t i = 0; i < count; ++i) {
       s.rows[i] = fillers[i].lane;
     }
-    s.keys.Gather(&s.gathered_keys, {rows, rows + count}, *s.context);
+    s.keys.Gather(&s.gathered_keys, {rows, rows + count}, s.context());
   }
 
   for (size_t i = 0; i < spec_.outputs.size(); ++i) {
@@ -306,10 +295,10 @@ OpResult IntervalFillGaps::ServeFillers(RowBatch& out, State& s) const {
         // differ between the input and the background.
         if (!s.shapes.empty() &&
             !SameLogicalType(ColumnShape::Of(column), s.shapes[i])) {
-          s.status = base::ErrStatus(
+          s.Fail(base::ErrStatus(
               "%s: column '%s' holds a different type in the background than "
               "in the input",
-              kName, spec_.outputs[i].name.c_str());
+              kName, spec_.outputs[i].name.c_str()));
           return OpResult::kError;
         }
         out.AddColumn(column, s.gathered.buffer(filler.index));
@@ -321,7 +310,7 @@ OpResult IntervalFillGaps::ServeFillers(RowBatch& out, State& s) const {
         break;
       case FillerSource::kNull:
         out.AddNullColumnLike(s.shapes.empty() ? nullptr : &s.shapes[i],
-                              spec_.outputs[i].fallback, *s.context);
+                              spec_.outputs[i].fallback, s.context());
         break;
     }
   }

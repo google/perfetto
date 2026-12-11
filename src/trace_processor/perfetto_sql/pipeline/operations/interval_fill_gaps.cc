@@ -248,7 +248,7 @@ void IntervalFillGaps::Lower(Lowering* c, const PlanNode& node) const {
     spec.outputs.push_back(std::move(lowered));
   }
   spec.background.pipeline = background.FinishSide();
-  c->AddOperator(std::make_unique<ex::IntervalFillGaps>(std::move(spec)));
+  c->AddOperator(c->New<ex::IntervalFillGaps>(std::move(spec)));
 }
 
 const OperationRegistration& IntervalFillGaps::registration() const {

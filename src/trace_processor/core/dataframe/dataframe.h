@@ -30,6 +30,7 @@
 
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/span.h"
 #include "perfetto/ext/base/status_or.h"
 #include "perfetto/public/compiler.h"
 #include "src/trace_processor/containers/string_pool.h"
@@ -162,8 +163,8 @@ class Dataframe {
   //   A StatusOr containing the QueryPlan or an error status.
   base::StatusOr<QueryPlan> PlanQuery(
       std::vector<FilterSpec>& filter_specs,
-      const std::vector<DistinctSpec>& distinct_specs,
-      const std::vector<SortSpec>& sort_specs,
+      base::Span<const DistinctSpec> distinct_specs,
+      base::Span<const SortSpec> sort_specs,
       const LimitSpec& limit_spec,
       uint64_t cols_used_bitmap) const;
 
@@ -174,8 +175,8 @@ class Dataframe {
   // the planner's choices rather than on the bytecode they produce.
   base::StatusOr<LogicalPlan> PlanQueryLogicalForTesting(
       std::vector<FilterSpec>& filter_specs,
-      const std::vector<DistinctSpec>& distinct_specs,
-      const std::vector<SortSpec>& sort_specs,
+      base::Span<const DistinctSpec> distinct_specs,
+      base::Span<const SortSpec> sort_specs,
       const LimitSpec& limit_spec,
       uint64_t cols_used_bitmap) const;
 

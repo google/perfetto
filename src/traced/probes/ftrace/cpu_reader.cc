@@ -839,12 +839,6 @@ bool CpuReader::ParseEvent(
     success &= ParseSysEnter(info, start, end, nested);
 
   } else if (PERFETTO_UNLIKELY(info.proto_field_id ==
-                               FtraceEvent::kSysExitFieldNumber)) {
-    // syscall sys_exit
-    protozero::Message* nested = begin_nested_message(info.proto_field_id);
-    success &= ParseSysExit(info, start, end, ds_config, nested, metadata);
-
-  } else if (PERFETTO_UNLIKELY(info.proto_field_id ==
                                FtraceEvent::kKprobeEventFieldNumber)) {
     // kprobes
     protozero::Message* nested = begin_nested_message(info.proto_field_id);
@@ -1065,50 +1059,6 @@ bool CpuReader::ParseSysEnter(const Event& info,
       arg_value = ReadValue<uint32_t>(element_ptr);
     }
     message->AppendVarInt(args_field.proto_field_id, arg_value);
-  }
-  return true;
-}
-
-// static
-bool CpuReader::ParseSysExit(const Event& info,
-                             const uint8_t* start,
-                             const uint8_t* end,
-                             const FtraceDataSourceConfig* ds_config,
-                             protozero::Message* message,
-                             FtraceMetadata* metadata) {
-  if (info.fields.size() != 2) {
-    PERFETTO_DLOG("Unexpected number of fields for sys_exit");
-    return false;
-  }
-  const auto& id_field = info.fields[0];
-  const auto& ret_field = info.fields[1];
-  if (start + id_field.ftrace_size + ret_field.ftrace_size > end) {
-    return false;
-  }
-  //    field:long id;
-  if (id_field.ftrace_type != kFtraceInt32 &&
-      id_field.ftrace_type != kFtraceInt64) {
-    return false;
-  }
-  const int64_t syscall_id = ReadSignedFtraceValue(
-      start + id_field.ftrace_offset, id_field.ftrace_type);
-  message->AppendVarInt(id_field.proto_field_id, syscall_id);
-  //    field:long ret;
-  if (ret_field.ftrace_type != kFtraceInt32 &&
-      ret_field.ftrace_type != kFtraceInt64) {
-    return false;
-  }
-  const int64_t syscall_ret = ReadSignedFtraceValue(
-      start + ret_field.ftrace_offset, ret_field.ftrace_type);
-  message->AppendVarInt(ret_field.proto_field_id, syscall_ret);
-  // for any syscalls which return a new filedescriptor
-  // we mark the fd as potential candidate for scraping
-  // if the call succeeded and is within fd bounds
-  if (ds_config->syscalls_returning_fd.count(syscall_id) && syscall_ret >= 0 &&
-      syscall_ret <= std::numeric_limits<int>::max()) {
-    const auto pid = metadata->last_seen_common_pid;
-    const auto syscall_ret_u = static_cast<uint64_t>(syscall_ret);
-    metadata->fds.insert(std::make_pair(pid, syscall_ret_u));
   }
   return true;
 }

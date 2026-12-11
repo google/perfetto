@@ -26,6 +26,7 @@
 
 #include "perfetto/base/logging.h"
 #include "perfetto/ext/base/flat_hash_map.h"
+#include "perfetto/ext/base/span.h"
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/status_or.h"
 #include "src/trace_processor/containers/string_pool.h"
@@ -44,7 +45,7 @@ namespace {
 // Estimates the distinct-value count of a finalized column, or 0 if unknown.
 // Only computed for HasDuplicates columns: unique columns select at most one
 // row regardless, and the planner already handles them exactly.
-uint32_t EstimateDistinct(base::FlatHashMap<int64_t, uint32_t>& counts,
+uint32_t EstimateDistinct(base::FlatHashMapV2<int64_t, uint32_t>& counts,
                           const Column& c) {
   if (!c.duplicate_state.Is<HasDuplicates>()) {
     return 0;
@@ -131,8 +132,8 @@ Dataframe& Dataframe::operator=(const Dataframe& other) {
 
 base::StatusOr<Dataframe::QueryPlan> Dataframe::PlanQuery(
     std::vector<FilterSpec>& filter_specs,
-    const std::vector<DistinctSpec>& distinct_specs,
-    const std::vector<SortSpec>& sort_specs,
+    base::Span<const DistinctSpec> distinct_specs,
+    base::Span<const SortSpec> sort_specs,
     const LimitSpec& limit_spec,
     uint64_t cols_used) const {
   ASSIGN_OR_RETURN(
@@ -144,8 +145,8 @@ base::StatusOr<Dataframe::QueryPlan> Dataframe::PlanQuery(
 
 base::StatusOr<LogicalPlan> Dataframe::PlanQueryLogicalForTesting(
     std::vector<FilterSpec>& filter_specs,
-    const std::vector<DistinctSpec>& distinct_specs,
-    const std::vector<SortSpec>& sort_specs,
+    base::Span<const DistinctSpec> distinct_specs,
+    base::Span<const SortSpec> sort_specs,
     const LimitSpec& limit_spec,
     uint64_t cols_used) const {
   return LogicalPlanner::Plan(row_count_, columns_, indexes_, filter_specs,
@@ -256,7 +257,7 @@ void Dataframe::FinalizeColumns(bool estimate_distinct) {
   finalized_ = true;
   // Reused across columns; Clear() keeps its capacity so it allocates at most
   // once for the whole dataframe.
-  base::FlatHashMap<int64_t, uint32_t> distinct_counts;
+  base::FlatHashMapV2<int64_t, uint32_t> distinct_counts;
   for (const auto& c : columns_) {
     switch (c->storage.type().index()) {
       case StorageType::GetTypeIndex<Uint32>():

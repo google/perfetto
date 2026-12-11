@@ -13,7 +13,7 @@
 # limitations under the License.
 
 import dataclasses as dc
-from typing import BinaryIO, Dict, List, Optional, Type, Union, cast
+from typing import BinaryIO, Optional, Union, cast
 
 from perfetto.trace_uri_resolver import util
 from perfetto.trace_uri_resolver.resolver import TraceContent
@@ -22,7 +22,7 @@ from perfetto.trace_uri_resolver.resolver import TraceUri
 from perfetto.trace_uri_resolver.resolver import TraceUriResolver
 
 TraceReference = Union[TraceUriResolver, TraceUri, TraceContent]
-TraceListReference = Union[TraceReference, List[TraceReference]]
+TraceListReference = Union[TraceReference, list[TraceReference]]
 
 
 class ResolverRegistry:
@@ -31,24 +31,23 @@ class ResolverRegistry:
   @dc.dataclass
   class Result:
     generator: TraceGenerator
-    metadata: Dict[str, str]
+    metadata: dict[str, str]
 
-  def __init__(self, resolvers: List[Type[TraceUriResolver]] = []):
+  def __init__(self, resolvers: list[type[TraceUriResolver]] = []):
     self.registry = dict()
 
     for resolver in resolvers:
       self.register(resolver)
 
-  def register(self, provider: Type[TraceUriResolver]):
+  def register(self, provider: type[TraceUriResolver]) -> None:
     self.registry[provider.PREFIX] = provider
 
-  def resolve(self, ref: TraceListReference) -> List['ResolverRegistry.Result']:
+  def resolve(self, ref: TraceListReference) -> list[Result]:
     if isinstance(ref, list):
       return [inner for outer in ref for inner in self._resolve_ref(outer)]
     return self._resolve_ref(ref)
 
-  def _resolve_ref(self,
-                   ref: TraceReference) -> List['ResolverRegistry.Result']:
+  def _resolve_ref(self, ref: TraceReference) -> list[Result]:
     if isinstance(ref, TraceUriResolver):
       return [
           _merge_metadata(outer, inner)

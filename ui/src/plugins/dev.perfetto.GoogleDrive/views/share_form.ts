@@ -24,7 +24,11 @@ import {Icon} from '../../../widgets/icon';
 import {Inline, Stack, StackAuto} from '../../../widgets/stack';
 import {LinearProgress} from '../../../widgets/linear_progress';
 import {TextInput} from '../../../widgets/text_input';
-import {renderErrorDetails, renderSearchableBugLink} from '../dialogs';
+import {
+  renderErrorDetails,
+  renderSearchableBugLink,
+  renderSearchableDocsLink,
+} from '../dialogs';
 import {
   type DriveFilePermission,
   gdriveOpenLink,
@@ -325,7 +329,8 @@ function renderPermissionsWarning(attrs: ShareFormAttrs): m.Children {
         }),
         m('.pf-gdrive-share__warning-body', [
           m('p.pf-gdrive-share__warning-text', [
-            'Make this file searchable within your organization so recipients can open your Perfetto link more easily.',
+            'Make this file searchable within your organization so recipients can open your Perfetto link more easily. ',
+            renderSearchableDocsLink(),
             renderSearchableBugLink(
               attrs.googlerOnlyFeatures,
               'pf-gdrive-share__searchable-bug-text',
@@ -357,7 +362,8 @@ function renderPermissionsWarning(attrs: ShareFormAttrs): m.Children {
         className: 'pf-gdrive-share__warning-icon',
       }),
       m('p.pf-gdrive-share__warning-text', [
-        'Recipients opening this Perfetto link may have to open the file in Google Drive first before Perfetto can load it.',
+        'Recipients opening this Perfetto link may have to open the file in Google Drive first before Perfetto can load it. ',
+        renderSearchableDocsLink(),
         renderSearchableBugLink(
           attrs.googlerOnlyFeatures,
           'pf-gdrive-share__searchable-bug-text',
@@ -376,7 +382,8 @@ function renderAutoMadeSearchableInfo(attrs: ShareFormAttrs): m.Children {
     }),
     m('.pf-gdrive-share__info-body', [
       m('p.pf-gdrive-share__info-text', [
-        'Perfetto made this file searchable within your organization so recipients can open your Perfetto link more easily.',
+        'Perfetto made this file searchable within your organization so recipients can open your Perfetto link more easily. ',
+        renderSearchableDocsLink(),
         renderSearchableBugLink(
           attrs.googlerOnlyFeatures,
           'pf-gdrive-share__searchable-bug-text',

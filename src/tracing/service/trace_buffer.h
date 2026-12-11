@@ -40,10 +40,6 @@ class TraceBuffer_WriterStats;
 
 // Virtual interface for trace buffers to enable multiple implementations.
 // This interface defines the minimal surface used by the tracing service.
-//
-// TODO(sashwinbalaji): Add a trace_buffer.cc with default no-op versions of
-// OnWriteCheckpoint() and similar calls, so each implementation doesn't
-// repeat them.
 class TraceBuffer {
  public:
   using WriterStats = TraceBuffer_WriterStats;
@@ -53,7 +49,7 @@ class TraceBuffer {
 
   // Type of trace buffer implementation.
   // TODO(primiano): remove this once TraceBufferV2 proves itself.
-  // kV2 and kV3 are experimental.
+  // kV3 is experimental.
   enum BufType {
     kV1,
     kV2,
@@ -105,7 +101,7 @@ class TraceBuffer {
   // Returns true if the buffer accepts tracing v2 data through
   // CopyChunkV2Untrusted(). The service offers tracing v2 only to data sources
   // that write into such a buffer.
-  virtual bool supports_tracing_v2() const = 0;
+  virtual bool supports_tracing_v2() const;
 
   // Copies a batch of SMB v2 fragments into the buffer. The caller must pass
   // fragments and batches in write order for each {ProducerID, WriterID}.
@@ -132,7 +128,7 @@ class TraceBuffer {
                                     const protozero::ConstBytes* fragments,
                                     size_t num_fragments,
                                     bool first_continues_from_prev,
-                                    bool last_continues_on_next) = 0;
+                                    bool last_continues_on_next);
 
   // Records a gap after the last SMB v2 batch that the writer appended.
   // Packets already in the buffer remain readable. The gap stays pending
@@ -143,7 +139,7 @@ class TraceBuffer {
   // Does nothing if the buffer holds no SMB v2 state for the writer. A caller
   // that cannot identify the destination can call this on every candidate
   // buffer without creating state for writers that never used it.
-  virtual void RecordChunkV2DataLoss(ProducerID, WriterID) = 0;
+  virtual void RecordChunkV2DataLoss(ProducerID, WriterID);
 
   // Increments abi_violations for a violation that the caller found outside
   // this buffer, e.g. a protocol error in a producer's ring buffer. This only
@@ -155,7 +151,7 @@ class TraceBuffer {
   // patches in CommitData(), ServiceRingBufferDrainer::Drain() or
   // ScrapeSharedMemoryBuffers().
   // The buffer can now read and move the available packets.
-  virtual void OnWriteCheckpoint() = 0;
+  virtual void OnWriteCheckpoint();
 
   // To read the contents of the buffer the caller needs to:
   //   BeginRead()
@@ -181,7 +177,7 @@ class TraceBuffer {
   // The caller must release all packets from previous reads before this call,
   // because their slices can point into the buffer.
   // Call BeginRead() before reading again.
-  virtual void MaybeCompact() = 0;
+  virtual void MaybeCompact();
 
   // Creates a read-only clone of the trace buffer. The read iterators of the
   // new buffer will be reset, as if no Read() had been called.
@@ -192,9 +188,14 @@ class TraceBuffer {
   // buffer is destroyed.
   // The service uses it to set up VMs and emit their state. The buffer feeds
   // packets to the VMs before overwriting them.
-  virtual TraceBufferProtoVms* protovms() = 0;
+  virtual TraceBufferProtoVms* protovms();
 
   virtual void set_read_only() = 0;
+
+  // Removes the buffer's time limit on how far back reads go, so later reads
+  // keep every packet the buffer holds. Does nothing on a buffer without one.
+  virtual void ClearMaxRetentionMs();
+
   virtual const TraceStats::BufferStats& stats() const = 0;
   virtual const WriterStats& writer_stats() const = 0;
   virtual size_t size() const = 0;

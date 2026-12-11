@@ -157,7 +157,7 @@ base::StatusOr<Tree::IdIndex> BuildIdIndex(base::Span<const int64_t> ids,
       !identity_ids && uint32_ids &&
       uint64_t(max_id) + 1 <= uint64_t(row_count) * kDenseIndexMaxSizeFactor;
   if (dense_ids) {
-    result.dense.resize(uint64_t(max_id) + 1, Tree::kNullParent);
+    result.dense.assign(uint64_t(max_id) + 1, Tree::kNullParent);
     for (uint32_t i = 0; i < row_count; ++i) {
       const uint32_t id = static_cast<uint32_t>(ids[i]);
       if (result.dense[id] != Tree::kNullParent) {
@@ -260,7 +260,7 @@ base::StatusOr<Tree> BuildFromRawColumns(
     }
   }
 
-  std::vector<uint32_t> order;
+  FlexVector<uint32_t> order;
   if (identity_order) {
     // A parent-before-child relation cannot contain a cycle. Keep its parent
     // storage and columns in place without constructing any row maps.
@@ -272,7 +272,7 @@ base::StatusOr<Tree> BuildFromRawColumns(
     // output row, fusing parent normalization with topological ordering.
     constexpr uint8_t kVisiting = 1;
     constexpr uint8_t kVisited = 2;
-    std::vector<uint8_t> state(row_count);
+    auto state = FlexVector<uint8_t>::CreateFilled(row_count, 0);
     order.reserve(row_count);
     result.parent = Slab<uint32_t>::Alloc(row_count);
     for (uint32_t start = 0; start < row_count; ++start) {
@@ -317,8 +317,7 @@ base::StatusOr<Tree> BuildFromRawColumns(
     // Gather all columns (including id/parent_id) in topological order.
     for (auto& rc : raw_cols) {
       result.names.push_back(std::move(rc.name));
-      result.columns.push_back(
-          GatherRawColumn(rc, row_count, base::MakeSpan(order)));
+      result.columns.push_back(GatherRawColumn(rc, row_count, order.span()));
     }
     // The reorder invalidated the input-space index; rebuild it from the
     // gathered id column, which is in output row order.

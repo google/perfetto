@@ -19,11 +19,14 @@
 
 #include <cstdint>
 #include <cstring>
-#include <memory>
-#include <vector>
+#include <utility>
 
 #include "perfetto/base/status.h"
 #include "src/trace_processor/core/exec/row_batch.h"
+#include "src/trace_processor/core/exec/run_memory.h"
+#include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/flex_vector.h"
+#include "src/trace_processor/core/util/object_arena.h"
 
 namespace perfetto::trace_processor::core::exec {
 
@@ -46,12 +49,12 @@ struct StepColumns {
   // The columns the step adds.
   uint32_t added = 0;
   // Every column of its input the step reads.
-  std::vector<uint32_t> reads;
+  FlexVector<uint32_t> reads;
   // Columns it reads back from rows it holds, so must hold even if unread.
-  std::vector<uint32_t> held_reads;
+  FlexVector<uint32_t> held_reads;
   // The columns of `reads` the step reads as a scan lends them, sparse (see
   // ColumnView::Kind::kSparse), so that they need no Expand before it.
-  std::vector<uint32_t> reads_sparse;
+  FlexVector<uint32_t> reads_sparse;
   // Whether an operator holds the columns a scan lends sparse as they are, so
   // that only those it reads otherwise need an Expand before it.
   bool keeps_sparse = false;
@@ -64,15 +67,20 @@ struct StepColumns {
 //  1. A plan is const once lowering ends: Sources, Transforms and Operators
 //     hold no values, and nothing the planner sets changes during a run.
 //  2. Whatever a step needs only during one call is not kept past it.
-//  3. Whatever a step keeps across calls is either set when its state is
-//     made and never changed, scratch for one call kept for its capacity
-//     (CallScratch<T>), or held for the run (Held<T> or RunValue<T>, see
-//     run_held.h). The executor ends the run of everything
-//     held when the step's stream ends: the step has served its last batch,
-//     or no more will be pulled from it, and again before a source is
-//     restarted (see Restart()). A step never clears its own state; a source
-//     only restarts its read position in Rewind(). A rewound state behaves
-//     exactly as a new one does.
+//  3. A state is plain data, which Context::NewState() checks: anything
+//     with storage of its own lives in an arena and the state points at it.
+//     Whatever a step keeps across calls is one of:
+//     - inline in the state: set when it is made and never changed, reset by
+//       a Source in Rewind(), or valid across runs;
+//     - a plain value a run changes (NewValue()), put back when it ends;
+//     - a container a run fills (NewForRun()), emptied when it ends, keeping
+//       only small memory;
+//     - a container used within one call (NewScratch()), emptied when the
+//       run ends but keeping its memory;
+//     - anything else the state keeps for as long as it lives
+//       (NewForState()), which runs leave alone.
+//     Runs end a pipeline at a time: when it is restarted (see Restart()), or
+//     when the run reading it ends. A step never clears its own state.
 //  4. A batch a step outputs never points into its state: its columns are in
 //     buffers from the run's Context, or borrow storage which outlives the
 //     run (see RowBatch). So a state's run can end while batches it output
@@ -82,12 +90,15 @@ struct StepColumns {
 //  6. Rows read after the step which produced them has finished are held by
 //     the run, never in a step's state.
 //
+// A step which fails says why with Context::Fail() and returns failure.
+//
 // A plan can be run more than once or concurrently, but it and its borrowed
 // dependencies must outlive each run.
 class OperatorState {
  public:
-  OperatorState() = default;
-  virtual ~OperatorState();
+  // Made by Context::NewState(), with its run members in the run memory of
+  // the pipeline being made.
+  explicit OperatorState(Context& context);
 
   OperatorState(const OperatorState&) = delete;
   OperatorState& operator=(const OperatorState&) = delete;
@@ -102,97 +113,49 @@ class OperatorState {
     return static_cast<const T&>(*this);
   }
 
-  // Ends the run of everything the state holds (see Held). Called by the
-  // executor, never by the step.
-  void EndRun() {
-    if (held_) {
-      EndHeldRuns();
-    }
-  }
+  Context& context() const { return *context_; }
 
-  // Whether the state holds anything for a run, which is settled once it is
-  // made.
-  bool holds() const { return held_ != nullptr; }
+  // Records `status` as the run's failure, unless it is ok (see
+  // Context::Fail()).
+  void Fail(base::Status status);
+  // Whether the run has failed.
+  bool failed() const;
+
+  // Same as Context's, for what this state keeps.
+  template <typename T, typename... Args>
+  T& NewForRun(Args&&... args) {
+    return context_->NewForRun<T>(std::forward<Args>(args)...);
+  }
+  template <typename T, typename... Args>
+  T& NewScratch(Args&&... args) {
+    return context_->NewScratch<T>(std::forward<Args>(args)...);
+  }
+  template <typename T>
+  T& NewValue(T initial = T()) {
+    return context_->NewValue<T>(initial);
+  }
+  template <typename T, typename... Args>
+  T& NewForState(Args&&... args) {
+    return context_->NewForState<T>(std::forward<Args>(args)...);
+  }
 
  private:
-  friend class Pipeline;
-  friend class PipelineUse;
-  template <typename T>
-  friend class RunValue;
-  template <typename T>
-  friend class Held;
-
-  // Something held for a run which ends it with a call made for its type
-  // (see Held).
-  struct HeldObject {
-    void* where;
-    void (*end_run)(void*);
-  };
-  // A plain value held for a run: where it is, and the bytes it starts each
-  // run with. Put back with a store, so ending a run calls nothing for it.
-  struct HeldValue {
-    void* where;
-    uint64_t initial;
-    uint32_t size;
-  };
-  // Everything the state holds for a run. Behind a pointer, made on the
-  // first registration, so a state holding nothing stays small.
-  struct Registry {
-    std::vector<HeldObject> held;
-    std::vector<HeldValue> values;
-    std::vector<base::Status*> statuses;
-  };
-
-  Registry& registry() {
-    if (!held_) {
-      held_ = std::make_unique<Registry>();
-    }
-    return *held_;
-  }
-  void EndHeldRuns();
-  void AddHeld(void* where, void (*end_run)(void*));
-  static void EndRuns(const Registry& registry);
-
-  std::unique_ptr<Registry> held_;
+  Context* context_;
 };
-
-inline void OperatorState::EndRuns(const Registry& registry) {
-  for (const HeldValue& value : registry.values) {
-    switch (value.size) {
-      case 1:
-        memcpy(value.where, &value.initial, 1);
-        break;
-      case 4:
-        memcpy(value.where, &value.initial, 4);
-        break;
-      default:
-        memcpy(value.where, &value.initial, 8);
-        break;
-    }
-  }
-  for (base::Status* status : registry.statuses) {
-    if (!status->ok()) {
-      *status = base::OkStatus();
-    }
-  }
-  for (const HeldObject& held : registry.held) {
-    held.end_run(held.where);
-  }
-}
 
 // Produces the batches a plan runs over.
 class Source {
  public:
-  virtual ~Source();
   Source(const Source&) = delete;
   Source& operator=(const Source&) = delete;
 
   // A source wrapping another source creates that source's state too, so one
   // call builds the whole chain. Any column a run fills for a batch comes from
   // `context`, which outlives the state.
-  virtual std::unique_ptr<OperatorState> MakeState(Context& context) const = 0;
+  virtual OperatorState* MakeState(Context& context) const = 0;
 
-  // Fills `out` and returns true, or returns false when no batches are left.
+  // Fills `out` and returns true, or returns false when no batches are left
+  // or on failure (see Context::failed()).
   // A column it computes is in a buffer from the run's Context; one it
   // borrows is onto storage which outlives the run (see RowBatch). A
   // successful empty batch is not exhaustion.
@@ -208,16 +171,14 @@ class Source {
   // Restarts from the first batch.
   virtual void Rewind(OperatorState& state) const = 0;
 
-  // After GetData() returns false, distinguishes exhaustion from failure.
-  virtual base::Status status(const OperatorState&) const {
-    return base::OkStatus();
-  }
-
   // Set when the batches served are read in place: each then holds only a
   // row count, its rows being the next of these. Valid until the run ends.
   virtual const RowsInPlace* InPlace(const OperatorState&) const {
     return nullptr;
   }
+  // Whether InPlace() can ever return non-null, so readers which cannot need
+  // not ask after every batch.
+  virtual bool HasInPlace() const;
 
   // Identifies the concrete class. Each class has a `static constexpr char
   // kType` and returns its address.
@@ -231,21 +192,18 @@ class Source {
 
  protected:
   Source() = default;
+  ~Source() = default;
 };
 
-// Ends the run of `state` (see Held) and starts `source` again from its
-// first batch. How every consumer restarts a source, so that nothing the last
-// run held survives into the next.
-inline void Restart(const Source& source, OperatorState& state) {
-  state.EndRun();
-  source.Rewind(state);
-}
+// Ends the run of the plan's main pipeline, whose source is `source`, clears
+// its failure, and starts it again from its first batch (see
+// Context::EndRun()).
+void Restart(const Source& source, OperatorState& state);
 
 // A step changing the batch it is given in place. Unlike an Operator it never
 // holds rows back, so a pipeline runs it with nothing copied or buffered.
 class Transform {
  public:
-  virtual ~Transform();
   Transform(const Transform&) = delete;
   Transform& operator=(const Transform&) = delete;
 
@@ -253,17 +211,10 @@ class Transform {
   // every column (StepColumns::Keeps::kAll).
   virtual void DescribeColumns(StepColumns* out) const = 0;
 
-  virtual std::unique_ptr<OperatorState> MakeState(Context&) const {
-    return std::make_unique<OperatorState>();
-  }
+  virtual OperatorState* MakeState(Context& context) const;
 
-  // False on failure, with status() saying why.
+  // False on failure, after saying why with Context::Fail().
   virtual bool Process(RowBatch& batch, OperatorState& state) const = 0;
-
-  // Why Process() returned false.
-  virtual base::Status status(const OperatorState&) const {
-    return base::OkStatus();
-  }
 
   // Identifies the concrete class. Each class has a `static constexpr char
   // kType` and returns its address.
@@ -277,6 +228,7 @@ class Transform {
 
  protected:
   Transform() = default;
+  ~Transform() = default;
 };
 
 enum class OpResult : uint8_t {
@@ -289,7 +241,7 @@ enum class OpResult : uint8_t {
   // `out` holds the last of the operator's output. It takes no more input,
   // Finish() is not called, and the steps before it are not pulled again.
   kFinished,
-  // The operator failed; status() says why.
+  // The operator failed, after saying why with Context::Fail().
   kError,
 };
 
@@ -302,7 +254,6 @@ enum class OpResult : uint8_t {
 // Finish().
 class Operator {
  public:
-  virtual ~Operator();
   Operator(const Operator&) = delete;
   Operator& operator=(const Operator&) = delete;
 
@@ -312,11 +263,9 @@ class Operator {
   // Tells an operator which holds rows which columns of its input no later
   // step reads, by column, so it need not hold them. Called by the planner
   // before the plan runs; an operator holding nothing ignores it.
-  virtual void SetUnreadColumns(std::vector<bool>) {}
+  virtual void SetUnreadColumns(BitVector) {}
 
-  virtual std::unique_ptr<OperatorState> MakeState(Context&) const {
-    return std::make_unique<OperatorState>();
-  }
+  virtual OperatorState* MakeState(Context& context) const;
 
   virtual OpResult Execute(const RowBatch& in,
                            RowBatch& out,
@@ -329,11 +278,6 @@ class Operator {
   virtual OpResult Finish(RowBatch& out, OperatorState&) const {
     out.Reset();
     return OpResult::kNeedMoreInput;
-  }
-
-  // Why Execute() or Finish() returned kError.
-  virtual base::Status status(const OperatorState&) const {
-    return base::OkStatus();
   }
 
   // As Source::InPlace(), for the batches Finish() outputs.
@@ -353,6 +297,7 @@ class Operator {
 
  protected:
   Operator() = default;
+  ~Operator() = default;
 };
 
 }  // namespace perfetto::trace_processor::core::exec

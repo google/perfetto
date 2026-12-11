@@ -44,7 +44,7 @@ class PrimesTraceParser
   void HandleSliceEnd(int64_t ts, primespb::TraceEdge::Decoder& edge_decoder);
   void HandleMark(int64_t ts, primespb::TraceEdge::Decoder& edge_decoder);
   void HandleFlows(
-      TrackId track_id,
+      SliceId slice_id,
       const primespb::TraceEdge::TraceEntityDetails::Decoder& details);
   StringPool::Id edge_id_string_;
   StringPool::Id parent_id_string_;

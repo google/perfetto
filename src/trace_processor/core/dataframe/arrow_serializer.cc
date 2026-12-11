@@ -23,11 +23,11 @@
 #include <limits>
 #include <string>
 #include <utility>
-#include <vector>
 
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/flat_hash_map.h"
+#include "perfetto/ext/base/span.h"
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/status_or.h"
 #include "src/trace_processor/containers/string_pool.h"
@@ -36,6 +36,7 @@
 #include "src/trace_processor/core/dataframe/dataframe.h"
 #include "src/trace_processor/core/dataframe/types.h"
 #include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/util/flatbuffer_writer.h"
 
 namespace perfetto::trace_processor::core::dataframe {
@@ -43,17 +44,17 @@ namespace perfetto::trace_processor::core::dataframe {
 struct ArrowSerializer::BodyPlan {
   uint32_t rows = 0;
   uint64_t size = 0;
-  std::vector<arrow_internal::FieldNode> nodes;
-  std::vector<arrow_internal::ArrowBuffer> buffers;
+  FlexVector<arrow_internal::FieldNode> nodes;
+  FlexVector<arrow_internal::ArrowBuffer> buffers;
 };
 
 struct ArrowSerializer::DictionaryPlan {
-  std::vector<StringPool::Id> values;
-  base::FlatHashMap<uint32_t, uint32_t> index_by_id;
+  FlexVector<StringPool::Id> values;
+  base::FlatHashMapV2<uint32_t, uint32_t> index_by_id;
   uint32_t data_length = 0;
   uint64_t body_size = 0;
-  std::vector<arrow_internal::ArrowBuffer> buffers;
-  std::vector<uint8_t> message;
+  FlexVector<arrow_internal::ArrowBuffer> buffers;
+  FlexVector<uint8_t> message;
 };
 
 namespace {
@@ -89,31 +90,32 @@ const uint8_t* NumericData(const Storage& storage) {
   return reinterpret_cast<const uint8_t*>(storage.unchecked_data<Uint32>());
 }
 
-void Append(std::vector<uint8_t>* output, const void* data, size_t size) {
+void Append(FlexVector<uint8_t>* output, const void* data, size_t size) {
   if (size) {
     const auto* bytes = static_cast<const uint8_t*>(data);
-    output->insert(output->end(), bytes, bytes + size);
+    output->append({bytes, bytes + size});
   }
 }
 
-void AppendU32(std::vector<uint8_t>* output, uint32_t value) {
+void AppendU32(FlexVector<uint8_t>* output, uint32_t value) {
   value = base::HostToLE(value);
   Append(output, &value, sizeof(value));
 }
 
-void AppendMessage(std::vector<uint8_t>* output,
-                   const std::vector<uint8_t>& metadata,
+void AppendMessage(FlexVector<uint8_t>* output,
+                   base::Span<const uint8_t> metadata,
                    uint32_t padded_size) {
   MessagePrefix prefix =
       HostToLE(MessagePrefix{kContinuation, static_cast<int32_t>(padded_size)});
   Append(output, &prefix, sizeof(prefix));
   Append(output, metadata.data(), metadata.size());
-  output->resize(output->size() + padded_size - metadata.size(), 0);
+  output->push_back_multiple(0, padded_size - metadata.size());
 }
 
-std::vector<uint8_t> FinishFlatbuffer(W* writer, W::Offset root) {
+FlexVector<uint8_t> FinishFlatbuffer(W* writer, W::Offset root) {
   writer->Finish(root);
-  return std::vector<uint8_t>(writer->data(), writer->data() + writer->size());
+  return FlexVector<uint8_t>::CopyOf(
+      {writer->data(), writer->data() + writer->size()});
 }
 
 base::Status Emit(const ArrowSerializer::WriteFn& write,
@@ -301,8 +303,8 @@ W::Offset BuildMessage(W& w,
 
 W::Offset BuildRecordBatch(W& w,
                            uint32_t rows,
-                           const std::vector<FieldNode>& nodes,
-                           const std::vector<ArrowBuffer>& buffers) {
+                           base::Span<const FieldNode> nodes,
+                           base::Span<const ArrowBuffer> buffers) {
   auto buffer_vector = w.WriteVecStruct(
       buffers.data(), static_cast<uint32_t>(buffers.size()), alignof(int64_t));
   auto node_vector = w.WriteVecStruct(
@@ -317,9 +319,9 @@ W::Offset BuildRecordBatch(W& w,
 W::Offset BuildDictionaryBatch(W& w,
                                int64_t id,
                                uint32_t length,
-                               const std::vector<ArrowBuffer>& buffers) {
-  std::vector<FieldNode> nodes{FieldNode{length, 0}};
-  auto data = BuildRecordBatch(w, length, nodes, buffers);
+                               base::Span<const ArrowBuffer> buffers) {
+  FieldNode node{length, 0};
+  auto data = BuildRecordBatch(w, length, {&node, &node + 1}, buffers);
   w.StartTable();
   w.FieldI64(dictionary_batch_field::kId, id);
   w.FieldOffset(dictionary_batch_field::kData, data);
@@ -328,7 +330,7 @@ W::Offset BuildDictionaryBatch(W& w,
 
 W::Offset BuildFooter(W& w,
                       W::Offset schema,
-                      const std::vector<Block>& dictionary_blocks,
+                      base::Span<const Block> dictionary_blocks,
                       const Block& block) {
   auto blocks = w.WriteVecStruct(&block, kRecordBatchCount, alignof(int64_t));
   auto dictionaries = w.WriteVecStruct(
@@ -365,7 +367,7 @@ base::Status WriteValidityBuffer(uint32_t rows,
   return output.Finish();
 }
 
-base::Status WriteUtf8OffsetBuffer(const std::vector<StringPool::Id>& values,
+base::Status WriteUtf8OffsetBuffer(base::Span<const StringPool::Id> values,
                                    const StringPool& pool,
                                    uint32_t data_length,
                                    BufferedOutput* output) {
@@ -612,7 +614,7 @@ base::Status ArrowSerializer::PlanBody(const Dataframe& dataframe,
 // and in the footer.
 base::Status ArrowSerializer::BuildFileFraming(const BodyPlan& plan) {
   auto build_schema = [this](W& w) {
-    std::vector<W::Offset> fields;
+    FlexVector<W::Offset> fields;
     fields.reserve(prepared_columns_.size());
     for (const auto& column : prepared_columns_) {
       fields.push_back(BuildField(w, column.name, column.storage_type,
@@ -629,13 +631,13 @@ base::Status ArrowSerializer::BuildFileFraming(const BodyPlan& plan) {
     return w.EndTable();
   };
   W schema_writer;
-  std::vector<uint8_t> schema = FinishFlatbuffer(
+  FlexVector<uint8_t> schema = FinishFlatbuffer(
       &schema_writer, BuildMessage(schema_writer, kHeaderSchema,
                                    build_schema(schema_writer), int64_t{}));
   W batch_writer;
   auto batch =
       BuildRecordBatch(batch_writer, plan.rows, plan.nodes, plan.buffers);
-  std::vector<uint8_t> batch_metadata = FinishFlatbuffer(
+  FlexVector<uint8_t> batch_metadata = FinishFlatbuffer(
       &batch_writer, BuildMessage(batch_writer, kHeaderRecordBatch, batch,
                                   static_cast<int64_t>(plan.size)));
   auto schema_size =
@@ -653,13 +655,13 @@ base::Status ArrowSerializer::BuildFileFraming(const BodyPlan& plan) {
   AppendMessage(&header_, schema, schema_size);
 
   uint64_t cursor = header_.size();
-  std::vector<Block> dictionary_blocks;
+  FlexVector<Block> dictionary_blocks;
   dictionary_blocks.reserve(dictionaries_.size());
   for (uint32_t i = 0; i < dictionaries_.size(); ++i) {
     DictionaryPlan& dictionary = dictionaries_[i];
     W writer;
     auto values = static_cast<uint32_t>(dictionary.values.size());
-    std::vector<uint8_t> dictionary_metadata = FinishFlatbuffer(
+    FlexVector<uint8_t> dictionary_metadata = FinishFlatbuffer(
         &writer, BuildMessage(writer, kHeaderDictionaryBatch,
                               BuildDictionaryBatch(writer, i, values,
                                                    dictionary.buffers),
@@ -683,7 +685,7 @@ base::Status ArrowSerializer::BuildFileFraming(const BodyPlan& plan) {
               static_cast<int32_t>(kMessagePrefixSize + metadata_size),
               {},
               static_cast<int64_t>(plan.size)};
-  std::vector<uint8_t> footer = FinishFlatbuffer(
+  FlexVector<uint8_t> footer = FinishFlatbuffer(
       &footer_writer, BuildFooter(footer_writer, build_schema(footer_writer),
                                   dictionary_blocks, block));
 

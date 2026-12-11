@@ -149,7 +149,7 @@ function procThreadAssociation(): RecordProbe {
     id: ADV_PROC_ASSOC_PROBE_ID,
     title: 'Process<>thread association',
     description:
-      'A union of ftrace events and /proc scrapers to capture thread<>process' +
+      'A union of ftrace events and /proc scrapers to capture thread<>process ' +
       'associations as soon as they are seen from the cpu_pipe_raw. This is ' +
       'to capture the information about the whole process (e.g., cmdline).',
     supportedPlatforms: ['ANDROID', 'CHROME_OS', 'LINUX'],

@@ -38,6 +38,7 @@ export default class implements PerfettoPlugin {
           group_concat(distinct t.id) as trackIds,
           count() as trackCount
         from track t
+        join _slice_track_summary using (id)
         where t.type = 'suspend_resume'
         group by t.machine_id
       )
@@ -46,13 +47,7 @@ export default class implements PerfettoPlugin {
         t.machineId as machineId,
         machine.name as machineName,
         machine.label_index as machineLabelIndex,
-        case
-          when
-            t.trackCount > 0
-          then
-            __max_layout_depth(t.trackCount, t.trackIds)
-          else 0
-        end as maxDepth
+        ifnull(__max_layout_depth(t.trackCount, t.trackIds), 0) as maxDepth
       from global_tracks_grouped t
       left join machine on machine.id = t.machineId
       order by t.machineId

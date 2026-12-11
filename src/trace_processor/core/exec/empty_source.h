@@ -17,8 +17,6 @@
 #ifndef SRC_TRACE_PROCESSOR_CORE_EXEC_EMPTY_SOURCE_H_
 #define SRC_TRACE_PROCESSOR_CORE_EXEC_EMPTY_SOURCE_H_
 
-#include <memory>
-
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 
@@ -36,9 +34,8 @@ class EmptySource final : public Source {
   const void* type() const override { return &kType; }
 
   EmptySource();
-  ~EmptySource() override;
 
-  std::unique_ptr<OperatorState> MakeState(Context&) const override;
+  OperatorState* MakeState(Context& context) const override;
   bool GetData(RowBatch& out, OperatorState&) const override;
   void Rewind(OperatorState&) const override;
 };

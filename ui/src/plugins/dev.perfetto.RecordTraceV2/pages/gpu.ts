@@ -68,7 +68,7 @@ function gpuWorkPeriod(): RecordProbe {
     id: 'gpu_work_period',
     title: 'GPU work period',
     description:
-      'Allows to track per package GPU work.' +
+      'Allows to track per package GPU work. ' +
       '(Available on recent Android 14+ kernels)',
     supportedPlatforms: ['ANDROID'],
     genConfig: function (tc: TraceConfigBuilder) {
@@ -107,7 +107,7 @@ function gpuMaliCounters(): RecordProbe {
     id: 'gpu_mali_counters',
     title: 'Mali GPU Counters',
     description:
-      'Records Mali GPU performance counters (Available on Valhall+).' +
+      'Records Mali GPU performance counters (Available on Valhall+). ' +
       'To enable the event producer, run: ```adb shell gpu_counter_producer```',
     supportedPlatforms: ['ANDROID'],
     settings,
