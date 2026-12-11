@@ -141,10 +141,12 @@ SELECT
   cast_int!(value) AS value,
   android_battery_stats_counter_to_string(name, value) AS value_name
 FROM counter
-JOIN counter_track
-  ON counter.track_id = counter_track.id
+JOIN counter_track ON counter.track_id = counter_track.id
 WHERE
-  counter_track.name GLOB 'battery_stats.*';
+  counter_track.name GLOB 'battery_stats.*'
+  AND counter.track_id IN (
+    SELECT id FROM counter_track WHERE name GLOB 'battery_stats.*'
+  );
 
 -- View of slices derived from battery_stats events. Battery stats records all
 -- events as instants, however some may indicate whether something started or
@@ -189,8 +191,7 @@ WITH
       str_split(slice.name, '=', 1) AS key,
       substr(slice.name, 1, 1) = '+' AS start
     FROM slice
-    JOIN track
-      ON slice.track_id = track.id
+    JOIN track ON slice.track_id = track.id
     WHERE
       track_name GLOB 'battery_stats.*'
       AND substr(slice.name, 1, 1) IN ('+', '-')
