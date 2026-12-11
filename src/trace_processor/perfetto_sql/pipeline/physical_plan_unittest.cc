@@ -130,8 +130,9 @@ class PhysicalPlanTest : public ::testing::Test {
     }
     PERFETTO_CHECK(std::holds_alternative<PerfettoSqlParser::Pipeline>(
         parser.statement()));
-    return std::move(
-        std::get<PerfettoSqlParser::Pipeline>(parser.TakeStatement()).plan);
+    return TestCatalog::ExtractPlan(
+        std::get<PerfettoSqlParser::Pipeline>(parser.TakeStatement())
+            .statement);
   }
 
   base::StatusOr<std::unique_ptr<PhysicalPlan>> Plan(const std::string& sql) {
@@ -1045,8 +1046,8 @@ TEST_F(PhysicalPlanTest, OutputBindingsUseIdsRatherThanBatchPositions) {
       "FROM tree |> TREE ACCUMULATE DOWN SUM(self) AS path "
       "|> TREE ACCUMULATE UP SUM(path) AS total"));
   ASSERT_TRUE(parser.Next()) << parser.status().message();
-  auto logical = std::move(
-      std::get<PerfettoSqlParser::Pipeline>(parser.TakeStatement()).plan);
+  auto logical = TestCatalog::ExtractPlan(std::move(
+      std::get<PerfettoSqlParser::Pipeline>(parser.TakeStatement()).statement));
   ColumnId total = logical.output().back().id;
   ColumnId id = logical.output().front().id;
   // Project and alias the same value twice, independently of the source names.
@@ -1104,8 +1105,8 @@ TEST_F(PhysicalPlanTest, DiagnosticsUseDefiningNamesAfterProjection) {
   parser.Reset(SqlSource::FromExecuteQuery(
       "FROM tree |> TREE ACCUMULATE UP SUM(self) AS total"));
   ASSERT_TRUE(parser.Next()) << parser.status().message();
-  auto logical = std::move(
-      std::get<PerfettoSqlParser::Pipeline>(parser.TakeStatement()).plan);
+  auto logical = TestCatalog::ExtractPlan(std::move(
+      std::get<PerfettoSqlParser::Pipeline>(parser.TakeStatement()).statement));
   // Neither the original input name nor its value is exposed in the result.
   logical.output() = {
       {logical.names().Intern("id"), logical.output().front().id},

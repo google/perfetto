@@ -32,11 +32,7 @@ namespace perfetto::trace_processor::pipeline {
 
 base::StatusOr<std::string> PreparedStatement::ToSqliteSql(
     const PlanKey& key) && {
-  return SelectPipelineSql(std::move(*plan_), key);
-}
-
-base::StatusOr<std::string> SelectPipelineSql(LogicalPlan plan,
-                                              const PlanKey& key) {
+  LogicalPlan plan = std::move(*plan_);
   if (plan.output().size() > kMaxPipelineColumns) {
     return base::ErrStatus("A pipeline can output at most %u columns, not %zu",
                            kMaxPipelineColumns, plan.output().size());
