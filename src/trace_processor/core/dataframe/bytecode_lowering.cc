@@ -413,7 +413,16 @@ void BytecodeLowering::LowerIndexFilter(const logical::IndexFilter& idx) {
         bc.arg<B::null_bv_register>() = null_bv_reg;
         bc.arg<B::value_list_register>() = value_list_reg;
         bc.arg<B::index_register>() = source_reg;
-        bc.arg<B::source_range_register>() = range_reg;
+        // When the list is too long to binary search the index, FilterIn
+        // scans instead: the rows of the range if this is the first filter on
+        // the index, as the index then holds them all. After an Eq filter, it
+        // must scan the entries that filter left in the index instead, so it
+        // is given no range.
+        if (&p == &idx.predicates.front()) {
+          bc.arg<B::source_range_register>() = range_reg;
+        } else {
+          bc.arg<B::source_range_register>() = {};
+        }
         bc.arg<B::source_register>() = {};
         bc.arg<B::dest_register>() = output_span_reg;
       }

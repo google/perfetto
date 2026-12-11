@@ -681,6 +681,38 @@ inline PERFETTO_ALWAYS_INLINE void FilterInRangeScan(
   dest.e = write;
 }
 
+// The rows of `entries`, part of an index, whose value is in an IN's list,
+// written to `dest` in increasing order, testing each against the list's hash
+// map. `dest` must not overlap `entries`.
+template <typename T, typename N>
+inline PERFETTO_ALWAYS_INLINE void FilterInEntryScan(
+    const CastFilterValueListResult& cast_result,
+    base::Span<const uint32_t> entries,
+    const typename T::cpp_type* data,
+    const BitVector* bv,
+    const uint32_t* popcount,
+    base::Span<uint32_t>& dest) {
+  static_assert(!std::is_same_v<T, Id>, "Id columns are never indexed");
+  using HM =
+      StorageType::VariantTypeAtIndex<T,
+                                      CastFilterValueListResult::ValueHashMap>;
+  const auto& hm = base::unchecked_get<HM>(cast_result.hash_map);
+  uint32_t* write = dest.b;
+  for (const uint32_t* it = entries.b; it != entries.e; ++it) {
+    uint32_t si = IndexToStorageIndex<N>(*it, bv, popcount);
+    if (si == std::numeric_limits<uint32_t>::max()) {
+      continue;
+    }
+    if (hm.Find(data[si]) != nullptr) {
+      *write++ = *it;
+    }
+  }
+  dest.e = write;
+  // The index lists entries in value order: sort by row, as every other path
+  // of FilterIn produces.
+  SortRowIndices(dest.b, dest.e);
+}
+
 // Copies the rows of `source` which lie in `range` to `out`, in order,
 // returning the end of those written. `out` may be `source.b`.
 inline PERFETTO_ALWAYS_INLINE uint32_t* CopySpanIntersectingRange(
