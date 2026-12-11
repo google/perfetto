@@ -17,10 +17,12 @@
 #ifndef SRC_TRACED_PROBES_FTRACE_TEST_CPU_READER_SUPPORT_H_
 #define SRC_TRACED_PROBES_FTRACE_TEST_CPU_READER_SUPPORT_H_
 
+#include <map>
 #include <memory>
 #include <string>
 
 #include "src/traced/probes/ftrace/proto_translation_table.h"
+#include "src/traced/probes/ftrace/tracefs.h"
 
 namespace perfetto {
 
@@ -35,6 +37,28 @@ struct ExamplePage {
 // Create a ProtoTranslationTable using the format files in
 // directory |name|. Caches the table for subsequent lookups.
 ProtoTranslationTable* GetTable(const std::string& name);
+
+// A Tracefs that serves file contents from memory instead of the filesystem.
+// Files are added with paths relative to the tracefs root, for example
+// "events/header_page" or "events/sched/sched_switch/format". Reading any
+// other file fails. Useful for tests that need only a handful of format files,
+// as the formats can be kept next to the test expectations.
+class InMemoryTracefs : public Tracefs {
+ public:
+  InMemoryTracefs();
+  ~InMemoryTracefs() override;
+
+  void AddFile(const std::string& path, const std::string& contents);
+
+ protected:
+  bool ReadFile(const std::string& path, std::string* str) const override;
+
+ private:
+  std::map<std::string, std::string> files_;
+};
+
+// A page header ("events/header_page") as found on 64-bit kernels.
+extern const char kPageHeader64Bit[];
 
 // Convert xxd output into binary data.
 std::unique_ptr<uint8_t[]> PageFromXxd(const std::string& text);
