@@ -83,6 +83,8 @@ export namespace Billboard {
   export interface SectionAttrs {
     // Heading shown above the value (rendered uppercase).
     readonly label: m.Children;
+    // Optional tooltip shown via a help icon next to the label.
+    readonly help?: m.Children;
     // The headline figure for this segment.
     readonly value: m.Children;
     // Optional muted caption shown beneath the value.
@@ -96,7 +98,10 @@ export namespace Billboard {
   export class Section implements m.ClassComponent<SectionAttrs> {
     view({attrs}: m.Vnode<SectionAttrs>) {
       return m('.pf-memscope-billboard__section', [
-        m('.pf-memscope-billboard__label', attrs.label),
+        m('.pf-memscope-billboard__label-row', [
+          m('.pf-memscope-billboard__label', attrs.label),
+          attrs.help !== undefined && m(HelpTooltip, {content: attrs.help}),
+        ]),
         m('.pf-memscope-billboard__value', attrs.value),
         attrs.sub !== undefined && m('.pf-memscope-billboard__sub', attrs.sub),
       ]);

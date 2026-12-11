@@ -74,7 +74,12 @@ export function deltaText(n: number, text: string = formatDelta(n)): m.Child {
 // sub-line). Used for the top billboard row and the per-section cards. Each
 // group is a Billboard.Section, so multiple groups lay out side by side.
 export function statCard(
-  stats: {label: string; value: m.Children; sub?: m.Children}[],
+  stats: {
+    label: string;
+    value: m.Children;
+    sub?: m.Children;
+    help?: m.Children;
+  }[],
 ): m.Child {
   return m(
     '.pf-memscope-billboard',

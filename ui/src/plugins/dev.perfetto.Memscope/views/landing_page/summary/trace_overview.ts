@@ -12,83 +12,68 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// The top-level "trace overview" billboard: a row of headline stat cards for
-// one process (uptime / OOM score, peak RSS + spike, memory Δ + trend). Each
-// underlying query has its own slot so they load independently, and every card
-// is always rendered: missing facts show "N/A" rather than dropping the card.
-// Spans the whole trace, independent of the page's snapshot selection.
+// The top-level "trace overview" billboard: headline memory stat cards for one
+// process (Peak / Anon RSS, memory Δ + trend, and DMA Buffer RSS when present).
+// Uptime and OOM score live in the top process header bar beside the process
+// selector.
 
 import m from 'mithril';
 import {AsyncMemo} from '../../../../../base/async_memo';
 import {Time, type time} from '../../../../../base/time';
 import type {Trace} from '../../../../../public/trace';
-import {
-  LONG,
-  NUM,
-  NUM_NULL,
-  STR,
-} from '../../../../../trace_processor/query_result';
-import {deltaText, formatBytes, formatDelta, statCard} from '../mem_format';
+import {LONG, NUM, NUM_NULL} from '../../../../../trace_processor/query_result';
 import {BillboardStrip} from '../../../components/billboard';
-import {ColorChip} from '../../../components/color_chip';
-import {oomScoreBucket, oomBucketLabel} from '../../../process_data';
+import {deltaText, formatBytes, formatDelta, statCard} from '../mem_format';
+import {nearestByTs} from '../selection';
 
-// Uptime + OOM score, from the process's last heap-graph dump.
-interface StatsData {
-  readonly uptime?: number; // ns, at the last heap dump
-  readonly oomScoreAdj?: number; // at the last heap dump
-}
-
-// RSS counter maxima over the whole trace.
-interface CounterData {
-  readonly rssWatermark?: number; // max of mem.rss.watermark
-  readonly rssMax?: number; // max of mem.rss
+// Process memory stats from heap-graph dumps (useful on heap-dump-only
+// traces without smaps, and for DMA-BUF RSS), ts-sorted ascending.
+interface DumpMemStat {
+  readonly ts: time;
+  readonly anonRssAndSwapSize?: number;
+  readonly dmabufRssSize?: number;
 }
 
 // Per-snapshot total anon+swap (smaps), ts-sorted across the whole trace.
 type AnonSwapSeries = readonly {ts: time; total: number}[];
 
-async function loadStats(trace: Trace, upid: number): Promise<StatsData> {
-  await trace.engine.query(
-    'INCLUDE PERFETTO MODULE android.memory.heap_graph.heap_graph_stats;',
-  );
-  const res = await trace.engine.query(`
-    SELECT
-      s.process_uptime AS uptime,
-      s.oom_score_adj AS oom_score_adj
-    FROM android_heap_graph_stats s
-    WHERE s.upid = ${upid}
-    ORDER BY s.graph_sample_ts DESC
-    LIMIT 1
-  `);
-  const it = res.iter({uptime: NUM_NULL, oom_score_adj: NUM_NULL});
-  if (!it.valid()) return {};
-  return {
-    uptime: it.uptime ?? undefined,
-    oomScoreAdj: it.oom_score_adj ?? undefined,
-  };
-}
-
-async function loadCounters(trace: Trace, upid: number): Promise<CounterData> {
-  let rssWatermark: number | undefined;
-  let rssMax: number | undefined;
-  const res = await trace.engine.query(`
-    SELECT t.name AS counter_name, MAX(c.value) AS max_value
-    FROM counter c
-    JOIN process_counter_track t ON c.track_id = t.id
-    WHERE t.upid = ${upid}
-      AND t.name IN ('mem.rss.watermark', 'mem.rss')
-    GROUP BY t.name
-  `);
-  for (
-    const it = res.iter({counter_name: STR, max_value: NUM});
-    it.valid();
-    it.next()
-  ) {
-    if (it.counter_name === 'mem.rss.watermark') rssWatermark = it.max_value;
-    else if (it.counter_name === 'mem.rss') rssMax = it.max_value;
+async function loadDumpMemStats(
+  trace: Trace,
+  upid: number,
+): Promise<readonly DumpMemStat[]> {
+  try {
+    await trace.engine.query(
+      'INCLUDE PERFETTO MODULE android.memory.heap_graph.heap_graph_stats;',
+    );
+    const res = await trace.engine.query(`
+      SELECT
+        s.graph_sample_ts AS ts,
+        s.anon_rss_and_swap_size AS anon_rss_and_swap_size,
+        s.dmabuf_rss_size AS dmabuf_rss_size
+      FROM android_heap_graph_stats s
+      WHERE s.upid = ${upid}
+      ORDER BY s.graph_sample_ts ASC
+    `);
+    const rows: DumpMemStat[] = [];
+    for (
+      const it = res.iter({
+        ts: LONG,
+        anon_rss_and_swap_size: NUM_NULL,
+        dmabuf_rss_size: NUM_NULL,
+      });
+      it.valid();
+      it.next()
+    ) {
+      rows.push({
+        ts: Time.fromRaw(it.ts),
+        anonRssAndSwapSize: it.anon_rss_and_swap_size ?? undefined,
+        dmabufRssSize: it.dmabuf_rss_size ?? undefined,
+      });
+    }
+    return rows;
+  } catch {
+    return [];
   }
-  return {rssWatermark, rssMax};
 }
 
 async function loadAnonSwap(
@@ -111,41 +96,30 @@ async function loadAnonSwap(
   return anonSwap;
 }
 
-// "4h 12m" / "5m 3s" / "37s" from a duration in nanoseconds.
-function formatDurationShort(ns: number): string {
-  const secs = ns / 1e9;
-  if (secs < 60) return `${secs.toFixed(0)}s`;
-  const mins = secs / 60;
-  if (mins < 60) return `${Math.floor(mins)}m ${Math.round(secs % 60)}s`;
-  return `${Math.floor(mins / 60)}h ${Math.round(mins % 60)}m`;
-}
-
 // One stat slot: the value when known, `undefined` once loaded but absent
-// (→ "N/A"), and a `loading` flag while the underlying query is in flight
+// (→ "-"), and a `loading` flag while the underlying query is in flight
 // (→ "…"). `sub` is an optional caption shown under an available value.
 interface Cell {
   readonly label: string;
   readonly loading: boolean;
   readonly value?: m.Children;
   readonly sub?: m.Children;
+  readonly help?: m.Children;
 }
 
-// Renders a cell into the {label, value, sub} shape statCard expects, mapping
-// the loading/absent states to "…" / "N/A - not available".
 function renderCell(c: Cell): {
   label: string;
   value: m.Children;
   sub?: m.Children;
+  help?: m.Children;
 } {
-  if (c.loading) return {label: c.label, value: '…'};
+  if (c.loading) return {label: c.label, value: '…', help: c.help};
   if (c.value === undefined) {
-    return {label: c.label, value: '-', sub: 'not available'};
+    return {label: c.label, value: '-', sub: 'not available', help: c.help};
   }
-  return {label: c.label, value: c.value, sub: c.sub};
+  return {label: c.label, value: c.value, sub: c.sub, help: c.help};
 }
 
-// A card whose stats are all Cells - always rendered, so missing facts surface
-// as "N/A" rather than dropping the whole card.
 function cellCard(cells: Cell[]): m.Child {
   return statCard(cells.map(renderCell));
 }
@@ -153,100 +127,124 @@ function cellCard(cells: Cell[]): m.Child {
 export interface TraceOverviewAttrs {
   readonly trace: Trace;
   readonly upid: number;
+  readonly selTs?: time;
+  readonly baseTs?: time;
 }
 
 export class TraceOverview implements m.ClassComponent<TraceOverviewAttrs> {
-  // One slot per query, so the three load and redraw independently.
-  private readonly statsSlot = new AsyncMemo<StatsData>();
-  private readonly counterSlot = new AsyncMemo<CounterData>();
+  private readonly dumpStatsSlot = new AsyncMemo<readonly DumpMemStat[]>();
   private readonly smapsSlot = new AsyncMemo<AnonSwapSeries>();
 
   onremove() {
-    this.statsSlot.dispose();
-    this.counterSlot.dispose();
+    this.dumpStatsSlot.dispose();
     this.smapsSlot.dispose();
   }
 
   view({attrs}: m.Vnode<TraceOverviewAttrs>): m.Children {
-    const {trace, upid} = attrs;
+    const {trace, upid, selTs, baseTs} = attrs;
     const key = {traceId: trace.traceInfo.uuid, upid};
-    const stats = this.statsSlot.use({
+    const dumpStats = this.dumpStatsSlot.use({
       key,
-      compute: () => loadStats(trace, upid),
-    }).data;
-    const counters = this.counterSlot.use({
-      key,
-      compute: () => loadCounters(trace, upid),
+      compute: () => loadDumpMemStats(trace, upid),
     }).data;
     const snaps = this.smapsSlot.use({
       key,
       compute: () => loadAnonSwap(trace, upid),
     }).data;
 
-    const statsLoading = stats === undefined;
-    const countersLoading = counters === undefined;
+    const dumpStatsLoading = dumpStats === undefined;
     const snapsLoading = snaps === undefined;
+    const isDiff = baseTs !== undefined && selTs !== undefined;
 
-    // Card 1: uptime + OOM score (heap-graph dump). The OOM chip reuses the
-    // same ColorChip + bucket palette as the dashboard process table.
-    const oomBucket =
-      stats?.oomScoreAdj !== undefined
-        ? oomScoreBucket(stats.oomScoreAdj)
+    const baseSnap =
+      isDiff && snaps !== undefined && snaps.length > 0
+        ? nearestByTs(snaps, baseTs)
         : undefined;
-    const uptimeCard = cellCard([
-      {
-        label: 'Uptime',
-        loading: statsLoading,
-        value:
-          stats?.uptime !== undefined
-            ? formatDurationShort(stats.uptime)
-            : undefined,
-      },
-      {
-        label: 'OOM score',
-        loading: statsLoading,
-        value:
-          stats?.oomScoreAdj !== undefined ? `${stats.oomScoreAdj}` : undefined,
-        sub:
-          oomBucket !== undefined
-            ? m(ColorChip, {color: oomBucket.color}, oomBucketLabel(oomBucket))
-            : undefined,
-      },
-    ]);
+    const selSnap =
+      isDiff && snaps !== undefined && snaps.length > 0
+        ? nearestByTs(snaps, selTs)
+        : undefined;
+    const comparingSmaps =
+      baseSnap !== undefined &&
+      selSnap !== undefined &&
+      baseSnap.ts !== selSnap.ts;
 
-    // Card 2: peak RSS (smaps) + RSS spike (counters).
-    const peak =
-      snaps !== undefined && snaps.length > 0
-        ? Math.max(...snaps.map((r) => r.total))
+    const curDump =
+      dumpStats !== undefined && dumpStats.length > 0
+        ? isDiff
+          ? nearestByTs(dumpStats, selTs)
+          : dumpStats[dumpStats.length - 1]
         : undefined;
-    const wm = counters?.rssWatermark;
-    const rssMax = counters?.rssMax;
-    // Spike is the watermark's overshoot above the best-sampled RSS. When the
-    // poll caught the peak (wm == rssMax) that's a real "no spike" → 0, not
-    // missing data; only an absent counter leaves it undefined.
-    const spike =
-      wm !== undefined && rssMax !== undefined
-        ? Math.max(0, wm - rssMax)
+    const baseDumpCandidate =
+      isDiff && dumpStats !== undefined && dumpStats.length > 0
+        ? nearestByTs(dumpStats, baseTs)
         : undefined;
+    const baseDump =
+      baseDumpCandidate !== undefined &&
+      curDump !== undefined &&
+      baseDumpCandidate.ts !== curDump.ts
+        ? baseDumpCandidate
+        : undefined;
+
+    // Card 1: Peak RSS (smaps anon+swap across the selected range when diffing
+    // or across the whole trace otherwise, falling back to counter-backed
+    // anon_rss_and_swap_size at dump time when smaps is absent).
+    let smapsPeak: number | undefined;
+    if (snaps !== undefined && snaps.length > 0) {
+      if (comparingSmaps) {
+        const loTs = baseSnap.ts <= selSnap.ts ? baseSnap.ts : selSnap.ts;
+        const hiTs = baseSnap.ts <= selSnap.ts ? selSnap.ts : baseSnap.ts;
+        const inRange = snaps.filter((r) => r.ts >= loTs && r.ts <= hiTs);
+        smapsPeak = Math.max(...inRange.map((r) => r.total));
+      } else {
+        smapsPeak = Math.max(...snaps.map((r) => r.total));
+      }
+    }
+    const fallbackAnon = curDump?.anonRssAndSwapSize;
+    const fallbackAnonBase = baseDump?.anonRssAndSwapSize;
+    const peak = smapsPeak ?? fallbackAnon;
+    const peakLoading =
+      snapsLoading || (smapsPeak === undefined && dumpStatsLoading);
     const rssCard = cellCard([
       {
-        label: 'Peak RSS',
-        loading: snapsLoading,
+        label: smapsPeak !== undefined ? 'Peak RSS' : 'Anon RSS + Swap',
+        loading: peakLoading,
         value: peak !== undefined ? formatBytes(peak) : undefined,
-        sub: 'rss anon + swap',
-      },
-      {
-        label: 'RSS spike',
-        loading: countersLoading,
-        value: spike !== undefined ? deltaText(spike) : undefined,
-        sub: 'hi-watermark − max',
+        sub:
+          smapsPeak !== undefined
+            ? comparingSmaps
+              ? 'rss anon + swap in range'
+              : 'rss anon + swap'
+            : fallbackAnon !== undefined && fallbackAnonBase !== undefined
+              ? deltaText(
+                  fallbackAnon - fallbackAnonBase,
+                  `Δ ${formatDelta(fallbackAnon - fallbackAnonBase)} vs baseline`,
+                )
+              : 'at heap dump',
+        help:
+          smapsPeak !== undefined
+            ? comparingSmaps
+              ? 'Peak private anonymous RSS plus swap (anonymous_kb + swap_kb) ' +
+                'across smaps snapshots within the selected range.'
+              : 'Peak private anonymous RSS plus swap (anonymous_kb + swap_kb) ' +
+                'across all smaps snapshots for this process.'
+            : 'Process anonymous RSS plus swap at the time of the selected ' +
+              'Java heap dump.',
       },
     ]);
 
-    // Card 3: memory Δ + trend (smaps, first → last snapshot).
-    const haveDelta = snaps !== undefined && snaps.length > 1;
-    const first = haveDelta ? snaps[0] : undefined;
-    const last = haveDelta ? snaps[snaps.length - 1] : undefined;
+    // Card 2: Memory Δ + trend (smaps, selected range when diffing, else
+    // first → last snapshot).
+    const first = comparingSmaps
+      ? baseSnap
+      : snaps !== undefined && snaps.length > 1
+        ? snaps[0]
+        : undefined;
+    const last = comparingSmaps
+      ? selSnap
+      : snaps !== undefined && snaps.length > 1
+        ? snaps[snaps.length - 1]
+        : undefined;
     const total =
       first !== undefined && last !== undefined
         ? last.total - first.total
@@ -260,7 +258,11 @@ export class TraceOverview implements m.ClassComponent<TraceOverviewAttrs> {
         label: 'Memory Δ',
         loading: snapsLoading,
         value: total !== undefined ? deltaText(total) : undefined,
-        sub: 'first → last',
+        sub: comparingSmaps ? 'selected range' : 'first → last',
+        help: comparingSmaps
+          ? 'Net change in smaps anonymous RSS + swap across the selected range.'
+          : 'Net change in smaps anonymous RSS + swap from the first to the ' +
+            'last smaps snapshot in this trace.',
       },
       {
         label: 'Trend',
@@ -269,16 +271,38 @@ export class TraceOverview implements m.ClassComponent<TraceOverviewAttrs> {
           total !== undefined && spanSeconds > 0
             ? deltaText(total, `${formatDelta((total / spanSeconds) * 3600)}/h`)
             : undefined,
+        help: comparingSmaps
+          ? 'Linearized hourly growth rate of smaps anonymous RSS + swap ' +
+            'across the selected range.'
+          : 'Linearized hourly growth rate of smaps anonymous RSS + swap from ' +
+            'the first to the last snapshot.',
       },
     ]);
 
-    // GC / Java allocation churn: not yet wired to a data source (needs ART GC
-    // events + allocation-rate sampling). Hidden until then.
-    // const churnCard = cellCard([
-    //   {label: 'GC churn', loading: false, value: undefined},
-    //   {label: 'Java churn', loading: false, value: undefined},
-    // ]);
+    // Card 3 (optional): DMA Buffer RSS when captured in heap-graph stats.
+    const dmabufSize = curDump?.dmabufRssSize;
+    const baseDmabufSize = baseDump?.dmabufRssSize;
+    const dmabufCard =
+      dmabufSize !== undefined
+        ? cellCard([
+            {
+              label: 'DMA Buffer RSS',
+              loading: false,
+              value: formatBytes(dmabufSize),
+              sub:
+                baseDmabufSize !== undefined
+                  ? deltaText(
+                      dmabufSize - baseDmabufSize,
+                      `Δ ${formatDelta(dmabufSize - baseDmabufSize)} vs baseline`,
+                    )
+                  : 'at heap dump',
+              help:
+                'Resident DMA-BUF memory attributed to this process at the ' +
+                'time of the Java heap dump (e.g. GPU and media buffers).',
+            },
+          ])
+        : undefined;
 
-    return m(BillboardStrip, [uptimeCard, rssCard, deltaCard]);
+    return m(BillboardStrip, [rssCard, deltaCard, dmabufCard]);
   }
 }

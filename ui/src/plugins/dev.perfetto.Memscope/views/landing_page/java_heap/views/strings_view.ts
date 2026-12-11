@@ -13,32 +13,29 @@
 // limitations under the License.
 
 import m from 'mithril';
-import type {Engine} from '../../../trace_processor/engine';
-import type {SqlValue, Row} from '../../../trace_processor/query_result';
-import {Spinner} from '../../../widgets/spinner';
-import {EmptyState} from '../../../widgets/empty_state';
-import {DataGrid} from '../../../components/widgets/datagrid/datagrid';
-import {SQLDataSource} from '../../../components/widgets/datagrid/sql_data_source';
-import type {ColumnSchema} from '../../../components/widgets/datagrid/datagrid_schema';
+import type {Engine} from '../../../../../../trace_processor/engine';
+import type {SqlValue, Row} from '../../../../../../trace_processor/query_result';
+import {Spinner} from '../../../../../../widgets/spinner';
+import {EmptyState} from '../../../../../../widgets/empty_state';
+import {DataGrid} from '../../../../../../components/widgets/datagrid/datagrid';
+import {SQLDataSource} from '../../../../../../components/widgets/datagrid/sql_data_source';
+import type {ColumnSchema} from '../../../../../../components/widgets/datagrid/datagrid_schema';
 import type {StringListRow} from '../types';
 import {fmtSize, fmtHex} from '../format';
-import type {Filter} from '../../../components/widgets/datagrid/model';
+import type {Filter} from '../../../../../../components/widgets/datagrid/model';
 import {
-  type NavFn,
+  type HrefFn,
   sizeRenderer,
   countRenderer,
   SQL_PREAMBLE,
-  RowCounter,
-  rowCountHeading,
   COL_INFO,
   colHeader,
 } from '../components';
 import * as queries from '../queries';
 import {dumpFilterSql} from '../queries';
 import type {HeapDump} from '../types';
-import {Anchor} from '../../../widgets/anchor';
-import {DetailsShell} from '../../../widgets/details_shell';
-import {AsyncMemo} from '../../../base/async_memo';
+import {Anchor} from '../../../../../../widgets/anchor';
+import {AsyncMemo} from '../../../../../../base/async_memo';
 
 function buildQuery(activeDump: HeapDump): string {
   return `
@@ -69,7 +66,7 @@ function buildQuery(activeDump: HeapDump): string {
   `;
 }
 
-function makeUiSchema(navigate: NavFn): ColumnSchema {
+function makeUiSchema(hrefFor: HrefFn): ColumnSchema {
   return {
     id: {
       title: 'Object',
@@ -82,16 +79,10 @@ function makeUiSchema(navigate: NavFn): ColumnSchema {
           Anchor,
           {
             class: 'pf-hde-str-color',
-            onclick: () =>
-              navigate('object', {
-                id,
-                label: str
-                  ? `"${str.length > 40 ? str.slice(0, 40) + '\u2026' : str}"`
-                  : display,
-              }),
+            href: hrefFor({kind: 'java-object', id}),
           },
           m(
-            'span.pf-hde-mono.pf-hde-break-all',
+            'span.pf-hde-break-all',
             str
               ? '"' +
                   (str.length > 300 ? str.slice(0, 300) + '\u2026' : str) +
@@ -157,9 +148,9 @@ const SUMMARY_SCHEMA: ColumnSchema = {
 interface StringsViewAttrs {
   readonly engine: Engine;
   readonly activeDump: HeapDump;
-  readonly navigate: NavFn;
-  readonly clearNavParam: (key: string) => void;
-  readonly initialQuery?: string;
+  readonly hrefFor: HrefFn;
+  readonly clearNavParams: (...keys: string[]) => void;
+  readonly queryFilter?: string;
   readonly hasFieldValues?: boolean;
 }
 
@@ -172,33 +163,25 @@ export function StringsView({
     tableOrSubquery: query,
     preamble: SQL_PREAMBLE,
   });
-  const counter = new RowCounter();
   const allRowsMemo = new AsyncMemo<readonly StringListRow[]>();
-  let filters: Filter[] = [];
-
-  function applyNavFilter(
-    q: string | undefined,
-    clearNavParam: (key: string) => void,
-  ) {
-    if (!q) return;
-    filters = [{field: 'value', op: '=' as const, value: q}];
-    clearNavParam('q');
-  }
+  let localFilters: Filter[] = [];
 
   return {
-    oninit(vnode) {
-      applyNavFilter(vnode.attrs.initialQuery, vnode.attrs.clearNavParam);
-    },
-    onbeforeupdate(vnode) {
-      applyNavFilter(vnode.attrs.initialQuery, vnode.attrs.clearNavParam);
-    },
     onremove() {
       datasource.dispose();
-      counter.dispose();
       allRowsMemo.dispose();
     },
     view(vnode) {
-      const {navigate} = vnode.attrs;
+      const {hrefFor, clearNavParams, queryFilter} = vnode.attrs;
+      const isUrlFilter = (flt: Filter) =>
+        queryFilter !== undefined &&
+        flt.field === 'value' &&
+        flt.op === '=' &&
+        flt.value === queryFilter;
+      const filters: readonly Filter[] =
+        queryFilter !== undefined
+          ? [{field: 'value', op: '=', value: queryFilter}, ...localFilters]
+          : localFilters;
 
       const {isPending, data: allRows} = allRowsMemo.use({
         key: {},
@@ -206,26 +189,18 @@ export function StringsView({
       });
 
       if (isPending) {
-        return m(
-          DetailsShell,
-          {title: 'Strings', fillHeight: true, className: 'pf-hde-tab--padded'},
-          m('.pf-hde-loading', m(Spinner, {easing: true})),
-        );
+        return m('.pf-hde-loading', m(Spinner, {easing: true}));
       }
 
       if (allRows.length === 0) {
-        return m(
-          DetailsShell,
-          {title: 'Strings', fillHeight: true, className: 'pf-hde-tab--padded'},
-          m(EmptyState, {
-            icon: 'text_fields',
-            title:
-              vnode.attrs.hasFieldValues === false
-                ? 'String values require an ART heap dump (.hprof)'
-                : 'No string data available',
-            fillHeight: true,
-          }),
-        );
+        return m(EmptyState, {
+          icon: 'text_fields',
+          title:
+            vnode.attrs.hasFieldValues === false
+              ? 'String values require an ART heap dump (.hprof)'
+              : 'No string data available',
+          fillHeight: true,
+        });
       }
 
       const totalRetained = allRows.reduce((s, r) => s + r.retainedSize, 0);
@@ -241,50 +216,48 @@ export function StringsView({
         {property: 'Total retained', value: fmtSize(totalRetained)},
       ];
 
-      return m(
-        DetailsShell,
-        {
-          title: rowCountHeading(
-            'Strings',
-            counter.use({engine, query, preamble: SQL_PREAMBLE, filters}),
-          ),
-          fillHeight: true,
-          className: 'pf-hde-tab--padded',
-        },
-        [
-          m('.pf-hde-card.pf-hde-mb-4.pf-hde-flex-none', [
-            m(DataGrid, {
-              schema: SUMMARY_SCHEMA,
-              data: summaryRows,
-              initialColumns: [
-                {id: 'property', field: 'property'},
-                {id: 'value', field: 'value'},
-              ],
-            }),
-          ]),
-
+      return m('.pf-hde-tab--padded', [
+        m('.pf-hde-card.pf-hde-mb-4.pf-hde-flex-none', [
           m(DataGrid, {
-            schema: makeUiSchema(navigate),
-            data: datasource,
-            fillHeight: true,
+            schema: SUMMARY_SCHEMA,
+            data: summaryRows,
             initialColumns: [
-              {id: 'id', field: 'id'},
+              {id: 'property', field: 'property'},
               {id: 'value', field: 'value'},
-              {id: 'retained', field: 'retained'},
-              {id: 'reachable_size', field: 'reachable_size'},
-              {id: 'reachable_native', field: 'reachable_native'},
-              {id: 'reachable_count', field: 'reachable_count'},
-              {id: 'len', field: 'len'},
-              {id: 'heap', field: 'heap'},
             ],
-            filters,
-            showExportButton: true,
-            onFiltersChanged: (f) => {
-              filters = [...f];
-            },
           }),
-        ],
-      );
+        ]),
+
+        m(DataGrid, {
+          schema: makeUiSchema(hrefFor),
+          data: datasource,
+          fillHeight: true,
+          initialColumns: [
+            {id: 'id', field: 'id'},
+            {id: 'value', field: 'value'},
+            {id: 'retained', field: 'retained'},
+            {id: 'reachable_size', field: 'reachable_size'},
+            {id: 'reachable_native', field: 'reachable_native'},
+            {id: 'reachable_count', field: 'reachable_count'},
+            {id: 'len', field: 'len'},
+            {id: 'heap', field: 'heap'},
+          ],
+          filters,
+          onFiltersChanged: (f) => {
+            if (queryFilter !== undefined) {
+              const urlIdx = f.findIndex(isUrlFilter);
+              if (urlIdx === -1) {
+                localFilters = [...f];
+                clearNavParams('q');
+              } else {
+                localFilters = f.filter((_, i) => i !== urlIdx);
+              }
+            } else {
+              localFilters = [...f];
+            }
+          },
+        }),
+      ]);
     },
   };
 }

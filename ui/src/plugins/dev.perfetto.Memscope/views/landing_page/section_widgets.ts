@@ -20,7 +20,9 @@ import m from 'mithril';
 import {Panel} from '../../components/panel';
 import {Table} from '../../components/table';
 import {deltaColor, formatBytes, formatDelta} from './mem_format';
+import {memoryHref} from './memory_route';
 import {EmptyState} from '../../../../widgets/empty_state';
+import {Spinner} from '../../../../widgets/spinner';
 import {Stack} from '../../../../widgets/stack';
 
 // A section panel shown when the trace has no data for it: keeps the panel's
@@ -28,13 +30,14 @@ import {Stack} from '../../../../widgets/stack';
 // body, rather than rendering nothing.
 export function emptyPanel(opts: {
   title: string;
+  help?: m.Children;
   message: string;
   detail?: m.Children;
 }): m.Child {
   return m(
     Panel,
     {className: 'pf-memscope-panel--empty'},
-    m(Panel.Header, {title: opts.title}),
+    m(Panel.Header, {title: opts.title, help: opts.help}),
     m(
       Panel.Body,
       m(
@@ -49,24 +52,25 @@ export function emptyPanel(opts: {
   );
 }
 
+// Centered loading spinner + caption used inside overview section panels.
+export function loadingPlaceholder(label = 'Loading…'): m.Child {
+  return m('.pf-memscope-loading', [
+    m(Spinner, {easing: true}),
+    m('span.pf-memscope-loading__label', label),
+  ]);
+}
+
 // A section panel shown while its data is loading: the panel is laid out
 // immediately with a loading placeholder in the body, so the page doesn't
 // jump as sections resolve.
-export function loadingPanel(opts: {title: string}): m.Child {
+export function loadingPanel(opts: {
+  title: string;
+  help?: m.Children;
+}): m.Child {
   return m(
     Panel,
-    m(Panel.Header, {title: opts.title}),
-    m(
-      Panel.Body,
-      m(
-        Stack,
-        {spacing: 'large'},
-        m(
-          '.pf-memscope-placeholder',
-          m(EmptyState, {icon: 'hourglass', title: 'Loading...'}),
-        ),
-      ),
-    ),
+    m(Panel.Header, {title: opts.title, help: opts.help}),
+    m(Panel.Body, loadingPlaceholder()),
   );
 }
 
@@ -80,12 +84,18 @@ export function shortClassName(name: string): string {
   return last + '[]'.repeat(arrayDepth);
 }
 
+export interface TopTableRow {
+  readonly cells: readonly m.Children[];
+  readonly onclick?: () => void;
+  readonly title?: string;
+}
+
 // Compact titled table used by the Java / bitmaps / native sections.
 export function topTable(opts: {
   title: string;
   controls?: m.Children;
   cols: {label: string; num?: boolean}[];
-  rows: m.Children[][];
+  rows: ReadonlyArray<readonly m.Children[] | TopTableRow>;
 }): m.Child {
   return m('.pf-memscope-toptable', [
     m('.pf-memscope-toptable__header', [
@@ -106,41 +116,73 @@ export function topTable(opts: {
       ),
       m(
         'tbody',
-        opts.rows.map((cells) =>
-          m(
+        opts.rows.map((row) => {
+          const isRowObj = !Array.isArray(row);
+          const cells: readonly m.Children[] = isRowObj
+            ? (row as TopTableRow).cells
+            : (row as readonly m.Children[]);
+          const onclick = isRowObj ? (row as TopTableRow).onclick : undefined;
+          const title = isRowObj ? (row as TopTableRow).title : undefined;
+          const rowAttrs: m.Attributes =
+            onclick !== undefined
+              ? {
+                  className: 'pf-memscope-table__row--clickable',
+                  tabindex: 0,
+                  role: 'button',
+                  title,
+                  onclick,
+                  onkeydown: (e: KeyboardEvent) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      onclick();
+                    }
+                  },
+                }
+              : title !== undefined
+                ? {title}
+                : {};
+          return m(
             'tr',
+            rowAttrs,
             cells.map((cell, i) =>
               m(opts.cols[i]!.num ? 'td.pf-memscope-table__num' : 'td', cell),
             ),
-          ),
-        ),
+          );
+        }),
       ),
     ),
   ]);
 }
 
-// Link to the Heap Dump Explorer's objects list, filtered to one class. The
-// filter goes in the path, not the query (the router drops query params); this
-// matches the explorer's own objects_<class> links.
-export function heapDumpClassHref(cls: string): string {
-  return `#!/heapdump/objects_${encodeURIComponent(cls)}`;
+// Link to the Java heap objects list, filtered to one class.
+export function heapDumpClassHref(cls: string, upid: number): string {
+  return memoryHref(upid, {kind: 'java-objects', cls});
 }
 
-// Link to the Heap Dump Explorer's bitmaps view.
-export function heapDumpBitmapsHref(): string {
-  return '#!/heapdump/bitmaps';
+// Link to the Java heap bitmaps view, optionally filtered.
+export function heapDumpBitmapsHref(
+  upid: number,
+  filter?: {readonly filterKey?: string; readonly dimensions?: string},
+): string {
+  return memoryHref(upid, {
+    kind: 'java-bitmaps',
+    ...(filter?.filterKey !== undefined ? {filterKey: filter.filterKey} : {}),
+    ...(filter?.dimensions !== undefined
+      ? {dimensions: filter.dimensions}
+      : {}),
+  });
 }
 
-// A class-name cell. The class name links to that class's instances in the Heap
-// Dump Explorer. When `retainers` are given, each one adds a `↳ via <owner>`
-// line naming an app-side class that dominates this (library) class's instances
-// up the dominator chain, with the bytes attributed to that owner; the owner
-// name links to the explorer too. A class held through several owners shows
-// several lines, so a single misleading "via" can't imply all the retained
-// bytes flow through one owner. `onclick` runs before any of the links is
-// followed.
+// A class-name cell. The class name links to that class's instances in Java →
+// Objects. When `retainers` are given, each one adds a `↳ via <owner>` line
+// naming an app-side class that dominates this (library) class's instances up
+// the dominator chain, with the bytes attributed to that owner; the owner name
+// links to its objects too. A class held through several owners shows several
+// lines, so a single misleading "via" can't imply all the retained bytes flow
+// through one owner. `onclick` runs before any of the links is followed.
 export function classNameCell(
   full: string,
+  upid: number,
   retainers?: ReadonlyArray<{name: string; bytes: number}>,
   onclick?: () => void,
 ): m.Child {
@@ -151,7 +193,11 @@ export function classNameCell(
   return m('.pf-memscope-classcell', [
     m(
       'a.pf-memscope-classname',
-      {href: heapDumpClassHref(full), title: full, onclick},
+      {
+        href: heapDumpClassHref(full, upid),
+        title: full,
+        onclick,
+      },
       shortClassName(full),
     ),
     ...vias.map((r) =>
@@ -162,7 +208,10 @@ export function classNameCell(
           '↳ via ',
           m(
             'a.pf-memscope-classcell__vialink',
-            {href: heapDumpClassHref(r.name), onclick},
+            {
+              href: heapDumpClassHref(r.name, upid),
+              onclick,
+            },
             shortClassName(r.name),
           ),
           showBytes ? ` - ${formatBytes(r.bytes)}` : '',
