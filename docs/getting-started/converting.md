@@ -542,6 +542,95 @@ JOIN track ON counter.track_id = track.id
 WHERE track.name = 'Outstanding Network Requests';
 ```
 
+## State Tracks (Named States Over Time)
+
+State tracks are used to represent something that is always in exactly one of a
+set of named states, and moves from one state to another over time. Think of
+them as counters whose values are words instead of numbers: each value lasts
+until the next change.
+
+Common examples of what state tracks can represent include:
+
+- **Connection state:** A network connection moving between `Connecting`,
+  `Connected` and `Idle`.
+- **App lifecycle:** An app moving between the foreground and the background.
+- **Screen state:** A display being on or off.
+- **State machines:** The current state of any state machine in your system.
+
+Unlike slices, state changes don't need to be paired up: you only record each
+new state and when it started, and Perfetto ends the previous state at that
+point.
+
+To create a state track, you'll:
+
+1.  Define a `TrackDescriptor` for your state track. This track needs a `uuid`,
+    a `name`, and importantly, its `state` field should be populated. This tells
+    Perfetto to treat this track as a state track.
+2.  Emit `TrackEvent` packets with `type: TYPE_STATE`. Each such packet should
+    have a `timestamp` and the new state in its `name`. A `TYPE_STATE` event
+    without a `name` ends the current state without starting a new one.
+
+### Python Example: State Tracks
+
+Let's say we want to track the state of a network connection over time.
+
+Copy the following Python code into the `populate_packets(builder)` function in
+your `trace_converter_template.py` script.
+
+<details>
+<summary><b>Click to expand/collapse Python code</b></summary>
+
+```python
+    # UUID for the state track
+    CONNECTION_STATE_TRACK_UUID = get_uuid()
+
+    # 1. Define the State Track
+    packet = builder.add_packet()
+    track_desc = packet.track_descriptor
+    track_desc.uuid = CONNECTION_STATE_TRACK_UUID
+    track_desc.name = "Network Connection"
+    # To mark this as a state track, set the 'state' field as existing.
+    track_desc.state.SetInParent()
+
+    # Helper to add a state change. Leaving out the value ends the current
+    # state without starting a new one.
+    def add_state_event(ts, value=None):
+        packet = builder.add_packet()
+        packet.timestamp = ts
+        packet.track_event.type = TrackEvent.TYPE_STATE
+        packet.track_event.track_uuid = CONNECTION_STATE_TRACK_UUID
+        if value is not None:
+            packet.track_event.name = value
+        packet.trusted_packet_sequence_id = TRUSTED_PACKET_SEQUENCE_ID
+
+    # 2. Emit state changes over time
+    add_state_event(ts=1000, value="Connecting")
+    add_state_event(ts=1300, value="Connected")
+    add_state_event(ts=2000, value="Idle")
+    add_state_event(ts=2400, value="Connected")
+    add_state_event(ts=3000)  # Disconnected: no state from here on
+```
+
+</details>
+
+After running the script, opening the generated `my_custom_trace.pftrace` in the
+[Perfetto UI](https://ui.perfetto.dev) will display the following output:
+
+![State tracks](/docs/images/converting-state-tracks.png)
+
+You can query the states using SQL in the Perfetto UI's Query tab or with
+[Trace Processor](/docs/analysis/getting-started.md). Each row is one state,
+from the time it started until the next change:
+
+```sql
+SELECT ts, dur, value FROM state
+JOIN track ON state.track_id = track.id
+WHERE track.name = 'Network Connection';
+```
+
+For more details on how state tracks work, see
+[RFC-0023](https://github.com/google/perfetto/discussions/5549).
+
 ## Flows (Connecting Causally Related Events)
 
 Flows are used to visually connect slices that have an explicit causal or
