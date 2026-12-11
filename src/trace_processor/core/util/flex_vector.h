@@ -47,14 +47,19 @@ inline constexpr double kFlexVectorGrowthFactor = 1.5;
 struct GrownFlexVector {
   void* data;
   uint64_t capacity;
+  // The size of the allocation's own mapping, or zero if it has none (see
+  // SlabDeleter).
+  uint64_t mapped_bytes;
 };
 
 // Grows the FlexVector allocation `data`, which holds `capacity` elements of
-// `width` bytes aligned to `align`. The new capacity is at least `min_capacity`
-// and at least kFlexVectorGrowthFactor times the old one. Copies the first
-// `used_bytes` and frees the old allocation. Not a template, so every
-// FlexVector shares one copy of this code.
+// `width` bytes aligned to `align` and has a mapping of `mapped_bytes` (zero if
+// none). The new capacity is at least `min_capacity` and at least
+// kFlexVectorGrowthFactor times the old one. Keeps the first `used_bytes` and
+// frees the old allocation. Not a template, so every FlexVector shares one
+// copy of this code.
 GrownFlexVector GrowFlexVector(void* data,
+                               uint64_t mapped_bytes,
                                uint64_t used_bytes,
                                uint64_t capacity,
                                uint64_t min_capacity,
@@ -303,10 +308,13 @@ class FlexVector {
   // kGrowthFactor. The work happens in GrowFlexVector(), which every T shares.
   PERFETTO_NO_INLINE void GrowTo(uint64_t min_capacity) {
     uint64_t old_capacity = slab_.size();
+    uint64_t mapped_bytes;
+    T* old = slab_.Release(&mapped_bytes);
     internal::GrownFlexVector grown = internal::GrowFlexVector(
-        slab_.Release(), size_ * sizeof(T), old_capacity, min_capacity,
+        old, mapped_bytes, size_ * sizeof(T), old_capacity, min_capacity,
         sizeof(T), alignof(T));
-    slab_.Adopt(static_cast<T*>(grown.data), grown.capacity);
+    slab_.Adopt(static_cast<T*>(grown.data), grown.capacity,
+                grown.mapped_bytes);
   }
 
   // The underlying memory slab.

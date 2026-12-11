@@ -115,6 +115,37 @@ TEST(FlexVectorTest, LargeGrowth) {
   }
 }
 
+TEST(FlexVectorTest, GrowsLargeVectors) {
+  constexpr uint64_t kNumElements = 3 * 1024 * 1024;  // 24 MiB of uint64_t.
+  FlexVector<uint64_t> vec;
+  for (uint64_t i = 0; i < kNumElements; ++i) {
+    vec.push_back(i * 3);
+  }
+  ASSERT_EQ(vec.size(), kNumElements);
+  for (uint64_t i = 0; i < kNumElements; ++i) {
+    ASSERT_EQ(vec[i], i * 3);
+  }
+
+  FlexVector<uint64_t> moved = std::move(vec);
+  moved.resize(kNumElements + 1);
+  moved[kNumElements] = 7;
+  EXPECT_EQ(moved[kNumElements - 1], (kNumElements - 1) * 3);
+
+  FlexVector<uint64_t> shrunk = FlexVector<uint64_t>::CreateWithSize(0);
+  shrunk = std::move(moved);
+  shrunk.resize(10);
+  shrunk.shrink_to_fit();
+  EXPECT_EQ(shrunk[9], 27u);
+
+  FlexVector<uint64_t> taken;
+  taken.resize(kNumElements);
+  taken[kNumElements - 1] = 5;
+  Slab<uint8_t> bytes = std::move(taken).TakeSlab().TakeAsBytes();
+  ASSERT_EQ(bytes.size(), kNumElements * sizeof(uint64_t));
+  EXPECT_EQ(reinterpret_cast<const uint64_t*>(bytes.data())[kNumElements - 1],
+            5u);
+}
+
 // Test using different data types
 TEST(FlexVectorTest, DifferentDataTypes) {
   // Test with double

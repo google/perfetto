@@ -19,6 +19,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <type_traits>
 #include <utility>
 
@@ -45,6 +46,21 @@ inline constexpr size_t kSlabAlignment = 64;
 inline constexpr size_t SlabAlignment(uint64_t bytes, size_t align) {
   return bytes >= kSlabAlignment ? kSlabAlignment : align;
 }
+
+// Unmaps a slab mapped by GrowFlexVector(). Defined in flex_vector.cc.
+void UnmapSlab(void* data, uint64_t mapped_bytes);
+
+// Frees a slab's memory (AlignedFree by default, or UnmapSlab if mapped).
+struct SlabDeleter {
+  void operator()(void* data) const {
+    if (PERFETTO_UNLIKELY(mapped_bytes)) {
+      UnmapSlab(data, mapped_bytes);
+    } else {
+      base::AlignedFree(data);
+    }
+  }
+  uint64_t mapped_bytes = 0;
+};
 
 }  // namespace internal
 
@@ -111,7 +127,10 @@ class Slab {
   Slab<uint8_t> TakeAsBytes() && {
     static_assert(std::is_trivially_copyable_v<T>);
     uint64_t bytes = size_ * sizeof(T);
-    return Slab<uint8_t>(reinterpret_cast<uint8_t*>(data_.release()), bytes);
+    size_ = 0;
+    uint64_t mapped_bytes = std::exchange(data_.get_deleter().mapped_bytes, 0);
+    return Slab<uint8_t>(reinterpret_cast<uint8_t*>(data_.release()), bytes,
+                         mapped_bytes);
   }
 
   // Returns a pointer to the underlying data.
@@ -144,22 +163,24 @@ class Slab {
   friend class FlexVector<T>;
 
   // Constructor used by Alloc.
-  Slab(T* data, uint64_t size) : data_(data), size_(size) {}
+  Slab(T* data, uint64_t size, uint64_t mapped_bytes = 0)
+      : data_(data, internal::SlabDeleter{mapped_bytes}), size_(size) {}
 
   // Transfers ownership out to FlexVector::GrowTo before reallocation.
-  T* Release() {
+  T* Release(uint64_t* mapped_bytes) {
     size_ = 0;
+    *mapped_bytes = std::exchange(data_.get_deleter().mapped_bytes, 0);
     return data_.release();
   }
 
-  // Adopts `size` elements allocated with base::AlignedAlloc().
-  void Adopt(T* data, uint64_t size) {
+  // Adopts `size` elements allocated by GrowFlexVector().
+  void Adopt(T* data, uint64_t size, uint64_t mapped_bytes) {
     data_.reset(data);
+    data_.get_deleter().mapped_bytes = mapped_bytes;
     size_ = size;
   }
 
-  // Aligned unique pointer that holds the allocated memory.
-  base::AlignedUniquePtr<T> data_;
+  std::unique_ptr<T, internal::SlabDeleter> data_;
 
   // Number of elements in the slab.
   uint64_t size_ = 0;
