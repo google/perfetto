@@ -4257,4 +4257,72 @@ TEST_F(SharedLibTrackEventTest, TrackEventHlWriteCb) {
   EXPECT_EQ(ptr_val, reinterpret_cast<uintptr_t>(&cb_args.ptr_target));
 }
 
+TEST_F(SharedLibTrackEventTest, TrackEventHlStaticName) {
+  TracingSession tracing_session = TracingSession::Builder()
+                                       .set_data_source_name("track_event")
+                                       .add_enabled_category("*")
+                                       .Build();
+
+  static constexpr char kStaticName[] = "static_event";
+  // Emit static name twice, mix in a content-interned event, clear incremental
+  // state, emit the static name again, and test PERFETTO_TE_NO_INTERN() win.
+  PERFETTO_TE(cat1, PERFETTO_TE_INSTANT(kStaticName),
+              PERFETTO_TE_STATIC_NAME());
+  PERFETTO_TE(cat1, PERFETTO_TE_INSTANT(kStaticName),
+              PERFETTO_TE_STATIC_NAME());
+  PERFETTO_TE(cat1, PERFETTO_TE_INSTANT("dynamic_event"));
+
+  perfetto::test::TracingMuxerImplInternalsForTest::ClearIncrementalState();
+  PERFETTO_TE(cat1, PERFETTO_TE_INSTANT(kStaticName),
+              PERFETTO_TE_STATIC_NAME());
+  PERFETTO_TE(cat1, PERFETTO_TE_INSTANT(kStaticName), PERFETTO_TE_STATIC_NAME(),
+              PERFETTO_TE_NO_INTERN());
+
+  tracing_session.StopBlocking();
+  std::vector<uint8_t> data = tracing_session.ReadBlocking();
+
+  auto event_names = InternedStrings(
+      data, perfetto_protos_InternedData_event_names_field_number);
+  size_t static_intern_defs = 0;
+  uint64_t dynamic_iid = 0;
+  std::vector<uint64_t> static_def_iids;
+  for (const auto& [iid, name] : event_names) {
+    if (name == kStaticName) {
+      ++static_intern_defs;
+      static_def_iids.push_back(iid);
+    } else if (name == "dynamic_event") {
+      dynamic_iid = iid;
+    }
+  }
+  // Defined once before ClearIncrementalState and once after.
+  EXPECT_EQ(static_intern_defs, 2u);
+  ASSERT_NE(dynamic_iid, 0u);
+  for (uint64_t iid : static_def_iids) {
+    EXPECT_NE(iid, dynamic_iid);
+  }
+
+  std::vector<uint64_t> name_iids =
+      EventFieldValues(data, perfetto_protos_TrackEvent_name_iid_field_number);
+  // Three interned static-name events + one dynamic-name event.
+  ASSERT_EQ(name_iids.size(), 4u);
+  EXPECT_EQ(name_iids[0], name_iids[1]);
+  EXPECT_EQ(name_iids[2], dynamic_iid);
+
+  // The last event has PERFETTO_TE_NO_INTERN(), so its name is inline.
+  std::vector<std::string> inline_names;
+  for (auto packet :
+       IdFieldView(data, perfetto_protos_Trace_packet_field_number)) {
+    for (auto te : IdFieldView(
+             packet, perfetto_protos_TracePacket_track_event_field_number)) {
+      for (auto nf :
+           IdFieldView(te, perfetto_protos_TrackEvent_name_field_number)) {
+        inline_names.emplace_back(
+            reinterpret_cast<const char*>(nf.value.delimited.start),
+            nf.value.delimited.len);
+      }
+    }
+  }
+  EXPECT_THAT(inline_names, ElementsAre(kStaticName));
+}
+
 }  // namespace

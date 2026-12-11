@@ -21,6 +21,10 @@ InternMap::InternMap() = default;
 
 InternMap::~InternMap() = default;
 
+InternMap::Iid InternMap::AllocateIid(int32_t type) {
+  return ++last_iid_by_type_[type];
+}
+
 InternMap::FindOrAssignRes InternMap::FindOrAssign(int32_t type,
                                                    const void* value,
                                                    size_t value_size) {
@@ -30,7 +34,7 @@ InternMap::FindOrAssignRes InternMap::FindOrAssign(int32_t type,
   if (it != nullptr) {
     return {*it, false};
   }
-  uint64_t iid = ++last_iid_by_type_[type];
+  uint64_t iid = AllocateIid(type);
   it = map_.Insert(Key::Owning(type, value, value_size), iid).first;
   return {iid, true};
 }

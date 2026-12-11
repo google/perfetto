@@ -82,5 +82,20 @@ TEST(InternMapTest, SameValueDifferentTypes) {
   EXPECT_NE(res2.iid, 0u);
 }
 
+TEST(InternMapTest, AllocateIidSharesNamespaceWithFindOrAssign) {
+  InternMap iids;
+  const char kValue[] = "event_a";
+
+  auto res = iids.FindOrAssign(/*type=*/1, kValue, sizeof(kValue));
+  InternMap::Iid alloc1 = iids.AllocateIid(/*type=*/1);
+  InternMap::Iid alloc2 = iids.AllocateIid(/*type=*/1);
+  auto res2 = iids.FindOrAssign(/*type=*/1, "event_b", 7);
+
+  EXPECT_NE(res.iid, alloc1);
+  EXPECT_NE(alloc1, alloc2);
+  EXPECT_NE(alloc2, res2.iid);
+  EXPECT_NE(res.iid, res2.iid);
+}
+
 }  // namespace
 }  // namespace perfetto

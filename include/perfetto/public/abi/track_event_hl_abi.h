@@ -156,6 +156,7 @@ enum PerfettoTeHlExtraType {
   PERFETTO_TE_HL_EXTRA_TYPE_CORRELATION_ID = 20,
   PERFETTO_TE_HL_EXTRA_TYPE_CORRELATION_ID_STR = 21,
   PERFETTO_TE_HL_EXTRA_TYPE_WRITE_CB = 22,
+  PERFETTO_TE_HL_EXTRA_TYPE_STATIC_NAME = 23,
 };
 
 // An extra event parameter. Each type of parameter should embed this as its

@@ -177,6 +177,17 @@ void BM_Shlib_TeBasic(benchmark::State& state) {
   }
 }
 
+void BM_Shlib_TeBasicStaticName(benchmark::State& state) {
+  EnsureInitialized();
+  TracingSession tracing_session = StartTrackEventSession();
+
+  while (state.KeepRunning()) {
+    PERFETTO_TE(benchmark_cat, PERFETTO_TE_SLICE_BEGIN("Event"),
+                PERFETTO_TE_STATIC_NAME());
+    benchmark::ClobberMemory();
+  }
+}
+
 void BM_Shlib_TeBeginEnd(benchmark::State& state) {
   EnsureInitialized();
   TracingSession tracing_session = StartTrackEventSession();
@@ -644,6 +655,7 @@ BENCHMARK(BM_Shlib_DataSource_Disabled);
 BENCHMARK(BM_Shlib_DataSource_DifferentPacketSize)->Range(1, 1000);
 BENCHMARK(BM_Shlib_TeDisabled);
 BENCHMARK(BM_Shlib_TeBasic);
+BENCHMARK(BM_Shlib_TeBasicStaticName);
 BENCHMARK(BM_Shlib_TeBeginEnd);
 BENCHMARK(BM_Shlib_TeBeginEndV2);
 BENCHMARK(BM_Shlib_TeBasicNoIntern);
