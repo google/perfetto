@@ -477,6 +477,20 @@ Rarely you need to create a new Track from scratch.
 In most cases you can use higher level components in ui/src/components/tracks/, especially SliceTrack (examples in /docs/contributing/ui-plugins.md).
 Look at those examples first and keep creating a track via trace.tracks.registerTrack as a last-resort.
 
+- Set `SliceTrack`'s `rootTableName` deliberately. It controls whether flows are drawn and whether deep links to slices work; leaving it out silently disables both.
+- Keep a reference to a `TrackNode` you just created rather than looking it up again (e.g. with `getTrackByUri()`). Build child tracks inline right after the parent.
+- `sortOrder` / `addChildInOrder()` only matter when siblings come from different places. In a group whose children all come from your own code, use `addChild()` without `sortOrder`.
+- Plugins should only modify `TrackNode`s they own.
+
+## Security
+
+- **Never put untrusted strings into HTML sinks**: `m.trust()`, `innerHTML`, or third-party HTML string APIs (e.g. ECharts tooltip `formatter`). Untrusted includes trace data, permalink/JSON state, extension payloads and LLM output. Build the content with Mithril vnodes instead and, if a raw DOM node is needed, render it with `m.render()`. Mithril escapes strings as long as you avoid `m.trust()`.
+- **Validate untrusted JSON fully with Zod**: no casts, no `z.any()`, no `z.array(z.unknown())`, no hand-written type predicates. For node-based state (graphs etc.), each node type should register its own schema.
+
+## Canvas and environment values
+
+Track values driven by the environment (device pixel ratio, canvas size) with listeners (`ResizeObserver`, a `matchMedia` DPR watcher) and store them when they change, rather than reading or passing them every frame, which can skew size against DPR. Wrap such listeners in a small helper that invokes the callback once on registration and returns a `Disposable`.
+
 ## CSS/SCSS Conventions
 
 Stylesheets live in `ui/src/assets/` and component-specific `.scss` files alongside components.
@@ -485,6 +499,7 @@ Stylesheets live in `ui/src/assets/` and component-specific `.scss` files alongs
 - Follow BEM-like naming: `.pf-component`, `.pf-component__element`, `.pf-component--modifier`
 - Use CSS custom properties (variables) defined in `theme_provider.scss` for colors
 - Support both light and dark themes using semantic color variables
+- Never `@use` a Sass file that emits raw CSS: every file that uses it gets its own copy. Keep mixins and variables in pure-Sass files (e.g. `theme.scss`, `common.scss`), and import CSS-emitting files once from an entry point. Shared partials go in the existing `common.scss` rather than a new file.
 
 ## Common Pitfalls to Avoid
 
@@ -738,6 +753,8 @@ ui/run-unittests
 ```
 
 TypeScript unit tests follow the pattern `*_unittest.ts` and use Vitest.
+
+Write tests that exercise real behaviour. Don't write tests that mock everything important and only check that your code calls your code (no tests is better than that). Use Playwright tests for rendering behaviour. Simple wrapper components don't need unit tests. Hardware-dependent changes (e.g. DPR handling) must be verified manually on real hardware.
 
 **Only write tests that actually exercise the behavior you changed:**
 - Do not add unit tests just for the sake of having a test file in a PR if mocking away the changed layer leaves nothing meaningful under test.
