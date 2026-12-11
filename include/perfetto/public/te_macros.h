@@ -335,6 +335,13 @@ struct PerfettoTeHlMacroNameAndType {
 #define PERFETTO_TE_NO_INTERN() \
   PERFETTO_I_TE_EXTRA(PerfettoTeHlExtra, {PERFETTO_TE_HL_EXTRA_TYPE_NO_INTERN})
 
+// Invokes `CB(ctx, USER_ARG)` while writing the TrackEvent when the category
+// is enabled. Inside `CB`, use PerfettoTeHlEventContextAddArg*() to copy
+// dynamic strings and values directly into the trace buffer without allocating.
+#define PERFETTO_TE_WRITE_CB(CB, USER_ARG)      \
+  PERFETTO_I_TE_EXTRA(PerfettoTeHlExtraWriteCb, \
+                      {{PERFETTO_TE_HL_EXTRA_TYPE_WRITE_CB}, CB, USER_ARG})
+
 // Adds some proto fields to the event. The arguments should use the
 // PERFETTO_TE_PROTO_FIELD_* macros and should be fields of the
 // perfetto.protos.TrackEvent protobuf message.

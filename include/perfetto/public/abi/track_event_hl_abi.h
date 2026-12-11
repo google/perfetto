@@ -18,6 +18,7 @@
 #define INCLUDE_PERFETTO_PUBLIC_ABI_TRACK_EVENT_HL_ABI_H_
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "perfetto/public/abi/track_event_abi.h"
@@ -154,6 +155,7 @@ enum PerfettoTeHlExtraType {
   PERFETTO_TE_HL_EXTRA_TYPE_NESTED_TRACKS = 19,
   PERFETTO_TE_HL_EXTRA_TYPE_CORRELATION_ID = 20,
   PERFETTO_TE_HL_EXTRA_TYPE_CORRELATION_ID_STR = 21,
+  PERFETTO_TE_HL_EXTRA_TYPE_WRITE_CB = 22,
 };
 
 // An extra event parameter. Each type of parameter should embed this as its
@@ -410,6 +412,58 @@ struct PerfettoTeHlExtraNestedTracks {
   // to) last pointer is the innermost track (the child track).
   struct PerfettoTeHlNestedTrack* const* tracks;
 };
+
+// Opaque event context passed to PerfettoTeHlWriteCb while writing a
+// TrackEvent. Valid only for the duration of the callback.
+struct PerfettoTeHlEventContext;
+
+// Callback invoked during event emission for each active session. `ctx` is
+// valid only inside `cb`, and `cb` must not emit nested trace events.
+typedef void (*PerfettoTeHlWriteCb)(struct PerfettoTeHlEventContext* ctx,
+                                    void* user_arg);
+
+// PERFETTO_TE_HL_EXTRA_TYPE_WRITE_CB
+struct PerfettoTeHlExtraWriteCb {
+  struct PerfettoTeHlExtra header;
+  PerfettoTeHlWriteCb cb;
+  void* user_arg;
+};
+
+// Appends a debug annotation to `ctx`. Strings are copied immediately into the
+// trace buffer, so caller buffers do not need to outlive the call. All helpers
+// are no-ops if `ctx` is NULL. `name` may be NULL.
+PERFETTO_SDK_EXPORT void PerfettoTeHlEventContextAddArgBool(
+    struct PerfettoTeHlEventContext* ctx,
+    const char* name,
+    bool value);
+
+PERFETTO_SDK_EXPORT void PerfettoTeHlEventContextAddArgUint64(
+    struct PerfettoTeHlEventContext* ctx,
+    const char* name,
+    uint64_t value);
+
+PERFETTO_SDK_EXPORT void PerfettoTeHlEventContextAddArgInt64(
+    struct PerfettoTeHlEventContext* ctx,
+    const char* name,
+    int64_t value);
+
+PERFETTO_SDK_EXPORT void PerfettoTeHlEventContextAddArgDouble(
+    struct PerfettoTeHlEventContext* ctx,
+    const char* name,
+    double value);
+
+// `value` need not be NUL-terminated. `value` may be NULL only if `value_len`
+// is 0.
+PERFETTO_SDK_EXPORT void PerfettoTeHlEventContextAddArgString(
+    struct PerfettoTeHlEventContext* ctx,
+    const char* name,
+    const char* value,
+    size_t value_len);
+
+PERFETTO_SDK_EXPORT void PerfettoTeHlEventContextAddArgPointer(
+    struct PerfettoTeHlEventContext* ctx,
+    const char* name,
+    uintptr_t value);
 
 // Emits an event on all active instances of the track event data source.
 // * `cat`: The registered category of the event, it knows on which data source
