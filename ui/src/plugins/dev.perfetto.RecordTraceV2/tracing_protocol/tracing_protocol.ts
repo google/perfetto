@@ -157,6 +157,10 @@ export class TracingProtocol {
   ): void {
     const methodId = this.boundMethods.get(methodName);
     if (methodId === undefined) {
+      if (pendingInvoke.failSilently) {
+        pendingInvoke.onResponse(undefined, false);
+        return;
+      }
       throw new Error(`RPC Error: method ${methodName} not supported`);
     }
     const requestId = this.requestId++;
@@ -293,6 +297,7 @@ const RPC_METHODS = {
   GetTraceStats: {
     argType: protos.GetTraceStatsRequest,
     respType: protos.GetTraceStatsResponse,
+    failSilently: true,
   },
   CloneSession: {
     argType: protos.CloneSessionRequest,
