@@ -20,10 +20,8 @@
   flex: 0 1 auto;
 
   &__label {
-    color: var(--pf-color-text-muted);
+    opacity: 0.5;
     font-size: 11px;
-    font-style: italic;
-    user-select: none;
   }
 
   .pf-text-input input {
@@ -35,14 +33,6 @@
 // Compact alias button that expands into the alias editor.
 .pf-spag-alias-btn {
   flex: 0 0 auto;
-  opacity: 0.4;
+  opacity: 0.5;
   font-size: var(--pf-font-size-s);
-  transition:
-    opacity 0.12s ease,
-    color 0.12s ease;
-
-  &:hover {
-    opacity: 1;
-    color: var(--pf-color-primary);
-  }
 }

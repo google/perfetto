@@ -15,30 +15,14 @@
 .pf-spag-row {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   position: relative;
 
   .pf-spag-delete {
     margin-left: auto;
-    margin-right: -4px;
+    margin-right: -6px;
     flex: 0 0 auto;
-    opacity: 0.35;
-    transition:
-      opacity 0.12s ease,
-      color 0.12s ease;
-
-    &:hover {
-      opacity: 1;
-      color: var(--pf-color-danger);
-    }
-  }
-
-  &:hover .pf-spag-delete {
-    opacity: 0.7;
-
-    &:hover {
-      opacity: 1;
-    }
+    opacity: 0.5;
   }
 
   &.pf-dragging {
@@ -47,12 +31,10 @@
 
   &.pf-drag-over-top {
     box-shadow: 0 -2px 0 0 var(--pf-color-primary);
-    border-radius: 2px;
   }
 
   &.pf-drag-over-bottom {
     box-shadow: 0 2px 0 0 var(--pf-color-primary);
-    border-radius: 2px;
   }
 
   // Select elements shrink to current value.
@@ -84,18 +66,13 @@
   .pf-spag-draghandle {
     cursor: grab;
     flex: 0 0 auto;
-    margin-left: -4px;
-    font-size: 15px;
+    margin-left: -6px;
+    font-size: 16px;
     align-self: center;
-    opacity: 0.3;
-    transition: opacity 0.12s ease;
+    opacity: 0.5;
 
     &:active {
       cursor: grabbing;
     }
-  }
-
-  &:hover .pf-spag-draghandle {
-    opacity: 0.75;
   }
 }

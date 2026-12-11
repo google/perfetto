@@ -15,9 +15,5 @@
 // Warning style when a picker value is not found in the available suggestions.
 .pf-text-input.pf-column-picker--unknown {
   border-color: var(--pf-color-warning);
-  background: color-mix(
-    in srgb,
-    var(--pf-color-warning) 8%,
-    var(--pf-color-void)
-  );
+  outline-color: var(--pf-color-warning);
 }

@@ -1186,69 +1186,9 @@ export function SpaghettiPage(): m.Component<SpaghettiPage> {
       const activeManifest = activeNode
         ? getManifest(activeNode.type)
         : undefined;
-      const isBuilding = [...matService.lastRunOutcomes.values()].some(
-        (o) => o.kind === 'building',
-      );
-      const inspectorStatus =
-        activeNode === undefined
-          ? undefined
-          : serialized !== undefined && !serialized.ok
-            ? {label: 'Incomplete', kind: 'warn' as const}
-            : matError !== undefined
-              ? {label: 'Error', kind: 'error' as const}
-              : isBuilding
-                ? {label: 'Running…', kind: 'loading' as const}
-                : dataSource !== undefined
-                  ? {label: 'Ready', kind: 'ok' as const}
-                  : undefined;
 
-      const inspectorHeader = m(
-        '.pf-spag__inspector-header',
-        activeNode !== undefined && activeManifest !== undefined
-          ? [
-              m(
-                '.pf-spag__inspector-node',
-                {style: {'--pf-node-hue': `${activeManifest.hue}`}},
-                [
-                  m(Icon, {
-                    icon:
-                      activeManifest.resolveIcon?.(activeNode.config) ??
-                      activeManifest.icon,
-                    className: 'pf-spag__inspector-icon',
-                  }),
-                  m('span.pf-spag__inspector-title', activeManifest.title),
-                ],
-              ),
-              inspectorStatus !== undefined &&
-                m(
-                  'span.pf-spag__status-pill',
-                  {
-                    className: `pf-spag__status-pill--${inspectorStatus.kind}`,
-                  },
-                  inspectorStatus.label,
-                ),
-              m('.pf-spag__toolbar-spacer'),
-              m(Button, {
-                icon: 'push_pin',
-                compact: true,
-                active: pinnedNodeId === activeNode.id,
-                intent:
-                  pinnedNodeId === activeNode.id ? Intent.Primary : undefined,
-                title:
-                  pinnedNodeId === activeNode.id
-                    ? 'Unpin this node'
-                    : 'Pin this node so results stay fixed while editing others',
-                onclick: () => {
-                  state.pinnedNodeId =
-                    pinnedNodeId === activeNode.id ? undefined : activeNode.id;
-                },
-              }),
-            ]
-          : m('span.pf-spag__inspector-empty', 'Inspector — select a node'),
-      );
-
-      const sqlPanel = m('.pf-spag__sql-panel', [
-        inspectorHeader,
+      const sqlPanel = m(
+        '.pf-spag__sql-panel',
         m(Tabs, {
           tabs: [
             {
@@ -1308,7 +1248,7 @@ export function SpaghettiPage(): m.Component<SpaghettiPage> {
             },
           ],
         }),
-      ]);
+      );
 
       const datagridSchema: ColumnSchema = Object.fromEntries(
         (outputColumns ?? []).map((col) => {
@@ -1454,43 +1394,6 @@ export function SpaghettiPage(): m.Component<SpaghettiPage> {
         secondPanel: resultsPanel,
       });
 
-      const canvasPanel = m('.pf-spag__canvas-wrap', [
-        graphPanel,
-        store.nodes.length === 0 &&
-          m(
-            '.pf-spag__empty-canvas',
-            m('.pf-spag__empty-card', [
-              m(Icon, {icon: 'cable', className: 'pf-spag__empty-icon'}),
-              m('.pf-spag__empty-title', 'Build a visual query pipeline'),
-              m(
-                '.pf-spag__empty-desc',
-                'Start with a data source, then dock or wire transforms to explore your trace.',
-              ),
-              m('.pf-spag__empty-actions', [
-                m(Button, {
-                  label: 'From table',
-                  icon: 'table_chart',
-                  variant: ButtonVariant.Filled,
-                  intent: Intent.Primary,
-                  onclick: () => addNode('from'),
-                }),
-                m(Button, {
-                  label: 'Data Table',
-                  icon: 'grid_on',
-                  variant: ButtonVariant.Filled,
-                  onclick: () => addNode('data_table'),
-                }),
-                m(Button, {
-                  label: 'Raw SQL',
-                  icon: 'code',
-                  variant: ButtonVariant.Filled,
-                  onclick: () => addNode('sql'),
-                }),
-              ]),
-            ]),
-          ),
-      ]);
-
       return m(
         '.pf-spag',
         {
@@ -1529,7 +1432,7 @@ export function SpaghettiPage(): m.Component<SpaghettiPage> {
                 },
               ],
             },
-            canvasPanel,
+            graphPanel,
           ),
           secondPanel: bottomPanel,
         }),
