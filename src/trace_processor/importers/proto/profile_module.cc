@@ -530,18 +530,57 @@ void ProfileModule::ParseProfilePacket(
     }
 
     protos::pbzero::ProfilePacket::ProcessStats::Decoder stats(entry.stats());
-    // total_unwinding_time_us and unwinding_time_us are cumulative over the
-    // lifetime of the profiled process: every dump supersedes the previous
-    // one.
+    // ProcessStats are cumulative over the lifetime of the profiling session:
+    // every dump supersedes the previous one.
     context_->stats_tracker->SetIndexedStats(
         stats::heapprofd_unwind_time_us, pid,
         static_cast<int64_t>(stats.total_unwinding_time_us()));
-    context_->stats_tracker->IncrementIndexedStats(
+    context_->stats_tracker->SetIndexedStats(
         stats::heapprofd_unwind_samples, pid,
         static_cast<int64_t>(stats.heap_samples()));
-    context_->stats_tracker->IncrementIndexedStats(
+    context_->stats_tracker->SetIndexedStats(
         stats::heapprofd_client_spinlock_blocked, pid,
         static_cast<int64_t>(stats.client_spinlock_blocked_us()));
+    if (stats.has_unwinding_errors()) {
+      context_->stats_tracker->SetIndexedStats(
+          stats::heapprofd_unwinding_errors, pid,
+          static_cast<int64_t>(stats.unwinding_errors()));
+    }
+    if (stats.has_map_reparses()) {
+      context_->stats_tracker->SetIndexedStats(
+          stats::heapprofd_map_reparses, pid,
+          static_cast<int64_t>(stats.map_reparses()));
+    }
+    if (stats.has_stale_map_samples()) {
+      context_->stats_tracker->SetIndexedStats(
+          stats::heapprofd_stale_map_samples, pid,
+          static_cast<int64_t>(stats.stale_map_samples()));
+    }
+    if (stats.has_stale_map_after_reparse_samples()) {
+      context_->stats_tracker->SetIndexedStats(
+          stats::heapprofd_stale_map_after_reparse_samples, pid,
+          static_cast<int64_t>(stats.stale_map_after_reparse_samples()));
+    }
+    if (stats.has_unknown_mapping_samples()) {
+      context_->stats_tracker->SetIndexedStats(
+          stats::heapprofd_unknown_mapping_samples, pid,
+          static_cast<int64_t>(stats.unknown_mapping_samples()));
+    }
+    if (stats.has_unknown_mapping_frames()) {
+      context_->stats_tracker->SetIndexedStats(
+          stats::heapprofd_unknown_mapping_frames, pid,
+          static_cast<int64_t>(stats.unknown_mapping_frames()));
+    }
+    if (stats.has_unknown_frame_samples()) {
+      context_->stats_tracker->SetIndexedStats(
+          stats::heapprofd_unknown_frame_samples, pid,
+          static_cast<int64_t>(stats.unknown_frame_samples()));
+    }
+    if (stats.has_unknown_frames()) {
+      context_->stats_tracker->SetIndexedStats(
+          stats::heapprofd_unknown_frames, pid,
+          static_cast<int64_t>(stats.unknown_frames()));
+    }
 
     if (stats.has_unwinding_time_us()) {
       protos::pbzero::ProfilePacket::Histogram::Decoder hist(
