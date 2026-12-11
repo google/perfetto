@@ -7,6 +7,10 @@ Unreleased:
      `android.frames.timeline`, using over 10x more memory than in v58 on
      some traces, enough to run out of memory (regression introduced in
      v59.1).
+   * Fixed parsing of R8/ProGuard mapping files that contain more than one
+     `R8$$REMOVED$$CLASS$$<n>` placeholder, which failed with "Duplicate
+     class.". Mapping parse errors now report the correct line number when
+     the file has blank lines.
    * Fixed `android_battery_charge.energy_counter_uwh` always being NULL.
      The battery's energy counter is now imported as the
      `batt.energy_counter_uwh` counter track.
