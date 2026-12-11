@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "perfetto-ui": {
+      "command": "python3",
+      "args": [
+        "./skills/perfetto/bin/perfetto_ui_mcp"
+      ]
+    }
+  }
+}

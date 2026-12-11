@@ -33,7 +33,10 @@ trace.
    - Which GPUs are in the trace: [gpu_info.md]($SKILL_ROOT/workflows/gpu/gpu_info.md)
    - Busy vs idle timeline, idle-gap attribution: [timeline_occupancy.md]($SKILL_ROOT/workflows/gpu/timeline_occupancy.md)
 
-4. **Everything else** (startup, jank, ANRs, CPU, scheduling, counters,
+4. **Open or control Perfetto UI** (visually inspect a trace, check what the user selected, pan/zoom, pin tracks, add notes, Data Explorer)
+   - Live browser control via MCP: [perfetto_ui.md]($SKILL_ROOT/infra-references/perfetto_ui.md)
+
+5. **Everything else** (startup, jank, ANRs, CPU, scheduling, counters,
    any custom question): read
    [querying.md]($SKILL_ROOT/infra-references/querying.md) and write
    PerfettoSQL.
