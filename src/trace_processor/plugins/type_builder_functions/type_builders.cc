@@ -495,7 +495,9 @@ struct CounterPerTrackAgg
     int64_t id = sqlite::value::Int64(argv[0]);
     int64_t ts = sqlite::value::Int64(argv[1]);
     int64_t track_id = static_cast<uint32_t>(sqlite::value::Int64(argv[2]));
-    double val = sqlite::value::Double(argv[3]);
+    double val = PERFETTO_UNLIKELY(sqlite::value::IsNull(argv[3]))
+                     ? std::numeric_limits<double>::quiet_NaN()
+                     : sqlite::value::Double(argv[3]);
 
     auto* new_rows_track = tracks.partitions_map.Find(track_id);
     if (!new_rows_track) {

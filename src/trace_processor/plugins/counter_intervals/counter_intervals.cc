@@ -16,6 +16,7 @@
 
 #include "src/trace_processor/plugins/counter_intervals/counter_intervals.h"
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -132,19 +133,32 @@ struct CounterIntervals : public sqlite::Function<CounterIntervals> {
       }
       // Value
       for (size_t i = 0; i < r_count; i++) {
-        builder.PushNonNullUnchecked(4, cols.val[i]);
+        if (PERFETTO_UNLIKELY(std::isnan(cols.val[i]))) {
+          builder.PushNull(4);
+        } else {
+          builder.PushNonNullUnchecked(4, cols.val[i]);
+        }
       }
 
       // Next value
       for (size_t i = 0; i < r_count - 1; i++) {
-        builder.PushNonNullUnchecked(5, cols.val[i + 1]);
+        if (PERFETTO_UNLIKELY(std::isnan(cols.val[i + 1]))) {
+          builder.PushNull(5);
+        } else {
+          builder.PushNonNullUnchecked(5, cols.val[i + 1]);
+        }
       }
       builder.PushNull(5);
 
       // Delta value
       builder.PushNull(6);
       for (size_t i = 0; i < r_count - 1; i++) {
-        builder.PushNonNullUnchecked(6, cols.val[i + 1] - cols.val[i]);
+        double delta = cols.val[i + 1] - cols.val[i];
+        if (PERFETTO_UNLIKELY(std::isnan(delta))) {
+          builder.PushNull(6);
+        } else {
+          builder.PushNonNullUnchecked(6, delta);
+        }
       }
     }
 
