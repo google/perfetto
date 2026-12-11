@@ -566,17 +566,20 @@ class Simpleperf(TestSuite):
         1001,"worker-v2",2000,1000,"[NULL]"
         '''))
 
-  # Bytes after the last section, e.g. from an older recording, are ignored.
+  # Bytes after the last section, e.g. from an older recording, are ignored
+  # and reported in the import logs.
   def test_perf_trailing_bytes(self):
     return DiffTestBlueprint(
         trace=Path('perf_trailing_bytes.py'),
         query='''
         SELECT
           (SELECT COUNT(*) FROM perf_sample) AS samples,
-          (SELECT value FROM stats WHERE name = 'perf_trailing_bytes_ignored')
-            AS trailing_bytes;
+          byte_offset,
+          extract_arg(arg_set_id, 'bytes') AS bytes
+        FROM _trace_import_logs
+        WHERE name = 'perf_trailing_bytes_ignored';
         ''',
         out=Csv('''
-        "samples","trailing_bytes"
-        2409,344
+        "samples","byte_offset","bytes"
+        2409,136396,344
         '''))

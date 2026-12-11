@@ -771,10 +771,10 @@ namespace perfetto::trace_processor::stats {
   F(perf_no_tsc_data,                     kSingle,  kInfo,     kTrace, Scope::kMachineAndTrace,         \
       "TSC data unavailable. Will be unable to translate HW clocks."),         \
   F(perf_trailing_bytes_ignored,          kSingle,  kInfo,     kTrace, Scope::kMachineAndTrace,         \
-      "Bytes after the last section of a perf.data file were ignored. "        \
-      "simpleperf doesn't truncate its output file, so recording again "       \
-      "to the same path can leave the end of an older, "                       \
-      "longer recording behind."),                                             \
+      "Bytes after the last section of a perf.data file were ignored; the "    \
+      "import logs have their offset and size. simpleperf doesn't truncate "   \
+      "its output file, so recording again to the same path can leave the "    \
+      "end of an older, longer recording behind."),                            \
   F(spe_no_timestamp,                     kSingle,  kInfo,     kTrace, Scope::kMachineAndTrace,         \
       "SPE record with no timestamp. Will try our best to assign a "           \
       "timestamp."),                                                           \
