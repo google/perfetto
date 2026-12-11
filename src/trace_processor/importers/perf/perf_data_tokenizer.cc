@@ -196,7 +196,12 @@ base::Status PerfDataTokenizer::Parse(TraceBlobView blob) {
 
       case ParsingState::kDone:
         if (!buffer_.empty()) {
-          return base::ErrStatus("Unexpected data, %zu", buffer_.avail());
+          // Bytes after the last section aren't referenced by the header,
+          // and `simpleperf report` ignores them too.
+          context_->stats_tracker->IncrementStats(
+              stats::perf_trailing_bytes_ignored,
+              static_cast<int64_t>(buffer_.avail()));
+          buffer_.PopFrontUntil(buffer_.end_offset());
         }
         return base::OkStatus();
     }
