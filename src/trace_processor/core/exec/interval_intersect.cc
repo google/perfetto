@@ -88,6 +88,49 @@ struct Regions {
     }
     return to;
   }
+  // As Push(), with row `id` of operand `which` in place of from[which].
+  void Add(Ts start,
+           Ts end,
+           const uint32_t* from,
+           uint32_t which,
+           uint32_t id) {
+    Push(start, end, from)[which] = id;
+  }
+};
+
+// The regions of the batch being served, written straight into the buffers
+// the batch is made from.
+struct BatchOut {
+  int64_t* ts = nullptr;
+  int64_t* dur = nullptr;
+  // Per operand, where its rows go, or null if none of its columns are kept.
+  uint32_t* const* rows = nullptr;
+  // The operands whose rows are kept.
+  const uint32_t* kept = nullptr;
+  uint32_t kept_count = 0;
+  uint32_t count = 0;
+
+  uint32_t size() const { return count; }
+  // Adds a region covering [start, end) whose rows are `from`.
+  void Push(Ts start, Ts end, const uint32_t* from) {
+    ts[count] = static_cast<int64_t>(start);
+    dur[count] = static_cast<int64_t>(end - start);
+    for (uint32_t k = 0; k < kept_count; ++k) {
+      rows[kept[k]][count] = from[kept[k]];
+    }
+    ++count;
+  }
+  // As Push(), with row `id` of operand `which` in place of from[which].
+  void Add(Ts start,
+           Ts end,
+           const uint32_t* from,
+           uint32_t which,
+           uint32_t id) {
+    Push(start, end, from);
+    if (rows[which]) {
+      rows[which][count - 1] = id;
+    }
+  }
 };
 
 // Finds the intervals of one lane overlapping each of a series of regions in
@@ -127,10 +170,8 @@ class Sweep {
   // Adds the region's overlaps to `out`, with the rows `from` and the lane's
   // as operand `which`, until it holds `limit` regions. Returns whether the
   // region has none left.
-  bool Emit(const uint32_t* from,
-            uint32_t which,
-            uint32_t limit,
-            Regions& out) {
+  template <typename Out>
+  bool Emit(const uint32_t* from, uint32_t which, uint32_t limit, Out& out) {
     uint32_t room = limit - out.size();
     Interval* active = active_.data();
     auto count = static_cast<uint32_t>(active_.size());
@@ -151,7 +192,7 @@ class Sweep {
         active[w] = interval;
       }
       ++w;
-      out.Push(start_, std::min(end_, interval.end), from)[which] = interval.id;
+      out.Add(start_, std::min(end_, interval.end), from, which, interval.id);
       --room;
     }
     active_.resize(w);
@@ -166,8 +207,8 @@ class Sweep {
         return false;
       }
       const Interval& interval = lane_[inside_at_];
-      out.Push(interval.start, std::min(end_, interval.end), from)[which] =
-          interval.id;
+      out.Add(interval.start, std::min(end_, interval.end), from, which,
+              interval.id);
       --room;
     }
     return true;
@@ -263,9 +304,6 @@ class IntersectState : public OperatorState {
 
   // Whether every operand has been read.
   bool& collected = NewValue<bool>(false);
-  // The regions of the batch being served: at most kMaxBatchRows, made as
-  // they are asked for so the whole intersection is never held at once.
-  Regions& regions = NewForRun<Regions>();
   // Where making regions is up to: the next lane of the operand with the
   // fewest, and whether a key's regions are still being made.
   uint32_t& fewest = NewValue<uint32_t>();
@@ -273,9 +311,11 @@ class IntersectState : public OperatorState {
   bool& key_open = NewValue<bool>(false);
   // One gathered batch per operand.
   FlexVector<RowBatch*>& gathered = NewForState<FlexVector<RowBatch*>>();
-  // Per operand, the row indices a gather reads.
-  FlexVector<FlexVector<uint32_t>*>& gather_rows =
-      NewForState<FlexVector<FlexVector<uint32_t>*>>();
+  // Per operand, the row indices a gather reads, kMaxBatchRows of them, or
+  // null if it keeps no columns.
+  FlexVector<uint32_t*>& gather_rows = NewForState<FlexVector<uint32_t*>>();
+  // The operands which keep columns.
+  FlexVector<uint32_t>& keeping = NewForState<FlexVector<uint32_t>>();
 
   // Buffers reused across calls to avoid allocating: nothing in them outlives
   // the call which fills them.
@@ -409,7 +449,9 @@ void OpenKey(base::Span<const CollectedLanes::Lane> groups,
 
 // Adds the open key's next regions to `out` until it holds `limit` of them.
 // Returns whether the key has none left.
-bool MakeRegions(IntersectState::Making& making, uint32_t limit, Regions& out) {
+bool MakeRegions(IntersectState::Making& making,
+                 uint32_t limit,
+                 BatchOut& out) {
   if (making.merging) {
     const Regions& merged = making.merged;
     for (; making.merged_at < merged.size() && out.size() < limit;
@@ -452,7 +494,15 @@ OperatorState* IntervalIntersect::MakeState(Context& context) const {
         operands_[i],
         IntervalInputName{"INTERVAL INTERSECTION", "operand", i + 1}));
     state->gathered.push_back(&state->NewForRun<RowBatch>());
-    state->gather_rows.push_back(&state->NewScratch<FlexVector<uint32_t>>());
+    uint32_t* rows = nullptr;
+    if (!operands_[i].retained_columns.empty()) {
+      rows = state
+                 ->NewForState<FlexVector<uint32_t>>(
+                     FlexVector<uint32_t>::CreateWithSize(kMaxBatchRows))
+                 .data();
+      state->keeping.push_back(i);
+    }
+    state->gather_rows.push_back(rows);
   }
   for (const CollectedInputSpec& operand : operands_) {
     state->operand_inputs.push_back(
@@ -467,7 +517,6 @@ bool IntervalIntersect::GetData(RowBatch& out, OperatorState& state) const {
   IntersectState& s = state.Cast<IntersectState>();
   auto count = static_cast<uint32_t>(operands_.size());
   if (!s.collected) {
-    s.regions.operands = count;
     s.making.merged.operands = count;
     s.making.running.operands = count;
     s.scratch.narrowed.operands = count;
@@ -493,11 +542,18 @@ bool IntervalIntersect::GetData(RowBatch& out, OperatorState& state) const {
     s.collected = true;
   }
 
-  s.regions.Clear();
+  BoundsColumns bounds;
+  bounds.Take(s.context());
+  BatchOut served;
+  served.ts = bounds.ts;
+  served.dur = bounds.dur;
+  served.rows = s.gather_rows.data();
+  served.kept = s.keeping.data();
+  served.kept_count = static_cast<uint32_t>(s.keeping.size());
   FlexVector<CollectedLanes::Lane>& lanes = s.scratch.key_lanes;
   lanes.resize(count);
   const CollectedLanes& smallest = *s.lanes[s.fewest];
-  while (s.regions.size() < kMaxBatchRows) {
+  while (served.size() < kMaxBatchRows) {
     if (!s.key_open) {
       if (s.next_lane == smallest.size()) {
         break;
@@ -522,35 +578,17 @@ bool IntervalIntersect::GetData(RowBatch& out, OperatorState& state) const {
       OpenKey(lanes.span(), s.scratch, s.making);
       s.key_open = true;
     }
-    s.key_open = !MakeRegions(s.making, kMaxBatchRows, s.regions);
+    s.key_open = !MakeRegions(s.making, kMaxBatchRows, served);
   }
 
-  uint32_t serving = s.regions.size();
+  uint32_t serving = served.size();
+  out.Reset();
   if (serving == 0) {
-    out.Reset();
     return false;
   }
-
-  BoundsColumns bounds;
-  bounds.Take(s.context());
-  for (uint32_t i = 0; i < count; ++i) {
-    s.gather_rows[i]->resize(serving);
-  }
-  const Ts* starts = s.regions.starts.data();
-  const Ts* ends = s.regions.ends.data();
-  const uint32_t* from = s.regions.RowsOf(0);
-  for (uint32_t row = 0; row < serving; ++row, from += count) {
-    bounds.ts[row] = static_cast<int64_t>(starts[row]);
-    bounds.dur[row] = static_cast<int64_t>(ends[row] - starts[row]);
-    for (uint32_t i = 0; i < count; ++i) {
-      (*s.gather_rows[i])[row] = from[i];
-    }
-  }
-
-  out.Reset();
   bounds.AddTo(&out);
-  for (uint32_t i = 0; i < count; ++i) {
-    const uint32_t* rows = s.gather_rows[i]->data();
+  for (uint32_t i : s.keeping) {
+    const uint32_t* rows = s.gather_rows[i];
     RowBatch& gathered = *s.gathered[i];
     s.lanes[i]->rows().Gather(&gathered, {rows, rows + serving}, s.context());
     for (uint32_t c = 0; c < gathered.column_count(); ++c) {
