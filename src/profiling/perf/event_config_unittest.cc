@@ -588,6 +588,57 @@ TEST(EventConfigTest, EventModifiers) {
   EXPECT_TRUE(follower_attr.exclude_hv);
 }
 
+TEST(EventConfigTest, PerfEventConfigAuxBufferValidated) {
+  {  // unset by default
+    protos::gen::PerfEventConfig cfg;
+    std::optional<EventConfig> event_config = CreateEventConfig(cfg);
+
+    ASSERT_TRUE(event_config.has_value());
+    EXPECT_EQ(event_config->aux_buffer_pages(), 0u);
+    EXPECT_FALSE(event_config->has_aux_buffer());
+    EXPECT_FALSE(event_config->scrub_spe_data_addresses());
+    EXPECT_NE(event_config->perf_attr()->sample_type & PERF_SAMPLE_READ, 0u);
+  }
+  {  // power-of-two AUX pages + SPE scrubbing accepted without callstacks
+    protos::gen::PerfEventConfig cfg;
+    auto* timebase = cfg.mutable_timebase();
+    timebase->set_period(4096);
+    auto* raw = timebase->mutable_raw_event();
+    raw->set_type(10);
+    raw->set_config(0x7);
+    cfg.set_aux_buffer_pages(64);
+    cfg.set_scrub_spe_data_addresses(true);
+
+    std::optional<EventConfig> event_config = CreateEventConfig(cfg);
+
+    ASSERT_TRUE(event_config.has_value());
+    EXPECT_EQ(event_config->aux_buffer_pages(), 64u);
+    EXPECT_TRUE(event_config->has_aux_buffer());
+    EXPECT_TRUE(event_config->scrub_spe_data_addresses());
+    EXPECT_FALSE(event_config->sample_callstacks());
+    EXPECT_EQ(event_config->perf_attr()->type, 10u);
+    EXPECT_EQ(event_config->perf_attr()->config, 0x7u);
+    EXPECT_EQ(event_config->perf_attr()->sample_period, 4096u);
+    EXPECT_FALSE(event_config->perf_attr()->freq);
+    EXPECT_EQ(event_config->perf_attr()->sample_type & PERF_SAMPLE_READ, 0u);
+  }
+  {  // non-power-of-two AUX pages rejected
+    protos::gen::PerfEventConfig cfg;
+    cfg.set_aux_buffer_pages(3);
+
+    std::optional<EventConfig> event_config = CreateEventConfig(cfg);
+    EXPECT_FALSE(event_config.has_value());
+  }
+  {  // AUX buffer rejected in polling mode
+    protos::gen::PerfEventConfig cfg;
+    cfg.mutable_timebase()->set_poll_period_ms(100);
+    cfg.set_aux_buffer_pages(16);
+
+    std::optional<EventConfig> event_config = CreateEventConfig(cfg);
+    EXPECT_FALSE(event_config.has_value());
+  }
+}
+
 }  // namespace
 }  // namespace profiling
 }  // namespace perfetto

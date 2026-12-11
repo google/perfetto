@@ -375,3 +375,21 @@ message PerfSampleDefaults {
   optional uint32 process_shard_count = 2;
   optional uint32 chosen_process_shard = 3;
 }
+
+// Raw chunk read from a per-CPU perf_event AUX ring buffer (e.g., ARM SPE,
+// Intel PT, CoreSight ETM). Emitted by traced_perf when
+// PerfEventConfig.aux_buffer_pages > 0.
+message PerfAuxChunk {
+  optional uint32 cpu = 1;
+  // Byte offset into the AUX ring buffer as reported by PERF_RECORD_AUX.
+  optional uint64 aux_offset = 2;
+  // PERF_AUX_FLAG_* bitmask from PERF_RECORD_AUX (e.g. TRUNCATED, OVERWRITE,
+  // PARTIAL, COLLISION).
+  optional uint64 flags = 3;
+  // Raw AUX buffer bytes for this chunk.
+  optional bytes data = 4;
+  // perf_event_attr.type of the PMU that produced this AUX stream.
+  optional uint32 event_type = 5;
+  // perf_event_attr.config of the PMU that produced this AUX stream.
+  optional uint64 event_config = 6;
+}

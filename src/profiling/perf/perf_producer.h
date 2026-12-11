@@ -209,6 +209,7 @@ class PerfProducer : public Producer,
   void EmitCounterOnlySample(DataSourceState& ds,
                              const CommonSampleData& sample,
                              bool has_process_context);
+  void EmitAuxChunk(DataSourceState& ds, const PerfAuxData& chunk);
   void EmitSample(DataSourceInstanceID ds_id, CompletedSample sample);
   void EmitRingBufferLoss(DataSourceInstanceID ds_id,
                           size_t cpu,

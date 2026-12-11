@@ -856,9 +856,13 @@ bool PerfProducer::ReadAndParsePerCpuBuffer(EventReader* reader,
     });
   };
 
+  auto aux_data_callback = [this, &ds](PerfAuxData aux_chunk) {
+    EmitAuxChunk(ds, aux_chunk);
+  };
+
   for (uint64_t i = 0; i < max_samples; i++) {
     std::optional<ParsedSample> sample =
-        reader->ReadUntilSample(records_lost_callback);
+        reader->ReadUntilSample(records_lost_callback, aux_data_callback);
     if (!sample) {
       return false;  // caught up to the writer
     }
@@ -1113,6 +1117,21 @@ void PerfProducer::EmitCounterOnlySample(DataSourceState& ds,
     perf_sample->set_tid(static_cast<uint32_t>(sample.tid));
     perf_sample->set_cpu_mode(ToCpuModeEnum(sample.cpu_mode));
   }
+}
+
+void PerfProducer::EmitAuxChunk(DataSourceState& ds, const PerfAuxData& chunk) {
+  auto packet = StartTracePacket(ds.trace_writer.get());
+  packet->set_timestamp(static_cast<uint64_t>(base::GetBootTimeNs().count()));
+  packet->set_timestamp_clock_id(
+      protos::pbzero::BuiltinClock::BUILTIN_CLOCK_BOOTTIME);
+
+  auto* aux = packet->set_perf_aux_chunk();
+  aux->set_cpu(chunk.cpu);
+  aux->set_aux_offset(chunk.aux_offset);
+  aux->set_flags(chunk.flags);
+  aux->set_data(chunk.data.data(), chunk.data.size());
+  aux->set_event_type(ds.event_config.perf_attr()->type);
+  aux->set_event_config(ds.event_config.perf_attr()->config);
 }
 
 void PerfProducer::PostEmitSample(DataSourceInstanceID ds_id,

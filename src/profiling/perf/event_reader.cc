@@ -28,6 +28,7 @@
 #include "perfetto/ext/base/utils.h"
 #include "src/profiling/perf/common_types.h"
 #include "src/profiling/perf/regs_parsing.h"
+#include "src/profiling/perf/spe_scrubber.h"
 
 namespace perfetto {
 namespace profiling {
@@ -86,11 +87,15 @@ PerfRingBuffer::PerfRingBuffer(PerfRingBuffer&& other) noexcept
     : metadata_page_(other.metadata_page_),
       mmap_sz_(other.mmap_sz_),
       data_buf_(other.data_buf_),
-      data_buf_sz_(other.data_buf_sz_) {
+      data_buf_sz_(other.data_buf_sz_),
+      aux_buf_(other.aux_buf_),
+      aux_buf_sz_(other.aux_buf_sz_) {
   other.metadata_page_ = nullptr;
   other.mmap_sz_ = 0;
   other.data_buf_ = nullptr;
   other.data_buf_sz_ = 0;
+  other.aux_buf_ = nullptr;
+  other.aux_buf_sz_ = 0;
 }
 
 PerfRingBuffer& PerfRingBuffer::operator=(PerfRingBuffer&& other) noexcept {
@@ -103,6 +108,10 @@ PerfRingBuffer& PerfRingBuffer::operator=(PerfRingBuffer&& other) noexcept {
 }
 
 PerfRingBuffer::~PerfRingBuffer() {
+  if (aux_buf_ != nullptr) {
+    if (munmap(reinterpret_cast<void*>(aux_buf_), aux_buf_sz_) != 0)
+      PERFETTO_PLOG("failed aux munmap");
+  }
   if (!valid())
     return;
 
@@ -111,7 +120,8 @@ PerfRingBuffer::~PerfRingBuffer() {
 }
 
 std::optional<PerfRingBuffer> PerfRingBuffer::Allocate(int perf_fd,
-                                                       size_t data_page_count) {
+                                                       size_t data_page_count,
+                                                       size_t aux_page_count) {
   // perf_event_open requires the ring buffer to be a power of two in size.
   PERFETTO_DCHECK(base::IsPowerOfTwo(data_page_count));
 
@@ -136,6 +146,23 @@ std::optional<PerfRingBuffer> PerfRingBuffer::Allocate(int perf_fd,
   PERFETTO_CHECK(ret.metadata_page_->data_size == ret.data_buf_sz_);
 
   PERFETTO_DCHECK(base::IsPowerOfTwo(ret.data_buf_sz_));
+
+  if (aux_page_count > 0) {
+    PERFETTO_DCHECK(base::IsPowerOfTwo(aux_page_count));
+    ret.aux_buf_sz_ = aux_page_count * base::GetSysPageSize();
+    ret.metadata_page_->aux_offset = ret.mmap_sz_;
+    ret.metadata_page_->aux_size = ret.aux_buf_sz_;
+
+    void* aux_addr =
+        mmap(nullptr, ret.aux_buf_sz_, PROT_READ | PROT_WRITE, MAP_SHARED,
+             perf_fd, static_cast<off_t>(ret.metadata_page_->aux_offset));
+    if (aux_addr == MAP_FAILED) {
+      PERFETTO_PLOG("failed aux mmap");
+      return std::nullopt;
+    }
+    ret.aux_buf_ = reinterpret_cast<uint8_t*>(aux_addr);
+    PERFETTO_DCHECK(base::IsPowerOfTwo(ret.aux_buf_sz_));
+  }
 
   return std::make_optional(std::move(ret));
 }
@@ -204,16 +231,52 @@ void PerfRingBuffer::Consume(size_t bytes) {
       ->store(updated_tail, std::memory_order_release);
 }
 
+std::vector<uint8_t> PerfRingBuffer::ReadAuxData() {
+  static_assert(sizeof(std::atomic<uint64_t>) == sizeof(uint64_t));
+  PERFETTO_DCHECK(valid() && has_aux_buffer());
+
+  uint64_t aux_tail = metadata_page_->aux_tail;
+  uint64_t aux_head =
+      reinterpret_cast<std::atomic<uint64_t>*>(&metadata_page_->aux_head)
+          ->load(std::memory_order_acquire);
+
+  if (aux_head <= aux_tail)
+    return {};
+
+  uint64_t available = aux_head - aux_tail;
+  if (available > aux_buf_sz_) {
+    aux_tail = aux_head - aux_buf_sz_;
+    available = aux_buf_sz_;
+  }
+
+  size_t len = static_cast<size_t>(available);
+  std::vector<uint8_t> out(len);
+  size_t tail_pos = static_cast<size_t>(aux_tail & (aux_buf_sz_ - 1));
+  if (tail_pos + len <= aux_buf_sz_) {
+    memcpy(out.data(), aux_buf_ + tail_pos, len);
+  } else {
+    size_t first_part = aux_buf_sz_ - tail_pos;
+    memcpy(out.data(), aux_buf_ + tail_pos, first_part);
+    memcpy(out.data() + first_part, aux_buf_, len - first_part);
+  }
+
+  reinterpret_cast<std::atomic<uint64_t>*>(&metadata_page_->aux_tail)
+      ->store(aux_head, std::memory_order_release);
+  return out;
+}
+
 EventReader::EventReader(uint32_t cpu,
                          perf_event_attr event_attr,
                          base::ScopedFile perf_fd,
                          std::vector<base::ScopedFile> followers_fds,
-                         std::optional<PerfRingBuffer> ring_buffer)
+                         std::optional<PerfRingBuffer> ring_buffer,
+                         bool scrub_spe_data_addresses)
     : cpu_(cpu),
       event_attr_(event_attr),
       perf_fd_(std::move(perf_fd)),
       follower_fds_(std::move(followers_fds)),
-      ring_buffer_(std::move(ring_buffer)) {}
+      ring_buffer_(std::move(ring_buffer)),
+      scrub_spe_data_addresses_(scrub_spe_data_addresses) {}
 
 EventReader& EventReader::operator=(EventReader&& other) noexcept {
   if (this == &other)
@@ -259,17 +322,19 @@ std::optional<EventReader> EventReader::ConfigureEvents(
       return std::nullopt;
   }
 
-  // Sampling mode: mmap the ring buffer.
+  // Sampling mode: mmap the ring buffer (and optional AUX ring buffer).
   std::optional<PerfRingBuffer> ring_buffer;
   if (event_cfg.recording_mode() == RecordingMode::kSampling) {
     ring_buffer = PerfRingBuffer::Allocate(timebase_fd.get(),
-                                           event_cfg.ring_buffer_pages());
+                                           event_cfg.ring_buffer_pages(),
+                                           event_cfg.aux_buffer_pages());
     if (!ring_buffer.has_value()) {
       return std::nullopt;
     }
   }
   return EventReader(cpu, *event_cfg.perf_attr(), std::move(timebase_fd),
-                     std::move(follower_fds), std::move(ring_buffer));
+                     std::move(follower_fds), std::move(ring_buffer),
+                     event_cfg.scrub_spe_data_addresses());
 }
 
 std::optional<CommonSampleData> EventReader::ReadCounters() {
@@ -328,7 +393,8 @@ std::optional<CommonSampleData> EventReader::ReadCounters() {
 }
 
 std::optional<ParsedSample> EventReader::ReadUntilSample(
-    std::function<void(uint64_t)> records_lost_callback) {
+    std::function<void(uint64_t)> records_lost_callback,
+    std::function<void(PerfAuxData)> aux_data_callback) {
   if (PERFETTO_UNLIKELY(!ring_buffer_))
     return std::nullopt;
 
@@ -343,6 +409,47 @@ std::optional<ParsedSample> EventReader::ReadUntilSample(
       ParsedSample sample = ParseSampleRecord(cpu_, event);
       ring_buffer_->Consume(event_hdr->size);
       return std::make_optional(std::move(sample));
+    }
+
+    if (event_hdr->type == PERF_RECORD_AUX) {
+      /*
+       * struct {
+       *   struct perf_event_header header;
+       *   u64 aux_offset;
+       *   u64 aux_size;
+       *   u64 flags;
+       *   struct sample_id sample_id;
+       * };
+       */
+      uint64_t aux_offset = 0;
+      uint64_t aux_flags = 0;
+      const char* parse_pos = event + sizeof(perf_event_header);
+      parse_pos = ReadValue(&aux_offset, parse_pos);
+      parse_pos += sizeof(uint64_t);  // aux_size
+      parse_pos = ReadValue(&aux_flags, parse_pos);
+
+      if (ring_buffer_->has_aux_buffer()) {
+        std::vector<uint8_t> data = ring_buffer_->ReadAuxData();
+        if (!data.empty() && aux_data_callback) {
+          if (scrub_spe_data_addresses_) {
+            ScrubSpeDataAddresses(data.data(), data.size());
+          }
+          PerfAuxData chunk;
+          chunk.cpu = cpu_;
+          chunk.aux_offset = aux_offset;
+          chunk.flags = aux_flags;
+          chunk.data = std::move(data);
+          aux_data_callback(std::move(chunk));
+        }
+      }
+      ring_buffer_->Consume(event_hdr->size);
+      continue;
+    }
+
+    if (event_hdr->type == PERF_RECORD_ITRACE_START ||
+        event_hdr->type == PERF_RECORD_AUX_OUTPUT_HW_ID) {
+      ring_buffer_->Consume(event_hdr->size);
+      continue;
     }
 
     if (event_hdr->type == PERF_RECORD_LOST) {

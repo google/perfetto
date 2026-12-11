@@ -17097,6 +17097,7 @@ filegroup {
         "src/profiling/perf/event_config.cc",
         "src/profiling/perf/event_reader.cc",
         "src/profiling/perf/perf_producer.cc",
+        "src/profiling/perf/spe_scrubber.cc",
     ],
 }
 
@@ -17107,6 +17108,7 @@ filegroup {
         "src/profiling/perf/event_config_unittest.cc",
         "src/profiling/perf/frame_pointer_unwinder_unittest.cc",
         "src/profiling/perf/perf_producer_unittest.cc",
+        "src/profiling/perf/spe_scrubber_unittest.cc",
         "src/profiling/perf/unwind_queue_unittest.cc",
     ],
 }

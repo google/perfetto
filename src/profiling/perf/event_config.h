@@ -125,6 +125,9 @@ class EventConfig {
   // clang-format off
   RecordingMode recording_mode() const { return recording_mode_; }
   uint32_t ring_buffer_pages() const { return ring_buffer_pages_; }
+  uint32_t aux_buffer_pages() const { return aux_buffer_pages_; }
+  bool scrub_spe_data_addresses() const { return scrub_spe_data_addresses_; }
+  bool has_aux_buffer() const { return aux_buffer_pages_ > 0; }
   uint32_t read_tick_period_ms() const { return read_tick_period_ms_; }
   uint64_t samples_per_tick_limit() const { return samples_per_tick_limit_; }
   uint32_t remote_descriptor_timeout_ms() const { return remote_descriptor_timeout_ms_; }
@@ -162,6 +165,8 @@ class EventConfig {
               protos::gen::PerfEventConfig::UnwindMode unwind_mode,
               TargetFilter target_filter,
               uint32_t ring_buffer_pages,
+              uint32_t aux_buffer_pages,
+              bool scrub_spe_data_addresses,
               uint32_t read_tick_period_ms,
               uint64_t samples_per_tick_limit,
               uint32_t remote_descriptor_timeout_ms,
@@ -213,6 +218,14 @@ class EventConfig {
   // Size (in 4k pages) of each per-cpu ring buffer shared with the kernel.
   // Must be a power of two.
   const uint32_t ring_buffer_pages_;
+
+  // Size (in 4k pages) of each per-cpu AUX ring buffer shared with the kernel.
+  // Zero if AUX recording is disabled; otherwise must be a power of two.
+  const uint32_t aux_buffer_pages_;
+
+  // If true, scrub ARM SPE DATA_VA and DATA_PA payloads in place before
+  // emitting PerfAuxChunk packets.
+  const bool scrub_spe_data_addresses_;
 
   // In polling mode - how often to read the counters.
   // In sampling mode - how often to read the ring buffers.

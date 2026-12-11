@@ -85,6 +85,8 @@ source_set("producer") {
     "event_reader.h",
     "perf_producer.cc",
     "perf_producer.h",
+    "spe_scrubber.cc",
+    "spe_scrubber.h",
   ]
 }
 
@@ -162,6 +164,7 @@ source_set("producer_unittests") {
     "event_config_unittest.cc",
     "frame_pointer_unwinder_unittest.cc",
     "perf_producer_unittest.cc",
+    "spe_scrubber_unittest.cc",
     "unwind_queue_unittest.cc",
   ]
 }

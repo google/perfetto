@@ -33,7 +33,8 @@ namespace profiling {
 class PerfRingBuffer {
  public:
   static std::optional<PerfRingBuffer> Allocate(int perf_fd,
-                                                size_t data_page_count);
+                                                size_t data_page_count,
+                                                size_t aux_page_count = 0);
 
   ~PerfRingBuffer();
 
@@ -45,6 +46,11 @@ class PerfRingBuffer {
 
   char* ReadRecordNonconsuming();
   void Consume(size_t bytes);
+
+  bool has_aux_buffer() const { return aux_buf_ != nullptr; }
+  // Copies any unread bytes [aux_tail, aux_head) from the AUX ring buffer and
+  // advances aux_tail with release semantics.
+  std::vector<uint8_t> ReadAuxData();
 
  private:
   PerfRingBuffer() = default;
@@ -60,6 +66,10 @@ class PerfRingBuffer {
   // mmap'd ring buffer
   char* data_buf_ = nullptr;
   size_t data_buf_sz_ = 0;
+
+  // optional mmap'd AUX ring buffer
+  uint8_t* aux_buf_ = nullptr;
+  size_t aux_buf_sz_ = 0;
 
   // When a record wraps around the ring buffer boundary, it is reconstructed in
   // a contiguous form in this buffer. This allows us to always return a pointer
@@ -80,13 +90,14 @@ class EventReader {
   std::optional<CommonSampleData> ReadCounters();
 
   // Consumes records from the ring buffer until either encountering a sample,
-  // or catching up to the writer. The other record of interest
-  // (PERF_RECORD_LOST) is handled via the given callback.
+  // or catching up to the writer. Other records of interest (PERF_RECORD_LOST,
+  // PERF_RECORD_AUX) are handled via the given callbacks.
   //
   // Valid only if using the ring buffer, i.e. the EventReader was constructed
   // with EventConfig::RecordingMode::kSampling option.
   std::optional<ParsedSample> ReadUntilSample(
-      std::function<void(uint64_t)> lost_events_callback);
+      std::function<void(uint64_t)> lost_events_callback,
+      std::function<void(PerfAuxData)> aux_data_callback = nullptr);
 
   void EnableEvents();
   // Pauses the event counting, without invalidating existing samples.
@@ -107,7 +118,8 @@ class EventReader {
               perf_event_attr event_attr,
               base::ScopedFile perf_fd,
               std::vector<base::ScopedFile> followers_fds,
-              std::optional<PerfRingBuffer> ring_buffer);
+              std::optional<PerfRingBuffer> ring_buffer,
+              bool scrub_spe_data_addresses);
 
   ParsedSample ParseSampleRecord(uint32_t cpu, const char* record_start);
 
@@ -118,6 +130,7 @@ class EventReader {
   std::vector<base::ScopedFile> follower_fds_;
   // Ring buffer is absent if and only if we're polling counters.
   std::optional<PerfRingBuffer> ring_buffer_;
+  const bool scrub_spe_data_addresses_;
 };
 
 }  // namespace profiling

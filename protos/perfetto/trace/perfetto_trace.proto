@@ -3217,7 +3217,7 @@ message FollowerEvent {
 //     }
 //   }
 //
-// Next id: 23
+// Next id: 25
 message PerfEventConfig {
   // What event to sample on, and how often.
   // Defined in common/perf_events.proto.
@@ -3258,6 +3258,16 @@ message PerfEventConfig {
   // kernel. If set, must be a power of two.
   // If unset, an implementation-defined default is used.
   optional uint32 ring_buffer_pages = 3;
+
+  // Size (in 4k pages) of each per-cpu AUX ring buffer (used by hardware
+  // trace PMUs such as ARM SPE or Intel PT). If non-zero, must be a power of
+  // two. If unset or zero, no AUX ring buffer is mapped.
+  optional uint32 aux_buffer_pages = 23;
+
+  // If true (and |aux_buffer_pages| > 0), scrub ARM SPE DATA_VA and DATA_PA
+  // address packet payloads in place (replacing them with PAD bytes) before
+  // emitting PerfAuxChunk packets.
+  optional bool scrub_spe_data_addresses = 24;
 
   //
   // Daemon's resource usage limits:
@@ -17792,6 +17802,24 @@ message PerfSampleDefaults {
   optional uint32 chosen_process_shard = 3;
 }
 
+// Raw chunk read from a per-CPU perf_event AUX ring buffer (e.g., ARM SPE,
+// Intel PT, CoreSight ETM). Emitted by traced_perf when
+// PerfEventConfig.aux_buffer_pages > 0.
+message PerfAuxChunk {
+  optional uint32 cpu = 1;
+  // Byte offset into the AUX ring buffer as reported by PERF_RECORD_AUX.
+  optional uint64 aux_offset = 2;
+  // PERF_AUX_FLAG_* bitmask from PERF_RECORD_AUX (e.g. TRUNCATED, OVERWRITE,
+  // PARTIAL, COLLISION).
+  optional uint64 flags = 3;
+  // Raw AUX buffer bytes for this chunk.
+  optional bytes data = 4;
+  // perf_event_attr.type of the PMU that produced this AUX stream.
+  optional uint32 event_type = 5;
+  // perf_event_attr.config of the PMU that produced this AUX stream.
+  optional uint64 event_config = 6;
+}
+
 // End of protos/perfetto/trace/profiling/profile_packet.proto
 
 // Begin of protos/perfetto/trace/profiling/smaps.proto
@@ -19392,7 +19420,7 @@ message UiState {
 // See the [Buffers and Dataflow](/docs/concepts/buffers.md) doc for details.
 //
 // Next reserved id: 14 (up to 15).
-// Next id: 142.
+// Next id: 143.
 message TracePacket {
   // Encapsulates the state and configuration of the ProtoVM instances running
   // when the trace was snapshotted. This allows TP to re-instantiate the VMs
@@ -19489,6 +19517,7 @@ message TracePacket {
     GpuLog gpu_log = 63;
     VulkanApiEvent vulkan_api_event = 65;
     PerfSample perf_sample = 66;
+    PerfAuxChunk perf_aux_chunk = 142;
     CpuInfo cpu_info = 67;
     SmapsPacket smaps_packet = 68;
     TracingServiceEvent service_event = 69;

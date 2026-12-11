@@ -92,6 +92,14 @@ struct CompletedSample {
   unwindstack::ErrorCode unwind_error = unwindstack::ERROR_NONE;
 };
 
+// Raw chunk read from a per-CPU perf_event AUX ring buffer (e.g. ARM SPE).
+struct PerfAuxData {
+  uint32_t cpu = 0;
+  uint64_t aux_offset = 0;
+  uint64_t flags = 0;
+  std::vector<uint8_t> data;
+};
+
 }  // namespace profiling
 }  // namespace perfetto
 

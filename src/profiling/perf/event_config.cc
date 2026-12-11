@@ -497,7 +497,8 @@ std::optional<EventConfig> EventConfig::CreatePolling(
   // Double-check that the config isn't trying to set options that are known to
   // be incompatible with polling.
   if (pb_config.has_callstack_sampling() ||
-      pb_config.ring_buffer_read_period_ms() || pb_config.all_cpus()) {
+      pb_config.ring_buffer_read_period_ms() || pb_config.all_cpus() ||
+      pb_config.aux_buffer_pages() || pb_config.scrub_spe_data_addresses()) {
     PERFETTO_ELOG(
         "Config requesting options incompatible with polled counters");
     return std::nullopt;
@@ -510,7 +511,8 @@ std::optional<EventConfig> EventConfig::CreatePolling(
       std::move(followers), RecordingMode::kPolling,
       /*kernel_frames=*/false,
       /*unwind_mode=*/protos::gen::PerfEventConfig::UNWIND_SKIP,
-      /*target_filter=*/{}, /*ring_buffer_pages=*/0, poll_period_ms,
+      /*target_filter=*/{}, /*ring_buffer_pages=*/0, /*aux_buffer_pages=*/0,
+      /*scrub_spe_data_addresses=*/false, poll_period_ms,
       /*samples_per_tick_limit=*/1, /*remote_descriptor_timeout_ms=*/0,
       /*unwind_state_clear_period_ms=*/0,
       /*max_enqueued_footprint_bytes=*/0, /*target_installed_by=*/{});
@@ -572,6 +574,13 @@ std::optional<EventConfig> EventConfig::CreateSampling(
       ChooseActualRingBufferPages(pb_config.ring_buffer_pages());
   if (!ring_buffer_pages.has_value())
     return std::nullopt;
+
+  uint32_t aux_buffer_pages = pb_config.aux_buffer_pages();
+  if (aux_buffer_pages > 0 && !base::IsPowerOfTwo(aux_buffer_pages)) {
+    PERFETTO_ELOG("AUX kernel buffer size must be a power of two pages");
+    return std::nullopt;
+  }
+  bool scrub_spe_data_addresses = pb_config.scrub_spe_data_addresses();
 
   uint32_t read_tick_period_ms = pb_config.ring_buffer_read_period_ms()
                                      ? pb_config.ring_buffer_read_period_ms()
@@ -639,7 +648,12 @@ std::optional<EventConfig> EventConfig::CreateSampling(
   }
 
   // What the samples will contain.
-  pe.sample_type = PERF_SAMPLE_TID | PERF_SAMPLE_TIME | PERF_SAMPLE_READ;
+  // AUX-producing PMUs (e.g. ARM SPE) emit PERF_RECORD_AUX records rather than
+  // counter-read sample records, so omit PERF_SAMPLE_READ when AUX is enabled.
+  pe.sample_type = PERF_SAMPLE_TID | PERF_SAMPLE_TIME;
+  if (aux_buffer_pages == 0) {
+    pe.sample_type |= PERF_SAMPLE_READ;
+  }
   // PERF_SAMPLE_TIME:
   pe.clockid = ToClockId(pb_config.timebase().timestamp_clock());
   pe.use_clockid = true;
@@ -699,7 +713,8 @@ std::optional<EventConfig> EventConfig::CreateSampling(
       raw_ds_config, pe, std::move(pe_followers), std::move(timebase_event),
       std::move(followers), RecordingMode::kSampling, kernel_frames,
       unwind_mode, std::move(target_filter), ring_buffer_pages.value(),
-      read_tick_period_ms, samples_per_tick_limit, remote_descriptor_timeout_ms,
+      aux_buffer_pages, scrub_spe_data_addresses, read_tick_period_ms,
+      samples_per_tick_limit, remote_descriptor_timeout_ms,
       unwind_state_clear_period_ms, max_enqueued_footprint_bytes,
       pb_config.target_installed_by());
 }
@@ -731,6 +746,8 @@ EventConfig::EventConfig(const DataSourceConfig& raw_ds_config,
                          protos::gen::PerfEventConfig::UnwindMode unwind_mode,
                          TargetFilter target_filter,
                          uint32_t ring_buffer_pages,
+                         uint32_t aux_buffer_pages,
+                         bool scrub_spe_data_addresses,
                          uint32_t read_tick_period_ms,
                          uint64_t samples_per_tick_limit,
                          uint32_t remote_descriptor_timeout_ms,
@@ -746,6 +763,8 @@ EventConfig::EventConfig(const DataSourceConfig& raw_ds_config,
       unwind_mode_(unwind_mode),
       target_filter_(std::move(target_filter)),
       ring_buffer_pages_(ring_buffer_pages),
+      aux_buffer_pages_(aux_buffer_pages),
+      scrub_spe_data_addresses_(scrub_spe_data_addresses),
       read_tick_period_ms_(read_tick_period_ms),
       samples_per_tick_limit_(samples_per_tick_limit),
       remote_descriptor_timeout_ms_(remote_descriptor_timeout_ms),

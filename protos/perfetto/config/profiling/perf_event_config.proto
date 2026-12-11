@@ -36,7 +36,7 @@ package perfetto.protos;
 //     }
 //   }
 //
-// Next id: 23
+// Next id: 25
 message PerfEventConfig {
   // What event to sample on, and how often.
   // Defined in common/perf_events.proto.
@@ -77,6 +77,16 @@ message PerfEventConfig {
   // kernel. If set, must be a power of two.
   // If unset, an implementation-defined default is used.
   optional uint32 ring_buffer_pages = 3;
+
+  // Size (in 4k pages) of each per-cpu AUX ring buffer (used by hardware
+  // trace PMUs such as ARM SPE or Intel PT). If non-zero, must be a power of
+  // two. If unset or zero, no AUX ring buffer is mapped.
+  optional uint32 aux_buffer_pages = 23;
+
+  // If true (and |aux_buffer_pages| > 0), scrub ARM SPE DATA_VA and DATA_PA
+  // address packet payloads in place (replacing them with PAD bytes) before
+  // emitting PerfAuxChunk packets.
+  optional bool scrub_spe_data_addresses = 24;
 
   //
   // Daemon's resource usage limits:
