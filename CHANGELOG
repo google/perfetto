@@ -15,7 +15,11 @@ Unreleased:
      recording. The leftover bytes are now ignored and reported in the
      import logs as `perf_trailing_bytes_ignored`.
   UI:
-   *
+   * Implemented the Trace Comparison tab of the Open Multiple Traces
+     dialog. It lines up the starts of traces recorded at different times,
+     such as before and after a change, so their tracks can be pinned side
+     by side on one timeline. The same alignment is available per file in
+     the merge tab as "by start time".
   SDK:
    * Replaced the is_name_static bool on
      PerfettoTe{Named,Counter,State}TrackRegister() and

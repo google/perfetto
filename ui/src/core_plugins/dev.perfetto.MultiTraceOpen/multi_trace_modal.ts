@@ -15,6 +15,7 @@
 import m from 'mithril';
 import {download} from '../../base/download_utils';
 import {Icons} from '../../base/semantic_icons';
+import {Duration} from '../../base/time';
 import {AppImpl} from '../../core/app_impl';
 import {tarFileListToBlob} from '../../core/trace_stream';
 import {Anchor} from '../../widgets/anchor';
@@ -30,7 +31,6 @@ import {Spinner} from '../../widgets/spinner';
 import {Inline, Stack, StackAuto} from '../../widgets/stack';
 import {Tabs} from '../../widgets/tabs';
 import {TextInput} from '../../widgets/text_input';
-import {TextParagraph} from '../../widgets/text_paragraph';
 import {Tooltip} from '../../widgets/tooltip';
 import {MultiTraceController} from './multi_trace_controller';
 import type {ClockName, TraceFile} from './multi_trace_types';
@@ -40,16 +40,24 @@ import {WasmTraceAnalyzer} from './trace_analyzer';
 
 const MODAL_KEY = 'multi-trace-modal';
 
+const DOCS_URL = 'https://perfetto.dev/docs/visualization/merging-traces';
+
 interface DescriptionAttrs {
   readonly text: string;
+  readonly docsHref: string;
 }
 
 const Description: m.Component<DescriptionAttrs> = {
   view({attrs}) {
-    return m(
-      '.pf-multi-trace-modal__description',
-      m(TextParagraph, {text: attrs.text}),
-    );
+    return m('.pf-multi-trace-modal__description', [
+      attrs.text,
+      ' ',
+      m(
+        Anchor,
+        {href: attrs.docsHref, target: '_blank', icon: Icons.ExternalLink},
+        'Learn more',
+      ),
+    ]);
   },
 };
 
@@ -109,6 +117,9 @@ class MultiTraceModalShell implements m.ClassComponent<MultiTraceModalAttrs> {
     return m(Tabs, {
       className: 'pf-multi-trace-modal',
       variant: 'underline',
+      activeTabKey: this.controller.mode === 'compare' ? 'comparison' : 'merge',
+      onTabChange: (key) =>
+        this.controller.setMode(key === 'comparison' ? 'compare' : 'merge'),
       tabs: [
         {
           key: 'merge',
@@ -128,11 +139,10 @@ class MultiTraceModalShell implements m.ClassComponent<MultiTraceModalAttrs> {
     return m(Stack, [
       m(Description, {
         text:
-          'Combine traces that were captured at the same time ' +
-          '(on one device or across several) onto a single shared ' +
-          'timeline. Each file is placed automatically where its ' +
-          'clocks line up; where they cannot, you can tell ' +
-          'Perfetto how, per file.',
+          'Use this for traces captured at the same time, such as a ' +
+          'phone and a watch during one scenario, or an app trace next ' +
+          'to a system trace. They open together on one shared timeline.',
+        docsHref: DOCS_URL,
       }),
       m(MergeConfigurator, {controller: this.controller}),
       m(StatusPanel, this.renderMergeStatusPanel()),
@@ -143,39 +153,16 @@ class MultiTraceModalShell implements m.ClassComponent<MultiTraceModalAttrs> {
   private renderComparisonMode() {
     return m(Stack, [
       m(Description, {
-        text: '📊 Compare traces from different time periods to identify performance regressions or improvements.',
+        text:
+          'Use this to compare runs of the same workload recorded at ' +
+          'different times, such as before and after a code or toolchain ' +
+          'change. The runs open on one timeline starting together, so ' +
+          'matching tracks can be pinned side by side.',
+        docsHref: `${DOCS_URL}#comparing`,
       }),
-      m(StatusPanel, [
-        m(
-          Callout,
-          {
-            intent: Intent.Danger,
-            icon: Icons.Error,
-          },
-          [
-            'This feature is not yet supported. Please +1 ',
-            m(
-              Anchor,
-              {
-                href: 'https://github.com/google/perfetto/issues/2780',
-                target: '_blank',
-              },
-              'this GitHub issue',
-            ),
-            ' to prioritize development, or select "At the same time" to ' +
-              'continue.',
-          ],
-        ),
-      ]),
-      m(Footer, [
-        m(StackAuto),
-        m(Button, {
-          label: 'Open Traces',
-          intent: Intent.Primary,
-          variant: ButtonVariant.Filled,
-          disabled: true,
-        }),
-      ]),
+      m(ComparisonConfigurator, {controller: this.controller}),
+      m(StatusPanel, this.renderMergeStatusPanel()),
+      m(Footer, this.renderMergeActions()),
     ]);
   }
 
@@ -240,7 +227,9 @@ class MultiTraceModalShell implements m.ClassComponent<MultiTraceModalAttrs> {
       ]);
     }
     return m(Callout, {intent: Intent.Success, icon: 'check_circle'}, [
-      'All traces line up on the shared timeline.',
+      this.controller.mode === 'compare'
+        ? 'All traces start together on the shared timeline.'
+        : 'All traces line up on the shared timeline.',
     ]);
   }
 
@@ -321,38 +310,8 @@ class MergeConfigurator implements m.ClassComponent<MergeConfiguratorAttrs> {
         controller.traces.map((trace) =>
           this.renderTraceCard(trace, controller),
         ),
-        m(
-          'button.pf-multi-trace-modal__add-card',
-          {onclick: () => addTraces(controller)},
-          m(Icon, {icon: Icons.Add}),
-          'Add more traces',
-        ),
+        renderAddTracesButton(controller),
       ],
-    );
-  }
-
-  // Themed dropdown, in place of a native <select>.
-  private renderDropdown(
-    value: string,
-    options: ReadonlyArray<{value: string; label: string}>,
-    onSelect: (value: string) => void,
-  ) {
-    const current = options.find((o) => o.value === value);
-    return m(
-      PopupMenu,
-      {
-        trigger: m(Button, {
-          label: current?.label ?? value,
-          rightIcon: Icons.ContextMenu,
-        }),
-      },
-      options.map((o) =>
-        m(MenuItem, {
-          label: o.label,
-          rightIcon: o.value === value ? Icons.Check : undefined,
-          onclick: () => onSelect(o.value),
-        }),
-      ),
     );
   }
 
@@ -363,7 +322,7 @@ class MergeConfigurator implements m.ClassComponent<MergeConfiguratorAttrs> {
     const clocks = controller.availableTraceTimeOptions();
     if (clocks.length > 0) {
       return this.renderReferenceRow(
-        this.renderDropdown(
+        renderDropdown(
           controller.traceTime.clock ?? 'auto',
           [
             {value: 'auto', label: 'Automatic (recommended)'},
@@ -381,7 +340,7 @@ class MergeConfigurator implements m.ClassComponent<MergeConfiguratorAttrs> {
     const reference = controller.referenceTraceUuid();
     if (reference !== undefined) {
       return this.renderReferenceRow(
-        this.renderDropdown(
+        renderDropdown(
           reference,
           controller.traces.map((t) => ({value: t.uuid, label: t.file.name})),
           (uuid) => controller.setAnchor(uuid),
@@ -403,30 +362,8 @@ class MergeConfigurator implements m.ClassComponent<MergeConfiguratorAttrs> {
 
   private renderTraceCard(trace: TraceFile, controller: MultiTraceController) {
     return m(Card, {key: trace.uuid}, [
-      m(Inline, [
-        this.renderTraceInfo(trace),
-        m(StackAuto),
-        this.renderCardActions(trace, controller),
-      ]),
+      renderTraceCardHeader(trace, controller),
       this.renderConfigControls(trace, controller),
-    ]);
-  }
-
-  private renderTraceInfo(trace: TraceFile) {
-    return m(Stack, {spacing: 'large'}, [
-      m('.pf-multi-trace-modal__name', trace.file.name),
-      m(Inline, {className: 'pf-multi-trace-modal__meta', spacing: 'large'}, [
-        m(Inline, {className: 'pf-multi-trace-modal__size'}, [
-          m('strong', 'Size:'),
-          m('span', `${(trace.file.size / (1024 * 1024)).toFixed(1)} MB`),
-        ]),
-        trace.status === 'analyzed' &&
-          m(Inline, {className: 'pf-multi-trace-modal__format'}, [
-            m('strong', 'Format:'),
-            m('span', trace.analysis.format),
-          ]),
-        this.renderTraceStatus(trace),
-      ]),
     ]);
   }
 
@@ -565,7 +502,7 @@ class MergeConfigurator implements m.ClassComponent<MergeConfiguratorAttrs> {
 
     return m(Inline, {spacing: 'small'}, [
       m('strong', 'Machine:'),
-      this.renderDropdown(
+      renderDropdown(
         selectedId !== undefined ? `m:${selectedId}` : 'default',
         options,
         onSelect,
@@ -628,24 +565,28 @@ class MergeConfigurator implements m.ClassComponent<MergeConfiguratorAttrs> {
     const config = controller.getConfig(trace.uuid);
     return m(Inline, {spacing: 'small', wrap: true}, [
       m('strong', 'Align:'),
-      this.renderDropdown(
+      renderDropdown(
         config.alignMode,
         [
           {value: 'auto', label: 'automatically'},
+          {value: 'start', label: 'by start time'},
           {value: 'manual', label: 'by a fixed offset'},
         ],
         (value) =>
           controller.updateConfig(trace.uuid, {
-            alignMode: value === 'manual' ? 'manual' : 'auto',
+            alignMode: value === 'manual' || value === 'start' ? value : 'auto',
           }),
       ),
       config.alignMode === 'manual' &&
         this.manualFieldChildren(trace, controller),
+      config.alignMode === 'start' &&
+        this.startFieldChildren(trace, controller),
       m(Help, [
         'Where this trace sits on the shared timeline. Automatically lines ' +
-          'it up using its own clocks. By a fixed offset moves it by a set ' +
-          'number of nanoseconds relative to the baseline trace; a positive ' +
-          'value moves it later.',
+          'it up using its own clocks. By start time moves it so its first ' +
+          'event lines up with the first event of the baseline trace. By a ' +
+          'fixed offset moves it by a set number of nanoseconds relative to ' +
+          'the baseline trace; a positive value moves it later.',
       ]),
     ]);
   }
@@ -678,35 +619,190 @@ class MergeConfigurator implements m.ClassComponent<MergeConfiguratorAttrs> {
     ];
   }
 
-  private renderCardActions(
+  private startFieldChildren(
     trace: TraceFile,
     controller: MultiTraceController,
-  ) {
-    return m(Button, {
-      icon: Icons.Delete,
-      onclick: () => controller.removeTrace(trace.uuid),
-      disabled: controller.isAnalyzing(),
-    });
-  }
-
-  private renderTraceStatus(trace: TraceFile) {
-    const statusInfo = getStatusInfo(trace);
-    const progressText =
-      trace.status === 'analyzing'
-        ? ` (${(trace.progress * 100).toFixed(0)}%)`
-        : '';
-    return m(
-      Inline,
-      {className: 'pf-multi-trace-modal__status-wrapper', spacing: 'small'},
-      [
-        trace.status === 'analyzing' && m(Spinner),
+  ): m.Children[] {
+    const baseline = controller.baselineName(trace.uuid);
+    if (baseline === undefined) {
+      return [];
+    }
+    const offset = controller.startOffsetNs(trace.uuid);
+    return [
+      m('span.pf-multi-trace-modal__note', `of ${baseline}`),
+      offset !== undefined &&
         m(
-          '.pf-multi-trace-modal__status' + statusInfo.class,
-          `${statusInfo.text}${progressText}`,
+          'span.pf-multi-trace-modal__note',
+          `(shifted ${offset < 0 ? 'earlier' : 'later'} by ` +
+            `${Duration.humanise(BigInt(Math.abs(offset)))})`,
         ),
+    ];
+  }
+}
+
+// =============================================================================
+// Comparison Configurator
+// =============================================================================
+
+class ComparisonConfigurator implements m.ClassComponent<MergeConfiguratorAttrs> {
+  view({attrs}: m.Vnode<MergeConfiguratorAttrs>) {
+    const {controller} = attrs;
+    const baseline = controller.comparisonBaselineUuid();
+    return m(
+      Stack,
+      {className: 'pf-multi-trace-modal__list-panel', spacing: 'large'},
+      [
+        controller.traces.length >= 2 &&
+          baseline !== undefined &&
+          m(Inline, {spacing: 'small'}, [
+            m('strong', 'Baseline:'),
+            renderDropdown(
+              baseline,
+              controller.traces.map((t) => ({
+                value: t.uuid,
+                label: t.file.name,
+              })),
+              (uuid) => controller.setComparisonBaseline(uuid),
+            ),
+            m(
+              Help,
+              'The trace kept at its own timestamps. Every other trace is ' +
+                'shifted to start at the same time.',
+            ),
+          ]),
+        controller.traces.map((trace) =>
+          m(Card, {key: trace.uuid}, [
+            renderTraceCardHeader(trace, controller),
+            this.renderShift(trace, controller, trace.uuid === baseline),
+          ]),
+        ),
+        renderAddTracesButton(controller),
       ],
     );
   }
+
+  private renderShift(
+    trace: TraceFile,
+    controller: MultiTraceController,
+    isBaseline: boolean,
+  ) {
+    if (trace.status === 'error') {
+      return m('.pf-multi-trace-modal__config', [
+        m(Callout, {intent: Intent.Danger, icon: Icons.Error}, trace.error),
+      ]);
+    }
+    if (trace.status !== 'analyzed' || controller.traces.length < 2) {
+      return undefined;
+    }
+    if (isBaseline) {
+      return m('.pf-multi-trace-modal__note', 'Baseline.');
+    }
+    const offset = controller.startOffsetNs(trace.uuid);
+    if (offset === undefined) {
+      return undefined;
+    }
+    const text =
+      offset === 0
+        ? 'Starts together with the baseline.'
+        : `Recorded ${Duration.humanise(BigInt(Math.abs(offset)))} ` +
+          `${offset < 0 ? 'after' : 'before'} the baseline; shifted to ` +
+          'start with it.';
+    return m('.pf-multi-trace-modal__note', text);
+  }
+}
+
+// =============================================================================
+// Trace card pieces shared by both modes
+// =============================================================================
+
+// Themed dropdown, in place of a native <select>.
+function renderDropdown(
+  value: string,
+  options: ReadonlyArray<{value: string; label: string}>,
+  onSelect: (value: string) => void,
+) {
+  const current = options.find((o) => o.value === value);
+  return m(
+    PopupMenu,
+    {
+      trigger: m(Button, {
+        label: current?.label ?? value,
+        rightIcon: Icons.ContextMenu,
+      }),
+    },
+    options.map((o) =>
+      m(MenuItem, {
+        label: o.label,
+        rightIcon: o.value === value ? Icons.Check : undefined,
+        onclick: () => onSelect(o.value),
+      }),
+    ),
+  );
+}
+
+function renderAddTracesButton(controller: MultiTraceController) {
+  return m(
+    'button.pf-multi-trace-modal__add-card',
+    {onclick: () => addTraces(controller)},
+    m(Icon, {icon: Icons.Add}),
+    'Add more traces',
+  );
+}
+
+function renderTraceCardHeader(
+  trace: TraceFile,
+  controller: MultiTraceController,
+) {
+  return m(Inline, [
+    renderTraceInfo(trace),
+    m(StackAuto),
+    renderCardActions(trace, controller),
+  ]);
+}
+
+function renderTraceInfo(trace: TraceFile) {
+  return m(Stack, {spacing: 'large'}, [
+    m('.pf-multi-trace-modal__name', trace.file.name),
+    m(Inline, {className: 'pf-multi-trace-modal__meta', spacing: 'large'}, [
+      m(Inline, {className: 'pf-multi-trace-modal__size'}, [
+        m('strong', 'Size:'),
+        m('span', `${(trace.file.size / (1024 * 1024)).toFixed(1)} MB`),
+      ]),
+      trace.status === 'analyzed' &&
+        m(Inline, {className: 'pf-multi-trace-modal__format'}, [
+          m('strong', 'Format:'),
+          m('span', trace.analysis.format),
+        ]),
+      renderTraceStatus(trace),
+    ]),
+  ]);
+}
+
+function renderCardActions(trace: TraceFile, controller: MultiTraceController) {
+  return m(Button, {
+    icon: Icons.Delete,
+    onclick: () => controller.removeTrace(trace.uuid),
+    disabled: controller.isAnalyzing(),
+  });
+}
+
+function renderTraceStatus(trace: TraceFile) {
+  const statusInfo = getStatusInfo(trace);
+  const progressText =
+    trace.status === 'analyzing'
+      ? ` (${(trace.progress * 100).toFixed(0)}%)`
+      : '';
+  return m(
+    Inline,
+    {className: 'pf-multi-trace-modal__status-wrapper', spacing: 'small'},
+    [
+      trace.status === 'analyzing' && m(Spinner),
+      m(
+        '.pf-multi-trace-modal__status' + statusInfo.class,
+        `${statusInfo.text}${progressText}`,
+      ),
+    ],
+  );
 }
 
 // =============================================================================

@@ -296,7 +296,11 @@ describe('MultiTraceController', () => {
 
   describe('manifest serialization', () => {
     // A single-machine, single-clock (BOOTTIME) analyzed trace.
-    function analyzed(uuid: string, name: string): TraceFileAnalyzed {
+    function analyzed(
+      uuid: string,
+      name: string,
+      startTs?: bigint,
+    ): TraceFileAnalyzed {
       return {
         uuid,
         file: new File([], name),
@@ -306,6 +310,7 @@ describe('MultiTraceController', () => {
           singleClock: true,
           singleMachine: true,
           builtinClockIds: [6],
+          startTs,
         },
       };
     }
@@ -357,6 +362,132 @@ describe('MultiTraceController', () => {
       controller.renameMachine(id, 'phone');
       controller.updateConfig('u2', {machineId: id});
       expect(controller.configError()).toBeUndefined();
+    });
+
+    it('start mode offsets onto the baseline start', () => {
+      controller.setTracesForTesting([
+        analyzed('u1', 'a.pftrace', 1_000_000_000_000n),
+        analyzed('u2', 'b.pftrace', 1_000_000_600_000n),
+      ]);
+      controller.updateConfig('u2', {alignMode: 'start'});
+      expect(controller.startOffsetNs('u2')).toBe(-600_000);
+      const entry = manifest().files?.find((f) => f.path === 'b.pftrace');
+      expect(entry?.machine).toBeUndefined();
+      expect(entry?.clocks).toEqual({
+        clock: 'BOOTTIME',
+        sync_to: {file: 'a.pftrace', clock: 'BOOTTIME'},
+        offset_ns: -600_000,
+      });
+    });
+
+    it('start mode never changes the machine', () => {
+      controller.setTracesForTesting([
+        analyzed('u1', 'a.pftrace', 100n),
+        analyzed('u2', 'b.pftrace', 50n),
+      ]);
+      controller.updateConfig('u2', {alignMode: 'start'});
+      // Same clock on the same machine: the user must pick a machine.
+      expect(controller.configError()).toContain('its own machine');
+
+      const id = controller.addMachine();
+      controller.renameMachine(id, 'phone');
+      controller.updateConfig('u2', {machineId: id});
+      expect(controller.configError()).toBeUndefined();
+      const entry = manifest().files?.find((f) => f.path === 'b.pftrace');
+      expect(entry?.machine).toEqual({name: 'phone'});
+      expect(entry?.clocks).toMatchObject({offset_ns: 50});
+    });
+
+    it('start mode is an error when a start time is unknown', () => {
+      controller.setTracesForTesting([
+        analyzed('u1', 'a.pftrace'),
+        analyzed('u2', 'b.pftrace', 50n),
+      ]);
+      controller.updateConfig('u2', {alignMode: 'start'});
+      expect(controller.configError()).toContain("can't be lined up");
+    });
+
+    describe('comparison mode', () => {
+      beforeEach(() => {
+        controller.setTracesForTesting([
+          analyzed('u1', 'old.pftrace', 1_000n),
+          analyzed('u2', 'new.pftrace', 301_000n),
+        ]);
+        controller.setMode('compare');
+      });
+
+      it('puts every trace on a machine named after it', () => {
+        expect(controller.configError()).toBeUndefined();
+        const files = manifest().files ?? [];
+        expect(files.map((f) => f.path)).toEqual([
+          'old.pftrace',
+          'new.pftrace',
+        ]);
+        expect(files[0]?.machine).toEqual({name: 'old.pftrace'});
+        expect(files[0]?.clocks).toBeUndefined();
+        expect(files[1]?.machine).toEqual({name: 'new.pftrace'});
+        expect(files[1]?.clocks).toEqual({
+          clock: 'BOOTTIME',
+          sync_to: {file: 'old.pftrace', clock: 'BOOTTIME'},
+          offset_ns: -300_000,
+        });
+      });
+
+      it('ignores per-file merge settings', () => {
+        controller.updateConfig('u2', {alignMode: 'manual', offsetText: '7'});
+        const files = manifest().files ?? [];
+        expect(files[1]?.clocks).toMatchObject({offset_ns: -300_000});
+      });
+
+      it('lines up with the chosen baseline', () => {
+        controller.setComparisonBaseline('u2');
+        const files = manifest().files ?? [];
+        expect(files.map((f) => f.path)).toEqual([
+          'new.pftrace',
+          'old.pftrace',
+        ]);
+        expect(files[1]?.clocks).toMatchObject({offset_ns: 300_000});
+      });
+
+      it('offsets traces with several clocks on their timeline clock', () => {
+        const sys = (uuid: string, name: string, startTs: bigint) => {
+          const t = analyzed(uuid, name, startTs);
+          return {
+            ...t,
+            analysis: {
+              ...t.analysis,
+              singleClock: false,
+              builtinClockIds: [1, 3, 6],
+              traceTimeClockId: 6,
+            },
+          };
+        };
+        controller.setTracesForTesting([
+          sys('u1', 'cold.pftrace', 1_000n),
+          sys('u2', 'warm.pftrace', 4_000n),
+        ]);
+        expect(controller.configError()).toBeUndefined();
+        const files = manifest().files ?? [];
+        expect(files[1]?.clocks).toEqual({
+          clock: 'BOOTTIME',
+          sync_to: {file: 'cold.pftrace', clock: 'BOOTTIME'},
+          offset_ns: -3_000,
+        });
+      });
+
+      it('rejects multi-machine traces', () => {
+        const t = analyzed('u3', 'relay.pftrace', 5n);
+        controller.setTracesForTesting([
+          analyzed('u1', 'old.pftrace', 1_000n),
+          {...t, analysis: {...t.analysis, singleMachine: false}},
+        ]);
+        expect(controller.configError()).toContain('several machines');
+      });
+
+      it('needs two traces', () => {
+        controller.setTracesForTesting([analyzed('u1', 'old.pftrace', 1n)]);
+        expect(controller.configError()).toContain('at least two');
+      });
     });
 
     it('assigns a file to a named machine', () => {
