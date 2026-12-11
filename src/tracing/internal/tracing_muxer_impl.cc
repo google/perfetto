@@ -1974,6 +1974,12 @@ void TracingMuxerImpl::StartTracingSession(TracingSessionGlobalID session_id) {
   }
 
   consumer->start_pending_ = false;
+  if (consumer->stopped_) {
+    // If the session already failed or stopped before Start() ran (for example
+    // during deferred_start Setup()), complete blocking callers immediately.
+    consumer->NotifyStartComplete();
+    return;
+  }
   if (consumer->trace_config_->deferred_start()) {
     consumer->service_->StartTracing();
   } else {
