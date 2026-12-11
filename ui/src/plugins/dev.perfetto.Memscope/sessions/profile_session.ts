@@ -23,6 +23,7 @@ const HEAPPROFD_DUMP_INTERVAL_MS = 5_000;
 const PROC_STATS_BUFFER_SIZE_KB = 4 * 1024;
 const HEAPPROFD_BUFFER_SIZE_KB = 512 * 1024;
 const JAVA_HPROF_BUFFER_SIZE_KB = 512 * 1024;
+const VIDEO_BUFFER_SIZE_KB = 64 * 1024;
 const STATS_POLL_INTERVAL_MS = 3_000;
 
 export type ProfileState = 'recording' | 'stopping' | 'finished' | 'error';
@@ -30,6 +31,7 @@ export type ProfileState = 'recording' | 'stopping' | 'finished' | 'error';
 export class ProfileSession {
   readonly pid: number;
   readonly processName: string;
+  readonly recordVideo: boolean;
 
   private inner?: TracingSession;
   private intervalHandle?: ReturnType<typeof setInterval>;
@@ -37,18 +39,20 @@ export class ProfileSession {
   private _error?: string;
   private _bufferUsagePct?: number;
 
-  private constructor(pid: number, processName: string) {
+  private constructor(pid: number, processName: string, recordVideo: boolean) {
     this.pid = pid;
     this.processName = processName;
+    this.recordVideo = recordVideo;
   }
 
   static async start(
     targetOrDevice: TracedWebsocketTarget | AdbDevice,
     pid: number,
     processName: string,
+    recordVideo: boolean,
   ): Promise<ProfileSession> {
-    const self = new ProfileSession(pid, processName);
-    const config = buildProcessProfileConfig(pid, processName);
+    const self = new ProfileSession(pid, processName, recordVideo);
+    const config = buildProcessProfileConfig(pid, processName, recordVideo);
     const result =
       targetOrDevice instanceof TracedWebsocketTarget
         ? await targetOrDevice.startTracing(config)
@@ -126,6 +130,7 @@ export class ProfileSession {
 function buildProcessProfileConfig(
   pid: number,
   processName: string,
+  recordVideo: boolean,
 ): protos.ITraceConfig {
   return {
     compressionType:
@@ -151,6 +156,16 @@ function buildProcessProfileConfig(
         sizeKb: 4 * 1024,
         fillPolicy: protos.TraceConfig.BufferConfig.FillPolicy.RING_BUFFER,
       },
+      ...(recordVideo
+        ? [
+            {
+              name: 'video',
+              sizeKb: VIDEO_BUFFER_SIZE_KB,
+              fillPolicy:
+                protos.TraceConfig.BufferConfig.FillPolicy.RING_BUFFER,
+            },
+          ]
+        : []),
     ],
     dataSources: [
       {
@@ -203,6 +218,10 @@ function buildProcessProfileConfig(
           },
         },
       },
+      // No options, like the record page's "Display video frames" probe.
+      ...(recordVideo
+        ? [{config: {name: 'android.display.video', targetBufferName: 'video'}}]
+        : []),
     ],
   };
 }
