@@ -365,5 +365,27 @@ TEST(PerfInvocationTest, SimpleperfMetaInfoEventTypeInfoWithExtraFields) {
   EXPECT_EQ(*name, "cpu-cycles");
 }
 
+TEST(PerfInvocationTest, SimpleperfMetaInfoEventTypeInfoWithCommasInName) {
+  std::string raw_meta_info = std::string(
+      "event_type_info\0"
+      "arm_spe_0/ts_enable=1,pa_enable=1/,13,3,0,0,0,0\n"
+      "arm_spe_0/load_filter=1,min_latency=50/:k,13,2,0,50,0,0\0",
+      120);
+  feature::SimpleperfMetaInfo meta_info;
+  TraceBlobView view(
+      TraceBlob::CopyFrom(raw_meta_info.data(), raw_meta_info.size()));
+
+  base::Status status = feature::SimpleperfMetaInfo::Parse(view, meta_info);
+
+  ASSERT_TRUE(status.ok()) << status.message();
+  auto* ts_pa = meta_info.event_type_info.Find({13, 3});
+  ASSERT_NE(ts_pa, nullptr);
+  EXPECT_EQ(*ts_pa, "arm_spe_0/ts_enable=1,pa_enable=1/");
+
+  auto* load = meta_info.event_type_info.Find({13, 2});
+  ASSERT_NE(load, nullptr);
+  EXPECT_EQ(*load, "arm_spe_0/load_filter=1,min_latency=50/:k");
+}
+
 }  // namespace
 }  // namespace perfetto::trace_processor::perf_importer
