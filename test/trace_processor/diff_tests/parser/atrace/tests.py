@@ -207,3 +207,22 @@ H4sIAAAAAAAAA6tWKkpNTEksSVWyUjI0MDQzMjQ0VaoFAA==
 """),
         query="SELECT 1;",
         out=ExpectedError("catapult's trace2html"))
+
+  # workqueue_execute_start lines without a "function " field, or with no
+  # args at all, must be skipped without reading past the end of the args.
+  def test_workqueue_execute_start_without_function(self):
+    return DiffTestBlueprint(
+        trace=Systrace("""cpus=8
+kworker/0:1-10    (   10) [000] ....   100.000000: workqueue_execute_start: work struct 0x1
+kworker/0:1-10    (   10) [000] ....   100.000005: workqueue_execute_start:
+kworker/0:1-10    (   10) [000] ....   100.000010: workqueue_execute_start: work struct 0x2 function foo
+kworker/0:1-10    (   10) [000] ....   100.000020: workqueue_execute_end: work struct 0x2
+        """),
+        query="""
+        SELECT ts, name, dur
+        FROM slice;
+        """,
+        out=Csv("""
+        "ts","name","dur"
+        100000010000,"foo",10000
+        """))
