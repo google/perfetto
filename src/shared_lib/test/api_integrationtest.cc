@@ -49,6 +49,7 @@
 #include "perfetto/public/protos/trace/test_event.pzc.h"
 #include "perfetto/public/protos/trace/trace.pzc.h"
 #include "perfetto/public/protos/trace/trace_packet.pzc.h"
+#include "perfetto/public/protos/trace/track_event/counter_descriptor.pzc.h"
 #include "perfetto/public/protos/trace/track_event/debug_annotation.pzc.h"
 #include "perfetto/public/protos/trace/track_event/track_descriptor.pzc.h"
 #include "perfetto/public/protos/trace/track_event/track_event.pzc.h"
@@ -3044,8 +3045,11 @@ TEST_F(SharedLibTrackEventTest, TrackEventHlRegisteredCounter) {
                                        .Build();
 
   PerfettoTeRegisteredTrack my_counter_track;
+  PerfettoTeCounterTrackParams counter_params =
+      PerfettoTeCounterTrackParamsDefault();
+  counter_params.track.is_name_static = true;
   PerfettoTeCounterTrackRegister(&my_counter_track, "MyCounter",
-                                 PerfettoTeProcessTrackUuid(), true);
+                                 PerfettoTeProcessTrackUuid(), counter_params);
 
   PERFETTO_TE(cat1, PERFETTO_TE_COUNTER(),
               PERFETTO_TE_REGISTERED_TRACK(&my_counter_track),
@@ -3166,8 +3170,10 @@ TEST_F(SharedLibTrackEventTest, TrackEventHlRegisteredState) {
                                        .Build();
 
   PerfettoTeRegisteredTrack my_state_track;
+  PerfettoTeStateTrackParams state_params = PerfettoTeStateTrackParamsDefault();
+  state_params.track.is_name_static = true;
   PerfettoTeStateTrackRegister(&my_state_track, "MyState",
-                               PerfettoTeProcessTrackUuid(), true);
+                               PerfettoTeProcessTrackUuid(), state_params);
 
   PERFETTO_TE(cat1, PERFETTO_TE_STATE("RUNNING"),
               PERFETTO_TE_REGISTERED_TRACK(&my_state_track),
@@ -3607,7 +3613,8 @@ TEST_F(SharedLibTrackEventTest, TrackEventHlNestedTrack) {
 
   PerfettoTeRegisteredTrack my_named_track;
   PerfettoTeNamedTrackRegister(&my_named_track, "registered_track1", 0,
-                               PerfettoTeProcessTrackUuid(), false);
+                               PerfettoTeProcessTrackUuid(),
+                               PerfettoTeNamedTrackParamsDefault());
 
   PERFETTO_TE(cat1, PERFETTO_TE_INSTANT("event1"),
               PERFETTO_TE_NESTED_TRACKS(
@@ -3883,6 +3890,216 @@ TEST_F(SharedLibTrackEventTest, TrackEventIsCategoryEnabled) {
   tracing_session.StopBlocking();
 
   EXPECT_FALSE(PERFETTO_TE_IS_CATEGORY_ENABLED(cat1));
+}
+
+TEST_F(SharedLibTrackEventTest, TrackEventHlRegisteredCounterParams) {
+  TracingSession tracing_session = TracingSession::Builder()
+                                       .set_data_source_name("track_event")
+                                       .add_enabled_category("*")
+                                       .Build();
+
+  const char* categories[] = {"cat_a", "cat_b"};
+  PerfettoTeCounterTrackParams params = PerfettoTeCounterTrackParamsDefault();
+  params.track.is_name_static = true;
+  params.track.description = "Counter desc";
+  params.track.sibling_order_rank = -5;
+  params.categories = categories;
+  params.num_categories = 2;
+  params.unit = perfetto_protos_CounterDescriptor_UNIT_SIZE_BYTES;
+  params.unit_name = "custom_bytes";
+  params.unit_multiplier = 1024;
+  params.is_incremental = true;
+  params.y_axis_share_key = "mem_group";
+
+  PerfettoTeRegisteredTrack my_counter;
+  PerfettoTeCounterTrackRegister(&my_counter, "MemCounter",
+                                 PerfettoTeProcessTrackUuid(), params);
+
+  PERFETTO_TE(cat1, PERFETTO_TE_COUNTER(),
+              PERFETTO_TE_REGISTERED_TRACK(&my_counter),
+              PERFETTO_TE_INT_COUNTER(10));
+
+  PerfettoTeRegisteredTrackUnregister(&my_counter);
+
+  tracing_session.StopBlocking();
+  std::vector<uint8_t> data = tracing_session.ReadBlocking();
+  EXPECT_THAT(
+      FieldView(data),
+      Contains(PbField(
+          perfetto_protos_Trace_packet_field_number,
+          AllFieldsWithId(
+              perfetto_protos_TracePacket_track_descriptor_field_number,
+              ElementsAre(MsgField(UnorderedElementsAre(
+                  PbField(perfetto_protos_TrackDescriptor_uuid_field_number,
+                          VarIntField(PerfettoTeCounterTrackUuid(
+                              "MemCounter", PerfettoTeProcessTrackUuid()))),
+                  PbField(
+                      perfetto_protos_TrackDescriptor_parent_uuid_field_number,
+                      VarIntField(PerfettoTeProcessTrackUuid())),
+                  PbField(
+                      perfetto_protos_TrackDescriptor_static_name_field_number,
+                      StringField("MemCounter")),
+                  PbField(
+                      perfetto_protos_TrackDescriptor_description_field_number,
+                      StringField("Counter desc")),
+                  PbField(
+                      perfetto_protos_TrackDescriptor_sibling_order_rank_field_number,
+                      VarIntField(static_cast<uint64_t>(int64_t{-5}))),
+                  PbField(
+                      perfetto_protos_TrackDescriptor_counter_field_number,
+                      MsgField(UnorderedElementsAre(
+                          PbField(
+                              perfetto_protos_CounterDescriptor_categories_field_number,
+                              StringField("cat_a")),
+                          PbField(
+                              perfetto_protos_CounterDescriptor_categories_field_number,
+                              StringField("cat_b")),
+                          PbField(
+                              perfetto_protos_CounterDescriptor_unit_field_number,
+                              VarIntField(
+                                  perfetto_protos_CounterDescriptor_UNIT_SIZE_BYTES)),
+                          PbField(
+                              perfetto_protos_CounterDescriptor_unit_name_field_number,
+                              StringField("custom_bytes")),
+                          PbField(
+                              perfetto_protos_CounterDescriptor_unit_multiplier_field_number,
+                              VarIntField(1024)),
+                          PbField(
+                              perfetto_protos_CounterDescriptor_is_incremental_field_number,
+                              VarIntField(1)),
+                          PbField(
+                              perfetto_protos_CounterDescriptor_y_axis_share_key_field_number,
+                              StringField("mem_group"))))))))))));
+}
+
+TEST_F(SharedLibTrackEventTest, TrackEventHlRegisteredNamedAndStateParams) {
+  TracingSession tracing_session = TracingSession::Builder()
+                                       .set_data_source_name("track_event")
+                                       .add_enabled_category("*")
+                                       .Build();
+
+  PerfettoTeNamedTrackParams named_str_params =
+      PerfettoTeNamedTrackParamsDefault();
+  named_str_params.track.is_name_static = true;
+  named_str_params.track.description = "Named desc";
+  named_str_params.track.sibling_order_rank = 3;
+  named_str_params.track.child_ordering =
+      perfetto_protos_TrackDescriptor_EXPLICIT;
+  named_str_params.track.sibling_merge_behavior =
+      perfetto_protos_TrackDescriptor_SIBLING_MERGE_BEHAVIOR_BY_SIBLING_MERGE_KEY;
+  named_str_params.track.sibling_merge_key_str = "pool_a";
+
+  PerfettoTeNamedTrackParams named_int_params =
+      PerfettoTeNamedTrackParamsDefault();
+  named_int_params.track.sibling_merge_behavior =
+      perfetto_protos_TrackDescriptor_SIBLING_MERGE_BEHAVIOR_BY_SIBLING_MERGE_KEY;
+  named_int_params.track.sibling_merge_key_int = 77;
+
+  PerfettoTeStateTrackParams state_params = PerfettoTeStateTrackParamsDefault();
+  state_params.track.description = "State desc";
+  state_params.track.sibling_order_rank = 9;
+
+  PerfettoTeRegisteredTrack named_str_track;
+  PerfettoTeRegisteredTrack named_int_track;
+  PerfettoTeRegisteredTrack state_track;
+  PerfettoTeNamedTrackRegister(&named_str_track, "NamedStr", 1,
+                               PerfettoTeProcessTrackUuid(), named_str_params);
+  PerfettoTeNamedTrackRegister(&named_int_track, "NamedInt", 2,
+                               PerfettoTeProcessTrackUuid(), named_int_params);
+  PerfettoTeStateTrackRegister(&state_track, "StateX",
+                               PerfettoTeProcessTrackUuid(), state_params);
+
+  PERFETTO_TE(cat1, PERFETTO_TE_INSTANT("ev1"),
+              PERFETTO_TE_REGISTERED_TRACK(&named_str_track));
+  PERFETTO_TE(cat1, PERFETTO_TE_INSTANT("ev2"),
+              PERFETTO_TE_REGISTERED_TRACK(&named_int_track));
+  PERFETTO_TE(cat1, PERFETTO_TE_STATE("ACTIVE"),
+              PERFETTO_TE_REGISTERED_TRACK(&state_track));
+
+  PerfettoTeRegisteredTrackUnregister(&named_str_track);
+  PerfettoTeRegisteredTrackUnregister(&named_int_track);
+  PerfettoTeRegisteredTrackUnregister(&state_track);
+
+  tracing_session.StopBlocking();
+  std::vector<uint8_t> data = tracing_session.ReadBlocking();
+  EXPECT_THAT(
+      FieldView(data),
+      AllOf(
+          Contains(PbField(
+              perfetto_protos_Trace_packet_field_number,
+              AllFieldsWithId(
+                  perfetto_protos_TracePacket_track_descriptor_field_number,
+                  ElementsAre(MsgField(UnorderedElementsAre(
+                      PbField(
+                          perfetto_protos_TrackDescriptor_uuid_field_number,
+                          VarIntField(PerfettoTeNamedTrackUuid(
+                              "NamedStr", 1, PerfettoTeProcessTrackUuid()))),
+                      PbField(
+                          perfetto_protos_TrackDescriptor_parent_uuid_field_number,
+                          VarIntField(PerfettoTeProcessTrackUuid())),
+                      PbField(
+                          perfetto_protos_TrackDescriptor_static_name_field_number,
+                          StringField("NamedStr")),
+                      PbField(
+                          perfetto_protos_TrackDescriptor_description_field_number,
+                          StringField("Named desc")),
+                      PbField(
+                          perfetto_protos_TrackDescriptor_sibling_order_rank_field_number,
+                          VarIntField(3)),
+                      PbField(
+                          perfetto_protos_TrackDescriptor_child_ordering_field_number,
+                          VarIntField(
+                              perfetto_protos_TrackDescriptor_EXPLICIT)),
+                      PbField(
+                          perfetto_protos_TrackDescriptor_sibling_merge_behavior_field_number,
+                          VarIntField(
+                              perfetto_protos_TrackDescriptor_SIBLING_MERGE_BEHAVIOR_BY_SIBLING_MERGE_KEY)),
+                      PbField(
+                          perfetto_protos_TrackDescriptor_sibling_merge_key_field_number,
+                          StringField("pool_a")))))))),
+          Contains(PbField(
+              perfetto_protos_Trace_packet_field_number,
+              AllFieldsWithId(
+                  perfetto_protos_TracePacket_track_descriptor_field_number,
+                  ElementsAre(MsgField(UnorderedElementsAre(
+                      PbField(
+                          perfetto_protos_TrackDescriptor_uuid_field_number,
+                          VarIntField(PerfettoTeNamedTrackUuid(
+                              "NamedInt", 2, PerfettoTeProcessTrackUuid()))),
+                      PbField(
+                          perfetto_protos_TrackDescriptor_parent_uuid_field_number,
+                          VarIntField(PerfettoTeProcessTrackUuid())),
+                      PbField(perfetto_protos_TrackDescriptor_name_field_number,
+                              StringField("NamedInt")),
+                      PbField(
+                          perfetto_protos_TrackDescriptor_sibling_merge_behavior_field_number,
+                          VarIntField(
+                              perfetto_protos_TrackDescriptor_SIBLING_MERGE_BEHAVIOR_BY_SIBLING_MERGE_KEY)),
+                      PbField(
+                          perfetto_protos_TrackDescriptor_sibling_merge_key_int_field_number,
+                          VarIntField(77)))))))),
+          Contains(PbField(
+              perfetto_protos_Trace_packet_field_number,
+              AllFieldsWithId(
+                  perfetto_protos_TracePacket_track_descriptor_field_number,
+                  ElementsAre(MsgField(UnorderedElementsAre(
+                      PbField(perfetto_protos_TrackDescriptor_uuid_field_number,
+                              VarIntField(PerfettoTeStateTrackUuid(
+                                  "StateX", PerfettoTeProcessTrackUuid()))),
+                      PbField(
+                          perfetto_protos_TrackDescriptor_parent_uuid_field_number,
+                          VarIntField(PerfettoTeProcessTrackUuid())),
+                      PbField(perfetto_protos_TrackDescriptor_name_field_number,
+                              StringField("StateX")),
+                      PbField(
+                          perfetto_protos_TrackDescriptor_description_field_number,
+                          StringField("State desc")),
+                      PbField(
+                          perfetto_protos_TrackDescriptor_sibling_order_rank_field_number,
+                          VarIntField(9)),
+                      PbField(
+                          perfetto_protos_TrackDescriptor_state_field_number,
+                          MsgField(_))))))))));
 }
 
 }  // namespace

@@ -95,6 +95,31 @@ or the other, not both. Not all producers support this — check
 Glob patterns may be used in `counter_names` to match multiple counters by
 name; check `supports_counter_name_globs` in the descriptor for support.
 
+Each [GpuCounterSpec](/protos/perfetto/common/gpu_counter_descriptor.proto) can
+also tell tools how to read the counter:
+
+| Field | Purpose |
+|---|---|
+| `short_description` | One plain-text line for counter pickers and lists |
+| `description` | Full description. Markdown is allowed |
+| `value_type` | How to aggregate samples: an incremental count over the interval, a rate per unit time, or a percentage |
+| `standard_counter` | Cross-vendor identity of the counter. The counter keeps its own `counter_id` and `name` |
+
+Producers populate these fields on each `GpuCounterSpec` in the trace (embedded
+in the first `GpuCounterEvent` packet in mode 1, or in
+`InternedGpuCounterDescriptor` in mode 2) and, when advertising available
+counters, in `DataSourceDescriptor.gpu_counter_descriptor`. Counters that count
+clock cycles use the `MeasureUnit.CYCLE` unit (imported as `'Cycle'` in
+`gpu_counter_track.unit`).
+
+To find a counter on any GPU, filter by `standard_counter` and not by name:
+
+```sql
+SELECT id, name, unit
+FROM gpu_counter_track
+WHERE standard_counter = 'STANDARD_COUNTER_ACTIVE_CYCLES';
+```
+
 ### GPU memory
 
 Total GPU memory usage per process is collected via ftrace:

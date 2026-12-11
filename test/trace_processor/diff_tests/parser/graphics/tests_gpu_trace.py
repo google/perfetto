@@ -14,9 +14,28 @@
 # limitations under the License.
 
 from python.generators.diff_tests.testing import Path, DataPath, Metric
-from python.generators.diff_tests.testing import Csv, Json, TextProto
+from python.generators.diff_tests.testing import Csv, TextProto, Zip
 from python.generators.diff_tests.testing import DiffTestBlueprint, TraceInjector
 from python.generators.diff_tests.testing import TestSuite
+
+
+def _encode_varint(value: int) -> bytes:
+  encoded = bytearray()
+  while value >= 0x80:
+    encoded.append((value & 0x7F) | 0x80)
+    value >>= 7
+  encoded.append(value)
+  return bytes(encoded)
+
+
+def _varint_field(field_number: int, value: int) -> bytes:
+  return _encode_varint(field_number << 3) + _encode_varint(value)
+
+
+def _bytes_field(field_number: int, payload: bytes) -> bytes:
+  return (_encode_varint((field_number << 3) | 2) +
+          _encode_varint(len(payload)) + payload)
+
 
 # vkSetDebugUtilsObjectNameEXT history of framebuffer handle 4096 on two
 # devices: named, renamed twice at the same timestamp, cleared with an empty
@@ -1309,4 +1328,87 @@ class GraphicsGpuTrace(TestSuite):
           "track_name","track_type","ts","value"
           "gpufreq","gpu_frequency",1000,1500000.000000
           "gpufreq","gpu_frequency",2000,2100000.000000
+        '''))
+
+  # VALUE_TYPE_UNSPECIFIED, STANDARD_COUNTER_UNSPECIFIED, and unset fields map
+  # to NULL.
+  def test_gpu_counter_spec_metadata(self):
+    return DiffTestBlueprint(
+        trace=Path('gpu_counter_spec_metadata.textproto'),
+        query='''
+          SELECT
+            counter_id,
+            name,
+            unit,
+            short_description,
+            value_type,
+            standard_counter
+          FROM gpu_counter_track
+          ORDER BY counter_id;
+        ''',
+        out=Csv('''
+          "counter_id","name","unit","short_description","value_type","standard_counter"
+          1,"GPU Active Cycles","Cycle","Active cycles","VALUE_TYPE_INCREMENTAL_SUM","STANDARD_COUNTER_ACTIVE_CYCLES"
+          2,"ALU Active Cycles","Cycle","ALU cycles","VALUE_TYPE_INCREMENTAL_SUM","[NULL]"
+          3,"ALU Utilization","%","ALU util","VALUE_TYPE_PERCENT","STANDARD_COUNTER_SHADER_ALU_UTILIZATION"
+          4,"Memory Read Bandwidth","B/s","Read bandwidth","VALUE_TYPE_PER_TIME_RATE","STANDARD_COUNTER_MEMORY_READ_BANDWIDTH"
+          5,"Shader Core Active Cycles","Cycle","Shader core cycles","VALUE_TYPE_INCREMENTAL_SUM","[NULL]"
+          6,"Unspecified Counter Enums","[NULL]","[NULL]","[NULL]","[NULL]"
+        '''))
+
+  # A trace whose counter specs set none of the new fields. Only counter_id,
+  # which every spec has, is filled.
+  def test_gpu_counter_spec_legacy(self):
+    return DiffTestBlueprint(
+        trace=Path('gpu_counter_specs.textproto'),
+        query='''
+          SELECT
+            counter_id,
+            name,
+            unit,
+            short_description,
+            value_type,
+            standard_counter
+          FROM gpu_counter_track
+          ORDER BY counter_id;
+        ''',
+        out=Csv('''
+          "counter_id","name","unit","short_description","value_type","standard_counter"
+          1,"GPU Frequency","/s","[NULL]","[NULL]","[NULL]"
+          2,"Fragments / vertex","Fragment/Vertex","[NULL]","[NULL]","[NULL]"
+          3,"Fragment / Second","Pixel/s","[NULL]","[NULL]","[NULL]"
+          4,"Triangle Acceleration","Triangle/ms:ms","[NULL]","[NULL]","[NULL]"
+        '''))
+
+  # Unknown wire enum values on GpuCounterSpec.{value_type, standard_counter}
+  # map to NULL.
+  def test_gpu_unknown_wire_enums(self):
+    unknown_counter_spec = (
+        _varint_field(1, 1) + _bytes_field(2, b'Unknown Counter Enums') +
+        _varint_field(13, 999) + _varint_field(14, 999))
+    known_counter_spec = (
+        _varint_field(1, 2) + _bytes_field(2, b'Known Counter Enums') +
+        _varint_field(13, 1) + _varint_field(14, 1))
+    counter_descriptor = (
+        _bytes_field(1, unknown_counter_spec) +
+        _bytes_field(1, known_counter_spec))
+    counter_packet = (
+        _varint_field(8, 0) + _varint_field(10, 1) +
+        _bytes_field(52, _bytes_field(1, counter_descriptor)))
+
+    trace_bytes = _bytes_field(1, counter_packet)
+    return DiffTestBlueprint(
+        trace=Zip({'trace.pftrace': trace_bytes}),
+        query='''
+          SELECT
+            name,
+            value_type,
+            standard_counter
+          FROM gpu_counter_track
+          ORDER BY name;
+        ''',
+        out=Csv('''
+          "name","value_type","standard_counter"
+          "Known Counter Enums","VALUE_TYPE_INCREMENTAL_SUM","STANDARD_COUNTER_ACTIVE_CYCLES"
+          "Unknown Counter Enums","[NULL]","[NULL]"
         '''))

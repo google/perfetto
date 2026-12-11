@@ -11,10 +11,18 @@ Unreleased:
      `R8$$REMOVED$$CLASS$$<n>` placeholder, which failed with "Duplicate
      class.". Mapping parse errors now report the correct line number when
      the file has blank lines.
+   * Fixed `android_battery_charge.energy_counter_uwh` always being NULL.
+     The battery's energy counter is now imported as the
+     `batt.energy_counter_uwh` counter track.
   UI:
    *
   SDK:
-   *
+   * Replaced the is_name_static bool on
+     PerfettoTe{Named,Counter,State}TrackRegister() and
+     PerfettoTe{Named,Counter,State}TrackFillDesc() with
+     PerfettoTe{Named,Counter,State}TrackParams structs (breaking change).
+     Callers can now set TrackDescriptor and CounterDescriptor fields such as
+     CounterDescriptor.categories.
 
 v60.0 - 2026-12-09:
   Tracing service and probes:
