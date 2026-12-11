@@ -45,13 +45,14 @@ class AndroidBatteryStatsHistoryStringTracker {
 
   // Returns the Uid (user ID) associated with the given HSP index.
   int32_t GetUid(int64_t index) {
-    return index >= 0 ? hsp_items_[static_cast<uint64_t>(index)].uid : -1;
+    return IsValidIndex(index) ? hsp_items_[static_cast<uint64_t>(index)].uid
+                               : -1;
   }
 
   // Gets the string associated with the given HSP index.
   const std::string& GetString(int64_t index) {
-    return index >= 0 ? hsp_items_[static_cast<uint64_t>(index)].str
-                      : invalid_string_;
+    return IsValidIndex(index) ? hsp_items_[static_cast<uint64_t>(index)].str
+                               : invalid_string_;
   }
 
   // Associate the given uid and string with the given HSP index.
@@ -74,6 +75,12 @@ class AndroidBatteryStatsHistoryStringTracker {
     // An arbitrary string associated with the HSP i
     std::string str;
   };
+
+  // The index comes from the trace: events can reference an item that was
+  // never defined.
+  bool IsValidIndex(int64_t index) const {
+    return index >= 0 && static_cast<uint64_t>(index) < hsp_items_.size();
+  }
 
   const std::string invalid_string_ = "";
 
