@@ -35,7 +35,7 @@ class PlanNode;
 // `|> LIMIT count [OFFSET skipped]`. Skips `skipped` rows, then keeps up to
 // `count` rows, in the order they arrive. As in SQL, a negative count keeps
 // every row and a negative offset skips none.
-class Limit : public PlanOperation {
+class Limit final : public PlanOperation {
  public:
   static const OperationRegistration kRegistration;
 
@@ -44,7 +44,6 @@ class Limit : public PlanOperation {
   friend class LogicalPlanFormatter;
 
   // PlanOperation implementation. Dispatch goes through the base interface.
-  std::unique_ptr<PlanOperation> Clone() const override;
   std::optional<uint32_t> Prune(std::vector<bool>* needed) override;
   OutputProperties Derive(DeriveContext&) const override;
   void Lower(Lowering*, const PlanNode&) const override;
