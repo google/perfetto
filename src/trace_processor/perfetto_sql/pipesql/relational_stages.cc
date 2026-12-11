@@ -229,7 +229,7 @@ base::StatusOr<Builder::ScanResult> AppendJoinRelation(
   return relation;
 }
 
-bool HasColumn(const std::vector<NamedColumn>& columns, ColumnId id) {
+bool HasColumn(base::Span<const NamedColumn> columns, ColumnId id) {
   for (const NamedColumn& column : columns) {
     if (column.id == id) {
       return true;

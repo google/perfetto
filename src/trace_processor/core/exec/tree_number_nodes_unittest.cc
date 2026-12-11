@@ -49,7 +49,7 @@ struct Numbered {
            std::vector<T> ids,
            std::vector<T> parents,
            std::vector<bool> has_parent)
-      : op(0, 1),
+      : op(0, 1, "TREE"),
         state(op.MakeState(context)),
         ids_(std::move(ids)),
         parents_(std::move(parents)) {
@@ -125,7 +125,7 @@ TEST(TreeNumberNodesTest, VariantStringsAndIntegersHaveSeparateKeys) {
   StringPool pool;
   StringPool::Id string = pool.InternString("id");
   Context context;
-  TreeNumberNodes op(0, 1);
+  TreeNumberNodes op(0, 1, "TREE");
   OperatorState* state = op.MakeState(context);
   std::vector<Variant> ids = {Variant::Int64(string.raw_id()),
                               Variant::String(string)};
@@ -144,7 +144,9 @@ TEST(TreeNumberNodesTest, VariantStringsAndIntegersHaveSeparateKeys) {
 // operator in turn.
 struct Scanned {
   explicit Scanned(std::vector<uint32_t> parents, std::vector<bool> has_parent)
-      : op(0, 1), state(op.MakeState(context)), parents_(std::move(parents)) {
+      : op(0, 1, "TREE"),
+        state(op.MakeState(context)),
+        parents_(std::move(parents)) {
     validity_ =
         BitVector::CreateWithSize(static_cast<uint32_t>(parents_.size()));
     for (uint32_t i = 0; i < parents_.size(); ++i) {
@@ -253,7 +255,7 @@ TEST(TreeNumberNodesTest, AScannedIdColumnIsItsOwnNumbering) {
   // The scan lends the nullable parents sparse, so they are laid out first.
   Expand expand({1});
   OperatorState* expand_state = expand.MakeState(context);
-  TreeNumberNodes op(0, 1);
+  TreeNumberNodes op(0, 1, "TREE");
   OperatorState* state = op.MakeState(context);
 
   RowBatch in;

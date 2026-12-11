@@ -52,6 +52,7 @@ std::optional<uint32_t> TreeAccumulate::Prune(std::vector<bool>* needed) {
 
 InputNeeds TreeAccumulate::Needs(uint32_t) const {
   InputNeeds needs;
+  needs.stage = "TREE ACCUMULATE";
   needs.tree_walk =
       InputNeeds::TreeWalk{node_column_, parent_column_, direction_};
   AddAggregateNeeds(aggregates_, &needs);

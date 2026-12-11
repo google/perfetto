@@ -36,9 +36,6 @@
 namespace perfetto::trace_processor::core::exec {
 namespace {
 
-constexpr char kChildFirst[] = "TREE ORDER CHILD FIRST";
-constexpr char kParentFirst[] = "TREE ORDER PARENT FIRST";
-
 // Where a flat Uint32 column's batch rows start.
 const uint32_t* FlatData(const ColumnView& column) {
   return static_cast<const uint32_t*>(column.data()) + column.start();
@@ -46,8 +43,10 @@ const uint32_t* FlatData(const ColumnView& column) {
 
 }  // namespace
 
-TreeChildFirst::TreeChildFirst(uint32_t node_column, uint32_t parent_column)
-    : node_column_(node_column), parent_column_(parent_column) {}
+TreeChildFirst::TreeChildFirst(uint32_t node_column,
+                               uint32_t parent_column,
+                               const char* stage)
+    : node_column_(node_column), parent_column_(parent_column), stage_(stage) {}
 
 Breaker::State* TreeChildFirst::CreateState(Context& context) const {
   auto state = context.NewState<State>();
@@ -84,7 +83,7 @@ bool TreeChildFirst::Consume(const RowBatch& in, Breaker::State& state) const {
     parents[i] = parent;
     if (node == parent) {
       s.nodes_seen = nodes_seen;
-      s.Fail(base::ErrStatus("%s: a node is its own parent", kChildFirst));
+      s.Fail(base::ErrStatus("%s: a node is its own parent", stage_));
       return false;
     }
     nodes_seen = std::max(nodes_seen, node + 1);
@@ -170,7 +169,7 @@ bool TreeChildFirst::Sort(State& s) const {
   if (s.order.size() != rows) {
     s.Fail(base::ErrStatus(
         "%s: the rows are not a tree, because %u of them are in a cycle",
-        kChildFirst, rows - static_cast<uint32_t>(s.order.size())));
+        stage_, rows - static_cast<uint32_t>(s.order.size())));
     s.order.clear();
     return false;
   }
@@ -183,7 +182,7 @@ bool TreeChildFirst::Finalize(Breaker::State& state) const {
   if (s.has_row.CountSetBits() != s.nodes_seen) {
     s.Fail(base::ErrStatus(
         "%s: a row names a parent which is not itself a row in the input",
-        kChildFirst));
+        stage_));
     return false;
   }
   if (s.child_first) {
@@ -222,8 +221,10 @@ bool TreeChildFirst::Serve(RowBatch& out, Breaker::State& state) const {
   return true;
 }
 
-TreeParentFirst::TreeParentFirst(uint32_t node_column, uint32_t parent_column)
-    : node_column_(node_column), parent_column_(parent_column) {}
+TreeParentFirst::TreeParentFirst(uint32_t node_column,
+                                 uint32_t parent_column,
+                                 const char* stage)
+    : node_column_(node_column), parent_column_(parent_column), stage_(stage) {}
 
 PERFETTO_NO_INLINE void TreeParentFirst::State::Nodes::Grow(uint32_t count) {
   auto size = static_cast<uint32_t>(first_waiting.size());
@@ -311,7 +312,7 @@ OpResult TreeParentFirst::Execute(const RowBatch& in,
     uint32_t node = node_data[index];
     uint32_t parent = parent_data[index];
     if (node == parent) {
-      s.Fail(base::ErrStatus("%s: a node is its own parent", kParentFirst));
+      s.Fail(base::ErrStatus("%s: a node is its own parent", stage_));
       return OpResult::kError;
     }
     uint32_t needed = std::max(node, parent == kNoNode ? 0 : parent) + 1;
@@ -379,13 +380,13 @@ OpResult TreeParentFirst::Finish(RowBatch& out, OperatorState& state) const {
     if (s.nodes.first_waiting[node] != kNoNode) {
       s.Fail(base::ErrStatus(
           "%s: a row names a parent which is not itself a row in the input",
-          kParentFirst));
+          stage_));
       return OpResult::kError;
     }
   }
   s.Fail(base::ErrStatus(
-      "%s: the rows are not a tree, because %u of them are in a cycle",
-      kParentFirst, stuck));
+      "%s: the rows are not a tree, because %u of them are in a cycle", stage_,
+      stuck));
   return OpResult::kError;
 }
 

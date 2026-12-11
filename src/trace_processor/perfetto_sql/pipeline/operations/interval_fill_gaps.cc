@@ -63,8 +63,9 @@ std::optional<uint32_t> IntervalFillGaps::Prune(std::vector<bool>* needed) {
 }
 
 InputNeeds IntervalFillGaps::Needs(uint32_t input) const {
-  return input == 0 ? IntervalLaneNeeds(ts_, dur_, keys_)
-                    : IntervalLaneNeeds(background_ts_, background_dur_,
+  const char* stage = "INTERVAL FILL GAPS";
+  return input == 0 ? IntervalLaneNeeds(stage, ts_, dur_, keys_)
+                    : IntervalLaneNeeds(stage, background_ts_, background_dur_,
                                         background_keys_);
 }
 

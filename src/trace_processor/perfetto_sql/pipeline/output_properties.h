@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/dataframe_windows.h"
@@ -96,18 +97,17 @@ struct OutputProperties {
   // Whether the rows are grouped by `keys` and sorted by `sorted_by` within
   // each group. Sorting by some keys first also groups by them. For example,
   // rows sorted by (cpu, ts) are grouped by cpu and sorted by ts in each group.
-  bool IsArranged(const std::vector<ColumnId>& keys,
-                  const std::vector<SortKey>& sorted_by) const;
+  bool IsArranged(base::Span<const ColumnId> keys,
+                  base::Span<const SortKey> sorted_by) const;
 
   // The longest prefix of a known sort order that uses only `allowed`.
-  std::vector<SortKey> SortedBy(const std::vector<ColumnId>& allowed) const;
+  std::vector<SortKey> SortedBy(base::Span<const ColumnId> allowed) const;
 
   // The direction the rows walk the tree of `node` and `parent` in, if known.
   std::optional<TreeDirection> TreeWalk(ColumnId node, ColumnId parent) const;
 
   // The column numbering the groups of `keys`, if the rows carry one.
-  std::optional<ColumnId> GroupNumbersOf(
-      const std::vector<ColumnId>& keys) const;
+  std::optional<ColumnId> GroupNumbersOf(base::Span<const ColumnId> keys) const;
 
   // Some rows were dropped by a step reading their order. Rows kept stay in
   // order, in batches which can be small, but a tree numbered before may now
@@ -167,6 +167,9 @@ struct InputNeeds {
   std::vector<Type> types_then;
 
   bool full_batches = false;
+
+  // The stage the needs are for, as errors name it.
+  const char* stage = "";
 };
 
 // What it takes for an input to meet a node's needs, each step run in order
@@ -177,24 +180,28 @@ struct Sort {
   bool combine_first = false;
   // Only the first rows in order are read.
   std::optional<uint32_t> keep = std::nullopt;
+  const char* stage = "";
 };
 struct Group {
   std::vector<ColumnId> keys;
   std::vector<SortKey> sorted_by;
   ColumnId numbers = 0;
   bool combine_first = false;
+  const char* stage = "";
 };
 struct NumberTree {
   ColumnId node = 0;
   ColumnId parent = 0;
   ColumnId node_number = 0;
   ColumnId parent_number = 0;
+  const char* stage = "";
 };
 struct WalkTree {
   ColumnId node_number = 0;
   ColumnId parent_number = 0;
   TreeDirection direction = TreeDirection::kUp;
   bool combine_first = false;
+  const char* stage = "";
 };
 struct CombineBatches {};
 struct Convert {
@@ -305,7 +312,8 @@ class DeriveContext {
 
 // What an interval operator needs of its input: Int64 `ts` and `dur`, grouped
 // by `keys` with group numbers, and sorted by `ts` within each group.
-InputNeeds IntervalLaneNeeds(ColumnId ts,
+InputNeeds IntervalLaneNeeds(const char* stage,
+                             ColumnId ts,
                              ColumnId dur,
                              const std::vector<ColumnId>& keys);
 

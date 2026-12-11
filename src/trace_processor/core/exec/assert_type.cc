@@ -180,13 +180,13 @@ AssertType::AssertType(uint32_t column, AssertTypeTarget type, std::string name)
       name_(std::move(name)) {}
 
 OperatorState* AssertType::MakeState(Context& context) const {
-  return context.NewState<State>();
+  return context.NewState<OperatorState>();
 }
 
 bool AssertType::Widen(const ColumnView& column,
                        const Selection& selection,
                        ColumnChunk& chunk,
-                       State& state) const {
+                       OperatorState& state) const {
   StorageType from = column.type();
   if (type_.Is<Int64>()) {
     PERFETTO_DCHECK((from.IsAnyOf<base::TypeSet<Id, Uint32, Int32>>()));
@@ -226,21 +226,20 @@ bool AssertType::Widen(const ColumnView& column,
 }
 
 bool AssertType::Process(RowBatch& batch, OperatorState& state) const {
-  State& s = state.Cast<State>();
   const ColumnView& column = batch.column(column_);
   if (column.kind() != ColumnView::Kind::kVariant && column.type() == type_) {
     return true;
   }
-  ColumnBuffer buffer = s.context().TakeBuffer(ValueWidth(type_));
+  ColumnBuffer buffer = state.context().TakeBuffer(ValueWidth(type_));
   ColumnChunk& chunk = buffer.chunk();
   chunk.SizeValidity();
   if (column.kind() != ColumnView::Kind::kVariant) {
     bool widen = column.type().IsAnyOf<IntegerType>() &&
                  (type_.Is<Int64>() || type_.Is<Double>());
     if (!widen) {
-      return WrongType(name_, "is", Name(column.type()), type_, &s);
+      return WrongType(name_, "is", Name(column.type()), type_, &state);
     }
-    if (!Widen(column, batch.selection(), chunk, s)) {
+    if (!Widen(column, batch.selection(), chunk, state)) {
       return false;
     }
     // A column without validity has no nulls to remap, so stays non-null.
@@ -252,7 +251,7 @@ bool AssertType::Process(RowBatch& batch, OperatorState& state) const {
   }
 
   auto mismatch = [&](const Variant& cell) {
-    return WrongType(name_, "holds", Name(cell.type), type_, &s);
+    return WrongType(name_, "holds", Name(cell.type), type_, &state);
   };
   const Selection& selection = batch.selection();
   bool ok;
@@ -280,7 +279,7 @@ bool AssertType::Process(RowBatch& batch, OperatorState& state) const {
             if (cell.type != Variant::Type::kInt64) {
               return mismatch(cell);
             }
-            return ExactDouble(cell.AsInt64(), out) || NotExact(name_, &s);
+            return ExactDouble(cell.AsInt64(), out) || NotExact(name_, &state);
           },
           chunk.Values<double>(), &chunk.validity);
       break;
@@ -313,11 +312,11 @@ NullColumn::NullColumn(uint32_t column, StorageType type)
     : column_(column), type_(type) {}
 
 OperatorState* NullColumn::MakeState(Context& context) const {
-  return context.NewState<State>();
+  return context.NewState<OperatorState>();
 }
 
 bool NullColumn::Process(RowBatch& batch, OperatorState& state) const {
-  batch.SetNullColumn(column_, type_, state.Cast<State>().context());
+  batch.SetNullColumn(column_, type_, state.context());
   return true;
 }
 

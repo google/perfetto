@@ -47,6 +47,7 @@ std::optional<uint32_t> TreeKeyPaths::Prune(std::vector<bool>* needed) {
 
 InputNeeds TreeKeyPaths::Needs(uint32_t) const {
   InputNeeds needs;
+  needs.stage = "TREE KEY PATHS";
   needs.tree_walk =
       InputNeeds::TreeWalk{node_column_, parent_column_, TreeDirection::kDown};
   return needs;

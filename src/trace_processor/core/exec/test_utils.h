@@ -246,7 +246,7 @@ class BatchesSource final : public Source {
 
 // `breaker` run after `before` over `input`, and before `after`, as a plan
 // runs it: the pipeline of `before` ends in it, and the pipeline of `after`
-// starts with the source serving what it built. As pipitdb's after_breaker.
+// starts with the source serving what it built.
 class AfterBreaker {
  public:
   // `breaker` and the steps must outlive it.

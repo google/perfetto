@@ -27,6 +27,7 @@
 
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/dataframe/types.h"
 #include "src/trace_processor/core/util/object_arena.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operation_registry.h"
@@ -170,7 +171,7 @@ class PlanNode {
   }
 
   std::vector<PlanNodeId>& children() { return children_; }
-  const std::vector<PlanNodeId>& children() const { return children_; }
+  base::Span<const PlanNodeId> children() const { return children_; }
 
   PlanOperation& operation() { return *operation_; }
   const PlanOperation& operation() const { return *operation_; }
@@ -233,10 +234,10 @@ class LogicalPlan {
   core::ObjectArena& arena() { return arena_; }
 
   std::vector<PlanColumn>& columns() { return columns_; }
-  const std::vector<PlanColumn>& columns() const { return columns_; }
+  base::Span<const PlanColumn> columns() const { return columns_; }
 
   std::vector<PlanNode>& nodes() { return nodes_; }
-  const std::vector<PlanNode>& nodes() const { return nodes_; }
+  base::Span<const PlanNode> nodes() const { return nodes_; }
 
   PlanNodeId root() const { return root_; }
   void SetRoot(PlanNodeId root) { root_ = root; }
@@ -246,7 +247,7 @@ class LogicalPlan {
   void Bypass(PlanNodeId node);
 
   std::vector<NamedColumn>& output() { return output_; }
-  const std::vector<NamedColumn>& output() const { return output_; }
+  base::Span<const NamedColumn> output() const { return output_; }
 
   NameTable& names() { return names_; }
   const NameTable& names() const { return names_; }

@@ -30,6 +30,7 @@
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/span.h"
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/string_utils.h"
 #include "perfetto/ext/base/variant.h"
@@ -318,7 +319,7 @@ uint32_t Scan::Position(ColumnId column) const {
 }
 
 std::optional<Scan::SearchPlan> Scan::PlanSearch(
-    const std::vector<Condition>& conditions,
+    base::Span<const Condition> conditions,
     const Bindings::Dataframe& data) const {
   if (conditions.empty()) {
     return std::nullopt;

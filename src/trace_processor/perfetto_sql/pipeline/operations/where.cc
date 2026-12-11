@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/filter.h"
@@ -41,7 +42,7 @@ namespace {
 // The value `p` compares with, if whoever runs the plan gives it: an external
 // literal or a bound param.
 const Literal* GivenOf(const WherePredicate& p,
-                       const std::vector<Literal>& literals) {
+                       base::Span<const Literal> literals) {
   if (p.literal_count != 1 || !literals[p.first_literal].is_given()) {
     return nullptr;
   }
@@ -66,7 +67,7 @@ std::optional<std::string> LiteralMismatch(const WherePredicate& p,
 // whatever is given.
 std::optional<core::StorageType> TypeForLiterals(
     const WherePredicate& p,
-    const std::vector<Literal>& literals) {
+    base::Span<const Literal> literals) {
   if (p.op.IsAnyOf<core::NullOp>()) {
     return std::nullopt;
   }
@@ -92,7 +93,7 @@ std::optional<core::StorageType> TypeForLiterals(
 // The value `p` tests a column of storage `type` with: its literals, cast now
 // unless they are a bound param.
 PlannedParam PlanValue(const WherePredicate& p,
-                       const std::vector<Literal>& literals,
+                       base::Span<const Literal> literals,
                        core::StorageType type,
                        const StringPool& pool) {
   PlannedParam value;

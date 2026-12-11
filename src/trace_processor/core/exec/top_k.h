@@ -38,6 +38,7 @@ struct TopKSpec {
   const StringPool* pool = nullptr;
   // How many rows to output.
   uint32_t count = 0;
+  const char* stage = "";
 };
 
 // Outputs the first `count` rows in the order Sort would put them: ORDER BY
