@@ -10,6 +10,10 @@ Unreleased:
    * Fixed `android_battery_charge.energy_counter_uwh` always being NULL.
      The battery's energy counter is now imported as the
      `batt.energy_counter_uwh` counter track.
+   * Fixed perf.data files failing to load with "Unexpected data" when
+     simpleperf had recorded to a path that held an older, longer
+     recording. The leftover bytes are now ignored and reported in the
+     import logs as `perf_trailing_bytes_ignored`.
   UI:
    *
   SDK:
