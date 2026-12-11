@@ -770,26 +770,19 @@ function getHeapGraphNodeOptionalActions(
   isDominator: boolean,
   onNodeSelected?: (pathHashes: string, isDominator: boolean) => void,
 ): ReadonlyArray<TreeExplorerOptionalAction> {
-  if (!trace.plugins.isPluginEnabled('com.android.HeapDumpExplorer')) {
+  if (!trace.plugins.isPluginEnabled('dev.perfetto.Memscope')) {
     return [];
   }
   return [
     {
-      name: 'Open in Heapdump Explorer',
+      name: 'Open in Memory Explorer',
       icon: 'open_in_new',
       category: 'DRILL',
-      description:
-        "Inspect this class's retained objects in the Heap Dump Explorer.",
-      execute: async ({properties, node}) => {
+      description: "Inspect this class's retained objects in Memory Explorer.",
+      execute: async ({properties}) => {
         const pathHashes = properties.get('path_hash_stable');
         if (pathHashes === undefined) return;
-
         onNodeSelected?.(pathHashes, isDominator);
-
-        const name = node?.name;
-        const nameSuffix =
-          name !== undefined ? `_${encodeURIComponent(name)}` : '';
-        trace.navigate(`#!/heapdump/flamegraph_objects${nameSuffix}`);
       },
     },
   ];

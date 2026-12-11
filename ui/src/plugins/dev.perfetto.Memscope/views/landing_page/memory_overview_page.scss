@@ -12,76 +12,196 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Header capture strip: process identity + per-source capture facts. Layout
-// only - the raised-card chrome comes from the Panel this class is applied to.
-.pf-memscope-capture {
+@use "../../../../assets/theme" as *;
+
+// ---------------------------------------------------------------------------
+// Split Sidebar Workspace Layout (Memory Overview + embedded HDE)
+// ---------------------------------------------------------------------------
+
+.pf-memscope-page.pf-memscope-workspace-page {
+  height: 100%;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  margin-bottom: 6px;
-  padding: 12px 16px;
+  overflow: hidden;
 }
 
-.pf-memscope-capture__identity {
+.pf-memscope-workspace {
+  flex: 1;
+  min-height: 0;
   display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 8px;
-  font-size: var(--pf-font-size-s);
-  color: var(--pf-color-text-muted);
-
-  .pf-memscope-capture__process {
-    font-size: var(--pf-font-size-m);
-    font-weight: 600;
-    color: var(--pf-color-text);
-  }
+  overflow: hidden;
 }
 
-.pf-memscope-capture__sources {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 20px;
-}
-
-.pf-memscope-capture__source {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 6px;
-  font-size: var(--pf-font-size-s);
-  color: var(--pf-color-text-muted);
-
-  &--empty {
-    opacity: 0.6;
-  }
-
-  .pf-memscope-capture__label {
-    font-weight: 600;
-    color: var(--pf-color-text);
-  }
-
-  .pf-memscope-capture__facts {
-    font-variant-numeric: tabular-nums;
-  }
-}
-
-.pf-memscope-capture__dot {
-  align-self: center;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
+.pf-memscope-sidebar {
+  width: 220px;
   flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+  border-right: 1px solid var(--pf-color-border);
+  background-color: var(--pf-color-background-secondary);
+  color: var(--pf-color-text);
+  overflow-y: auto;
 
-  // Per-source colours, matching the chart series.
-  &--smaps {
-    background: #4caf50;
+  &__list {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
   }
 
-  &--dump {
-    background: #2196f3;
+  &__section {
+    padding: 4px 0;
+    margin-top: 4px;
+    border-top: 1px solid var(--pf-color-border-secondary);
   }
 
-  &--native {
-    background: #ff9800;
+  &__section-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    padding: 6px 8px;
+    border: none;
+    border-radius: $border-radius;
+    background: none;
+    color: var(--pf-color-text-muted);
+    font-family: var(--pf-font);
+    font-size: var(--pf-font-size-xs);
+    font-weight: 600;
+    text-transform: uppercase;
+    text-align: left;
+    cursor: pointer;
+    user-select: none;
+
+    &:hover {
+      color: var(--pf-color-text);
+      background: color-hover-surface(transparent, currentColor);
+    }
+
+    &:active {
+      color: var(--pf-color-text);
+      background: color-active-surface(transparent, currentColor);
+    }
+
+    &:focus-visible {
+      @include focus;
+    }
+
+    &--muted {
+      opacity: 0.5;
+    }
+  }
+
+  &__section-chevron {
+    font-size: var(--pf-font-size-xl);
+    flex-shrink: 0;
+  }
+
+  &__divider {
+    border-top: 1px solid var(--pf-color-border-secondary);
+    margin: 4px 8px;
+  }
+
+  &__item {
+    display: flex;
+    align-items: center;
+    border-radius: $border-radius;
+    color: var(--pf-color-text);
+    font-size: var(--pf-font-size-m);
+
+    &:hover {
+      background: color-hover-surface(transparent, currentColor);
+    }
+
+    &.pf-active {
+      background: color-active-surface(transparent, currentColor);
+      font-weight: 500;
+    }
+
+    &--muted {
+      opacity: 0.5;
+    }
+  }
+
+  &__link {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px;
+    color: inherit;
+    text-decoration: none;
+    border-radius: $border-radius;
+
+    &:focus-visible {
+      @include focus;
+    }
+  }
+
+  &__icon {
+    font-size: var(--pf-font-size-xl);
+    flex-shrink: 0;
+    color: var(--pf-color-text-muted);
+  }
+
+  &__item.pf-active &__icon {
+    color: inherit;
+  }
+
+  &__label {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__close {
+    flex-shrink: 0;
+    margin-right: 6px;
+  }
+}
+
+.pf-memscope-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--pf-col-base);
+
+  &--scroll {
+    overflow: auto;
+  }
+
+  &--fill {
+    overflow: hidden;
+  }
+}
+
+.pf-memscope-not-found {
+  padding: 24px;
+  white-space: normal;
+
+  .pf-empty-state__main-icon {
+    opacity: 0.45;
+  }
+
+  .pf-empty-state__title {
+    font-size: var(--pf-font-size-l);
+    font-weight: 500;
+    color: var(--pf-color-text);
+  }
+
+  &__desc {
+    margin: 0 0 16px;
+    max-width: 340px;
+    line-height: 1.45;
+    color: var(--pf-color-text-muted);
   }
 }
 
@@ -104,28 +224,7 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 4px;
-}
-
-.pf-memscope-default-page-callout__split-button {
-  // ButtonGroup normally removes this shared border. Keep a subtle divider so
-  // the overflow control remains visibly distinct from the navigation action.
-  .pf-button.pf-button--filled:not(:last-child) {
-    border-right: 1px solid var(--pf-color-border);
-  }
-}
-
-// Process picker at the top of the overview page.
-.pf-memscope-process-select {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-
-  .pf-memscope-process-select__label {
-    font-weight: 600;
-    font-size: var(--pf-font-size-m);
-    color: var(--pf-color-text-muted);
-  }
+  gap: 12px;
 }
 
 // Empty section panels are deliberately quieter than panels with data, while
@@ -184,29 +283,6 @@
       color: var(--pf-color-text-muted);
     }
   }
-
-  // Per-snapshot header for the flamegraph (memory_map), showing the snapshot
-  // index/time, or "diffing #a → #b" in compare mode.
-  &__section-header {
-    display: flex;
-    align-items: baseline;
-    flex-wrap: wrap;
-    gap: 10px;
-
-    .pf-memscope-memmap__section-title {
-      font-weight: 600;
-      color: var(--pf-color-text);
-
-      &--diff {
-        color: var(--pf-color-primary);
-      }
-    }
-
-    .pf-memscope-memmap__section-hint {
-      font-size: var(--pf-font-size-s);
-      color: var(--pf-color-text-muted);
-    }
-  }
 }
 
 // Grid of side-by-side top-N tables (the Java / bitmaps section bodies).
@@ -231,12 +307,6 @@
   .pf-memscope-toptable__title {
     font-weight: 600;
     color: var(--pf-color-text);
-  }
-
-  .pf-memscope-toptable__controls {
-    display: flex;
-    align-items: center;
-    gap: 12px;
   }
 }
 

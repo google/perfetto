@@ -21,7 +21,6 @@ import {AsyncMemo} from '../../../../../base/async_memo';
 import {Icons} from '../../../../../base/semantic_icons';
 import {Time, type time} from '../../../../../base/time';
 import type {Trace} from '../../../../../public/trace';
-import HeapDumpExplorerPlugin from '../../../../com.android.HeapDumpExplorer';
 import {
   LONG,
   NUM,
@@ -41,10 +40,11 @@ import {
   statCard,
 } from '../mem_format';
 import {nearestByTs} from '../selection';
+import {memoryOverviewHref} from '../memory_overview_route';
+import type {SnapshotSelection} from '../snapshot_clusters';
 import {
   deltaCell,
   emptyPanel,
-  heapDumpBitmapsHref,
   loadingPanel,
   shortClassName,
   topTable,
@@ -262,6 +262,7 @@ function groupByDims(
 export interface BitmapsSectionAttrs {
   readonly trace: Trace;
   readonly upid: number;
+  readonly snapSelection: SnapshotSelection;
   // The page-wide selection (by ts). Undefined → latest dump.
   readonly selTs?: time;
   readonly baseTs?: time;
@@ -275,7 +276,7 @@ export class BitmapsSection implements m.ClassComponent<BitmapsSectionAttrs> {
   }
 
   view({attrs}: m.Vnode<BitmapsSectionAttrs>): m.Children {
-    const {trace, upid, selTs, baseTs} = attrs;
+    const {trace, upid, snapSelection, selTs, baseTs} = attrs;
     const data = this.slot.use({
       key: {traceId: trace.traceInfo.uuid, upid},
       compute: () => loadBitmapsData(trace, upid),
@@ -302,7 +303,7 @@ export class BitmapsSection implements m.ClassComponent<BitmapsSectionAttrs> {
     const cur = nearestByTs(data.dumps, selTs)!;
     const baseDump =
       baseTs !== undefined ? nearestByTs(data.dumps, baseTs) : undefined;
-    const comparing = baseDump !== undefined && baseDump.ts !== cur.ts;
+    const comparing = baseDump !== undefined;
     const groups = data.groupsByTs.get(cur.ts) ?? [];
     const baseGroups = comparing
       ? (data.groupsByTs.get(baseDump.ts) ?? [])
@@ -418,14 +419,10 @@ export class BitmapsSection implements m.ClassComponent<BitmapsSectionAttrs> {
         controls: m(
           Anchor,
           {
-            href: heapDumpBitmapsHref(),
-            onclick: () =>
-              trace.plugins
-                .getPlugin(HeapDumpExplorerPlugin)
-                .updateHeadDump(upid, cur.ts),
+            href: memoryOverviewHref.javaBitmaps(upid, snapSelection),
             icon: Icons.UpdateSelection,
           },
-          'Open in Heap Dump Explorer',
+          'View Bitmaps',
         ),
       }),
       m(

@@ -228,9 +228,16 @@ async function loadNativeStacks(
   rangeStart?: time;
   rangeEnd?: time;
 }> {
+  let lo = fromTs;
+  let hi = toTs;
+  if (lo !== undefined && hi !== null && lo > hi) {
+    const tmp = lo;
+    lo = Time.fromRaw(hi);
+    hi = tmp;
+  }
   const window =
-    (fromTs !== undefined ? ` AND a.ts > ${fromTs}` : '') +
-    (toTs !== null ? ` AND a.ts <= ${toTs}` : '');
+    (lo !== undefined ? ` AND a.ts > ${lo}` : '') +
+    (hi !== null ? ` AND a.ts <= ${hi}` : '');
   const unrelCte = `
     unrel AS (
       SELECT
