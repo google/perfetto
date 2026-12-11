@@ -22,6 +22,7 @@ import '../assets/common.scss';
 import './harness.scss';
 import m from 'mithril';
 import {ThemeProvider} from '../frontend/theme_provider';
+import {Anchor} from '../widgets/anchor';
 import {OverlayContainer} from '../widgets/overlay_container';
 import {Switch} from '../widgets/switch';
 import {
@@ -47,10 +48,18 @@ function main() {
   const fixtureName = params.get('fixture');
   let theme: 'light' | 'dark' =
     params.get('theme') === 'dark' ? 'dark' : 'light';
-  let showGuides = params.get('guides') !== '0';
+  const chromeless = params.get('chromeless') === '1';
+  let showGuides = !chromeless && params.get('guides') !== '0';
   const args: Record<string, string> = {};
   for (const [key, value] of params) {
-    if (key === 'fixture' || key === 'theme' || key === 'guides') continue;
+    if (
+      key === 'fixture' ||
+      key === 'theme' ||
+      key === 'guides' ||
+      key === 'chromeless'
+    ) {
+      continue;
+    }
     args[key] = value;
   }
 
@@ -60,7 +69,7 @@ function main() {
   }
   const component =
     typeof fixture === 'function' ? fixture(args as FixtureArgs) : undefined;
-  const tree = buildTree(Array.from(fixtures.keys()));
+  const tree = chromeless ? undefined : buildTree(Array.from(fixtures.keys()));
   // Links keep the current theme and guides toggle.
   const hrefFor = (name: string) => {
     const next = new URLSearchParams({fixture: name});
@@ -81,6 +90,11 @@ function main() {
       '',
       qs === '' ? location.pathname : `${location.pathname}?${qs}`,
     );
+  };
+  const chromelessHref = () => {
+    const next = new URLSearchParams(location.search);
+    next.set('chromeless', '1');
+    return `?${next}`;
   };
   const setTheme = (nextTheme: 'light' | 'dark') => {
     theme = nextTheme;
@@ -123,32 +137,49 @@ function main() {
           {fillHeight: true},
           m('.harness-layout', [
             // Tree of all fixtures, grouped by path, to help humans navigate.
-            m('nav.harness-nav', [
-              m(
-                '.harness-nav__tree',
-                renderTree(tree, (name) => ({
-                  href: hrefFor(name),
-                  active: name === fixtureName,
-                })),
-              ),
-              m('.harness-nav__controls', [
-                m(Switch, {
-                  label: 'Dark mode',
-                  checked: theme === 'dark',
-                  onchange: (e: Event) =>
-                    setTheme(
-                      (e.target as HTMLInputElement).checked ? 'dark' : 'light',
+            tree !== undefined &&
+              m('nav.harness-nav', [
+                m(
+                  '.harness-nav__tree',
+                  renderTree(tree, (name) => ({
+                    href: hrefFor(name),
+                    active: name === fixtureName,
+                  })),
+                ),
+                m('.harness-nav__controls', [
+                  m(Switch, {
+                    label: 'Dark mode',
+                    checked: theme === 'dark',
+                    onchange: (e: Event) =>
+                      setTheme(
+                        (e.target as HTMLInputElement).checked
+                          ? 'dark'
+                          : 'light',
+                      ),
+                  }),
+                  m(Switch, {
+                    label: 'Show guides',
+                    checked: showGuides,
+                    onchange: (e: Event) =>
+                      setShowGuides((e.target as HTMLInputElement).checked),
+                  }),
+                  component !== undefined &&
+                    m(
+                      Anchor,
+                      {
+                        href: chromelessHref(),
+                        startIcon: 'open_in_full',
+                      },
+                      'Open chromeless',
                     ),
-                }),
-                m(Switch, {
-                  label: 'Show guides',
-                  checked: showGuides,
-                  onchange: (e: Event) =>
-                    setShowGuides((e.target as HTMLInputElement).checked),
-                }),
+                ]),
               ]),
-            ]),
-            m('main#harness-root', content()),
+            m(
+              chromeless
+                ? 'main#harness-root.harness-root--chromeless'
+                : 'main#harness-root',
+              content(),
+            ),
           ]),
         ),
       ),

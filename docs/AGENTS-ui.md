@@ -641,6 +641,18 @@ ui/run-unittests
 
 TypeScript unit tests follow the pattern `*_unittest.ts` and use Vitest.
 
+**Only write tests that actually exercise the behavior you changed:**
+- Do not add unit tests just for the sake of having a test file in a PR if mocking away the changed layer leaves nothing meaningful under test.
+- Never "test" a SQL query change by mocking `engine.query()` and asserting substrings on the query string (e.g. `expect(sql).toContain('ifnull(')`). That does not verify SQL syntax, column types, stdlib schemas, or TraceProcessor behavior, and only creates brittle change-detector tests.
+- Unit tests are for pure TypeScript logic (parsers, formatters, data transforms, state machines) and component wiring (`*_jsdomtest.ts`). SQL and query behavior should be tested with TraceProcessor diff tests (`test/trace_processor/diff_tests/`) or Playwright integration tests (`ui/run-integrationtests`) against real TraceProcessor.
+
+**Avoid mocking `engine.query()` or hand-building `QueryResult` / `CellsBatch` payloads in unit tests:**
+- Avoid building `protos.QueryResult` / `protos.QueryResult.CellsBatch` payloads or calling `createQueryResult()` in plugin or component tests (and avoid faking `QueryResult` / `iter()` objects as a workaround). Hand-building wire protos belongs in tests for the decoder itself (`ui/src/trace_processor/query_result_unittest.ts`).
+- Why this is an antipattern:
+  - It couples unrelated plugin tests to TraceProcessor's internal wire encoding (`CELL_VARINT`, `\0`-delimited strings, `encode().finish()`), duplicating fragile boilerplate.
+  - It usually signals testing at the wrong boundary: the SQL never executes, so syntax errors, wrong column names, and schema or nullability mismatches pass silently because the fake rows mirror your own assumptions.
+- Prefer splitting pure TypeScript transformations from the `engine.query()` call so unit tests can pass plain JS objects/arrays directly—without `QueryResult` payloads or sprawling `as unknown as Trace` mocks—and verify SQL queries against real TraceProcessor in diff or integration tests.
+
 ### UI Integration Tests
 
 Integration tests use Playwright:

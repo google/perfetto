@@ -116,6 +116,7 @@
 #include "src/trace_processor/plugins/experimental_slice_layout/experimental_slice_layout.h"
 #include "src/trace_processor/plugins/flamechart/flamechart_function.h"
 #include "src/trace_processor/plugins/flamegraph/flamegraph_function.h"
+#include "src/trace_processor/plugins/gpu_track_descriptor/gpu_track_descriptor.h"
 #include "src/trace_processor/plugins/graph_scan/graph_scan.h"
 #include "src/trace_processor/plugins/graph_traversal/graph_traversal.h"
 #include "src/trace_processor/plugins/import/import.h"
@@ -368,6 +369,7 @@ TraceProcessorImpl::TraceProcessorImpl(
   experimental_slice_layout::RegisterPlugin();
   flamechart::RegisterPlugin();
   flamegraph::RegisterPlugin();
+  gpu_track_descriptor::RegisterPlugin();
   graph_scan::RegisterPlugin();
   graph_traversal::RegisterPlugin();
   import::RegisterPlugin();
@@ -1073,12 +1075,7 @@ TraceProcessorImpl::InitPerfettoSqlConnection(
       storage->mutable_string_pool(), config.enable_extra_checks);
   connection->sqlite_connection()->SetAttachReadEnabled(
       config.enable_sql_file_access);
-  // BigTrace's dev flag: an interrupt also stops a running INCLUDE.
-  if (config.enable_dev_features) {
-    auto it = config.dev_flags.find("interrupt-includes");
-    connection->SetInterruptIncludes(it != config.dev_flags.end() &&
-                                     it->second == "true");
-  }
+  connection->SetInterruptIncludes(config.interrupt_includes);
 
   PerfettoSqlConnection::Initializer init;
   init.static_tables.reserve(plugin_dataframes.size());

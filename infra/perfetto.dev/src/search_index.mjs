@@ -28,7 +28,7 @@
 
 import zlib from "node:zlib";
 import { lexer, parseInline } from "marked";
-import { headingAnchor } from "./md_utils.mjs";
+import { createHeadingAnchor } from "./md_utils.mjs";
 
 // Strips markdown/inline syntax down to readable plain text for indexing and
 // snippets.
@@ -51,6 +51,7 @@ function stripInline(s) {
 function parseMarkdown(md) {
   let title = "";
   const headings = []; // {t, a}
+  const headingAnchor = createHeadingAnchor();
   const bodyParts = [];
   const pushText = (s) => {
     const t = stripInline(s);

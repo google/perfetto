@@ -448,6 +448,9 @@ struct BitVector {
   // Returns the number of bits in the vector.
   PERFETTO_ALWAYS_INLINE uint64_t size() const { return size_; }
 
+  // Returns the number of bits the vector can hold without allocating.
+  uint64_t capacity() const { return words_.capacity() * kWordBits; }
+
   // Reads `n` (1..=64) bits starting at `bit`, packed at the bottom of the
   // returned word.
   uint64_t ReadBits(uint64_t bit, uint64_t n) const {

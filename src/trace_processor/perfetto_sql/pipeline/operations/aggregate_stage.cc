@@ -140,7 +140,7 @@ void AggregateStage::Lower(Lowering* c, const PlanNode& node) const {
   for (const Aggregate& agg : aggregates_) {
     spec.aggregates.push_back(LowerAggregate(c, agg));
   }
-  c->AddOperator(std::make_unique<ex::HashAggregate>(std::move(spec)));
+  c->AddOperator(c->New<ex::HashAggregate>(std::move(spec)));
 }
 
 const OperationRegistration& AggregateStage::registration() const {

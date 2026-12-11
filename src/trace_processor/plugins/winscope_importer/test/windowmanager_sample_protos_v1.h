@@ -14,8 +14,8 @@
  * limitations under the License.
  */
 
-#ifndef SRC_TRACE_PROCESSOR_PLUGINS_WINSCOPE_IMPORTER_TEST_WINDOWMANAGER_SAMPLE_PROTOS_H_
-#define SRC_TRACE_PROCESSOR_PLUGINS_WINSCOPE_IMPORTER_TEST_WINDOWMANAGER_SAMPLE_PROTOS_H_
+#ifndef SRC_TRACE_PROCESSOR_PLUGINS_WINSCOPE_IMPORTER_TEST_WINDOWMANAGER_SAMPLE_PROTOS_V1_H_
+#define SRC_TRACE_PROCESSOR_PLUGINS_WINSCOPE_IMPORTER_TEST_WINDOWMANAGER_SAMPLE_PROTOS_V1_H_
 
 #include <cstdint>
 #include <string>
@@ -29,7 +29,10 @@
 
 namespace perfetto::trace_processor::winscope {
 
-class WindowManagerSampleProtos {
+// Provides windowmanager sample protos with format v1
+// (full-state tracing with hierarchy of nested
+// WindowContainerChildProto messages)
+class WindowManagerSampleProtosV1 {
  public:
   static std::string EmptyHierarchy() {
     protozero::HeapBuffered<
@@ -220,10 +223,10 @@ class WindowManagerSampleProtos {
     auto* activity = root->add_children()->set_activity();
     auto* window_token = activity->set_window_token();
     auto* window_container = window_token->set_window_container();
+    window_container->set_identifier()->set_hash_code(2);
 
     AddGrandchild(window_container);
 
-    window_token->set_hash_code(2);
     activity->set_name("child - ActivityRecord");
 
     return entry.SerializeAsString();
@@ -238,11 +241,10 @@ class WindowManagerSampleProtos {
 
     auto* window_token = root->add_children()->set_window_token();
     auto* window_container = window_token->set_window_container();
+    // The hash code is also used as title of WindowTokenProto
+    window_container->set_identifier()->set_hash_code(2);
 
     AddGrandchild(window_container);
-
-    // The hash code is also used as title af WindowTokenProto
-    window_token->set_hash_code(2);
 
     return entry.SerializeAsString();
   }
@@ -323,4 +325,4 @@ class WindowManagerSampleProtos {
 
 }  // namespace perfetto::trace_processor::winscope
 
-#endif  // SRC_TRACE_PROCESSOR_PLUGINS_WINSCOPE_IMPORTER_TEST_WINDOWMANAGER_SAMPLE_PROTOS_H_
+#endif  // SRC_TRACE_PROCESSOR_PLUGINS_WINSCOPE_IMPORTER_TEST_WINDOWMANAGER_SAMPLE_PROTOS_V1_H_

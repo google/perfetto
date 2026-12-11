@@ -1184,6 +1184,12 @@ void ProtoTraceReader::ParseTraceStats(ConstBytes blob) {
         stats::traced_buf_uncompressed_bytes_overwritten, buf_num,
         static_cast<int64_t>(v3_stats.uncompressed_bytes_overwritten()));
     context_->stats_tracker->SetIndexedStats(
+        stats::traced_buf_bundles_expired, buf_num,
+        static_cast<int64_t>(v3_stats.bundles_expired()));
+    context_->stats_tracker->SetIndexedStats(
+        stats::traced_buf_uncompressed_bytes_expired, buf_num,
+        static_cast<int64_t>(v3_stats.uncompressed_bytes_expired()));
+    context_->stats_tracker->SetIndexedStats(
         stats::traced_buf_bundles_too_large, buf_num,
         static_cast<int64_t>(v3_stats.bundles_too_large()));
     context_->stats_tracker->SetIndexedStats(

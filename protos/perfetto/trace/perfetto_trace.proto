@@ -49,9 +49,44 @@ message GpuCounterDescriptor {
     RAY_TRACING = 7;
   }
 
+  // Cross-vendor counter categories for portable tooling and SQL queries.
+  // Producers keep their native counter_id, name, and descriptions on the
+  // GpuCounterSpec and tag the matching spec with standard_counter.
+  // Scope: a standard counter describes the whole GPU when its descriptor has
+  // no GPU domain. It describes one GPU domain when its descriptor is an
+  // InternedGpuCounterDescriptor with gpu_domain_id set. At most one counter
+  // per GPU uses a given StandardCounter value, or at most one per GPU domain
+  // when a domain is set.
+  enum StandardCounter {
+    STANDARD_COUNTER_UNSPECIFIED = 0;
+    // Active cycles over the interval. For a whole-GPU counter, cycles on the
+    // primary GPU clock. For a GPU domain counter, cycles on the clock of
+    // that domain.
+    STANDARD_COUNTER_ACTIVE_CYCLES = 1;
+    // Input primitives submitted to geometry assembly before culling.
+    STANDARD_COUNTER_INPUT_PRIMITIVES = 2;
+    // Fragments dispatched to fragment shader execution after early
+    // depth/stencil tests.
+    STANDARD_COUNTER_SHADED_FRAGMENTS = 3;
+    // Percentage saturation of shader arithmetic capacity while shader cores
+    // are active.
+    STANDARD_COUNTER_SHADER_ALU_UTILIZATION = 4;
+    // Percentage of active shader-core cycles processing texture sampling or
+    // filtering requests.
+    STANDARD_COUNTER_TEXTURE_UTILIZATION = 5;
+    // Percentage of GPU L2 cache read lookups satisfied by L2 cache hits.
+    STANDARD_COUNTER_L2_CACHE_READ_HIT_RATIO = 6;
+    // External memory read throughput in bytes per second across GPU clients.
+    STANDARD_COUNTER_MEMORY_READ_BANDWIDTH = 7;
+    // External memory write throughput in bytes per second across GPU clients.
+    STANDARD_COUNTER_MEMORY_WRITE_BANDWIDTH = 8;
+  }
+
   message GpuCounterSpec {
     optional uint32 counter_id = 1;
     optional string name = 2;
+    // Full description of the counter. May use Markdown to explain hardware
+    // semantics, interpretation, and bottlenecks for users and AI agents.
     optional string description = 3;
     // MeasureUnit unit (deprecated)
     reserved 4;
@@ -92,6 +127,26 @@ message GpuCounterDescriptor {
       VALUE_DIRECTION_FORWARDS_LOOKING = 2;
     }
     optional ValueDirection value_direction = 11;
+
+    // Concise plain-text summary for counter selection dialogs and compact UI
+    // lists.
+    optional string short_description = 12;
+
+    // How to aggregate the samples of this counter.
+    enum ValueType {
+      VALUE_TYPE_UNSPECIFIED = 0;
+      // Count since the previous sample.
+      VALUE_TYPE_INCREMENTAL_SUM = 1;
+      // Rate per unit time over the interval.
+      VALUE_TYPE_PER_TIME_RATE = 2;
+      // Percentage (0 to 100) of the interval.
+      VALUE_TYPE_PERCENT = 3;
+    }
+    optional ValueType value_type = 13;
+
+    // Optional cross-vendor counter identity of this spec. At most one spec
+    // per scope uses a given value (see StandardCounter).
+    optional StandardCounter standard_counter = 14;
   }
   repeated GpuCounterSpec specs = 1;
 
@@ -151,7 +206,7 @@ message GpuCounterDescriptor {
   // GpuCounterConfig.counter_names for matching multiple counters by name.
   optional bool supports_counter_name_globs = 8;
 
-  // next id: 41
+  // next id: 42
   enum MeasureUnit {
     NONE = 0;
 
@@ -205,6 +260,8 @@ message GpuCounterDescriptor {
     PERCENT = 37;
 
     INSTRUCTION = 40;
+    // Clock cycles.
+    CYCLE = 41;
   }
 }
 
@@ -2508,12 +2565,8 @@ message ProcessStatsConfig {
   // Android kernels.
   optional bool record_process_dmabuf_rss = 13;
 
-  // WARNING: unmaintained and deprecated. If true this will resolve file
-  // descriptors for each process so these can be mapped to their actual device
-  // or file. Requires raw_syscalls/sys_{enter,exit} ftrace events to be enabled
-  // or new fds opened after initially scanning a process will not be
-  // recognized.
-  optional bool resolve_process_fds = 9;
+  // No-op in perfetto v61+.
+  optional bool resolve_process_fds = 9 [deprecated = true];
 
   // If true, do *not* write a ProcessTree::Thread message for the main thread
   // of a process. This was the default behaviour before perfetto v58.
@@ -5659,7 +5712,23 @@ message TraceConfig {
       // Stages chunks in a TraceBufferV2, then moves complete packets into
       // compressed bundles in a second buffer.
       // Design: RFC 0050, https://github.com/google/perfetto/discussions/7838.
-      message V3 {}
+      message V3 {
+        // Best effort. Drops packets stored more than |max_retention_ms|
+        // before the last stored bundle at readback time, effectively
+        // pretending the buffer was shorter than configured. 0 disables it.
+        // Used to limit trace size on traces with low system activity, and
+        // meant for continuous data like ftrace.
+        // Uses CLOCK_MONOTONIC, so time in suspend doesn't count.
+        // Bugreports can bypass this with
+        // CloneSessionRequest.skip_max_retention_ms.
+        // Requires RING_BUFFER and doesn't work with ProtoVMs.
+        // Discarded data is reported in TraceStats.BufferStats via
+        // ExperimentalV3Stats.bundles_expired and uncompressed_bytes_expired.
+        //
+        // Introduced in: perfetto v60.
+        // Supported on: Android 27Q1+.
+        optional uint32 max_retention_ms = 1;
+      }
 
       optional V1 v1 = 1;
       optional V2 v2 = 2;
@@ -6853,7 +6922,7 @@ message TraceStats {
     // Introduced in: perfetto v60.
     // Supported on: Android 27Q1+.
     //
-    // Next id: 12.
+    // Next id: 14.
     message ExperimentalV3Stats {
       // Bundles stored so far.
       optional uint64 bundles_written = 1;
@@ -6871,6 +6940,13 @@ message TraceStats {
 
       // Packet bytes in |bundles_overwritten|, before compression.
       optional uint64 uncompressed_bytes_overwritten = 11;
+
+      // Bundles dropped at read time because they were older than
+      // BufferTypeConfig.V3.max_retention_ms.
+      optional uint64 bundles_expired = 12;
+
+      // Packet bytes in |bundles_expired|, before compression.
+      optional uint64 uncompressed_bytes_expired = 13;
 
       // Bundles dropped because their stored size exceeds
       // |BufferStats.buffer_size| or their uncompressed size exceeds 32 bits.
@@ -14365,8 +14441,8 @@ message VulkanMemoryEventAnnotation {
 // essential to understand the memory usage. An example is the size and memory
 // types of the memory heaps.
 //
-// Next reserved id: 10 (up to 15).
-// Next id: 21.
+// Next reserved id: 11 (up to 15).
+// Next id: 22.
 message VulkanMemoryEvent {
   enum Source {
     SOURCE_UNSPECIFIED = 0;
@@ -14409,6 +14485,8 @@ message VulkanMemoryEvent {
   optional Operation operation = 2;
   optional int64 timestamp = 3;
   optional uint32 pid = 4;
+  // Thread ID (tid) of the thread that emitted this event.
+  optional uint32 tid = 10;
   optional fixed64 memory_address = 5;
   optional uint64 memory_size = 6;
   // Interned string. Original string value is stored in function_names from
@@ -14424,6 +14502,10 @@ message VulkanMemoryEvent {
   optional uint32 memory_type = 18;
   optional uint32 heap = 19;
   optional fixed64 object_handle = 20;
+  // Offset within device_memory (in bytes). Producers typically set this only
+  // on OP_BIND / OP_DESTROY_BOUND events; Trace Processor imports it whenever
+  // present.
+  optional uint64 offset = 21;
 }
 
 // End of protos/perfetto/trace/gpu/vulkan_memory_event.proto
@@ -18791,6 +18873,8 @@ message StateDescriptor {}
 //  * `machine`: the machine the track belongs to.
 //  * `gpu`: the GPU the track belongs to (`GpuTrackDescriptor.gpu_id` for
 //    TrackDescriptor tracks).
+//  * `gpu_domain`: the domain of the GPU the track belongs to
+//    (`GpuTrackDescriptor.gpu_domain_id` for TrackDescriptor tracks).
 //  * `cpu`: the CPU the track belongs to.
 //  * `process`: the process the track belongs to.
 //  * `thread`: the thread the track belongs to.

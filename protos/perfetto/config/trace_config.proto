@@ -112,7 +112,23 @@ message TraceConfig {
       // Stages chunks in a TraceBufferV2, then moves complete packets into
       // compressed bundles in a second buffer.
       // Design: RFC 0050, https://github.com/google/perfetto/discussions/7838.
-      message V3 {}
+      message V3 {
+        // Best effort. Drops packets stored more than |max_retention_ms|
+        // before the last stored bundle at readback time, effectively
+        // pretending the buffer was shorter than configured. 0 disables it.
+        // Used to limit trace size on traces with low system activity, and
+        // meant for continuous data like ftrace.
+        // Uses CLOCK_MONOTONIC, so time in suspend doesn't count.
+        // Bugreports can bypass this with
+        // CloneSessionRequest.skip_max_retention_ms.
+        // Requires RING_BUFFER and doesn't work with ProtoVMs.
+        // Discarded data is reported in TraceStats.BufferStats via
+        // ExperimentalV3Stats.bundles_expired and uncompressed_bytes_expired.
+        //
+        // Introduced in: perfetto v60.
+        // Supported on: Android 27Q1+.
+        optional uint32 max_retention_ms = 1;
+      }
 
       optional V1 v1 = 1;
       optional V2 v2 = 2;

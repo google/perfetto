@@ -110,13 +110,15 @@ cc_binary {
         ":perfetto_src_profiling_common_proc_utils",
         ":perfetto_src_profiling_common_producer_support",
         ":perfetto_src_profiling_common_profiler_guardrails",
-        ":perfetto_src_profiling_common_unwind_support",
         ":perfetto_src_profiling_memory_daemon",
         ":perfetto_src_profiling_memory_heapprofd_main",
         ":perfetto_src_profiling_memory_ring_buffer",
         ":perfetto_src_profiling_memory_scoped_spinlock",
         ":perfetto_src_profiling_memory_wire_protocol",
+        ":perfetto_src_profiling_unwind_libunwindstack_libunwindstack",
         ":perfetto_src_profiling_unwind_unwind_core",
+        ":perfetto_src_profiling_unwind_unwind_state",
+        ":perfetto_src_profiling_unwind_unwind_types",
         ":perfetto_src_protozero_protozero",
         ":perfetto_src_traced_probes_packages_list_packages_list_parser",
         ":perfetto_src_tracing_common",
@@ -415,7 +417,6 @@ cc_library_shared {
         ":perfetto_src_profiling_common_proc_utils",
         ":perfetto_src_profiling_common_producer_support",
         ":perfetto_src_profiling_common_profiler_guardrails",
-        ":perfetto_src_profiling_common_unwind_support",
         ":perfetto_src_profiling_memory_client",
         ":perfetto_src_profiling_memory_client_api",
         ":perfetto_src_profiling_memory_client_api_standalone",
@@ -423,7 +424,10 @@ cc_library_shared {
         ":perfetto_src_profiling_memory_ring_buffer",
         ":perfetto_src_profiling_memory_scoped_spinlock",
         ":perfetto_src_profiling_memory_wire_protocol",
+        ":perfetto_src_profiling_unwind_libunwindstack_libunwindstack",
         ":perfetto_src_profiling_unwind_unwind_core",
+        ":perfetto_src_profiling_unwind_unwind_state",
+        ":perfetto_src_profiling_unwind_unwind_types",
         ":perfetto_src_protozero_protozero",
         ":perfetto_src_traced_probes_packages_list_packages_list_parser",
         ":perfetto_src_tracing_common",
@@ -3121,14 +3125,16 @@ cc_test {
         ":perfetto_src_profiling_common_proc_utils",
         ":perfetto_src_profiling_common_producer_support",
         ":perfetto_src_profiling_common_profiler_guardrails",
-        ":perfetto_src_profiling_common_unwind_support",
         ":perfetto_src_profiling_memory_client",
         ":perfetto_src_profiling_memory_daemon",
         ":perfetto_src_profiling_memory_end_to_end_tests",
         ":perfetto_src_profiling_memory_ring_buffer",
         ":perfetto_src_profiling_memory_scoped_spinlock",
         ":perfetto_src_profiling_memory_wire_protocol",
+        ":perfetto_src_profiling_unwind_libunwindstack_libunwindstack",
         ":perfetto_src_profiling_unwind_unwind_core",
+        ":perfetto_src_profiling_unwind_unwind_state",
+        ":perfetto_src_profiling_unwind_unwind_types",
         ":perfetto_src_protovm_protovm",
         ":perfetto_src_protozero_filtering_bytecode_common",
         ":perfetto_src_protozero_filtering_bytecode_generator",
@@ -3243,6 +3249,7 @@ cc_test {
         ":perfetto_src_trace_processor_plugins_flamechart_intrinsics",
         ":perfetto_src_trace_processor_plugins_flamegraph_flamegraph",
         ":perfetto_src_trace_processor_plugins_flamegraph_intrinsics",
+        ":perfetto_src_trace_processor_plugins_gpu_track_descriptor_gpu_track_descriptor",
         ":perfetto_src_trace_processor_plugins_graph_scan_graph_scan",
         ":perfetto_src_trace_processor_plugins_graph_traversal_graph_traversal",
         ":perfetto_src_trace_processor_plugins_import_import",
@@ -16945,14 +16952,6 @@ filegroup {
     ],
 }
 
-// GN: //src/profiling/common:unwind_support
-filegroup {
-    name: "perfetto_src_profiling_common_unwind_support",
-    srcs: [
-        "src/profiling/common/unwind_support.cc",
-    ],
-}
-
 // GN: //src/profiling/memory:bionic_libc_platform_headers_on_android
 filegroup {
     name: "perfetto_src_profiling_memory_bionic_libc_platform_headers_on_android",
@@ -17161,9 +17160,41 @@ filegroup {
     ],
 }
 
+// GN: //src/profiling/unwind/libunwindstack:libunwindstack
+filegroup {
+    name: "perfetto_src_profiling_unwind_libunwindstack_libunwindstack",
+    srcs: [
+        "src/profiling/unwind/libunwindstack/libunwindstack_unwind_state.cc",
+    ],
+}
+
+// GN: //src/profiling/unwind/libunwindstack:unittests
+filegroup {
+    name: "perfetto_src_profiling_unwind_libunwindstack_unittests",
+    srcs: [
+        "src/profiling/unwind/libunwindstack/libunwindstack_unwind_state_unittest.cc",
+    ],
+}
+
 // GN: //src/profiling/unwind:unwind_core
 filegroup {
     name: "perfetto_src_profiling_unwind_unwind_core",
+}
+
+// GN: //src/profiling/unwind:unwind_state
+filegroup {
+    name: "perfetto_src_profiling_unwind_unwind_state",
+    srcs: [
+        "src/profiling/unwind/unwind_state.cc",
+    ],
+}
+
+// GN: //src/profiling/unwind:unwind_types
+filegroup {
+    name: "perfetto_src_profiling_unwind_unwind_types",
+    srcs: [
+        "src/profiling/unwind/unwind_types.cc",
+    ],
 }
 
 // GN: //src/proto_utils:gen_cc_config_descriptor
@@ -18403,7 +18434,9 @@ filegroup {
         "src/trace_processor/core/util/flex_vector_unittest.cc",
         "src/trace_processor/core/util/heap_unittest.cc",
         "src/trace_processor/core/util/interval_gaps_unittest.cc",
+        "src/trace_processor/core/util/object_arena_unittest.cc",
         "src/trace_processor/core/util/ops_unittest.cc",
+        "src/trace_processor/core/util/run_arenas_unittest.cc",
         "src/trace_processor/core/util/slab_unittest.cc",
     ],
 }
@@ -18413,8 +18446,10 @@ filegroup {
     name: "perfetto_src_trace_processor_core_util_util",
     srcs: [
         "src/trace_processor/core/util/flex_vector.cc",
+        "src/trace_processor/core/util/object_arena.cc",
         "src/trace_processor/core/util/ops.cc",
         "src/trace_processor/core/util/row_layout_sort.cc",
+        "src/trace_processor/core/util/run_arenas.cc",
     ],
 }
 
@@ -20907,6 +20942,14 @@ filegroup {
     ],
 }
 
+// GN: //src/trace_processor/plugins/gpu_track_descriptor:gpu_track_descriptor
+filegroup {
+    name: "perfetto_src_trace_processor_plugins_gpu_track_descriptor_gpu_track_descriptor",
+    srcs: [
+        "src/trace_processor/plugins/gpu_track_descriptor/gpu_track_descriptor.cc",
+    ],
+}
+
 // GN: //src/trace_processor/plugins/graph_scan:graph_scan
 filegroup {
     name: "perfetto_src_trace_processor_plugins_graph_scan_graph_scan",
@@ -21364,6 +21407,7 @@ genrule {
     srcs: [
         "src/trace_processor/plugins/wattson/data/MT6789/cpu_1d.csv",
         "src/trace_processor/plugins/wattson/data/MT6858/cpu_1d.csv",
+        "src/trace_processor/plugins/wattson/data/MT6878/cpu_1d.csv",
         "src/trace_processor/plugins/wattson/data/MT6897/cpu_1d.csv",
         "src/trace_processor/plugins/wattson/data/SM8750/cpu_1d.csv",
         "src/trace_processor/plugins/wattson/data/SXR2230P/cpu_1d.csv",
@@ -21391,6 +21435,7 @@ genrule {
     srcs: [
         "src/trace_processor/plugins/wattson/data/MT6789/cpu_2d.csv",
         "src/trace_processor/plugins/wattson/data/MT6858/cpu_2d.csv",
+        "src/trace_processor/plugins/wattson/data/MT6878/cpu_2d.csv",
         "src/trace_processor/plugins/wattson/data/MT6897/cpu_2d.csv",
         "src/trace_processor/plugins/wattson/data/SXR2230P/cpu_2d.csv",
         "src/trace_processor/plugins/wattson/data/Tensor/cpu_2d.csv",
@@ -21518,7 +21563,8 @@ filegroup {
         "src/trace_processor/plugins/winscope_importer/surfaceflinger_layers_utils_unittest.cc",
         "src/trace_processor/plugins/winscope_importer/surfaceflinger_layers_visibility_computation_unittest.cc",
         "src/trace_processor/plugins/winscope_importer/test/protolog_message_decoder_unittest.cc",
-        "src/trace_processor/plugins/winscope_importer/test/windowmanager_hierarchy_walker_unittest.cc",
+        "src/trace_processor/plugins/winscope_importer/test/windowmanager_hierarchy_walker_v1_unittest.cc",
+        "src/trace_processor/plugins/winscope_importer/test/windowmanager_hierarchy_walker_v2_unittest.cc",
         "src/trace_processor/plugins/winscope_importer/viewcapture_views_extractor_unittest.cc",
         "src/trace_processor/plugins/winscope_importer/viewcapture_visibility_computation_unittest.cc",
         "src/trace_processor/plugins/winscope_importer/winscope_geometry_unittest.cc",
@@ -21548,6 +21594,7 @@ filegroup {
         "src/trace_processor/plugins/winscope_importer/windowmanager_hierarchy_walker.cc",
         "src/trace_processor/plugins/winscope_importer/windowmanager_parser.cc",
         "src/trace_processor/plugins/winscope_importer/windowmanager_proto_clone.cc",
+        "src/trace_processor/plugins/winscope_importer/windowmanager_walk_strategy.cc",
         "src/trace_processor/plugins/winscope_importer/winscope_geometry.cc",
         "src/trace_processor/plugins/winscope_importer/winscope_importer.cc",
         "src/trace_processor/plugins/winscope_importer/winscope_module.cc",
@@ -22120,6 +22167,7 @@ cc_library_static {
         ":perfetto_src_trace_processor_plugins_flamechart_intrinsics",
         ":perfetto_src_trace_processor_plugins_flamegraph_flamegraph",
         ":perfetto_src_trace_processor_plugins_flamegraph_intrinsics",
+        ":perfetto_src_trace_processor_plugins_gpu_track_descriptor_gpu_track_descriptor",
         ":perfetto_src_trace_processor_plugins_graph_scan_graph_scan",
         ":perfetto_src_trace_processor_plugins_graph_traversal_graph_traversal",
         ":perfetto_src_trace_processor_plugins_import_import",
@@ -23691,6 +23739,7 @@ filegroup {
         "src/tracing/internal/tracing_backend_fake.cc",
         "src/tracing/internal/tracing_muxer_fake.cc",
         "src/tracing/internal/tracing_muxer_impl.cc",
+        "src/tracing/internal/tracing_tls.cc",
         "src/tracing/internal/track_event_internal.cc",
         "src/tracing/internal/track_event_interned_fields.cc",
         "src/tracing/platform.cc",
@@ -23853,6 +23902,7 @@ filegroup {
         "src/tracing/service/random.cc",
         "src/tracing/service/sequence_state_map.cc",
         "src/tracing/service/service_ring_buffer_drainer.cc",
+        "src/tracing/service/trace_buffer.cc",
         "src/tracing/service/trace_buffer_factory.cc",
         "src/tracing/service/trace_buffer_protovms.cc",
         "src/tracing/service/trace_buffer_v1.cc",
@@ -25079,7 +25129,6 @@ cc_test {
         ":perfetto_src_profiling_common_producer_support",
         ":perfetto_src_profiling_common_profiler_guardrails",
         ":perfetto_src_profiling_common_unittests",
-        ":perfetto_src_profiling_common_unwind_support",
         ":perfetto_src_profiling_memory_client",
         ":perfetto_src_profiling_memory_daemon",
         ":perfetto_src_profiling_memory_ring_buffer",
@@ -25096,7 +25145,11 @@ cc_test {
         ":perfetto_src_profiling_smaps_smaps",
         ":perfetto_src_profiling_smaps_smaps_data_source",
         ":perfetto_src_profiling_smaps_unittests",
+        ":perfetto_src_profiling_unwind_libunwindstack_libunwindstack",
+        ":perfetto_src_profiling_unwind_libunwindstack_unittests",
         ":perfetto_src_profiling_unwind_unwind_core",
+        ":perfetto_src_profiling_unwind_unwind_state",
+        ":perfetto_src_profiling_unwind_unwind_types",
         ":perfetto_src_proto_utils_pb_to_txt",
         ":perfetto_src_proto_utils_txt_to_pb",
         ":perfetto_src_proto_utils_unittests",
@@ -25274,6 +25327,7 @@ cc_test {
         ":perfetto_src_trace_processor_plugins_flamegraph_flamegraph",
         ":perfetto_src_trace_processor_plugins_flamegraph_intrinsics",
         ":perfetto_src_trace_processor_plugins_flamegraph_unittests",
+        ":perfetto_src_trace_processor_plugins_gpu_track_descriptor_gpu_track_descriptor",
         ":perfetto_src_trace_processor_plugins_graph_scan_graph_scan",
         ":perfetto_src_trace_processor_plugins_graph_traversal_graph_traversal",
         ":perfetto_src_trace_processor_plugins_import_import",
@@ -26445,6 +26499,7 @@ cc_library_static {
         ":perfetto_src_trace_processor_plugins_flamechart_intrinsics",
         ":perfetto_src_trace_processor_plugins_flamegraph_flamegraph",
         ":perfetto_src_trace_processor_plugins_flamegraph_intrinsics",
+        ":perfetto_src_trace_processor_plugins_gpu_track_descriptor_gpu_track_descriptor",
         ":perfetto_src_trace_processor_plugins_graph_scan_graph_scan",
         ":perfetto_src_trace_processor_plugins_graph_traversal_graph_traversal",
         ":perfetto_src_trace_processor_plugins_import_import",
@@ -27157,7 +27212,6 @@ cc_binary {
         ":perfetto_src_profiling_common_proc_utils",
         ":perfetto_src_profiling_common_producer_support",
         ":perfetto_src_profiling_common_profiler_guardrails",
-        ":perfetto_src_profiling_common_unwind_support",
         ":perfetto_src_profiling_perf_common_types",
         ":perfetto_src_profiling_perf_proc_descriptors",
         ":perfetto_src_profiling_perf_producer",
@@ -27166,7 +27220,10 @@ cc_binary {
         ":perfetto_src_profiling_perf_unwinding",
         ":perfetto_src_profiling_smaps_smaps",
         ":perfetto_src_profiling_smaps_smaps_data_source",
+        ":perfetto_src_profiling_unwind_libunwindstack_libunwindstack",
         ":perfetto_src_profiling_unwind_unwind_core",
+        ":perfetto_src_profiling_unwind_unwind_state",
+        ":perfetto_src_profiling_unwind_unwind_types",
         ":perfetto_src_protovm_protovm",
         ":perfetto_src_protozero_filtering_bytecode_common",
         ":perfetto_src_protozero_filtering_bytecode_parser",

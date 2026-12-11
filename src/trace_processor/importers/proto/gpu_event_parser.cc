@@ -151,6 +151,11 @@ GpuEventParser::GpuEventParser(TraceProcessorContext* context)
       upid_id_(context->storage->InternString("upid")),
       pid_id_(context_->storage->InternString("pid")),
       tid_id_(context_->storage->InternString("tid")),
+      counter_id_id_(context->storage->InternString("counter_id")),
+      short_description_id_(
+          context->storage->InternString("short_description")),
+      value_type_id_(context->storage->InternString("value_type")),
+      standard_counter_id_(context->storage->InternString("standard_counter")),
       category_id_(context->storage->InternString("render_stage_category")),
       stage_name_id_(context->storage->InternString("render_stage_name")),
       kernel_name_id_(context->storage->InternString("kernel_name")),
@@ -267,6 +272,8 @@ const char* MeasureUnitToString(int32_t unit) {
       return "%";
     case MU::INSTRUCTION:
       return "Instruction";
+    case MU::CYCLE:
+      return "Cycle";
     default:
       return "Unknown";
   }
@@ -288,6 +295,17 @@ const char* GraphicsApiToString(int32_t api) {
     default:
       return "UNDEFINED";
   }
+}
+
+void AddProtoEnumArg(TraceStorage* storage,
+                     ArgsInserter& inserter,
+                     StringId key,
+                     const char* name) {
+  std::string_view enum_name(name);
+  if (enum_name == "PBZERO_UNKNOWN_ENUM_VALUE") {
+    return;
+  }
+  inserter.AddArg(key, Variadic::String(storage->InternString(enum_name)));
 }
 
 }  // namespace
@@ -333,6 +351,30 @@ TrackId GpuEventParser::InternGpuCounterTrack(
       tracks::DynamicName(name_id),
       [&, this](ArgsInserter& inserter) {
         inserter.AddArg(description_id_, Variadic::String(desc_id));
+        inserter.AddArg(counter_id_id_,
+                        Variadic::UnsignedInteger(spec.counter_id()));
+        if (spec.has_short_description()) {
+          inserter.AddArg(short_description_id_,
+                          Variadic::String(context_->storage->InternString(
+                              spec.short_description())));
+        }
+        if (spec.has_value_type() &&
+            spec.value_type() !=
+                GpuCounterDescriptor::GpuCounterSpec::VALUE_TYPE_UNSPECIFIED) {
+          using ValueType = GpuCounterDescriptor::GpuCounterSpec::ValueType;
+          AddProtoEnumArg(context_->storage.get(), inserter, value_type_id_,
+                          GpuCounterDescriptor::GpuCounterSpec::ValueType_Name(
+                              static_cast<ValueType>(spec.value_type())));
+        }
+        if (spec.has_standard_counter() &&
+            spec.standard_counter() !=
+                GpuCounterDescriptor::STANDARD_COUNTER_UNSPECIFIED) {
+          using StandardCounter = GpuCounterDescriptor::StandardCounter;
+          AddProtoEnumArg(
+              context_->storage.get(), inserter, standard_counter_id_,
+              GpuCounterDescriptor::StandardCounter_Name(
+                  static_cast<StandardCounter>(spec.standard_counter())));
+        }
       },
       tracks::DynamicUnit(unit_id));
 }
@@ -1065,6 +1107,14 @@ void GpuEventParser::ParseVulkanMemoryEvent(
   vulkan_memory_event_row.timestamp = vulkan_memory_event.timestamp();
   vulkan_memory_event_row.upid =
       context_->process_tracker->GetOrCreateProcess(vulkan_memory_event.pid());
+  if (vulkan_memory_event.has_tid() && vulkan_memory_event.tid() != 0) {
+    vulkan_memory_event_row.utid =
+        vulkan_memory_event.has_pid() && vulkan_memory_event.pid() != 0
+            ? context_->process_tracker->UpdateThread(vulkan_memory_event.tid(),
+                                                      vulkan_memory_event.pid())
+            : context_->process_tracker->GetOrCreateThread(
+                  vulkan_memory_event.tid());
+  }
   if (vulkan_memory_event.has_device()) {
     vulkan_memory_event_row.device =
         static_cast<int64_t>(vulkan_memory_event.device());
@@ -1097,6 +1147,10 @@ void GpuEventParser::ParseVulkanMemoryEvent(
   if (vulkan_memory_event.has_memory_size()) {
     vulkan_memory_event_row.memory_size =
         static_cast<int64_t>(vulkan_memory_event.memory_size());
+  }
+  if (vulkan_memory_event.has_offset()) {
+    vulkan_memory_event_row.offset =
+        static_cast<int64_t>(vulkan_memory_event.offset());
   }
   if (vulkan_memory_event.has_allocation_scope()) {
     vulkan_memory_event_row.scope =

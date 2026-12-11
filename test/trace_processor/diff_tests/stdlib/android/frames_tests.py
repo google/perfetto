@@ -331,3 +331,74 @@ class Frames(TestSuite):
         "name","state","total_frames","missed_app_frames","missed_sf_frames","layer_name"
         "J<STALE_BEGIN_VSYNC>","completed",2,0,0,"TX - Task=1#0(MirrorRoot)#2281"
         """))
+
+  def test_android_frames_layers_fallback_no_cross_join(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+          packet {
+            process_tree {
+              processes { pid: 1000 ppid: 1 cmdline: "com.android.systemui" }
+              threads { tid: 1000 tgid: 1000 name: "systemui" }
+              threads { tid: 1001 tgid: 1000 name: "RenderThread" }
+              processes { pid: 2000 ppid: 1 cmdline: "com.example.app" }
+              threads { tid: 2000 tgid: 2000 name: "app" }
+              threads { tid: 2001 tgid: 2000 name: "RenderThread" }
+            }
+          }
+          packet {
+            ftrace_events {
+              cpu: 0
+              event { timestamp: 10000000 pid: 1000 print { buf: "B|1000|Choreographer#doFrame 10\n" } }
+              event { timestamp: 12000000 pid: 1000 print { buf: "E|1000\n" } }
+              event { timestamp: 11000000 pid: 1001 print { buf: "B|1000|DrawFrames 10\n" } }
+              event { timestamp: 15000000 pid: 1001 print { buf: "E|1000\n" } }
+              event { timestamp: 200000000 pid: 1000 print { buf: "B|1000|Choreographer#doFrame 160\n" } }
+              event { timestamp: 205000000 pid: 1000 print { buf: "E|1000\n" } }
+              event { timestamp: 201000000 pid: 1001 print { buf: "B|1000|DrawFrames 160\n" } }
+              event { timestamp: 204000000 pid: 1001 print { buf: "E|1000\n" } }
+              event { timestamp: 205000000 pid: 1001 print { buf: "B|1000|DrawFrames 160\n" } }
+              event { timestamp: 210000000 pid: 1001 print { buf: "E|1000\n" } }
+              event { timestamp: 300000000 pid: 1000 print { buf: "B|1000|Choreographer#doFrame 200\n" } }
+              event { timestamp: 305000000 pid: 1000 print { buf: "E|1000\n" } }
+              event { timestamp: 301000000 pid: 1001 print { buf: "B|1000|DrawFrames 200\n" } }
+              event { timestamp: 306000000 pid: 1001 print { buf: "E|1000\n" } }
+              event { timestamp: 302000000 pid: 2000 print { buf: "B|2000|Choreographer#doFrame 200\n" } }
+              event { timestamp: 309000000 pid: 2000 print { buf: "E|2000\n" } }
+              event { timestamp: 303000000 pid: 2001 print { buf: "B|2000|DrawFrames 200\n" } }
+              event { timestamp: 312000000 pid: 2001 print { buf: "E|2000\n" } }
+            }
+          }
+          packet {
+            timestamp: 10000000
+            [com.android.internal.FrameworksNativeTracePacket.frame_timeline_event] {
+              actual_surface_frame_start {
+                cookie: 101
+                token: 10
+                display_frame_token: 110
+                pid: 1000
+                layer_name: "LayerA#0"
+              }
+            }
+          }
+          packet {
+            timestamp: 20000000
+            [com.android.internal.FrameworksNativeTracePacket.frame_timeline_event] {
+              frame_end { cookie: 101 }
+            }
+          }
+        """),
+        query="""
+          INCLUDE PERFETTO MODULE android.frames.timeline;
+
+          SELECT frame_id, ts, dur, ts_end, layer_name, process_name
+          FROM android_frames_layers
+          ORDER BY frame_id, process_name, ts, dur;
+        """,
+        out=Csv("""
+          "frame_id","ts","dur","ts_end","layer_name","process_name"
+          10,10000000,10000000,20000000,"LayerA#0","com.android.systemui"
+          160,200000000,4000000,204000000,"[NULL]","com.android.systemui"
+          160,200000000,10000000,210000000,"[NULL]","com.android.systemui"
+          200,300000000,6000000,306000000,"[NULL]","com.android.systemui"
+          200,302000000,10000000,312000000,"[NULL]","com.example.app"
+        """))

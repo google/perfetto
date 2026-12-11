@@ -17,7 +17,6 @@
 #include "src/trace_processor/core/exec/dataframe_scan.h"
 
 #include <cstdint>
-#include <memory>
 #include <optional>
 #include <string>
 #include <variant>
@@ -38,6 +37,7 @@
 #include "src/trace_processor/core/exec/param_value.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/test_utils.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "test/gtest_and_gmock.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -72,19 +72,19 @@ class DataframeScanTest : public ::testing::Test {
   // Lays out every sparse column of `batch`, as the Expand lowering puts after
   // a scan would.
   void ExpandSparse(RowBatch& batch) {
-    std::vector<uint32_t> sparse;
+    FlexVector<uint32_t> sparse;
     for (uint32_t c = 0; c < batch.column_count(); ++c) {
       if (batch.column(c).kind() == ColumnView::Kind::kSparse) {
         sparse.push_back(c);
       }
     }
     Expand expand(std::move(sparse));
-    std::unique_ptr<OperatorState> state = expand.MakeState(context_);
+    OperatorState* state = expand.MakeState(context_);
     ASSERT_TRUE(expand.Process(batch, *state));
   }
 
   std::vector<int64_t> Drain(const DataframeScan& scan, uint32_t column) {
-    std::unique_ptr<OperatorState> state = scan.MakeState(context_);
+    OperatorState* state = scan.MakeState(context_);
     RowBatch batch;
     std::vector<int64_t> out;
     while (scan.GetData(batch, *state)) {
@@ -136,11 +136,10 @@ TEST_F(DataframeScanTest, ReadsEveryStorageType) {
                      kBig + 1, 2.5, second);
   df.Finalize();
 
-  DataframeScan scan(
-      {df.shared_column(0), df.shared_column(1), df.shared_column(2),
-       df.shared_column(3), df.shared_column(4), df.shared_column(5)},
-      df.row_count(), ReadDirection::kForwards);
-  std::unique_ptr<OperatorState> state = scan.MakeState(context_);
+  DataframeScan scan({&df.column(0), &df.column(1), &df.column(2),
+                      &df.column(3), &df.column(4), &df.column(5)},
+                     df.row_count(), ReadDirection::kForwards);
+  OperatorState* state = scan.MakeState(context_);
   RowBatch batch;
   ASSERT_TRUE(scan.GetData(batch, *state));
   EXPECT_EQ(batch.column(0).kind(), ColumnView::Kind::kSequence);
@@ -169,9 +168,9 @@ TEST_F(DataframeScanTest, PreservesNullableIdSemantics) {
                          std::optional<std::monostate>{std::monostate{}});
   sparse.Finalize();
 
-  DataframeScan sparse_scan({sparse.shared_column(0)}, sparse.row_count(),
+  DataframeScan sparse_scan({&sparse.column(0)}, sparse.row_count(),
                             ReadDirection::kForwards);
-  std::unique_ptr<OperatorState> sparse_state = sparse_scan.MakeState(context_);
+  OperatorState* sparse_state = sparse_scan.MakeState(context_);
   RowBatch batch;
   ASSERT_TRUE(sparse_scan.GetData(batch, *sparse_state));
   EXPECT_EQ(batch.column(0).kind(), ColumnView::Kind::kSparse);
@@ -189,9 +188,9 @@ TEST_F(DataframeScanTest, PreservesNullableIdSemantics) {
                         std::optional<std::monostate>{std::monostate{}});
   dense.Finalize();
 
-  DataframeScan dense_scan({dense.shared_column(0)}, dense.row_count(),
+  DataframeScan dense_scan({&dense.column(0)}, dense.row_count(),
                            ReadDirection::kForwards);
-  std::unique_ptr<OperatorState> dense_state = dense_scan.MakeState(context_);
+  OperatorState* dense_state = dense_scan.MakeState(context_);
   ASSERT_TRUE(dense_scan.GetData(batch, *dense_state));
   EXPECT_EQ(batch.column(0).kind(), ColumnView::Kind::kSequence);
   EXPECT_TRUE(batch.column(0).type().Is<Uint32>());
@@ -220,10 +219,10 @@ TEST_F(DataframeScanTest, IndexScanCopiesScatteredRowsIntoOneBatch) {
   ASSERT_TRUE(df.column(1).null_storage.nullability().Is<SparseNull>() ||
               df.column(1).null_storage.nullability().Is<DenseNull>());
 
-  IndexScan scan({df.shared_column(0), df.shared_column(1)}, df.indexes()[0],
-                 {{df.shared_column(0), 0}}, {}, &pool_);
+  IndexScan scan({&df.column(0), &df.column(1)}, df.indexes()[0],
+                 {{&df.column(0), 0}}, {}, &pool_);
   Context context;
-  std::unique_ptr<OperatorState> state = scan.MakeState(context);
+  OperatorState* state = scan.MakeState(context);
   ParamValue param;
   param.validity = filter::CastFilterValueResult::kValid;
   param.value = kBig + 7;
@@ -253,8 +252,7 @@ TEST_F(DataframeScanTest, AColumnWithoutASlotPerRowSpansBatches) {
     expected.push_back(values[i]);
   }
   dataframe::Dataframe df = Build(values, present);
-  DataframeScan scan({df.shared_column(0)}, df.row_count(),
-                     ReadDirection::kForwards);
+  DataframeScan scan({&df.column(0)}, df.row_count(), ReadDirection::kForwards);
   EXPECT_EQ(Drain(scan, 0), expected);
 }
 
@@ -268,8 +266,7 @@ TEST_F(DataframeScanTest, ContractRetainedSparseExpansionSurvivesAdvance) {
     present[i] = (i < kMaxBatchRows) ? i % 2 == 0 : i % 2 != 0;
   }
   auto df = Build(values, present);
-  DataframeScan scan({df.shared_column(0)}, df.row_count(),
-                     ReadDirection::kForwards);
+  DataframeScan scan({&df.column(0)}, df.row_count(), ReadDirection::kForwards);
   auto state = scan.MakeState(context_);
   RowBatch output, retained;
   ASSERT_TRUE(scan.GetData(output, *state));
@@ -280,7 +277,7 @@ TEST_F(DataframeScanTest, ContractRetainedSparseExpansionSurvivesAdvance) {
   ExpandSparse(output);
   EXPECT_EQ(test::ReadNullableColumn<int64_t>(retained, 0), expected);
   output.Reset();
-  state.reset();
+  test::NewRun(state->context());
   EXPECT_EQ(test::ReadNullableColumn<int64_t>(retained, 0), expected);
 }
 

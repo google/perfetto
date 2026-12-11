@@ -53,14 +53,20 @@ static void EnabledCb(struct PerfettoTeCategoryImpl* c,
 int main(void) {
   uint64_t flow_counter = 0;
   struct PerfettoProducerInitArgs args = PERFETTO_PRODUCER_INIT_ARGS_INIT();
+  struct PerfettoTeNamedTrackParams named_params =
+      PerfettoTeNamedTrackParamsDefault();
+  struct PerfettoTeCounterTrackParams counter_params =
+      PerfettoTeCounterTrackParamsDefault();
   args.backends = PERFETTO_BACKEND_SYSTEM;
   PerfettoProducerInit(args);
   PerfettoTeInit();
   PERFETTO_TE_REGISTER_CATEGORIES(EXAMPLE_CATEGORIES);
+  named_params.track.is_name_static = true;
   PerfettoTeNamedTrackRegister(&mytrack, "mytrack", 0,
-                               PerfettoTeProcessTrackUuid(), true);
+                               PerfettoTeProcessTrackUuid(), named_params);
+  counter_params.track.is_name_static = true;
   PerfettoTeCounterTrackRegister(&mycounter, "mycounter",
-                                 PerfettoTeProcessTrackUuid(), true);
+                                 PerfettoTeProcessTrackUuid(), counter_params);
   PerfettoTeCategorySetCallback(&physics, EnabledCb, PERFETTO_NULL);
   for (;;) {
     PERFETTO_TE(rendering, PERFETTO_TE_INSTANT("name1"));

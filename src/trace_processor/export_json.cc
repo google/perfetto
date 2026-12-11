@@ -1469,22 +1469,27 @@ class JsonExporter {
           region["sa"] = base::Uint64ToHexStringNoPrefix(
               static_cast<uint64_t>(it.start_address()));
           region["sz"] = base::Uint64ToHexStringNoPrefix(
-              static_cast<uint64_t>(it.size_kb()) * 1024);
+              static_cast<uint64_t>(it.size_kb().value_or(0)) * 1024);
           region["ts"] = static_cast<int64_t>(it.module_timestamp());
           region["id"] = GetNonNullString(storage_, it.module_debugid());
           region["df"] = GetNonNullString(storage_, it.module_debug_path());
           region["bs"]["pc"] = base::Uint64ToHexStringNoPrefix(
-              static_cast<uint64_t>(it.private_clean_resident_kb()) * 1024);
+              static_cast<uint64_t>(
+                  it.private_clean_resident_kb().value_or(0)) *
+              1024);
           region["bs"]["pd"] = base::Uint64ToHexStringNoPrefix(
-              static_cast<uint64_t>(it.private_dirty_kb()) * 1024);
+              static_cast<uint64_t>(it.private_dirty_kb().value_or(0)) * 1024);
           region["bs"]["pss"] = base::Uint64ToHexStringNoPrefix(
-              static_cast<uint64_t>(it.proportional_resident_kb()) * 1024);
+              static_cast<uint64_t>(it.proportional_resident_kb().value_or(0)) *
+              1024);
           region["bs"]["sc"] = base::Uint64ToHexStringNoPrefix(
-              static_cast<uint64_t>(it.shared_clean_resident_kb()) * 1024);
+              static_cast<uint64_t>(it.shared_clean_resident_kb().value_or(0)) *
+              1024);
           region["bs"]["sd"] = base::Uint64ToHexStringNoPrefix(
-              static_cast<uint64_t>(it.shared_dirty_resident_kb()) * 1024);
+              static_cast<uint64_t>(it.shared_dirty_resident_kb().value_or(0)) *
+              1024);
           region["bs"]["sw"] = base::Uint64ToHexStringNoPrefix(
-              static_cast<uint64_t>(it.swap_kb()) * 1024);
+              static_cast<uint64_t>(it.swap_kb().value_or(0)) * 1024);
           smaps->Append(std::move(region));
         }
 

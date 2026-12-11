@@ -17,6 +17,7 @@
 #ifndef SRC_TRACE_PROCESSOR_CORE_DATAFRAME_TYPED_CURSOR_H_
 #define SRC_TRACE_PROCESSOR_CORE_DATAFRAME_TYPED_CURSOR_H_
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -200,10 +201,15 @@ class TypedCursor {
         mutable_(mut),
         mutation_columns_(core::Slab<uint32_t>::Alloc(filter_specs_.size() +
                                                       sort_specs_.size())) {
-    filter_values_.resize(filter_specs_.size());
-    filter_value_list_states_.resize(filter_specs_.size());
-    filter_value_mapping_.resize(filter_specs_.size(),
-                                 std::numeric_limits<uint32_t>::max());
+    filter_values_ = core::Slab<FilterValue>::Alloc(filter_specs_.size());
+    filter_value_list_states_ =
+        core::Slab<FilterValueListState>::Alloc(filter_specs_.size());
+    filter_value_mapping_ = core::Slab<uint32_t>::Alloc(filter_specs_.size());
+    std::fill(filter_values_.begin(), filter_values_.end(), FilterValue{});
+    std::fill(filter_value_list_states_.begin(),
+              filter_value_list_states_.end(), FilterValueListState{});
+    std::fill(filter_value_mapping_.begin(), filter_value_mapping_.end(),
+              std::numeric_limits<uint32_t>::max());
     uint32_t i = 0;
     for (const auto& spec : filter_specs_) {
       mutation_columns_[i++] = spec.col;
@@ -239,9 +245,9 @@ class TypedCursor {
   }
 
   const Dataframe* dataframe_;
-  std::vector<FilterValue> filter_values_;
-  std::vector<FilterValueListState> filter_value_list_states_;
-  std::vector<uint32_t> filter_value_mapping_;
+  core::Slab<FilterValue> filter_values_;
+  core::Slab<FilterValueListState> filter_value_list_states_;
+  core::Slab<uint32_t> filter_value_mapping_;
   std::vector<FilterSpec> filter_specs_;
   std::vector<SortSpec> sort_specs_;
   bool mutable_;

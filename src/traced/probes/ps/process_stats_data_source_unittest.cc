@@ -35,7 +35,6 @@
 
 using ::perfetto::protos::gen::ProcessStatsConfig;
 using ::testing::_;
-using ::testing::Contains;
 using ::testing::ElementsAre;
 using ::testing::ElementsAreArray;
 using ::testing::Mock;
@@ -94,7 +93,6 @@ class TestProcessStatsDataSource : public ProcessStatsDataSource {
                              const DataSourceConfig& config)
       : ProcessStatsDataSource(task_runner, id, std::move(writer), config) {}
 
-  MOCK_METHOD(const char*, GetProcMountpoint, (), (override));
   MOCK_METHOD(base::ScopedDir, OpenProcDir, (), (override));
   MOCK_METHOD(std::string,
               ReadProcPidFile,
@@ -377,7 +375,6 @@ TEST_F(ProcessStatsDataSourceTest, ProcessStats) {
   DataSourceConfig ds_config;
   ProcessStatsConfig cfg;
   cfg.set_proc_stats_poll_ms(1);
-  cfg.set_resolve_process_fds(true);
   cfg.set_record_process_runtime(true);
   cfg.set_record_process_dmabuf_rss(true);
   cfg.add_quirks(ProcessStatsConfig::DISABLE_ON_DEMAND);
@@ -387,27 +384,12 @@ TEST_F(ProcessStatsDataSourceTest, ProcessStats) {
   // Populate a fake /proc/ directory.
   auto fake_proc = base::TempDir::Create();
   const int kPids[] = {1, 2};
-  const uint64_t kFds[] = {5u, 7u};
-  const char kDevice[] = "/dev/dummy";
   std::vector<std::string> dirs_to_delete;
-  std::vector<std::string> links_to_delete;
   for (int pid : kPids) {
     base::StackString<256> path("%s/%d", fake_proc.path().c_str(), pid);
     dirs_to_delete.push_back(path.ToStdString());
     EXPECT_EQ(mkdir(path.c_str(), 0755), 0)
         << "mkdir('" << path.c_str() << "') failed";
-
-    base::StackString<256> path_fd("%s/fd", path.c_str());
-    dirs_to_delete.push_back(path_fd.ToStdString());
-    EXPECT_EQ(mkdir(path_fd.c_str(), 0755), 0)
-        << "mkdir('" << path_fd.c_str() << "') failed";
-
-    for (auto fd : kFds) {
-      base::StackString<256> link("%s/%" PRIu64, path_fd.c_str(), fd);
-      links_to_delete.push_back(link.ToStdString());
-      EXPECT_EQ(symlink(kDevice, link.c_str()), 0)
-          << "symlink('" << kDevice << "','" << link.c_str() << "') failed";
-    }
   }
 
   auto checkpoint = task_runner_.CreateCheckpoint("all_done");
@@ -416,8 +398,6 @@ TEST_F(ProcessStatsDataSourceTest, ProcessStats) {
   EXPECT_CALL(*data_source, OpenProcDir()).WillRepeatedly([&fake_proc_path] {
     return base::ScopedDir(opendir(fake_proc_path.c_str()));
   });
-  EXPECT_CALL(*data_source, GetProcMountpoint())
-      .WillRepeatedly([&fake_proc_path] { return fake_proc_path.c_str(); });
 
   const int kNumIters = 4;
   int iter = 0;
@@ -479,11 +459,6 @@ TEST_F(ProcessStatsDataSourceTest, ProcessStats) {
               pid * 100 + iter * 10 + 2);
     EXPECT_EQ(static_cast<int>(proc_counters.oom_score_adj()),
               pid * 100 + iter * 10 + 3);
-    EXPECT_EQ(proc_counters.fds().size(), base::ArraySize(kFds));
-    for (const auto& fd_path : proc_counters.fds()) {
-      EXPECT_THAT(kFds, Contains(fd_path.fd()));
-      EXPECT_EQ(fd_path.path(), kDevice);
-    }
     EXPECT_EQ(proc_counters.runtime_user_mode(),
               static_cast<uint64_t>(pid * 100 + iter * 10) * NsPerClockTick());
     EXPECT_EQ(proc_counters.runtime_kernel_mode(),
@@ -494,12 +469,8 @@ TEST_F(ProcessStatsDataSourceTest, ProcessStats) {
   }
 
   // Cleanup |fake_proc|. TempDir checks that the directory is empty.
-  for (auto path = links_to_delete.rbegin(); path != links_to_delete.rend();
-       path++)
-    unlink(path->c_str());
-  for (auto path = dirs_to_delete.rbegin(); path != dirs_to_delete.rend();
-       path++)
-    base::Rmdir(*path);
+  for (std::string& path : dirs_to_delete)
+    base::Rmdir(path);
 }
 
 TEST_F(ProcessStatsDataSourceTest, CacheProcessStats) {
@@ -619,7 +590,6 @@ TEST_F(ProcessStatsDataSourceTest, ScanSmapsRollupIsOn) {
   DataSourceConfig ds_config;
   ProcessStatsConfig cfg;
   cfg.set_proc_stats_poll_ms(1);
-  cfg.set_resolve_process_fds(true);
   cfg.set_scan_smaps_rollup(true);
   cfg.add_quirks(ProcessStatsConfig::DISABLE_ON_DEMAND);
   ds_config.set_process_stats_config_raw(cfg.SerializeAsString());
@@ -641,8 +611,6 @@ TEST_F(ProcessStatsDataSourceTest, ScanSmapsRollupIsOn) {
   EXPECT_CALL(*data_source, OpenProcDir()).WillRepeatedly([&fake_proc_path] {
     return base::ScopedDir(opendir(fake_proc_path.c_str()));
   });
-  EXPECT_CALL(*data_source, GetProcMountpoint())
-      .WillRepeatedly([&fake_proc_path] { return fake_proc_path.c_str(); });
 
   const int kNumIters = 4;
   int iter = 0;

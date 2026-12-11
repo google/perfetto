@@ -293,8 +293,8 @@ class AndroidStdlib(TestSuite):
       """,
         out=Csv("""
         "process_name","pid","upid","error_id","ts","subject","timer_delay","anr_type","anr_dur_ms","default_anr_dur_ms"
-        "com.google.android.videos",4464,1765,"d55b1536-9c53-422a-af00-33daaf992b0d",184660962756627,"Process ProcessRecord{c098c64 4464:com.google.android.videos/u0a224} failed to complete startup","[NULL]","BIND_APPLICATION","[NULL]",15000
-        "com.google.android.gms.persistent",30647,112,"45210ec5-1525-49c3-816c-75afb1973d0b",184707199069963,"Broadcast of Intent { act=com.google.android.gms.tron.ALARM flg=0x10 xflg=0x4 pkg=com.google.android.gms cmp=com.google.android.gms/.tron.AlarmReceiver (has extras) }",22247029,"BROADCAST_OF_INTENT",60006,60000
+        "com.google.android.videos",4464,1767,"d55b1536-9c53-422a-af00-33daaf992b0d",184660962756627,"Process ProcessRecord{c098c64 4464:com.google.android.videos/u0a224} failed to complete startup","[NULL]","BIND_APPLICATION","[NULL]",15000
+        "com.google.android.gms.persistent",30647,116,"45210ec5-1525-49c3-816c-75afb1973d0b",184707199069963,"Broadcast of Intent { act=com.google.android.gms.tron.ALARM flg=0x10 xflg=0x4 pkg=com.google.android.gms cmp=com.google.android.gms/.tron.AlarmReceiver (has extras) }",22247029,"BROADCAST_OF_INTENT",60006,60000
       """))
 
   def test_binder_sync_binder_metrics(self):
@@ -3471,6 +3471,28 @@ class AndroidStdlib(TestSuite):
         2000,2501,400,"RECEIVER","SERVICE",1300
         4501,-1,400,"EXITED","RECEIVER",2501
         1300,-1,500,"CACHED_EMPTY","[NULL]","[NULL]"
+        """))
+
+  def test_android_process_state_intervals_public(self):
+    return DiffTestBlueprint(
+        trace=Path('../../parser/android/android_process_state.textproto'),
+        query="""
+        INCLUDE PERFETTO MODULE android.process_state;
+        SELECT ts, dur, pid, process_name, state
+        FROM android_process_state_intervals
+        ORDER BY pid, ts, state;
+        """,
+        out=Csv("""
+        "ts","dur","pid","process_name","state"
+        2000,-1,100,"proc100","TOP"
+        2000,2000,200,"proc200","IMPORTANT_FOREGROUND"
+        2000,0,200,"proc200","TOP"
+        4000,-1,200,"proc200","CACHED_ACTIVITY"
+        2000,-1,300,"proc300","PERSISTENT"
+        2000,-1,400,"proc400","FOREGROUND_SERVICE"
+        2000,0,500,"proc500","BOUND_FOREGROUND_SERVICE"
+        2000,-1,500,"proc500","IMPORTANT_FOREGROUND"
+        2000,0,500,"proc500","TOP"
         """))
 
   def test_android_process_state_concurrency(self):

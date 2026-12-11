@@ -17,7 +17,6 @@
 #include "src/trace_processor/core/exec/assert_type.h"
 
 #include <cstdint>
-#include <memory>
 #include <string>
 #include <utility>
 
@@ -69,19 +68,19 @@ const char* Name(StorageType type) {
 
 // Errors, built out of line so the loops which find them stay small.
 PERFETTO_NO_INLINE bool NotExact(const std::string& name,
-                                 base::Status* status) {
-  *status = base::ErrStatus(
+                                 OperatorState* state) {
+  state->Fail(base::ErrStatus(
       "column '%s' holds an integer which a float cannot represent exactly",
-      name.c_str());
+      name.c_str()));
   return false;
 }
 PERFETTO_NO_INLINE bool WrongType(const std::string& name,
                                   const char* verb,
                                   const char* is,
                                   StorageType want,
-                                  base::Status* status) {
-  *status = base::ErrStatus("column '%s' %s %s, not %s", name.c_str(), verb, is,
-                            Name(want));
+                                  OperatorState* state) {
+  state->Fail(base::ErrStatus("column '%s' %s %s, not %s", name.c_str(), verb,
+                              is, Name(want)));
   return false;
 }
 
@@ -180,16 +179,8 @@ AssertType::AssertType(uint32_t column, AssertTypeTarget type, std::string name)
       type_(type.Upcast<StorageType>()),
       name_(std::move(name)) {}
 
-AssertType::~AssertType() = default;
-
-AssertType::State::~State() = default;
-
-std::unique_ptr<OperatorState> AssertType::MakeState(Context& context) const {
-  return std::make_unique<State>(context);
-}
-
-base::Status AssertType::status(const OperatorState& state) const {
-  return state.Cast<const State>().status;
+OperatorState* AssertType::MakeState(Context& context) const {
+  return context.NewState<State>();
 }
 
 bool AssertType::Widen(const ColumnView& column,
@@ -224,7 +215,7 @@ bool AssertType::Widen(const ColumnView& column,
   }
   if (from.Is<Int64>()) {
     auto exact = [&](int64_t value, double* out) {
-      return ExactDouble(value, out) || NotExact(name_, &state.status);
+      return ExactDouble(value, out) || NotExact(name_, &state);
     };
     return WidenAs<int64_t>(column, selection, exact, chunk.Values<double>(),
                             &chunk.validity);
@@ -240,14 +231,14 @@ bool AssertType::Process(RowBatch& batch, OperatorState& state) const {
   if (column.kind() != ColumnView::Kind::kVariant && column.type() == type_) {
     return true;
   }
-  ColumnBuffer buffer = s.context->TakeBuffer(ValueWidth(type_));
+  ColumnBuffer buffer = s.context().TakeBuffer(ValueWidth(type_));
   ColumnChunk& chunk = buffer.chunk();
   chunk.SizeValidity();
   if (column.kind() != ColumnView::Kind::kVariant) {
     bool widen = column.type().IsAnyOf<IntegerType>() &&
                  (type_.Is<Int64>() || type_.Is<Double>());
     if (!widen) {
-      return WrongType(name_, "is", Name(column.type()), type_, &s.status);
+      return WrongType(name_, "is", Name(column.type()), type_, &s);
     }
     if (!Widen(column, batch.selection(), chunk, s)) {
       return false;
@@ -261,7 +252,7 @@ bool AssertType::Process(RowBatch& batch, OperatorState& state) const {
   }
 
   auto mismatch = [&](const Variant& cell) {
-    return WrongType(name_, "holds", Name(cell.type), type_, &s.status);
+    return WrongType(name_, "holds", Name(cell.type), type_, &s);
   };
   const Selection& selection = batch.selection();
   bool ok;
@@ -289,8 +280,7 @@ bool AssertType::Process(RowBatch& batch, OperatorState& state) const {
             if (cell.type != Variant::Type::kInt64) {
               return mismatch(cell);
             }
-            return ExactDouble(cell.AsInt64(), out) ||
-                   NotExact(name_, &s.status);
+            return ExactDouble(cell.AsInt64(), out) || NotExact(name_, &s);
           },
           chunk.Values<double>(), &chunk.validity);
       break;
@@ -322,15 +312,12 @@ bool AssertType::Process(RowBatch& batch, OperatorState& state) const {
 NullColumn::NullColumn(uint32_t column, StorageType type)
     : column_(column), type_(type) {}
 
-NullColumn::~NullColumn() = default;
-NullColumn::State::~State() = default;
-
-std::unique_ptr<OperatorState> NullColumn::MakeState(Context& context) const {
-  return std::make_unique<State>(context);
+OperatorState* NullColumn::MakeState(Context& context) const {
+  return context.NewState<State>();
 }
 
 bool NullColumn::Process(RowBatch& batch, OperatorState& state) const {
-  batch.SetNullColumn(column_, type_, *state.Cast<State>().context);
+  batch.SetNullColumn(column_, type_, state.Cast<State>().context());
   return true;
 }
 

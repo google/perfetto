@@ -491,7 +491,7 @@ public final class PerfettoTrace {
    * by calling {@code register(false)}. A true return does not mean that the registration is
    * already completed, as that is an asynchronous operation.
    */
-  public static boolean getAttempedSystemRegistration() {
-      return sAttemptedSystemRegistration.get();
+  public static boolean getAttemptedSystemRegistration() {
+    return sAttemptedSystemRegistration.get();
   }
 }

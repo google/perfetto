@@ -20,11 +20,12 @@
 #include <algorithm>
 #include <cstdint>
 #include <limits>
-#include <vector>
 
 #include "perfetto/base/logging.h"
 #include "perfetto/ext/base/span.h"
 #include "src/trace_processor/containers/interval_tree.h"
+#include "src/trace_processor/core/util/flex_vector.h"
+#include "src/trace_processor/core/util/run_arenas.h"
 
 namespace perfetto::trace_processor::core {
 
@@ -79,16 +80,16 @@ class IntervalGaps {
     gaps_.clear();
   }
 
-  // Clear(), letting go of the gaps' storage.
-  void EndRun() {
+  // Clear(), keeping at most `kept` bytes of the gaps' storage.
+  void EndRun(uint64_t kept) {
     in_lane_ = false;
-    std::vector<Gap>().swap(gaps_);
+    Empty(&gaps_, kept);
   }
 
   bool in_lane() const { return in_lane_; }
 
   // The gaps found, in the order found. The caller removes those it uses.
-  std::vector<Gap>& gaps() { return gaps_; }
+  FlexVector<Gap>& gaps() { return gaps_; }
 
  private:
   // Adds the gaps before `to`. Everything between `covered_` and `to` is
@@ -116,7 +117,7 @@ class IntervalGaps {
   // The current lane's background not yet passed.
   const Interval* next_ = nullptr;
   const Interval* end_ = nullptr;
-  std::vector<Gap> gaps_;
+  FlexVector<Gap> gaps_;
 };
 
 }  // namespace perfetto::trace_processor::core

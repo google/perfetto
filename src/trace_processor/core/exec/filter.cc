@@ -20,11 +20,9 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
-#include <memory>
 #include <numeric>
 #include <type_traits>
 #include <utility>
-#include <vector>
 
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/logging.h"
@@ -46,6 +44,7 @@
 #include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/exec/variant.h"
 #include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/util/glob.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -424,7 +423,7 @@ PERFETTO_NO_INLINE Rows ApplySlow(const ColumnView& lent,
 
 }  // namespace
 
-Filter::Filter(std::vector<Condition> conditions, const StringPool* pool)
+Filter::Filter(FlexVector<Condition> conditions, const StringPool* pool)
     : conditions_(std::move(conditions)), pool_(pool) {
   for (const Condition& c : conditions_) {
     PERFETTO_CHECK(c.op.IsAnyOf<NonStringOp>() || c.op.IsAnyOf<NullOp>() ||
@@ -432,11 +431,8 @@ Filter::Filter(std::vector<Condition> conditions, const StringPool* pool)
   }
 }
 
-Filter::~Filter() = default;
-Filter::State::~State() = default;
-
-std::unique_ptr<OperatorState> Filter::MakeState(Context& context) const {
-  return std::make_unique<State>(context);
+OperatorState* Filter::MakeState(Context& context) const {
+  return context.NewState<State>();
 }
 
 bool Filter::Process(RowBatch& batch, OperatorState& state) const {
@@ -449,14 +445,14 @@ bool Filter::Process(RowBatch& batch, OperatorState& state) const {
   if (PERFETTO_UNLIKELY(!r.contiguous)) {
     UnpackSelection(selection.indices(), r.count, r.rows);
   }
-  const ParamValue* values = s.context->params().b;
+  const ParamValue* values = s.context().params().b;
   for (const Condition& c : conditions_) {
     const ColumnView& column = batch.column(c.column);
     if (PERFETTO_UNLIKELY(c.op.IsAnyOf<NullOp>())) {
       r = KeepNulls(column, c.op.Is<IsNull>(), r);
     } else {
       PERFETTO_DCHECK(column.kind() != ColumnView::Kind::kVariant);
-      PERFETTO_DCHECK(c.param < s.context->params().size());
+      PERFETTO_DCHECK(c.param < s.context().params().size());
       const ParamValue& cast = values[c.param];
       // A dense nullable flat column's null slots hold values, so a number
       // or a string id is compared on every row, and the nulls are dropped
