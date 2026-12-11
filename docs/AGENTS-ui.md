@@ -9,6 +9,7 @@ Perfetto UI is a Single Page Web Application written in TypeScript using the Mit
 - **Search before creating** - Always search for existing utilities before writing new ones.
 - **Be consistent** - Follow the patterns established in the surrounding code.
 - **Prefer interfaces with immutable readonly members** - We like immutability, makes the code easier to debug.
+- **Flag dependency changes** - Never add or bump `ui/package.json` dependencies without explicitly calling it out; new packages are currently hard to import internally.
 
 ## Directory Structure
 
@@ -100,9 +101,11 @@ export default class MyPlugin implements PerfettoPlugin {
 
 **Plugin Lifecycle:**
 
-1. `onActivate()` - Called when the plugin is enabled, before any trace is loaded. Use for registering global commands, pages, and sidebar items.
+1. `onActivate()` - Called when the plugin is enabled, before any trace is loaded. Use for registering global commands, pages, sidebar items, and settings. Settings must be registered here (not in `onTraceLoad()`), otherwise they don't exist before a trace is loaded and deep links like `#!/settings/<id>` break.
 2. `onTraceLoad()` - Called when a trace is loaded. Use for registering tracks, tabs, and commands that depend on trace data.
 3. `trace.onTraceReady` event - Fired after all plugins have finished `onTraceLoad()`. Use for automations that need all tracks to be available.
+
+Only the lifecycle methods need to be public. Make plugin helper methods `private`.
 
 **Key APIs available to plugins:**
 
@@ -142,10 +145,28 @@ export class MyComponent implements m.ClassComponent<MyComponentAttrs> {
 
 **Mithril Rules:**
 
-- No need to call`m.redraw()` most of the times. We automatically schedules redraws: (1) in Mithril's DOM event handlers; (2) after trace processor queries complete. But NOT after manually registered JS event handlers.
-- Use `constructor` for initialization if no DOM access is needed, or `oncreate` if DOM is needed.
+- No need to call`m.redraw()` most of the time. We automatically schedules redraws: (1) in Mithril's DOM event handlers; (2) after trace processor queries complete. But NOT after manually registered JS event handlers.
+  - The engine schedules a redraw on **every** query response, and the `await` continuation that stores the result runs before that frame. So `m.redraw()` after `await engine.query(...)` is always redundant. Navigation also redraws via the router.
+  - **Never schedule redraws with `setTimeout`.** Besides being redundant, the timer can fire after a unittest's jsdom has been torn down, causing flaky failures.
+  - The only legitimate case is async work that isn't a query (image decoding, blobs, `fetch`).
+- Use `constructor` for initialization if no DOM access is needed, or `oncreate` if DOM is needed. Create long-lived helpers (data sources, memos, counters) in the constructor or component closure rather than `oninit`, so their fields are never `| null` and need no guards. Dispose them in `onremove`.
+- Apply state derived from attrs in `onbeforeupdate` or `view()`, **never in `onupdate`**. `onupdate` runs after the frame has been drawn, so you get one stale frame (flicker) and possibly a wasted query.
 - Prefer using the existing widget library (`ui/src/widgets/`) over creating new components.
-- Use `readonly` for attrs properties to prevent accidental mutation. We like things to be immutable.
+- Use `readonly` for attrs properties to prevent accidental mutation. We like things to be immutable. Function members of attrs should be readonly arrow-typed fields (`readonly onClick: (x: X) => void;`), not method shorthand (`onClick(x: X): void;`), which can't be marked `readonly`.
+- Put static classes in the selector: `m('.pf-a.pf-b')`, `m('span.pf-x')`, not `m('div', {class: 'pf-a pf-b'})`. Use `className`/`classNames()` only for dynamic classes.
+- Mithril flattens nested child arrays, so don't spread them: `m(Menu, a, b, renderItems())`, not `m(Menu, a, b, ...renderItems())`.
+- Pass presentation callbacks (renderers, tooltips, icons, colours) as attrs that the parent rebuilds in every `view()`, so they can capture the parent's current state. Don't bake them into long-lived objects (data sources, fetchers, config objects passed to a constructor) or cache their results. Keep cached data separate from presentation, as `DataGrid` does with its data source vs `schema`/cell renderers.
+- Don't pass raw DOM events across component boundaries. The widget turns the event into an intent (e.g. `onCollapseToggle(alt: boolean)` rather than `onclick(e: MouseEvent)` with the caller reading `e.shiftKey`).
+- Don't pass through callbacks for things the caller can do directly (e.g. call `trace.navigate()` instead of injecting a `navigateCallback`).
+- Use plain class methods, not arrow-function properties (`navigate = () => {...}`). Bind at the call site (`onclick: () => session.navigate(x)`).
+- **Hot module reloading:** a component module is only hot-reloadable if its only runtime exports are Mithril components with an explicit type annotation (`implements m.ClassComponent<...>`, `: m.Component<...>`). Type-only exports are fine. Put helper functions and constants in a separate module. See `pluginMithrilHmr` in `ui/vite.config.mjs`.
+
+**Pages, routing and loading:**
+
+- Use `location.replace()` (not `trace.navigate()`) when rewriting the URL for something the user didn't do: consuming one-shot URL params, or redirecting to a canonical URL (e.g. filling in a default id). `trace.navigate()` adds a history entry, so Back lands on a URL that redirects forward again and the user gets stuck.
+- Put page state that the user would want to share or go Back to (active sub-tab, selected process) in the route, not in component-local state. Links into another page should include the target entity rather than relying on what that page currently has selected.
+- Load data in the component that displays it (with `AsyncMemo`), not up front for the whole page.
+- Use `Tabs` with `lazy: true` for tabs with expensive content. By default every tab's content is mounted (and its queries run) on first render; lazy tabs mount on first open and then stay mounted.
 
 **Conditional Rendering with State Preservation:**
 Use the `Gate` component when you need to conditionally show/hide content while preserving component state:
