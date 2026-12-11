@@ -243,8 +243,7 @@ size_t CpuReader::ReadCycle(
     size_t batch_pages = std::min(parsing_bufs->ftrace_data_buf_pages(),
                                   max_pages - total_pages_read);
     size_t pages_read =
-        ReadAndProcessBatch(parsing_bufs->ftrace_data_buf(), batch_pages,
-                            is_first_batch, parsing_bufs->compact_sched_buf(),
+        ReadAndProcessBatch(parsing_bufs, batch_pages, is_first_batch,
                             started_data_sources, clock_snapshot);
 
     PERFETTO_DCHECK(pages_read <= batch_pages);
@@ -268,12 +267,13 @@ size_t CpuReader::ReadCycle(
 // this reading span). Makes it easier to estimate the read/parse ratio when
 // looking at the trace in the UI.
 size_t CpuReader::ReadAndProcessBatch(
-    uint8_t* parsing_buf,
+    ParsingBuffers* parsing_bufs,
     size_t max_pages,
     bool first_batch_in_cycle,
-    CompactSchedBuffer* compact_sched_buf,
     const std::set<FtraceDataSource*>& started_data_sources,
     const std::optional<FtraceClockSnapshot>& clock_snapshot) {
+  uint8_t* parsing_buf = parsing_bufs->ftrace_data_buf();
+  CompactSchedBuffer* compact_sched_buf = parsing_bufs->compact_sched_buf();
   const uint32_t sys_page_size = base::GetSysPageSize();
   size_t pages_read = 0;
   {
@@ -356,11 +356,16 @@ size_t CpuReader::ReadAndProcessBatch(
     return pages_read;
 
   for (FtraceDataSource* data_source : started_data_sources) {
+    CompactPowerBuffer* compact_power_buf =
+        data_source->parsing_config()->compact_power.enabled()
+            ? parsing_bufs->GetOrCreateCompactPowerBuf()
+            : nullptr;
     ProcessPagesForDataSource(
         data_source->trace_writer(), data_source->mutable_metadata(), cpu_,
         data_source->parsing_config(), data_source->mutable_parse_errors(),
         data_source->mutable_bundle_end_timestamp(cpu_), parsing_buf,
-        pages_read, compact_sched_buf, table_, symbolizer_, clock_snapshot);
+        pages_read, compact_sched_buf, table_, symbolizer_, clock_snapshot,
+        compact_power_buf);
   }
   return pages_read;
 }
@@ -412,6 +417,10 @@ void CpuReader::Bundler::FinalizeAndRunSymbolizer() {
 
   if (compact_sched_enabled_) {
     compact_sched_buf_->WriteAndReset(bundle_);
+  }
+
+  if (compact_power_enabled_) {
+    compact_power_buf_->WriteAndReset(bundle_);
   }
 
   if (!generic_descriptors_to_write_.empty()) {
@@ -496,12 +505,14 @@ bool CpuReader::ProcessPagesForDataSource(
     CompactSchedBuffer* compact_sched_buf,
     const ProtoTranslationTable* table,
     LazyKernelSymbolizer* symbolizer,
-    const std::optional<FtraceClockSnapshot>& clock_snapshot) {
+    const std::optional<FtraceClockSnapshot>& clock_snapshot,
+    CompactPowerBuffer* compact_power_buf) {
   const uint32_t sys_page_size = base::GetSysPageSize();
   Bundler bundler(
       trace_writer, metadata, ds_config->symbolize_ksyms ? symbolizer : nullptr,
       cpu, clock_snapshot, compact_sched_buf, ds_config->compact_sched.enabled,
-      *bundle_end_timestamp, table->generic_evt_pb_descriptors());
+      *bundle_end_timestamp, table->generic_evt_pb_descriptors(),
+      compact_power_buf, ds_config->compact_power.enabled());
 
   bool success = true;
   size_t pages_parsed = 0;
@@ -742,6 +753,39 @@ protos::pbzero::FtraceParseStatus CpuReader::ParsePagePayload(
 
             ParseSchedWakingCompact(start, timestamp, &sched_waking_format,
                                     bundler->compact_sched_buf(), metadata);
+          } else if (ds_config->compact_power.compact_idle &&
+                     bundler->compact_power_enabled() &&
+                     ftrace_event_id ==
+                         table->compact_power_format().cpu_idle.event_id) {
+            const CompactPowerSimpleEventFormat& idle_format =
+                table->compact_power_format().cpu_idle;
+            if (event_size < idle_format.size)
+              return FtraceParseStatus::FTRACE_STATUS_SHORT_COMPACT_EVENT;
+
+            if (!ParseCpuIdleCompact(start, timestamp, bundler->cpu(),
+                                     &idle_format,
+                                     bundler->compact_power_buf())) {
+              // Fallback to generic FtraceEvent if cpu_id != bundle cpu.
+              protos::pbzero::FtraceEvent* event =
+                  bundler->GetOrCreateBundle()->add_event();
+              event->set_timestamp(timestamp);
+              if (!ParseEvent(ftrace_event_id, start, next, table, ds_config,
+                              event, metadata,
+                              bundler->generic_descriptors_to_write())) {
+                return FtraceParseStatus::FTRACE_STATUS_INVALID_EVENT;
+              }
+            }
+          } else if (ds_config->compact_power.compact_freq &&
+                     bundler->compact_power_enabled() &&
+                     ftrace_event_id ==
+                         table->compact_power_format().cpu_frequency.event_id) {
+            const CompactPowerSimpleEventFormat& freq_format =
+                table->compact_power_format().cpu_frequency;
+            if (event_size < freq_format.size)
+              return FtraceParseStatus::FTRACE_STATUS_SHORT_COMPACT_EVENT;
+
+            ParseCpuFreqCompact(start, timestamp, &freq_format,
+                                bundler->compact_power_buf());
           } else if (ftrace_print_filter_enabled &&
                      ftrace_event_id == ds_config->print_filter->event_id()) {
             if (ds_config->print_filter->IsEventInteresting(start, next)) {
@@ -1124,6 +1168,31 @@ void CpuReader::ParseSchedWakingCompact(const uint8_t* start,
   compact_buf->sched_waking().common_flags().Append(common_flags);
 }
 
+// static
+bool CpuReader::ParseCpuIdleCompact(const uint8_t* start,
+                                    uint64_t timestamp,
+                                    size_t bundle_cpu,
+                                    const CompactPowerSimpleEventFormat* format,
+                                    CompactPowerBuffer* compact_buf) {
+  uint32_t cpu_id = ReadValue<uint32_t>(start + format->cpu_id_offset);
+  if (PERFETTO_UNLIKELY(cpu_id != bundle_cpu)) {
+    return false;
+  }
+  uint32_t state = ReadValue<uint32_t>(start + format->state_offset);
+  compact_buf->cpu_idle().Append(timestamp, state);
+  return true;
+}
+
+// static
+void CpuReader::ParseCpuFreqCompact(const uint8_t* start,
+                                    uint64_t timestamp,
+                                    const CompactPowerSimpleEventFormat* format,
+                                    CompactPowerBuffer* compact_buf) {
+  uint32_t state = ReadValue<uint32_t>(start + format->state_offset);
+  uint32_t cpu_id = ReadValue<uint32_t>(start + format->cpu_id_offset);
+  compact_buf->cpu_frequency().Append(timestamp, state, cpu_id);
+}
+
 size_t CpuReader::ReadFrozen(
     ParsingBuffers* parsing_bufs,
     size_t max_pages,
@@ -1174,11 +1243,15 @@ size_t CpuReader::ReadFrozen(
   // No clock_snapshot handling (will be parsed as "boot") since this codepath
   // is for a non-live trace, where the timestamps do not represent the current
   // boot.
+  CompactPowerBuffer* compact_power_buf =
+      parsing_config->compact_power.enabled()
+          ? parsing_bufs->GetOrCreateCompactPowerBuf()
+          : nullptr;
   ProcessPagesForDataSource(trace_writer, metadata, cpu_, parsing_config,
                             parse_errors, &bundle_end_timestamp, parsing_buf,
                             pages_read, parsing_bufs->compact_sched_buf(),
                             table_, symbolizer_,
-                            /*clock_snapshot=*/std::nullopt);
+                            /*clock_snapshot=*/std::nullopt, compact_power_buf);
 
   return pages_read;
 }

@@ -39,6 +39,14 @@ class FtraceModule : public ProtoImporterModule {
   virtual void ParseInlineSchedWaking(uint32_t cpu,
                                       int64_t ts,
                                       const InlineSchedWaking& data);
+
+  virtual void ParseInlineCpuIdle(uint32_t cpu,
+                                  int64_t ts,
+                                  const InlineCpuIdle& data);
+
+  virtual void ParseInlineCpuFreq(uint32_t cpu,
+                                  int64_t ts,
+                                  const InlineCpuFreq& data);
 };
 
 }  // namespace perfetto::trace_processor

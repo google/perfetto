@@ -177,3 +177,98 @@ class FtraceCrop(TestSuite):
         6,1100,100,42,"two:6"
         6,1200,-1,43,"three:6"
         """))
+
+  def test_crop_compact_power(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          ftrace_events {
+            previous_bundle_end_timestamp: 1000
+            cpu: 0
+            compact_power {
+              idle_timestamp: 1100
+              idle_state: 0
+            }
+          }
+        }
+        packet {
+          ftrace_events {
+            previous_bundle_end_timestamp: 0
+            cpu: 1
+            compact_power {
+              idle_timestamp: 500
+              idle_timestamp: 700
+              idle_state: 1
+              idle_state: 0
+              freq_timestamp: 600
+              freq_timestamp: 700
+              freq_state: 1000000
+              freq_state: 2000000
+              freq_cpu_id: 1
+              freq_cpu_id: 1
+            }
+          }
+        }
+        """),
+        query="""
+        SELECT
+          t.name,
+          t.cpu,
+          c.ts,
+          CAST(c.value AS INT) AS value
+        FROM counter c
+        JOIN cpu_counter_track t ON c.track_id = t.id
+        ORDER BY t.name, t.cpu, c.ts
+        """,
+        out=Csv("""
+        "name","cpu","ts","value"
+        "cpufreq",1,1300,2000000
+        "cpuidle",0,1100,4294967295
+        "cpuidle",1,1200,4294967295
+        """))
+
+  def test_crop_compact_power_keeps_raw(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          ftrace_events {
+            previous_bundle_end_timestamp: 1000
+            cpu: 0
+            compact_power {
+              idle_timestamp: 1100
+              idle_state: 0
+            }
+          }
+        }
+        packet {
+          ftrace_events {
+            previous_bundle_end_timestamp: 0
+            cpu: 1
+            compact_power {
+              idle_timestamp: 500
+              idle_timestamp: 700
+              idle_state: 1
+              idle_state: 0
+              freq_timestamp: 600
+              freq_timestamp: 700
+              freq_state: 1000000
+              freq_state: 2000000
+              freq_cpu_id: 1
+              freq_cpu_id: 1
+            }
+          }
+        }
+        """),
+        query="""
+        SELECT e.ts, e.name, e.cpu, EXTRACT_ARG(e.arg_set_id, 'state') AS state
+        FROM ftrace_event e
+        ORDER BY e.ts, e.name
+        """,
+        out=Csv("""
+        "ts","name","cpu","state"
+        500,"cpu_idle",1,0
+        600,"cpu_frequency",1,1000000
+        1100,"cpu_idle",0,4294967295
+        1200,"cpu_idle",1,4294967295
+        1300,"cpu_frequency",1,2000000
+        """))

@@ -153,6 +153,20 @@ void ProtoTraceParserImpl::ParseInlineSchedWaking(uint32_t cpu,
   module_context_->ftrace_module->ParseInlineSchedWaking(cpu, ts, data);
 }
 
+void ProtoTraceParserImpl::ParseInlineCpuIdle(uint32_t cpu,
+                                              int64_t ts,
+                                              InlineCpuIdle data) {
+  PERFETTO_DCHECK(module_context_->ftrace_module);
+  module_context_->ftrace_module->ParseInlineCpuIdle(cpu, ts, data);
+}
+
+void ProtoTraceParserImpl::ParseInlineCpuFreq(uint32_t cpu,
+                                              int64_t ts,
+                                              InlineCpuFreq data) {
+  PERFETTO_DCHECK(module_context_->ftrace_module);
+  module_context_->ftrace_module->ParseInlineCpuFreq(cpu, ts, data);
+}
+
 void ProtoTraceParserImpl::ParseChromeEvents(int64_t ts, ConstBytes blob) {
   TraceStorage* storage = context_->storage.get();
   protos::pbzero::ChromeEventBundle::Decoder bundle(blob);

@@ -1655,6 +1655,24 @@ message FtraceConfig {
   }
   optional CompactSchedConfig compact_sched = 12;
 
+  // Configuration for compact encoding of CPU power events (power/cpu_idle and
+  // power/cpu_frequency). When enabled and recording those ftrace events, they
+  // are encoded in a denser structure-of-arrays format in
+  // FtraceEventBundle.compact_power.
+  //
+  // Note: compact encoding drops FtraceEvent.pid (unused by cpuidle/cpufreq
+  // counter tracks), so ftrace_event rows and to_ftrace() attribute these
+  // events to tid 0 (swapper) instead of the emitting thread.
+  //
+  // Introduced in: perfetto v61.
+  message CompactPowerConfig {
+    // If true, and power/cpu_idle or power/cpu_frequency ftrace events are
+    // enabled, record those events in the compact format.
+    // Default (when unset): disabled.
+    optional bool enabled = 1;
+  }
+  optional CompactPowerConfig compact_power = 38;
+
   // Optional filter for "ftrace/print" events.
   //
   // The filter consists of multiple rules. As soon as a rule matches (the rules
@@ -13919,6 +13937,32 @@ message FtraceEventBundle {
     optional bytes event_descriptor = 2;
   }
   repeated GenericEventDescriptor generic_event_descriptors = 11;
+
+  // Optionally-enabled compact encoding of CPU power ftrace events
+  // (power/cpu_idle and power/cpu_frequency). Stored in a structure-of-arrays
+  // form, one entry in each repeated field per event. Drops FtraceEvent.pid
+  // (unused by cpu_idle/cpu_frequency counter parsing).
+  // Added in: perfetto v61.
+  message CompactPower {
+    // Delta-encoded timestamps across power/cpu_idle events within this bundle
+    // whose cpu_id matches FtraceEventBundle.cpu. The first is absolute, each
+    // next one is relative to its predecessor.
+    repeated uint64 idle_timestamp = 1 [packed = true];
+    // Idle state encoded as (cpu_idle.state + 1) mod 2^32, so active/exit
+    // (0xffffffff) encodes as 0 in 1 byte, C0 as 1, C1 as 2, etc.
+    repeated uint32 idle_state = 2 [packed = true];
+
+    // Delta-encoded timestamps across power/cpu_frequency events within this
+    // bundle. The first is absolute, each next one is relative to its
+    // predecessor.
+    repeated uint64 freq_timestamp = 3 [packed = true];
+    // Frequency in kHz (matches CpuFrequencyFtraceEvent.state).
+    repeated uint32 freq_state = 4 [packed = true];
+    // Target CPU ID (may differ from FtraceEventBundle.cpu for shared cpufreq
+    // policies or remote fast-switch transitions).
+    repeated uint32 freq_cpu_id = 5 [packed = true];
+  }
+  optional CompactPower compact_power = 12;
 
   // Written only on android builds if the config sets |debug_ftrace_abi|.
   // Contains the raw ring buffer tracing page that the implementation could

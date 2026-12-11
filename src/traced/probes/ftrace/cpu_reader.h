@@ -31,6 +31,7 @@
 #include "perfetto/ext/tracing/core/trace_writer.h"
 #include "perfetto/protozero/message.h"
 #include "perfetto/protozero/message_handle.h"
+#include "src/traced/probes/ftrace/compact_power.h"
 #include "src/traced/probes/ftrace/compact_sched.h"
 #include "src/traced/probes/ftrace/ftrace_metadata.h"
 
@@ -73,6 +74,9 @@ class CpuReader {
       if (!compact_sched_) {
         compact_sched_ = std::make_unique<CompactSchedBuffer>();
       }
+      // compact_power_ is opt-in and lazily allocated by
+      // GetOrCreateCompactPowerBuf() only when an active data source enables
+      // compact_power, avoiding ~40 KiB of unused buffer overhead by default.
     }
 
     void Release() {
@@ -80,6 +84,7 @@ class CpuReader {
         ftrace_data_.AdviseDontNeedAfter(0);
       }
       compact_sched_.reset();
+      compact_power_.reset();
     }
 
    private:
@@ -101,9 +106,16 @@ class CpuReader {
     CompactSchedBuffer* compact_sched_buf() const {
       return compact_sched_.get();
     }
+    CompactPowerBuffer* GetOrCreateCompactPowerBuf() {
+      if (!compact_power_) {
+        compact_power_ = std::make_unique<CompactPowerBuffer>();
+      }
+      return compact_power_.get();
+    }
 
     base::PagedMemory ftrace_data_;
     std::unique_ptr<CompactSchedBuffer> compact_sched_;
+    std::unique_ptr<CompactPowerBuffer> compact_power_;
   };
 
   // Stores the a snapshot of the timestamps from ftrace's trace clock
@@ -132,7 +144,9 @@ class CpuReader {
             CompactSchedBuffer* compact_sched_buf,
             bool compact_sched_enabled,
             uint64_t previous_bundle_end_ts,
-            const GenericEventProtoDescriptors* generic_pb_descriptors)
+            const GenericEventProtoDescriptors* generic_pb_descriptors,
+            CompactPowerBuffer* compact_power_buf = nullptr,
+            bool compact_power_enabled = false)
         : trace_writer_(trace_writer),
           metadata_(metadata),
           symbolizer_(symbolizer),
@@ -140,10 +154,15 @@ class CpuReader {
           clock_snapshot_(clock_snapshot),
           compact_sched_enabled_(compact_sched_enabled),
           compact_sched_buf_(compact_sched_buf),
+          compact_power_enabled_(compact_power_enabled &&
+                                 compact_power_buf != nullptr),
+          compact_power_buf_(compact_power_buf),
           initial_previous_bundle_end_ts_(previous_bundle_end_ts),
           generic_pb_descriptors_(generic_pb_descriptors) {
       if (compact_sched_enabled_)
         compact_sched_buf_->Reset();
+      if (compact_power_enabled_)
+        compact_power_buf_->Reset();
     }
 
     ~Bundler() { FinalizeAndRunSymbolizer(); }
@@ -169,6 +188,16 @@ class CpuReader {
       return compact_sched_buf_;
     }
 
+    CompactPowerBuffer* compact_power_buf() {
+      // FinalizeAndRunSymbolizer will only process the compact_power_buf_ if
+      // there is an open bundle.
+      GetOrCreateBundle();
+      return compact_power_buf_;
+    }
+
+    bool compact_power_enabled() const { return compact_power_enabled_; }
+    size_t cpu() const { return cpu_; }
+
     base::FlatSet<uint32_t>* generic_descriptors_to_write() {
       return &generic_descriptors_to_write_;
     }
@@ -183,6 +212,8 @@ class CpuReader {
     std::optional<FtraceClockSnapshot> clock_snapshot_;
     const bool compact_sched_enabled_;
     CompactSchedBuffer* const compact_sched_buf_;
+    const bool compact_power_enabled_;
+    CompactPowerBuffer* const compact_power_buf_;
     uint64_t initial_previous_bundle_end_ts_;
     // Keyed by proto field id within |FtraceEvent|.
     base::FlatSet<uint32_t> generic_descriptors_to_write_;
@@ -394,6 +425,18 @@ class CpuReader {
                                       CompactSchedBuffer* compact_buf,
                                       FtraceMetadata* metadata);
 
+  // Returns true if the event was compacted (cpu_id matched bundle cpu).
+  static bool ParseCpuIdleCompact(const uint8_t* start,
+                                  uint64_t timestamp,
+                                  size_t bundle_cpu,
+                                  const CompactPowerSimpleEventFormat* format,
+                                  CompactPowerBuffer* compact_buf);
+
+  static void ParseCpuFreqCompact(const uint8_t* start,
+                                  uint64_t timestamp,
+                                  const CompactPowerSimpleEventFormat* format,
+                                  CompactPowerBuffer* compact_buf);
+
   // Parses & encodes the given range of contiguous tracing pages. Called by
   // |ReadAndProcessBatch| for each active data source.
   //
@@ -413,7 +456,8 @@ class CpuReader {
       CompactSchedBuffer* compact_sched_buf,
       const ProtoTranslationTable* table,
       LazyKernelSymbolizer* symbolizer,
-      const std::optional<FtraceClockSnapshot>& clock_snapshot);
+      const std::optional<FtraceClockSnapshot>& clock_snapshot,
+      CompactPowerBuffer* compact_power_buf = nullptr);
 
   // For FtraceController, which manages poll callbacks on per-cpu buffer fds.
   int RawBufferFd() const { return trace_fd_.get(); }
@@ -424,10 +468,9 @@ class CpuReader {
   // See comment on ftrace_controller.cc:kMaxParsingWorkingSetPages for
   // rationale behind the batching.
   size_t ReadAndProcessBatch(
-      uint8_t* parsing_buf,
+      ParsingBuffers* parsing_bufs,
       size_t max_pages,
       bool first_batch_in_cycle,
-      CompactSchedBuffer* compact_sched_buf,
       const std::set<FtraceDataSource*>& started_data_sources,
       const std::optional<FtraceClockSnapshot>& clock_snapshot);
 

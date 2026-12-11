@@ -27,6 +27,7 @@
 #include "perfetto/protozero/scattered_heap_buffer.h"
 #include "perfetto/protozero/scattered_stream_writer.h"
 #include "src/base/test/tmp_dir_tree.h"
+#include "src/traced/probes/ftrace/compact_power.h"
 #include "src/traced/probes/ftrace/compact_sched.h"
 #include "src/traced/probes/ftrace/event_info.h"
 #include "src/traced/probes/ftrace/ftrace_config_muxer.h"
@@ -82,7 +83,9 @@ using FtraceParseStatus = protos::pbzero::FtraceParseStatus;
 
 FtraceDataSourceConfig ConfigForTesting(
     CompactSchedConfig compact_cfg,
-    bool write_generic_evt_descriptors = false) {
+    bool write_generic_evt_descriptors = false,
+    CompactPowerConfig compact_power_cfg =
+        DisabledCompactPowerConfigForTesting()) {
   return FtraceDataSourceConfig{
       /*event_filter=*/EventFilter{},
       /*syscall_filter=*/EventFilter{}, compact_cfg,
@@ -94,7 +97,8 @@ FtraceDataSourceConfig ConfigForTesting(
       /*buffer_percent=*/50u,
       /*kprobes=*/
       base::FlatHashMap<uint32_t, protos::pbzero::KprobeEvent::KprobeType>{0},
-      /*debug_ftrace_abi=*/false, write_generic_evt_descriptors};
+      /*debug_ftrace_abi=*/false, write_generic_evt_descriptors,
+      compact_power_cfg};
 }
 
 FtraceDataSourceConfig EmptyConfig() {
@@ -443,15 +447,18 @@ static ExamplePage g_single_print{
 
 class CpuReaderParsePagePayloadTest : public testing::Test {
  protected:
-  CpuReader::Bundler* CreateBundler(const FtraceDataSourceConfig& ds_config) {
+  CpuReader::Bundler* CreateBundler(const FtraceDataSourceConfig& ds_config,
+                                    size_t cpu = 0) {
     PERFETTO_CHECK(!bundler_.has_value());
     writer_.emplace();
     compact_sched_buf_ = std::make_unique<CompactSchedBuffer>();
-    bundler_.emplace(&writer_.value(), &metadata_, /*symbolizer=*/nullptr,
-                     /*cpu=*/0,
+    compact_power_buf_ = std::make_unique<CompactPowerBuffer>();
+    bundler_.emplace(&writer_.value(), &metadata_, /*symbolizer=*/nullptr, cpu,
                      /*clock_snapshot=*/std::nullopt, compact_sched_buf_.get(),
                      ds_config.compact_sched.enabled,
-                     /*last_read_event_ts=*/0, &generic_pb_descriptors_);
+                     /*last_read_event_ts=*/0, &generic_pb_descriptors_,
+                     compact_power_buf_.get(),
+                     ds_config.compact_power.enabled());
     return &bundler_.value();
   }
 
@@ -478,6 +485,7 @@ class CpuReaderParsePagePayloadTest : public testing::Test {
   FtraceMetadata metadata_;
   std::optional<TraceWriterForTesting> writer_;
   std::unique_ptr<CompactSchedBuffer> compact_sched_buf_;
+  std::unique_ptr<CompactPowerBuffer> compact_power_buf_;
   GenericEventProtoDescriptors generic_pb_descriptors_;
   std::optional<CpuReader::Bundler> bundler_;
   uint64_t last_read_event_ts_ = 0;
@@ -1139,6 +1147,376 @@ TEST_F(CpuReaderParsePagePayloadTest, ParseSixSchedSwitchCompactFormat) {
   auto comm_intern_idx = compact_sched.switch_next_comm_index()[0];
   std::string next_comm = compact_sched.intern_table()[comm_intern_idx];
   EXPECT_EQ("sleep", next_comm);
+}
+
+TEST_F(CpuReaderParsePagePayloadTest, ParseCompactPowerIdleAndFreq) {
+  ProtoTranslationTable* table = GetTable("android_seed_N2F62_3.10.49");
+  size_t idle_id = table->EventToFtraceId(GroupAndName("power", "cpu_idle"));
+  size_t freq_id =
+      table->EventToFtraceId(GroupAndName("power", "cpu_frequency"));
+  ASSERT_TRUE(table->compact_power_format().idle_valid);
+  ASSERT_TRUE(table->compact_power_format().freq_valid);
+
+  // Synthesize a page payload on CPU 2 with 3 cpu_idle + 2 cpu_frequency.
+  constexpr uint64_t kBaseTs = 100000000ULL;
+  BinaryWriter writer;
+  auto write_power_event = [&writer](uint32_t time_delta, uint16_t event_id,
+                                     int32_t pid, uint32_t state,
+                                     uint32_t cpu_id) {
+    // 16-byte payload => type_or_length = 4 (4 * 4 = 16).
+    uint32_t header = (time_delta << 5) | 4u;
+    writer.Write<uint32_t>(header);
+    writer.Write<uint16_t>(event_id);
+    writer.Write<uint8_t>(0);  // common_flags
+    writer.Write<uint8_t>(0);  // common_preempt_count
+    writer.Write<int32_t>(pid);
+    writer.Write<uint32_t>(state);
+    writer.Write<uint32_t>(cpu_id);
+  };
+
+  write_power_event(0, static_cast<uint16_t>(idle_id), 0, 0u, 2u);
+  write_power_event(1000, static_cast<uint16_t>(idle_id), 0, 0xffffffffu, 2u);
+  write_power_event(1500, static_cast<uint16_t>(idle_id), 0, 1u, 2u);
+  // Target cpu_id=0 differs from bundle cpu=2 (shared frequency domain).
+  write_power_event(500, static_cast<uint16_t>(freq_id), 42, 1800000u, 0u);
+  write_power_event(1200, static_cast<uint16_t>(freq_id), 42, 2400000u, 2u);
+
+  auto payload = writer.GetCopy();
+  CpuReader::PageHeader page_header{kBaseTs, writer.written(),
+                                    /*lost_events=*/false};
+
+  FtraceDataSourceConfig ds_config =
+      ConfigForTesting(DisabledCompactSchedConfigForTesting(),
+                       /*write_generic_evt_descriptors=*/false,
+                       EnabledCompactPowerConfigForTesting());
+  ds_config.event_filter.AddEnabledEvent(idle_id);
+  ds_config.event_filter.AddEnabledEvent(freq_id);
+
+  FtraceParseStatus status = CpuReader::ParsePagePayload(
+      payload.get(), &page_header, table, &ds_config,
+      CreateBundler(ds_config, /*cpu=*/2), &metadata_, &last_read_event_ts_);
+  EXPECT_EQ(status, FtraceParseStatus::FTRACE_STATUS_OK);
+  EXPECT_EQ(last_read_event_ts_, kBaseTs + 4200ULL);
+
+  auto bundle = GetBundle();
+  EXPECT_EQ(bundle.cpu(), 2u);
+  EXPECT_TRUE(bundle.event().empty());
+  ASSERT_TRUE(bundle.has_compact_power());
+
+  const auto& cp = bundle.compact_power();
+  EXPECT_THAT(cp.idle_timestamp(), ElementsAre(kBaseTs, 1000ULL, 1500ULL));
+  // state + 1 mod 2^32: 0 -> 1, 0xffffffff -> 0, 1 -> 2.
+  EXPECT_THAT(cp.idle_state(), ElementsAre(1u, 0u, 2u));
+
+  EXPECT_THAT(cp.freq_timestamp(), ElementsAre(kBaseTs + 3000ULL, 1200ULL));
+  EXPECT_THAT(cp.freq_state(), ElementsAre(1800000u, 2400000u));
+  EXPECT_THAT(cp.freq_cpu_id(), ElementsAre(0u, 2u));
+}
+
+TEST_F(CpuReaderParsePagePayloadTest,
+       ParseCompactPowerIdleCpuMismatchFallsBackToGeneric) {
+  ProtoTranslationTable* table = GetTable("android_seed_N2F62_3.10.49");
+  size_t idle_id = table->EventToFtraceId(GroupAndName("power", "cpu_idle"));
+
+  constexpr uint64_t kBaseTs = 200000000ULL;
+  BinaryWriter writer;
+  auto write_idle = [&writer, idle_id](uint32_t time_delta, uint32_t state,
+                                       uint32_t cpu_id) {
+    uint32_t header = (time_delta << 5) | 4u;
+    writer.Write<uint32_t>(header);
+    writer.Write<uint16_t>(static_cast<uint16_t>(idle_id));
+    writer.Write<uint8_t>(0);
+    writer.Write<uint8_t>(0);
+    writer.Write<int32_t>(0);
+    writer.Write<uint32_t>(state);
+    writer.Write<uint32_t>(cpu_id);
+  };
+
+  write_idle(0, 0u, 2u);    // Matches bundle cpu 2 -> compacted.
+  write_idle(500, 1u, 5u);  // Differs from bundle cpu 2 -> generic fallback.
+
+  auto payload = writer.GetCopy();
+  CpuReader::PageHeader page_header{kBaseTs, writer.written(),
+                                    /*lost_events=*/false};
+
+  FtraceDataSourceConfig ds_config =
+      ConfigForTesting(DisabledCompactSchedConfigForTesting(),
+                       /*write_generic_evt_descriptors=*/false,
+                       EnabledCompactPowerConfigForTesting());
+  ds_config.event_filter.AddEnabledEvent(idle_id);
+
+  FtraceParseStatus status = CpuReader::ParsePagePayload(
+      payload.get(), &page_header, table, &ds_config,
+      CreateBundler(ds_config, /*cpu=*/2), &metadata_, &last_read_event_ts_);
+  EXPECT_EQ(status, FtraceParseStatus::FTRACE_STATUS_OK);
+
+  auto bundle = GetBundle();
+  ASSERT_TRUE(bundle.has_compact_power());
+  EXPECT_THAT(bundle.compact_power().idle_timestamp(), ElementsAre(kBaseTs));
+  EXPECT_THAT(bundle.compact_power().idle_state(), ElementsAre(1u));
+
+  ASSERT_EQ(bundle.event().size(), 1u);
+  EXPECT_EQ(bundle.event()[0].timestamp(), kBaseTs + 500ULL);
+  EXPECT_EQ(bundle.event()[0].cpu_idle().state(), 1u);
+  EXPECT_EQ(bundle.event()[0].cpu_idle().cpu_id(), 5u);
+}
+
+TEST_F(CpuReaderParsePagePayloadTest,
+       ParsePowerDisabledCompactPowerEmitsGeneric) {
+  ProtoTranslationTable* table = GetTable("android_seed_N2F62_3.10.49");
+  size_t idle_id = table->EventToFtraceId(GroupAndName("power", "cpu_idle"));
+  size_t freq_id =
+      table->EventToFtraceId(GroupAndName("power", "cpu_frequency"));
+
+  constexpr uint64_t kBaseTs = 300000000ULL;
+  BinaryWriter writer;
+  auto write_power = [&writer](uint32_t time_delta, uint16_t event_id,
+                               uint32_t state, uint32_t cpu_id) {
+    uint32_t header = (time_delta << 5) | 4u;
+    writer.Write<uint32_t>(header);
+    writer.Write<uint16_t>(event_id);
+    writer.Write<uint8_t>(0);
+    writer.Write<uint8_t>(0);
+    writer.Write<int32_t>(0);
+    writer.Write<uint32_t>(state);
+    writer.Write<uint32_t>(cpu_id);
+  };
+  write_power(0, static_cast<uint16_t>(idle_id), 0xffffffffu, 0u);
+  write_power(200, static_cast<uint16_t>(freq_id), 1500000u, 1u);
+
+  auto payload = writer.GetCopy();
+  CpuReader::PageHeader page_header{kBaseTs, writer.written(),
+                                    /*lost_events=*/false};
+
+  FtraceDataSourceConfig ds_config = EmptyConfig();
+  ds_config.event_filter.AddEnabledEvent(idle_id);
+  ds_config.event_filter.AddEnabledEvent(freq_id);
+
+  FtraceParseStatus status = CpuReader::ParsePagePayload(
+      payload.get(), &page_header, table, &ds_config,
+      CreateBundler(ds_config, /*cpu=*/0), &metadata_, &last_read_event_ts_);
+  EXPECT_EQ(status, FtraceParseStatus::FTRACE_STATUS_OK);
+
+  auto bundle = GetBundle();
+  EXPECT_FALSE(bundle.has_compact_power());
+  ASSERT_EQ(bundle.event().size(), 2u);
+  EXPECT_EQ(bundle.event()[0].cpu_idle().state(), 0xffffffffu);
+  EXPECT_EQ(bundle.event()[1].cpu_frequency().state(), 1500000u);
+  EXPECT_EQ(bundle.event()[1].cpu_frequency().cpu_id(), 1u);
+}
+
+TEST_F(CpuReaderParsePagePayloadTest, ParseCompactPowerShortEvent) {
+  ProtoTranslationTable* table = GetTable("android_seed_N2F62_3.10.49");
+  size_t idle_id = table->EventToFtraceId(GroupAndName("power", "cpu_idle"));
+  size_t freq_id =
+      table->EventToFtraceId(GroupAndName("power", "cpu_frequency"));
+
+  FtraceDataSourceConfig ds_config =
+      ConfigForTesting(DisabledCompactSchedConfigForTesting(),
+                       /*write_generic_evt_descriptors=*/false,
+                       EnabledCompactPowerConfigForTesting());
+  ds_config.event_filter.AddEnabledEvent(idle_id);
+  ds_config.event_filter.AddEnabledEvent(freq_id);
+
+  // Truncated 12-byte payload (type_or_length = 3 -> 12 < expected 16).
+  for (size_t event_id : {idle_id, freq_id}) {
+    BinaryWriter writer;
+    writer.Write<uint32_t>((0u << 5) | 3u);
+    writer.Write<uint16_t>(static_cast<uint16_t>(event_id));
+    writer.Write<uint8_t>(0);
+    writer.Write<uint8_t>(0);
+    writer.Write<int32_t>(0);
+    writer.Write<uint32_t>(0);
+    auto payload = writer.GetCopy();
+    CpuReader::PageHeader page_header{100000ULL, writer.written(),
+                                      /*lost_events=*/false};
+
+    bundler_.reset();
+    writer_.reset();
+    FtraceParseStatus status = CpuReader::ParsePagePayload(
+        payload.get(), &page_header, table, &ds_config,
+        CreateBundler(ds_config, /*cpu=*/0), &metadata_, &last_read_event_ts_);
+    EXPECT_EQ(status, FtraceParseStatus::FTRACE_STATUS_SHORT_COMPACT_EVENT);
+  }
+}
+
+TEST_F(CpuReaderParsePagePayloadTest, ParseCompactPowerAndCompactSchedCoexist) {
+  ProtoTranslationTable* table =
+      GetTable("android_walleye_OPM5.171019.017.A1_4.4.88");
+  ASSERT_TRUE(table->compact_sched_format().format_valid);
+  ASSERT_TRUE(table->compact_power_format().idle_valid);
+  ASSERT_TRUE(table->compact_power_format().freq_valid);
+
+  size_t switch_id =
+      table->EventToFtraceId(GroupAndName("sched", "sched_switch"));
+  size_t idle_id = table->EventToFtraceId(GroupAndName("power", "cpu_idle"));
+  size_t freq_id =
+      table->EventToFtraceId(GroupAndName("power", "cpu_frequency"));
+
+  constexpr uint64_t kBaseTs = 500000000ULL;
+  BinaryWriter writer;
+
+  // sched_switch payload on walleye is 64 bytes -> type_or_length = 16.
+  writer.Write<uint32_t>((0u << 5) | 16u);
+  writer.Write<uint16_t>(static_cast<uint16_t>(switch_id));
+  writer.Write<uint8_t>(0);
+  writer.Write<uint8_t>(0);
+  writer.Write<int32_t>(10);  // common_pid
+  writer.WriteFixedString(16, "prev_task");
+  writer.Write<int32_t>(10);   // prev_pid
+  writer.Write<int32_t>(120);  // prev_prio
+  writer.Write<int64_t>(0);    // prev_state
+  writer.WriteFixedString(16, "next_task");
+  writer.Write<int32_t>(20);   // next_pid
+  writer.Write<int32_t>(120);  // next_prio
+
+  // cpu_idle (16 bytes -> type_or_length = 4).
+  writer.Write<uint32_t>((400u << 5) | 4u);
+  writer.Write<uint16_t>(static_cast<uint16_t>(idle_id));
+  writer.Write<uint8_t>(0);
+  writer.Write<uint8_t>(0);
+  writer.Write<int32_t>(0);
+  writer.Write<uint32_t>(0xffffffffu);
+  writer.Write<uint32_t>(1u);
+
+  // cpu_frequency (16 bytes -> type_or_length = 4).
+  writer.Write<uint32_t>((600u << 5) | 4u);
+  writer.Write<uint16_t>(static_cast<uint16_t>(freq_id));
+  writer.Write<uint8_t>(0);
+  writer.Write<uint8_t>(0);
+  writer.Write<int32_t>(20);
+  writer.Write<uint32_t>(2100000u);
+  writer.Write<uint32_t>(1u);
+
+  auto payload = writer.GetCopy();
+  CpuReader::PageHeader page_header{kBaseTs, writer.written(),
+                                    /*lost_events=*/false};
+
+  FtraceDataSourceConfig ds_config =
+      ConfigForTesting(EnabledCompactSchedConfigForTesting(),
+                       /*write_generic_evt_descriptors=*/false,
+                       EnabledCompactPowerConfigForTesting());
+  ds_config.event_filter.AddEnabledEvent(switch_id);
+  ds_config.event_filter.AddEnabledEvent(idle_id);
+  ds_config.event_filter.AddEnabledEvent(freq_id);
+
+  FtraceParseStatus status = CpuReader::ParsePagePayload(
+      payload.get(), &page_header, table, &ds_config,
+      CreateBundler(ds_config, /*cpu=*/1), &metadata_, &last_read_event_ts_);
+  EXPECT_EQ(status, FtraceParseStatus::FTRACE_STATUS_OK);
+
+  auto bundle = GetBundle();
+  EXPECT_TRUE(bundle.event().empty());
+  ASSERT_TRUE(bundle.has_compact_sched());
+  EXPECT_THAT(bundle.compact_sched().switch_timestamp(), ElementsAre(kBaseTs));
+  EXPECT_THAT(bundle.compact_sched().switch_next_pid(), ElementsAre(20));
+
+  ASSERT_TRUE(bundle.has_compact_power());
+  EXPECT_THAT(bundle.compact_power().idle_timestamp(),
+              ElementsAre(kBaseTs + 400ULL));
+  EXPECT_THAT(bundle.compact_power().idle_state(), ElementsAre(0u));
+  EXPECT_THAT(bundle.compact_power().freq_timestamp(),
+              ElementsAre(kBaseTs + 1000ULL));
+  EXPECT_THAT(bundle.compact_power().freq_state(), ElementsAre(2100000u));
+  EXPECT_THAT(bundle.compact_power().freq_cpu_id(), ElementsAre(1u));
+}
+
+TEST(CpuReaderTest, ProcessPagesCompactPowerLostEventsResetsDeltas) {
+  SKIP_IF_BIG_ENDIAN();
+  ProtoTranslationTable* table = GetTable("android_seed_N2F62_3.10.49");
+  size_t idle_id = table->EventToFtraceId(GroupAndName("power", "cpu_idle"));
+  size_t freq_id =
+      table->EventToFtraceId(GroupAndName("power", "cpu_frequency"));
+
+  const size_t page_size = base::GetSysPageSize();
+  constexpr size_t kNumPages = 2;
+  std::unique_ptr<uint8_t[]> pages(new uint8_t[page_size * kNumPages]());
+
+  auto write_page = [&](size_t page_idx, uint64_t base_ts, bool lost_events,
+                        uint32_t idle_state, uint32_t freq_khz) {
+    BinaryWriter payload;
+    // cpu_idle (16 bytes, delta=0)
+    payload.Write<uint32_t>((0u << 5) | 4u);
+    payload.Write<uint16_t>(static_cast<uint16_t>(idle_id));
+    payload.Write<uint8_t>(0);
+    payload.Write<uint8_t>(0);
+    payload.Write<int32_t>(0);
+    payload.Write<uint32_t>(idle_state);
+    payload.Write<uint32_t>(3u);
+    // cpu_frequency (16 bytes, delta=500)
+    payload.Write<uint32_t>((500u << 5) | 4u);
+    payload.Write<uint16_t>(static_cast<uint16_t>(freq_id));
+    payload.Write<uint8_t>(0);
+    payload.Write<uint8_t>(0);
+    payload.Write<int32_t>(0);
+    payload.Write<uint32_t>(freq_khz);
+    payload.Write<uint32_t>(3u);
+
+    uint8_t* dst = pages.get() + page_idx * page_size;
+    memcpy(dst, &base_ts, sizeof(base_ts));
+    uint32_t commit_low = static_cast<uint32_t>(payload.written()) |
+                          (lost_events ? (1u << 31) : 0u);
+    memcpy(dst + 8, &commit_low, sizeof(commit_low));
+    const size_t header_len = 8u + table->page_header_size_len();
+    auto data = payload.GetCopy();
+    memcpy(dst + header_len, data.get(), payload.written());
+  };
+
+  constexpr uint64_t kTs1 = 100000000ULL;
+  constexpr uint64_t kTs2 = 200000000ULL;
+  write_page(0, kTs1, /*lost_events=*/false, /*idle_state=*/0u, 1500000u);
+  write_page(1, kTs2, /*lost_events=*/true, /*idle_state=*/0xffffffffu,
+             2400000u);
+
+  FtraceDataSourceConfig ds_config =
+      ConfigForTesting(DisabledCompactSchedConfigForTesting(),
+                       /*write_generic_evt_descriptors=*/false,
+                       EnabledCompactPowerConfigForTesting());
+  ds_config.event_filter.AddEnabledEvent(idle_id);
+  ds_config.event_filter.AddEnabledEvent(freq_id);
+
+  FtraceMetadata metadata{};
+  TraceWriterForTesting trace_writer;
+  auto compact_sched_buf = std::make_unique<CompactSchedBuffer>();
+  auto compact_power_buf = std::make_unique<CompactPowerBuffer>();
+  base::FlatSet<protos::pbzero::FtraceParseStatus> parse_errors;
+  uint64_t bundle_end_ts = 0;
+
+  bool ok = CpuReader::ProcessPagesForDataSource(
+      &trace_writer, &metadata, /*cpu=*/3, &ds_config, &parse_errors,
+      &bundle_end_ts, pages.get(), kNumPages, compact_sched_buf.get(), table,
+      /*symbolizer=*/nullptr, /*clock_snapshot=*/std::nullopt,
+      compact_power_buf.get());
+  ASSERT_TRUE(ok);
+
+  auto packets = trace_writer.GetAllTracePackets();
+  ASSERT_EQ(2u, packets.size());
+
+  // First bundle has absolute timestamps starting at kTs1.
+  EXPECT_FALSE(packets[0].ftrace_events().lost_events());
+  ASSERT_TRUE(packets[0].ftrace_events().has_compact_power());
+  EXPECT_THAT(packets[0].ftrace_events().compact_power().idle_timestamp(),
+              ElementsAre(kTs1));
+  EXPECT_THAT(packets[0].ftrace_events().compact_power().idle_state(),
+              ElementsAre(1u));
+  EXPECT_THAT(packets[0].ftrace_events().compact_power().freq_timestamp(),
+              ElementsAre(kTs1 + 500ULL));
+  EXPECT_THAT(packets[0].ftrace_events().compact_power().freq_state(),
+              ElementsAre(1500000u));
+
+  // Second bundle (after lost_events) resets delta accumulators to absolute.
+  EXPECT_TRUE(packets[1].ftrace_events().lost_events());
+  EXPECT_EQ(packets[1].ftrace_events().previous_bundle_end_timestamp(),
+            kTs1 + 500ULL);
+  ASSERT_TRUE(packets[1].ftrace_events().has_compact_power());
+  EXPECT_THAT(packets[1].ftrace_events().compact_power().idle_timestamp(),
+              ElementsAre(kTs2));
+  EXPECT_THAT(packets[1].ftrace_events().compact_power().idle_state(),
+              ElementsAre(0u));
+  EXPECT_THAT(packets[1].ftrace_events().compact_power().freq_timestamp(),
+              ElementsAre(kTs2 + 500ULL));
+  EXPECT_THAT(packets[1].ftrace_events().compact_power().freq_state(),
+              ElementsAre(2400000u));
 }
 
 // clang-format off

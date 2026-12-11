@@ -50,6 +50,8 @@ class TraceProcessorContext;
 class TrackEventModule;
 struct InlineSchedSwitch;
 struct InlineSchedWaking;
+struct InlineCpuIdle;
+struct InlineCpuFreq;
 
 // This file contains a base class for ProtoTraceReader/Parser modules.
 // A module implements support for a subset of features of the TracePacket
@@ -185,6 +187,8 @@ struct ProtoImporterModuleContext {
   void PushEtwEvent(uint32_t cpu, int64_t ts, TracePacketData data);
   void PushInlineSchedSwitch(uint32_t cpu, int64_t ts, InlineSchedSwitch data);
   void PushInlineSchedWaking(uint32_t cpu, int64_t ts, InlineSchedWaking data);
+  void PushInlineCpuIdle(uint32_t cpu, int64_t ts, InlineCpuIdle data);
+  void PushInlineCpuFreq(uint32_t cpu, int64_t ts, InlineCpuFreq data);
 
   // The module at the index N is registered to handle field id N in
   // TracePacket.
@@ -224,6 +228,20 @@ struct ProtoImporterModuleContext {
   InlineSchedWakingStreamFactory inline_sched_waking_stream_factory;
   std::vector<std::unique_ptr<TraceSorter::Stream<InlineSchedWaking>>>
       inline_sched_waking_streams;
+
+  using InlineCpuIdleStreamFactory =
+      std::function<std::unique_ptr<TraceSorter::Stream<InlineCpuIdle>>(
+          uint32_t)>;
+  InlineCpuIdleStreamFactory inline_cpu_idle_stream_factory;
+  std::vector<std::unique_ptr<TraceSorter::Stream<InlineCpuIdle>>>
+      inline_cpu_idle_streams;
+
+  using InlineCpuFreqStreamFactory =
+      std::function<std::unique_ptr<TraceSorter::Stream<InlineCpuFreq>>(
+          uint32_t)>;
+  InlineCpuFreqStreamFactory inline_cpu_freq_stream_factory;
+  std::vector<std::unique_ptr<TraceSorter::Stream<InlineCpuFreq>>>
+      inline_cpu_freq_streams;
 };
 
 }  // namespace trace_processor

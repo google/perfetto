@@ -716,6 +716,7 @@ namespace perfetto::trace_processor::stats {
        "The file to be parsed can't be opened. This can happend when "         \
        "the file name is not found or no permission to access the file"),      \
   F(compact_sched_has_parse_errors,       kSingle,  kError,    kTrace, Scope::kMachineAndTrace,    ""), \
+  F(compact_power_has_parse_errors,       kSingle,  kError,    kTrace, Scope::kMachineAndTrace,    ""), \
   F(misplaced_end_event,                  kSingle,  kDataLoss, kAnalysis, Scope::kMachineAndTrace, ""), \
   F(truncated_sys_write_duration,         kSingle,  kInfo,     kAnalysis, Scope::kMachineAndTrace,      \
       "Count of sys_write slices that have a truncated duration to resolve "   \

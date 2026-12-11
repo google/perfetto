@@ -154,6 +154,32 @@ class InlineSchedWakingSink
   ProtoTraceParserImpl* impl_;
   uint32_t cpu_;
 };
+class InlineCpuIdleSink
+    : public TraceSorter::Sink<InlineCpuIdle, InlineCpuIdleSink> {
+ public:
+  explicit InlineCpuIdleSink(ProtoTraceParserImpl* impl, uint32_t cpu)
+      : impl_(impl), cpu_(cpu) {}
+  void Parse(int64_t ts, InlineCpuIdle data) {
+    impl_->ParseInlineCpuIdle(cpu_, ts, data);
+  }
+
+ private:
+  ProtoTraceParserImpl* impl_;
+  uint32_t cpu_;
+};
+class InlineCpuFreqSink
+    : public TraceSorter::Sink<InlineCpuFreq, InlineCpuFreqSink> {
+ public:
+  explicit InlineCpuFreqSink(ProtoTraceParserImpl* impl, uint32_t cpu)
+      : impl_(impl), cpu_(cpu) {}
+  void Parse(int64_t ts, InlineCpuFreq data) {
+    impl_->ParseInlineCpuFreq(cpu_, ts, data);
+  }
+
+ private:
+  ProtoTraceParserImpl* impl_;
+  uint32_t cpu_;
+};
 
 // Parses the major version number from a Perfetto tracing service version
 // string of the form "Perfetto vNN.M-..." or "Perfetto vNN.M (...)".
@@ -204,6 +230,14 @@ ProtoTraceReader::ProtoTraceReader(TraceProcessorContext* ctx,
   module_context_.inline_sched_waking_stream_factory = [this](uint32_t cpu) {
     return context_->sorter->CreateStream(
         std::make_unique<InlineSchedWakingSink>(parser_.get(), cpu));
+  };
+  module_context_.inline_cpu_idle_stream_factory = [this](uint32_t cpu) {
+    return context_->sorter->CreateStream(
+        std::make_unique<InlineCpuIdleSink>(parser_.get(), cpu));
+  };
+  module_context_.inline_cpu_freq_stream_factory = [this](uint32_t cpu) {
+    return context_->sorter->CreateStream(
+        std::make_unique<InlineCpuFreqSink>(parser_.get(), cpu));
   };
   RegisterDefaultModules(&module_context_, context_);
   if (context_->register_additional_proto_modules) {

@@ -38,4 +38,12 @@ void FtraceModule::ParseInlineSchedWaking(uint32_t /*cpu*/,
                                           int64_t /*ts*/,
                                           const InlineSchedWaking&) {}
 
+void FtraceModule::ParseInlineCpuIdle(uint32_t /*cpu*/,
+                                      int64_t /*ts*/,
+                                      const InlineCpuIdle&) {}
+
+void FtraceModule::ParseInlineCpuFreq(uint32_t /*cpu*/,
+                                      int64_t /*ts*/,
+                                      const InlineCpuFreq&) {}
+
 }  // namespace perfetto::trace_processor

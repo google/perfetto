@@ -21,6 +21,7 @@
 #include "perfetto/ext/base/utils.h"
 #include "protos/perfetto/trace/ftrace/ftrace_event.pbzero.h"
 #include "src/traced/probes/ftrace/atrace_wrapper.h"
+#include "src/traced/probes/ftrace/compact_power.h"
 #include "src/traced/probes/ftrace/compact_sched.h"
 #include "src/traced/probes/ftrace/ftrace_stats.h"
 #include "src/traced/probes/ftrace/predefined_tracepoints.h"
@@ -47,6 +48,8 @@ namespace {
 constexpr int kFakeSchedSwitchEventId = 1;
 constexpr int kFakeSchedWakeupEventId = 10;
 constexpr int kCgroupMkdirEventId = 12;
+constexpr int kFakeCpuIdleEventId = 15;
+constexpr int kFakeCpuFreqEventId = 16;
 constexpr int kFakePrintEventId = 20;
 constexpr int kSysEnterId = 329;
 
@@ -219,7 +222,9 @@ class FtraceConfigMuxerTest : public ::testing::Test {
 
   std::unique_ptr<ProtoTranslationTable> CreateFakeTable(
       CompactSchedEventFormat compact_format =
-          InvalidCompactSchedEventFormatForTesting()) {
+          InvalidCompactSchedEventFormatForTesting(),
+      CompactPowerEventFormat compact_power_format =
+          InvalidCompactPowerEventFormatForTesting()) {
     std::vector<Field> common_fields;
     std::vector<Event> events;
     {
@@ -280,6 +285,22 @@ class FtraceConfigMuxerTest : public ::testing::Test {
 
     {
       Event event = {};
+      event.name = "cpu_idle";
+      event.group = "power";
+      event.ftrace_event_id = kFakeCpuIdleEventId;
+      events.push_back(event);
+    }
+
+    {
+      Event event = {};
+      event.name = "cpu_frequency";
+      event.group = "power";
+      event.ftrace_event_id = kFakeCpuFreqEventId;
+      events.push_back(event);
+    }
+
+    {
+      Event event = {};
       event.name = "sys_enter";
       event.group = "raw_syscalls";
       event.ftrace_event_id = kSysEnterId;
@@ -289,7 +310,7 @@ class FtraceConfigMuxerTest : public ::testing::Test {
     return std::unique_ptr<ProtoTranslationTable>(new ProtoTranslationTable(
         &tracefs_, events, std::move(common_fields),
         ProtoTranslationTable::DefaultPageHeaderSpecForTesting(),
-        compact_format, PrintkMap()));
+        compact_format, PrintkMap(), compact_power_format));
   }
 
   NiceMock<MockTracefs> tracefs_;
@@ -378,6 +399,130 @@ TEST_F(FtraceConfigMuxerTest, CompactSchedConfig) {
                 Not(Contains(kFakeSchedSwitchEventId)));
     EXPECT_FALSE(ds_config->compact_sched.enabled);
   }
+}
+
+TEST_F(FtraceConfigMuxerTest, CompactPowerConfig) {
+  CompactPowerSimpleEventFormat idle_fmt{};
+  idle_fmt.event_id = kFakeCpuIdleEventId;
+  CompactPowerSimpleEventFormat freq_fmt{};
+  freq_fmt.event_id = kFakeCpuFreqEventId;
+  CompactPowerEventFormat valid_format{/*idle_valid=*/true, /*freq_valid=*/true,
+                                       idle_fmt, freq_fmt};
+
+  std::unique_ptr<ProtoTranslationTable> table =
+      CreateFakeTable(InvalidCompactSchedEventFormatForTesting(), valid_format);
+  FtraceConfigMuxer muxer(&tracefs_, &atrace_wrapper_, table.get(),
+                          GetSyscallTable(),
+                          GetAccessiblePredefinedTracePoints(table.get()), {});
+
+  ON_CALL(tracefs_, ReadFileIntoString("/root/current_tracer"))
+      .WillByDefault(Return("nop"));
+  ON_CALL(tracefs_, ReadFileIntoString("/root/events/enable"))
+      .WillByDefault(Return("0"));
+
+  {
+    // Disabled by default (opt-in).
+    FtraceConfig cfg =
+        CreateFtraceConfig({"power/cpu_idle", "power/cpu_frequency"});
+    FtraceConfigId id = 42;
+    ASSERT_TRUE(muxer.SetupConfig(id, cfg));
+    const FtraceDataSourceConfig* ds_config = muxer.GetDataSourceConfig(id);
+    ASSERT_TRUE(ds_config);
+    EXPECT_FALSE(ds_config->compact_power.enabled());
+    EXPECT_FALSE(ds_config->compact_power.compact_idle);
+    EXPECT_FALSE(ds_config->compact_power.compact_freq);
+  }
+  {
+    // Explicitly disabled.
+    FtraceConfig cfg =
+        CreateFtraceConfig({"power/cpu_idle", "power/cpu_frequency"});
+    cfg.mutable_compact_power()->set_enabled(false);
+    FtraceConfigId id = 43;
+    ASSERT_TRUE(muxer.SetupConfig(id, cfg));
+    const FtraceDataSourceConfig* ds_config = muxer.GetDataSourceConfig(id);
+    ASSERT_TRUE(ds_config);
+    EXPECT_FALSE(ds_config->compact_power.enabled());
+  }
+  {
+    // Explicitly enabled with both events requested.
+    FtraceConfig cfg =
+        CreateFtraceConfig({"power/cpu_idle", "power/cpu_frequency"});
+    cfg.mutable_compact_power()->set_enabled(true);
+    FtraceConfigId id = 44;
+    ASSERT_TRUE(muxer.SetupConfig(id, cfg));
+    const FtraceDataSourceConfig* ds_config = muxer.GetDataSourceConfig(id);
+    ASSERT_TRUE(ds_config);
+    EXPECT_THAT(ds_config->event_filter.GetEnabledEvents(),
+                Contains(kFakeCpuIdleEventId));
+    EXPECT_THAT(ds_config->event_filter.GetEnabledEvents(),
+                Contains(kFakeCpuFreqEventId));
+    EXPECT_TRUE(ds_config->compact_power.enabled());
+    EXPECT_TRUE(ds_config->compact_power.compact_idle);
+    EXPECT_TRUE(ds_config->compact_power.compact_freq);
+  }
+  {
+    // Explicitly enabled with only power/cpu_idle requested.
+    FtraceConfig cfg = CreateFtraceConfig({"power/cpu_idle"});
+    cfg.mutable_compact_power()->set_enabled(true);
+    FtraceConfigId id = 45;
+    ASSERT_TRUE(muxer.SetupConfig(id, cfg));
+    const FtraceDataSourceConfig* ds_config = muxer.GetDataSourceConfig(id);
+    ASSERT_TRUE(ds_config);
+    EXPECT_TRUE(ds_config->compact_power.enabled());
+    EXPECT_TRUE(ds_config->compact_power.compact_idle);
+    EXPECT_FALSE(ds_config->compact_power.compact_freq);
+  }
+  {
+    // Explicitly enabled without requesting either power event -> stays off.
+    FtraceConfig cfg = CreateFtraceConfig({"sched/sched_switch"});
+    cfg.mutable_compact_power()->set_enabled(true);
+    FtraceConfigId id = 46;
+    ASSERT_TRUE(muxer.SetupConfig(id, cfg));
+    const FtraceDataSourceConfig* ds_config = muxer.GetDataSourceConfig(id);
+    ASSERT_TRUE(ds_config);
+    EXPECT_FALSE(ds_config->compact_power.enabled());
+    EXPECT_FALSE(ds_config->compact_power.compact_idle);
+    EXPECT_FALSE(ds_config->compact_power.compact_freq);
+  }
+}
+
+TEST_F(FtraceConfigMuxerTest, CompactPowerConfigPartialValidFormat) {
+  CompactPowerSimpleEventFormat idle_fmt{};
+  idle_fmt.event_id = kFakeCpuIdleEventId;
+  CompactPowerEventFormat idle_only_format{/*idle_valid=*/true,
+                                           /*freq_valid=*/false, idle_fmt,
+                                           CompactPowerSimpleEventFormat{}};
+
+  std::unique_ptr<ProtoTranslationTable> table = CreateFakeTable(
+      InvalidCompactSchedEventFormatForTesting(), idle_only_format);
+  FtraceConfigMuxer muxer(&tracefs_, &atrace_wrapper_, table.get(),
+                          GetSyscallTable(),
+                          GetAccessiblePredefinedTracePoints(table.get()), {});
+
+  ON_CALL(tracefs_, ReadFileIntoString("/root/current_tracer"))
+      .WillByDefault(Return("nop"));
+  ON_CALL(tracefs_, ReadFileIntoString("/root/events/enable"))
+      .WillByDefault(Return("0"));
+
+  FtraceConfig cfg =
+      CreateFtraceConfig({"power/cpu_idle", "power/cpu_frequency"});
+  cfg.mutable_compact_power()->set_enabled(true);
+  FtraceConfigId id = 47;
+  FtraceSetupErrors errors;
+  ASSERT_TRUE(muxer.SetupConfig(id, cfg, &errors));
+  const FtraceDataSourceConfig* ds_config = muxer.GetDataSourceConfig(id);
+  ASSERT_TRUE(ds_config);
+  EXPECT_TRUE(ds_config->compact_power.enabled());
+  EXPECT_TRUE(ds_config->compact_power.compact_idle);
+  EXPECT_FALSE(ds_config->compact_power.compact_freq);
+  EXPECT_THAT(
+      errors.failed_ftrace_events,
+      Contains(
+          "perfetto/compact_power (unexpected cpu_frequency event format)"));
+  EXPECT_THAT(
+      errors.failed_ftrace_events,
+      Not(Contains(
+          "perfetto/compact_power (unexpected cpu_idle event format)")));
 }
 
 TEST_F(FtraceConfigMuxerTest, AtraceAddedEvents) {
@@ -1258,6 +1403,36 @@ TEST_F(FtraceConfigMuxerFakeTableTest, CompactSchedConfigWithInvalidFormat) {
   EXPECT_THAT(ds_config->event_filter.GetEnabledEvents(),
               Contains(kFakeSchedSwitchEventId));
   EXPECT_FALSE(ds_config->compact_sched.enabled);
+}
+
+TEST_F(FtraceConfigMuxerFakeTableTest, CompactPowerConfigWithInvalidFormat) {
+  FtraceConfig config =
+      CreateFtraceConfig({"power/cpu_idle", "power/cpu_frequency"});
+  config.mutable_compact_power()->set_enabled(true);
+
+  ON_CALL(tracefs_, ReadFileIntoString("/root/current_tracer"))
+      .WillByDefault(Return("nop"));
+  ON_CALL(tracefs_, ReadFileIntoString("/root/events/enable"))
+      .WillByDefault(Return("0"));
+
+  FtraceConfigId id = 68;
+  FtraceSetupErrors errors;
+  ASSERT_TRUE(model_.SetupConfig(id, config, &errors));
+
+  const FtraceDataSourceConfig* ds_config = model_.GetDataSourceConfig(id);
+  ASSERT_TRUE(ds_config);
+  EXPECT_THAT(ds_config->event_filter.GetEnabledEvents(),
+              Contains(kFakeCpuIdleEventId));
+  EXPECT_THAT(ds_config->event_filter.GetEnabledEvents(),
+              Contains(kFakeCpuFreqEventId));
+  EXPECT_FALSE(ds_config->compact_power.enabled());
+  EXPECT_THAT(
+      errors.failed_ftrace_events,
+      Contains("perfetto/compact_power (unexpected cpu_idle event format)"));
+  EXPECT_THAT(
+      errors.failed_ftrace_events,
+      Contains(
+          "perfetto/compact_power (unexpected cpu_frequency event format)"));
 }
 
 TEST_F(FtraceConfigMuxerFakeTableTest, SkipGenericEventsOption) {

@@ -56,6 +56,17 @@ struct alignas(8) InlineSchedWaking {
 // data in trace processor that this struct is as small as possible.
 static_assert(sizeof(InlineSchedWaking) == 16);
 
+struct alignas(8) InlineCpuIdle {
+  uint32_t state;
+};
+static_assert(sizeof(InlineCpuIdle) == 8);
+
+struct alignas(8) InlineCpuFreq {
+  uint32_t state;
+  uint32_t target_cpu;
+};
+static_assert(sizeof(InlineCpuFreq) == 8);
+
 struct alignas(8) JsonEvent {
   int64_t dur = std::numeric_limits<int64_t>::max();
 

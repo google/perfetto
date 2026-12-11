@@ -1662,6 +1662,98 @@ base::Status FtraceParser::ParseInlineSchedWaking(
   return base::OkStatus();
 }
 
+base::Status FtraceParser::ParseInlineCpuIdle(uint32_t cpu,
+                                              int64_t ts,
+                                              const InlineCpuIdle& data) {
+  MaybeOnFirstFtraceEvent();
+  bool parse_only_into_raw = false;
+  if (PERFETTO_UNLIKELY(ts < soft_drop_ftrace_data_before_ts_)) {
+    parse_only_into_raw = true;
+    if (ts < drop_ftrace_data_before_ts_) {
+      context_->stats_tracker->IncrementStats(
+          stats::ftrace_packet_before_tracing_start);
+      return base::OkStatus();
+    }
+  }
+
+  if (PERFETTO_LIKELY(context_->config.ingest_ftrace_in_raw_table)) {
+    using protos::pbzero::CpuIdleFtraceEvent;
+    using protos::pbzero::FtraceEvent;
+    const auto& message_strings =
+        ftrace_message_strings_[FtraceEvent::kCpuIdleFieldNumber];
+    UniqueTid utid = context_->process_tracker->swapper_utid();
+    auto ucpu = context_->cpu_tracker->GetOrCreateCpu(cpu);
+    tables::FtraceEventTable::Id id =
+        context_->storage->mutable_ftrace_event_table()
+            ->Insert({ts, message_strings.message_name_id, utid, {}, {}, ucpu})
+            .id;
+    auto inserter = context_->args_tracker->AddArgsTo(id);
+    inserter.AddArg(
+        message_strings.field_name_ids[CpuIdleFtraceEvent::kStateFieldNumber],
+        Variadic::UnsignedInteger(data.state));
+    inserter.AddArg(
+        message_strings.field_name_ids[CpuIdleFtraceEvent::kCpuIdFieldNumber],
+        Variadic::UnsignedInteger(cpu));
+  }
+
+  if (PERFETTO_UNLIKELY(parse_only_into_raw)) {
+    return base::OkStatus();
+  }
+
+  TrackId track = context_->track_tracker->InternTrack(
+      tracks::kCpuIdleBlueprint, tracks::Dimensions(cpu));
+  context_->event_tracker->PushCounter(ts, static_cast<double>(data.state),
+                                       track);
+  return base::OkStatus();
+}
+
+base::Status FtraceParser::ParseInlineCpuFreq(uint32_t cpu,
+                                              int64_t ts,
+                                              const InlineCpuFreq& data) {
+  MaybeOnFirstFtraceEvent();
+  bool parse_only_into_raw = false;
+  if (PERFETTO_UNLIKELY(ts < soft_drop_ftrace_data_before_ts_)) {
+    parse_only_into_raw = true;
+    if (ts < drop_ftrace_data_before_ts_) {
+      context_->stats_tracker->IncrementStats(
+          stats::ftrace_packet_before_tracing_start);
+      return base::OkStatus();
+    }
+  }
+
+  if (PERFETTO_LIKELY(context_->config.ingest_ftrace_in_raw_table)) {
+    using protos::pbzero::CpuFrequencyFtraceEvent;
+    using protos::pbzero::FtraceEvent;
+    const auto& message_strings =
+        ftrace_message_strings_[FtraceEvent::kCpuFrequencyFieldNumber];
+    UniqueTid utid = context_->process_tracker->swapper_utid();
+    auto ucpu = context_->cpu_tracker->GetOrCreateCpu(cpu);
+    tables::FtraceEventTable::Id id =
+        context_->storage->mutable_ftrace_event_table()
+            ->Insert({ts, message_strings.message_name_id, utid, {}, {}, ucpu})
+            .id;
+    auto inserter = context_->args_tracker->AddArgsTo(id);
+    inserter.AddArg(
+        message_strings
+            .field_name_ids[CpuFrequencyFtraceEvent::kStateFieldNumber],
+        Variadic::UnsignedInteger(data.state));
+    inserter.AddArg(
+        message_strings
+            .field_name_ids[CpuFrequencyFtraceEvent::kCpuIdFieldNumber],
+        Variadic::UnsignedInteger(data.target_cpu));
+  }
+
+  if (PERFETTO_UNLIKELY(parse_only_into_raw)) {
+    return base::OkStatus();
+  }
+
+  TrackId track = context_->track_tracker->InternTrack(
+      tracks::kCpuFrequencyBlueprint, tracks::Dimensions(data.target_cpu));
+  context_->event_tracker->PushCounter(ts, static_cast<double>(data.state),
+                                       track);
+  return base::OkStatus();
+}
+
 void FtraceParser::MaybeOnFirstFtraceEvent() {
   if (PERFETTO_LIKELY(has_seen_first_ftrace_packet_)) {
     return;

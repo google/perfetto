@@ -70,6 +70,12 @@ class FtraceParser {
   base::Status ParseInlineSchedWaking(uint32_t cpu,
                                       int64_t ts,
                                       const InlineSchedWaking& data);
+  base::Status ParseInlineCpuIdle(uint32_t cpu,
+                                  int64_t ts,
+                                  const InlineCpuIdle& data);
+  base::Status ParseInlineCpuFreq(uint32_t cpu,
+                                  int64_t ts,
+                                  const InlineCpuFreq& data);
 
  private:
   void ParseLegacyGenericFtrace(int64_t timestamp,

@@ -70,6 +70,7 @@ using protos::pbzero::FtraceEventBundle;
 namespace {
 
 constexpr uint32_t kSequenceScopedClockId = 64;
+constexpr uint32_t kMaxCpuCount = 1024;
 
 // Fast path for parsing the event id of an ftrace event.
 // Speculate on the fact that, if the timestamp was found, the common pid
@@ -126,7 +127,6 @@ base::Status FtraceTokenizer::TokenizeFtraceBundle(
   }
 
   uint32_t cpu = decoder.cpu();
-  static constexpr uint32_t kMaxCpuCount = 1024;
   if (PERFETTO_UNLIKELY(cpu >= kMaxCpuCount)) {
     return base::ErrStatus(
         "CPU %u is greater than maximum allowed of %u. This is likely because "
@@ -153,6 +153,10 @@ base::Status FtraceTokenizer::TokenizeFtraceBundle(
 
   if (decoder.has_compact_sched()) {
     TokenizeFtraceCompactSched(cpu, clock_id, decoder.compact_sched());
+  }
+
+  if (decoder.has_compact_power()) {
+    TokenizeFtraceCompactPower(cpu, clock_id, decoder.compact_power());
   }
 
   for (auto it = decoder.event(); it; ++it) {
@@ -410,6 +414,72 @@ void FtraceTokenizer::TokenizeFtraceCompactSchedSwitch(
   if (parse_error || !sizes_match)
     context_->stats_tracker->IncrementStats(
         stats::compact_sched_has_parse_errors);
+}
+
+PERFETTO_ALWAYS_INLINE
+void FtraceTokenizer::TokenizeFtraceCompactPower(uint32_t cpu,
+                                                 ClockTracker::ClockId clock_id,
+                                                 protozero::ConstBytes packet) {
+  FtraceEventBundle::CompactPower::Decoder compact_power(packet);
+  TokenizeFtraceCompactPowerIdle(cpu, clock_id, compact_power);
+  TokenizeFtraceCompactPowerFreq(cpu, clock_id, compact_power);
+}
+
+void FtraceTokenizer::TokenizeFtraceCompactPowerIdle(
+    uint32_t cpu,
+    ClockTracker::ClockId clock_id,
+    const FtraceEventBundle::CompactPower::Decoder& compact) {
+  uint64_t timestamp_acc = 0;
+  bool parse_error = false;
+  auto timestamp_it = compact.idle_timestamp(&parse_error);
+  auto state_it = compact.idle_state(&parse_error);
+  for (; timestamp_it && state_it; ++timestamp_it, ++state_it) {
+    timestamp_acc += *timestamp_it;
+    // Wrapping -1 restores 0 -> 0xffffffff (idle exit), 1 -> 0, etc.
+    InlineCpuIdle event{static_cast<uint32_t>(*state_it - 1u)};
+    std::optional<int64_t> timestamp = context_->clock_tracker->ToTraceTime(
+        clock_id, static_cast<int64_t>(timestamp_acc));
+    if (!timestamp.has_value()) {
+      return;
+    }
+    module_context_->PushInlineCpuIdle(cpu, *timestamp, event);
+  }
+  bool sizes_match = !timestamp_it && !state_it;
+  if (parse_error || !sizes_match) {
+    context_->stats_tracker->IncrementStats(
+        stats::compact_power_has_parse_errors);
+  }
+}
+
+void FtraceTokenizer::TokenizeFtraceCompactPowerFreq(
+    uint32_t cpu,
+    ClockTracker::ClockId clock_id,
+    const FtraceEventBundle::CompactPower::Decoder& compact) {
+  uint64_t timestamp_acc = 0;
+  bool parse_error = false;
+  auto timestamp_it = compact.freq_timestamp(&parse_error);
+  auto state_it = compact.freq_state(&parse_error);
+  auto cpu_id_it = compact.freq_cpu_id(&parse_error);
+  for (; timestamp_it && state_it && cpu_id_it;
+       ++timestamp_it, ++state_it, ++cpu_id_it) {
+    if (PERFETTO_UNLIKELY(*cpu_id_it >= kMaxCpuCount)) {
+      parse_error = true;
+      break;
+    }
+    timestamp_acc += *timestamp_it;
+    InlineCpuFreq event{*state_it, *cpu_id_it};
+    std::optional<int64_t> timestamp = context_->clock_tracker->ToTraceTime(
+        clock_id, static_cast<int64_t>(timestamp_acc));
+    if (!timestamp.has_value()) {
+      return;
+    }
+    module_context_->PushInlineCpuFreq(cpu, *timestamp, event);
+  }
+  bool sizes_match = !timestamp_it && !state_it && !cpu_id_it;
+  if (parse_error || !sizes_match) {
+    context_->stats_tracker->IncrementStats(
+        stats::compact_power_has_parse_errors);
+  }
 }
 
 void FtraceTokenizer::TokenizeFtraceCompactSchedWaking(

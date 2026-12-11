@@ -78,6 +78,7 @@ from diff_tests.parser.etw.tests import Etw
 from diff_tests.parser.fs.tests import Fs
 from diff_tests.parser.ftrace.adreno_cmdbatch_tests import AdrenoCmdbatch
 from diff_tests.parser.ftrace.block_io_tests import BlockIo
+from diff_tests.parser.ftrace.compact_power_tests import CompactPower
 from diff_tests.parser.ftrace.ftrace_crop_tests import FtraceCrop
 from diff_tests.parser.ftrace.kprobes_tests import Kprobes
 from diff_tests.parser.ftrace.thermal_exynos_tests import ThermalExynos
@@ -295,6 +296,7 @@ def fetch_all_diff_tests(
       ParsingMemoryCounters,
       AdrenoCmdbatch,
       BlockIo,
+      CompactPower,
       FtraceCrop,
       Kprobes,
       ThermalExynos,
