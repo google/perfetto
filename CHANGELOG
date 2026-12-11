@@ -13,7 +13,12 @@ Unreleased:
   UI:
    *
   SDK:
-   *
+   * Replaced the is_name_static bool on
+     PerfettoTe{Named,Counter,State}TrackRegister() and
+     PerfettoTe{Named,Counter,State}TrackFillDesc() with
+     PerfettoTe{Named,Counter,State}TrackParams structs (breaking change).
+     Callers can now set TrackDescriptor and CounterDescriptor fields such as
+     CounterDescriptor.categories.
 
 v60.0 - 2026-12-09:
   Tracing service and probes:
