@@ -4325,4 +4325,162 @@ TEST_F(SharedLibTrackEventTest, TrackEventHlStaticName) {
   EXPECT_THAT(inline_names, ElementsAre(kStaticName));
 }
 
+TEST_F(SharedLibTrackEventTest, RecoverIncrementalStateAfterSmbDrop) {
+  struct BlockerState {
+    WaitableEvent on_flush_started;
+    WaitableEvent on_flush_unblocked;
+    std::atomic<bool> block_first{true};
+  };
+
+  static BlockerState* active_blocker = nullptr;
+  static bool registered = [] {
+    static struct PerfettoDs blocker = PERFETTO_DS_INIT();
+    struct PerfettoDsParams ds_params = PerfettoDsParamsDefault();
+    ds_params.on_flush_cb = [](struct PerfettoDsImpl*, PerfettoDsInstanceIndex,
+                               void*, void*, struct PerfettoDsOnFlushArgs*) {
+      if (active_blocker && active_blocker->block_first.exchange(false)) {
+        active_blocker->on_flush_started.Notify();
+        active_blocker->on_flush_unblocked.WaitForNotification();
+      }
+    };
+    return PerfettoDsRegister(&blocker, "com.example.drop_blocker", ds_params);
+  }();
+  ASSERT_TRUE(registered);
+
+  BlockerState blocker_state;
+  active_blocker = &blocker_state;
+  struct ResetGuard {
+    ~ResetGuard() { active_blocker = nullptr; }
+  } guard;
+
+  // Build a config with incremental_state_clear disabled (0) so recovery relies
+  // solely on TraceWriter drop_count detection, and enable both track_event
+  // and the blocker data source.
+  const char* enabled_cats[] = {"*", nullptr};
+  struct PerfettoTraceConfigArgs args = PERFETTO_TRACE_CONFIG_ARGS_INIT();
+  args.buffer_size_kb = 1024;
+  args.incremental_state_clear_period_ms = 0;
+  args.enable_track_event = true;
+  args.enabled_categories = enabled_cats;
+
+  struct PerfettoPbMsgWriter writer;
+  struct PerfettoHeapBuffer* hb = PerfettoHeapBufferCreate(&writer);
+  struct perfetto_protos_TraceConfig cfg;
+  PerfettoPbMsgInit(&cfg.msg, &writer);
+  PerfettoTraceConfigWrite(&cfg, &args);
+  {
+    struct perfetto_protos_TraceConfig_DataSource ds;
+    struct perfetto_protos_DataSourceConfig ds_cfg;
+    perfetto_protos_TraceConfig_begin_data_sources(&cfg, &ds);
+    perfetto_protos_TraceConfig_DataSource_begin_config(&ds, &ds_cfg);
+    perfetto_protos_DataSourceConfig_set_cstr_name(&ds_cfg,
+                                                   "com.example.drop_blocker");
+    perfetto_protos_TraceConfig_DataSource_end_config(&ds, &ds_cfg);
+    perfetto_protos_TraceConfig_end_data_sources(&cfg, &ds);
+  }
+  PerfettoPbMsgFinalize(&cfg.msg);
+  size_t cfg_size = PerfettoPbMsgWriterGetWrittenSize(&writer);
+  std::vector<uint8_t> cfg_buf(cfg_size);
+  PerfettoHeapBufferCopyInto(hb, &writer, cfg_buf.data(), cfg_size);
+  PerfettoHeapBufferDestroy(hb, &writer);
+
+  struct PerfettoTracingSessionImpl* ts =
+      PerfettoTracingSessionCreate(PERFETTO_BACKEND_IN_PROCESS);
+  ASSERT_NE(ts, nullptr);
+  ASSERT_EQ(PerfettoTracingSessionSetupWithFd(ts, cfg_buf.data(), cfg_size, -1),
+            PERFETTO_TRACING_SESSION_OK);
+  ASSERT_EQ(PerfettoTracingSessionStartBlockingWithStatus(ts),
+            PERFETTO_TRACING_SESSION_OK);
+  TracingSession session = TracingSession::Adopt(ts);
+
+  PERFETTO_TE(cat1, PERFETTO_TE_INSTANT("before_drop"));
+
+  // Block the service thread inside OnFlush so SMB chunks cannot drain while
+  // we flood track events until the writer enters drop mode.
+  PerfettoTracingSessionFlushAsync(ts, 0, nullptr, nullptr);
+  blocker_state.on_flush_started.WaitForNotification();
+
+  std::string large_str(1024, 'x');
+  for (int i = 0; i < 2048; i++) {
+    PERFETTO_TE(cat1, PERFETTO_TE_INSTANT("flood"),
+                PERFETTO_TE_ARG_STRING("payload", large_str.c_str()));
+  }
+
+  blocker_state.on_flush_unblocked.Notify();
+  ASSERT_TRUE(session.FlushBlocking(5000));
+
+  PERFETTO_TE(cat1, PERFETTO_TE_INSTANT("before_drop"));
+  PERFETTO_TE(cat1, PERFETTO_TE_INSTANT("after_drop"));
+
+  session.StopBlocking();
+  std::vector<uint8_t> data = session.ReadBlocking();
+
+  bool saw_dropped = false;
+  bool saw_clear_after_drop = false;
+  std::vector<std::string> names_after_clear;
+  std::vector<uint64_t> event_iids_after_clear;
+  std::map<uint64_t, std::string> name_by_iid_after_clear;
+
+  for (auto packet :
+       IdFieldView(data, perfetto_protos_Trace_packet_field_number)) {
+    IdFieldView dropped(
+        packet,
+        perfetto_protos_TracePacket_previous_packet_dropped_field_number);
+    if (dropped.size() > 0 && dropped.front().value.integer64 != 0) {
+      saw_dropped = true;
+    }
+    IdFieldView seq_flags(
+        packet, perfetto_protos_TracePacket_sequence_flags_field_number);
+    if (saw_dropped && seq_flags.size() > 0 &&
+        (seq_flags.front().value.integer64 &
+         perfetto_protos_TracePacket_SEQ_INCREMENTAL_STATE_CLEARED) != 0) {
+      saw_clear_after_drop = true;
+      names_after_clear.clear();
+      event_iids_after_clear.clear();
+      name_by_iid_after_clear.clear();
+    }
+    if (!saw_clear_after_drop) {
+      continue;
+    }
+    for (auto interned : IdFieldView(
+             packet, perfetto_protos_TracePacket_interned_data_field_number)) {
+      for (auto entry :
+           IdFieldView(interned,
+                       perfetto_protos_InternedData_event_names_field_number)) {
+        IdFieldView iid_f(entry, perfetto_protos_EventName_iid_field_number);
+        IdFieldView name_f(entry, perfetto_protos_EventName_name_field_number);
+        if (iid_f.size() == 1 && name_f.size() == 1) {
+          std::string s(reinterpret_cast<const char*>(
+                            name_f.front().value.delimited.start),
+                        name_f.front().value.delimited.len);
+          names_after_clear.push_back(s);
+          name_by_iid_after_clear[iid_f.front().value.integer64] = s;
+        }
+      }
+    }
+    for (auto te : IdFieldView(
+             packet, perfetto_protos_TracePacket_track_event_field_number)) {
+      for (auto iid_f :
+           IdFieldView(te, perfetto_protos_TrackEvent_name_iid_field_number)) {
+        event_iids_after_clear.push_back(iid_f.value.integer64);
+      }
+    }
+  }
+
+  EXPECT_TRUE(saw_dropped);
+  EXPECT_TRUE(saw_clear_after_drop);
+  EXPECT_THAT(names_after_clear, testing::Contains("before_drop"));
+  EXPECT_THAT(names_after_clear, testing::Contains("after_drop"));
+
+  std::vector<std::string> resolved_names;
+  for (uint64_t iid : event_iids_after_clear) {
+    auto it = name_by_iid_after_clear.find(iid);
+    if (it != name_by_iid_after_clear.end()) {
+      resolved_names.push_back(it->second);
+    }
+  }
+  EXPECT_THAT(resolved_names,
+              testing::IsSupersetOf({"before_drop", "after_drop"}));
+}
+
 }  // namespace

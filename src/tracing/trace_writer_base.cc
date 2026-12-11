@@ -25,4 +25,8 @@ namespace perfetto {
 
 TraceWriterBase::~TraceWriterBase() = default;
 
+bool TraceWriterBase::is_dropping() const {
+  return false;
+}
+
 }  // namespace perfetto

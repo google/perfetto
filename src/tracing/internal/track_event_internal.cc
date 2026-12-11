@@ -416,6 +416,7 @@ void TrackEventInternal::ResetIncrementalState(
     TrackEventIncrementalState* incr_state,
     const TrackEventTlsState& tls_state,
     const TraceTimestamp& timestamp) {
+  const uint64_t drop_count_before = trace_writer->drop_count();
   auto sequence_timestamp = timestamp;
   if (timestamp.clock_id != kClockIdIncremental) {
     sequence_timestamp = TrackEventInternal::GetTraceTime();
@@ -486,6 +487,11 @@ void TrackEventInternal::ResetIncrementalState(
     }
   }
 
+  if (PERFETTO_UNLIKELY(trace_writer->is_dropping() ||
+                        trace_writer->drop_count() != drop_count_before)) {
+    return;
+  }
+
   // Every thread should write a descriptor for its default track, because most
   // trace points won't explicitly reference it. We also write the process
   // descriptor from every thread that writes trace events to ensure it gets
@@ -493,10 +499,18 @@ void TrackEventInternal::ResetIncrementalState(
   incr_state->seen_tracks.insert(default_track.uuid);
   WriteTrackDescriptor(default_track, trace_writer, incr_state, tls_state,
                        sequence_timestamp);
+  if (PERFETTO_UNLIKELY(trace_writer->is_dropping() ||
+                        trace_writer->drop_count() != drop_count_before)) {
+    return;
+  }
 
   incr_state->seen_tracks.insert(ProcessTrack::Current().uuid);
   WriteTrackDescriptor(ProcessTrack::Current(), trace_writer, incr_state,
                        tls_state, sequence_timestamp);
+  if (PERFETTO_UNLIKELY(trace_writer->is_dropping() ||
+                        trace_writer->drop_count() != drop_count_before)) {
+    return;
+  }
 
   if (tls_state.enable_thread_time_sampling) {
     WriteTrackDescriptor(thread_time_counter_track, trace_writer, incr_state,
