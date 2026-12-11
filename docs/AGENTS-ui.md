@@ -381,6 +381,34 @@ Follow these guidelines for TypeScript code:
   - `deferred.ts` - Promise utilities
   - `string_utils.ts` - String manipulation
   - `array_utils.ts` - Array helpers
+  - `math_utils.ts` - Numeric helpers (e.g. `clamp()`)
+- **Never use sentinel values for missing data**: Represent "maybe missing" in the type (`number | undefined`) instead of coercing to `0` or `''`, which downstream code then has to treat as missing (and which gets displayed as e.g. "pid 0").
+- **Build objects in one go**: Construct data objects (e.g. query result rows) fully and make them `readonly`, rather than creating them partially and patching them afterwards. Only fields that are genuinely filled in later should be mutable.
+- **No late-initialized optional fields**: Don't keep `private foo?: X` fields that are set in `onTraceLoad()` and read back via `assertExists(this.foo)`. Pass the value as a local or capture it in a closure.
+
+### Null safety with `noUncheckedIndexedAccess`
+
+`noUncheckedIndexedAccess` is enabled, so indexing an array or record yields `T | undefined`. Handle it properly rather than silencing it:
+
+- **Don't use `!` to silence index access.** It costs nothing at runtime but hides bugs. The only exception is hot loops where the index is provably in range (e.g. `i < arr.length`); add a comment explaining why it's safe.
+- **Prefer `for...of` / `arr.entries()`** over index loops, so there's nothing to be undefined.
+- **Read then check, don't check `length` then index:**
+  ```typescript
+  // Bad
+  if (arr.length === 0) return undefined;
+  return arr[0]!.name;
+
+  // Good
+  const first = arr[0];
+  if (first === undefined) return undefined;
+  return first.name;
+  ```
+- **Parallel arrays**: assert the lengths match once before the loop, or iterate one and use `!` on the other with a comment saying the lengths match.
+- **Record / index-signature lookups**: use `?? default`, or narrow the key to a literal union so the lookup is total.
+- **`split()` and regex destructures** may be shorter than expected; treat elements as optional unless the format has already been validated.
+- Use `str.charAt(i)` rather than `str[i]!`. Use tuple types (`[number, number]`) for fixed-length data.
+- When an invariant depends on external or untrusted data, use `assertDefined(x)` (narrows) or `ensureDefined(x)` (inline) from `base/assert`, never `!`. Use the `*Exists()` variants only if `null` must also be rejected.
+- **Removing a `!` must not change behaviour.** e.g. replacing `x!` with `x ?? null` turns `undefined` into a SQL `NULL` in `DataGrid`. Prefer existing helpers (`clamp()`, `charAt()`) over clever rewrites.
 
 ## Working with TraceProcessor
 
