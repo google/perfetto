@@ -634,6 +634,26 @@ m('a', {href: 'https://example.com', target: '_blank'}, 'Link')
 m(Anchor, {href: 'https://example.com', icon: Icons.ExternalLink}, 'Link')
 ```
 
+### Visual Design
+
+**Match the existing visual style:**
+Keep new UI in line with the rest of the Perfetto UI and widgets: precise, minimal, and clean.
+
+**Avoid unnecessary chips, badges, and filler:**
+Don't fill empty space or decorate every label with extra chips, badges, or other clutter. Only add them when they carry meaningful information or state.
+
+**Avoid middots (`·`):**
+Don't join inline values with middots (e.g. `0 · Foreground`). Prefer plain punctuation or spacing (e.g. `0 (Foreground)`).
+
+**Avoid decorative indicator dots:**
+Don't add colored or glowing status indicator dots to badges and labels (e.g. a pulsing green dot next to "Connected" or "Live"). Prefer standard Perfetto widget styling (`Chip`, `Icon`, semantic intents) to convey state.
+
+**Avoid em dashes (`—`):**
+Don't use em dashes in labels, descriptions, tooltips, or empty states. Prefer commas, parentheses, hyphens, colons, or separate sentences instead.
+
+**Avoid `compact: true` on `Button`:**
+Prefer default-sized buttons. Only use `compact: true` in very compact spaces like table rows or the timeline.
+
 ### Naming Conventions
 
 **Settings/flags should use reverse-DNS format:**
