@@ -133,6 +133,14 @@ class PlanCodec {
     values->resize(Count(values->size()));
     Bytes(values->data(), values->size() * sizeof(T));
   }
+  template <typename T>
+  void Opt(std::optional<T>* value) {
+    bool present = value->has_value();
+    Pod(&present);
+    T inner = value->value_or(T{});
+    Pod(&inner);
+    *value = present ? std::make_optional(inner) : std::nullopt;
+  }
   // The size of a list: `size` when writing, the size written when reading.
   uint32_t Count(size_t size);
   void Str(std::string* value);

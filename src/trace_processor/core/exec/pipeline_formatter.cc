@@ -42,6 +42,7 @@
 #include "src/trace_processor/core/exec/interval_flatten.h"
 #include "src/trace_processor/core/exec/interval_intersect.h"
 #include "src/trace_processor/core/exec/interval_lanes.h"
+#include "src/trace_processor/core/exec/intervals_from_events.h"
 #include "src/trace_processor/core/exec/join.h"
 #include "src/trace_processor/core/exec/limit.h"
 #include "src/trace_processor/core/exec/operator.h"
@@ -398,6 +399,17 @@ std::string PipelineFormatter::OperatorString(const Operator& op) {
     if (!spec.aggregates.empty()) {
       out += "; " + Aggregates(spec.aggregates);
     }
+    return out + ")";
+  }
+  if (op.Is<IntervalsFromEvents>()) {
+    const IntervalsFromEventsSpec& spec =
+        static_cast<const IntervalsFromEvents&>(op).spec_;
+    std::string out = "IntervalsFromEvents(" + Column(spec.ts_column);
+    if (spec.group_column) {
+      out += ", groups: " + Column(*spec.group_column);
+    }
+    out += "; close: ";
+    out += spec.close_column ? Column(*spec.close_column) : "open";
     return out + ")";
   }
   if (op.Is<Join>()) {

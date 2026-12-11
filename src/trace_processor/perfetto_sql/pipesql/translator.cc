@@ -245,12 +245,11 @@ base::Status Translator::TranslateStage(uint32_t stage) {
       return TranslateIntervalFlatten(this, stage);
     case SYNTAQLITE_NODE_PERFETTO_INTERVAL_FILL_GAPS:
       return TranslateIntervalFillGaps(this, stage);
+    case SYNTAQLITE_NODE_PERFETTO_INTERVALS_FROM_EVENTS:
+      return TranslateIntervalsFromEvents(this, stage);
     // Grammar-accepted stages that do not yet have execution support.
     case SYNTAQLITE_NODE_PERFETTO_INTERVAL_MERGE:
       unsupported = "INTERVAL MERGE";
-      break;
-    case SYNTAQLITE_NODE_PERFETTO_INTERVALS_FROM_EVENTS:
-      unsupported = "INTERVALS FROM EVENTS";
       break;
     case SYNTAQLITE_NODE_PERFETTO_TREE_FIND: {
       const auto* find = Node<SyntaqlitePerfettoTreeFind>(p_, stage);

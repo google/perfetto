@@ -93,6 +93,8 @@ sources and marks the columns that are read:
   FLATTEN` and `AGGREGATE`. If no `TREE ACCUMULATE` output is read, the whole
   stage goes.
 - `INTERVAL FILL GAPS` drops outputs nobody reads.
+- `INTERVALS FROM EVENTS` goes if nothing reads its `dur`, since it passes
+  every row through unchanged.
 - `WHERE`, `ORDER BY` and `DISTINCT` keep the columns they compare, and
   `AGGREGATE` keeps its keys.
 
@@ -248,8 +250,30 @@ lane covers. It runs in one of two ways:
   is filled against the whole background.
 
 A filler takes each column from the background column of the same name, else
-the lane's `PER` value, else `NULL`. An input `dur` of `-1` lasts forever.
-Fillers never have zero duration, and output rows are in no particular order.
+the lane's `PER` value, else `NULL`. Fillers never have zero duration, and output rows are in no particular order.
+
+---
+
+## `INTERVALS FROM EVENTS`
+
+Code: `/src/trace_processor/core/exec/intervals_from_events.cc`
+
+Input is grouped by the `PER` keys and sorted by `ts` within each group, with a
+sort added only if needed. A `CLOSING LAST AT` expression is computed into a
+hidden column of every row first, as `EXTEND` would, so any expression the
+pipeline can compute works and can read the row's columns.
+
+`IntervalsFromEvents` passes every row through in order, and adds a `dur`
+column laid out like the batch's other columns. Each event's `dur` is written
+when the row after it is read: the next event's `ts` if it is in the same lane,
+else the close read from the event's own row. Rows without a `ts` sort before
+or after a lane's events, so they also end a lane.
+
+The batch's last event only gets its `dur` once the next batch arrives, so
+each batch is held until then and output one call late. Holding a batch shares
+its buffers and copies nothing. Output batches are the input's, so they stay
+full, and the output keeps the input's grouping and group numbers: a later
+interval stage with the same `PER` sorts nothing again.
 
 ---
 
@@ -521,8 +545,8 @@ when it was set.
   bare `*` only takes columns that are not `qualified_only`. Every column it
   lists, including those from `<alias>.*`, can then be found by bare name.
 
-`AGGREGATE`, `INTERVAL FLATTEN` and `INTERVAL FILL GAPS` also rebuild the row
-and aliases.
+`AGGREGATE`, `INTERVAL FLATTEN`, `INTERVAL FILL GAPS` and `INTERVALS FROM
+EVENTS` also rebuild the row and aliases.
 
 When compiling ends, the columns of the row that are not `qualified_only`
 become the pipeline's output. Pruning starts from those, and lowering maps each

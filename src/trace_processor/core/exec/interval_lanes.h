@@ -57,8 +57,6 @@ struct IntervalLaneSpec {
   uint32_t dur_column = 0;
   FlexVector<uint32_t> key_columns;
   uint32_t group_column = 0;
-  // Whether a dur of -1 is an interval which never ends.
-  bool forever = false;
 };
 
 // Adds the columns an interval input reads to `out`.
@@ -89,30 +87,25 @@ struct IntervalInputName {
   uint32_t number = 0;
 };
 
-// One batch of an interval input: each row's lane and interval. Small, so
-// callers keep it in a local while they loop over the rows. Without a
-// LaneReader, lanes are numbered by `group_column`; with one, `lanes` holds
-// each row's lane.
-class LaneBatch {
+// One batch of an event input: each row's lane and ts. Without a LaneReader,
+// lanes are numbered by `group_column`; with one, `lanes` holds each row's
+// lane.
+class EventBatch {
  public:
-  enum class Result { kOk, kSkip, kNegative, kOverflow };
-
-  LaneBatch(const RowBatch& batch,
-            const IntervalLaneSpec& spec,
-            const uint32_t* lanes = nullptr)
-      : ts_(batch, spec.ts_column),
-        dur_(batch, spec.dur_column),
+  EventBatch(const RowBatch& batch,
+             uint32_t ts_column,
+             std::optional<uint32_t> group_column,
+             const uint32_t* lanes = nullptr)
+      : ts_(batch, ts_column),
         indices_(batch.selection().prefix() ? nullptr
                                             : batch.selection().indices()),
         lanes_(lanes),
-        keyed_(!spec.key_columns.empty()),
-        forever_(spec.forever) {
+        keyed_(group_column.has_value()) {
     if (keyed_) {
-      group_ = batch.column(spec.group_column);
+      group_ = batch.column(*group_column);
     }
   }
 
-  // The lane of row `row`. Rows without keys are all in lane 0.
   PERFETTO_ALWAYS_INLINE uint32_t lane(uint32_t row) const {
     if (!keyed_) {
       return 0;
@@ -121,20 +114,48 @@ class LaneBatch {
                   : group_.At<uint32_t>(indices_ ? indices_[row] : row);
   }
 
+  // Reads row `row`'s ts. False if it has none.
+  PERFETTO_ALWAYS_INLINE bool ReadTs(uint32_t row, int64_t* ts) const {
+    return ts_.Read(row, ts);
+  }
+
+ protected:
+  FlatColumnReader<int64_t> ts_;
+  const uint16_t* indices_;
+  // A copy, so that it is not reloaded for every row.
+  ColumnView group_;
+  // The shared number of each row's lane, if a LaneReader numbered them.
+  const uint32_t* lanes_;
+  bool keyed_;
+};
+
+// One batch of an interval input: each row's lane and interval. Small, so
+// callers keep it in a local while they loop over the rows.
+class LaneBatch : public EventBatch {
+ public:
+  enum class Result { kOk, kSkip, kNegative, kOverflow };
+
+  LaneBatch(const RowBatch& batch,
+            const IntervalLaneSpec& spec,
+            const uint32_t* lanes = nullptr)
+      : EventBatch(batch,
+                   spec.ts_column,
+                   spec.key_columns.empty()
+                       ? std::nullopt
+                       : std::make_optional(spec.group_column),
+                   lanes),
+        dur_(batch, spec.dur_column) {}
+
   // Reads row `row`'s interval [start, end). A row without a ts or dur is
   // kSkip. Error() describes the other failures.
   PERFETTO_ALWAYS_INLINE Result Read(uint32_t row,
                                      int64_t* start,
                                      int64_t* end) const {
     int64_t length;
-    if (!ts_.Read(row, start) || !dur_.Read(row, &length)) {
+    if (!ReadTs(row, start) || !dur_.Read(row, &length)) {
       return Result::kSkip;
     }
     if (PERFETTO_UNLIKELY(*start < 0 || length < 0)) {
-      if (forever_ && length == -1 && *start >= 0) {
-        *end = std::numeric_limits<int64_t>::max();
-        return Result::kOk;
-      }
       return Result::kNegative;
     }
     if (PERFETTO_UNLIKELY(!base::CheckedAdd(*start, length, end))) {
@@ -143,24 +164,12 @@ class LaneBatch {
     return Result::kOk;
   }
 
-  // Why a row of input `name` could not be read.
-  base::Status Error(Result result, const IntervalInputName& name) const {
-    return ErrorOf(result, forever_, name);
-  }
+  // Why a row of input `name` could not be read. Static, so that callers'
+  // LaneBatch locals do not escape into it.
+  static base::Status ErrorOf(Result, const IntervalInputName& name);
 
  private:
-  // Static, so that callers' LaneBatch locals do not escape into it.
-  static base::Status ErrorOf(Result, bool forever, const IntervalInputName&);
-
-  FlatColumnReader<int64_t> ts_;
   FlatColumnReader<int64_t> dur_;
-  const uint16_t* indices_;
-  // A copy, so that it is not reloaded for every row.
-  ColumnView group_;
-  // The shared number of each row's lane, if a LaneReader numbered them.
-  const uint32_t* lanes_;
-  bool keyed_;
-  bool forever_;
 };
 
 // Numbers the lanes of an interval input's batches in a GroupTable, which

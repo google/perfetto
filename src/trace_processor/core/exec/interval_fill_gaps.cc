@@ -195,7 +195,7 @@ base::Status IntervalFillGaps::Cover(const RowBatch& in, State& s) const {
       if (result == LaneBatch::Result::kSkip) {
         continue;
       }
-      return lanes.Error(result, {kName, "the input"});
+      return LaneBatch::ErrorOf(result, {kName, "the input"});
     }
     s.gaps.Cover(static_cast<Ts>(start), static_cast<Ts>(end));
   }
