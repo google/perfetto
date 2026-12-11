@@ -16,15 +16,19 @@
 
 #include "src/trace_processor/shell/util_subcommand.h"
 
+#include <algorithm>
 #include <cinttypes>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <istream>
 #include <memory>
+#include <optional>
 #include <ostream>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "perfetto/base/status.h"
@@ -37,6 +41,7 @@
 #include "perfetto/trace_processor/trace_processor.h"
 #include "src/trace_processor/shell/common_flags.h"
 #include "src/trace_processor/shell/convert_helpers.h"
+#include "src/trace_processor/shell/merge_align.h"
 #include "src/trace_processor/shell/subcommand.h"
 #include "src/trace_processor/util/json_value.h"
 #include "src/trace_processor/util/tar_writer.h"
@@ -154,13 +159,21 @@ Utilities:
   text_to_binary       Convert a text-format trace proto to binary.
 
 merge usage:
-  util merge -o merged.tar [--manifest manifest.json] trace1 trace2 ...
+  util merge -o merged.tar [--manifest manifest.json]
+             [--align-starts | --compare] [--baseline NAME] trace1 trace2 ...
 
   Packs the input traces (and, optionally, a perfetto_manifest JSON file
   configuring the merge) into a TAR archive. Opening the archive, in the UI
   or in trace_processor, imports all the traces as one merged trace on a
   shared timeline. Archive members are named after the inputs' base names,
   which is what the manifest's files[].path entries must match.
+
+  --align-starts shifts every trace so that its first event lines up with
+  the first event of the baseline trace (the first one, or --baseline).
+  --compare does the same and also puts each trace on its own machine named
+  after its file, to compare traces recorded at different times side by
+  side. Both read each trace once more to find where it starts, and only
+  fill in what --manifest leaves out.
 
   Unless --no-validate is given, the tool runs sanity checks on the written
   archive and warns if it would not merge cleanly (--strict turns warnings
@@ -191,6 +204,15 @@ std::vector<FlagSpec> UtilSubcommand::GetFlags() {
       BoolFlag("strict", '\0',
                "merge: fail if the dry-run reports dropped events.",
                &merge_strict_),
+      BoolFlag("align-starts", '\0',
+               "merge: line up every trace's first event with the baseline's.",
+               &merge_align_starts_),
+      BoolFlag("compare", '\0',
+               "merge: --align-starts, with each trace on its own machine.",
+               &merge_compare_),
+      StringFlag("baseline", '\0', "NAME",
+                 "merge: the trace others align to (default: the first).",
+                 &merge_baseline_),
   };
 }
 
@@ -277,6 +299,47 @@ base::Status UtilSubcommand::RunMerge(const SubcommandContext& ctx) {
     RETURN_IF_ERROR(CheckManifestPaths(manifest, member_set));
   }
 
+  const bool quiet = ctx.global && ctx.global->quiet;
+  const bool align = merge_align_starts_ || merge_compare_;
+  if (!merge_baseline_.empty()) {
+    if (!align) {
+      return base::ErrStatus(
+          "merge: --baseline needs --align-starts or --compare.");
+    }
+    auto it = std::find(members.begin(), members.end(), merge_baseline_);
+    if (it == members.end()) {
+      return base::ErrStatus(
+          "merge: --baseline '%s' is not the name of an input trace.",
+          merge_baseline_.c_str());
+    }
+    // The first trace in the archive sets the merged trace's timeline.
+    size_t idx = static_cast<size_t>(it - members.begin());
+    std::rotate(members.begin(), members.begin() + static_cast<long>(idx),
+                members.begin() + static_cast<long>(idx) + 1);
+    std::rotate(inputs.begin(), inputs.begin() + static_cast<long>(idx),
+                inputs.begin() + static_cast<long>(idx) + 1);
+  }
+  if (align) {
+    if (inputs.size() < 2) {
+      return base::ErrStatus(
+          "merge: aligning starts needs at least two traces.");
+    }
+    std::vector<MergeInputStart> starts;
+    for (size_t i = 0; i < inputs.size(); ++i) {
+      ASSIGN_OR_RETURN(MergeInputStart start,
+                       ScanMergeInput(inputs[i], members[i]));
+      starts.push_back(std::move(start));
+    }
+    std::vector<std::string> report;
+    ASSIGN_OR_RETURN(manifest, AlignStartsInManifest(manifest, members, starts,
+                                                     merge_compare_, &report));
+    if (!quiet) {
+      for (const std::string& line : report) {
+        printf("%s\n", line.c_str());
+      }
+    }
+  }
+
   {
     util::TarWriter tar(merge_output_);
     if (!manifest.empty()) {
@@ -286,7 +349,7 @@ base::Status UtilSubcommand::RunMerge(const SubcommandContext& ctx) {
       RETURN_IF_ERROR(tar.AddFileFromPath(members[i], inputs[i]));
     }
   }
-  if (!(ctx.global && ctx.global->quiet))
+  if (!quiet)
     printf("Wrote %s (%zu trace%s%s).\n", merge_output_.c_str(), inputs.size(),
            inputs.size() == 1 ? "" : "s",
            manifest.empty() ? "" : " plus manifest");
@@ -295,8 +358,7 @@ base::Status UtilSubcommand::RunMerge(const SubcommandContext& ctx) {
   if (merge_no_validate_) {
     return base::OkStatus();
   }
-  return ValidateMergedArchive(merge_output_, merge_strict_,
-                               ctx.global && ctx.global->quiet);
+  return ValidateMergedArchive(merge_output_, merge_strict_, quiet);
 }
 
 }  // namespace perfetto::trace_processor::shell

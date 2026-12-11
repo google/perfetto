@@ -3,6 +3,10 @@ Unreleased:
    * Removed: "resolve_process_fds" option in "linux.process_stats" data
      source (deprecated since v52). The option is now a no-op.
   Trace Processor:
+   * Added `--align-starts` and `--compare` to `trace_processor util merge`.
+     They line up the first events of traces whose clocks cannot place
+     them, and `--compare` also keeps each trace on its own machine to
+     compare runs recorded at different times.
    * Fixed the `android_startup` metric, and anything else that includes
      `android.frames.timeline`, using over 10x more memory than in v58 on
      some traces, enough to run out of memory (regression introduced in
