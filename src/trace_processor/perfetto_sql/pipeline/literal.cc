@@ -79,13 +79,18 @@ struct LiteralFetcher : core::ValueFetcher {
 std::optional<std::string> CheckLiteralTypes(core::Op op,
                                              base::Span<const Literal> literals,
                                              core::StorageType type) {
+  bool string_column = type.Is<core::String>();
+  if (op.IsAnyOf<core::OnlyStringOp>() && !string_column) {
+    return std::string(
+        "a string column to match with GLOB or REGEXP, but got a numeric "
+        "column");
+  }
   if (literals.size() == 1 && literals[0].is_given()) {
     return std::nullopt;
   }
-  if (op.IsAnyOf<core::NullOp>() || op.IsAnyOf<core::OnlyStringOp>()) {
+  if (op.IsAnyOf<core::NullOp>()) {
     return std::nullopt;
   }
-  bool string_column = type.Is<core::String>();
   for (const Literal& literal : literals) {
     if (string_column != literal.is_string()) {
       return std::string(string_column ? "a string to compare with a string "

@@ -47,7 +47,7 @@ base::Status RowStore::Append(const RowBatch& in, Context& context) {
     return base::OkStatus();
   }
   if (in.size() > std::numeric_limits<uint32_t>::max() - size_) {
-    return base::ErrStatus("row store: too many rows");
+    return base::ErrStatus("too many rows");
   }
   // The planner guarantees every batch of a step has the same columns.
   PERFETTO_DCHECK(shape_.column_count() == in.column_count());
@@ -124,6 +124,7 @@ bool RowStore::Shares(const RowBatch& in) {
 }
 
 void RowStore::Hold(const RowBatch& in) {
+  PERFETTO_CHECK(held_ < kMaxHeld);
   if (!held_) {
     nullable_.clear();
     nullable_.push_back_multiple(false, in.column_count());
@@ -156,7 +157,6 @@ void RowStore::Hold(const RowBatch& in) {
       in.selection().prefix()) {
     dense_ += in.size();
   } else {
-    PERFETTO_DCHECK(held_ < 1u << (32 - kPlaceRowBits));
     const Selection& selection = in.selection();
     for (uint32_t i = 0; i < in.size(); ++i) {
       places_.push_back((held_ << kPlaceRowBits) | selection[i]);

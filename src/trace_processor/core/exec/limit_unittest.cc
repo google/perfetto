@@ -34,8 +34,8 @@ namespace {
 using testing::ElementsAre;
 
 FlexVector<Pipeline::Step> Limited(ObjectArena& arena,
-                                   std::optional<uint32_t> limit,
-                                   uint32_t offset) {
+                                   std::optional<uint64_t> limit,
+                                   uint64_t offset) {
   FlexVector<Pipeline::Step> steps;
   steps.push_back(arena.New<Limit>(limit, offset));
   return steps;

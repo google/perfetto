@@ -321,8 +321,8 @@ class PerfettoPipeline(TestSuite):
         """))
 
   # AGGREGATE ... GROUP BY gives what SQLite's GROUP BY does.
-  # A key listed again, however it is written, groups nothing new. A stage
-  # which outputs its keys outputs one column for each listed.
+  # A key listed again, however it is written, groups nothing new and is
+  # output once.
   def test_a_repeated_key_groups_once(self):
     return DiffTestBlueprint(
         trace=TextProto(r''),
@@ -349,7 +349,7 @@ class PerfettoPipeline(TestSuite):
         |> AGGREGATE COUNT(*) AS n;
 
         SELECT
-          (SELECT group_concat(cpu || ':' || cpu2 || ':' || n, ' ')
+          (SELECT group_concat(cpu || ':' || n, ' ')
            FROM (SELECT * FROM aggregated ORDER BY cpu)) AS aggregated,
           (SELECT n FROM flattened) AS flattened,
           (SELECT n FROM intersected) AS intersected,
@@ -357,7 +357,7 @@ class PerfettoPipeline(TestSuite):
         """,
         out=Csv("""
         "aggregated","flattened","intersected","filled"
-        "1:1:2 2:2:1",4,5,5
+        "1:2 2:1",4,5,5
         """))
 
   def test_aggregate_matches_group_by(self):
@@ -1929,7 +1929,7 @@ class PerfettoPipeline(TestSuite):
         PERFETTO PRAGMA pipelines = 1;
         CREATE PERFETTO TABLE t AS SELECT 1 AS id;
         FROM t
-        |> EXTEND 0x10 AS h, -5 AS n, 2.5 AS d, -2.5 AS e, -0x8000000000000000 AS m;
+        |> EXTEND 0x10 AS h, -5 AS n, 2.5 AS d, -2.5 AS e, -9223372036854775808 AS m;
         """,
         out=Csv("""
         "id","h","n","d","e","m"
@@ -1954,7 +1954,7 @@ class PerfettoPipeline(TestSuite):
         CREATE PERFETTO TABLE t AS SELECT 1 AS id;
         FROM t |> EXTEND -'a' AS s;
         """,
-        out=ExpectedError('a negated string'))
+        out=ExpectedError('numbers, not strings, in arithmetic'))
 
   # A comparison must match what SQLite computes for the same SQL, including
   # nulls, fractions and integers a double can't hold exactly.
@@ -2431,3 +2431,122 @@ class PerfettoPipeline(TestSuite):
         SELECT * FROM (FROM t);
         """,
         out=ExpectedError('cannot be used inside SQL'))
+
+  def test_order_by_negative_zero_equals_zero(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+        SELECT -0.0 AS x, 2 AS y UNION ALL SELECT 0.0, 1;
+        FROM t |> ORDER BY x, y |> SELECT y;
+        """,
+        out=Csv("""
+        "y"
+        1
+        2
+        """))
+
+  def test_aggregate_null_string_key_stays_null(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+        SELECT 1 AS id, NULL AS k
+        UNION ALL SELECT 2, 'a'
+        UNION ALL SELECT 3, NULL;
+        FROM t
+        |> AGGREGATE COUNT(*) AS c GROUP BY k
+        |> EXTEND k IS NULL AS n, coalesce(k, 'z') AS z
+        |> ORDER BY z;
+        """,
+        out=Csv("""
+        "k","c","n","z"
+        "a",1,0,"a"
+        "[NULL]",2,1,"z"
+        """))
+
+  def test_nan_is_null(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+        SELECT 1 AS id, NULL AS d
+        UNION ALL SELECT 2, 2.0
+        UNION ALL SELECT 3, 3.0;
+        FROM t
+        |> EXTEND d * 1e308 * 1e308 AS inf
+        |> EXTEND inf - inf AS nan
+        |> AGGREGATE COUNT(*) AS c GROUP BY nan
+        |> EXTEND nan IS NULL AS n;
+        """,
+        out=Csv("""
+        "nan","c","n"
+        "[NULL]",3,1
+        """))
+
+  def test_integer_literals_out_of_range(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 9223372036854775807 AS mx;
+        FROM t
+        |> EXTEND -9223372036854775808 AS mn,
+             99999999999999999999 AS big,
+             mx = 9223372036854775808 AS eq
+        |> SELECT mn, big > 1e19 AS big_is_double, eq
+        |> LIMIT -9223372036854775808;
+        """,
+        out=Csv("""
+        "mn","big_is_double","eq"
+        -9223372036854775808,1,0
+        """))
+
+  def test_where_in_empty_list(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 1 AS x UNION ALL SELECT NULL;
+        CREATE PERFETTO TABLE kept AS FROM t |> WHERE x IN ();
+        SELECT count(*) AS n FROM kept;
+        """,
+        out=Csv("""
+        "n"
+        0
+        """))
+
+  def test_where_glob_needs_a_string_column(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 1 AS x;
+        FROM t |> WHERE x GLOB '1*';
+        """,
+        out=ExpectedError('expected a string column to match with GLOB'))
+
+  def test_aggregate_more_than_64_keys(self):
+    cols = ', '.join(f'{i} AS c{i}' for i in range(65))
+    keys = ', '.join(f'c{i}' for i in range(65))
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query=f"""
+        PERFETTO PRAGMA pipelines = 1;
+        FROM (SELECT {cols}, 0 AS ts, 1 AS dur)
+        |> AGGREGATE COUNT(*) AS n GROUP BY {keys};
+        """,
+        out=ExpectedError('more than 64 key columns'))
+
+  def test_aggregate_without_arguments(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 1 AS x;
+        FROM t |> AGGREGATE SUM() AS s;
+        """,
+        out=ExpectedError('expected exactly one argument'))

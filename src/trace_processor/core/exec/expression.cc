@@ -17,6 +17,7 @@
 #include "src/trace_processor/core/exec/expression.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -512,6 +513,27 @@ class Evaluator {
     Validity(in, nullptr, false, false, out);
   }
 
+  // Makes the NaN rows of `o`, the values of `out`, null, as in SQLite.
+  PERFETTO_NO_INLINE void NullNans(const double* o, Register& out) const {
+    uint32_t r = 0;
+    while (r < rows_ && !std::isnan(o[r])) {
+      ++r;
+    }
+    if (r == rows_) {
+      return;
+    }
+    bool had_validity = out.validity != nullptr;
+    BitVector* v = AllocValidity(out);
+    if (!had_validity) {
+      v->FillBits(0, rows_, true);
+    }
+    for (; r < rows_; ++r) {
+      if (std::isnan(o[r])) {
+        v->clear(r);
+      }
+    }
+  }
+
   // False if an integer result did not fit at a row the batch keeps.
   PERFETTO_NO_INLINE bool Arithmetic(const ExprStep& step,
                                      const Selection& selection,
@@ -525,6 +547,7 @@ class Evaluator {
       Validity(a, &b, division, doubles, out);
       DoubleArithmetic(step.op, a.Values<double>(), b.Values<double>(), o,
                        rows_);
+      NullNans(o, out);
       return true;
     }
     int64_t* o = Alloc<int64_t>(out);

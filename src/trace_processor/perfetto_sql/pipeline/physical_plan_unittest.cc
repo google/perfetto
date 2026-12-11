@@ -383,6 +383,11 @@ TEST_F(PhysicalPlanTest, ALimitKeepsOnlyTheRowsItReadsFromASort) {
   EXPECT_EQ(
       plan("FROM t |> ORDER BY n |> WHERE id > 1 |> LIMIT 2"),
       "main: DataframeScan | Sort(#1) / Served | Filter(#0 > ?0) | Limit(2)");
+  // Counts past what a batch or a sort holds are kept whole.
+  EXPECT_EQ(plan("FROM t |> ORDER BY n |> LIMIT 5000000000"),
+            "main: DataframeScan | Sort(#1) / Served | Limit(5000000000)");
+  EXPECT_EQ(plan("FROM t |> LIMIT 2 OFFSET 5000000000"),
+            "main: DataframeScan | Limit(2 offset 5000000000)");
 
   auto lowered = Plan("FROM t |> ORDER BY n |> LIMIT 2 OFFSET 1");
   ASSERT_TRUE(lowered.ok()) << lowered.status().message();
