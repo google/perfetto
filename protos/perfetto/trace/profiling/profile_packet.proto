@@ -150,6 +150,13 @@ message ProfilePacket {
     // Total number of frames without a known mapping, summed over all samples.
     // Synthetic error frames are not counted.
     optional uint64 unknown_mapping_frames = 10;
+    // Number of samples whose callstack contains at least one frame without a
+    // function name after on-device symbolization, with or without a known
+    // mapping. Synthetic error frames are not counted.
+    optional uint64 unknown_frame_samples = 11;
+    // Total number of frames without a function name, summed over all samples.
+    // Includes the frames counted in unknown_mapping_frames.
+    optional uint64 unknown_frames = 12;
   }
 
   repeated ProcessHeapSamples process_dumps = 5;

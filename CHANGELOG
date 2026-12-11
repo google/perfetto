@@ -3,9 +3,9 @@ Unreleased:
    * Removed: "resolve_process_fds" option in "linux.process_stats" data
      source (deprecated since v52). The option is now a no-op.
   Trace Processor:
-   * Added heapprofd_stale_map_samples, heapprofd_stale_map_after_reparse_samples,
-     heapprofd_unknown_mapping_samples and heapprofd_unknown_mapping_frames
-     stats to show unwinding quality of heap profiles.
+   * Added heapprofd unwinding quality stats (stale maps, unknown frames and
+     unwinding errors) and fixed heapprofd_unwind_samples being over-counted
+     for profiles with multiple dumps or heaps.
    * Fixed the `android_startup` metric, and anything else that includes
      `android.frames.timeline`, using over 10x more memory than in v58 on
      some traces, enough to run out of memory (regression introduced in

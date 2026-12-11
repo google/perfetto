@@ -154,10 +154,13 @@ bool DoUnwind(WireMessage* msg,
 
   out->build_ids.resize(out->frames.size());
   for (size_t i = 0; i < out->frames.size(); ++i) {
-    const auto& map_info = out->frames[i].map_info;
+    const FrameData& frame = out->frames[i];
+    const auto& map_info = frame.map_info;
     out->build_ids[i] = map_info != nullptr ? map_info->build_id : "";
-    if (map_info == nullptr || map_info->map_name.empty())
+    if (map_info == nullptr)
       out->unwind_stats.unknown_mapping_frames++;
+    if (frame.function_name.empty())
+      out->unwind_stats.unknown_frames++;
   }
 
   if (result.error_code != UnwindErrorCode::kNone) {
@@ -395,7 +398,7 @@ void UnwindingWorker::HandleBuffer(UnwindingWorker* self,
       if (rec->unwind_stats.reparsed_map)
         client_data->reparses++;
     }
-    rec->unwinding_time_us = static_cast<uint64_t>(
+    rec->unwind_stats.unwinding_time_us = static_cast<uint64_t>(
         ((base::GetWallTimeNs() / 1000) - start_time_us).count());
     delegate->PostAllocRecord(self, std::move(rec));
   } else if (msg.record_type == RecordType::Free) {

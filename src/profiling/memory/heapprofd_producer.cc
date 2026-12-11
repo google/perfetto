@@ -740,6 +740,8 @@ void HeapprofdProducer::SetStats(
       process_state.stale_map_after_reparse_samples);
   stats->set_unknown_mapping_samples(process_state.unknown_mapping_samples);
   stats->set_unknown_mapping_frames(process_state.unknown_mapping_frames);
+  stats->set_unknown_frame_samples(process_state.unknown_frame_samples);
+  stats->set_unknown_frames(process_state.unknown_frames);
   stats->set_total_unwinding_time_us(process_state.total_unwinding_time_us);
   stats->set_client_spinlock_blocked_us(
       process_state.client_spinlock_blocked_us);
@@ -1167,9 +1169,13 @@ void HeapprofdProducer::HandleAllocRecord(AllocRecord* alloc_rec) {
     process_state.unknown_mapping_samples++;
     process_state.unknown_mapping_frames += unwind_stats.unknown_mapping_frames;
   }
+  if (unwind_stats.unknown_frames > 0) {
+    process_state.unknown_frame_samples++;
+    process_state.unknown_frames += unwind_stats.unknown_frames;
+  }
   process_state.heap_samples++;
-  process_state.unwinding_time_us.Add(alloc_rec->unwinding_time_us);
-  process_state.total_unwinding_time_us += alloc_rec->unwinding_time_us;
+  process_state.unwinding_time_us.Add(unwind_stats.unwinding_time_us);
+  process_state.total_unwinding_time_us += unwind_stats.unwinding_time_us;
 
   // abspc may no longer refer to the same functions, as we had to reparse
   // maps. Reset the cache.

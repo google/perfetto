@@ -642,6 +642,9 @@ std::string FormatStats(const protos::gen::ProfilePacket_ProcessStats& stats) {
          std::to_string(stats.unknown_mapping_samples()) + "\n" +
          "unknown_mapping_frames: " +
          std::to_string(stats.unknown_mapping_frames()) + "\n" +
+         "unknown_frame_samples: " +
+         std::to_string(stats.unknown_frame_samples()) + "\n" +
+         "unknown_frames: " + std::to_string(stats.unknown_frames()) + "\n" +
          "unwinding_time_us: " + FormatHistogram(stats.unwinding_time_us());
 }
 

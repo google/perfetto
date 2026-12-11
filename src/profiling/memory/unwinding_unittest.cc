@@ -200,6 +200,9 @@ TEST(UnwindingTest, DoUnwindStaleMapsRateLimited) {
             AllocRecord::StaleMapsStatus::kInitial);
   EXPECT_FALSE(out.unwind_stats.reparsed_map);
   EXPECT_GE(out.unwind_stats.unknown_mapping_frames, 1u);
+  // Frames without a mapping have no function name either.
+  EXPECT_GE(out.unwind_stats.unknown_frames,
+            out.unwind_stats.unknown_mapping_frames);
 }
 
 TEST(AllocRecordArenaTest, Smoke) {
@@ -211,6 +214,8 @@ TEST(AllocRecordArenaTest, Smoke) {
   borrowed->unwind_stats.stale_maps =
       AllocRecord::StaleMapsStatus::kAfterReparse;
   borrowed->unwind_stats.unknown_mapping_frames = 3;
+  borrowed->unwind_stats.unknown_frames = 5;
+  borrowed->unwind_stats.unwinding_time_us = 42;
   a.ReturnAllocRecord(std::move(borrowed));
   auto reused = a.BorrowAllocRecord();
   EXPECT_NE(reused, nullptr);
@@ -219,6 +224,8 @@ TEST(AllocRecordArenaTest, Smoke) {
   EXPECT_EQ(reused->unwind_stats.stale_maps,
             AllocRecord::StaleMapsStatus::kNone);
   EXPECT_EQ(reused->unwind_stats.unknown_mapping_frames, 0u);
+  EXPECT_EQ(reused->unwind_stats.unknown_frames, 0u);
+  EXPECT_EQ(reused->unwind_stats.unwinding_time_us, 0u);
   a.ReturnAllocRecord(std::move(reused));
 }
 
