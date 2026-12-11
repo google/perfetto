@@ -189,13 +189,7 @@ export class MemoryMap implements m.ClassComponent<MemoryMapAttrs> {
 
     // Resolve the selection to snapshots. No selection → latest.
     const snap = nearestByTs(snaps, selTs)!;
-    const selIdx = snaps.indexOf(snap);
-    const baseSnap =
-      baseTs !== undefined ? nearestByTs(snaps, baseTs) : undefined;
-    const base =
-      baseSnap !== undefined && baseSnap.ts !== snap.ts ? baseSnap : undefined;
-    const baseIdx = base !== undefined ? snaps.indexOf(base) : undefined;
-    const comparing = base !== undefined;
+    const base = baseTs !== undefined ? nearestByTs(snaps, baseTs) : undefined;
 
     // The flame-tree for the resolved snapshot, built (with its baseline diff)
     // in a slot keyed by the selection so it's only constructed when the
@@ -209,14 +203,19 @@ export class MemoryMap implements m.ClassComponent<MemoryMapAttrs> {
       },
       compute: async () => {
         // In compare mode, annotate each block with its Δ vs the baseline tree.
+        const selExtras = await loadExtras(trace, upid, snap.ts);
         const baseByLabel =
           base !== undefined
             ? flattenMemTree(
-                buildMemTree(base, await loadExtras(trace, upid, base.ts)),
+                buildMemTree(
+                  base,
+                  base.ts === snap.ts
+                    ? selExtras
+                    : await loadExtras(trace, upid, base.ts),
+                ),
                 new Map(),
               )
             : undefined;
-        const selExtras = await loadExtras(trace, upid, snap.ts);
         return {tree: buildMemTree(snap, selExtras, baseByLabel)};
       },
     }).data?.tree;
@@ -278,26 +277,6 @@ export class MemoryMap implements m.ClassComponent<MemoryMapAttrs> {
         Panel.Body,
         m('.pf-memscope-memmap', [
           m(Callout, {intent: Intent.Primary}, insight),
-          m('.pf-memscope-memmap__section-header', [
-            m(
-              'span.pf-memscope-memmap__section-title',
-              {
-                className:
-                  comparing && baseIdx !== undefined
-                    ? 'pf-memscope-memmap__section-title--diff'
-                    : 'pf-memscope-memmap__section-title--straight',
-              },
-              comparing && baseIdx !== undefined
-                ? `Diffing snapshot #${baseIdx + 1} → #${selIdx + 1}`
-                : `Snapshot #${selIdx + 1} - t=${snap.x.toFixed(0)}s`,
-            ),
-            m(
-              'span.pf-memscope-memmap__section-hint',
-              comparing
-                ? 'block widths from the later snapshot - hover for Δ vs baseline'
-                : 'absolute resident memory - hover a block for details',
-            ),
-          ]),
           tree !== undefined
             ? m(FlamegraphChart, {
                 data: tree,

@@ -1,0 +1,197 @@
+// Copyright (C) 2026 The Android Open Source Project
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import {describe, expect, it} from 'vitest';
+import {matchRoute} from '../../../widgets/router';
+import {
+  HEAP_SUBROUTES,
+  normalizePathHashes,
+  parseDominatorFlag,
+  parseHexOrDecId,
+  parseInt64,
+  parsePathHashes,
+  stateToSubpage,
+  stripMatrixParamFromHash,
+} from './nav_state';
+import {flamegraphQuery} from './views/flamegraph_objects_view';
+
+describe('nav_state', () => {
+  const patterns = Object.values(HEAP_SUBROUTES);
+
+  it('serializes static views', () => {
+    expect(stateToSubpage({view: 'overview', params: {}})).toBe('overview');
+    expect(stateToSubpage({view: 'flamegraph', params: {}})).toBe('flamegraph');
+    expect(stateToSubpage({view: 'dominators', params: {}})).toBe('dominators');
+    expect(stateToSubpage({view: 'callstack', params: {}})).toBe('callstack');
+  });
+
+  it('serializes views with ; matrix params and matches via Router', () => {
+    const classes = stateToSubpage({
+      view: 'classes',
+      params: {rootClass: 'android.view.View'},
+    });
+    expect(classes).toBe('classes;root=android.view.View');
+    expect(matchRoute(classes, patterns, ';')).toEqual({
+      pattern: 'classes',
+      cacheKey: 'classes',
+      params: {},
+      query: {root: 'android.view.View'},
+    });
+
+    const objects = stateToSubpage({
+      view: 'objects',
+      params: {cls: 'java.lang.String[]'},
+    });
+    expect(objects).toBe('objects;class=java.lang.String%5B%5D');
+    expect(matchRoute(objects, patterns, ';')).toEqual({
+      pattern: 'objects',
+      cacheKey: 'objects',
+      params: {},
+      query: {class: 'java.lang.String[]'},
+    });
+
+    const bitmaps = stateToSubpage({
+      view: 'bitmaps',
+      params: {filterKey: 'hash1'},
+    });
+    expect(bitmaps).toBe('bitmaps;fk=hash1');
+    expect(matchRoute(bitmaps, patterns, ';')).toEqual({
+      pattern: 'bitmaps',
+      cacheKey: 'bitmaps',
+      params: {},
+      query: {fk: 'hash1'},
+    });
+
+    const strings = stateToSubpage({view: 'strings', params: {q: 'a/b;c=d'}});
+    expect(strings).toBe('strings;q=a%2Fb%3Bc%3Dd');
+    expect(matchRoute(strings, patterns, ';')).toEqual({
+      pattern: 'strings',
+      cacheKey: 'strings',
+      params: {},
+      query: {q: 'a/b;c=d'},
+    });
+
+    const arrays = stateToSubpage({
+      view: 'arrays',
+      params: {arrayHash: 'abc123'},
+    });
+    expect(arrays).toBe('arrays;ah=abc123');
+    expect(matchRoute(arrays, patterns, ';')).toEqual({
+      pattern: 'arrays',
+      cacheKey: 'arrays',
+      params: {},
+      query: {ah: 'abc123'},
+    });
+  });
+
+  it('serializes parameterized dynamic routes and matches via Router', () => {
+    const obj = stateToSubpage({view: 'object', params: {id: 0x2a}});
+    expect(obj).toBe('object/0x2a');
+    expect(matchRoute(obj, patterns, ';')).toEqual({
+      pattern: 'object/:id',
+      cacheKey: 'object/0x2a',
+      params: {id: '0x2a'},
+      query: {},
+    });
+
+    const fg = stateToSubpage({
+      view: 'flamegraph-objects',
+      params: {pathHashes: '10,20', isDominator: true},
+    });
+    expect(fg).toBe('flamegraph_objects/1/10%2C20');
+    expect(matchRoute(fg, patterns, ';')).toEqual({
+      pattern: 'flamegraph_objects/:dom/:hashes',
+      cacheKey: 'flamegraph_objects/1/10%2C20',
+      params: {dom: '1', hashes: '10,20'},
+      query: {},
+    });
+  });
+
+  it('parses hex and decimal object ids strictly within safe integer bounds', () => {
+    expect(parseHexOrDecId('0x2a')).toBe(0x2a);
+    expect(parseHexOrDecId('0XFF')).toBe(255);
+    expect(parseHexOrDecId('42')).toBe(42);
+    expect(parseHexOrDecId('0')).toBe(0);
+    expect(parseHexOrDecId(String(Number.MAX_SAFE_INTEGER))).toBe(
+      Number.MAX_SAFE_INTEGER,
+    );
+    expect(parseHexOrDecId(undefined)).toBeUndefined();
+    expect(parseHexOrDecId('')).toBeUndefined();
+    expect(parseHexOrDecId('0x')).toBeUndefined();
+    expect(parseHexOrDecId('0x1g')).toBeUndefined();
+    expect(parseHexOrDecId('12abc')).toBeUndefined();
+    expect(parseHexOrDecId('-5')).toBeUndefined();
+    expect(parseHexOrDecId('9007199254740992')).toBeUndefined();
+    expect(parseHexOrDecId('0xffffffffffffffffffff')).toBeUndefined();
+    expect(parseHexOrDecId('9'.repeat(400))).toBeUndefined();
+  });
+
+  it('validates int64 values, dominator flags, and flamegraph path hashes', () => {
+    expect(parseInt64('0')).toBe(0n);
+    expect(parseInt64('-9223372036854775808')).toBe(-9223372036854775808n);
+    expect(parseInt64('9223372036854775807')).toBe(9223372036854775807n);
+    expect(parseInt64('-9223372036854775809')).toBeUndefined();
+    expect(parseInt64('9223372036854775808')).toBeUndefined();
+    expect(parseInt64('1e5')).toBeUndefined();
+    expect(parseInt64('')).toBeUndefined();
+
+    expect(parseDominatorFlag('1')).toBe(true);
+    expect(parseDominatorFlag('0')).toBe(false);
+    expect(parseDominatorFlag('2')).toBeUndefined();
+    expect(parseDominatorFlag('true')).toBeUndefined();
+    expect(parseDominatorFlag(undefined)).toBeUndefined();
+
+    expect(parsePathHashes('10, -20, 9223372036854775807')).toEqual([
+      10n,
+      -20n,
+      9223372036854775807n,
+    ]);
+    expect(normalizePathHashes('10, -20')).toBe('10,-20');
+    expect(parsePathHashes('')).toBeUndefined();
+    expect(parsePathHashes('10,')).toBeUndefined();
+    expect(parsePathHashes('abc')).toBeUndefined();
+    expect(parsePathHashes('1); DROP TABLE heap_graph; --')).toBeUndefined();
+    expect(parsePathHashes('9223372036854775808')).toBeUndefined();
+
+    expect(flamegraphQuery('10, -20', true)).toContain('VALUES (10), (-20)');
+    expect(
+      flamegraphQuery('1); DROP TABLE heap_graph; --', false),
+    ).toBeUndefined();
+  });
+
+  it('strips a single matrix param from a hash while preserving route args', () => {
+    expect(
+      stripMatrixParamFromHash(
+        '#!/memory/upid/5/snapshot/1/java/objects;class=java.lang.String%5B%5D?local_cache_key=abc',
+        'class',
+      ),
+    ).toBe('#!/memory/upid/5/snapshot/1/java/objects?local_cache_key=abc');
+
+    expect(
+      stripMatrixParamFromHash(
+        '#!/memory/upid/5/snapshot/1/java/bitmaps;id=0x2a;fk=hash1?local_cache_key=abc',
+        'fk',
+      ),
+    ).toBe(
+      '#!/memory/upid/5/snapshot/1/java/bitmaps;id=0x2a?local_cache_key=abc',
+    );
+
+    expect(
+      stripMatrixParamFromHash(
+        '#!/memory/upid/5/snapshot/1/java/strings;q=a%2Fb%3Bc%3Dd',
+        'q',
+      ),
+    ).toBe('#!/memory/upid/5/snapshot/1/java/strings');
+  });
+});

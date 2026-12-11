@@ -45,7 +45,7 @@ import {HeapProfileFlamegraphDetailsPanel} from './heap_profile_details_panel';
 import {isHeapGraphIncomplete} from './incomplete_flamegraph';
 import {EvtSource} from '../../base/events';
 import type {App} from '../../public/app';
-import type {Flag} from '../../public/feature_flag';
+import type {Setting} from '../../public/settings';
 import {sqliteString} from '../../base/string_utils';
 import {showModal} from '../../widgets/modal';
 import {
@@ -74,20 +74,19 @@ export default class HeapProfilePlugin implements PerfettoPlugin {
   static readonly id = 'dev.perfetto.HeapProfile';
   static readonly dependencies = [ProcessThreadGroupsPlugin];
 
-  // Defined here (the Heap Dump Explorer's dependency) so both the Heap
-  // Dump Explorer and HeapProfile can read the flag without a circular
-  // import.
-  static openHeapDumpExplorerByDefaultFlag: Flag;
+  // Defined here (Memscope's dependency) so both Memscope and HeapProfile can
+  // read the setting without a circular import.
+  static openMemoryExplorerByDefaultSetting: Setting<boolean>;
 
   static onActivate(app: App) {
-    HeapProfilePlugin.openHeapDumpExplorerByDefaultFlag =
-      app.featureFlags.register({
-        id: 'openHeapDumpExplorerByDefault',
-        name: 'Open Heap Dump Explorer by default',
+    HeapProfilePlugin.openMemoryExplorerByDefaultSetting =
+      app.settings.register({
+        id: 'dev.perfetto.OpenMemoryOverviewByDefault',
+        name: 'Open Memory Explorer by default',
         description:
-          'When enabled, traces that contain Java heap-graph data and no ' +
-          'common timeline data (slice / sched) open directly in the Heap ' +
-          'Dump Explorer instead of the timeline.',
+          'Open traces with smaps snapshots or standalone Java heap dumps in ' +
+          'Memory Explorer instead of the timeline.',
+        schema: z.boolean(),
         defaultValue: true,
       });
   }
@@ -349,11 +348,9 @@ export default class HeapProfilePlugin implements PerfettoPlugin {
     storage: Storage<HeapProfilePluginState>,
     deeplinkArgs?: HeapProfileDeeplinkArgs,
   ) {
-    const hdeWillTakeOver =
-      HeapProfilePlugin.openHeapDumpExplorerByDefaultFlag.get() &&
-      !(await traceHasTimelineData(ctx));
+    const memoryExplorerTookOver = ctx.getCurrentRoute().page === '/memory';
     const whereClauses: string[] = [];
-    if (deeplinkArgs !== undefined || hdeWillTakeOver) {
+    if (deeplinkArgs !== undefined || memoryExplorerTookOver) {
       whereClauses.push(
         `e.type != 'java_heap_graph' AND e.type != 'oome_callstack'`,
       );

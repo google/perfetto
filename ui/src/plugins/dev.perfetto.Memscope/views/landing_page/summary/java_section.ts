@@ -20,7 +20,6 @@ import m from 'mithril';
 import {AsyncMemo} from '../../../../../base/async_memo';
 import {Time, type time} from '../../../../../base/time';
 import type {Trace} from '../../../../../public/trace';
-import HeapDumpExplorerPlugin from '../../../../com.android.HeapDumpExplorer';
 import {LONG, NUM, STR} from '../../../../../trace_processor/query_result';
 import {Panel} from '../../../components/panel';
 import {Callout} from '../../../components/callout';
@@ -46,6 +45,7 @@ import {
 import {ProgressBar} from '../../../components/progress_bar';
 import {Stack} from '../../../../../widgets/stack';
 import {BillboardStrip} from '../../../components/billboard';
+import type {SnapshotSelection} from '../snapshot_clusters';
 
 const TITLE = 'Java Memory';
 
@@ -438,6 +438,7 @@ async function loadArtByTs(
 export interface JavaSectionAttrs {
   readonly trace: Trace;
   readonly upid: number;
+  readonly snapSelection: SnapshotSelection;
   // The page-wide selection (by ts). Undefined → latest dump.
   readonly selTs?: time;
   readonly baseTs?: time;
@@ -451,7 +452,7 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
   }
 
   view({attrs}: m.Vnode<JavaSectionAttrs>): m.Children {
-    const {trace, upid, selTs, baseTs} = attrs;
+    const {trace, upid, snapSelection, selTs, baseTs} = attrs;
     const data = this.slot.use({
       key: {traceId: trace.traceInfo.uuid, upid},
       compute: () => loadJavaData(trace, upid),
@@ -476,16 +477,9 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
 
     // Resolve the selection to dumps (nearest by ts). No selection → latest.
     const cur = nearestByTs(data.dumps, selTs)!;
-    const baseDump =
-      baseTs !== undefined ? nearestByTs(data.dumps, baseTs) : undefined;
-    // Both endpoints can resolve to the same dump (dumps are sparser than
-    // smaps snapshots) - that's not a comparison.
     const baseStats =
-      baseDump !== undefined && baseDump.ts !== cur.ts ? baseDump : undefined;
+      baseTs !== undefined ? nearestByTs(data.dumps, baseTs) : undefined;
     const comparing = baseStats !== undefined;
-    const selIdx = data.dumps.indexOf(cur);
-    const baseIdx =
-      baseStats !== undefined ? data.dumps.indexOf(baseStats) : undefined;
 
     // ART overhead is smaps-sourced, so align to the smaps snapshot nearest
     // each dump's ts (rather than always the latest) so it diffs alongside the
@@ -508,9 +502,6 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
       delta: number | undefined,
       fmt: (n: number) => string = formatDelta,
     ): m.Children => deltaCell(text, delta, comparing, fmt);
-
-    const tOf = (ts: time) =>
-      (Number(ts - trace.traceInfo.start) / 1e9).toFixed(1);
 
     const reachableTotal = cur.reachableHeapSize + cur.reachableNativeSize;
     const baseReachableTotal = comparing
@@ -595,10 +586,11 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
           ? b.dominatedSizeBytes + b.dominatedNativeSizeBytes
           : undefined;
       return [
-        classNameCell(c.typeName, data.retainerOf.get(c.typeName), () =>
-          trace.plugins
-            .getPlugin(HeapDumpExplorerPlugin)
-            .updateHeadDump(upid, cur.ts),
+        classNameCell(
+          upid,
+          snapSelection,
+          c.typeName,
+          data.retainerOf.get(c.typeName),
         ),
         withDelta(
           c.reachableObjCount.toLocaleString(),
@@ -685,25 +677,6 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
       m(
         Panel.Body,
         m(Stack, {spacing: 'large'}, [
-          m('.pf-memscope-memmap__section-header', [
-            m(
-              'span.pf-memscope-memmap__section-title',
-              {
-                className: comparing
-                  ? 'pf-memscope-memmap__section-title--diff'
-                  : 'pf-memscope-memmap__section-title--straight',
-              },
-              comparing && baseStats !== undefined
-                ? `Dump @ t=${tOf(baseStats.ts)}s → t=${tOf(cur.ts)}s`
-                : `Dump @ t=${tOf(cur.ts)}s`,
-            ),
-            m(
-              'span.pf-memscope-memmap__section-hint',
-              comparing && baseIdx !== undefined
-                ? `dumps #${baseIdx + 1} → #${selIdx + 1} - Δ vs baseline`
-                : `dump #${selIdx + 1} of ${data.dumps.length}`,
-            ),
-          ]),
           insight.length > 0 && m(Callout, {intent: Intent.Primary}, insight),
           m(BillboardStrip, [
             statCard([

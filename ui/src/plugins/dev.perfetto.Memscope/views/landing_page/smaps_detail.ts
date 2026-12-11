@@ -12,42 +12,47 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// "Smaps detail" tab: every mapping of the selected snapshot (a dropdown picks
-// which; defaults to the latest), folded into the two-level taxonomy (or flat),
-// with regex filtering, optional extra columns and collapsible groups.
-// Self-contained: owns its query slots and loading.
+// "Smaps detail" tab: every mapping of the active snapshot cluster (or a diff
+// between baseline and active clusters), folded into the two-level taxonomy
+// (or flat), with regex filtering, optional extra columns and collapsible
+// groups.
 
 import m from 'mithril';
 import {AsyncMemo} from '../../../../base/async_memo';
+import type {time} from '../../../../base/time';
 import type {Trace} from '../../../../public/trace';
-import {LONG, NUM, STR_NULL} from '../../../../trace_processor/query_result';
+import {NUM, STR_NULL} from '../../../../trace_processor/query_result';
 import {Button} from '../../../../widgets/button';
 import {Icon} from '../../../../widgets/icon';
 import {RadioGroup} from '../../../../widgets/radio_group';
-import {Select} from '../../../../widgets/select';
-import {TextInput} from '../../../../widgets/text_input';
-import {Panel} from '../../components/panel';
-import {formatBytes, statCard} from './mem_format';
-import {emptyPanel, loadingPanel} from './section_widgets';
-import {MEMMAP_GREY} from './smaps_categories';
-import {BillboardStrip} from '../../components/billboard';
-import {Table} from '../../components/table';
 import {Stack} from '../../../../widgets/stack';
+import {TextInput} from '../../../../widgets/text_input';
+import {BillboardStrip} from '../../components/billboard';
+import {Panel} from '../../components/panel';
+import {Table} from '../../components/table';
+import {deltaText, formatBytes, formatDelta, statCard} from './mem_format';
+import {deltaCell, emptyPanel, loadingPanel} from './section_widgets';
+import {MEMMAP_GREY} from './smaps_categories';
+import type {SnapshotCluster} from './snapshot_clusters';
 
 const TITLE = 'Memory Map';
 
-// One smaps path (VMA group) at the latest snapshot, with the full residency
-// split.
+// One smaps path (VMA group) at a snapshot, with the full residency split.
 interface SmapsPathRow {
-  path: string;
-  rss: number;
-  pss: number;
-  anon: number;
-  swap: number;
-  privateDirty: number;
-  privateClean: number;
-  sharedDirty: number;
-  sharedClean: number;
+  readonly path: string;
+  readonly rss: number;
+  readonly pss: number;
+  readonly anon: number;
+  readonly swap: number;
+  readonly privateDirty: number;
+  readonly privateClean: number;
+  readonly sharedDirty: number;
+  readonly sharedClean: number;
+}
+
+interface SmapsDetailData {
+  readonly rows: SmapsPathRow[];
+  readonly baseRows?: SmapsPathRow[];
 }
 
 // Two-level taxonomy for the tree view: top-level groups and their
@@ -132,47 +137,16 @@ function classifyMapping(path: string): {group: string; sub: string} {
   return {group: 'anon', sub: 'other_anon'};
 }
 
-// One smaps snapshot for the picker: its ts and total resident bytes.
-interface SmapsSnapshotInfo {
-  ts: bigint;
-  rss: number;
-}
-
-// All smaps snapshots for one process (ts-ascending) with their total RSS, to
-// populate the snapshot dropdown.
-async function loadSmapsSnapshots(
-  trace: Trace,
-  upid: number,
-): Promise<SmapsSnapshotInfo[]> {
-  const out: SmapsSnapshotInfo[] = [];
-  const res = await trace.engine.query(`
-    SELECT s.ts AS ts, CAST(ifnull(SUM(s.rss_kb), 0) * 1024 AS INT) AS rss
-    FROM profiler_smaps s
-    WHERE s.upid = ${upid}
-    GROUP BY s.ts
-    ORDER BY s.ts ASC
-  `);
-  for (const it = res.iter({ts: LONG, rss: NUM}); it.valid(); it.next()) {
-    out.push({ts: it.ts, rss: it.rss});
-  }
-  return out;
-}
-
-// Per-path residency at the given smaps snapshot of one process. When `ts` is
-// undefined, falls back to the latest snapshot.
+// Per-path residency at the given smaps snapshot of one process.
 async function loadSmapsPaths(
   trace: Trace,
   upid: number,
-  ts: bigint | undefined,
+  ts: time,
 ): Promise<SmapsPathRow[]> {
-  const tsFilter =
-    ts !== undefined
-      ? `s.ts = ${ts}`
-      : `s.ts = (SELECT MAX(ts) FROM profiler_smaps WHERE upid = ${upid})`;
   const rows: SmapsPathRow[] = [];
   const res = await trace.engine.query(`
     SELECT
-      s.path AS path,
+      ifnull(s.path, '') AS path,
       CAST(ifnull(SUM(s.rss_kb), 0) * 1024 AS INT) AS rss,
       CAST(ifnull(SUM(s.proportional_resident_kb), 0) * 1024 AS INT) AS pss,
       CAST(ifnull(SUM(s.anonymous_kb), 0) * 1024 AS INT) AS anon,
@@ -185,8 +159,8 @@ async function loadSmapsPaths(
       CAST(ifnull(SUM(s.shared_clean_resident_kb), 0) * 1024 AS INT)
         AS shared_clean
     FROM profiler_smaps s
-    WHERE s.upid = ${upid} AND ${tsFilter}
-    GROUP BY s.path
+    WHERE s.upid = ${upid} AND s.ts = ${ts}
+    GROUP BY path
     ORDER BY rss DESC
   `);
   for (
@@ -219,63 +193,117 @@ async function loadSmapsPaths(
   return rows;
 }
 
+function emptyRow(path: string): SmapsPathRow {
+  return {
+    path,
+    rss: 0,
+    pss: 0,
+    anon: 0,
+    swap: 0,
+    privateDirty: 0,
+    privateClean: 0,
+    sharedDirty: 0,
+    sharedClean: 0,
+  };
+}
+
 export interface SmapsDetailAttrs {
   readonly trace: Trace;
   readonly upid: number;
+  readonly activeCluster: SnapshotCluster;
+  readonly baseCluster?: SnapshotCluster;
 }
 
 export class SmapsDetail implements m.ClassComponent<SmapsDetailAttrs> {
-  private readonly slot = new AsyncMemo<SmapsPathRow[]>();
-  private readonly snapshotsSlot = new AsyncMemo<SmapsSnapshotInfo[]>();
+  private readonly slot = new AsyncMemo<SmapsDetailData>();
   // View state.
   private smapsFlat = false;
   private smapsAllCols = false;
   private smapsFilter = '';
-  // The selected snapshot ts, or undefined to follow the latest snapshot.
-  private selectedTs?: bigint;
   // Collapsed group/subgroup keys in the tree.
   private readonly collapsed = new Set<string>();
 
   onremove() {
     this.slot.dispose();
-    this.snapshotsSlot.dispose();
   }
 
   view({attrs}: m.Vnode<SmapsDetailAttrs>): m.Children {
-    const {trace, upid} = attrs;
-    const snapshots =
-      this.snapshotsSlot.use({
-        key: {traceId: trace.traceInfo.uuid, upid},
-        compute: () => loadSmapsSnapshots(trace, upid),
-      }).data ?? [];
-    const rows = this.slot.use({
-      key: {
-        traceId: trace.traceInfo.uuid,
-        upid,
-        ts: this.selectedTs?.toString() ?? 'latest',
-      },
-      compute: () => loadSmapsPaths(trace, upid, this.selectedTs),
-    }).data;
-    if (rows === undefined) {
-      return m('.pf-memscope-charts', loadingPanel({title: TITLE})); // Still loading.
-    }
-    if (rows.length === 0) {
+    const {trace, upid, activeCluster, baseCluster} = attrs;
+    const activeTs = activeCluster.smapsTs;
+    if (activeTs === undefined) {
       return emptyPanel({
         title: TITLE,
         message: 'No smaps data in this trace for this process.',
       });
     }
 
+    const baseTs = baseCluster?.smapsTs;
+
+    const data = this.slot.use({
+      key: {
+        traceId: trace.traceInfo.uuid,
+        upid,
+        ts: activeTs,
+        baseTs: baseTs ?? null,
+      },
+      compute: async () => {
+        const rows = await loadSmapsPaths(trace, upid, activeTs);
+        const baseRows =
+          baseTs !== undefined
+            ? baseTs === activeTs
+              ? rows
+              : await loadSmapsPaths(trace, upid, baseTs)
+            : undefined;
+        return {rows, baseRows};
+      },
+    }).data;
+    if (data === undefined) {
+      return m('.pf-memscope-charts', loadingPanel({title: TITLE}));
+    }
+
+    const {rows, baseRows} = data;
+    const comparing = baseRows !== undefined && baseCluster !== undefined;
+    if (
+      rows.length === 0 &&
+      (baseRows === undefined || baseRows.length === 0)
+    ) {
+      return emptyPanel({
+        title: TITLE,
+        message: 'No smaps data in this trace for this process.',
+      });
+    }
+
+    const baseByPath = new Map<string, SmapsPathRow>(
+      baseRows?.map((r) => [r.path, r] as const) ?? [],
+    );
+    const activePaths = new Set(rows.map((r) => r.path));
+    // Include mappings present only in the baseline so removed/freed regions
+    // appear with negative deltas in diff mode.
+    const mergedRows: SmapsPathRow[] =
+      baseRows !== undefined
+        ? [
+            ...rows,
+            ...baseRows
+              .filter((r) => !activePaths.has(r.path))
+              .map((r) => emptyRow(r.path)),
+          ]
+        : rows;
+
     const sum = (list: SmapsPathRow[], get: (r: SmapsPathRow) => number) =>
       list.reduce((s, r) => s + get(r), 0);
+    const sumBase = (list: SmapsPathRow[], get: (r: SmapsPathRow) => number) =>
+      list.reduce((s, r) => {
+        const b = baseByPath.get(r.path);
+        return s + (b !== undefined ? get(b) : 0);
+      }, 0);
 
-    let filtered = rows;
+    let filtered = mergedRows;
     if (this.smapsFilter !== '') {
       try {
         const re = new RegExp(this.smapsFilter);
-        filtered = rows.filter((r) => re.test(r.path));
+        filtered = mergedRows.filter((r) => re.test(r.path));
       } catch {
-        filtered = rows.filter((r) => r.path.includes(this.smapsFilter));
+        filtered = mergedRows.filter((r) => r.path.includes(this.smapsFilter));
       }
     }
 
@@ -298,15 +326,26 @@ export class SmapsDetail implements m.ClassComponent<SmapsDetailAttrs> {
         ];
 
     const fmtCell = (n: number) => (n > 0 ? formatBytes(n) : '-');
-    const numCells = (r: SmapsPathRow) =>
-      cols.map((c) => m('td.pf-memscope-table__num', fmtCell(c.get(r))));
+    const numCells = (r: SmapsPathRow) => {
+      const b = baseByPath.get(r.path);
+      return cols.map((c) => {
+        const cur = c.get(r);
+        const delta = comparing && b !== undefined ? cur - c.get(b) : undefined;
+        return m(
+          'td.pf-memscope-table__num',
+          deltaCell(fmtCell(cur), delta, comparing),
+        );
+      });
+    };
     const sumCells = (list: SmapsPathRow[]) =>
-      cols.map((c) =>
-        m(
+      cols.map((c) => {
+        const cur = sum(list, c.get);
+        const delta = comparing ? cur - sumBase(list, c.get) : undefined;
+        return m(
           'td.pf-memscope-table__num.pf-memscope-table__size',
-          fmtCell(sum(list, c.get)),
-        ),
-      );
+          deltaCell(fmtCell(cur), delta, comparing),
+        );
+      });
 
     const toggle = (key: string) => {
       if (this.collapsed.has(key)) {
@@ -336,13 +375,25 @@ export class SmapsDetail implements m.ClassComponent<SmapsDetailAttrs> {
         ),
       );
 
+    const sortRows = (list: SmapsPathRow[]) =>
+      list.slice().sort((a, b) => {
+        if (b.rss !== a.rss) return b.rss - a.rss;
+        if (comparing) {
+          const da = Math.abs(a.rss - (baseByPath.get(a.path)?.rss ?? 0));
+          const db = Math.abs(b.rss - (baseByPath.get(b.path)?.rss ?? 0));
+          return db - da;
+        }
+        return 0;
+      });
+
     let body: m.Child[];
     if (this.smapsFlat) {
-      body = filtered
+      const sorted = sortRows(filtered);
+      body = sorted
         .slice(0, 200)
         .map((r) => pathRow(r, 'pf-memscope-smaps__lvl0'));
-      if (filtered.length > 200) {
-        body.push(moreRow(filtered.length - 200, 'pf-memscope-smaps__lvl0'));
+      if (sorted.length > 200) {
+        body.push(moreRow(sorted.length - 200, 'pf-memscope-smaps__lvl0'));
       }
     } else {
       // Bucket each mapping into its (group, sub) of the taxonomy.
@@ -395,7 +446,7 @@ export class SmapsDetail implements m.ClassComponent<SmapsDetailAttrs> {
             ),
           );
           if (this.collapsed.has(subKey)) continue;
-          const sorted = s.rows.slice().sort((a, b) => b.rss - a.rss);
+          const sorted = sortRows(s.rows);
           for (const r of sorted.slice(0, MAX_CHILD_ROWS)) {
             body.push(pathRow(r, 'pf-memscope-smaps__lvl2'));
           }
@@ -411,6 +462,19 @@ export class SmapsDetail implements m.ClassComponent<SmapsDetailAttrs> {
       }
     }
 
+    const totalRss = sum(rows, (r) => r.rss);
+    const totalAnonSwap = sum(rows, (r) => r.anon + r.swap);
+    const totalPss = sum(rows, (r) => r.pss);
+    const totalPrivDirty = sum(rows, (r) => r.privateDirty);
+    const totalSwap = sum(rows, (r) => r.swap);
+    const baseRss = baseRows !== undefined ? sum(baseRows, (r) => r.rss) : 0;
+    const baseAnonSwap =
+      baseRows !== undefined ? sum(baseRows, (r) => r.anon + r.swap) : 0;
+    const basePss = baseRows !== undefined ? sum(baseRows, (r) => r.pss) : 0;
+    const basePrivDirty =
+      baseRows !== undefined ? sum(baseRows, (r) => r.privateDirty) : 0;
+    const baseSwap = baseRows !== undefined ? sum(baseRows, (r) => r.swap) : 0;
+
     return m(
       Panel,
       m(Panel.Header, {title: TITLE}),
@@ -421,62 +485,65 @@ export class SmapsDetail implements m.ClassComponent<SmapsDetailAttrs> {
             statCard([
               {
                 label: 'Total RSS',
-                value: formatBytes(sum(rows, (r) => r.rss)),
-                sub: `${rows.length} mappings`,
+                value: formatBytes(totalRss),
+                sub: comparing
+                  ? deltaText(
+                      totalRss - baseRss,
+                      `Δ ${formatDelta(totalRss - baseRss)} vs baseline`,
+                    )
+                  : `${rows.length} mappings`,
               },
             ]),
             statCard([
               {
                 label: 'RSS anon + swap',
-                value: formatBytes(sum(rows, (r) => r.anon + r.swap)),
-                sub: 'private anon + swapped',
+                value: formatBytes(totalAnonSwap),
+                sub: comparing
+                  ? deltaText(
+                      totalAnonSwap - baseAnonSwap,
+                      `Δ ${formatDelta(totalAnonSwap - baseAnonSwap)} vs baseline`,
+                    )
+                  : 'private anon + swapped',
               },
             ]),
             statCard([
               {
                 label: 'Total PSS',
-                value: formatBytes(sum(rows, (r) => r.pss)),
-                sub: 'proportional set size',
+                value: formatBytes(totalPss),
+                sub: comparing
+                  ? deltaText(
+                      totalPss - basePss,
+                      `Δ ${formatDelta(totalPss - basePss)} vs baseline`,
+                    )
+                  : 'proportional set size',
               },
             ]),
             statCard([
               {
                 label: 'Private dirty',
-                value: formatBytes(sum(rows, (r) => r.privateDirty)),
-                sub: 'unshareable cost',
+                value: formatBytes(totalPrivDirty),
+                sub: comparing
+                  ? deltaText(
+                      totalPrivDirty - basePrivDirty,
+                      `Δ ${formatDelta(totalPrivDirty - basePrivDirty)} vs baseline`,
+                    )
+                  : 'unshareable cost',
               },
             ]),
             statCard([
               {
                 label: 'Swap',
-                value: formatBytes(sum(rows, (r) => r.swap)),
-                sub: 'zram / swapped out',
+                value: formatBytes(totalSwap),
+                sub: comparing
+                  ? deltaText(
+                      totalSwap - baseSwap,
+                      `Δ ${formatDelta(totalSwap - baseSwap)} vs baseline`,
+                    )
+                  : 'zram / swapped out',
               },
             ]),
           ]),
           m('.pf-memscope-smaps__controls', [
-            snapshots.length > 1 &&
-              m(
-                Select,
-                {
-                  // Default to the latest snapshot when nothing is picked.
-                  value: (
-                    this.selectedTs ?? snapshots[snapshots.length - 1]!.ts
-                  ).toString(),
-                  onchange: (e: Event) => {
-                    const v = (e.target as HTMLSelectElement).value;
-                    this.selectedTs = BigInt(v);
-                  },
-                },
-                snapshots.map((s, i) => {
-                  const secs = Number(s.ts - trace.traceInfo.start) / 1e9;
-                  return m(
-                    'option',
-                    {value: s.ts.toString()},
-                    `#${i + 1} - t=${secs.toFixed(0)}s - ${formatBytes(s.rss)}`,
-                  );
-                }),
-              ),
             m(
               RadioGroup,
               {
@@ -510,7 +577,7 @@ export class SmapsDetail implements m.ClassComponent<SmapsDetailAttrs> {
             }),
             m(
               'span.pf-memscope-smaps__counttext',
-              `${filtered.length} / ${rows.length} mappings`,
+              `${filtered.length} / ${mergedRows.length} mappings`,
             ),
           ]),
           m(
