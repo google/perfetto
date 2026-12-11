@@ -141,7 +141,34 @@ export async function getThreadStateFromConstraints(
       ts.waker_utid,
       ts.waker_id,
       ts.irq_context,
-      sched.priority
+      -- Running states match |sched| at (utid, ts). For runnable states (e.g.
+      -- woken threads), fall back to the priority of the immediately following
+      -- running slice, or to the sched_waking ftrace event if the thread never
+      -- got scheduled.
+      COALESCE(
+        sched.priority,
+        CASE
+          WHEN ts.state IN ('R', 'R+') AND ts.dur >= 0 THEN (
+            SELECT s.priority
+            FROM sched s
+            WHERE s.utid = ts.utid AND s.ts = ts.ts + ts.dur
+            LIMIT 1
+          )
+        END,
+        CASE
+          WHEN ts.waker_utid IS NOT NULL THEN (
+            SELECT extract_arg(fe.arg_set_id, 'prio')
+            FROM ftrace_event fe
+            WHERE fe.ts = ts.ts
+              AND fe.name = 'sched_waking'
+              AND fe.utid = ts.waker_utid
+              AND extract_arg(fe.arg_set_id, 'pid') = (
+                SELECT tid FROM thread WHERE utid = ts.utid
+              )
+            LIMIT 1
+          )
+        END
+      ) AS priority
     FROM thread_state ts
     LEFT JOIN sched USING (utid, ts)
     )

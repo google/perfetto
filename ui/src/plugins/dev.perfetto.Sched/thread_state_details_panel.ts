@@ -42,6 +42,14 @@ import type {Trace} from '../../public/trace';
 import {formatDuration} from '../../components/time_utils';
 import {Stack} from '../../widgets/stack';
 
+const MIN_NORMAL_SCHED_PRIORITY = 100;
+
+function formatWakeePriority(priority: number): string {
+  return priority < MIN_NORMAL_SCHED_PRIORITY
+    ? `priority: ${priority}, real-time`
+    : `priority: ${priority}`;
+}
+
 interface RelatedThreadStates {
   prev?: ThreadState;
   next?: ThreadState;
@@ -275,25 +283,31 @@ export class ThreadStateDetailsPanel implements TrackEventDetailsPanel {
     };
 
     const renderWakees = (related: RelatedThreadStates) => {
-      if (related.wakee === undefined || related.wakee.length == 0) {
+      const wakees = related.wakee;
+      const firstWakee = wakees?.[0];
+      if (wakees === undefined || firstWakee === undefined) {
         return null;
       }
-      const hasInterruptCtx = related.wakee[0]!.wakerInterruptCtx !== undefined;
+      const hasInterruptCtx = firstWakee.wakerInterruptCtx !== undefined;
       return m(
         TreeNode,
         {
           left: hasInterruptCtx
-            ? 'Woken threads'
-            : 'Woken threads (maybe interrupt)',
+            ? `Woken threads (${wakees.length})`
+            : `Woken threads (${wakees.length}, maybe interrupt)`,
         },
-        related.wakee.map((state) =>
+        wakees.map((state) =>
           m(TreeNode, {
             left: m(Timestamp, {
               trace: this.trace,
               ts: state.ts,
               display: `+${formatDuration(this.trace, state.ts - startTs)}`,
             }),
-            right: renderRef(state, getFullThreadName(state.thread)),
+            right: [
+              renderRef(state, getFullThreadName(state.thread)),
+              state.priority !== undefined &&
+                ` (${formatWakeePriority(state.priority)})`,
+            ],
           }),
         ),
       );
