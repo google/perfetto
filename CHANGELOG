@@ -100,6 +100,11 @@ Unreleased:
       on TYPE_ALL_DATA_SOURCES_STARTED instead of TYPE_DATA_SOURCES_INSTANCES,
       fixing hangs when a data source unregisters or disconnects during start
       (requires an Android 11+ tracing service).
+    * TrackEventStateTracker::ProcessTracePacket() now drops idle tracks (tracks
+      with no open slices) from SessionState::tracks by default to avoid
+      unbounded memory growth from short-lived tracks. Callers that rely on
+      persistent TrackDescriptor metadata across events can pass
+      `retain_idle_tracks = true`.
   Tools:
     * Removed the standalone `traceconv` binary. The `traceconv` build
       target now builds `trace_processor_shell` running its

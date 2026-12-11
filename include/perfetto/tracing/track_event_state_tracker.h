@@ -136,15 +136,23 @@ class PERFETTO_EXPORT_COMPONENT TrackEventStateTracker {
   // Process a single trace packet, reporting any contained track event back via
   // the delegate interface. |SequenceState| must correspond to the sequence
   // that was used to write the packet.
+  //
+  // By default (|retain_idle_tracks| == false), tracks with no open slices are
+  // not stored in |SessionState::tracks| and a track is erased as soon as its
+  // last open slice ends, avoiding unbounded memory growth from short-lived
+  // tracks. Callers that rely on persistent per-track metadata from
+  // |TrackDescriptor| across events (such as |Track::name|, |Track::index|, or
+  // |Track::user_data|) should pass |retain_idle_tracks| = true.
   static void ProcessTracePacket(Delegate&,
                                  SequenceState&,
-                                 const protos::pbzero::TracePacket_Decoder&);
+                                 const protos::pbzero::TracePacket_Decoder&,
+                                 bool retain_idle_tracks = false);
 
  private:
-  static void UpdateIncrementalState(
-      Delegate&,
-      SequenceState&,
-      const protos::pbzero::TracePacket_Decoder&);
+  static void UpdateIncrementalState(Delegate&,
+                                     SequenceState&,
+                                     const protos::pbzero::TracePacket_Decoder&,
+                                     bool retain_idle_tracks);
 };
 
 }  // namespace perfetto
