@@ -546,6 +546,11 @@ void ProfileModule::ParseProfilePacket(
           stats::heapprofd_unwinding_errors, pid,
           static_cast<int64_t>(stats.unwinding_errors()));
     }
+    if (stats.has_map_reparses()) {
+      context_->stats_tracker->SetIndexedStats(
+          stats::heapprofd_map_reparses, pid,
+          static_cast<int64_t>(stats.map_reparses()));
+    }
     if (stats.has_stale_map_samples()) {
       context_->stats_tracker->SetIndexedStats(
           stats::heapprofd_stale_map_samples, pid,

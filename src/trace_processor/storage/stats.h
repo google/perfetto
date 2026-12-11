@@ -699,6 +699,9 @@ namespace perfetto::trace_processor::stats {
   F(heapprofd_unwinding_errors,           kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,         \
       "Samples whose unwind stopped with an error, so the callstack is "       \
       "truncated and ends in an ERROR frame. Indexed by target pid."),         \
+  F(heapprofd_map_reparses,               kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,         \
+      "Samples for which maps were reparsed after the first unwind found "     \
+      "stale maps. Indexed by target pid."),                                   \
   F(heapprofd_stale_map_samples,          kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,         \
       "Samples whose first unwind found stale maps, triggering a maps "        \
       "reparse unless rate limited. Indexed by target pid."),                  \

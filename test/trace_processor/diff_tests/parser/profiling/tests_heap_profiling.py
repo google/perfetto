@@ -198,6 +198,7 @@ class ProfilingHeapProfiling(TestSuite):
                 total_unwinding_time_us: 100
                 heap_samples: 10
                 unwinding_errors: 1
+                map_reparses: 2
                 stale_map_samples: 3
                 stale_map_after_reparse_samples: 1
                 unknown_mapping_samples: 2
@@ -230,6 +231,7 @@ class ProfilingHeapProfiling(TestSuite):
                 total_unwinding_time_us: 150
                 heap_samples: 20
                 unwinding_errors: 3
+                map_reparses: 4
                 stale_map_samples: 5
                 stale_map_after_reparse_samples: 1
                 unknown_mapping_samples: 4
@@ -259,11 +261,13 @@ class ProfilingHeapProfiling(TestSuite):
                          'heapprofd_unknown_frame_samples',
                          'heapprofd_unknown_frames',
                          'heapprofd_unwind_samples',
-                         'heapprofd_unwinding_errors')
+                         'heapprofd_unwinding_errors',
+                         'heapprofd_map_reparses')
         ORDER BY s.name, s.idx, b.upper_bound;
         """,
         out=Csv("""
         "name","idx","value","lower_bound","upper_bound","count"
+        "heapprofd_map_reparses",42,4,"[NULL]","[NULL]","[NULL]"
         "heapprofd_stale_map_after_reparse_samples",42,1,"[NULL]","[NULL]","[NULL]"
         "heapprofd_stale_map_samples",42,5,"[NULL]","[NULL]","[NULL]"
         "heapprofd_unknown_frame_samples",42,8,"[NULL]","[NULL]","[NULL]"
