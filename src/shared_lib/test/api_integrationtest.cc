@@ -4048,4 +4048,83 @@ TEST_F(SharedLibTrackEventTest, TracingSessionErrorStatusAndCallback) {
   PerfettoTracingSessionDestroy(ts);
 }
 
+TEST_F(SharedLibTrackEventTest, TraceConfigArgsBuilder) {
+  auto serialize = [](const struct PerfettoTraceConfigArgs& args) {
+    struct PerfettoPbMsgWriter writer;
+    struct PerfettoHeapBuffer* hb = PerfettoHeapBufferCreate(&writer);
+    struct perfetto_protos_TraceConfig cfg;
+    PerfettoPbMsgInit(&cfg.msg, &writer);
+    PerfettoTraceConfigWrite(&cfg, &args);
+    PerfettoPbMsgFinalize(&cfg.msg);
+    size_t sz = PerfettoPbMsgWriterGetWrittenSize(&writer);
+    std::vector<uint8_t> out(sz);
+    PerfettoHeapBufferCopyInto(hb, &writer, out.data(), sz);
+    PerfettoHeapBufferDestroy(hb, &writer);
+    return out;
+  };
+
+  // Ring-buffer default sets incremental_state_config.clear_period_ms to 5000.
+  {
+    struct PerfettoTraceConfigArgs args = PERFETTO_TRACE_CONFIG_ARGS_INIT();
+    args.buffer_size_kb = 1024;
+    std::vector<uint8_t> buf = serialize(args);
+    EXPECT_THAT(
+        FieldView(buf),
+        testing::Contains(PbField(
+            perfetto_protos_TraceConfig_incremental_state_config_field_number,
+            MsgField(testing::ElementsAre(PbField(
+                perfetto_protos_TraceConfig_IncrementalStateConfig_clear_period_ms_field_number,
+                VarIntField(
+                    PERFETTO_TRACE_CONFIG_DEFAULT_INCREMENTAL_STATE_CLEAR_PERIOD_MS)))))));
+  }
+
+  // DISCARD fill policy and explicit 0 omit incremental_state_config.
+  for (uint32_t policy :
+       {static_cast<uint32_t>(perfetto_protos_TraceConfig_BufferConfig_DISCARD),
+        static_cast<uint32_t>(
+            perfetto_protos_TraceConfig_BufferConfig_RING_BUFFER)}) {
+    struct PerfettoTraceConfigArgs args = PERFETTO_TRACE_CONFIG_ARGS_INIT();
+    args.buffer_size_kb = 1024;
+    args.buffer_fill_policy = policy;
+    if (policy == perfetto_protos_TraceConfig_BufferConfig_RING_BUFFER) {
+      args.incremental_state_clear_period_ms = 0;
+    }
+    std::vector<uint8_t> buf = serialize(args);
+    EXPECT_THAT(
+        FieldView(buf),
+        testing::Not(testing::Contains(PbField(
+            perfetto_protos_TraceConfig_incremental_state_config_field_number,
+            _))));
+  }
+
+  // End-to-end session configured with PerfettoTracingSessionSetupWithArgs().
+  const char* enabled[] = {"cat1", nullptr};
+  const char* disabled[] = {"*", nullptr};
+  struct PerfettoTraceConfigArgs args = PERFETTO_TRACE_CONFIG_ARGS_INIT();
+  args.buffer_size_kb = 1024;
+  args.enable_track_event = true;
+  args.enabled_categories = enabled;
+  args.disabled_categories = disabled;
+
+  struct PerfettoTracingSessionImpl* ts =
+      PerfettoTracingSessionCreate(PERFETTO_BACKEND_IN_PROCESS);
+  ASSERT_NE(ts, nullptr);
+  ASSERT_EQ(PerfettoTracingSessionSetupWithArgs(ts, &args, -1),
+            PERFETTO_TRACING_SESSION_OK);
+  ASSERT_EQ(PerfettoTracingSessionStartBlockingWithStatus(ts),
+            PERFETTO_TRACING_SESSION_OK);
+  TracingSession session = TracingSession::Adopt(ts);
+
+  PERFETTO_TE(cat1, PERFETTO_TE_INSTANT("kept_event"));
+  PERFETTO_TE(cat2, PERFETTO_TE_INSTANT("dropped_event"));
+
+  session.StopBlocking();
+  std::vector<uint8_t> data = session.ReadBlocking();
+  auto names = InternedStrings(
+      data, perfetto_protos_InternedData_event_names_field_number);
+  EXPECT_THAT(names, testing::Contains(testing::Pair(_, "kept_event")));
+  EXPECT_THAT(names, testing::Not(
+                         testing::Contains(testing::Pair(_, "dropped_event"))));
+}
+
 }  // namespace
