@@ -16,6 +16,8 @@
 
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan_test_utils.h"
 
+#include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -233,8 +235,8 @@ std::string LogicalPlanFormatter::ScanString(const LogicalPlan& plan,
     case base::variant_index<Scan::Source, Scan::Dataframe>():
       out += "table " + base::unchecked_get<Scan::Dataframe>(scan.source_).name;
       break;
-    case base::variant_index<Scan::Source, SqlSource>():
-      out += "sql " + base::unchecked_get<SqlSource>(scan.source_).sql();
+    case base::variant_index<Scan::Source, std::string>():
+      out += "sql " + base::unchecked_get<std::string>(scan.source_);
       break;
     case base::variant_index<Scan::Source, Scan::DataframeArg>():
       out += "argument " +
@@ -512,6 +514,10 @@ std::string LogicalPlanFormatter::Format(const LogicalPlan& plan) {
 
 std::string LogicalPlanToString(const LogicalPlan& plan) {
   return LogicalPlanFormatter::Format(plan);
+}
+
+std::string PreparedStatementToString(const PreparedStatement& stmt) {
+  return LogicalPlanFormatter::Format(*stmt.plan_);
 }
 
 }  // namespace perfetto::trace_processor::pipeline
