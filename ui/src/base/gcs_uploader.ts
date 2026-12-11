@@ -66,7 +66,7 @@ export class GcsUploader {
     this.args = args;
     this.onProgress = args.onProgress ?? ((_: GcsUploader) => {});
     this.req = new XMLHttpRequest();
-    this.start(data);
+    this.start(data).catch((err) => this.fail(`${err}`));
   }
 
   private async start(data: Blob | ArrayBuffer | string) {
@@ -98,7 +98,7 @@ export class GcsUploader {
     const reqUrl =
       'https://www.googleapis.com/upload/storage/v1/b/' +
       `${BUCKET_NAME}/o?uploadType=media` +
-      `&name=${fname}&predefinedAcl=publicRead`;
+      `&name=${fname}`;
     this.req.onabort = (e: ProgressEvent) => this.onRpcEvent(e);
     this.req.onerror = (e: ProgressEvent) => this.onRpcEvent(e);
     this.req.upload.onprogress = (e: ProgressEvent) => this.onRpcEvent(e);
@@ -109,8 +109,17 @@ export class GcsUploader {
     this.req.send(data);
   }
 
-  waitForCompletion(): Promise<void> {
-    return this.donePromise;
+  /**
+   * Resolves when the upload succeeds (or the file exists already).
+   * Rejects with an Error carrying the HTTP error details if the upload fails.
+   */
+  async waitForCompletion(): Promise<void> {
+    await this.donePromise;
+    if (this.state === 'ERROR') {
+      throw new Error(
+        `GCS upload of ${this.uploadedUrl} failed: ${this.error}`,
+      );
+    }
   }
 
   abort() {
@@ -142,7 +151,7 @@ export class GcsUploader {
         break;
       case 'error':
         this.state = 'ERROR';
-        this.error = `${this.req.status} - ${this.req.statusText}`;
+        this.error = this.getHttpError();
         break;
       case 'loadend':
         done = true;
@@ -150,7 +159,7 @@ export class GcsUploader {
           this.state = 'UPLOADED';
         } else if (this.state === 'UPLOADING') {
           this.state = 'ERROR';
-          this.error = `${this.req.status} - ${this.req.statusText}`;
+          this.error = this.getHttpError();
         }
         break;
       default:
@@ -160,6 +169,32 @@ export class GcsUploader {
     if (done) {
       this.donePromise.resolve();
     }
+  }
+
+  // Builds an error string from the XHR status and, if present, the response
+  // body (GCS returns a JSON object with the error details).
+  private getHttpError(): string {
+    const req = this.req;
+    if (req.status === 0) {
+      return 'Network error (request blocked or no connectivity)';
+    }
+    let err = `HTTP ${req.status} ${req.statusText}`;
+    try {
+      err += `: ${req.responseText.trim()}`;
+    } catch {
+      // responseText throws if responseType is not '' or 'text'.
+    }
+    return err;
+  }
+
+  // Used for failures that happen before the XHR is sent (e.g. the fetch()
+  // that checks whether the file exists already throws).
+  private fail(error: string) {
+    if (this.state !== 'UPLOADING') return;
+    this.state = 'ERROR';
+    this.error = error;
+    this.onProgress(this);
+    this.donePromise.resolve();
   }
 }
 

@@ -138,7 +138,7 @@ def upload_state(state):
   else:
     return hash
 
-  url = f"https://www.googleapis.com/upload/storage/v1/b/{BUCKET_NAME}/o?uploadType=media&name={hash}&predefinedAcl=publicRead"
+  url = f"https://www.googleapis.com/upload/storage/v1/b/{BUCKET_NAME}/o?uploadType=media&name={hash}"
   request = urllib.request.Request(url, data=data)
   request.add_header("Content-Type", "application/json; charset=utf-8")
   response = urllib.request.urlopen(request)
