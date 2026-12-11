@@ -129,6 +129,22 @@ TEST_F(TraceSorterTest, TestFtrace) {
   context_.sorter->ExtractEventsForced();
 }
 
+TEST_F(TraceSorterTest, DropKeepsMinMaxTimestamp) {
+  context_.sorter.reset(new TraceSorter(&context_,
+                                        TraceSorter::SortingMode::kDefault,
+                                        TraceSorter::EventHandling::kDrop));
+  auto sink = std::make_unique<MockSink<FtraceEventData>>();
+  EXPECT_CALL(*sink, MockParse(_, _)).Times(0);
+  auto stream = context_.sorter->CreateStream(std::move(sink));
+  for (int64_t ts : {2000, 500, 1500, -5}) {
+    stream->Push(ts, {test_buffer_.slice_off(0, 1), 0});
+  }
+  context_.sorter->ExtractEventsForced();
+
+  EXPECT_EQ(context_.sorter->min_timestamp(), 500);
+  EXPECT_EQ(context_.sorter->max_timestamp(), 2000);
+}
+
 TEST_F(TraceSorterTest, TestTracePacket) {
   auto state = PacketSequenceStateGeneration::CreateFirst(
       &context_, /*trusted_packet_sequence_id=*/1);

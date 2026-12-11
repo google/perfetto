@@ -652,6 +652,14 @@ base::Status TraceProcessorImpl::NotifyEndOfFile() {
 }
 
 void TraceProcessorImpl::CacheBoundsAndBuildTable() {
+  // A tokenize-only pass drops every event before it reaches a table.
+  const auto& sorter = context()->sorter;
+  if (sorter->event_handling() == TraceSorter::EventHandling::kDrop &&
+      sorter->min_timestamp() <= sorter->max_timestamp()) {
+    cached_trace_bounds_ = {sorter->min_timestamp(), sorter->max_timestamp()};
+    BuildBoundsTable(engine_.get(), cached_trace_bounds_);
+    return;
+  }
   uint64_t mutations = AggregatePluginBoundsMutationCount(plugins_);
   if (mutations == bounds_tables_mutations_) {
     return;
