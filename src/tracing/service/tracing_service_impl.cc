@@ -1561,6 +1561,8 @@ void TracingServiceImpl::StartTracing(TracingSessionID tsid) {
   if (!tracing_session->config.builtin_data_sources()
            .disable_clock_snapshotting()) {
     SnapshotClocks(&tracing_session->initial_clock_snapshot);
+    tracing_session->last_clock_snapshot =
+        tracing_session->initial_clock_snapshot;
   }
 
   // We don't snapshot the clocks here because we just did this above.
@@ -4099,18 +4101,15 @@ void TracingServiceImpl::MaybeSnapshotClocksIntoRingBuffer(
     return;
   }
 
-  // We are making an explicit copy of the latest snapshot (if it exists)
-  // because SnapshotClocks reads this data and computes the drift based on its
-  // content. If the clock drift is high enough, it will update the contents of
-  // |snapshot| and return true. Otherwise, it will return false.
+  // Copy last_clock_snapshot so SnapshotClocks() can measure drift since the
+  // previous captured snapshot, even after ReadBuffers() drains the ring
+  // buffer.
   TracingSession::ClockSnapshotData snapshot =
-      tracing_session->clock_snapshot_ring_buffer.empty()
-          ? TracingSession::ClockSnapshotData()
-          : tracing_session->clock_snapshot_ring_buffer.back();
+      tracing_session->last_clock_snapshot;
   bool did_update = SnapshotClocks(&snapshot);
   if (did_update) {
-    // This means clocks drifted enough since last snapshot. See the comment
-    // in SnapshotClocks.
+    // Clocks drifted enough since the last snapshot. See SnapshotClocks().
+    tracing_session->last_clock_snapshot = snapshot;
     auto* snapshot_buffer = &tracing_session->clock_snapshot_ring_buffer;
 
     // Erase before emplacing to prevent a unncessary doubling of memory if
@@ -5251,6 +5250,13 @@ base::Status TracingServiceImpl::FinishCloneSession(TracingSessionID src_tsid,
   cloned_session->concurrent_session_events = src->concurrent_session_events;
   cloned_session->initial_clock_snapshot = src->initial_clock_snapshot;
   cloned_session->clock_snapshot_ring_buffer = src->clock_snapshot_ring_buffer;
+  // Only inherit last_clock_snapshot if the clone still has an unread snapshot.
+  // Otherwise SnapshotLifecycleEvent() below captures a fresh one for the
+  // clone.
+  if (!cloned_session->initial_clock_snapshot.empty() ||
+      !cloned_session->clock_snapshot_ring_buffer.empty()) {
+    cloned_session->last_clock_snapshot = src->last_clock_snapshot;
+  }
   cloned_session->invalid_packets = src->invalid_packets;
   cloned_session->flushes_requested = src->flushes_requested;
   cloned_session->flushes_succeeded = src->flushes_succeeded;
