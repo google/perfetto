@@ -1,0 +1,466 @@
+// Copyright (C) 2025 The Android Open Source Project
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Query Builder node content styles.
+// These classes standardize layout and typography across all node types.
+
+@use "../../assets/theme" as *;
+
+// Scope node-content overrides to the query builder page.
+.pf-spag {
+  // Refined node container, header, and port styling.
+  .pf-node-wrapper {
+    border-radius: 6px;
+  }
+
+  .pf-node {
+    min-width: 210px;
+    border-radius: 6px;
+
+    &.pf-docked-child {
+      border-top-left-radius: 0;
+      border-top-right-radius: 0;
+    }
+
+    &.pf-has-docked-child {
+      border-bottom-left-radius: 0;
+      border-bottom-right-radius: 0;
+    }
+  }
+
+  .pf-node-header {
+    padding: 4px 6px 4px 8px;
+    border-radius: 5px 5px 0 0;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .pf-docked-child .pf-node-header {
+    border-top-left-radius: 0;
+    border-top-right-radius: 0;
+  }
+
+  .pf-node[style*="--pf-node-hue"]:not(.pf-invalid) {
+    .pf-node-header {
+      background: color-mix(
+        in srgb,
+        hsl(var(--pf-node-hue), 60%, 50%) 28%,
+        var(--pf-color-background-secondary)
+      );
+      border-bottom-color: color-mix(
+        in srgb,
+        hsl(var(--pf-node-hue), 55%, 50%) 35%,
+        var(--pf-color-border)
+      );
+    }
+
+    .pf-node-title-icon {
+      font-size: 15px;
+      color: color-mix(
+        in srgb,
+        hsl(var(--pf-node-hue), 75%, 50%) 80%,
+        currentColor
+      );
+    }
+  }
+
+  .pf-node-title {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.05em;
+  }
+
+  .pf-port-row {
+    font-size: 11px;
+    padding: 3px 14px;
+  }
+
+  // Harmonize typography and control sizing inside node bodies.
+  .pf-node-content {
+    padding: 8px 10px;
+    font-size: var(--pf-font-size-s);
+
+    .pf-text-input,
+    .pf-select {
+      display: flex;
+      min-width: 0;
+      box-sizing: border-box;
+      min-height: 24px;
+      align-items: center;
+    }
+
+    .pf-text-input {
+      padding: 2px 6px;
+
+      input {
+        flex: 1 1 auto;
+        width: auto;
+        field-sizing: content;
+        min-width: 72px;
+        max-width: 260px;
+      }
+    }
+
+    .pf-select {
+      padding: 2px 4px;
+    }
+
+    .pf-radio-group {
+      font-size: 11px;
+
+      .pf-radio-group__button {
+        padding: 2px 8px;
+        white-space: nowrap;
+      }
+    }
+
+    .pf-button {
+      font-size: var(--pf-font-size-s);
+    }
+
+    .pf-checkbox {
+      font-size: var(--pf-font-size-s);
+    }
+  }
+}
+
+// Section header label (e.g. "COLUMNS", "EXPRESSIONS", "AGGREGATIONS").
+.pf-spag-section-label {
+  font-weight: 600;
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  color: var(--pf-color-text-muted);
+  text-transform: uppercase;
+  user-select: none;
+
+  &:not(:first-child) {
+    margin-top: 2px;
+    padding-top: 6px;
+    border-top: 1px solid var(--pf-color-border-secondary);
+  }
+}
+
+// Subtle hint text below controls.
+.pf-spag-hint {
+  font-size: 11px;
+  color: var(--pf-color-text-muted);
+
+  &--muted {
+    opacity: 0.7;
+  }
+}
+
+// Inline operator / separator symbol inside rows (e.g. "=", "→", "×").
+.pf-spag-operator {
+  color: var(--pf-color-text-muted);
+  font-size: 11px;
+  padding: 0 2px;
+  flex: 0 0 auto;
+  user-select: none;
+}
+
+// Empty-list passthrough hint inside nodes (e.g. "All columns (passthrough)").
+.pf-spag-passthrough-hint {
+  font-size: 11px;
+  color: var(--pf-color-text-muted);
+  opacity: 0.8;
+  font-style: italic;
+  padding: 2px 2px;
+}
+
+// Labeled compact field row (label on left, control on right).
+.pf-spag-field-grid {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: 5px 8px;
+
+  &__label {
+    font-size: 11px;
+    color: var(--pf-color-text-muted);
+    white-space: nowrap;
+    user-select: none;
+  }
+}
+
+// Invalid text input state inside nodes (e.g. non-numeric limit/timestamp).
+.pf-text-input.pf-spag-input--invalid {
+  border-color: var(--pf-color-danger);
+  background: color-mix(
+    in srgb,
+    var(--pf-color-danger) 8%,
+    var(--pf-color-void)
+  );
+}
+
+// Equal-width − Input / + Input button row.
+.pf-spag-port-stepper {
+  display: flex;
+  gap: 4px;
+
+  > * {
+    flex: 1;
+  }
+}
+
+// Query error display with preserved whitespace for SQL error formatting.
+.pf-spag__error {
+  font-family: var(--pf-font-monospace);
+  font-size: 12px;
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  max-width: 520px;
+  max-height: 220px;
+  overflow: auto;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--pf-color-danger) 8%, transparent);
+  border: 1px solid color-mix(in srgb, var(--pf-color-danger) 30%, transparent);
+  color: var(--pf-color-text);
+  text-align: left;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+}
+
+// Wrapped single-paragraph error text inside EmptyState (overrides nowrap).
+.pf-spag__error-text {
+  white-space: normal;
+  max-width: 420px;
+  line-height: 1.4;
+}
+
+// Scrollable node list inside the Add Node popup menu (rendered in a Portal).
+.pf-spag-add-menu-list {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  max-height: min(420px, 65vh);
+  overflow-y: auto;
+}
+
+.pf-spag-add-menu-empty {
+  padding: 8px 12px;
+  font-size: var(--pf-font-size-xs);
+  color: var(--pf-color-text-muted);
+  text-align: center;
+}
+
+// ============================================================================
+// Node materialization loading animations (selectable from toolbar dropdown)
+// ============================================================================
+
+@property --pf-spag-beam-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+
+@keyframes pf-spag-beam-spin {
+  to {
+    --pf-spag-beam-angle: 360deg;
+  }
+}
+
+@keyframes pf-spag-beam-fade {
+  0% {
+    --pf-spag-beam-angle: 0deg;
+    opacity: 0.95;
+  }
+  100% {
+    --pf-spag-beam-angle: 260deg;
+    opacity: 0;
+  }
+}
+
+// 1. Border Beam (default): traveling conic-gradient comet along node perimeter
+.pf-spag--loading-beam {
+  .pf-node.pf-materializing::after,
+  .pf-node.pf-materializing-fade-out::after {
+    content: "";
+    position: absolute;
+    inset: -2px;
+    padding: 2px;
+    border-radius: inherit;
+    pointer-events: none;
+    z-index: 3;
+    background: conic-gradient(
+      from var(--pf-spag-beam-angle),
+      transparent 48%,
+      hsla(var(--pf-node-hue, 210), 85%, 60%, 0.35) 75%,
+      hsla(var(--pf-node-hue, 210), 95%, 72%, 1) 96%,
+      transparent 100%
+    );
+    -webkit-mask:
+      linear-gradient(#000 0 0) content-box,
+      linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask:
+      linear-gradient(#000 0 0) content-box,
+      linear-gradient(#000 0 0);
+    mask-composite: exclude;
+    filter: drop-shadow(0 0 6px hsla(var(--pf-node-hue, 210), 90%, 62%, 0.65));
+  }
+
+  .pf-node.pf-materializing::after {
+    animation: pf-spag-beam-spin 1s linear infinite;
+  }
+
+  .pf-node.pf-materializing-fade-out::after {
+    animation: pf-spag-beam-fade 0.85s ease-out forwards;
+  }
+}
+
+// 2. Header Bar (default): 1px indeterminate bar along bottom of node header
+@keyframes pf-spag-header-bar {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(225%);
+  }
+}
+
+@keyframes pf-spag-header-bar-complete {
+  0% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.pf-spag--loading-shimmer {
+  .pf-node.pf-materializing .pf-node-header,
+  .pf-node.pf-materializing-fade-out .pf-node-header {
+    position: relative;
+    overflow: hidden;
+  }
+
+  .pf-node.pf-materializing .pf-node-header::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    width: 45%;
+    height: 1px;
+    pointer-events: none;
+    will-change: transform;
+    background: hsla(var(--pf-node-hue, 210), 95%, 68%, 1);
+    animation: pf-spag-header-bar 0.9s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  }
+
+  .pf-node.pf-materializing-fade-out .pf-node-header::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 1px;
+    pointer-events: none;
+    background: hsla(var(--pf-node-hue, 210), 95%, 68%, 1);
+    animation: pf-spag-header-bar-complete 0.8s ease-out forwards;
+  }
+}
+
+// 3. Breathing Halo: dual-layer soft hue pulse without clashing selection ring
+@keyframes pf-spag-halo-breathe {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 1px hsla(var(--pf-node-hue, 210), 80%, 60%, 0.55),
+      0 0 10px 1px hsla(var(--pf-node-hue, 210), 80%, 58%, 0.3);
+  }
+  50% {
+    box-shadow:
+      0 0 0 2px hsla(var(--pf-node-hue, 210), 90%, 66%, 0.9),
+      0 0 18px 4px hsla(var(--pf-node-hue, 210), 85%, 60%, 0.55);
+  }
+}
+
+@keyframes pf-spag-halo-fade {
+  0% {
+    box-shadow:
+      0 0 0 2px hsla(var(--pf-node-hue, 210), 85%, 64%, 0.75),
+      0 0 14px 3px hsla(var(--pf-node-hue, 210), 80%, 58%, 0.45);
+  }
+  100% {
+    box-shadow:
+      0 0 0 0 hsla(var(--pf-node-hue, 210), 85%, 64%, 0),
+      0 0 0 0 hsla(var(--pf-node-hue, 210), 80%, 58%, 0);
+  }
+}
+
+.pf-spag--loading-pulse {
+  .pf-node.pf-materializing {
+    outline-color: transparent;
+    border-color: hsla(var(--pf-node-hue, 210), 85%, 62%, 0.9);
+    z-index: 2;
+    animation: pf-spag-halo-breathe 1.1s ease-in-out infinite;
+  }
+
+  .pf-node.pf-materializing-fade-out {
+    z-index: 2;
+    animation: pf-spag-halo-fade 0.85s ease-out forwards;
+  }
+}
+
+// 4. Data Scanline: luminous horizontal scan sweeping downward across the node
+@keyframes pf-spag-scanline-sweep {
+  0% {
+    background-position: 0 -100%;
+  }
+  100% {
+    background-position: 0 200%;
+  }
+}
+
+@keyframes pf-spag-scanline-fade {
+  0% {
+    background-position: 0 0%;
+    opacity: 0.9;
+  }
+  100% {
+    background-position: 0 160%;
+    opacity: 0;
+  }
+}
+
+.pf-spag--loading-scanline {
+  .pf-node.pf-materializing::after,
+  .pf-node.pf-materializing-fade-out::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    z-index: 3;
+    background-image: linear-gradient(
+      180deg,
+      transparent 0%,
+      hsla(var(--pf-node-hue, 210), 90%, 62%, 0.14) 42%,
+      hsla(var(--pf-node-hue, 210), 95%, 70%, 0.55) 50%,
+      transparent 54%
+    );
+    background-size: 100% 65%;
+    background-repeat: no-repeat;
+  }
+
+  .pf-node.pf-materializing::after {
+    animation: pf-spag-scanline-sweep 0.95s linear infinite;
+  }
+
+  .pf-node.pf-materializing-fade-out::after {
+    animation: pf-spag-scanline-fade 0.8s ease-out forwards;
+  }
+}
