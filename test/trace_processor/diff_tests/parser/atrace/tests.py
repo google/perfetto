@@ -177,6 +177,30 @@ task-1234-567    ( 567) [000] ....   100.001000: tracing_mark_write: E|567
         1
         """))
 
+  # A sched_switch with a cpu at or above CpuTracker::kMaxCpusPerMachine is
+  # dropped and recorded in the import log; lower cpu numbers are accepted.
+  def test_cpu_number_out_of_range(self):
+    return DiffTestBlueprint(
+        trace=Systrace("""cpus=8
+swapper-0     (    0) [2000] d..2   100.000000: sched_switch: prev_comm=swapper prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=foo next_pid=10 next_prio=120
+swapper-0     (    0) [4294967295] d..2   100.000010: sched_switch: prev_comm=swapper prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=bar next_pid=11 next_prio=120
+        """),
+        query="""
+        SELECT
+          (SELECT GROUP_CONCAT(cpu) FROM sched_slice) AS sched_cpus,
+          (SELECT value FROM stats
+           WHERE name = 'systrace_sched_switch_invalid_cpu') AS invalid,
+          (SELECT GROUP_CONCAT(a.int_value)
+           FROM _trace_import_logs AS l
+           JOIN args AS a USING (arg_set_id)
+           WHERE l.name = 'systrace_sched_switch_invalid_cpu'
+             AND a.key = 'cpu') AS logged_cpus;
+        """,
+        out=Csv("""
+        "sched_cpus","invalid","logged_cpus"
+        "2000",1,"4294967295"
+        """))
+
   def test_hex_preempt_count(self):
     return DiffTestBlueprint(
         trace=Systrace("""cpus=8

@@ -16,7 +16,10 @@
 
 #include "src/trace_processor/importers/generic_kernel/generic_kernel_module.h"
 
+#include "src/trace_processor/importers/common/args_tracker.h"
+#include "src/trace_processor/importers/common/cpu_tracker.h"
 #include "src/trace_processor/importers/common/gpu_tracker.h"
+#include "src/trace_processor/importers/common/import_logs_tracker.h"
 #include "src/trace_processor/importers/common/process_tracker.h"
 #include "src/trace_processor/importers/common/sched_event_tracker.h"
 #include "src/trace_processor/importers/common/stats_tracker.h"
@@ -26,6 +29,7 @@
 #include "src/trace_processor/storage/stats.h"
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/types/trace_processor_context.h"
+#include "src/trace_processor/types/variadic.h"
 
 #include "protos/perfetto/trace/generic_kernel/generic_gpu_frequency.pbzero.h"
 #include "protos/perfetto/trace/generic_kernel/generic_power.pbzero.h"
@@ -69,6 +73,7 @@ GenericKernelParser::GenericKernelParser(TraceProcessorContext* context)
       running_string_id_(context_->storage->InternString("Running")),
       dead_string_id_(context_->storage->InternString("Z")),
       destroyed_string_id_(context_->storage->InternString("X")),
+      cpu_string_id_(context_->storage->InternString("cpu")),
       task_states_({
           context_->storage->InternString("Unknown"),
           context_->storage->InternString("Created"),
@@ -86,8 +91,18 @@ void GenericKernelParser::ParseGenericTaskStateEvent(
     protozero::ConstBytes data) {
   protos::pbzero::GenericKernelTaskStateEvent::Decoder task_event(data);
 
-  StringId comm_id = context_->storage->InternString(task_event.comm());
+  // The cpu indexes per-cpu vectors downstream, and a negative proto value
+  // becomes a huge uint32_t here. CpuTracker CHECKs the same limit.
   const uint32_t cpu = static_cast<uint32_t>(task_event.cpu());
+  if (PERFETTO_UNLIKELY(cpu >= CpuTracker::kMaxCpusPerMachine)) {
+    context_->import_logs_tracker->RecordParserLog(
+        stats::generic_task_state_invalid_cpu, ts, [&](ArgsInserter& inserter) {
+          inserter.AddArg(cpu_string_id_, Variadic::Integer(task_event.cpu()));
+        });
+    return;
+  }
+
+  StringId comm_id = context_->storage->InternString(task_event.comm());
   const int64_t tid = task_event.tid();
   const int32_t prio = task_event.prio();
   const size_t state = static_cast<size_t>(task_event.state());

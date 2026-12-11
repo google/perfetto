@@ -172,6 +172,9 @@ namespace perfetto::trace_processor::stats {
        "thread kernel objects are imported. Indexed by object type."),         \
   F(generic_task_state_invalid_order,     kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace,      \
        "Invalid order of generic task state events. Should never happen."),    \
+  F(generic_task_state_invalid_cpu,       kSingle,  kDataLoss, kAnalysis, Scope::kMachineAndTrace,      \
+       "A generic task state event had a cpu outside [0, 4096). The event "    \
+       "was dropped."),                                                        \
   F(gpu_counters_invalid_spec,            kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace, ""), \
   F(gpu_counters_missing_spec,            kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace, ""), \
   F(gpu_counters_missing_timestamp,       kSingle,  kError,    kTrace, Scope::kMachineAndTrace,           \
@@ -314,6 +317,9 @@ namespace perfetto::trace_processor::stats {
   F(systemd_journal_num_failed,           kSingle,  kError,    kTrace, Scope::kMachineAndTrace,    ""), \
   F(systemd_journal_num_total,            kSingle,  kInfo,     kTrace, Scope::kMachineAndTrace,    ""), \
   F(systrace_parse_failure,               kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace, ""), \
+  F(systrace_sched_switch_invalid_cpu,    kSingle,  kDataLoss, kAnalysis, Scope::kMachineAndTrace,      \
+       "A systrace sched_switch line had a cpu at or above 4096. The event "   \
+       "was dropped."),                                                        \
   F(task_state_invalid,                   kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace, ""), \
   F(traced_buf_abi_violations,            kIndexed, kDataLoss, kTrace, Scope::kMachineAndTrace,    ""), \
   F(traced_buf_buffer_size,               kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,    ""), \
