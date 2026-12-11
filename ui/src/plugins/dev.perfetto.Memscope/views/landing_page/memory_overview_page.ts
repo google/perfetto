@@ -13,89 +13,488 @@
 // limitations under the License.
 
 import m from 'mithril';
-import {assertIsInstance} from '../../../../base/assert';
-import {AsyncMemo} from '../../../../base/async_memo';
+import {classNames} from '../../../../base/classnames';
+import {Icons} from '../../../../base/semantic_icons';
+import {Time} from '../../../../base/time';
+import {formatDuration} from '../../../../components/time_utils';
 import type {Setting} from '../../../../public/settings';
 import type {Trace} from '../../../../public/trace';
-import {Button, ButtonGroup, ButtonVariant} from '../../../../widgets/button';
+import {Anchor} from '../../../../widgets/anchor';
+import {Button, ButtonVariant} from '../../../../widgets/button';
+import {Callout} from '../../../../widgets/callout';
 import {Intent} from '../../../../widgets/common';
 import {EmptyState} from '../../../../widgets/empty_state';
+import {Icon} from '../../../../widgets/icon';
 import {MenuItem, PopupMenu} from '../../../../widgets/menu';
 import {PopupPosition} from '../../../../widgets/popup';
-import {Select} from '../../../../widgets/select';
-import {Callout} from '../../components/callout';
-import {Page} from '../../components/page';
-import {PreviewBanner} from '../../components/preview_banner';
+import {
+  Router,
+  type RouteHandler,
+  type RouterContext,
+  type Routes,
+} from '../../../../widgets/router';
+import {Tooltip} from '../../../../widgets/tooltip';
+import '../../components/page.scss';
+import './memory_overview_page.scss';
+import {fmtHex} from '../../heap_dump_explorer/format';
+import {createHeapViews} from '../../heap_dump_explorer/heap_dump_page';
+import {
+  normalizePathHashes,
+  parseDominatorFlag,
+  parseHexOrDecId,
+} from '../../heap_dump_explorer/nav_state';
+import type {
+  FlamegraphTabView,
+  HeapDumpExplorerSession,
+} from '../../heap_dump_explorer/session';
+import {MemoryOverviewHeader} from './memory_overview_header';
+import {
+  DEFAULT_PAGE_CALLOUT_PARAM,
+  extractHeapDynamicTab,
+  extractViewSubpage,
+  isJavaRoute,
+  javaFlamegraphObjectsViewPath,
+  javaObjectViewPath,
+  matchMemoryOverviewSubpage,
+  MEMORY_OVERVIEW_PARAMS_DELIMITER,
+  MEMORY_VIEW_ROUTES,
+  memoryOverviewHref,
+  parseLeadingSnap,
+  retargetSubpageForSnapshot,
+} from './memory_overview_route';
 import {type MemoryOverviewTab, ProcessMemDetails} from './proc_mem_overview';
 import {
-  loadProcessMemoryStats,
+  pickBestProc,
   type ProcMemStat,
   type ProcWithMem,
 } from './proc_mem_stats';
-import './memory_overview_page.scss';
+import type {MemSelection} from './selection';
+import type {
+  SnapshotCluster,
+  SnapshotClusterStore,
+  SnapshotSelection,
+} from './snapshot_clusters';
 
 export interface MemoryOverviewPageAttrs {
   readonly trace: Trace;
-  readonly upid?: number;
-  readonly tab: MemoryOverviewTab;
-  readonly autoNavigated: boolean;
-  readonly hdeAvailable: boolean;
+  readonly procs: ProcWithMem;
+  readonly upid: number | undefined;
+  readonly subpage: string;
+  readonly clusters: SnapshotClusterStore;
+  readonly hdeSession: HeapDumpExplorerSession;
   readonly openByDefault: Setting<boolean>;
-  readonly hideDefaultChangedHint: Setting<boolean>;
+  readonly defaultFlamegraph: Setting<boolean>;
   readonly onUpidChange: (upid: number) => void;
-  readonly onTabChange: (tab: MemoryOverviewTab) => void;
 }
 
-export class MemoryOverviewPage implements m.Component<MemoryOverviewPageAttrs> {
-  private readonly slot = new AsyncMemo<ProcWithMem>();
+interface StaticJavaTreeItem {
+  readonly viewPattern: string;
+  readonly viewPath: string;
+  readonly label: string;
+  readonly icon: string;
+}
 
-  view({attrs}: m.Vnode<MemoryOverviewPageAttrs>) {
+const JAVA_TREE_ITEMS: ReadonlyArray<StaticJavaTreeItem> = [
+  {
+    viewPattern: MEMORY_VIEW_ROUTES.javaOverview,
+    viewPath: 'overview',
+    label: 'Overview',
+    icon: 'donut_large',
+  },
+  {
+    viewPattern: MEMORY_VIEW_ROUTES.javaFlamegraph,
+    viewPath: 'flamegraph',
+    label: 'Flamegraph',
+    icon: 'local_fire_department',
+  },
+  {
+    viewPattern: MEMORY_VIEW_ROUTES.javaClasses,
+    viewPath: 'classes',
+    label: 'Classes',
+    icon: 'category',
+  },
+  {
+    viewPattern: MEMORY_VIEW_ROUTES.javaObjects,
+    viewPath: 'objects',
+    label: 'Objects',
+    icon: 'data_object',
+  },
+  {
+    viewPattern: MEMORY_VIEW_ROUTES.javaDominators,
+    viewPath: 'dominators',
+    label: 'Dominators',
+    icon: 'account_tree',
+  },
+  {
+    viewPattern: MEMORY_VIEW_ROUTES.javaBitmaps,
+    viewPath: 'bitmaps',
+    label: 'Bitmaps',
+    icon: 'photo_library',
+  },
+  {
+    viewPattern: MEMORY_VIEW_ROUTES.javaStrings,
+    viewPath: 'strings',
+    label: 'Strings',
+    icon: 'text_fields',
+  },
+  {
+    viewPattern: MEMORY_VIEW_ROUTES.javaArrays,
+    viewPath: 'arrays',
+    label: 'Arrays',
+    icon: 'view_array',
+  },
+  {
+    viewPattern: MEMORY_VIEW_ROUTES.javaCallstack,
+    viewPath: 'callstack',
+    label: 'OOM Callstack',
+    icon: 'format_list_numbered',
+  },
+];
+
+export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAttrs> {
+  private javaExpanded = true;
+
+  view({attrs}: m.CVnode<MemoryOverviewPageAttrs>) {
     const {
       trace,
+      procs,
       upid,
-      tab,
-      autoNavigated,
-      hdeAvailable,
+      subpage,
+      clusters,
+      hdeSession,
       openByDefault,
-      hideDefaultChangedHint,
+      defaultFlamegraph,
       onUpidChange,
-      onTabChange,
     } = attrs;
 
-    return m(
-      Page,
-      m(Page.Title, 'Memory Overview'),
-      m(
-        Page.Subtitle,
-        'Memory triage: smaps owns the total, the native and Java ' +
-          'profilers explain what is inside.',
-      ),
-      this.renderDefaultChangedHint(
+    if (procs.length === 0) {
+      return m(
+        '.pf-memscope-page.pf-memscope-workspace-page',
+        m(EmptyState, 'No processes with memory in this trace'),
+      );
+    }
+
+    const selectedProc =
+      upid !== undefined ? procs.find((p) => p.upid === upid) : undefined;
+    const procClusters =
+      selectedProc !== undefined
+        ? clusters.clustersForUpid(selectedProc.upid)
+        : [];
+    const routeMatch = matchMemoryOverviewSubpage(subpage);
+    const snapSelection = parseLeadingSnap(subpage);
+    const resolved =
+      selectedProc !== undefined
+        ? clusters.resolve(selectedProc.upid, snapSelection)
+        : undefined;
+
+    const hrefForSnapshot =
+      selectedProc !== undefined
+        ? (nextSnap: SnapshotSelection, preserveDynamicTab: boolean): string =>
+            memoryOverviewHref.subpage(
+              retargetSubpageForSnapshot({
+                match: routeMatch,
+                upid: selectedProc.upid,
+                nextSnap,
+                preserveDynamicTab,
+                defaultHeapView: hdeSession.defaultView,
+              }),
+            )
+        : undefined;
+
+    const header = m(MemoryOverviewHeader, {
+      key: 'header',
+      procs,
+      selectedUpid: selectedProc?.upid,
+      onUpidChange,
+      clusters: procClusters,
+      activeCluster: resolved?.active,
+      baseCluster: resolved?.base,
+      formatTimestamp: (ts) =>
+        formatDuration(trace, Time.diff(ts, trace.traceInfo.start)),
+      hrefForSnapshot,
+      onSnapshotSelect:
+        hrefForSnapshot !== undefined
+          ? (nextSnap, preserveDynamicTab) =>
+              trace.navigate(hrefForSnapshot(nextSnap, preserveDynamicTab))
+          : undefined,
+    });
+
+    const renderNotFound = () =>
+      this.renderNotFoundPage({
         trace,
-        autoNavigated,
-        hdeAvailable,
+        procs,
+        selectedProc,
+        clusters,
+        hdeSession,
+      });
+
+    if (
+      upid === undefined ||
+      selectedProc === undefined ||
+      resolved === undefined
+    ) {
+      return m('.pf-memscope-page.pf-memscope-workspace-page', [
+        header,
+        renderNotFound(),
+      ]);
+    }
+
+    const {selection, active: activeCluster, base: baseCluster} = resolved;
+    const activeDump = activeCluster.javaDump;
+
+    // Include any directly-opened dynamic tab in the tab list on frame 1
+    // (before hashchange syncs session state) so both the sidebar and Router's
+    // literal dynamic routes see the exact same open tabs.
+    const dynamicTab =
+      activeDump !== undefined &&
+      routeMatch !== undefined &&
+      isJavaRoute(routeMatch.pattern)
+        ? extractHeapDynamicTab(routeMatch)
+        : undefined;
+
+    const storedFgTabs =
+      activeDump !== undefined
+        ? hdeSession.flamegraphTabsForDump(upid, activeDump.ts)
+        : [];
+    const flamegraphTabs: ReadonlyArray<FlamegraphTabView> =
+      dynamicTab?.kind === 'flamegraph-objects' &&
+      !storedFgTabs.some(
+        (t) =>
+          t.pathHashes === dynamicTab.pathHashes &&
+          t.isDominator === dynamicTab.isDominator,
+      )
+        ? [
+            ...storedFgTabs,
+            {
+              pathHashes: dynamicTab.pathHashes,
+              isDominator: dynamicTab.isDominator,
+              count: null,
+            },
+          ]
+        : storedFgTabs;
+
+    const storedInstTabs =
+      activeDump !== undefined
+        ? hdeSession.instanceTabsForDump(upid, activeDump.ts)
+        : [];
+    const instanceTabs =
+      dynamicTab?.kind === 'object' &&
+      !storedInstTabs.some((t) => t.objId === dynamicTab.id)
+        ? [
+            ...storedInstTabs,
+            {objId: dynamicTab.id, label: `Object ${fmtHex(dynamicTab.id)}`},
+          ]
+        : storedInstTabs;
+
+    const onSelectTimeRange = (sel: MemSelection) => {
+      const targetCluster = clusters.nearestClusterForTs(upid, sel.sel);
+      if (targetCluster === undefined) return;
+      const baseTarget =
+        sel.base !== undefined
+          ? clusters.nearestClusterForTs(upid, sel.base)
+          : undefined;
+      const nextSnap: SnapshotSelection =
+        baseTarget !== undefined && baseTarget.id !== targetCluster.id
+          ? {id: targetCluster.id, baseId: baseTarget.id}
+          : {id: targetCluster.id};
+      trace.navigate(memoryOverviewHref.summary(upid, nextSnap));
+    };
+
+    let flamegraphHref: string | undefined;
+    if (activeDump !== undefined) {
+      flamegraphHref = memoryOverviewHref.javaView(
+        upid,
+        selection,
+        'flamegraph',
+      );
+    } else {
+      const firstDump = hdeSession.dumps[0];
+      const firstCluster =
+        firstDump !== undefined
+          ? clusters.clusterForJavaDump(firstDump.upid, firstDump.ts)
+          : undefined;
+      if (firstDump !== undefined && firstCluster !== undefined) {
+        flamegraphHref = memoryOverviewHref.javaView(
+          firstDump.upid,
+          {id: firstCluster.id},
+          'flamegraph',
+        );
+      }
+    }
+
+    const renderOverviewRoute = (tab: MemoryOverviewTab): RouteHandler => {
+      return (ctx) =>
+        m(
+          'main.pf-memscope-main.pf-memscope-main--scroll',
+          m('.pf-memscope-page__content', [
+            tab === 'summary' &&
+              ctx.query[DEFAULT_PAGE_CALLOUT_PARAM] === '1' &&
+              this.renderDefaultPageCallout({
+                message:
+                  'This page is now the default for traces with smaps ' +
+                  'snapshots or multiple heap dumps.',
+                openByDefault,
+                defaultFlamegraph,
+                flamegraphHref,
+              }),
+            m(ProcessMemDetails, {
+              trace,
+              upid,
+              tab,
+              snapSelection: selection,
+              activeCluster,
+              baseCluster,
+              onSelectTimeRange:
+                tab === 'summary' ? onSelectTimeRange : undefined,
+            }),
+          ]),
+        );
+    };
+
+    const heapViews = createHeapViews({
+      session: hdeSession,
+      upid,
+      snapSelection: selection,
+      activeCluster,
+      baseCluster,
+      overviewCallout: this.renderDefaultPageCallout({
+        message:
+          'This page is now the default for single Java heap dump traces.',
         openByDefault,
-        hideDefaultChangedHint,
+        defaultFlamegraph,
+        flamegraphHref,
+      }),
+      wrap: (content) =>
+        m('main.pf-memscope-main.pf-memscope-main--fill', content),
+    });
+
+    // Concrete routes for currently open dynamic tabs so closing a tab removes
+    // its pattern and Router automatically evicts its cached Gate.
+    const openDynamicRoutes: Record<string, RouteHandler> = {};
+    if (activeDump !== undefined) {
+      for (const fg of flamegraphTabs) {
+        openDynamicRoutes[
+          javaFlamegraphObjectsViewPath(fg.pathHashes, fg.isDominator)
+        ] = heapViews.flamegraphObjectsFor(fg.pathHashes, fg.isDominator);
+      }
+      for (const obj of instanceTabs) {
+        openDynamicRoutes[javaObjectViewPath(obj.objId)] = heapViews.objectFor(
+          obj.objId,
+        );
+      }
+    }
+
+    const routes: Routes = {
+      [MEMORY_VIEW_ROUTES.summary]: renderOverviewRoute('summary'),
+      [MEMORY_VIEW_ROUTES.smaps]: renderOverviewRoute('smaps'),
+      [MEMORY_VIEW_ROUTES.javaOverview]: heapViews.overview,
+      [MEMORY_VIEW_ROUTES.javaFlamegraph]: heapViews.flamegraph,
+      [MEMORY_VIEW_ROUTES.javaClasses]: heapViews.classes,
+      [MEMORY_VIEW_ROUTES.javaObjects]: heapViews.objects,
+      [MEMORY_VIEW_ROUTES.javaDominators]: heapViews.dominators,
+      [MEMORY_VIEW_ROUTES.javaBitmaps]: heapViews.bitmaps,
+      [MEMORY_VIEW_ROUTES.javaStrings]: heapViews.strings,
+      [MEMORY_VIEW_ROUTES.javaArrays]: heapViews.arrays,
+      [MEMORY_VIEW_ROUTES.javaCallstack]: heapViews.callstack,
+      ...openDynamicRoutes,
+      [MEMORY_VIEW_ROUTES.javaFlamegraphObjects]: heapViews.flamegraphObjects,
+      [MEMORY_VIEW_ROUTES.javaObject]: heapViews.object,
+    };
+
+    const layout = (ctx: RouterContext, outlet: m.Children): m.Children =>
+      m('.pf-memscope-workspace', [
+        this.renderSidebar({
+          upid,
+          selection,
+          activeDumpTs: activeDump?.ts,
+          ctx,
+          hdeSession,
+          flamegraphTabs,
+          instanceTabs,
+          smapsAvailable: activeCluster.smapsTs !== undefined,
+          dumpsAvailable: activeDump !== undefined,
+        }),
+        outlet,
+      ]);
+
+    return m('.pf-memscope-page.pf-memscope-workspace-page', [
+      header,
+      m(Router, {
+        key: `router-${upid}`,
+        path: extractViewSubpage(subpage),
+        paramsDelimiter: MEMORY_OVERVIEW_PARAMS_DELIMITER,
+        cached: true,
+        routes,
+        layout,
+        fallback: renderNotFound,
+      }),
+    ]);
+  }
+
+  private renderNotFoundPage(opts: {
+    readonly trace: Trace;
+    readonly procs: ProcWithMem;
+    readonly selectedProc: ProcMemStat | undefined;
+    readonly clusters: SnapshotClusterStore;
+    readonly hdeSession: HeapDumpExplorerSession;
+  }): m.Children {
+    const {trace, procs, selectedProc, clusters, hdeSession} = opts;
+    const targetProc =
+      selectedProc !== undefined &&
+      clusters.defaultSelectionForUpid(selectedProc.upid) !== undefined
+        ? selectedProc
+        : pickBestProc(procs);
+    const targetSnap =
+      targetProc !== undefined
+        ? clusters.defaultSelectionForUpid(targetProc.upid)
+        : undefined;
+    const homeHref =
+      targetProc !== undefined && targetSnap !== undefined
+        ? targetProc.smapsSnapshots === 0 && targetProc.heapDumps === 1
+          ? memoryOverviewHref.javaView(
+              targetProc.upid,
+              targetSnap,
+              hdeSession.defaultView,
+            )
+          : memoryOverviewHref.summary(targetProc.upid, targetSnap)
+        : undefined;
+
+    return m(
+      'main.pf-memscope-main.pf-memscope-main--fill',
+      {key: 'not-found'},
+      m(
+        EmptyState,
+        {
+          icon: 'search_off',
+          title: 'Page not found',
+          fillHeight: true,
+          className: 'pf-memscope-not-found',
+        },
+        m(
+          'p.pf-memscope-not-found__desc',
+          'The requested page cannot be found.',
+        ),
+        homeHref !== undefined &&
+          m(Button, {
+            label: 'Back to Memory Explorer',
+            icon: 'undo',
+            variant: ButtonVariant.Filled,
+            intent: Intent.Primary,
+            onclick: () => trace.navigate(homeHref),
+          }),
       ),
-      m(PreviewBanner, {app: trace}),
-      this.renderPageContent(trace, upid, tab, onUpidChange, onTabChange),
     );
   }
 
-  private renderDefaultChangedHint(
-    trace: Trace,
-    autoNavigated: boolean,
-    hdeAvailable: boolean,
-    openByDefault: Setting<boolean>,
-    hideDefaultChangedHint: Setting<boolean>,
-  ): m.Children {
-    if (
-      !autoNavigated ||
-      !openByDefault.get() ||
-      hideDefaultChangedHint.get()
-    ) {
-      return undefined;
-    }
+  private renderDefaultPageCallout(opts: {
+    readonly message: string;
+    readonly openByDefault: Setting<boolean>;
+    readonly defaultFlamegraph: Setting<boolean>;
+    readonly flamegraphHref: string | undefined;
+  }): m.Children {
+    const {message, openByDefault, defaultFlamegraph, flamegraphHref} = opts;
+    const alwaysTimeline = !openByDefault.get();
+    const alwaysFlamegraph = openByDefault.get() && defaultFlamegraph.get();
 
     return m(
       Callout,
@@ -105,104 +504,279 @@ export class MemoryOverviewPage implements m.Component<MemoryOverviewPageAttrs> 
         intent: Intent.Primary,
       },
       m('.pf-memscope-default-page-callout__body', [
-        m(
-          'span.pf-memscope-default-page-callout__message',
-          'Memory Overview is now the default page when opening traces with ' +
-            'smaps snapshots.',
-        ),
-        m(
-          '.pf-memscope-default-page-callout__actions',
-          m(
-            ButtonGroup,
-            {className: 'pf-memscope-default-page-callout__split-button'},
-            m(Button, {
-              label: 'Back to Heapdump Explorer',
-              icon: 'arrow_back',
-              variant: ButtonVariant.Filled,
-              disabled: !hdeAvailable,
-              title: hdeAvailable
-                ? undefined
-                : 'No Java heap dumps are available in this trace',
-              onclick: () => trace.navigate('#!/heapdump'),
-            }),
+        m('span.pf-memscope-default-page-callout__message', message),
+        m('.pf-memscope-default-page-callout__actions', [
+          flamegraphHref !== undefined &&
             m(
-              PopupMenu,
+              Anchor,
               {
-                trigger: m(Button, {
-                  icon: 'arrow_drop_down',
-                  variant: ButtonVariant.Filled,
-                  title: 'More options',
-                }),
-                position: PopupPosition.BottomEnd,
+                href: flamegraphHref,
+                startIcon: 'local_fire_department',
               },
-              m(MenuItem, {
-                label: 'Never open this page by default',
-                icon: 'timeline',
-                onclick: () => openByDefault.set(false),
-              }),
-              m(MenuItem, {
-                label: 'Dismiss forever',
-                icon: 'close',
-                onclick: () => hideDefaultChangedHint.set(true),
-              }),
+              'Open Flamegraph',
             ),
+          m(
+            Anchor,
+            {
+              href: '#!/viewer',
+              startIcon: 'arrow_back',
+            },
+            'Back to Timeline',
           ),
-        ),
+          m(
+            PopupMenu,
+            {
+              trigger: m(Button, {
+                label: 'Default page',
+                rightIcon: 'keyboard_arrow_down',
+                variant: ButtonVariant.Filled,
+              }),
+              position: PopupPosition.BottomEnd,
+            },
+            [
+              flamegraphHref !== undefined &&
+                m(MenuItem, {
+                  label: 'Always open Flamegraph by default',
+                  icon: alwaysFlamegraph
+                    ? 'check_box'
+                    : 'check_box_outline_blank',
+                  onclick: () => {
+                    if (alwaysFlamegraph) {
+                      defaultFlamegraph.set(false);
+                    } else {
+                      openByDefault.set(true);
+                      defaultFlamegraph.set(true);
+                    }
+                  },
+                }),
+              m(MenuItem, {
+                label: 'Always open Timeline by default',
+                icon: alwaysTimeline ? 'check_box' : 'check_box_outline_blank',
+                onclick: () => {
+                  if (alwaysTimeline) {
+                    openByDefault.set(true);
+                  } else {
+                    defaultFlamegraph.set(false);
+                    openByDefault.set(false);
+                  }
+                },
+              }),
+            ],
+          ),
+        ]),
       ]),
     );
   }
 
-  private renderPageContent(
-    trace: Trace,
-    upid: number | undefined,
-    tab: MemoryOverviewTab,
-    onUpidChange: (upid: number) => void,
-    onTabChange: (tab: MemoryOverviewTab) => void,
-  ) {
-    const procsWithMemResult = this.slot.use({
-      key: '',
-      compute: () => loadProcessMemoryStats(trace.engine),
-    });
+  private renderSidebar(opts: {
+    readonly upid: number;
+    readonly selection: SnapshotSelection;
+    readonly activeDumpTs: SnapshotCluster['ts'] | undefined;
+    readonly ctx: RouterContext;
+    readonly hdeSession: HeapDumpExplorerSession;
+    readonly flamegraphTabs: ReadonlyArray<FlamegraphTabView>;
+    readonly instanceTabs: ReadonlyArray<{
+      readonly objId: number;
+      readonly label: string;
+    }>;
+    readonly smapsAvailable: boolean;
+    readonly dumpsAvailable: boolean;
+  }): m.Children {
+    const {
+      upid,
+      selection,
+      activeDumpTs,
+      ctx,
+      hdeSession,
+      flamegraphTabs,
+      instanceTabs,
+      smapsAvailable,
+      dumpsAvailable,
+    } = opts;
 
-    const procs = procsWithMemResult.data;
-    if (!procs) {
-      return m(EmptyState, {icon: 'hourglass', title: 'Loading processes...'});
-    }
+    const hasDynamicTabs =
+      activeDumpTs !== undefined &&
+      (flamegraphTabs.length > 0 || instanceTabs.length > 0);
 
-    if (procs.length === 0) {
-      return m(EmptyState, 'No processes with memory in this trace');
-    }
+    const sidebarItem = (item: {
+      readonly key?: string;
+      readonly label: string;
+      readonly tooltip?: string;
+      readonly icon: string;
+      readonly active: boolean;
+      readonly muted?: boolean;
+      readonly href: string;
+      readonly onClose?: () => void;
+    }) => {
+      const link = m(
+        'a.pf-memscope-sidebar__link',
+        {
+          href: item.href,
+          title: item.tooltip === undefined ? item.label : undefined,
+        },
+        [
+          m(Icon, {
+            icon: item.icon,
+            className: 'pf-memscope-sidebar__icon',
+          }),
+          m('span.pf-memscope-sidebar__label', item.label),
+        ],
+      );
+      return m(
+        'li.pf-memscope-sidebar__item',
+        {
+          ...(item.key !== undefined ? {key: item.key} : {}),
+          className: classNames(
+            item.active && 'pf-active',
+            item.muted && 'pf-memscope-sidebar__item--muted',
+          ),
+        },
+        [
+          item.tooltip !== undefined
+            ? m(
+                Tooltip,
+                {position: PopupPosition.Right, trigger: link},
+                item.tooltip,
+              )
+            : link,
+          item.onClose !== undefined &&
+            m(Button, {
+              className: 'pf-memscope-sidebar__close',
+              icon: Icons.Close,
+              title: 'Close tab',
+              onclick: (e: Event) => {
+                e.preventDefault();
+                e.stopPropagation();
+                item.onClose?.();
+              },
+            }),
+        ],
+      );
+    };
 
-    const selectedUpid = upid;
-
-    return [
-      m('.pf-memscope-process-select', [
-        m('span.pf-memscope-process-select__label', 'Process'),
+    return m(
+      'aside.pf-memscope-sidebar',
+      {'aria-label': 'Memory navigation'},
+      m('ul.pf-memscope-sidebar__list', [
+        sidebarItem({
+          label: 'Summary',
+          icon: 'description',
+          active: ctx.pattern === MEMORY_VIEW_ROUTES.summary,
+          href: memoryOverviewHref.summary(upid, selection),
+        }),
+        sidebarItem({
+          label: 'Smaps Detail',
+          icon: 'table_rows',
+          active: ctx.pattern === MEMORY_VIEW_ROUTES.smaps,
+          muted: !smapsAvailable,
+          href: memoryOverviewHref.smaps(upid, selection),
+        }),
+      ]),
+      m('section.pf-memscope-sidebar__section', [
         m(
-          Select,
+          'button.pf-memscope-sidebar__section-header',
           {
-            value: selectedUpid?.toString(),
-            onchange: (e: Event) => {
-              assertIsInstance(e.target, HTMLSelectElement);
-              onUpidChange(Number(e.target.value));
+            type: 'button',
+            className: classNames(
+              !dumpsAvailable && 'pf-memscope-sidebar__section-header--muted',
+            ),
+            onclick: () => {
+              this.javaExpanded = !this.javaExpanded;
             },
           },
-          procs.map((p) =>
-            m('option', {value: p.upid.toString()}, procOptionLabel(p)),
-          ),
+          [
+            m('span', 'Java Heap'),
+            m(Icon, {
+              icon: this.javaExpanded ? 'expand_less' : 'expand_more',
+              className: 'pf-memscope-sidebar__section-chevron',
+            }),
+          ],
         ),
+        this.javaExpanded &&
+          m('ul.pf-memscope-sidebar__list', [
+            JAVA_TREE_ITEMS.map((item) =>
+              sidebarItem({
+                key: item.viewPattern,
+                label: item.label,
+                icon: item.icon,
+                active: ctx.pattern === item.viewPattern,
+                muted: !dumpsAvailable,
+                href: memoryOverviewHref.javaView(
+                  upid,
+                  selection,
+                  item.viewPath,
+                ),
+              }),
+            ),
+            hasDynamicTabs && m('li.pf-memscope-sidebar__divider'),
+            activeDumpTs !== undefined &&
+              flamegraphTabs.map((fg) => {
+                const label =
+                  fg.count !== null
+                    ? `Flamegraph objects (${fg.count.toLocaleString()})`
+                    : 'Flamegraph objects';
+                const routePath = javaFlamegraphObjectsViewPath(
+                  fg.pathHashes,
+                  fg.isDominator,
+                );
+                const isActive =
+                  ctx.pattern === routePath ||
+                  (ctx.pattern === MEMORY_VIEW_ROUTES.javaFlamegraphObjects &&
+                    normalizePathHashes(ctx.params.hashes) === fg.pathHashes &&
+                    parseDominatorFlag(ctx.params.dom) === fg.isDominator);
+                return sidebarItem({
+                  key: `fg-${fg.isDominator ? 'd' : 'n'}:${fg.pathHashes}`,
+                  label,
+                  tooltip: label,
+                  icon: 'filter_list',
+                  active: isActive,
+                  href: memoryOverviewHref.javaFlamegraphObjects(
+                    upid,
+                    selection,
+                    fg.pathHashes,
+                    fg.isDominator,
+                  ),
+                  onClose: () =>
+                    hdeSession.closeFlamegraph(
+                      upid,
+                      activeDumpTs,
+                      selection,
+                      isActive,
+                      fg.pathHashes,
+                      fg.isDominator,
+                    ),
+                });
+              }),
+            activeDumpTs !== undefined &&
+              instanceTabs.map((obj) => {
+                const routePath = javaObjectViewPath(obj.objId);
+                const isActive =
+                  ctx.pattern === routePath ||
+                  (ctx.pattern === MEMORY_VIEW_ROUTES.javaObject &&
+                    parseHexOrDecId(ctx.params.id) === obj.objId);
+                return sidebarItem({
+                  key: `inst-${obj.objId}`,
+                  label: obj.label,
+                  tooltip: obj.label,
+                  icon: 'data_object',
+                  active: isActive,
+                  href: memoryOverviewHref.javaObject(
+                    upid,
+                    selection,
+                    obj.objId,
+                  ),
+                  onClose: () =>
+                    hdeSession.closeInstanceTab(
+                      upid,
+                      activeDumpTs,
+                      selection,
+                      isActive,
+                      obj.objId,
+                    ),
+                });
+              }),
+          ]),
       ]),
-      selectedUpid === undefined || Number.isNaN(selectedUpid)
-        ? m('', 'Unable to parse upid from url')
-        : m(ProcessMemDetails, {trace, upid: selectedUpid, tab, onTabChange}),
-    ];
+    );
   }
-}
-
-function procOptionLabel(p: ProcMemStat): string {
-  const parts: string[] = [];
-  if (p.heapDumps > 0) parts.push(`${p.heapDumps} java_hprof`);
-  if (p.nativeDumps > 0) parts.push(`${p.nativeDumps} heapprofd`);
-  if (p.smapsSnapshots > 0) parts.push(`${p.smapsSnapshots} smaps`);
-  return parts.length > 0 ? `${p.procName} (${parts.join(', ')})` : p.procName;
 }

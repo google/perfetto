@@ -19,7 +19,8 @@ Unreleased:
      recording. The leftover bytes are now ignored and reported in the
      import logs as `perf_trailing_bytes_ignored`.
   UI:
-   *
+   * Merged the Heap Dump Explorer into Memscope as a unified Memory Explorer
+     page (`/memory`).
   SDK:
    * Replaced the is_name_static bool on
      PerfettoTe{Named,Counter,State}TrackRegister() and

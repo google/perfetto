@@ -1,0 +1,217 @@
+// Copyright (C) 2026 The Android Open Source Project
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+@use "../../../../assets/theme" as *;
+
+@mixin selector-intent($accent) {
+  --pf-selector-divider: color-mix(
+    in srgb,
+    #{$accent} 25%,
+    var(--pf-color-border)
+  );
+
+  border-color: color-mix(in srgb, #{$accent} 45%, var(--pf-color-border));
+
+  .pf-memscope-selector__label {
+    background: color-mix(in srgb, #{$accent} 12%, var(--pf-color-void));
+    color: #{$accent};
+  }
+}
+
+.pf-memscope-selector {
+  display: inline-flex;
+  align-items: stretch;
+  border: 1px solid var(--pf-color-border);
+  border-radius: $border-radius-medium;
+  background: var(--pf-color-void);
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+
+  &__label {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    padding: 0 8px;
+    background: color-mix(
+      in srgb,
+      var(--pf-color-text) 6%,
+      var(--pf-color-void)
+    );
+    color: var(--pf-color-text-muted);
+    font-family: var(--pf-font-compact);
+    font-size: var(--pf-font-size-xs);
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    user-select: none;
+  }
+
+  &__value {
+    flex: 0 1 auto;
+    display: inline-flex;
+    align-items: baseline;
+    gap: 6px;
+    padding: 5px 10px;
+    border: none;
+    border-radius: 0;
+    background: transparent;
+    color: var(--pf-color-text);
+    font-family: var(--pf-font-compact);
+    font-size: var(--pf-font-size-m);
+    line-height: 1;
+    text-align: left;
+    white-space: nowrap;
+    user-select: none;
+    min-width: 0;
+    position: relative;
+
+    &--interactive {
+      cursor: pointer;
+
+      &:hover {
+        background: color-hover-surface(var(--pf-color-void));
+      }
+
+      &:active,
+      &.pf-active {
+        background: color-active-surface(var(--pf-color-void));
+      }
+
+      &:focus-visible {
+        @include focus;
+        outline-offset: -2px;
+        z-index: 1;
+      }
+    }
+  }
+
+  &__right-icon {
+    flex-shrink: 0;
+    align-self: center;
+    color: var(--pf-color-text-muted);
+    margin-right: -4px;
+  }
+
+  // Standalone button geometry matches Selector's border, radius, and height;
+  // when nested inside Selector it flattens into an inline segment below.
+  &__button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    flex-shrink: 0;
+    padding: 5px 8px;
+    border: 1px solid var(--pf-color-border);
+    border-radius: $border-radius-medium;
+    background: var(--pf-color-void);
+    color: var(--pf-color-text-muted);
+    font-family: var(--pf-font-compact);
+    font-size: var(--pf-font-size-m);
+    line-height: 1.1;
+    white-space: nowrap;
+    user-select: none;
+    cursor: pointer;
+    position: relative;
+
+    &--icon-only {
+      padding: 5px;
+    }
+
+    &:hover {
+      color: var(--pf-color-text);
+      background: color-hover-surface(var(--pf-color-void));
+    }
+
+    &:active,
+    &.pf-active {
+      color: var(--pf-color-text);
+      background: color-active-surface(var(--pf-color-void));
+    }
+
+    &--muted {
+      background: transparent;
+
+      &:hover {
+        background: color-hover-surface(transparent);
+      }
+
+      &:active,
+      &.pf-active {
+        background: color-active-surface(transparent);
+      }
+    }
+
+    &:focus-visible {
+      @include focus;
+      outline-offset: -2px;
+      z-index: 1;
+    }
+  }
+
+  &__button-icon {
+    flex-shrink: 0;
+  }
+
+  &__button-label {
+    font-size: var(--pf-font-size-xs);
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    line-height: 1;
+  }
+
+  // Inside a Selector group, buttons drop their standalone frame and adopt
+  // segment dividers (using `~` so a mounted Portal's hidden span doesn't
+  // break the divider rule).
+  .pf-memscope-selector__button {
+    border: none;
+    border-radius: 0;
+    background: transparent;
+    padding: 0 8px;
+
+    &--icon-only {
+      padding: 0 5px;
+    }
+
+    &:hover {
+      background: color-hover-surface(var(--pf-color-void));
+    }
+
+    &:active,
+    &.pf-active {
+      background: color-active-surface(var(--pf-color-void));
+    }
+  }
+
+  .pf-memscope-selector__segment ~ .pf-memscope-selector__segment {
+    border-left: 1px solid var(--pf-selector-divider, var(--pf-color-border));
+  }
+
+  &.pf-intent-primary {
+    @include selector-intent(var(--pf-color-primary));
+  }
+
+  &.pf-intent-success {
+    @include selector-intent(var(--pf-color-success));
+  }
+
+  &.pf-intent-warning {
+    @include selector-intent(var(--pf-color-warning));
+  }
+
+  &.pf-intent-danger {
+    @include selector-intent(var(--pf-color-danger));
+  }
+}
