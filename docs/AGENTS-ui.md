@@ -232,6 +232,21 @@ export function MyComponent(): m.Component<MyComponentAttrs> {
 - **Stale Transitions (`retainOn`)**: If you specify `retainOn: ['pagination']`, changing pagination will continue returning the previous `result.data` with `result.isPending = true`, avoiding visual flicker while fetching.
 - **Automatic Resource Disposal (`AsyncDisposable`)**: If the returned value is disposable (implements `AsyncDisposable`), it will automatically be disposed when no longer required—specifically, when a new value replaces it after a key change, when `memo.invalidate()` is called, or when the memo itself is disposed in `onremove()`. Disposal is coordinated through the task queue so it stays synchronized with in-flight work.
 - **`compute` functions should be side-effect free**: A `compute` function should only derive data or manage cached SQL structures. Do not mutate external state inside `compute`. The only allowed side effects are temporary SQL entities (tables, views, indexes)—and these **must be dropped in the returned disposable** (`AsyncDisposable`) so they are cleaned up automatically when evicted or invalidated.
+- **Don't work around `AsyncMemo`**: Don't add hand-rolled loading/pinning state around a memo (e.g. a `loadingSqlSource` field, or `enabled: table !== undefined`). Express the behaviour through keys, `retainOn`, or chained memos. If `AsyncMemo` genuinely can't express it, consider raising a bug against `AsyncMemo` rather than working around it in the caller. Remember, `AsyncMemo` is meant to remove the boilerplate of asynchronously loading data, not make it more complex.
+- **Scope keys to the entity being viewed**: Key per-process / per-dump data by that entity (e.g. `upid`, dump `ts`), not once for the whole trace. A trace can contain several processes or dumps, and trace-wide sets keyed by display name give false positives.
+
+#### Helpers with async state: `use(inputs)`
+
+Apply the same idea to your own helpers. A helper that owns async state should expose a `use(inputs)` method called from `view()` every render (with `AsyncMemo`s inside), rather than imperative `init()` / `onFiltersChanged()` calls plus manual redraws. Inputs are compared every render, and cancellation, serialization and redraws come for free.
+
+```typescript
+// Bad
+counter.init();
+counter.onFiltersChanged(filters);
+
+// Good - called from view()
+const count = counter.use({query, filters});
+```
 
 #### Multi-Step Operations & `AtomicTaskQueue`
 
