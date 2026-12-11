@@ -503,6 +503,26 @@ inline PERFETTO_ALWAYS_INLINE void IndexedFilterInRangeScan(
   filter::FilterInRangeScan<T, N>(cast_result, range, data, bv, popcount, dest);
 }
 
+// Scan path for FilterIn when an index is present, the IN list is too large
+// for binary search, and an earlier filter on the index has narrowed its
+// entries: those entries, rather than the whole row range, are checked
+// against the hash map.
+template <typename T, typename N>
+inline PERFETTO_ALWAYS_INLINE void IndexedFilterInEntryScan(
+    InterpreterState& state,
+    const FilterInBase& bytecode,
+    const filter::CastFilterValueListResult& cast_result,
+    base::Span<const uint32_t> entries,
+    base::Span<uint32_t>& dest) {
+  using B = FilterInBase;
+  const auto* data =
+      state.ReadStorageFromRegister<T>(bytecode.arg<B::storage_register>());
+  auto [bv, popcount] = NullsFor(
+      state.MaybeReadFromRegister(bytecode.arg<B::null_bv_register>()));
+  filter::FilterInEntryScan<T, N>(cast_result, entries, data, bv, popcount,
+                                  dest);
+}
+
 // Unified filter-in bytecode entry point.
 template <typename T, typename N>
 inline PERFETTO_ALWAYS_INLINE void FilterIn(InterpreterState& state,
@@ -522,7 +542,8 @@ inline PERFETTO_ALWAYS_INLINE void FilterIn(InterpreterState& state,
     return;
   }
 
-  // Scan path: either indexed range scan or non-indexed span scan.
+  // Scan path: indexed range scan, narrowed index entry scan, or non-indexed
+  // span scan.
   const auto* source_range =
       state.MaybeReadFromRegister(bytecode.arg<B::source_range_register>());
   if (source_range) {
@@ -530,6 +551,19 @@ inline PERFETTO_ALWAYS_INLINE void FilterIn(InterpreterState& state,
     // index entirely and scan the row range with hash lookup.
     IndexedFilterInRangeScan<T, N>(state, bytecode, cast_result, dest);
     return;
+  }
+  // Id columns are never indexed.
+  if constexpr (!std::is_same_v<T, Id>) {
+    if (const auto* index =
+            state.MaybeReadFromRegister(bytecode.arg<B::index_register>());
+        index) {
+      // Index present, narrowed by an earlier filter, and the IN list too
+      // large for binary search: scan the entries left in the index.
+      IndexedFilterInEntryScan<T, N>(
+          state, bytecode, cast_result,
+          base::Span<const uint32_t>(index->b, index->e), dest);
+      return;
+    }
   }
   // Non-indexed path: scan source span with in-place compaction of dest.
   const auto* data =

@@ -429,6 +429,37 @@ class PerfettoTable(TestSuite):
           1,"virtual bool art::ElfOatFile::Load(const std::string &, bool, bool, bool, art::MemMap *, std::string *)"
         """))
 
+  def test_create_perfetto_index_multiple_cols_eq_then_large_in(self):
+    # An IN list longer than the index binary search threshold must still
+    # only return rows matching the Eq on the first index column.
+    return DiffTestBlueprint(
+        trace=TextProto(''),
+        query="""
+          CREATE PERFETTO TABLE t AS
+          WITH RECURSIVE r(i) AS (
+            SELECT 0 UNION ALL SELECT i + 1 FROM r WHERE i < 9999
+          )
+          SELECT i AS id, i % 7 AS a, (i * 31) % 1000 AS b FROM r;
+          CREATE PERFETTO INDEX t_ab ON t(a, b);
+
+          WITH
+            vals AS (
+              WITH RECURSIVE v(i) AS (
+                SELECT 0 UNION ALL SELECT i + 1 FROM v WHERE i < 199
+              )
+              SELECT i FROM v
+            )
+          SELECT
+            (SELECT count() FROM t WHERE a = 1 AND b IN (SELECT i FROM vals))
+              AS indexed,
+            (SELECT count() FROM t WHERE a + 0 = 1 AND b + 0 IN (SELECT i FROM vals))
+              AS not_indexed
+        """,
+        out=Csv("""
+          "indexed","not_indexed"
+          286,286
+        """))
+
   def test_create_perfetto_index_multiple_smoke(self):
     return DiffTestBlueprint(
         trace=DataPath('example_android_trace_30s.pb'),

@@ -1946,6 +1946,60 @@ TEST(DataframeTest, TypedCursorInFilterWithIndexDoesNotCorruptIndex) {
   }
 }
 
+// Regression test: on a multi-column index, an IN on a later column must keep
+// the narrowing of the Eq filters before it, also when its list is too long to
+// binary search the index and it scans instead.
+TEST(DataframeTest, TypedCursorEqThenInFilterOnMultiColumnIndex) {
+  static constexpr auto kSpec = CreateTypedDataframeSpec(
+      {"id", "a", "b"}, CreateTypedColumnSpec(Id(), NonNull(), IdSorted()),
+      CreateTypedColumnSpec(Uint32(), NonNull(), Unsorted()),
+      CreateTypedColumnSpec(Uint32(), SparseNull(), Unsorted()));
+  StringPool pool;
+  Dataframe df = Dataframe::CreateFromTypedSpec(kSpec, &pool);
+  constexpr uint32_t kRows = 5000;
+  auto b_of = [](uint32_t i) -> std::optional<uint32_t> {
+    if (i % 11 == 0) {
+      return std::nullopt;
+    }
+    return (i * 31) % 500;
+  };
+  for (uint32_t i = 0; i < kRows; ++i) {
+    df.InsertUnchecked(kSpec, std::monostate(), i % 7, b_of(i));
+  }
+  df.Finalize();
+  uint32_t cols[] = {1, 2};
+  auto index = df.BuildIndex(cols, cols + 2);
+  ASSERT_TRUE(index.ok());
+  df = df.AddIndex(std::move(*index));
+
+  // Lists both shorter and longer than kFilterInIndexedBinarySearchThreshold.
+  for (uint32_t list_size : {3u, 64u, 65u, 200u}) {
+    std::vector<TypedCursor::FilterValue> values;
+    for (uint32_t v = 0; v < list_size; ++v) {
+      values.emplace_back(int64_t{v * 2});
+    }
+    TypedCursor cursor(
+        &df, {FilterSpec{1, 0, Eq{}, {}}, FilterSpec{2, 1, In{}, {}}}, {});
+    cursor.SetFilterValueUnchecked(0, int64_t{3});
+    cursor.SetFilterValueListUnchecked(1, values.data(),
+                                       static_cast<uint32_t>(values.size()));
+    cursor.ExecuteUnchecked();
+    std::vector<uint32_t> ids;
+    for (; !cursor.Eof(); cursor.Next()) {
+      ids.push_back(cursor.GetCellUnchecked<0>(kSpec));
+    }
+    std::vector<uint32_t> expected;
+    for (uint32_t i = 0; i < kRows; ++i) {
+      std::optional<uint32_t> b = b_of(i);
+      if (i % 7 == 3 && b && *b % 2 == 0 && *b / 2 < list_size) {
+        expected.push_back(i);
+      }
+    }
+    EXPECT_THAT(ids, testing::ElementsAreArray(expected))
+        << "list_size=" << list_size;
+  }
+}
+
 TEST(DataframeTest,
      QueryPlanEqualityFilterOnNoDuplicatesColumnEstimatesOneRow) {
   static constexpr auto kSpec = CreateTypedDataframeSpec(
