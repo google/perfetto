@@ -328,15 +328,29 @@ Key takeaways:
 The `ui/src/widgets/` directory contains reusable components. Always check here before creating new UI elements:
 
 - `Button`, `ButtonBar`, `ButtonGroup` - Various button styles
-- `PopupMenu`, `Menu`, `MenuItem`, `MenuDivider` - Dropdown menus
+- `PopupMenu`, `Menu`, `MenuItem`, `MenuDivider` - Dropdown menus (adjacent `MenuDivider`s collapse into one, so no logic is needed to avoid doubles)
 - `Popup` - Floating popup containers
 - `Modal` - Modal dialogs
 - `TextInput`, `Select`, `Checkbox`, `Switch` - Form controls
 - `Tree` - Tree view component
-- `DataGrid` - Tabular data grid component (in `ui/src/components/widgets/`)
-- `Tabs` - Tabbed interface
+- `DataGrid` - Tabular data grid component (in `ui/src/components/widgets/`). Use column `aggregate` (e.g. `'SUM'`) for totals rather than adding a hand-built "Total" row to the data, which gets sorted, filtered, and counted like a real row.
+- `Tabs` - Tabbed interface (supports `lazy` tabs)
+- `TabStrip` - Tab headers only, without managed content
+- `Callout` - Highlighted info/warning box
+- `Chip` - Small label/tag
 - `Spinner` - Loading indicator
 - `EmptyState` - Empty state placeholder
+- `ui/src/components/widgets/charts_svg/` - SVG charts. Prefer these over ECharts for new charts.
+
+**Widget rules:**
+
+- Use the existing widget even if it doesn't look quite right, and propose restyling the shared widget in a separate PR.
+- Don't change the default behaviour of a shared widget or helper to suit one consumer; that's a breaking change for other callers. Add an option instead. Optional or noisy features should be off by default.
+- To add a widget modifier, add an optional, commented `readonly` boolean attr (default `false`) that maps to a BEM modifier class (`pf-<widget>--<modifier>`) via `classNames()`, with an `&--<modifier>` rule in the widget's `.scss`.
+- Reusable components shouldn't contain context-specific sizing (e.g. a fixed `max-width` that only makes sense in one host). Fill the parent and let the host constrain it. Size icons next to text with relative units (`em`), not `px`.
+- Use existing extension points before adding new ones (e.g. the status bar, `TrackNode` chips, track `tags`). Don't add a new extension point for a single plugin.
+- Use `Icons.*` from `base/semantic_icons` rather than raw Material icon names (`Icons.Warning`, not `'warning'`).
+- After using a widget feature, verify it in the running UI, not just with the type checker (e.g. a data source may not implement aggregates, leaving them spinning forever).
 
 **Using Widgets:**
 
