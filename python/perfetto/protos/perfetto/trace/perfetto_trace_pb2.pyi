@@ -3118,6 +3118,26 @@ class GpuCounterDescriptor(_message.Message):
     MEMORY: GpuCounterDescriptor.GpuCounterGroup
     COMPUTE: GpuCounterDescriptor.GpuCounterGroup
     RAY_TRACING: GpuCounterDescriptor.GpuCounterGroup
+    class StandardCounter(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+        __slots__ = ()
+        STANDARD_COUNTER_UNSPECIFIED: _ClassVar[GpuCounterDescriptor.StandardCounter]
+        STANDARD_COUNTER_ACTIVE_CYCLES: _ClassVar[GpuCounterDescriptor.StandardCounter]
+        STANDARD_COUNTER_INPUT_PRIMITIVES: _ClassVar[GpuCounterDescriptor.StandardCounter]
+        STANDARD_COUNTER_SHADED_FRAGMENTS: _ClassVar[GpuCounterDescriptor.StandardCounter]
+        STANDARD_COUNTER_SHADER_ALU_UTILIZATION: _ClassVar[GpuCounterDescriptor.StandardCounter]
+        STANDARD_COUNTER_TEXTURE_UTILIZATION: _ClassVar[GpuCounterDescriptor.StandardCounter]
+        STANDARD_COUNTER_L2_CACHE_READ_HIT_RATIO: _ClassVar[GpuCounterDescriptor.StandardCounter]
+        STANDARD_COUNTER_MEMORY_READ_BANDWIDTH: _ClassVar[GpuCounterDescriptor.StandardCounter]
+        STANDARD_COUNTER_MEMORY_WRITE_BANDWIDTH: _ClassVar[GpuCounterDescriptor.StandardCounter]
+    STANDARD_COUNTER_UNSPECIFIED: GpuCounterDescriptor.StandardCounter
+    STANDARD_COUNTER_ACTIVE_CYCLES: GpuCounterDescriptor.StandardCounter
+    STANDARD_COUNTER_INPUT_PRIMITIVES: GpuCounterDescriptor.StandardCounter
+    STANDARD_COUNTER_SHADED_FRAGMENTS: GpuCounterDescriptor.StandardCounter
+    STANDARD_COUNTER_SHADER_ALU_UTILIZATION: GpuCounterDescriptor.StandardCounter
+    STANDARD_COUNTER_TEXTURE_UTILIZATION: GpuCounterDescriptor.StandardCounter
+    STANDARD_COUNTER_L2_CACHE_READ_HIT_RATIO: GpuCounterDescriptor.StandardCounter
+    STANDARD_COUNTER_MEMORY_READ_BANDWIDTH: GpuCounterDescriptor.StandardCounter
+    STANDARD_COUNTER_MEMORY_WRITE_BANDWIDTH: GpuCounterDescriptor.StandardCounter
     class MeasureUnit(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
         __slots__ = ()
         NONE: _ClassVar[GpuCounterDescriptor.MeasureUnit]
@@ -3161,6 +3181,7 @@ class GpuCounterDescriptor(_message.Message):
         KELVIN: _ClassVar[GpuCounterDescriptor.MeasureUnit]
         PERCENT: _ClassVar[GpuCounterDescriptor.MeasureUnit]
         INSTRUCTION: _ClassVar[GpuCounterDescriptor.MeasureUnit]
+        CYCLE: _ClassVar[GpuCounterDescriptor.MeasureUnit]
     NONE: GpuCounterDescriptor.MeasureUnit
     BIT: GpuCounterDescriptor.MeasureUnit
     KILOBIT: GpuCounterDescriptor.MeasureUnit
@@ -3202,8 +3223,9 @@ class GpuCounterDescriptor(_message.Message):
     KELVIN: GpuCounterDescriptor.MeasureUnit
     PERCENT: GpuCounterDescriptor.MeasureUnit
     INSTRUCTION: GpuCounterDescriptor.MeasureUnit
+    CYCLE: GpuCounterDescriptor.MeasureUnit
     class GpuCounterSpec(_message.Message):
-        __slots__ = ("counter_id", "name", "description", "int_peak_value", "double_peak_value", "numerator_units", "denominator_units", "select_by_default", "groups", "value_direction")
+        __slots__ = ("counter_id", "name", "description", "int_peak_value", "double_peak_value", "numerator_units", "denominator_units", "select_by_default", "groups", "value_direction", "short_description", "value_type", "standard_counter")
         class ValueDirection(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
             __slots__ = ()
             VALUE_DIRECTION_UNSPECIFIED: _ClassVar[GpuCounterDescriptor.GpuCounterSpec.ValueDirection]
@@ -3212,6 +3234,16 @@ class GpuCounterDescriptor(_message.Message):
         VALUE_DIRECTION_UNSPECIFIED: GpuCounterDescriptor.GpuCounterSpec.ValueDirection
         VALUE_DIRECTION_BACKWARDS_LOOKING: GpuCounterDescriptor.GpuCounterSpec.ValueDirection
         VALUE_DIRECTION_FORWARDS_LOOKING: GpuCounterDescriptor.GpuCounterSpec.ValueDirection
+        class ValueType(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+            __slots__ = ()
+            VALUE_TYPE_UNSPECIFIED: _ClassVar[GpuCounterDescriptor.GpuCounterSpec.ValueType]
+            VALUE_TYPE_INCREMENTAL_SUM: _ClassVar[GpuCounterDescriptor.GpuCounterSpec.ValueType]
+            VALUE_TYPE_PER_TIME_RATE: _ClassVar[GpuCounterDescriptor.GpuCounterSpec.ValueType]
+            VALUE_TYPE_PERCENT: _ClassVar[GpuCounterDescriptor.GpuCounterSpec.ValueType]
+        VALUE_TYPE_UNSPECIFIED: GpuCounterDescriptor.GpuCounterSpec.ValueType
+        VALUE_TYPE_INCREMENTAL_SUM: GpuCounterDescriptor.GpuCounterSpec.ValueType
+        VALUE_TYPE_PER_TIME_RATE: GpuCounterDescriptor.GpuCounterSpec.ValueType
+        VALUE_TYPE_PERCENT: GpuCounterDescriptor.GpuCounterSpec.ValueType
         COUNTER_ID_FIELD_NUMBER: _ClassVar[int]
         NAME_FIELD_NUMBER: _ClassVar[int]
         DESCRIPTION_FIELD_NUMBER: _ClassVar[int]
@@ -3222,6 +3254,9 @@ class GpuCounterDescriptor(_message.Message):
         SELECT_BY_DEFAULT_FIELD_NUMBER: _ClassVar[int]
         GROUPS_FIELD_NUMBER: _ClassVar[int]
         VALUE_DIRECTION_FIELD_NUMBER: _ClassVar[int]
+        SHORT_DESCRIPTION_FIELD_NUMBER: _ClassVar[int]
+        VALUE_TYPE_FIELD_NUMBER: _ClassVar[int]
+        STANDARD_COUNTER_FIELD_NUMBER: _ClassVar[int]
         counter_id: int
         name: str
         description: str
@@ -3232,7 +3267,10 @@ class GpuCounterDescriptor(_message.Message):
         select_by_default: bool
         groups: _containers.RepeatedScalarFieldContainer[GpuCounterDescriptor.GpuCounterGroup]
         value_direction: GpuCounterDescriptor.GpuCounterSpec.ValueDirection
-        def __init__(self, counter_id: _Optional[int] = ..., name: _Optional[str] = ..., description: _Optional[str] = ..., int_peak_value: _Optional[int] = ..., double_peak_value: _Optional[float] = ..., numerator_units: _Optional[_Iterable[_Union[GpuCounterDescriptor.MeasureUnit, str]]] = ..., denominator_units: _Optional[_Iterable[_Union[GpuCounterDescriptor.MeasureUnit, str]]] = ..., select_by_default: bool = ..., groups: _Optional[_Iterable[_Union[GpuCounterDescriptor.GpuCounterGroup, str]]] = ..., value_direction: _Optional[_Union[GpuCounterDescriptor.GpuCounterSpec.ValueDirection, str]] = ...) -> None: ...
+        short_description: str
+        value_type: GpuCounterDescriptor.GpuCounterSpec.ValueType
+        standard_counter: GpuCounterDescriptor.StandardCounter
+        def __init__(self, counter_id: _Optional[int] = ..., name: _Optional[str] = ..., description: _Optional[str] = ..., int_peak_value: _Optional[int] = ..., double_peak_value: _Optional[float] = ..., numerator_units: _Optional[_Iterable[_Union[GpuCounterDescriptor.MeasureUnit, str]]] = ..., denominator_units: _Optional[_Iterable[_Union[GpuCounterDescriptor.MeasureUnit, str]]] = ..., select_by_default: bool = ..., groups: _Optional[_Iterable[_Union[GpuCounterDescriptor.GpuCounterGroup, str]]] = ..., value_direction: _Optional[_Union[GpuCounterDescriptor.GpuCounterSpec.ValueDirection, str]] = ..., short_description: _Optional[str] = ..., value_type: _Optional[_Union[GpuCounterDescriptor.GpuCounterSpec.ValueType, str]] = ..., standard_counter: _Optional[_Union[GpuCounterDescriptor.StandardCounter, str]] = ...) -> None: ...
     class GpuCounterBlock(_message.Message):
         __slots__ = ("block_id", "block_capacity", "name", "description", "counter_ids")
         BLOCK_ID_FIELD_NUMBER: _ClassVar[int]
