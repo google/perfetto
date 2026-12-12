@@ -21,8 +21,13 @@ GPU producers commonly register data sources with a hardware-specific suffix,
 e.g. `gpu.counters.adreno` or `gpu.renderstages.mali`. The tracing service uses
 exact name matching, so the trace config must use the same suffixed name. The
 trace processor parses GPU data based on proto field types, so all suffixed
-variants are handled identically. When targeting a specific GPU vendor's
-producer, use the suffixed name in your trace config:
+variants are handled identically. A producer can also register the unsuffixed
+names `gpu.counters` and `gpu.renderstages` next to its suffixed names. A trace
+config that uses an unsuffixed name then works on every GPU that registers it.
+`perfetto --query` lists the registered data sources. `perfetto --query-raw`
+returns the same state as a proto, which includes each counter descriptor.
+When targeting a specific GPU vendor's producer, use the suffixed name in your
+trace config:
 
 ```
 data_sources: {
@@ -60,12 +65,22 @@ data_sources: {
 }
 ```
 
+Each `power/gpu_frequency` event has a `gpu_id` and the new frequency in kHz.
+The kernel emits an event only when the frequency changes. The trace processor
+creates one frequency track for each `gpu_id`.
+
 ### GPU counters
 
 Android GPU producers must use counter descriptor mode 1: the
 `GpuCounterDescriptor` is embedded directly in the first `GpuCounterEvent`
 packet of the session, and counter IDs are global. This is required for
 CDD/CTS compliance.
+
+On a device with more than one GPU, mode 1 has a caveat: the trace processor
+takes each counter's `gpu_id` from the packet that carries its descriptor (not
+from sample-only packets), and counter IDs are global, so two GPUs using the
+same counter ID merge into one track. Give each GPU its own descriptor packet
+with its `gpu_id` and trace-unique counter IDs.
 
 GPU counters are sampled by specifying device-specific counter IDs. The
 available counter IDs are described in `GpuCounterSpec` in the data source
@@ -103,6 +118,7 @@ also tell tools how to read the counter:
 | `short_description` | One plain-text line for counter pickers and lists |
 | `description` | Full description. Markdown is allowed |
 | `value_type` | How to aggregate samples: an incremental count over the interval, a rate per unit time, or a percentage |
+| `derivation` | Formula and source counter IDs of a counter that the producer computes from other counters |
 | `standard_counter` | Cross-vendor identity of the counter. The counter keeps its own `counter_id` and `name` |
 
 Producers populate these fields on each `GpuCounterSpec` in the trace (embedded
@@ -147,6 +163,54 @@ data_sources: {
     }
 }
 ```
+
+Each `GpuRenderStageEvent` is one slice of GPU work on a hardware queue. The
+interned data of the sequence describes what the event refers to:
+
+- `InternedGraphicsContext` gives the process (`pid`) and the API.
+- `InternedGpuRenderStageSpecification` gives the stage name and its
+  `standard_stage`.
+
+`standard_stage` classifies the work with one `StandardStage` value on every
+GPU, for example `BINNING`, `RENDER`, `COMPUTE`, or `TRANSFER`. The stage name
+stays vendor-specific. A stage with a standard value (any value except
+`UNSPECIFIED` and `CUSTOM`) is work, and it is never inside another stage with
+a standard value.
+
+A producer sets `standard_stage`. The `category` field of
+`InternedGpuRenderStageSpecification` is deprecated: tools classify stages by
+`standard_stage` and ignore `category` when `standard_stage` is set.
+
+A vendor stage uses `CUSTOM`, in one of two roles. A child stage divides the
+work of its parent, for example a draw call in a `RENDER` stage. A wrapper
+groups other stages, for example the stages of one render pass or of one
+submission. Both roles link a child to its parent with `parent_event_id`, and
+both can nest. In both roles, the child lies inside the time range of its
+parent: it does not start before its parent starts and does not end after its
+parent ends. When you add stage durations, add the stages with a standard value
+and do not add `CUSTOM` stages: the time of a `CUSTOM` stage does not count on
+its own.
+
+Three IDs connect the stages to the Vulkan calls of the application:
+
+| Field | Connects |
+|---|---|
+| `submission_id` | A stage to the `VkQueueSubmit` event that produced it |
+| `render_pass_instance_id` | The stages of one render pass execution that have a standard value |
+| `command_instance_ids` | A stage other than `BINNING` and `RENDER` to the commands that it serves |
+
+A stage outside a render pass (for example `COMPUTE`, a copy or blit, an
+acceleration structure build, or `OTHER`) leaves `render_pass_instance_id`
+unset. On a `CUSTOM` stage the field is optional; when set, it is the ID of the
+render pass execution that the stage belongs to.
+
+`BINNING` and `RENDER` stages leave `command_instance_ids` empty and use
+`render_pass_instance_id`. A stage that serves several commands lists each of
+them. The field is also empty when the served commands are unknown. On a
+`CUSTOM` stage the field is optional; when set, the same rules apply.
+
+The pass and command IDs are unique only in one submission. Use them together
+with `submission_id` as the key.
 
 ### Vulkan memory
 
@@ -475,14 +539,17 @@ WITH
     )) u
     JOIN gpu_counter_track gct ON gct.id = u.track_id
   ),
-  -- The 5 longest compute kernels (render_stage_category 2 = COMPUTE).
+  -- The 5 longest compute kernels (standard_stage = 'STANDARD_STAGE_COMPUTE',
+  -- falling back to legacy render_stage_category = 2 when unset).
   top_kernels AS (
     SELECT
       s.id, s.ts, s.dur, s.name,
       extract_arg(t.dimension_arg_set_id, 'ugpu') AS ugpu
     FROM gpu_slice s
     JOIN gpu_track t ON s.track_id = t.id
-    WHERE s.render_stage_category = 2 AND s.dur > 0
+    WHERE s.dur > 0
+      AND (s.standard_stage = 'STANDARD_STAGE_COMPUTE'
+           OR (s.standard_stage IS NULL AND s.render_stage_category = 2))
     ORDER BY s.dur DESC
     LIMIT 5
   )
