@@ -237,7 +237,7 @@ describe('ShareForm', () => {
     expect(callout?.textContent).toContain('searchable');
 
     const dismissBtn = callout?.querySelector<HTMLButtonElement>(
-      'button[title="Dismiss"]',
+      'button[title="Dismiss callout"]',
     );
     expect(dismissBtn).not.toBeNull();
     dismissBtn!.click();
