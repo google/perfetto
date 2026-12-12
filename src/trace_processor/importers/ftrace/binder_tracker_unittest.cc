@@ -30,6 +30,7 @@
 #include "src/trace_processor/importers/common/track_tracker.h"
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/tables/flow_tables_py.h"
+#include "src/trace_processor/types/per_machine.h"
 #include "test/gtest_and_gmock.h"
 
 namespace perfetto::trace_processor {
@@ -45,6 +46,8 @@ class BinderTrackerTest : public ::testing::Test {
     context.args_tracker.reset(new ArgsTracker(context.storage.get()));
     context.args_translation_table.reset(
         new ArgsTranslationTable(context.storage.get()));
+    context.machine_state =
+        TraceProcessorContextPtr<MachineStateStore>::MakeRoot();
     context.slice_tracker.reset(new SliceTracker(&context));
     context.slice_translation_table.reset(
         new SliceTranslationTable(context.storage.get()));

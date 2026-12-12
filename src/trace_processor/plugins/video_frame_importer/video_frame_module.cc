@@ -30,6 +30,8 @@
 #include "src/trace_processor/importers/common/import_logs_tracker.h"
 #include "src/trace_processor/importers/common/parser_types.h"
 #include "src/trace_processor/importers/common/stats_tracker.h"
+#include "src/trace_processor/importers/common/track_tracker.h"
+#include "src/trace_processor/importers/proto/packet_source_for_field.h"
 #include "src/trace_processor/plugins/video_frame_importer/tables_py.h"
 #include "src/trace_processor/sorter/trace_sorter.h"
 #include "src/trace_processor/storage/stats.h"
@@ -91,6 +93,9 @@ ModuleResult VideoFrameModule::TokenizePacket(const TokenizePacketArgs& args) {
   module_context_->trace_packet_stream->Push(
       *present,
       TracePacketData{std::move(*args.packet), std::move(args.state)});
+  PERFETTO_DCHECK(context_->track_tracker);
+  context_->track_tracker->OnPacketTokenized(
+      PacketSourceForField(args.field.id()), *present);
   return ModuleResult::Handled();
 }
 

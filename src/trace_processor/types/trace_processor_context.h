@@ -48,6 +48,7 @@ class ArgsTracker;
 class GlobalMetadataTracker;
 class GlobalStatsTracker;
 class ImportLogsTracker;
+class MachineStateStore;
 class MachineTracker;
 class MappingTracker;
 class MetadataTracker;
@@ -251,11 +252,17 @@ class TraceProcessorContext {
 
   PerMachinePtr<SymbolTracker> symbol_tracker;
   PerMachinePtr<ProcessTracker> process_tracker;
+  // Per-machine state of trackers that are themselves per (trace, machine),
+  // held through PerMachine<T> members (see types/per_machine.h).
+  PerMachinePtr<MachineStateStore> machine_state;
   PerMachinePtr<MappingTracker> mapping_tracker;
   PerMachinePtr<MachineTracker> machine_tracker;
   PerMachinePtr<CpuTracker> cpu_tracker;
   PerMachinePtr<GpuTracker> gpu_tracker;
   PerMachinePtr<UserTracker> user_tracker;
+  // Per machine because SliceTracker's pending args are per machine: they are
+  // flushed once per machine, so every trace on it uses one table.
+  PerMachinePtr<ArgsTranslationTable> args_translation_table;
 
   // Per-Machine, Per-Trace State
   // ==========================
@@ -263,7 +270,6 @@ class TraceProcessorContext {
   // This state is unique to each (machine, trace) pair.
 
   PerTraceAndMachinePtr<ClockTracker> clock_tracker;
-  PerTraceAndMachinePtr<ArgsTranslationTable> args_translation_table;
   PerTraceAndMachinePtr<ProcessTrackTranslationTable>
       process_track_translation_table;
   PerTraceAndMachinePtr<SliceTranslationTable> slice_translation_table;

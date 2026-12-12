@@ -38,6 +38,7 @@
 #include "src/trace_processor/importers/common/machine_tracker.h"
 #include "src/trace_processor/importers/common/metadata_tracker.h"
 #include "src/trace_processor/importers/common/process_track_translation_table.h"
+#include "src/trace_processor/importers/common/process_tracker.h"
 #include "src/trace_processor/importers/common/slice_tracker.h"
 #include "src/trace_processor/importers/common/slice_translation_table.h"
 #include "src/trace_processor/importers/common/stats_tracker.h"
@@ -51,6 +52,7 @@
 #include "src/trace_processor/sorter/trace_sorter.h"
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/tables/metadata_tables_py.h"
+#include "src/trace_processor/types/per_machine.h"
 #include "src/trace_processor/types/trace_processor_context.h"
 #include "src/trace_processor/types/trace_processor_context_ptr.h"
 #include "src/trace_processor/types/variadic.h"
@@ -91,6 +93,8 @@ class NetworkTraceModuleTest : public testing::Test {
         std::make_unique<ClockSynchronizerListenerImpl>(&context_));
     context_.clock_tracker = std::make_unique<ClockTracker>(
         &context_, primary_sync_.get(), /*is_primary=*/true);
+    context_.machine_state =
+        TraceProcessorContextPtr<MachineStateStore>::MakeRoot();
     context_.track_tracker = std::make_unique<TrackTracker>(&context_);
     context_.slice_tracker = std::make_unique<SliceTracker>(&context_);
     context_.args_tracker = std::make_unique<ArgsTracker>(storage_);
@@ -107,6 +111,7 @@ class NetworkTraceModuleTest : public testing::Test {
     context_.track_group_idx_state =
         std::make_unique<TrackCompressorGroupIdxState>();
     context_.blob_packet_writer = std::make_unique<BlobPacketWriter>();
+    context_.process_tracker = std::make_unique<ProcessTracker>(&context_);
   }
 
   base::Status TokenizeAndParse() {

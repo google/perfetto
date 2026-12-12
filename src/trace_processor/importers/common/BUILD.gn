@@ -65,6 +65,7 @@ source_set("common") {
     "sched_event_state.h",
     "sched_event_tracker.cc",
     "sched_event_tracker.h",
+    "scoped_sink_dispatch.h",
     "slice_tracker.cc",
     "slice_tracker.h",
     "slice_translation_table.cc",
@@ -137,7 +138,10 @@ source_set("common") {
 }
 
 source_set("parser_types") {
-  sources = [ "parser_types.h" ]
+  sources = [
+    "packet_source.h",
+    "parser_types.h",
+  ]
   public_deps = [ "../proto:packet_sequence_state_generation_hdr" ]
   deps = [
     "../../../../gn:default_deps",
@@ -218,6 +222,7 @@ source_set("unittests") {
     "state_tracker_unittest.cc",
     "thread_state_tracker_unittest.cc",
     "track_compressor_unittest.cc",
+    "track_tracker_unittest.cc",
   ]
   testonly = true
   deps = [

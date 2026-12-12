@@ -20,9 +20,12 @@
 #include <cstdint>
 #include <utility>
 
+#include "perfetto/base/logging.h"
 #include "perfetto/public/compiler.h"
 #include "perfetto/trace_processor/ref_counted.h"
+#include "src/trace_processor/importers/common/packet_source.h"
 #include "src/trace_processor/importers/common/parser_types.h"
+#include "src/trace_processor/importers/common/track_tracker.h"
 #include "src/trace_processor/importers/proto/packet_sequence_state_generation.h"
 #include "src/trace_processor/types/trace_processor_context.h"
 
@@ -78,12 +81,17 @@ void ProtoImporterModuleContext::PushFtraceEvent(uint32_t cpu,
                                                  int64_t ts,
                                                  FtraceData data) {
   PushToStream(cpu, ts, data, ftrace_event_streams, ftrace_stream_factory);
+  PERFETTO_DCHECK(context && context->track_tracker);
+  context->track_tracker->OnPacketTokenized(PacketSource::kFtrace, ts);
 }
 
 void ProtoImporterModuleContext::PushEtwEvent(uint32_t cpu,
                                               int64_t ts,
                                               TracePacketData data) {
   PushToStream(cpu, ts, data, etw_event_streams, etw_stream_factory);
+  PERFETTO_DCHECK(context && context->track_tracker);
+  context->track_tracker->OnPacketTokenized(PacketSource::kNonProtoImporter,
+                                            ts);
 }
 
 void ProtoImporterModuleContext::PushInlineSchedSwitch(uint32_t cpu,
@@ -91,6 +99,8 @@ void ProtoImporterModuleContext::PushInlineSchedSwitch(uint32_t cpu,
                                                        InlineSchedSwitch data) {
   PushToStream(cpu, ts, data, inline_sched_switch_streams,
                inline_sched_switch_stream_factory);
+  PERFETTO_DCHECK(context && context->track_tracker);
+  context->track_tracker->OnPacketTokenized(PacketSource::kFtrace, ts);
 }
 
 void ProtoImporterModuleContext::PushInlineSchedWaking(uint32_t cpu,
@@ -98,6 +108,8 @@ void ProtoImporterModuleContext::PushInlineSchedWaking(uint32_t cpu,
                                                        InlineSchedWaking data) {
   PushToStream(cpu, ts, data, inline_sched_waking_streams,
                inline_sched_waking_stream_factory);
+  PERFETTO_DCHECK(context && context->track_tracker);
+  context->track_tracker->OnPacketTokenized(PacketSource::kFtrace, ts);
 }
 
 }  // namespace perfetto::trace_processor
