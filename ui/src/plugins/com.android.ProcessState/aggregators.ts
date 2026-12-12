@@ -19,7 +19,6 @@ import {
   createAggregationData,
 } from '../../components/aggregation_adapter';
 import {formatPercentValue} from '../../components/aggregation_panel';
-import {titleWithHelp} from '../../components/distribution_panel';
 import {DurationWidget} from '../../components/widgets/duration';
 import {Timestamp} from '../../components/widgets/timestamp';
 import {renderCell} from '../../components/widgets/datagrid/datagrid';
@@ -175,8 +174,8 @@ function durationColumn(
   helpText?: string,
 ): ColumnDef {
   return {
-    title: helpText !== undefined ? titleWithHelp(title, helpText) : title,
-    titleString: helpText !== undefined ? title : undefined,
+    title,
+    description: helpText,
     columnType: 'quantitative',
     cellRenderer: durationCellRenderer(trace),
   };
@@ -751,11 +750,9 @@ export class OomScoreTransitionsAggregator implements Aggregator {
           'Total elapsed duration at the current score, unclipped by the selection window.',
         ),
         reason: {
-          title: titleWithHelp(
-            'OomAdjuster reason',
+          title: 'OomAdjuster reason',
+          description:
             'What triggered the OomAdjuster update that set this score. One update can change the scores of many processes.',
-          ),
-          titleString: 'OomAdjuster reason',
           columnType: 'text',
         },
       },

@@ -31,7 +31,6 @@ import {
   RowCounter,
   rowCountHeading,
   COL_INFO,
-  colHeader,
 } from '../components';
 import * as queries from '../queries';
 import {dumpFilterSql} from '../queries';
@@ -102,8 +101,8 @@ function makeUiSchema(navigate: NavFn): ColumnSchema {
       },
     },
     retained: {
-      title: colHeader('Retained', COL_INFO.retained),
-      titleString: 'Retained',
+      title: 'Retained',
+      description: COL_INFO.retained,
       columnType: 'quantitative',
       cellRenderer: sizeRenderer,
     },
@@ -121,26 +120,26 @@ function makeUiSchema(navigate: NavFn): ColumnSchema {
       columnType: 'text',
     },
     self_size: {
-      title: colHeader('Shallow', COL_INFO.shallow),
-      titleString: 'Shallow',
+      title: 'Shallow',
+      description: COL_INFO.shallow,
       columnType: 'quantitative',
       cellRenderer: sizeRenderer,
     },
     reachable_size: {
-      title: colHeader('Reachable', COL_INFO.reachable),
-      titleString: 'Reachable',
+      title: 'Reachable',
+      description: COL_INFO.reachable,
       columnType: 'quantitative',
       cellRenderer: sizeRenderer,
     },
     reachable_native: {
-      title: colHeader('Reachable native', COL_INFO.reachableNative),
-      titleString: 'Reachable native',
+      title: 'Reachable native',
+      description: COL_INFO.reachableNative,
       columnType: 'quantitative',
       cellRenderer: sizeRenderer,
     },
     reachable_count: {
-      title: colHeader('Reachable count', COL_INFO.reachableCount),
-      titleString: 'Reachable count',
+      title: 'Reachable count',
+      description: COL_INFO.reachableCount,
       columnType: 'quantitative',
       cellRenderer: countRenderer,
     },

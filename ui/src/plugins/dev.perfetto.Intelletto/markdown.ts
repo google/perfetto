@@ -130,7 +130,6 @@ function renderTable(tokens: readonly Token[]): m.Children {
   keys.forEach((key, i) => {
     schema[key] = {
       title: headers[i] || key,
-      titleString: headers[i] || key,
       columnType: numeric[i] ? 'quantitative' : 'text',
     };
   });

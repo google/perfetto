@@ -25,7 +25,6 @@ import {
   RowCounter,
   rowCountHeading,
   COL_INFO,
-  colHeader,
 } from '../components';
 import * as queries from '../queries';
 import {dumpFilterSql} from '../queries';
@@ -88,32 +87,32 @@ function makeUiSchema(
       cellRenderer: countRenderer,
     },
     shallow: {
-      title: colHeader('Shallow', COL_INFO.shallow),
-      titleString: 'Shallow',
+      title: 'Shallow',
+      description: COL_INFO.shallow,
       columnType: 'quantitative',
       cellRenderer: sizeRenderer,
     },
     native_shallow: {
-      title: colHeader('Shallow Native', COL_INFO.shallowNative),
-      titleString: 'Shallow Native',
+      title: 'Shallow Native',
+      description: COL_INFO.shallowNative,
       columnType: 'quantitative',
       cellRenderer: sizeRenderer,
     },
     retained: {
-      title: colHeader('Retained', COL_INFO.retained),
-      titleString: 'Retained',
+      title: 'Retained',
+      description: COL_INFO.retained,
       columnType: 'quantitative',
       cellRenderer: sizeRenderer,
     },
     retained_native: {
-      title: colHeader('Retained Native', COL_INFO.retainedNative),
-      titleString: 'Retained Native',
+      title: 'Retained Native',
+      description: COL_INFO.retainedNative,
       columnType: 'quantitative',
       cellRenderer: sizeRenderer,
     },
     retained_count: {
-      title: colHeader('Retained #', COL_INFO.retainedCount),
-      titleString: 'Retained #',
+      title: 'Retained #',
+      description: COL_INFO.retainedCount,
       columnType: 'quantitative',
       cellRenderer: countRenderer,
     },

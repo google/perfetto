@@ -191,6 +191,25 @@
   margin: 0 2px;
 }
 
+.pf-data-grid__col-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.pf-data-grid__col-info {
+  color: var(--pf-color-text-muted);
+  font-size: var(--pf-font-size-m);
+  cursor: help;
+  opacity: 0.6;
+  transition: opacity 0.15s ease;
+
+  &:hover {
+    opacity: 1;
+    color: var(--pf-color-text);
+  }
+}
+
 .pf-param-key {
   color: var(--pf-color-text-muted);
   font-weight: 400;

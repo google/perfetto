@@ -439,3 +439,173 @@ describe('DataGrid quick filter', () => {
     expect(getQuickFilterBox(), dumpDom()).toBeNull();
   });
 });
+
+describe('DataGrid column descriptions', () => {
+  const DESC_SCHEMA: ColumnSchema = {
+    shallow: {
+      title: 'Shallow',
+      description: 'Memory used by this object alone.',
+      columnType: 'quantitative',
+    },
+    retained: {
+      title: 'Retained',
+      description: 'Memory freed when this object is garbage-collected.',
+      columnType: 'quantitative',
+    },
+    name: {
+      title: 'Name',
+      description: '',
+      columnType: 'text',
+    },
+    args: {
+      parameterized: true,
+      title: 'Args',
+    },
+  };
+
+  const DESC_DATA = [
+    {'shallow': 100, 'retained': 500, 'name': 'a', 'args.foo': 'bar'},
+    {'shallow': 200, 'retained': 800, 'name': 'b', 'args.foo': 'baz'},
+  ];
+
+  test('renders info icons in headers and plain labels in Add column submenu', () => {
+    const rerender = renderDataGrid({
+      schema: DESC_SCHEMA,
+      data: new InMemoryDataSource(DESC_DATA),
+    });
+
+    // Only columns with `description` render an info icon in the header.
+    expect(
+      container.querySelectorAll('.pf-data-grid__col-info'),
+      dumpDom(),
+    ).toHaveLength(2);
+
+    // Open column menu and expand "Add column".
+    const items = getColumnMenuItems(rerender);
+    expect(items, dumpDom()).toContain('Add column');
+    const addColLabel = Array.from(
+      document.body.querySelectorAll<HTMLElement>('.pf-menu-item__label'),
+    ).find((el) => el.textContent?.trim() === 'Add column');
+    expect(addColLabel, dumpDom()).toBeTruthy();
+    addColLabel!
+      .closest('button')!
+      .dispatchEvent(new window.MouseEvent('click', {bubbles: true}));
+    rerender();
+    m.redraw.sync();
+
+    const menuLabels = Array.from(
+      document.body.querySelectorAll<HTMLElement>('.pf-menu-item__label'),
+    ).map((el) => el.textContent?.trim() ?? '');
+    expect(menuLabels, dumpDom()).toContain('Shallow');
+    expect(menuLabels, dumpDom()).toContain('Retained');
+    expect(
+      document.body.querySelectorAll('.pf-popup .pf-data-grid__col-info'),
+      dumpDom(),
+    ).toHaveLength(0);
+
+    // Closing the menu must not throw or detach header info icons.
+    const menuButton = queryAllByRole(container, 'button', {
+      name: 'Column menu',
+    })[0]!;
+    menuButton.dispatchEvent(new window.MouseEvent('click', {bubbles: true}));
+    expect(() => rerender()).not.toThrow();
+    expect(
+      container.querySelectorAll('.pf-data-grid__col-info'),
+      dumpDom(),
+    ).toHaveLength(2);
+  });
+
+  test('filter and drill-down chips omit info icons and preserve parameterized key styling', () => {
+    const rerender = renderDataGrid({
+      schema: DESC_SCHEMA,
+      data: new InMemoryDataSource(DESC_DATA),
+      initialFilters: [
+        {field: 'shallow', op: '>', value: 50},
+        {field: 'args.foo', op: '=', value: 'bar'},
+      ],
+      initialPivot: {
+        groupBy: [{id: 'g', field: 'name'}],
+        aggregates: [{id: 'c', function: 'COUNT'}],
+        drillDown: [{field: 'shallow', value: 100}],
+      },
+    });
+
+    // No info icons inside toolbar chips.
+    expect(
+      container.querySelectorAll(
+        '.pf-data-grid__toolbar .pf-data-grid__col-info',
+      ),
+      dumpDom(),
+    ).toHaveLength(0);
+    const toolbarText =
+      container.querySelector('.pf-data-grid__toolbar')?.textContent ?? '';
+    expect(toolbarText, dumpDom()).toContain('Shallow > 50');
+    expect(toolbarText, dumpDom()).toContain('Shallow = 100');
+    // Parameterized column retains .pf-param-key styling in filter chips.
+    expect(
+      container.querySelector('.pf-data-grid__toolbar .pf-param-key')
+        ?.textContent,
+      dumpDom(),
+    ).toBe('[foo]');
+
+    // Removing a filter chip does not throw or detach header info icons.
+    const removeBtn = queryAllByRole(container, 'button', {
+      name: 'Remove filter',
+    })[0]!;
+    removeBtn.dispatchEvent(new window.MouseEvent('click', {bubbles: true}));
+    expect(() => rerender()).not.toThrow();
+    expect(
+      container.querySelectorAll('.pf-data-grid__col-info'),
+      dumpDom(),
+    ).toHaveLength(2);
+  });
+
+  test('pivot mode renders fresh info icons on groupBy and repeated aggregate headers', () => {
+    const rerender = renderDataGrid({
+      schema: DESC_SCHEMA,
+      data: new InMemoryDataSource(DESC_DATA),
+      initialPivot: {
+        groupBy: [{id: 'g', field: 'shallow'}],
+        aggregates: [
+          {id: 'a1', function: 'SUM', field: 'shallow'},
+          {id: 'a2', function: 'AVG', field: 'shallow'},
+        ],
+      },
+    });
+
+    // GroupBy + both aggregates each get their own fresh info icon.
+    expect(
+      container.querySelectorAll('.pf-data-grid__col-info'),
+      dumpDom(),
+    ).toHaveLength(3);
+
+    // Open an aggregate column's menu and expand "Add column".
+    const menuButtons = queryAllByRole(container, 'button', {
+      name: 'Column menu',
+    });
+    expect(menuButtons.length, dumpDom()).toBeGreaterThanOrEqual(2);
+    menuButtons[1]!.dispatchEvent(
+      new window.MouseEvent('click', {bubbles: true}),
+    );
+    rerender();
+    const addAggLabel = Array.from(
+      document.body.querySelectorAll<HTMLElement>('.pf-menu-item__label'),
+    ).find((el) => el.textContent?.trim() === 'Add column');
+    expect(addAggLabel, dumpDom()).toBeTruthy();
+    addAggLabel!
+      .closest('button')!
+      .dispatchEvent(new window.MouseEvent('click', {bubbles: true}));
+    rerender();
+    m.redraw.sync();
+
+    const menuLabels = Array.from(
+      document.body.querySelectorAll<HTMLElement>('.pf-menu-item__label'),
+    ).map((el) => el.textContent?.trim() ?? '');
+    expect(menuLabels, dumpDom()).toContain('Shallow');
+    expect(menuLabels, dumpDom()).toContain('Retained');
+    expect(
+      document.body.querySelectorAll('.pf-popup .pf-data-grid__col-info'),
+      dumpDom(),
+    ).toHaveLength(0);
+  });
+});
