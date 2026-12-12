@@ -60,7 +60,7 @@ export const TRACK_MIN_HEIGHT_SETTING = 'dev.perfetto.TrackMinHeightPx';
 export const DEFAULT_TRACK_MIN_HEIGHT_PX = 18;
 export const MINIMUM_TRACK_MIN_HEIGHT_PX = DEFAULT_TRACK_MIN_HEIGHT_PX;
 
-function getTrackHeight(
+export function getTrackHeight(
   node: TrackNode,
   track?: TrackRenderer,
   showHeadless = false,
@@ -89,13 +89,20 @@ function getTrackHeight(
 
 export interface TrackViewAttrs {
   // Render a lighter version of this track view (for when tracks are offscreen).
-  readonly lite: boolean;
+  readonly lite?: boolean;
   readonly scrollToOnCreate?: boolean;
   readonly reorderable?: boolean;
   readonly removable?: boolean;
   readonly depth: number;
   readonly stickyTop: number;
   readonly collapsible: boolean;
+  // If set, the track is rendered with absolute positioning at this top value.
+  // Used for virtual scrolling where we skip rendering offscreen tracks.
+  readonly absoluteTop?: number;
+  // If set, the children container will have this fixed height.
+  // Used for virtual scrolling where offscreen children aren't rendered but
+  // the container maintains the scroll height.
+  readonly childrenHeight?: number;
   onTrackMouseOver(): void;
   onTrackMouseOut(): void;
 }
@@ -140,16 +147,18 @@ export class TrackView {
 
   renderDOM(attrs: TrackViewAttrs, children: m.Children) {
     const {
+      lite = false,
       scrollToOnCreate,
       reorderable = false,
       collapsible,
       removable,
+      childrenHeight,
     } = attrs;
     const {node, renderer, height} = this;
 
     const description = renderer?.desc.description;
 
-    const buttons = attrs.lite
+    const buttons = lite
       ? []
       : [
           // Hover-only buttons first
@@ -171,13 +180,6 @@ export class TrackView {
           this.renderAreaSelectionCheckbox(),
         ];
 
-    let scrollIntoView = false;
-    const tracks = this.trace.tracks;
-    if (tracks.scrollToTrackNodeId === node.id) {
-      tracks.scrollToTrackNodeId = undefined;
-      scrollIntoView = true;
-    }
-
     function showTrackMoveErrorModal(msg: string) {
       showModal({
         title: 'Error',
@@ -197,7 +199,7 @@ export class TrackView {
         error: renderer?.getError(),
         chips: node.chips,
         buttons,
-        scrollToOnCreate: scrollToOnCreate || scrollIntoView,
+        scrollToOnCreate: scrollToOnCreate,
         collapsible: collapsible && node.hasChildren,
         collapsed: collapsible && node.collapsed,
         highlight: this.isHighlighted(),
@@ -206,8 +208,10 @@ export class TrackView {
         reorderable,
         depth: attrs.depth,
         stickyTop: attrs.stickyTop,
+        absoluteTop: attrs.absoluteTop,
+        childrenHeight,
+        lite,
         pluginId: renderer?.desc.pluginId,
-        lite: attrs.lite,
         onCollapsedChanged: (_, shiftKey) => {
           if (!node.hasChildren) return;
           // If the shift key is pressed with the click, then
