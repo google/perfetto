@@ -18,8 +18,9 @@ syntax = "proto2";
 
 package perfetto.protos;
 
-// WARNING: unmaintained and deprecated. Likely won't work at all on modern
-// systems.
+// No-op in perfetto v61+: traced_probes no longer provides the
+// linux.inode_file_map data source (deprecated in v52). Kept so that existing
+// configs still parse.
 message InodeFileConfig {
   message MountPointMappingEntry {
     optional string mountpoint = 1;

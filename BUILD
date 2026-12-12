@@ -1386,7 +1386,6 @@ perfetto_cc_library(
             ":src_traced_probes_cgroup_memcg_reader",
             ":src_traced_probes_common_common",
             ":src_traced_probes_data_source",
-            ":src_traced_probes_filesystem_filesystem",
             ":src_traced_probes_ftrace_format_parser_format_parser",
             ":src_traced_probes_ftrace_ftrace",
             ":src_traced_probes_ftrace_tracefs",
@@ -7125,25 +7124,6 @@ perfetto_filegroup(
         "src/traced/probes/common/android_cpu_per_uid_poller.h",
         "src/traced/probes/common/cpu_freq_info.cc",
         "src/traced/probes/common/cpu_freq_info.h",
-    ],
-)
-
-# GN target: //src/traced/probes/filesystem:filesystem
-perfetto_filegroup(
-    name = "src_traced_probes_filesystem_filesystem",
-    srcs = [
-        "src/traced/probes/filesystem/file_scanner.cc",
-        "src/traced/probes/filesystem/file_scanner.h",
-        "src/traced/probes/filesystem/fs_mount.cc",
-        "src/traced/probes/filesystem/fs_mount.h",
-        "src/traced/probes/filesystem/inode_file_data_source.cc",
-        "src/traced/probes/filesystem/inode_file_data_source.h",
-        "src/traced/probes/filesystem/lru_inode_cache.cc",
-        "src/traced/probes/filesystem/lru_inode_cache.h",
-        "src/traced/probes/filesystem/prefix_finder.cc",
-        "src/traced/probes/filesystem/prefix_finder.h",
-        "src/traced/probes/filesystem/range_tree.cc",
-        "src/traced/probes/filesystem/range_tree.h",
     ],
 )
 
