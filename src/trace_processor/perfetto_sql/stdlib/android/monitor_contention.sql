@@ -206,6 +206,19 @@ CREATE PERFETTO TABLE android_monitor_contention(
 )
 AS
 WITH
+  -- Only tracks that contain both `_lock_acquire` and `_lock_held` slices in
+  -- addition to a valid monitor contention slice can ever produce a non-NULL
+  -- `lock_name`. Pre-filtering to these tracks avoids windowing hundreds of
+  -- thousands of unrelated slices on traces without lock-name instrumentation.
+  lock_tracks AS MATERIALIZED (
+    SELECT DISTINCT track_id FROM slice WHERE name GLOB '*_lock_acquire'
+    INTERSECT
+    SELECT DISTINCT track_id FROM slice WHERE name GLOB '*_lock_held'
+    INTERSECT
+    SELECT DISTINCT s.track_id
+    FROM _valid_android_monitor_contention AS v
+    JOIN slice AS s ON s.id = v.id
+  ),
   all_slices_on_contention_tracks AS (
     SELECT
       s.id,
@@ -217,12 +230,7 @@ WITH
       lead(s.name, 2) OVER (PARTITION BY s.track_id ORDER BY s.ts) AS next_name_2
     FROM slice AS s
     WHERE
-      s.track_id IN (
-        SELECT DISTINCT track_id
-        FROM slice
-        WHERE
-          id IN (SELECT * FROM _valid_android_monitor_contention)
-      )
+      s.track_id IN (SELECT track_id FROM lock_tracks)
   ),
   contention_lock_names AS (
     SELECT
@@ -282,9 +290,9 @@ SELECT
   binder_reply_thread.tid AS binder_reply_tid,
   process.pid,
   cln.lock_name
-FROM slice
-JOIN thread_track
-  ON thread_track.id = slice.track_id
+FROM _valid_android_monitor_contention
+JOIN slice ON slice.id = _valid_android_monitor_contention.id
+JOIN thread_track ON thread_track.id = slice.track_id
 LEFT JOIN thread USING (utid)
 LEFT JOIN process USING (upid)
 LEFT JOIN ancestor_slice(slice.id) AS binder_reply
@@ -298,10 +306,7 @@ LEFT JOIN thread AS binder_reply_thread
 LEFT JOIN thread AS blocking_thread
   ON blocking_thread.tid = blocking_tid
   AND blocking_thread.upid = thread.upid
-JOIN _valid_android_monitor_contention
-  ON _valid_android_monitor_contention.id = slice.id
-LEFT JOIN contention_lock_names AS cln
-  ON slice.id = cln.id
+LEFT JOIN contention_lock_names AS cln ON slice.id = cln.id
 WHERE
   slice.name GLOB 'monitor contention*'
   AND slice.dur != -1
