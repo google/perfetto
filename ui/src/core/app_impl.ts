@@ -273,8 +273,12 @@ export class AppImpl implements App {
     return this.openTrace({type: 'MULTIPLE_FILES', files});
   }
 
-  openTraceFromUrl(url: string, serializedAppState?: SerializedAppState) {
-    return this.openTrace({type: 'URL', url, serializedAppState});
+  openTraceFromUrl(
+    url: string,
+    serializedAppState?: SerializedAppState,
+    title?: string,
+  ) {
+    return this.openTrace({type: 'URL', url, title, serializedAppState});
   }
 
   openTraceFromStream(
