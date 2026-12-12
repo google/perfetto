@@ -99,8 +99,12 @@ void ProfilePacketSequenceState::AddMapping(SourceMappingId id,
   }
 
   params.name = ProfilePacketUtils::MakeMappingName(path_components);
-  mappings_.Insert(
-      id, &context_->mapping_tracker->InternMemoryMapping(std::move(params)));
+  VirtualMemoryMapping& interned_mapping =
+      context_->mapping_tracker->InternMemoryMapping(std::move(params));
+  if (context_->trace_state) {
+    interned_mapping.RecordTraceId(context_->trace_id());
+  }
+  mappings_.Insert(id, &interned_mapping);
 }
 
 void ProfilePacketSequenceState::AddFrame(SourceFrameId id,

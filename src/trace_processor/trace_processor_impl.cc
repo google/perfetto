@@ -76,6 +76,7 @@
 #include "src/trace_processor/importers/pprof/pprof_trace_reader.h"
 #include "src/trace_processor/importers/primes/primes_trace_tokenizer.h"
 #include "src/trace_processor/importers/proto/additional_modules.h"
+#include "src/trace_processor/importers/proto/android_cpu_per_uid_module.h"
 #include "src/trace_processor/importers/proto/deobfuscation_tracker.h"
 #include "src/trace_processor/importers/proto/heap_graph_tracker.h"
 #include "src/trace_processor/importers/proto/track_event_module.h"
@@ -494,7 +495,9 @@ TraceProcessorImpl::TraceProcessorImpl(
   context()->heap_graph_tracker = std::make_unique<HeapGraphTracker>(
       context()->storage.get(), context()->global_stats_tracker.get());
 
-  // Initialize deobfuscation tracker.
+  // Initialize global trackers finalized across all readers at EOF.
+  context()->android_cpu_per_uid_tracker =
+      std::make_unique<AndroidCpuPerUidTracker>(context()->storage.get());
   context()->deobfuscation_tracker =
       std::make_unique<DeobfuscationTracker>(context());
 
@@ -604,6 +607,7 @@ base::Status TraceProcessorImpl::NotifyEndOfFile() {
   // Stage 2: finalize all data.
   HeapGraphTracker::Get(context())->FinalizeAllProfiles();
   TraceProcessorStorageImpl::OnEventsFullyExtracted();
+  AndroidCpuPerUidTracker::Get(context())->OnEventsFullyExtracted();
   DeobfuscationTracker::Get(context())->OnEventsFullyExtracted();
   CacheBoundsAndBuildTable();
 

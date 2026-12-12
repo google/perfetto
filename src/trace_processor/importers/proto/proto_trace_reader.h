@@ -26,6 +26,7 @@
 
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/flat_hash_map.h"
+#include "perfetto/ext/base/status_or.h"
 #include "src/trace_processor/importers/common/chunked_trace_reader.h"
 #include "src/trace_processor/importers/common/clock_tracker.h"
 #include "src/trace_processor/importers/proto/packet_sequence_state_builder.h"
@@ -124,9 +125,8 @@ class ProtoTraceReader : public ChunkedTraceReader {
   // onto the host context and sets adopted_machine_id_ (machine_id or 0).
   base::Status ResolveAdoptedMachine(uint32_t machine_id);
   // Out-of-line cold path: forks the sub-reader for a remote machine.
-  base::Status CreateRemoteMachineReader(
-      uint32_t machine_id,
-      std::unique_ptr<ProtoTraceReader>* out);
+  base::StatusOr<std::unique_ptr<ProtoTraceReader>> CreateRemoteMachineReader(
+      uint32_t machine_id);
   base::Status TimestampTokenizeAndPushToSorter(TraceBlobView);
   // Variant for callers that already decoded the packet and resolved its
   // sequence state, so neither is redone per packet.

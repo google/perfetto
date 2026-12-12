@@ -19,15 +19,44 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "perfetto/ext/base/flat_hash_map.h"
 #include "protos/perfetto/trace/trace_packet.pbzero.h"
 #include "src/trace_processor/importers/common/parser_types.h"
 #include "src/trace_processor/importers/proto/proto_importer_module.h"
 #include "src/trace_processor/storage/trace_storage.h"
+#include "src/trace_processor/tables/android_tables_py.h"
+#include "src/trace_processor/types/destructible.h"
 #include "src/trace_processor/types/trace_processor_context.h"
 
 namespace perfetto::trace_processor {
+
+// Collects __intrinsic_android_cpu_per_uid_track rows across all readers
+// (host, remote machines, and multi-trace archives) so they are sorted by
+// track_id and inserted once after all readers finish OnEventsFullyExtracted().
+class AndroidCpuPerUidTracker : public Destructible {
+ public:
+  explicit AndroidCpuPerUidTracker(TraceStorage* storage);
+  ~AndroidCpuPerUidTracker() override;
+
+  static AndroidCpuPerUidTracker* Get(TraceProcessorContext* context) {
+    return static_cast<AndroidCpuPerUidTracker*>(
+        context->android_cpu_per_uid_tracker.get());
+  }
+
+  void AddTrackRow(const tables::AndroidCpuPerUidTrackTable::Row& row);
+  void OnEventsFullyExtracted();
+
+  static void SortAndInsertRows(
+      TraceStorage* storage,
+      std::vector<tables::AndroidCpuPerUidTrackTable::Row> rows);
+
+ private:
+  TraceStorage* const storage_;
+  std::vector<tables::AndroidCpuPerUidTrackTable::Row> rows_;
+};
 
 class AndroidCpuPerUidModule : public ProtoImporterModule {
  public:

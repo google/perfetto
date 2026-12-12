@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/flat_hash_map.h"
 #include "perfetto/protozero/scattered_heap_buffer.h"
 #include "perfetto/trace_processor/trace_blob.h"
 #include "perfetto/trace_processor/trace_blob_view.h"
@@ -34,9 +35,11 @@
 #include "src/trace_processor/importers/common/global_stats_tracker.h"
 #include "src/trace_processor/importers/common/import_logs_tracker.h"
 #include "src/trace_processor/importers/common/machine_tracker.h"
+#include "src/trace_processor/importers/common/mapping_tracker.h"
 #include "src/trace_processor/importers/common/metadata_tracker.h"
 #include "src/trace_processor/importers/common/stats_tracker.h"
 #include "src/trace_processor/importers/proto/additional_modules.h"
+#include "src/trace_processor/importers/proto/heap_graph_tracker.h"
 #include "src/trace_processor/sorter/trace_sorter.h"
 #include "src/trace_processor/storage/stats.h"
 #include "src/trace_processor/storage/trace_storage.h"
@@ -67,10 +70,14 @@ class ProtoTraceReaderTest : public ::testing::Test {
         TraceProcessorContext::ForkedContextState>::MakeRoot();
     host_context_.machine_tracker =
         std::make_unique<MachineTracker>(&host_context_, kDefaultMachineId);
+    host_context_.mapping_tracker =
+        std::make_unique<MappingTracker>(&host_context_);
     host_context_.args_tracker =
         std::make_unique<ArgsTracker>(host_context_.storage.get());
     host_context_.global_stats_tracker =
         std::make_unique<GlobalStatsTracker>(host_context_.storage.get());
+    host_context_.heap_graph_tracker = std::make_unique<HeapGraphTracker>(
+        host_context_.storage.get(), host_context_.global_stats_tracker.get());
     host_context_.stats_tracker =
         std::make_unique<StatsTracker>(&host_context_);
     host_context_.import_logs_tracker =
@@ -337,6 +344,25 @@ TEST_F(ProtoTraceReaderTest, DeferredClockSnapshotSequenceScopedClock) {
   // (machine_id, trace_id).
   EXPECT_EQ(0, host_context_.stats_tracker->GetStats(
                    stats::clock_sync_failure_unknown_source_clock));
+}
+
+TEST_F(ProtoTraceReaderTest, UndeclaredRemoteMachineDoesNotLeaveNullReader) {
+  base::FlatHashMap<uint32_t, int64_t> remap;
+  remap.Insert(0x1001, 1);
+  host_context_.trace_state->machine_remap = &remap;
+
+  auto send_undeclared_packet = [&]() {
+    auto* packet = trace_->add_packet();
+    packet->set_machine_id(0x1002);
+    return Tokenize();
+  };
+
+  // Both attempts must fail cleanly rather than leaving a null entry in
+  // machine_to_proto_readers_ that would crash on retry or EOF callbacks.
+  EXPECT_FALSE(send_undeclared_packet().ok());
+  EXPECT_FALSE(send_undeclared_packet().ok());
+  EXPECT_TRUE(proto_trace_reader_->OnPushDataToSorter().ok());
+  proto_trace_reader_->OnEventsFullyExtracted();
 }
 
 }  // namespace
