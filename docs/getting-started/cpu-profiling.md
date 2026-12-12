@@ -365,6 +365,9 @@ show dynamic flamegraph views of the selected callstacks.
 
 ![callstack profile in the UI](/docs/images/perf-callstack-ui.png)
 
+See [Flamegraphs and call trees](/docs/visualization/flamegraphs.md) for how to
+filter, pivot and export these views.
+
 The sample data can also be queried from the
 [`perf_sample`](/docs/analysis/sql-tables.autogen#perf_sample) table via SQL.
 
