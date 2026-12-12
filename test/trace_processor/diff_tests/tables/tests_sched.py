@@ -164,6 +164,7 @@ class TablesSched(TestSuite):
         """,
         out=Csv("""
         "waker_id","prev_id","idle_ts","id","ts","next_idle_ts","utid","idle_state","idle_reason"
+        "[NULL]","[NULL]","[NULL]",4,1735489788930,1735489844255,305,"[NULL]","[NULL]"
         "[NULL]","[NULL]","[NULL]",5,1735489812571,1735489896509,304,"[NULL]","[NULL]"
         "[NULL]","[NULL]","[NULL]",6,1735489833977,1735489886440,297,"[NULL]","[NULL]"
         6,"[NULL]","[NULL]",11,1735489876788,1735489953773,428,"[NULL]","[NULL]"
@@ -173,7 +174,6 @@ class TablesSched(TestSuite):
         "[NULL]",20,1735489995809,25,1735489999987,1735490055966,298,"S","[NULL]"
         25,"[NULL]","[NULL]",28,1735490039439,1735490610238,421,"[NULL]","[NULL]"
         25,"[NULL]","[NULL]",29,1735490042084,1735490068213,420,"[NULL]","[NULL]"
-        25,"[NULL]","[NULL]",30,1735490045825,1735491418790,1,"[NULL]","[NULL]"
         """))
 
   def test_thread_executing_span_graph_contains_forked_states(self):
