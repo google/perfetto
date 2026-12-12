@@ -23,6 +23,7 @@
 #include <memory>
 
 #include "perfetto/ext/base/no_destructor.h"
+#include "perfetto/ext/base/string_utils.h"
 #include "perfetto/ext/base/utils.h"
 #include "src/base/test/utils.h"
 #include "src/traced/probes/ftrace/event_info.h"
@@ -30,6 +31,36 @@
 
 // TODO(rsavitski): rename to "cpu_reader_test_utils" or similar.
 namespace perfetto {
+namespace {
+constexpr char kInMemoryTracefsRoot[] = "/in_memory_tracefs/";
+}  // namespace
+
+const char kPageHeader64Bit[] =
+    R"(	field: u64 timestamp;	offset:0;	size:8;	signed:0;
+	field: local_t commit;	offset:8;	size:8;	signed:1;
+	field: int overwrite;	offset:8;	size:1;	signed:1;
+	field: char data;	offset:16;	size:4080;	signed:1;
+)";
+
+InMemoryTracefs::InMemoryTracefs() : Tracefs(kInMemoryTracefsRoot) {}
+
+InMemoryTracefs::~InMemoryTracefs() = default;
+
+void InMemoryTracefs::AddFile(const std::string& path,
+                              const std::string& contents) {
+  files_[path] = contents;
+}
+
+bool InMemoryTracefs::ReadFile(const std::string& path,
+                               std::string* str) const {
+  if (!base::StartsWith(path, kInMemoryTracefsRoot))
+    return false;
+  auto it = files_.find(path.substr(strlen(kInMemoryTracefsRoot)));
+  if (it == files_.end())
+    return false;
+  *str = it->second;
+  return true;
+}
 
 // Caching layer for proto translation tables used in tests
 // Note that this breaks test isolation, but we rarely mutate the tables.

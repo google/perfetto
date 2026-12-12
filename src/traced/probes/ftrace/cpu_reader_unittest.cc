@@ -1629,16 +1629,50 @@ TEST(CpuReaderTest, SysExitEvent) {
   EXPECT_EQ(event.ret(), kRet);
 }
 
+// ftrace/print format from a 32-bit 3.10 kernel. Real kernels always have this
+// event, and the translation table takes the layout of the common fields (e.g.
+// common_pid) from it.
+constexpr char kPrintFormat32Bit[] = R"(name: print
+ID: 5
+format:
+	field:unsigned short common_type;	offset:0;	size:2;	signed:0;
+	field:unsigned char common_flags;	offset:2;	size:1;	signed:0;
+	field:unsigned char common_preempt_count;	offset:3;	size:1;	signed:0;
+	field:int common_pid;	offset:4;	size:4;	signed:1;
+
+	field:unsigned long ip;	offset:8;	size:4;	signed:0;
+	field:char buf;	offset:12;	size:0;	signed:0;
+
+print fmt: "%pf: %s", (void *)REC->ip, REC->buf
+)";
+
 // Same as above, but on a 32-bit kernel where the "long" fields are 4 bytes.
 // The negative return value must be sign-extended.
 TEST(CpuReaderTest, SysExitEvent32Bit) {
   BinaryWriter writer;
-  ProtoTranslationTable* table = GetTable("android_seed_N2F62_3.10.49");
+  InMemoryTracefs tracefs;
+  tracefs.AddFile("events/ftrace/print/format", kPrintFormat32Bit);
+  tracefs.AddFile("events/raw_syscalls/sys_exit/format", R"(name: sys_exit
+ID: 16
+format:
+	field:unsigned short common_type;	offset:0;	size:2;	signed:0;
+	field:unsigned char common_flags;	offset:2;	size:1;	signed:0;
+	field:unsigned char common_preempt_count;	offset:3;	size:1;	signed:0;
+	field:int common_pid;	offset:4;	size:4;	signed:1;
+
+	field:long id;	offset:8;	size:4;	signed:1;
+	field:long ret;	offset:12;	size:4;	signed:1;
+
+print fmt: "NR %ld = %ld", REC->id, REC->ret
+)");
+  auto table = ProtoTranslationTable::Create(&tracefs, GetStaticEventInfo(),
+                                             GetStaticCommonFieldsInfo());
+  ASSERT_TRUE(table);
   FtraceDataSourceConfig ds_config = EmptyConfig();
 
   const auto kSysExitId = static_cast<uint16_t>(
       table->EventToFtraceId(GroupAndName("raw_syscalls", "sys_exit")));
-  ASSERT_GT(kSysExitId, 0ul);
+  ASSERT_EQ(kSysExitId, 16u);
   constexpr pid_t kPid = 23;
   constexpr int32_t kSyscallId = 56;
   constexpr int32_t kRet = -2;
@@ -1654,10 +1688,10 @@ TEST(CpuReaderTest, SysExitEvent32Bit) {
   FtraceMetadata metadata{};
   base::FlatSet<uint32_t> generic_descriptors_to_write;
 
-  ASSERT_TRUE(CpuReader::ParseEvent(kSysExitId, input.get(),
-                                    input.get() + length, table, &ds_config,
-                                    bundle_provider.writer()->add_event(),
-                                    &metadata, &generic_descriptors_to_write));
+  ASSERT_TRUE(CpuReader::ParseEvent(
+      kSysExitId, input.get(), input.get() + length, table.get(), &ds_config,
+      bundle_provider.writer()->add_event(), &metadata,
+      &generic_descriptors_to_write));
 
   std::unique_ptr<protos::gen::FtraceEventBundle> a =
       bundle_provider.ParseProto();
@@ -1669,14 +1703,38 @@ TEST(CpuReaderTest, SysExitEvent32Bit) {
   EXPECT_EQ(event.ret(), kRet);
 }
 
+// task_rename format from a 3.10 kernel.
+constexpr char kTaskRenameFormat[] = R"(name: task_rename
+ID: 19
+format:
+	field:unsigned short common_type;	offset:0;	size:2;	signed:0;
+	field:unsigned char common_flags;	offset:2;	size:1;	signed:0;
+	field:unsigned char common_preempt_count;	offset:3;	size:1;	signed:0;
+	field:int common_pid;	offset:4;	size:4;	signed:1;
+
+	field:pid_t pid;	offset:8;	size:4;	signed:1;
+	field:char oldcomm[16];	offset:12;	size:16;	signed:0;
+	field:char newcomm[16];	offset:28;	size:16;	signed:0;
+	field:short oom_score_adj;	offset:44;	size:2;	signed:1;
+
+print fmt: "pid=%d oldcomm=%s newcomm=%s oom_score_adj=%hd", REC->pid, REC->oldcomm, REC->newcomm, REC->oom_score_adj
+)";
+
 TEST(CpuReaderTest, TaskRenameEvent) {
   BundleProvider bundle_provider(base::GetSysPageSize());
 
   BinaryWriter writer;
-  ProtoTranslationTable* table = GetTable("android_seed_N2F62_3.10.49");
+  InMemoryTracefs tracefs;
+  tracefs.AddFile("events/ftrace/print/format", kPrintFormat32Bit);
+  tracefs.AddFile("events/task/task_rename/format", kTaskRenameFormat);
+  auto table = ProtoTranslationTable::Create(&tracefs, GetStaticEventInfo(),
+                                             GetStaticCommonFieldsInfo());
+  ASSERT_TRUE(table);
   FtraceDataSourceConfig ds_config = EmptyConfig();
 
-  constexpr uint32_t kTaskRenameId = 19;
+  const auto kTaskRenameId = static_cast<uint16_t>(
+      table->EventToFtraceId(GroupAndName("task", "task_rename")));
+  ASSERT_EQ(kTaskRenameId, 19u);
 
   writer.Write<int32_t>(1001);             // Common field.
   writer.Write<int32_t>(9999);             // Common pid
@@ -1692,7 +1750,7 @@ TEST(CpuReaderTest, TaskRenameEvent) {
   base::FlatSet<uint32_t> generic_descriptors_to_write;
 
   ASSERT_TRUE(CpuReader::ParseEvent(
-      kTaskRenameId, input.get(), input.get() + length, table, &ds_config,
+      kTaskRenameId, input.get(), input.get() + length, table.get(), &ds_config,
       bundle_provider.writer(), &metadata, &generic_descriptors_to_write));
   EXPECT_THAT(metadata.rename_pids, Contains(9999));
   EXPECT_THAT(metadata.pids, Contains(9999));
@@ -1706,10 +1764,17 @@ TEST(CpuReaderTest, EventNonZeroTerminated) {
   BundleProvider bundle_provider(base::GetSysPageSize());
 
   BinaryWriter writer;
-  ProtoTranslationTable* table = GetTable("android_seed_N2F62_3.10.49");
+  InMemoryTracefs tracefs;
+  tracefs.AddFile("events/ftrace/print/format", kPrintFormat32Bit);
+  tracefs.AddFile("events/task/task_rename/format", kTaskRenameFormat);
+  auto table = ProtoTranslationTable::Create(&tracefs, GetStaticEventInfo(),
+                                             GetStaticCommonFieldsInfo());
+  ASSERT_TRUE(table);
   FtraceDataSourceConfig ds_config = EmptyConfig();
 
-  constexpr uint32_t kTaskRenameId = 19;
+  const auto kTaskRenameId = static_cast<uint16_t>(
+      table->EventToFtraceId(GroupAndName("task", "task_rename")));
+  ASSERT_EQ(kTaskRenameId, 19u);
 
   writer.Write<int32_t>(1001);           // Common field.
   writer.Write<int32_t>(9999);           // Common pid
@@ -1726,10 +1791,10 @@ TEST(CpuReaderTest, EventNonZeroTerminated) {
   FtraceMetadata metadata{};
   base::FlatSet<uint32_t> generic_descriptors_to_write;
 
-  ASSERT_TRUE(CpuReader::ParseEvent(kTaskRenameId, input.get(),
-                                    input.get() + length, table, &ds_config,
-                                    bundle_provider.writer()->add_event(),
-                                    &metadata, &generic_descriptors_to_write));
+  ASSERT_TRUE(CpuReader::ParseEvent(
+      kTaskRenameId, input.get(), input.get() + length, table.get(), &ds_config,
+      bundle_provider.writer()->add_event(), &metadata,
+      &generic_descriptors_to_write));
   std::unique_ptr<protos::gen::FtraceEventBundle> a =
       bundle_provider.ParseProto();
   ASSERT_NE(a, nullptr);
@@ -3405,28 +3470,72 @@ TEST_F(CpuReaderParsePagePayloadTest, InvalidHeaderLength) {
   EXPECT_THAT(AllTracePackets(), IsEmpty());
 }
 
+// f2fs_truncate_partial_nodes format after kernel commit 0b04d4c0542e("f2fs:
+// Fix f2fs_truncate_partial_nodes ftrace event").
+constexpr char kF2fsTruncatePartialNodesFormatNew[] =
+    R"(name: f2fs_truncate_partial_nodes
+ID: 637
+format:
+	field:unsigned short common_type;	offset:0;	size:2;	signed:0;
+	field:unsigned char common_flags;	offset:2;	size:1;	signed:0;
+	field:unsigned char common_preempt_count;	offset:3;	size:1;	signed:0;
+	field:int common_pid;	offset:4;	size:4;	signed:1;
+
+	field:dev_t dev;	offset:8;	size:4;	signed:0;
+	field:ino_t ino;	offset:16;	size:8;	signed:0;
+	field:nid_t nid[3];	offset:24;	size:12;	signed:0;
+	field:int depth;	offset:36;	size:4;	signed:1;
+	field:int err;	offset:40;	size:4;	signed:1;
+
+print fmt: "dev = (%d,%d), ino = %lu, nid[0] = %u, nid[1] = %u, nid[2] = %u, depth = %d, err = %d", ((unsigned int) ((REC->dev) >> 20)), ((unsigned int) ((REC->dev) & ((1U << 20) - 1))), (unsigned long)REC->ino, (unsigned int)REC->nid[0], (unsigned int)REC->nid[1], (unsigned int)REC->nid[2], REC->depth, REC->err
+)";
+
+// f2fs_truncate_partial_nodes format before kernel commit 0b04d4c0542e: the
+// nid[3] array is declared with the size of a single element, so the offsets
+// of the subsequent fields are wrong (b/281660544).
+constexpr char kF2fsTruncatePartialNodesFormatOld[] =
+    R"(name: f2fs_truncate_partial_nodes
+ID: 637
+format:
+	field:unsigned short common_type;	offset:0;	size:2;	signed:0;
+	field:unsigned char common_flags;	offset:2;	size:1;	signed:0;
+	field:unsigned char common_preempt_count;	offset:3;	size:1;	signed:0;
+	field:int common_pid;	offset:4;	size:4;	signed:1;
+
+	field:dev_t dev;	offset:8;	size:4;	signed:0;
+	field:ino_t ino;	offset:16;	size:8;	signed:0;
+	field:nid_t nid[3];	offset:24;	size:4;	signed:0;
+	field:int depth;	offset:28;	size:4;	signed:1;
+	field:int err;	offset:32;	size:4;	signed:1;
+
+print fmt: "dev = (%d,%d), ino = %lu, nid[0] = %u, nid[1] = %u, nid[2] = %u, depth = %d, err = %d", ((unsigned int) ((REC->dev) >> 20)), ((unsigned int) ((REC->dev) & ((1U << 20) - 1))), (unsigned long)REC->ino, (unsigned int)REC->nid[0], (unsigned int)REC->nid[1], (unsigned int)REC->nid[2], REC->depth, REC->err
+)";
+
 // Kernel code:
 // trace_f2fs_truncate_partial_nodes(... nid = {1,2,3}, depth = 4, err = 0)
 //
 // After kernel commit 0b04d4c0542e("f2fs: Fix
 // f2fs_truncate_partial_nodes ftrace event")
-static ExamplePage g_f2fs_truncate_partial_nodes_new{
-    "b281660544_new",
+static char g_f2fs_truncate_partial_nodes_new[] =
     R"(
 00000000: 1555 c3e4 cb07 0000 3c00 0000 0000 0000  .U......<.......
 00000010: 3e33 0b87 2700 0000 0c00 0000 7d02 0000  >3..'.......}...
 00000020: c638 0000 3900 e00f 0000 0000 b165 0000  .8..9........e..
 00000030: 0000 0000 0100 0000 0200 0000 0300 0000  ................
 00000040: 0400 0000 0000 0000 0000 0000 0000 0000  ................
-    )",
-};
+    )";
 
 TEST_F(CpuReaderParsePagePayloadTest, F2fsTruncatePartialNodesNew) {
   SKIP_IF_BIG_ENDIAN();
-  const ExamplePage* test_case = &g_f2fs_truncate_partial_nodes_new;
-
-  ProtoTranslationTable* table = GetTable(test_case->name);
-  auto page = PageFromXxd(test_case->data);
+  InMemoryTracefs tracefs;
+  tracefs.AddFile("events/header_page", kPageHeader64Bit);
+  tracefs.AddFile("events/f2fs/f2fs_truncate_partial_nodes/format",
+                  kF2fsTruncatePartialNodesFormatNew);
+  auto table_owner = ProtoTranslationTable::Create(
+      &tracefs, GetStaticEventInfo(), GetStaticCommonFieldsInfo());
+  ASSERT_TRUE(table_owner);
+  ProtoTranslationTable* table = table_owner.get();
+  auto page = PageFromXxd(g_f2fs_truncate_partial_nodes_new);
 
   FtraceDataSourceConfig ds_config = EmptyConfig();
   ds_config.event_filter.AddEnabledEvent(table->EventToFtraceId(
@@ -3463,23 +3572,26 @@ TEST_F(CpuReaderParsePagePayloadTest, F2fsTruncatePartialNodesNew) {
 //
 // Before kernel commit 0b04d4c0542e("f2fs: Fix
 // f2fs_truncate_partial_nodes ftrace event")
-static ExamplePage g_f2fs_truncate_partial_nodes_old{
-    "b281660544_old",
+static char g_f2fs_truncate_partial_nodes_old[] =
     R"(
 00000000: 8f90 aa0d 9e00 0000 3c00 0000 0000 0000  ........<.......
 00000010: 3e97 0295 0e01 0000 0c00 0000 7d02 0000  >...........}...
 00000020: 8021 0000 3900 e00f 0000 0000 0d66 0000  .!..9........f..
 00000030: 0000 0000 0100 0000 0200 0000 0300 0000  ................
 00000040: 0400 0000 0000 0000 0000 0000 0000 0000  ................
-    )",
-};
+    )";
 
 TEST_F(CpuReaderParsePagePayloadTest, F2fsTruncatePartialNodesOld) {
   SKIP_IF_BIG_ENDIAN();
-  const ExamplePage* test_case = &g_f2fs_truncate_partial_nodes_old;
-
-  ProtoTranslationTable* table = GetTable(test_case->name);
-  auto page = PageFromXxd(test_case->data);
+  InMemoryTracefs tracefs;
+  tracefs.AddFile("events/header_page", kPageHeader64Bit);
+  tracefs.AddFile("events/f2fs/f2fs_truncate_partial_nodes/format",
+                  kF2fsTruncatePartialNodesFormatOld);
+  auto table_owner = ProtoTranslationTable::Create(
+      &tracefs, GetStaticEventInfo(), GetStaticCommonFieldsInfo());
+  ASSERT_TRUE(table_owner);
+  ProtoTranslationTable* table = table_owner.get();
+  auto page = PageFromXxd(g_f2fs_truncate_partial_nodes_old);
 
   FtraceDataSourceConfig ds_config = EmptyConfig();
   auto id = table->EventToFtraceId(
