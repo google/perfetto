@@ -317,10 +317,12 @@ export class TrackTreeView implements m.ClassComponent<TrackTreeViewAttrs> {
         );
       } else {
         // Not filtering, the workspace must be empty.
+        const {start, end} = trace.traceInfo;
         return m(EmptyState, {
           className,
           icon: 'inbox',
-          title: 'Empty workspace',
+          title:
+            end <= start ? 'Trace has no timeline data' : 'Empty workspace',
         });
       }
     }
