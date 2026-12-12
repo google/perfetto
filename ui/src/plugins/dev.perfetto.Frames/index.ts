@@ -35,6 +35,10 @@ import {
 import type {Setting} from '../../public/settings';
 import {z} from 'zod';
 
+// Green HSL hue for flow arrows pointing to an Expected Timeline frame,
+// distinguishing them from the default Actual Timeline flow arrows.
+const EXPECTED_TIMELINE_FLOW_HUE = 120;
+
 const EXPECTED_TIMELINE_TRACK_NAME = 'Expected Timeline';
 const ACTUAL_TIMELINE_TRACK_NAME = 'Actual Timeline';
 const ACTUAL_TIMELINE_EXPERIMENTAL_TRACK_NAME =
@@ -134,6 +138,7 @@ export default class FramesPlugin implements PerfettoPlugin {
           kinds: [SLICE_TRACK_KIND],
           trackIds,
           upid,
+          incomingFlowHue: EXPECTED_TIMELINE_FLOW_HUE,
         },
       });
       const group = ctx.plugins

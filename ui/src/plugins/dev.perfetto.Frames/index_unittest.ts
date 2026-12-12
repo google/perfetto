@@ -256,3 +256,19 @@ describe('FramesPlugin layers', () => {
     ]);
   });
 });
+
+describe('FramesPlugin expected flow hue', () => {
+  test('tags expected timeline with green incomingFlowHue', async () => {
+    const {tracks} = await loadTrace({
+      expectedTimelines: [PROCESS_1],
+      actualTimelines: [PROCESS_1],
+    });
+
+    expect(
+      tracks.get('/process_1/expected_frames')?.tags?.incomingFlowHue,
+    ).toBe(120);
+    expect(
+      tracks.get('/process_1/actual_frames')?.tags?.incomingFlowHue,
+    ).toBeUndefined();
+  });
+});
