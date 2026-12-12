@@ -18,7 +18,9 @@ import {traceConfigToTxt} from '../../../base/proto_utils_wasm';
 import protos from '../../../protos';
 import type {RecordSubpage} from '../config/config_interfaces';
 import {Anchor} from '../../../widgets/anchor';
+import {Callout} from '../../../widgets/callout';
 import {CodeSnippet} from '../../../widgets/code_snippet';
+import {Intent} from '../../../widgets/common';
 
 export function instructionsPage(recMgr: RecordingManager): RecordSubpage {
   return {
@@ -87,9 +89,13 @@ class InstructionsPage implements m.ClassComponent<RecMgrAttrs> {
       !recMgr.recordConfig.hasActiveProbes()
     ) {
       return m(
-        '.note',
-        "It looks like you didn't select any data source. ",
-        'Please select some from the "Probes" menu on the left.',
+        'div',
+        m(
+          Callout,
+          {icon: 'warning', intent: Intent.Warning},
+          "It looks like you didn't select any data source. ",
+          'Please select some from the "Probes" menu on the left.',
+        ),
       );
     }
 
