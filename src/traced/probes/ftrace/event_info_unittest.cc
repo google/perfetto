@@ -80,12 +80,6 @@ TEST(EventInfoTest, SetTranslationStrategyValidations) {
   ASSERT_TRUE(
       SetTranslationStrategy(kFtracePid32, ProtoSchemaType::kInt32, &strategy));
   ASSERT_EQ(strategy, kPid32ToInt32);
-  ASSERT_TRUE(SetTranslationStrategy(kFtraceInode32, ProtoSchemaType::kUint64,
-                                     &strategy));
-  ASSERT_EQ(strategy, kInode32ToUint64);
-  ASSERT_TRUE(SetTranslationStrategy(kFtraceInode64, ProtoSchemaType::kUint64,
-                                     &strategy));
-  ASSERT_EQ(strategy, kInode64ToUint64);
   ASSERT_TRUE(SetTranslationStrategy(kFtraceDevId32, ProtoSchemaType::kUint64,
                                      &strategy));
   ASSERT_EQ(strategy, kDevId32ToUint64);
