@@ -272,14 +272,5 @@ describe('FramesPlugin layers', () => {
     expect(tracks.get('/process_1/input_frames')?.tags?.trackIds).toEqual([
       13, 14,
     ]);
-    expect(
-      tracks.get('/process_1/expected_frames')?.tags?.incomingFlowHue,
-    ).toBe(120);
-    expect(
-      tracks.get('/process_1/actual_frames')?.tags?.incomingFlowHue,
-    ).toBeUndefined();
-    expect(
-      tracks.get('/process_1/input_frames')?.tags?.incomingFlowHue,
-    ).toBeUndefined();
   });
 });

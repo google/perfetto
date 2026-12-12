@@ -186,17 +186,9 @@ export function renderFlows(
     return undefined;
   };
 
-  const getFlowHue = (flow: Flow, defaultHue: number): number => {
-    const endTrack =
-      flow.end.trackUri !== undefined
-        ? trace.tracks.getTrack(flow.end.trackUri)
-        : undefined;
-    return endTrack?.tags?.incomingFlowHue ?? defaultHue;
-  };
-
   // Render the connected flows
   flows.connectedFlows.forEach((flow) => {
-    drawFlow(flow, getFlowHue(flow, CONNECTED_FLOW_HUE));
+    drawFlow(flow, CONNECTED_FLOW_HUE);
   });
 
   // Render the selected flows
@@ -207,7 +199,7 @@ export function renderFlows(
         flows.visibleCategories.get(cat) ||
         flows.visibleCategories.get(ALL_CATEGORIES)
       ) {
-        drawFlow(flow, getFlowHue(flow, SELECTED_FLOW_HUE));
+        drawFlow(flow, SELECTED_FLOW_HUE);
         break;
       }
     }
