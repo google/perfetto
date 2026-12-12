@@ -1354,6 +1354,8 @@ class GraphicsGpuTrace(TestSuite):
           4,"Memory Read Bandwidth","B/s","Read bandwidth","VALUE_TYPE_PER_TIME_RATE","STANDARD_COUNTER_MEMORY_READ_BANDWIDTH"
           5,"Shader Core Active Cycles","Cycle","Shader core cycles","VALUE_TYPE_INCREMENTAL_SUM","[NULL]"
           6,"Unspecified Counter Enums","[NULL]","[NULL]","[NULL]","[NULL]"
+          7,"Cycles per Fragment","Cycle/Fragment","Cycles/fragment","VALUE_TYPE_RATIO","[NULL]"
+          8,"GPU Temperature","C","GPU temp","VALUE_TYPE_INSTANTANEOUS","[NULL]"
         '''))
 
   # A trace whose counter specs set none of the new fields. Only counter_id,
