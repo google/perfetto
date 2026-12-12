@@ -50,20 +50,24 @@ CREATE PERFETTO TABLE android_power_rails_counters(
 )
 AS
 WITH
+  power_rail_tracks AS MATERIALIZED (
+    SELECT id, name, source_arg_set_id
+    FROM counter_track
+    WHERE
+      type = 'power_rails'
+  ),
   counter_table AS (
     SELECT c.*
     FROM counter AS c
-    JOIN counter_track AS t
-      ON c.track_id = t.id
     WHERE
-      type = 'power_rails'
+      c.track_id IN (SELECT id FROM power_rail_tracks)
   )
 SELECT
   c.id,
   c.ts,
   c.dur,
   t.name AS power_rail_name,
-  extract_arg(source_arg_set_id, 'raw_name') AS raw_power_rail_name,
+  extract_arg(t.source_arg_set_id, 'raw_name') AS raw_power_rail_name,
   c.value AS energy_since_boot,
   c.next_value AS energy_since_boot_at_end,
   1e6 * ((c.next_value - c.value) / c.dur) AS average_power,
@@ -71,8 +75,7 @@ SELECT
   c.track_id,
   c.value
 FROM counter_leading_intervals!(counter_table) AS c
-JOIN counter_track AS t
-  ON c.track_id = t.id;
+JOIN power_rail_tracks AS t ON c.track_id = t.id;
 
 -- High level metadata about each of the power rails.
 CREATE PERFETTO TABLE android_power_rails_metadata(
