@@ -18,6 +18,7 @@
 
 #include <unistd.h>
 
+#include <algorithm>
 #include <cinttypes>
 
 #include <procinfo/process_map.h>
@@ -74,11 +75,15 @@ static_assert(static_cast<uint16_t>(ARM_REG_MAX) ==
 // directly; for 32-bit architectures, registers must be downcast to uint32_t
 // in a loop.
 std::unique_ptr<unwindstack::Regs> ToLibUnwindstackRegs(
-    const CpuRegisters& cpu_regs) {
+    const CpuRegisters& cpu_regs,
+    uint64_t arm64_pac_mask) {
   switch (cpu_regs.arch) {
     case CpuArch::ARM64: {
       auto regs = std::make_unique<unwindstack::RegsArm64>();
       memcpy(regs->RawData(), cpu_regs.regs, sizeof(uint64_t) * ARM64_REG_MAX);
+      if (arm64_pac_mask != 0) {
+        regs->SetPACMask(arm64_pac_mask);
+      }
       return regs;
     }
     case CpuArch::ARM: {
@@ -171,11 +176,13 @@ bool FDMaps::Parse() {
         maps_.emplace_back(unwindstack::MapInfo::Create(
             prev_map, mapinfo.start, mapinfo.end, mapinfo.pgoff, flags, name));
         prev_map = maps_.back();
+        max_end_addr_ = std::max(max_end_addr_, mapinfo.end);
       });
 }
 
 void FDMaps::Reset() {
   maps_.clear();
+  max_end_addr_ = 0;
 }
 
 UnwindingMetadata::UnwindingMetadata(base::ScopedFile maps_fd,
@@ -193,6 +200,21 @@ void UnwindingMetadata::ReparseMaps() {
   jit_debug.reset();
   dex_files.reset();
 #endif
+}
+
+uint64_t UnwindingMetadata::arm64_pac_mask() const {
+  // On 16 KiB ARM64 kernels with 4 KiB compatibility (P3S-4K), 4 KiB
+  // processes run with a 39-bit virtual address space while native 16 KiB
+  // daemons run with 47-bit VA. Falling back to xpaclri in the daemon only
+  // strips PAC bits [54:47], leaving [46:39] intact and causing INVALID_MAP.
+  // When all mappings fit within 512 GiB (2^39), pass the 39-bit PAC mask.
+  constexpr uint64_t kArm6439BitVaLimit = 1ULL << 39;
+  constexpr uint64_t kArm6439BitPacMask = 0x007fff8000000000ULL;
+  uint64_t max_end = fd_maps.max_end_addr();
+  if (max_end > 0 && max_end <= kArm6439BitVaLimit) {
+    return kArm6439BitPacMask;
+  }
+  return 0;
 }
 
 #if PERFETTO_BUILDFLAG(PERFETTO_ANDROID_BUILD)
@@ -329,7 +351,8 @@ UnwindResult LibunwindstackProcessState::Unwind(
     const UnwindOptions& options,
     std::vector<FrameData>* out_frames) {
   PERFETTO_DCHECK(out_frames != nullptr);
-  std::unique_ptr<unwindstack::Regs> regs(ToLibUnwindstackRegs(*sample.regs));
+  std::unique_ptr<unwindstack::Regs> regs(
+      ToLibUnwindstackRegs(*sample.regs, metadata_.arm64_pac_mask()));
   if (regs == nullptr) {
     PERFETTO_DLOG("Unable to construct unwindstack::Regs");
     out_frames->clear();

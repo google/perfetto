@@ -47,7 +47,8 @@ inline unwindstack::ArchEnum ToLibUnwindstackArch(CpuArch arch) {
 }
 
 std::unique_ptr<unwindstack::Regs> ToLibUnwindstackRegs(
-    const CpuRegisters& cpu_regs);
+    const CpuRegisters& cpu_regs,
+    uint64_t arm64_pac_mask = 0);
 
 // Read /proc/[pid]/maps from an open file descriptor.
 class FDMaps : public unwindstack::Maps {
@@ -57,11 +58,18 @@ class FDMaps : public unwindstack::Maps {
   FDMaps(const FDMaps&) = delete;
   FDMaps& operator=(const FDMaps&) = delete;
 
-  FDMaps(FDMaps&& m) : Maps(std::move(m)) { fd_ = std::move(m.fd_); }
+  FDMaps(FDMaps&& m) : Maps(std::move(m)) {
+    fd_ = std::move(m.fd_);
+    max_end_addr_ = m.max_end_addr_;
+    m.max_end_addr_ = 0;
+  }
 
   FDMaps& operator=(FDMaps&& m) {
-    if (&m != this)
+    if (&m != this) {
       fd_ = std::move(m.fd_);
+      max_end_addr_ = m.max_end_addr_;
+      m.max_end_addr_ = 0;
+    }
     Maps::operator=(std::move(m));
     return *this;
   }
@@ -71,8 +79,11 @@ class FDMaps : public unwindstack::Maps {
   bool Parse() override;
   void Reset();
 
+  uint64_t max_end_addr() const { return max_end_addr_; }
+
  private:
   base::ScopedFile fd_;
+  uint64_t max_end_addr_ = 0;
 };
 
 class FDMemory : public unwindstack::Memory {
@@ -113,6 +124,8 @@ struct UnwindingMetadata {
   UnwindingMetadata& operator=(UnwindingMetadata&&) = default;
 
   void ReparseMaps();
+
+  uint64_t arm64_pac_mask() const;
 
 #if PERFETTO_BUILDFLAG(PERFETTO_ANDROID_BUILD)
   unwindstack::JitDebug* GetJitDebug(unwindstack::ArchEnum arch);

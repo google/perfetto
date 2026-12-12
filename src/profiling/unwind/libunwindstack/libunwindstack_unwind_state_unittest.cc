@@ -18,9 +18,12 @@
 
 #include <fcntl.h>
 
+#include <unwindstack/RegsArm64.h>
+
 #include "perfetto/base/build_config.h"
 #include "perfetto/ext/base/file_utils.h"
 #include "perfetto/ext/base/scoped_file.h"
+#include "perfetto/ext/base/temp_file.h"
 #include "test/gtest_and_gmock.h"
 
 namespace perfetto {
@@ -67,6 +70,46 @@ TEST(LibunwindstackUnwindStateTest, FDMapsParse) {
   ASSERT_NE(map_info, nullptr);
   ASSERT_EQ(map_info->name(), "[stack]");
 #endif
+}
+
+TEST(LibunwindstackUnwindStateTest, Arm64PacMaskFromMaps) {
+  auto make_metadata = [](const std::string& maps_content) {
+    auto maps_file =
+        base::TempFile::Create(base::TempFile::LinkMode::kUnlinked);
+    PERFETTO_CHECK(maps_file.ok());
+    base::ScopedFile maps_fd = maps_file.value().ReleaseFD();
+    PERFETTO_CHECK(base::WriteAll(*maps_fd, maps_content.data(),
+                                  maps_content.size()) >= 0);
+    base::ScopedFile mem_fd(base::OpenFile("/dev/null", O_RDONLY));
+    return UnwindingMetadata(std::move(maps_fd), std::move(mem_fd));
+  };
+
+  UnwindingMetadata empty_meta = make_metadata("");
+  EXPECT_EQ(empty_meta.arm64_pac_mask(), 0u);
+
+  UnwindingMetadata meta_39bit = make_metadata(
+      "7b4c308000-7b4c38e000 r--p 00000000 07:1f0 71936 /system/bin/app\n"
+      "7fc01f6000-7fc0218000 rw-p 00000000 00:00 0 [stack]\n");
+  EXPECT_EQ(meta_39bit.arm64_pac_mask(), 0x007fff8000000000ULL);
+  meta_39bit.fd_maps.Reset();
+  EXPECT_EQ(meta_39bit.arm64_pac_mask(), 0u);
+  meta_39bit.ReparseMaps();
+  EXPECT_EQ(meta_39bit.arm64_pac_mask(), 0x007fff8000000000ULL);
+
+  UnwindingMetadata meta_47bit = make_metadata(
+      "76636d0000-7663758000 r--p 00000000 07:1f0 71936 /system/bin/app\n"
+      "7fffe695c000-7fffe6980000 rw-p 00000000 00:00 0 [stack]\n");
+  EXPECT_EQ(meta_47bit.arm64_pac_mask(), 0u);
+
+  CpuRegisters arm64_regs(CpuArch::ARM64);
+  std::unique_ptr<unwindstack::Regs> regs =
+      ToLibUnwindstackRegs(arm64_regs, meta_39bit.arm64_pac_mask());
+  ASSERT_EQ(regs->Arch(), unwindstack::ARCH_ARM64);
+  auto* uw_arm64 = static_cast<unwindstack::RegsArm64*>(regs.get());
+  EXPECT_TRUE(
+      uw_arm64->SetPseudoRegister(unwindstack::ARM64_PREG_RA_SIGN_STATE, 1));
+  uw_arm64->set_pc(0x00538cfa6d260d68ULL);
+  EXPECT_EQ(uw_arm64->pc(), 0x0000007a6d260d68ULL);
 }
 
 #if PERFETTO_BUILDFLAG(PERFETTO_ARCH_CPU_X86_64)
