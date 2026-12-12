@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "perfetto/ext/base/flat_hash_map.h"
@@ -101,6 +102,37 @@ constexpr auto kCpuTotalsBlueprint = tracks::CounterBlueprint(
 
 using perfetto::protos::pbzero::TracePacket;
 
+AndroidCpuPerUidTracker::AndroidCpuPerUidTracker(TraceStorage* storage)
+    : storage_(storage) {}
+
+AndroidCpuPerUidTracker::~AndroidCpuPerUidTracker() = default;
+
+void AndroidCpuPerUidTracker::AddTrackRow(
+    const tables::AndroidCpuPerUidTrackTable::Row& row) {
+  rows_.push_back(row);
+}
+
+void AndroidCpuPerUidTracker::OnEventsFullyExtracted() {
+  std::vector<tables::AndroidCpuPerUidTrackTable::Row> rows = std::move(rows_);
+  rows_.clear();
+  SortAndInsertRows(storage_, std::move(rows));
+}
+
+void AndroidCpuPerUidTracker::SortAndInsertRows(
+    TraceStorage* storage,
+    std::vector<tables::AndroidCpuPerUidTrackTable::Row> rows) {
+  if (rows.empty()) {
+    return;
+  }
+  SortByKey(rows.begin(), rows.end(),
+            [](const auto& row) { return row.track_id.value; });
+
+  auto* table = storage->mutable_android_cpu_per_uid_track_table();
+  for (const auto& row : rows) {
+    table->Insert(row);
+  }
+}
+
 AndroidCpuPerUidModule::AndroidCpuPerUidModule(
     ProtoImporterModuleContext* module_context,
     TraceProcessorContext* context)
@@ -168,8 +200,14 @@ ModuleResult AndroidCpuPerUidModule::TokenizePacket(
 }
 
 void AndroidCpuPerUidModule::OnEventsFullyExtracted() {
-  std::vector<tables::AndroidCpuPerUidTrackTable::Row> rows;
-  rows.reserve(cumulative_.size());
+  if (cumulative_.size() == 0) {
+    return;
+  }
+  auto* tracker = AndroidCpuPerUidTracker::Get(context_);
+  std::vector<tables::AndroidCpuPerUidTrackTable::Row> local_rows;
+  if (!tracker) {
+    local_rows.reserve(cumulative_.size());
+  }
   for (auto it = cumulative_.GetIterator(); it; ++it) {
     tables::AndroidCpuPerUidTrackTable::Row row;
     row.uid = it.key() >> 32;
@@ -177,14 +215,17 @@ void AndroidCpuPerUidModule::OnEventsFullyExtracted() {
     row.total_cpu_millis = static_cast<int64_t>(it.value());
     row.track_id = context_->track_tracker->InternTrack(
         kCpuPerUidBlueprint, tracks::Dimensions(row.uid, row.cluster));
-    rows.push_back(row);
+    if (tracker) {
+      tracker->AddTrackRow(row);
+    } else {
+      local_rows.push_back(row);
+    }
   }
+  cumulative_.Clear();
 
-  SortByKey(rows.begin(), rows.end(),
-            [](const auto& row) { return row.track_id.value; });
-
-  for (const auto& row : rows) {
-    context_->storage->mutable_android_cpu_per_uid_track_table()->Insert(row);
+  if (!tracker) {
+    AndroidCpuPerUidTracker::SortAndInsertRows(context_->storage.get(),
+                                               std::move(local_rows));
   }
 }
 

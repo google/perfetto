@@ -18,6 +18,7 @@ from python.generators.diff_tests.testing import Csv, Json, TextProto, BinaryPro
 from python.generators.diff_tests.testing import DiffTestBlueprint, TraceInjector
 from python.generators.diff_tests.testing import TestSuite
 from python.generators.diff_tests.testing import PrintProfileProto
+from python.generators.diff_tests.testing import Zip as ZipTrace
 
 
 class AndroidCpuPerUid(TestSuite):
@@ -277,4 +278,146 @@ class AndroidCpuPerUid(TestSuite):
         1001,1,0
         1090000,0,60
         1090000,1,80
+        """))
+
+  def test_android_cpu_per_uid_multi_machine(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          clock_snapshot {
+            primary_trace_clock: BUILTIN_CLOCK_BOOTTIME
+            clocks { clock_id: 6 timestamp: 0 }
+          }
+          trusted_packet_sequence_id: 1
+        }
+        packet {
+          timestamp: 10000
+          trusted_packet_sequence_id: 1
+          cpu_per_uid_data {
+            cluster_count: 1
+            uid: 1000
+            total_time_ms: 100
+          }
+        }
+        packet {
+          machine_id: 1001
+          remote_clock_sync {
+            synced_clocks {
+              client_clocks { clocks { clock_id: 6 timestamp: 0 } }
+              host_clocks { clocks { clock_id: 6 timestamp: 0 } }
+            }
+            synced_clocks {
+              client_clocks { clocks { clock_id: 6 timestamp: 10000 } }
+              host_clocks { clocks { clock_id: 6 timestamp: 10000 } }
+            }
+          }
+        }
+        packet {
+          machine_id: 1001
+          timestamp: 10000
+          trusted_packet_sequence_id: 1
+          cpu_per_uid_data {
+            cluster_count: 1
+            uid: 1000
+            total_time_ms: 50
+          }
+        }
+        packet {
+          timestamp: 12000
+          trusted_packet_sequence_id: 1
+          cpu_per_uid_data {
+            uid: 1000
+            uid: 2000
+            total_time_ms: 15
+            total_time_ms: 200
+          }
+        }
+        packet {
+          machine_id: 1001
+          timestamp: 12000
+          trusted_packet_sequence_id: 1
+          cpu_per_uid_data {
+            uid: 1000
+            total_time_ms: 7
+          }
+        }
+        """),
+        query="""
+        SELECT
+          m.raw_id,
+          t.uid,
+          t.cluster,
+          t.total_cpu_millis,
+          t.track_id > COALESCE(LAG(t.track_id) OVER (ORDER BY t.id), -1)
+            AS track_id_sorted
+        FROM __intrinsic_android_cpu_per_uid_track t
+        JOIN track tr ON t.track_id = tr.id
+        LEFT JOIN machine m ON tr.machine_id = m.id
+        ORDER BY t.id;
+        """,
+        out=Csv("""
+        "raw_id","uid","cluster","total_cpu_millis","track_id_sorted"
+        0,1000,0,15,1
+        1001,1000,0,7,1
+        0,2000,0,0,1
+        """))
+
+  def test_android_cpu_per_uid_multi_trace(self):
+    return DiffTestBlueprint(
+        trace=ZipTrace({
+            'a.pb':
+                TextProto(r"""
+                packet {
+                  timestamp: 10000
+                  trusted_packet_sequence_id: 1
+                  cpu_per_uid_data {
+                    cluster_count: 1
+                    uid: 1000
+                    total_time_ms: 100
+                  }
+                }
+                packet {
+                  timestamp: 12000
+                  trusted_packet_sequence_id: 1
+                  cpu_per_uid_data {
+                    uid: 1000
+                    total_time_ms: 25
+                  }
+                }
+                """),
+            'b.pb':
+                TextProto(r"""
+                packet {
+                  timestamp: 10000
+                  trusted_packet_sequence_id: 1
+                  cpu_per_uid_data {
+                    cluster_count: 1
+                    uid: 2000
+                    total_time_ms: 50
+                  }
+                }
+                packet {
+                  timestamp: 12000
+                  trusted_packet_sequence_id: 1
+                  cpu_per_uid_data {
+                    uid: 2000
+                    total_time_ms: 40
+                  }
+                }
+                """),
+        }),
+        query="""
+        SELECT
+          t.uid,
+          t.cluster,
+          t.total_cpu_millis,
+          t.track_id > COALESCE(LAG(t.track_id) OVER (ORDER BY t.id), -1)
+            AS track_id_sorted
+        FROM __intrinsic_android_cpu_per_uid_track t
+        ORDER BY t.id;
+        """,
+        out=Csv("""
+        "uid","cluster","total_cpu_millis","track_id_sorted"
+        1000,0,25,1
+        2000,0,40,1
         """))

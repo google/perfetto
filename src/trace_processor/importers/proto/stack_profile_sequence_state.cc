@@ -158,6 +158,9 @@ VirtualMemoryMapping* StackProfileSequenceState::FindOrInsertMappingImpl(
         &context_->mapping_tracker->InternMemoryMapping(std::move(params));
   }
 
+  if (context_->trace_state) {
+    mapping->RecordTraceId(context_->trace_id());
+  }
   cached_mappings_.Insert({upid, iid}, mapping);
   return mapping;
 }

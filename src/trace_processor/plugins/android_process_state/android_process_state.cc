@@ -17,12 +17,14 @@
 #include "src/trace_processor/plugins/android_process_state/android_process_state.h"
 
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include "src/trace_processor/core/plugin/plugin.h"
 #include "src/trace_processor/core/plugin/registration.h"
 #include "src/trace_processor/importers/proto/proto_importer_module.h"
 #include "src/trace_processor/importers/proto/track_event_extension_parser.h"
+#include "src/trace_processor/importers/proto/track_event_module.h"
 #include "src/trace_processor/plugins/android_process_state/android_process_state_module.h"
 #include "src/trace_processor/plugins/android_process_state/android_process_state_tracker.h"
 #include "src/trace_processor/plugins/android_process_state/tables_py.h"
@@ -57,18 +59,22 @@ class AndroidProcessState : public Plugin<AndroidProcessState> {
       ProtoImporterModuleContext* module_context,
       TraceProcessorContext* trace_context) override {
     EnsureTables();
+    // One tracker per reader: its state belongs to one machine and is owned by
+    // AndroidProcessStateModule for the lifetime of the reader.
+    auto tracker = std::make_unique<AndroidProcessStateTracker>(
+        trace_context, process_state_table_.get(), freezer_state_table_.get(),
+        process_group_table_.get());
+    auto* tracker_ptr = tracker.get();
     module_context->modules.emplace_back(
-        std::make_unique<AndroidProcessStateModule>(
-            module_context, EnsureTracker(trace_context)));
-  }
-
-  void RegisterTrackEventExtensions(
-      TrackEventExtensionParserContext* context,
-      TraceProcessorContext* trace_context) override {
-    EnsureTables();
-    context->parsers.emplace_back(
-        std::make_unique<AndroidProcessStateExtensionParser>(
-            context, trace_context, EnsureTracker(trace_context)));
+        std::make_unique<AndroidProcessStateModule>(module_context,
+                                                    std::move(tracker)));
+    if (module_context->track_module) {
+      TrackEventExtensionParserContext* extension_parser_context =
+          module_context->track_module->mutable_extension_parser_context();
+      extension_parser_context->parsers.emplace_back(
+          std::make_unique<AndroidProcessStateExtensionParser>(
+              extension_parser_context, tracker_ptr));
+    }
   }
 
  private:
@@ -87,20 +93,9 @@ class AndroidProcessState : public Plugin<AndroidProcessState> {
     }
   }
 
-  AndroidProcessStateTracker* EnsureTracker(TraceProcessorContext* ctx) {
-    EnsureTables();
-    if (!tracker_) {
-      tracker_ = std::make_unique<AndroidProcessStateTracker>(
-          ctx, process_state_table_.get(), freezer_state_table_.get(),
-          process_group_table_.get());
-    }
-    return tracker_.get();
-  }
-
   std::unique_ptr<AndroidProcessStateTable> process_state_table_;
   std::unique_ptr<AndroidFreezerStateTable> freezer_state_table_;
   std::unique_ptr<AndroidProcessGroupTable> process_group_table_;
-  std::unique_ptr<AndroidProcessStateTracker> tracker_;
 };
 
 AndroidProcessState::~AndroidProcessState() = default;

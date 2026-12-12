@@ -17,29 +17,28 @@
 #ifndef SRC_TRACE_PROCESSOR_PLUGINS_ANDROID_PROCESS_STATE_ANDROID_PROCESS_STATE_MODULE_H_
 #define SRC_TRACE_PROCESSOR_PLUGINS_ANDROID_PROCESS_STATE_ANDROID_PROCESS_STATE_MODULE_H_
 
+#include <memory>
+
 #include "src/trace_processor/importers/common/parser_types.h"
 #include "src/trace_processor/importers/proto/proto_importer_module.h"
 #include "src/trace_processor/importers/proto/track_event_extension_parser.h"
 #include "src/trace_processor/plugins/android_process_state/android_process_state_tracker.h"
-
-namespace perfetto::trace_processor {
-class TraceProcessorContext;
-}  // namespace perfetto::trace_processor
 
 namespace perfetto::trace_processor::android_process_state {
 
 // Receives the trace-stop AndroidProcessState and AndroidFreezerState dumps.
 class AndroidProcessStateModule : public ProtoImporterModule {
  public:
-  AndroidProcessStateModule(ProtoImporterModuleContext* module_context,
-                            AndroidProcessStateTracker* tracker);
+  AndroidProcessStateModule(
+      ProtoImporterModuleContext* module_context,
+      std::unique_ptr<AndroidProcessStateTracker> tracker);
   ~AndroidProcessStateModule() override;
 
   void ParseField(const ParseFieldArgs& args) override;
   void OnEventsFullyExtracted() override;
 
  private:
-  AndroidProcessStateTracker* const tracker_;
+  std::unique_ptr<AndroidProcessStateTracker> tracker_;
 };
 
 // Receives the per-process AndroidProcessStateChangedEvent,
@@ -48,7 +47,6 @@ class AndroidProcessStateModule : public ProtoImporterModule {
 class AndroidProcessStateExtensionParser : public TrackEventExtensionParser {
  public:
   AndroidProcessStateExtensionParser(TrackEventExtensionParserContext* context,
-                                     TraceProcessorContext*,
                                      AndroidProcessStateTracker* tracker);
   ~AndroidProcessStateExtensionParser() override;
 
@@ -56,6 +54,8 @@ class AndroidProcessStateExtensionParser : public TrackEventExtensionParser {
                            const TrackEventFieldContext& event) override;
 
  private:
+  // Owned by AndroidProcessStateModule in the same ProtoImporterModuleContext.
+  // Not accessed during destruction.
   AndroidProcessStateTracker* const tracker_;
 };
 
