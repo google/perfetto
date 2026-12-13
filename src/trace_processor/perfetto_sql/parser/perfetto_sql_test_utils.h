@@ -66,7 +66,21 @@ inline bool operator==(const PerfettoSqlParser::CreateFunction& a,
 
 inline bool operator==(const PerfettoSqlParser::CreateTable& a,
                        const PerfettoSqlParser::CreateTable& b) {
-  return std::tie(a.name, a.body) == std::tie(b.name, b.body);
+  if (a.name != b.name || a.body.index() != b.body.index())
+    return false;
+  if (const auto* sql = std::get_if<SqlSource>(&a.body)) {
+    return *sql == std::get<SqlSource>(b.body);
+  }
+  return pipeline::PreparedStatementToString(
+             std::get<pipeline::PreparedStatement>(a.body)) ==
+         pipeline::PreparedStatementToString(
+             std::get<pipeline::PreparedStatement>(b.body));
+}
+
+inline bool operator==(const PerfettoSqlParser::Pipeline& a,
+                       const PerfettoSqlParser::Pipeline& b) {
+  return pipeline::PreparedStatementToString(a.statement) ==
+         pipeline::PreparedStatementToString(b.statement);
 }
 
 inline bool operator==(const PerfettoSqlParser::CreateView& a,
@@ -135,8 +149,19 @@ inline std::ostream& operator<<(std::ostream& stream,
                   << ", replace=" << testing::PrintToString(fn->replace) << ")";
   }
   if (const auto* tab = std::get_if<PerfettoSqlParser::CreateTable>(&line)) {
+    const auto* sql = std::get_if<SqlSource>(&tab->body);
     return stream << "CreateTable(name=" << testing::PrintToString(tab->name)
-                  << ", body=" << testing::PrintToString(tab->body) << ")";
+                  << ", body="
+                  << (sql ? testing::PrintToString(*sql)
+                          : pipeline::PreparedStatementToString(
+                                std::get<pipeline::PreparedStatement>(
+                                    tab->body)))
+                  << ")";
+  }
+  if (const auto* pipe = std::get_if<PerfettoSqlParser::Pipeline>(&line)) {
+    return stream << "Pipeline("
+                  << pipeline::PreparedStatementToString(pipe->statement)
+                  << ")";
   }
   if (const auto* pragma = std::get_if<PerfettoSqlParser::Pragma>(&line)) {
     return stream << "Pragma(name=" << testing::PrintToString(pragma->name)

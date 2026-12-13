@@ -6796,6 +6796,8 @@ perfetto_filegroup(
     srcs = [
         "src/trace_processor/iterator_impl.cc",
         "src/trace_processor/iterator_impl.h",
+        "src/trace_processor/pipeline_iterator_impl.cc",
+        "src/trace_processor/pipeline_iterator_impl.h",
         "src/trace_processor/read_trace.cc",
         "src/trace_processor/read_trace_internal.cc",
         "src/trace_processor/read_trace_internal.h",

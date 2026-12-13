@@ -178,6 +178,8 @@ if (enable_perfetto_trace_processor_sqlite) {
     sources = [
       "iterator_impl.cc",
       "iterator_impl.h",
+      "pipeline_iterator_impl.cc",
+      "pipeline_iterator_impl.h",
       "read_trace.cc",
       "read_trace_internal.cc",
       "read_trace_internal.h",

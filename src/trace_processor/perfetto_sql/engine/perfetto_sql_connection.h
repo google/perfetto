@@ -71,9 +71,17 @@ class PerfettoSqlConnection {
     uint32_t statement_count = 0;
     uint32_t statement_count_with_output = 0;
   };
+  // The rows of a statement which is a pipeline, read without SQLite.
+  struct PipelineRows {
+    pipeline::RowIterator rows;
+    // Whether `rows` is at a row, as a statement stepped once is.
+    bool has_row = false;
+  };
   struct ExecutionResult {
     SqliteConnection::PreparedStatement stmt;
     ExecutionStats stats;
+    // If the statement is a pipeline, its rows: `stmt` then has none.
+    std::optional<PipelineRows> pipeline;
   };
   struct StaticTable {
     dataframe::Dataframe* dataframe;
@@ -160,9 +168,14 @@ class PerfettoSqlConnection {
   // |sql| before it starts, however short it is. This never applies to the
   // statements of the modules |sql| includes. Only queries set it, so that the
   // steps of trace processor's own SQL are not split by an interrupt.
+  //
+  // The last statement may be a pipeline, whose rows are read without SQLite:
+  // only a caller which sets |read_pipelines|, and so reads
+  // ExecutionResult::pipeline, can run one.
   base::StatusOr<ExecutionResult> ExecuteUntilLastStatement(
       SqlSource sql,
-      bool interruptible = false);
+      bool interruptible = false,
+      bool read_pipelines = false);
 
   // Executes only the first statement in |sql| and returns a |ExecutionResult|
   // object containing a |ScopedStmt| for that statement (which has been
@@ -173,11 +186,13 @@ class PerfettoSqlConnection {
   // executed statement (or to the end of |sql.sql()| when returning
   // std::nullopt). It is not modified if an error is returned.
   //
-  // |interruptible| is as for ExecuteUntilLastStatement.
+  // |interruptible| and |read_pipelines| are as for
+  // ExecuteUntilLastStatement.
   base::StatusOr<std::optional<ExecutionResult>> ExecuteNextStatement(
       SqlSource sql,
       uint32_t* end_offset,
-      bool interruptible = false);
+      bool interruptible = false,
+      bool read_pipelines = false);
 
   // Prepares a single SQLite statement in |sql| and returns a
   // |PreparedStatement| object.
@@ -476,6 +491,8 @@ class PerfettoSqlConnection {
     // SQLite SQL. Such statements have no result set, so the reported column
     // count is forced to zero.
     bool current_stmt_is_dummy = false;
+    // The rows of the current statement, if it is a pipeline.
+    std::optional<PipelineRows> current_pipeline = std::nullopt;
   };
 
   void RegisterStaticTable(dataframe::Dataframe*, const std::string&);
@@ -525,8 +542,10 @@ class PerfettoSqlConnection {
   };
   base::StatusOr<pipeline::RowIterator> RunPipeline(
       const CompiledPipeline&,
-      std::string_view outputs,
       base::Span<const dataframe::Dataframe* const> args);
+  // Runs a pipeline written as a statement, or as a PERFETTO TABLE's body.
+  base::StatusOr<pipeline::RowIterator> RunPipeline(
+      pipeline::PreparedStatement);
 
   base::Status ExecuteCreateView(const PerfettoSqlParser::CreateView&);
 

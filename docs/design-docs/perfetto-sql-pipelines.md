@@ -29,19 +29,21 @@ Code: `/src/trace_processor/perfetto_sql/pipeline/`
    [Filter placement](#filter-placement)).
 3. **Prune.** `PruneColumns` drops what nothing reads (see
    [Column pruning](#column-pruning)).
-4. **Expand.** Every pipeline becomes SQL reading it (see
-   [Pipelines in SQL](#pipelines-in-sql)): a call of the `__intrinsic_pipeline`
-   table function with the pipeline's text, which is compiled again when it
-   is read.
-5. **Lower.** When SQLite runs that statement, the connection compiles the
-   text, or takes the plan it compiled before from a cache, binds the
-   relations passed in and the views read as dataframes (`BindDataframeArgs`),
-   the bound passes rewrite it (see [Bound passes](#bound-passes)), and
-   `Lower` turns it into a `PhysicalPlan` of executor operators. A table read
-   directly must still have each column the plan reads, with the same type;
-   if not, the text is compiled again.
-6. **Run.** A `RowCursor` pulls batches through the operators and SQLite reads
-   them row by row.
+4. **Expand.** A pipeline which is a whole statement, or the body of a
+   `PERFETTO TABLE`, is run as it is: its rows are read, or built into the
+   table, with no SQLite statement between. Any other pipeline becomes SQL
+   reading it (see [Pipelines in SQL](#pipelines-in-sql)): a call of the
+   `__intrinsic_pipeline` table function with the pipeline's text, which is
+   compiled again when SQLite reads it, or taken from a cache of compiled
+   plans.
+5. **Lower.** The views read are built into dataframes, as are the relations
+   passed in (`BindDataframeArgs`), the bound passes rewrite the plan (see
+   [Bound passes](#bound-passes)), and `Lower` turns it into a `PhysicalPlan`
+   of executor operators. A table read directly must still have each column
+   the plan reads, with the same type; if not, a cached plan is compiled
+   again.
+6. **Run.** A `RowCursor` pulls batches through the operators, which the
+   query's iterator, the table being built or SQLite reads row by row.
 
 Each `PlanOperation` says three things. `Needs` is what it needs of the rows of
 each input, such as a column of a given type, rows grouped by some keys and
