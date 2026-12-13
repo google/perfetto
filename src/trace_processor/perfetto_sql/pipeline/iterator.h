@@ -29,6 +29,7 @@
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/span.h"
+#include "perfetto/ext/base/string_view.h"
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/common/filter_kernels.h"
 #include "src/trace_processor/core/common/null_types.h"
@@ -160,10 +161,13 @@ struct BoundParamSpec {
   uint32_t param_index;
   bool is_external;
   bool match_pool;
+  // Whether an expression reads it as a value of `type`, rather than a
+  // column being compared with it by `op`.
+  bool is_value;
 };
 
 struct ParamBindingLayout {
-  const StringPool* pool = nullptr;
+  StringPool* pool = nullptr;
   std::vector<core::exec::ParamValue> initial_params;
   std::vector<BoundParamSpec> specs;
 };
@@ -226,6 +230,9 @@ class ParamBindings {
     for (const Binding& b : bindings_) {
       b.cast(fetcher, b.value_index, *pool_, &params_[b.param_index]);
     }
+    for (const ValueBinding& b : values_) {
+      CastValue(fetcher, b, &params_[b.param_index]);
+    }
     return BoundParams(params_);
   }
 
@@ -241,6 +248,10 @@ class ParamBindings {
   explicit ParamBindings(internal::ParamBindingLayout layout)
       : pool_(layout.pool), params_(std::move(layout.initial_params)) {
     for (const internal::BoundParamSpec& s : layout.specs) {
+      if (s.is_value) {
+        values_.push_back({s.type, s.value_index, s.param_index});
+        continue;
+      }
       Binding binding{s.op.Is<core::In>()
                           ? core::exec::GetParamListCaster<Fetcher>(s.type)
                           : core::exec::GetParamCaster<Fetcher>(s.type, s.op),
@@ -261,10 +272,38 @@ class ParamBindings {
     bool glob;
     bool match_pool;
   };
+  struct ValueBinding {
+    core::StorageType type;
+    uint32_t value_index;
+    uint32_t param_index;
+  };
 
-  const StringPool* pool_ = nullptr;
+  // Casts the value `b` binds to its type, as a function's argument of that
+  // type is checked to be: any other value is null.
+  void CastValue(Fetcher& fetcher,
+                 const ValueBinding& b,
+                 core::exec::ParamValue* out) {
+    using Cast = core::filter::CastFilterValueResult;
+    auto type = fetcher.GetValueType(b.value_index);
+    out->validity = Cast::kValid;
+    if (b.type.template Is<core::Int64>() && type == Fetcher::kInt64) {
+      out->value = fetcher.GetInt64Value(b.value_index);
+    } else if (b.type.template Is<core::Double>() && type == Fetcher::kDouble) {
+      out->value = fetcher.GetDoubleValue(b.value_index);
+    } else if (b.type.template Is<core::Double>() && type == Fetcher::kInt64) {
+      out->value = static_cast<double>(fetcher.GetInt64Value(b.value_index));
+    } else if (b.type.template Is<core::String>() && type == Fetcher::kString) {
+      out->string_id = pool_->InternString(
+          base::StringView(fetcher.GetStringValue(b.value_index)));
+    } else {
+      out->validity = Cast::kNoneMatch;
+    }
+  }
+
+  StringPool* pool_ = nullptr;
   std::vector<core::exec::ParamValue> params_;
   std::vector<Binding> bindings_;
+  std::vector<ValueBinding> values_;
   std::vector<Binding> external_literals_;
 };
 

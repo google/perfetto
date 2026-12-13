@@ -176,6 +176,8 @@ std::string LogicalPlanFormatter::ExprString(const Expr& e, uint32_t i) {
     }
     case Op::kNull:
       return "NULL";
+    case Op::kBound:
+      return "param(" + std::to_string(node.a) + ")";
     case Op::kAdd:
       op = "+";
       break;

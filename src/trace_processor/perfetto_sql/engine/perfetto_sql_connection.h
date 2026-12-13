@@ -188,14 +188,16 @@ class PerfettoSqlConnection {
       SqlSource sql);
 
   // Runs the pipeline `text`, nested in SQL, reading the relations `passed`
-  // from `args`: compiled, or as compiled before while the tables it reads
-  // are unchanged. Fails if its outputs are no longer named `outputs`, as
-  // when the SQL around it was written.
+  // from `args`, and `params` as the bound values each run gives: compiled,
+  // or as compiled before while the tables it reads are unchanged. Fails if
+  // its outputs are no longer named `outputs`, as when the SQL around it was
+  // written.
   base::StatusOr<pipeline::RowIterator> LoadPipeline(
       std::string_view text,
       std::string_view outputs,
       const std::vector<uint32_t>& passed,
-      base::Span<const dataframe::Dataframe* const> args);
+      base::Span<const dataframe::Dataframe* const> args,
+      const std::vector<pipeline::PipelineParam>& params);
 
   // The most compiled pipelines kept.
   static constexpr size_t kMaxCompiledPipelines = 1024;

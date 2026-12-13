@@ -167,6 +167,8 @@ std::string StepString(const ExprProgram& program, uint32_t i) {
                                     : std::to_string(step.int_value);
     case ExprOp::kNull:
       return "NULL";
+    case ExprOp::kBound:
+      return "param(" + std::to_string(step.a) + ")";
     case ExprOp::kToDouble:
       return "double(" + StepString(program, step.a) + ")";
     case ExprOp::kAdd:
