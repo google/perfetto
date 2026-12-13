@@ -122,7 +122,8 @@ class PhysicalPlanTest : public ::testing::Test {
   base::StatusOr<LogicalPlan> Compile(const std::string& sql) {
     ASSIGN_OR_RETURN(auto statement,
                      PerfettoSqlParser::TranslatePipelineText(
-                         SqlSource::FromExecuteQuery(sql), catalog_, {}));
+                         SqlSource::FromExecuteQuery(sql), catalog_, {},
+                         std::vector<pipeline::PipelineParam>{}));
     return TestCatalog::ExtractPlan(std::move(statement));
   }
 

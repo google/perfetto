@@ -376,6 +376,9 @@ PerfettoSqlConnection::PerfettoSqlConnection(
     status = RegisterFunction<DataframesFunction>(
         nullptr, RegisterFunctionArgs(nullptr, /*deterministic=*/false));
     PERFETTO_CHECK(status.ok());
+    status = RegisterFunction<ValuesFunction>(
+        nullptr, RegisterFunctionArgs(nullptr, /*deterministic=*/false));
+    PERFETTO_CHECK(status.ok());
   }
   database_->InitializeSharedSchema(connection_.get());
 
@@ -1086,15 +1089,17 @@ base::StatusOr<pipeline::RowIterator> PerfettoSqlConnection::LoadPipeline(
     std::string_view text,
     std::string_view outputs,
     const std::vector<uint32_t>& passed,
-    base::Span<const dataframe::Dataframe* const> args) {
+    base::Span<const dataframe::Dataframe* const> args,
+    const std::vector<pipeline::PipelineParam>& params) {
   PERFETTO_TP_TRACE(metatrace::Category::QUERY_TIMELINE, "PIPELINE_LOAD");
   std::vector<std::string> tags;
   for (uint32_t tag : passed) {
     tags.push_back(std::to_string(tag));
   }
   // The same text passed relations in another order reads them as other
-  // arguments.
-  std::string key = std::string(text) + '\0' + base::Join(tags, ",");
+  // arguments, and its parameters as other values.
+  std::string key = std::string(text) + '\0' + base::Join(tags, ",") + '\0' +
+                    pipeline::WritePipelineParams(params);
   if (const auto* cached = compiled_pipelines_.Find(key)) {
     // A table it reads may have changed since: it is compiled again then.
     auto rows = RunPipeline(**cached, outputs, args);
@@ -1107,7 +1112,7 @@ base::StatusOr<pipeline::RowIterator> PerfettoSqlConnection::LoadPipeline(
   SqlSource sql =
       SqlSource::FromTraceProcessorImplementation(std::string(text));
   auto statement =
-      PerfettoSqlParser::TranslatePipelineText(sql, *catalog_, passed);
+      PerfettoSqlParser::TranslatePipelineText(sql, *catalog_, passed, params);
   if (!statement.ok()) {
     return sql.AddTraceback(0, statement.status());
   }

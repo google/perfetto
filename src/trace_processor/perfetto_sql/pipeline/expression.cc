@@ -142,8 +142,9 @@ class Typer {
   explicit Typer(const LogicalPlan& plan) : plan_(&plan) {}
   Typer(const OutputProperties& rows,
         ex::ExprProgram* program,
+        std::vector<PlannedParam>* values,
         StringPool* pool)
-      : rows_(&rows), program_(program), pool_(pool) {}
+      : rows_(&rows), program_(program), values_(values), pool_(pool) {}
 
   // The kind of the expression's result.
   base::StatusOr<Kind> Run(const Expr& e) {
@@ -221,7 +222,9 @@ class Typer {
     }
     if (node.op == Op::kConstant) {
       const Literal& literal = expr_->literals[node.a];
-      PERFETTO_DCHECK(!literal.is_given());
+      if (literal.is_given()) {
+        return TypeBound(literal, reg);
+      }
       if (rows_) {
         ex::ExprStep step = ex::MakeStep(Op::kConstant, 0, 0);
         step.int_value = literal.int_value;
@@ -320,10 +323,13 @@ class Typer {
     }
     const ex::ExprStep* left = &expr_->nodes[node.a];
     const ex::ExprStep* right = &expr_->nodes[node.b];
-    if (!(a == b) &&
-        (left->op == Op::kConstant || right->op == Op::kConstant)) {
+    // A bound value is not known until it runs: it is widened as any other.
+    auto known = [this](const ex::ExprStep* s) {
+      return s->op == Op::kConstant && !expr_->literals[s->a].is_given();
+    };
+    if (!(a == b) && (known(left) || known(right))) {
       if (rows_) {
-        *reg = right->op == Op::kConstant
+        *reg = known(right)
                    ? AddLiteralComparison(node.op, node.a, *right)
                    : AddLiteralComparison(Flipped(node.op), node.b, *left);
       }
@@ -543,6 +549,27 @@ class Typer {
     return Kind(core::Int64{});
   }
 
+  // A bound value, read by each run as the type it is bound as.
+  base::StatusOr<Kind> TypeBound(const Literal& literal, uint32_t* reg) {
+    if (!literal.is_bound() || !literal.bound_type) {
+      return base::ErrStatus("a value of a known type");
+    }
+    Kind kind = KindOf(*literal.bound_type);
+    if (!rows_) {
+      return kind;
+    }
+    PlannedParam value;
+    value.state = PlannedParam::BoundValue{};
+    value.literals = {literal};
+    value.type = *literal.bound_type;
+    ex::ExprStep step =
+        ex::MakeStep(Op::kBound, static_cast<uint32_t>(values_->size()), 0);
+    step.type = *literal.bound_type;
+    values_->push_back(std::move(value));
+    *reg = Add(step);
+    return kind;
+  }
+
   // GLOB or REGEXP.
   base::StatusOr<Kind> TypeMatch(const ex::ExprStep& node, uint32_t* reg) {
     Kind a = kinds_[node.a];
@@ -553,6 +580,13 @@ class Typer {
     // Matching NULL is NULL.
     if (a.Is<core::Null>()) {
       return Kind(core::Null{});
+    }
+    // A condition on a column reads a bound pattern as a filter does.
+    if (expr_->literals[node.b].is_given()) {
+      return base::ErrStatus(
+          "a parameter as the pattern of %s only to test a "
+          "column",
+          node.op == Op::kGlob ? "GLOB" : "REGEXP");
     }
     if (rows_) {
       ex::ExprStep step = node;
@@ -590,6 +624,7 @@ class Typer {
   const LogicalPlan* plan_ = nullptr;
   const OutputProperties* rows_ = nullptr;
   ex::ExprProgram* program_ = nullptr;
+  std::vector<PlannedParam>* values_ = nullptr;
   StringPool* pool_ = nullptr;
   const Expr* expr_ = nullptr;
   // By node, its kind and the register holding it.
@@ -639,9 +674,10 @@ void MarkExprColumns(const Expr& e, std::vector<bool>* needed) {
 
 base::StatusOr<TypedExpr> TypeExpr(const OutputProperties& rows,
                                    const Expr& e,
+                                   std::vector<PlannedParam>* values,
                                    StringPool* pool) {
   TypedExpr typed;
-  Typer typer(rows, &typed.program, pool);
+  Typer typer(rows, &typed.program, values, pool);
   base::StatusOr<Kind> kind = typer.Run(e);
   if (!kind.ok()) {
     return base::ErrStatus("expected %s", kind.status().c_message());
@@ -773,9 +809,10 @@ Expr MakePredicate(ColumnId column,
 
 base::StatusOr<ex::ExprProgram> TypeCondition(const OutputProperties& rows,
                                               const Expr& condition,
+                                              std::vector<PlannedParam>* values,
                                               StringPool* pool) {
   ex::ExprProgram program;
-  Typer typer(rows, &program, pool);
+  Typer typer(rows, &program, values, pool);
   RETURN_IF_ERROR(typer.RunCondition(condition));
   return program;
 }

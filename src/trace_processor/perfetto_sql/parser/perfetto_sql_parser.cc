@@ -36,6 +36,7 @@
 #include "perfetto/ext/base/string_view.h"
 #include "src/perfetto_sql/intrinsic_macro_expansion.h"
 #include "src/perfetto_sql/syntaqlite/syntaqlite_perfetto.h"
+#include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/perfetto_sql/parser/function_util.h"
 #include "src/trace_processor/perfetto_sql/pipeline/pipeline_sql.h"
 #include "src/trace_processor/perfetto_sql/pipeline/prepared_statement.h"
@@ -377,7 +378,7 @@ base::StatusOr<pipeline::PreparedStatement> TranslatePipeline(
     const RewriteTree& rb,
     const pipesql::Catalog* catalog,
     uint32_t pipeline_id,
-    const pipesql::PassedFn& passed = nullptr) {
+    pipesql::Surroundings* surroundings = nullptr) {
   if (!catalog) {
     return NodeSource(rb, pipeline_id)
         .AddTraceback(0, base::ErrStatus("Pipelines are not enabled; set "
@@ -385,7 +386,48 @@ base::StatusOr<pipeline::PreparedStatement> TranslatePipeline(
   }
   return pipesql::Translate(
       p, pipeline_id, [&rb](uint32_t node) { return NodeSource(rb, node); },
-      *catalog, passed);
+      *catalog, surroundings);
+}
+
+// The parameters the statement being parsed binds: the arguments of the
+// function it creates. Its pipelines are expanded once it is whole, so its root
+// is known.
+std::vector<pipeline::PipelineParam> StatementParams(SyntaqliteParser* p) {
+  std::vector<pipeline::PipelineParam> params;
+  uint32_t root = syntaqlite_result_root(p);
+  if (!syntaqlite_node_is_present(root)) {
+    return params;
+  }
+  const auto* node =
+      static_cast<const SyntaqliteNode*>(syntaqlite_parser_node(p, root));
+  if (node->tag != SYNTAQLITE_NODE_CREATE_PERFETTO_FUNCTION_STMT) {
+    return params;
+  }
+  // Arguments it cannot build fail the statement when it is parsed.
+  auto args = BuildArgDefs(p, node->create_perfetto_function_stmt.args);
+  if (!args.ok()) {
+    return params;
+  }
+  for (const sql_argument::ArgumentDefinition& arg : *args) {
+    std::optional<core::StorageType> type;
+    switch (arg.type()) {
+      case sql_argument::Type::kBool:
+      case sql_argument::Type::kLong:
+        type = core::Int64{};
+        break;
+      case sql_argument::Type::kDouble:
+        type = core::Double{};
+        break;
+      case sql_argument::Type::kString:
+        type = core::String{};
+        break;
+      case sql_argument::Type::kBytes:
+      case sql_argument::Type::kAny:
+        break;
+    }
+    params.push_back({arg.dollar_name().ToStdString(), type});
+  }
+  return params;
 }
 
 base::StatusOr<Statement> ParseCreateTable(
@@ -766,8 +808,10 @@ struct PerfettoSqlParser::Impl {
       }
       return std::nullopt;
     };
-    ASSIGN_OR_RETURN(pipeline::PreparedStatement statement,
-                     TranslatePipeline(p, rb, pipeline_catalog, id, find));
+    pipesql::Surroundings surroundings{find, StatementParams(p), {}};
+    ASSIGN_OR_RETURN(
+        pipeline::PreparedStatement statement,
+        TranslatePipeline(p, rb, pipeline_catalog, id, &surroundings));
     std::vector<std::string> outputs;
     for (uint32_t i = 0; i < statement.column_count(); ++i) {
       outputs.push_back(statement.column_name(i));
@@ -793,7 +837,8 @@ struct PerfettoSqlParser::Impl {
     }
     pipeline_shapes.Insert(id, std::move(shape));
     std::string text = Text(p, id);
-    auto sql = pipeline::NestedPipelineSql(text, outputs, args);
+    auto sql =
+        pipeline::NestedPipelineSql(text, outputs, args, surroundings.params);
     pipeline_texts.Insert(id, std::move(text));
     if (!sql.ok()) {
       return NodeSource(rb, id).AddTraceback(0, sql.status());
@@ -956,9 +1001,11 @@ void PerfettoSqlParser::SetPipelinesAllowed(bool allowed) {
 }
 
 base::StatusOr<pipeline::PreparedStatement>
-PerfettoSqlParser::TranslatePipelineText(SqlSource source,
-                                         const pipesql::Catalog& catalog,
-                                         const std::vector<uint32_t>& passed) {
+PerfettoSqlParser::TranslatePipelineText(
+    SqlSource source,
+    const pipesql::Catalog& catalog,
+    const std::vector<uint32_t>& passed,
+    const std::vector<pipeline::PipelineParam>& params) {
   // The text has its macros expanded already, and is translated as it is.
   static const base::NoDestructor<base::FlatHashMap<std::string, Macro>>
       kNoMacros;
@@ -991,7 +1038,9 @@ PerfettoSqlParser::TranslatePipelineText(SqlSource source,
     }
     return std::nullopt;
   };
-  return TranslatePipeline(p, rb, &catalog, root, find);
+  // It reads the parameters as the SQL around it listed them, in that order.
+  pipesql::Surroundings surroundings{find, params, params};
+  return TranslatePipeline(p, rb, &catalog, root, &surroundings);
 }
 
 PerfettoSqlParser::~PerfettoSqlParser() = default;

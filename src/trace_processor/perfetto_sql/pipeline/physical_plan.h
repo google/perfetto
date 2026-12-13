@@ -117,7 +117,7 @@ class PhysicalPlan {
   std::vector<core::exec::ParamValue> params_;
   // By param.
   std::vector<ParamSource> param_sources_;
-  const StringPool* pool_ = nullptr;
+  StringPool* pool_ = nullptr;
 };
 
 // What lowering needs from whoever runs the plan. Everything here must outlive
@@ -242,8 +242,9 @@ class Lowering {
   // ---------------------------------------------------------------------------
 
   // The programs of the expressions `node` computes.
-  const std::vector<core::exec::ExprProgram>& QueryPrograms(
-      const PlanNode& node) const;
+  // Moves the programs of `node` into the plan, with the bound values they
+  // read taken as TakeParam takes them.
+  std::vector<core::exec::ExprProgram> TakePrograms(const PlanNode& node);
 
   // What is known of the rows of the input just lowered.
   const OutputProperties& QueryRows() const { return *rows_; }

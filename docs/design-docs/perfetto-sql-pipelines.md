@@ -89,6 +89,15 @@ SELECT * FROM (
   it is only read when a relation tagged N is passed.
 - Any other source keeps its text: a table is read directly, and a view or
   subquery is read through SQLite when the pipeline runs.
+- A parameter it reads, like `$x`, stays in the text. The statement is
+  expanded once it has parsed, so the arguments of the function the pipeline
+  is in are known: each parameter is bound to one of them, typed as it is
+  declared, and a parameter which is not an argument is refused. The SQL
+  around the pipeline passes the values, `__intrinsic_values($x, ...)`, and
+  their types. The plan is compiled once for those types, and each run binds
+  the values as the executor's bound params: a value compared with a column
+  takes that column's type, and one an expression reads is cast to its
+  declared type.
 - A pipeline which is another's source is compiled with it, so is not
   expanded.
 

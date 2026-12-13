@@ -119,7 +119,8 @@ class PerfettoSqlParserTest : public ::testing::Test {
   base::StatusOr<std::string> ParsePipeline(const std::string& sql) {
     ASSIGN_OR_RETURN(auto statement,
                      PerfettoSqlParser::TranslatePipelineText(
-                         SqlSource::FromExecuteQuery(sql), catalog_, {}));
+                         SqlSource::FromExecuteQuery(sql), catalog_, {},
+                         std::vector<pipeline::PipelineParam>{}));
     return pipeline::PreparedStatementToString(statement);
   }
 
@@ -322,7 +323,7 @@ TEST_F(PerfettoSqlParserTest, Pipeline) {
   ASSERT_EQ(parser.statement(), Statement(SqliteSql{}));
   EXPECT_EQ(parser.statement_sql().sql(),
             "SELECT c0 AS \"id\" FROM __intrinsic_pipeline('FROM slice |> "
-            "SELECT id', 'id')");
+            "SELECT id', 'id', NULL)");
   ASSERT_TRUE(parser.Next());
   ASSERT_EQ(parser.statement(), Statement(SqliteSql{}));
   ASSERT_FALSE(parser.Next());
@@ -467,7 +468,7 @@ TEST_F(PerfettoSqlParserTest, PipelinePushesPruningIntoSql) {
       SqlSource::FromExecuteQuery(
           "INTERVAL INTERSECTION OF (sql_spans AS a, (SELECT * FROM sql_spans) "
           "AS b) |> SELECT ts, dur, b.utid"),
-      catalog_, {});
+      catalog_, {}, std::vector<pipeline::PipelineParam>{});
   ASSERT_TRUE(statement.ok()) << statement.status().message();
   EXPECT_THAT(
       statement->MoveSqlSourcesToArgs(0),
@@ -917,7 +918,8 @@ TEST_F(PerfettoSqlParserTest, PipelineSourceWithItsOwnCteIsNotPassed) {
 TEST_F(PerfettoSqlParserTest, PipelineViewsAreCompiledIn) {
   catalog_.AddPipelineView("v", "FROM slice |> WHERE id > 1");
   auto statement = PerfettoSqlParser::TranslatePipelineText(
-      SqlSource::FromExecuteQuery("FROM v |> SELECT id"), catalog_, {});
+      SqlSource::FromExecuteQuery("FROM v |> SELECT id"), catalog_, {},
+      std::vector<pipeline::PipelineParam>{});
   ASSERT_TRUE(statement.ok()) << statement.status().message();
   EXPECT_THAT(statement->MoveSqlSourcesToArgs(0), testing::IsEmpty());
 }

@@ -26,6 +26,7 @@
 #include "perfetto/ext/base/status_or.h"
 #include "src/perfetto_sql/analysis/relation.h"
 #include "src/trace_processor/perfetto_sql/pipeline/catalog.h"
+#include "src/trace_processor/perfetto_sql/pipeline/pipeline_sql.h"
 #include "src/trace_processor/perfetto_sql/pipeline/prepared_statement.h"
 #include "src/trace_processor/sqlite/sql_source.h"
 
@@ -50,19 +51,28 @@ using NodeSourceFn = std::function<SqlSource(uint32_t node)>;
 
 // Translates a parsed SYNTAQLITE_NODE_PERFETTO_PIPELINE AST node into a
 // pipeline::PreparedStatement, resolving sources and names against `catalog`.
-// The dataframe argument a source of a pipeline nested in SQL is passed in as,
-// by the SQL around it, if it is.
-using PassedFn = std::function<std::optional<uint32_t>(uint32_t source)>;
+// What the SQL around a pipeline nested in it gives it.
+struct Surroundings {
+  // The dataframe argument a source is passed in as, if it is.
+  std::function<std::optional<uint32_t>(uint32_t source)> passed;
+  // The parameters the statement binds: the arguments of the function the
+  // pipeline is in.
+  std::vector<pipeline::PipelineParam> bindable;
+  // Those the pipeline reads, in the order it first reads them: the SQL around
+  // it gives their values, as bound values.
+  std::vector<pipeline::PipelineParam> params;
+};
 
 // Translates a parsed SYNTAQLITE_NODE_PERFETTO_PIPELINE AST node into a
 // pipeline::PreparedStatement, resolving sources and names against `catalog`.
-// A source `passed` gives an argument is read from that argument.
+// A pipeline nested in SQL reads what `surroundings` gives it; any other
+// cannot read parameters.
 base::StatusOr<pipeline::PreparedStatement> Translate(
     SyntaqliteParser* parser,
     uint32_t pipeline,
     const NodeSourceFn& source,
     const Catalog& catalog,
-    const PassedFn& passed = nullptr);
+    Surroundings* surroundings = nullptr);
 
 // A pipeline source which only the statement it is in can read, as it reads
 // CTEs defined around the pipeline: the SQL around the pipeline passes it in.
