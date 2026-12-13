@@ -106,6 +106,11 @@ std::optional<std::string> ConnectionCatalog::FindViewSql(
   return sql ? std::make_optional(std::string(sql)) : std::nullopt;
 }
 
+std::optional<std::string> ConnectionCatalog::FindPipelineView(
+    std::string_view name) const {
+  return connection_->FindPipelineView(name);
+}
+
 const dataframe::Dataframe* ConnectionCatalog::FindDataframe(
     std::string_view name) const {
   return connection_->GetDataframeOrNull(name);

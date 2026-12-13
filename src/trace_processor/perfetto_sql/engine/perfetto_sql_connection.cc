@@ -731,8 +731,11 @@ PerfettoSqlConnection::ProcessFrame(size_t frame_idx) {
     // statement to prepare.
     std::optional<SqlSource> source_to_prepare;
     bool is_dummy = false;
-    if (PERFETTO_LIKELY(
-            std::holds_alternative<PerfettoSqlParser::SqliteSql>(stmt))) {
+    if (const auto* sql = std::get_if<PerfettoSqlParser::SqliteSql>(&stmt);
+        PERFETTO_LIKELY(sql)) {
+      if (PERFETTO_UNLIKELY(sql->dropped_view)) {
+        pipeline_views_.Erase(base::ToLower(*sql->dropped_view));
+      }
       source_to_prepare = parser->TakeStatementSql();
     } else {
       is_dummy = true;
@@ -1154,6 +1157,13 @@ base::StatusOr<pipeline::RowIterator> PerfettoSqlConnection::RunPipeline(
       pipeline::ExecutionContext{pool_, catalog_.get(), inputs});
 }
 
+std::optional<std::string> PerfettoSqlConnection::FindPipelineView(
+    std::string_view name) const {
+  const std::string* pipeline =
+      pipeline_views_.Find(base::ToLower(std::string(name)));
+  return pipeline ? std::make_optional(*pipeline) : std::nullopt;
+}
+
 base::Status PerfettoSqlConnection::ExecuteCreateView(
     const PerfettoSqlParser::CreateView& create_view) {
   PERFETTO_TP_TRACE(metatrace::Category::QUERY_TIMELINE, "CREATE PERFETTO VIEW",
@@ -1207,6 +1217,12 @@ base::Status PerfettoSqlConnection::ExecuteCreateView(
     }
   }
   RETURN_IF_ERROR(Execute(create_view.create_view_sql).status());
+  // Pipelines reading a view which is a pipeline compile it in.
+  std::string key = base::ToLower(create_view.name);
+  pipeline_views_.Erase(key);
+  if (create_view.pipeline) {
+    pipeline_views_.Insert(key, *create_view.pipeline);
+  }
   return base::OkStatus();
 }
 

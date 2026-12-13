@@ -199,6 +199,15 @@ base::StatusOr<Builder::ScanResult> TranslateSourceRelation(Translator* t,
     RETURN_IF_ERROR(CheckSourceNames(t, sub.columns, source));
     return sub;
   }
+  // A view which is a pipeline is compiled in.
+  if (!syntaqlite_node_is_present(n->select) && !IsSpanPresent(n->schema)) {
+    if (std::optional<std::string> view = t->catalog().FindPipelineView(
+            SpanText(t->parser(), n->table_name))) {
+      ASSIGN_OR_RETURN(Builder::ScanResult sub, t->TranslateView(*view));
+      RETURN_IF_ERROR(CheckSourceNames(t, sub.columns, source));
+      return sub;
+    }
+  }
   Builder::ScanResult out;
   if (const dataframe::Dataframe* dataframe = FindDirectDataframe(t, *n)) {
     // Hidden from SELECT * in SQLite, so hidden here too.

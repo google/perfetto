@@ -409,13 +409,18 @@ base::StatusOr<Statement> ParseCreateTable(
   });
 }
 
+// The text of each pipeline of a statement, as written, by node.
+using PipelineTexts = base::FlatHashMap<uint32_t, std::string>;
+
 base::StatusOr<Statement> ParseCreateView(
     SyntaqliteParser* p,
     const RewriteTree& rb,
-    const SyntaqliteCreatePerfettoViewStmt& n) {
+    const SyntaqliteCreatePerfettoViewStmt& n,
+    const PipelineTexts& pipelines) {
   ASSIGN_OR_RETURN(auto schema, BuildArgDefs(p, n.schema));
   std::string name = SpanText(p, n.view_name);
   SqlSource select_sql = NodeSource(rb, n.select);
+  const std::string* pipeline = pipelines.Find(n.select);
   SqlSource create_view_sql = SqlSource::FromTraceProcessorImplementation(
       "CREATE VIEW " + name + " AS " + select_sql.sql());
   return Statement(PerfettoSqlParser::CreateView{
@@ -424,6 +429,7 @@ base::StatusOr<Statement> ParseCreateView(
       std::move(schema),
       std::move(select_sql),
       std::move(create_view_sql),
+      pipeline ? std::make_optional(*pipeline) : std::nullopt,
   });
 }
 
@@ -552,7 +558,8 @@ base::StatusOr<Statement> ParseStatement(SyntaqliteParser* p,
                                          const RewriteTree& rb,
                                          const SqlSource& stmt,
                                          uint32_t stmt_doc_offset,
-                                         const SyntaqliteNode* node) {
+                                         const SyntaqliteNode* node,
+                                         const PipelineTexts& pipelines) {
   // Cast to int to suppress -Wswitch-enum: we intentionally handle only
   // Perfetto-dialect node types; all SQLite statement types fall through to
   // the default case and are returned as SqliteSql{}.
@@ -560,7 +567,7 @@ base::StatusOr<Statement> ParseStatement(SyntaqliteParser* p,
     case SYNTAQLITE_NODE_CREATE_PERFETTO_TABLE_STMT:
       return ParseCreateTable(p, rb, node->create_perfetto_table_stmt);
     case SYNTAQLITE_NODE_CREATE_PERFETTO_VIEW_STMT:
-      return ParseCreateView(p, rb, node->create_perfetto_view_stmt);
+      return ParseCreateView(p, rb, node->create_perfetto_view_stmt, pipelines);
     case SYNTAQLITE_NODE_CREATE_PERFETTO_FUNCTION_STMT:
       return ParseCreateFunction(p, rb, node->create_perfetto_function_stmt);
     case SYNTAQLITE_NODE_CREATE_PERFETTO_DELEGATING_FUNCTION_STMT:
@@ -585,6 +592,18 @@ base::StatusOr<Statement> ParseStatement(SyntaqliteParser* p,
           SpanText(p, node->drop_perfetto_index_stmt.index_name),
           SpanText(p, node->drop_perfetto_index_stmt.table_name),
       });
+    case SYNTAQLITE_NODE_DROP_STMT: {
+      const SyntaqliteDropStmt& n = node->drop_stmt;
+      if (n.object_type != SYNTAQLITE_DROP_OBJECT_TYPE_VIEW) {
+        return Statement(PerfettoSqlParser::SqliteSql{});
+      }
+      const auto* target = static_cast<const SyntaqliteQualifiedName*>(
+          syntaqlite_parser_node(p, n.target));
+      const auto* name = static_cast<const SyntaqliteName*>(
+          syntaqlite_parser_node(p, target->object_name));
+      return Statement(
+          PerfettoSqlParser::SqliteSql{SpanText(p, name->ident_name.source)});
+    }
     default:
       return Statement(PerfettoSqlParser::SqliteSql{});
   }
@@ -622,6 +641,10 @@ class ExpansionCatalog : public pipesql::Catalog {
   }
   std::optional<std::string> FindViewSql(std::string_view name) const override {
     return catalog_.FindViewSql(name);
+  }
+  std::optional<std::string> FindPipelineView(
+      std::string_view name) const override {
+    return catalog_.FindPipelineView(name);
   }
   std::optional<perfetto_sql::analysis::PipelineShape> FindPipeline(
       perfetto_sql::analysis::SqlNode node) const override {
@@ -769,7 +792,9 @@ struct PerfettoSqlParser::Impl {
       }
     }
     pipeline_shapes.Insert(id, std::move(shape));
-    auto sql = pipeline::NestedPipelineSql(Text(p, id), outputs, args);
+    std::string text = Text(p, id);
+    auto sql = pipeline::NestedPipelineSql(text, outputs, args);
+    pipeline_texts.Insert(id, std::move(text));
     if (!sql.ok()) {
       return NodeSource(rb, id).AddTraceback(0, sql.status());
     }
@@ -847,6 +872,8 @@ struct PerfettoSqlParser::Impl {
   std::vector<PassedSource> passed_sources;
   // The pipelines of the current statement expanded so far, by node.
   PipelineShapes pipeline_shapes;
+  // Their text, as written.
+  PipelineTexts pipeline_texts;
   std::optional<Statement> current_statement;
   ::perfetto::perfetto_sql::IntrinsicMacroExpander intrinsic_expander;
   // Scratch buffers for LookupMacro, reused across user-macro lookups.
@@ -866,6 +893,7 @@ bool PerfettoSqlParser::Impl::Next(
   for (;;) {
     passed_sources.clear();
     pipeline_shapes.Clear();
+    pipeline_texts.Clear();
     int32_t rc = syntaqlite_parser_next(synq);
     if (rc == SYNTAQLITE_PARSE_DONE)
       return false;
@@ -902,7 +930,8 @@ bool PerfettoSqlParser::Impl::Next(
 
   const auto* node =
       static_cast<const SyntaqliteNode*>(syntaqlite_parser_node(synq, root));
-  auto result = ParseStatement(synq, rb, stmt, stmt_doc_offset, node);
+  auto result =
+      ParseStatement(synq, rb, stmt, stmt_doc_offset, node, pipeline_texts);
   if (!result.ok()) {
     status = result.status();
     return false;

@@ -134,6 +134,15 @@ class TestCatalog : public pipesql::Catalog {
     return std::nullopt;
   }
 
+  void AddPipelineView(const std::string& name, std::string text) {
+    pipeline_views_.Insert(name, std::move(text));
+  }
+  std::optional<std::string> FindPipelineView(
+      std::string_view name) const override {
+    const std::string* text = pipeline_views_.Find(std::string(name));
+    return text ? std::make_optional(*text) : std::nullopt;
+  }
+
   // Materializes SQL inputs for execution tests, in dataframe argument order.
   static base::StatusOr<std::vector<std::unique_ptr<dataframe::Dataframe>>>
   BuildSqlSources(SqliteConnection*, StringPool*, const LogicalPlan&);
@@ -144,6 +153,7 @@ class TestCatalog : public pipesql::Catalog {
   }
 
  private:
+  base::FlatHashMap<std::string, std::string> pipeline_views_;
   StringPool* pool_;
   SqliteConnection* connection_;
   base::FlatHashMap<std::string, std::unique_ptr<dataframe::Dataframe>>
