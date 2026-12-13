@@ -65,6 +65,10 @@ core::StorageType AggregateInputType(const PlanType& type) {
 
 Catalog::~Catalog() = default;
 
+std::optional<std::string> Catalog::FindPipelineView(std::string_view) const {
+  return std::nullopt;
+}
+
 std::string SpanText(SyntaqliteParser* p, SyntaqliteTextSpan span) {
   // syntaqlite has no text for an empty span, such as the name `""`.
   if (span.length == 0) {
@@ -89,7 +93,7 @@ Translator::Translator(SyntaqliteParser* p,
                        const NodeSourceFn& source,
                        const Catalog& c,
                        const PassedFn& passed)
-    : p_(p), source_(source), catalog_(c), passed_(passed) {}
+    : p_(p), source_(&source), catalog_(c), passed_(&passed) {}
 
 base::StatusOr<ColumnId> Translator::Resolve(NameId name, uint32_t at) const {
   return Resolve(std::nullopt, name, at);
@@ -148,7 +152,7 @@ void Translator::Append(NamedColumn column,
 }
 
 SqlSource Translator::SourceForNode(uint32_t node) const {
-  return source_(node);
+  return (*source_)(node);
 }
 
 void Translator::SetOperation(const char* operation) {
@@ -304,7 +308,7 @@ base::Status Translator::TranslateStage(uint32_t stage) {
       unsupported = "TREE EXPAND";
       break;
     default: {
-      std::string sql = source_(stage).sql();
+      std::string sql = (*source_)(stage).sql();
       unsupported = sql.substr(0, sql.find_first_of(" \n"));
       break;
     }
@@ -331,7 +335,7 @@ base::Status Translator::Err(uint32_t at,
   const Shape& shape = kShapes[static_cast<size_t>(error)];
   // A stage the grammar accepts but no translator handles has no operation.
   const char* sep = *scope_.operation ? ": " : "";
-  return source_(at).AddTraceback(
+  return (*source_)(at).AddTraceback(
       0, base::ErrStatus("%s%s%s%.*s%s%s", scope_.operation, sep, shape.prefix,
                          static_cast<int>(what.size()), what.data(),
                          shape.suffix, detail.c_str()));
@@ -348,7 +352,7 @@ std::string Translator::Origin(const RowColumn& column) const {
     }
   }
   constexpr size_t kMaxLen = 48;
-  std::string text = source_(column.node).sql();
+  std::string text = (*source_)(column.node).sql();
   size_t len = std::min(text.find('\n'), kMaxLen);
   if (len < text.size()) {
     text = text.substr(0, len) + "...";
@@ -587,6 +591,38 @@ base::StatusOr<Builder::ScanResult> Translator::TranslateSubpipeline(
   scope_ = std::move(outer);
   root_ = outer_root;
   RETURN_IF_ERROR(status);
+  return out;
+}
+
+base::StatusOr<Builder::ScanResult> Translator::TranslateView(
+    const std::string& text) {
+  std::unique_ptr<SyntaqliteParser, void (*)(SyntaqliteParser*)> parser(
+      syntaqlite_parser_create_perfetto(nullptr), &syntaqlite_parser_destroy);
+  PERFETTO_CHECK(parser);
+  PERFETTO_CHECK(syntaqlite_parser_set_collect_node_extents(parser.get(), 1) ==
+                 0);
+  syntaqlite_parser_reset(parser.get(), text.data(),
+                          static_cast<uint32_t>(text.size()));
+  SqlSource sql = SqlSource::FromTraceProcessorImplementation(text);
+  // The text was a pipeline once, so only fails to parse if it is not one.
+  if (syntaqlite_parser_next(parser.get()) != SYNTAQLITE_PARSE_OK) {
+    return sql.AddTraceback(0, base::ErrStatus("Expected a pipeline"));
+  }
+  SyntaqliteParser* p = parser.get();
+  NodeSourceFn source = [p, &sql](uint32_t node) {
+    uint32_t len = 0;
+    uint32_t offset = 0;
+    syntaqlite_parser_node_text(p, node, &len, &offset);
+    return sql.Substr(offset, len);
+  };
+  PassedFn none;
+  SyntaqliteParser* outer_parser = std::exchange(p_, p);
+  const NodeSourceFn* outer_source = std::exchange(source_, &source);
+  const PassedFn* outer_passed = std::exchange(passed_, &none);
+  auto out = TranslateSubpipeline(syntaqlite_result_root(p));
+  p_ = outer_parser;
+  source_ = outer_source;
+  passed_ = outer_passed;
   return out;
 }
 

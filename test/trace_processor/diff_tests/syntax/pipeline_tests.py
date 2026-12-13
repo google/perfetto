@@ -4438,6 +4438,39 @@ class PerfettoPipeline(TestSuite):
         3.500000
         """))
 
+  def test_pipeline_reads_pipeline_view(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+          SELECT 1 AS a UNION ALL SELECT 2 UNION ALL SELECT 3;
+        CREATE PERFETTO VIEW v AS FROM t |> WHERE a > 1;
+        CREATE PERFETTO VIEW w AS FROM v |> EXTEND a * 10 AS b;
+        FROM w |> AGGREGATE SUM(b) AS s;
+        """,
+        out=Csv("""
+        "s"
+        50
+        """))
+
+  def test_pipeline_reads_view_dropped_and_made_again(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+          SELECT 1 AS a UNION ALL SELECT 2 UNION ALL SELECT 3;
+        CREATE PERFETTO VIEW v AS FROM t |> WHERE a > 1;
+        DROP VIEW v;
+        CREATE VIEW v AS SELECT a FROM t WHERE a > 2;
+        FROM v |> AGGREGATE COUNT(*) AS n;
+        """,
+        out=Csv("""
+        "n"
+        1
+        """))
+
   def test_pipeline_view_reads_replaced_table(self):
     return DiffTestBlueprint(
         trace=TextProto(r''),

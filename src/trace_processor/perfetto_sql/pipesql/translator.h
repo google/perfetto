@@ -39,6 +39,10 @@ class Catalog : public pipeline::Catalog,
                 public perfetto_sql::analysis::Catalog {
  public:
   ~Catalog() override;
+
+  // The text of the pipeline the view `name` is, if it is one.
+  virtual std::optional<std::string> FindPipelineView(
+      std::string_view name) const;
 };
 
 // Maps a syntaqlite AST node ID to its SqlSource span for diagnostics.

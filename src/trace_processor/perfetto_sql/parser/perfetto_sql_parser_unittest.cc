@@ -912,6 +912,16 @@ TEST_F(PerfettoSqlParserTest, PipelineSourceWithItsOwnCteIsNotPassed) {
       << sql;
 }
 
+// A view which is a pipeline is compiled into a pipeline reading it, not read
+// through SQLite.
+TEST_F(PerfettoSqlParserTest, PipelineViewsAreCompiledIn) {
+  catalog_.AddPipelineView("v", "FROM slice |> WHERE id > 1");
+  auto statement = PerfettoSqlParser::TranslatePipelineText(
+      SqlSource::FromExecuteQuery("FROM v |> SELECT id"), catalog_, {});
+  ASSERT_TRUE(statement.ok()) << statement.status().message();
+  EXPECT_THAT(statement->MoveSqlSourcesToArgs(0), testing::IsEmpty());
+}
+
 TEST_F(PerfettoSqlParserTest, Subpipelines) {
   for (const char* sql : {
            "FROM (FROM slice |> DISTINCT) |> DISTINCT",
@@ -942,6 +952,7 @@ TEST_F(PerfettoSqlParserTest, CreatePerfettoViewWithSchema) {
                 SqlSource::FromExecuteQuery("SELECT 'a' as foo, 42 AS bar"),
                 SqlSource::FromExecuteQuery(
                     "CREATE VIEW foo AS SELECT 'a' as foo, 42 AS bar"),
+                std::nullopt,
             }));
   ASSERT_FALSE(parser.Next());
 }
@@ -966,6 +977,7 @@ TEST_F(PerfettoSqlParserTest, ParseComplexArgumentType) {
                 SqlSource::FromExecuteQuery("SELECT 'a' as foo, 42 AS bar"),
                 SqlSource::FromExecuteQuery(
                     "CREATE VIEW foo AS SELECT 'a' as foo, 42 AS bar"),
+                std::nullopt,
             }));
   ASSERT_FALSE(parser.Next());
 }
