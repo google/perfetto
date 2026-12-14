@@ -25,6 +25,7 @@
 #include "src/traced/probes/ftrace/ftrace_stats.h"
 #include "src/traced/probes/ftrace/predefined_tracepoints.h"
 #include "src/traced/probes/ftrace/proto_translation_table.h"
+#include "src/traced/probes/ftrace/test/fake_tracefs.h"
 #include "src/traced/probes/ftrace/tracefs.h"
 #include "test/gtest_and_gmock.h"
 
@@ -33,13 +34,13 @@ using testing::AnyNumber;
 using testing::Contains;
 using testing::ElementsAre;
 using testing::ElementsAreArray;
-using testing::Eq;
 using testing::IsEmpty;
 using testing::NiceMock;
 using testing::Not;
 using testing::Return;
 using testing::StartsWith;
 using testing::UnorderedElementsAre;
+using testing::UnorderedElementsAreArray;
 
 namespace perfetto {
 namespace {
@@ -70,81 +71,11 @@ FtraceConfig CreateFtraceConfig(const std::set<std::string>& names) {
   return config;
 }
 
-class MockTracefs : public Tracefs {
- public:
-  MockTracefs() : Tracefs("/root/") {
-    ON_CALL(*this, NumberOfCpus()).WillByDefault(Return(1));
-    ON_CALL(*this, WriteToFile(_, _)).WillByDefault(Return(true));
-    ON_CALL(*this, AppendToFile(_, _)).WillByDefault(Return(true));
-    ON_CALL(*this, ClearFile(_)).WillByDefault(Return(true));
-    ON_CALL(*this, NumberOfCpus()).WillByDefault(Return(1));
-    ON_CALL(*this, NumberOfOnlineCpus()).WillByDefault(Return(1));
-    ON_CALL(*this, IsFileWriteable(_)).WillByDefault(Return(true));
-    ON_CALL(*this, IsFileReadable(_)).WillByDefault(Return(true));
-    EXPECT_CALL(*this, NumberOfCpus()).Times(AnyNumber());
-    EXPECT_CALL(*this, NumberOfOnlineCpus()).Times(AnyNumber());
-  }
-
-  MOCK_METHOD(bool,
-              WriteToFile,
-              (const std::string& path, const std::string& str),
-              (override));
-  MOCK_METHOD(bool,
-              AppendToFile,
-              (const std::string& path, const std::string& str),
-              (override));
-  MOCK_METHOD(char, ReadOneCharFromFile, (const std::string& path), (override));
-  MOCK_METHOD(bool, ClearFile, (const std::string& path), (override));
-  MOCK_METHOD(std::string,
-              ReadFileIntoString,
-              (const std::string& path),
-              (const, override));
-  MOCK_METHOD(size_t, NumberOfCpus, (), (const, override));
-  MOCK_METHOD(size_t, NumberOfOnlineCpus, (), (const, override));
-  MOCK_METHOD(const std::set<std::string>,
-              GetEventNamesForGroup,
-              (const std::string& path),
-              (const, override));
-  MOCK_METHOD(std::string,
-              ReadEventFormat,
-              (const std::string& group, const std::string& name),
-              (const, override));
-  MOCK_METHOD(bool, IsFileWriteable, (const std::string& path), (override));
-  MOCK_METHOD(bool, IsFileReadable, (const std::string& path), (override));
-};
-
 class MockAtraceWrapper : public AtraceWrapper {
  public:
   MOCK_METHOD(bool, RunAtrace, (const std::vector<std::string>&, std::string*));
   MOCK_METHOD(bool, SupportsUserspaceOnly, ());
   MOCK_METHOD(bool, SupportsPreferSdk, ());
-};
-
-class MockProtoTranslationTable : public ProtoTranslationTable {
- public:
-  MockProtoTranslationTable(NiceMock<MockTracefs>* tracefs,
-                            const std::vector<Event>& events,
-                            std::vector<Field> common_fields,
-                            FtracePageHeaderSpec ftrace_page_header_spec,
-                            CompactSchedEventFormat compact_sched_format)
-      : ProtoTranslationTable(tracefs,
-                              events,
-                              common_fields,
-                              ftrace_page_header_spec,
-                              compact_sched_format,
-                              PrintkMap()) {}
-  MOCK_METHOD(Event*,
-              CreateGenericEvent,
-              (const GroupAndName& group_and_name),
-              (override));
-  MOCK_METHOD(Event*,
-              CreateKprobeEvent,
-              (const GroupAndName& group_and_name),
-              (override));
-  MOCK_METHOD(const Event*,
-              GetEvent,
-              (const GroupAndName& group_and_name),
-              (const, override));
 };
 
 TEST(ComputeCpuBufferSizeInPagesTest, DifferentCases) {
@@ -197,16 +128,6 @@ class FtraceConfigMuxerTest : public ::testing::Test {
     ON_CALL(atrace_wrapper_, SupportsPreferSdk).WillByDefault(Return(true));
   }
 
-  std::unique_ptr<MockProtoTranslationTable> GetMockTable() {
-    std::vector<Field> common_fields;
-    std::vector<Event> events;
-    return std::unique_ptr<MockProtoTranslationTable>(
-        new MockProtoTranslationTable(
-            &tracefs_, events, std::move(common_fields),
-            ProtoTranslationTable::DefaultPageHeaderSpecForTesting(),
-            InvalidCompactSchedEventFormatForTesting()));
-  }
-
   SyscallTable GetSyscallTable() {
     return SyscallTable::Load<FakeSyscallTable>();
   }
@@ -217,6 +138,7 @@ class FtraceConfigMuxerTest : public ::testing::Test {
         table, &tracefs_);
   }
 
+  // Also creates the tracefs files of the table's events.
   std::unique_ptr<ProtoTranslationTable> CreateFakeTable(
       CompactSchedEventFormat compact_format =
           InvalidCompactSchedEventFormatForTesting()) {
@@ -286,13 +208,20 @@ class FtraceConfigMuxerTest : public ::testing::Test {
       events.push_back(event);
     }
 
+    for (const Event& event : events)
+      tracefs_.AddEvent(event.group, event.name);
+    // Not in the table, but in the "sched" atrace category.
+    tracefs_.AddEvent("sched", "sched_cpu_hotplug");
+    tracefs_.SetFile("events/raw_syscalls/sys_enter/filter", "");
+    tracefs_.SetFile("events/raw_syscalls/sys_exit/filter", "");
+
     return std::unique_ptr<ProtoTranslationTable>(new ProtoTranslationTable(
         &tracefs_, events, std::move(common_fields),
         ProtoTranslationTable::DefaultPageHeaderSpecForTesting(),
         compact_format, PrintkMap()));
   }
 
-  NiceMock<MockTracefs> tracefs_;
+  FakeTracefs tracefs_;
   NiceMock<MockAtraceWrapper> atrace_wrapper_;
 };
 
@@ -322,11 +251,6 @@ TEST_F(FtraceConfigMuxerTest, CompactSchedConfig) {
   FtraceConfigMuxer muxer(&tracefs_, &atrace_wrapper_, table.get(),
                           GetSyscallTable(),
                           GetAccessiblePredefinedTracePoints(table.get()), {});
-
-  ON_CALL(tracefs_, ReadFileIntoString("/root/current_tracer"))
-      .WillByDefault(Return("nop"));
-  ON_CALL(tracefs_, ReadFileIntoString("/root/events/enable"))
-      .WillByDefault(Return("0"));
 
   {
     // Explicitly enabled.
@@ -392,11 +316,6 @@ TEST_F(FtraceConfigMuxerTest, AtraceAddedEvents) {
   auto fake_table = CreateFakeTable();
   FtraceConfigMuxer muxer(&tracefs_, &atrace_wrapper_, fake_table.get(),
                           GetSyscallTable(), predefined_events, vendor_events);
-
-  ON_CALL(tracefs_, ReadFileIntoString("/root/current_tracer"))
-      .WillByDefault(Return("nop"));
-  ON_CALL(tracefs_, ReadFileIntoString("/root/events/enable"))
-      .WillByDefault(Return("0"));
 
   // Case 1: both predefined and vendor events enabled when the category is
   // enabled.
@@ -471,6 +390,11 @@ TEST_F(FtraceConfigMuxerTest, AtraceAddedEvents) {
 // ProtoTranslationTable.
 class FtraceConfigMuxerFakeTableTest : public FtraceConfigMuxerTest {
  protected:
+  void SetUp() override {
+    // Ignore the writes from constructing the muxer.
+    tracefs_.TakeWrites();
+  }
+
   std::unique_ptr<ProtoTranslationTable> table_ = CreateFakeTable();
   FtraceConfigMuxer model_ =
       FtraceConfigMuxer(&tracefs_,
@@ -486,27 +410,16 @@ TEST_F(FtraceConfigMuxerFakeTableTest, GenericSyscallFiltering) {
   *config.add_syscall_events() = "sys_open";
   *config.add_syscall_events() = "sys_read";
 
-  ON_CALL(tracefs_, ReadFileIntoString("/root/trace_clock"))
-      .WillByDefault(Return("[local] global boot"));
-  EXPECT_CALL(tracefs_, ReadFileIntoString("/root/trace_clock"))
-      .Times(AnyNumber());
-  EXPECT_CALL(tracefs_, ReadFileIntoString("/root/current_tracer"))
-      .WillOnce(Return("nop"));
-  EXPECT_CALL(tracefs_, ReadOneCharFromFile("/root/tracing_on"))
-      .WillOnce(Return('1'));
-  EXPECT_CALL(tracefs_, WriteToFile(_, _)).WillRepeatedly(Return(true));
-  EXPECT_CALL(tracefs_,
-              WriteToFile("/root/events/raw_syscalls/sys_enter/filter",
-                          "id == 0 || id == 1"));
-  EXPECT_CALL(tracefs_, WriteToFile("/root/events/raw_syscalls/sys_exit/filter",
-                                    "id == 0 || id == 1"));
-
   FtraceConfigId id = 37;
   ASSERT_TRUE(model_.SetupConfig(id, config));
   ASSERT_TRUE(model_.ActivateConfig(id));
 
   const std::set<size_t>& filter = model_.GetSyscallFilterForTesting();
   ASSERT_THAT(filter, UnorderedElementsAre(0, 1));
+  EXPECT_EQ(tracefs_.GetFile("events/raw_syscalls/sys_enter/filter"),
+            "id == 0 || id == 1");
+  EXPECT_EQ(tracefs_.GetFile("events/raw_syscalls/sys_exit/filter"),
+            "id == 0 || id == 1");
 }
 
 TEST_F(FtraceConfigMuxerFakeTableTest, UnknownSyscallFilter) {
@@ -514,51 +427,31 @@ TEST_F(FtraceConfigMuxerFakeTableTest, UnknownSyscallFilter) {
   config.add_syscall_events("sys_open");
   config.add_syscall_events("sys_not_a_call");
 
-  ON_CALL(tracefs_, ReadFileIntoString("/root/trace_clock"))
-      .WillByDefault(Return("[local] global boot"));
-  EXPECT_CALL(tracefs_, ReadFileIntoString("/root/trace_clock"))
-      .Times(AnyNumber());
-  EXPECT_CALL(tracefs_, ReadFileIntoString("/root/current_tracer"))
-      .WillOnce(Return("nop"));
-  EXPECT_CALL(tracefs_, ReadOneCharFromFile("/root/tracing_on"))
-      .WillOnce(Return('1'));
-
   // Unknown syscall is ignored.
   ASSERT_TRUE(model_.SetupConfig(/*id = */ 73, config));
   ASSERT_THAT(model_.GetSyscallFilterForTesting(), UnorderedElementsAre(0));
+  EXPECT_EQ(tracefs_.GetFile("events/raw_syscalls/sys_enter/filter"),
+            "id == 0");
 }
 
 TEST_F(FtraceConfigMuxerFakeTableTest, AllSyscallsLeaveOutTheTrampolines) {
   FtraceConfig config = CreateFtraceConfig({"raw_syscalls/sys_enter"});
 
-  ON_CALL(tracefs_, ReadFileIntoString("/root/trace_clock"))
-      .WillByDefault(Return("[local] global boot"));
-  EXPECT_CALL(tracefs_, ReadFileIntoString("/root/trace_clock"))
-      .Times(AnyNumber());
-  EXPECT_CALL(tracefs_, ReadFileIntoString("/root/current_tracer"))
-      .WillOnce(Return("nop"));
-  EXPECT_CALL(tracefs_, ReadOneCharFromFile("/root/tracing_on"))
-      .WillOnce(Return('1'));
-  EXPECT_CALL(tracefs_, WriteToFile(_, _)).WillRepeatedly(Return(true));
-  // Every call but the two the kernel's trampolines make, whose exits
-  // carry no number.
-  EXPECT_CALL(tracefs_,
-              WriteToFile("/root/events/raw_syscalls/sys_enter/filter",
-                          "id != 2 && id != 3"));
-  EXPECT_CALL(tracefs_, WriteToFile("/root/events/raw_syscalls/sys_exit/filter",
-                                    "id != -1"));
-
   FtraceConfigId id = 38;
   ASSERT_TRUE(model_.SetupConfig(id, config));
   ASSERT_TRUE(model_.ActivateConfig(id));
   ASSERT_THAT(model_.GetSyscallFilterForTesting(), UnorderedElementsAre());
+  // Every call but the two the kernel's trampolines make, whose exits
+  // carry no number.
+  EXPECT_EQ(tracefs_.GetFile("events/raw_syscalls/sys_enter/filter"),
+            "id != 2 && id != 3");
+  EXPECT_EQ(tracefs_.GetFile("events/raw_syscalls/sys_exit/filter"),
+            "id != -1");
 
   // Cleared once nothing traces syscalls.
-  EXPECT_CALL(tracefs_,
-              WriteToFile("/root/events/raw_syscalls/sys_enter/filter", "0"));
-  EXPECT_CALL(tracefs_,
-              WriteToFile("/root/events/raw_syscalls/sys_exit/filter", "0"));
   ASSERT_TRUE(model_.RemoveConfig(id));
+  EXPECT_EQ(tracefs_.GetFile("events/raw_syscalls/sys_enter/filter"), "0");
+  EXPECT_EQ(tracefs_.GetFile("events/raw_syscalls/sys_exit/filter"), "0");
 }
 
 TEST_F(FtraceConfigMuxerFakeTableTest, SyscallFilterMuxing) {
@@ -572,9 +465,6 @@ TEST_F(FtraceConfigMuxerFakeTableTest, SyscallFilterMuxing) {
 
   FtraceConfig syscall_read_config = syscall_config;
   syscall_read_config.add_syscall_events("sys_read");
-
-  ON_CALL(tracefs_, ReadFileIntoString("/root/current_tracer"))
-      .WillByDefault(Return("nop"));
 
   // Expect no filter for non-syscall config.
   ASSERT_TRUE(model_.SetupConfig(/* id= */ 179239, empty_config));
@@ -606,29 +496,19 @@ TEST_F(FtraceConfigMuxerFakeTableTest, SyscallFilterMuxing) {
 }
 
 TEST_F(FtraceConfigMuxerFakeTableTest, TurnFtraceOnOff) {
+  tracefs_.SetFile("tracing_on", "1");
   FtraceConfig config = CreateFtraceConfig({"sched_switch", "foo"});
-
-  EXPECT_CALL(tracefs_, ReadFileIntoString("/root/current_tracer"))
-      .WillOnce(Return("nop"));
-  EXPECT_CALL(tracefs_, ReadOneCharFromFile("/root/tracing_on"))
-      .WillOnce(Return('1'));
-  EXPECT_CALL(tracefs_, WriteToFile("/root/tracing_on", "0"));
-  EXPECT_CALL(tracefs_, WriteToFile("/root/events/enable", "0"));
-  EXPECT_CALL(tracefs_, ClearFile("/root/trace"));
-  ON_CALL(tracefs_, ReadFileIntoString("/root/trace_clock"))
-      .WillByDefault(Return("[local] global boot"));
-  EXPECT_CALL(tracefs_, ReadFileIntoString("/root/trace_clock"))
-      .Times(AnyNumber());
-  EXPECT_CALL(tracefs_, WriteToFile("/root/buffer_size_kb", _));
-  EXPECT_CALL(tracefs_, WriteToFile("/root/trace_clock", "boot"));
-  EXPECT_CALL(tracefs_,
-              WriteToFile("/root/events/sched/sched_switch/enable", "1"));
 
   FtraceConfigId id = 97;
   ASSERT_TRUE(model_.SetupConfig(id, config));
+  EXPECT_THAT(tracefs_.TakeWrites(),
+              UnorderedElementsAre(
+                  "write tracing_on 0", "write events/enable 0", "clear trace",
+                  StartsWith("write buffer_size_kb "), "write trace_clock boot",
+                  "write events/sched/sched_switch/enable 1"));
 
-  EXPECT_CALL(tracefs_, WriteToFile("/root/tracing_on", "1"));
   ASSERT_TRUE(model_.ActivateConfig(id));
+  EXPECT_THAT(tracefs_.TakeWrites(), ElementsAre("write tracing_on 1"));
 
   const FtraceDataSourceConfig* ds_config = model_.GetDataSourceConfig(id);
   ASSERT_TRUE(ds_config);
@@ -639,39 +519,29 @@ TEST_F(FtraceConfigMuxerFakeTableTest, TurnFtraceOnOff) {
   ASSERT_THAT(central_filter->GetEnabledEvents(),
               ElementsAreArray({kFakeSchedSwitchEventId}));
 
-  ASSERT_TRUE(testing::Mock::VerifyAndClearExpectations(&tracefs_));
-  EXPECT_CALL(tracefs_, NumberOfCpus()).Times(AnyNumber());
-  EXPECT_CALL(tracefs_, WriteToFile("/root/buffer_percent", _))
-      .WillRepeatedly(Return(true));
-
-  EXPECT_CALL(tracefs_,
-              WriteToFile("/root/events/sched/sched_switch/enable", "0"));
-  EXPECT_CALL(tracefs_, WriteToFile("/root/tracing_on", "0"));
-  EXPECT_CALL(tracefs_, WriteToFile("/root/buffer_size_kb", PageSizeKb()));
-  EXPECT_CALL(tracefs_, WriteToFile("/root/events/enable", "0"));
-  EXPECT_CALL(tracefs_, ClearFile("/root/trace"));
-  EXPECT_CALL(tracefs_, WriteToFile("/root/tracing_on", "1"));
-
   ASSERT_TRUE(model_.RemoveConfig(id));
+  EXPECT_THAT(
+      tracefs_.TakeWrites(),
+      UnorderedElementsAre(
+          "write events/sched/sched_switch/enable 0", "write tracing_on 0",
+          "write buffer_size_kb " + PageSizeKb(), "write buffer_percent 50",
+          "write events/enable 0", "clear trace", "write tracing_on 1"));
+  EXPECT_EQ(tracefs_.GetFile("tracing_on"), "1");
 }
 
 TEST_F(FtraceConfigMuxerFakeTableTest, FtraceIsAlreadyOn) {
   FtraceConfig config = CreateFtraceConfig({"sched/sched_switch"});
 
   // If someone is using ftrace already don't stomp on what they are doing.
-  EXPECT_CALL(tracefs_, ReadFileIntoString("/root/current_tracer"))
-      .WillOnce(Return("function"));
+  tracefs_.SetFile("current_tracer", "function");
   ASSERT_FALSE(model_.SetupConfig(/* id= */ 123, config));
+  EXPECT_THAT(tracefs_.TakeWrites(), IsEmpty());
 }
 
 TEST_F(FtraceConfigMuxerFakeTableTest, Atrace) {
   FtraceConfig config = CreateFtraceConfig({"sched/sched_switch"});
   *config.add_atrace_categories() = "sched";
 
-  ON_CALL(tracefs_, ReadFileIntoString("/root/current_tracer"))
-      .WillByDefault(Return("nop"));
-  ON_CALL(tracefs_, ReadFileIntoString("/root/events/enable"))
-      .WillByDefault(Return("0"));
   EXPECT_CALL(atrace_wrapper_,
               RunAtrace(ElementsAreArray({"atrace", "--async_start",
                                           "--only_userspace", "sched"}),
@@ -708,10 +578,6 @@ TEST_F(FtraceConfigMuxerFakeTableTest, AtraceTwoApps) {
   *config.add_atrace_apps() = "com.google.android.gms.persistent";
   *config.add_atrace_apps() = "com.google.android.gms";
 
-  ON_CALL(tracefs_, ReadFileIntoString("/root/current_tracer"))
-      .WillByDefault(Return("nop"));
-  ON_CALL(tracefs_, ReadFileIntoString("/root/events/enable"))
-      .WillByDefault(Return("0"));
   EXPECT_CALL(
       atrace_wrapper_,
       RunAtrace(
@@ -750,10 +616,6 @@ TEST_F(FtraceConfigMuxerFakeTableTest, AtraceMultipleConfigs) {
   *config_c.add_atrace_apps() = "app_c";
   *config_c.add_atrace_categories() = "cat_c";
 
-  ON_CALL(tracefs_, ReadFileIntoString("/root/current_tracer"))
-      .WillByDefault(Return("nop"));
-  ON_CALL(tracefs_, ReadFileIntoString("/root/events/enable"))
-      .WillByDefault(Return("0"));
   EXPECT_CALL(
       atrace_wrapper_,
       RunAtrace(ElementsAreArray({"atrace", "--async_start", "--only_userspace",
@@ -822,10 +684,6 @@ TEST_F(FtraceConfigMuxerFakeTableTest, AtraceFailedConfig) {
   *config_c.add_atrace_categories() = "cat_1";
   *config_c.add_atrace_categories() = "cat_3";
 
-  ON_CALL(tracefs_, ReadFileIntoString("/root/current_tracer"))
-      .WillByDefault(Return("nop"));
-  ON_CALL(tracefs_, ReadFileIntoString("/root/events/enable"))
-      .WillByDefault(Return("0"));
   EXPECT_CALL(
       atrace_wrapper_,
       RunAtrace(ElementsAreArray({"atrace", "--async_start", "--only_userspace",
@@ -883,10 +741,6 @@ TEST_F(FtraceConfigMuxerFakeTableTest, AtraceDuplicateConfigs) {
   *config_b.add_atrace_apps() = "app_1";
   *config_b.add_atrace_categories() = "cat_1";
 
-  ON_CALL(tracefs_, ReadFileIntoString("/root/current_tracer"))
-      .WillByDefault(Return("nop"));
-  ON_CALL(tracefs_, ReadFileIntoString("/root/events/enable"))
-      .WillByDefault(Return("0"));
   EXPECT_CALL(
       atrace_wrapper_,
       RunAtrace(ElementsAreArray({"atrace", "--async_start", "--only_userspace",
@@ -920,10 +774,6 @@ TEST_F(FtraceConfigMuxerFakeTableTest, AtraceAndFtraceConfigs) {
   FtraceConfig config_d = CreateFtraceConfig({"sched/sched_cpu_hotplug"});
   *config_d.add_atrace_categories() = "d";
 
-  ON_CALL(tracefs_, ReadFileIntoString("/root/current_tracer"))
-      .WillByDefault(Return("nop"));
-  ON_CALL(tracefs_, ReadFileIntoString("/root/events/enable"))
-      .WillByDefault(Return("0"));
   FtraceConfigId id_a = 179;
   ASSERT_TRUE(model_.SetupConfig(id_a, config_a));
 
@@ -970,11 +820,6 @@ TEST_F(FtraceConfigMuxerFakeTableTest, AtraceErrorsPropagated) {
   *config.add_atrace_categories() = "cat_1";
   *config.add_atrace_categories() = "cat_2";
 
-  ON_CALL(tracefs_, ReadFileIntoString("/root/current_tracer"))
-      .WillByDefault(Return("nop"));
-  ON_CALL(tracefs_, ReadFileIntoString("/root/events/enable"))
-      .WillByDefault(Return("0"));
-
   EXPECT_CALL(
       atrace_wrapper_,
       RunAtrace(ElementsAreArray({"atrace", "--async_start", "--only_userspace",
@@ -1002,10 +847,6 @@ TEST_F(FtraceConfigMuxerFakeTableTest, AtracePreferTrackEvent) {
   *config_a.add_atrace_categories_prefer_sdk() = "cat_1";
   *config_a.add_atrace_categories_prefer_sdk() = "cat_2";
 
-  ON_CALL(tracefs_, ReadFileIntoString("/root/current_tracer"))
-      .WillByDefault(Return("nop"));
-  ON_CALL(tracefs_, ReadFileIntoString("/root/events/enable"))
-      .WillByDefault(Return("0"));
   EXPECT_CALL(
       atrace_wrapper_,
       RunAtrace(ElementsAreArray({"atrace", "--async_start", "--only_userspace",
@@ -1091,17 +932,10 @@ TEST_F(FtraceConfigMuxerFakeTableTest, SetupClockBoot) {
   FtraceConfig config;
   namespace pb0 = protos::pbzero;
 
-  // [local] -> write "boot" -> [boot]
-  EXPECT_CALL(tracefs_, ReadFileIntoString("/root/trace_clock"))
-      .WillRepeatedly(Return("[local] global boot"));
-  testing::Expectation write_expectation =
-      EXPECT_CALL(tracefs_, WriteToFile("/root/trace_clock", "boot"));
-  EXPECT_CALL(tracefs_, ReadFileIntoString("/root/trace_clock"))
-      .After(write_expectation)
-      .WillRepeatedly(Return("local global [boot]"));
-
+  tracefs_.SetFile("trace_clock", "[local] global boot");
   model_.SetupClockForTesting(config);
 
+  EXPECT_EQ(tracefs_.GetFile("trace_clock"), "local global [boot]");
   // unspecified = boot.
   EXPECT_EQ(model_.ftrace_clock(), pb0::FTRACE_CLOCK_UNSPECIFIED);
 }
@@ -1110,17 +944,10 @@ TEST_F(FtraceConfigMuxerFakeTableTest, SetupClockNoBoot) {
   FtraceConfig config;
   namespace pb0 = protos::pbzero;
 
-  // [local] -> write "global" -> [global]
-  EXPECT_CALL(tracefs_, ReadFileIntoString("/root/trace_clock"))
-      .WillRepeatedly(Return("[local] global"));
-  testing::Expectation write_expectation =
-      EXPECT_CALL(tracefs_, WriteToFile("/root/trace_clock", "global"));
-  EXPECT_CALL(tracefs_, ReadFileIntoString("/root/trace_clock"))
-      .After(write_expectation)
-      .WillRepeatedly(Return("local [global]"));
-
+  tracefs_.SetFile("trace_clock", "[local] global");
   model_.SetupClockForTesting(config);
 
+  EXPECT_EQ(tracefs_.GetFile("trace_clock"), "local [global]");
   EXPECT_EQ(model_.ftrace_clock(), pb0::FTRACE_CLOCK_GLOBAL);
 }
 
@@ -1129,11 +956,10 @@ TEST_F(FtraceConfigMuxerFakeTableTest, SetupClockUnknown) {
   namespace pb0 = protos::pbzero;
 
   // empty clock file (inaccessible due to file ACLs?)
-  EXPECT_CALL(tracefs_, ReadFileIntoString("/root/trace_clock"))
-      .WillRepeatedly(Return(""));
-  EXPECT_CALL(tracefs_, WriteToFile("/root/trace_clock", _)).Times(0);
-
+  tracefs_.SetFile("trace_clock", "");
   model_.SetupClockForTesting(config);
+
+  EXPECT_THAT(tracefs_.TakeWrites(), IsEmpty());
   EXPECT_EQ(model_.ftrace_clock(), pb0::FTRACE_CLOCK_UNKNOWN);
 }
 
@@ -1177,37 +1003,26 @@ TEST_F(FtraceConfigMuxerFakeTableTest, GetFtraceEventsAtraceCategories) {
 // Tests the enabling fallback logic that tries to use the "set_event" interface
 // if writing the individual xxx/enable file fails.
 TEST_F(FtraceConfigMuxerFakeTableTest, FallbackOnSetEvent) {
+  tracefs_.SetFile("tracing_on", "1");
+  tracefs_.RemoveFile("events/cgroup/cgroup_mkdir/enable");
   FtraceConfig config =
       CreateFtraceConfig({"sched/sched_switch", "cgroup/cgroup_mkdir"});
 
-  EXPECT_CALL(tracefs_, WriteToFile("/root/buffer_percent", _))
-      .WillRepeatedly(Return(true));
-
-  EXPECT_CALL(tracefs_, ReadFileIntoString("/root/current_tracer"))
-      .WillOnce(Return("nop"));
-  EXPECT_CALL(tracefs_, ReadOneCharFromFile("/root/tracing_on"))
-      .WillOnce(Return('1'));
-  EXPECT_CALL(tracefs_, WriteToFile("/root/tracing_on", "0"));
-  EXPECT_CALL(tracefs_, WriteToFile("/root/events/enable", "0"));
-  EXPECT_CALL(tracefs_, ClearFile("/root/trace"));
-  ON_CALL(tracefs_, ReadFileIntoString("/root/trace_clock"))
-      .WillByDefault(Return("[local] global boot"));
-  EXPECT_CALL(tracefs_, ReadFileIntoString("/root/trace_clock"))
-      .Times(AnyNumber());
-  EXPECT_CALL(tracefs_, WriteToFile("/root/buffer_size_kb", _));
-  EXPECT_CALL(tracefs_, WriteToFile("/root/trace_clock", "boot"));
-  EXPECT_CALL(tracefs_,
-              WriteToFile("/root/events/sched/sched_switch/enable", "1"));
-  EXPECT_CALL(tracefs_,
-              WriteToFile("/root/events/cgroup/cgroup_mkdir/enable", "1"))
-      .WillOnce(Return(false));
-  EXPECT_CALL(tracefs_, AppendToFile("/root/set_event", "cgroup:cgroup_mkdir"))
-      .WillOnce(Return(true));
   FtraceConfigId id = 97;
   ASSERT_TRUE(model_.SetupConfig(id, config));
+  EXPECT_THAT(tracefs_.TakeWrites(),
+              UnorderedElementsAre(
+                  "write tracing_on 0", "write events/enable 0", "clear trace",
+                  StartsWith("write buffer_size_kb "), "write trace_clock boot",
+                  "write events/sched/sched_switch/enable 1",
+                  "write events/cgroup/cgroup_mkdir/enable 1",
+                  "append set_event cgroup:cgroup_mkdir"));
+  EXPECT_THAT(
+      tracefs_.ReadEnabledEvents(),
+      UnorderedElementsAre("sched/sched_switch", "cgroup/cgroup_mkdir"));
 
-  EXPECT_CALL(tracefs_, WriteToFile("/root/tracing_on", "1"));
   ASSERT_TRUE(model_.ActivateConfig(id));
+  EXPECT_THAT(tracefs_.TakeWrites(), ElementsAre("write tracing_on 1"));
 
   const FtraceDataSourceConfig* ds_config = model_.GetDataSourceConfig(id);
   ASSERT_TRUE(ds_config);
@@ -1222,30 +1037,22 @@ TEST_F(FtraceConfigMuxerFakeTableTest, FallbackOnSetEvent) {
   EXPECT_THAT(central_filter->GetEnabledEvents(),
               Contains(kCgroupMkdirEventId));
 
-  EXPECT_CALL(tracefs_,
-              WriteToFile("/root/events/sched/sched_switch/enable", "0"));
-  EXPECT_CALL(tracefs_,
-              WriteToFile("/root/events/cgroup/cgroup_mkdir/enable", "0"))
-      .WillOnce(Return(false));
-  EXPECT_CALL(tracefs_, AppendToFile("/root/set_event", "!cgroup:cgroup_mkdir"))
-      .WillOnce(Return(true));
-  EXPECT_CALL(tracefs_, WriteToFile("/root/tracing_on", "0"));
-  EXPECT_CALL(tracefs_, WriteToFile("/root/buffer_size_kb", PageSizeKb()));
-  EXPECT_CALL(tracefs_, WriteToFile("/root/events/enable", "0"));
-  EXPECT_CALL(tracefs_, ClearFile("/root/trace"));
-  EXPECT_CALL(tracefs_, WriteToFile("/root/tracing_on", "1"));
   ASSERT_TRUE(model_.RemoveConfig(id));
+  EXPECT_THAT(
+      tracefs_.TakeWrites(),
+      UnorderedElementsAre(
+          "write events/sched/sched_switch/enable 0",
+          "write events/cgroup/cgroup_mkdir/enable 0",
+          "append set_event !cgroup:cgroup_mkdir", "write tracing_on 0",
+          "write buffer_size_kb " + PageSizeKb(), "write buffer_percent 50",
+          "write events/enable 0", "clear trace", "write tracing_on 1"));
+  EXPECT_THAT(tracefs_.ReadEnabledEvents(), IsEmpty());
 }
 
 TEST_F(FtraceConfigMuxerFakeTableTest, CompactSchedConfigWithInvalidFormat) {
   // Request compact encoding.
   FtraceConfig config = CreateFtraceConfig({"sched/sched_switch"});
   config.mutable_compact_sched()->set_enabled(true);
-
-  ON_CALL(tracefs_, ReadFileIntoString("/root/current_tracer"))
-      .WillByDefault(Return("nop"));
-  ON_CALL(tracefs_, ReadFileIntoString("/root/events/enable"))
-      .WillByDefault(Return("0"));
 
   FtraceConfigId id = 67;
   ASSERT_TRUE(model_.SetupConfig(id, config));
@@ -1262,8 +1069,7 @@ TEST_F(FtraceConfigMuxerFakeTableTest, CompactSchedConfigWithInvalidFormat) {
 
 TEST_F(FtraceConfigMuxerFakeTableTest, SkipGenericEventsOption) {
   static constexpr int kFtraceGenericEventId = 42;
-  ON_CALL(tracefs_, ReadEventFormat("sched", "generic"))
-      .WillByDefault(Return(R"(name: generic
+  tracefs_.AddEvent("sched", "generic", R"(name: generic
 ID: 42
 format:
 	field:int common_pid;	offset:0;	size:4;	signed:1;
@@ -1271,7 +1077,7 @@ format:
 	field:u32 field_a;	offset:4;	size:4;	signed:0;
 	field:int field_b;	offset:8;	size:4;	signed:1;
 
-print fmt: "unused")"));
+print fmt: "unused")");
 
   // Data source asking for one known and one generic event.
   FtraceConfig config_default =
@@ -1281,11 +1087,6 @@ print fmt: "unused")"));
   FtraceConfig config_with_disable =
       CreateFtraceConfig({"sched/sched_switch", "sched/generic"});
   config_with_disable.set_disable_generic_events(true);
-
-  ON_CALL(tracefs_, ReadFileIntoString("/root/current_tracer"))
-      .WillByDefault(Return("nop"));
-  ON_CALL(tracefs_, ReadFileIntoString("/root/events/enable"))
-      .WillByDefault(Return("0"));
 
   {
     FtraceConfigId id = 123;
@@ -1309,6 +1110,10 @@ print fmt: "unused")"));
 }
 
 TEST_F(FtraceConfigMuxerFakeTableTest, Funcgraph) {
+  // Leftovers from a previous session, to be cleared.
+  tracefs_.SetFile("set_ftrace_filter", "foo");
+  tracefs_.SetFile("set_graph_function", "bar");
+
   FtraceConfig config;
   config.set_enable_function_graph(true);
   *config.add_function_filters() = "sched*";
@@ -1317,58 +1122,39 @@ TEST_F(FtraceConfigMuxerFakeTableTest, Funcgraph) {
   *config.add_function_graph_roots() = "sched*";
   *config.add_function_graph_roots() = "*mm_fault";
 
-  ON_CALL(tracefs_, ReadFileIntoString("/root/current_tracer"))
-      .WillByDefault(Return("nop"));
-
-  EXPECT_CALL(tracefs_, WriteToFile(_, _)).WillRepeatedly(Return(true));
-
-  EXPECT_CALL(tracefs_, ClearFile("/root/trace"));
-
   // Set up config, assert that the tracefs writes happened:
-  EXPECT_CALL(tracefs_, ClearFile("/root/set_ftrace_filter"));
-  EXPECT_CALL(tracefs_, ClearFile("/root/set_graph_function"));
-  EXPECT_CALL(tracefs_, AppendToFile("/root/set_ftrace_filter",
-                                     "sched*\nhandle_mm_fault"))
-      .WillOnce(Return(true));
-  EXPECT_CALL(tracefs_,
-              AppendToFile("/root/set_graph_function", "sched*\n*mm_fault"))
-      .WillOnce(Return(true));
-  EXPECT_CALL(tracefs_, WriteToFile("/root/current_tracer", "function_graph"))
-      .WillOnce(Return(true));
   FtraceConfigId id = 43;
   ASSERT_TRUE(model_.SetupConfig(id, config));
-  ASSERT_TRUE(testing::Mock::VerifyAndClearExpectations(&tracefs_));
+  EXPECT_EQ(tracefs_.GetFile("set_ftrace_filter"), "sched*\nhandle_mm_fault");
+  EXPECT_EQ(tracefs_.GetFile("set_graph_function"), "sched*\n*mm_fault");
+  EXPECT_EQ(tracefs_.GetFile("current_tracer"), "function_graph");
+
   // Toggle config on and off, tracer won't be reset yet:
   ASSERT_TRUE(model_.ActivateConfig(id));
   ASSERT_TRUE(model_.RemoveConfig(id));
-  ASSERT_TRUE(testing::Mock::VerifyAndClearExpectations(&tracefs_));
+  EXPECT_EQ(tracefs_.GetFile("current_tracer"), "function_graph");
 
   // Emulate ftrace_controller's call to ResetCurrentTracer (see impl comments
   // for why RemoveConfig is insufficient).
-  EXPECT_CALL(tracefs_, ClearFile("/root/set_ftrace_filter"));
-  EXPECT_CALL(tracefs_, ClearFile("/root/set_graph_function"));
-  EXPECT_CALL(tracefs_, WriteToFile("/root/current_tracer", "nop"))
-      .WillOnce(Return(true));
   ASSERT_TRUE(model_.ResetCurrentTracer());
-  ASSERT_TRUE(testing::Mock::VerifyAndClearExpectations(&tracefs_));
+  EXPECT_EQ(tracefs_.GetFile("set_ftrace_filter"), "");
+  EXPECT_EQ(tracefs_.GetFile("set_graph_function"), "");
+  EXPECT_EQ(tracefs_.GetFile("current_tracer"), "nop");
 }
 
 TEST_F(FtraceConfigMuxerFakeTableTest, PreserveFtraceBufferNotSetBufferSizeKb) {
+  tracefs_.SetFile("tracing_on", "1");
+  tracefs_.SetFile("trace", "data");
+  tracefs_.SetFile("buffer_size_kb", "1234");
   FtraceConfig config = CreateFtraceConfig({"sched/sched_switch"});
-
   config.set_preserve_ftrace_buffer(true);
-  EXPECT_CALL(tracefs_, ReadOneCharFromFile("/root/tracing_on"))
-      .WillOnce(Return('1'));
-  ON_CALL(tracefs_, ReadFileIntoString("/root/trace_clock"))
-      .WillByDefault(Return("[local] global boot"));
-  EXPECT_CALL(tracefs_, ReadFileIntoString("/root/trace_clock"))
-      .Times(AnyNumber());
-  EXPECT_CALL(tracefs_, WriteToFile("/root/buffer_size_kb", _)).Times(0);
-  EXPECT_CALL(tracefs_,
-              WriteToFile("/root/events/sched/sched_switch/enable", "1"));
 
   FtraceConfigId id = 44;
   ASSERT_TRUE(model_.SetupConfig(id, config));
+
+  // Only the event got enabled, the buffer and the tracing state are intact.
+  EXPECT_THAT(tracefs_.TakeWrites(),
+              ElementsAre("write events/sched/sched_switch/enable 1"));
 }
 
 TEST_F(FtraceConfigMuxerFakeTableTest, TidFilter) {
@@ -1376,60 +1162,35 @@ TEST_F(FtraceConfigMuxerFakeTableTest, TidFilter) {
   config.add_tids_to_trace(123);
   config.add_tids_to_trace(456);
 
-  ON_CALL(tracefs_, ReadFileIntoString("/root/current_tracer"))
-      .WillByDefault(Return("nop"));
-
-  // Ignore other calls.
-  EXPECT_CALL(tracefs_, WriteToFile(Not("/root/set_event_pid"), _))
-      .Times(AnyNumber());
-  EXPECT_CALL(tracefs_, ClearFile(Not("/root/set_event_pid")))
-      .Times(AnyNumber());
-
-  EXPECT_CALL(tracefs_, WriteToFile("/root/set_event_pid", "123 456"))
-      .WillOnce(Return(true));
-
   FtraceConfigId id = 43;
   ASSERT_TRUE(model_.SetupConfig(id, config));
   ASSERT_TRUE(model_.GetExclusiveFeatureActiveForTesting());
+  EXPECT_EQ(tracefs_.GetFile("set_event_pid"), "123 456");
 
-  EXPECT_CALL(tracefs_, ClearFile("/root/set_event_pid"));
   ASSERT_TRUE(model_.RemoveConfig(id));
   ASSERT_FALSE(model_.GetExclusiveFeatureActiveForTesting());
+  EXPECT_EQ(tracefs_.GetFile("set_event_pid"), "");
 }
 
 TEST_F(FtraceConfigMuxerFakeTableTest, TracingCpuMask) {
+  tracefs_.SetFile("tracing_cpumask", "000000");
   FtraceConfig config;
   config.set_tracing_cpumask("ffffff");
-
-  ON_CALL(tracefs_, ReadFileIntoString("/root/current_tracer"))
-      .WillByDefault(Return("nop"));
-
-  // Ignore other calls.
-  EXPECT_CALL(tracefs_, ReadFileIntoString(Not("/root/tracing_cpumask")))
-      .Times(AnyNumber());
-  EXPECT_CALL(tracefs_, WriteToFile(Not("/root/tracing_cpumask"), _))
-      .Times(AnyNumber());
-
-  // Mock the initial state of the cpumask.
-  EXPECT_CALL(tracefs_, ReadFileIntoString("/root/tracing_cpumask"))
-      .WillOnce(Return("000000"));
-
-  // Expect the cpumask to be set.
-  EXPECT_CALL(tracefs_, WriteToFile("/root/tracing_cpumask", "ffffff"))
-      .WillOnce(Return(true));
 
   FtraceConfigId id = 43;
   ASSERT_TRUE(model_.SetupConfig(id, config));
   ASSERT_TRUE(model_.GetExclusiveFeatureActiveForTesting());
+  EXPECT_EQ(tracefs_.GetFile("tracing_cpumask"), "ffffff");
 
-  // Expect the cpumask to be restored.
-  EXPECT_CALL(tracefs_, WriteToFile("/root/tracing_cpumask", "000000"))
-      .WillOnce(Return(true));
+  // The cpumask is restored.
   ASSERT_TRUE(model_.RemoveConfig(id));
   ASSERT_FALSE(model_.GetExclusiveFeatureActiveForTesting());
+  EXPECT_EQ(tracefs_.GetFile("tracing_cpumask"), "000000");
 }
 
 TEST_F(FtraceConfigMuxerFakeTableTest, TracefsOptions) {
+  tracefs_.SetFile("options/record-tgid", "0");
+  tracefs_.SetFile("options/trace_printk", "1");
   FtraceConfig config;
   auto* opt1 = config.add_tracefs_options();
   opt1->set_name("record-tgid");
@@ -1438,38 +1199,17 @@ TEST_F(FtraceConfigMuxerFakeTableTest, TracefsOptions) {
   opt2->set_name("trace_printk");
   opt2->set_state(FtraceConfig::TracefsOption::STATE_DISABLED);
 
-  ON_CALL(tracefs_, ReadFileIntoString("/root/current_tracer"))
-      .WillByDefault(Return("nop"));
-
-  // Ignore other calls.
-  EXPECT_CALL(tracefs_, ReadFileIntoString(Not(StartsWith("/root/options/"))))
-      .Times(AnyNumber());
-  EXPECT_CALL(tracefs_, WriteToFile(Not(StartsWith("/root/options/")), _))
-      .Times(AnyNumber());
-
-  // Mock the initial state of the options.
-  EXPECT_CALL(tracefs_, ReadFileIntoString("/root/options/record-tgid"))
-      .WillOnce(Return("0"));
-  EXPECT_CALL(tracefs_, ReadFileIntoString("/root/options/trace_printk"))
-      .WillOnce(Return("1"));
-
-  // Expect the options to be set.
-  EXPECT_CALL(tracefs_, WriteToFile("/root/options/record-tgid", "1"))
-      .WillOnce(Return(true));
-  EXPECT_CALL(tracefs_, WriteToFile("/root/options/trace_printk", "0"))
-      .WillOnce(Return(true));
-
   FtraceConfigId id = 43;
   ASSERT_TRUE(model_.SetupConfig(id, config));
   ASSERT_TRUE(model_.GetExclusiveFeatureActiveForTesting());
+  EXPECT_EQ(tracefs_.GetFile("options/record-tgid"), "1");
+  EXPECT_EQ(tracefs_.GetFile("options/trace_printk"), "0");
 
-  // Expect the options to be restored.
-  EXPECT_CALL(tracefs_, WriteToFile("/root/options/record-tgid", "0"))
-      .WillOnce(Return(true));
-  EXPECT_CALL(tracefs_, WriteToFile("/root/options/trace_printk", "1"))
-      .WillOnce(Return(true));
+  // The options are restored.
   ASSERT_TRUE(model_.RemoveConfig(id));
   ASSERT_FALSE(model_.GetExclusiveFeatureActiveForTesting());
+  EXPECT_EQ(tracefs_.GetFile("options/record-tgid"), "0");
+  EXPECT_EQ(tracefs_.GetFile("options/trace_printk"), "1");
 }
 
 TEST_F(FtraceConfigMuxerFakeTableTest, TracefsOptionsInvalid) {
@@ -1477,9 +1217,6 @@ TEST_F(FtraceConfigMuxerFakeTableTest, TracefsOptionsInvalid) {
   auto* opt1 = config.add_tracefs_options();
   opt1->set_name("invalid;option");
   opt1->set_state(FtraceConfig::TracefsOption::STATE_ENABLED);
-
-  ON_CALL(tracefs_, ReadFileIntoString("/root/current_tracer"))
-      .WillByDefault(Return("nop"));
 
   FtraceConfigId id = 43;
   ASSERT_FALSE(model_.SetupConfig(id, config));
@@ -1491,28 +1228,12 @@ TEST_F(FtraceConfigMuxerFakeTableTest, TracefsOptionsNotFound) {
   opt1->set_name("not-found-option");
   opt1->set_state(FtraceConfig::TracefsOption::STATE_ENABLED);
 
-  ON_CALL(tracefs_, ReadFileIntoString("/root/current_tracer"))
-      .WillByDefault(Return("nop"));
-
-  // Ignore other calls.
-  EXPECT_CALL(tracefs_, ReadFileIntoString(Not(StartsWith("/root/options/"))))
-      .Times(AnyNumber());
-
-  // GetTracefsOption will return nullopt.
-  EXPECT_CALL(tracefs_, ReadFileIntoString("/root/options/not-found-option"))
-      .WillOnce(Return(""));
-
   FtraceConfigId id = 43;
   ASSERT_FALSE(model_.SetupConfig(id, config));
 }
 
 TEST_F(FtraceConfigMuxerFakeTableTest,
        ExclusiveFeatureFailsIfAnotherConfigActive) {
-  ON_CALL(tracefs_, ReadFileIntoString("/root/current_tracer"))
-      .WillByDefault(Return("nop"));
-  ON_CALL(tracefs_, ReadOneCharFromFile("/root/tracing_on"))
-      .WillByDefault(Return('0'));
-
   FtraceConfig regular_config;
   FtraceConfigId regular_id = 1;
   ASSERT_TRUE(model_.SetupConfig(regular_id, regular_config));
@@ -1525,30 +1246,20 @@ TEST_F(FtraceConfigMuxerFakeTableTest,
   EXPECT_EQ(errors.exclusive_feature_error,
             "Attempted to start an ftrace session with advanced features "
             "while another session was active.");
+  EXPECT_EQ(tracefs_.GetFile("set_event_pid"), "");
 
   ASSERT_TRUE(model_.RemoveConfig(regular_id));
 }
 
 TEST_F(FtraceConfigMuxerFakeTableTest,
        AnotherConfigFailsIfExclusiveFeatureActive) {
-  ON_CALL(tracefs_, ReadFileIntoString("/root/current_tracer"))
-      .WillByDefault(Return("nop"));
-  ON_CALL(tracefs_, ReadOneCharFromFile("/root/tracing_on"))
-      .WillByDefault(Return('0'));
-
   FtraceConfig advanced_config;
   advanced_config.add_tids_to_trace(123);
   FtraceConfigId advanced_id = 1;
 
-  // We only care about set_event_pid, so we'll ignore other calls.
-  EXPECT_CALL(tracefs_, WriteToFile(Not(Eq("/root/set_event_pid")), _))
-      .Times(AnyNumber());
-  EXPECT_CALL(tracefs_, ClearFile(Not(Eq("/root/set_event_pid"))))
-      .Times(AnyNumber());
-
-  EXPECT_CALL(tracefs_, WriteToFile("/root/set_event_pid", "123"));
   ASSERT_TRUE(model_.SetupConfig(advanced_id, advanced_config));
   ASSERT_TRUE(model_.GetExclusiveFeatureActiveForTesting());
+  EXPECT_EQ(tracefs_.GetFile("set_event_pid"), "123");
 
   FtraceConfig regular_config;
   FtraceConfigId regular_id = 2;
@@ -1558,15 +1269,68 @@ TEST_F(FtraceConfigMuxerFakeTableTest,
             "Attempted to start an ftrace session while another session with "
             "advanced features was active.");
 
-  EXPECT_CALL(tracefs_, ClearFile("/root/set_event_pid"));
   ASSERT_TRUE(model_.RemoveConfig(advanced_id));
   ASSERT_FALSE(model_.GetExclusiveFeatureActiveForTesting());
+  EXPECT_EQ(tracefs_.GetFile("set_event_pid"), "");
 }
+
+class MockProtoTranslationTable : public ProtoTranslationTable {
+ public:
+  MockProtoTranslationTable(const Tracefs* tracefs,
+                            const std::vector<Event>& events,
+                            std::vector<Field> common_fields,
+                            FtracePageHeaderSpec ftrace_page_header_spec,
+                            CompactSchedEventFormat compact_sched_format)
+      : ProtoTranslationTable(tracefs,
+                              events,
+                              common_fields,
+                              ftrace_page_header_spec,
+                              compact_sched_format,
+                              PrintkMap()) {}
+  MOCK_METHOD(Event*,
+              CreateGenericEvent,
+              (const GroupAndName& group_and_name),
+              (override));
+  MOCK_METHOD(Event*,
+              CreateKprobeEvent,
+              (const GroupAndName& group_and_name),
+              (override));
+  MOCK_METHOD(const Event*,
+              GetEvent,
+              (const GroupAndName& group_and_name),
+              (const, override));
+};
 
 // Fixture that constructs a FtraceConfigMuxer with a mock
 // ProtoTranslationTable.
 class FtraceConfigMuxerMockTableTest : public FtraceConfigMuxerTest {
  protected:
+  void SetUp() override {
+    // Ignore the writes from constructing the muxer.
+    tracefs_.TakeWrites();
+  }
+
+  // The writes of setting up a config enabling |events|.
+  std::vector<testing::Matcher<std::string>> SetupWrites(
+      const std::vector<std::string>& events) {
+    std::vector<testing::Matcher<std::string>> writes = {
+        "write tracing_on 0", "write events/enable 0", "clear trace",
+        StartsWith("write buffer_size_kb "), "write trace_clock boot"};
+    for (const std::string& event : events)
+      writes.push_back("write events/" + event + "/enable 1");
+    return writes;
+  }
+
+  std::unique_ptr<MockProtoTranslationTable> GetMockTable() {
+    std::vector<Field> common_fields;
+    std::vector<Event> events;
+    return std::unique_ptr<MockProtoTranslationTable>(
+        new MockProtoTranslationTable(
+            &tracefs_, events, std::move(common_fields),
+            ProtoTranslationTable::DefaultPageHeaderSpecForTesting(),
+            InvalidCompactSchedEventFormatForTesting()));
+  }
+
   std::unique_ptr<MockProtoTranslationTable> mock_table_ = GetMockTable();
   FtraceConfigMuxer model_ =
       FtraceConfigMuxer(&tracefs_,
@@ -1578,23 +1342,9 @@ class FtraceConfigMuxerMockTableTest : public FtraceConfigMuxerTest {
 };
 
 TEST_F(FtraceConfigMuxerMockTableTest, AddGenericEvent) {
+  tracefs_.AddEvent("power", "cpu_frequency");
   FtraceConfig config = CreateFtraceConfig({"power/cpu_frequency"});
 
-  EXPECT_CALL(tracefs_, ReadFileIntoString("/root/current_tracer"))
-      .WillOnce(Return("nop"));
-  EXPECT_CALL(tracefs_, ReadOneCharFromFile("/root/tracing_on"))
-      .WillOnce(Return('1'));
-  EXPECT_CALL(tracefs_, WriteToFile("/root/tracing_on", "0"));
-  EXPECT_CALL(tracefs_, WriteToFile("/root/events/enable", "0"));
-  EXPECT_CALL(tracefs_, ClearFile("/root/trace"));
-  ON_CALL(tracefs_, ReadFileIntoString("/root/trace_clock"))
-      .WillByDefault(Return("[local] global boot"));
-  EXPECT_CALL(tracefs_, ReadFileIntoString("/root/trace_clock"))
-      .Times(AnyNumber());
-  EXPECT_CALL(tracefs_, WriteToFile("/root/buffer_size_kb", _));
-  EXPECT_CALL(tracefs_, WriteToFile("/root/trace_clock", "boot"));
-  EXPECT_CALL(tracefs_,
-              WriteToFile("/root/events/power/cpu_frequency/enable", "1"));
   EXPECT_CALL(*mock_table_, GetEvent(GroupAndName("power", "cpu_frequency")))
       .Times(AnyNumber());
 
@@ -1609,9 +1359,11 @@ TEST_F(FtraceConfigMuxerMockTableTest, AddGenericEvent) {
 
   FtraceConfigId id = 7;
   ASSERT_TRUE(model_.SetupConfig(id, config));
+  EXPECT_THAT(tracefs_.TakeWrites(),
+              UnorderedElementsAreArray(SetupWrites({"power/cpu_frequency"})));
 
-  EXPECT_CALL(tracefs_, WriteToFile("/root/tracing_on", "1"));
   ASSERT_TRUE(model_.ActivateConfig(id));
+  EXPECT_THAT(tracefs_.TakeWrites(), ElementsAre("write tracing_on 1"));
 
   const FtraceDataSourceConfig* ds_config = model_.GetDataSourceConfig(id);
   ASSERT_TRUE(ds_config);
@@ -1632,6 +1384,9 @@ class FtraceConfigMuxerMockTableParamTest
 TEST_P(FtraceConfigMuxerMockTableParamTest, AddKprobeEvent) {
   auto kprobe_type = std::get<0>(GetParam());
   std::string group_name(std::get<1>(GetParam()));
+  std::string probe = group_name + "/fuse_file_write_iter";
+  // The kernel creates the event when the probe is added to kprobe_events.
+  tracefs_.AddEvent(group_name, "fuse_file_write_iter");
 
   FtraceConfig config;
   FtraceConfig::KprobeEvent kprobe_event;
@@ -1639,23 +1394,6 @@ TEST_P(FtraceConfigMuxerMockTableParamTest, AddKprobeEvent) {
   kprobe_event.set_probe("fuse_file_write_iter");
   kprobe_event.set_type(kprobe_type);
   *config.add_kprobe_events() = kprobe_event;
-
-  EXPECT_CALL(tracefs_, ReadFileIntoString("/root/current_tracer"))
-      .WillOnce(Return("nop"));
-  EXPECT_CALL(tracefs_, ReadOneCharFromFile("/root/tracing_on"))
-      .WillOnce(Return('1'));
-  EXPECT_CALL(tracefs_, WriteToFile("/root/tracing_on", "0"));
-  EXPECT_CALL(tracefs_, WriteToFile("/root/events/enable", "0"));
-  EXPECT_CALL(tracefs_, ClearFile("/root/trace"));
-  ON_CALL(tracefs_, ReadFileIntoString("/root/trace_clock"))
-      .WillByDefault(Return("[local] global boot"));
-  EXPECT_CALL(tracefs_, ReadFileIntoString("/root/trace_clock"))
-      .Times(AnyNumber());
-  EXPECT_CALL(tracefs_, WriteToFile("/root/buffer_size_kb", _));
-  EXPECT_CALL(tracefs_, WriteToFile("/root/trace_clock", "boot"));
-  EXPECT_CALL(tracefs_, WriteToFile("/root/events/" + group_name +
-                                        "/fuse_file_write_iter/enable",
-                                    "1"));
 
   static constexpr int kExpectedEventId = 77;
   Event event_to_return_kprobe;
@@ -1673,8 +1411,16 @@ TEST_P(FtraceConfigMuxerMockTableParamTest, AddKprobeEvent) {
 
   FtraceConfigId id = 7;
   ASSERT_TRUE(model_.SetupConfig(id, config));
+  std::string kprobe_def =
+      kprobe_type == protos::gen::FtraceConfig::KprobeEvent::KPROBE_TYPE_KPROBE
+          ? "p"
+          : "r" + std::string(kKretprobeDefaultMaxactives);
+  auto expected_writes = SetupWrites({probe});
+  expected_writes.push_back("append kprobe_events " + kprobe_def + ":" + probe +
+                            " fuse_file_write_iter");
+  EXPECT_THAT(tracefs_.TakeWrites(),
+              UnorderedElementsAreArray(expected_writes));
 
-  EXPECT_CALL(tracefs_, WriteToFile("/root/tracing_on", "1"));
   ASSERT_TRUE(model_.ActivateConfig(id));
 
   const FtraceDataSourceConfig* ds_config = model_.GetDataSourceConfig(id);
@@ -1699,6 +1445,9 @@ INSTANTIATE_TEST_SUITE_P(
             kKretprobeGroup)));
 
 TEST_F(FtraceConfigMuxerMockTableTest, AddKprobeBothEvent) {
+  tracefs_.AddEvent("perfetto_kprobes", "fuse_file_write_iter");
+  tracefs_.AddEvent("perfetto_kretprobes", "fuse_file_write_iter");
+
   FtraceConfig config;
   FtraceConfig::KprobeEvent kprobe_event;
 
@@ -1706,39 +1455,6 @@ TEST_F(FtraceConfigMuxerMockTableTest, AddKprobeBothEvent) {
   kprobe_event.set_type(
       protos::gen::FtraceConfig::KprobeEvent::KPROBE_TYPE_BOTH);
   *config.add_kprobe_events() = kprobe_event;
-
-  EXPECT_CALL(tracefs_, ReadFileIntoString("/root/current_tracer"))
-      .WillOnce(Return("nop"));
-  EXPECT_CALL(tracefs_, ReadOneCharFromFile("/root/tracing_on"))
-      .WillOnce(Return('1'));
-  EXPECT_CALL(tracefs_, WriteToFile("/root/tracing_on", "0"));
-  EXPECT_CALL(tracefs_, WriteToFile("/root/events/enable", "0"));
-  EXPECT_CALL(tracefs_, ClearFile("/root/trace"));
-  ON_CALL(tracefs_, ReadFileIntoString("/root/trace_clock"))
-      .WillByDefault(Return("[local] global boot"));
-  EXPECT_CALL(tracefs_, ReadFileIntoString("/root/trace_clock"))
-      .Times(AnyNumber());
-  EXPECT_CALL(tracefs_, WriteToFile("/root/buffer_size_kb", _));
-  EXPECT_CALL(tracefs_, WriteToFile("/root/trace_clock", "boot"));
-  EXPECT_CALL(
-      tracefs_,
-      WriteToFile("/root/events/perfetto_kprobes/fuse_file_write_iter/enable",
-                  "1"));
-  EXPECT_CALL(
-      tracefs_,
-      WriteToFile(
-          "/root/events/perfetto_kretprobes/fuse_file_write_iter/enable", "1"));
-  EXPECT_CALL(
-      tracefs_,
-      AppendToFile(
-          "/root/kprobe_events",
-          "p:perfetto_kprobes/fuse_file_write_iter fuse_file_write_iter"));
-  EXPECT_CALL(
-      tracefs_,
-      AppendToFile("/root/kprobe_events",
-                   std::string("r") + std::string(kKretprobeDefaultMaxactives) +
-                       ":perfetto_kretprobes/fuse_file_write_iter "
-                       "fuse_file_write_iter"));
 
   std::string g1(kKprobeGroup);
   static constexpr int kExpectedEventId = 77;
@@ -1772,8 +1488,19 @@ TEST_F(FtraceConfigMuxerMockTableTest, AddKprobeBothEvent) {
 
   FtraceConfigId id = 7;
   ASSERT_TRUE(model_.SetupConfig(id, config));
+  auto expected_writes =
+      SetupWrites({"perfetto_kprobes/fuse_file_write_iter",
+                   "perfetto_kretprobes/fuse_file_write_iter"});
+  expected_writes.push_back(
+      "append kprobe_events "
+      "p:perfetto_kprobes/fuse_file_write_iter fuse_file_write_iter");
+  expected_writes.push_back("append kprobe_events r" +
+                            std::string(kKretprobeDefaultMaxactives) +
+                            ":perfetto_kretprobes/fuse_file_write_iter "
+                            "fuse_file_write_iter");
+  EXPECT_THAT(tracefs_.TakeWrites(),
+              UnorderedElementsAreArray(expected_writes));
 
-  EXPECT_CALL(tracefs_, WriteToFile("/root/tracing_on", "1"));
   ASSERT_TRUE(model_.ActivateConfig(id));
 
   const FtraceDataSourceConfig* ds_config = model_.GetDataSourceConfig(id);
@@ -1787,30 +1514,9 @@ TEST_F(FtraceConfigMuxerMockTableTest, AddKprobeBothEvent) {
 }
 
 TEST_F(FtraceConfigMuxerMockTableTest, AddAllEvents) {
+  tracefs_.AddEvent("sched", "sched_switch");
+  tracefs_.AddEvent("sched", "sched_new_event");
   FtraceConfig config = CreateFtraceConfig({"sched/*"});
-
-  EXPECT_CALL(tracefs_, ReadFileIntoString("/root/current_tracer"))
-      .WillOnce(Return("nop"));
-  EXPECT_CALL(tracefs_, ReadOneCharFromFile("/root/tracing_on"))
-      .WillOnce(Return('1'));
-  EXPECT_CALL(tracefs_, WriteToFile("/root/tracing_on", "0"));
-  EXPECT_CALL(tracefs_, WriteToFile("/root/events/enable", "0"));
-  EXPECT_CALL(tracefs_, ClearFile("/root/trace"));
-  ON_CALL(tracefs_, ReadFileIntoString("/root/trace_clock"))
-      .WillByDefault(Return("[local] global boot"));
-  EXPECT_CALL(tracefs_, ReadFileIntoString("/root/trace_clock"))
-      .Times(AnyNumber());
-  EXPECT_CALL(tracefs_, WriteToFile("/root/buffer_size_kb", _));
-  EXPECT_CALL(tracefs_, WriteToFile("/root/trace_clock", "boot"));
-  EXPECT_CALL(tracefs_,
-              WriteToFile("/root/events/sched/sched_switch/enable", "1"));
-  EXPECT_CALL(tracefs_,
-              WriteToFile("/root/events/sched/sched_new_event/enable", "1"));
-
-  std::set<std::string> n = {"sched_switch", "sched_new_event"};
-  ON_CALL(tracefs_, GetEventNamesForGroup("events/sched"))
-      .WillByDefault(Return(n));
-  EXPECT_CALL(tracefs_, GetEventNamesForGroup("events/sched")).Times(1);
 
   // Non-generic event.
   static constexpr int kSchedSwitchEventId = 1;
@@ -1833,9 +1539,10 @@ TEST_F(FtraceConfigMuxerMockTableTest, AddAllEvents) {
 
   FtraceConfigId id = 13;
   ASSERT_TRUE(model_.SetupConfig(id, config));
-  ASSERT_TRUE(id);
+  EXPECT_THAT(tracefs_.TakeWrites(),
+              UnorderedElementsAreArray(SetupWrites(
+                  {"sched/sched_switch", "sched/sched_new_event"})));
 
-  EXPECT_CALL(tracefs_, WriteToFile("/root/tracing_on", "1"));
   ASSERT_TRUE(model_.ActivateConfig(id));
 
   const FtraceDataSourceConfig* ds_config = model_.GetDataSourceConfig(id);
@@ -1849,18 +1556,9 @@ TEST_F(FtraceConfigMuxerMockTableTest, AddAllEvents) {
 }
 
 TEST_F(FtraceConfigMuxerMockTableTest, TwoWildcardGroups) {
+  tracefs_.AddEvent("group_one", "foo");
+  tracefs_.AddEvent("group_two", "foo");
   FtraceConfig config = CreateFtraceConfig({"group_one/*", "group_two/*"});
-
-  std::set<std::string> event_names = {"foo"};
-  ON_CALL(tracefs_, GetEventNamesForGroup("events/group_one"))
-      .WillByDefault(Return(event_names));
-  EXPECT_CALL(tracefs_, GetEventNamesForGroup("events/group_one"))
-      .Times(AnyNumber());
-
-  ON_CALL(tracefs_, GetEventNamesForGroup("events/group_two"))
-      .WillByDefault(Return(event_names));
-  EXPECT_CALL(tracefs_, GetEventNamesForGroup("events/group_two"))
-      .Times(AnyNumber());
 
   static constexpr int kEventId1 = 1;
   Event event1;
@@ -1880,11 +1578,6 @@ TEST_F(FtraceConfigMuxerMockTableTest, TwoWildcardGroups) {
       .WillByDefault(Return(&event2));
   EXPECT_CALL(*mock_table_, GetEvent(GroupAndName("group_two", "foo")));
 
-  ON_CALL(tracefs_, ReadFileIntoString("/root/current_tracer"))
-      .WillByDefault(Return("nop"));
-  ON_CALL(tracefs_, ReadFileIntoString("/root/events/enable"))
-      .WillByDefault(Return("0"));
-
   FtraceConfigId id = 23;
   ASSERT_TRUE(model_.SetupConfig(id, config));
   ASSERT_TRUE(model_.ActivateConfig(id));
@@ -1900,6 +1593,8 @@ TEST_F(FtraceConfigMuxerMockTableTest, TwoWildcardGroups) {
 }
 
 TEST_F(FtraceConfigMuxerMockTableTest, AddSameNameEvents) {
+  tracefs_.AddEvent("group_one", "foo");
+  tracefs_.AddEvent("group_two", "foo");
   FtraceConfig config = CreateFtraceConfig({"group_one/foo", "group_two/foo"});
 
   static constexpr int kEventId1 = 1;
@@ -1919,11 +1614,6 @@ TEST_F(FtraceConfigMuxerMockTableTest, AddSameNameEvents) {
   ON_CALL(*mock_table_, GetEvent(GroupAndName("group_two", "foo")))
       .WillByDefault(Return(&event2));
   EXPECT_CALL(*mock_table_, GetEvent(GroupAndName("group_two", "foo")));
-
-  ON_CALL(tracefs_, ReadFileIntoString("/root/current_tracer"))
-      .WillByDefault(Return("nop"));
-  ON_CALL(tracefs_, ReadFileIntoString("/root/events/enable"))
-      .WillByDefault(Return("0"));
 
   FtraceConfigId id = 5;
   ASSERT_TRUE(model_.SetupConfig(id, config));
