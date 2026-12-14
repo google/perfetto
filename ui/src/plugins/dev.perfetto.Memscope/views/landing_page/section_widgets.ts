@@ -17,11 +17,17 @@
 // and the single-ratio bar.
 
 import m from 'mithril';
+import {Icons} from '../../../../base/semantic_icons';
+import {DataGrid} from '../../../../components/widgets/datagrid/datagrid';
+import type {ColumnSchema} from '../../../../components/widgets/datagrid/datagrid_schema';
+import type {Row} from '../../../../trace_processor/query_result';
+import {Anchor} from '../../../../widgets/anchor';
 import {EmptyState} from '../../../../widgets/empty_state';
 import {HelpTooltip} from '../../../../widgets/help_tooltip';
 import {Stack} from '../../../../widgets/stack';
 import {Panel} from '../../components/panel';
 import {Table} from '../../components/table';
+import {fmtSize} from '../../heap_dump_explorer/format';
 import {deltaColor, formatDelta} from './mem_format';
 import {memoryOverviewHref} from './memory_overview_route';
 import type {SnapshotSelection} from './snapshot_clusters';
@@ -197,4 +203,61 @@ export function deltaCell(
       delta === undefined ? 'new' : fmt(delta),
     ),
   ];
+}
+
+// Summary card wrapping a duplicate-objects DataGrid (duplicate bitmaps,
+// strings, etc.) with a header drill-down link and total wasted bytes count.
+export function duplicatePanel(opts: {
+  readonly title: string;
+  readonly groupCount: number;
+  readonly totalWasted: number;
+  readonly targetHref: string;
+  readonly linkLabel: string;
+  readonly schema: ColumnSchema;
+  readonly data: Row[];
+  readonly columns: Array<{id: string; field: string}>;
+}): m.Child {
+  const {
+    title,
+    groupCount,
+    totalWasted,
+    targetHref,
+    linkLabel,
+    schema,
+    data,
+    columns,
+  } = opts;
+  return m(
+    Panel,
+    m(Panel.Header, {
+      title,
+      controls: m(
+        Anchor,
+        {
+          href: targetHref,
+          icon: Icons.UpdateSelection,
+        },
+        linkLabel,
+      ),
+    }),
+    m(
+      Panel.Body,
+      m(Stack, {spacing: 'medium'}, [
+        m('p.pf-hde-desc', [
+          `${groupCount.toLocaleString()} group${groupCount === 1 ? '' : 's'} detected, wasting `,
+          m('span.pf-hde-mono.pf-hde-semibold', fmtSize(totalWasted)),
+          '.',
+        ]),
+        m(
+          '.pf-hde-dup-grid-container',
+          m(DataGrid, {
+            schema,
+            data,
+            initialColumns: columns,
+            fillHeight: true,
+          }),
+        ),
+      ]),
+    ),
+  );
 }

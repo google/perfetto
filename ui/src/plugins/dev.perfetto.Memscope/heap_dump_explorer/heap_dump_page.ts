@@ -234,12 +234,8 @@ export function createHeapViews(opts: HeapViewsOpts): HeapViews {
     );
 
   return {
-    overview: heapRoute(({ctx, activeDump, links}) =>
+    overview: heapRoute(({ctx}) =>
       m(OverviewView, {
-        engine,
-        activeDump,
-        hasFieldValues: session.hasFieldValues,
-        links,
         callout:
           ctx.query[DEFAULT_PAGE_CALLOUT_PARAM] === '1'
             ? overviewCallout

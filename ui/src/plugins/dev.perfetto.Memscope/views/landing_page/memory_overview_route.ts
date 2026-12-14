@@ -251,6 +251,26 @@ export const memoryOverviewHref = {
     viewPath: NativeViewPath,
   ): string =>
     `#!${MEMORY_OVERVIEW_ROUTE}/${snapshotSubpage(upid, snap)}/native/${viewPath}`,
+
+  javaStrings: (
+    upid: number,
+    snap: SnapshotSelection,
+    params: {readonly q?: string} = {},
+  ): string =>
+    memoryOverviewHref.java(upid, snap, {
+      view: 'strings',
+      params,
+    }),
+
+  javaArrays: (
+    upid: number,
+    snap: SnapshotSelection,
+    params: {readonly arrayHash?: string} = {},
+  ): string =>
+    memoryOverviewHref.java(upid, snap, {
+      view: 'arrays',
+      params,
+    }),
 };
 
 // Peels the leading `upid/<upid>` segment off a `/memory/<subpage>` path once
