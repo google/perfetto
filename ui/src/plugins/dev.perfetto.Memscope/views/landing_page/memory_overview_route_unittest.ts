@@ -169,9 +169,6 @@ describe('memory_overview_route', () => {
 
   it('matches all static Java views and parses ; matrix params', () => {
     expect(
-      matchMemoryOverviewSubpage('/upid/7/snapshot/1/java/overview')?.pattern,
-    ).toBe(MEMORY_ROUTES.javaOverview);
-    expect(
       matchMemoryOverviewSubpage('/upid/7/snapshot/1..3/java/flamegraph')
         ?.pattern,
     ).toBe(MEMORY_ROUTES.javaFlamegraph);
@@ -283,7 +280,7 @@ describe('memory_overview_route', () => {
 
   it('distinguishes Java and Native routes from summary and smaps routes', () => {
     expect(isSmapsRoute(MEMORY_ROUTES.summary)).toBe(false);
-    expect(isSmapsRoute(MEMORY_ROUTES.javaOverview)).toBe(false);
+    expect(isSmapsRoute(MEMORY_ROUTES.javaFlamegraph)).toBe(false);
     expect(isSmapsRoute(MEMORY_ROUTES.smaps)).toBe(true);
     expect(isSmapsRoute(MEMORY_ROUTES.smapsFiles)).toBe(true);
     expect(isSmapsRoute(MEMORY_ROUTES.smapsAnon)).toBe(true);
@@ -294,7 +291,6 @@ describe('memory_overview_route', () => {
     expect(isJavaRoute(MEMORY_ROUTES.smaps)).toBe(false);
     expect(isJavaRoute(MEMORY_ROUTES.smapsFiles)).toBe(false);
     expect(isJavaRoute(MEMORY_ROUTES.javaDefault)).toBe(true);
-    expect(isJavaRoute(MEMORY_ROUTES.javaOverview)).toBe(true);
     expect(isJavaRoute(MEMORY_ROUTES.javaObject)).toBe(true);
     expect(isJavaRoute(MEMORY_ROUTES.javaFlamegraphObjects)).toBe(true);
     expect(isJavaRoute(MEMORY_ROUTES.nativeFlamegraph)).toBe(false);
@@ -356,7 +352,6 @@ describe('memory_overview_route', () => {
         upid: 5,
         nextSnap: {baseId: 1, id: 3},
         preserveDynamicTab: false,
-        defaultHeapView: 'overview',
       }),
     ).toBe('upid/5/snapshot/1..3');
     expect(
@@ -365,7 +360,6 @@ describe('memory_overview_route', () => {
         upid: 5,
         nextSnap: {baseId: 1, id: 3},
         preserveDynamicTab: false,
-        defaultHeapView: 'overview',
       }),
     ).toBe('upid/5/snapshot/1..3/smaps');
     expect(
@@ -374,7 +368,6 @@ describe('memory_overview_route', () => {
         upid: 5,
         nextSnap: {baseId: 1, id: 3},
         preserveDynamicTab: false,
-        defaultHeapView: 'overview',
       }),
     ).toBe('upid/5/snapshot/1..3/smaps/anon');
     expect(
@@ -385,7 +378,6 @@ describe('memory_overview_route', () => {
         upid: 5,
         nextSnap: {id: 2},
         preserveDynamicTab: false,
-        defaultHeapView: 'overview',
       }),
     ).toBe('upid/5/snapshot/2/java/objects');
     expect(
@@ -396,7 +388,6 @@ describe('memory_overview_route', () => {
         upid: 5,
         nextSnap: {baseId: 1, id: 3},
         preserveDynamicTab: true,
-        defaultHeapView: 'overview',
       }),
     ).toBe('upid/5/snapshot/1..3/java/object/0x2a');
     expect(
@@ -407,7 +398,6 @@ describe('memory_overview_route', () => {
         upid: 5,
         nextSnap: {id: 2},
         preserveDynamicTab: false,
-        defaultHeapView: 'flamegraph',
       }),
     ).toBe('upid/5/snapshot/2/java/flamegraph');
 
@@ -417,7 +407,6 @@ describe('memory_overview_route', () => {
         upid: 5,
         nextSnap: {baseId: 1, id: 3},
         preserveDynamicTab: false,
-        defaultHeapView: 'overview',
       }),
     ).toBe('upid/5/snapshot/1..3/native/tree');
     expect(
@@ -426,7 +415,6 @@ describe('memory_overview_route', () => {
         upid: 5,
         nextSnap: {id: 2},
         preserveDynamicTab: false,
-        defaultHeapView: 'overview',
       }),
     ).toBe('upid/5/snapshot/2/native/flamegraph');
 
@@ -438,7 +426,6 @@ describe('memory_overview_route', () => {
         targetHasSmaps: true,
         targetHasJava: true,
         targetHasNative: true,
-        defaultHeapView: 'overview',
       }),
     ).toBe('upid/8/snapshot/2');
     expect(
@@ -449,7 +436,6 @@ describe('memory_overview_route', () => {
         targetHasSmaps: true,
         targetHasJava: false,
         targetHasNative: false,
-        defaultHeapView: 'overview',
       }),
     ).toBe('upid/8/snapshot/2/smaps');
     expect(
@@ -460,7 +446,6 @@ describe('memory_overview_route', () => {
         targetHasSmaps: false,
         targetHasJava: true,
         targetHasNative: false,
-        defaultHeapView: 'overview',
       }),
     ).toBe('upid/8/snapshot/2');
     expect(
@@ -471,7 +456,6 @@ describe('memory_overview_route', () => {
         targetHasSmaps: true,
         targetHasJava: false,
         targetHasNative: false,
-        defaultHeapView: 'overview',
       }),
     ).toBe('upid/8/snapshot/4/smaps/graphics');
     expect(
@@ -482,7 +466,6 @@ describe('memory_overview_route', () => {
         targetHasSmaps: false,
         targetHasJava: true,
         targetHasNative: false,
-        defaultHeapView: 'overview',
       }),
     ).toBe('upid/8/snapshot/4');
     expect(
@@ -495,7 +478,6 @@ describe('memory_overview_route', () => {
         targetHasSmaps: false,
         targetHasJava: true,
         targetHasNative: false,
-        defaultHeapView: 'overview',
       }),
     ).toBe('upid/8/snapshot/4/java/objects');
     expect(
@@ -508,7 +490,6 @@ describe('memory_overview_route', () => {
         targetHasSmaps: true,
         targetHasJava: false,
         targetHasNative: false,
-        defaultHeapView: 'overview',
       }),
     ).toBe('upid/8/snapshot/4');
     expect(
@@ -521,7 +502,6 @@ describe('memory_overview_route', () => {
         targetHasSmaps: true,
         targetHasJava: true,
         targetHasNative: false,
-        defaultHeapView: 'flamegraph',
       }),
     ).toBe('upid/8/snapshot/4/java/flamegraph');
     expect(
@@ -534,7 +514,6 @@ describe('memory_overview_route', () => {
         targetHasSmaps: false,
         targetHasJava: false,
         targetHasNative: true,
-        defaultHeapView: 'overview',
       }),
     ).toBe('upid/8/snapshot/4/native/allocators');
     expect(
@@ -547,7 +526,6 @@ describe('memory_overview_route', () => {
         targetHasSmaps: true,
         targetHasJava: false,
         targetHasNative: false,
-        defaultHeapView: 'overview',
       }),
     ).toBe('upid/8/snapshot/4');
   });

@@ -138,12 +138,6 @@ interface StaticJavaTreeItem {
 
 const JAVA_TREE_ITEMS: ReadonlyArray<StaticJavaTreeItem> = [
   {
-    viewPattern: MEMORY_VIEW_ROUTES.javaOverview,
-    viewPath: 'overview',
-    label: 'Overview',
-    icon: 'donut_large',
-  },
-  {
     viewPattern: MEMORY_VIEW_ROUTES.javaFlamegraph,
     viewPath: 'flamegraph',
     label: 'Flamegraph',
@@ -279,7 +273,6 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
                 upid: selectedProc.upid,
                 nextSnap,
                 preserveDynamicTab,
-                defaultHeapView: hdeSession.defaultView,
               }),
             )
         : undefined;
@@ -308,7 +301,6 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
         procs,
         selectedProc,
         clusters,
-        hdeSession,
       });
 
     if (
@@ -413,7 +405,7 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
             this.renderDefaultPageCallout({
               message:
                 'This page is now the default for traces with smaps ' +
-                'snapshots or multiple heap dumps.',
+                'snapshots or heap dumps.',
               openByDefault,
               defaultFlamegraph,
               flamegraphHref,
@@ -462,13 +454,6 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
       snapSelection: selection,
       activeCluster,
       baseCluster,
-      overviewCallout: this.renderDefaultPageCallout({
-        message:
-          'This page is now the default for single Java heap dump traces.',
-        openByDefault,
-        defaultFlamegraph,
-        flamegraphHref,
-      }),
       wrap: (content) =>
         m('main.pf-memscope-main.pf-memscope-main--fill', content),
     });
@@ -510,7 +495,6 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
       [MEMORY_VIEW_ROUTES.smapsFiles]: renderMappingsRoute('file'),
       [MEMORY_VIEW_ROUTES.smapsAnon]: renderMappingsRoute('anon'),
       [MEMORY_VIEW_ROUTES.smapsGraphics]: renderMappingsRoute('gfx'),
-      [MEMORY_VIEW_ROUTES.javaOverview]: heapViews.overview,
       [MEMORY_VIEW_ROUTES.javaFlamegraph]: heapViews.flamegraph,
       [MEMORY_VIEW_ROUTES.javaClasses]: heapViews.classes,
       [MEMORY_VIEW_ROUTES.javaObjects]: heapViews.objects,
@@ -563,9 +547,8 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
     readonly procs: ProcWithMem;
     readonly selectedProc: ProcMemStat | undefined;
     readonly clusters: SnapshotClusterStore;
-    readonly hdeSession: HeapDumpExplorerSession;
   }): m.Children {
-    const {trace, procs, selectedProc, clusters, hdeSession} = opts;
+    const {trace, procs, selectedProc, clusters} = opts;
     const targetProc =
       selectedProc !== undefined &&
       clusters.defaultSelectionForUpid(selectedProc.upid) !== undefined
@@ -577,13 +560,7 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
         : undefined;
     const homeHref =
       targetProc !== undefined && targetSnap !== undefined
-        ? targetProc.smapsSnapshots === 0 && targetProc.heapDumps === 1
-          ? memoryOverviewHref.javaView(
-              targetProc.upid,
-              targetSnap,
-              hdeSession.defaultView,
-            )
-          : memoryOverviewHref.summary(targetProc.upid, targetSnap)
+        ? memoryOverviewHref.summary(targetProc.upid, targetSnap)
         : undefined;
 
     return m(
