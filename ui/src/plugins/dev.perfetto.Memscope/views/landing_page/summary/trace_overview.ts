@@ -33,10 +33,12 @@ import {BillboardStrip} from '../../../components/billboard';
 import {ColorChip} from '../../../components/color_chip';
 import {oomScoreBucket, oomBucketLabel} from '../../../process_data';
 
-// Uptime + OOM score, from the process's last heap-graph dump.
+// Process stats from the process's last heap-graph dump.
 interface StatsData {
   readonly uptime?: number; // ns, at the last heap dump
   readonly oomScoreAdj?: number; // at the last heap dump
+  readonly anonRssAndSwapSize?: number; // bytes, at the last heap dump
+  readonly dmabufRssSize?: number; // bytes, at the last heap dump
 }
 
 // RSS counter maxima over the whole trace.
@@ -55,17 +57,26 @@ async function loadStats(trace: Trace, upid: number): Promise<StatsData> {
   const res = await trace.engine.query(`
     SELECT
       s.process_uptime AS uptime,
-      s.oom_score_adj AS oom_score_adj
+      s.oom_score_adj AS oom_score_adj,
+      s.anon_rss_and_swap_size AS anon_rss_and_swap_size,
+      s.dmabuf_rss_size AS dmabuf_rss_size
     FROM android_heap_graph_stats s
     WHERE s.upid = ${upid}
     ORDER BY s.graph_sample_ts DESC
     LIMIT 1
   `);
-  const it = res.iter({uptime: NUM_NULL, oom_score_adj: NUM_NULL});
+  const it = res.iter({
+    uptime: NUM_NULL,
+    oom_score_adj: NUM_NULL,
+    anon_rss_and_swap_size: NUM_NULL,
+    dmabuf_rss_size: NUM_NULL,
+  });
   if (!it.valid()) return {};
   return {
     uptime: it.uptime ?? undefined,
     oomScoreAdj: it.oom_score_adj ?? undefined,
+    anonRssAndSwapSize: it.anon_rss_and_swap_size ?? undefined,
+    dmabufRssSize: it.dmabuf_rss_size ?? undefined,
   };
 }
 
@@ -214,7 +225,8 @@ export class TraceOverview implements m.ClassComponent<TraceOverviewAttrs> {
       },
     ]);
 
-    // Card 2: peak RSS (smaps) + RSS spike (counters).
+    // Card 2: peak RSS (smaps, falling back to heap-dump anon+swap) + RSS
+    // spike (counters) + optional DMA Buffer RSS (heap dump).
     const peak =
       snaps !== undefined && snaps.length > 0
         ? Math.max(...snaps.map((r) => r.total))
@@ -228,20 +240,48 @@ export class TraceOverview implements m.ClassComponent<TraceOverviewAttrs> {
       wm !== undefined && rssMax !== undefined
         ? Math.max(0, wm - rssMax)
         : undefined;
-    const rssCard = cellCard([
-      {
-        label: 'Peak RSS',
-        loading: snapsLoading,
-        value: peak !== undefined ? formatBytes(peak) : undefined,
-        sub: 'rss anon + swap',
-      },
+    const rssCells: Cell[] = [
+      peak !== undefined
+        ? {
+            label: 'Peak RSS',
+            loading: false,
+            value: formatBytes(peak),
+            sub: 'rss anon + swap',
+          }
+        : snapsLoading || statsLoading
+          ? {
+              label: 'Peak RSS',
+              loading: true,
+            }
+          : stats?.anonRssAndSwapSize !== undefined
+            ? {
+                label: 'Anon RSS + Swap',
+                loading: false,
+                value: formatBytes(stats.anonRssAndSwapSize),
+                sub: 'at heap dump',
+              }
+            : {
+                label: 'Peak RSS',
+                loading: false,
+                value: undefined,
+                sub: 'rss anon + swap',
+              },
       {
         label: 'RSS spike',
         loading: countersLoading,
         value: spike !== undefined ? deltaText(spike) : undefined,
         sub: 'hi-watermark − max',
       },
-    ]);
+    ];
+    if (stats?.dmabufRssSize !== undefined) {
+      rssCells.push({
+        label: 'DMA Buffer RSS',
+        loading: false,
+        value: formatBytes(stats.dmabufRssSize),
+        sub: 'at heap dump',
+      });
+    }
+    const rssCard = cellCard(rssCells);
 
     // Card 3: memory Δ + trend (smaps, first → last snapshot).
     const haveDelta = snaps !== undefined && snaps.length > 1;

@@ -13,7 +13,6 @@
 // limitations under the License.
 
 import m from 'mithril';
-import {Duration} from '../../../../base/time';
 import type {SqlValue, Row} from '../../../../trace_processor/query_result';
 import {DataGrid} from '../../../../components/widgets/datagrid/datagrid';
 import type {ColumnSchema} from '../../../../components/widgets/datagrid/datagrid_schema';
@@ -26,40 +25,11 @@ import {fmtSize} from '../format';
 import {type HeapLinks, sizeRenderer} from '../components';
 import type {HeapDump} from '../types';
 import {
-  Grid,
-  GridCell,
-  GridHeaderCell,
-  type GridRow,
-} from '../../../../widgets/grid';
-import {removeFalsyValues} from '../../../../base/array_utils';
-import {
   OOME_DETAILS_TITLE,
   renderOomeDetailsGrid,
 } from '../../../dev.perfetto.HeapProfile/oome_callstack_common';
 import {Anchor} from '../../../../widgets/anchor';
 import {DetailsShell} from '../../../../widgets/details_shell';
-
-const HEAP_SCHEMA: ColumnSchema = {
-  heap: {
-    title: 'Heap',
-    columnType: 'text',
-  },
-  java_size: {
-    title: 'Java Size',
-    columnType: 'quantitative',
-    cellRenderer: sizeRenderer,
-  },
-  native_size: {
-    title: 'Native Size',
-    columnType: 'quantitative',
-    cellRenderer: sizeRenderer,
-  },
-  total_size: {
-    title: 'Total Size',
-    columnType: 'quantitative',
-    cellRenderer: sizeRenderer,
-  },
-};
 
 function makeDuplicateBitmapSchema(links: HeapLinks): ColumnSchema {
   return {
@@ -250,29 +220,6 @@ export function OverviewView(): m.Component<OverviewViewAttrs> {
       if (overview === undefined) {
         return m('.pf-hde-loading', m(Spinner, {easing: true}));
       }
-      const heapIndices: number[] = [];
-      for (let i = 0; i < overview.heaps.length; i++) {
-        const h = overview.heaps[i]!;
-        if (h.java + h.native_ > 0) {
-          heapIndices.push(i);
-        }
-      }
-      const heaps = heapIndices.map((i) => overview.heaps[i]);
-
-      const heapRows: Row[] = heaps.map((h) => ({
-        heap: h!.name,
-        java_size: h!.java,
-        native_size: h!.native_,
-        total_size: h!.java + h!.native_,
-      }));
-
-      const processLabel =
-        (activeDump.processName ?? '<unknown>') +
-        (activeDump.pid !== null ? ` (pid ${activeDump.pid})` : '');
-      const infoRow = (property: string, value: string): GridRow => [
-        m(GridCell, property),
-        m(GridCell, value),
-      ];
 
       return m(
         DetailsShell,
@@ -287,57 +234,6 @@ export function OverviewView(): m.Component<OverviewViewAttrs> {
             callout !== false &&
             m('.pf-hde-mb-4', callout),
 
-          m('.pf-hde-card.pf-hde-mb-4', [
-            m('h3', {class: 'pf-hde-sub-heading'}, 'General Information'),
-            m(Grid, {
-              columns: [
-                {key: 'property', header: m(GridHeaderCell, 'Property')},
-                {key: 'value', header: m(GridHeaderCell, 'Value')},
-              ],
-              rowData: removeFalsyValues([
-                infoRow('Process', processLabel),
-                overview.processUptime !== null &&
-                  infoRow('Uptime', Duration.format(overview.processUptime)),
-                overview.oomBucket !== null &&
-                  infoRow(
-                    'OOM score',
-                    `${overview.oomBucket} (${overview.oomScore})`,
-                  ),
-                infoRow('Classes', overview.classCount.toLocaleString()),
-                infoRow(
-                  'Reachable instances',
-                  overview.reachableInstanceCount.toLocaleString(),
-                ),
-                infoRow(
-                  'Unreachable instances',
-                  overview.unreachableInstanceCount.toLocaleString(),
-                ),
-                overview.anonRssAndSwapSize !== null &&
-                  infoRow(
-                    'Anon RSS + Swap',
-                    fmtSize(Number(overview.anonRssAndSwapSize)),
-                  ),
-                overview.dmabufRssSize !== null &&
-                  infoRow(
-                    'DMA Buffer RSS',
-                    fmtSize(Number(overview.dmabufRssSize)),
-                  ),
-              ]),
-            }),
-          ]),
-          m('.pf-hde-card', [
-            m('h3', {class: 'pf-hde-sub-heading'}, 'Bytes Retained by Heap'),
-            m(DataGrid, {
-              schema: HEAP_SCHEMA,
-              data: heapRows,
-              initialColumns: [
-                {id: 'heap', field: 'heap'},
-                {id: 'java_size', field: 'java_size', aggregate: 'SUM'},
-                {id: 'native_size', field: 'native_size', aggregate: 'SUM'},
-                {id: 'total_size', field: 'total_size', aggregate: 'SUM'},
-              ],
-            }),
-          ]),
           overview.oome !== undefined
             ? m('.pf-hde-card.pf-hde-mt-4', [
                 m('h3', {class: 'pf-hde-sub-heading'}, OOME_DETAILS_TITLE),

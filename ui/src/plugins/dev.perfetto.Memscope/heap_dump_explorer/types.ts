@@ -24,12 +24,6 @@ export interface HeapDump {
   readonly pid: number | null;
 }
 
-export interface HeapInfo {
-  readonly name: string;
-  readonly java: number;
-  readonly native_: number;
-}
-
 export interface DuplicateBitmapGroup {
   /** Content hash or dimension-based fallback key used for grouping. */
   readonly groupKey: string;
@@ -62,23 +56,9 @@ export interface OomeData {
 }
 
 export interface OverviewData {
-  readonly reachableInstanceCount: number;
-  readonly unreachableInstanceCount: number;
-  readonly classCount: number;
-  readonly heaps: readonly HeapInfo[];
   readonly duplicateBitmaps?: readonly DuplicateBitmapGroup[];
   readonly duplicateStrings?: readonly DuplicateStringGroup[];
   readonly duplicateArrays?: readonly DuplicateArrayGroup[];
-  /** Process oom_score_adj at the dump instant; null if the trace has none. */
-  readonly oomScore: number | null;
-  /** oom_adj bucket name from the stdlib (e.g. "cached"); null if unavailable. */
-  readonly oomBucket: string | null;
-  /** The anon RSS + swap size of the process (in bytes) at the time of the heap dump. */
-  readonly anonRssAndSwapSize: bigint | null;
-  /** The dmabuf size of the process (in bytes) at the time of the heap dump. */
-  readonly dmabufRssSize: bigint | null;
-  /** The process uptime at the time of the heap dump. */
-  readonly processUptime: bigint | null;
   /** OOME details, if the dump was triggered by an OutOfMemoryError. */
   readonly oome: OomeDetails | undefined;
 }
