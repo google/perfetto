@@ -685,7 +685,11 @@ base::Status CompileExpr(Compiler* c, uint32_t expr, Expr* out) {
 }
 
 base::StatusOr<PlanType> CheckExprType(const Compiler& c, const Expr& e) {
-  ASSIGN_OR_RETURN(Kind kind, Typer(c.plan()).Run(e));
+  return CheckExprType(c.plan(), e);
+}
+
+base::StatusOr<PlanType> CheckExprType(const LogicalPlan& plan, const Expr& e) {
+  ASSIGN_OR_RETURN(Kind kind, Typer(plan).Run(e));
   if (kind == Kind::kUnknown) {
     return PlanType::Unknown();
   }

@@ -149,8 +149,8 @@ class PhysicalPlanTest : public ::testing::Test {
         BoundPlan bound,
         ResolveCompiledPlan(MoveSqlSourcesToDataframeArgs(std::move(plan)).plan,
                             catalog_));
-    RETURN_IF_ERROR(
-        BindDataframeArgs(&bound, DataframeArgs(dataframes), &pool_));
+    auto args = DataframeArgs(dataframes);
+    RETURN_IF_ERROR(BindDataframeArgs(&bound, args, &pool_));
     RETURN_IF_ERROR(RunBoundPasses(&bound, {&pool_}));
     return Lower(&bound, {&pool_});
   }
@@ -1134,8 +1134,7 @@ TEST_F(PhysicalPlanTest, ARenamingOfADataframeIsScannedDirectly) {
   auto moved = MoveSqlSourcesToDataframeArgs(std::move(*plan));
   EXPECT_TRUE(moved.args.empty());
   PlanKey key(0, 0);
-  auto read =
-      DeserializePlan(SerializePlan(std::move(moved.plan), key), key, catalog_);
+  auto read = DeserializePlan(SerializePlan(moved.plan, &key), key, catalog_);
   ASSERT_TRUE(read.ok()) << read.status().message();
   ASSERT_TRUE(RunBoundPasses(&*read, {&pool_}).ok());
   std::unique_ptr<PhysicalPlan> lowered = Lower(&*read, {&pool_});
