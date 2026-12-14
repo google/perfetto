@@ -186,6 +186,74 @@ export function pluginPerfettoVersion() {
   });
 }
 
+// Re-anchor imports from deployment-owned files or directories symlinked into
+// ui/src from outside this checkout. Rollup resolves the importer to its real
+// path before resolving that file's relative imports; map it back to the
+// symlink location so relative imports resolve against Perfetto's source tree.
+function pluginOverlayDepResolution() {
+  let symlinkMap;
+
+  function refresh() {
+    const map = new Map();
+    function walk(dir) {
+      let entries;
+      try {
+        entries = fs.readdirSync(dir, {withFileTypes: true});
+      } catch (_) {
+        return;
+      }
+      for (const entry of entries) {
+        const full = path.join(dir, entry.name);
+        if (entry.isSymbolicLink()) {
+          try {
+            const real = fs.realpathSync(full);
+            if (!real.startsWith(ROOT_DIR + path.sep)) map.set(real, full);
+          } catch (_) {}
+        } else if (entry.isDirectory()) {
+          walk(full);
+        }
+      }
+    }
+    walk(SRC);
+    symlinkMap = map;
+    return map;
+  }
+
+  function lookup(map, importerFile) {
+    const direct = map.get(importerFile);
+    if (direct !== undefined) return direct;
+    let bestReal = '';
+    let bestLink;
+    for (const [real, link] of map) {
+      if (
+        importerFile.startsWith(real + path.sep) &&
+        real.length > bestReal.length
+      ) {
+        bestReal = real;
+        bestLink = link;
+      }
+    }
+    if (bestLink === undefined) return undefined;
+    return bestLink + importerFile.slice(bestReal.length);
+  }
+
+  return {
+    name: 'perfetto:overlay-dep-resolution',
+    enforce: 'pre',
+    async resolveId(source, importer) {
+      if (!importer || source.includes('\0')) return null;
+      if (importer.startsWith(ROOT_DIR + path.sep)) return null;
+      const importerFile = importer.split('?')[0];
+      let symlinkImporter = lookup(symlinkMap ?? refresh(), importerFile);
+      if (symlinkImporter === undefined) {
+        symlinkImporter = lookup(refresh(), importerFile);
+        if (symlinkImporter === undefined) return null;
+      }
+      return this.resolve(source, symlinkImporter, {skipSelf: true});
+    },
+  };
+}
+
 function pluginGenRelativeImports() {
   return {
     name: 'perfetto:gen-relative-imports',
@@ -488,6 +556,7 @@ export default defineConfig(({command}) => {
       // Compiles *.grammar files (lezer parser definitions) on import. Replaces
       // the old "manually run lezer-generator and commit gen/*.js" workflow.
       lezer(),
+      pluginOverlayDepResolution(),
       pluginGenRelativeImports(),
       ...(isBuild ? [] : [pluginGenWasmGlueEsm()]),
       ...(!isBuild && EXPERIMENTAL_MITHRIL_HMR ? [pluginMithrilHmr()] : []),
