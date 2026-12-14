@@ -67,21 +67,25 @@ export class TracedWebsocketTarget implements RecordingTarget {
 
     yield {
       name: 'Traced version',
-      status: svcStatus.ok
-        ? okResult(svcStatus.value.tracingServiceVersion ?? 'N/A')
-        : svcStatus,
+      status: ((): Result<string> => {
+        if (!svcStatus.ok) return svcStatus;
+        return okResult(svcStatus.value.tracingServiceVersion ?? 'N/A');
+      })(),
     };
 
     if (!svcStatus.ok) return;
 
-    const tss = svcStatus.value;
     yield {
       name: 'Traced state',
-      status: okResult(
-        `#producers: ${tss.producers?.length ?? 'N/A'}, ` +
-          `#datasources: ${tss.dataSources?.length ?? 'N/A'}, ` +
-          `#sessions: ${tss.numSessionsStarted ?? 'N/A'}`,
-      ),
+      status: ((): Result<string> => {
+        if (!svcStatus.ok) return svcStatus;
+        const tss = svcStatus.value;
+        return okResult(
+          `#producers: ${tss.producers?.length ?? 'N/A'}, ` +
+            `#datasources: ${tss.dataSources?.length ?? 'N/A'}, ` +
+            `#sessions: ${tss.numSessionsStarted ?? 'N/A'}`,
+        );
+      })(),
     };
   }
 
