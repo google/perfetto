@@ -102,6 +102,33 @@ function mount(initialAttrs: TreemapSvgAttrs) {
   return {rerender};
 }
 
+function legendRow(name: string): HTMLButtonElement | undefined {
+  return Array.from(
+    container.querySelectorAll<HTMLButtonElement>(
+      '.pf-hierarchy-chart__legend-row',
+    ),
+  ).find(
+    (el) =>
+      el.querySelector('.pf-hierarchy-chart__legend-name')?.textContent ===
+      name,
+  );
+}
+
+function clickLegend(name: string, rerender: () => void) {
+  legendRow(name)!.click();
+  rerender();
+}
+
+function focusName(): string | null | undefined {
+  return container.querySelector('.pf-treemap__focus-name')?.textContent;
+}
+
+function crumbLabels(): ReadonlyArray<string | null> {
+  return Array.from(
+    container.querySelectorAll('.pf-hierarchy-chart__crumb'),
+  ).map((el) => el.textContent);
+}
+
 describe('TreemapSvg', () => {
   test('renders groups, tiles, header, legend, and handles empty data', () => {
     mount({
@@ -109,9 +136,7 @@ describe('TreemapSvg', () => {
       formatValue: (v) => `${v}B`,
     });
 
-    expect(
-      container.querySelector('.pf-treemap__focus-name')?.textContent,
-    ).toBe('Total');
+    expect(focusName()).toBe('Total');
     expect(container.querySelector('.pf-treemap__focus-val')?.textContent).toBe(
       '100B',
     );
@@ -127,75 +152,63 @@ describe('TreemapSvg', () => {
     expect(container.querySelector('.pf-hierarchy-chart__legend')).toBeNull();
   });
 
-  test('zooms in, ignores leaf clicks, steps out via back button, and resets via breadcrumb', () => {
+  test('ignores zoom on leaf clicks while firing onSegmentClick', () => {
     const clicked: string[] = [];
     const {rerender} = mount({
       data: makeSampleData(),
       onSegmentClick: (s) => clicked.push(s.name),
     });
 
-    const legendRow = (name: string) =>
-      Array.from(
-        container.querySelectorAll<HTMLButtonElement>(
-          '.pf-hierarchy-chart__legend-row',
-        ),
-      ).find(
-        (el) =>
-          el.querySelector('.pf-hierarchy-chart__legend-name')?.textContent ===
-          name,
-      );
-
-    // Clicking a leaf fires callback without zooming.
-    legendRow('File')!.click();
-    rerender();
+    clickLegend('File', rerender);
     expect(clicked).toEqual(['File']);
     expect(container.querySelector('.pf-hierarchy-chart__crumbs')).toBeNull();
+  });
 
-    // Clicking a parent zooms in.
-    legendRow('Anon')!.click();
-    rerender();
-    expect(clicked).toEqual(['File', 'Anon']);
-    expect(
-      Array.from(container.querySelectorAll('.pf-hierarchy-chart__crumb')).map(
-        (el) => el.textContent,
-      ),
-    ).toEqual(['Total', 'Anon']);
-    expect(
-      container.querySelector('.pf-treemap__focus-name')?.textContent,
-    ).toBe('Anon');
+  test('zooms into parent segments and updates header and breadcrumbs', () => {
+    const clicked: string[] = [];
+    const {rerender} = mount({
+      data: makeSampleData(),
+      onSegmentClick: (s) => clicked.push(s.name),
+    });
+
+    clickLegend('Anon', rerender);
+    expect(clicked).toEqual(['Anon']);
+    expect(crumbLabels()).toEqual(['Total', 'Anon']);
+    expect(focusName()).toBe('Anon');
     expect(container.querySelector('.pf-treemap__focus-pct')?.textContent).toBe(
       '60.0%',
     );
     expect(container.querySelector('.pf-treemap__back-btn')).toBeTruthy();
+  });
 
-    // Drill deeper into Native.
-    legendRow('Native')!.click();
-    rerender();
-    expect(
-      Array.from(container.querySelectorAll('.pf-hierarchy-chart__crumb')).map(
-        (el) => el.textContent,
-      ),
-    ).toEqual(['Total', 'Anon', 'Native']);
+  test('back button steps out one level', () => {
+    const {rerender} = mount({data: makeSampleData()});
 
-    // Clicking header back button steps out one level (back to Anon).
+    clickLegend('Anon', rerender);
+    clickLegend('Native', rerender);
+    expect(crumbLabels()).toEqual(['Total', 'Anon', 'Native']);
+
     container
       .querySelector<HTMLButtonElement>('.pf-treemap__back-btn')!
       .click();
     rerender();
-    expect(
-      container.querySelector('.pf-treemap__focus-name')?.textContent,
-    ).toBe('Anon');
+    expect(focusName()).toBe('Anon');
+    expect(crumbLabels()).toEqual(['Total', 'Anon']);
+  });
 
-    // Clicking "Reset zoom" returns to root.
+  test('reset zoom breadcrumb returns to root', () => {
+    const {rerender} = mount({data: makeSampleData()});
+
+    clickLegend('Anon', rerender);
+    clickLegend('Native', rerender);
+
     container
       .querySelector<HTMLButtonElement>('.pf-hierarchy-chart__crumb-reset')!
       .click();
     rerender();
     expect(container.querySelector('.pf-hierarchy-chart__crumbs')).toBeNull();
     expect(container.querySelector('.pf-treemap__back-btn')).toBeNull();
-    expect(
-      container.querySelector('.pf-treemap__focus-name')?.textContent,
-    ).toBe('Total');
+    expect(focusName()).toBe('Total');
   });
 
   test('respects zoomable: false and maxVisibleDepth: 1', () => {
@@ -221,40 +234,18 @@ describe('TreemapSvg', () => {
   test('falls back cleanly when data drops the zoomed subtree', () => {
     const {rerender} = mount({data: makeSampleData()});
 
-    const anonRow = Array.from(
-      container.querySelectorAll<HTMLButtonElement>(
-        '.pf-hierarchy-chart__legend-row',
-      ),
-    ).find(
-      (el) =>
-        el.querySelector('.pf-hierarchy-chart__legend-name')?.textContent ===
-        'Anon',
-    );
-    anonRow!.click();
-    rerender();
-    expect(
-      container.querySelector('.pf-treemap__focus-name')?.textContent,
-    ).toBe('Anon');
+    clickLegend('Anon', rerender);
+    expect(focusName()).toBe('Anon');
 
     rerender({data: seg('Total', 40, [seg('File', 40)])});
     expect(container.querySelector('.pf-hierarchy-chart__crumbs')).toBeNull();
-    expect(
-      container.querySelector('.pf-treemap__focus-name')?.textContent,
-    ).toBe('Total');
+    expect(focusName()).toBe('Total');
   });
 
   test('syncs hover highlight across tiles, card footer, and legend', () => {
     const {rerender} = mount({data: makeSampleData()});
 
-    const fileRow = Array.from(
-      container.querySelectorAll<HTMLButtonElement>(
-        '.pf-hierarchy-chart__legend-row',
-      ),
-    ).find(
-      (el) =>
-        el.querySelector('.pf-hierarchy-chart__legend-name')?.textContent ===
-        'File',
-    )!;
+    const fileRow = legendRow('File')!;
     fileRow.dispatchEvent(new MouseEvent('mouseenter'));
     rerender();
 
