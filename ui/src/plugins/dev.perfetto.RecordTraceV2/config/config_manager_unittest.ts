@@ -240,6 +240,7 @@ describe('ConfigManager', () => {
     const initial = cfgMgr.genTraceConfig('ANDROID');
     expect(Object.hasOwn(initial, 'dataSourceStopTimeoutMs')).toEqual(false);
 
+    // Add heap dumps to the config and check timeout.
     cfgMgr.setProbeEnabled('mem_heapdumps', true);
     const withHeapDump = cfgMgr.genTraceConfig('ANDROID');
     expect(withHeapDump.dataSourceStopTimeoutMs).toEqual(100_000);
