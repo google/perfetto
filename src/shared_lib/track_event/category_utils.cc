@@ -15,32 +15,38 @@
  */
 
 #include "src/shared_lib/track_event/category_utils.h"
-#include <functional>
-#include "perfetto/ext/base/string_view.h"
+
+#include <array>
+#include <cstddef>
+#include <string>
+#include <string_view>
+#include <vector>
 
 namespace perfetto::shlib {
 
 namespace {
 
+constexpr std::string_view kSlowTag = "slow";
+constexpr std::string_view kDebugTag = "debug";
+
 enum class MatchType { kExact, kPattern };
 
-bool NameMatchesPattern(const std::string& pattern,
-                        const perfetto::base::StringView& name,
+bool NameMatchesPattern(std::string_view pattern,
+                        std::string_view name,
                         MatchType match_type) {
   // To avoid pulling in all of std::regex, for now we only support a single "*"
   // wildcard at the end of the pattern.
   size_t i = pattern.find('*');
-  if (i != std::string::npos) {
+  if (i != std::string_view::npos) {
     if (match_type != MatchType::kPattern)
       return false;
-    return name.substr(0, i) ==
-           perfetto::base::StringView(pattern).substr(0, i);
+    return name.substr(0, i) == pattern.substr(0, i);
   }
-  return name == perfetto::base::StringView(pattern);
+  return name == pattern;
 }
 
 bool NameMatchesPatternList(const std::vector<std::string>& patterns,
-                            const perfetto::base::StringView& name,
+                            std::string_view name,
                             MatchType match_type) {
   for (const auto& pattern : patterns) {
     if (NameMatchesPattern(pattern, name, match_type))
@@ -54,7 +60,7 @@ bool NameMatchesPatternList(const std::vector<std::string>& patterns,
 bool IsSingleCategoryEnabled(
     const PerfettoTeCategoryDescriptor& c,
     const perfetto::protos::gen::TrackEventConfig& config) {
-  auto has_matching_tag = [&](std::function<bool(const char*)> matcher) {
+  auto has_matching_tag = [&](auto matcher) {
     for (size_t i = 0; i < c.num_tags; ++i) {
       if (matcher(c.tags[i]))
         return true;
@@ -86,8 +92,14 @@ bool IsSingleCategoryEnabled(
 
     // 4. Disabled tags.
     if (has_matching_tag([&](const char* tag) {
-          return NameMatchesPatternList(config.disabled_tags(), tag,
-                                        match_type);
+          if (config.disabled_tags_size()) {
+            return NameMatchesPatternList(config.disabled_tags(), tag,
+                                          match_type);
+          }
+          // Default disabled_tags to ["slow", "debug"] per
+          // protos/perfetto/config/track_event/track_event_config.proto.
+          return NameMatchesPattern(kSlowTag, tag, match_type) ||
+                 NameMatchesPattern(kDebugTag, tag, match_type);
         })) {
       return false;
     }
