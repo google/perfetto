@@ -669,13 +669,13 @@ namespace perfetto::trace_processor::stats {
   F(heap_graph_missing_packet,            kIndexed, kError,    kTrace, Scope::kGlobal,             ""), \
   F(heapprofd_buffer_corrupted,           kIndexed, kError,    kTrace, Scope::kMachineAndTrace,         \
       "Shared memory buffer corrupted. This is a bug or memory corruption "    \
-      "in the target. Indexed by target upid."),                               \
+      "in the target. Indexed by target pid."),                                \
   F(heapprofd_hit_guardrail,              kIndexed, kError,    kTrace, Scope::kMachineAndTrace,         \
       "HeapprofdConfig specified a CPU or Memory Guardrail that was hit. "     \
-      "Indexed by target upid."),                                              \
+      "Indexed by target pid."),                                               \
   F(heapprofd_buffer_overran,             kIndexed, kDataLoss, kTrace, Scope::kMachineAndTrace,         \
       "The shared memory buffer between the target and heapprofd overran. "    \
-      "The profile was truncated early. Indexed by target upid."),             \
+      "The profile was truncated early. Indexed by target pid."),              \
   F(heapprofd_client_error,               kIndexed, kError,    kTrace, Scope::kMachineAndTrace,         \
       "The heapprofd client ran into a problem and disconnected. "             \
       "See profile_packet.proto  for error codes."),                           \
@@ -684,7 +684,7 @@ namespace perfetto::trace_processor::stats {
   F(heapprofd_missing_packet,             kSingle,  kError,    kTrace, Scope::kMachineAndTrace,    ""), \
   F(heapprofd_rejected_concurrent,        kIndexed, kError,    kTrace, Scope::kMachineAndTrace,         \
       "The target was already profiled by another tracing session, so the "    \
-      "profile was not taken. Indexed by target upid."),                       \
+      "profile was not taken. Indexed by target pid."),                        \
   F(heapprofd_non_finalized_profile,      kSingle,  kError,    kTrace, Scope::kMachineAndTrace,    ""), \
   F(heapprofd_sampling_interval_adjusted,                                      \
     kIndexed, kInfo,    kTrace, Scope::kMachineAndTrace,                                                \

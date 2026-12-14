@@ -197,6 +197,7 @@ class ProfilingHeapProfiling(TestSuite):
               stats {
                 total_unwinding_time_us: 100
                 heap_samples: 10
+                client_spinlock_blocked_us: 7
                 unwinding_errors: 1
                 map_reparses: 2
                 stale_map_samples: 3
@@ -230,6 +231,7 @@ class ProfilingHeapProfiling(TestSuite):
               stats {
                 total_unwinding_time_us: 150
                 heap_samples: 20
+                client_spinlock_blocked_us: 15
                 unwinding_errors: 3
                 map_reparses: 4
                 stale_map_samples: 5
@@ -247,6 +249,17 @@ class ProfilingHeapProfiling(TestSuite):
             }
           }
         }
+        packet {
+          trusted_packet_sequence_id: 999
+          timestamp: 30
+          profile_packet {
+            index: 2
+            process_dumps {
+              pid: 42
+              rejected_concurrent: true
+            }
+          }
+        }
         """),
         query="""
         SELECT s.name, s.idx, s.value, b.lower_bound, b.upper_bound, b.count
@@ -261,12 +274,14 @@ class ProfilingHeapProfiling(TestSuite):
                          'heapprofd_unknown_frame_samples',
                          'heapprofd_unknown_frames',
                          'heapprofd_unwind_samples',
+                         'heapprofd_client_spinlock_blocked',
                          'heapprofd_unwinding_errors',
                          'heapprofd_map_reparses')
         ORDER BY s.name, s.idx, b.upper_bound;
         """,
         out=Csv("""
         "name","idx","value","lower_bound","upper_bound","count"
+        "heapprofd_client_spinlock_blocked",42,15,"[NULL]","[NULL]","[NULL]"
         "heapprofd_map_reparses",42,4,"[NULL]","[NULL]","[NULL]"
         "heapprofd_stale_map_after_reparse_samples",42,1,"[NULL]","[NULL]","[NULL]"
         "heapprofd_stale_map_samples",42,5,"[NULL]","[NULL]","[NULL]"
@@ -275,7 +290,6 @@ class ProfilingHeapProfiling(TestSuite):
         "heapprofd_unknown_mapping_frames",42,9,"[NULL]","[NULL]","[NULL]"
         "heapprofd_unknown_mapping_samples",42,4,"[NULL]","[NULL]","[NULL]"
         "heapprofd_unwind_samples",42,20,"[NULL]","[NULL]","[NULL]"
-        "heapprofd_unwind_samples",43,0,"[NULL]","[NULL]","[NULL]"
         "heapprofd_unwind_time_us",42,150,"[NULL]","[NULL]","[NULL]"
         "heapprofd_unwind_time_us",43,10,"[NULL]","[NULL]","[NULL]"
         "heapprofd_unwind_time_us_histogram",42,12,0,2,4
