@@ -15,7 +15,6 @@
 import {AsyncMemo} from '../../../base/async_memo';
 import type {Engine} from '../../../trace_processor/engine';
 import type {Storage, Trace} from '../../../public/trace';
-import type {Setting} from '../../../public/settings';
 import {NUM} from '../../../trace_processor/query_result';
 
 import {
@@ -25,7 +24,6 @@ import {
 import * as queries from './queries';
 import type {HeapDump} from './types';
 import {
-  type DefaultNavView,
   type HeapDynamicTab,
   type NavState,
   type NavView,
@@ -110,7 +108,6 @@ export class HeapDumpExplorerSession {
   constructor(
     readonly trace: Trace,
     readonly engine: Engine,
-    readonly defaultFlamegraph: Setting<boolean>,
     private readonly storage: Storage<HdeState>,
   ) {
     trace.trash.defer(() => this.mergedClassesMemo.dispose());
@@ -133,10 +130,6 @@ export class HeapDumpExplorerSession {
     };
     fn(next);
     this.storage.set(next);
-  }
-
-  get defaultView(): DefaultNavView {
-    return this.defaultFlamegraph.get() ? 'flamegraph' : 'overview';
   }
 
   get dumps(): ReadonlyArray<HeapDump> {
@@ -300,7 +293,7 @@ export class HeapDumpExplorerSession {
       }
     }
     if (isActive) {
-      this.navigate(upid, snap, this.defaultView);
+      this.navigate(upid, snap, 'flamegraph');
     }
   }
 
@@ -381,7 +374,7 @@ export class HeapDumpExplorerSession {
       }
     }
     if (isActive) {
-      this.navigate(upid, snap, this.defaultView);
+      this.navigate(upid, snap, 'flamegraph');
     }
   }
 
