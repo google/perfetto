@@ -193,6 +193,27 @@
     font-size: var(--pf-font-size-s);
   }
 
+  &__permissions-group {
+    display: flex;
+    flex-direction: column;
+
+    > :not(:last-child) {
+      border-bottom: none;
+      border-bottom-left-radius: 0;
+      border-bottom-right-radius: 0;
+    }
+
+    > :not(:first-child) {
+      border-top-left-radius: 0;
+      border-top-right-radius: 0;
+    }
+
+    > .pf-callout:last-child {
+      border-bottom-left-radius: 6px;
+      border-bottom-right-radius: 6px;
+    }
+  }
+
   &__permissions {
     display: flex;
     flex-direction: column;

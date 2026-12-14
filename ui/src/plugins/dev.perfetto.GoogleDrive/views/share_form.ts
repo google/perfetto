@@ -206,9 +206,11 @@ function renderUploaded(attrs: ShareFormAttrs, fileId: string): m.Children {
         'Open in Drive',
       ),
     ]),
-    renderPermissions(attrs),
-    renderPermissionsWarning(attrs),
-    renderAutoMadeSearchableInfo(attrs),
+    m('.pf-gdrive-share__permissions-group', [
+      renderPermissions(attrs),
+      renderPermissionsWarning(attrs),
+      renderAutoMadeSearchableInfo(attrs),
+    ]),
     m('.pf-gdrive-share__actions-row', [
       m(Button, {
         label: 'Manage access…',
