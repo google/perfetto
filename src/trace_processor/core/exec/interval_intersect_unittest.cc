@@ -253,11 +253,11 @@ Table IntersectTables(const std::vector<Table>& tables) {
 }
 
 TEST(IntervalIntersectTest, MatchesEveryCombination) {
-  // Two to four operands, PER key or not, each lane empty or of one shape:
-  // points, deep overlap, shallow overlap, or none with ends touching or
-  // apart, with points and very long intervals among them. One round in
-  // three has an operand large enough that a batch fills midway through a
-  // region's overlaps.
+  // Two to four operands, PER key or not, some keeping no columns, each lane
+  // empty or of one shape: points, deep overlap, shallow overlap, or none
+  // with ends touching or apart, with points and very long intervals among
+  // them. One round in three has an operand large enough that a batch fills
+  // midway through a region's overlaps.
   // Per shape, how far each start moves on and how long an interval is.
   constexpr uint32_t kStep[] = {3, 4, 12};
   constexpr uint32_t kWidth[] = {1, 400, 60, 21};
@@ -292,11 +292,16 @@ TEST(IntervalIntersectTest, MatchesEveryCombination) {
     std::vector<std::unique_ptr<TableSource>> sources;
     std::vector<Operand> operands;
     operands.reserve(count);
+    std::vector<bool> keeps;
     for (const Table& table : tables) {
       sources.push_back(std::make_unique<TableSource>(
           table, static_cast<uint32_t>(1 + random(100)), 5, 4));
       CollectedInputSpec& spec = operands.emplace_back(*sources.back()).spec;
-      spec.retained_columns = {0, 1, 2, 3};
+      keeps.push_back(random(3) != 0);
+      spec.retained_columns.clear();
+      if (keeps.back()) {
+        spec.retained_columns = {0, 1, 2, 3};
+      }
       if (keyed) {
         spec.lanes.key_columns = {2};
         spec.lanes.group_column = 4;
@@ -312,8 +317,16 @@ TEST(IntervalIntersectTest, MatchesEveryCombination) {
           }
         }
       }
-      Table rows = BruteForce(lanes);
-      expected.insert(expected.end(), rows.begin(), rows.end());
+      for (const Row& row : BruteForce(lanes)) {
+        Row kept{row[0], row[1]};
+        for (uint32_t i = 0; i < count; ++i) {
+          if (keeps[i]) {
+            kept.insert(kept.end(), row.begin() + 2 + i * 4,
+                        row.begin() + 6 + i * 4);
+          }
+        }
+        expected.push_back(std::move(kept));
+      }
     }
     std::sort(expected.begin(), expected.end());
     ASSERT_EQ(Intersect(std::move(operands), nullptr), expected) << round;
