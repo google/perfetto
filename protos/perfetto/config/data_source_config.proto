@@ -257,7 +257,7 @@ message DataSourceConfig {
 
   // Data source name: linux.ftrace
   optional FtraceConfig ftrace_config = 100 [lazy = true];
-  // Data source name: linux.inode_file_map
+  // Data source name: linux.inode_file_map (removed in perfetto v61)
   optional InodeFileConfig inode_file_config = 102 [lazy = true];
   // Data source name: linux.process_stats
   optional ProcessStatsConfig process_stats_config = 103 [lazy = true];

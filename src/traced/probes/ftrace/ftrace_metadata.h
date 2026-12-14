@@ -18,19 +18,13 @@
 #define SRC_TRACED_PROBES_FTRACE_FTRACE_METADATA_H_
 
 #include <stdint.h>
-#include <sys/stat.h>
-#include <unistd.h>
 
 #include <bitset>
 
 #include "perfetto/base/flat_set.h"
 #include "perfetto/base/logging.h"
-#include "perfetto/ext/traced/data_source_types.h"
 
 namespace perfetto {
-
-using BlockDeviceID = decltype(stat::st_dev);
-using Inode = decltype(stat::st_ino);
 
 // Container for tracking miscellaneous information while parsing ftrace events,
 // scoped to an individual data source. Cleared periodically, after the metadata
@@ -65,22 +59,6 @@ struct FtraceMetadata {
     kernel_addrs.reserve(256);
   }
 
-  void AddDevice(BlockDeviceID device_id) { last_seen_device_id = device_id; }
-
-  void AddInode(Inode inode_number) {
-    static int32_t cached_pid = 0;
-    if (!cached_pid)
-      cached_pid = getpid();
-
-    PERFETTO_DCHECK(last_seen_common_pid);
-    PERFETTO_DCHECK(cached_pid == getpid());
-    // Ignore own scanning activity.
-    if (cached_pid != last_seen_common_pid) {
-      inode_and_device.insert(
-          std::make_pair(inode_number, last_seen_device_id));
-    }
-  }
-
   void AddRenamePid(int32_t pid) { rename_pids.insert(pid); }
 
   void AddPid(int32_t pid) {
@@ -112,7 +90,6 @@ struct FtraceMetadata {
   }
 
   void Clear() {
-    inode_and_device.clear();
     rename_pids.clear();
     pids.clear();
     pids_cache.reset();
@@ -121,16 +98,11 @@ struct FtraceMetadata {
     FinishEvent();
   }
 
-  void FinishEvent() {
-    last_seen_device_id = 0;
-    last_seen_common_pid = 0;
-  }
+  void FinishEvent() { last_seen_common_pid = 0; }
 
-  BlockDeviceID last_seen_device_id = 0;
   int32_t last_seen_common_pid = 0;
   uint32_t last_kernel_addr_index_written = 0;
 
-  base::FlatSet<InodeBlockPair> inode_and_device;
   base::FlatSet<int32_t> rename_pids;
   base::FlatSet<int32_t> pids;
   base::FlatSet<KernelAddr> kernel_addrs;

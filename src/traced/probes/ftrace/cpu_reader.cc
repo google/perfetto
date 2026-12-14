@@ -951,10 +951,10 @@ bool CpuReader::ParseField(const Field& field,
       ReadIntoVarInt<uint8_t>(field_start, field_id, message);
       return true;
     case kInode32ToUint64:
-      ReadInode<uint32_t>(field_start, field_id, message, metadata);
+      ReadIntoVarInt<uint32_t>(field_start, field_id, message);
       return true;
     case kInode64ToUint64:
-      ReadInode<uint64_t>(field_start, field_id, message, metadata);
+      ReadIntoVarInt<uint64_t>(field_start, field_id, message);
       return true;
     case kPid32ToInt32:
     case kPid32ToInt64:
@@ -965,10 +965,10 @@ bool CpuReader::ParseField(const Field& field,
       ReadCommonPid(field_start, field_id, message, metadata);
       return true;
     case kDevId32ToUint64:
-      ReadDevId<uint32_t>(field_start, field_id, message, metadata);
+      ReadDevId<uint32_t>(field_start, field_id, message);
       return true;
     case kDevId64ToUint64:
-      ReadDevId<uint64_t>(field_start, field_id, message, metadata);
+      ReadDevId<uint64_t>(field_start, field_id, message);
       return true;
     case kFtraceSymAddr32ToUint64:
       ReadSymbolAddr<uint32_t>(field_start, field_id, message, metadata);

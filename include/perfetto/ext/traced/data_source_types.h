@@ -19,43 +19,11 @@
 
 #include <sys/stat.h>
 #include <sys/types.h>
-#include <set>
-#include <string>
 
 namespace perfetto {
 
-// On ARM, st_ino is not ino_t but unsigned long long.
-using Inode = decltype(stat::st_ino);
-
 // On ARM, st_dev is not dev_t but unsigned long long.
 using BlockDeviceID = decltype(stat::st_dev);
-
-using InodeBlockPair = std::pair<Inode, BlockDeviceID>;
-
-// From inode_file_map.pbzero.h
-using InodeFileMap_Entry_Type = int32_t;
-
-class InodeMapValue {
- public:
-  InodeMapValue(InodeFileMap_Entry_Type entry_type, std::set<std::string> paths)
-      : entry_type_(entry_type), paths_(std::move(paths)) {}
-
-  InodeMapValue() {}
-
-  InodeFileMap_Entry_Type type() const { return entry_type_; }
-  const std::set<std::string>& paths() const { return paths_; }
-  void SetType(InodeFileMap_Entry_Type entry_type) { entry_type_ = entry_type; }
-  void SetPaths(std::set<std::string> paths) { paths_ = std::move(paths); }
-  void AddPath(std::string path) { paths_.emplace(std::move(path)); }
-
-  bool operator==(const perfetto::InodeMapValue& rhs) const {
-    return type() == rhs.type() && paths() == rhs.paths();
-  }
-
- private:
-  InodeFileMap_Entry_Type entry_type_;
-  std::set<std::string> paths_;
-};
 
 }  // namespace perfetto
 

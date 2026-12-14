@@ -68,7 +68,6 @@ using testing::Eq;
 using testing::IsEmpty;
 using testing::NiceMock;
 using testing::Not;
-using testing::Pair;
 using testing::Property;
 using testing::Return;
 using testing::SizeIs;
@@ -1543,11 +1542,6 @@ TEST_F(CpuReaderTableTest, ParseAllFields) {
   EXPECT_EQ(event->all_fields().field_data_loc(), "Hello");
   EXPECT_EQ(event->all_fields().field_char_star(), "my_printk_format_string");
   EXPECT_THAT(metadata.pids, Contains(97));
-  EXPECT_EQ(metadata.inode_and_device.size(), 2U);
-  EXPECT_THAT(metadata.inode_and_device,
-              Contains(Pair(98u, kUserspaceBlockDeviceId)));
-  EXPECT_THAT(metadata.inode_and_device,
-              Contains(Pair(99u, k64BitUserspaceBlockDeviceId)));
 }
 
 TEST(CpuReaderTest, SysEnterEvent) {
