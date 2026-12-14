@@ -20,6 +20,7 @@
 #include "src/traced/probes/ftrace/compact_sched.h"
 #include "src/traced/probes/ftrace/event_info.h"
 #include "src/traced/probes/ftrace/event_info_constants.h"
+#include "src/traced/probes/ftrace/test/cpu_reader_support.h"
 #include "src/traced/probes/ftrace/tracefs.h"
 #include "test/gtest_and_gmock.h"
 
@@ -92,17 +93,17 @@ class AllTranslationTableTest : public TestWithParam<const char*> {
 
 class TranslationTableCreationTest : public TestWithParam<uint16_t> {};
 
-const char* kDevices[] = {
-    "android_seed_N2F62_3.10.49",
-    "android_hammerhead_MRA59G_3.4.0",
+// Checked-in tracefs snapshots under src/traced/probes/ftrace/test/data.
+const char* kTracefsDirs[] = {
+    "synthetic",
+    "synthetic_alt",
 };
 
 TEST_P(AllTranslationTableTest, Create) {
   EXPECT_TRUE(table_);
   EXPECT_TRUE(table_->GetEvent(GroupAndName("ftrace", "print")));
   EXPECT_TRUE(table_->GetEvent(GroupAndName("sched", "sched_switch")));
-  EXPECT_TRUE(table_->GetEvent(GroupAndName("sched", "sched_wakeup")));
-  EXPECT_TRUE(table_->GetEvent(GroupAndName("ext4", "ext4_da_write_begin")));
+  EXPECT_TRUE(table_->GetEvent(GroupAndName("sched", "sched_waking")));
   for (const Event& event : table_->events()) {
     if (!event.ftrace_event_id)
       continue;
@@ -132,11 +133,13 @@ TEST_P(AllTranslationTableTest, Create) {
   }
 }
 
-INSTANTIATE_TEST_SUITE_P(ByDevice, AllTranslationTableTest, ValuesIn(kDevices));
+INSTANTIATE_TEST_SUITE_P(ByDir,
+                         AllTranslationTableTest,
+                         ValuesIn(kTracefsDirs));
 
-TEST(TranslationTableTest, Seed) {
-  std::string path = base::GetTestDataPath(
-      "src/traced/probes/ftrace/test/data/android_seed_N2F62_3.10.49/");
+TEST(TranslationTableTest, Synthetic) {
+  std::string path =
+      base::GetTestDataPath("src/traced/probes/ftrace/test/data/synthetic/");
   Tracefs tracefs(path);
   auto table = ProtoTranslationTable::Create(&tracefs, GetStaticEventInfo(),
                                              GetStaticCommonFieldsInfo());
@@ -151,27 +154,27 @@ TEST(TranslationTableTest, Seed) {
     auto event = table->GetEvent(GroupAndName("sched", "sched_switch"));
     EXPECT_EQ(std::string(event->name), "sched_switch");
     EXPECT_EQ(std::string(event->group), "sched");
-    EXPECT_EQ(event->ftrace_event_id, 68ul);
+    EXPECT_EQ(event->ftrace_event_id, 47ul);
     EXPECT_EQ(event->fields.at(0).ftrace_offset, 8u);
     EXPECT_EQ(event->fields.at(0).ftrace_size, 16u);
   }
 
   {
-    auto event = table->GetEvent(GroupAndName("sched", "sched_wakeup"));
-    EXPECT_EQ(std::string(event->name), "sched_wakeup");
+    auto event = table->GetEvent(GroupAndName("sched", "sched_waking"));
+    EXPECT_EQ(std::string(event->name), "sched_waking");
     EXPECT_EQ(std::string(event->group), "sched");
-    EXPECT_EQ(event->ftrace_event_id, 70ul);
+    EXPECT_EQ(event->ftrace_event_id, 44ul);
     EXPECT_EQ(event->fields.at(0).ftrace_offset, 8u);
     EXPECT_EQ(event->fields.at(0).ftrace_size, 16u);
   }
 
   {
-    auto event = table->GetEvent(GroupAndName("ext4", "ext4_da_write_begin"));
-    EXPECT_EQ(std::string(event->name), "ext4_da_write_begin");
-    EXPECT_EQ(std::string(event->group), "ext4");
-    EXPECT_EQ(event->ftrace_event_id, 303ul);
+    auto event = table->GetEvent(GroupAndName("raw_syscalls", "sys_exit"));
+    EXPECT_EQ(std::string(event->name), "sys_exit");
+    EXPECT_EQ(std::string(event->group), "raw_syscalls");
+    EXPECT_EQ(event->ftrace_event_id, 18ul);
     EXPECT_EQ(event->fields.at(0).ftrace_offset, 8u);
-    EXPECT_EQ(event->fields.at(0).ftrace_size, 4u);
+    EXPECT_EQ(event->fields.at(0).ftrace_size, 8u);
   }
 }
 
@@ -286,10 +289,9 @@ print fmt: "some format")"));
 
 INSTANTIATE_TEST_SUITE_P(BySize, TranslationTableCreationTest, Values(4, 8));
 
-TEST(TranslationTableTest, CompactSchedFormatParsingWalleyeData) {
-  std::string path = base::GetTestDataPath(
-      "src/traced/probes/ftrace/test/data/"
-      "android_walleye_OPM5.171019.017.A1_4.4.88/");
+TEST(TranslationTableTest, CompactSchedFormatParsingSyntheticData) {
+  std::string path =
+      base::GetTestDataPath("src/traced/probes/ftrace/test/data/synthetic/");
   Tracefs tracefs(path);
   auto table = ProtoTranslationTable::Create(&tracefs, GetStaticEventInfo(),
                                              GetStaticCommonFieldsInfo());
@@ -322,10 +324,27 @@ TEST(TranslationTableTest, CompactSchedFormatParsingWalleyeData) {
   EXPECT_EQ(8u, format.sched_waking.comm_offset);
 }
 
-TEST(TranslationTableTest, CompactSchedFormatParsingSeedData) {
-  std::string path =
-      "src/traced/probes/ftrace/test/data/android_seed_N2F62_3.10.49/";
-  Tracefs tracefs(path);
+TEST(TranslationTableTest, CompactSchedFormatParsingMissingSchedWaking) {
+  // sched_switch format from a 32-bit 3.10 kernel, without sched_waking.
+  InMemoryTracefs tracefs;
+  tracefs.AddFile("events/sched/sched_switch/format", R"(name: sched_switch
+ID: 68
+format:
+	field:unsigned short common_type;	offset:0;	size:2;	signed:0;
+	field:unsigned char common_flags;	offset:2;	size:1;	signed:0;
+	field:unsigned char common_preempt_count;	offset:3;	size:1;	signed:0;
+	field:int common_pid;	offset:4;	size:4;	signed:1;
+
+	field:char prev_comm[16];	offset:8;	size:16;	signed:0;
+	field:pid_t prev_pid;	offset:24;	size:4;	signed:1;
+	field:int prev_prio;	offset:28;	size:4;	signed:1;
+	field:long prev_state;	offset:32;	size:4;	signed:1;
+	field:char next_comm[16];	offset:36;	size:16;	signed:0;
+	field:pid_t next_pid;	offset:52;	size:4;	signed:1;
+	field:int next_prio;	offset:56;	size:4;	signed:1;
+
+print fmt: "prev_comm=%s prev_pid=%d prev_prio=%d prev_state=%s%s ==> next_comm=%s next_pid=%d next_prio=%d", REC->prev_comm, REC->prev_pid, REC->prev_prio, REC->prev_state, REC->next_comm, REC->next_pid, REC->next_prio
+)");
   auto table = ProtoTranslationTable::Create(&tracefs, GetStaticEventInfo(),
                                              GetStaticCommonFieldsInfo());
   PERFETTO_CHECK(table);
