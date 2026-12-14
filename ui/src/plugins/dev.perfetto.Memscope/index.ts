@@ -54,7 +54,6 @@ import {
 import {
   loadProcessMemoryStats,
   pickBestProc,
-  type ProcWithMem,
 } from './views/landing_page/proc_mem_stats';
 import {SnapshotClusterStore} from './views/landing_page/snapshot_clusters';
 
@@ -119,11 +118,6 @@ export default class MemscopePlugin implements PerfettoPlugin {
 
     const openByDefault = HeapProfilePlugin.openMemoryExplorerByDefaultSetting;
     const defaultFlamegraph = MemscopePlugin.defaultFlamegraphSetting;
-    const storage = trace.registerStorage({
-      id: MemscopePlugin.id,
-      schema: MEMSCOPE_STATE_SCHEMA,
-      defaultValue: DEFAULT_MEMSCOPE_STATE,
-    });
     const hdeStorage = trace.registerStorage({
       id: 'com.android.HeapDumpExplorer',
       schema: HDE_STATE_SCHEMA,
@@ -167,21 +161,9 @@ export default class MemscopePlugin implements PerfettoPlugin {
         );
     }
 
-    // Read any permalink-restored subpage before attaching the hash listener
-    // (location.hash is still '#!/?s=...' during onTraceLoad).
-    const restoredRoute = resolveRestoredRoute(
-      storage.get().subpage,
-      procs,
-      clusters,
-      hdeSession,
-    );
-    if (restoredRoute === undefined && storage.get().subpage !== undefined) {
-      storage.set({});
-    }
-
-    // Keep remembered snapshot cluster selections, HDE dynamic tabs, and
-    // Memscope's permalink subpage in sync with URL navigation without
-    // mutating state in view().
+    // Keep remembered snapshot cluster selections, HDE dynamic tabs, and the
+    // last visited subpage in sync with URL navigation without mutating state
+    // in view().
     const routeHashPrefix = memoryOverviewHref.root();
     let lastSubpage: string | undefined;
 
@@ -241,9 +223,6 @@ export default class MemscopePlugin implements PerfettoPlugin {
       }
 
       lastSubpage = persistedSubpage;
-      if (storage.get().subpage !== persistedSubpage) {
-        storage.set({subpage: persistedSubpage});
-      }
       if (sessionChanged) {
         m.redraw();
       }
@@ -258,9 +237,6 @@ export default class MemscopePlugin implements PerfettoPlugin {
           hash[routeHashPrefix.length] === '?' ||
           hash[routeHashPrefix.length] === '#');
       if (!onPage) {
-        if (storage.get().subpage !== undefined) {
-          storage.set({});
-        }
         return;
       }
       const rest = hash.slice(routeHashPrefix.length);
@@ -365,11 +341,7 @@ export default class MemscopePlugin implements PerfettoPlugin {
       return `${MEMORY_OVERVIEW_ROUTE}/${snapshotSubpage(bestUpid, defaultSnap)}${calloutSuffix}`;
     };
 
-    if (restoredRoute !== undefined) {
-      // Restored from a shared permalink: land on the saved subpage (beats
-      // default-open hints below).
-      trace.initialPage.suggest(restoredRoute, SUGGESTED_PAGE_PRIO);
-    } else if (openByDefault.get()) {
+    if (openByDefault.get()) {
       const initialFlamegraphRoute =
         defaultFlamegraph.get() && hdeSession.dumps.length > 0
           ? findInitialFlamegraphRoute(bestUpid, clusters, hdeSession)
@@ -423,43 +395,6 @@ export default class MemscopePlugin implements PerfettoPlugin {
       hasHeapDumps: row.hasHeapDumps !== 0,
     };
   }
-}
-
-const MEMSCOPE_STATE_SCHEMA = z
-  .object({
-    // Active /memory/<subpage> path (no leading slash or '?' args),
-    // written on navigation so shared permalinks reopen on the same view.
-    subpage: z.string().optional(),
-  })
-  .readonly();
-
-type MemscopeState = z.infer<typeof MEMSCOPE_STATE_SCHEMA>;
-
-const DEFAULT_MEMSCOPE_STATE: MemscopeState = {};
-
-function resolveRestoredRoute(
-  subpage: string | undefined,
-  procs: ProcWithMem,
-  clusters: SnapshotClusterStore,
-  hdeSession: HeapDumpExplorerSession,
-): string | undefined {
-  if (subpage === undefined) return undefined;
-  const trimmed = subpage.replace(/^\/+|\/+$/g, '');
-  const match = matchMemoryOverviewSubpage(trimmed);
-  if (match === undefined) return undefined;
-  if (!procs.some((p) => p.upid === match.upid)) return undefined;
-  if (match.pattern === MEMORY_ROUTES.upidOnly) {
-    const snap = clusters.defaultSelectionForUpid(match.upid);
-    const normalized =
-      snap !== undefined ? snapshotSubpage(match.upid, snap) : trimmed;
-    return `${MEMORY_OVERVIEW_ROUTE}/${normalized}`;
-  }
-  const resolved = clusters.resolve(match.upid, match.snap);
-  if (resolved === undefined) return undefined;
-  if (match.pattern === MEMORY_ROUTES.javaDefault) {
-    return `${MEMORY_OVERVIEW_ROUTE}/${snapshotSubpage(match.upid, resolved.selection)}/java/${hdeSession.defaultView}`;
-  }
-  return `${MEMORY_OVERVIEW_ROUTE}/${trimmed}`;
 }
 
 function findInitialFlamegraphRoute(
