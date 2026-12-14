@@ -1386,7 +1386,6 @@ perfetto_cc_library(
             ":src_traced_probes_cgroup_memcg_reader",
             ":src_traced_probes_common_common",
             ":src_traced_probes_data_source",
-            ":src_traced_probes_filesystem_filesystem",
             ":src_traced_probes_ftrace_format_parser_format_parser",
             ":src_traced_probes_ftrace_ftrace",
             ":src_traced_probes_ftrace_tracefs",
@@ -1705,7 +1704,6 @@ perfetto_filegroup(
 perfetto_filegroup(
     name = "include_perfetto_ext_traced_traced",
     srcs = [
-        "include/perfetto/ext/traced/data_source_types.h",
         "include/perfetto/ext/traced/traced.h",
     ],
 )
@@ -7128,25 +7126,6 @@ perfetto_filegroup(
     ],
 )
 
-# GN target: //src/traced/probes/filesystem:filesystem
-perfetto_filegroup(
-    name = "src_traced_probes_filesystem_filesystem",
-    srcs = [
-        "src/traced/probes/filesystem/file_scanner.cc",
-        "src/traced/probes/filesystem/file_scanner.h",
-        "src/traced/probes/filesystem/fs_mount.cc",
-        "src/traced/probes/filesystem/fs_mount.h",
-        "src/traced/probes/filesystem/inode_file_data_source.cc",
-        "src/traced/probes/filesystem/inode_file_data_source.h",
-        "src/traced/probes/filesystem/lru_inode_cache.cc",
-        "src/traced/probes/filesystem/lru_inode_cache.h",
-        "src/traced/probes/filesystem/prefix_finder.cc",
-        "src/traced/probes/filesystem/prefix_finder.h",
-        "src/traced/probes/filesystem/range_tree.cc",
-        "src/traced/probes/filesystem/range_tree.h",
-    ],
-)
-
 # GN target: //src/traced/probes/ftrace/format_parser:format_parser
 perfetto_filegroup(
     name = "src_traced_probes_ftrace_format_parser_format_parser",
@@ -7467,6 +7446,7 @@ perfetto_filegroup(
         "src/tracing/service/sequence_state_map.h",
         "src/tracing/service/service_ring_buffer_drainer.cc",
         "src/tracing/service/service_ring_buffer_drainer.h",
+        "src/tracing/service/trace_buffer.cc",
         "src/tracing/service/trace_buffer.h",
         "src/tracing/service/trace_buffer_factory.cc",
         "src/tracing/service/trace_buffer_factory.h",

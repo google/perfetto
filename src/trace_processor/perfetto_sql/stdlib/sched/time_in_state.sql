@@ -30,22 +30,30 @@ CREATE PERFETTO TABLE sched_time_in_state_for_thread(
 )
 AS
 WITH
-  total_dur AS (SELECT utid, sum(dur) AS sum_dur FROM thread_state GROUP BY 1),
   summed AS (
     SELECT utid, state, sum(dur) AS time_in_state
     FROM thread_state
     GROUP BY
       1,
       2
+  ),
+  with_total AS (
+    SELECT
+      utid,
+      sum(time_in_state) OVER (PARTITION BY utid) AS total_runtime,
+      state,
+      time_in_state
+    FROM summed
+    WHERE
+      utid IS NOT NULL
   )
 SELECT
   utid,
-  sum_dur AS total_runtime,
+  total_runtime,
   state,
   time_in_state,
-  (time_in_state * 100) / (sum_dur) AS percentage_in_state
-FROM summed
-JOIN total_dur USING (utid);
+  (time_in_state * 100) / total_runtime AS percentage_in_state
+FROM with_total;
 
 CREATE PERFETTO MACRO _case_for_state(state Expr)
 RETURNS Expr

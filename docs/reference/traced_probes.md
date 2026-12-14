@@ -205,27 +205,6 @@ data_sources: {
 *   **Configuration**: This data source does not have a specific configuration
     proto.
 
-### `linux.inode_file_map` (Inode to File Path Mapping)
-
-*   **Description**: Maps inode numbers to file paths, which is useful for
-    correlating I/O events with the files being accessed.
-*   **Configuration Example**:
-    ```protobuf
-    data_sources: {
-      config {
-        name: "linux.inode_file_map"
-        inode_file_config {
-          scan_interval_ms: 10000
-          scan_delay_ms: 5000
-          scan_batch_size: 1000
-        }
-      }
-    }
-    ```
-*   **Configuration**: `InodeFileConfig` allows specifying `scan_mount_points`,
-    `mount_point_mapping` (to remap scan roots), `scan_interval_ms`,
-    `scan_delay_ms`, `scan_batch_size`, and `do_not_scan`.
-
 ### `perfetto.metatrace` (Perfetto Self-Tracing)
 
 *   **Description**: A self-tracing data source that records events within

@@ -257,14 +257,20 @@ void RegisteredTrack::register_track() {
     return;
 
   if (is_counter_) {
+    PerfettoTeCounterTrackParams params = PerfettoTeCounterTrackParamsDefault();
+    params.track.is_name_static = is_name_static_;
     PerfettoTeCounterTrackRegister(&registered_track_, name_.data(),
-                                   parent_uuid_, is_name_static_);
+                                   parent_uuid_, params);
   } else if (is_state_) {
+    PerfettoTeStateTrackParams params = PerfettoTeStateTrackParamsDefault();
+    params.track.is_name_static = is_name_static_;
     PerfettoTeStateTrackRegister(&registered_track_, name_.data(), parent_uuid_,
-                                 is_name_static_);
+                                 params);
   } else {
+    PerfettoTeNamedTrackParams params = PerfettoTeNamedTrackParamsDefault();
+    params.track.is_name_static = is_name_static_;
     PerfettoTeNamedTrackRegister(&registered_track_, name_.data(), id_,
-                                 parent_uuid_, is_name_static_);
+                                 parent_uuid_, params);
   }
 }
 

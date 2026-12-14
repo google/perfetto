@@ -55,6 +55,10 @@ body {
   min-width: 0;
   overflow: auto;
   padding: 16px;
+
+  &.harness-root--chromeless {
+    padding: 0;
+  }
 }
 .harness-placeholder {
   margin: 0;

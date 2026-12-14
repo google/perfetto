@@ -263,6 +263,9 @@ You can also change the aggregation to the following modes:
 - **Total Malloc Count**: like the above, but aggregates by number of calls to
   `malloc()` and ignores the size of each allocation.
 
+See [Flamegraphs and call trees](/docs/visualization/flamegraphs.md) for how to
+filter, pivot and export the flamegraph.
+
 ### Querying your first heap profile
 
 As well as visualizing traces on a timeline, Perfetto has support for querying

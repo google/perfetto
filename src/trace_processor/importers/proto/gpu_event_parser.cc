@@ -151,6 +151,11 @@ GpuEventParser::GpuEventParser(TraceProcessorContext* context)
       upid_id_(context->storage->InternString("upid")),
       pid_id_(context_->storage->InternString("pid")),
       tid_id_(context_->storage->InternString("tid")),
+      counter_id_id_(context->storage->InternString("counter_id")),
+      short_description_id_(
+          context->storage->InternString("short_description")),
+      value_type_id_(context->storage->InternString("value_type")),
+      standard_counter_id_(context->storage->InternString("standard_counter")),
       category_id_(context->storage->InternString("render_stage_category")),
       stage_name_id_(context->storage->InternString("render_stage_name")),
       kernel_name_id_(context->storage->InternString("kernel_name")),
@@ -267,6 +272,8 @@ const char* MeasureUnitToString(int32_t unit) {
       return "%";
     case MU::INSTRUCTION:
       return "Instruction";
+    case MU::CYCLE:
+      return "Cycle";
     default:
       return "Unknown";
   }
@@ -288,6 +295,17 @@ const char* GraphicsApiToString(int32_t api) {
     default:
       return "UNDEFINED";
   }
+}
+
+void AddProtoEnumArg(TraceStorage* storage,
+                     ArgsInserter& inserter,
+                     StringId key,
+                     const char* name) {
+  std::string_view enum_name(name);
+  if (enum_name == "PBZERO_UNKNOWN_ENUM_VALUE") {
+    return;
+  }
+  inserter.AddArg(key, Variadic::String(storage->InternString(enum_name)));
 }
 
 }  // namespace
@@ -333,6 +351,30 @@ TrackId GpuEventParser::InternGpuCounterTrack(
       tracks::DynamicName(name_id),
       [&, this](ArgsInserter& inserter) {
         inserter.AddArg(description_id_, Variadic::String(desc_id));
+        inserter.AddArg(counter_id_id_,
+                        Variadic::UnsignedInteger(spec.counter_id()));
+        if (spec.has_short_description()) {
+          inserter.AddArg(short_description_id_,
+                          Variadic::String(context_->storage->InternString(
+                              spec.short_description())));
+        }
+        if (spec.has_value_type() &&
+            spec.value_type() !=
+                GpuCounterDescriptor::GpuCounterSpec::VALUE_TYPE_UNSPECIFIED) {
+          using ValueType = GpuCounterDescriptor::GpuCounterSpec::ValueType;
+          AddProtoEnumArg(context_->storage.get(), inserter, value_type_id_,
+                          GpuCounterDescriptor::GpuCounterSpec::ValueType_Name(
+                              static_cast<ValueType>(spec.value_type())));
+        }
+        if (spec.has_standard_counter() &&
+            spec.standard_counter() !=
+                GpuCounterDescriptor::STANDARD_COUNTER_UNSPECIFIED) {
+          using StandardCounter = GpuCounterDescriptor::StandardCounter;
+          AddProtoEnumArg(
+              context_->storage.get(), inserter, standard_counter_id_,
+              GpuCounterDescriptor::StandardCounter_Name(
+                  static_cast<StandardCounter>(spec.standard_counter())));
+        }
       },
       tracks::DynamicUnit(unit_id));
 }

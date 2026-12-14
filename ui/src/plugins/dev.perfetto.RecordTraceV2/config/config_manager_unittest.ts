@@ -15,7 +15,12 @@
 import {errResult} from '../../../base/result';
 import {ConfigManager} from './config_manager';
 import type {RecordProbe, RecordSubpage} from './config_interfaces';
-import {ADV_FTRACE_PROBE_ID, advancedRecordSection} from '../pages/advanced';
+import {
+  ADV_FTRACE_PROBE_ID,
+  ADV_PROC_ASSOC_PROBE_ID,
+  PROC_STATS_DS_NAME,
+  advancedRecordSection,
+} from '../pages/advanced';
 import {androidRecordSection} from '../pages/android';
 import {chromeRecordSection} from '../pages/chrome';
 import {cpuRecordSection} from '../pages/cpu';
@@ -211,5 +216,22 @@ describe('ConfigManager', () => {
     cfgMgr.deserializeProbes({});
     expect(dumpAllSettings(cfgMgr)).toEqual(pristine);
     expect(cfgMgr.hasActiveProbes()).toEqual(false);
+  });
+
+  it('enables linux.process_stats when atrace is enabled', () => {
+    const cfgMgr = newConfigManager();
+    cfgMgr.setProbeEnabled('atrace', true);
+    expect(cfgMgr.isProbeEnabled(ADV_PROC_ASSOC_PROBE_ID)).toBe(true);
+
+    const dataSources = cfgMgr.genTraceConfig('ANDROID').dataSources ?? [];
+    const procStatsDs = dataSources.find(
+      (ds) => ds.config?.name === PROC_STATS_DS_NAME,
+    );
+    expect(
+      procStatsDs?.config?.processStatsConfig?.scanAllProcessesOnStart,
+    ).toBe(true);
+
+    cfgMgr.setProbeEnabled('atrace', false);
+    expect(cfgMgr.isProbeEnabled(ADV_PROC_ASSOC_PROBE_ID)).toBe(false);
   });
 });

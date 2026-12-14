@@ -63,3 +63,23 @@ From the command line, pass a ZIP or TAR archive of the traces to
 `trace_processor`. See
 [Merging traces in the UI](/docs/visualization/merging-traces.md)
 and [Merging traces from the command line](/docs/analysis/merging-traces.md).
+
+## {#trace-relative-timestamps} Why are `ts` timestamps in SQL so large? How do I get trace-relative timestamps?
+
+In Trace Processor SQL tables, `ts` values are raw nanosecond timestamps in the
+trace's primary clock domain — typically `CLOCK_BOOTTIME` (time since device
+boot) on Linux and Android — rather than starting at `0` like the Perfetto UI
+timeline.
+
+To compute timestamps relative to the start of the trace, subtract the
+`trace_start()` prelude function:
+
+```sql
+SELECT ts - trace_start() AS rel_ts, dur, name
+FROM slice
+LIMIT 10;
+```
+
+See [Timestamps](/docs/analysis/perfetto-sql-getting-started.md#timestamps) for
+more details, including formatting timecodes and converting units or clock
+domains.

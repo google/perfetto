@@ -2,6 +2,7 @@ Unreleased:
   Tracing service and probes:
    * Removed: "resolve_process_fds" option in "linux.process_stats" data
      source (deprecated since v52). The option is now a no-op.
+   * Removed: "linux.inode_file_map" data source (deprecated since v52).
   Trace Processor:
    * Added heapprofd unwinding quality stats (stale maps, unknown frames and
      unwinding errors) and fixed heapprofd_unwind_samples being over-counted
@@ -10,10 +11,27 @@ Unreleased:
      `android.frames.timeline`, using over 10x more memory than in v58 on
      some traces, enough to run out of memory (regression introduced in
      v59.1).
+   * Fixed parsing of R8/ProGuard mapping files that contain more than one
+     `R8$$REMOVED$$CLASS$$<n>` placeholder, which failed with "Duplicate
+     class.". Mapping parse errors now report the correct line number when
+     the file has blank lines.
+   * Fixed `android_battery_charge.energy_counter_uwh` always being NULL.
+     The battery's energy counter is now imported as the
+     `batt.energy_counter_uwh` counter track.
+   * Fixed perf.data files failing to load with "Unexpected data" when
+     simpleperf had recorded to a path that held an older, longer
+     recording. The leftover bytes are now ignored and reported in the
+     import logs as `perf_trailing_bytes_ignored`.
   UI:
-   *
+   * Merged the Heap Dump Explorer into Memscope as a unified Memory Explorer
+     page (`/memory`).
   SDK:
-   *
+   * Replaced the is_name_static bool on
+     PerfettoTe{Named,Counter,State}TrackRegister() and
+     PerfettoTe{Named,Counter,State}TrackFillDesc() with
+     PerfettoTe{Named,Counter,State}TrackParams structs (breaking change).
+     Callers can now set TrackDescriptor and CounterDescriptor fields such as
+     CounterDescriptor.categories.
 
 v60.0 - 2026-12-09:
   Tracing service and probes:

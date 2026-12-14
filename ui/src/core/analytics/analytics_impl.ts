@@ -91,6 +91,10 @@ export function createTraceLoadId(): TraceLoadId {
 export type TraceSizeBucket =
   '<10MB' | '10-100MB' | '100MB-1GB' | '>1GB' | 'unknown';
 
+// How a trace was supplied to the UI.
+export type TraceSourceKind =
+  'file' | 'url' | 'array_buffer' | 'http_rpc' | 'stream' | 'multiple_files';
+
 // A trace finished loading.
 export interface TraceLoadedEvent {
   readonly kind: 'trace_loaded';
@@ -98,7 +102,11 @@ export interface TraceLoadedEvent {
   // The trace's types, sorted and joined with '+', e.g. 'json+proto'.
   readonly traceFormat: string;
   readonly traceSizeBucket: TraceSizeBucket;
+  readonly traceSource: TraceSourceKind;
   readonly loadMs: number;
+  // Wall-clock time spent waiting on the trace input stream (0 when no stream
+  // was read, e.g. HTTP+RPC).
+  readonly streamReadMs: number;
 }
 
 // One plugin's part in a trace load.
@@ -135,6 +143,16 @@ export interface AnalyticsInternal extends Analytics {
   // Records whether the user is internal on every event. Must be called before
   // initialize(), which waits for the answer before it starts sending.
   setIsInternalUser(isInternalUser: Promise<boolean>): void;
+  /**
+   * Sets a GA4 user property that GA attaches to all subsequent events.
+   * Safe to call before or after initialize().
+   *
+   * GA4 user properties are meant for a small set (max 25) of global user
+   * preferences that are sticky across sessions (theme, keyboard layout, etc).
+   * They're used to slice every event without needing JOINs. Do not add
+   * plugin-specific settings or per-visit state here.
+   */
+  setUserProperty(name: string, value: string): void;
   initialize(): Promise<void>;
 
   // Facts about what happens in the UI. Core reports them here and analytics
@@ -147,12 +165,14 @@ export interface AnalyticsInternal extends Analytics {
   activeTraceChanged(): void;
 
   // A trace finished loading, `loadMs` after it started: every plugin's
-  // onTraceLoad() is done. `pluginLoadTimesMs` is how long each plugin took,
-  // by plugin ID. `pluginsWithTracks` are the plugins that registered at least
-  // one track.
+  // onTraceLoad() is done. `streamReadMs` is how much of `loadMs` was spent
+  // waiting on the trace input stream (0 when no stream was read, e.g.
+  // HTTP+RPC). `pluginLoadTimesMs` is how long each plugin took, by plugin ID.
+  // `pluginsWithTracks` are the plugins that registered at least one track.
   traceLoaded(
     traceInfo: TraceInfoImpl,
     loadMs: number,
+    streamReadMs: number,
     pluginLoadTimesMs: ReadonlyMap<string, number>,
     pluginsWithTracks: ReadonlySet<string>,
   ): void;
@@ -198,11 +218,13 @@ class NullAnalytics implements AnalyticsInternal {
     _arg: {key: string; value: string} | Promise<{key: string; value: string}>,
   ) {}
   setIsInternalUser(_isInternalUser: Promise<boolean>) {}
+  setUserProperty(_name: string, _value: string) {}
   async initialize() {}
   activeTraceChanged() {}
   traceLoaded(
     _traceInfo: TraceInfoImpl,
     _loadMs: number,
+    _streamReadMs: number,
     _pluginLoadTimesMs: ReadonlyMap<string, number>,
     _pluginsWithTracks: ReadonlySet<string>,
   ) {}
@@ -289,6 +311,10 @@ class AnalyticsImpl implements AnalyticsInternal {
     );
   }
 
+  setUserProperty(name: string, value: string) {
+    gtagGlobals.gtag('set', 'user_properties', {[name]: value});
+  }
+
   // It is fine to call updatePath() and log*() functions before initialize().
   // The gtag() function internally enqueues all requests into |dataLayer|.
   async initialize() {
@@ -362,10 +388,13 @@ class AnalyticsImpl implements AnalyticsInternal {
   traceLoaded(
     traceInfo: TraceInfoImpl,
     loadMs: number,
+    streamReadMs: number,
     pluginLoadTimesMs: ReadonlyMap<string, number>,
     pluginsWithTracks: ReadonlySet<string>,
   ) {
-    this.logAdvancedEvent(buildTraceLoadedEvent(traceInfo, loadMs));
+    this.logAdvancedEvent(
+      buildTraceLoadedEvent(traceInfo, loadMs, streamReadMs),
+    );
     this.pluginLoadedReporter = new PluginLoadedReporter(
       traceInfo.traceLoadId,
       (e) => this.logAdvancedEvent(e),
@@ -452,7 +481,9 @@ function toGoogleAnalyticsParams(
         trace_load_id: event.traceLoadId,
         trace_format: event.traceFormat,
         trace_size_bucket: event.traceSizeBucket,
+        trace_source: event.traceSource,
         load_ms: event.loadMs,
+        stream_read_ms: event.streamReadMs,
       };
     case 'plugin_loaded':
       return {

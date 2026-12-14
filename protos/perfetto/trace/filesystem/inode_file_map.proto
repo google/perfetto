@@ -18,7 +18,8 @@ syntax = "proto2";
 package perfetto.protos;
 
 // Represents the mapping between inode numbers in a block device and their path
-// on the filesystem
+// on the filesystem. No longer emitted since perfetto v61 (the
+// linux.inode_file_map data source was removed).
 message InodeFileMap {
   // Representation of Entry
   message Entry {
