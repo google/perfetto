@@ -267,6 +267,37 @@ function pluginOverlayDepResolution() {
   };
 }
 
+// Prevents Vite's asset-import-meta-url plugin from emitting duplicate copies
+// of syntaqlite's wasm/js files at the bundle root (and the unused SQLite side
+// module). Perfetto copies the runtime once into assets/ via
+// copySyntaqliteRuntime() and passes explicit assetSrc() paths to Engine.load()
+// and loadDialectFromUrl().
+// TODO(https://github.com/LalitMaganti/syntaqlite/issues/584): Remove once
+// syntaqlite exposes a bundler-friendly entrypoint without eager asset URLs.
+function pluginSyntaqliteAssetUrls() {
+  return {
+    name: 'perfetto:syntaqlite-asset-urls',
+    enforce: 'pre',
+    transform(code, id) {
+      const file = id.split('?', 1)[0].replace(/\\/g, '/');
+      if (!file.includes('/node_modules/syntaqlite/dist/')) return null;
+      if (!code.includes('../wasm/syntaqlite-')) return null;
+      return {
+        code: code
+          .replace(
+            /new URL\(\s*["']\.\.\/wasm\/syntaqlite-sqlite\.wasm["']\s*,\s*import\.meta\.url\s*\)\.href/g,
+            '""',
+          )
+          .replace(
+            /new URL\(\s*["']\.\.\/wasm\/(syntaqlite-runtime\.(?:js|wasm))["']\s*,\s*import\.meta\.url\s*\)\.href/g,
+            '"assets/$1"',
+          ),
+        map: null,
+      };
+    },
+  };
+}
+
 function pluginGenRelativeImports() {
   return {
     name: 'perfetto:gen-relative-imports',
@@ -567,6 +598,7 @@ export default defineConfig(({command}) => {
     plugins: [
       pluginPerfettoVersion(),
       pluginBuildConfig(),
+      pluginSyntaqliteAssetUrls(),
       // Compiles *.grammar files (lezer parser definitions) on import. Replaces
       // the old "manually run lezer-generator and commit gen/*.js" workflow.
       lezer(),
