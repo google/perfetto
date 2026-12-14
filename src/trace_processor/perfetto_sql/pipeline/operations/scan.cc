@@ -162,7 +162,8 @@ constexpr OperationRegistration Scan::kRegistration{
 
 base::Status Scan::BuildPlan(Compiler* c, uint32_t from) {
   const auto* n = Node<SyntaqlitePerfettoPipeSource>(c->parser(), from);
-  ASSIGN_OR_RETURN(SourceRelation relation, Scan::BuildRelation(c, from));
+  ASSIGN_OR_RETURN(Builder::ScanResult relation, Scan::BuildRelation(c, from));
+  c->SetRoot(relation.relation);
   for (NamedColumn& column : relation.columns) {
     c->Append(std::move(column), from);
   }
@@ -172,46 +173,55 @@ base::Status Scan::BuildPlan(Compiler* c, uint32_t from) {
   return base::OkStatus();
 }
 
-base::StatusOr<SourceRelation> Scan::BuildRelation(Compiler* c,
-                                                   uint32_t source) {
+base::StatusOr<Builder::ScanResult> Scan::BuildRelation(Compiler* c,
+                                                        uint32_t source) {
   const auto* n = Node<SyntaqlitePerfettoPipeSource>(c->parser(), source);
   if (IsSubpipeline(c, *n)) {
-    SourceRelation relation;
-    ASSIGN_OR_RETURN(relation.columns, c->CompileSubpipeline(n->select));
-    RETURN_IF_ERROR(Scan::CheckSourceNames(c, relation.columns, source));
-    relation.node = c->plan().root();
-    return relation;
+    ASSIGN_OR_RETURN(Builder::ScanResult sub, c->CompileSubpipeline(n->select));
+    RETURN_IF_ERROR(Scan::CheckSourceNames(c, sub.columns, source));
+    return sub;
   }
-  Scan scan;
+  Builder::ScanResult out;
   if (const dataframe::Dataframe* dataframe =
           Scan::FindDirectDataframe(c, *n)) {
     // Hidden from SELECT * in SQLite, so hidden here too.
-    std::vector<DataframeColumn> columns;
+    std::vector<Builder::TableColumn> columns;
     const std::vector<std::string>& names = dataframe->column_names();
     for (uint32_t i = 0; i < names.size(); ++i) {
       if (!dataframe::IsHiddenColumn(names[i])) {
         columns.push_back({c->Name(names[i]), i});
       }
     }
-    scan = Scan::BuildDataframeScan(
-        c, *dataframe, SpanText(c->parser(), n->table_name), columns);
+    out = c->builder().ScanTable(*dataframe,
+                                 SpanText(c->parser(), n->table_name), columns);
   } else {
     ASSIGN_OR_RETURN(analysis::RelationLineage lineage,
                      Scan::AnalyzeSource(c, source));
-    std::vector<DataframeColumn> columns;
+    std::vector<Builder::TableColumn> columns;
     if (const dataframe::Dataframe* renamed =
             Scan::FindRenamedDataframe(c, lineage, &columns)) {
-      scan = Scan::BuildDataframeScan(
-          c, *renamed, std::string(*lineage.row_origin()), columns);
+      out = c->builder().ScanTable(*renamed, *lineage.row_origin(), columns);
     } else {
-      scan = Scan::BuildSqlScan(c, source, lineage);
+      std::vector<Builder::SqlColumn> sql_cols;
+      sql_cols.reserve(lineage.columns().size());
+      for (const analysis::ColumnLineage& col : lineage.columns()) {
+        PlanType type = PlanType::Unknown();
+        if (std::optional<analysis::ColumnType> traced = col.type()) {
+          StorageType storage = sql_schema::ToStorageType(*traced);
+          // An Id only means something in the table it indexes: read through
+          // SQL, it is a plain number.
+          if (storage.Is<core::Id>()) {
+            storage = core::Uint32{};
+          }
+          type = storage;
+        }
+        sql_cols.push_back({c->Name(col.output_name), type});
+      }
+      out = c->builder().ScanSql(c->SourceForNode(source).sql(), sql_cols);
     }
   }
-  RETURN_IF_ERROR(Scan::CheckSourceNames(c, scan.columns_, source));
-  SourceRelation relation;
-  relation.columns = scan.columns_;
-  relation.node = c->AddNode(std::move(scan));
-  return relation;
+  RETURN_IF_ERROR(Scan::CheckSourceNames(c, out.columns, source));
+  return out;
 }
 
 const dataframe::Dataframe* Scan::FindDirectDataframe(
@@ -317,23 +327,6 @@ void Scan::Bind(BoundPlan* bound,
       BindingFor(dataframe, std::get<Scan::Dataframe>(scan.source_));
 }
 
-Scan Scan::BuildDataframeScan(Compiler* c,
-                              const dataframe::Dataframe& dataframe,
-                              std::string name,
-                              const std::vector<DataframeColumn>& columns) {
-  Scan scan;
-  Scan::Dataframe source;
-  source.name = std::move(name);
-  for (const DataframeColumn& column : columns) {
-    Scan::AddScanColumn(c, &scan, column.name,
-                        ColumnType(dataframe, column.index));
-    source.read.push_back(
-        {column.index, c->Name(dataframe.column_names()[column.index])});
-  }
-  scan.source_ = std::move(source);
-  return scan;
-}
-
 base::StatusOr<analysis::RelationLineage> Scan::AnalyzeSource(Compiler* c,
                                                               uint32_t from) {
   // The columns come from semantic analysis alone: the SQL is only run where
@@ -362,7 +355,7 @@ base::StatusOr<analysis::RelationLineage> Scan::AnalyzeSource(Compiler* c,
 const dataframe::Dataframe* Scan::FindRenamedDataframe(
     Compiler* c,
     const analysis::RelationLineage& lineage,
-    std::vector<DataframeColumn>* columns) {
+    std::vector<Builder::TableColumn>* columns) {
   std::optional<std::string_view> origin = lineage.row_origin();
   if (!origin) {
     return nullptr;
@@ -384,32 +377,6 @@ const dataframe::Dataframe* Scan::FindRenamedDataframe(
     columns->push_back({c->Name(column.output_name), *i});
   }
   return dataframe;
-}
-
-Scan Scan::BuildSqlScan(Compiler* c,
-                        uint32_t from,
-                        const analysis::RelationLineage& lineage) {
-  Scan scan;
-  // The relation as written, which the SQL building its dataframe reads.
-  scan.source_ = c->SourceForNode(from).sql();
-  for (const analysis::ColumnLineage& column : lineage.columns()) {
-    PlanType type = PlanType::Unknown();
-    if (std::optional<analysis::ColumnType> traced = column.type()) {
-      StorageType storage = sql_schema::ToStorageType(*traced);
-      // An Id only means something in the table it indexes: read through
-      // SQL, it is a plain number.
-      if (storage.Is<core::Id>()) {
-        storage = core::Uint32{};
-      }
-      type = storage;
-    }
-    Scan::AddScanColumn(c, &scan, c->Name(column.output_name), type);
-  }
-  return scan;
-}
-
-void Scan::AddScanColumn(Compiler* c, Scan* scan, NameId name, PlanType type) {
-  scan->columns_.push_back({name, c->AddColumn(name, type)});
 }
 
 std::optional<uint32_t> Scan::Prune(std::vector<bool>* needed) {

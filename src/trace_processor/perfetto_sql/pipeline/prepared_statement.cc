@@ -21,14 +21,17 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/status_or.h"
+#include "perfetto/ext/base/string_utils.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operation_registry.h"
 #include "src/trace_processor/perfetto_sql/pipeline/physical_plan.h"
+#include "src/trace_processor/perfetto_sql/pipeline/pipeline_sql.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_serialization.h"
 
 namespace perfetto::trace_processor::pipeline {
@@ -133,6 +136,35 @@ uint32_t PreparedStatement::column_count() const {
 
 const std::string& PreparedStatement::column_name(uint32_t index) const {
   return plan_->names().text(plan_->output()[index].name);
+}
+
+base::StatusOr<std::string> PreparedStatement::ToSqliteSql(
+    const PlanKey& key) && {
+  LogicalPlan plan = std::move(*plan_);
+  if (plan.output().size() > kMaxPipelineColumns) {
+    return base::ErrStatus("A pipeline can output at most %u columns, not %zu",
+                           kMaxPipelineColumns, plan.output().size());
+  }
+  std::vector<std::string> columns;
+  for (uint32_t i = 0; i < plan.output().size(); ++i) {
+    columns.push_back(
+        "c" + std::to_string(i) + " AS " +
+        QuoteIdentifier(plan.names().text(plan.output()[i].name)));
+  }
+  PlanWithDataframeArgs moved = MoveSqlSourcesToDataframeArgs(std::move(plan));
+  std::string arguments =
+      "X'" + base::ToHex(SerializePlan(moved.plan, &key)) + "'";
+  if (!moved.args.empty()) {
+    std::vector<std::string> dataframes;
+    for (const std::string& arg : moved.args) {
+      dataframes.push_back("(" + arg + ")");
+    }
+    // A subquery, so SQLite builds the list once rather than on every filter.
+    arguments += ", (SELECT " + std::string(kDataframesFunction) + "(" +
+                 base::Join(dataframes, ", ") + "))";
+  }
+  return "SELECT " + base::Join(columns, ", ") + " FROM " + kPipelineFunction +
+         "(" + arguments + ")";
 }
 
 }  // namespace perfetto::trace_processor::pipeline
