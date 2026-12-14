@@ -25,6 +25,7 @@
 
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/span.h"
+#include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/row_estimate.h"
 #include "src/trace_processor/core/common/storage_types.h"
@@ -130,6 +131,10 @@ struct OutputProperties {
   void EstimateCondition(ColumnId column,
                          core::Op op,
                          base::Span<const Literal> literals);
+
+  // Whether at least as many rows are expected as `pool` has strings, so that a
+  // GLOB over them should match the whole pool first (see GlobMatch).
+  bool ShouldMatchPool(const StringPool& pool) const;
 
   // The estimate of one row per group of `keys`.
   std::optional<core::RowModel> EstimateGroups(
@@ -279,6 +284,9 @@ struct PlannedParam {
   std::vector<Literal> literals;
   core::StorageType type{core::Int64{}};
   core::Op op{core::Eq{}};
+  // For GLOB: whether to match the pattern with every string in the pool before
+  // running.
+  bool match_pool = false;
 };
 
 // One input of a node, once planned.

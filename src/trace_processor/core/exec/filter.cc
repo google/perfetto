@@ -49,7 +49,6 @@
 #include "src/trace_processor/core/exec/variant.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
-#include "src/trace_processor/util/glob.h"
 
 namespace perfetto::trace_processor::core::exec {
 namespace {
@@ -158,7 +157,7 @@ PERFETTO_ALWAYS_INLINE inline Rows KeepNonNullFlat(const ColumnView& column,
 }
 
 PERFETTO_NO_INLINE Rows KeepGlobMatches(const ColumnView& column,
-                                        GlobMatch& glob,
+                                        const GlobMatch& glob,
                                         const StringPool& pool,
                                         Rows r);
 
@@ -212,7 +211,7 @@ Rows Compare(const ColumnView& column,
   uint32_t* kept;
   if constexpr (std::is_same_v<T, String>) {
     if constexpr (std::is_same_v<O, Glob>) {
-      if (GlobMatch* glob = cast.glob()) {
+      if (const GlobMatch* glob = cast.glob()) {
         return KeepGlobMatches(column, *glob, pool, r);
       }
     }
@@ -296,30 +295,19 @@ constexpr CompareTable kCompareTable = MakeCompareTable();
 
 // Keeps the rows of a string `column` whose value `glob`'s pattern matches.
 PERFETTO_NO_INLINE Rows KeepGlobMatches(const ColumnView& column,
-                                        GlobMatch& glob,
+                                        const GlobMatch& glob,
                                         const StringPool& pool,
                                         Rows r) {
-  const util::GlobMatcher& matcher = glob.matcher;
   r = MaybeMaterialize(r);
   const auto* data =
       static_cast<const StringPool::Id*>(column.data()) + column.start();
-  uint32_t kept = 0;
-  glob.WillMatch(r.count, pool);
   uint32_t* rows = r.rows;
   uint32_t count = r.count;
-  if (!glob.matched_below) {
-    for (uint32_t i = 0; i < count; ++i) {
-      uint32_t row = rows[i];
-      rows[kept] = row;
-      kept += matcher.Matches(pool.Get(data[row]));
-    }
-    r.count = kept;
-    return r;
-  }
+  uint32_t kept = 0;
   for (uint32_t i = 0; i < count; ++i) {
     uint32_t row = rows[i];
     rows[kept] = row;
-    kept += glob.MatchesAfterPool(data[row], pool);
+    kept += glob.Matches(data[row], pool);
   }
   r.count = kept;
   return r;
