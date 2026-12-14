@@ -52,7 +52,8 @@ export class OomeSection implements m.ClassComponent<OomeSectionAttrs> {
       compute: () => getOome(trace.engine, activeDump),
     }).data;
 
-    const grid = oome !== undefined ? renderOomeDetailsGrid(oome.details) : undefined;
+    const grid =
+      oome !== undefined ? renderOomeDetailsGrid(oome.details) : undefined;
     if (grid === undefined) {
       return null;
     }
