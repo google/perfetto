@@ -20,16 +20,44 @@
     #{$accent} 25%,
     var(--pf-color-border)
   );
+  --pf-selector-label-color: #{$accent};
+  --pf-selector-label-bg: color-mix(
+    in srgb,
+    #{$accent} 12%,
+    var(--pf-color-void)
+  );
+  --pf-selector-label-bg-hover: color-mix(
+    in srgb,
+    #{$accent} 18%,
+    var(--pf-color-void)
+  );
+  --pf-selector-label-bg-active: color-mix(
+    in srgb,
+    #{$accent} 24%,
+    var(--pf-color-void)
+  );
 
   border-color: color-mix(in srgb, #{$accent} 45%, var(--pf-color-border));
-
-  .pf-memscope-selector__label {
-    background: color-mix(in srgb, #{$accent} 12%, var(--pf-color-void));
-    color: #{$accent};
-  }
 }
 
 .pf-memscope-selector {
+  --pf-selector-label-color: var(--pf-color-text-muted);
+  --pf-selector-label-bg: color-mix(
+    in srgb,
+    var(--pf-color-text) 6%,
+    var(--pf-color-void)
+  );
+  --pf-selector-label-bg-hover: color-mix(
+    in srgb,
+    var(--pf-color-text) 10%,
+    var(--pf-color-void)
+  );
+  --pf-selector-label-bg-active: color-mix(
+    in srgb,
+    var(--pf-color-text) 14%,
+    var(--pf-color-void)
+  );
+
   display: inline-flex;
   align-items: stretch;
   border: 1px solid var(--pf-color-border);
@@ -39,17 +67,57 @@
   max-width: 100%;
   overflow: hidden;
 
+  &__trigger {
+    flex: 0 1 auto;
+    display: inline-flex;
+    align-items: stretch;
+    min-width: 0;
+    max-width: 100%;
+    padding: 0;
+    border: none;
+    border-radius: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    position: relative;
+
+    &:hover {
+      .pf-memscope-selector__label {
+        background: var(--pf-selector-label-bg-hover);
+      }
+
+      .pf-memscope-selector__value {
+        background: color-hover-surface(var(--pf-color-void));
+      }
+    }
+
+    &:active,
+    &.pf-active {
+      .pf-memscope-selector__label {
+        background: var(--pf-selector-label-bg-active);
+      }
+
+      .pf-memscope-selector__value {
+        background: color-active-surface(var(--pf-color-void));
+      }
+    }
+
+    &:focus-visible {
+      @include focus;
+      outline-offset: -2px;
+      z-index: 1;
+    }
+  }
+
   &__label {
     display: inline-flex;
     align-items: center;
     flex-shrink: 0;
     padding: 0 8px;
-    background: color-mix(
-      in srgb,
-      var(--pf-color-text) 6%,
-      var(--pf-color-void)
-    );
-    color: var(--pf-color-text-muted);
+    background: var(--pf-selector-label-bg);
+    color: var(--pf-selector-label-color);
     font-family: var(--pf-font-compact);
     font-size: var(--pf-font-size-xs);
     font-weight: 700;
@@ -76,25 +144,6 @@
     user-select: none;
     min-width: 0;
     position: relative;
-
-    &--interactive {
-      cursor: pointer;
-
-      &:hover {
-        background: color-hover-surface(var(--pf-color-void));
-      }
-
-      &:active,
-      &.pf-active {
-        background: color-active-surface(var(--pf-color-void));
-      }
-
-      &:focus-visible {
-        @include focus;
-        outline-offset: -2px;
-        z-index: 1;
-      }
-    }
   }
 
   &__right-icon {

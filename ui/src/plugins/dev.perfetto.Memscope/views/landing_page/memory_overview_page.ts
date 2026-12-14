@@ -493,8 +493,12 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
     readonly flamegraphHref: string | undefined;
   }): m.Children {
     const {message, openByDefault, defaultFlamegraph, flamegraphHref} = opts;
-    const alwaysTimeline = !openByDefault.get();
-    const alwaysFlamegraph = openByDefault.get() && defaultFlamegraph.get();
+    const selectedDefault: 'memory' | 'flamegraph' | 'timeline' =
+      !openByDefault.get()
+        ? 'timeline'
+        : defaultFlamegraph.get() && flamegraphHref !== undefined
+          ? 'flamegraph'
+          : 'memory';
 
     return m(
       Callout,
@@ -527,38 +531,45 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
             PopupMenu,
             {
               trigger: m(Button, {
-                label: 'Default page',
+                label: 'Default Page',
                 rightIcon: 'keyboard_arrow_down',
                 variant: ButtonVariant.Filled,
               }),
               position: PopupPosition.BottomEnd,
             },
             [
+              m(MenuItem, {
+                label: 'Memory Explorer',
+                icon:
+                  selectedDefault === 'memory'
+                    ? Icons.RadioChecked
+                    : Icons.RadioUnchecked,
+                onclick: () => {
+                  openByDefault.set(true);
+                  defaultFlamegraph.set(false);
+                },
+              }),
               flamegraphHref !== undefined &&
                 m(MenuItem, {
-                  label: 'Always open Flamegraph by default',
-                  icon: alwaysFlamegraph
-                    ? 'check_box'
-                    : 'check_box_outline_blank',
+                  label: 'Flamegraph',
+                  icon:
+                    selectedDefault === 'flamegraph'
+                      ? Icons.RadioChecked
+                      : Icons.RadioUnchecked,
                   onclick: () => {
-                    if (alwaysFlamegraph) {
-                      defaultFlamegraph.set(false);
-                    } else {
-                      openByDefault.set(true);
-                      defaultFlamegraph.set(true);
-                    }
+                    openByDefault.set(true);
+                    defaultFlamegraph.set(true);
                   },
                 }),
               m(MenuItem, {
-                label: 'Always open Timeline by default',
-                icon: alwaysTimeline ? 'check_box' : 'check_box_outline_blank',
+                label: 'Timeline',
+                icon:
+                  selectedDefault === 'timeline'
+                    ? Icons.RadioChecked
+                    : Icons.RadioUnchecked,
                 onclick: () => {
-                  if (alwaysTimeline) {
-                    openByDefault.set(true);
-                  } else {
-                    defaultFlamegraph.set(false);
-                    openByDefault.set(false);
-                  }
+                  openByDefault.set(false);
+                  defaultFlamegraph.set(false);
                 },
               }),
             ],

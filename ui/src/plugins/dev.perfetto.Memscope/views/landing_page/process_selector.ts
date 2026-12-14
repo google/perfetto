@@ -63,7 +63,6 @@ export class ProcessSelector implements m.ClassComponent<ProcessSelectorAttrs> {
 
     return m(
       Selector,
-      m(Selector.Label, 'Process'),
       selectable
         ? m(
             PopupMenu,
@@ -71,9 +70,13 @@ export class ProcessSelector implements m.ClassComponent<ProcessSelectorAttrs> {
               position: PopupPosition.BottomStart,
               className: 'pf-popup-menu pf-memscope-process-popup',
               trigger: m(
-                Selector.Value,
-                {isInteractive: true, rightIcon: 'keyboard_arrow_down'},
-                valueContent,
+                Selector.Trigger,
+                m(Selector.Label, 'Process'),
+                m(
+                  Selector.Value,
+                  {rightIcon: 'keyboard_arrow_down'},
+                  valueContent,
+                ),
               ),
             },
             procs.map((p) => {
@@ -104,7 +107,7 @@ export class ProcessSelector implements m.ClassComponent<ProcessSelectorAttrs> {
               });
             }),
           )
-        : m(Selector.Value, valueContent),
+        : [m(Selector.Label, 'Process'), m(Selector.Value, valueContent)],
     );
   }
 }

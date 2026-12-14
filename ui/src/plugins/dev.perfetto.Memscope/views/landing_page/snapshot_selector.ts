@@ -131,16 +131,19 @@ export class SnapshotSelector implements m.ClassComponent<SnapshotSelectorAttrs>
     const snapshotGroup = m(
       Selector,
       {intent: isDiffMode ? Intent.Success : Intent.None},
-      m(Selector.Label, 'Snapshot'),
       m(
         PopupMenu,
         {
           position: PopupPosition.BottomEnd,
           className: 'pf-popup-menu pf-memscope-snapshot-popup',
           trigger: m(
-            Selector.Value,
-            {isInteractive: true, rightIcon: 'keyboard_arrow_down'},
-            renderValue(snapshotTriggerLabel, activeCluster === undefined),
+            Selector.Trigger,
+            m(Selector.Label, 'Snapshot'),
+            m(
+              Selector.Value,
+              {rightIcon: 'keyboard_arrow_down'},
+              renderValue(snapshotTriggerLabel, activeCluster === undefined),
+            ),
           ),
         },
         snapshotMenuItems,
@@ -154,16 +157,19 @@ export class SnapshotSelector implements m.ClassComponent<SnapshotSelectorAttrs>
           m(
             Selector,
             {intent: Intent.Primary},
-            m(Selector.Label, 'Baseline'),
             m(
               PopupMenu,
               {
                 position: PopupPosition.BottomEnd,
                 className: 'pf-popup-menu pf-memscope-snapshot-popup',
                 trigger: m(
-                  Selector.Value,
-                  {isInteractive: true, rightIcon: 'keyboard_arrow_down'},
-                  renderValue(formatClusterLabel(baseCluster)),
+                  Selector.Trigger,
+                  m(Selector.Label, 'Baseline'),
+                  m(
+                    Selector.Value,
+                    {rightIcon: 'keyboard_arrow_down'},
+                    renderValue(formatClusterLabel(baseCluster)),
+                  ),
                 ),
               },
               baselineMenuItems,

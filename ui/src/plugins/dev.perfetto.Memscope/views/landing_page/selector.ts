@@ -30,21 +30,21 @@ export interface SelectorAttrs extends HTMLAttrs {
 }
 
 // Composable segmented header control. Compose from `Selector.Label`,
-// `Selector.Value` (optionally wrapped in a `PopupMenu`), and `Selector.Button`
-// (which can also be rendered standalone outside `Selector`).
+// `Selector.Value`, `Selector.Trigger` (a clickable wrapper around label +
+// value for `PopupMenu`), and `Selector.Button` (which can also be rendered
+// standalone outside `Selector`).
 //
 // Example:
 //   m(
 //     Selector,
 //     {intent: Intent.Primary},
-//     m(Selector.Label, 'Baseline'),
 //     m(
 //       PopupMenu,
 //       {
 //         trigger: m(
-//           Selector.Value,
-//           {isInteractive: true, rightIcon: 'keyboard_arrow_down'},
-//           '#1',
+//           Selector.Trigger,
+//           m(Selector.Label, 'Baseline'),
+//           m(Selector.Value, {rightIcon: 'keyboard_arrow_down'}, '#1'),
 //         ),
 //       },
 //       menuItems,
@@ -80,50 +80,58 @@ export namespace Selector {
     }
   }
 
-  export interface ValueAttrs extends HTMLButtonAttrs {
-    // Renders as an interactive button with hover/active shading when true;
-    // renders a static non-interactive element otherwise. Defaults to false.
-    readonly isInteractive?: boolean;
-    // Optional trailing icon (e.g. 'keyboard_arrow_down').
-    readonly rightIcon?: string;
+  export interface TriggerAttrs extends HTMLButtonAttrs {
     // Highlighted active/pressed state (e.g. set by `PopupMenu`).
     readonly active?: boolean;
+  }
+
+  // Clickable trigger segment wrapping `Selector.Label` + `Selector.Value` so
+  // the entire label and value area opens a `PopupMenu` while keeping sibling
+  // `Selector.Button` controls (e.g. a trailing close button) independent.
+  export class Trigger implements m.ClassComponent<TriggerAttrs> {
+    view({attrs, children}: m.CVnode<TriggerAttrs>): m.Children {
+      const {active, className, type = 'button', ...htmlAttrs} = attrs;
+      return m(
+        'button',
+        {
+          ...htmlAttrs,
+          type,
+          className: classNames(
+            'pf-memscope-selector__segment',
+            'pf-memscope-selector__trigger',
+            active && 'pf-active',
+            className,
+          ),
+        },
+        children,
+      );
+    }
+  }
+
+  export interface ValueAttrs extends HTMLAttrs {
+    // Optional trailing icon (e.g. 'keyboard_arrow_down').
+    readonly rightIcon?: string;
   }
 
   // Value segment inside a Selector.
   export class Value implements m.ClassComponent<ValueAttrs> {
     view({attrs, children}: m.CVnode<ValueAttrs>): m.Children {
-      const {
-        isInteractive = false,
-        rightIcon,
-        active,
-        className,
-        type = 'button',
-        ...htmlAttrs
-      } = attrs;
+      const {rightIcon, className, ...htmlAttrs} = attrs;
 
       const classes = classNames(
         'pf-memscope-selector__segment',
         'pf-memscope-selector__value',
-        isInteractive && 'pf-memscope-selector__value--interactive',
-        active && 'pf-active',
         className,
       );
 
-      const content = [
+      return m('span', {...htmlAttrs, className: classes}, [
         children,
         rightIcon !== undefined &&
           m(Icon, {
             icon: rightIcon,
             className: 'pf-memscope-selector__right-icon',
           }),
-      ];
-
-      if (isInteractive) {
-        return m('button', {...htmlAttrs, type, className: classes}, content);
-      }
-
-      return m('div', {...htmlAttrs, className: classes}, content);
+      ]);
     }
   }
 
