@@ -41,6 +41,7 @@ import type {TrackEventDetailsPanel} from '../../public/details_panel';
 import type {Trace} from '../../public/trace';
 import {formatDuration} from '../../components/time_utils';
 import {Stack} from '../../widgets/stack';
+import {NUM} from '../../trace_processor/query_result';
 
 const MIN_NORMAL_SCHED_PRIORITY = 100;
 
@@ -56,6 +57,7 @@ interface RelatedThreadStates {
   waker?: ThreadState;
   wakerInterruptCtx?: boolean;
   wakee?: ThreadState[];
+  wakeePriorities?: Map<number, number>;
 }
 
 export class ThreadStateDetailsPanel implements TrackEventDetailsPanel {
@@ -138,6 +140,23 @@ export class ThreadStateDetailsPanel implements TrackEventDetailsPanel {
         ],
       },
     );
+    if (relatedStates.wakee.length > 0) {
+      const prioRes = await this.trace.engine.query(`
+        SELECT ts.id, s.priority
+        FROM thread_state ts
+        JOIN sched s ON s.utid = ts.utid AND s.ts = ts.ts + ts.dur
+        WHERE ts.waker_id = ${id}
+          AND (ts.irq_context IS NULL OR ts.irq_context = 0)
+          AND ts.state IN ('R', 'R+')
+          AND ts.dur >= 0
+      `);
+      const wakeePriorities = new Map<number, number>();
+      const it = prioRes.iter({id: NUM, priority: NUM});
+      for (; it.valid(); it.next()) {
+        wakeePriorities.set(it.id, it.priority);
+      }
+      relatedStates.wakeePriorities = wakeePriorities;
+    }
     this.relatedStates = relatedStates;
   }
 
@@ -296,8 +315,10 @@ export class ThreadStateDetailsPanel implements TrackEventDetailsPanel {
             ? `Woken threads (${wakees.length})`
             : `Woken threads (${wakees.length}, maybe interrupt)`,
         },
-        wakees.map((state) =>
-          m(TreeNode, {
+        wakees.map((state) => {
+          const priority =
+            state.priority ?? related.wakeePriorities?.get(state.id);
+          return m(TreeNode, {
             left: m(Timestamp, {
               trace: this.trace,
               ts: state.ts,
@@ -305,11 +326,10 @@ export class ThreadStateDetailsPanel implements TrackEventDetailsPanel {
             }),
             right: [
               renderRef(state, getFullThreadName(state.thread)),
-              state.priority !== undefined &&
-                ` (${formatWakeePriority(state.priority)})`,
+              priority !== undefined && ` (${formatWakeePriority(priority)})`,
             ],
-          }),
-        ),
+          });
+        }),
       );
     };
 
