@@ -407,6 +407,9 @@ class ExprEvaluator {
       if (step.op == Op::kGlob) {
         globs_[step.b] = std::make_unique<GlobMatch>(
             base::StringView(program.patterns[step.b]));
+        if (program.match_pool) {
+          globs_[step.b]->MatchPool(*pool);
+        }
       }
       if (step.op == Op::kRegexp) {
         regexes_[step.b] = std::make_unique<base::Regex>(
@@ -658,8 +661,7 @@ class ExprEvaluator {
     int64_t* o = Alloc<int64_t>(out);
     Validity(a, nullptr, false, false, out);
     const StringPool::Id* x = a.Values<StringPool::Id>();
-    GlobMatch& glob = *globs_[step.b];
-    glob.WillMatch(rows_, *pool_);
+    const GlobMatch& glob = *globs_[step.b];
     for (uint32_t r = 0; r < rows_; ++r) {
       o[r] = a.Valid(r) && glob.Matches(x[r], *pool_);
     }

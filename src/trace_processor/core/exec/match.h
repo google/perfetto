@@ -28,41 +28,26 @@
 
 namespace perfetto::trace_processor::core::exec {
 
-// A compiled GLOB pattern and its results for the strings matched so far.
+// A compiled GLOB pattern and, if every string in the pool has been matched
+// with it, the results. Matching the pool first pays off when at least as many
+// rows as it has strings are to be read, which a plan decides before running.
 struct GlobMatch {
   explicit GlobMatch(base::StringView pattern)
       : matcher(util::GlobMatcher::FromPattern(pattern)) {}
 
-  // Matching the whole pool once costs no more than the rows matched so far.
-  PERFETTO_ALWAYS_INLINE void WillMatch(uint32_t count,
-                                        const StringPool& pool) {
-    if (!matched_below && rows >= pool.size()) {
-      MatchPool(pool);
-    }
-    if (!matched_below) {
-      rows += count;
-    }
-  }
-
-  PERFETTO_ALWAYS_INLINE bool MatchesAfterPool(StringPool::Id id,
-                                               const StringPool& pool) const {
-    uint32_t raw = id.raw_id();
-    return id.is_large_string() || raw >= matched_below
-               ? matcher.Matches(pool.Get(id))
-               : matches.is_set(raw);
-  }
-
-  bool Matches(StringPool::Id id, const StringPool& pool) const {
-    return matched_below ? MatchesAfterPool(id, pool)
-                         : matcher.Matches(pool.Get(id));
-  }
-
-  PERFETTO_NO_INLINE void MatchPool(const StringPool& pool) {
+  void MatchPool(const StringPool& pool) {
     matched_below = filter::MatchSmallStrings(matcher, pool, &matches);
   }
 
+  PERFETTO_ALWAYS_INLINE bool Matches(StringPool::Id id,
+                                      const StringPool& pool) const {
+    // A large string's id has the top bit set, so it is never below.
+    uint32_t raw = id.raw_id();
+    return PERFETTO_LIKELY(raw < matched_below) ? matches.is_set(raw)
+                                                : matcher.Matches(pool.Get(id));
+  }
+
   util::GlobMatcher matcher;
-  uint64_t rows = 0;
   // Strings interned after the pool was matched have ids above these.
   BitVector matches;
   uint32_t matched_below = 0;

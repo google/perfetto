@@ -155,7 +155,11 @@ InputNeeds Where::Needs(uint32_t) const {
 OutputProperties Where::Derive(DeriveContext& c) const {
   OutputProperties out = c.input(0);
   out.DropRows();
+  // By conjunct, whether the rows the ones before it keep are enough for a GLOB
+  // to match the whole pool.
+  std::vector<bool> match_pool;
   for (const Expr& conjunct : conjuncts_) {
+    match_pool.push_back(out.ShouldMatchPool(*c.context().pool));
     if (std::optional<WherePredicate> p = MatchPredicate(conjunct)) {
       out.EstimateCondition(p->column, p->op, LiteralsOf(*p, conjunct));
     } else if (out.estimate) {
@@ -185,6 +189,7 @@ OutputProperties Where::Derive(DeriveContext& c) const {
     }
     // A rewrite may have planned it already.
     if (values[i].state != PlannedParam::State::kUnplanned) {
+      values[i].match_pool = match_pool[i];
       continue;
     }
     if (p->op.IsAnyOf<core::NullOp>()) {
@@ -212,6 +217,7 @@ OutputProperties Where::Derive(DeriveContext& c) const {
       return out;
     }
     values[i] = PlanValue(*p, conjunct, *type, *c.context().pool);
+    values[i].match_pool = match_pool[i];
   }
   if (!programs.empty()) {
     c.SetPrograms(std::move(programs));

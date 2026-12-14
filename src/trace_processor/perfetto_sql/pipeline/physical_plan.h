@@ -104,6 +104,7 @@ class PhysicalPlan {
     std::vector<Literal> literals;
     core::StorageType type;
     core::Op op;
+    bool match_pool;
   };
 
   // What the operators read which the plan keeps alive, such as dataframe

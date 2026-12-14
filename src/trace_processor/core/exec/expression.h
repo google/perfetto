@@ -113,6 +113,9 @@ struct ExprProgram {
   std::vector<ExprStep> steps;
   // The patterns the program's kGlob and kRegexp steps match.
   std::vector<std::string> patterns;
+  // Whether to match each kGlob pattern with every string in the pool before
+  // running (see GlobMatch).
+  bool match_pool = false;
   // The values of the program's kIn lists.
   std::vector<int64_t> values;
 };

@@ -27,6 +27,7 @@
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/span.h"
+#include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/common/row_estimate.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/physical_plan.h"
@@ -451,6 +452,10 @@ void OutputProperties::EstimateCondition(ColumnId column,
   } else {
     estimate->ApplyNonEqualityFilter();
   }
+}
+
+bool OutputProperties::ShouldMatchPool(const StringPool& pool) const {
+  return estimate && estimate->estimated() >= static_cast<double>(pool.size());
 }
 
 std::optional<core::RowModel> OutputProperties::EstimateGroups(
