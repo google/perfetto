@@ -19,6 +19,9 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
+#include <memory>
+#include <random>
 #include <utility>
 #include <vector>
 
@@ -46,11 +49,18 @@ class TableSource final : public Source {
   static constexpr char kType = 0;
   const void* type() const override { return &kType; }
 
-  TableSource(Table rows, uint32_t chunk_rows)
+  static constexpr uint32_t kNoGroup = std::numeric_limits<uint32_t>::max();
+
+  // `group_column`, if given, is emitted as the Uint32 group of a lane.
+  TableSource(Table rows,
+              uint32_t chunk_rows,
+              uint32_t columns = 0,
+              uint32_t group_column = kNoGroup)
       : rows_(std::move(rows)),
-        columns_(rows_.empty() ? 0
+        columns_(rows_.empty() ? columns
                                : static_cast<uint32_t>(rows_.front().size())),
-        chunk_rows_(chunk_rows) {}
+        chunk_rows_(chunk_rows),
+        group_column_(group_column) {}
 
   uint32_t columns() const { return columns_; }
 
@@ -77,7 +87,12 @@ class TableSource final : public Source {
     }
     out.Reset();
     for (uint32_t c = 0; c < columns_; ++c) {
-      test::AddCopy(s.context(), s.columns[c], nullptr, &out);
+      if (c == group_column_) {
+        s.groups.assign(s.columns[c].begin(), s.columns[c].end());
+        test::AddCopy(s.context(), s.groups, nullptr, &out);
+      } else {
+        test::AddCopy(s.context(), s.columns[c], nullptr, &out);
+      }
     }
     out.SetRowCount(count);
     s.offset += count;
@@ -90,11 +105,13 @@ class TableSource final : public Source {
     uint32_t offset = 0;
     std::vector<std::vector<int64_t>>& columns =
         NewForState<std::vector<std::vector<int64_t>>>();
+    std::vector<uint32_t>& groups = NewForState<std::vector<uint32_t>>();
   };
 
   Table rows_;
   uint32_t columns_;
   uint32_t chunk_rows_;
+  uint32_t group_column_;
 };
 
 // An operand whose ts and dur are its first two columns, the rest being
@@ -185,6 +202,165 @@ TEST(IntervalIntersectTest, MoreRegionsThanABatchHolds) {
   EXPECT_EQ(rows.front(), (Row{5, 5, 0, 10, 0, 5, 10, 0}));
   EXPECT_EQ(rows.back(), (Row{(kRows - 1) * 10 + 5, 5, (kRows - 1) * 10, 10,
                               kRows - 1, (kRows - 1) * 10 + 5, 10, kRows - 1}));
+}
+
+// Adds to `out` every region where the rows of `operands` from `i` meet
+// [start, end), the region of the rows before them, which are `row`.
+void BruteForce(const std::vector<Table>& operands,
+                size_t i,
+                int64_t start,
+                int64_t end,
+                Row* row,
+                Table* out) {
+  if (i == operands.size()) {
+    out->push_back({start, end - start});
+    out->back().insert(out->back().end(), row->begin(), row->end());
+    return;
+  }
+  for (const Row& from : operands[i]) {
+    int64_t s = from[0];
+    int64_t e = s + from[1];
+    bool met =
+        i == 0 || (start == end ? s == e ? s == start : s <= start && start < e
+                   : s == e     ? start <= s && s < end
+                                : s < end && start < e);
+    if (met) {
+      size_t size = row->size();
+      row->insert(row->end(), from.begin(), from.end());
+      BruteForce(operands, i + 1, i == 0 ? s : std::max(start, s),
+                 i == 0 ? e : std::min(end, e), row, out);
+      row->resize(size);
+    }
+  }
+}
+
+Table BruteForce(const std::vector<Table>& operands) {
+  Table rows;
+  Row row;
+  BruteForce(operands, 0, 0, 0, &row, &rows);
+  std::sort(rows.begin(), rows.end());
+  return rows;
+}
+
+Table IntersectTables(const std::vector<Table>& tables) {
+  std::vector<std::unique_ptr<TableSource>> sources;
+  std::vector<Operand> operands;
+  for (const Table& table : tables) {
+    sources.push_back(std::make_unique<TableSource>(table, 64));
+    operands.emplace_back(*sources.back());
+  }
+  return Intersect(std::move(operands), nullptr);
+}
+
+TEST(IntervalIntersectTest, MatchesEveryCombination) {
+  // Two to four operands, PER key or not, each lane empty or of one shape:
+  // points, deep overlap, shallow overlap, or none with ends touching or
+  // apart, with points and very long intervals among them. One round in
+  // three has an operand large enough that a batch fills midway through a
+  // region's overlaps.
+  // Per shape, how far each start moves on and how long an interval is.
+  constexpr uint32_t kStep[] = {3, 4, 12};
+  constexpr uint32_t kWidth[] = {1, 400, 60, 21};
+  std::minstd_rand rng(9);
+  auto random = [&rng](uint32_t n) { return static_cast<int64_t>(rng() % n); };
+  for (uint32_t round = 0; round < 300; ++round) {
+    uint32_t count = 2 + round % 3;
+    bool keyed = round % 2 == 1;
+    int64_t keys = keyed ? 1 + random(3) : 1;
+    std::vector<Table> tables(count);
+    for (uint32_t i = 0; i < count; ++i) {
+      bool large = round % 3 == 0 && i == 0;
+      for (int64_t key = 0; key < keys; ++key) {
+        int64_t size = large            ? kMaxBatchRows + 500
+                       : random(4) == 0 ? 0
+                                        : 1 + random(60);
+        int64_t shape = random(4);
+        int64_t ts = random(50);
+        int64_t dur = 0;
+        for (int64_t j = 0; j < size; ++j) {
+          ts += shape == 3 ? dur + random(3) + (dur == 0 ? 1 : 0)
+                           : random(kStep[shape]);
+          dur = j == 0 && random(4) == 0 ? 100000
+                : random(6) == 0         ? 0
+                                         : random(kWidth[shape]);
+          auto id = static_cast<int64_t>(tables[i].size());
+          tables[i].push_back({ts, dur, key, id, key});
+        }
+      }
+    }
+
+    std::vector<std::unique_ptr<TableSource>> sources;
+    std::vector<Operand> operands;
+    operands.reserve(count);
+    for (const Table& table : tables) {
+      sources.push_back(std::make_unique<TableSource>(
+          table, static_cast<uint32_t>(1 + random(100)), 5, 4));
+      CollectedInputSpec& spec = operands.emplace_back(*sources.back()).spec;
+      spec.retained_columns = {0, 1, 2, 3};
+      if (keyed) {
+        spec.lanes.key_columns = {2};
+        spec.lanes.group_column = 4;
+      }
+    }
+    Table expected;
+    for (int64_t key = 0; key < keys; ++key) {
+      std::vector<Table> lanes(count);
+      for (uint32_t i = 0; i < count; ++i) {
+        for (const Row& row : tables[i]) {
+          if (row[2] == key) {
+            lanes[i].push_back({row.begin(), row.begin() + 4});
+          }
+        }
+      }
+      Table rows = BruteForce(lanes);
+      expected.insert(expected.end(), rows.begin(), rows.end());
+    }
+    std::sort(expected.begin(), expected.end());
+    ASSERT_EQ(Intersect(std::move(operands), nullptr), expected) << round;
+  }
+}
+
+TEST(IntervalIntersectTest, GallopsToFewRegionsInALargeOperand) {
+  // The large operand does not overlap itself, so it is swept rather than
+  // merged, galloping to each region's start: onto its points, its touching
+  // ends and its gaps.
+  Table large;
+  for (int64_t i = 0; i < 5000; ++i) {
+    large.push_back({i * 10, i % 3 == 0 ? 0 : 10, i});
+  }
+  Table few;
+  for (int64_t i = 0; i < 40; ++i) {
+    few.push_back({i * 1230 + (i % 3 == 2 ? 5 : 0), i % 2 == 0 ? 0 : 15, i});
+  }
+  EXPECT_EQ(IntersectTables({few, large}), BruteForce({few, large}));
+}
+
+TEST(IntervalIntersectTest, BatchFillsMidRegion) {
+  // Each row of a meets more rows of b than a batch holds, both begun before
+  // its start and starting inside it, so batches fill in both.
+  constexpr int64_t kRows = kMaxBatchRows + 100;
+  Table a = {{100, 100, 0}, {150, 100, 1}};
+  Table b;
+  for (int64_t i = 0; i < 2 * kRows; ++i) {
+    b.push_back({(i < kRows ? 0 : 100) + i % 100, 1000, i});
+  }
+  std::sort(b.begin(), b.end());
+  EXPECT_EQ(IntersectTables({a, b}), BruteForce({a, b}));
+}
+
+TEST(IntervalIntersectTest, NonOverlappingOperandsMergedOrSwept) {
+  // Operands which do not overlap themselves are merged when of a similar
+  // size, and the larger swept when it is much larger.
+  Table a;
+  Table b;
+  for (int64_t i = 0; i < 400; ++i) {
+    a.push_back({i * 7, i % 5 == 0 ? 0 : 3, i});
+    b.push_back({i * 5, i % 4 == 0 ? 0 : 5, i});
+  }
+  Table few(a.begin(), a.begin() + 20);
+  EXPECT_EQ(IntersectTables({a, b}), BruteForce({a, b}));
+  EXPECT_EQ(IntersectTables({few, b}), BruteForce({few, b}));
+  EXPECT_EQ(IntersectTables({few, a, b}), BruteForce({few, a, b}));
 }
 
 }  // namespace
