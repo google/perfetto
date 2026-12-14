@@ -48,10 +48,21 @@ PerfettoTracingSessionSystemCreate(void);
 PERFETTO_SDK_EXPORT struct PerfettoTracingSessionImpl*
 PerfettoTracingSessionInProcessCreate(void);
 
-PERFETTO_SDK_EXPORT void PerfettoTracingSessionSetup(
+// Configures the session with a serialized perfetto.protos.TraceConfig
+// (`cfg_begin`, `cfg_len`).
+//
+// If `fd` >= 0, trace data is written to `fd` and write_into_file is enabled
+// automatically. `fd` is duplicated and the caller keeps ownership. Pass -1 to
+// read the trace later with PerfettoTracingSessionReadTraceBlocking().
+//
+// On Windows, `fd` >= 0 is only supported with the in-process backend.
+// Returns false if `cfg_begin` is NULL with `cfg_len` > 0, or if the config
+// bytes fail to parse.
+PERFETTO_SDK_EXPORT bool PerfettoTracingSessionSetup(
     struct PerfettoTracingSessionImpl*,
-    void* cfg_begin,
-    size_t cfg_len);
+    const void* cfg_begin,
+    size_t cfg_len,
+    int fd);
 
 // Called on an internal perfetto thread when a session error occurs.
 // `code` is an enum PerfettoTracingErrorCode value. `message` is a

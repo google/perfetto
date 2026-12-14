@@ -83,7 +83,7 @@ TracingSession TracingSession::Builder::Build() {
   struct PerfettoTracingSessionImpl* ts =
       PerfettoTracingSessionInProcessCreate();
 
-  PerfettoTracingSessionSetup(ts, ser.get(), cfg_size);
+  PerfettoTracingSessionSetup(ts, ser.get(), cfg_size, -1);
 
   PerfettoTracingSessionStartBlocking(ts);
 

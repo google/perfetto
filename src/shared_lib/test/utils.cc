@@ -152,7 +152,7 @@ TracingSession TracingSession::Builder::Build() {
   struct PerfettoTracingSessionImpl* ts =
       PerfettoTracingSessionCreate(PERFETTO_BACKEND_IN_PROCESS);
 
-  PerfettoTracingSessionSetup(ts, config.data(), config.size());
+  PerfettoTracingSessionSetup(ts, config.data(), config.size(), -1);
 
   PerfettoTracingSessionStartBlocking(ts);
 

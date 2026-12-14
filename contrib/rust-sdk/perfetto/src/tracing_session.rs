@@ -112,7 +112,9 @@ impl TracingSession {
         // - `self.impl_` must be created using `PerfettoTracingSessionSystemCreate` or
         //   `PerfettoTracingSessionInProcessCreate`.
         // - `cfg` must be a properly encoded trace config.
-        unsafe { PerfettoTracingSessionSetup(self.impl_, cfg.as_ptr() as *mut c_void, cfg.len()) };
+        unsafe {
+            PerfettoTracingSessionSetup(self.impl_, cfg.as_ptr() as *const c_void, cfg.len(), -1);
+        }
     }
 
     /// Asynchronous start of tracing session.
