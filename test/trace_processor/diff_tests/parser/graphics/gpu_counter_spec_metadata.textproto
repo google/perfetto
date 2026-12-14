@@ -53,6 +53,23 @@ packet {
         value_type: VALUE_TYPE_UNSPECIFIED
         standard_counter: STANDARD_COUNTER_UNSPECIFIED
       }
+      specs {
+        counter_id: 7
+        name: "Cycles per Fragment"
+        description: "Average shader clock cycles per shaded fragment"
+        short_description: "Cycles/fragment"
+        numerator_units: CYCLE
+        denominator_units: FRAGMENT
+        value_type: VALUE_TYPE_RATIO
+      }
+      specs {
+        counter_id: 8
+        name: "GPU Temperature"
+        description: "Current temperature of the GPU die"
+        short_description: "GPU temp"
+        numerator_units: CELSIUS
+        value_type: VALUE_TYPE_INSTANTANEOUS
+      }
     }
   }
 }

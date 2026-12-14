@@ -102,7 +102,7 @@ also tell tools how to read the counter:
 |---|---|
 | `short_description` | One plain-text line for counter pickers and lists |
 | `description` | Full description. Markdown is allowed |
-| `value_type` | How to aggregate samples: an incremental count over the interval, a rate per unit time, or a percentage |
+| `value_type` | How to aggregate samples: an incremental count, a rate per unit time, a percentage, a non-percent ratio, or an instantaneous value |
 | `standard_counter` | Cross-vendor identity of the counter. The counter keeps its own `counter_id` and `name` |
 
 Producers populate these fields on each `GpuCounterSpec` in the trace (embedded
