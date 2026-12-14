@@ -25,6 +25,7 @@ import {
 import {TreeExplorerPanel} from '../../components/tree_explorer_panel';
 import {FlamegraphProfile} from '../../components/flamegraph_profile';
 import {type PprofProfileType, convertTrace} from '../../base/trace_converter';
+import {TRACECONV_ENABLED} from '../../virtual/build_config';
 
 import {Timestamp} from '../../components/widgets/timestamp';
 import type {
@@ -330,6 +331,9 @@ export class HeapProfileFlamegraphDetailsPanel
     type: ProfileType,
     ts: time,
   ): ReadonlyArray<ExportDownloadItem> {
+    if (!TRACECONV_ENABLED) {
+      return [];
+    }
     const profileType = pprofProfileType(type);
     if (profileType === undefined || this.isAreaSelection) {
       return [];

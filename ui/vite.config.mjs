@@ -186,6 +186,19 @@ export function pluginPerfettoVersion() {
   });
 }
 
+// Exposes build-time feature flags via ui/src/virtual/build_config (typed by
+// build_config.d.ts).
+export function pluginBuildConfig() {
+  const generate = () => {
+    const traceconvEnabled = process.env.NO_TRACECONV !== 'true';
+    return `export const TRACECONV_ENABLED = ${JSON.stringify(traceconvEnabled)};\n`;
+  };
+  return makeSynthModulePlugin({
+    name: 'perfetto:build-config',
+    modules: {[path.join(SRC, 'virtual', 'build_config')]: generate},
+  });
+}
+
 // Re-anchor imports from deployment-owned files or directories symlinked into
 // ui/src from outside this checkout. Rollup resolves the importer to its real
 // path before resolving that file's relative imports; map it back to the
@@ -553,6 +566,7 @@ export default defineConfig(({command}) => {
     publicDir: false,
     plugins: [
       pluginPerfettoVersion(),
+      pluginBuildConfig(),
       // Compiles *.grammar files (lezer parser definitions) on import. Replaces
       // the old "manually run lezer-generator and commit gen/*.js" workflow.
       lezer(),
