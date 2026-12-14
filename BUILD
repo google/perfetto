@@ -1704,7 +1704,6 @@ perfetto_filegroup(
 perfetto_filegroup(
     name = "include_perfetto_ext_traced_traced",
     srcs = [
-        "include/perfetto/ext/traced/data_source_types.h",
         "include/perfetto/ext/traced/traced.h",
     ],
 )

@@ -1399,7 +1399,7 @@ TEST_F(CpuReaderTableTest, ParseAllFields) {
       Field* field = &event->fields.back();
       field->ftrace_offset = 20;
       field->ftrace_size = 4;
-      field->ftrace_type = kFtraceInode32;
+      field->ftrace_type = kFtraceUint32;
       field->proto_field_id = 4;
       field->proto_field_type = ProtoSchemaType::kUint64;
     }
@@ -1421,7 +1421,7 @@ TEST_F(CpuReaderTableTest, ParseAllFields) {
       Field* field = &event->fields.back();
       field->ftrace_offset = 32;
       field->ftrace_size = 8;
-      field->ftrace_type = kFtraceInode64;
+      field->ftrace_type = kFtraceUint64;
       field->proto_field_id = 6;
       field->proto_field_type = ProtoSchemaType::kUint64;
     }
@@ -1492,11 +1492,11 @@ TEST_F(CpuReaderTableTest, ParseAllFields) {
   // to generate the below examples
   const uint32_t kKernelBlockDeviceId = 271581216;
 
-  const BlockDeviceID kUserspaceBlockDeviceId =
-      CpuReader::TranslateBlockDeviceIDToUserspace<BlockDeviceID>(
+  const uint64_t kUserspaceBlockDeviceId =
+      CpuReader::TranslateBlockDeviceIDToUserspace<uint32_t>(
           kKernelBlockDeviceId);
   const uint64_t k64BitKernelBlockDeviceId = 4442450946;
-  const BlockDeviceID k64BitUserspaceBlockDeviceId =
+  const uint64_t k64BitUserspaceBlockDeviceId =
       CpuReader::TranslateBlockDeviceIDToUserspace<uint64_t>(
           k64BitKernelBlockDeviceId);
 
@@ -1532,10 +1532,7 @@ TEST_F(CpuReaderTableTest, ParseAllFields) {
   EXPECT_EQ(event->all_fields().field_dev_32(),
             static_cast<uint32_t>(kUserspaceBlockDeviceId));
   EXPECT_EQ(event->all_fields().field_inode_32(), 98u);
-// TODO(primiano): for some reason this fails on mac.
-#if !PERFETTO_BUILDFLAG(PERFETTO_OS_APPLE)
   EXPECT_EQ(event->all_fields().field_dev_64(), k64BitUserspaceBlockDeviceId);
-#endif
   EXPECT_EQ(event->all_fields().field_inode_64(), 99u);
   EXPECT_EQ(event->all_fields().field_char_16(), "Hello");
   EXPECT_EQ(event->all_fields().field_char(), "Goodbye");
@@ -2121,10 +2118,9 @@ TEST_F(CpuReaderParsePagePayloadTest, ParseAbsoluteTimestamp) {
 
 TEST(CpuReaderTest, TranslateBlockDeviceIDToUserspace) {
   const uint32_t kKernelBlockDeviceId = 271581216;
-  const BlockDeviceID kUserspaceBlockDeviceId = 66336;
+  const uint64_t kUserspaceBlockDeviceId = 66336;
   const uint64_t k64BitKernelBlockDeviceId = 4442450946;
-  const BlockDeviceID k64BitUserspaceBlockDeviceId =
-      static_cast<BlockDeviceID>(17594983681026ULL);
+  const uint64_t k64BitUserspaceBlockDeviceId = 17594983681026ULL;
 
   EXPECT_EQ(CpuReader::TranslateBlockDeviceIDToUserspace<uint32_t>(
                 kKernelBlockDeviceId),
