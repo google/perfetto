@@ -462,6 +462,18 @@ struct BitVector {
     return n == 64 ? value : value & ((uint64_t{1} << n) - 1);
   }
 
+  // Whether the `count` bits starting at `bit` are all set.
+  bool AllSet(uint64_t bit, uint64_t count) const {
+    for (uint64_t done = 0; done < count; done += 64) {
+      uint64_t n = std::min<uint64_t>(count - done, 64);
+      uint64_t all_set = std::numeric_limits<uint64_t>::max() >> (64 - n);
+      if (ReadBits(bit + done, n) != all_set) {
+        return false;
+      }
+    }
+    return true;
+  }
+
  private:
   // Calls `fn(at, word, n)` for `src` bits [from, from + count) in chunks which
   // each fall in one destination word, so each word is written once.
