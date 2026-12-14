@@ -34,7 +34,7 @@ class PlanNode;
 // `GRAPH BFS | DFS | DOMINATOR TREE NODES rel EDGES rel FROM rel`. A source:
 // the rows are the nodes reachable from the seeds, each with the id of its
 // parent in the tree. The children are the nodes, the edges and the seeds.
-class GraphTree : public PlanOperation {
+class GraphTree final : public PlanOperation {
  public:
   static const OperationRegistration kRegistration;
 
@@ -43,7 +43,6 @@ class GraphTree : public PlanOperation {
   friend class LogicalPlanFormatter;
 
   // PlanOperation implementation. Dispatch goes through the base interface.
-  std::unique_ptr<PlanOperation> Clone() const override;
   std::optional<uint32_t> Prune(std::vector<bool>* needed) override;
   InputNeeds Needs(uint32_t input) const override;
   OutputProperties Derive(DeriveContext&) const override;

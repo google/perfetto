@@ -31,7 +31,7 @@ class PlanNode;
 
 // `INTERVAL INTERSECTION OF (rel AS a, ...) [PER cols]`. A source: the rows
 // are the regions every operand covers, not the rows of any one of them.
-class IntervalIntersect : public PlanOperation {
+class IntervalIntersect final : public PlanOperation {
  public:
   static const OperationRegistration kRegistration;
 
@@ -52,7 +52,6 @@ class IntervalIntersect : public PlanOperation {
   friend class LogicalPlanFormatter;
 
   // PlanOperation implementation. Dispatch goes through the base interface.
-  std::unique_ptr<PlanOperation> Clone() const override;
   std::optional<uint32_t> Prune(std::vector<bool>* needed) override;
   InputNeeds Needs(uint32_t input) const override;
   std::vector<std::vector<InputColumn>> CommonTypes() const override;

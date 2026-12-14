@@ -24,6 +24,10 @@
 #include "perfetto/base/status.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_types.h"
 
+namespace perfetto::trace_processor::core {
+class ObjectArena;
+}  // namespace perfetto::trace_processor::core
+
 namespace perfetto::trace_processor::pipeline {
 
 class Compiler;
@@ -37,14 +41,15 @@ struct LoweringContext;
 class OperationRegistration {
  public:
   using BuildPlanFn = base::Status (*)(Compiler*, uint32_t);
-  using MakeFn = std::unique_ptr<PlanOperation> (*)();
+  using MakeFn = PlanOperation* (*)(core::ObjectArena*);
 
   class Encoding {
    public:
     constexpr Encoding(uint8_t tag, MakeFn make) : tag_(tag), make_(make) {}
 
-    // An empty operation of this kind, for a reader to fill in.
-    std::unique_ptr<PlanOperation> Make() const;
+    // An empty operation of this kind, made in `arena`, for a reader to fill
+    // in.
+    PlanOperation* Make(core::ObjectArena* arena) const;
 
     uint8_t tag() const { return tag_; }
 

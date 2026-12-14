@@ -35,7 +35,7 @@ class PlanNode;
 // cover. These rows take their values from `rel` by column name.
 //
 // The node has two children: the input, then a scan of the background.
-class IntervalFillGaps : public PlanOperation {
+class IntervalFillGaps final : public PlanOperation {
  public:
   static const OperationRegistration kRegistration;
 
@@ -56,7 +56,6 @@ class IntervalFillGaps : public PlanOperation {
   friend class LogicalPlanFormatter;
 
   // PlanOperation implementation. Dispatch goes through the base interface.
-  std::unique_ptr<PlanOperation> Clone() const override;
   std::optional<uint32_t> Prune(std::vector<bool>* needed) override;
   InputNeeds Needs(uint32_t input) const override;
   std::vector<std::vector<InputColumn>> CommonTypes() const override;

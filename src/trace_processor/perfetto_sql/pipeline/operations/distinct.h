@@ -33,7 +33,7 @@ class PlanNode;
 
 // `|> DISTINCT`. Keeps one row of each set of rows equal in every column of
 // the row, in the order they are first seen.
-class Distinct : public PlanOperation {
+class Distinct final : public PlanOperation {
  public:
   static const OperationRegistration kRegistration;
 
@@ -42,7 +42,6 @@ class Distinct : public PlanOperation {
   friend class LogicalPlanFormatter;
 
   // PlanOperation implementation. Dispatch goes through the base interface.
-  std::unique_ptr<PlanOperation> Clone() const override;
   std::optional<uint32_t> Prune(std::vector<bool>* needed) override;
   OutputProperties Derive(DeriveContext&) const override;
   void Lower(Lowering*, const PlanNode&) const override;

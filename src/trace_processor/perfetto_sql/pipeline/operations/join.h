@@ -35,12 +35,11 @@ class PlanNode;
 // single column, and `rel`'s keys must be consecutive, as a table's ids are.
 //
 // The node has two children: the input, then a scan of `rel`.
-class Join : public PlanOperation {
+class Join final : public PlanOperation {
  public:
   static const OperationRegistration kRegistration;
 
  private:
-  std::unique_ptr<PlanOperation> Clone() const override;
   std::optional<uint32_t> Prune(std::vector<bool>* needed) override;
   InputNeeds Needs(uint32_t input) const override;
   OutputProperties Derive(DeriveContext&) const override;
