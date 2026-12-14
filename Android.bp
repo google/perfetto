@@ -23469,6 +23469,7 @@ filegroup {
     name: "perfetto_src_traced_probes_ftrace_test_support",
     srcs: [
         "src/traced/probes/ftrace/test/cpu_reader_support.cc",
+        "src/traced/probes/ftrace/test/fake_tracefs.cc",
     ],
 }
 
@@ -23493,6 +23494,7 @@ filegroup {
         "src/traced/probes/ftrace/predefined_tracepoints_unittest.cc",
         "src/traced/probes/ftrace/printk_formats_parser_unittest.cc",
         "src/traced/probes/ftrace/proto_translation_table_unittest.cc",
+        "src/traced/probes/ftrace/test/fake_tracefs_unittest.cc",
         "src/traced/probes/ftrace/tracefs_unittest.cc",
         "src/traced/probes/ftrace/vendor_tracepoints_unittest.cc",
     ],
