@@ -632,6 +632,18 @@ const config = ConfigSchema.parse(JSON.parse(data));
 ```
 
 
+### Choosing the Right Test Type
+
+Pick the lightest test environment that can actually verify the behavior you care about. The distinction is the environment and tooling each test provides, not "state vs flow":
+
+| Test file | Environment | Run command | Use for |
+| --- | --- | --- | --- |
+| `*_unittest.ts` | Node (Vitest, no DOM) | `ui/run-unittests` | Pure TypeScript logic: algorithms, parsers, formatters, data transforms, state machines. |
+| `*_jsdomtest.ts` | Simulated DOM (Vitest + jsdom) | `ui/run-unittests` | Fast component rendering, interaction flows, and callback wiring that do not need real layout, CSS, or screenshots. |
+| `*.fixture.ts` | Component harness (browser) | `ui/run-dev-server --enable-component-harness` | Interactive states and demos for manual inspection, styling, and backing `*.ctest.ts` tests. |
+| `*.ctest.ts` | Real browser (Playwright + harness) | `ui/run-integrationtests` | Isolated components that need real layout, CSS, positioning, focus/input, canvas, or visual screenshots (can test single states or multi-step flows). |
+| `ui/src/test/*.test.ts` | Full UI + TraceProcessor (Playwright) | `ui/run-integrationtests` | End-to-end flows across the app and real trace loading / SQL queries. |
+
 ### UI Unit Tests
 
 Unit tests are run with:
