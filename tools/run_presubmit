@@ -828,8 +828,11 @@ def CheckTestData(_: List[str]) -> List[str]:
       f'//test/data is out of sync. Run `{tool} status` for more.\n'
       f'If you rebaselined UI tests or added a new test trace, run: `{tool} '
       f'upload`.\n'
+      f"If there are stale untracked files (shown as 'needs upload', e.g. "
+      f'after switching branches or upstream deletions), run: `{tool} '
+      f'clean`.\n'
       f'Otherwise run `tools/install-build-deps` or `{tool} download '
-      f'--overwrite` to sync local test_data'
+      f'--overwrite` to sync local test_data.'
   ]
 
 
