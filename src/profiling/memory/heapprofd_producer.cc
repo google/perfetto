@@ -1160,11 +1160,11 @@ void HeapprofdProducer::HandleAllocRecord(AllocRecord* alloc_rec) {
   if (alloc_rec->reparsed_map)
     heap_tracker.ClearFrameCache();
 
-  heap_tracker.RecordMalloc(
-      alloc_rec->frames, alloc_rec->build_ids, alloc_metadata.alloc_address,
-      alloc_metadata.sample_size, alloc_metadata.alloc_size,
-      alloc_metadata.sequence_number,
-      alloc_metadata.clock_monotonic_coarse_timestamp);
+  heap_tracker.RecordMalloc(alloc_rec->frames, alloc_metadata.alloc_address,
+                            alloc_metadata.sample_size,
+                            alloc_metadata.alloc_size,
+                            alloc_metadata.sequence_number,
+                            alloc_metadata.clock_monotonic_coarse_timestamp);
 }
 
 void HeapprofdProducer::HandleFreeRecord(FreeRecord free_rec) {

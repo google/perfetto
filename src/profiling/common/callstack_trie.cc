@@ -45,19 +45,12 @@ std::vector<Interned<Frame>> GlobalCallstackTrie::BuildInverseCallstack(
 }
 
 GlobalCallstackTrie::Node* GlobalCallstackTrie::CreateCallsite(
-    const std::vector<FrameData>& callstack,
-    const std::vector<std::string>& build_ids) {
-  PERFETTO_CHECK(callstack.size() == build_ids.size());
+    const std::vector<FrameData>& callstack) {
   Node* node = &root_;
   // unwinders give the frames top-first, but we want to bookkeep and
   // emit as bottom first.
-  auto callstack_it = callstack.crbegin();
-  auto build_id_it = build_ids.crbegin();
-  for (; callstack_it != callstack.crend() && build_id_it != build_ids.crend();
-       ++callstack_it, ++build_id_it) {
-    const FrameData& loc = *callstack_it;
-    const std::string& build_id = *build_id_it;
-    node = GetOrCreateChild(node, InternCodeLocation(loc, build_id));
+  for (auto it = callstack.crbegin(); it != callstack.crend(); ++it) {
+    node = GetOrCreateChild(node, InternCodeLocation(*it));
   }
   return node;
 }
@@ -96,10 +89,9 @@ void GlobalCallstackTrie::DecrementNode(Node* node) {
   }
 }
 
-Interned<Frame> GlobalCallstackTrie::InternCodeLocation(
-    const FrameData& loc,
-    const std::string& build_id) {
-  Mapping map(string_interner_.Intern(build_id));
+Interned<Frame> GlobalCallstackTrie::InternCodeLocation(const FrameData& loc) {
+  Mapping map(string_interner_.Intern(
+      loc.map_info != nullptr ? loc.map_info->build_id : ""));
   if (loc.map_info != nullptr) {
     map.exact_offset = loc.map_info->map_offset;
     map.start_offset = loc.map_info->map_start_offset;
