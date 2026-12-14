@@ -1080,7 +1080,9 @@ def CheckPythonTypes(changed_files: list[str]) -> list[str]:
   if not os.path.exists(py):
     return [f'Cannot find {py}. Run tools/install-build-deps']
   errors = []
-  for subcmd in (['check'], ['coverage', 'check']):
+  # Type-check all paths configured in pyproject.toml (including tests),
+  # but enforce 100% annotation coverage on the 'perfetto' package only.
+  for subcmd in (['check'], ['coverage', 'check', 'perfetto']):
     try:
       # Pin the interpreter, or an activated venv/conda env would win.
       run_command(
