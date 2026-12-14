@@ -21,6 +21,7 @@
 #include "src/traced/probes/ftrace/event_info.h"
 #include "src/traced/probes/ftrace/event_info_constants.h"
 #include "src/traced/probes/ftrace/test/cpu_reader_support.h"
+#include "src/traced/probes/ftrace/test/fake_tracefs.h"
 #include "src/traced/probes/ftrace/tracefs.h"
 #include "test/gtest_and_gmock.h"
 
@@ -326,8 +327,8 @@ TEST(TranslationTableTest, CompactSchedFormatParsingSyntheticData) {
 
 TEST(TranslationTableTest, CompactSchedFormatParsingMissingSchedWaking) {
   // sched_switch format from a 32-bit 3.10 kernel, without sched_waking.
-  InMemoryTracefs tracefs;
-  tracefs.AddFile("events/sched/sched_switch/format", R"(name: sched_switch
+  FakeTracefs tracefs;
+  tracefs.SetFile("events/sched/sched_switch/format", R"(name: sched_switch
 ID: 68
 format:
 	field:unsigned short common_type;	offset:0;	size:2;	signed:0;

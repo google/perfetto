@@ -32,6 +32,7 @@
 #include "src/traced/probes/ftrace/ftrace_config_muxer.h"
 #include "src/traced/probes/ftrace/proto_translation_table.h"
 #include "src/traced/probes/ftrace/test/cpu_reader_support.h"
+#include "src/traced/probes/ftrace/test/fake_tracefs.h"
 #include "src/traced/probes/ftrace/tracefs.h"
 #include "src/tracing/core/trace_writer_for_testing.h"
 #include "test/gtest_and_gmock.h"
@@ -1641,9 +1642,9 @@ print fmt: "%pf: %s", (void *)REC->ip, REC->buf
 // The negative return value must be sign-extended.
 TEST(CpuReaderTest, SysExitEvent32Bit) {
   BinaryWriter writer;
-  InMemoryTracefs tracefs;
-  tracefs.AddFile("events/ftrace/print/format", kPrintFormat32Bit);
-  tracefs.AddFile("events/raw_syscalls/sys_exit/format", R"(name: sys_exit
+  FakeTracefs tracefs;
+  tracefs.SetFile("events/ftrace/print/format", kPrintFormat32Bit);
+  tracefs.SetFile("events/raw_syscalls/sys_exit/format", R"(name: sys_exit
 ID: 16
 format:
 	field:unsigned short common_type;	offset:0;	size:2;	signed:0;
@@ -1715,9 +1716,9 @@ TEST(CpuReaderTest, TaskRenameEvent) {
   BundleProvider bundle_provider(base::GetSysPageSize());
 
   BinaryWriter writer;
-  InMemoryTracefs tracefs;
-  tracefs.AddFile("events/ftrace/print/format", kPrintFormat32Bit);
-  tracefs.AddFile("events/task/task_rename/format", kTaskRenameFormat);
+  FakeTracefs tracefs;
+  tracefs.SetFile("events/ftrace/print/format", kPrintFormat32Bit);
+  tracefs.SetFile("events/task/task_rename/format", kTaskRenameFormat);
   auto table = ProtoTranslationTable::Create(&tracefs, GetStaticEventInfo(),
                                              GetStaticCommonFieldsInfo());
   ASSERT_TRUE(table);
@@ -1755,9 +1756,9 @@ TEST(CpuReaderTest, EventNonZeroTerminated) {
   BundleProvider bundle_provider(base::GetSysPageSize());
 
   BinaryWriter writer;
-  InMemoryTracefs tracefs;
-  tracefs.AddFile("events/ftrace/print/format", kPrintFormat32Bit);
-  tracefs.AddFile("events/task/task_rename/format", kTaskRenameFormat);
+  FakeTracefs tracefs;
+  tracefs.SetFile("events/ftrace/print/format", kPrintFormat32Bit);
+  tracefs.SetFile("events/task/task_rename/format", kTaskRenameFormat);
   auto table = ProtoTranslationTable::Create(&tracefs, GetStaticEventInfo(),
                                              GetStaticCommonFieldsInfo());
   ASSERT_TRUE(table);
@@ -3517,9 +3518,9 @@ static char g_f2fs_truncate_partial_nodes_new[] =
 
 TEST_F(CpuReaderParsePagePayloadTest, F2fsTruncatePartialNodesNew) {
   SKIP_IF_BIG_ENDIAN();
-  InMemoryTracefs tracefs;
-  tracefs.AddFile("events/header_page", kPageHeader64Bit);
-  tracefs.AddFile("events/f2fs/f2fs_truncate_partial_nodes/format",
+  FakeTracefs tracefs;
+  tracefs.SetFile("events/header_page", kPageHeader64Bit);
+  tracefs.SetFile("events/f2fs/f2fs_truncate_partial_nodes/format",
                   kF2fsTruncatePartialNodesFormatNew);
   auto table_owner = ProtoTranslationTable::Create(
       &tracefs, GetStaticEventInfo(), GetStaticCommonFieldsInfo());
@@ -3573,9 +3574,9 @@ static char g_f2fs_truncate_partial_nodes_old[] =
 
 TEST_F(CpuReaderParsePagePayloadTest, F2fsTruncatePartialNodesOld) {
   SKIP_IF_BIG_ENDIAN();
-  InMemoryTracefs tracefs;
-  tracefs.AddFile("events/header_page", kPageHeader64Bit);
-  tracefs.AddFile("events/f2fs/f2fs_truncate_partial_nodes/format",
+  FakeTracefs tracefs;
+  tracefs.SetFile("events/header_page", kPageHeader64Bit);
+  tracefs.SetFile("events/f2fs/f2fs_truncate_partial_nodes/format",
                   kF2fsTruncatePartialNodesFormatOld);
   auto table_owner = ProtoTranslationTable::Create(
       &tracefs, GetStaticEventInfo(), GetStaticCommonFieldsInfo());
