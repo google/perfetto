@@ -47,10 +47,8 @@ export const PROBES_SCHEMA = z
   .default({});
 export type ProbesSchema = z.infer<typeof PROBES_SCHEMA>;
 
-// A probe-based session config built from the UI probe settings.
-export const PROBES_SESSION_SCHEMA = z.object({
-  // Old configs won't have 'kind', so default to 'probes'.
-  kind: z.literal('probes').default('probes'),
+// Session-level recording settings (mode, buffer size, duration, etc.).
+export const SESSION_CONFIG_SCHEMA = z.object({
   mode: z
     .enum(['STOP_WHEN_FULL', 'RING_BUFFER', 'LONG_TRACE'])
     .default('STOP_WHEN_FULL'),
@@ -59,6 +57,13 @@ export const PROBES_SESSION_SCHEMA = z.object({
   maxFileSizeMb: z.number().default(500),
   fileWritePeriodMs: z.number().default(2500),
   compression: z.boolean().default(false),
+});
+export type SessionConfig = z.infer<typeof SESSION_CONFIG_SCHEMA>;
+
+// A probe-based session config built from the UI probe settings.
+export const PROBES_SESSION_SCHEMA = SESSION_CONFIG_SCHEMA.extend({
+  // Old configs won't have 'kind', so default to 'probes'.
+  kind: z.literal('probes').default('probes'),
   probes: PROBES_SCHEMA,
 });
 export type ProbesSessionSchema = z.infer<typeof PROBES_SESSION_SCHEMA>;

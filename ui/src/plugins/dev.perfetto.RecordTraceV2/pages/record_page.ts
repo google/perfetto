@@ -84,7 +84,7 @@ export class RecordPageV2 implements m.ClassComponent<RecordPageAttrs> {
       m(
         Stack,
         {className: 'pf-record-page__container'},
-        this.recMgr.recordConfig.traceConfig.mode === 'LONG_TRACE' &&
+        this.recMgr.recordConfig.sessionConfig.mode === 'LONG_TRACE' &&
           m(
             Callout,
             {intent: Intent.Warning, icon: Icons.Warning},
@@ -345,7 +345,7 @@ class RecordingCtl implements m.ClassComponent<RecCtlAttrs> {
             icon: 'not_started',
             disabled:
               target === undefined ||
-              this.recMgr.recordConfig.traceConfig.mode === 'LONG_TRACE',
+              this.recMgr.recordConfig.sessionConfig.mode === 'LONG_TRACE',
             iconFilled: true,
             title: 'Start tracing',
             className: 'rec',

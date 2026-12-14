@@ -659,7 +659,8 @@ type SessionMgmtAttrs = {recMgr: RecordingManager; target: RecordingTarget};
 class SessionMgmtRenderer implements m.ClassComponent<SessionMgmtAttrs> {
   view({attrs}: m.CVnode<SessionMgmtAttrs>) {
     const session = attrs.recMgr.currentSession;
-    const isValid = attrs.recMgr.recordConfig.traceConfig.mode !== 'LONG_TRACE';
+    const isValid =
+      attrs.recMgr.recordConfig.sessionConfig.mode !== 'LONG_TRACE';
     const isRecording = session?.state === 'RECORDING';
     return [
       m('header', 'Tracing session'),
