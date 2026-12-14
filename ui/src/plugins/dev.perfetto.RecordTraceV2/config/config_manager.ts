@@ -15,7 +15,11 @@
 import type protos from '../../../protos';
 import {ensureExists, assertFalse, assertTrue} from '../../../base/assert';
 import {getOrCreate} from '../../../base/utils';
-import type {ProbesSchema} from '../serialization_schema';
+import {
+  SESSION_CONFIG_SCHEMA,
+  type ProbesSchema,
+  type SessionConfig,
+} from '../serialization_schema';
 import type {TargetPlatformId} from '../interfaces/target_platform';
 import {type RecordProbe, supportsPlatform} from './config_interfaces';
 import {TraceConfigBuilder} from './trace_config_builder';
@@ -36,15 +40,11 @@ import {TraceConfigBuilder} from './trace_config_builder';
  */
 export class ConfigManager {
   readonly probesById = new Map<string, RecordProbe>();
-  private _traceConfig = new TraceConfigBuilder();
+  readonly sessionConfig: SessionConfig = SESSION_CONFIG_SCHEMA.parse({});
   private enabledProbes = new Map<string, boolean>();
   private indirectlyEnabledProbes = new Map<string, Set<string>>();
 
   constructor() {}
-
-  get traceConfig() {
-    return this._traceConfig;
-  }
 
   registerProbes(probes: ReadonlyArray<RecordProbe>) {
     for (const probe of probes) {
@@ -104,19 +104,19 @@ export class ConfigManager {
    */
   genTraceConfig(platform: TargetPlatformId): protos.TraceConfig {
     // We approach trace config generation similar to vdom rendering: we start
-    // fresh all the time and let the various probes add things to the
-    // TraceConfigBuilder.
-    this._traceConfig.clearProbeConfig();
+    // from a fresh TraceConfigBuilder every time and let the enabled probes
+    // populate it.
+    const tc = new TraceConfigBuilder(this.sessionConfig);
 
-    // Now regenerate the config. Go in probe registration order, but
-    // respect dependencies (deps come first).
+    // Go in probe registration order, respecting dependencies (deps come
+    // first).
     const orderedProbes = this.getProbesOrderedByDep(/* enabledOnly */ true);
 
     for (const probe of orderedProbes) {
       if (!supportsPlatform(probe, platform)) continue;
-      probe.genConfig(this._traceConfig);
+      probe.genConfig(tc);
     }
-    return this._traceConfig.toTraceConfig();
+    return tc.toTraceConfig();
   }
 
   // For sharing and localstorage persistence.

@@ -16,10 +16,7 @@ import m from 'mithril';
 import type {RecordingManager} from '../recording_manager';
 import {assetSrc} from '../../../base/assets';
 import {Slider} from './widgets/slider';
-import type {
-  RecordMode,
-  TraceConfigBuilder,
-} from '../config/trace_config_builder';
+import type {RecordMode} from '../config/trace_config_builder';
 import type {ConfigManager} from '../config/config_manager';
 import type {RecordSubpage} from '../config/config_interfaces';
 import type {ProbesSessionSchema} from '../serialization_schema';
@@ -38,22 +35,22 @@ export function bufferConfigPage(recMgr: RecordingManager): RecordSubpage {
       return m(BufferConfigPage, {recMgr});
     },
     serialize(state: ProbesSessionSchema) {
-      const tc: TraceConfigBuilder = recMgr.recordConfig.traceConfig;
-      state.mode = tc.mode;
-      state.bufSizeKb = tc.defaultBuffer.sizeKb;
-      state.durationMs = tc.durationMs;
-      state.maxFileSizeMb = tc.maxFileSizeMb;
-      state.fileWritePeriodMs = tc.fileWritePeriodMs;
-      state.compression = tc.compression;
+      const cfg = recMgr.recordConfig.sessionConfig;
+      state.mode = cfg.mode;
+      state.bufSizeKb = cfg.bufSizeKb;
+      state.durationMs = cfg.durationMs;
+      state.maxFileSizeMb = cfg.maxFileSizeMb;
+      state.fileWritePeriodMs = cfg.fileWritePeriodMs;
+      state.compression = cfg.compression;
     },
-    async deserialize(state: ProbesSessionSchema) {
-      const tc: TraceConfigBuilder = recMgr.recordConfig.traceConfig;
-      tc.mode = state.mode;
-      tc.defaultBuffer.sizeKb = state.bufSizeKb;
-      tc.durationMs = state.durationMs;
-      tc.maxFileSizeMb = state.maxFileSizeMb;
-      tc.fileWritePeriodMs = state.fileWritePeriodMs;
-      tc.compression = state.compression;
+    deserialize(state: ProbesSessionSchema) {
+      const cfg = recMgr.recordConfig.sessionConfig;
+      cfg.mode = state.mode;
+      cfg.bufSizeKb = state.bufSizeKb;
+      cfg.durationMs = state.durationMs;
+      cfg.maxFileSizeMb = state.maxFileSizeMb;
+      cfg.fileWritePeriodMs = state.fileWritePeriodMs;
+      cfg.compression = state.compression;
     },
   };
 }
@@ -66,39 +63,39 @@ class BufferConfigPage implements m.ClassComponent<RecMgrAttrs> {
   private compress?: Toggle;
 
   constructor({attrs}: m.CVnode<RecMgrAttrs>) {
-    const traceCfg = attrs.recMgr.recordConfig.traceConfig;
+    const sessionCfg = attrs.recMgr.recordConfig.sessionConfig;
     this.bufSize = new Slider({
       title: 'In-memory buffer size',
       icon: '360',
       values: [4, 8, 16, 32, 64, 128, 256, 512],
-      default: traceCfg.defaultBuffer.sizeKb / 1024,
+      default: sessionCfg.bufSizeKb / 1024,
       unit: 'MB',
-      onChange: (v: number) => (traceCfg.defaultBuffer.sizeKb = v * 1024),
+      onChange: (v: number) => (sessionCfg.bufSizeKb = v * 1024),
     });
     this.maxDuration = new Slider({
       title: 'Max duration',
       icon: 'timer',
       values: [S(10), S(15), S(30), S(60), M(5), M(30), H(1), H(6), H(12)],
-      default: traceCfg.durationMs,
+      default: sessionCfg.durationMs,
       isTime: true,
       unit: 'h:m:s',
-      onChange: (value: number) => (traceCfg.durationMs = value),
+      onChange: (value: number) => (sessionCfg.durationMs = value),
     });
     this.maxFileSize = new Slider({
       title: 'Max file size',
       icon: 'save',
       values: [5, 25, 50, 100, 500, 1000, 1000 * 5, 1000 * 10],
-      default: traceCfg.maxFileSizeMb,
+      default: sessionCfg.maxFileSizeMb,
       unit: 'MB',
-      onChange: (value: number) => (traceCfg.maxFileSizeMb = value),
+      onChange: (value: number) => (sessionCfg.maxFileSizeMb = value),
     });
     this.flushPeriod = new Slider({
       title: 'Flush on disk every',
       icon: 'av_timer',
       values: [100, 250, 500, 1000, 2500, 5000],
-      default: traceCfg.fileWritePeriodMs,
+      default: sessionCfg.fileWritePeriodMs,
       unit: 'ms',
-      onChange: (value: number) => (traceCfg.fileWritePeriodMs = value),
+      onChange: (value: number) => (sessionCfg.fileWritePeriodMs = value),
     });
     if (!attrs.recMgr.currentTarget?.emitsCompressedtrace) {
       this.compress = new Toggle({
@@ -107,8 +104,8 @@ class BufferConfigPage implements m.ClassComponent<RecMgrAttrs> {
           'Generates smaller trace files at the cost of extra CPU cycles ' +
           'when stopping the trace. Compression happens only after the end of ' +
           'the trace and does not improve the ring-buffer efficiency.',
-        default: traceCfg.compression,
-        onChange: (enabled) => (traceCfg.compression = enabled),
+        default: sessionCfg.compression,
+        onChange: (enabled) => (sessionCfg.compression = enabled),
       });
     }
   }
@@ -140,8 +137,8 @@ class BufferConfigPage implements m.ClassComponent<RecMgrAttrs> {
       ),
       this.bufSize.render(),
       this.maxDuration.render(),
-      recCfg.traceConfig.mode === 'LONG_TRACE' && this.maxFileSize.render(),
-      recCfg.traceConfig.mode === 'LONG_TRACE' && this.flushPeriod.render(),
+      recCfg.sessionConfig.mode === 'LONG_TRACE' && this.maxFileSize.render(),
+      recCfg.sessionConfig.mode === 'LONG_TRACE' && this.flushPeriod.render(),
       this.compress?.render(),
     ];
   }
@@ -153,11 +150,11 @@ class BufferConfigPage implements m.ClassComponent<RecMgrAttrs> {
     img: string,
   ) {
     const checkboxArgs = {
-      checked: recCfg.traceConfig.mode === mode,
+      checked: recCfg.sessionConfig.mode === mode,
       onchange: (e: InputEvent) => {
         const checked = (e.target as HTMLInputElement).checked;
         if (!checked) return;
-        recCfg.traceConfig.mode = mode;
+        recCfg.sessionConfig.mode = mode;
         if (
           mode === 'LONG_TRACE' &&
           this.maxDuration.value === this.maxDuration.attrs.default
@@ -167,7 +164,7 @@ class BufferConfigPage implements m.ClassComponent<RecMgrAttrs> {
       },
     };
     return m(
-      `label${recCfg.traceConfig.mode === mode ? '.selected' : ''}`,
+      `label${recCfg.sessionConfig.mode === mode ? '.selected' : ''}`,
       m(`input[type=radio][name=rec_mode]`, checkboxArgs),
       m(`img[src=${assetSrc(`assets/${img}`)}]`),
       m('span', title),

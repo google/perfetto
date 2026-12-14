@@ -15,6 +15,10 @@
 import {ensureExists, assertFalse} from '../../../base/assert';
 import {getOrCreate} from '../../../base/utils';
 import protos from '../../../protos';
+import {
+  SESSION_CONFIG_SCHEMA,
+  type SessionConfig,
+} from '../serialization_schema';
 
 export const FTRACE_DS = 'linux.ftrace';
 export type RecordMode = 'STOP_WHEN_FULL' | 'RING_BUFFER' | 'LONG_TRACE';
@@ -26,34 +30,27 @@ export class TraceConfigBuilder {
   readonly buffers = new Map<string, BufferConfig>();
   readonly dataSources = new Map<string, DataSource>();
 
-  // The default values here don't matter, they exist only to make the TS
-  // compiler happy. The actual defaults are defined by serialization_schema.ts.
-  mode: RecordMode = 'STOP_WHEN_FULL';
-  durationMs = 10_000;
-  maxFileSizeMb = 0;
-  fileWritePeriodMs = 0;
-  compression = false;
+  readonly mode: RecordMode;
+  readonly durationMs: number;
+  readonly maxFileSizeMb: number;
+  readonly fileWritePeriodMs: number;
+  readonly compression: boolean;
 
   private dataSourceStopTimeoutMs?: number;
 
-  constructor() {
-    this.buffers.set(DEFAULT_BUFFER_ID, {sizeKb: 64 * 1024});
+  constructor(
+    sessionConfig: Readonly<SessionConfig> = SESSION_CONFIG_SCHEMA.parse({}),
+  ) {
+    this.mode = sessionConfig.mode;
+    this.durationMs = sessionConfig.durationMs;
+    this.maxFileSizeMb = sessionConfig.maxFileSizeMb;
+    this.fileWritePeriodMs = sessionConfig.fileWritePeriodMs;
+    this.compression = sessionConfig.compression;
+    this.buffers.set(DEFAULT_BUFFER_ID, {sizeKb: sessionConfig.bufSizeKb});
   }
 
-  get defaultBuffer(): BufferConfig {
+  get defaultBuffer(): Readonly<BufferConfig> {
     return ensureExists(this.buffers.get(DEFAULT_BUFFER_ID));
-  }
-
-  // Clears probe-contributed state (data sources, extra buffers, stop timeout)
-  // while preserving session-level settings (mode, duration, default buffer).
-  clearProbeConfig() {
-    this.dataSources.clear();
-    for (const bufId of this.buffers.keys()) {
-      if (bufId !== DEFAULT_BUFFER_ID) {
-        this.buffers.delete(bufId);
-      }
-    }
-    this.dataSourceStopTimeoutMs = undefined;
   }
 
   // Ensures data_source_stop_timeout_ms is at least `timeoutMs`. If multiple

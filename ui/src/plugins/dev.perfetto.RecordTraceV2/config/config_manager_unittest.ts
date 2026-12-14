@@ -284,4 +284,44 @@ describe('ConfigManager', () => {
       60_000,
     );
   });
+
+  it('applies sessionConfig to each generated TraceConfig without leaking probe state', () => {
+    const cfgMgr = newConfigManager();
+    cfgMgr.sessionConfig.mode = 'LONG_TRACE';
+    cfgMgr.sessionConfig.bufSizeKb = 128 * 1024;
+    cfgMgr.sessionConfig.durationMs = 60_000;
+    cfgMgr.sessionConfig.maxFileSizeMb = 250;
+    cfgMgr.sessionConfig.fileWritePeriodMs = 1000;
+    cfgMgr.sessionConfig.compression = true;
+
+    cfgMgr.registerProbes([
+      {
+        id: 'test_extra_buf',
+        title: 'Extra buffer',
+        genConfig: (tc) => {
+          tc.addBuffer('extra', 1024);
+          tc.addDataSource('test.ds', 'extra');
+        },
+      },
+    ]);
+
+    cfgMgr.setProbeEnabled('test_extra_buf', true);
+    const withProbe = cfgMgr.genTraceConfig('ANDROID');
+    expect(withProbe.durationMs).toEqual(60_000);
+    expect(withProbe.writeIntoFile).toEqual(true);
+    expect(withProbe.maxFileSizeBytes).toEqual(250 * 1_000_000);
+    expect(withProbe.fileWritePeriodMs).toEqual(1000);
+    expect(withProbe.buffers.length).toEqual(2);
+    expect(withProbe.buffers[0]?.sizeKb).toEqual(128 * 1024);
+    expect(withProbe.buffers[1]?.sizeKb).toEqual(1024);
+
+    // Disabling the probe must drop its extra buffer and data source while
+    // preserving the session settings.
+    cfgMgr.setProbeEnabled('test_extra_buf', false);
+    const withoutProbe = cfgMgr.genTraceConfig('ANDROID');
+    expect(withoutProbe.buffers.length).toEqual(1);
+    expect(withoutProbe.buffers[0]?.sizeKb).toEqual(128 * 1024);
+    expect(withoutProbe.dataSources.length).toEqual(0);
+    expect(withoutProbe.durationMs).toEqual(60_000);
+  });
 });
