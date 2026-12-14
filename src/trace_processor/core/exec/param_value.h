@@ -43,8 +43,7 @@ namespace perfetto::trace_processor::core::exec {
 //
 // Whoever runs a plan keeps one per param from run to run, and casts each
 // run's values into them with casters it picked when the plan was built (see
-// GetParamCaster). Everything after only reads them, except a GLOB literal's
-// GlobMatch, which is filled in as it is read. Nothing on a run's path
+// GetParamCaster). Everything after only reads them. Nothing on a run's path
 // allocates, and nothing dispatches on the column's type or the comparison,
 // which matters when each run looks up one row.
 struct ParamValue {
@@ -60,7 +59,7 @@ struct ParamValue {
     // Its allocations are reused from run to run.
     filter::CastFilterValueListResult::Ptr list;
     // For a GLOB literal with wildcards (see AttachGlob).
-    std::unique_ptr<GlobMatch> glob;
+    std::shared_ptr<const GlobMatch> glob;
   };
 
   Extra& EnsureExtra() {
@@ -73,7 +72,7 @@ struct ParamValue {
   const std::string& text() const { return extra->text; }
   const base::Regex& regex() const { return *extra->regex; }
   const filter::CastFilterValueListResult& list() const { return *extra->list; }
-  GlobMatch* glob() const { return extra ? extra->glob.get() : nullptr; }
+  const GlobMatch* glob() const { return extra ? extra->glob.get() : nullptr; }
 
   // The value, read only while `validity` is kValid.
   filter::CastFilterValueResult::Value value =
@@ -86,20 +85,26 @@ struct ParamValue {
 };
 static_assert(sizeof(ParamValue) <= 32);
 
-// Gives `value`, a GLOB literal just cast, its GlobMatch, so that it is
-// matched against the pool once however many runs read it. A pattern without
-// wildcards still compares string ids, and needs none.
-inline void AttachGlob(ParamValue* value) {
+// Gives `value`, a GLOB literal just cast, its GlobMatch, matched with every
+// string in `pool` first if `match_pool`. A pattern without wildcards still
+// compares string ids, and needs none.
+inline void AttachGlob(ParamValue* value,
+                       const StringPool& pool,
+                       bool match_pool) {
   if (value->extra) {
     value->extra->glob.reset();
   }
   if (value->validity != filter::CastFilterValueResult::kValid) {
     return;
   }
-  auto glob = std::make_unique<GlobMatch>(base::StringView(value->text()));
-  if (!glob->matcher.IsEquality()) {
-    value->EnsureExtra().glob = std::move(glob);
+  auto glob = std::make_shared<GlobMatch>(base::StringView(value->text()));
+  if (glob->matcher.IsEquality()) {
+    return;
   }
+  if (match_pool) {
+    glob->MatchPool(pool);
+  }
+  value->EnsureExtra().glob = std::move(glob);
 }
 
 namespace internal {

@@ -366,9 +366,13 @@ std::optional<uint32_t> Lowering::TakeParam(const PlanNode& node,
   }
   PhysicalPlan& out = *plan_->out_;
   auto index = static_cast<uint32_t>(out.params_.size());
+  if (value.state == PlannedParam::State::kConstant &&
+      value.op.Is<core::Glob>()) {
+    ex::AttachGlob(&value.value, *context().pool, value.match_pool);
+  }
   out.params_.push_back(std::move(value.value));
-  out.param_sources_.push_back(
-      {value.state, std::move(value.literals), value.type, value.op});
+  out.param_sources_.push_back({value.state, std::move(value.literals),
+                                value.type, value.op, value.match_pool});
   value.state = PlannedParam::State::kTaken;
   return index;
 }
