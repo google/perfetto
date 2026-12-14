@@ -22,6 +22,8 @@ Unreleased:
   UI:
    * Merged the Heap Dump Explorer into Memscope as a unified Memory Explorer
      page (`/memory`).
+   * Fixed "Add debug track" failing when a query column isn't a plain name,
+     e.g. an expression without AS.
   SDK:
    * Replaced the is_name_static bool on
      PerfettoTe{Named,Counter,State}TrackRegister() and
