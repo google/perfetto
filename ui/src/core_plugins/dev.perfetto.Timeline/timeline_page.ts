@@ -172,7 +172,7 @@ export class TimelinePage implements m.ClassComponent<TimelinePageAttrs> {
     const panZoomHandler = new KeyboardNavigationHandler({
       element: toHTMLElement(dom),
       onPanned: (pannedPx: number) => {
-        if (!this.timelineBounds) return;
+        if (!this.timelineBounds || this.timelineBounds.width <= 0) return;
         const timeline = attrs.trace.timeline;
         const timescale = new TimeScale(
           timeline.visibleWindow,
@@ -183,7 +183,7 @@ export class TimelinePage implements m.ClassComponent<TimelinePageAttrs> {
         raf.scheduleCanvasRedraw();
       },
       onZoomed: (zoomedPositionPx: number, zoomRatio: number) => {
-        if (!this.timelineBounds) return;
+        if (!this.timelineBounds || this.timelineBounds.width <= 0) return;
         const timeline = attrs.trace.timeline;
         const zoomPx = zoomedPositionPx - this.timelineBounds.left;
         const centerPoint = zoomPx / this.timelineBounds.width;
