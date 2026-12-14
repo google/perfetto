@@ -1988,6 +1988,51 @@ TEST_F(TracingServiceImplTest, StartTracingTriggerTimeOut) {
   EXPECT_THAT(consumer->ReadBuffers(), IsEmpty());
 }
 
+// PeriodicTask uses a CLOCK_BOOTTIME timerfd only on these platforms.
+// Elsewhere it falls back to PostDelayedTask(), which follows the task runner
+// clock, so AdvanceTimeAndRunUntilIdle() below would fire the timeout.
+#if PERFETTO_BUILDFLAG(PERFETTO_OS_LINUX_BUT_NOT_QNX) || \
+    PERFETTO_BUILDFLAG(PERFETTO_OS_ANDROID)
+TEST_F(TracingServiceImplTest, StartTracingTriggerTimeoutUsesSuspendClock) {
+  std::unique_ptr<MockConsumer> consumer = CreateMockConsumer();
+  consumer->Connect(svc.get());
+
+  std::unique_ptr<MockProducer> producer = CreateMockProducer();
+  producer->Connect(svc.get(), "mock_producer");
+  producer->RegisterDataSource("ds_1");
+
+  constexpr uint32_t kTriggerTimeoutMs = 60 * 60 * 1000;
+  TraceConfig trace_config;
+  trace_config.add_buffers()->set_size_kb(128);
+  trace_config.add_data_sources()->mutable_config()->set_name("ds_1");
+  trace_config.set_prefer_suspend_clock_for_duration(true);
+  auto* trigger_config = trace_config.mutable_trigger_config();
+  trigger_config->set_trigger_mode(TraceConfig::TriggerConfig::START_TRACING);
+  trigger_config->set_trigger_timeout_ms(kTriggerTimeoutMs);
+  auto* trigger = trigger_config->add_triggers();
+  trigger->set_name("trigger_name");
+  trigger->set_stop_delay_ms(1);
+
+  consumer->EnableTracing(trace_config);
+  producer->WaitForTracingSetup();
+  producer->WaitForDataSourceSetup("ds_1");
+
+  // Only the task runner clock moves here. A PostDelayedTask() timeout would
+  // disable the session, and the StrictMock producer and consumer would fail
+  // on the unexpected stop.
+  AdvanceTimeAndRunUntilIdle(kTriggerTimeoutMs);
+
+  // The session is still waiting for its trigger.
+  producer->endpoint()->ActivateTriggers({"trigger_name"});
+  producer->WaitForDataSourceStart("ds_1");
+
+  auto writer = producer->CreateTraceWriter("ds_1");
+  producer->ExpectFlush(writer.get());
+  producer->WaitForDataSourceStop("ds_1");
+  consumer->WaitForTracingDisabled();
+}
+#endif  // PERFETTO_OS_LINUX_BUT_NOT_QNX || PERFETTO_OS_ANDROID
+
 // Regression test for b/274931668. An unknown trigger should not cause a trace
 // that runs indefinitely.
 TEST_F(TracingServiceImplTest, FailOnUnknownTrigger) {

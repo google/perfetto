@@ -2,6 +2,9 @@ Unreleased:
   Tracing service and probes:
    * Removed: "resolve_process_fds" option in "linux.process_stats" data
      source (deprecated since v52). The option is now a no-op.
+   * Changed: TraceConfig.prefer_suspend_clock_for_duration now also
+     applies to TriggerConfig.trigger_timeout_ms in START_TRACING mode, so
+     time in suspend counts towards the trigger timeout.
   Trace Processor:
    * Fixed the `android_startup` metric, and anything else that includes
      `android.frames.timeline`, using over 10x more memory than in v58 on

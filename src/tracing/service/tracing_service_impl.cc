@@ -387,6 +387,25 @@ void WriteTriggerInfo(const TriggerInfo& info,
   trigger->set_trigger_mode(static_cast<int32_t>(info.trigger_mode));
 }
 
+// Runs |stop_task| once after |delay_ms|. With
+// |prefer_suspend_clock_for_duration| it re-arms the session's CLOCK_BOOTTIME
+// |timed_stop_task|, so time in suspend counts too.
+void PostTimedStopTask(const base::WeakRunner& weak_runner,
+                       TracingSession* tracing_session,
+                       uint32_t delay_ms,
+                       std::function<void()> stop_task) {
+  if (tracing_session->config.prefer_suspend_clock_for_duration()) {
+    base::PeriodicTask::Args args;
+    args.use_suspend_aware_timer = true;
+    args.period_ms = delay_ms;
+    args.one_shot = true;
+    args.task = std::move(stop_task);
+    tracing_session->timed_stop_task.Start(std::move(args));
+  } else {
+    weak_runner.PostDelayedTask(std::move(stop_task), delay_ms);
+  }
+}
+
 }  // namespace
 
 TracingServiceImpl::TracingServiceImpl(
@@ -1363,9 +1382,9 @@ base::Status TracingServiceImpl::EnableTracing(ConsumerEndpointImpl* consumer,
       // For traces which use START_TRACE triggers we need to ensure that the
       // tracing session will be cleaned up when it times out.
       has_start_trigger = true;
-      weak_runner_.PostDelayedTask(
-          [tsid, this]() { OnStartTriggersTimeout(tsid); },
-          cfg.trigger_config().trigger_timeout_ms());
+      PostTimedStopTask(weak_runner_, tracing_session,
+                        cfg.trigger_config().trigger_timeout_ms(),
+                        [this, tsid] { OnStartTriggersTimeout(tsid); });
       break;
     case TraceConfig::TriggerConfig::STOP_TRACING:
     case TraceConfig::TriggerConfig::CLONE_SNAPSHOT:
@@ -1593,22 +1612,16 @@ void TracingServiceImpl::StartTracing(TracingSessionID tsid) {
     snapshot_task_args.period_ms = kDefaultSnapshotsIntervalMs;
   tracing_session->snapshot_periodic_task.Start(snapshot_task_args);
 
+  // The START_TRACING |trigger_timeout_ms| only applies before the session
+  // starts, so cancel it here.
+  tracing_session->timed_stop_task.Reset();
+
   // Trigger delayed task if the trace is time limited.
   const uint32_t trace_duration_ms = tracing_session->config.duration_ms();
   if (trace_duration_ms > 0) {
-    auto stop_task =
-        std::bind(&TracingServiceImpl::StopOnDurationMsExpiry, this, tsid);
-    if (tracing_session->config.prefer_suspend_clock_for_duration()) {
-      base::PeriodicTask::Args stop_args;
-      stop_args.use_suspend_aware_timer = true;
-      stop_args.period_ms = trace_duration_ms;
-      stop_args.one_shot = true;
-      stop_args.task = std::move(stop_task);
-      tracing_session->timed_stop_task.Start(stop_args);
-    } else {
-      weak_runner_.PostDelayedTask(std::move(stop_task), trace_duration_ms);
-    }
-  }  // if (trace_duration_ms > 0).
+    PostTimedStopTask(weak_runner_, tracing_session, trace_duration_ms,
+                      [this, tsid] { StopOnDurationMsExpiry(tsid); });
+  }
 
   // Start the periodic drain tasks if we should to save the trace into a file.
   if (tracing_session->config.write_into_file()) {
@@ -1780,10 +1793,10 @@ void TracingServiceImpl::DisableTracing(TracingSessionID tsid,
                            disable_immediately);
   }
 
-  // If the periodic task is running, we can stop the periodic snapshot timer
-  // here instead of waiting until FreeBuffers to prevent useless snapshots
-  // which won't be read.
+  // The session is stopping. Stop the periodic snapshots (they won't be read)
+  // and any pending timed stop now.
   tracing_session->snapshot_periodic_task.Reset();
+  tracing_session->timed_stop_task.Reset();
 
   // Either this request is flagged with |disable_immediately| or there are no
   // data sources that are requesting a final handshake. In both cases just mark

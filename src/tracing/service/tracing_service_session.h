@@ -290,9 +290,10 @@ struct TracingSession {
   // etc)
   base::PeriodicTask snapshot_periodic_task;
 
-  // Deferred task that stops the trace when |duration_ms| expires. This is
-  // to handle the case of |prefer_suspend_clock_for_duration| which cannot
-  // use PostDelayedTask.
+  // One-shot timer that stops the session when |duration_ms| or, in
+  // START_TRACING mode, |trigger_timeout_ms| expires. Used only with
+  // |prefer_suspend_clock_for_duration|, because PostDelayedTask() doesn't
+  // count time in suspend.
   base::PeriodicTask timed_stop_task;
 
   // When non-NULL the packets should be post-processed using the filter.

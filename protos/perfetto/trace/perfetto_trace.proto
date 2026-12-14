@@ -5847,8 +5847,9 @@ message TraceConfig {
   // Linux/Android, no-op on other platforms. This is used when dealing with
   // long (e.g. 24h) traces, where suspend can inflate them to weeks of
   // wall-time, making them more likely to hit device reboots (and hence loss).
-  // This option also changes consistently the semantic of
-  // TriggerConfig.stop_delay_ms.
+  // This option also applies to TriggerConfig.trigger_timeout_ms in all
+  // trigger modes, and to TriggerConfig.stop_delay_ms in START_TRACING mode
+  // only.
   optional bool prefer_suspend_clock_for_duration = 36;
 
   // This is set when --dropbox is passed to the Perfetto command line client
@@ -6112,7 +6113,8 @@ message TraceConfig {
     // Required and must be positive if a TriggerConfig is specified. This is
     // how long this TraceConfig should wait for a trigger to arrive. After this
     // period of time if no trigger is seen the TracingSession will be cleaned
-    // up.
+    // up. If |prefer_suspend_clock_for_duration| is set, this timeout also
+    // counts time in suspend.
     optional uint32 trigger_timeout_ms = 3;
   }
   optional TriggerConfig trigger_config = 17;
