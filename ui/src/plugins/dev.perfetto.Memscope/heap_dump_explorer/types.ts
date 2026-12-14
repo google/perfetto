@@ -55,14 +55,6 @@ export interface OomeData {
   readonly details: OomeDetails;
 }
 
-export interface OverviewData {
-  readonly duplicateBitmaps?: readonly DuplicateBitmapGroup[];
-  readonly duplicateStrings?: readonly DuplicateStringGroup[];
-  readonly duplicateArrays?: readonly DuplicateArrayGroup[];
-  /** OOME details, if the dump was triggered by an OutOfMemoryError. */
-  readonly oome: OomeDetails | undefined;
-}
-
 export type PrimOrRef =
   | {readonly kind: 'prim'; readonly v: string}
   | {
