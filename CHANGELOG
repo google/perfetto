@@ -5,6 +5,9 @@ Unreleased:
    * Changed: TraceConfig.prefer_suspend_clock_for_duration now also
      applies to TriggerConfig.trigger_timeout_ms in START_TRACING mode, so
      time in suspend counts towards the trigger timeout.
+   * Fixed perfetto_cmd aborting a trace readback that was still in
+     progress when its overall timeout expired. A stalled readback is
+     still stopped by the per-chunk data timeout.
   Trace Processor:
    * Fixed the `android_startup` metric, and anything else that includes
      `android.frames.timeline`, using over 10x more memory than in v58 on

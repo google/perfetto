@@ -231,6 +231,8 @@ class PerfettoCmd : public Consumer {
   // How long we expect to trace for or 0 if the trace is indefinite.
   uint32_t expected_duration_ms_ = 0;
   bool trace_data_timeout_armed_ = false;
+  // Set when traced's final reply reaches ReadbackTraceDataAndQuit().
+  bool readback_started_ = false;
 
   // The aux threads used to invoke secondary instances of PerfettoCmd to create
   // snapshots. This is used only when the trace config involves a

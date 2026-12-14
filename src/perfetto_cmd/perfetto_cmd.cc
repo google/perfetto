@@ -1256,6 +1256,11 @@ void PerfettoCmd::OnDisconnect() {
 }
 
 void PerfettoCmd::OnTimeout() {
+  // Skip once traced has replied. From then on CheckTraceDataTimeout()
+  // catches a stalled readback, and aborting here would drop a large trace
+  // that is still streaming.
+  if (readback_started_)
+    return;
   PERFETTO_ELOG("Timed out while waiting for trace from the service, aborting");
   LogUploadEvent(PerfettoStatsdAtom::kOnTimeout);
   task_runner_.Quit();
@@ -1307,6 +1312,7 @@ void PerfettoCmd::OnTracingDisabled(const std::string& error) {
 }
 
 void PerfettoCmd::ReadbackTraceDataAndQuit(const std::string& error) {
+  readback_started_ = true;
   if (!error.empty()) {
     // Some of these errors (e.g. unique session name already exists) are soft
     // errors and likely to happen in nominal condition. As such they shouldn't

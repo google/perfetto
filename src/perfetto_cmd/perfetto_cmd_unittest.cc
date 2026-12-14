@@ -21,6 +21,7 @@
 #include "perfetto/ext/base/file_utils.h"
 #include "perfetto/ext/base/scoped_mmap.h"
 #include "perfetto/ext/base/temp_file.h"
+#include "perfetto/ext/tracing/core/null_consumer_endpoint_for_testing.h"
 #include "src/perfetto_cmd/packet_writer.h"
 
 #if PERFETTO_BUILDFLAG(PERFETTO_OS_ANDROID)
@@ -85,6 +86,23 @@ class PerfettoCmdlineUnitTest : public ::testing::Test {
   static void FinalizeTrace(PerfettoCmd* cmd) { cmd->FinalizeTraceAndExit(); }
   static void CheckTraceDataTimeout(PerfettoCmd* cmd) {
     cmd->CheckTraceDataTimeout();
+  }
+  static void SetNullConsumerEndpoint(PerfettoCmd* cmd) {
+    cmd->consumer_endpoint_ =
+        std::make_unique<NullConsumerEndpointForTesting>();
+  }
+
+  // Runs OnTimeout() and then a task that quits the runner. Returns true if
+  // OnTimeout() quit the runner first.
+  static bool OnTimeoutQuits(PerfettoCmd* cmd) {
+    bool quit_by_timeout = true;
+    cmd->task_runner_.PostTask([cmd] { cmd->OnTimeout(); });
+    cmd->task_runner_.PostTask([cmd, &quit_by_timeout] {
+      quit_by_timeout = false;
+      cmd->task_runner_.Quit();
+    });
+    cmd->task_runner_.Run();
+    return quit_by_timeout;
   }
 
 #if PERFETTO_BUILDFLAG(PERFETTO_OS_ANDROID)
@@ -187,6 +205,28 @@ TEST_F(PerfettoCmdlineUnitTest, FinalTraceDataIgnoresLaterReplies) {
   ASSERT_TRUE(base::ReadFile(out_file.path(), &trace));
   // Only the two packets before finalization reach the output file.
   EXPECT_EQ(trace, std::string("\x0a\x00\x0a\x00", 4));
+}
+
+TEST_F(PerfettoCmdlineUnitTest, OnTimeoutIgnoredOnceReadbackStarts) {
+  base::TempFile out_file = base::TempFile::Create().ValueOrDie();
+  {
+    // Before readback, OnTimeout() still aborts a hung session.
+    PerfettoCmd cmd;
+    ASSERT_FALSE(ParseCmdline(&cmd, {"perfetto", "--out", out_file.path(),
+                                     "--time", "1s"})
+                     .has_value());
+    EXPECT_TRUE(OnTimeoutQuits(&cmd));
+  }
+
+  PerfettoCmd cmd;
+  ASSERT_FALSE(
+      ParseCmdline(&cmd, {"perfetto", "--out", out_file.path(), "--time", "1s"})
+          .has_value());
+  SetNullConsumerEndpoint(&cmd);
+  cmd.OnTracingDisabled("");
+  // CheckTraceDataTimeout() guards the readback now.
+  EXPECT_FALSE(OnTimeoutQuits(&cmd));
+  ExpectTraceInProgress(cmd);
 }
 
 TEST_F(PerfettoCmdlineUnitTest, AddAttributeParsesAndStoresAttributes) {
