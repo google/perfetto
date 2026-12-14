@@ -15,231 +15,176 @@
  */
 
 #include "src/traced/probes/ftrace/tracefs.h"
-#include "perfetto/ext/base/utils.h"
 
+#include <string>
+#include <vector>
+
+#include "perfetto/ext/base/utils.h"
+#include "src/traced/probes/ftrace/test/fake_tracefs.h"
 #include "test/gtest_and_gmock.h"
 
 namespace perfetto {
 namespace {
 
-using testing::_;
-using testing::AnyNumber;
-using testing::DoAll;
 using testing::ElementsAre;
 using testing::IsEmpty;
-using testing::MatchesRegex;
-using testing::Mock;
 using testing::Optional;
-using testing::Return;
-using testing::SetArgPointee;
 using testing::UnorderedElementsAre;
-class MockTracefs : public Tracefs {
- public:
-  MockTracefs() : Tracefs("/root/") {}
-
-  MOCK_METHOD(bool,
-              WriteToFile,
-              (const std::string& path, const std::string& str),
-              (override));
-  MOCK_METHOD(char, ReadOneCharFromFile, (const std::string& path), (override));
-  MOCK_METHOD(bool, ClearFile, (const std::string& path), (override));
-  MOCK_METHOD(bool,
-              ReadFile,
-              (const std::string& path, std::string* contents),
-              (const, override));
-  MOCK_METHOD(std::string,
-              ReadFileIntoString,
-              (const std::string& path),
-              (const, override));
-  MOCK_METHOD(size_t, NumberOfCpus, (), (const, override));
-  MOCK_METHOD(size_t, NumberOfOnlineCpus, (), (const, override));
-  MOCK_METHOD(std::optional<std::vector<uint32_t>>,
-              GetOfflineCpus,
-              (),
-              (const, override));
-};
 
 TEST(TracefsTest, ParseAvailableClocks) {
-  MockTracefs ftrace;
+  FakeTracefs tracefs;
 
-  EXPECT_CALL(ftrace, ReadFileIntoString("/root/trace_clock"))
-      .WillOnce(Return("[local] global boot"));
-  EXPECT_THAT(ftrace.AvailableClocks(),
+  tracefs.SetFile("trace_clock", "[local] global boot");
+  EXPECT_THAT(tracefs.AvailableClocks(),
               UnorderedElementsAre("local", "global", "boot"));
+  EXPECT_EQ(tracefs.GetClock(), "local");
 
-  EXPECT_CALL(ftrace, ReadFileIntoString("/root/trace_clock"))
-      .WillOnce(Return("[local] global boot"));
-  EXPECT_THAT(ftrace.GetClock(), "local");
+  tracefs.SetFile("trace_clock", "local [global] boot");
+  EXPECT_EQ(tracefs.GetClock(), "global");
 
-  EXPECT_CALL(ftrace, ReadFileIntoString("/root/trace_clock"))
-      .WillOnce(Return("local [global] boot"));
-  EXPECT_THAT(ftrace.GetClock(), "global");
+  tracefs.SetFile("trace_clock", "local global [boot]");
+  EXPECT_EQ(tracefs.GetClock(), "boot");
 
-  EXPECT_CALL(ftrace, ReadFileIntoString("/root/trace_clock"))
-      .WillOnce(Return("local global [boot]"));
-  EXPECT_THAT(ftrace.GetClock(), "boot");
-
-  EXPECT_CALL(ftrace, ReadFileIntoString("/root/trace_clock"))
-      .WillOnce(Return(""));
-  EXPECT_THAT(ftrace.AvailableClocks(), IsEmpty());
+  tracefs.SetFile("trace_clock", "");
+  EXPECT_THAT(tracefs.AvailableClocks(), IsEmpty());
 
   // trace_clock text may end in a new line:
-  EXPECT_CALL(ftrace, ReadFileIntoString("/root/trace_clock"))
-      .WillOnce(Return("[local] global boot\n"));
-  EXPECT_THAT(ftrace.AvailableClocks(),
+  tracefs.SetFile("trace_clock", "[local] global boot\n");
+  EXPECT_THAT(tracefs.AvailableClocks(),
               UnorderedElementsAre("local", "global", "boot"));
 
-  EXPECT_CALL(ftrace, ReadFileIntoString("/root/trace_clock"))
-      .WillOnce(Return("local global [boot]\n"));
-  EXPECT_THAT(ftrace.AvailableClocks(),
+  tracefs.SetFile("trace_clock", "local global [boot]\n");
+  EXPECT_THAT(tracefs.AvailableClocks(),
               UnorderedElementsAre("local", "global", "boot"));
+  EXPECT_EQ(tracefs.GetClock(), "boot");
 
-  EXPECT_CALL(ftrace, ReadFileIntoString("/root/trace_clock"))
-      .WillOnce(Return("local global [boot]\n"));
-  EXPECT_THAT(ftrace.GetClock(), "boot");
-
-  EXPECT_CALL(ftrace, ReadFileIntoString("/root/trace_clock"))
-      .WillOnce(Return("\n"));
-  EXPECT_THAT(ftrace.AvailableClocks(), IsEmpty());
+  tracefs.SetFile("trace_clock", "\n");
+  EXPECT_THAT(tracefs.AvailableClocks(), IsEmpty());
 
   // We should handle many newlines (just in case):
-  EXPECT_CALL(ftrace, ReadFileIntoString("/root/trace_clock"))
-      .WillOnce(Return("local global [boot]\n\n\n"));
-  EXPECT_THAT(ftrace.GetClock(), "boot");
+  tracefs.SetFile("trace_clock", "local global [boot]\n\n\n");
+  EXPECT_EQ(tracefs.GetClock(), "boot");
 
-  EXPECT_CALL(ftrace, ReadFileIntoString("/root/trace_clock"))
-      .WillOnce(Return("local global [boot]\n\n"));
-  EXPECT_THAT(ftrace.GetClock(), "boot");
+  tracefs.SetFile("trace_clock", "local global [boot]\n\n");
+  EXPECT_EQ(tracefs.GetClock(), "boot");
 
-  EXPECT_CALL(ftrace, ReadFileIntoString("/root/trace_clock"))
-      .WillOnce(Return("\n\n\n\n"));
-  EXPECT_THAT(ftrace.AvailableClocks(), IsEmpty());
+  tracefs.SetFile("trace_clock", "\n\n\n\n");
+  EXPECT_THAT(tracefs.AvailableClocks(), IsEmpty());
 }
 
 TEST(TracefsTest, ReadBufferSizeInPages) {
-  MockTracefs ftrace;
+  FakeTracefs tracefs;
   uint32_t page_in_kb = base::GetSysPageSize() / 1024ul;
 
   // Boundary checks
-  EXPECT_CALL(ftrace, ReadFileIntoString("/root/buffer_size_kb"))
-      .WillOnce(Return(std::to_string(page_in_kb) + "\n"));
-  EXPECT_THAT(ftrace.GetCpuBufferSizeInPages(), 1);
+  tracefs.SetFile("buffer_size_kb", std::to_string(page_in_kb) + "\n");
+  EXPECT_EQ(tracefs.GetCpuBufferSizeInPages(), 1u);
 
-  EXPECT_CALL(ftrace, ReadFileIntoString("/root/buffer_size_kb"))
-      .WillOnce(Return(std::to_string(page_in_kb - 1) + "\n"));
-  EXPECT_THAT(ftrace.GetCpuBufferSizeInPages(), 1);
+  tracefs.SetFile("buffer_size_kb", std::to_string(page_in_kb - 1) + "\n");
+  EXPECT_EQ(tracefs.GetCpuBufferSizeInPages(), 1u);
 
-  EXPECT_CALL(ftrace, ReadFileIntoString("/root/buffer_size_kb"))
-      .WillOnce(Return(std::to_string(page_in_kb + 1) + "\n"));
-  EXPECT_THAT(ftrace.GetCpuBufferSizeInPages(), 2);
+  tracefs.SetFile("buffer_size_kb", std::to_string(page_in_kb + 1) + "\n");
+  EXPECT_EQ(tracefs.GetCpuBufferSizeInPages(), 2u);
 
-  EXPECT_CALL(ftrace, ReadFileIntoString("/root/buffer_size_kb"))
-      .WillOnce(Return(std::to_string(2 * page_in_kb) + "\n"));
-  EXPECT_THAT(ftrace.GetCpuBufferSizeInPages(), 2);
+  tracefs.SetFile("buffer_size_kb", std::to_string(2 * page_in_kb) + "\n");
+  EXPECT_EQ(tracefs.GetCpuBufferSizeInPages(), 2u);
 
-  EXPECT_CALL(ftrace, ReadFileIntoString("/root/buffer_size_kb"))
-      .WillOnce(Return(std::to_string(2 * page_in_kb + 1) + "\n"));
-  EXPECT_THAT(ftrace.GetCpuBufferSizeInPages(), 3);
+  tracefs.SetFile("buffer_size_kb", std::to_string(2 * page_in_kb + 1) + "\n");
+  EXPECT_EQ(tracefs.GetCpuBufferSizeInPages(), 3u);
 
   // Read before setup buffer size.
-  EXPECT_CALL(ftrace, ReadFileIntoString("/root/buffer_size_kb"))
-      .WillOnce(
-          Return(std::to_string(2 * page_in_kb - 1) + " (expanded: 1408)\n"));
-  EXPECT_THAT(ftrace.GetCpuBufferSizeInPages(), 2);
+  tracefs.SetFile("buffer_size_kb",
+                  std::to_string(2 * page_in_kb - 1) + " (expanded: 1408)\n");
+  EXPECT_EQ(tracefs.GetCpuBufferSizeInPages(), 2u);
 
   // Failed to read file (e.g. permission error)
-  EXPECT_CALL(ftrace, ReadFileIntoString("/root/buffer_size_kb"))
-      .WillOnce(Return(""));
-  EXPECT_THAT(ftrace.GetCpuBufferSizeInPages(), 1);
+  tracefs.RemoveFile("buffer_size_kb");
+  EXPECT_EQ(tracefs.GetCpuBufferSizeInPages(), 1u);
 
   // Wrong string
-  EXPECT_CALL(ftrace, ReadFileIntoString("/root/buffer_size_kb"))
-      .WillOnce(Return("\n\n\n\n"));
-  EXPECT_THAT(ftrace.GetCpuBufferSizeInPages(), 1);
+  tracefs.SetFile("buffer_size_kb", "\n\n\n\n");
+  EXPECT_EQ(tracefs.GetCpuBufferSizeInPages(), 1u);
 }
 
-TEST(TracefsTest, ClearTrace) {
-  MockTracefs ftrace;
-
-  // Test: Fast path when all CPUs are online.
-  EXPECT_CALL(ftrace, NumberOfCpus()).WillRepeatedly(Return(4));
-  EXPECT_CALL(ftrace, NumberOfOnlineCpus()).WillRepeatedly(Return(4));
-  EXPECT_CALL(ftrace, ClearFile("/root/trace")).WillOnce(Return(true));
-  EXPECT_CALL(ftrace, GetOfflineCpus()).Times(0);
-  EXPECT_CALL(ftrace, ClearFile(MatchesRegex("/root/per_cpu/cpu[0-9]/trace")))
-      .Times(0);
-  ftrace.ClearTrace();
-  ASSERT_TRUE(Mock::VerifyAndClearExpectations(&ftrace));
-
-  // Test: Only the buffers for the specified offline CPUs are cleared.
-  EXPECT_CALL(ftrace, NumberOfCpus()).WillRepeatedly(Return(4));
-  EXPECT_CALL(ftrace, NumberOfOnlineCpus()).WillRepeatedly(Return(2));
-  EXPECT_CALL(ftrace, ClearFile("/root/trace")).WillOnce(Return(true));
-  EXPECT_CALL(ftrace, GetOfflineCpus())
-      .WillOnce(Return(std::vector<uint32_t>{1, 3}));
-  EXPECT_CALL(ftrace, ClearFile("/root/per_cpu/cpu0/trace")).Times(0);
-  EXPECT_CALL(ftrace, ClearFile("/root/per_cpu/cpu1/trace"))
-      .WillOnce(Return(true));
-  EXPECT_CALL(ftrace, ClearFile("/root/per_cpu/cpu2/trace")).Times(0);
-  EXPECT_CALL(ftrace, ClearFile("/root/per_cpu/cpu3/trace"))
-      .WillOnce(Return(true));
-  ftrace.ClearTrace();
-
-  // Test: Fallback behavior when the offline CPU list can't be read.
-  EXPECT_CALL(ftrace, NumberOfCpus()).WillRepeatedly(Return(4));
-  EXPECT_CALL(ftrace, NumberOfOnlineCpus()).WillRepeatedly(Return(2));
-  EXPECT_CALL(ftrace, ClearFile("/root/trace")).WillOnce(Return(true));
-  EXPECT_CALL(ftrace, GetOfflineCpus()).WillOnce(Return(std::nullopt));
-  for (size_t cpu = 0; cpu < 4; cpu++) {
-    EXPECT_CALL(ftrace,
-                ClearFile("/root/per_cpu/cpu" + std::to_string(cpu) + "/trace"))
-        .WillOnce(Return(true));
+class TracefsClearTraceTest : public testing::Test {
+ protected:
+  void SetUp() override {
+    tracefs_.SetFile("trace", "data");
+    for (size_t cpu = 0; cpu < 4; cpu++)
+      tracefs_.SetFile(PerCpuTrace(cpu), "data");
   }
-  ftrace.ClearTrace();
-  ASSERT_TRUE(Mock::VerifyAndClearExpectations(&ftrace));
+
+  static std::string PerCpuTrace(size_t cpu) {
+    return "per_cpu/cpu" + std::to_string(cpu) + "/trace";
+  }
+
+  // Returns the cpus whose buffers were cleared.
+  std::vector<size_t> ClearedCpus() {
+    std::vector<size_t> cpus;
+    for (size_t cpu = 0; cpu < 4; cpu++) {
+      if (tracefs_.GetFile(PerCpuTrace(cpu)).empty())
+        cpus.push_back(cpu);
+    }
+    return cpus;
+  }
+
+  FakeTracefs tracefs_;
+};
+
+TEST_F(TracefsClearTraceTest, AllCpusOnline) {
+  // Clearing "trace" clears the buffers of all online cpus.
+  tracefs_.SetNumberOfCpus(4, 4);
+  tracefs_.ClearTrace();
+  EXPECT_EQ(tracefs_.GetFile("trace"), "");
+  EXPECT_THAT(ClearedCpus(), IsEmpty());
+}
+
+TEST_F(TracefsClearTraceTest, OfflineCpus) {
+  // The buffers of offline cpus are cleared individually.
+  tracefs_.SetNumberOfCpus(4, 2);
+  tracefs_.SetFile("/sys/devices/system/cpu/offline", "1,3\n");
+  tracefs_.ClearTrace();
+  EXPECT_EQ(tracefs_.GetFile("trace"), "");
+  EXPECT_THAT(ClearedCpus(), ElementsAre(1, 3));
+}
+
+TEST_F(TracefsClearTraceTest, UnknownOfflineCpus) {
+  // If the offline cpus can't be read, all buffers are cleared individually.
+  tracefs_.SetNumberOfCpus(4, 2);
+  tracefs_.ClearTrace();
+  EXPECT_EQ(tracefs_.GetFile("trace"), "");
+  EXPECT_THAT(ClearedCpus(), ElementsAre(0, 1, 2, 3));
 }
 
 TEST(TracefsTest, GetOfflineCpus) {
-  class MockReadFileTracefs : public Tracefs {
+  class TestTracefs : public FakeTracefs {
    public:
-    MockReadFileTracefs() : Tracefs("/root/") {}
     using Tracefs::GetOfflineCpus;
+  } tracefs;
+  const char kOfflinePath[] = "/sys/devices/system/cpu/offline";
 
-    MOCK_METHOD(bool,
-                ReadFile,
-                (const std::string& path, std::string* contents),
-                (const, override));
-  } ftrace;
-
-  // ReadFile fails.
-  EXPECT_CALL(ftrace, ReadFile("/sys/devices/system/cpu/offline", _))
-      .WillOnce(Return(false));
-  EXPECT_EQ(ftrace.GetOfflineCpus(), std::nullopt);
+  // Can't read the file.
+  EXPECT_EQ(tracefs.GetOfflineCpus(), std::nullopt);
 
   // Invalid value.
-  EXPECT_CALL(ftrace, ReadFile("/sys/devices/system/cpu/offline", _))
-      .WillOnce(DoAll(SetArgPointee<1>("1,a,3"), Return(true)));
-  EXPECT_EQ(ftrace.GetOfflineCpus(), std::nullopt);
+  tracefs.SetFile(kOfflinePath, "1,a,3");
+  EXPECT_EQ(tracefs.GetOfflineCpus(), std::nullopt);
 
   // Empty offline CPU list.
-  EXPECT_CALL(ftrace, ReadFile("/sys/devices/system/cpu/offline", _))
-      .WillOnce(DoAll(SetArgPointee<1>(""), Return(true)));
-  EXPECT_THAT(ftrace.GetOfflineCpus(), Optional(IsEmpty()));
+  tracefs.SetFile(kOfflinePath, "");
+  EXPECT_THAT(tracefs.GetOfflineCpus(), Optional(IsEmpty()));
 
   // Comma-separated list of single offline CPUs.
-  EXPECT_CALL(ftrace, ReadFile("/sys/devices/system/cpu/offline", _))
-      .WillOnce(DoAll(SetArgPointee<1>("1,3\n"), Return(true)));
-  EXPECT_THAT(ftrace.GetOfflineCpus(), Optional(ElementsAre(1, 3)));
+  tracefs.SetFile(kOfflinePath, "1,3\n");
+  EXPECT_THAT(tracefs.GetOfflineCpus(), Optional(ElementsAre(1, 3)));
 
   // Range of offline CPUs (e.g., "0-2").
-  EXPECT_CALL(ftrace, ReadFile("/sys/devices/system/cpu/offline", _))
-      .WillOnce(DoAll(SetArgPointee<1>("0-2,4-5\n"), Return(true)));
-  EXPECT_THAT(ftrace.GetOfflineCpus(), Optional(ElementsAre(0, 1, 2, 4, 5)));
+  tracefs.SetFile(kOfflinePath, "0-2,4-5\n");
+  EXPECT_THAT(tracefs.GetOfflineCpus(), Optional(ElementsAre(0, 1, 2, 4, 5)));
 
   // Combination of single CPUs and ranges.
-  EXPECT_CALL(ftrace, ReadFile("/sys/devices/system/cpu/offline", _))
-      .WillOnce(DoAll(SetArgPointee<1>("0,2-3,5\n"), Return(true)));
-  EXPECT_THAT(ftrace.GetOfflineCpus(), Optional(ElementsAre(0, 2, 3, 5)));
+  tracefs.SetFile(kOfflinePath, "0,2-3,5\n");
+  EXPECT_THAT(tracefs.GetOfflineCpus(), Optional(ElementsAre(0, 2, 3, 5)));
 }
 
 }  // namespace
