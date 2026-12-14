@@ -91,10 +91,6 @@ export class TracingProtocol {
     stream.onClose = () => this.close();
   }
 
-  hasMethod(methodName: RpcAllMethodName): boolean {
-    return this.boundMethods.has(methodName);
-  }
-
   async invoke<T extends RpcMethodName>(
     methodName: T,
     req: RequestType<T>,

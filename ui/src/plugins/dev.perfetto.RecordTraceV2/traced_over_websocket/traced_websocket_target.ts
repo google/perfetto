@@ -98,14 +98,14 @@ export class TracedWebsocketTarget implements RecordingTarget {
     const ipcStatus = await this.connectIfNeeded();
     if (!ipcStatus.ok) return ipcStatus;
     const consumerIpc = ipcStatus.value;
-    if (!consumerIpc.hasMethod('QueryServiceState')) {
-      return errResult(
-        'QueryServiceState is not supported by this version of traced',
-      );
-    }
     const req = new protos.QueryServiceStateRequest({});
-    const rpcCall = consumerIpc.invokeStreaming('QueryServiceState', req);
-    const resp = await rpcCall.promise;
+    let resp: protos.QueryServiceStateResponse;
+    try {
+      const rpcCall = consumerIpc.invokeStreaming('QueryServiceState', req);
+      resp = await rpcCall.promise;
+    } catch (err) {
+      return errResult(err instanceof Error ? err.message : String(err));
+    }
     if (!exists(resp.serviceState)) {
       return errResult('Failed to decode QueryServiceStateResponse');
     }
