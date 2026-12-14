@@ -344,6 +344,7 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
               snapSelection: selection,
               activeCluster,
               baseCluster,
+              hasFieldValues: hdeSession.hasFieldValues,
               onSelectTimeRange:
                 tab === 'summary' ? onSelectTimeRange : undefined,
             }),
