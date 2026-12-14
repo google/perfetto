@@ -242,14 +242,21 @@ class TraceBuffer_WriterStats {
   void Insert(ProducerAndWriterID key,
               HistValue val,
               uint32_t protocol_abi_version) {
-    ChunkUsage& usage = *map_.Insert(key, {}).first;
-    usage.protocol_abi_versions |= protocol_abi_version;
-    usage.chunk_payload_histogram.Add(val);
+    ChunkUsage* usage = map_.Find(key);
+    if (PERFETTO_UNLIKELY(!usage))
+      usage = InsertNewKey(key);
+    usage->protocol_abi_versions |= protocol_abi_version;
+    usage->chunk_payload_histogram.Add(val);
   }
 
   WriterStatsMap::Iterator GetIterator() const { return map_.GetIterator(); }
 
  private:
+  // Kept out of line so the hot path avoids stack-initializing ChunkUsage.
+  PERFETTO_NO_INLINE ChunkUsage* InsertNewKey(ProducerAndWriterID key) {
+    return map_.Insert(key, {}).first;
+  }
+
   WriterStatsMap map_;
 };
 

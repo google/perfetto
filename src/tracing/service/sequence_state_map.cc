@@ -144,6 +144,10 @@ bool SequenceStateMap::PruneInternal() {
   // reported. SMB sequences have the same limit: pruning discards
   // last_chunk_consumed. Revisit if field traces show missed loss for writers
   // that write rarely while many others churn.
+  // Invalidate the lookup cache before erasing entries it may point to.
+  last_key_ = 0;
+  last_seq_ = nullptr;
+
   const size_t n_oldest = prunable_seqs.size() - kPrunableSequencesToKeep;
   for (size_t i = 0; i < n_oldest; ++i) {
     sequences_.erase(prunable_seqs[i]);

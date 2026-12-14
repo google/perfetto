@@ -111,10 +111,12 @@ struct TBChunk {
   uint16_t payload_avail = 0;
 
   // SharedMemoryABI chunk flags, with additional bits set by TraceBufferV2:
-  // kChunkIncomplete (0x80) for scraped chunks, kChunkLossBefore (0x40) for
-  // a gap before an SMB v2 chunk and kChunkWriterAbortAfter (0x20) for a
-  // packet the writer dropped at the end of an SMB v1 chunk. These additional
-  // bits never come from the producer.
+  // - kChunkIncomplete (0x80) for scraped chunks.
+  // - kChunkLossBefore (0x40) for a gap before an SMB v2 chunk.
+  // - kChunkWriterAbortAfter (0x20) for a writer-aborted SMB v1 packet.
+  // - kChunkSlowEvict (0x10) when eviction must walk fragments with
+  //   ChunkSeqReader instead of direct eviction.
+  // These additional bits never come from the producer.
   uint8_t flags = 0;
 
   // This is used for (D)CHECKS to verify the integrity of the chunk.
@@ -156,9 +158,8 @@ struct TBChunk {
 // +---------------------------------------------------------------------------+
 // | FragIterator                                                              |
 // +---------------------------------------------------------------------------+
-// A tokenized fragment in the buffer. Holds the fragment size & boundaries.
-// This struct is returned by FragIterator when tokenizing the fragments in
-// CopyChunkUntrusted() or reading the buffer.
+// A tokenized fragment in the buffer. Holds the fragment size and boundaries.
+// Returned by FragIterator when reading or evicting chunks.
 // Frag instances are short lived.
 struct Frag {
   enum FragType : uint8_t {
@@ -197,15 +198,13 @@ struct Frag {
       : begin(b), type(t), hdr_size(h), size(s) {}
 };
 
-// A simple class that tokenizes fragments in a chunk and allows forward-only
-// iteration.
+// Tokenizes fragments in a TBChunk and allows forward-only iteration.
 // It deals with untrusted data, detecting malformed / out of bounds scenarios.
 // It does not alter the state of the buffer.
-// This is used in three places:
-// - In CopyChunkUntrusted(): to tokenize the fragments and figure out the
-//   "effective" size of the chunk, to get rid of chunk padding.
-// - In ChunkSeqReader::ReadNextPacket(): for the main read logic.
-// - In ReassembleFragmentedPacket(): for the fragment reassembly logic.
+// Used in two places:
+// - ChunkSeqReader::ReadNextPacketInSeqOrder() for reading and slow-path
+//   eviction.
+// - ChunkSeqReader::ReassembleFragmentedPacket() for fragment reassembly.
 class FragIterator {
  public:
   explicit FragIterator(TBChunk* chunk)
@@ -214,13 +213,9 @@ class FragIterator {
         next_frag_off_(chunk->unread_payload_off()),
         chunk_flags_(chunk->flags) {}
 
-  FragIterator(const uint8_t* begin, size_t size, uint8_t flags)
-      : chunk_begin_(begin), chunk_size_(size), chunk_flags_(flags) {}
-
   std::optional<Frag> NextFragmentInChunk();
   size_t next_frag_off() const { return next_frag_off_; }
   bool chunk_corrupted() { return chunk_corrupted_; }
-  bool trace_writer_data_drop() { return trace_writer_data_drop_; }
 
  private:
   const uint8_t* chunk_begin_ = nullptr;
@@ -228,7 +223,6 @@ class FragIterator {
   size_t next_frag_off_ = 0;
   uint8_t chunk_flags_ = 0;
   bool chunk_corrupted_ = false;
-  bool trace_writer_data_drop_ = false;
 };
 
 // +---------------------------------------------------------------------------+
@@ -285,7 +279,7 @@ class ChunkSeqReader {
  public:
   enum Mode {
     kReadMode,   // For standard readback.
-    kEraseMode,  // For read-while-overwriting in DeleteNextChunksFor().
+    kEraseMode,  // For slow-path eviction in EvictChunksWithReader().
   };
 
   ChunkSeqReader(TraceBufferV2*, TBChunk*, Mode);
@@ -311,7 +305,6 @@ class ChunkSeqReader {
   };
   FragReassemblyOutcome ReassembleFragmentedPacket(TracePacket* out_packet,
                                                    Frag* initial_frag);
-  void ReportReadGapBeforeChunk();
   void ConsumeFragment(TBChunk*, Frag*);
 
   TraceBufferV2* const buf_ = nullptr;
@@ -549,6 +542,16 @@ class TraceBufferV2 : public TraceBuffer {
   // chunk and returns false.
   bool MakeSpaceToWrite(size_t size);
   void DeleteNextChunksFor(size_t bytes_to_clear);
+
+  enum class EvictMode { kDiscardPackets, kFeedProtoVm };
+
+  // Erases the first chunk of |seq|, updates |seq->last_chunk_consumed|, and
+  // replaces the chunk header with padding of the same size.
+  void EraseFrontChunk(SequenceState* seq);
+
+  // Slow eviction path using ChunkSeqReader(kEraseMode). Used when a ProtoVM
+  // needs overwritten packets or when a chunk matches kChunkSlowEvictMask.
+  PERFETTO_NO_INLINE void EvictChunksWithReader(TBChunk* chunk, EvictMode mode);
 
   // Makes a reassembled SMB v2 packet length-delimited protobuf. A packet
   // without nested messages keeps its slices into the buffer, as an SMB

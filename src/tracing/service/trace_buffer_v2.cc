@@ -20,6 +20,7 @@
 #include <memory>
 #include <type_traits>
 
+#include "perfetto/base/endian.h"
 #include "perfetto/base/logging.h"
 #include "perfetto/ext/base/string_utils.h"
 #include "perfetto/ext/base/utils.h"
@@ -78,6 +79,25 @@ constexpr uint8_t kChunkWriterAbortAfter = 0x20;
 static_assert((kChunkWriterAbortAfter &
                (kFlagsMask | kChunkIncomplete | kChunkLossBefore)) == 0);
 
+// Eviction must walk this chunk with ChunkSeqReader(kEraseMode) because
+// [unread_payload_off(), payload_size) may hold empty or invalid fragments.
+// Set when:
+// - ComputeChunkPayloadSize() or CopyChunkV2Untrusted() saw a 0-byte fragment.
+// - TryPatchChunkContents() wrote into the chunk's payload.
+// - CopyChunkUntrusted() wrote a chunk with unread_payload_off() > 0
+//   (recommit, re-admission or relocation), since ComputeChunkPayloadSize()
+//   only validates fragment boundaries from offset 0.
+constexpr uint8_t kChunkSlowEvict = 0x10;
+static_assert((kChunkSlowEvict & (kFlagsMask | kChunkIncomplete |
+                                  kChunkLossBefore | kChunkWriterAbortAfter)) ==
+              0);
+
+// Chunks with any of these flags take EvictChunksWithReader() instead of
+// direct O(1) eviction.
+constexpr uint8_t kChunkSlowEvictMask = kFirstPacketContFromPrevChunk |
+                                        kLastPacketContOnNextChunk |
+                                        kChunkSlowEvict;
+
 // Compares two ChunkID(s) in a wrapping 32-bit ID space.
 // Returns:
 //   -1 if a comes before b in modular (wrapping) order.
@@ -97,6 +117,101 @@ int ChunkIdCompare(ChunkID a, ChunkID b) {
 // Controls how much spare capacity compaction retains so later writes can
 // reuse pages and avoid page faults.
 constexpr size_t kSpareCapacityDivisor = 4;
+
+void ReportReadGapBeforeChunk(internal::SequenceState* seq,
+                              internal::TBChunk* chunk) {
+  // Skip the gap check in three cases.
+  // 1) SMB v2 chunks have no ChunkID and use kChunkLossBefore instead.
+  // 2) We already consumed payload from this chunk, so a new reader must not
+  //    report the same gap again.
+  // 3) There is no last_chunk_consumed, so we have no previous ChunkID to
+  //    compare with chunk->chunk_id.
+  if (seq->is_smb_v2 || chunk->unread_payload_off() != 0 ||
+      !seq->last_chunk_consumed.has_value()) {
+    return;
+  }
+
+  const auto& last = *seq->last_chunk_consumed;
+  // If an incomplete chunk was evicted, CopyChunkUntrusted() accepts it again
+  // when it has more payload. It keeps the same chunk_id, so we must not
+  // report a gap here.
+  bool readmit = last.was_incomplete && chunk->chunk_id == last.chunk_id;
+  if (PERFETTO_UNLIKELY(!readmit && chunk->chunk_id != last.chunk_id + 1)) {
+    seq->AddDataLoss(DataLossReason::DATA_LOSS_READ_GAP);
+  }
+}
+
+struct ChunkPayloadScan {
+  size_t payload_size = 0;
+  bool trace_writer_data_drop = false;
+  bool abi_violation = false;
+  bool has_empty_fragment = false;
+};
+
+// Scans the first |num_fragments| fragment headers in [src, src + src_size)
+// and returns their total size in bytes, including headers.
+// Stops early on kPacketSizeDropPacket or on a truncated, malformed or
+// out-of-bounds fragment.
+ChunkPayloadScan ComputeChunkPayloadSize(const uint8_t* src,
+                                         size_t src_size,
+                                         uint16_t num_fragments) {
+  ChunkPayloadScan result;
+  const uint8_t* p = src;
+  // Cap the scan end below kPacketSizeDropPacket so that a writer-abort size
+  // always trips the remaining-bytes check below without a second branch on
+  // the hot path.
+  const uint8_t* const end =
+      src + std::min(src_size, SharedMemoryABI::kPacketSizeDropPacket - 1);
+
+  for (uint16_t frag_idx = 0; frag_idx < num_fragments; ++frag_idx) {
+    uint64_t frag_size = 0;
+    const uint8_t* frag_begin = nullptr;
+    if (PERFETTO_LIKELY(static_cast<size_t>(end - p) >= 4)) {
+      const uint32_t word = base::LoadLE<uint32_t>(p);
+      if (PERFETTO_LIKELY((word & 0xFFFF8080u) == 0x00808080u)) {
+        // 4-byte redundant varint for sizes < 16 KiB written by
+        // TraceWriterImpl. Keep the decode in integer registers to avoid SIMD
+        // domain crossing, and let larger 4-byte varints fall back below.
+        frag_size = (word & 0x7Fu) | ((word & 0x7F00u) >> 1);
+        frag_begin = p + 4;
+      } else if ((word & 0x80u) == 0) {
+        // 1-byte canonical varint.
+        frag_size = word & 0x7Fu;
+        frag_begin = p + 1;
+      } else if ((word & 0x8080u) == 0x0080u) {
+        // 2-byte varint.
+        frag_size = (word & 0x7Fu) | ((word & 0x7F00u) >> 1);
+        frag_begin = p + 2;
+      }
+    }
+    if (PERFETTO_UNLIKELY(!frag_begin)) {
+      frag_begin = ParseVarInt(p, end, &frag_size);
+      if (PERFETTO_UNLIKELY(frag_begin == p)) {
+        result.abi_violation = true;
+        break;
+      }
+    }
+
+    if (PERFETTO_UNLIKELY(frag_size > static_cast<size_t>(end - frag_begin))) {
+      if (frag_size == SharedMemoryABI::kPacketSizeDropPacket) {
+        result.trace_writer_data_drop = true;
+      } else {
+        result.abi_violation = true;
+      }
+      break;
+    }
+    if (PERFETTO_UNLIKELY(frag_size == 0)) {
+      result.has_empty_fragment = true;
+    }
+
+    TRACE_BUFFER_V2_DLOG("  Frag %u: %p - %p", frag_idx,
+                         static_cast<const void*>(frag_begin),
+                         static_cast<const void*>(frag_begin + frag_size));
+    p = frag_begin + frag_size;
+  }
+  result.payload_size = static_cast<size_t>(p - src);
+  return result;
+}
 
 }  // namespace.
 
@@ -133,16 +248,6 @@ std::optional<Frag> FragIterator::NextFragmentInChunk() {
   // will out after 10 bytes.
   if (PERFETTO_UNLIKELY(hdr_size == 0)) {
     chunk_corrupted_ = true;
-    return std::nullopt;
-  }
-
-  // In BufferExhaustedPolicy::kDrop mode, Since Android R, TraceWriter may
-  // abort a fragmented packet by writing an invalid size in the last
-  // fragment's header. We should handle this case without recording an ABI
-  // violation.
-  if (PERFETTO_UNLIKELY(frag_size_u64 ==
-                        SharedMemoryABI::kPacketSizeDropPacket)) {
-    trace_writer_data_drop_ = true;
     return std::nullopt;
   }
 
@@ -240,35 +345,17 @@ TBChunk* ChunkSeqIterator::NextChunkInSequence() {
 }
 
 void ChunkSeqIterator::EraseCurrentChunk() {
-  size_t chunk_off = buf_->OffsetOf(chunk_);
-  TRACE_BUFFER_V2_DLOG("EraseChunk() id=%u off=%zu", chunk_->chunk_id,
-                       chunk_off);
-  const uint32_t chunk_size = chunk_->size;
-  const bool was_incomplete = chunk_->flags & kChunkIncomplete;
-  seq_->last_chunk_consumed = SequenceState::ConsumedChunkInfo{
-      chunk_->chunk_id, chunk_->payload_size, was_incomplete};
-
-  auto& chunk_list = seq_->chunks;
-
   // At the time of writing we only support erasing the first chunk of the
   // sequence. Erasing from the middle is possible but requires more efforts
   // to keep in sync the SequenceState.chunks with our list_idx_.
-  PERFETTO_CHECK(list_idx_ == 0 && *chunk_list.begin() == chunk_off);
-  chunk_list.pop_front();
+  PERFETTO_CHECK(list_idx_ == 0 &&
+                 *seq_->chunks.begin() == buf_->OffsetOf(chunk_));
+  buf_->EraseFrontChunk(seq_);
 
   // list_idx_ points to the current index, but we just deleted it.
   // Point it to -1, so the next time that is incremented it goes back to the
   // 0th element, which is the one after the one being deleted.
   list_idx_ = static_cast<size_t>(-1);
-
-  // Zero all the fields of the chunk.
-  uint16_t old_payload_size = chunk_->payload_size;
-  TBChunk* cleared_chunk = buf_->CreateTBChunk(chunk_off, chunk_size);
-  cleared_chunk->payload_size = old_payload_size;
-
-  // NOTE Stats are NOT updated here. The right place to update stat is in the
-  // callers, specifically DeleteNextChunksFor (when we overwrite) and
-  // ConsumeFragment (when we read).
 }
 
 // +---------------------------------------------------------------------------+
@@ -292,29 +379,7 @@ ChunkSeqReader::ChunkSeqReader(TraceBufferV2* buf,
                            : 0,
                        iter_->chunk_id, end_->chunk_id);
 
-  ReportReadGapBeforeChunk();
-}
-
-void ChunkSeqReader::ReportReadGapBeforeChunk() {
-  // Skip the gap check in these three cases.
-  // 1) SMB v2 chunks have no ChunkID and use kChunkLossBefore instead.
-  // 2) We already consumed payload from this chunk, so a new reader must not
-  //    report the same gap again.
-  // 3) There is no last_chunk_consumed, so we have no previous ChunkID to
-  //    compare with iter_->chunk_id.
-  if (seq_->is_smb_v2 || iter_->unread_payload_off() != 0 ||
-      !seq_->last_chunk_consumed.has_value()) {
-    return;
-  }
-
-  const auto& last = *seq_->last_chunk_consumed;
-  // If an incomplete chunk was evicted, CopyChunkUntrusted() accepts it again
-  // when it has more payload. It keeps the same chunk_id, so we must not
-  // report a gap here.
-  bool readmit = last.was_incomplete && iter_->chunk_id == last.chunk_id;
-  if (!readmit && iter_->chunk_id != last.chunk_id + 1) {
-    seq_->AddDataLoss(DataLossReason::DATA_LOSS_READ_GAP);
-  }
+  ReportReadGapBeforeChunk(seq_, iter_);
 }
 
 bool ChunkSeqReader::ReadNextPacketInSeqOrder(TracePacket* out_packet) {
@@ -332,7 +397,7 @@ bool ChunkSeqReader::ReadNextPacketInSeqOrder(TracePacket* out_packet) {
   // all the fragments of all the chunks in the sequence up to `end_` (which is
   // the chunk passed initially to the ChunkSeqReader's ctor).
   // This is because this class is used both while doing readbacks and,
-  // importantly, in DeleteNextChunksFor() when overwriting.
+  // importantly, in EvictChunksWithReader() when overwriting.
   for (;;) {
     // Report an SMB v2 gap when we reach the chunk after it. Clear the
     // flag so later packets in this chunk do not report the same gap again.
@@ -372,7 +437,7 @@ bool ChunkSeqReader::ReadNextPacketInSeqOrder(TracePacket* out_packet) {
         return false;  // There are no more chunks in the sequence.
       iter_ = next_chunk;
       frag_iter_ = FragIterator(next_chunk);
-      ReportReadGapBeforeChunk();
+      ReportReadGapBeforeChunk(seq_, iter_);
       continue;
     }
 
@@ -916,33 +981,22 @@ void TraceBufferV2::CopyChunkUntrusted(
     }
   }
 
-  // Compute the SUM(frags.size).
-  size_t all_frags_size = 0;
-  internal::FragIterator frag_iter(src, src_size, chunk_flags);
-  for (uint16_t frag_idx = 0; frag_idx < num_fragments; frag_idx++) {
-    std::optional<Frag> maybe_frag = frag_iter.NextFragmentInChunk();
-    if (!maybe_frag.has_value()) {
-      // Either we found less fragments than what the header said, or some
-      // fragment is out of bounds. The exception is a TraceWriter that
-      // deliberately aborted the packet (kPacketSizeDropPacket), which is not
-      // an ABI violation and is reported via DATA_LOSS_WRITER_ABORT.
-      if (!frag_iter.trace_writer_data_drop()) {
-        stats_.set_abi_violations(stats_.abi_violations() + 1);
-        PERFETTO_DCHECK(suppress_client_dchecks_for_testing_);
-      }
-      break;
-    }
-    Frag& f = *maybe_frag;
-    all_frags_size += f.size_with_header();
-    TRACE_BUFFER_V2_DLOG("  Frag %u: %p - %p", frag_idx,
-                         static_cast<const void*>(f.begin),
-                         static_cast<const void*>(f.begin + f.size));
+  // Compute the SUM(frags.size) without decoding fragment types, which are
+  // only needed at readback.
+  const ChunkPayloadScan scan =
+      ComputeChunkPayloadSize(src, src_size, num_fragments);
+  if (PERFETTO_UNLIKELY(scan.abi_violation)) {
+    stats_.set_abi_violations(stats_.abi_violations() + 1);
+    PERFETTO_DCHECK(suppress_client_dchecks_for_testing_);
   }
-  const bool trace_writer_data_drop = frag_iter.trace_writer_data_drop();
-  if (PERFETTO_UNLIKELY(trace_writer_data_drop)) {
+  if (PERFETTO_UNLIKELY(scan.trace_writer_data_drop)) {
     chunk_flags |= kChunkWriterAbortAfter;
   }
+  if (PERFETTO_UNLIKELY(scan.has_empty_fragment)) {
+    chunk_flags |= kChunkSlowEvict;
+  }
 
+  const size_t all_frags_size = scan.payload_size;
   PERFETTO_CHECK(all_frags_size <= src_size);
   const uint16_t all_frags_size_u16 = static_cast<uint16_t>(all_frags_size);
 
@@ -954,7 +1008,8 @@ void TraceBufferV2::CopyChunkUntrusted(
   size_t tbchunk_size = chunk_complete ? all_frags_size : src_size;
   const size_t tbchunk_outer_size = TBChunk::OuterSize(tbchunk_size);
 
-  if (PERFETTO_UNLIKELY(tbchunk_outer_size > size_)) {
+  if (PERFETTO_UNLIKELY(tbchunk_size > TBChunk::kMaxSize ||
+                        tbchunk_outer_size > size_)) {
     // The chunk is bigger than the buffer. Extremely rare, but can happen, e.g.
     // if the user has specified a 16KB buffer and the SMB chunk is 32KB.
     stats_.set_abi_violations(stats_.abi_violations() + 1);
@@ -972,7 +1027,7 @@ void TraceBufferV2::CopyChunkUntrusted(
   // A sequence uses one input format. SMB v1 and SMB v2 writers share one
   // WriterID space per producer, so an SMB v2 sequence with this key
   // belongs to another writer. Leave that writer's sequence unchanged.
-  if (seq->is_smb_v2) {
+  if (PERFETTO_UNLIKELY(seq->is_smb_v2)) {
     stats_.set_abi_violations(stats_.abi_violations() + 1);
     return;
   }
@@ -981,41 +1036,41 @@ void TraceBufferV2::CopyChunkUntrusted(
   // the chunk was evicted while incomplete (scraped) and the new commit has
   // strictly more payload. In that case we re-admit it so the previously-
   // dropped fragments can be recovered. Keep this acceptance condition in
-  // sync with the re-admit branch of the gap check in ChunkSeqReader's ctor.
+  // sync with the re-admit branch of the gap check in ReportReadGapBeforeChunk.
   //
   // When re-admitting, |previously_consumed_payload| records how many payload
   // bytes were already consumed before eviction, so we can skip them below.
   uint16_t previously_consumed_payload = 0;
   if (seq->last_chunk_consumed.has_value()) {
     int cmp = ChunkIdCompare(chunk_id, seq->last_chunk_consumed->chunk_id);
-    if (cmp == 0 && seq->last_chunk_consumed->was_incomplete &&
-        seq->last_chunk_consumed->payload_size < all_frags_size) {
-      previously_consumed_payload = seq->last_chunk_consumed->payload_size;
-      TRACE_BUFFER_V2_DLOG("  Re-admitting chunk %u (prev_payload=%u)",
-                           chunk_id, previously_consumed_payload);
-    } else if (cmp <= 0) {
-      // Older or same chunk with no new data to recover.
-      // A scrape can copy a completed chunk before its commit arrives.
-      // TBv3 bundling or a standalone read can consume that copy first.
-      stats_.set_chunks_discarded(stats_.chunks_discarded() + 1);
-      return;
+    if (PERFETTO_UNLIKELY(cmp <= 0)) {
+      if (cmp == 0 && seq->last_chunk_consumed->was_incomplete &&
+          seq->last_chunk_consumed->payload_size < all_frags_size) {
+        previously_consumed_payload = seq->last_chunk_consumed->payload_size;
+        if (previously_consumed_payload > 0)
+          chunk_flags |= kChunkSlowEvict;
+        TRACE_BUFFER_V2_DLOG("  Re-admitting chunk %u (prev_payload=%u)",
+                             chunk_id, previously_consumed_payload);
+      } else {
+        // Older or same chunk with no new data to recover.
+        // A scrape can copy a completed chunk before its commit arrives.
+        // TBv3 bundling or a standalone read can consume that copy first.
+        stats_.set_chunks_discarded(stats_.chunks_discarded() + 1);
+        return;
+      }
     }
   }
 
-  // Find the insert position in the SequenceState's chunk list. We iterate the
-  // list in reverse order as in the majority of cases chunks arrive naturally
-  // in order. SMB scraping is really the only thing that might commit chunks
-  // slightly out of order.
-  //
-  // This search runs BEFORE the wrap path / DeleteNextChunksFor below: a
-  // re-commit must be handled in place, and the eviction below could
-  // otherwise destroy the chunk we'd want to rewrite (silent duplication
-  // when the consumer has already drained an incomplete copy).
+  // Chunks usually arrive in strictly increasing ChunkID order, so this cannot
+  // be a recommit and still appends at the back even if MakeSpaceToWrite()
+  // evicts older chunks from the front.
   auto& chunk_list = seq->chunks;
-  size_t chunk_list_size_before_remove = chunk_list.size();
+  const bool append_at_back =
+      chunk_list.empty() ||
+      ChunkIdCompare(chunk_id, GetTBChunkAt(chunk_list.back())->chunk_id) > 0;
 
   using InsIter = base::CircularQueue<size_t>::ReverseIterator;
-  auto compute_insert_position = [&]() -> std::pair<InsIter, TBChunk*> const {
+  auto compute_insert_position = [&]() -> std::pair<InsIter, TBChunk*> {
     TBChunk* _recommit_chunk = nullptr;
     auto _insert_pos = chunk_list.rbegin();
     for (; _insert_pos != chunk_list.rend(); ++_insert_pos) {
@@ -1035,107 +1090,116 @@ void TraceBufferV2::CopyChunkUntrusted(
     return std::make_pair(_insert_pos, _recommit_chunk);
   };
 
-  auto [insert_pos, recommit_chunk] = compute_insert_position();
+  InsIter insert_pos;
+  size_t chunk_list_size_before_remove = 0;
+  if (PERFETTO_UNLIKELY(!append_at_back)) {
+    // Search before MakeSpaceToWrite() so a recommit is handled in place before
+    // eviction can erase the chunk we want to rewrite.
+    chunk_list_size_before_remove = chunk_list.size();
+    TBChunk* recommit_chunk = nullptr;
+    std::tie(insert_pos, recommit_chunk) = compute_insert_position();
 
-  // In the case of a re-commit we don't need to create a new chunk, we just
-  // want to overwrite the existing one.
-  if (PERFETTO_UNLIKELY(recommit_chunk)) {
-    const uint8_t recommit_flags = recommit_chunk->flags & kFlagsMask;
-    if (all_frags_size < recommit_chunk->payload_size ||
-        all_frags_size > recommit_chunk->size ||
-        (recommit_flags & chunk_flags) != recommit_flags) {
-      // The payload should never shrink, cannot grow more than the original
-      // chunk size. Flags can be added but not removed.
-      stats_.set_abi_violations(stats_.abi_violations() + 1);
-      PERFETTO_DCHECK(suppress_client_dchecks_for_testing_);
-      return;
-    }
-
-    // Decide whether to relocate this re-commit rather than rewrite it in
-    // place. A scraped chunk that has been fully read keeps its copy at the
-    // offset where it was scraped, which can sit arbitrarily close to the
-    // write cursor, so the recovered packets could be overwritten before the
-    // next read. Relocating skips the already-consumed payload as in the
-    // re-admit of evicted chunks above. See b/518755701 for more details.
-
-    // The copy came from a scrape, so more payload may still be coming.
-    const bool copy_is_scraped = recommit_chunk->flags & kChunkIncomplete;
-
-    // Nothing for the erase to lose, nothing for the relocation to duplicate.
-    const bool copy_fully_consumed = recommit_chunk->payload_avail == 0;
-
-    // Any re-commit with new fragments, whether the producer's final commit or
-    // a later scrape of the same still-open chunk.
-    const bool commit_adds_new_data =
-        all_frags_size > recommit_chunk->payload_size;
-
-    // EraseCurrentChunk() only supports the first chunk of a sequence. Later
-    // chunks may stay physically ahead of the relocated one, which is fine:
-    // reads follow chunk_list, which is ordered by ChunkID and not by offset.
-    const bool copy_is_first_chunk_of_seq =
-        *chunk_list.begin() == OffsetOf(recommit_chunk);
-
-    // Only a ring buffer laps, so only there can the stale copy be overwritten.
-    // On kDiscard, routing the commit through the write path below could also
-    // hit the end of the buffer, dropping the very fragments we are recovering
-    // and sealing the buffer for good.
-    const bool buffer_can_lap = overwrite_policy_ == kOverwrite;
-
-    const bool should_relocate_chunk =
-        copy_is_scraped && copy_fully_consumed && commit_adds_new_data &&
-        copy_is_first_chunk_of_seq && buffer_can_lap;
-
-    if (PERFETTO_LIKELY(!should_relocate_chunk)) {
-      // Only clear kChunkIncomplete on real IPC recommits
-      // (chunk_complete=true). During scraping the producer may still be
-      // writing, so the chunk should remain incomplete until the producer
-      // explicitly commits it.
-      if (chunk_complete)
-        recommit_chunk->flags &= ~kChunkIncomplete;
-      // A writer abort adds no payload, so set the flag before we skip an
-      // identical chunk below.
-      if (PERFETTO_UNLIKELY(trace_writer_data_drop))
-        recommit_chunk->flags |= kChunkWriterAbortAfter;
-      if (all_frags_size == recommit_chunk->payload_size) {
-        TRACE_BUFFER_V2_DLOG("  skipping recommit of identical chunk");
+    if (recommit_chunk) {
+      const uint8_t recommit_flags = recommit_chunk->flags & kFlagsMask;
+      if (all_frags_size < recommit_chunk->payload_size ||
+          all_frags_size > recommit_chunk->size ||
+          (recommit_flags & chunk_flags) != recommit_flags) {
+        // The payload should never shrink, cannot grow more than the original
+        // chunk size. Flags can be added but not removed.
+        stats_.set_abi_violations(stats_.abi_violations() + 1);
+        PERFETTO_DCHECK(suppress_client_dchecks_for_testing_);
         return;
       }
-      uint16_t payload_consumed =
-          recommit_chunk->payload_size - recommit_chunk->payload_avail;
-      recommit_chunk->payload_size = all_frags_size_u16;
-      recommit_chunk->payload_avail = all_frags_size_u16 - payload_consumed;
-      memcpy(recommit_chunk->fragments_begin(), src, all_frags_size);
-      recommit_chunk->flags |= chunk_flags;
-      stats_.set_chunks_rewritten(stats_.chunks_rewritten() + 1);
-      return;
-    }
 
-    // Erase the stale copy and fall through to the write path below, which
-    // re-creates the chunk at the write cursor.
-    TRACE_BUFFER_V2_DLOG("  Relocating consumed scraped chunk %u", chunk_id);
-    stats_.set_chunks_relocated(stats_.chunks_relocated() + 1);
-    previously_consumed_payload = recommit_chunk->payload_size;
-    internal::ChunkSeqIterator(this, seq).EraseCurrentChunk();
-  }  // if (recommit_chunk)
+      // Decide whether to relocate this re-commit rather than rewrite it in
+      // place. A scraped chunk that has been fully read keeps its copy at the
+      // offset where it was scraped, which can sit arbitrarily close to the
+      // write cursor, so the recovered packets could be overwritten before the
+      // next read. Relocating skips the already-consumed payload as in the
+      // re-admit of evicted chunks above. See b/518755701 for more details.
+
+      // The copy came from a scrape, so more payload may still be coming.
+      const bool copy_is_scraped = recommit_chunk->flags & kChunkIncomplete;
+
+      // Nothing for the erase to lose, nothing for the relocation to duplicate.
+      const bool copy_fully_consumed = recommit_chunk->payload_avail == 0;
+
+      // Any re-commit with new fragments, whether the producer's final commit
+      // or a later scrape of the same still-open chunk.
+      const bool commit_adds_new_data =
+          all_frags_size > recommit_chunk->payload_size;
+
+      // EraseFrontChunk() only supports the first chunk of a sequence. Later
+      // chunks may stay physically ahead of the relocated one, which is fine
+      // because reads follow chunk_list, which is ordered by ChunkID and not
+      // by offset.
+      const bool copy_is_first_chunk_of_seq =
+          *chunk_list.begin() == OffsetOf(recommit_chunk);
+
+      // Only a ring buffer laps, so only there can the stale copy be
+      // overwritten. On kDiscard, routing the commit through the write path
+      // below could also hit the end of the buffer, dropping the very fragments
+      // we are recovering and sealing the buffer for good.
+      const bool buffer_can_lap = overwrite_policy_ == kOverwrite;
+
+      const bool should_relocate_chunk =
+          copy_is_scraped && copy_fully_consumed && commit_adds_new_data &&
+          copy_is_first_chunk_of_seq && buffer_can_lap;
+
+      if (PERFETTO_LIKELY(!should_relocate_chunk)) {
+        // Only clear kChunkIncomplete on real IPC recommits
+        // (chunk_complete=true). During scraping the producer may still be
+        // writing, so the chunk should remain incomplete until the producer
+        // explicitly commits it.
+        if (chunk_complete)
+          recommit_chunk->flags &= ~kChunkIncomplete;
+        // A writer abort adds no payload, so set the flag before we skip an
+        // identical chunk below.
+        if (PERFETTO_UNLIKELY(scan.trace_writer_data_drop))
+          recommit_chunk->flags |= kChunkWriterAbortAfter;
+        if (all_frags_size == recommit_chunk->payload_size) {
+          TRACE_BUFFER_V2_DLOG("  skipping recommit of identical chunk");
+          return;
+        }
+        uint16_t payload_consumed =
+            recommit_chunk->payload_size - recommit_chunk->payload_avail;
+        if (payload_consumed > 0)
+          chunk_flags |= kChunkSlowEvict;
+        recommit_chunk->payload_size = all_frags_size_u16;
+        recommit_chunk->payload_avail = all_frags_size_u16 - payload_consumed;
+        memcpy(recommit_chunk->fragments_begin(), src, all_frags_size);
+        recommit_chunk->flags |= chunk_flags;
+        stats_.set_chunks_rewritten(stats_.chunks_rewritten() + 1);
+        return;
+      }
+
+      // Erase the stale copy and fall through to the write path below, which
+      // re-creates the chunk at the write cursor.
+      TRACE_BUFFER_V2_DLOG("  Relocating consumed scraped chunk %u", chunk_id);
+      stats_.set_chunks_relocated(stats_.chunks_relocated() + 1);
+      previously_consumed_payload = recommit_chunk->payload_size;
+      if (previously_consumed_payload > 0)
+        chunk_flags |= kChunkSlowEvict;
+      EraseFrontChunk(seq);
+    }  // if (recommit_chunk)
+  }  // if (!append_at_back)
 
   if (!MakeSpaceToWrite(tbchunk_outer_size))
     return;
 
-  // |insert_pos| is invalid if any chunk was removed from this sequence since
-  // it was computed: either by MakeSpaceToWrite() above, or by the
-  // relocation erase.
-  // Why don't we compute the insert_pos here? Because we also need to check
-  // for re-commits (which are rare, but possible) and don't want to iterate
-  // over the chunk list twice in most cases.
-  if (PERFETTO_UNLIKELY(chunk_list.size() != chunk_list_size_before_remove)) {
+  // For out-of-order commits and relocations, |insert_pos| is invalid if
+  // MakeSpaceToWrite() or EraseFrontChunk() removed a chunk from this sequence.
+  if (PERFETTO_UNLIKELY(!append_at_back &&
+                        chunk_list.size() != chunk_list_size_before_remove)) {
     std::tie(insert_pos, std::ignore) = compute_insert_position();
   }
 
   TBChunk* tbchunk = CreateTBChunk(wr_, tbchunk_size);
   tbchunk->payload_size = all_frags_size_u16;
-  // Either 0 (normal write) or strictly less (re-admission).
+  // Either 0 (normal write) or strictly less (re-admission or relocation).
   PERFETTO_DCHECK(previously_consumed_payload == 0 ||
-                  previously_consumed_payload < all_frags_size_u16);
+                  (previously_consumed_payload < all_frags_size_u16 &&
+                   (chunk_flags & kChunkSlowEvict)));
   // For re-admitted chunks, skip already-consumed payload (0 otherwise).
   tbchunk->payload_avail = all_frags_size_u16 - previously_consumed_payload;
   tbchunk->chunk_id = chunk_id;
@@ -1148,11 +1212,15 @@ void TraceBufferV2::CopyChunkUntrusted(
   memcpy(wptr, src, all_frags_size);
 
   PERFETTO_DCHECK(wr_ == OffsetOf(tbchunk));
-  if (insert_pos != chunk_list.rbegin()) {
-    stats_.set_chunks_committed_out_of_order(
-        stats_.chunks_committed_out_of_order() + 1);
+  if (PERFETTO_LIKELY(append_at_back)) {
+    chunk_list.emplace_back(wr_);
+  } else {
+    if (insert_pos != chunk_list.rbegin()) {
+      stats_.set_chunks_committed_out_of_order(
+          stats_.chunks_committed_out_of_order() + 1);
+    }
+    chunk_list.InsertAfter(insert_pos, wr_);
   }
-  chunk_list.InsertAfter(insert_pos, wr_);
   has_data_ = true;
 
   TRACE_BUFFER_V2_DLOG(" END OF CopyChunkUntrusted(%zu) @ wr=%zu", src_size,
@@ -1222,10 +1290,13 @@ bool TraceBufferV2::CopyChunkV2Untrusted(
   // writer's chunk contract. Each addend is at most kMaxSize + 3, so
   // |total_payload| cannot overflow.
   size_t total_payload = 0;
+  bool has_empty_fragment = false;
   for (size_t i = 0; i < num_fragments; i++) {
     const size_t frag_size = fragments[i].size;
     if ((frag_size && !fragments[i].data) || frag_size > TBChunk::kMaxSize)
       return reject_abi_violation();
+    if (PERFETTO_UNLIKELY(frag_size == 0))
+      has_empty_fragment = true;
     uint8_t varint[3];  // A varint up to TBChunk::kMaxSize takes 3 bytes.
     const size_t varint_size = static_cast<size_t>(
         proto_utils::WriteVarInt(frag_size, varint) - varint);
@@ -1270,6 +1341,8 @@ bool TraceBufferV2::CopyChunkV2Untrusted(
     flags |= kFirstPacketContFromPrevChunk;
   if (last_continues_on_next)
     flags |= kLastPacketContOnNextChunk;
+  if (PERFETTO_UNLIKELY(has_empty_fragment))
+    flags |= kChunkSlowEvict;
   chunk->flags = flags;
 
   // Copy fragment data into the chunk payload with varint length prefixes.
@@ -1357,7 +1430,57 @@ bool TraceBufferV2::MakeSpaceToWrite(size_t size) {
   return true;
 }
 
-// Deletes (by marking the record invalid and removing form the index) all
+void TraceBufferV2::EraseFrontChunk(SequenceState* seq) {
+  PERFETTO_CHECK(!seq->chunks.empty());
+  const size_t chunk_off = seq->chunks.front();
+  TBChunk* chunk = GetTBChunkAtUnchecked(chunk_off);
+  PERFETTO_DCHECK(chunk->IsChecksumValid(chunk_off));
+  TRACE_BUFFER_V2_DLOG("EraseFrontChunk() id=%u off=%zu", chunk->chunk_id,
+                       chunk_off);
+
+  const uint16_t chunk_size = chunk->size;
+  const uint16_t old_payload_size = chunk->payload_size;
+  const bool was_incomplete = chunk->flags & kChunkIncomplete;
+  seq->last_chunk_consumed = SequenceState::ConsumedChunkInfo{
+      chunk->chunk_id, old_payload_size, was_incomplete};
+  seq->chunks.pop_front();
+
+  // Zero all the fields of the chunk and keep its size so buffer-order walks
+  // can step over the padding slot.
+  TBChunk* cleared_chunk = CreateTBChunk(chunk_off, chunk_size);
+  cleared_chunk->payload_size = old_payload_size;
+}
+
+void TraceBufferV2::EvictChunksWithReader(TBChunk* chunk, EvictMode mode) {
+  // Reads all packets up to |chunk| in sequence order, including any earlier
+  // out-of-order chunks and any trailing fragmented packet that continues into
+  // subsequent chunks.
+  ChunkSeqReader csr(this, chunk, ChunkSeqReader::kEraseMode);
+  bool has_cleared_unconsumed_fragments = false;
+  for (;;) {
+    TracePacket* maybe_packet = nullptr;
+    if (mode == EvictMode::kFeedProtoVm) {
+      overwritten_packet_.Clear();
+      maybe_packet = &overwritten_packet_;
+    }
+    if (!csr.ReadNextPacketInSeqOrder(maybe_packet)) {
+      break;
+    }
+    if (maybe_packet) {
+      protovms_.MaybeProcessOverwrittenPacket(
+          *maybe_packet, csr.seq()->properties.producer_id_trusted);
+    }
+    has_cleared_unconsumed_fragments = true;
+  }
+
+  // In future this branch should become "&& !protovm_has_consumed_packet".
+  // We shouldn't report a data loss if ProtoVM merged the outgoing packet.
+  if (has_cleared_unconsumed_fragments) {
+    csr.seq()->AddDataLoss(DataLossReason::DATA_LOSS_OVERWRITE);
+  }
+}
+
+// Deletes (by marking the record invalid and removing from the index) all
 // chunks from wr_ to (wr_ + bytes_to_clear).
 // Graphically, assume the initial situation is the following (|wptr_| = 10).
 // |0        |10 (wptr_)       |30       |40                 |60
@@ -1382,73 +1505,74 @@ void TraceBufferV2::DeleteNextChunksFor(size_t bytes_to_clear) {
   const size_t clear_end = wr_ + bytes_to_clear;
   PERFETTO_DCHECK(clear_end <= size_);
 
-  // This loop erases all the existing chunks in the clear range.
+  size_t last_chunk_end = 0;
   for (size_t off = wr_, next_off = 0; off < clear_end; off = next_off) {
     if (PERFETTO_UNLIKELY(off >= used_size_)) {
-      // This happens on the first round of writing, or after MaybeCompact()
-      // shrinks |used_size_|, when there are no chunks in this range.
-      // There is nothing to delete here, easy.
+      // On the first pass over the buffer, or after MaybeCompact() shrinks
+      // |used_size_|, there are no chunks left in this range.
       break;
     }
     TBChunk* chunk = GetTBChunkAt(off);
     const auto chunk_outer_size = chunk->outer_size();
     next_off = off + chunk_outer_size;
+    last_chunk_end = next_off;
     if (chunk->is_padding()) {
       stats_.set_padding_bytes_cleared(stats_.padding_bytes_cleared() +
                                        chunk_outer_size);
       continue;
     }
-    // Reads all the packets up to the current chunk:
-    // If there are chunks prior to this (due to OOO) reads first those
-    // If the last fragment continues in the next chunk, reads that as well
-    // (but then stops and doesn't read fully the subsequent chunk).
-    ChunkSeqReader csr(this, chunk, ChunkSeqReader::kEraseMode);
-    bool has_cleared_unconsumed_fragments = false;
-    for (;;) {
-      // If we have ProtoVMs, we need to readout each packet and pass to
-      // protovm. If not, we still need to do reads, but without having to
-      // accumulated data in a packet.
-      TracePacket* maybe_packet = nullptr;
-      if (!protovms_.empty() && !csr.seq()->is_smb_v2) {
-        overwritten_packet_.Clear();
-        maybe_packet = &overwritten_packet_;
+
+    SequenceState* seq = GetSeqForChunk(chunk);
+    PERFETTO_CHECK(seq);
+    if (PERFETTO_UNLIKELY(!protovms_.empty()) && !seq->is_smb_v2 &&
+        protovms_.HasProducer(seq->properties.producer_id_trusted)) {
+      EvictChunksWithReader(chunk, EvictMode::kFeedProtoVm);
+    } else {
+      // Direct eviction when every unread byte is a valid non-empty packet.
+      // Erase |seq->chunks| in FIFO order through |chunk|, falling back to
+      // EvictChunksWithReader() on any chunk matching kChunkSlowEvictMask.
+      for (;;) {
+        PERFETTO_CHECK(!seq->chunks.empty());
+        const size_t front_off = seq->chunks.front();
+        const bool is_target = (front_off == off);
+        TBChunk* c = is_target ? chunk : GetTBChunkAt(front_off);
+
+        if (PERFETTO_UNLIKELY(c->flags & kChunkSlowEvictMask)) {
+          EvictChunksWithReader(chunk, EvictMode::kDiscardPackets);
+          break;
+        }
+
+        ReportReadGapBeforeChunk(seq, c);
+        if (PERFETTO_UNLIKELY(c->flags & kChunkLossBefore)) {
+          seq->AddDataLoss(DataLossReason::DATA_LOSS_READ_GAP);
+        }
+        if (c->payload_avail > 0) {
+          stats_.set_chunks_overwritten(stats_.chunks_overwritten() + 1);
+          stats_.set_bytes_overwritten(stats_.bytes_overwritten() +
+                                       c->outer_size());
+          seq->AddDataLoss(DataLossReason::DATA_LOSS_OVERWRITE);
+        }
+        if (PERFETTO_UNLIKELY(c->flags & kChunkWriterAbortAfter)) {
+          seq->AddDataLoss(DataLossReason::DATA_LOSS_WRITER_ABORT);
+        }
+
+        EraseFrontChunk(seq);
+        if (PERFETTO_LIKELY(is_target))
+          break;
       }
-      if (!csr.ReadNextPacketInSeqOrder(maybe_packet)) {
-        break;
-      }
-      if (maybe_packet) {
-        protovms_.MaybeProcessOverwrittenPacket(
-            *maybe_packet, csr.seq()->properties.producer_id_trusted);
-      }
-      has_cleared_unconsumed_fragments = true;
     }
 
-    // In future this branch should become "&& !protovm_has_consumed_packet"
-    // We shouldn't report a data loss if ProtoVM merged the outgoing packet.
-    if (has_cleared_unconsumed_fragments) {
-      csr.seq()->AddDataLoss(DataLossReason::DATA_LOSS_OVERWRITE);
-    }
-
-    // ChunkSeqReader(kEraseMode) must delete the chunk once
-    // ReadNextPacketInSeqOrder() returns false.
     PERFETTO_DCHECK(chunk->is_padding());
   }
 
-  // Having consumed the packets above, this loop wipes out the contents of the
-  // chunks in a second pass.
-  for (size_t off = wr_; off < clear_end && off < used_size_;) {
-    TBChunk* chunk = GetTBChunkAt(off);
-    PERFETTO_DCHECK(chunk->is_padding());
-    size_t chunk_end = off + chunk->outer_size();
-    if (clear_end > off && clear_end < chunk_end) {
-      PERFETTO_DCHECK(chunk_end - clear_end >= sizeof(TBChunk));
-      // Create a zero padding chunk at the end.
-      TBChunk* pad_chunk =
-          CreateTBChunk(clear_end, chunk_end - clear_end - sizeof(TBChunk));
-      stats_.set_padding_bytes_written(stats_.padding_bytes_written() +
-                                       pad_chunk->outer_size());
-    }
-    off += chunk->outer_size();
+  // If the last erased chunk extended past |clear_end|, fill the leftover tail
+  // with a padding chunk so buffer-order walks stay contiguous.
+  if (last_chunk_end > clear_end) {
+    PERFETTO_DCHECK(last_chunk_end - clear_end >= sizeof(TBChunk));
+    TBChunk* pad_chunk =
+        CreateTBChunk(clear_end, last_chunk_end - clear_end - sizeof(TBChunk));
+    stats_.set_padding_bytes_written(stats_.padding_bytes_written() +
+                                     pad_chunk->outer_size());
   }
 }
 
@@ -1513,6 +1637,7 @@ bool TraceBufferV2::TryPatchChunkContents(ProducerID producer_id,
                          patches[i].data[2], patches[i].data[3]);
     uint8_t* dst = chunk->fragments_begin() + offset_untrusted;
     memcpy(dst, &patches[i].data[0], Patch::kSize);
+    chunk->flags |= kChunkSlowEvict;
   }
   TRACE_BUFFER_V2_DLOG(
       "Chunk raw (after patch): %s",

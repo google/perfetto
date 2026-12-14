@@ -190,11 +190,17 @@ class SequenceStateMap {
   // Returns the sequence if present otherwise nullptr and updates the
   // last_use_ counter.
   SequenceState* Find(ProducerAndWriterID key) {
+    if (last_seq_ && last_key_ == key) {
+      last_seq_->last_use_ = ++use_counter_;
+      return last_seq_;
+    }
     const auto it = sequences_.find(key);
     if (PERFETTO_UNLIKELY(it == sequences_.end()))
       return nullptr;
     it->second.last_use_ = ++use_counter_;
-    return &it->second;
+    last_key_ = key;
+    last_seq_ = &it->second;
+    return last_seq_;
   }
 
   // Same as Find(), for a sequence that must be present.
@@ -210,11 +216,17 @@ class SequenceStateMap {
       ProducerAndWriterID key,
       const TraceBuffer::PacketSequenceProperties& properties,
       ProtocolAbiVersion abi) {
+    if (last_seq_ && last_key_ == key) {
+      last_seq_->last_use_ = ++use_counter_;
+      return last_seq_;
+    }
     const auto [it, inserted] = sequences_.try_emplace(key, properties, abi);
-    if (inserted)
+    if (PERFETTO_UNLIKELY(inserted))
       ++inserts_since_prune_;
     it->second.last_use_ = ++use_counter_;
-    return &it->second;
+    last_key_ = key;
+    last_seq_ = &it->second;
+    return last_seq_;
   }
 
   // Deletes the least recently used prunable sequences, once enough new
@@ -250,6 +262,11 @@ class SequenceStateMap {
   // created.
   // This is used to sort SequenceState by least-recently used.
   uint64_t use_counter_ = 0;
+
+  // One-entry cache for repeated lookups of the same sequence.
+  // Cleared by PruneInternal() before erasing entries and left empty on copy.
+  ProducerAndWriterID last_key_ = 0;
+  SequenceState* last_seq_ = nullptr;
 };
 
 }  // namespace internal
