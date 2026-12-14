@@ -30,6 +30,7 @@
 #include "src/trace_processor/importers/common/tracks_common.h"
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/tables/counter_tables_py.h"
+#include "src/trace_processor/types/per_machine.h"
 #include "test/gtest_and_gmock.h"
 
 namespace perfetto::trace_processor {
@@ -53,6 +54,8 @@ class EventTrackerTest : public ::testing::Test {
     context.args_tracker = std::make_unique<ArgsTracker>(context.storage.get());
     context.process_tracker = std::make_unique<ProcessTracker>(&context);
     context.event_tracker = std::make_unique<EventTracker>(&context);
+    context.machine_state =
+        TraceProcessorContextPtr<MachineStateStore>::MakeRoot();
     context.track_tracker = std::make_unique<TrackTracker>(&context);
     context.cpu_tracker = std::make_unique<CpuTracker>(&context);
   }

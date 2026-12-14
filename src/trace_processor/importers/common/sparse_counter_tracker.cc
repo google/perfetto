@@ -18,7 +18,11 @@
 
 #include <functional>
 
+#include "perfetto/base/logging.h"
 #include "src/trace_processor/importers/common/event_tracker.h"
+#include "src/trace_processor/importers/common/packet_source.h"
+#include "src/trace_processor/importers/common/scoped_sink_dispatch.h"
+#include "src/trace_processor/importers/common/track_tracker.h"
 #include "src/trace_processor/types/trace_processor_context.h"
 
 namespace perfetto::trace_processor {
@@ -31,6 +35,7 @@ class SparseCounterSink
       : context_(context) {}
   ~SparseCounterSink() override;
   void Parse(int64_t ts, SparseCounterEvent event) {
+    ScopedSinkDispatch dispatch(context_, PacketSource::kUnknown, ts);
     context_->event_tracker->PushCounter(ts, event.value, event.track);
   }
 
@@ -43,7 +48,8 @@ SparseCounterSink::~SparseCounterSink() = default;
 }  // namespace
 
 SparseCounterTracker::SparseCounterTracker(TraceProcessorContext* context)
-    : stream_(context->sorter->CreateStream(
+    : context_(context),
+      stream_(context->sorter->CreateStream(
           std::make_unique<SparseCounterSink>(context))) {}
 
 SparseCounterTracker::~SparseCounterTracker() = default;
@@ -56,12 +62,17 @@ void SparseCounterTracker::PushCounter(int64_t ts,
 
   // If the value changed, write the previous value if it wasn't written.
   if (different && !inserted && !state->written) {
+    PERFETTO_DCHECK(context_->track_tracker);
+    context_->track_tracker->OnPacketTokenized(PacketSource::kUnknown,
+                                               state->last_time);
     stream_->Push(state->last_time,
                   SparseCounterEvent{track, state->last_value});
   }
 
   state->written = false;
   if (inserted || different) {
+    PERFETTO_DCHECK(context_->track_tracker);
+    context_->track_tracker->OnPacketTokenized(PacketSource::kUnknown, ts);
     stream_->Push(ts, SparseCounterEvent{track, value});
     state->written = true;
   }

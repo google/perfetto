@@ -41,9 +41,12 @@
 #include "src/trace_processor/importers/common/parser_types.h"
 #include "src/trace_processor/importers/common/process_tracker.h"
 #include "src/trace_processor/importers/common/profiler_sample_tracker.h"
+#include "src/trace_processor/importers/common/scoped_sink_dispatch.h"
 #include "src/trace_processor/importers/common/stack_profile_tracker.h"
 #include "src/trace_processor/importers/common/stats_tracker.h"
+#include "src/trace_processor/importers/common/track_tracker.h"
 #include "src/trace_processor/importers/proto/packet_sequence_state_generation.h"
+#include "src/trace_processor/importers/proto/packet_source_for_field.h"
 #include "src/trace_processor/importers/proto/perf_sample_tracker.h"
 #include "src/trace_processor/importers/proto/profile_packet_sequence_state.h"
 #include "src/trace_processor/importers/proto/profile_packet_utils.h"
@@ -73,12 +76,19 @@ class StreamingProfileSink
     : public TraceSorter::Sink<StreamingProfileSampleEvent,
                                StreamingProfileSink> {
  public:
-  explicit StreamingProfileSink(ProfileModule* module) : module_(module) {}
+  StreamingProfileSink(TraceProcessorContext* context, ProfileModule* module)
+      : context_(context), module_(module) {}
   void Parse(int64_t ts, StreamingProfileSampleEvent event) {
+    ScopedSinkDispatch dispatch(
+        context_,
+        PacketSourceForField(
+            protos::pbzero::TracePacket::kStreamingProfilePacketFieldNumber),
+        ts);
     module_->ParseStreamingProfileSample(ts, std::move(event));
   }
 
  private:
+  TraceProcessorContext* context_;
   ProfileModule* module_;
 };
 
@@ -118,7 +128,7 @@ ProfileModule::ProfileModule(ProtoImporterModuleContext* module_context,
       linux_perf_source_id_(context->storage->InternString("linux.perf")),
       perf_sample_tracker_(context),
       streaming_profile_stream_(context->sorter->CreateStream(
-          std::make_unique<StreamingProfileSink>(this))) {
+          std::make_unique<StreamingProfileSink>(context, this))) {
   RegisterForField(TracePacket::kStreamingProfilePacketFieldNumber);
   RegisterForField(TracePacket::kPerfSampleFieldNumber);
   RegisterForField(TracePacket::kProfilePacketFieldNumber);
@@ -203,6 +213,10 @@ ModuleResult ProfileModule::TokenizeStreamingProfilePacket(
       return ModuleResult::Handled();
     }
     sample_ts = base::SaturatingAdd(sample_ts, delta_ns);
+    PERFETTO_DCHECK(context_->track_tracker);
+    context_->track_tracker->OnPacketTokenized(
+        PacketSourceForField(TracePacket::kStreamingProfilePacketFieldNumber),
+        sample_ts);
     streaming_profile_stream_->Push(
         sample_ts, StreamingProfileSampleEvent{sequence_state, *callstack_it,
                                                decoder.process_priority()});

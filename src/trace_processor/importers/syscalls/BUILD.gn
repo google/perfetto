@@ -36,6 +36,7 @@ perfetto_unittest_source_set("unittests") {
     ":full",
     "../../../../gn:default_deps",
     "../../../../gn:gtest_and_gmock",
+    "../../types",
     "../common",
   ]
 }

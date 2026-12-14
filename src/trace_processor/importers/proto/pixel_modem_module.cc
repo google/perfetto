@@ -19,14 +19,17 @@
 #include <cstdint>
 #include <utility>
 
+#include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
 #include "perfetto/protozero/field.h"
 #include "perfetto/trace_processor/ref_counted.h"
 #include "perfetto/trace_processor/trace_blob_view.h"
 #include "src/trace_processor/importers/common/parser_types.h"
 #include "src/trace_processor/importers/common/stats_tracker.h"
+#include "src/trace_processor/importers/common/track_tracker.h"
 #include "src/trace_processor/importers/proto/blob_packet_writer.h"
 #include "src/trace_processor/importers/proto/packet_sequence_state_generation.h"
+#include "src/trace_processor/importers/proto/packet_source_for_field.h"
 #include "src/trace_processor/importers/proto/pixel_modem_parser.h"
 #include "src/trace_processor/importers/proto/proto_importer_module.h"
 #include "src/trace_processor/sorter/trace_sorter.h"
@@ -97,6 +100,9 @@ ModuleResult PixelModemModule::TokenizePacket(const TokenizePacketArgs& args) {
         });
     module_context_->trace_packet_stream->Push(
         ts, TracePacketData{std::move(tbv), args.state});
+    PERFETTO_DCHECK(context_->track_tracker);
+    context_->track_tracker->OnPacketTokenized(
+        PacketSourceForField(TracePacket::kPixelModemEventsFieldNumber), ts);
   }
 
   return ModuleResult::Handled();

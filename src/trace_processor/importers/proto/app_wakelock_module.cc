@@ -21,6 +21,7 @@
 #include <memory>
 #include <utility>
 
+#include "perfetto/base/logging.h"
 #include "perfetto/ext/base/murmur_hash.h"
 #include "perfetto/protozero/field.h"
 #include "perfetto/trace_processor/ref_counted.h"
@@ -31,9 +32,11 @@
 #include "src/trace_processor/importers/common/slice_tracker.h"
 #include "src/trace_processor/importers/common/stats_tracker.h"
 #include "src/trace_processor/importers/common/track_compressor.h"
+#include "src/trace_processor/importers/common/track_tracker.h"
 #include "src/trace_processor/importers/common/tracks.h"
 #include "src/trace_processor/importers/proto/blob_packet_writer.h"
 #include "src/trace_processor/importers/proto/packet_sequence_state_generation.h"
+#include "src/trace_processor/importers/proto/packet_source_for_field.h"
 #include "src/trace_processor/importers/proto/proto_importer_module.h"
 #include "src/trace_processor/sorter/trace_sorter.h"
 #include "src/trace_processor/storage/stats.h"
@@ -103,6 +106,13 @@ ModuleResult AppWakelockModule::TokenizePacket(const TokenizePacketArgs& args) {
           event->set_acquired(acquired);
         });
     PushPacketBufferForSort(real_ts, std::move(tbv), args.state);
+    if (args.decoder.has_timestamp()) {
+      PERFETTO_DCHECK(context_->track_tracker);
+      context_->track_tracker->OnPacketTokenized(
+          PacketSourceForField(
+              FrameworksBaseTracePacket::kAppWakelockBundleFieldNumber),
+          real_ts);
+    }
   }
 
   return ModuleResult::Handled();

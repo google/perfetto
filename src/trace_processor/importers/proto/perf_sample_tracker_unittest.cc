@@ -33,6 +33,7 @@
 #include "src/trace_processor/storage/stats.h"
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/tables/track_tables_py.h"
+#include "src/trace_processor/types/per_machine.h"
 #include "src/trace_processor/types/trace_processor_context_ptr.h"
 #include "src/trace_processor/types/variadic.h"
 #include "src/trace_processor/util/args_utils.h"
@@ -60,6 +61,8 @@ class PerfSampleTrackerTest : public ::testing::Test {
     context.stats_tracker = std::make_unique<StatsTracker>(&context);
     context.cpu_tracker = std::make_unique<CpuTracker>(&context);
     context.args_tracker = std::make_unique<ArgsTracker>(context.storage.get());
+    context.machine_state =
+        TraceProcessorContextPtr<MachineStateStore>::MakeRoot();
     context.track_tracker = std::make_unique<TrackTracker>(&context);
     perf_sample_tracker = std::make_unique<PerfSampleTracker>(&context);
     arg_extractor_ =

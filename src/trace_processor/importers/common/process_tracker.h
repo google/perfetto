@@ -17,7 +17,9 @@
 #ifndef SRC_TRACE_PROCESSOR_IMPORTERS_COMMON_PROCESS_TRACKER_H_
 #define SRC_TRACE_PROCESSOR_IMPORTERS_COMMON_PROCESS_TRACKER_H_
 
+#include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
@@ -27,6 +29,7 @@
 #include "perfetto/ext/base/flat_hash_map.h"
 #include "perfetto/ext/base/small_vector.h"
 #include "perfetto/ext/base/string_view.h"
+#include "perfetto/public/compiler.h"
 #include "src/trace_processor/importers/common/args_tracker.h"
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/types/trace_processor_context.h"
@@ -262,6 +265,24 @@ class ProcessTracker {
   // Called when the trace was fully loaded.
   void OnEventsFullyExtracted();
 
+  // Called by the sorter sink before parsing an event at |ts|. If |ts| is the
+  // first event at or after a machine-wide gap (a stretch boundary), drops all
+  // pid/tid lookup mappings except the swapper's.
+  PERFETTO_ALWAYS_INLINE void MaybeSplitIdentitiesAtGap(int64_t ts) {
+    if (PERFETTO_LIKELY(ts < next_stretch_start_))
+      return;
+    SplitIdentitiesAtGapSlow(ts);
+  }
+
+  // Sets the machine's recording spans: each trace's tokenized span, clamped
+  // to its tracing_started_ns / tracing_disabled_ns when known, empty spans
+  // left out. Overlapping or touching spans merge into one stretch; the start
+  // of every stretch but the first is a gap boundary. Called once per machine
+  // at the tokenize->parse boundary, and again on each Flush() until the
+  // sorter first extracts events. Once dispatch has passed a boundary the
+  // table is kept (a backstop: the boundary step stops calling by then).
+  void SetRecordingSpans(std::vector<std::pair<int64_t, int64_t>> spans);
+
   // Tracks the namespace-local pids for a process running in a pid namespace.
   void UpdateNamespacedProcess(int64_t pid, std::vector<int64_t> nspid);
 
@@ -319,7 +340,16 @@ class ProcessTracker {
 
   UniquePid GetOrCreateProcessInternal(int64_t pid, bool associate_main_thread);
 
+  void SplitIdentitiesAtGapSlow(int64_t ts);
+  void SplitIdentities();
+
   TraceProcessorContext* const context_;
+
+  // Next stretch start timestamp at which identities must be split (read for
+  // every dispatched event on a machine with several traces, so kept near the
+  // top of the object). max() when no splits remain, including single-trace
+  // imports.
+  int64_t next_stretch_start_ = std::numeric_limits<int64_t>::max();
 
   // Factory used to bind the inserters below to process/thread rows.
 
@@ -388,6 +418,11 @@ class ProcessTracker {
   };
   base::FlatHashMap<UniquePid, SortIndex> process_sort_indexes_;
   base::FlatHashMap<UniqueTid, SortIndex> thread_sort_indexes_;
+
+  // Sorted start timestamps of every merged recording stretch on this machine
+  // except the first. Set by SetRecordingSpans().
+  std::vector<int64_t> stretch_starts_;
+  size_t stretch_cursor_ = 0;
 };
 
 }  // namespace perfetto::trace_processor

@@ -32,10 +32,12 @@
 #include "src/trace_processor/importers/common/import_logs_tracker.h"
 #include "src/trace_processor/importers/common/parser_types.h"
 #include "src/trace_processor/importers/common/stats_tracker.h"
+#include "src/trace_processor/importers/common/track_tracker.h"
 #include "src/trace_processor/importers/proto/android_probes_parser.h"
 #include "src/trace_processor/importers/proto/android_probes_tracker.h"
 #include "src/trace_processor/importers/proto/blob_packet_writer.h"
 #include "src/trace_processor/importers/proto/packet_sequence_state_generation.h"
+#include "src/trace_processor/importers/proto/packet_source_for_field.h"
 #include "src/trace_processor/importers/proto/proto_importer_module.h"
 #include "src/trace_processor/importers/proto/user_tracker.h"
 #include "src/trace_processor/sorter/trace_sorter.h"
@@ -162,6 +164,12 @@ ModuleResult AndroidProbesModule::TokenizePacket(
           });
       module_context_->trace_packet_stream->Push(
           actual_ts, TracePacketData{std::move(tbv), args.state});
+      if (data.has_timestamp_ms() || args.decoder.has_timestamp()) {
+        PERFETTO_DCHECK(context_->track_tracker);
+        context_->track_tracker->OnPacketTokenized(
+            PacketSourceForField(TracePacket::kPowerRailsFieldNumber),
+            actual_ts);
+      }
     }
     return ModuleResult::Handled();
   }
@@ -215,6 +223,9 @@ ModuleResult AndroidProbesModule::TokenizePacket(
           });
       module_context_->trace_packet_stream->Push(
           actual_ts, TracePacketData{std::move(tbv), args.state});
+      PERFETTO_DCHECK(context_->track_tracker);
+      context_->track_tracker->OnPacketTokenized(
+          PacketSourceForField(TracePacket::kAndroidLogFieldNumber), actual_ts);
     }
     if (pkt.has_stats()) {
       parser_.ParseAndroidLogStats(pkt.stats());

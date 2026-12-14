@@ -23,6 +23,7 @@
 #include "src/trace_processor/importers/common/slice_tracker.h"
 #include "src/trace_processor/importers/common/slice_translation_table.h"
 #include "src/trace_processor/importers/common/stats_tracker.h"
+#include "src/trace_processor/types/per_machine.h"
 #include "test/gtest_and_gmock.h"
 
 namespace perfetto {
@@ -49,6 +50,8 @@ class SyscallTrackerTest : public ::testing::Test {
         std::make_unique<ArgsTranslationTable>(context.storage.get());
     context.slice_translation_table =
         std::make_unique<SliceTranslationTable>(context.storage.get());
+    context.machine_state =
+        TraceProcessorContextPtr<MachineStateStore>::MakeRoot();
     track_tracker = new TrackTracker(&context);
     context.track_tracker.reset(track_tracker);
     context.slice_tracker.reset(new SliceTracker(&context));

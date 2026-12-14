@@ -47,12 +47,15 @@
 #include "src/trace_processor/importers/common/import_logs_tracker.h"
 #include "src/trace_processor/importers/common/machine_tracker.h"
 #include "src/trace_processor/importers/common/metadata_tracker.h"
+#include "src/trace_processor/importers/common/packet_source.h"
 #include "src/trace_processor/importers/common/parser_types.h"
 #include "src/trace_processor/importers/common/process_tracker.h"
 #include "src/trace_processor/importers/common/stats_tracker.h"
+#include "src/trace_processor/importers/common/track_tracker.h"
 #include "src/trace_processor/importers/proto/default_modules.h"
 #include "src/trace_processor/importers/proto/metadata_minimal_module.h"
 #include "src/trace_processor/importers/proto/packet_analyzer.h"
+#include "src/trace_processor/importers/proto/packet_source_for_field.h"
 #include "src/trace_processor/importers/proto/proto_importer_module.h"
 #include "src/trace_processor/importers/proto/proto_trace_parser_impl.h"
 #include "src/trace_processor/importers/proto/track_event_module.h"
@@ -185,6 +188,7 @@ ProtoTraceReader::ProtoTraceReader(TraceProcessorContext* ctx,
           ctx->storage->InternString("invalid_incremental_state")),
       packet_sequence_id_key_id_(
           ctx->storage->InternString("packet_sequence_id")) {
+  module_context_.context = context_;
   module_context_.trace_packet_stream = context_->sorter->CreateStream(
       std::make_unique<TracePacketSink>(parser_.get()));
   module_context_.track_event_stream = context_->sorter->CreateStream(
@@ -542,10 +546,14 @@ base::Status ProtoTraceReader::TimestampTokenizeAndPushToSorter(
     if (!res.ignored())
       return res.ToStatus();
   }
+  uint32_t first_registered_field_id = 0;
   auto& modules = module_context_.modules_by_field;
   for (const protozero::Field& f : decoder.unknown_fields()) {
     if (f.id() >= modules.size() || modules[f.id()].empty())
       continue;
+    if (first_registered_field_id == 0) {
+      first_registered_field_id = f.id();
+    }
     for (ProtoImporterModule* module : modules[f.id()]) {
       ModuleResult res = module->TokenizePacket({decoder, &packet, timestamp,
                                                  state->current_generation(),
@@ -560,6 +568,13 @@ base::Status ProtoTraceReader::TimestampTokenizeAndPushToSorter(
   module_context_.trace_packet_stream->Push(
       timestamp,
       TracePacketData{std::move(packet), state->current_generation()});
+  if (decoder.has_timestamp()) {
+    PacketSource source = first_registered_field_id != 0
+                              ? PacketSourceForField(first_registered_field_id)
+                              : PacketSource::kSystemInfoAndProbes;
+    PERFETTO_DCHECK(context_->track_tracker);
+    context_->track_tracker->OnPacketTokenized(source, timestamp);
+  }
 
   return base::OkStatus();
 }

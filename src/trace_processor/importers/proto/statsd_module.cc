@@ -44,6 +44,7 @@
 #include "src/trace_processor/importers/proto/atoms.descriptor.h"
 #include "src/trace_processor/importers/proto/blob_packet_writer.h"
 #include "src/trace_processor/importers/proto/packet_sequence_state_generation.h"
+#include "src/trace_processor/importers/proto/packet_source_for_field.h"
 #include "src/trace_processor/importers/proto/proto_importer_module.h"
 #include "src/trace_processor/importers/proto/proto_to_args_parser.h"
 #include "src/trace_processor/sorter/trace_sorter.h"
@@ -138,12 +139,14 @@ ModuleResult StatsdModule::TokenizePacket(const TokenizePacketArgs& args) {
   auto it_timestamps = atoms_wrapper.timestamp_nanos();
   for (auto it = atoms_wrapper.atom(); it; ++it) {
     int64_t atom_timestamp;
+    bool has_real_ts = true;
 
     if (it_timestamps) {
       atom_timestamp = *it_timestamps++;
     } else {
       context_->stats_tracker->IncrementStats(stats::atom_timestamp_missing);
       atom_timestamp = args.ts;
+      has_real_ts = args.decoder.has_timestamp();
     }
 
     TraceBlobView tbv =
@@ -156,6 +159,12 @@ ModuleResult StatsdModule::TokenizePacket(const TokenizePacketArgs& args) {
         });
     module_context_->trace_packet_stream->Push(
         atom_timestamp, TracePacketData{std::move(tbv), args.state});
+    if (has_real_ts) {
+      PERFETTO_DCHECK(context_->track_tracker);
+      context_->track_tracker->OnPacketTokenized(
+          PacketSourceForField(TracePacket::kStatsdAtomFieldNumber),
+          atom_timestamp);
+    }
   }
 
   return ModuleResult::Handled();

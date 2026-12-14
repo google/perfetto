@@ -56,6 +56,7 @@
 #include "src/trace_processor/tables/metadata_tables_py.h"
 #include "src/trace_processor/tables/profiler_tables_py.h"
 #include "src/trace_processor/tables/slice_tables_py.h"
+#include "src/trace_processor/types/per_machine.h"
 #include "src/trace_processor/types/trace_processor_context.h"
 #include "src/trace_processor/types/variadic.h"
 #include "src/trace_processor/util/json_value.h"
@@ -107,6 +108,8 @@ class ExportJsonTest : public ::testing::Test {
     context_.stats_tracker = std::make_unique<StatsTracker>(&context_);
     context_.args_tracker.reset(new ArgsTracker(context_.storage.get()));
     context_.event_tracker.reset(new EventTracker(&context_));
+    context_.machine_state =
+        TraceProcessorContextPtr<MachineStateStore>::MakeRoot();
     context_.track_tracker.reset(new TrackTracker(&context_));
     context_.cpu_tracker.reset(new CpuTracker(&context_));
     context_.global_metadata_tracker.reset(

@@ -31,6 +31,7 @@
 #include "src/trace_processor/importers/common/tracks.h"
 #include "src/trace_processor/importers/common/tracks_common.h"
 #include "src/trace_processor/storage/trace_storage.h"
+#include "src/trace_processor/types/per_machine.h"
 #include "src/trace_processor/types/trace_processor_context.h"
 #include "src/trace_processor/util/args_utils.h"
 #include "test/gtest_and_gmock.h"
@@ -62,6 +63,8 @@ class TrackCompressorUnittest : public testing::Test {
     context_.stats_tracker = std::make_unique<StatsTracker>(&context_);
     context_.args_tracker =
         std::make_unique<ArgsTracker>(context_.storage.get());
+    context_.machine_state =
+        TraceProcessorContextPtr<MachineStateStore>::MakeRoot();
     context_.track_tracker = std::make_unique<TrackTracker>(&context_);
     context_.track_compressor = std::make_unique<TrackCompressor>(&context_);
     context_.process_track_translation_table =

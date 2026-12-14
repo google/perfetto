@@ -413,6 +413,7 @@ class TarImporter : public TraceImporter<TarImporter> {
     TraceTypeDescriptor d;
     d.name = "tar";
     d.is_container = true;
+    d.sort_policy = TraceSortPolicy::kFullSort;
     d.archive_priority = 1;
     d.forks_context = false;
     d.detection_priority = 10;

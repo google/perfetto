@@ -148,6 +148,7 @@ class ZipImporter : public TraceImporter<ZipImporter> {
     TraceTypeDescriptor d;
     d.name = "zip";
     d.is_container = true;
+    d.sort_policy = TraceSortPolicy::kFullSort;
     d.archive_priority = 1;
     d.forks_context = false;
     d.detection_priority = 50;

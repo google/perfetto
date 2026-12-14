@@ -19,6 +19,7 @@
 #include "src/trace_processor/importers/proto/android_extension.descriptor.h"
 #include "src/trace_processor/importers/proto/track_event_extension_parser.h"
 #include "src/trace_processor/tables/android_tables_py.h"
+#include "src/trace_processor/types/per_machine.h"
 #include "src/trace_processor/util/descriptors.h"
 
 #include <memory>
@@ -52,6 +53,8 @@ class AndroidJobSchedulerTrackerTest : public ::testing::Test {
         kAndroidExtensionDescriptor.data(), kAndroidExtensionDescriptor.size());
     context.args_tracker.reset(new ArgsTracker(context.storage.get()));
     context.machine_tracker.reset(new MachineTracker(&context, 0));
+    context.machine_state =
+        TraceProcessorContextPtr<MachineStateStore>::MakeRoot();
     context.track_tracker.reset(new TrackTracker(&context));
     context.slice_tracker.reset(new SliceTracker(&context));
     context.event_tracker.reset(new EventTracker(&context));

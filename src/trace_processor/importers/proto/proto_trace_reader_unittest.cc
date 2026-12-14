@@ -36,11 +36,13 @@
 #include "src/trace_processor/importers/common/machine_tracker.h"
 #include "src/trace_processor/importers/common/metadata_tracker.h"
 #include "src/trace_processor/importers/common/stats_tracker.h"
+#include "src/trace_processor/importers/common/track_tracker.h"
 #include "src/trace_processor/importers/proto/additional_modules.h"
 #include "src/trace_processor/sorter/trace_sorter.h"
 #include "src/trace_processor/storage/stats.h"
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/trace_reader_registry.h"
+#include "src/trace_processor/types/per_machine.h"
 #include "src/trace_processor/types/trace_processor_context.h"
 #include "src/trace_processor/types/trace_processor_context_ptr.h"
 #include "src/trace_processor/util/clock_synchronizer.h"
@@ -65,8 +67,12 @@ class ProtoTraceReaderTest : public ::testing::Test {
             TraceProcessorContext::TraceState{TraceId{1}});
     host_context_.forked_context_state = TraceProcessorContextPtr<
         TraceProcessorContext::ForkedContextState>::MakeRoot();
+    host_context_.machine_state =
+        TraceProcessorContextPtr<MachineStateStore>::MakeRoot();
     host_context_.machine_tracker =
         std::make_unique<MachineTracker>(&host_context_, kDefaultMachineId);
+    host_context_.track_tracker =
+        std::make_unique<TrackTracker>(&host_context_);
     host_context_.args_tracker =
         std::make_unique<ArgsTracker>(host_context_.storage.get());
     host_context_.global_stats_tracker =
