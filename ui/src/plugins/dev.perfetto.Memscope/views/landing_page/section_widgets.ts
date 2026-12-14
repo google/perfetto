@@ -17,11 +17,13 @@
 // and the single-ratio bar.
 
 import m from 'mithril';
+import {EmptyState} from '../../../../widgets/empty_state';
+import {Stack} from '../../../../widgets/stack';
 import {Panel} from '../../components/panel';
 import {Table} from '../../components/table';
 import {deltaColor, formatBytes, formatDelta} from './mem_format';
-import {EmptyState} from '../../../../widgets/empty_state';
-import {Stack} from '../../../../widgets/stack';
+import {memoryOverviewHref} from './memory_overview_route';
+import type {SnapshotSelection} from './snapshot_clusters';
 
 // A section panel shown when the trace has no data for it: keeps the panel's
 // title (so the page reads consistently) and states what's missing in the
@@ -119,30 +121,18 @@ export function topTable(opts: {
   ]);
 }
 
-// Link to the Heap Dump Explorer's objects list, filtered to one class. The
-// filter goes in the path, not the query (the router drops query params); this
-// matches the explorer's own objects_<class> links.
-export function heapDumpClassHref(cls: string): string {
-  return `#!/heapdump/objects_${encodeURIComponent(cls)}`;
-}
-
-// Link to the Heap Dump Explorer's bitmaps view.
-export function heapDumpBitmapsHref(): string {
-  return '#!/heapdump/bitmaps';
-}
-
 // A class-name cell. The class name links to that class's instances in the Heap
 // Dump Explorer. When `retainers` are given, each one adds a `↳ via <owner>`
 // line naming an app-side class that dominates this (library) class's instances
 // up the dominator chain, with the bytes attributed to that owner; the owner
 // name links to the explorer too. A class held through several owners shows
 // several lines, so a single misleading "via" can't imply all the retained
-// bytes flow through one owner. `onclick` runs before any of the links is
-// followed.
+// bytes flow through one owner.
 export function classNameCell(
+  upid: number,
+  snap: SnapshotSelection,
   full: string,
   retainers?: ReadonlyArray<{name: string; bytes: number}>,
-  onclick?: () => void,
 ): m.Child {
   const vias = (retainers ?? []).filter((r) => r.name !== full);
   // With one owner the byte count just echoes the row's retained size, so omit
@@ -151,7 +141,10 @@ export function classNameCell(
   return m('.pf-memscope-classcell', [
     m(
       'a.pf-memscope-classname',
-      {href: heapDumpClassHref(full), title: full, onclick},
+      {
+        href: memoryOverviewHref.javaClassObjects(upid, snap, full),
+        title: full,
+      },
       shortClassName(full),
     ),
     ...vias.map((r) =>
@@ -162,7 +155,7 @@ export function classNameCell(
           '↳ via ',
           m(
             'a.pf-memscope-classcell__vialink',
-            {href: heapDumpClassHref(r.name), onclick},
+            {href: memoryOverviewHref.javaClassObjects(upid, snap, r.name)},
             shortClassName(r.name),
           ),
           showBytes ? ` - ${formatBytes(r.bytes)}` : '',
