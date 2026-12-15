@@ -39,27 +39,6 @@ const fixtures = collectFixtures(
   import.meta.glob('../**/*.fixture.ts', {eager: true, import: 'default'}),
 );
 
-const NAV_SCROLL_KEY = 'pf-harness-nav-scroll';
-
-function loadNavScroll(): number | undefined {
-  try {
-    const raw = sessionStorage.getItem(NAV_SCROLL_KEY);
-    if (raw === null) return undefined;
-    const value = Number(raw);
-    return Number.isFinite(value) ? value : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function saveNavScroll(scrollTop: number): void {
-  try {
-    sessionStorage.setItem(NAV_SCROLL_KEY, String(scrollTop));
-  } catch {
-    // Ignore storage errors in restricted contexts.
-  }
-}
-
 interface HarnessState {
   readonly hash: string;
   fixtureName: string | undefined;
@@ -211,19 +190,6 @@ function main() {
               m('nav.harness-nav', [
                 m(
                   '.harness-nav__tree',
-                  {
-                    oncreate: ({dom}: m.VnodeDOM) => {
-                      const saved = loadNavScroll();
-                      if (saved !== undefined) {
-                        dom.scrollTop = saved;
-                      }
-                      dom.addEventListener(
-                        'scroll',
-                        () => saveNavScroll(dom.scrollTop),
-                        {passive: true},
-                      );
-                    },
-                  },
                   renderTree(tree, (name) => ({
                     href: hrefFor(name),
                     active: name === state.fixtureName,
