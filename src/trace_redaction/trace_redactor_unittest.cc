@@ -1529,8 +1529,8 @@ TEST(TraceRedactorTest,
   {
     auto redactor = make_redactor();
     Context context;
-    context.synthetic_process = std::make_unique<SyntheticProcess>(
-        4194305, std::vector<int32_t>{4194306});
+    context.synthetic_process = std::make_unique<SyntheticProcess>();
+    context.synthetic_process->AddCpuThread();
     std::string output;
     ASSERT_OK(redactor->RedactBuffer(serialized, &output, &context));
 

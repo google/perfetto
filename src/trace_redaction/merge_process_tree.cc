@@ -28,6 +28,33 @@ namespace perfetto::trace_redaction {
 using protos::pbzero::ProcessTree;
 using protos::pbzero::TracePacket;
 
+namespace {
+
+// Appends the synthetic process (if not already present in `merged_tree`) and
+// every process synthetic thread not already listed in `merged_tree`.
+void EmitProcessSyntheticThreads(const SyntheticProcess& synth,
+                                 const Context::MergedProcessTree& merged_tree,
+                                 ProcessTree* tree) {
+  if (merged_tree.processes_by_pid.count(synth.tgid()) == 0) {
+    auto* process_field = tree->add_processes();
+    process_field->set_pid(synth.tgid());
+    process_field->set_ppid(synth.ppid());
+    process_field->set_uid(synth.uid());
+    process_field->add_cmdline(SyntheticProcess::kName);
+  }
+  for (const auto* synthetic_thread : synth.ProcessThreadsSortedByTid()) {
+    if (merged_tree.threads_by_tid.count(synthetic_thread->tid) != 0) {
+      continue;
+    }
+    auto* thread_field = tree->add_threads();
+    thread_field->set_tgid(synth.tgid());
+    thread_field->set_tid(synthetic_thread->tid);
+    thread_field->set_name(synthetic_thread->name);
+  }
+}
+
+}  // namespace
+
 base::Status CollectProcessTrees::Collect(const TracePacket::Decoder& packet,
                                           Context* context) const {
   if (!packet.has_process_tree()) {
@@ -103,12 +130,25 @@ base::Status ReduceProcessTrees::Transform(const Context&,
 base::Status AugmentProcessTrees::Augment(const Context& context,
                                           std::string* packet) {
   PERFETTO_DCHECK(packet);
-  if (emitted_ || !context.merged_process_tree.has_value()) {
+  if (emitted_) {
     return base::OkStatus();
   }
-  const auto& merged_tree = context.merged_process_tree.value();
+
+  // Process (non-CPU) synthetic threads on SyntheticProcess are ensured to be
+  // present in the merged process tree (even if the trace had no Pass 1
+  // process trees).
+  const bool has_process_threads = HasProcessSyntheticThreads(context);
+
+  if (!context.merged_process_tree.has_value() && !has_process_threads) {
+    return base::OkStatus();
+  }
+
+  Context::MergedProcessTree empty_tree;
+  const auto& merged_tree = context.merged_process_tree.has_value()
+                                ? context.merged_process_tree.value()
+                                : empty_tree;
   if (merged_tree.processes_by_pid.empty() &&
-      merged_tree.threads_by_tid.empty()) {
+      merged_tree.threads_by_tid.empty() && !has_process_threads) {
     return base::OkStatus();
   }
 
@@ -144,6 +184,11 @@ base::Status AugmentProcessTrees::Augment(const Context& context,
       thread_field->set_name(thread.name);
     }
   }
+
+  if (has_process_threads) {
+    EmitProcessSyntheticThreads(*context.synthetic_process, merged_tree, tree);
+  }
+
   proto_util::AppendMessage(message, packet);
   return base::OkStatus();
 }
