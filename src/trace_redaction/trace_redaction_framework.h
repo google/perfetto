@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -563,6 +564,25 @@ class Context {
     uint32_t deobfuscation_mappings_kept = 0;
   };
   mutable Stats stats;
+
+  // Pass 1: facts gathered by VerifyIntegrity from system-written packets and
+  // evaluated in its End(): the trace_config and the trace_stats can come in
+  // any order.
+  struct IntegrityState {
+    // Number of system-written trace_config packets seen.
+    uint32_t trace_config_count = 0;
+    // A data source entry without a config (unknown target buffer).
+    bool unknown_data_source = false;
+    // "Timeline" buffers: targeted by a data source that may produce process
+    // timeline / identity data (linux.process_stats, android.packages_list,
+    // an unnamed data source, or a linux.ftrace data source that may enable
+    // task_newtask, task_rename or sched_process_free). Never lenient.
+    std::set<uint32_t> timeline_buffers;
+    // Buffers (position in TraceStats::buffer_stats) with Perfetto-level loss.
+    std::set<uint32_t> buffers_with_patch_failures;
+    std::set<uint32_t> buffers_with_packet_loss;
+  };
+  std::optional<IntegrityState> integrity;
 };
 
 // Common base class for all redaction primitives. Primitives may override

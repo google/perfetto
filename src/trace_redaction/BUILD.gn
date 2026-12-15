@@ -116,6 +116,7 @@ source_set("trace_redaction") {
     "../../include/perfetto/trace_processor:util",
     "../../protos/perfetto/common:zero",
     "../../protos/perfetto/config:zero",
+    "../../protos/perfetto/config/ftrace:zero",
     "../../protos/perfetto/trace:minimal_zero",
     "../../protos/perfetto/trace/android:zero",
     "../../protos/perfetto/trace/ftrace:zero",

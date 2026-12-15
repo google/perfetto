@@ -26,19 +26,38 @@ namespace perfetto::trace_redaction {
 // This breaks the normal collect primitive pattern. Rather than collecting
 // information, it looks at packets and returns an error if the packet violates
 // any requirements.
+//
+// Per-buffer leniency: Perfetto-level loss (trace_writer_packet_loss,
+// patches_failed) is tolerated in buffers that do not carry process
+// timeline/identity data (see IsLenientBuffer()). Fails closed to strict mode
+// on all buffers without a single system-written trace_config; all other
+// integrity checks remain fatal. Loss is reported in End().
 class VerifyIntegrity : public CollectPrimitive {
  public:
+  base::Status Begin(Context* context) const override;
+
   base::Status Collect(const protos::pbzero::TracePacket::Decoder& packet,
                        Context* context) const override;
+
+  base::Status End(Context* context) const override;
+
+  // True if Perfetto-level loss in `buffer` is tolerated (see above).
+  static bool IsLenientBuffer(const Context::IntegrityState& state,
+                              uint32_t buffer);
 
  private:
   base::Status OnFtraceEvents(const protozero::ConstBytes bytes) const;
 
   base::Status OnFtraceEvent(const protozero::ConstBytes bytes) const;
 
-  base::Status OnTraceStats(const protozero::ConstBytes bytes) const;
+  base::Status OnTraceStats(const protozero::ConstBytes bytes,
+                            Context* context) const;
 
-  base::Status OnBufferStats(const protozero::ConstBytes bytes) const;
+  base::Status OnBufferStats(const protozero::ConstBytes bytes,
+                             uint32_t buffer,
+                             Context* context) const;
+
+  void OnTraceConfig(const protozero::ConstBytes bytes, Context* context) const;
 };
 
 }  // namespace perfetto::trace_redaction
