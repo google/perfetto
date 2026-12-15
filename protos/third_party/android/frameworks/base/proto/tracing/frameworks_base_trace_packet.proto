@@ -20,6 +20,7 @@
 syntax = "proto2";
 
 import public "protos/perfetto/trace/trace_packet.proto";
+import "protos/perfetto/trace/field_options.proto";
 import "protos/third_party/android/frameworks/base/proto/tracing/frameworks_base_common.proto";
 import "protos/third_party/android/frameworks/base/proto/tracing/frameworks_base_interned_data.proto";
 import "protos/third_party/android/frameworks/base/proto/tracing/frameworks_base_wattson_soc_model.proto";
@@ -179,6 +180,78 @@ message AndroidFreezerStateSnapshot {
   repeated Record record = 1;
 }
 
+// Snapshot of started, foreground and bound services written at trace clone
+// flush or stop. Combined with the service_state track events, it lets trace
+// tools reconstruct service and binding state that was set up before the
+// trace (or before the surviving part of a ring buffer) began.
+message AndroidServiceStateSnapshot {
+  // A single service entry. Written for each service that is started,
+  // foreground or required to go foreground, pending restart, or that has
+  // connections.
+  message Record {
+    // A single binding (ConnectionRecord) to the service.
+    message Connection {
+      // Identifier for the binding; matches bind_id on the service_state
+      // track events.
+      optional int32 bind_id = 1;
+      // UID of the client process that holds the binding.
+      optional int32 client_uid = 2;
+      // PID of the client process that holds the binding. Unset if it is not
+      // running.
+      optional int32 client_pid = 3 [(perfetto.protos.is_pid) = true];
+      // Lower 32 bits of the current bind flags (see Context.BIND_*).
+      optional int32 bind_flags_32 = 4
+          [(perfetto.protos.flags_enum) =
+               ".com.android.internal.ServiceBindFlag"];
+      // Upper 32 bits (bits 32 to 64) of the current bind flags (see
+      // Context.BIND_*).
+      optional int32 bind_flags_32_to_64 = 5
+          [(perfetto.protos.flags_enum) =
+               ".com.android.internal.ServiceBindFlagLongBits"];
+      // Whether the service side of the binding is dead (the service was
+      // brought down or its host died) while the client still holds it.
+      optional bool service_dead = 6;
+      // Timestamp (CLOCK_BOOTTIME, nanoseconds) at which the binding was
+      // created.
+      optional int64 bind_start_ns = 7;
+    }
+    // UID of the app hosting the service.
+    optional int32 uid = 1;
+    // PID of the process hosting the service. Unset if it is not running.
+    optional int32 host_pid = 2 [(perfetto.protos.is_pid) = true];
+    // Short component name of the service instance.
+    optional string component_name = 3;
+    // Whether the service has been started (startService) and not stopped.
+    optional bool start_requested = 4;
+    // Whether the service was started with startForegroundService() and has
+    // not yet called startForeground().
+    optional bool fg_required = 5;
+    // Whether the service is a foreground service.
+    optional bool is_foreground = 6;
+    // Type of foreground service. Set if is_foreground.
+    optional int32 foreground_service_type = 7
+        [(perfetto.protos.flags_enum) =
+             ".com.android.internal.ForegroundServiceTypeFlag"];
+    // Timestamp (CLOCK_BOOTTIME, nanoseconds) at which the service most
+    // recently entered the foreground service state. Set if is_foreground.
+    optional int64 fgs_start_ns = 8;
+    // Whether a restart of the service is scheduled.
+    optional bool restart_pending = 9;
+    // Bindings to the service.
+    repeated Connection connection = 10;
+    // Connection group of the isolated host process, as set by
+    // Context.updateServiceGroup(). Unset if 0.
+    optional int32 connection_group = 11;
+    // Connection importance of the isolated host process, as set by
+    // Context.updateServiceGroup(). Unset if 0.
+    optional int32 connection_importance = 12;
+  }
+  repeated Record record = 1;
+  // Number of connections not written because the snapshot reached its global
+  // or per-service connection limit. Unset if none were omitted.
+  optional int32 omitted_connections = 2;
+}
+
 message FrameworksBaseTracePacket {
   extend perfetto.protos.TracePacket {
     optional AppWakelockBundle app_wakelock_bundle = 116;
@@ -190,5 +263,7 @@ message FrameworksBaseTracePacket {
     optional AndroidFreezerStateSnapshot android_freezer_state = 1003;
     // Wattson SoC power model of the device that recorded the trace.
     optional WattsonSocModel wattson_soc_model = 1004;
+    // Snapshot of service states written at trace clone flush or stop.
+    optional AndroidServiceStateSnapshot android_service_state = 1005;
   }
 }
