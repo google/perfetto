@@ -7,6 +7,10 @@ Unreleased:
    * Added heapprofd unwinding quality stats (stale maps, unknown frames and
      unwinding errors) and fixed heapprofd_unwind_samples being over-counted
      for profiles with multiple dumps or heaps.
+   * Fixed queries filtering a multi-column PERFETTO INDEX with `=` on
+     one column and `IN` with more than 64 values on the next, e.g.
+     `a = 1 AND b IN (SELECT ...)`, returning rows which did not match
+     the `=`.
    * Fixed the `android_startup` metric, and anything else that includes
      `android.frames.timeline`, using over 10x more memory than in v58 on
      some traces, enough to run out of memory (regression introduced in
