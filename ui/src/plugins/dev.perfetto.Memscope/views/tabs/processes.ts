@@ -814,7 +814,7 @@ class ProcessTable implements m.ClassComponent<ProcessTableAttrs> {
         tooltip: profileTooltip,
         onclick: () =>
           session
-            .startProfile(p.pid, p.processName, recordVideo)
+            .startProfile(p.pid, p.processName, {recordVideo})
             .then(() => m.redraw()),
       });
       const videoMenuItem = m(MenuItem, {
@@ -826,7 +826,7 @@ class ProcessTable implements m.ClassComponent<ProcessTableAttrs> {
           const next = !recordVideo;
           profileDisplayVideo.set(next);
           session
-            .startProfile(p.pid, p.processName, next)
+            .startProfile(p.pid, p.processName, {recordVideo: next})
             .then(() => m.redraw());
         },
       });

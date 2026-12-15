@@ -28,6 +28,10 @@ const STATS_POLL_INTERVAL_MS = 3_000;
 
 export type ProfileState = 'recording' | 'stopping' | 'finished' | 'error';
 
+export interface ProfileOptions {
+  readonly recordVideo?: boolean;
+}
+
 export class ProfileSession {
   readonly pid: number;
   readonly processName: string;
@@ -39,20 +43,24 @@ export class ProfileSession {
   private _error?: string;
   private _bufferUsagePct?: number;
 
-  private constructor(pid: number, processName: string, recordVideo: boolean) {
+  private constructor(
+    pid: number,
+    processName: string,
+    options: ProfileOptions,
+  ) {
     this.pid = pid;
     this.processName = processName;
-    this.recordVideo = recordVideo;
+    this.recordVideo = options.recordVideo ?? false;
   }
 
   static async start(
     targetOrDevice: TracedWebsocketTarget | AdbDevice,
     pid: number,
     processName: string,
-    recordVideo: boolean,
+    options: ProfileOptions = {},
   ): Promise<ProfileSession> {
-    const self = new ProfileSession(pid, processName, recordVideo);
-    const config = buildProcessProfileConfig(pid, processName, recordVideo);
+    const self = new ProfileSession(pid, processName, options);
+    const config = buildProcessProfileConfig(pid, processName, options);
     const result =
       targetOrDevice instanceof TracedWebsocketTarget
         ? await targetOrDevice.startTracing(config)
@@ -130,7 +138,7 @@ export class ProfileSession {
 function buildProcessProfileConfig(
   pid: number,
   processName: string,
-  recordVideo: boolean,
+  options: ProfileOptions,
 ): protos.ITraceConfig {
   return {
     compressionType:
@@ -156,7 +164,7 @@ function buildProcessProfileConfig(
         sizeKb: 4 * 1024,
         fillPolicy: protos.TraceConfig.BufferConfig.FillPolicy.RING_BUFFER,
       },
-      ...(recordVideo
+      ...(options.recordVideo
         ? [
             {
               name: 'video',
@@ -218,7 +226,7 @@ function buildProcessProfileConfig(
           },
         },
       },
-      ...(recordVideo
+      ...(options.recordVideo
         ? [{config: {name: 'android.display.video', targetBufferName: 'video'}}]
         : []),
     ],

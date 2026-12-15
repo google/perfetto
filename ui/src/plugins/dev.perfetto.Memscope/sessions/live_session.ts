@@ -25,7 +25,11 @@ import type {TracedWebsocketTarget} from '../../dev.perfetto.RecordTraceV2/trace
 import {isDebuggableAndroidBuild} from '../utils';
 import type {ConnectionResult} from '../views/connection';
 import {download} from '../../../base/download_utils';
-import {ProfileSession, type ProfileState} from './profile_session';
+import {
+  ProfileSession,
+  type ProfileOptions,
+  type ProfileState,
+} from './profile_session';
 
 export interface ProfileView {
   readonly pid: number;
@@ -183,7 +187,7 @@ export class LiveSession {
   async startProfile(
     pid: number,
     processName: string,
-    recordVideo = false,
+    options: ProfileOptions = {},
   ): Promise<void> {
     if (this.profileImpl) {
       await this.profileImpl.session.cancel();
@@ -192,7 +196,10 @@ export class LiveSession {
       this.linuxTarget ?? this.device!,
       pid,
       processName,
-      recordVideo && this.supportsDisplayVideo,
+      {
+        ...options,
+        recordVideo: options.recordVideo && this.supportsDisplayVideo,
+      },
     );
     this.profileImpl = {session, startMs: Date.now()};
   }
