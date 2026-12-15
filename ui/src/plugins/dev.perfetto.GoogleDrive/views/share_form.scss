@@ -17,15 +17,12 @@
 // layout specific to this dialog lives here.
 
 .pf-gdrive-share {
-  &__error {
-    overflow: hidden;
+  .pf-callout {
+    font-size: var(--pf-font-size-s);
   }
 
-  &__error-body {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    min-width: 0;
+  &__error {
+    overflow: hidden;
 
     details {
       min-width: 0;
@@ -57,10 +54,6 @@
       white-space: pre-wrap;
       word-break: break-word;
     }
-  }
-
-  &__error-message {
-    font-weight: 500;
   }
 
   // One line of context above the fields.

@@ -147,11 +147,9 @@ function renderError(state: Readonly<ShareState>): m.Children {
       className: 'pf-gdrive-share__error',
       icon: 'error',
       intent: Intent.Danger,
+      title: state.error.message,
     },
-    m('.pf-gdrive-share__error-body', [
-      m('.pf-gdrive-share__error-message', state.error.message),
-      renderErrorDetails(state.error),
-    ]),
+    renderErrorDetails(state.error),
   );
 }
 
