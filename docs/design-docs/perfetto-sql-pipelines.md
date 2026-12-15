@@ -248,8 +248,8 @@ lane covers. It runs in one of two ways:
   is filled against the whole background.
 
 A filler takes each column from the background column of the same name, else
-the lane's `PER` value, else `NULL`. An input `dur` of `-1` lasts forever.
-Fillers never have zero duration, and output rows are in no particular order.
+the lane's `PER` value, else `NULL`. Fillers never have zero duration, and
+output rows are in no particular order.
 
 ---
 

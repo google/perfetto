@@ -103,7 +103,6 @@ void IntervalFillGaps::Lower(Lowering* c, const PlanNode& node) const {
 
   ex::IntervalFillGapsSpec spec;
   spec.input = c->QueryIntervalLanes(fill.ts_, fill.dur_, fill.keys_);
-  spec.input.forever = true;
   spec.background.lanes = background.QueryIntervalLanes(
       fill.background_ts_, fill.background_dur_, fill.background_keys_);
   for (const Output& output : fill.outputs_) {
