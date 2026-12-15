@@ -52,20 +52,12 @@ base::StackString<128> Prefix(const IntervalInputName& name) {
 
 }  // namespace
 
-base::Status LaneBatch::ErrorOf(Result result,
-                                bool forever,
-                                const IntervalInputName& name) {
+base::Status LaneBatch::ErrorOf(Result result, const IntervalInputName& name) {
   if (result == Result::kOverflow) {
     return base::ErrStatus("%.*s: integer overflow",
                            static_cast<int>(name.op.size()), name.op.data());
   }
   PERFETTO_DCHECK(result == Result::kNegative);
-  if (forever) {
-    return base::ErrStatus(
-        "%s has a row whose ts is below zero, or whose dur is below zero and "
-        "not -1",
-        Prefix(name).c_str());
-  }
   return base::ErrStatus("%s has a row whose ts or dur is below zero",
                          Prefix(name).c_str());
 }
@@ -135,7 +127,7 @@ base::Status CollectedLanes::Collect(PipelineUse& input,
         if (result == LaneBatch::Result::kSkip) {
           continue;
         }
-        return lanes.Error(result, reader_.name());
+        return LaneBatch::ErrorOf(result, reader_.name());
       }
       uint32_t number = lanes.lane(row);
       if (number >= limit) {

@@ -129,7 +129,7 @@ OpResult IntervalFlatten::Execute(const RowBatch& in,
       if (result == LaneBatch::Result::kSkip) {
         continue;
       }
-      s.Fail(lanes.Error(result, {"INTERVAL FLATTEN", "the input"}));
+      s.Fail(LaneBatch::ErrorOf(result, {"INTERVAL FLATTEN", "the input"}));
       return OpResult::kError;
     }
     uint32_t group = lanes.lane(row);

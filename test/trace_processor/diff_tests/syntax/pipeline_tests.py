@@ -1659,8 +1659,8 @@ class PerfettoPipeline(TestSuite):
         0,4,"idle"
         """))
 
-  # Overlapping input covers its union, a dur of -1 covers to the end, and a
-  # row with a null ts covers nothing.
+  # Overlapping input covers its union, and a row with a null ts covers
+  # nothing.
   def test_interval_fill_gaps_coverage(self):
     return DiffTestBlueprint(
         trace=TextProto(r''),
@@ -1669,7 +1669,6 @@ class PerfettoPipeline(TestSuite):
         CREATE PERFETTO TABLE spans AS
         SELECT 2 AS ts, 3 AS dur, 1 AS id
         UNION ALL SELECT 4, 3, 2
-        UNION ALL SELECT 25, -1, 3
         UNION ALL SELECT NULL, 5, 4;
 
         FROM spans
@@ -1684,8 +1683,7 @@ class PerfettoPipeline(TestSuite):
         2,3,1
         4,3,2
         7,3,"[NULL]"
-        20,5,"[NULL]"
-        25,-1,3
+        20,10,"[NULL]"
         """))
 
   # An alias still reaches its columns.
@@ -1799,15 +1797,18 @@ class PerfettoPipeline(TestSuite):
         """,
         out=ExpectedError('holds strings in one input and numbers in another'))
 
-  def test_interval_fill_gaps_refuses_a_negative_ts(self):
+  # As every interval stage, FILL GAPS refuses a dur of -1.
+  def test_interval_fill_gaps_refuses_an_unfinished_interval(self):
     return DiffTestBlueprint(
         trace=TextProto(r''),
         query="""
         PERFETTO PRAGMA pipelines = 1;
-        FROM (SELECT -1 AS ts, 2 AS dur)
+        FROM (SELECT 5 AS ts, -1 AS dur)
         |> INTERVAL FILL GAPS WITH (SELECT 0 AS ts, 10 AS dur);
         """,
-        out=ExpectedError('ts is below zero'))
+        out=ExpectedError(
+            'INTERVAL FILL GAPS: the input has a row whose ts or dur is '
+            'below zero'))
 
   def test_interval_fill_gaps_refuses_overlapping_background(self):
     return DiffTestBlueprint(
