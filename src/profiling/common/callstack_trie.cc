@@ -16,9 +16,10 @@
 
 #include "src/profiling/common/callstack_trie.h"
 
+#include <algorithm>
+#include <string_view>
 #include <vector>
 
-#include "perfetto/ext/base/string_splitter.h"
 #include "src/profiling/common/interner.h"
 #include "src/profiling/unwind/unwind_types.h"
 
@@ -106,9 +107,22 @@ Interned<Frame> GlobalCallstackTrie::InternCodeLocation(
     map.start = loc.map_info->map_start;
     map.end = loc.map_info->map_end;
     map.load_bias = loc.map_info->map_load_bias;
-    base::StringSplitter sp(loc.map_info->map_name, '/');
-    while (sp.Next())
-      map.path_components.emplace_back(string_interner_.Intern(sp.cur_token()));
+    std::string_view map_name = loc.map_info->map_name;
+    size_t slash_count =
+        static_cast<size_t>(std::count(map_name.begin(), map_name.end(), '/'));
+    // Reserve to avoid SmallVector::Grow() jumping straight to 128 on spill.
+    map.path_components.reserve(slash_count + 1);
+    size_t pos = 0;
+    while (pos < map_name.size()) {
+      size_t slash_pos = map_name.find('/', pos);
+      if (slash_pos == std::string_view::npos)
+        slash_pos = map_name.size();
+      if (slash_pos > pos) {
+        map.path_components.emplace_back(
+            string_interner_.Intern(map_name.substr(pos, slash_pos - pos)));
+      }
+      pos = slash_pos + 1;
+    }
   }
 
   Frame frame(mapping_interner_.Intern(std::move(map)),

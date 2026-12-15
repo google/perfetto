@@ -21,6 +21,7 @@
 #include <string>
 #include <vector>
 
+#include "perfetto/ext/base/small_vector.h"
 #include "src/profiling/common/interner.h"
 #include "src/profiling/unwind/unwind_types.h"
 
@@ -36,7 +37,7 @@ struct Mapping {
   uint64_t start = 0;
   uint64_t end = 0;
   uint64_t load_bias = 0;
-  std::vector<Interned<std::string>> path_components{};
+  base::SmallVector<Interned<std::string>, 8> path_components{};
 
   bool operator<(const Mapping& other) const {
     return std::tie(build_id, exact_offset, start_offset, start, end, load_bias,

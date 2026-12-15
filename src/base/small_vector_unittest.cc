@@ -16,6 +16,7 @@
 
 #include "perfetto/ext/base/small_vector.h"
 
+#include <string>
 #include <tuple>
 #include <utility>
 
@@ -144,6 +145,30 @@ TEST(SmallVectorTest, Reserve) {
     v.emplace_back(i);
   EXPECT_EQ(&v[0], first);
   EXPECT_EQ(v.capacity(), 10u);
+}
+
+TEST(SmallVectorTest, Comparisons) {
+  SmallVector<std::string, 2> a;
+  SmallVector<std::string, 2> b;
+  EXPECT_EQ(a, b);
+  EXPECT_FALSE(a != b);
+  EXPECT_FALSE(a < b);
+
+  a.emplace_back("alpha");
+  a.emplace_back("beta_long_string_exceeding_sso_buffer");
+  b.emplace_back("alpha");
+  b.emplace_back("beta_long_string_exceeding_sso_buffer");
+  EXPECT_EQ(a, b);
+  EXPECT_FALSE(a < b);
+
+  b.emplace_back("gamma");
+  EXPECT_NE(a, b);
+  EXPECT_TRUE(a < b);
+  EXPECT_FALSE(b < a);
+
+  a.emplace_back("zeta");
+  EXPECT_TRUE(b < a);
+  EXPECT_FALSE(a < b);
 }
 
 class SmallVectorTestP : public testing::TestWithParam<size_t> {};

@@ -98,6 +98,7 @@ class Interner {
 
   template <typename... U>
   Interned Intern(U... args) {
+    // TODO(safayat): Avoid allocating a temporary std::string on lookup hits.
     Entry item(this, next_id, std::forward<U...>(args...));
     auto it = entries_.find(item);
     if (it == entries_.cend()) {
