@@ -120,7 +120,7 @@ merged interval:
 ```sql
 FROM thread_state
 |> FORK AS raw_states
-|> INTERVAL MERGE CONSECUTIVE BY state PER utid
+|> INTERVAL MERGE OVERLAPPING PER utid, state
    AGGREGATE COUNT(*) AS fragment_count
 |> INTERVAL JOIN raw_states AS raw WITHIN BOUNDS PER utid
 ```
@@ -144,8 +144,13 @@ written without leaving the pipe surface.
 **`PER cols`** names the **lane**: rows interact only with rows of the same
 lane, and each lane is processed independently. For the operators that collapse
 rows (`FLATTEN`, `MERGE`), the lane is also part of the collapse key: rows
-collapse only within a lane. (`BY`, below, is a different thing: a key the rows
-must _additionally_ agree on.)
+collapse only within a lane. Filtering the input to one lane, running the
+operator and combining the results of every lane gives the same answer as
+running it once.
+
+`BY` on a tree operator is different. Its columns are what nodes are compared
+on, and nodes with different values still interact: one can be the parent of the
+other. Filtering a tree to one value of a `BY` column would break it.
 
 ```
 per_clause := "PER" ( cols | "ROLLUP" "(" cols ")" ) ;
@@ -181,8 +186,8 @@ by_clause := "BY" cols ;
 ```
 
 **Aggregate vocabulary** (closed), decomposable-only; carried by every operator
-that collapses rows (`FLATTEN`, `MERGE`, `MERGE SIBLINGS`, `MERGE INTO PARENT`)
-and by `ACCUMULATE`:
+that collapses rows (`FLATTEN`, `MERGE OVERLAPPING`, `MERGE PATHS`,
+`MERGE INTO PARENT`) and by `ACCUMULATE`:
 
 ```
 agg := "COUNT" "(" "*" ")"
@@ -192,6 +197,22 @@ agg := "COUNT" "(" "*" ")"
 
 agg_clause := "AGGREGATE" agg "AS" name { "," agg "AS" name } ;
 ```
+
+**Key and merge.** Grouping rows by time or by structure comes as a pair of
+stages which follow the same rule for which rows belong together:
+
+- `KEY` keeps every row and adds its group's key. A tree stage also adds the parent's key.
+- `MERGE` outputs one row per group. It is the matching `KEY` followed by an
+  `AGGREGATE` grouped by the key, and also works out the group's own `ts` and
+  `dur`, or `id` and `parent_id`.
+
+| rule                          | keep the rows              | one row per group            |
+| :---------------------------- | :------------------------- | :--------------------------- |
+| overlap in time (§5.2)        | `INTERVAL KEY OVERLAPPING` | `INTERVAL MERGE OVERLAPPING` |
+| same root-to-node path (§6.5) | `TREE KEY PATHS`           | `TREE MERGE PATHS`           |
+
+Use `KEY` when the link from a row to its group is needed later. Keys are dense
+ids, unique across the stage's output and meaningless outside it.
 
 ---
 
@@ -313,10 +334,11 @@ event). The final open interval is retained with `dur = -1`
 reference the lane's columns (e.g. a per-process end).
 
 Events are **not** coalesced, a run of equal-valued samples yields one interval
-each; collapse them with a following `MERGE CONSECUTIVE BY value` (§5.2), which
-carries the keyed columns through. Each interval carries its _opening_ event's
-payload; the closing event's columns (a transition reason, the next value, a
-delta) are the next event's, reached with §4 windowing over lane order.
+each; collapse them with a following `INTERVAL MERGE OVERLAPPING` (§5.2) with
+`value` added to the `PER` columns, which carries those columns through. Each
+interval carries its _opening_ event's payload; the closing event's columns (a
+transition reason, the next value, a delta) are the next event's, reached with
+§4 windowing over lane order.
 
 ```
 INTERVALS FROM EVENTS cpu_freq_events PER cpu CLOSING LAST AT (trace_end())
@@ -412,21 +434,35 @@ FROM slices
    AGGREGATE COUNT(*) AS concurrency, ARG_MAX(depth, name) AS deepest;
 ```
 
-#### `INTERVAL MERGE`
+#### `INTERVAL KEY` / `MERGE OVERLAPPING`
 
 ```
-stage := "|>" "INTERVAL MERGE OVERLAPPING" [ per_clause ] agg_clause
-       | "|>" "INTERVAL MERGE CONSECUTIVE BY" cols [ per_clause ] agg_clause ;
+stage := "|>" "INTERVAL KEY OVERLAPPING" [ "PER" cols ] "AS" name
+       | "|>" "INTERVAL MERGE OVERLAPPING" [ per_clause ] agg_clause ;
 ```
 
-`OVERLAPPING` coalesces overlapping and abutting intervals into coverage;
-`CONSECUTIVE BY cols` merges only adjacent intervals agreeing on `cols`. The
-merged payload is combined by `agg_clause`.
+Two intervals of a lane are in the same group when they overlap or abut, directly
+or through other intervals of the lane. A group covers one unbroken span of time.
+
+`KEY OVERLAPPING` adds the group's key as `name`. `MERGE OVERLAPPING` outputs
+`ts` and `dur` covering the group, the `PER` columns, then the aggregates; every
+other column is dropped.
+
+The `PER` columns decide what the groups mean:
 
 ```
+-- When each thread has any state at all.
 FROM thread_state
-|> INTERVAL MERGE CONSECUTIVE BY state AGGREGATE SUM(bytes) AS bytes;
+|> INTERVAL MERGE OVERLAPPING PER utid AGGREGATE COUNT(*) AS states;
+
+-- Runs of the same state: back-to-back intervals merge until the state changes.
+FROM thread_state
+|> INTERVAL MERGE OVERLAPPING PER utid, state AGGREGATE COUNT(*) AS fragments;
 ```
+
+A gap always ends a group, even when the intervals on both sides agree, so the
+output never covers time no input did. To bridge gaps, fill them first with
+`FILL GAPS`.
 
 #### `INTERVAL SET BOUNDS`
 
@@ -523,8 +559,8 @@ FROM slice
 ## 6. Tree operators
 
 The tree operators are RFC-0020's tree functions re-expressed as pipe stages.
-`TREE ACCUMULATE UP/DOWN` is `tree_propagate_up/down`; `TREE MERGE SIBLINGS` is
-`tree_merge_siblings`; `TREE MERGE CONSECUTIVE SIBLINGS` is
+`TREE ACCUMULATE UP/DOWN` is `tree_propagate_up/down`; `TREE MERGE PATHS` is
+`tree_merge_siblings`, and with `ORDER BY` is
 `tree_merge_siblings_ordered`; `TREE MERGE INTO PARENT` is
 `tree_merge_into_parent`; `TREE INVERT` is `tree_invert`; `tree_filter` is
 `TREE REPARENT` followed by `WHERE` (§6.1). `FIND`, `CONTRACT`, `ABSORB`,
@@ -636,11 +672,11 @@ changes. Each node's parent becomes its nearest strict ancestor that is in
 `rel`, the marker set, yielding a forest with one subtree per marker. Passing the
 boundary markers of a key column recovers a partition-by-group.
 
-### 6.5 Key paths and merge siblings
+### 6.5 Key and merge paths
 
 ```
-stage := "|>" "TREE KEY PATHS BY" cols "AS" "(" name "," name ")"
-       | "|>" "TREE MERGE" [ "CONSECUTIVE" ] "SIBLINGS BY" cols agg_clause ;
+stage := "|>" "TREE KEY PATHS BY" cols [ "ORDER BY" cols ] "AS" "(" name "," name ")"
+       | "|>" "TREE MERGE PATHS BY" cols [ "ORDER BY" cols ] agg_clause ;
 ```
 
 Both stages key every node by its root-to-node path of `cols`: two nodes get the
@@ -654,14 +690,28 @@ properties to every node: its own key as `key` and its parent's key as
 The key is an ordinary column: later stages can filter on it, join on it, or
 aggregate by it.
 
-`MERGE SIBLINGS BY cols` unifies nodes with the same key, combining payloads via
+`MERGE PATHS BY cols` outputs one node per key, combining payloads via
 `agg_clause`, taking a tree of callstacks to a tree keyed by name path (a
-flamegraph). `CONSECUTIVE` unifies only adjacent same-key runs, as in `INTERVAL
-MERGE CONSECUTIVE`.
+flamegraph). The output is the node's key as `id`, its parent's as `parent_id`,
+`cols`, then the aggregates; every other column is dropped.
+
+**`ORDER BY`** makes position matter, as it does in a window. Without it, the
+children under one parent key are a set, and all those which agree on `cols` get
+the same key. With it, they are a sequence in that order, and only neighbours
+which agree do. The children of every node with that parent key are ordered
+together, and roots are ordered among themselves. How ties are ordered is
+unspecified.
+
+For children `A, A, B, A` of one parent, in that order:
+
+| stage                              | nodes under the parent |
+| :--------------------------------- | :--------------------- |
+| `MERGE PATHS BY name`              | `A` ×3, `B`            |
+| `MERGE PATHS BY name ORDER BY ts`  | `A` ×2, `B`, `A`       |
 
 ```
 FROM callstacks
-|> TREE MERGE SIBLINGS BY name AGGREGATE SUM(self_weight) AS self_weight
+|> TREE MERGE PATHS BY name AGGREGATE SUM(self_weight) AS self_weight
 |> TREE ACCUMULATE UP SUM(self_weight) AS total;
 ```
 
@@ -715,13 +765,14 @@ stage := "|>" "TREE MERGE INTO PARENT BY" cols [ "INDIRECT" ] agg_clause ;
 Collapses a node into a same-key parent, combining payloads via `agg_clause`.
 `INDIRECT` also folds intermediary frames between two occurrences.
 
-Collapsing can leave same-key siblings, so a following `MERGE SIBLINGS` (§6.5)
-unifies them: `A → A → B` next to `A → B` leaves two `B`s under one `A`.
+Collapsing can leave several nodes with the same path, so a following
+`MERGE PATHS` (§6.5) unifies them: `A → A → B` next to `A → B` leaves two `B`s
+under one `A`.
 
 ```
 FROM callstacks
 |> TREE MERGE INTO PARENT BY name AGGREGATE SUM(self_weight) AS self_weight
-|> TREE MERGE SIBLINGS BY name AGGREGATE SUM(self_weight) AS self_weight
+|> TREE MERGE PATHS BY name AGGREGATE SUM(self_weight) AS self_weight
 ```
 
 ### 6.7 Invert
@@ -824,7 +875,8 @@ GRAPH DOMINATOR TREE NODES heap_objects EDGES heap_refs FROM gc_roots
 | `INTERVAL SPLIT`                        | interval reshape | fragment at operand boundaries; lossless          |
 | `INTERVAL SUBTRACT`                     | interval reshape | keep the non-operand pieces                       |
 | `INTERVAL FLATTEN`                      | interval reshape | resolve self-overlap; collapse each segment       |
-| `INTERVAL MERGE`                        | interval reshape | coalesce to coverage / runs                       |
+| `INTERVAL KEY OVERLAPPING`              | interval key     | tag each interval with its unbroken span          |
+| `INTERVAL MERGE OVERLAPPING`            | interval reshape | one interval per unbroken span                    |
 | `INTERVAL SET BOUNDS`                   | interval reshape | re-anchor `ts`/`dur` from payload                 |
 | `INTERVAL QUANTIZE`                     | interval reshape | fixed-width buckets                               |
 | `INTERVAL JOIN`                         | interval match   | attach matched; multiplies                        |
@@ -835,7 +887,7 @@ GRAPH DOMINATOR TREE NODES heap_objects EDGES heap_refs FROM gc_roots
 | `TREE PRUNE`                            | tree reshape     | drop node and its subtree                         |
 | `TREE REPARENT`                         | tree reparent    | reparent to nearest marker ancestor               |
 | `TREE KEY PATHS`                        | tree key         | tag each node with its path key                   |
-| `TREE MERGE SIBLINGS`                   | tree fold        | unify by path key (build a flamegraph)            |
+| `TREE MERGE PATHS`                      | tree fold        | one node per path key (build a flamegraph)        |
 | `TREE MERGE INTO PARENT`                | tree merge       | collapse recursion                                |
 | `TREE INVERT`                           | tree reorient    | flip leaves ↔ roots                               |
 | `TREE ACCUMULATE UP` / `DOWN`           | tree aggregate   | subtree / root-path fold                          |
@@ -850,7 +902,7 @@ GRAPH DOMINATOR TREE NODES heap_objects EDGES heap_refs FROM gc_roots
   specialized stdlib primitive, not a `GRAPH … TREE` operator.
 - **Property propagation** across grafted or joined trees.
 - **From a fold's output back to its input**, such as the rows behind one node
-  of a flamegraph built with `MERGE SIBLINGS`. A tree built with `KEY PATHS`, like
+  of a flamegraph built with `MERGE PATHS`. A tree built with `KEY PATHS`, like
   the class tree in §6.5, keeps this through its keys.
 - **Interval `OVERLAY`**, priority/z-order compositing (a higher lane replaces a
   lower one on overlap, both survive outside); `MERGE` cannot hole-punch. The
