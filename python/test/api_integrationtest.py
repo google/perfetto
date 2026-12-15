@@ -162,6 +162,7 @@ class TestApi(unittest.TestCase):
   def test_close_stops_shell(self):
     tp = create_tp(trace=example_android_trace_path())
     shell = tp.subprocess
+    assert shell is not None
     self.assertIsNone(shell.poll())
     tp.close()
     # wait() raises TimeoutExpired if the shell is still running.
@@ -844,7 +845,9 @@ class TestApi(unittest.TestCase):
           self.assertGreater(len(names), 0)
           for name in names:
             with self.subTest(name=name):
-              data = tf.extractfile(name).read()
+              extracted = tf.extractfile(name)
+              assert extracted is not None
+              data = extracted.read()
               table = pa.ipc.open_file(io.BytesIO(data)).read_all()
               count = tp.query(
                   f'SELECT COUNT(*) AS c FROM {name[:-len(".arrow")]}'
@@ -901,6 +904,7 @@ class TestApiUnixSession(unittest.TestCase):
     # The server loads the trace, binds the socket and only then prints a
     # one-line startup record to stdout (its logs go to stderr). So any line
     # means the session is ready; EOF means the server exited.
+    assert server.stdout is not None
     if not server.stdout.readline():
       # The server wrote through a shared file offset, so rewind before reading.
       stderr_file.seek(0)
@@ -911,6 +915,7 @@ class TestApiUnixSession(unittest.TestCase):
   def _stop_server(server: subprocess.Popen):
     server.terminate()
     server.wait()
+    assert server.stdout is not None
     server.stdout.close()
 
   def test_query(self):
