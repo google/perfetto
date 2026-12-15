@@ -176,7 +176,7 @@ flowchart LR
   subgraph SQL["3. PerfettoSQL Next Pipeline"]
     GPT["GRAPH PATH TREE ... SPLIT weight\n(unroll wait DAG, split weight)"]
     TED["TREE EXPAND DOWN PATH FROM spc\n(splice local callstacks, charge leaf)"]
-    TMS["TREE MERGE SIBLINGS + ACCUMULATE UP\n(flamegraph)"]
+    TMS["TREE MERGE PATHS + ACCUMULATE UP\n(flamegraph)"]
   end
   SS --> SST
   AW --> SST
@@ -355,7 +355,7 @@ sum to 1, total weight is preserved in both top-down and bottom-up views:
   common ancestor `main` accumulates `50 + 50 = 100` rather than double-counting
   to `200`.
 * **Bottom-up:** After
-  `|> TREE INVERT |> TREE MERGE SIBLINGS BY name AGGREGATE SUM(self_weight) AS self_weight`,
+  `|> TREE INVERT |> TREE MERGE PATHS BY name AGGREGATE SUM(self_weight) AS self_weight`,
   the two copies of `query_db` become roots, merge by name, and sum back to
   `50 + 50 = 100`.
 
@@ -457,7 +457,7 @@ GRAPH PATH TREE
    )
    AGGREGATE SUM(self_weight) AS self_weight
 -- 4. Collapse identical frame paths into a flamegraph and sum subtrees.
-|> TREE MERGE SIBLINGS BY name, mapping_name, source_file
+|> TREE MERGE PATHS BY name, mapping_name, source_file
    AGGREGATE SUM(self_weight) AS self_weight
 |> TREE ACCUMULATE UP
    SUM(self_weight) AS cumulative_weight;
@@ -472,7 +472,7 @@ Existing tree operators handle the remaining view options:
 * **Runtime frames:** Adding `'runtime'` to `TREE CONTRACT AT` removes
   `tokio::runtime::park`, `asyncio.base_events._run_once`, or coroutine
   trampoline frames while preserving the user frames above and below them.
-* **Bottom-up view:** Adding `|> TREE INVERT` before `TREE MERGE SIBLINGS`
+* **Bottom-up view:** Adding `|> TREE INVERT` before `TREE MERGE PATHS`
   produces the bottom-up flamegraph.
 
 ### 4. Producer Mappings
