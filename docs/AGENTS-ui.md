@@ -696,15 +696,15 @@ Vite, so saving a fixture or a component it shows reloads the page.
   `ui/build --serve --no-build`.
 
 **Accessing a fixture:**
-`/component_harness.html#fixture=<name>[&theme=dark][&guides=0][&<arg>=<value>...]`
+`/component_harness.html#/<name>[?theme=dark&guides=0&<arg>=<value>...]`
 
 - `<name>` is the fixture file's path relative to `ui/src`, without
   `.fixture.ts`, plus the fixture's key, e.g.
   `widgets/popup/scroll_container` for the `scroll_container` export of
   `ui/src/widgets/popup.fixture.ts`.
-- Any other hash params are passed to the fixture as string args.
-- The sidebar includes **Dark mode** (`&theme=dark`) and **Show guides**
-  (`&guides=0` to hide crop marks around the component's edges) toggles. The fixture's
+- Any other query params after `?` are passed to the fixture as string args.
+- The sidebar includes **Dark mode** (`theme=dark`) and **Show guides**
+  (`guides=0` to hide crop marks around the component's edges) toggles. The fixture's
   root element is inside `#harness-root`; `window.__harnessReady` becomes `true`
   once it has rendered.
 - To look at a fixture as an agent, take a Playwright screenshot of the page

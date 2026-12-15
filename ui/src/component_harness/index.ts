@@ -13,7 +13,7 @@
 // limitations under the License.
 
 // Entry point of the component test harness (component_harness.html). Mounts
-// a single fixture, selected via #fixture=<name>, in isolation.
+// a single fixture, selected via #/<name>[?<params>], in isolation.
 
 // Keep this import first.
 import '../base/static_initializers';
@@ -49,22 +49,53 @@ interface HarnessState {
   mountKey: number;
 }
 
+const ROUTE_PREFIX = '#';
+
+function splitHash(hash: string): {
+  readonly fixtureName: string | undefined;
+  readonly params: URLSearchParams;
+} {
+  if (!hash.startsWith(ROUTE_PREFIX)) {
+    return {fixtureName: undefined, params: new URLSearchParams()};
+  }
+  const rest = hash.slice(ROUTE_PREFIX.length);
+  const qIdx = rest.indexOf('?');
+  const rawPath = qIdx === -1 ? rest : rest.slice(0, qIdx);
+  const rawQuery = qIdx === -1 ? '' : rest.slice(qIdx + 1);
+  const trimmed = rawPath.replace(/^\/+|\/+$/g, '');
+  let fixtureName: string | undefined;
+  if (trimmed !== '') {
+    try {
+      fixtureName = decodeURIComponent(trimmed);
+    } catch {
+      fixtureName = trimmed;
+    }
+  }
+  return {fixtureName, params: new URLSearchParams(rawQuery)};
+}
+
+function buildHash(
+  fixtureName: string | undefined,
+  params: URLSearchParams,
+): string {
+  const query = params.toString();
+  if (fixtureName === undefined) {
+    return query === '' ? '' : `${ROUTE_PREFIX}/?${query}`;
+  }
+  const base = `${ROUTE_PREFIX}/${fixtureName}`;
+  return query === '' ? base : `${base}?${query}`;
+}
+
 function parseHash(mountKey: number): HarnessState {
   const hash = location.hash;
-  const params = new URLSearchParams(hash.slice(1));
-  const fixtureName = params.get('fixture') ?? undefined;
+  const {fixtureName, params} = splitHash(hash);
   const theme: 'light' | 'dark' =
     params.get('theme') === 'dark' ? 'dark' : 'light';
   const chromeless = params.get('chromeless') === '1';
   const showGuides = !chromeless && params.get('guides') !== '0';
   const args: Record<string, string> = {};
   for (const [key, value] of params) {
-    if (
-      key === 'fixture' ||
-      key === 'theme' ||
-      key === 'guides' ||
-      key === 'chromeless'
-    ) {
+    if (key === 'theme' || key === 'guides' || key === 'chromeless') {
       continue;
     }
     args[key] = value;
@@ -106,28 +137,27 @@ function main() {
 
   // Links keep the current theme and guides toggle.
   const hrefFor = (name: string) => {
-    const next = new URLSearchParams({fixture: name});
+    const next = new URLSearchParams();
     if (state.theme === 'dark') next.set('theme', 'dark');
     if (!state.showGuides) next.set('guides', '0');
-    return `#${next}`;
+    return buildHash(name, next);
   };
   const updateHashParam = (key: string, value: string | undefined) => {
-    const next = new URLSearchParams(location.hash.slice(1));
+    const {params: next} = splitHash(location.hash);
     if (value !== undefined) {
       next.set(key, value);
     } else {
       next.delete(key);
     }
-    const hash = next.toString();
-    const nextHash = hash === '' ? '' : `#${hash}`;
+    const nextHash = buildHash(state.fixtureName, next);
     const base = `${location.pathname}${location.search}`;
     history.replaceState(null, '', `${base}${nextHash}`);
     harnessWindow.__harnessHash = nextHash;
   };
   const chromelessHref = () => {
-    const next = new URLSearchParams(location.hash.slice(1));
+    const {params: next} = splitHash(location.hash);
     next.set('chromeless', '1');
-    return `#${next}`;
+    return buildHash(state.fixtureName, next);
   };
   const setTheme = (nextTheme: 'light' | 'dark') => {
     state.theme = nextTheme;

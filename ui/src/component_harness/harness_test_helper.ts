@@ -36,9 +36,9 @@ export async function mountFixture(
   args: Readonly<Record<string, string>> = {},
   opts: MountOptions = {},
 ): Promise<Locator> {
-  const params = new URLSearchParams({fixture, chromeless: '1', ...args});
+  const params = new URLSearchParams({chromeless: '1', ...args});
   if (opts.theme) params.set('theme', opts.theme);
-  const hash = `#${params}`;
+  const hash = `#/${fixture}?${params}`;
   const currentUrl = new URL(page.url());
   const sameUrl =
     currentUrl.pathname.endsWith('/component_harness.html') &&
