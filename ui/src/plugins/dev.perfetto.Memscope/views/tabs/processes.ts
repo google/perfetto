@@ -855,10 +855,7 @@ class ProcessTable implements m.ClassComponent<ProcessTableAttrs> {
                       trigger: videoMenuItem,
                       position: PopupPosition.Right,
                     },
-                    m(
-                      'span.pf-button__tooltip',
-                      'Captures what each display showed during the profile.',
-                    ),
+                    'Captures what each display showed during the profile.',
                   ),
             ),
           )

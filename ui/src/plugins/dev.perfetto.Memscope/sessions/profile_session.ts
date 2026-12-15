@@ -218,7 +218,6 @@ function buildProcessProfileConfig(
           },
         },
       },
-      // No options, like the record page's "Display video frames" probe.
       ...(recordVideo
         ? [{config: {name: 'android.display.video', targetBufferName: 'video'}}]
         : []),
