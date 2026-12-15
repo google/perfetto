@@ -2097,8 +2097,9 @@ message VulkanMemoryConfig {
 
 // Begin of protos/perfetto/config/inode_file/inode_file_config.proto
 
-// WARNING: unmaintained and deprecated. Likely won't work at all on modern
-// systems.
+// No-op in perfetto v61+: traced_probes no longer provides the
+// linux.inode_file_map data source (deprecated in v52). Kept so that existing
+// configs still parse.
 message InodeFileConfig {
   message MountPointMappingEntry {
     optional string mountpoint = 1;
@@ -5459,7 +5460,7 @@ message DataSourceConfig {
 
   // Data source name: linux.ftrace
   optional FtraceConfig ftrace_config = 100 [lazy = true];
-  // Data source name: linux.inode_file_map
+  // Data source name: linux.inode_file_map (removed in perfetto v61)
   optional InodeFileConfig inode_file_config = 102 [lazy = true];
   // Data source name: linux.process_stats
   optional ProcessStatsConfig process_stats_config = 103 [lazy = true];
@@ -8647,7 +8648,8 @@ message ExtensionDescriptor {
 // Begin of protos/perfetto/trace/filesystem/inode_file_map.proto
 
 // Represents the mapping between inode numbers in a block device and their path
-// on the filesystem
+// on the filesystem. No longer emitted since perfetto v61 (the
+// linux.inode_file_map data source was removed).
 message InodeFileMap {
   // Representation of Entry
   message Entry {
@@ -14448,7 +14450,7 @@ message VulkanMemoryEventAnnotation {
 // types of the memory heaps.
 //
 // Next reserved id: 11 (up to 15).
-// Next id: 22.
+// Next id: 24.
 message VulkanMemoryEvent {
   enum Source {
     SOURCE_UNSPECIFIED = 0;
@@ -14500,6 +14502,17 @@ message VulkanMemoryEvent {
   optional uint64 caller_iid = 7;
   optional AllocationScope allocation_scope = 8;
   // Extra related information, e.g., create configs, etc.
+  // Recognized annotation keys in Trace Processor:
+  // - "offset" (int_value): fallback offset within device_memory when the
+  //   native `offset` field is unset.
+  // - "object_type" (int_value): VkObjectType on SOURCE_DRIVER events
+  //   (9 = VK_OBJECT_TYPE_BUFFER, 10 = VK_OBJECT_TYPE_IMAGE) used to
+  //   disambiguate `usage_flags` bit meanings.
+  // - "cluster" (string_iid): fallback cluster label when `usage_flags` is
+  //   absent/0 (or `object_type` on SOURCE_DRIVER is neither buffer nor image),
+  //   or directly on SOURCE_UNSPECIFIED / SOURCE_DEVICE events. Empty strings
+  //   are ignored, and `"unbound_memory"` is reserved and ignored on
+  //   SOURCE_BUFFER and SOURCE_IMAGE events.
   repeated VulkanMemoryEventAnnotation annotations = 9;
 
   // Field IDs used for device memory (low sampling rate)
@@ -14507,11 +14520,20 @@ message VulkanMemoryEvent {
   optional fixed64 device_memory = 17;
   optional uint32 memory_type = 18;
   optional uint32 heap = 19;
+  // VkMemoryPropertyFlags of the VkDeviceMemory allocation on
+  // SOURCE_DEVICE_MEMORY events.
+  optional uint32 memory_property_flags = 22;
   optional fixed64 object_handle = 20;
   // Offset within device_memory (in bytes). Producers typically set this only
   // on OP_BIND / OP_DESTROY_BOUND events; Trace Processor imports it whenever
   // present.
   optional uint64 offset = 21;
+  // VkBufferUsageFlags (SOURCE_BUFFER) or VkImageUsageFlags (SOURCE_IMAGE)
+  // of the resource (or owning resource on SOURCE_DRIVER events). For buffers
+  // and images, producers may supply this on OP_CREATE (cached per resource
+  // handle until OP_DESTROY / full OP_DESTROY_BOUND) and/or directly on
+  // OP_BIND.
+  optional uint64 usage_flags = 23;
 }
 
 // End of protos/perfetto/trace/gpu/vulkan_memory_event.proto
@@ -17640,6 +17662,27 @@ message ProfilePacket {
     optional Histogram unwinding_time_us = 4;
     optional uint64 total_unwinding_time_us = 5;
     optional uint64 client_spinlock_blocked_us = 6;
+    // Number of samples whose first unwind attempt found the cached maps to be
+    // stale (invalid map, or DEX PC not in any map). This triggers a maps
+    // reparse and retry, unless rate limited.
+    optional uint64 stale_map_samples = 7;
+    // Number of samples that still found stale maps after the maps were
+    // reparsed and the unwind was retried.
+    optional uint64 stale_map_after_reparse_samples = 8;
+    // Number of samples whose callstack contains at least one frame without a
+    // known mapping (shown as "unknown" in profiles). Synthetic error frames
+    // are not counted.
+    optional uint64 unknown_mapping_samples = 9;
+    // Total number of frames without a known mapping, summed over all samples.
+    // Synthetic error frames are not counted.
+    optional uint64 unknown_mapping_frames = 10;
+    // Number of samples whose callstack contains at least one frame without a
+    // function name after on-device symbolization, with or without a known
+    // mapping. Synthetic error frames are not counted.
+    optional uint64 unknown_frame_samples = 11;
+    // Total number of frames without a function name, summed over all samples.
+    // Includes the frames counted in unknown_mapping_frames.
+    optional uint64 unknown_frames = 12;
   }
 
   repeated ProcessHeapSamples process_dumps = 5;

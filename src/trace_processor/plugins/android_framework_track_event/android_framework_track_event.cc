@@ -436,14 +436,10 @@ class AndroidFrameworkTrackEventPlugin
     EnsureTable();
     module_context->modules.emplace_back(std::make_unique<StartDumpModule>(
         module_context, trace_context, table_.get()));
-  }
-
-  void RegisterTrackEventExtensions(
-      TrackEventExtensionParserContext* ctx,
-      TraceProcessorContext* trace_context) override {
-    EnsureTable();
-    ctx->parsers.emplace_back(
-        std::make_unique<Parser>(ctx, trace_context, table_.get()));
+    if (auto* ext_ctx = module_context->track_event_extension_parser_context) {
+      ext_ctx->parsers.emplace_back(
+          std::make_unique<Parser>(ext_ctx, trace_context, table_.get()));
+    }
   }
 
  private:

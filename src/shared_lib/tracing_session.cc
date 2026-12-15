@@ -19,49 +19,87 @@
 #include <condition_variable>
 #include <mutex>
 
+#include "perfetto/base/logging.h"
 #include "perfetto/tracing/tracing.h"
 #include "protos/perfetto/config/trace_config.gen.h"
 
-struct PerfettoTracingSessionImpl* PerfettoTracingSessionSystemCreate() {
+namespace {
+
+static_assert(static_cast<uint32_t>(PERFETTO_TRACING_ERROR_DISCONNECTED) ==
+              static_cast<uint32_t>(perfetto::TracingError::kDisconnected));
+static_assert(static_cast<uint32_t>(PERFETTO_TRACING_ERROR_TRACING_FAILED) ==
+              static_cast<uint32_t>(perfetto::TracingError::kTracingFailed));
+
+perfetto::TracingSession* AsTracingSession(
+    struct PerfettoTracingSessionImpl* session) {
+  PERFETTO_CHECK(session);
+  return reinterpret_cast<perfetto::TracingSession*>(session);
+}
+
+struct PerfettoTracingSessionImpl* CreateSession(
+    perfetto::BackendType backend) {
+  if (!perfetto::Tracing::IsInitialized()) {
+    return nullptr;
+  }
   std::unique_ptr<perfetto::TracingSession> tracing_session =
-      perfetto::Tracing::NewTrace(perfetto::kSystemBackend);
+      perfetto::Tracing::NewTrace(backend);
   return reinterpret_cast<struct PerfettoTracingSessionImpl*>(
       tracing_session.release());
 }
 
+}  // namespace
+
+struct PerfettoTracingSessionImpl* PerfettoTracingSessionSystemCreate() {
+  return CreateSession(perfetto::kSystemBackend);
+}
+
 struct PerfettoTracingSessionImpl* PerfettoTracingSessionInProcessCreate() {
-  std::unique_ptr<perfetto::TracingSession> tracing_session =
-      perfetto::Tracing::NewTrace(perfetto::kInProcessBackend);
-  return reinterpret_cast<struct PerfettoTracingSessionImpl*>(
-      tracing_session.release());
+  return CreateSession(perfetto::kInProcessBackend);
 }
 
 void PerfettoTracingSessionSetup(struct PerfettoTracingSessionImpl* session,
                                  void* cfg_begin,
                                  size_t cfg_len) {
-  auto* ts = reinterpret_cast<perfetto::TracingSession*>(session);
+  auto* ts = AsTracingSession(session);
   perfetto::TraceConfig cfg;
   cfg.ParseFromArray(cfg_begin, cfg_len);
   ts->Setup(cfg);
 }
 
+void PerfettoTracingSessionSetErrorCb(
+    struct PerfettoTracingSessionImpl* session,
+    PerfettoTracingSessionErrorCb cb,
+    void* user_arg) {
+  auto* ts = AsTracingSession(session);
+  if (cb) {
+    ts->SetOnErrorCallback([session, cb, user_arg](perfetto::TracingError err) {
+      cb(session, static_cast<uint32_t>(err.code), err.message.c_str(),
+         user_arg);
+    });
+  } else {
+    ts->SetOnErrorCallback(nullptr);
+  }
+}
+
 void PerfettoTracingSessionSetStopCb(struct PerfettoTracingSessionImpl* session,
                                      PerfettoTracingSessionStopCb cb,
                                      void* user_arg) {
-  auto* ts = reinterpret_cast<perfetto::TracingSession*>(session);
-  ts->SetOnStopCallback([session, cb, user_arg]() { cb(session, user_arg); });
+  auto* ts = AsTracingSession(session);
+  if (cb) {
+    ts->SetOnStopCallback([session, cb, user_arg]() { cb(session, user_arg); });
+  } else {
+    ts->SetOnStopCallback(nullptr);
+  }
 }
 
 void PerfettoTracingSessionStartAsync(
     struct PerfettoTracingSessionImpl* session) {
-  auto* ts = reinterpret_cast<perfetto::TracingSession*>(session);
-  ts->Start();
+  AsTracingSession(session)->Start();
 }
 
 void PerfettoTracingSessionStartBlocking(
     struct PerfettoTracingSessionImpl* session) {
-  auto* ts = reinterpret_cast<perfetto::TracingSession*>(session);
-  ts->StartBlocking();
+  AsTracingSession(session)->StartBlocking();
 }
 
 void PerfettoTracingSessionFlushAsync(
@@ -69,7 +107,7 @@ void PerfettoTracingSessionFlushAsync(
     uint32_t timeout_ms,
     PerfettoTracingSessionFlushCb cb,
     void* user_arg) {
-  auto* ts = reinterpret_cast<perfetto::TracingSession*>(session);
+  auto* ts = AsTracingSession(session);
   std::function<void(bool)> flush_cb = [](bool) {};
   if (cb) {
     flush_cb = [cb, session, user_arg](bool success) {
@@ -82,27 +120,24 @@ void PerfettoTracingSessionFlushAsync(
 bool PerfettoTracingSessionFlushBlocking(
     struct PerfettoTracingSessionImpl* session,
     uint32_t timeout_ms) {
-  auto* ts = reinterpret_cast<perfetto::TracingSession*>(session);
-  return ts->FlushBlocking(timeout_ms);
+  return AsTracingSession(session)->FlushBlocking(timeout_ms);
 }
 
 void PerfettoTracingSessionStopAsync(
     struct PerfettoTracingSessionImpl* session) {
-  auto* ts = reinterpret_cast<perfetto::TracingSession*>(session);
-  ts->Stop();
+  AsTracingSession(session)->Stop();
 }
 
 void PerfettoTracingSessionStopBlocking(
     struct PerfettoTracingSessionImpl* session) {
-  auto* ts = reinterpret_cast<perfetto::TracingSession*>(session);
-  ts->StopBlocking();
+  AsTracingSession(session)->StopBlocking();
 }
 
 void PerfettoTracingSessionReadTraceBlocking(
     struct PerfettoTracingSessionImpl* session,
     PerfettoTracingSessionReadCb callback,
     void* user_arg) {
-  auto* ts = reinterpret_cast<perfetto::TracingSession*>(session);
+  auto* ts = AsTracingSession(session);
 
   std::mutex mutex;
   std::condition_variable cv;

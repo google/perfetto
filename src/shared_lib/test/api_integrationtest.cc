@@ -1913,6 +1913,10 @@ TEST(SharedLibNonInitializedTest, TeMacro) {
   PERFETTO_TE(cat1, PERFETTO_TE_INSTANT(""));
 }
 
+TEST(SharedLibNonInitializedTest, SessionCreateReturnsNull) {
+  EXPECT_EQ(PerfettoTracingSessionCreate(PERFETTO_BACKEND_IN_PROCESS), nullptr);
+}
+
 class SharedLibTrackEventTest : public testing::Test {
  protected:
   void SetUp() override {
@@ -4100,6 +4104,125 @@ TEST_F(SharedLibTrackEventTest, TrackEventHlRegisteredNamedAndStateParams) {
                       PbField(
                           perfetto_protos_TrackDescriptor_state_field_number,
                           MsgField(_))))))))));
+}
+
+TEST_F(SharedLibTrackEventTest, SlowAndDebugTagsDisabledByDefault) {
+  const char* debug_tags[] = {"debug"};
+  const char* slow_tags[] = {"slow"};
+  struct PerfettoTeCategory plain = {
+      &perfetto_atomic_false, nullptr, {"pref.plain", nullptr, nullptr, 0}, 0};
+  struct PerfettoTeCategory dbg = {
+      &perfetto_atomic_false, nullptr, {"pref.dbg", nullptr, debug_tags, 1}, 0};
+  struct PerfettoTeCategory slow = {
+      &perfetto_atomic_false, nullptr, {"pref.slow", nullptr, slow_tags, 1}, 0};
+  struct PerfettoTeCategory* cats[] = {&plain, &dbg, &slow};
+  PerfettoTeRegisterCategories(cats, 3);
+
+  // Prefix pattern leaves slow and debug categories disabled by default.
+  {
+    TracingSession s = TracingSession::Builder()
+                           .set_data_source_name("track_event")
+                           .add_enabled_category("pref*")
+                           .Build();
+    EXPECT_TRUE(PERFETTO_TE_IS_CATEGORY_ENABLED(plain));
+    EXPECT_FALSE(PERFETTO_TE_IS_CATEGORY_ENABLED(dbg));
+    EXPECT_FALSE(PERFETTO_TE_IS_CATEGORY_ENABLED(slow));
+  }
+
+  // Exact category name still enables a debug-tagged category.
+  {
+    TracingSession s = TracingSession::Builder()
+                           .set_data_source_name("track_event")
+                           .add_enabled_category("pref.dbg")
+                           .Build();
+    EXPECT_FALSE(PERFETTO_TE_IS_CATEGORY_ENABLED(plain));
+    EXPECT_TRUE(PERFETTO_TE_IS_CATEGORY_ENABLED(dbg));
+    EXPECT_FALSE(PERFETTO_TE_IS_CATEGORY_ENABLED(slow));
+  }
+
+  // Explicit enabled_tags enables matching tagged categories.
+  {
+    TracingSession s = TracingSession::Builder()
+                           .set_data_source_name("track_event")
+                           .add_enabled_tag("debug")
+                           .Build();
+    EXPECT_FALSE(PERFETTO_TE_IS_CATEGORY_ENABLED(plain));
+    EXPECT_TRUE(PERFETTO_TE_IS_CATEGORY_ENABLED(dbg));
+    EXPECT_FALSE(PERFETTO_TE_IS_CATEGORY_ENABLED(slow));
+  }
+
+  // Unrelated enabled_tags still leaves slow and debug categories disabled.
+  {
+    TracingSession s = TracingSession::Builder()
+                           .set_data_source_name("track_event")
+                           .add_enabled_category("pref*")
+                           .add_enabled_tag("other")
+                           .Build();
+    EXPECT_TRUE(PERFETTO_TE_IS_CATEGORY_ENABLED(plain));
+    EXPECT_FALSE(PERFETTO_TE_IS_CATEGORY_ENABLED(dbg));
+    EXPECT_FALSE(PERFETTO_TE_IS_CATEGORY_ENABLED(slow));
+  }
+
+  // Explicit disabled_tags overrides the default slow/debug disable list.
+  {
+    TracingSession s = TracingSession::Builder()
+                           .set_data_source_name("track_event")
+                           .add_enabled_category("pref*")
+                           .add_disabled_tag("other")
+                           .Build();
+    EXPECT_TRUE(PERFETTO_TE_IS_CATEGORY_ENABLED(plain));
+    EXPECT_TRUE(PERFETTO_TE_IS_CATEGORY_ENABLED(dbg));
+    EXPECT_TRUE(PERFETTO_TE_IS_CATEGORY_ENABLED(slow));
+  }
+
+  PerfettoTeUnregisterCategories(cats, 3);
+}
+
+TEST_F(SharedLibTrackEventTest, TracingSessionErrorCallback) {
+  struct CallbackState {
+    WaitableEvent called;
+    uint32_t code = PERFETTO_TRACING_ERROR_UNSPECIFIED;
+    std::string message;
+  } cb_state;
+
+  struct PerfettoTracingSessionImpl* ts =
+      PerfettoTracingSessionCreate(PERFETTO_BACKEND_IN_PROCESS);
+  ASSERT_NE(ts, nullptr);
+  PerfettoTracingSessionSetErrorCb(
+      ts,
+      [](struct PerfettoTracingSessionImpl*, uint32_t code, const char* message,
+         void* user_arg) {
+        auto* state = static_cast<CallbackState*>(user_arg);
+        state->code = code;
+        state->message = message ? message : "";
+        state->called.Notify();
+      },
+      &cb_state);
+
+  // Requesting a duration_ms above the service limit makes EnableTracing() fail
+  // asynchronously with TRACING_FAILED and wake up StartBlocking().
+  struct PerfettoPbMsgWriter writer;
+  struct PerfettoHeapBuffer* hb = PerfettoHeapBufferCreate(&writer);
+  struct perfetto_protos_TraceConfig invalid_dur_cfg;
+  PerfettoPbMsgInit(&invalid_dur_cfg.msg, &writer);
+  perfetto_protos_TraceConfig_set_duration_ms(&invalid_dur_cfg, UINT32_MAX);
+  size_t cfg_size = PerfettoPbMsgWriterGetWrittenSize(&writer);
+  std::vector<uint8_t> cfg_bytes(cfg_size);
+  PerfettoHeapBufferCopyInto(hb, &writer, cfg_bytes.data(), cfg_size);
+  PerfettoHeapBufferDestroy(hb, &writer);
+
+  PerfettoTracingSessionSetup(ts, cfg_bytes.data(), cfg_size);
+  PerfettoTracingSessionStartBlocking(ts);
+
+  cb_state.called.WaitForNotification();
+  EXPECT_EQ(cb_state.code, PERFETTO_TRACING_ERROR_TRACING_FAILED);
+  EXPECT_FALSE(cb_state.message.empty());
+
+  // Clear the callback and synchronize the consumer thread before cb_state
+  // goes out of scope so teardown disconnect cannot invoke it on dead stack.
+  PerfettoTracingSessionSetErrorCb(ts, nullptr, nullptr);
+  PerfettoTracingSessionStopBlocking(ts);
+  PerfettoTracingSessionDestroy(ts);
 }
 
 }  // namespace

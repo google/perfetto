@@ -3240,10 +3240,14 @@ class GpuCounterDescriptor(_message.Message):
             VALUE_TYPE_INCREMENTAL_SUM: _ClassVar[GpuCounterDescriptor.GpuCounterSpec.ValueType]
             VALUE_TYPE_PER_TIME_RATE: _ClassVar[GpuCounterDescriptor.GpuCounterSpec.ValueType]
             VALUE_TYPE_PERCENT: _ClassVar[GpuCounterDescriptor.GpuCounterSpec.ValueType]
+            VALUE_TYPE_RATIO: _ClassVar[GpuCounterDescriptor.GpuCounterSpec.ValueType]
+            VALUE_TYPE_INSTANTANEOUS: _ClassVar[GpuCounterDescriptor.GpuCounterSpec.ValueType]
         VALUE_TYPE_UNSPECIFIED: GpuCounterDescriptor.GpuCounterSpec.ValueType
         VALUE_TYPE_INCREMENTAL_SUM: GpuCounterDescriptor.GpuCounterSpec.ValueType
         VALUE_TYPE_PER_TIME_RATE: GpuCounterDescriptor.GpuCounterSpec.ValueType
         VALUE_TYPE_PERCENT: GpuCounterDescriptor.GpuCounterSpec.ValueType
+        VALUE_TYPE_RATIO: GpuCounterDescriptor.GpuCounterSpec.ValueType
+        VALUE_TYPE_INSTANTANEOUS: GpuCounterDescriptor.GpuCounterSpec.ValueType
         COUNTER_ID_FIELD_NUMBER: _ClassVar[int]
         NAME_FIELD_NUMBER: _ClassVar[int]
         DESCRIPTION_FIELD_NUMBER: _ClassVar[int]
@@ -16915,7 +16919,7 @@ class VulkanMemoryEventAnnotation(_message.Message):
     def __init__(self, key_iid: _Optional[int] = ..., int_value: _Optional[int] = ..., double_value: _Optional[float] = ..., string_iid: _Optional[int] = ...) -> None: ...
 
 class VulkanMemoryEvent(_message.Message):
-    __slots__ = ("source", "operation", "timestamp", "pid", "tid", "memory_address", "memory_size", "caller_iid", "allocation_scope", "annotations", "device", "device_memory", "memory_type", "heap", "object_handle", "offset")
+    __slots__ = ("source", "operation", "timestamp", "pid", "tid", "memory_address", "memory_size", "caller_iid", "allocation_scope", "annotations", "device", "device_memory", "memory_type", "heap", "memory_property_flags", "object_handle", "offset", "usage_flags")
     class Source(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
         __slots__ = ()
         SOURCE_UNSPECIFIED: _ClassVar[VulkanMemoryEvent.Source]
@@ -16972,8 +16976,10 @@ class VulkanMemoryEvent(_message.Message):
     DEVICE_MEMORY_FIELD_NUMBER: _ClassVar[int]
     MEMORY_TYPE_FIELD_NUMBER: _ClassVar[int]
     HEAP_FIELD_NUMBER: _ClassVar[int]
+    MEMORY_PROPERTY_FLAGS_FIELD_NUMBER: _ClassVar[int]
     OBJECT_HANDLE_FIELD_NUMBER: _ClassVar[int]
     OFFSET_FIELD_NUMBER: _ClassVar[int]
+    USAGE_FLAGS_FIELD_NUMBER: _ClassVar[int]
     source: VulkanMemoryEvent.Source
     operation: VulkanMemoryEvent.Operation
     timestamp: int
@@ -16988,9 +16994,11 @@ class VulkanMemoryEvent(_message.Message):
     device_memory: int
     memory_type: int
     heap: int
+    memory_property_flags: int
     object_handle: int
     offset: int
-    def __init__(self, source: _Optional[_Union[VulkanMemoryEvent.Source, str]] = ..., operation: _Optional[_Union[VulkanMemoryEvent.Operation, str]] = ..., timestamp: _Optional[int] = ..., pid: _Optional[int] = ..., tid: _Optional[int] = ..., memory_address: _Optional[int] = ..., memory_size: _Optional[int] = ..., caller_iid: _Optional[int] = ..., allocation_scope: _Optional[_Union[VulkanMemoryEvent.AllocationScope, str]] = ..., annotations: _Optional[_Iterable[_Union[VulkanMemoryEventAnnotation, _Mapping]]] = ..., device: _Optional[int] = ..., device_memory: _Optional[int] = ..., memory_type: _Optional[int] = ..., heap: _Optional[int] = ..., object_handle: _Optional[int] = ..., offset: _Optional[int] = ...) -> None: ...
+    usage_flags: int
+    def __init__(self, source: _Optional[_Union[VulkanMemoryEvent.Source, str]] = ..., operation: _Optional[_Union[VulkanMemoryEvent.Operation, str]] = ..., timestamp: _Optional[int] = ..., pid: _Optional[int] = ..., tid: _Optional[int] = ..., memory_address: _Optional[int] = ..., memory_size: _Optional[int] = ..., caller_iid: _Optional[int] = ..., allocation_scope: _Optional[_Union[VulkanMemoryEvent.AllocationScope, str]] = ..., annotations: _Optional[_Iterable[_Union[VulkanMemoryEventAnnotation, _Mapping]]] = ..., device: _Optional[int] = ..., device_memory: _Optional[int] = ..., memory_type: _Optional[int] = ..., heap: _Optional[int] = ..., memory_property_flags: _Optional[int] = ..., object_handle: _Optional[int] = ..., offset: _Optional[int] = ..., usage_flags: _Optional[int] = ...) -> None: ...
 
 class InternedString(_message.Message):
     __slots__ = ("iid", "str")
@@ -19181,20 +19189,32 @@ class ProfilePacket(_message.Message):
         buckets: _containers.RepeatedCompositeFieldContainer[ProfilePacket.Histogram.Bucket]
         def __init__(self, buckets: _Optional[_Iterable[_Union[ProfilePacket.Histogram.Bucket, _Mapping]]] = ...) -> None: ...
     class ProcessStats(_message.Message):
-        __slots__ = ("unwinding_errors", "heap_samples", "map_reparses", "unwinding_time_us", "total_unwinding_time_us", "client_spinlock_blocked_us")
+        __slots__ = ("unwinding_errors", "heap_samples", "map_reparses", "unwinding_time_us", "total_unwinding_time_us", "client_spinlock_blocked_us", "stale_map_samples", "stale_map_after_reparse_samples", "unknown_mapping_samples", "unknown_mapping_frames", "unknown_frame_samples", "unknown_frames")
         UNWINDING_ERRORS_FIELD_NUMBER: _ClassVar[int]
         HEAP_SAMPLES_FIELD_NUMBER: _ClassVar[int]
         MAP_REPARSES_FIELD_NUMBER: _ClassVar[int]
         UNWINDING_TIME_US_FIELD_NUMBER: _ClassVar[int]
         TOTAL_UNWINDING_TIME_US_FIELD_NUMBER: _ClassVar[int]
         CLIENT_SPINLOCK_BLOCKED_US_FIELD_NUMBER: _ClassVar[int]
+        STALE_MAP_SAMPLES_FIELD_NUMBER: _ClassVar[int]
+        STALE_MAP_AFTER_REPARSE_SAMPLES_FIELD_NUMBER: _ClassVar[int]
+        UNKNOWN_MAPPING_SAMPLES_FIELD_NUMBER: _ClassVar[int]
+        UNKNOWN_MAPPING_FRAMES_FIELD_NUMBER: _ClassVar[int]
+        UNKNOWN_FRAME_SAMPLES_FIELD_NUMBER: _ClassVar[int]
+        UNKNOWN_FRAMES_FIELD_NUMBER: _ClassVar[int]
         unwinding_errors: int
         heap_samples: int
         map_reparses: int
         unwinding_time_us: ProfilePacket.Histogram
         total_unwinding_time_us: int
         client_spinlock_blocked_us: int
-        def __init__(self, unwinding_errors: _Optional[int] = ..., heap_samples: _Optional[int] = ..., map_reparses: _Optional[int] = ..., unwinding_time_us: _Optional[_Union[ProfilePacket.Histogram, _Mapping]] = ..., total_unwinding_time_us: _Optional[int] = ..., client_spinlock_blocked_us: _Optional[int] = ...) -> None: ...
+        stale_map_samples: int
+        stale_map_after_reparse_samples: int
+        unknown_mapping_samples: int
+        unknown_mapping_frames: int
+        unknown_frame_samples: int
+        unknown_frames: int
+        def __init__(self, unwinding_errors: _Optional[int] = ..., heap_samples: _Optional[int] = ..., map_reparses: _Optional[int] = ..., unwinding_time_us: _Optional[_Union[ProfilePacket.Histogram, _Mapping]] = ..., total_unwinding_time_us: _Optional[int] = ..., client_spinlock_blocked_us: _Optional[int] = ..., stale_map_samples: _Optional[int] = ..., stale_map_after_reparse_samples: _Optional[int] = ..., unknown_mapping_samples: _Optional[int] = ..., unknown_mapping_frames: _Optional[int] = ..., unknown_frame_samples: _Optional[int] = ..., unknown_frames: _Optional[int] = ...) -> None: ...
     class ProcessHeapSamples(_message.Message):
         __slots__ = ("pid", "from_startup", "rejected_concurrent", "disconnected", "buffer_overran", "client_error", "buffer_corrupted", "hit_guardrail", "heap_name", "sampling_interval_bytes", "orig_sampling_interval_bytes", "timestamp", "start_timestamp", "stats", "samples")
         class ClientError(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):

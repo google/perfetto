@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {UNATTRIBUTED} from '../ownership';
+import {featureName, type FeatureName} from '../../base/feature_name';
+import {attributionKey, UNATTRIBUTED} from '../ownership';
 import {ScreenSnapshot} from './screen_snapshot';
 
 let root: HTMLElement;
@@ -50,17 +51,23 @@ function layout(
   return el;
 }
 
-function div(attrs: {owner?: string; style?: string} = {}): HTMLElement {
+function div(
+  attrs: {owner?: string; feature?: string; style?: string} = {},
+): HTMLElement {
   const el = document.createElement('div');
   if (attrs.owner !== undefined) el.setAttribute('data-owner', attrs.owner);
+  if (attrs.feature !== undefined) {
+    el.setAttribute('data-feature', attrs.feature);
+  }
   if (attrs.style !== undefined) el.setAttribute('style', attrs.style);
   return el;
 }
 
 // The boxes a snapshot of the page reads, as plain objects.
 function readBoxes() {
-  return ScreenSnapshot.take().boxes.map(({owner, bounds}) => ({
+  return ScreenSnapshot.take().boxes.map(({owner, feature, bounds}) => ({
     owner,
+    ...(feature !== undefined && {feature}),
     left: bounds.left,
     top: bounds.top,
     right: bounds.right,
@@ -95,6 +102,48 @@ describe('ScreenSnapshot.take', () => {
     wrapper.append(layout(div({owner: 'b'}), 0, 0, 10, 10));
     root.append(wrapper);
     expect(readBoxes().map((b) => b.owner)).toEqual(['a', 'b']);
+  });
+
+  test('reads data-feature wrappers and stops features at nested owners', () => {
+    const outer = layout(div({owner: 'a'}), 0, 0, 100, 100);
+    const featureWrapper = div({
+      feature: 'estimates_tab',
+      style: 'display: contents',
+    });
+    const chart = layout(div(), 10, 10, 50, 50);
+    const nestedOwner = layout(div({owner: 'b'}), 20, 20, 30, 30);
+    featureWrapper.append(chart, nestedOwner);
+    outer.append(featureWrapper);
+    root.append(outer);
+
+    expect(readBoxes()).toEqual([
+      {owner: 'a', left: 0, top: 0, right: 100, bottom: 100},
+      {
+        owner: 'a',
+        feature: 'estimates_tab',
+        left: 10,
+        top: 10,
+        right: 50,
+        bottom: 50,
+      },
+      {
+        owner: 'a',
+        feature: 'estimates_tab',
+        left: 20,
+        top: 20,
+        right: 30,
+        bottom: 30,
+      },
+      {owner: 'b', left: 20, top: 20, right: 30, bottom: 30},
+    ]);
+
+    const snapshot = ScreenSnapshot.take();
+    expect(snapshot.findAttributionAt(5, 5)).toEqual({owner: 'a'});
+    expect(snapshot.findAttributionAt(15, 15)).toEqual({
+      owner: 'a',
+      feature: 'estimates_tab',
+    });
+    expect(snapshot.findAttributionAt(25, 25)).toEqual({owner: 'b'});
   });
 
   describe('overlays', () => {
@@ -182,12 +231,44 @@ describe('ScreenSnapshot', () => {
     top: number,
     right: number,
     bottom: number,
-  ) => ({owner, bounds: {left, top, right, bottom}});
+    feature?: FeatureName,
+  ) => ({
+    owner,
+    ...(feature !== undefined && {feature}),
+    bounds: {left, top, right, bottom},
+  });
 
   test('parts no box covers are unattributed', () => {
     const snapshot = new ScreenSnapshot(VIEWPORT, [box('a', 0, 0, 50, 50)]);
     expect(snapshot.findOwnerAt(20, 20)).toBe('a');
     expect(snapshot.findOwnerAt(70, 70)).toBe(UNATTRIBUTED);
+  });
+
+  test('findAttributionAt and listRegions preserve features', () => {
+    const f = featureName('cpu_chart');
+    const snapshot = new ScreenSnapshot(VIEWPORT, [
+      box('a', 0, 0, 100, 100),
+      box('a', 0, 0, 50, 100, f),
+    ]);
+    expect(snapshot.findAttributionAt(25, 50)).toEqual({
+      owner: 'a',
+      feature: f,
+    });
+    expect(snapshot.findAttributionAt(75, 50)).toEqual({owner: 'a'});
+    expect(snapshot.listRegions()).toEqual([
+      {
+        owner: 'a',
+        feature: f,
+        bounds: {left: 0, top: 0, right: 50, bottom: 100},
+      },
+      {owner: 'a', bounds: {left: 50, top: 0, right: 100, bottom: 100}},
+    ]);
+    expect(snapshot.computeShares()).toEqual(
+      new Map([
+        [attributionKey({owner: 'a', feature: f}), 500],
+        ['a', 500],
+      ]),
+    );
   });
 
   test('shares are exact, in thousandths, including unattributed', () => {
@@ -269,5 +350,19 @@ describe('ScreenSnapshot.compareWithPage', () => {
     // With step 4, x = 50 is right on the edge between 'a' and 'b'.
     const result = snapshot.compareWithPage(4, 2);
     expect(result.disagreements.some((d) => d.x === 50)).toBe(false);
+  });
+
+  test('reports a disagreement when the owner matches but the feature differs', () => {
+    const aWithFeature = document.createElement('div');
+    aWithFeature.setAttribute('data-owner', 'a');
+    aWithFeature.setAttribute('data-feature', 'cpu_chart');
+    document.elementFromPoint = (x: number) => (x < 50 ? aWithFeature : b);
+
+    const result = snapshot.compareWithPage(25, 2);
+    expect(result.disagreements.length).toBeGreaterThan(0);
+    expect(result.disagreements[0]).toMatchObject({
+      pageOwner: 'a/cpu_chart',
+      snapshotOwner: 'a',
+    });
   });
 });

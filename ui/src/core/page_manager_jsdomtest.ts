@@ -14,6 +14,7 @@
 
 import m from 'mithril';
 import {afterEach, beforeEach, describe, expect, test} from 'vitest';
+import {featureName} from '../base/feature_name';
 import type {Analytics} from '../public/analytics';
 import {PageManagerImpl} from './page_manager';
 
@@ -110,5 +111,19 @@ describe('PageManagerImpl', () => {
     const pages = createPages();
     renderRoute(pages, '#!/missing');
     expect(getOpenPageOwner()).toBe('core');
+  });
+
+  test('labels the open page with its feature when registered', () => {
+    const pages = createPages();
+    pages.registerPage({
+      route: '/metrics',
+      render: () => m('.metrics'),
+      pluginId: 'com.example.Metrics',
+      feature: featureName('metrics_view'),
+    });
+    renderRoute(pages, '#!/metrics');
+    const wrapper = getOpenPage()?.querySelector('[data-owner]');
+    expect(wrapper?.getAttribute('data-owner')).toBe('com.example.Metrics');
+    expect(wrapper?.getAttribute('data-feature')).toBe('metrics_view');
   });
 });

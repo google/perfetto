@@ -104,7 +104,8 @@ struct TrackDescriptorFieldContext {
 // order, to the parser registered for its id and then reflected into the
 // args table unless the parser claimed it. In-tree fields such as
 // task_execution and out-of-tree extensions are handled alike; plugins
-// register theirs via RegisterTrackEventExtensions.
+// register theirs via PluginBase::RegisterProtoImporterModules (using
+// ProtoImporterModuleContext::track_event_extension_parser_context).
 //
 // Each field id is owned by exactly one parser. Dispatch happens after the
 // row has been inserted, so the parser receives its id.

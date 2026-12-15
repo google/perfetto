@@ -13,10 +13,11 @@
 // limitations under the License.
 
 import {afterEach, beforeEach, describe, expect, test, vi} from 'vitest';
+import {featureName} from '../../base/feature_name';
 import {OWNER_ATTRIBUTE} from '../../base/owner_attribute';
 import {CommandManagerImpl} from '../command_manager';
 import {OmniboxManagerImpl} from '../omnibox_manager';
-import {setOwner} from '../ownership';
+import {attributionKey, setOwner, UNATTRIBUTED} from '../ownership';
 import type {TraceLoadId} from './analytics_impl';
 import {MAX_INTERVAL_MS} from './plugin_usage/interval_controller';
 import {
@@ -179,14 +180,41 @@ describe('PluginUsageReporter', () => {
       });
     });
 
-    test("records user-run commands for the command's owner", () => {
-      const command = {id: 'cmd', name: 'Command', callback: () => {}};
-      setOwner(command, 'dev.perfetto.Sched');
-      reporter.userRanCommand(command);
+    test("records user-run commands for the command's owner and optional feature", () => {
+      const plain = {id: 'cmd', name: 'Command', callback: () => {}};
+      setOwner(plain, 'dev.perfetto.Sched');
+      reporter.userRanCommand(plain);
+
+      const featured = {
+        id: 'cmd_feature',
+        name: 'Featured command',
+        feature: featureName('pin_tracks'),
+        callback: () => {},
+      };
+      setOwner(featured, 'dev.perfetto.Sched');
+      reporter.userRanCommand(featured);
+
+      // An unowned command does not attach its feature to unattributed.
+      reporter.userRanCommand({
+        id: 'unowned',
+        name: 'Unowned',
+        feature: featureName('orphan'),
+        callback: () => {},
+      });
+
       vi.advanceTimersByTime(MAX_INTERVAL_MS);
       expect(reports[0]?.counts.get('dev.perfetto.Sched')?.interactions).toBe(
         1,
       );
+      expect(
+        reports[0]?.counts.get(
+          attributionKey({
+            owner: 'dev.perfetto.Sched',
+            feature: featureName('pin_tracks'),
+          }),
+        )?.interactions,
+      ).toBe(1);
+      expect(reports[0]?.counts.get(UNATTRIBUTED)?.interactions).toBe(1);
     });
 
     test('counts a button that runs a command once, as a click', async () => {
@@ -227,14 +255,18 @@ describe('PluginUsageReporter', () => {
 });
 
 describe('toPluginUsageEvents', () => {
-  test('makes one event per owner, sharing the report fields', () => {
+  test('makes one event per attributed entry, including feature only when present', () => {
+    const feature = featureName('estimates_tab/cpu_chart');
     const report: UsageReport = {
       reportId: 'report-1',
       traceLoadId: 'load-1' as TraceLoadId,
       intervalDurationMs: 60000,
       counts: new Map([
         ['timeline', {screenSamples: 8400, mouseMs: 250, interactions: 1}],
-        ['core', {screenSamples: 3600, mouseMs: 0, interactions: 0}],
+        [
+          attributionKey({owner: 'org.kernel.Wattson', feature}),
+          {screenSamples: 3600, mouseMs: 500, interactions: 2},
+        ],
       ]),
     };
     expect(toPluginUsageEvents(report)).toEqual([
@@ -253,10 +285,11 @@ describe('toPluginUsageEvents', () => {
         reportId: 'report-1',
         traceLoadId: 'load-1',
         intervalMs: 60000,
-        plugin: 'core',
+        plugin: 'org.kernel.Wattson',
+        feature,
         screenSamples: 3600,
-        mouseMs: 0,
-        interactions: 0,
+        mouseMs: 500,
+        interactions: 2,
       },
     ]);
   });

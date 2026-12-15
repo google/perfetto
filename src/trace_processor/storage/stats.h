@@ -725,7 +725,7 @@ namespace perfetto::trace_processor::stats {
        "Time (us) the heapprofd client was blocked on the spinlock."),         \
   F(heapprofd_last_profile_timestamp,     kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,         \
        "The timestamp (in trace time) for the last dump for a process"),       \
-  F(symbolization_tmp_build_id_not_found,     kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace,  \
+  F(symbolization_tmp_build_id_not_found,     kSingle,  kError,    kAnalysis, Scope::kGlobal,           \
        "Number of file mappings in /data/local/tmp without a build id. "       \
        "Symbolization doesn't work for executables in /data/local/tmp "        \
        "because of SELinux. Please use /data/local/tests"),                    \
@@ -760,7 +760,7 @@ namespace perfetto::trace_processor::stats {
   F(perf_guardrail_stop_ts,               kIndexed, kDataLoss, kTrace, Scope::kMachineAndTrace,    ""), \
   F(perf_unknown_record_type,             kIndexed, kInfo,     kAnalysis, Scope::kMachineAndTrace, ""), \
   F(perf_record_skipped,                  kIndexed, kError,    kAnalysis, Scope::kMachineAndTrace, ""), \
-  F(perf_samples_skipped,                 kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace,      \
+  F(perf_samples_skipped,                 kSingle,  kInfo,     kAnalysis, Scope::kMachineAndTrace,      \
       "Count of skipped perf samples that otherwise matched the tracing "      \
       "config. This will cause a process to be completely absent from the "    \
       "trace, but does *not* imply data loss for processes that do have "      \

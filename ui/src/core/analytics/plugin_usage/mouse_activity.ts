@@ -14,7 +14,7 @@
 
 import {DisposableStack} from '../../../base/disposable_stack';
 import {bindEventListener} from '../../../base/dom_utils';
-import {findAttributionForEventTarget} from '../../ownership';
+import {type Attribution, findAttributionForEventTarget} from '../../ownership';
 
 // Mouse activity is counted in steps of this length.
 export const MOUSE_STEP_MS = 250;
@@ -36,8 +36,8 @@ export class MouseActivity implements Disposable {
   private lastStep?: number;
 
   constructor(
-    // Called whenever a step of mouse activity is recorded for an owner.
-    private readonly onActivity: (owner: string, ms: number) => void,
+    // Called whenever a step of mouse activity is recorded.
+    private readonly onActivity: (attribution: Attribution, ms: number) => void,
   ) {
     // Listened for in the capture phase, so that handlers which stop
     // propagation don't hide them.
@@ -57,7 +57,6 @@ export class MouseActivity implements Disposable {
     const step = Math.floor(performance.now() / MOUSE_STEP_MS);
     if (step === this.lastStep) return;
     this.lastStep = step;
-    const {owner} = findAttributionForEventTarget(e.target);
-    this.onActivity(owner, MOUSE_STEP_MS);
+    this.onActivity(findAttributionForEventTarget(e.target), MOUSE_STEP_MS);
   }
 }

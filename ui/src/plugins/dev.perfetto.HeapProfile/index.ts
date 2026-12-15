@@ -462,11 +462,9 @@ export default class HeapProfilePlugin implements PerfettoPlugin {
         end: ctx.traceInfo.end,
         trackUris: trackUris.length > 0 ? trackUris : [uri],
       });
-      if (deeplinkArgs !== undefined) {
-        ctx.scrollTo({
-          track: {uri, expandGroup: true},
-        });
-      }
+      ctx.scrollTo({
+        track: {uri, expandGroup: true},
+      });
     }
   }
 

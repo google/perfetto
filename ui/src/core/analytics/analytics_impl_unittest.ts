@@ -13,8 +13,10 @@
 // limitations under the License.
 
 import {defer} from '../../base/deferred';
+import {featureName} from '../../base/feature_name';
 import type {Policy} from '../../public/policy';
 import {createFakeTraceInfo} from '../fake_trace_impl';
+import {setOwner} from '../ownership';
 import type {TraceInfoImpl} from '../trace_info_impl';
 import {type TraceLoadId, initAnalytics} from './analytics_impl';
 
@@ -351,6 +353,47 @@ describe('AnalyticsImpl', () => {
         undefined,
         'load-1',
       ]);
+    });
+
+    test('should send feature when present and omit it when absent', async () => {
+      const policy = policyWithAdvancedAnalytics(true);
+      const analytics = createAnalytics(() => policy);
+      await analytics.initialize();
+
+      const plainCmd = {id: 'plain', name: 'Plain', callback: () => {}};
+      setOwner(plainCmd, 'org.kernel.Wattson');
+      analytics.userRanCommand(plainCmd);
+
+      const featureCmd = {
+        id: 'featured',
+        name: 'Featured',
+        feature: featureName('estimates_tab'),
+        callback: () => {},
+      };
+      setOwner(featureCmd, 'org.kernel.Wattson');
+      analytics.userRanCommand(featureCmd);
+
+      vi.advanceTimersByTime(1000);
+      window.dispatchEvent(new Event('pagehide'));
+
+      const events = usageEvents();
+      expect(events).toContainEqual({
+        report_id: expect.any(String),
+        interval_ms: 1000,
+        plugin: 'org.kernel.Wattson',
+        screen_samples: 0,
+        mouse_ms: 0,
+        interactions: 1,
+      });
+      expect(events).toContainEqual({
+        report_id: expect.any(String),
+        interval_ms: 1000,
+        plugin: 'org.kernel.Wattson',
+        feature: 'estimates_tab',
+        screen_samples: 0,
+        mouse_ms: 0,
+        interactions: 1,
+      });
     });
 
     test('should send nothing when the policy is off', async () => {
