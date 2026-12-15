@@ -154,6 +154,41 @@ Collapses track groups matching a regular expression pattern.
 **Tip:** Use `".*"` to collapse all tracks as a starting point for focused
 analysis.
 
+---
+
+#### `dev.perfetto.SetTrackSettingByRegex`
+
+Sets a track setting on all tracks matching a regular expression pattern.
+
+**Arguments:**
+
+- `pattern` (string, required): Regular expression to match track names or
+  paths
+- `settingId` (string, required): Id of the setting (see below)
+- `value` (string, required): New value, validated against the setting
+- `nameOrPath` (string, optional): Whether to match against track names ("name")
+  or track paths ("path"). Defaults to "name"
+
+**Settings:**
+
+| Id                                      | Values                         |
+| --------------------------------------- | ------------------------------ |
+| `dev.perfetto.CounterTrack.ChartHeight` | `1`, `2`, `4`, `8`, `16`, `32` |
+| `dev.perfetto.CounterTrack.YMode`       | `value`, `delta`, `rate`       |
+| `dev.perfetto.CounterTrack.YRange`      | `all`, `viewport`              |
+| `dev.perfetto.CounterTrack.YDisplay`    | `zero`, `minmax`, `log`        |
+| `dev.perfetto.CounterTrack.YRounding`   | `strict`, `human_readable`     |
+| `dev.perfetto.StackSamples.ColorBy`     | `mapping`, `function`          |
+
+**Example:**
+
+```json
+{
+  "id": "dev.perfetto.SetTrackSettingByRegex",
+  "args": ["^mem\\.", "dev.perfetto.CounterTrack.ChartHeight", "4"]
+}
+```
+
 ### Debug Track Commands
 
 Create custom visualization tracks from SQL queries. Debug tracks are overlaid
