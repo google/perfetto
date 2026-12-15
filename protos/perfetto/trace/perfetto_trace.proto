@@ -2097,8 +2097,9 @@ message VulkanMemoryConfig {
 
 // Begin of protos/perfetto/config/inode_file/inode_file_config.proto
 
-// WARNING: unmaintained and deprecated. Likely won't work at all on modern
-// systems.
+// No-op in perfetto v61+: traced_probes no longer provides the
+// linux.inode_file_map data source (deprecated in v52). Kept so that existing
+// configs still parse.
 message InodeFileConfig {
   message MountPointMappingEntry {
     optional string mountpoint = 1;
@@ -5459,7 +5460,7 @@ message DataSourceConfig {
 
   // Data source name: linux.ftrace
   optional FtraceConfig ftrace_config = 100 [lazy = true];
-  // Data source name: linux.inode_file_map
+  // Data source name: linux.inode_file_map (removed in perfetto v61)
   optional InodeFileConfig inode_file_config = 102 [lazy = true];
   // Data source name: linux.process_stats
   optional ProcessStatsConfig process_stats_config = 103 [lazy = true];
@@ -8647,7 +8648,8 @@ message ExtensionDescriptor {
 // Begin of protos/perfetto/trace/filesystem/inode_file_map.proto
 
 // Represents the mapping between inode numbers in a block device and their path
-// on the filesystem
+// on the filesystem. No longer emitted since perfetto v61 (the
+// linux.inode_file_map data source was removed).
 message InodeFileMap {
   // Representation of Entry
   message Entry {
@@ -17660,6 +17662,27 @@ message ProfilePacket {
     optional Histogram unwinding_time_us = 4;
     optional uint64 total_unwinding_time_us = 5;
     optional uint64 client_spinlock_blocked_us = 6;
+    // Number of samples whose first unwind attempt found the cached maps to be
+    // stale (invalid map, or DEX PC not in any map). This triggers a maps
+    // reparse and retry, unless rate limited.
+    optional uint64 stale_map_samples = 7;
+    // Number of samples that still found stale maps after the maps were
+    // reparsed and the unwind was retried.
+    optional uint64 stale_map_after_reparse_samples = 8;
+    // Number of samples whose callstack contains at least one frame without a
+    // known mapping (shown as "unknown" in profiles). Synthetic error frames
+    // are not counted.
+    optional uint64 unknown_mapping_samples = 9;
+    // Total number of frames without a known mapping, summed over all samples.
+    // Synthetic error frames are not counted.
+    optional uint64 unknown_mapping_frames = 10;
+    // Number of samples whose callstack contains at least one frame without a
+    // function name after on-device symbolization, with or without a known
+    // mapping. Synthetic error frames are not counted.
+    optional uint64 unknown_frame_samples = 11;
+    // Total number of frames without a function name, summed over all samples.
+    // Includes the frames counted in unknown_mapping_frames.
+    optional uint64 unknown_frames = 12;
   }
 
   repeated ProcessHeapSamples process_dumps = 5;
