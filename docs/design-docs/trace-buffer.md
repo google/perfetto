@@ -383,6 +383,10 @@ option. Old chunks MUST go to make space to new chunks, no matter what.
 
 So overwrites are the equivalent of a no-stalling force-delete readback.
 
+However, only ProtoVM needs the overwritten packets. So, for producers without
+a ProtoVM, `DeleteNextChunksFor()` uses `EraseChunksInSeqOrder()` instead,
+which drops the chunks without parsing their packets, as TraceBufferV1 does.
+
 ## Core design
 
 There are two main data structures involved:
@@ -525,7 +529,8 @@ The offset of the chunk is also appended in the `SequenceState.chunks` list.
 After the first wrapping, writing a chunk involves deleting one or more
 existing chunks. The deletion operation `DeleteNextChunksFor()` is as complex
 as a readback, because it reconstructs packets being deleted in order, to pass
-them to ProtoVM.
+them to ProtoVM. Producers without a ProtoVM don't need this, so for them it
+uses the cheaper `EraseChunksInSeqOrder()`.
 
 So the writing itself is straightforward, but the deletion (overwrite) of
 existing chunks is where most of the complexity lies. This is described in
@@ -548,7 +553,9 @@ flowchart TD
     F -->|Yes| G[Update padding stats<br/>off += chunk.outer_size]
     F -->|No| H[Create ChunkSeqReader<br/>in kEraseMode]
     
-    H --> I[ReadNextPacketInSeqOrder loop]
+    H --> PV{ProtoVM for producer?}
+    PV -->|No| EZ[EraseChunksInSeqOrder]
+    PV -->|Yes| I[ReadNextPacketInSeqOrder loop]
     I --> J{Packet found?}
     J -->|Yes| K[Pass packet to ProtoVM<br/>has_cleared_fragments = true]
     J -->|No| L{has_cleared_fragments?}
@@ -559,6 +566,7 @@ flowchart TD
     
     O --> Q[Update overwrite stats<br/>off += chunk.outer_size]
     P --> Q
+    EZ --> Q
     
     Q --> R{More chunks in range?}
     R -->|Yes| C
