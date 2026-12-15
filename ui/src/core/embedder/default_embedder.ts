@@ -21,4 +21,5 @@ export class DefaultEmbedder implements Embedder {
   readonly extensionServer = undefined;
   readonly brandingBadge = undefined;
   readonly defaultPlugins = defaultPlugins;
+  readonly enableFestiveMode = false;
 }
