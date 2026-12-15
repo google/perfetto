@@ -30,9 +30,8 @@ namespace perfetto::trace_redaction {
 
 namespace {
 
-constexpr int32_t kSynthTgid = 9999;
-constexpr int32_t kSynthCpu0 = 10000;
-constexpr int32_t kSynthCpu1 = 10001;
+constexpr int32_t kSynthCpu0 = (1 << 22) + 2;
+constexpr int32_t kSynthCpu1 = (1 << 22) + 3;
 
 constexpr int32_t kTargetPidA = 200;
 constexpr int32_t kTargetPidB = 300;
@@ -48,8 +47,9 @@ constexpr auto kCommB = "comm-b";
 class MergeSyntheticSchedTest : public testing::Test {
  protected:
   void SetUp() override {
-    context_.synthetic_process = std::make_unique<SyntheticProcess>(
-        kSynthTgid, std::vector<int32_t>{kSynthCpu0, kSynthCpu1});
+    context_.synthetic_process = std::make_unique<SyntheticProcess>();
+    ASSERT_EQ(context_.synthetic_process->AddCpuThread(), kSynthCpu0);
+    ASSERT_EQ(context_.synthetic_process->AddCpuThread(), kSynthCpu1);
 
     auto* bundle = packet_.mutable_ftrace_events();
     bundle->set_cpu(kCpu0);
@@ -88,8 +88,7 @@ TEST(SyntheticProcessValidatorTest, ReturnsErrorIfSyntheticProcessMissing) {
 TEST(SyntheticProcessValidatorTest, ReturnsErrorIfSyntheticProcessTidsEmpty) {
   SyntheticProcessValidator validator;
   Context context;
-  context.synthetic_process =
-      std::make_unique<SyntheticProcess>(kSynthTgid, std::vector<int32_t>{});
+  context.synthetic_process = std::make_unique<SyntheticProcess>();
 
   auto status = validator.Validate(context);
   ASSERT_FALSE(status.ok());
@@ -101,10 +100,40 @@ TEST(SyntheticProcessValidatorTest, ReturnsErrorIfSyntheticProcessTidsEmpty) {
 TEST(SyntheticProcessValidatorTest, ReturnsOkIfSyntheticProcessValid) {
   SyntheticProcessValidator validator;
   Context context;
-  context.synthetic_process = std::make_unique<SyntheticProcess>(
-      kSynthTgid, std::vector<int32_t>{kSynthCpu0, kSynthCpu1});
+  context.synthetic_process = std::make_unique<SyntheticProcess>();
+  context.synthetic_process->AddCpuThread();
+  context.synthetic_process->AddCpuThread();
 
   ASSERT_OK(validator.Validate(context));
+}
+
+TEST(SyntheticProcessValidatorTest, AcceptsValidAddedThreads) {
+  SyntheticProcessValidator validator;
+  Context context;
+  context.synthetic_process = std::make_unique<SyntheticProcess>();
+  context.synthetic_process->AddCpuThread();
+  context.synthetic_process->AddCpuThread();
+  auto t1 = context.synthetic_process->AddThread("a binder");
+  auto t2 = context.synthetic_process->AddThread("b binder");
+  ASSERT_TRUE(t1.has_value());
+  ASSERT_TRUE(t2.has_value());
+  EXPECT_GT(*t1, context.synthetic_process->tgid());
+  EXPECT_GT(*t2, *t1);
+  ASSERT_OK(validator.Validate(context));
+}
+
+TEST(SyntheticProcessValidatorTest, RejectsTooManyThreads) {
+  Context context;
+  context.synthetic_process = std::make_unique<SyntheticProcess>();
+  context.synthetic_process->AddCpuThread();
+  context.synthetic_process->AddCpuThread();
+  // tgid + 2 CPU threads = 3; can add up to kMaxSynthThreads - 3 more.
+  const int32_t kRemaining = SyntheticProcess::kMaxSynthThreads - 3;
+  for (int32_t i = 0; i < kRemaining; ++i) {
+    ASSERT_TRUE(context.synthetic_process->AddThread("b").has_value());
+  }
+  // One more exceeds kMaxSynthThreads and is rejected at insertion time.
+  EXPECT_FALSE(context.synthetic_process->AddThread("b").has_value());
 }
 
 TEST_F(MergeSyntheticSchedTest, ReturnsErrorIfCpuOutOfBounds) {

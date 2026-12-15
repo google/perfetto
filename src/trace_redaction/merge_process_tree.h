@@ -69,7 +69,8 @@ using ProcessTreeThread = Context::ProcessTreeThread;
 //
 // The goal of the primitives in this file is to deduplicate the processtree
 // packets so that only a single process tree packet is emitted containing all
-// the threads and processes.
+// the threads and processes. They also run when the synthetic process holds
+// process (non-CPU) synthetic threads, which only AugmentProcessTrees lists.
 
 // Collects unique thread/process information from the trace
 class CollectProcessTrees : public CollectPrimitive {
@@ -77,7 +78,12 @@ class CollectProcessTrees : public CollectPrimitive {
   ~CollectProcessTrees() override = default;
 
   bool ShouldExecute(const Context& context) const override {
-    return context.process_tree_packets > 1;
+    // Also execute when process synthetic threads exist (even with <= 1 process
+    // tree packet) so any existing packet is folded into merged_process_tree
+    // before ReduceProcessTrees removes it and AugmentProcessTrees emits the
+    // combined tree.
+    return context.process_tree_packets > 1 ||
+           HasProcessSyntheticThreads(context);
   }
 
   base::Status Collect(const protos::pbzero::TracePacket::Decoder& packet,
@@ -91,7 +97,11 @@ class ReduceProcessTrees : public TransformPrimitive {
   ~ReduceProcessTrees() override = default;
 
   bool ShouldExecute(const Context& context) const override {
-    return context.process_tree_packets > 1;
+    // Must stay in sync with CollectProcessTrees / AugmentProcessTrees so an
+    // existing single process tree packet is replaced rather than duplicated
+    // when process synthetic threads force AugmentProcessTrees to run.
+    return context.process_tree_packets > 1 ||
+           HasProcessSyntheticThreads(context);
   }
 
   base::Status Transform(const Context& context,
@@ -104,7 +114,11 @@ class AugmentProcessTrees : public AugmentPrimitive {
   ~AugmentProcessTrees() override = default;
 
   bool ShouldExecute(const Context& context) const override {
-    return context.process_tree_packets > 1;
+    // Also execute when process (non-CPU) synthetic threads exist so they are
+    // emitted into the merged process tree even if the trace had <= 1 process
+    // tree packet in Pass 1.
+    return context.process_tree_packets > 1 ||
+           HasProcessSyntheticThreads(context);
   }
 
   base::Status Augment(const Context& context, std::string* packet) override;

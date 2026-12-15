@@ -77,11 +77,64 @@ TEST_F(CollectSystemInfoTest, UpdatesCpuCountUsingFtraceEvents) {
 }
 
 // The first synth thread pid should be beyond the range of valid pids.
-TEST(SystemInfoTest, FirstSynthThreadPidIsNotAValidPid) {
-  SystemInfo info;
+TEST(SyntheticProcessTest, FirstSynthThreadPidIsNotAValidPid) {
+  SyntheticProcess process;
 
-  auto pid = info.AllocateSynthThread();
-  ASSERT_GT(pid, 1 << 22);
+  ASSERT_GT(process.tgid(), 1 << 22);
+}
+
+TEST(SyntheticProcessTest, SyntheticThreadCap) {
+  SyntheticProcess process;
+  while (process.CanAllocateSynthThread()) {
+    ASSERT_TRUE(process.AddThread("t").has_value());
+  }
+  EXPECT_EQ(process.SynthThreadsAllocated(),
+            SyntheticProcess::kMaxSynthThreads);
+  EXPECT_FALSE(process.AddThread("overflow").has_value());
+}
+
+TEST(SyntheticProcessTest, ResolveOrCreateThreadAndResolveProcess) {
+  using Event = ProcessThreadTimeline::Event;
+  Context context;
+  context.package_uid = 10100;
+  context.timeline = std::make_unique<ProcessThreadTimeline>();
+  context.timeline->AppendProcessRecord(Event::Open(0, 100, 1, 10100),
+                                        "com.example.target");
+  context.timeline->Append(Event::Open(0, 101, 100));
+  context.timeline->AppendProcessRecord(Event::Open(0, 200, 1, 1000),
+                                        "system_server");
+  context.timeline->Append(Event::Open(0, 201, 200));
+  context.timeline->Sort();
+
+  SyntheticProcess synth(&context);
+  const int32_t cpu0 = synth.AddCpuThread();
+  EXPECT_FALSE(synth.IsProcessSyntheticTid(cpu0));
+
+  // Target thread and process are preserved unchanged.
+  EXPECT_EQ(synth.ResolveOrCreateThread(101, 10), 101);
+  EXPECT_EQ(synth.ResolveProcess(100, 10), 100);
+  EXPECT_EQ(synth.process_thread_count(), 0u);
+
+  // Foreign thread gets a deduplicated process synthetic tid named after its
+  // owning process.
+  auto server_tid = synth.ResolveOrCreateThread(201, 10);
+  ASSERT_TRUE(server_tid.has_value());
+  EXPECT_NE(*server_tid, 201);
+  EXPECT_TRUE(synth.IsProcessSyntheticTid(*server_tid));
+  EXPECT_EQ(synth.ResolveOrCreateThread(201, 20), *server_tid);
+  EXPECT_EQ(synth.ResolveProcess(200, 10), synth.tgid());
+
+  // Unresolved thread falls back to "Unknown".
+  auto unknown_tid = synth.ResolveOrCreateThread(999, 10);
+  ASSERT_TRUE(unknown_tid.has_value());
+  EXPECT_TRUE(synth.IsProcessSyntheticTid(*unknown_tid));
+
+  auto threads = synth.ProcessThreadsSortedByTid();
+  ASSERT_EQ(threads.size(), 2u);
+  EXPECT_EQ(threads[0]->tid, *server_tid);
+  EXPECT_EQ(threads[0]->name, "system_server");
+  EXPECT_EQ(threads[1]->tid, *unknown_tid);
+  EXPECT_EQ(threads[1]->name, "Unknown");
 }
 
 TEST(BuildSyntheticProcessTest, CreatesThreadsPerCpu) {
@@ -100,7 +153,14 @@ TEST(BuildSyntheticProcessTest, CreatesThreadsPerCpu) {
 
   // There should be one thread per CPU. Because we reserved CPU 7, it implies
   // there are CPUs 0 to 7 (i.e. 8 CPUs).
-  ASSERT_EQ(synthetic_process.tids().size(), 8u);
+  ASSERT_EQ(synthetic_process.cpu_threads().size(), 8u);
+  ASSERT_EQ(synthetic_process.cpu_count(), 8u);
+  for (size_t cpu = 0; cpu < 8u; ++cpu) {
+    EXPECT_EQ(synthetic_process.cpu_threads()[cpu].name,
+              "CPU " + std::to_string(cpu));
+    EXPECT_FALSE(synthetic_process.IsProcessSyntheticTid(
+        synthetic_process.cpu_threads()[cpu].tid));
+  }
 }
 
 TEST_F(CollectSystemInfoTest, ExtractsTracingStartedTimestamp) {

@@ -165,8 +165,6 @@ class SystemInfo {
  public:
   static constexpr uint32_t kMaxCpus = 4096;
 
-  int32_t AllocateSynthThread() { return ++next_synth_thread_; }
-
   uint32_t ReserveCpu(uint32_t cpu) {
     last_cpu_ = last_cpu_.has_value() ? std::max(*last_cpu_, cpu) : cpu;
     return *last_cpu_;
@@ -177,6 +175,145 @@ class SystemInfo {
   }
 
  private:
+  // The last CPU index seen in ftrace events, or nullopt if no ftrace events
+  // were seen. If this value is 7, it means there are at least 8 CPUs.
+  std::optional<uint32_t> last_cpu_;
+};
+
+class Context;
+
+class SyntheticProcess {
+ public:
+  // The process name (cmdline) of the synthetic process in process trees.
+  static constexpr char kName[] = "Other-Processes";
+
+  // The synthetic tid range holds this many threads (including tgid).
+  static constexpr int32_t kMaxSynthThreads = 512;
+
+  // A thread belonging to the synthetic process: either a per-CPU thread
+  // named "CPU <X>" (in cpu_synth_tids_) or a process synthetic thread
+  // (in process_synth_tids_).
+  struct SyntheticThread {
+    int32_t tid = 0;
+    std::string name;
+  };
+
+  explicit SyntheticProcess(const Context* context = nullptr)
+      : context_(context), tgid_(AllocateSynthThread()) {}
+
+  // Use the SYSTEM_UID (i.e. 1000) because it best represents this "type" of
+  // process.
+  int32_t uid() const { return 1000; }
+
+  // Use ppid == 1 which is normally considered to be init on Linux?
+  int32_t ppid() const { return 1; }
+
+  int32_t tgid() const { return tgid_; }
+
+  // Per-CPU synthetic threads ("CPU 0", "CPU 1", ...).
+  const std::vector<SyntheticThread>& cpu_threads() const {
+    return cpu_synth_tids_;
+  }
+
+  // Number of per-CPU synthetic threads.
+  size_t cpu_count() const { return cpu_synth_tids_.size(); }
+
+  // Number of process synthetic threads allocated.
+  size_t process_thread_count() const { return process_synth_tids_.size(); }
+
+  // Returns all process synthetic threads sorted by synthetic tid for
+  // deterministic ProcessTree emission.
+  std::vector<const SyntheticThread*> ProcessThreadsSortedByTid() const;
+
+  int32_t RunningOn(uint32_t cpu) const {
+    PERFETTO_DCHECK(cpu < cpu_synth_tids_.size());
+    return cpu_synth_tids_.at(cpu).tid;
+  }
+
+  int32_t RunningOn(int32_t cpu) const {
+    return RunningOn(static_cast<uint32_t>(cpu));
+  }
+
+  // True if another synthetic thread can be allocated without leaving the
+  // synthetic tid range.
+  bool CanAllocateSynthThread() const {
+    return SynthThreadsAllocated() < kMaxSynthThreads;
+  }
+
+  // Number of synthetic thread IDs allocated so far (including tgid).
+  int32_t SynthThreadsAllocated() const {
+    return next_synth_thread_ - kFirstSynthThread;
+  }
+
+  // Allocates and appends the next per-CPU synthetic thread ("CPU <index>"),
+  // returning its tid. Must be called before any process synthetic threads are
+  // added via AddThread() or ResolveOrCreateThread().
+  int32_t AddCpuThread() {
+    PERFETTO_DCHECK(process_synth_tids_.empty());
+    int32_t tid = AllocateSynthThread();
+    cpu_synth_tids_.push_back(
+        {tid, "CPU " + std::to_string(cpu_synth_tids_.size())});
+    return tid;
+  }
+
+  // Allocates and registers a process synthetic thread with the given name,
+  // returning its tid, or std::nullopt if the synthetic thread pool is
+  // exhausted (SynthThreadsAllocated() >= kMaxSynthThreads).
+  std::optional<int32_t> AddThread(std::string name) {
+    if (!CanAllocateSynthThread()) {
+      return std::nullopt;
+    }
+    int32_t tid = AllocateSynthThread();
+    process_synth_tids_.emplace(ProcessThreadKey{nullptr, tid},
+                                SyntheticThread{tid, std::move(name)});
+    return tid;
+  }
+
+  // Resolves real thread `tid` at `ts` using `context_`'s timeline and target
+  // UID: returns `tid` unchanged if it belongs to the target package, otherwise
+  // returns (creating on demand) a process synthetic thread for this
+  // `(owning process TaskLifecycle, tid)` pair. Returns std::nullopt if the
+  // synthetic thread pool is exhausted.
+  std::optional<int32_t> ResolveOrCreateThread(int32_t tid, uint64_t ts);
+
+  // Resolves real process `pid` at `ts` using `context_`: returns `pid`
+  // unchanged if it belongs to the target package, otherwise returns the
+  // synthetic process `tgid()`.
+  int32_t ResolveProcess(int32_t pid, uint64_t ts) const;
+
+  // True if `tid` is a process (non-CPU) synthetic thread allocated on this
+  // SyntheticProcess. O(1) range check because per-CPU threads are always
+  // allocated contiguously before process synthetic threads.
+  bool IsProcessSyntheticTid(int32_t tid) const {
+    const int32_t first_process_tid =
+        tgid_ + static_cast<int32_t>(cpu_synth_tids_.size()) + 1;
+    return tid >= first_process_tid && tid <= next_synth_thread_;
+  }
+
+ private:
+  struct ProcessThreadKey {
+    // Owning process's TaskLifecycle (not the thread's), or nullptr if
+    // unresolved. Combined with `tid` to guard against PID/TID reuse.
+    const ProcessThreadTimeline::TaskLifecycle* process = nullptr;
+    int32_t tid = 0;
+
+    bool operator==(const ProcessThreadKey& o) const {
+      return process == o.process && tid == o.tid;
+    }
+
+    struct Hash {
+      size_t operator()(const ProcessThreadKey& k) const {
+        uint64_t h = reinterpret_cast<uintptr_t>(k.process) * 1000003u ^
+                     static_cast<uint32_t>(k.tid);
+        return static_cast<size_t>(h ^ (h >> 32));
+      }
+    };
+  };
+
+  // Computes the synthetic thread name from its owning process lifecycle.
+  static std::string ComputeThreadName(
+      const ProcessThreadTimeline::TaskLifecycle* process);
+
   // This is the last allocated tid. Using a tid equal to or less than this tid
   // risks a collision with another tid. If a tid is ever created (by a
   // primitive) this should be advanced to the max between this value and the
@@ -202,40 +339,21 @@ class SystemInfo {
   //      2^22 (PID_MAX_LIMIT, approximately 4 million).
   //
   // SOURCE: https://man7.org/linux/man-pages/man5/proc.5.html
-  int32_t next_synth_thread_ = 1 << 22;
+  static constexpr int32_t kFirstSynthThread = 1 << 22;
 
-  // The last CPU index seen in ftrace events, or nullopt if no ftrace events
-  // were seen. If this value is 7, it means there are at least 8 CPUs.
-  std::optional<uint32_t> last_cpu_;
-};
+  int32_t AllocateSynthThread() { return ++next_synth_thread_; }
 
-class SyntheticProcess {
- public:
-  explicit SyntheticProcess(int32_t tgid, const std::vector<int32_t>& tids)
-      : tgid_(tgid), tids_(tids) {}
-
-  // Use the SYSTEM_UID (i.e. 1000) because it best represents this "type" of
-  // process.
-  int32_t uid() const { return 1000; }
-
-  // Use ppid == 1 which is normally considered to be init on Linux?
-  int32_t ppid() const { return 1; }
-
-  int32_t tgid() const { return tgid_; }
-
-  const std::vector<int32_t>& tids() const { return tids_; }
-
-  int32_t RunningOn(uint32_t cpu) const { return tids_.at(cpu); }
-
-  int32_t RunningOn(int32_t cpu) const {
-    return RunningOn(static_cast<uint32_t>(cpu));
-  }
-
- private:
+  const Context* context_ = nullptr;
+  int32_t next_synth_thread_ = kFirstSynthThread;
   int32_t tgid_;
 
-  // Threads in the process. This does not include the thread group.
-  std::vector<int32_t> tids_;
+  // Per-CPU synthetic threads ("CPU 0", "CPU 1", ...).
+  std::vector<SyntheticThread> cpu_synth_tids_;
+
+  // Process synthetic threads keyed by (owning process TaskLifecycle, real tid)
+  // for O(1) lookup and deduplication.
+  std::unordered_map<ProcessThreadKey, SyntheticThread, ProcessThreadKey::Hash>
+      process_synth_tids_;
 };
 
 // Primitives should be stateless. All state should be stored in the context.
@@ -585,6 +703,14 @@ class Context {
   std::optional<IntegrityState> integrity;
 };
 
+// True if `tid` is a process (non-CPU) synthetic thread on SyntheticProcess.
+// These threads must not be merged into the per-CPU synthetic threads
+// (MergeThreadsPids) and their print events are kept (RedactProcessEvents).
+inline bool IsProcessSyntheticTid(const Context& context, int32_t tid) {
+  return context.synthetic_process &&
+         context.synthetic_process->IsProcessSyntheticTid(tid);
+}
+
 // The one "is this the target?" rule for kernel threads and processes.
 // Delegates to ProcessThreadTimeline::PidConnectsToUid() (which resolves
 // `pid_or_tid` to its TaskLifecycle and checks its authoritative uid, ignoring
@@ -595,6 +721,14 @@ inline bool PidConnectsToTargetUid(const Context& context,
   return context.timeline && context.package_uid.has_value() &&
          context.timeline->PidConnectsToUid(ts, pid_or_tid,
                                             *context.package_uid);
+}
+
+// True if the synthetic process holds process (non-CPU) synthetic threads.
+// When a trace has <= 1 ProcessTree packet, Pass 2 must still run
+// AugmentProcessTrees so these threads are emitted.
+inline bool HasProcessSyntheticThreads(const Context& context) {
+  return context.synthetic_process &&
+         context.synthetic_process->process_thread_count() > 0;
 }
 
 // Common base class for all redaction primitives. Primitives may override

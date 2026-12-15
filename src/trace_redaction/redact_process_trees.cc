@@ -47,33 +47,40 @@ base::Status ProcessTreeCreateSynthThreads::Modify(
         "ProcessTreeCreateSynthThreads: missing synthetic thread group");
   }
 
-  const auto& tids = context.synthetic_process->tids();
+  const auto& cpu_threads = context.synthetic_process->cpu_threads();
+  auto process_threads = context.synthetic_process->ProcessThreadsSortedByTid();
 
   // At the very least there needs to be a main thread and one CPU thread. If
   // not, something is wrong.
-  if (tids.size() < 2) {
+  if (cpu_threads.size() + process_threads.size() < 2) {
     return base::ErrStatus(
         "ProcessTreeCreateSynthThreads: missing synthetic threads");
   }
 
-  auto it = tids.begin();
+  auto it = cpu_threads.begin();
 
   auto* process = message->add_processes();
   process->set_uid(context.synthetic_process->uid());
   process->set_ppid(context.synthetic_process->ppid());
-  process->set_pid(*it);
-  process->add_cmdline("Other-Processes");
+  process->set_pid(it != cpu_threads.end() ? it->tid : process_threads[0]->tid);
+  process->add_cmdline(SyntheticProcess::kName);
 
-  ++it;
+  if (it != cpu_threads.end()) {
+    ++it;
+  }
 
-  for (; it != tids.end(); ++it) {
-    auto name = std::to_string(*it);
-    name.insert(0, "cpu-");
-
+  for (; it != cpu_threads.end(); ++it) {
     auto* thread = message->add_threads();
     thread->set_tgid(context.synthetic_process->tgid());
-    thread->set_tid(*it);
-    thread->set_name(name);
+    thread->set_tid(it->tid);
+    thread->set_name(it->name);
+  }
+  for (size_t i = cpu_threads.empty() ? 1 : 0; i < process_threads.size();
+       ++i) {
+    auto* thread = message->add_threads();
+    thread->set_tgid(context.synthetic_process->tgid());
+    thread->set_tid(process_threads[i]->tid);
+    thread->set_name(process_threads[i]->name);
   }
 
   return base::OkStatus();
