@@ -17,6 +17,7 @@ import {defer} from './deferred';
 import type {ErrorDetails} from './logging';
 import type {time} from './time';
 import {utf8Decode} from './string_utils';
+import {TRACECONV_ENABLED} from '../virtual/build_config';
 
 type Args =
   | UpdateStatusArgs
@@ -101,6 +102,14 @@ export async function runTraceconv(
   msg: WorkerRequest,
   callbacks?: WorkerCallbacks,
 ) {
+  if (!TRACECONV_ENABLED) {
+    callbacks?.onError?.({
+      errType: 'ERROR',
+      message: 'Trace conversion (traceconv) is disabled in this build.',
+      stack: [],
+    });
+    return;
+  }
   const promise = defer<void>();
 
   function handleOnMessage(msg: MessageEvent): void {
@@ -123,6 +132,15 @@ export async function runTraceconv(
 
   const worker = new Worker(assetSrc('traceconv_bundle.js'));
   worker.onmessage = handleOnMessage;
+  worker.onerror = (e) => {
+    worker.terminate();
+    callbacks?.onError?.({
+      errType: 'ERROR',
+      message: e.message || 'Failed to load traceconv worker.',
+      stack: [],
+    });
+    promise.resolve();
+  };
   worker.postMessage(msg);
   return promise;
 }

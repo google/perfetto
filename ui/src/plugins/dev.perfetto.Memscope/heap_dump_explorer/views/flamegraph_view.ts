@@ -35,6 +35,7 @@ import {
   convertTrace,
   type PprofProfileType,
 } from '../../../../base/trace_converter';
+import {TRACECONV_ENABLED} from '../../../../virtual/build_config';
 
 import {showModal} from '../../../../widgets/modal';
 import {
@@ -253,19 +254,21 @@ export function FlamegraphView(): m.Component<FlamegraphViewAttrs> {
           onStateChange: attrs.onStateChange,
           nodeIcon: MERGED_CLASS_NODE_ICON,
           renderNodeTooltip: MERGED_CLASS_NODE_TOOLTIP,
-          extraDownloadItems: [
-            {
-              label: 'Pprof profile (.pb)',
-              icon: 'file_download',
-              description:
-                'Whole snapshot, converted from the trace: filters, the ' +
-                'selected measure and the view direction are not applied.',
-              title:
-                'Download the full profile as pprof, for use with pprof tools',
-              onDownload: () =>
-                downloadPprof(attrs.trace, attrs.upid, attrs.ts),
-            },
-          ],
+          extraDownloadItems: TRACECONV_ENABLED
+            ? [
+                {
+                  label: 'Pprof profile (.pb)',
+                  icon: 'file_download',
+                  description:
+                    'Whole snapshot, converted from the trace: filters, the ' +
+                    'selected measure and the view direction are not applied.',
+                  title:
+                    'Download the full profile as pprof, for use with pprof tools',
+                  onDownload: () =>
+                    downloadPprof(attrs.trace, attrs.upid, attrs.ts),
+                },
+              ]
+            : [],
         }),
       ];
     },
