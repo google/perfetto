@@ -41,6 +41,26 @@ struct FieldParams {
   const std::unordered_set<std::string>& deleted_type_names;
 };
 
+constexpr char kGoogleCommentPrefix[] = "[GOOGLE_COMMENT]";
+
+void MergeComments(const ProtoFile::Member& input,
+                   const ProtoFile::Member& upstream,
+                   ProtoFile::Member& out) {
+  auto merged = upstream.leading_comments;
+  for (const auto* src : {&input.leading_comments, &input.trailing_comments}) {
+    auto it = std::find_if(src->begin(), src->end(), [](const std::string& l) {
+      return base::StartsWith(base::TrimWhitespace(l), kGoogleCommentPrefix);
+    });
+    if (it != src->end()) {
+      if (!merged.empty())
+        merged.emplace_back();
+      merged.insert(merged.end(), it, src->end());
+    }
+  }
+  out.leading_comments = std::move(merged);
+  out.trailing_comments = upstream.trailing_comments;
+}
+
 void StripDeletedElementComment(std::vector<std::string>& leading_comments) {
   std::vector<std::string> kept;
   kept.reserve(leading_comments.size());
@@ -190,8 +210,7 @@ ProtoFile::Enum::Value MergeEnumValue(
   out.name = upstream.name;
 
   // Get the comments from the source of truth.
-  out.leading_comments = upstream.leading_comments;
-  out.trailing_comments = upstream.trailing_comments;
+  MergeComments(input, upstream, out);
 
   // Get everything else from the input.
   out.number = input.number;
@@ -212,8 +231,7 @@ ProtoFile::Enum MergeEnum(
   out.name = upstream.name;
 
   // Get the comments from the source of truth.
-  out.leading_comments = upstream.leading_comments;
-  out.trailing_comments = upstream.trailing_comments;
+  MergeComments(input, upstream, out);
 
   for (const auto& upstream_value : upstream.values) {
     // If an enum is allowlisted, we implicitly assume that all its
@@ -365,8 +383,7 @@ base::Status MergeField(const ProtoFile::Field& input,
   }
 
   // Get the comments, label and the name from the source of truth.
-  out.leading_comments = upstream.leading_comments;
-  out.trailing_comments = upstream.trailing_comments;
+  MergeComments(input, upstream, out);
   out.is_repeated = ctx.type_changes == TypeChanges::kLosslessOnly
                         ? input.is_repeated
                         : upstream.is_repeated;
@@ -442,8 +459,7 @@ base::Status Merge(const ProtoFile::Oneof& input,
   out.name = input.name;
 
   // Get the comments from the source of truth.
-  out.leading_comments = upstream.leading_comments;
-  out.trailing_comments = upstream.trailing_comments;
+  MergeComments(input, upstream, out);
 
   // Compute all the fields present in the input but deleted in the
   // source of truth.
@@ -545,8 +561,7 @@ base::Status Merge(const ProtoFile::Message& input,
   out.name = input.name;
 
   // Get the comments from the source of truth.
-  out.leading_comments = upstream.leading_comments;
-  out.trailing_comments = upstream.trailing_comments;
+  MergeComments(input, upstream, out);
 
   // Keep the input's `extensions` statements; take comments from upstream.
   out.extensions_statements = input.extensions_statements;
@@ -558,8 +573,7 @@ base::Status Merge(const ProtoFile::Message& input,
       for (const auto& upstream_range : upstream_statement.ranges) {
         // Also matches split ranges, e.g. `1001 to max` vs `1000 to max`.
         if (upstream_range.ContainsFieldNumber(first_field_number)) {
-          statement.leading_comments = upstream_statement.leading_comments;
-          statement.trailing_comments = upstream_statement.trailing_comments;
+          MergeComments(statement, upstream_statement, statement);
         }
       }
     }

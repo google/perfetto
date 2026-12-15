@@ -2021,6 +2021,97 @@ TEST(AllowlistFromFieldListTest, ParentApprovedAfterChildIsRecursive) {
   EXPECT_THAT(FindMessageText(out, "Ext"), HasSubstr("int32 b = 2;"));
 }
 
+TEST(ProtoFileSerializerTest, PreservesGoogleComments) {
+  base::TempDir temp_dir = base::TempDir::Create();
+  TempProtoFile input(temp_dir.path(), "input.proto", R"(
+    edition = "2023";
+    package perfetto.protos;
+
+    // Old message comment.
+    // [GOOGLE_COMMENT] Message note.
+    message Root {
+      // [GOOGLE_COMMENT] Enum note.
+      enum Kind {
+        // [GOOGLE_COMMENT] Enum value note.
+        KIND_A = 0;
+      }
+      // Old field comment.
+      // [GOOGLE_COMMENT] Field note line 1.
+      // Field note line 2.
+      int32 a = 1;
+      // Dropped non-google comment.
+      int32 b = 2;  // [GOOGLE_COMMENT] Trailing note.
+      // [GOOGLE_COMMENT] Oneof note.
+      oneof choice {
+        // [GOOGLE_COMMENT] Oneof field note.
+        int32 c = 3;
+      }
+      // [GOOGLE_COMMENT] Extensions note.
+      extensions 100 to 199;
+    }
+  )");
+  TempProtoFile upstream(temp_dir.path(), "upstream.proto", R"(
+    edition = "2023";
+    package perfetto.protos;
+
+    // Upstream message comment.
+    message Root {
+      enum Kind {
+        KIND_A = 0;
+      }
+      // Upstream field comment.
+      int32 a = 1;
+      int32 b = 2;
+      oneof choice {
+        int32 c = 3;
+      }
+      // Upstream extensions comment.
+      extensions 100 to 199;
+    }
+  )");
+
+  ProtoFile upstream_file = ImportProtoFile(temp_dir.path(), "upstream.proto");
+  ProtoFile merged;
+  ASSERT_TRUE(MergeProtoFiles(ImportProtoFile(temp_dir.path(), "input.proto"),
+                              upstream_file, Allowlist{}, merged,
+                              TypeChanges::kAll)
+                  .ok());
+  std::string out = ProtoFileToDotProto(merged);
+
+  EXPECT_THAT(out,
+              HasSubstr("// Upstream message comment.\n//\n"
+                        "// [GOOGLE_COMMENT] Message note.\nmessage Root"));
+  EXPECT_THAT(out, HasSubstr("// [GOOGLE_COMMENT] Enum note.\n  enum Kind"));
+  EXPECT_THAT(out, HasSubstr("// [GOOGLE_COMMENT] Enum value note.\n"
+                             "    KIND_A = 0;"));
+  EXPECT_THAT(out, HasSubstr("// Upstream field comment.\n  //\n"
+                             "  // [GOOGLE_COMMENT] Field note line 1.\n"
+                             "  // Field note line 2.\n"
+                             "  int32 a = 1;"));
+  EXPECT_THAT(out, HasSubstr("// [GOOGLE_COMMENT] Trailing note.\n"
+                             "  int32 b = 2;"));
+  EXPECT_THAT(out,
+              HasSubstr("// [GOOGLE_COMMENT] Oneof note.\n  oneof choice"));
+  EXPECT_THAT(out, HasSubstr("// [GOOGLE_COMMENT] Oneof field note.\n"
+                             "    int32 c = 3;"));
+  EXPECT_THAT(out, HasSubstr("// Upstream extensions comment.\n  //\n"
+                             "  // [GOOGLE_COMMENT] Extensions note.\n"
+                             "  extensions 100 to 199;"));
+  EXPECT_THAT(out, Not(HasSubstr("Old message comment.")));
+  EXPECT_THAT(out, Not(HasSubstr("Old field comment.")));
+  EXPECT_THAT(out, Not(HasSubstr("Dropped non-google comment.")));
+
+  TempProtoFile second_input(
+      temp_dir.path(), "input2.proto",
+      "edition = \"2023\";\npackage perfetto.protos;\n" + out);
+  ProtoFile merged_again;
+  ASSERT_TRUE(MergeProtoFiles(ImportProtoFile(temp_dir.path(), "input2.proto"),
+                              upstream_file, Allowlist{}, merged_again,
+                              TypeChanges::kAll)
+                  .ok());
+  EXPECT_EQ(ProtoFileToDotProto(merged_again), out);
+}
+
 }  // namespace
 }  // namespace proto_merger
 }  // namespace perfetto

@@ -41,7 +41,9 @@ enum class TypeChanges {
 // the |allowlist|.
 //
 // Some notes about the merging algorithm:
-// * Comments for all values are always taken from |upstream|.
+// * Comments for all values are taken from |upstream|, except comment lines
+//   from `[GOOGLE_COMMENT]` onward in |input|, which are appended to leading
+//   comments.
 // * If an enum is allowed, then so are all it's values.
 // * Non-allowlisted options for fields and enums are taken from |input|, while
 //   options in |allowlisted_options| are synced from |upstream| (including
