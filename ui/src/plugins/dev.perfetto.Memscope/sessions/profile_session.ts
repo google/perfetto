@@ -23,7 +23,7 @@ const HEAPPROFD_DUMP_INTERVAL_MS = 5_000;
 const PROC_STATS_BUFFER_SIZE_KB = 4 * 1024;
 const HEAPPROFD_BUFFER_SIZE_KB = 512 * 1024;
 const JAVA_HPROF_BUFFER_SIZE_KB = 512 * 1024;
-const VIDEO_BUFFER_SIZE_KB = 64 * 1024;
+const VIDEO_BUFFER_SIZE_KB = 256 * 1024;
 const STATS_POLL_INTERVAL_MS = 3_000;
 
 export type ProfileState = 'recording' | 'stopping' | 'finished' | 'error';
