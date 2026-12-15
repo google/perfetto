@@ -84,7 +84,10 @@ void SerializeContents(PlanCodec& c) {
   uint32_t names = c.Count(plan.names().size());
   PERFETTO_NO_VECTORIZE_LOOP
   for (NameId i = 0; i < names; ++i) {
-    std::string text = c.reading() ? std::string() : plan.names().text(i);
+    std::string text;
+    if (!c.reading()) {
+      text = plan.names().text(i);
+    }
     c.Str(&text);
     if (c.reading()) {
       plan.names().Intern(text);
@@ -97,13 +100,13 @@ void SerializeContents(PlanCodec& c) {
     uint8_t tag = 0;
     std::vector<PlanNodeId> children;
     if (!c.reading()) {
-      tag = plan.nodes()[i].operation().registration().encoding()->tag();
+      tag = plan.nodes()[i].operation().registration().tag();
       children = plan.nodes()[i].children();
     }
     c.Pod(&tag);
     c.Vec(&children);
     if (c.reading()) {
-      plan.AddNode(FindOperationByTag(tag)->encoding()->Make(&plan.arena()),
+      plan.AddNode(FindOperationByTag(tag)->Make(&plan.arena()),
                    std::move(children));
     }
     plan.nodes()[i].operation().Serialize(c);
