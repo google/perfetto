@@ -377,11 +377,8 @@ Rpc::RequestHandle& Rpc::RequestHandle::operator=(
 
 void Rpc::RequestHandle::EndRequest(size_t size_written) {
   PERFETTO_CHECK(stream_ != nullptr);
-  Stream* stream = std::exchange(stream_, nullptr);
   write_.EndWrite(size_written);
-  stream->FinishRequest();
-  stream->rpc_.DrainStream(*stream);
-  stream->outbox_->RequestDone();
+  std::exchange(stream_, nullptr)->EndRequest();
 }
 
 void Rpc::RequestHandle::AbortRequest() {
@@ -397,6 +394,12 @@ Rpc::RequestHandle Rpc::Stream::BeginRequest(size_t size) {
   PERFETTO_CHECK(!request_in_flight_);
   request_in_flight_ = true;
   return RequestHandle(this, rxbuf_.BeginWrite(size));
+}
+
+void Rpc::Stream::EndRequest() {
+  FinishRequest();
+  rpc_.DrainStream(*this);
+  outbox_->RequestDone();
 }
 
 void Rpc::Stream::FinishRequest() {

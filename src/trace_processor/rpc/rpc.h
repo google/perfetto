@@ -171,6 +171,11 @@ class Rpc {
     friend class Rpc;
     friend class RequestHandle;
 
+    // Ends a request: releases its reservation, dispatches the messages it
+    // completed, and then marks the end of their responses.
+    void EndRequest();
+    // Releases the reservation. Shared by EndRequest() and AbortRequest(): an
+    // aborted request dispatches nothing, and doesn't end the responses.
     void FinishRequest();
 
     Rpc& rpc_;
