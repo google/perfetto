@@ -417,31 +417,32 @@ node PerfettoTreeReparent {
   }
 }
 
-// `TREE KEY PATHS BY col, ... AS (key, parent_key)`
+// `TREE KEY PATHS BY col, ... [ORDER BY col, ...] AS (key, parent_key)`
 node PerfettoTreeKeyPaths {
   columns: index PerfettoPipeColumnList
+  order: index PerfettoPipeColumnList
   key_name: inline SyntaqliteTextSpan
   parent_key_name: inline SyntaqliteTextSpan
 
   fmt {
     group {
       "TREE" "KEY" "PATHS" space "BY" nest { line child(columns) }
+      if_set(order) { line "ORDER" "BY" space child(order) }
       line "AS" space "(" span(key_name) "," space span(parent_key_name) ")"
     }
   }
 }
 
-// `TREE MERGE [CONSECUTIVE] SIBLINGS BY col, ... AGGREGATE ...`
-node PerfettoTreeMergeSiblings {
-  consecutive: inline Bool
+// `TREE MERGE PATHS BY col, ... [ORDER BY col, ...] AGGREGATE ...`
+node PerfettoTreeMergePaths {
   columns: index PerfettoPipeColumnList
+  order: index PerfettoPipeColumnList
   aggregates: index PerfettoAggregateList
 
   fmt {
     group {
-      "TREE" "MERGE"
-      if_flag(consecutive) { space "CONSECUTIVE" }
-      space "SIBLINGS" space "BY" nest { line child(columns) }
+      "TREE" "MERGE" "PATHS" space "BY" nest { line child(columns) }
+      if_set(order) { line "ORDER" "BY" space child(order) }
       nest { line "AGGREGATE" space child(aggregates) }
     }
   }
@@ -708,7 +709,7 @@ abstract PerfettoPipeStage {
   PerfettoTreePrune
   PerfettoTreeReparent
   PerfettoTreeKeyPaths
-  PerfettoTreeMergeSiblings
+  PerfettoTreeMergePaths
   PerfettoTreeMergeIntoParent
   PerfettoTreeInvert
   PerfettoTreeExpand

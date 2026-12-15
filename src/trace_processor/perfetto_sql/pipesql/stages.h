@@ -208,6 +208,7 @@ base::Status TranslateLimit(Translator*, uint32_t stage);
 // Tree and graph stages (`tree_stages.cc`).
 base::Status TranslateTreeAccumulate(Translator*, uint32_t stage);
 base::Status TranslateTreeKeyPaths(Translator*, uint32_t stage);
+base::Status TranslateTreeMergePaths(Translator*, uint32_t stage);
 base::Status TranslateGraphTree(Translator*, uint32_t node);
 
 // Interval stages (`interval_stages.cc`).
