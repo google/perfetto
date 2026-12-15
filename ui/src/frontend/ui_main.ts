@@ -26,9 +26,7 @@ import {renderStatusBar} from './statusbar';
 import {taskTracker} from './task_tracker';
 import {Topbar} from './topbar';
 import {OWNER_ATTRIBUTE} from '../base/owner_attribute';
-import {classNames} from '../base/classnames';
 import {CORE_OWNER} from '../core/ownership';
-import {isFestiveModeEnabled} from './festive';
 
 const showStatusBarFlag = featureFlags.register({
   id: 'Enable status bar',
@@ -70,11 +68,7 @@ export class UiMain implements m.ClassComponent {
       m(Topbar, {trace}),
       m(LinearProgress, {
         [OWNER_ATTRIBUTE]: CORE_OWNER,
-        className: classNames(
-          'pf-ui-main__loading',
-          isFestiveModeEnabled(app.testingMode) &&
-            'pf-linear-progress--festive',
-        ),
+        className: 'pf-ui-main__loading',
         state: isSomethingLoading ? 'indeterminate' : 'none',
       }),
       m(

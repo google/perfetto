@@ -344,7 +344,7 @@ function main() {
   const favicon = document.head.querySelector('#favicon');
   if (favicon instanceof HTMLLinkElement) {
     favicon.href = assetSrc(
-      isFestiveModeEnabled(AppImpl.instance.testingMode)
+      isFestiveModeEnabled(AppImpl.instance)
         ? 'assets/favicon-festive.png'
         : 'assets/favicon.png',
     );

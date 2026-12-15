@@ -21,90 +21,64 @@ async function waitForAppReady(page: Page): Promise<void> {
   });
 }
 
+async function expectAssetsLoaded(page: Page, festive: boolean): Promise<void> {
+  const brandPattern = festive
+    ? /assets\/brand-festive\.png$/
+    : /assets\/brand\.png$/;
+  const homeLogoPattern = festive
+    ? /assets\/logo-3d-festive\.png$/
+    : /assets\/logo-3d\.png$/;
+  const faviconPattern = festive
+    ? /assets\/favicon-festive\.png$/
+    : /assets\/favicon\.png$/;
+
+  const brand = page.locator('.pf-sidebar img.pf-sidebar__brand');
+  const homeLogo = page.locator('.pf-home-page__title img.logo');
+  const favicon = page.locator('#favicon');
+
+  await expect(brand).toHaveAttribute('src', brandPattern);
+  await expect(homeLogo).toHaveAttribute('src', homeLogoPattern);
+  await expect(favicon).toHaveAttribute('href', faviconPattern);
+
+  // Verify the rendered images actually decoded cleanly.
+  const brandWidth = await brand.evaluate(
+    (img: HTMLImageElement) => img.naturalWidth,
+  );
+  const homeLogoWidth = await homeLogo.evaluate(
+    (img: HTMLImageElement) => img.naturalWidth,
+  );
+  expect(brandWidth).toBeGreaterThan(0);
+  expect(homeLogoWidth).toBeGreaterThan(0);
+
+  const faviconHref = ensureExists(await favicon.getAttribute('href'));
+  const faviconResp = await page.request.get(faviconHref);
+  expect(faviconResp.status()).toBe(200);
+}
+
 test.describe('Festive UI', () => {
-  test('activates automatically during Dec 1 - Jan 2 without layout regressions', async ({
-    page,
-  }) => {
+  test('activates by default on opted-in embedder', async ({page}) => {
     const pageErrors: Error[] = [];
     page.on('pageerror', (err) => pageErrors.push(err));
 
-    await page.clock.setSystemTime(new Date('2026-12-15T12:00:00'));
     await page.goto('/');
     await waitForAppReady(page);
 
-    // Santa hat is rendered on the brand logo and positioned cleanly.
-    const hat = page.locator('.pf-sidebar__festive-hat');
-    await expect(hat).toBeVisible();
-    await expect(hat).toHaveCSS('pointer-events', 'none');
-
-    const headerBox = ensureExists(
-      await page.locator('.pf-sidebar__header').boundingBox(),
-    );
-    const hatBox = ensureExists(await hat.boundingBox());
-    const menuBtnBox = ensureExists(
-      await page.locator('.pf-sidebar-button').boundingBox(),
-    );
-
-    // Hat sits on the left side of the header, well clear of the right-side
-    // channel badge / menu button area.
-    expect(hatBox.x).toBeGreaterThanOrEqual(headerBox.x);
-    expect(hatBox.x + hatBox.width).toBeLessThan(menuBtnBox.x - 40);
-
-    // Clicking the brand logo still works (hat does not intercept pointer).
-    await page.locator('.pf-sidebar img.pf-sidebar__brand').click();
-
-    // Festive favicon is active and serves cleanly.
-    const faviconHref = ensureExists(
-      await page.locator('#favicon').getAttribute('href'),
-    );
-    expect(faviconHref).toMatch(/assets\/favicon-festive\.png$/);
-    const faviconResp = await page.request.get(faviconHref);
-    expect(faviconResp.status()).toBe(200);
-
-    // Loading progress bar has festive class and zero net layout height.
-    const progress = page.locator('.pf-ui-main__loading');
-    await expect(progress).toHaveClass(/pf-linear-progress--festive/);
-    await expect(progress).toHaveCSS('height', '3px');
-    await expect(progress).toHaveCSS('margin-bottom', '-3px');
-
+    await expectAssetsLoaded(page, true);
     expect(pageErrors).toEqual([]);
   });
 
-  test('stays inactive outside Dec 1 - Jan 2', async ({page}) => {
-    await page.clock.setSystemTime(new Date('2026-06-15T12:00:00'));
-    await page.goto('/');
-    await waitForAppReady(page);
-
-    await expect(page.locator('.pf-sidebar__festive-hat')).toHaveCount(0);
-    await expect(page.locator('#favicon')).toHaveAttribute(
-      'href',
-      /assets\/favicon\.png$/,
-    );
-    await expect(page.locator('.pf-ui-main__loading')).not.toHaveClass(
-      /pf-linear-progress--festive/,
-    );
-  });
-
-  test('stays inactive in testing mode (?testing=1) during festive season', async ({
+  test('stays inactive in testing mode (?testing=1) by default', async ({
     page,
   }) => {
-    await page.clock.setSystemTime(new Date('2026-12-15T12:00:00'));
     await page.goto('/?testing=1');
     await waitForAppReady(page);
 
-    await expect(page.locator('.pf-sidebar__festive-hat')).toHaveCount(0);
-    await expect(page.locator('#favicon')).toHaveAttribute(
-      'href',
-      /assets\/favicon\.png$/,
-    );
-    await expect(page.locator('.pf-ui-main__loading')).not.toHaveClass(
-      /pf-linear-progress--festive/,
-    );
+    await expectAssetsLoaded(page, false);
   });
 
-  test('respects dev.perfetto.FestiveMode flag overrides', async ({page}) => {
-    // Force ON outside the festive window (and even in testing mode).
-    await page.clock.setSystemTime(new Date('2026-06-15T12:00:00'));
+  test('respects dev.perfetto.FestiveMode override to true in testing mode', async ({
+    page,
+  }) => {
     await page.addInitScript(() => {
       localStorage.setItem(
         'perfettoFeatureFlags',
@@ -114,20 +88,10 @@ test.describe('Festive UI', () => {
     await page.goto('/?testing=1');
     await waitForAppReady(page);
 
-    await expect(page.locator('.pf-sidebar__festive-hat')).toBeVisible();
-    await expect(page.locator('#favicon')).toHaveAttribute(
-      'href',
-      /assets\/favicon-festive\.png$/,
-    );
-    await expect(page.locator('.pf-ui-main__loading')).toHaveClass(
-      /pf-linear-progress--festive/,
-    );
+    await expectAssetsLoaded(page, true);
   });
 
-  test('respects dev.perfetto.FestiveMode opt-out during festive season', async ({
-    page,
-  }) => {
-    await page.clock.setSystemTime(new Date('2026-12-15T12:00:00'));
+  test('respects dev.perfetto.FestiveMode opt-out', async ({page}) => {
     await page.addInitScript(() => {
       localStorage.setItem(
         'perfettoFeatureFlags',
@@ -137,13 +101,6 @@ test.describe('Festive UI', () => {
     await page.goto('/');
     await waitForAppReady(page);
 
-    await expect(page.locator('.pf-sidebar__festive-hat')).toHaveCount(0);
-    await expect(page.locator('#favicon')).toHaveAttribute(
-      'href',
-      /assets\/favicon\.png$/,
-    );
-    await expect(page.locator('.pf-ui-main__loading')).not.toHaveClass(
-      /pf-linear-progress--festive/,
-    );
+    await expectAssetsLoaded(page, false);
   });
 });

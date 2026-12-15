@@ -12,70 +12,52 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {
-  FESTIVE_MODE_FLAG,
-  isFestiveModeEnabled,
-  isFestiveSeason,
-} from './festive';
-
-describe('isFestiveSeason', () => {
-  test('is active from Dec 1 through Jan 2 inclusive', () => {
-    expect(isFestiveSeason(new Date(2026, 10, 30, 23, 59, 59))).toBe(false);
-    expect(isFestiveSeason(new Date(2026, 11, 1, 0, 0, 0))).toBe(true);
-    expect(isFestiveSeason(new Date(2026, 11, 15, 12, 0, 0))).toBe(true);
-    expect(isFestiveSeason(new Date(2026, 11, 25, 12, 0, 0))).toBe(true);
-    expect(isFestiveSeason(new Date(2026, 11, 31, 23, 59, 59))).toBe(true);
-    expect(isFestiveSeason(new Date(2027, 0, 1, 0, 0, 0))).toBe(true);
-    expect(isFestiveSeason(new Date(2027, 0, 2, 23, 59, 59))).toBe(true);
-    expect(isFestiveSeason(new Date(2027, 0, 3, 0, 0, 0))).toBe(false);
-  });
-
-  test('returns false mid-year', () => {
-    expect(isFestiveSeason(new Date(2026, 5, 15, 12, 0, 0))).toBe(false);
-  });
-
-  test('handles leap-year and non-leap-year rollovers', () => {
-    // 2023 -> 2024 (leap year)
-    expect(isFestiveSeason(new Date(2023, 11, 31, 23, 59, 59))).toBe(true);
-    expect(isFestiveSeason(new Date(2024, 0, 1, 0, 0, 0))).toBe(true);
-    expect(isFestiveSeason(new Date(2024, 0, 2, 23, 59, 59))).toBe(true);
-    expect(isFestiveSeason(new Date(2024, 0, 3, 0, 0, 0))).toBe(false);
-
-    // 2024 -> 2025 (non-leap year)
-    expect(isFestiveSeason(new Date(2024, 11, 31, 23, 59, 59))).toBe(true);
-    expect(isFestiveSeason(new Date(2025, 0, 1, 0, 0, 0))).toBe(true);
-    expect(isFestiveSeason(new Date(2025, 0, 2, 23, 59, 59))).toBe(true);
-    expect(isFestiveSeason(new Date(2025, 0, 3, 0, 0, 0))).toBe(false);
-  });
-});
+import {FESTIVE_MODE_FLAG, isFestiveModeEnabled} from './festive';
 
 describe('isFestiveModeEnabled', () => {
-  const dec15 = new Date(2026, 11, 15, 12, 0, 0);
-  const jun15 = new Date(2026, 5, 15, 12, 0, 0);
+  const optedIn = (testingMode: boolean) => ({
+    embedder: {enableFestiveMode: true},
+    testingMode,
+  });
 
   afterEach(() => {
     FESTIVE_MODE_FLAG.reset();
   });
 
-  test('follows date window in default state when not in testing mode', () => {
-    expect(isFestiveModeEnabled(false, dec15)).toBe(true);
-    expect(isFestiveModeEnabled(false, jun15)).toBe(false);
+  test('stays disabled when embedder has not opted in', () => {
+    expect(isFestiveModeEnabled({embedder: {}, testingMode: false})).toBe(
+      false,
+    );
+    expect(
+      isFestiveModeEnabled({
+        embedder: {enableFestiveMode: false},
+        testingMode: false,
+      }),
+    ).toBe(false);
+
+    FESTIVE_MODE_FLAG.set(true);
+    expect(isFestiveModeEnabled({embedder: {}, testingMode: false})).toBe(
+      false,
+    );
+  });
+
+  test('is enabled by default when opted in and not in testing mode', () => {
+    expect(isFestiveModeEnabled(optedIn(false))).toBe(true);
   });
 
   test('stays disabled in testing mode when flag is default', () => {
-    expect(isFestiveModeEnabled(true, dec15)).toBe(false);
-    expect(isFestiveModeEnabled(true, jun15)).toBe(false);
+    expect(isFestiveModeEnabled(optedIn(true))).toBe(false);
   });
 
-  test('respects explicit flag override to true', () => {
+  test('respects explicit flag override to true when opted in', () => {
     FESTIVE_MODE_FLAG.set(true);
-    expect(isFestiveModeEnabled(false, jun15)).toBe(true);
-    expect(isFestiveModeEnabled(true, jun15)).toBe(true);
+    expect(isFestiveModeEnabled(optedIn(false))).toBe(true);
+    expect(isFestiveModeEnabled(optedIn(true))).toBe(true);
   });
 
   test('respects explicit flag override to false', () => {
     FESTIVE_MODE_FLAG.set(false);
-    expect(isFestiveModeEnabled(false, dec15)).toBe(false);
-    expect(isFestiveModeEnabled(true, dec15)).toBe(false);
+    expect(isFestiveModeEnabled(optedIn(false))).toBe(false);
+    expect(isFestiveModeEnabled(optedIn(true))).toBe(false);
   });
 });

@@ -39,27 +39,8 @@
   border-bottom: 1px solid var(--pf-sidebar-border);
   flex-shrink: 0;
 
-  .pf-sidebar__brand-wrap {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-    height: 36px;
-  }
-
   .pf-sidebar__brand {
     height: 36px;
-    display: block;
-  }
-
-  .pf-sidebar__festive-hat {
-    position: absolute;
-    top: -6px;
-    left: 1px;
-    width: 28px;
-    height: 19px;
-    transform: rotate(-8deg);
-    pointer-events: none;
-    filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, 0.45));
   }
 
   .pf-sidebar__branding-badge {
