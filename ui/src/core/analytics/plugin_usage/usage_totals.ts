@@ -12,10 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// How much one owner was used during an interval.
+// How much one owner (or owner/feature) was used during an interval.
 export interface UsageCounts {
   // Its share of the screen: each snapshot hands out 1000 samples between the
-  // owners on screen, in proportion to their area.
+  // attributed regions on screen, in proportion to their area.
   readonly screenSamples: number;
   // How long the mouse moved or scrolled over it.
   readonly mouseMs: number;
@@ -23,32 +23,33 @@ export interface UsageCounts {
   readonly interactions: number;
 }
 
-// Passive per-owner accumulator holding the usage counts for a single
-// reporting interval. Callers create a new `UsageTotals` for each interval.
+// Passive accumulator holding usage counts for a single reporting interval,
+// keyed by `attributionKey()` strings. Callers create a new `UsageTotals` for
+// each interval.
 export class UsageTotals {
-  private readonly byOwner = new Map<string, UsageCounts>();
+  private readonly byKey = new Map<string, UsageCounts>();
 
-  // Counts accumulated so far, keyed by owner. Only owners with some usage are
-  // present.
+  // Counts accumulated so far, keyed by `attributionKey()`. Only entries with
+  // some usage are present.
   get counts(): ReadonlyMap<string, UsageCounts> {
-    return this.byOwner;
+    return this.byKey;
   }
 
-  addScreenSamples(owner: string, samples: number): void {
-    this.add(owner, {screenSamples: samples, mouseMs: 0, interactions: 0});
+  addScreenSamples(key: string, samples: number): void {
+    this.add(key, {screenSamples: samples, mouseMs: 0, interactions: 0});
   }
 
-  addMouseMs(owner: string, ms: number): void {
-    this.add(owner, {screenSamples: 0, mouseMs: ms, interactions: 0});
+  addMouseMs(key: string, ms: number): void {
+    this.add(key, {screenSamples: 0, mouseMs: ms, interactions: 0});
   }
 
-  addInteraction(owner: string): void {
-    this.add(owner, {screenSamples: 0, mouseMs: 0, interactions: 1});
+  addInteraction(key: string): void {
+    this.add(key, {screenSamples: 0, mouseMs: 0, interactions: 1});
   }
 
-  private add(owner: string, more: UsageCounts): void {
-    const old = this.byOwner.get(owner);
-    this.byOwner.set(owner, {
+  private add(key: string, more: UsageCounts): void {
+    const old = this.byKey.get(key);
+    this.byKey.set(key, {
       screenSamples: (old?.screenSamples ?? 0) + more.screenSamples,
       mouseMs: (old?.mouseMs ?? 0) + more.mouseMs,
       interactions: (old?.interactions ?? 0) + more.interactions,

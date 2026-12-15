@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import {featureName, type FeatureName} from '../../base/feature_name';
-import {UNATTRIBUTED} from '../ownership';
+import {attributionKey, UNATTRIBUTED} from '../ownership';
 import {ScreenSnapshot} from './screen_snapshot';
 
 let root: HTMLElement;
@@ -263,6 +263,12 @@ describe('ScreenSnapshot', () => {
       },
       {owner: 'a', bounds: {left: 50, top: 0, right: 100, bottom: 100}},
     ]);
+    expect(snapshot.computeShares()).toEqual(
+      new Map([
+        [attributionKey({owner: 'a', feature: f}), 500],
+        ['a', 500],
+      ]),
+    );
   });
 
   test('shares are exact, in thousandths, including unattributed', () => {

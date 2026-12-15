@@ -13,7 +13,9 @@
 // limitations under the License.
 
 import {afterEach, beforeEach, describe, expect, test} from 'vitest';
+import {FEATURE_ATTRIBUTE} from '../../../base/feature_name';
 import {OWNER_ATTRIBUTE} from '../../../base/owner_attribute';
+import {formatAttribution} from '../../ownership';
 import {Clicks} from './clicks';
 
 const LEFT_BUTTON = 0;
@@ -49,8 +51,9 @@ beforeEach(() => {
   right.setAttribute(OWNER_ATTRIBUTE, 'right');
   document.body.append(left, right);
   counts = {};
-  clicks = new Clicks((owner) => {
-    counts[owner] = (counts[owner] ?? 0) + 1;
+  clicks = new Clicks((attr) => {
+    const label = formatAttribution(attr);
+    counts[label] = (counts[label] ?? 0) + 1;
   });
 });
 
@@ -80,11 +83,14 @@ describe('Clicks', () => {
       expect(counts).toEqual({left: 1});
     });
 
-    test('the owner where the button went down', () => {
+    test('the owner and feature where the button went down', () => {
+      const chart = document.createElement('div');
+      chart.setAttribute(FEATURE_ATTRIBUTE, 'cpu_chart');
+      left.appendChild(chart);
       // A tiny move across the boundary between owners.
-      mouse(left, 'mousedown', 499.8, 0);
+      mouse(chart, 'mousedown', 499.8, 0);
       mouse(right, 'mouseup', 500.2, 0);
-      expect(counts).toEqual({left: 1});
+      expect(counts).toEqual({'left/cpu_chart': 1});
     });
   });
 

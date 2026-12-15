@@ -2158,6 +2158,60 @@ export default class TraceProcessorTrackPlugin implements PerfettoPlugin {
 By declaring dependencies, plugins can build upon each other, creating a more
 modular and extensible system.
 
+## Feature attribution
+
+Plugin-level usage attribution (screen share, pointer activity, clicks, and
+commands) is tracked automatically for every plugin. If a plugin provides
+multiple distinct features and you want usage broken down by sub-feature, you
+can add optional feature labels in two ways:
+
+1. **On registration descriptors:** pass `feature: featureName('...')` when
+   registering a command, tab, selection tab (`AreaSelectionTab`,
+   `TrackEventSelectionTab`, `SelectionTab`), side panel tab, sidebar item,
+   status bar item, omnibox mode, page, or track.
+
+   ```ts
+   import {featureName} from '../../base/feature_name';
+
+   trace.commands.registerCommand({
+     id: 'com.example.MyPlugin#showSummary',
+     name: 'Show summary',
+     feature: featureName('summary_tab'),
+     callback: () => {},
+   });
+   ```
+
+2. **Inside a Mithril view:** wrap a subtree with `FeatureArea`. It renders a
+   `display: contents` element carrying `data-feature`, so it adds a label
+   without affecting layout.
+
+   ```ts
+   import m from 'mithril';
+   import {featureName} from '../../base/feature_name';
+   import {FeatureArea} from '../../widgets/feature_area';
+
+   m(FeatureArea, {name: featureName('summary_tab/cpu_chart')}, m(CpuChart));
+   ```
+
+### Naming rules and nesting
+
+- `featureName()` accepts only compile-time fixed string literals; TypeScript
+  rejects dynamic strings or template interpolations so trace data cannot leak
+  into feature labels.
+- Use lowercase `snake_case` path segments separated by `/` (for example,
+  `estimates_tab` or `estimates_tab/cpu_chart`), at most 100 characters long.
+- When `FeatureArea` components are nested within the same plugin, the
+  innermost label wins. A feature label never crosses into UI owned by a
+  different plugin.
+
+### Verifying labels locally
+
+Enable the **"Development: ownership attribution overlay"** flag on
+`#!/flags`, reload the UI, and run **"Debug: Toggle ownership attribution
+overlay"** from the command palette. Labeled areas appear as
+`<pluginId>/<feature>` on screen boxes, in the legend table, and in the cursor
+readout.
+
 ## Default plugins
 
 Some plugins are enabled by default. These plugins are held to a higher quality

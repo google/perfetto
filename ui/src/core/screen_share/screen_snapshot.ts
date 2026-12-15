@@ -140,15 +140,17 @@ export class ScreenSnapshot {
   }
 
   /**
-   * Computes how much of the screen each owner covers, out of 1000. E.g. 412
-   * for dev.perfetto.Timeline means the timeline page shows on 41.2% of the
-   * screen.
+   * Computes how much of the screen each attribution key covers, out of 1000.
+   * Keys are encoded with `attributionKey()` (e.g. `'dev.perfetto.Timeline'`
+   * or `'org.kernel.Wattson\0estimates_tab'`). E.g. 412 means that entry shows
+   * on 41.2% of the screen.
    */
   computeShares(): Map<string, number> {
     const areas = new Map<string, number>();
-    for (const {bounds, owner} of this.listRegions()) {
+    for (const {bounds, owner, feature} of this.listRegions()) {
+      const key = attributionKey({owner, feature});
       const area = (bounds.right - bounds.left) * (bounds.bottom - bounds.top);
-      areas.set(owner, (areas.get(owner) ?? 0) + area);
+      areas.set(key, (areas.get(key) ?? 0) + area);
     }
     return toThousandths(areas);
   }
