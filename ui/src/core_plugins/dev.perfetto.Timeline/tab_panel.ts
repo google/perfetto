@@ -19,6 +19,7 @@ import {MenuItem, PopupMenu} from '../../widgets/menu';
 import {DrawerPanel, type DrawerTab} from '../../widgets/drawer_panel';
 import {DEFAULT_DETAILS_CONTENT_HEIGHT} from '../../frontend/css_constants';
 import {CurrentSelectionTab} from './current_selection_tab';
+import {FEATURE_ATTRIBUTE} from '../../base/feature_name';
 import {OWNER_ATTRIBUTE, withOwner} from '../../base/owner_attribute';
 import {getOwner} from '../../core/ownership';
 
@@ -50,9 +51,12 @@ export class TabPanel implements m.ClassComponent<TabPanelAttrs> {
         return {
           key: uri,
           title: tab?.content.getTitle() ?? 'Tab does not exist',
-          content: withOwner(owner, tab?.content.render()),
+          content: withOwner(owner, tab?.content.render(), tab?.feature),
           closable: true,
-          tabAttrs: {[OWNER_ATTRIBUTE]: owner},
+          tabAttrs: {
+            [OWNER_ATTRIBUTE]: owner,
+            [FEATURE_ATTRIBUTE]: owner ? tab?.feature : undefined,
+          },
         };
       }),
     ];

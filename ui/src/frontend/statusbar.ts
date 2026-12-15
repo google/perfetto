@@ -60,6 +60,7 @@ export function renderStatusBar(app: App): m.Children {
               popupContent,
             )
           : itemContent,
+        item.feature,
       );
     }),
   );
