@@ -28,9 +28,6 @@ import {SMAPS_CATEGORIES, SMAPS_CATEGORY_CASE_SQL} from './smaps_categories';
 import type {SnapshotCluster, SnapshotSelection} from './snapshot_clusters';
 import {BitmapsSection} from './summary/bitmaps_section';
 import {CompositionTimeline} from './summary/composition_timeline';
-import {DuplicateArraysSection} from './summary/duplicate_arrays_section';
-import {DuplicateBitmapsSection} from './summary/duplicate_bitmaps_section';
-import {DuplicateStringsSection} from './summary/duplicate_strings_section';
 import {JavaSection} from './summary/java_section';
 import {MemoryMap} from './summary/memory_map';
 import {NativeSection} from './summary/native_section';
@@ -244,6 +241,8 @@ export class ProcessMemDetails implements m.ClassComponent<ProcessMemDetailsAttr
           trace,
           upid,
           snapSelection,
+          activeDump,
+          hasFieldValues,
           selTs: selection.sel,
           baseTs: selection.base,
         }),
@@ -255,44 +254,12 @@ export class ProcessMemDetails implements m.ClassComponent<ProcessMemDetailsAttr
           trace,
           upid,
           snapSelection,
+          activeDump,
+          hasFieldValues,
           selTs: selection.sel,
           baseTs: selection.base,
         }),
       },
-      ...(activeDump !== undefined && hasFieldValues
-        ? [
-            {
-              hasData: bitmapsAvailable,
-              content: m(DuplicateBitmapsSection, {
-                key: 'duplicate-bitmaps',
-                trace,
-                upid,
-                snapSelection,
-                activeDump,
-              }),
-            },
-            {
-              hasData: dumpsAvailable,
-              content: m(DuplicateStringsSection, {
-                key: 'duplicate-strings',
-                trace,
-                upid,
-                snapSelection,
-                activeDump,
-              }),
-            },
-            {
-              hasData: dumpsAvailable,
-              content: m(DuplicateArraysSection, {
-                key: 'duplicate-arrays',
-                trace,
-                upid,
-                snapSelection,
-                activeDump,
-              }),
-            },
-          ]
-        : []),
       {
         hasData: nativeAvailable,
         content: m(NativeSection, {

@@ -17,16 +17,11 @@
 // and the single-ratio bar.
 
 import m from 'mithril';
-import {Icons} from '../../../../base/semantic_icons';
-import {DataGrid} from '../../../../components/widgets/datagrid/datagrid';
-import type {ColumnSchema} from '../../../../components/widgets/datagrid/datagrid_schema';
-import type {Row} from '../../../../trace_processor/query_result';
-import {Anchor} from '../../../../widgets/anchor';
+import {classNames} from '../../../../base/classnames';
 import {EmptyState} from '../../../../widgets/empty_state';
 import {Stack} from '../../../../widgets/stack';
 import {Panel} from '../../components/panel';
 import {Table} from '../../components/table';
-import {fmtSize} from '../../heap_dump_explorer/format';
 import {deltaColor, formatBytes, formatDelta} from './mem_format';
 import {memoryOverviewHref} from './memory_overview_route';
 import type {SnapshotSelection} from './snapshot_clusters';
@@ -94,37 +89,51 @@ export function topTable(opts: {
   controls?: m.Children;
   cols: {label: string; num?: boolean}[];
   rows: m.Children[][];
+  emptyMessage?: string;
 }): m.Child {
-  return m('.pf-memscope-toptable', [
-    m('.pf-memscope-toptable__header', [
-      m('.pf-memscope-toptable__title', opts.title),
-      opts.controls,
-    ]),
-    m(
-      Table,
-      {className: 'pf-memscope-table--flush'},
+  const isEmpty = opts.rows.length === 0 && opts.emptyMessage !== undefined;
+  return m(
+    '.pf-memscope-toptable',
+    {className: classNames(isEmpty && 'pf-memscope-toptable--empty')},
+    [
+      m('.pf-memscope-toptable__header', [
+        m('.pf-memscope-toptable__title', opts.title),
+        opts.controls,
+      ]),
       m(
-        'thead',
+        '.pf-memscope-toptable__frame',
         m(
-          'tr',
-          opts.cols.map((c) =>
-            m(c.num ? 'th.pf-memscope-table__num' : 'th', c.label),
-          ),
-        ),
-      ),
-      m(
-        'tbody',
-        opts.rows.map((cells) =>
+          Table,
+          {className: 'pf-memscope-table--flush'},
           m(
-            'tr',
-            cells.map((cell, i) =>
-              m(opts.cols[i]!.num ? 'td.pf-memscope-table__num' : 'td', cell),
+            'thead',
+            m(
+              'tr',
+              opts.cols.map((c) =>
+                m(c.num ? 'th.pf-memscope-table__num' : 'th', c.label),
+              ),
             ),
           ),
+          !isEmpty &&
+            m(
+              'tbody',
+              opts.rows.map((cells) =>
+                m(
+                  'tr',
+                  cells.map((cell, i) =>
+                    m(
+                      opts.cols[i]!.num ? 'td.pf-memscope-table__num' : 'td',
+                      cell,
+                    ),
+                  ),
+                ),
+              ),
+            ),
         ),
+        isEmpty && m('.pf-memscope-toptable__empty', opts.emptyMessage),
       ),
-    ),
-  ]);
+    ],
+  );
 }
 
 // A class-name cell. The class name links to that class's instances in the Heap
@@ -189,61 +198,4 @@ export function deltaCell(
       delta === undefined ? 'new' : fmt(delta),
     ),
   ];
-}
-
-// Summary card wrapping a duplicate-objects DataGrid (duplicate bitmaps,
-// strings, etc.) with a header drill-down link and total wasted bytes count.
-export function duplicatePanel(opts: {
-  readonly title: string;
-  readonly groupCount: number;
-  readonly totalWasted: number;
-  readonly targetHref: string;
-  readonly linkLabel: string;
-  readonly schema: ColumnSchema;
-  readonly data: Row[];
-  readonly columns: Array<{id: string; field: string}>;
-}): m.Child {
-  const {
-    title,
-    groupCount,
-    totalWasted,
-    targetHref,
-    linkLabel,
-    schema,
-    data,
-    columns,
-  } = opts;
-  return m(
-    Panel,
-    m(Panel.Header, {
-      title,
-      controls: m(
-        Anchor,
-        {
-          href: targetHref,
-          icon: Icons.UpdateSelection,
-        },
-        linkLabel,
-      ),
-    }),
-    m(
-      Panel.Body,
-      m(Stack, {spacing: 'medium'}, [
-        m('p.pf-hde-desc', [
-          `${groupCount.toLocaleString()} group${groupCount === 1 ? '' : 's'} detected, wasting `,
-          m('span.pf-hde-mono.pf-hde-semibold', fmtSize(totalWasted)),
-          '.',
-        ]),
-        m(
-          '.pf-hde-dup-grid-container',
-          m(DataGrid, {
-            schema,
-            data,
-            initialColumns: columns,
-            fillHeight: true,
-          }),
-        ),
-      ]),
-    ),
-  );
 }

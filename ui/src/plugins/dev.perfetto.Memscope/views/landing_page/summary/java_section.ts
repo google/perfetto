@@ -27,9 +27,20 @@ import {
 import type {Trace} from '../../../../../public/trace';
 import {LONG, NUM, STR} from '../../../../../trace_processor/query_result';
 import {Panel} from '../../../components/panel';
-import {Callout} from '../../../components/callout';
+import {Anchor} from '../../../../../widgets/anchor';
+import {Callout} from '../../../../../widgets/callout';
 import {Inset} from '../../../components/inset';
 import {Intent} from '../../../../../widgets/common';
+import {fmtHashHex, fmtSize} from '../../../heap_dump_explorer/format';
+import {
+  getDuplicateArrays,
+  getDuplicateStrings,
+} from '../../../heap_dump_explorer/queries';
+import type {
+  DuplicateArrayGroup,
+  DuplicateStringGroup,
+  HeapDump,
+} from '../../../heap_dump_explorer/types';
 import {
   deltaColor,
   deltaText,
@@ -38,6 +49,7 @@ import {
   formatDelta,
   statCard,
 } from '../mem_format';
+import {memoryOverviewHref} from '../memory_overview_route';
 import {findProcessTrack, showInTimelineLink} from '../process_links';
 import {nearestByTs} from '../selection';
 import {
@@ -501,6 +513,8 @@ export interface JavaSectionAttrs {
   readonly trace: Trace;
   readonly upid: number;
   readonly snapSelection: SnapshotSelection;
+  readonly activeDump?: HeapDump;
+  readonly hasFieldValues: boolean;
   // The page-wide selection (by ts). Undefined → latest dump.
   readonly selTs?: time;
   readonly baseTs?: time;
@@ -508,13 +522,29 @@ export interface JavaSectionAttrs {
 
 export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
   private readonly slot = new AsyncMemo<JavaData>();
+  private readonly dupStringsSlot = new AsyncMemo<
+    readonly DuplicateStringGroup[]
+  >();
+  private readonly dupArraysSlot = new AsyncMemo<
+    readonly DuplicateArrayGroup[]
+  >();
 
   onremove() {
     this.slot.dispose();
+    this.dupStringsSlot.dispose();
+    this.dupArraysSlot.dispose();
   }
 
   view({attrs}: m.Vnode<JavaSectionAttrs>): m.Children {
-    const {trace, upid, snapSelection, selTs, baseTs} = attrs;
+    const {
+      trace,
+      upid,
+      snapSelection,
+      activeDump,
+      hasFieldValues,
+      selTs,
+      baseTs,
+    } = attrs;
     const data = this.slot.use({
       key: {traceId: trace.traceInfo.uuid, upid},
       compute: () => loadJavaData(trace, upid),
@@ -526,6 +556,27 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
       //   artByTs: [],
       // }),
     }).data;
+    const canQueryDupes = hasFieldValues && activeDump !== undefined;
+    const dupStrings = canQueryDupes
+      ? this.dupStringsSlot.use({
+          key: {
+            traceId: trace.traceInfo.uuid,
+            upid: activeDump.upid,
+            ts: activeDump.ts.toString(),
+          },
+          compute: () => getDuplicateStrings(trace.engine, activeDump),
+        }).data
+      : undefined;
+    const dupArrays = canQueryDupes
+      ? this.dupArraysSlot.use({
+          key: {
+            traceId: trace.traceInfo.uuid,
+            upid: activeDump.upid,
+            ts: activeDump.ts.toString(),
+          },
+          compute: () => getDuplicateArrays(trace.engine, activeDump),
+        }).data
+      : undefined;
     if (data === undefined) {
       return loadingPanel({title: TITLE}); // Still loading.
     }
@@ -795,6 +846,85 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
         ),
       );
 
+    const dupStringRows: m.Children[][] =
+      dupStrings !== undefined
+        ? dupStrings.slice(0, 5).map((g) => {
+            const truncated =
+              g.value.length > 80 ? g.value.slice(0, 80) + '…' : g.value;
+            return [
+              m(
+                Anchor,
+                {
+                  className: 'pf-hde-break-all pf-hde-str-color',
+                  title: g.value,
+                  href: memoryOverviewHref.javaStrings(upid, snapSelection, {
+                    q: g.value,
+                  }),
+                },
+                `"${truncated}"`,
+              ),
+              m(
+                Anchor,
+                {
+                  href: memoryOverviewHref.javaStrings(upid, snapSelection, {
+                    q: g.value,
+                  }),
+                },
+                g.count.toLocaleString(),
+              ),
+              fmtSize(g.totalBytes),
+              fmtSize(g.wastedBytes),
+            ];
+          })
+        : [];
+    const totalDupStringsWasted =
+      dupStrings !== undefined
+        ? dupStrings.reduce((acc, g) => acc + g.wastedBytes, 0)
+        : 0;
+    const dupStringsEmptyMessage = !canQueryDupes
+      ? 'No values present'
+      : dupStrings === undefined
+        ? 'Loading…'
+        : 'No duplicate strings';
+
+    const dupArrayRows: m.Children[][] =
+      dupArrays !== undefined
+        ? dupArrays.slice(0, 5).map((g) => [
+            m(
+              'a.pf-memscope-classname',
+              {
+                href: memoryOverviewHref.javaClassObjects(
+                  upid,
+                  snapSelection,
+                  g.className,
+                ),
+              },
+              g.className,
+            ),
+            m('span.pf-memscope-classname', fmtHashHex(g.arrayHash)),
+            m(
+              Anchor,
+              {
+                href: memoryOverviewHref.javaArrays(upid, snapSelection, {
+                  arrayHash: g.arrayHash,
+                }),
+              },
+              g.count.toLocaleString(),
+            ),
+            fmtSize(g.totalBytes),
+            fmtSize(g.wastedBytes),
+          ])
+        : [];
+    const totalDupArraysWasted =
+      dupArrays !== undefined
+        ? dupArrays.reduce((acc, g) => acc + g.wastedBytes, 0)
+        : 0;
+    const dupArraysEmptyMessage = !canQueryDupes
+      ? 'No values present'
+      : dupArrays === undefined
+        ? 'Loading…'
+        : 'No duplicate primitive arrays';
+
     return m(
       Panel,
       m(Panel.Header, {
@@ -810,7 +940,8 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
       m(
         Panel.Body,
         m(Stack, {spacing: 'large'}, [
-          insight.length > 0 && m(Callout, {intent: Intent.Primary}, insight),
+          insight.length > 0 &&
+            m(Callout, {intent: Intent.Primary, icon: 'lightbulb'}, insight),
           m(BillboardStrip, [
             statCard([
               {
@@ -929,6 +1060,43 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
                 cols: classCols,
                 rows: countRows,
               }),
+            topTable({
+              title: 'Duplicate strings',
+              controls:
+                dupStrings !== undefined && dupStrings.length > 0
+                  ? m(
+                      'span.pf-memscope-toptable__summary',
+                      `${dupStrings.length} ${dupStrings.length === 1 ? 'group' : 'groups'} · ${fmtSize(totalDupStringsWasted)} wasted`,
+                    )
+                  : undefined,
+              cols: [
+                {label: 'Value'},
+                {label: 'Copies', num: true},
+                {label: 'Total', num: true},
+                {label: 'Wasted', num: true},
+              ],
+              rows: dupStringRows,
+              emptyMessage: dupStringsEmptyMessage,
+            }),
+            topTable({
+              title: 'Duplicate primitive arrays',
+              controls:
+                dupArrays !== undefined && dupArrays.length > 0
+                  ? m(
+                      'span.pf-memscope-toptable__summary',
+                      `${dupArrays.length} ${dupArrays.length === 1 ? 'group' : 'groups'} · ${fmtSize(totalDupArraysWasted)} wasted`,
+                    )
+                  : undefined,
+              cols: [
+                {label: 'Array Type'},
+                {label: 'Hash'},
+                {label: 'Copies', num: true},
+                {label: 'Total', num: true},
+                {label: 'Wasted', num: true},
+              ],
+              rows: dupArrayRows,
+              emptyMessage: dupArraysEmptyMessage,
+            }),
           ]),
         ]),
       ),

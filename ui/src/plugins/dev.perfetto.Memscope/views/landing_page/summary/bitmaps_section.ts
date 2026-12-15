@@ -29,7 +29,7 @@ import {
   STR_NULL,
 } from '../../../../../trace_processor/query_result';
 import {Panel} from '../../../components/panel';
-import {Callout} from '../../../components/callout';
+import {Callout} from '../../../../../widgets/callout';
 import {Anchor} from '../../../../../widgets/anchor';
 import {Intent} from '../../../../../widgets/common';
 import {
@@ -52,6 +52,11 @@ import {
 import {ProgressBar} from '../../../components/progress_bar';
 import {Stack} from '../../../../../widgets/stack';
 import {BillboardStrip} from '../../../components/billboard';
+import {getDuplicateBitmaps} from '../../../heap_dump_explorer/queries';
+import type {
+  DuplicateBitmapGroup,
+  HeapDump,
+} from '../../../heap_dump_explorer/types';
 
 const TITLE = 'Bitmaps';
 
@@ -263,6 +268,8 @@ export interface BitmapsSectionAttrs {
   readonly trace: Trace;
   readonly upid: number;
   readonly snapSelection: SnapshotSelection;
+  readonly activeDump?: HeapDump;
+  readonly hasFieldValues: boolean;
   // The page-wide selection (by ts). Undefined → latest dump.
   readonly selTs?: time;
   readonly baseTs?: time;
@@ -270,13 +277,23 @@ export interface BitmapsSectionAttrs {
 
 export class BitmapsSection implements m.ClassComponent<BitmapsSectionAttrs> {
   private readonly slot = new AsyncMemo<BitmapsData>();
+  private readonly dupSlot = new AsyncMemo<readonly DuplicateBitmapGroup[]>();
 
   onremove() {
     this.slot.dispose();
+    this.dupSlot.dispose();
   }
 
   view({attrs}: m.Vnode<BitmapsSectionAttrs>): m.Children {
-    const {trace, upid, snapSelection, selTs, baseTs} = attrs;
+    const {
+      trace,
+      upid,
+      snapSelection,
+      activeDump,
+      hasFieldValues,
+      selTs,
+      baseTs,
+    } = attrs;
     const data = this.slot.use({
       key: {traceId: trace.traceInfo.uuid, upid},
       compute: () => loadBitmapsData(trace, upid),
@@ -287,6 +304,17 @@ export class BitmapsSection implements m.ClassComponent<BitmapsSectionAttrs> {
       //   javaRetainedByTs: new Map<bigint, number>(),
       // }),
     }).data;
+    const canQueryDupes = hasFieldValues && activeDump !== undefined;
+    const dupBitmaps = canQueryDupes
+      ? this.dupSlot.use({
+          key: {
+            traceId: trace.traceInfo.uuid,
+            upid: activeDump.upid,
+            ts: activeDump.ts.toString(),
+          },
+          compute: () => getDuplicateBitmaps(trace.engine, activeDump),
+        }).data
+      : undefined;
     if (data === undefined) {
       return loadingPanel({title: TITLE}); // Still loading.
     }
@@ -324,7 +352,6 @@ export class BitmapsSection implements m.ClassComponent<BitmapsSectionAttrs> {
     const byDimsBase = comparing ? groupByDims(baseGroups) : undefined;
     const dims = Array.from(byDims.entries()).map(([key, e]) => ({key, ...e}));
     const bySize = dims.slice().sort((a, b) => b.bytes - a.bytes);
-    const byCount = dims.slice().sort((a, b) => b.count - a.count);
     const hasDims = dims.some((d) => d.key !== 'unknown');
     const largest = bySize[0]!;
 
@@ -412,6 +439,33 @@ export class BitmapsSection implements m.ClassComponent<BitmapsSectionAttrs> {
         ];
       });
 
+    const dupRows: m.Children[][] =
+      dupBitmaps !== undefined
+        ? dupBitmaps.slice(0, 5).map((g) => [
+            `${g.width}×${g.height}`,
+            m(
+              Anchor,
+              {
+                href: memoryOverviewHref.javaBitmaps(upid, snapSelection, {
+                  filterKey: g.groupKey,
+                }),
+              },
+              g.count.toLocaleString(),
+            ),
+            formatBytes(g.totalBytes),
+            formatBytes(g.wastedBytes),
+          ])
+        : [];
+    const totalDupWasted =
+      dupBitmaps !== undefined
+        ? dupBitmaps.reduce((acc, g) => acc + g.wastedBytes, 0)
+        : 0;
+    const dupEmptyMessage = !canQueryDupes
+      ? 'No values present'
+      : dupBitmaps === undefined
+        ? 'Loading…'
+        : 'No duplicate bitmaps';
+
     return m(
       Panel,
       m(Panel.Header, {
@@ -428,7 +482,7 @@ export class BitmapsSection implements m.ClassComponent<BitmapsSectionAttrs> {
       m(
         Panel.Body,
         m(Stack, {spacing: 'large'}, [
-          m(Callout, {intent: Intent.Primary}, insight),
+          m(Callout, {intent: Intent.Primary, icon: 'lightbulb'}, insight),
           m(BillboardStrip, [
             statCard([
               {
@@ -493,14 +547,22 @@ export class BitmapsSection implements m.ClassComponent<BitmapsSectionAttrs> {
                 rows: dimRows(bySize),
               }),
               topTable({
-                title: 'Most frequent bitmaps',
+                title: 'Duplicate bitmaps',
+                controls:
+                  dupBitmaps !== undefined && dupBitmaps.length > 0
+                    ? m(
+                        'span.pf-memscope-toptable__summary',
+                        `${dupBitmaps.length} ${dupBitmaps.length === 1 ? 'group' : 'groups'} · ${formatBytes(totalDupWasted)} wasted`,
+                      )
+                    : undefined,
                 cols: [
                   {label: 'Dimensions'},
-                  {label: 'Count', num: true},
-                  {label: 'Size', num: true},
-                  {label: 'Share of all bitmap', num: true},
+                  {label: 'Copies', num: true},
+                  {label: 'Total', num: true},
+                  {label: 'Wasted', num: true},
                 ],
-                rows: dimRows(byCount),
+                rows: dupRows,
+                emptyMessage: dupEmptyMessage,
               }),
             ]),
         ]),
