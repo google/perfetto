@@ -964,7 +964,16 @@ async function startViteDevServer() {
       allowedHosts: cfg.allowAllHosts ? true : undefined,
       // Vite needs to read source files outside its root (ui/src/assets,
       // ui/src/gen via the symlink to out/, buildtools/, etc.).
-      fs: {allow: [ROOT_DIR]},
+      // PERFETTO_UI_FS_ALLOW may list additional directories (separated by
+      // path.delimiter) containing symlinked overlay sources.
+      fs: {
+        allow: [
+          ROOT_DIR,
+          ...(process.env.PERFETTO_UI_FS_ALLOW ?? '')
+            .split(path.delimiter)
+            .filter((x) => x),
+        ],
+      },
     },
   });
 
