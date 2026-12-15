@@ -74,6 +74,17 @@ export default class MemscopePlugin implements PerfettoPlugin {
       defaultValue: false,
     });
 
+    const profileDisplayVideoSetting = app.settings.register({
+      id: 'dev.perfetto.MemscopeProfileDisplayVideo',
+      name: 'Record display video when profiling',
+      description:
+        'Include android.display.video by default when starting a Memscope ' +
+        'process profile.',
+      schema: z.boolean(),
+      defaultValue: false,
+      headless: true,
+    });
+
     let session: LiveSession | undefined;
 
     app.sidebar.addMenuItem({
@@ -92,6 +103,7 @@ export default class MemscopePlugin implements PerfettoPlugin {
           return m(Dashboard, {
             app,
             session,
+            profileDisplayVideo: profileDisplayVideoSetting,
             onStopped: () => {
               session?.dispose();
               session = undefined;
