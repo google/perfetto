@@ -28,9 +28,7 @@ import type {Trace} from '../../../../../public/trace';
 import {LONG, NUM, STR} from '../../../../../trace_processor/query_result';
 import {Panel} from '../../../components/panel';
 import {Anchor} from '../../../../../widgets/anchor';
-import {Callout} from '../../../../../widgets/callout';
 import {Inset} from '../../../components/inset';
-import {Intent} from '../../../../../widgets/common';
 import {fmtHashHex, fmtSize} from '../../../heap_dump_explorer/format';
 import {
   getDuplicateArrays,
@@ -56,9 +54,10 @@ import {
   classNameCell,
   deltaCell,
   emptyPanel,
+  insightCallout,
   loadingPanel,
   shortClassName,
-  topTable,
+  TopTable,
 } from '../section_widgets';
 import {ProgressBar} from '../../../components/progress_bar';
 import {Stack} from '../../../../../widgets/stack';
@@ -66,6 +65,7 @@ import {BillboardStrip} from '../../../components/billboard';
 import type {SnapshotSelection} from '../snapshot_clusters';
 
 const TITLE = 'Java Memory';
+const TOP_CLASS_LIMIT = 50;
 
 // Per-class aggregation row at a dump. All sizes/counts are reachable-only (see
 // landing_page_spec.md): unreachable garbage is excluded so the three tables'
@@ -239,7 +239,9 @@ async function loadJavaData(trace: Trace, upid: number): Promise<JavaData> {
       r.rn_shallow AS rn_shallow,
       r.rn_count AS rn_count
     FROM ranked r
-    WHERE r.rn_retained <= 8 OR r.rn_shallow <= 8 OR r.rn_count <= 8
+    WHERE r.rn_retained <= ${TOP_CLASS_LIMIT}
+       OR r.rn_shallow <= ${TOP_CLASS_LIMIT}
+       OR r.rn_count <= ${TOP_CLASS_LIMIT}
   `);
   for (
     const it = aggRes.iter({
@@ -716,15 +718,24 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
         : formatBytes(unreachableTotal),
     });
 
-    // Insight: the class with the largest retained (dominated) size.
+    const totalDupStringsWasted =
+      dupStrings !== undefined
+        ? dupStrings.reduce((acc, g) => acc + g.wastedBytes, 0)
+        : 0;
+    const totalDupArraysWasted =
+      dupArrays !== undefined
+        ? dupArrays.reduce((acc, g) => acc + g.wastedBytes, 0)
+        : 0;
+
+    // Insights: top retainer, unreachable share, and duplicate waste.
     const topRetainer = classes
       .slice()
       .sort((a, b) => a.rnRetained - b.rnRetained)[0];
-    const insight: m.Children = [];
+    const insights: m.Children[] = [];
     if (topRetainer !== undefined && reachableTotal > 0) {
       const retained =
         topRetainer.dominatedSizeBytes + topRetainer.dominatedNativeSizeBytes;
-      insight.push(
+      insights.push([
         m('b', shortClassName(topRetainer.typeName)),
         ' retains ',
         m('b', formatBytes(retained)),
@@ -735,14 +746,27 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
             'Java heap',
         ),
         '.',
-      );
+      ]);
     }
     if (cur.totalHeapSize > 0) {
-      insight.push(
-        ' ',
+      insights.push([
         m('b', `${Math.round(100 - reachPct)}%`),
         ' of the heap is currently unreachable (awaiting GC).',
-      );
+      ]);
+    }
+    if (dupStrings !== undefined && dupStrings.length > 0) {
+      insights.push([
+        'Wasting ',
+        m('b', fmtSize(totalDupStringsWasted)),
+        ` in duplicate strings (${dupStrings.length.toLocaleString()} ${dupStrings.length === 1 ? 'group' : 'groups'}).`,
+      ]);
+    }
+    if (dupArrays !== undefined && dupArrays.length > 0) {
+      insights.push([
+        'Wasting ',
+        m('b', fmtSize(totalDupArraysWasted)),
+        ` in duplicate primitive arrays (${dupArrays.length.toLocaleString()} ${dupArrays.length === 1 ? 'group' : 'groups'}).`,
+      ]);
     }
 
     // All three class tables show the same five reachable-only columns
@@ -810,115 +834,24 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
       ];
     };
 
-    const retainedRows = classes
-      .filter((c) => c.rnRetained <= 5)
-      .sort((a, b) => a.rnRetained - b.rnRetained)
-      .map((c) =>
-        classRow(
-          c,
-          (r) => r.dominatedSizeBytes + r.dominatedNativeSizeBytes,
-          reachableTotal,
-          baseReachableTotal,
-        ),
-      );
+    const retainedClasses = classes
+      .filter((c) => c.rnRetained <= TOP_CLASS_LIMIT)
+      .sort((a, b) => a.rnRetained - b.rnRetained);
 
-    const shallowRows = classes
-      .filter((c) => c.rnShallow <= 5)
-      .sort((a, b) => a.rnShallow - b.rnShallow)
-      .map((c) =>
-        classRow(
-          c,
-          (r) => r.reachableSizeBytes,
-          cur.reachableHeapSize,
-          comparing ? baseStats.reachableHeapSize : 0,
-        ),
-      );
+    const shallowClasses = classes
+      .filter((c) => c.rnShallow <= TOP_CLASS_LIMIT)
+      .sort((a, b) => a.rnShallow - b.rnShallow);
 
-    const countRows = classes
-      .filter((c) => c.rnCount <= 5)
-      .sort((a, b) => a.rnCount - b.rnCount)
-      .map((c) =>
-        classRow(
-          c,
-          (r) => r.reachableObjCount,
-          cur.reachableObjCount,
-          comparing ? baseStats.reachableObjCount : 0,
-        ),
-      );
+    const countClasses = classes
+      .filter((c) => c.rnCount <= TOP_CLASS_LIMIT)
+      .sort((a, b) => a.rnCount - b.rnCount);
 
-    const dupStringRows: m.Children[][] =
-      dupStrings !== undefined
-        ? dupStrings.slice(0, 5).map((g) => {
-            const truncated =
-              g.value.length > 80 ? g.value.slice(0, 80) + '…' : g.value;
-            return [
-              m(
-                Anchor,
-                {
-                  className: 'pf-hde-break-all pf-hde-str-color',
-                  title: g.value,
-                  href: memoryOverviewHref.javaStrings(upid, snapSelection, {
-                    q: g.value,
-                  }),
-                },
-                `"${truncated}"`,
-              ),
-              m(
-                Anchor,
-                {
-                  href: memoryOverviewHref.javaStrings(upid, snapSelection, {
-                    q: g.value,
-                  }),
-                },
-                g.count.toLocaleString(),
-              ),
-              fmtSize(g.totalBytes),
-              fmtSize(g.wastedBytes),
-            ];
-          })
-        : [];
-    const totalDupStringsWasted =
-      dupStrings !== undefined
-        ? dupStrings.reduce((acc, g) => acc + g.wastedBytes, 0)
-        : 0;
     const dupStringsEmptyMessage = !canQueryDupes
       ? 'No values present'
       : dupStrings === undefined
         ? 'Loading…'
         : 'No duplicate strings';
 
-    const dupArrayRows: m.Children[][] =
-      dupArrays !== undefined
-        ? dupArrays.slice(0, 5).map((g) => [
-            m(
-              'a.pf-memscope-classname',
-              {
-                href: memoryOverviewHref.javaClassObjects(
-                  upid,
-                  snapSelection,
-                  g.className,
-                ),
-              },
-              g.className,
-            ),
-            m('span.pf-memscope-classname', fmtHashHex(g.arrayHash)),
-            m(
-              Anchor,
-              {
-                href: memoryOverviewHref.javaArrays(upid, snapSelection, {
-                  arrayHash: g.arrayHash,
-                }),
-              },
-              g.count.toLocaleString(),
-            ),
-            fmtSize(g.totalBytes),
-            fmtSize(g.wastedBytes),
-          ])
-        : [];
-    const totalDupArraysWasted =
-      dupArrays !== undefined
-        ? dupArrays.reduce((acc, g) => acc + g.wastedBytes, 0)
-        : 0;
     const dupArraysEmptyMessage = !canQueryDupes
       ? 'No values present'
       : dupArrays === undefined
@@ -940,8 +873,7 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
       m(
         Panel.Body,
         m(Stack, {spacing: 'large'}, [
-          insight.length > 0 &&
-            m(Callout, {intent: Intent.Primary, icon: 'lightbulb'}, insight),
+          insightCallout(insights),
           m(BillboardStrip, [
             statCard([
               {
@@ -1042,25 +974,63 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
             m(ProportionBar, {segments: heapSegments}),
           ]),
           m('.pf-memscope-tables', [
-            retainedRows.length > 0 &&
-              topTable({
+            retainedClasses.length > 0 &&
+              m(TopTable, {
+                key: 'top-retained',
                 title: 'Top classes by retained size',
                 cols: classCols,
-                rows: retainedRows,
+                totalRows: retainedClasses.length,
+                renderRows: (limit) =>
+                  retainedClasses
+                    .slice(0, limit)
+                    .map((c) =>
+                      classRow(
+                        c,
+                        (r) =>
+                          r.dominatedSizeBytes + r.dominatedNativeSizeBytes,
+                        reachableTotal,
+                        baseReachableTotal,
+                      ),
+                    ),
               }),
-            shallowRows.length > 0 &&
-              topTable({
+            shallowClasses.length > 0 &&
+              m(TopTable, {
+                key: 'top-shallow',
                 title: 'Top classes by shallow size',
                 cols: classCols,
-                rows: shallowRows,
+                totalRows: shallowClasses.length,
+                renderRows: (limit) =>
+                  shallowClasses
+                    .slice(0, limit)
+                    .map((c) =>
+                      classRow(
+                        c,
+                        (r) => r.reachableSizeBytes,
+                        cur.reachableHeapSize,
+                        comparing ? baseStats.reachableHeapSize : 0,
+                      ),
+                    ),
               }),
-            countRows.length > 0 &&
-              topTable({
+            countClasses.length > 0 &&
+              m(TopTable, {
+                key: 'top-count',
                 title: 'Top classes by instance count',
                 cols: classCols,
-                rows: countRows,
+                totalRows: countClasses.length,
+                renderRows: (limit) =>
+                  countClasses
+                    .slice(0, limit)
+                    .map((c) =>
+                      classRow(
+                        c,
+                        (r) => r.reachableObjCount,
+                        cur.reachableObjCount,
+                        comparing ? baseStats.reachableObjCount : 0,
+                      ),
+                    ),
               }),
-            topTable({
+            m(TopTable, {
+              key: 'dup-strings',
               title: 'Duplicate strings',
               controls:
                 dupStrings !== undefined && dupStrings.length > 0
@@ -1075,10 +1045,44 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
                 {label: 'Total', num: true},
                 {label: 'Wasted', num: true},
               ],
-              rows: dupStringRows,
+              totalRows: dupStrings?.length ?? 0,
+              renderRows: (limit) =>
+                (dupStrings ?? []).slice(0, limit).map((g) => {
+                  const truncated =
+                    g.value.length > 80 ? g.value.slice(0, 80) + '…' : g.value;
+                  return [
+                    m(
+                      Anchor,
+                      {
+                        className: 'pf-hde-break-all pf-hde-str-color',
+                        title: g.value,
+                        href: memoryOverviewHref.javaStrings(
+                          upid,
+                          snapSelection,
+                          {q: g.value},
+                        ),
+                      },
+                      `"${truncated}"`,
+                    ),
+                    m(
+                      Anchor,
+                      {
+                        href: memoryOverviewHref.javaStrings(
+                          upid,
+                          snapSelection,
+                          {q: g.value},
+                        ),
+                      },
+                      g.count.toLocaleString(),
+                    ),
+                    fmtSize(g.totalBytes),
+                    fmtSize(g.wastedBytes),
+                  ];
+                }),
               emptyMessage: dupStringsEmptyMessage,
             }),
-            topTable({
+            m(TopTable, {
+              key: 'dup-arrays',
               title: 'Duplicate primitive arrays',
               controls:
                 dupArrays !== undefined && dupArrays.length > 0
@@ -1094,7 +1098,33 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
                 {label: 'Total', num: true},
                 {label: 'Wasted', num: true},
               ],
-              rows: dupArrayRows,
+              totalRows: dupArrays?.length ?? 0,
+              renderRows: (limit) =>
+                (dupArrays ?? []).slice(0, limit).map((g) => [
+                  m(
+                    'a.pf-memscope-classname',
+                    {
+                      href: memoryOverviewHref.javaClassObjects(
+                        upid,
+                        snapSelection,
+                        g.className,
+                      ),
+                    },
+                    g.className,
+                  ),
+                  m('span.pf-memscope-classname', fmtHashHex(g.arrayHash)),
+                  m(
+                    Anchor,
+                    {
+                      href: memoryOverviewHref.javaArrays(upid, snapSelection, {
+                        arrayHash: g.arrayHash,
+                      }),
+                    },
+                    g.count.toLocaleString(),
+                  ),
+                  fmtSize(g.totalBytes),
+                  fmtSize(g.wastedBytes),
+                ]),
               emptyMessage: dupArraysEmptyMessage,
             }),
           ]),

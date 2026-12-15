@@ -227,6 +227,19 @@
   gap: 12px;
 }
 
+.pf-memscope-insights__title {
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.pf-memscope-insights__list {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
 // Empty section panels are deliberately quieter than panels with data, while
 // retaining enough contrast to explain what was not captured.
 .pf-memscope-panel--empty {
@@ -313,6 +326,12 @@
     font-size: var(--pf-font-size-xs);
     color: var(--pf-color-text-muted);
     font-variant-numeric: tabular-nums;
+  }
+
+  .pf-memscope-toptable__footer {
+    display: flex;
+    align-items: center;
+    gap: 12px;
   }
 
   &--empty {

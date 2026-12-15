@@ -33,7 +33,7 @@ import {deltaText, formatBytes, formatDelta, statCard} from '../mem_format';
 import {Ratio} from '../../../components/ratio';
 import {ProgressBar} from '../../../components/progress_bar';
 import {findProcessTrack, showAreaInTimelineLink} from '../process_links';
-import {emptyPanel, loadingPanel, topTable} from '../section_widgets';
+import {emptyPanel, loadingPanel, TopTable} from '../section_widgets';
 import {SMAPS_CATEGORY_CASE_SQL} from '../smaps_categories';
 import {Stack} from '../../../../../widgets/stack';
 import {BillboardStrip} from '../../../components/billboard';
@@ -47,7 +47,6 @@ import {
 } from './frame_categories';
 
 const TITLE = 'Native Memory';
-const MAX_STACK_ROWS = 5;
 const COLLAPSED_MIDDLE_FRAMES = 3;
 const COLLAPSED_ROOT_FRAMES = 2;
 const COLLAPSED_FRAME_THRESHOLD =
@@ -411,7 +410,6 @@ export class NativeSection implements m.ClassComponent<NativeSectionAttrs> {
   private readonly collapsedCategories = new Set<FrameCategory>(
     COLLAPSE_CATEGORIES.filter((c) => c.defaultCollapsed).map((c) => c.id),
   );
-  private rowLimit = MAX_STACK_ROWS;
   private readonly expandedStacks = new Set<number>();
 
   onremove() {
@@ -450,49 +448,32 @@ export class NativeSection implements m.ClassComponent<NativeSectionAttrs> {
     const coveragePct = nativeRss > 0 ? (seen / nativeRss) * 100 : undefined;
     const overhead = nativeRss > seen ? nativeRss - seen : 0;
 
-    const stackRows = data.stacks.slice(0, this.rowLimit).map((s) => {
-      const frames = s.frames.filter(
-        (f) => !this.collapsedCategories.has(f.category),
-      );
-      const expanded = this.expandedStacks.has(s.topId);
-      return [
-        m(
-          '.pf-memscope-stack',
-          frames.length > 0
-            ? renderStackFrames(frames, expanded, () => {
-                if (this.expandedStacks.has(s.topId)) {
-                  this.expandedStacks.delete(s.topId);
-                } else {
-                  this.expandedStacks.add(s.topId);
-                }
-              })
-            : m('.pf-memscope-stack__empty', '(all frames hidden by filter)'),
-        ),
-        formatBytes(s.unreleased),
-        s.allocs.toLocaleString(),
-        m(ProgressBar, {
-          pct: profileTotal > 0 ? (s.unreleased / profileTotal) * 100 : 0,
-        }),
-      ];
-    });
-    if (data.stacks.length > this.rowLimit) {
-      stackRows.push([
-        m(
-          'a.pf-memscope-show-more',
-          {
-            href: '#',
-            onclick: (e: Event) => {
-              e.preventDefault();
-              this.rowLimit += 10;
-            },
-          },
-          'Show more…',
-        ),
-        '',
-        '',
-        '',
-      ]);
-    }
+    const renderStackRows = (limit: number) =>
+      data.stacks.slice(0, limit).map((s) => {
+        const frames = s.frames.filter(
+          (f) => !this.collapsedCategories.has(f.category),
+        );
+        const expanded = this.expandedStacks.has(s.topId);
+        return [
+          m(
+            '.pf-memscope-stack',
+            frames.length > 0
+              ? renderStackFrames(frames, expanded, () => {
+                  if (this.expandedStacks.has(s.topId)) {
+                    this.expandedStacks.delete(s.topId);
+                  } else {
+                    this.expandedStacks.add(s.topId);
+                  }
+                })
+              : m('.pf-memscope-stack__empty', '(all frames hidden by filter)'),
+          ),
+          formatBytes(s.unreleased),
+          s.allocs.toLocaleString(),
+          m(ProgressBar, {
+            pct: profileTotal > 0 ? (s.unreleased / profileTotal) * 100 : 0,
+          }),
+        ];
+      });
 
     return m(
       Panel,
@@ -574,7 +555,8 @@ export class NativeSection implements m.ClassComponent<NativeSectionAttrs> {
               bBytes: overhead,
             }),
           data.stacks.length > 0
-            ? topTable({
+            ? m(TopTable, {
+                key: 'native-stacks',
                 title: 'Top allocation call-stacks',
                 controls: m('.pf-memscope-stack-legend', [
                   m('span.pf-memscope-stack-legend__label', 'Hide frames:'),
@@ -606,7 +588,8 @@ export class NativeSection implements m.ClassComponent<NativeSectionAttrs> {
                   {label: 'Allocs', num: true},
                   {label: 'Share of profiled', num: true},
                 ],
-                rows: stackRows,
+                totalRows: data.stacks.length,
+                renderRows: renderStackRows,
               })
             : m(
                 '.pf-memscope-placeholder',
