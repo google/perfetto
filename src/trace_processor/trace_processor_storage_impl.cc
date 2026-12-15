@@ -27,9 +27,11 @@
 
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/status_macros.h"
+#include "perfetto/ext/base/string_utils.h"
 #include "perfetto/ext/base/string_view.h"
 #include "perfetto/ext/base/uuid.h"
 #include "perfetto/trace_processor/basic_types.h"
+#include "src/trace_processor/containers/null_term_string_view.h"
 #include "src/trace_processor/forwarding_trace_parser.h"
 #include "src/trace_processor/importers/common/builtin_trace_importers.h"
 #include "src/trace_processor/importers/common/clock_tracker.h"
@@ -49,6 +51,7 @@
 #include "src/trace_processor/storage/metadata.h"
 #include "src/trace_processor/storage/stats.h"
 #include "src/trace_processor/storage/trace_storage.h"
+#include "src/trace_processor/tables/profiler_tables_py.h"
 #include "src/trace_processor/trace_reader_registry.h"
 #include "src/trace_processor/types/trace_processor_context.h"
 #include "src/trace_processor/types/variadic.h"
@@ -189,6 +192,16 @@ void TraceProcessorStorageImpl::OnEventsFullyExtracted() {
     it.value()->file_io_tracker->OnEventsFullyExtracted();
     it.value()->event_tracker->FlushPendingEvents();
     it.value()->slice_tracker->FlushPendingSlices();
+  }
+  for (auto it =
+           context()->storage->stack_profile_mapping_table().IterateRows();
+       it; ++it) {
+    NullTermStringView path = context()->storage->GetString(it.name());
+    NullTermStringView build_id = context()->storage->GetString(it.build_id());
+    if (base::StartsWith(path, "/data/local/tmp/") && build_id.empty()) {
+      context()->global_stats_tracker->IncrementGlobalStats(
+          stats::symbolization_tmp_build_id_not_found);
+    }
   }
 }
 

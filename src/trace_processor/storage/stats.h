@@ -725,7 +725,7 @@ namespace perfetto::trace_processor::stats {
        "Time (us) the heapprofd client was blocked on the spinlock."),         \
   F(heapprofd_last_profile_timestamp,     kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,         \
        "The timestamp (in trace time) for the last dump for a process"),       \
-  F(symbolization_tmp_build_id_not_found,     kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace,  \
+  F(symbolization_tmp_build_id_not_found,     kSingle,  kError,    kAnalysis, Scope::kGlobal,           \
        "Number of file mappings in /data/local/tmp without a build id. "       \
        "Symbolization doesn't work for executables in /data/local/tmp "        \
        "because of SELinux. Please use /data/local/tests"),                    \

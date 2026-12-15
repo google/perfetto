@@ -29,7 +29,6 @@
 #include "perfetto/protozero/field.h"
 #include "perfetto/trace_processor/ref_counted.h"
 #include "perfetto/trace_processor/trace_blob_view.h"
-#include "src/trace_processor/containers/null_term_string_view.h"
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/importers/common/args_tracker.h"
 #include "src/trace_processor/importers/common/args_translation_table.h"
@@ -43,6 +42,7 @@
 #include "src/trace_processor/importers/common/profiler_sample_tracker.h"
 #include "src/trace_processor/importers/common/stack_profile_tracker.h"
 #include "src/trace_processor/importers/common/stats_tracker.h"
+#include "src/trace_processor/importers/common/virtual_memory_mapping.h"
 #include "src/trace_processor/importers/proto/packet_sequence_state_generation.h"
 #include "src/trace_processor/importers/proto/perf_sample_tracker.h"
 #include "src/trace_processor/importers/proto/profile_packet_sequence_state.h"
@@ -925,19 +925,6 @@ void ProfileModule::ParsePackedSmaps(int64_t ts,
       (!aggregated || i == string_table.size());
   if (parse_error || !sizes_match) {
     context_->stats_tracker->IncrementStats(stats::smaps_parser_errors);
-  }
-}
-
-void ProfileModule::OnEventsFullyExtracted() {
-  for (auto it = context_->storage->stack_profile_mapping_table().IterateRows();
-       it; ++it) {
-    NullTermStringView path = context_->storage->GetString(it.name());
-    NullTermStringView build_id = context_->storage->GetString(it.build_id());
-
-    if (base::StartsWith(path, "/data/local/tmp/") && build_id.empty()) {
-      context_->stats_tracker->IncrementStats(
-          stats::symbolization_tmp_build_id_not_found);
-    }
   }
 }
 
