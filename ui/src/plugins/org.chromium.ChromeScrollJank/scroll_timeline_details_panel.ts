@@ -219,10 +219,7 @@ export class ScrollTimelineDetailsPanel implements TrackEventDetailsPanel {
         }),
         m(TreeNode, {
           left: 'Is janky',
-          // TODO: b/496167555 - Remove `?? false` once
-          // https://crrev.com/c/8963776 rolls into Perfetto and update the
-          // chrome_scroll_jank_plugin screenshots in the same PR.
-          right: `${this.scrollUpdateData.isJanky ?? false}`,
+          right: `${this.scrollUpdateData.isJanky}`,
         }),
         m(TreeNode, {
           left: 'Is inertial',
