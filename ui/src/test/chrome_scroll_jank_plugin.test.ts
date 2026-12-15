@@ -30,6 +30,9 @@ test.beforeEach(async ({browser}, _testInfo) => {
   await pth.openTraceFile('chrome/scroll_m144.pftrace', {
     enablePlugins: 'org.chromium.ChromeScrollJank',
   });
+  // Dismiss any topbar popup (e.g. data-loss/import error) that would
+  // otherwise overlap the top-right edge of `.pf-timeline-page`.
+  await pth.resetFocus();
 });
 
 test.afterEach(async () => await page.close());
@@ -75,20 +78,20 @@ test('event_latency_track', async () => {
   await selectPluginSlice(EVENT_LATENCY_TRACK, 25012);
   await trk.scrollIntoViewIfNeeded();
   await pth.waitForIdleAndScreenshot('details_panel_stage.png', {
-    locator: page.locator('.pf-timeline-page__timeline'),
+    locator: page.locator('.pf-timeline-page'),
   });
 
   // Jump from the stage to the first janky EventLatency.
   await page.getByText('Parent EventLatency').click();
   await pth.waitForIdleAndScreenshot('details_panel_event_latency.png', {
-    locator: page.locator('.pf-timeline-page__timeline'),
+    locator: page.locator('.pf-timeline-page'),
   });
 
   // Jump from the first janky EventLatency to the corresponding scroll update.
   await page.getByText('Corresponding scroll update').click();
   await pth.waitForIdleAndScreenshot(
     'details_panel_link_to_scroll_timeline.png',
-    {locator: page.locator('.pf-timeline-page__timeline')},
+    {locator: page.locator('.pf-timeline-page')},
   );
 
   // Go back to the first janky EventLatency and then jump the corresponding frame.
@@ -98,7 +101,7 @@ test('event_latency_track', async () => {
     .click();
   await pth.waitForIdleAndScreenshot(
     'details_panel_link_to_scroll_timeline_v4.png',
-    {locator: page.locator('.pf-timeline-page__timeline')},
+    {locator: page.locator('.pf-timeline-page')},
   );
 });
 
@@ -114,13 +117,13 @@ test('scroll_timeline_track', async () => {
   await selectPluginSlice(SCROLL_TIMELINE_TRACK, 2456);
   await trk.scrollIntoViewIfNeeded();
   await pth.waitForIdleAndScreenshot('details_panel_stage.png', {
-    locator: page.locator('.pf-timeline-page__timeline'),
+    locator: page.locator('.pf-timeline-page'),
   });
 
   // Jump from the stage to the first inertial scroll update.
   await page.getByText('Parent scroll update').click();
   await pth.waitForIdleAndScreenshot('details_panel_scroll_update.png', {
-    locator: page.locator('.pf-timeline-page__timeline'),
+    locator: page.locator('.pf-timeline-page'),
   });
 
   // Jump from the first inertial scroll update to the corresponding EventLatency.
@@ -128,7 +131,7 @@ test('scroll_timeline_track', async () => {
   await pth.waitForIdleAndScreenshot(
     'details_panel_link_to_event_latency.png',
     {
-      locator: page.locator('.pf-timeline-page__timeline'),
+      locator: page.locator('.pf-timeline-page'),
     },
   );
 
@@ -140,7 +143,7 @@ test('scroll_timeline_track', async () => {
     .click();
   await pth.waitForIdleAndScreenshot(
     'details_panel_link_to_scroll_timeline_v4.png',
-    {locator: page.locator('.pf-timeline-page__timeline')},
+    {locator: page.locator('.pf-timeline-page')},
   );
 });
 
@@ -157,21 +160,21 @@ test('scroll_timeline_v4_track', async () => {
   await trk.scrollIntoViewIfNeeded();
   await pth.waitForIdleAndScreenshot(
     'scroll_timeline_v4_details_panel_stage.png',
-    {locator: page.locator('.pf-timeline-page__timeline')},
+    {locator: page.locator('.pf-timeline-page')},
   );
 
   // Jump from the stage to the second janky frame.
   await page.getByText('Parent frame').click();
   await pth.waitForIdleAndScreenshot(
     'scroll_timeline_v4_details_panel_frame.png',
-    {locator: page.locator('.pf-timeline-page__timeline')},
+    {locator: page.locator('.pf-timeline-page')},
   );
 
   // Jump from the second janky frame to the corresponding EventLatency.
   await page.getByText('First EventLatency in this frame').click();
   await pth.waitForIdleAndScreenshot(
     'scroll_timeline_v4_details_panel_link_to_event_latency.png',
-    {locator: page.locator('.pf-timeline-page__timeline')},
+    {locator: page.locator('.pf-timeline-page')},
   );
 
   // Go back to the second janky frame and then jump the corresponding frame.
@@ -179,6 +182,6 @@ test('scroll_timeline_v4_track', async () => {
   await page.getByText('First scroll update in this frame').click();
   await pth.waitForIdleAndScreenshot(
     'scroll_timeline_v4_details_panel_link_to_scroll_timeline.png',
-    {locator: page.locator('.pf-timeline-page__timeline')},
+    {locator: page.locator('.pf-timeline-page')},
   );
 });
