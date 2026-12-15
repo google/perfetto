@@ -565,6 +565,18 @@ class Context {
   mutable Stats stats;
 };
 
+// The one "is this the target?" rule for kernel threads and processes.
+// Delegates to ProcessThreadTimeline::PidConnectsToUid() (which resolves
+// `pid_or_tid` to its TaskLifecycle and checks its authoritative uid, ignoring
+// zygote records and failing closed on conflicts).
+inline bool PidConnectsToTargetUid(const Context& context,
+                                   int32_t pid_or_tid,
+                                   uint64_t ts) {
+  return context.timeline && context.package_uid.has_value() &&
+         context.timeline->PidConnectsToUid(ts, pid_or_tid,
+                                            *context.package_uid);
+}
+
 // Common base class for all redaction primitives. Primitives may override
 // ShouldExecute() to opt out of running for a pass based on `Context`.
 class RedactionPrimitive {
