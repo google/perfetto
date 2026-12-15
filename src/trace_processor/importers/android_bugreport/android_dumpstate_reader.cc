@@ -42,7 +42,9 @@
 namespace perfetto::trace_processor {
 
 AndroidDumpstateReader::AndroidDumpstateReader(TraceProcessorContext* context)
-    : context_(context), battery_stats_reader_(context) {}
+    : context_(context),
+      battery_stats_reader_(context),
+      alarm_service_id_(context->storage->InternString("alarm")) {}
 
 AndroidDumpstateReader::~AndroidDumpstateReader() = default;
 
@@ -95,7 +97,6 @@ base::Status AndroidDumpstateReader::ParseLine(
     section = section.substr(0, section.size() - 7);
     bool end_marker = section.find("was the duration of") != npos;
     current_service_id_ = StringId::Null();
-    current_service_ = "";
     if (end_marker) {
       current_section_id_ = StringId::Null();
     } else {
@@ -124,7 +125,6 @@ base::Status AndroidDumpstateReader::ParseLine(
       base::StartsWith(line, "--------- ") &&
       line.find("was the duration of dumpsys") != npos) {
     current_service_id_ = StringId::Null();
-    current_service_ = "";
     return base::OkStatus();
   }
   if (current_section_ == Section::kDumpsys && current_service_id_.is_null() &&
@@ -143,9 +143,8 @@ base::Status AndroidDumpstateReader::ParseLine(
     base::StringView svc = line.substr(line.rfind(' ') + 1);
     svc = svc.substr(0, svc.size() - 1);
     current_service_id_ = context_->storage->InternString(svc);
-    current_service_ = svc;
   } else if (current_section_ == Section::kDumpsys &&
-             current_service_ == "alarm") {
+             current_service_id_ == alarm_service_id_) {
     MaybeSetTzOffsetFromAlarmService(line);
   } else if (current_section_ == Section::kLog) {
     PERFETTO_DCHECK(log_reader != nullptr);
