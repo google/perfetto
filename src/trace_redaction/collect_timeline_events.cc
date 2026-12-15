@@ -16,6 +16,8 @@
 
 #include "src/trace_redaction/collect_timeline_events.h"
 
+#include <string_view>
+
 #include "perfetto/ext/base/status_macros.h"
 #include "src/trace_redaction/process_thread_timeline.h"
 #include "src/trace_redaction/trace_redaction_framework.h"
@@ -42,6 +44,15 @@ void MarkOpen(uint64_t ts,
               const ProcessTree::Process::Decoder& process,
               bool normalize_uid,
               ProcessThreadTimeline* timeline) {
+  // The first cmdline entry is the process name. It is used to name
+  // synthetic threads (e.g. "system_server") and to recognize records
+  // describing the pre-specialization zygote.
+  std::string_view name;
+  if (auto cmdline = process.cmdline(); cmdline) {
+    name = std::string_view(reinterpret_cast<const char*>(cmdline->data()),
+                            cmdline->size());
+  }
+
   if (process.has_uid() && process.uid() >= 0) {
     auto uid = static_cast<uint64_t>(process.uid());
     // ProcessTree records full per-user Linux UIDs (e.g. 1010234 for User 10),
@@ -56,11 +67,11 @@ void MarkOpen(uint64_t ts,
     }
     auto e = ProcessThreadTimeline::Event::Open(ts, process.pid(),
                                                 process.ppid(), uid);
-    timeline->Append(e);
+    timeline->AppendProcessRecord(e, name);
   } else {
     auto e =
         ProcessThreadTimeline::Event::Open(ts, process.pid(), process.ppid());
-    timeline->Append(e);
+    timeline->AppendProcessRecord(e, name);
   }
 }
 
@@ -80,6 +91,8 @@ void MarkOpen(uint64_t ts,
     return;
   }
   auto e = ProcessThreadTimeline::Event::Open(ts, thread.tid(), thread.tgid());
+  e.source = ProcessThreadTimeline::Event::Source::kProcessTree;
+  e.task_type = ProcessThreadTimeline::Event::TaskType::kThread;
   timeline->Append(e);
 }
 
@@ -99,6 +112,9 @@ void MarkOpen(const FtraceEvent::Decoder& event,
   auto ppid = static_cast<int32_t>(event.pid());
   auto e = ProcessThreadTimeline::Event::Open(event.timestamp(), new_task.pid(),
                                               ppid);
+  // A new TaskLifecycle of new_task.pid() starts here (see
+  // ProcessThreadTimeline::FindTaskLifecycle()).
+  e.source = ProcessThreadTimeline::Event::Source::kNewTask;
   timeline->Append(e);
 }
 
