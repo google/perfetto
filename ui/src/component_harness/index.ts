@@ -13,7 +13,7 @@
 // limitations under the License.
 
 // Entry point of the component test harness (component_harness.html). Mounts
-// a single fixture, selected via ?fixture=<name>, in isolation.
+// a single fixture, selected via #/<name>[?<params>], in isolation.
 
 // Keep this import first.
 import '../base/static_initializers';
@@ -39,151 +39,196 @@ const fixtures = collectFixtures(
   import.meta.glob('../**/*.fixture.ts', {eager: true, import: 'default'}),
 );
 
-const NAV_SCROLL_KEY = 'pf-harness-nav-scroll';
-
-function loadNavScroll(): number | undefined {
-  try {
-    const raw = sessionStorage.getItem(NAV_SCROLL_KEY);
-    if (raw === null) return undefined;
-    const value = Number(raw);
-    return Number.isFinite(value) ? value : undefined;
-  } catch {
-    return undefined;
-  }
+interface HarnessState {
+  readonly hash: string;
+  fixtureName: string | undefined;
+  theme: 'light' | 'dark';
+  chromeless: boolean;
+  showGuides: boolean;
+  component: m.Component | undefined;
+  mountKey: number;
 }
 
-function saveNavScroll(scrollTop: number): void {
-  try {
-    sessionStorage.setItem(NAV_SCROLL_KEY, String(scrollTop));
-  } catch {
-    // Ignore storage errors in restricted contexts.
+const ROUTE_PREFIX = '#';
+
+function splitHash(hash: string): {
+  readonly fixtureName: string | undefined;
+  readonly params: URLSearchParams;
+} {
+  if (!hash.startsWith(ROUTE_PREFIX)) {
+    return {fixtureName: undefined, params: new URLSearchParams()};
   }
+  const rest = hash.slice(ROUTE_PREFIX.length);
+  const qIdx = rest.indexOf('?');
+  const rawPath = qIdx === -1 ? rest : rest.slice(0, qIdx);
+  const rawQuery = qIdx === -1 ? '' : rest.slice(qIdx + 1);
+  const trimmed = rawPath.replace(/^\/+|\/+$/g, '');
+  let fixtureName: string | undefined;
+  if (trimmed !== '') {
+    try {
+      fixtureName = decodeURIComponent(trimmed);
+    } catch {
+      fixtureName = trimmed;
+    }
+  }
+  return {fixtureName, params: new URLSearchParams(rawQuery)};
 }
 
-function main() {
-  const harnessWindow = window as unknown as HarnessWindow;
-  harnessWindow.__events = [];
-  harnessWindow.__harnessReady = false;
+function buildHash(
+  fixtureName: string | undefined,
+  params: URLSearchParams,
+): string {
+  const query = params.toString();
+  if (fixtureName === undefined) {
+    return query === '' ? '' : `${ROUTE_PREFIX}/?${query}`;
+  }
+  const base = `${ROUTE_PREFIX}/${fixtureName}`;
+  return query === '' ? base : `${base}?${query}`;
+}
 
-  const params = new URLSearchParams(location.search);
-  const fixtureName = params.get('fixture');
-  let theme: 'light' | 'dark' =
+function parseHash(mountKey: number): HarnessState {
+  const hash = location.hash;
+  const {fixtureName, params} = splitHash(hash);
+  const theme: 'light' | 'dark' =
     params.get('theme') === 'dark' ? 'dark' : 'light';
   const chromeless = params.get('chromeless') === '1';
-  let showGuides = !chromeless && params.get('guides') !== '0';
+  const showGuides = !chromeless && params.get('guides') !== '0';
   const args: Record<string, string> = {};
   for (const [key, value] of params) {
-    if (
-      key === 'fixture' ||
-      key === 'theme' ||
-      key === 'guides' ||
-      key === 'chromeless'
-    ) {
+    if (key === 'theme' || key === 'guides' || key === 'chromeless') {
       continue;
     }
     args[key] = value;
   }
 
-  const fixture = fixtureName === null ? undefined : fixtures.get(fixtureName);
-  if (fixtureName !== null && fixture === undefined) {
-    harnessWindow.__harnessError = `Unknown fixture: '${fixtureName}'`;
-  }
+  const fixture =
+    fixtureName === undefined ? undefined : fixtures.get(fixtureName);
+  const harnessWindow = window as unknown as HarnessWindow;
+  harnessWindow.__events = [];
+  harnessWindow.__harnessReady = false;
+  harnessWindow.__harnessHash = undefined;
+  harnessWindow.__harnessError =
+    fixtureName !== undefined && fixture === undefined
+      ? `Unknown fixture: '${fixtureName}'`
+      : undefined;
+
   const component =
     typeof fixture === 'function' ? fixture(args as FixtureArgs) : undefined;
-  const tree = chromeless ? undefined : buildTree(Array.from(fixtures.keys()));
+  return {
+    hash,
+    fixtureName,
+    theme,
+    chromeless,
+    showGuides,
+    component,
+    mountKey,
+  };
+}
+
+function main() {
+  const harnessWindow = window as unknown as HarnessWindow;
+  let state = parseHash(0);
+  const tree = buildTree(Array.from(fixtures.keys()));
+
+  window.addEventListener('hashchange', () => {
+    state = parseHash(state.mountKey + 1);
+    m.redraw();
+  });
+
   // Links keep the current theme and guides toggle.
   const hrefFor = (name: string) => {
-    const next = new URLSearchParams({fixture: name});
-    if (theme === 'dark') next.set('theme', 'dark');
-    if (!showGuides) next.set('guides', '0');
-    return `?${next}`;
+    const next = new URLSearchParams();
+    if (state.theme === 'dark') next.set('theme', 'dark');
+    if (!state.showGuides) next.set('guides', '0');
+    return buildHash(name, next);
   };
-  const updateSearchParam = (key: string, value: string | undefined) => {
-    const next = new URLSearchParams(location.search);
+  const updateHashParam = (key: string, value: string | undefined) => {
+    const {params: next} = splitHash(location.hash);
     if (value !== undefined) {
       next.set(key, value);
     } else {
       next.delete(key);
     }
-    const qs = next.toString();
-    history.replaceState(
-      null,
-      '',
-      qs === '' ? location.pathname : `${location.pathname}?${qs}`,
-    );
+    const nextHash = buildHash(state.fixtureName, next);
+    const base = `${location.pathname}${location.search}`;
+    history.replaceState(null, '', `${base}${nextHash}`);
+    harnessWindow.__harnessHash = nextHash;
   };
   const chromelessHref = () => {
-    const next = new URLSearchParams(location.search);
+    const {params: next} = splitHash(location.hash);
     next.set('chromeless', '1');
-    return `?${next}`;
+    return buildHash(state.fixtureName, next);
   };
   const setTheme = (nextTheme: 'light' | 'dark') => {
-    theme = nextTheme;
-    updateSearchParam('theme', nextTheme === 'dark' ? 'dark' : undefined);
+    state.theme = nextTheme;
+    updateHashParam('theme', nextTheme === 'dark' ? 'dark' : undefined);
   };
   const setShowGuides = (enabled: boolean) => {
-    showGuides = enabled;
-    updateSearchParam('guides', enabled ? undefined : '0');
+    state.showGuides = enabled;
+    updateHashParam('guides', enabled ? undefined : '0');
+  };
+
+  const markReady = () => {
+    harnessWindow.__harnessReady = true;
+    harnessWindow.__harnessHash = state.hash;
   };
 
   // Called on every redraw: mithril vnodes must not be reused across renders.
   const content = (): m.Children =>
-    component
+    state.component
       ? // harness.scss draws crop marks around the fixture's root element so
         // it's obvious where the component's edges are, without changing its
         // layout. The fixture must come first: the marks anchor to it.
-        m('.harness-frame', [
-          m(component),
-          showGuides && [
-            m('.harness-corner.harness-corner--tl'),
-            m('.harness-corner.harness-corner--tr'),
-            m('.harness-corner.harness-corner--bl'),
-            m('.harness-corner.harness-corner--br'),
+        m(
+          '.harness-frame',
+          {
+            key: state.mountKey,
+            oncreate: markReady,
+          },
+          [
+            m(state.component),
+            state.showGuides && [
+              m('.harness-corner.harness-corner--tl'),
+              m('.harness-corner.harness-corner--tr'),
+              m('.harness-corner.harness-corner--bl'),
+              m('.harness-corner.harness-corner--br'),
+            ],
           ],
-        ])
+        )
       : m(
           'p.harness-placeholder',
-          fixtureName === null
+          {
+            key: state.mountKey,
+            oncreate: markReady,
+          },
+          state.fixtureName === undefined
             ? 'Pick a fixture on the left.'
-            : `Unknown fixture: '${fixtureName}'. Pick one on the left.`,
+            : `Unknown fixture: '${state.fixtureName}'. Pick one on the left.`,
         );
 
   m.mount(document.body, {
     view: () =>
       m(
         ThemeProvider,
-        {theme},
+        {theme: state.theme},
         m(
           OverlayContainer,
           {fillHeight: true},
           m('.harness-layout', [
             // Tree of all fixtures, grouped by path, to help humans navigate.
-            tree !== undefined &&
+            !state.chromeless &&
               m('nav.harness-nav', [
                 m(
                   '.harness-nav__tree',
-                  {
-                    oncreate: ({dom}: m.VnodeDOM) => {
-                      const saved = loadNavScroll();
-                      if (saved !== undefined) {
-                        dom.scrollTop = saved;
-                      }
-                      dom.addEventListener(
-                        'scroll',
-                        () => saveNavScroll(dom.scrollTop),
-                        {passive: true},
-                      );
-                    },
-                  },
                   renderTree(tree, (name) => ({
                     href: hrefFor(name),
-                    active: name === fixtureName,
+                    active: name === state.fixtureName,
                   })),
                 ),
                 m('.harness-nav__controls', [
                   m(Switch, {
                     label: 'Dark mode',
-                    checked: theme === 'dark',
+                    checked: state.theme === 'dark',
                     onchange: (e: Event) =>
                       setTheme(
                         (e.target as HTMLInputElement).checked
@@ -193,11 +238,11 @@ function main() {
                   }),
                   m(Switch, {
                     label: 'Show guides',
-                    checked: showGuides,
+                    checked: state.showGuides,
                     onchange: (e: Event) =>
                       setShowGuides((e.target as HTMLInputElement).checked),
                   }),
-                  component !== undefined &&
+                  state.component !== undefined &&
                     m(
                       Anchor,
                       {
@@ -209,7 +254,7 @@ function main() {
                 ]),
               ]),
             m(
-              chromeless
+              state.chromeless
                 ? 'main#harness-root.harness-root--chromeless'
                 : 'main#harness-root',
               content(),
@@ -217,9 +262,6 @@ function main() {
           ]),
         ),
       ),
-    oncreate: () => {
-      harnessWindow.__harnessReady = true;
-    },
   });
 }
 
