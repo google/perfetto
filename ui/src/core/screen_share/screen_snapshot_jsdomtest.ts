@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import m from 'mithril';
 import {featureName, type FeatureName} from '../../base/feature_name';
+import {Portal} from '../../widgets/portal';
 import {attributionKey, UNATTRIBUTED} from '../ownership';
 import {ScreenSnapshot} from './screen_snapshot';
 
@@ -178,6 +180,40 @@ describe('ScreenSnapshot.take', () => {
       labeled.append(overlay());
       root.append(overlay(), labeled);
       expect(readBoxes().map((b) => b.owner)).toEqual([UNATTRIBUTED, 'a']);
+    });
+
+    test('discovers portals and paints them in the overlay layer with origin attribution', () => {
+      const f = featureName('popup_menu');
+      const host = div();
+      const later = layout(div({owner: 'later'}), 0, 0, 100, 100);
+      root.append(host, later);
+
+      m.render(
+        host,
+        m(
+          '',
+          {'data-owner': 'com.example.A'},
+          m('', {'data-feature': f}, m(Portal, m('.popup'))),
+        ),
+      );
+      try {
+        const portalEl = document.querySelector('.popup')!.parentElement!;
+        layout(portalEl, 10, 10, 50, 50);
+
+        expect(readBoxes()).toEqual([
+          {owner: 'later', left: 0, top: 0, right: 100, bottom: 100},
+          {
+            owner: 'com.example.A',
+            feature: f,
+            left: 10,
+            top: 10,
+            right: 50,
+            bottom: 50,
+          },
+        ]);
+      } finally {
+        m.render(host, null);
+      }
     });
   });
 

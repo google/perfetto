@@ -23,6 +23,7 @@
 
 import {FEATURE_ATTRIBUTE, type FeatureName} from '../base/feature_name';
 import {OWNER_ATTRIBUTE} from '../base/owner_attribute';
+import {getPortalOrigin} from '../widgets/portal';
 
 const OWNER = Symbol('perfetto.owner');
 
@@ -100,22 +101,26 @@ export function carryOwner<T extends object>(from: object, to: T): T {
 
 /**
  * Returns who owns `el` (and optional sub-feature within that owner), from the
- * nearest owner and feature labels on it or above it. A feature label only
- * applies within the owner that contains it and never crosses an outer owner
- * boundary. Use this if you have the element.
+ * nearest owner and feature labels on it or above it, following portal origins
+ * back to the tree where each portal was rendered. A feature label only applies
+ * within the owner that contains it and never crosses an outer owner boundary.
+ * Use this if you have the element.
  */
 export function findAttributionForElement(el: Element | null): Attribution {
-  const ownerEl = el?.closest(`[${OWNER_ATTRIBUTE}]`) ?? null;
-  const owner = ownerEl?.getAttribute(OWNER_ATTRIBUTE);
-  if (!owner) return {owner: UNATTRIBUTED};
-
-  const featureEl = el?.closest(`[${FEATURE_ATTRIBUTE}]`) ?? null;
-  const feature =
-    featureEl && ownerEl!.contains(featureEl)
-      ? (featureEl.getAttribute(FEATURE_ATTRIBUTE) as FeatureName | null) ||
-        undefined
-      : undefined;
-  return feature ? {owner, feature} : {owner};
+  let feature: FeatureName | undefined;
+  let cur: Element | null = el;
+  while (cur !== null) {
+    if (feature === undefined) {
+      const f = cur.getAttribute(FEATURE_ATTRIBUTE);
+      if (f) feature = f as FeatureName;
+    }
+    const owner = cur.getAttribute(OWNER_ATTRIBUTE);
+    if (owner) {
+      return feature ? {owner, feature} : {owner};
+    }
+    cur = getPortalOrigin(cur) ?? cur.parentElement;
+  }
+  return {owner: UNATTRIBUTED};
 }
 
 /**
