@@ -2,39 +2,39 @@
 hidden: true
 title: Diagnosing a 1 GB ViewTreeObserver Memory Leak with Perfetto
 author: @goldenluk
-summary: How a single background scrim view silently leaked nearly 1 GB of UI hierarchies in production, and how we diagnosed and fixed it using Perfetto.
+summary: How a scrim view leaked almost 1 GB of dead UI in a production app, and how we tracked it down with Perfetto.
 cover: cover.png
 ---
 
-A background scrim view (a semi-transparent overlay that dims content behind a modal or drawer) ended up retaining nearly 900 MB of memory in a production Android app. Over 58 open-and-dismiss cycles, it pinned 58 dead view hierarchies and 50 high-resolution `Bitmap` buffers in a process whose Java heap was only 83 MB.
+A scrim is the semi-transparent overlay that dims the screen behind a drawer or dialog. In one production Android app, a scrim view was holding on to almost 1 GB of memory. Every time the user opened and closed the overlay, another dead view hierarchy stayed alive, and by the time we looked there were 58 of them.
 
-The culprit was a [ViewTreeObserver](https://developer.android.com/reference/kotlin/android/view/ViewTreeObserver) listener that never got unregistered. We've seen this same class of leak repeatedly across large Android apps (from 12.8 MB of stranded image thumbnails to 61.1 MB of orphaned audio player UI to this ~900 MB scrim bug), usually because of AOSP lifecycle details that aren't obvious from the public API.
+The cause was a [ViewTreeObserver](https://developer.android.com/reference/kotlin/android/view/ViewTreeObserver) listener that was never removed. We've seen this kind of leak many times across large Android apps. It usually comes down to details of the View lifecycle that you can't see from the public API.
 
 ## Why ViewTreeObserver outlives your View
 
-A `ViewTreeObserver` isn't owned by an individual `View`. Once a view is attached, every view in the same `ViewRoot` shares the hierarchy's `ViewTreeObserver`. Registering a listener from a short-lived component like a [Fragment](https://developer.android.com/reference/androidx/fragment/app/Fragment) attaches that callback to the window root instead. If the listener captures the `Fragment` (or any view inside it) and isn't removed during teardown, the window keeps the destroyed `Fragment` and its entire view hierarchy alive for as long as the window exists.
+A `ViewTreeObserver` doesn't belong to the view you get it from. Once a view is attached, it returns the observer shared by every view in the window. So a listener registered from a [Fragment](https://developer.android.com/reference/androidx/fragment/app/Fragment) is really registered on the window. If that listener references the Fragment or any of its views, and nobody removes it, the window keeps the Fragment and its whole view hierarchy alive for as long as the window exists.
 
 ![Figure 1: Retention path diagram](path.png)
-*Figure 1: Retention path showing how ViewTreeObserver at the ViewRootImpl window root retains a destroyed Fragment and its view hierarchy.*
+*Figure 1: How the window's ViewTreeObserver keeps a destroyed Fragment and its views alive.*
 
 ## Finding the leak in Perfetto
 
-When automated telemetry flagged creeping memory in this app, we pulled a [Java heap graph](https://perfetto.dev/docs/data-sources/java-heap-profiler) and opened it in Perfetto.
+Our telemetry showed this app's memory growing over time, so we took a [Java heap dump](https://perfetto.dev/docs/data-sources/java-heap-profiler) and opened it in Perfetto.
 
-### Spotting the leak column in the flamegraph
+### The flamegraph
 
-Opening **Heapdump Explorer** in the left sidebar and switching to the **Flamegraph** tab (**Top Down** view) pointed straight to the leak:
+In **Memory Explorer**, the **Top Down** view of the **Flamegraph** tab made the problem obvious:
 
 ![Figure 2: Perfetto Heap Profile Flamegraph](flamegraph.png)
-*Figure 2: Perfetto Heap Profile Flamegraph (Top Down view) showing ViewTreeObserver leading into ScrimView$$ExternalSyntheticLambda0 taking up ~95% of the heap.*
+*Figure 2: Almost the whole heap sits under ScrimView's listener lambda.*
 
-Instead of memory spreading out across features, almost the entire ~1 GB retained footprint formed a single column down from the window hierarchy: `View$AttachInfo` -> `ViewTreeObserver` -> `ViewTreeObserver$CopyOnWriteArray` -> `...` -> `ScrimView$$ExternalSyntheticLambda0 [58 instances]` -> `ScrimView [58 instances]`.
+Normally memory is spread across lots of features. Here almost all of it hung off one column under the window: `View$AttachInfo` -> `ViewTreeObserver` -> `ViewTreeObserver$CopyOnWriteArray` -> `...` -> `ScrimView$$ExternalSyntheticLambda0 [58 instances]` -> `ScrimView [58 instances]`.
 
-In Kotlin, lambdas and method references like `this::recomputeScrim` capture an implicit reference to the enclosing `this` (`ScrimView`). Each time the overlay opened and closed without unregistering `recomputeScrimListener`, `ViewTreeObserver.mOnPreDrawListeners` held onto another dead `ScrimView`. Because `ScrimView.mParent` chains all the way up through the view hierarchy to `FragmentManager`, each leaked scrim view pinned a destroyed `Fragment`, its `ViewModel`, and its child views. After 58 cycles, those 58 dead UI trees were stranding 50 [`Bitmap`](https://developer.android.com/reference/android/graphics/Bitmap) buffers totaling ~898.5 MB of native graphics memory.
+The listener was the method reference `this::recomputeScrim`, and like any Kotlin lambda it captures `this`, which here is the `ScrimView`. Each time the overlay closed without the listener being removed, `mOnPreDrawListeners` kept one more dead `ScrimView`. Through its parents, each of those kept a destroyed Fragment, its `ViewModel` and all its views alive. Most of the memory was in the [`Bitmap`](https://developer.android.com/reference/android/graphics/Bitmap)s those dead hierarchies still pointed to.
 
 ### Why `onDetachedFromWindow()` didn't unregister it
 
-Looking at `ScrimView.kt`, the author *had* tried to unregister the listener on detach:
+The author of `ScrimView.kt` did try to remove the listener on detach:
 
 ```kotlin
 // Buggy listener lifecycle in ScrimView.kt
@@ -61,7 +61,7 @@ override fun onDetachedFromWindow() {
 }
 ```
 
-It's natural to assume `isAttachedToWindow` is `false` inside [`onDetachedFromWindow()`](https://developer.android.com/reference/android/view/View#onDetachedFromWindow\(\)). In AOSP, however, `View.dispatchDetachedFromWindow()` runs the detach callbacks *before* clearing `mAttachInfo`:
+The catch is that [`isAttachedToWindow`](https://developer.android.com/reference/android/view/View#isAttachedToWindow\(\)) is still `true` inside [`onDetachedFromWindow()`](https://developer.android.com/reference/android/view/View#onDetachedFromWindow\(\)). `View.dispatchDetachedFromWindow()` calls the detach callbacks first and only clears `mAttachInfo` at the end:
 
 ```
 dispatchDetachedFromWindow()
@@ -70,16 +70,11 @@ dispatchDetachedFromWindow()
   └── 3. mAttachInfo = null;              <-- reset happens here at the end
 ```
 
-So when `ScrimView.onDetachedFromWindow()` ran:
-
-1. [`isAttachedToWindow`](https://developer.android.com/reference/android/view/View#isAttachedToWindow\(\)) returned `true`.
-2. Since `overrideOpacity` was `null`, `if (isAttachedToWindow && overrideOpacity == null)` evaluated to `true`.
-3. `updateListener()` entered the registration branch instead of the `else` teardown branch.
-4. `isRecomputeScrimListenerAttached` was already `true`, so the call silently did nothing.
+So when `onDetachedFromWindow()` called `updateListener()`, the view still looked attached and `overrideOpacity` was `null`, and the code took the registration branch. The listener was already registered, so that did nothing, and the `else` branch that removes it never ran.
 
 ### Verifying with PerfettoSQL
 
-Perfetto also exposes the heap graph as SQL tables under **Query (SQL)** in the left sidebar. Querying `heap_graph_reference` confirms all 58 synthetic lambda instances point back to `ScrimView`:
+We wanted to double check this with SQL. The heap graph is also available as tables in the **Query (SQL)** page, and this query counts the references from the lambda to `ScrimView`:
 
 ```sql
 SELECT
@@ -97,11 +92,11 @@ GROUP BY 1, 2;
 ```
 
 ![Figure 3: Perfetto SQL Query](perfettosql.png)
-*Figure 3: Running a custom query on heap_graph_reference in the Perfetto SQL editor verifies that all 58 synthetic lambda instances hold references back to ScrimView.*
+*Figure 3: All 58 lambda instances point back to a ScrimView.*
 
 ### The fix
 
-Unregister unconditionally during detachment instead of routing teardown through attach-state or business-logic checks:
+The fix is to always remove the listener on detach, instead of going through the same checks used to add it:
 
 ```kotlin
 // Fix: unconditionally unregister on window detachment
@@ -112,32 +107,32 @@ override fun onDetachedFromWindow() {
 }
 ```
 
-Property setters can still toggle listener attachment dynamically while the view is attached (such as when `overrideOpacity` changes), but cleanup in `onDetachedFromWindow()` needs to be unconditional.
+The property setters can still add and remove the listener while the view is attached, for example when `overrideOpacity` changes. It's only the cleanup on detach that has to be unconditional.
 
 ## Three other ViewTreeObserver traps
 
-While auditing other apps for the same issue, we kept running into three more `ViewTreeObserver` failure modes.
+While checking other apps for the same bug, we kept finding three other ways these listeners leak.
 
 ### 1. Removing listeners in `Fragment.onDestroyView()`
 
-A common pattern is trying to clean up listeners during Fragment view teardown:
+A common place to remove listeners is `onDestroyView()`:
 
 ```kotlin
 // Bug: view is already detached in onDestroyView()
 override fun onDestroyView() {
     super.onDestroyView()
-    // Silently operates on a fresh floating observer, not the window's observer
+    // This is a new, empty observer, not the window's one
     binding?.root?.viewTreeObserver?.removeOnGlobalLayoutListener(myListener)
 }
 ```
 
-By the time a Fragment runs [`onDestroyView()`](https://developer.android.com/reference/androidx/fragment/app/Fragment#onDestroyView\(\)), its view hierarchy has already been detached from the window (`mAttachInfo == null`). In AOSP, calling `view.viewTreeObserver` when `mAttachInfo` is `null` does not return the active window observer; it allocates a brand-new, empty `mFloatingTreeObserver`.
+By the time [`onDestroyView()`](https://developer.android.com/reference/androidx/fragment/app/Fragment#onDestroyView\(\)) runs, the views have already been detached from the window and `mAttachInfo` is `null`. In that state `view.viewTreeObserver` doesn't return the window's observer. It creates a new, empty one.
 
-Your `removeOnGlobalLayoutListener(...)` call runs against that empty floating observer and silently no-ops, while the live window `ViewTreeObserver` keeps holding your listener and the destroyed Fragment. Contrast that with `onDetachedFromWindow()`, where `mAttachInfo` is still non-null, so `viewTreeObserver` still resolves to the active window observer.
+The remove call goes to that empty observer and does nothing, while the window's observer still holds the listener and, through it, the destroyed Fragment. In `onDetachedFromWindow()`, `mAttachInfo` is still set, so you get the real observer.
 
 ### 2. Passing Kotlin method references directly
 
-In Kotlin, it's easy to assume a method reference behaves like a stable function pointer:
+It's easy to assume a Kotlin method reference gives you the same object every time:
 
 ```kotlin
 // Registration (Kotlin allocates SAM wrapper #1)
@@ -147,13 +142,13 @@ view.viewTreeObserver.addOnGlobalLayoutListener(this::onGlobalLayout)
 view.viewTreeObserver.removeOnGlobalLayoutListener(this::onGlobalLayout)
 ```
 
-`ViewTreeObserver` stores listeners in a `CopyOnWriteArray<T>` and removes them by reference equality (`===`). Passing `this::onGlobalLayout` triggers Kotlin SAM (Single Abstract Method) conversion, which creates a new wrapper object each time the expression is evaluated. The removal call never matches the registered instance and silently does nothing.
+It doesn't. Passing `this::onGlobalLayout` where a Java interface is expected goes through SAM conversion, which creates a new wrapper object every time. `ViewTreeObserver` removes listeners by identity, so the remove never matches what was added.
 
-Store the listener in an explicit property (for example, `private val layoutListener = ViewTreeObserver.OnGlobalLayoutListener { ... }`) and pass that exact reference to both `addOn...Listener` and `removeOn...Listener`.
+Keep the listener in a property, like `private val layoutListener = ViewTreeObserver.OnGlobalLayoutListener { ... }`, and pass that same object to both calls.
 
 ### 3. Self-unregistering inside `OnDrawListener`
 
-Trying to remove a one-shot listener from inside its own callback fails in two ways:
+A one-shot listener that removes itself from its own callback has two problems:
 
 ```kotlin
 // Bug: throws IllegalStateException in AOSP
@@ -166,7 +161,7 @@ val drawListener = object : ViewTreeObserver.OnDrawListener {
 view.viewTreeObserver.addOnDrawListener(drawListener)
 ```
 
-First, unlike `removeOnPreDrawListener` (which is allowed during pre-draw dispatch), `removeOnDrawListener` is forbidden while drawing is in flight. `ViewTreeObserver` sets `mInDispatchOnDraw = true` during traversal:
+First, you can't call `removeOnDrawListener` while a draw is being dispatched. `ViewTreeObserver` checks for exactly this:
 
 ```java
 // Inside android.view.ViewTreeObserver (AOSP):
@@ -188,13 +183,13 @@ public void removeOnDrawListener(OnDrawListener victim) {
 }
 ```
 
-Second, even with `OnPreDrawListener` where self-removal doesn't throw, self-unregistration assumes the callback will actually run. If the view is removed, set to `View.GONE`, or detached before the next traversal pass, `onPreDraw()` never fires and the listener stays stranded on the window's `ViewTreeObserver`.
+`removeOnPreDrawListener` doesn't have this restriction, but that leads to the second problem: removing yourself only works if your callback runs. If the view is removed, set to `View.GONE` or detached before the next traversal, `onPreDraw()` never fires and the listener stays on the window's observer.
 
 ## Safer patterns
 
 ### Prefer `View.OnLayoutChangeListener` for single views
 
-If you only need layout changes on one view, skip `ViewTreeObserver` and use `View.OnLayoutChangeListener`:
+If you only care about one view's layout, use `View.OnLayoutChangeListener` instead of `ViewTreeObserver`:
 
 ```kotlin
 // Scoped to the View instance; never touches the window's ViewTreeObserver
@@ -207,11 +202,11 @@ toolbar.addOnLayoutChangeListener(layoutListener)
 toolbar.removeOnLayoutChangeListener(layoutListener)
 ```
 
-`View.OnLayoutChangeListener` callbacks live inside the view itself (`View.mListenerInfo.mOnLayoutChangeListeners`) rather than on `ViewRootImpl`. Because the callback never escapes to the window root, it shares the view's lifetime. Even if teardown is missed, it gets garbage-collected with the view.
+These listeners are stored on the view itself, not on the window, so they can't outlive it. If you forget to remove one, it's collected along with the view.
 
 ### Wrap window-wide observers in `OnAttachStateChangeListener`
 
-Sometimes you genuinely need a window-scoped `ViewTreeObserver`, for example to track IME insets, observe scroll offsets across sibling views, or coordinate multi-view layouts. In those cases, bind registration to the host view's attach state:
+Sometimes you do need a window-level listener, for example to track IME insets or to coordinate layout across several views. In that case, tie the listener to the host view's attach state:
 
 ```kotlin
 /**
@@ -274,7 +269,7 @@ class SafeGlobalLayoutObserver(
 
 ### Use AndroidX `doOnPreDraw` and `doOnLayout` for one-shot callbacks
 
-For one-shot measurement, layout, or animation work, use the extension functions in `androidx.core:core-ktx` instead of managing `ViewTreeObserver` manually:
+For one-shot work, use `doOnPreDraw` and `doOnLayout` from `androidx.core:core-ktx` rather than managing the listener yourself:
 
 ```kotlin
 import androidx.core.view.doOnPreDraw
@@ -289,8 +284,8 @@ view.doOnLayout { v ->
 }
 ```
 
-Under the hood, [`doOnPreDraw`](https://developer.android.com/reference/kotlin/androidx/core/view/package-summary#\(android.view.View\).doOnPreDraw\(kotlin.Function1\)) uses AndroidX's [`OneShotPreDrawListener`](https://developer.android.com/reference/androidx/core/view/OneShotPreDrawListener), which implements both `ViewTreeObserver.OnPreDrawListener` and `View.OnAttachStateChangeListener`. If the draw pass runs, it removes itself and invokes your lambda; if the view is detached first, `onViewDetachedFromWindow()` unregisters it before it can be stranded. [`doOnLayout`](https://developer.android.com/reference/kotlin/androidx/core/view/package-summary#\(android.view.View\).doOnLayout\(kotlin.Function1\)) uses a self-removing `View.OnLayoutChangeListener`, scoped directly to the view.
+[`doOnPreDraw`](https://developer.android.com/reference/kotlin/androidx/core/view/package-summary#\(android.view.View\).doOnPreDraw\(kotlin.Function1\)) uses [`OneShotPreDrawListener`](https://developer.android.com/reference/androidx/core/view/OneShotPreDrawListener), which listens for both the pre-draw and the view being detached, and removes itself on whichever comes first. [`doOnLayout`](https://developer.android.com/reference/kotlin/androidx/core/view/package-summary#\(android.view.View\).doOnLayout\(kotlin.Function1\)) uses a `View.OnLayoutChangeListener`, which lives on the view anyway.
 
 ---
 
-If you want to check your own app for window-level retention, capture a snapshot with Perfetto's [Java heap profiler](https://perfetto.dev/docs/data-sources/java-heap-profiler) and inspect `ViewTreeObserver` in Heapdump Explorer. If you run into another interesting leak pattern, share it on [Perfetto GitHub Discussions](https://github.com/google/perfetto/discussions).
+To check your own app, take a heap dump with Perfetto's [Java heap profiler](https://perfetto.dev/docs/data-sources/java-heap-profiler) and look for `ViewTreeObserver` in Memory Explorer. If you find another interesting leak, tell us about it on [GitHub Discussions](https://github.com/google/perfetto/discussions).
