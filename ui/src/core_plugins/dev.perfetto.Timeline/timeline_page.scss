@@ -27,6 +27,11 @@
     flex-shrink: 0;
   }
 
+  &__virtual-scroll-callout {
+    flex-shrink: 0;
+    margin: 4px;
+  }
+
   &__timeline {
     position: relative;
     display: flex;

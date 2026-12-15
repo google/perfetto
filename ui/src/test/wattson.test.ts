@@ -41,10 +41,9 @@ test('wattson', async () => {
   test.setTimeout(2 * 60_000);
 
   await pth.step('wattson aggregations', async () => {
-    const wattsonGrp = pth.locateTrack('Wattson');
-    await wattsonGrp.scrollIntoViewIfNeeded();
+    const wattsonGrp = await pth.scrollToTrack('Wattson');
     await pth.toggleTrackGroup(wattsonGrp);
-    const cpuEstimate = pth.locateTrack('Wattson/Cpu0 estimate', wattsonGrp);
+    const cpuEstimate = await pth.scrollToTrack('Wattson/Cpu0 estimate');
     const coords = ensureExists(await cpuEstimate.boundingBox());
     await page.keyboard.press('Escape');
     await page.mouse.move(600, coords.y + 10);

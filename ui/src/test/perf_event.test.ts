@@ -28,25 +28,20 @@ test('perf_event', async () => {
   test.setTimeout(2 * 60_000);
 
   await pth.step('multiple callstack tracks', async () => {
-    const grp = pth.locateTrack('surfaceflinger 558');
-    await grp.scrollIntoViewIfNeeded();
+    const grp = await pth.scrollToTrack('surfaceflinger 558');
     await pth.expandTrackGroup(grp);
 
     await pth.waitForIdleAndScreenshot('perf_event_sf.png', {
       locator: page.locator('.pf-timeline-page__timeline'),
     });
 
-    const processGrp = pth.locateTrack(
+    const processGrp = await pth.scrollToTrack(
       'surfaceflinger 558/Process Callstacks',
-      grp,
     );
-    await processGrp.scrollIntoViewIfNeeded();
     await pth.expandTrackGroup(processGrp);
-    const threadGrp = pth.locateTrack(
+    const threadGrp = await pth.scrollToTrack(
       'surfaceflinger 558/Thread 558 Callstacks',
-      grp,
     );
-    await threadGrp.scrollIntoViewIfNeeded();
     await pth.expandTrackGroup(threadGrp);
 
     await pth.waitForIdleAndScreenshot('perf_event_sf_expanded.png', {
@@ -55,7 +50,7 @@ test('perf_event', async () => {
   });
 
   await pth.step('flamechart mapping colors', async () => {
-    const grp = pth.locateTrack('surfaceflinger 558');
+    const grp = await pth.scrollToTrack('surfaceflinger 558');
     const flamechart = grp
       .locator('.pf-track[ref$="/Callstack flamechart"]')
       .first();
