@@ -21,6 +21,7 @@ export class PerfettoUiEmbedder implements Embedder {
   readonly extensionServer = {
     url: 'https://perfetto-gae-internal.googleplex.com/extension_server_assets',
     authType: 'https_sso' as const,
+    previousUrls: ['https://perfetto-gae-internal.googleplex.com/'],
   };
   readonly brandingBadge = undefined;
   readonly defaultPlugins = defaultPlugins;
