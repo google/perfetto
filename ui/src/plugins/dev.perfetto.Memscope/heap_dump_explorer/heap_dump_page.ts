@@ -108,7 +108,8 @@ function renderDumpContextBar(
   session: HeapDumpExplorerSession,
   activeCluster: SnapshotCluster,
   activeDump: HeapDump,
-  baseCluster?: SnapshotCluster,
+  baseCluster: SnapshotCluster | undefined,
+  diffable: boolean,
 ): m.Children {
   const parts: string[] = [];
   if (activeDump.ts !== activeCluster.ts) {
@@ -124,10 +125,15 @@ function renderDumpContextBar(
       `Nearest Java dump @ ${dumpOffset} (snapshot #${activeCluster.id} is at ${clusterOffset}).`,
     );
   }
-  if (baseCluster !== undefined) {
+  if (baseCluster !== undefined && !diffable) {
     parts.push(
       `Java pages don't support diff mode yet — showing the main dump (snapshot #${activeCluster.id}) only.`,
     );
+  } else if (
+    baseCluster !== undefined &&
+    baselineDumpFor(baseCluster, activeDump) === undefined
+  ) {
+    parts.push('The baseline snapshot has no other Java dump to compare with.');
   }
   if (parts.length === 0) {
     return m.fragment({key: 'dump-context-bar'}, []);
@@ -137,6 +143,15 @@ function renderDumpContextBar(
     m(Icon, {icon: 'info'}),
     m('span.pf-hde-dump-selector__label', parts.join(' ')),
   ]);
+}
+
+// The Java dump of the baseline snapshot, unless it is `activeDump` itself.
+function baselineDumpFor(
+  baseCluster: SnapshotCluster | undefined,
+  activeDump: HeapDump,
+): HeapDump | undefined {
+  const dump = baseCluster?.javaDump;
+  return dump === undefined || dump.ts === activeDump.ts ? undefined : dump;
 }
 
 interface HeapViewRenderArgs {
@@ -169,8 +184,10 @@ export function createHeapViews(opts: HeapViewsOpts): HeapViews {
       ),
     );
 
+  // `diffable` views show diff mode themselves instead of a note about it.
   const heapRoute = (
     renderView: (args: HeapViewRenderArgs) => m.Children,
+    diffable = false,
   ): RouteHandler => {
     return (ctx) => {
       const activeDump = activeCluster.javaDump;
@@ -184,7 +201,13 @@ export function createHeapViews(opts: HeapViewsOpts): HeapViews {
 
       return wrap(
         m('.pf-hde-page', [
-          renderDumpContextBar(session, activeCluster, activeDump, baseCluster),
+          renderDumpContextBar(
+            session,
+            activeCluster,
+            activeDump,
+            baseCluster,
+            diffable,
+          ),
           m(
             '.pf-hde-page__tabs',
             {key: `${activeDump.upid}:${activeDump.ts}`},
@@ -248,22 +271,25 @@ export function createHeapViews(opts: HeapViewsOpts): HeapViews {
       }),
     ),
 
-    flamegraph: heapRoute(({activeDump}) =>
-      m(FlamegraphView, {
-        trace,
-        upid: activeDump.upid,
-        ts: activeDump.ts,
-        state: session.flamegraphPanelState,
-        onStateChange: session.setFlamegraphPanelState.bind(session),
-        onShowObjects: (pathHashes, isDominator) =>
-          session.openFlamegraph({
-            pathHashes,
-            isDominator,
-            upid: activeDump.upid,
-            ts: activeDump.ts,
-            snapSelection,
-          }),
-      }),
+    flamegraph: heapRoute(
+      ({activeDump}) =>
+        m(FlamegraphView, {
+          trace,
+          upid: activeDump.upid,
+          ts: activeDump.ts,
+          baselineDump: baselineDumpFor(baseCluster, activeDump),
+          state: session.flamegraphPanelState,
+          onStateChange: session.setFlamegraphPanelState.bind(session),
+          onShowObjects: (pathHashes, isDominator) =>
+            session.openFlamegraph({
+              pathHashes,
+              isDominator,
+              upid: activeDump.upid,
+              ts: activeDump.ts,
+              snapSelection,
+            }),
+        }),
+      true,
     ),
 
     classes: heapRoute(({ctx, activeDump, links, potentiallyMergedClasses}) =>
