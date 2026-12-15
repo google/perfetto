@@ -760,7 +760,7 @@ namespace perfetto::trace_processor::stats {
   F(perf_guardrail_stop_ts,               kIndexed, kDataLoss, kTrace, Scope::kMachineAndTrace,    ""), \
   F(perf_unknown_record_type,             kIndexed, kInfo,     kAnalysis, Scope::kMachineAndTrace, ""), \
   F(perf_record_skipped,                  kIndexed, kError,    kAnalysis, Scope::kMachineAndTrace, ""), \
-  F(perf_samples_skipped,                 kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace,      \
+  F(perf_samples_skipped,                 kSingle,  kInfo,     kAnalysis, Scope::kMachineAndTrace,      \
       "Count of skipped perf samples that otherwise matched the tracing "      \
       "config. This will cause a process to be completely absent from the "    \
       "trace, but does *not* imply data loss for processes that do have "      \
