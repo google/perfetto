@@ -1,0 +1,701 @@
+# Exercises Android service, FGS, and binding state tracing:
+# - fg_service_state_changed_event (fgs_start, fgs_type_change, fgs_stop,
+#   uid=0, fgs_type=0 / omitted prev_foreground_service_type=0, invalid start_ts)
+# - service_state_changed_event (cold-bind backfill from added & snapshot,
+#   unknown pid > 0 not backfilled, host_died + reconnect, pre-existing initial
+#   service_dead=0/host_pid, service_group_changed, service_destroy)
+# - Multiple AndroidServiceStateSnapshot packets (CLONE + END: earliest wins,
+#   omitted_connections stat)
+# - Process death (host & client) for stdlib interval clamping tests
+
+packet {
+  timestamp: 1000
+  process_tree {
+    processes { pid: 10 ppid: 1 cmdline: "system_server" }
+    processes { pid: 100 ppid: 1 cmdline: "com.example.host1" }
+    processes { pid: 200 ppid: 1 cmdline: "com.example.host2" }
+    processes { pid: 300 ppid: 1 cmdline: "com.example.client" }
+    processes { pid: 400 ppid: 1 cmdline: "com.example.isolated1" }
+    processes { pid: 500 ppid: 1 cmdline: "com.example.host1_restarted" }
+    processes { pid: 600 ppid: 1 cmdline: "com.example.fgs_snap" }
+    processes { pid: 700 ppid: 1 cmdline: "com.example.isolated2" }
+    processes { pid: 800 ppid: 1 cmdline: "com.example.dying_host" }
+    processes { pid: 801 ppid: 1 cmdline: "com.example.dying_client" }
+  }
+}
+packet {
+  timestamp: 1000
+  track_descriptor {
+    uuid: 1
+    thread {
+      pid: 10
+      tid: 10
+      thread_name: "system_server"
+    }
+  }
+}
+packet {
+  timestamp: 1000
+  trusted_packet_sequence_id: 1
+  track_event {
+    type: TYPE_INSTANT
+    track_uuid: 1
+    name: "trace_begin"
+  }
+}
+
+# FGS A: started during trace -> type change -> stop (no is_initial row).
+packet {
+  timestamp: 2000
+  trusted_packet_sequence_id: 1
+  track_event {
+    type: TYPE_INSTANT
+    track_uuid: 1
+    name: "fgs_start"
+    [com.android.internal.FrameworksBaseTrackEvent.fg_service_state_changed_event] {
+      uid: 10001
+      pid: 100
+      component_name: "com.example/.FgsNormal"
+      foreground_service_type: 1
+      caller_uid: 10003
+      caller_pid: 300
+    }
+  }
+}
+packet {
+  timestamp: 3000
+  trusted_packet_sequence_id: 1
+  track_event {
+    type: TYPE_INSTANT
+    track_uuid: 1
+    name: "fgs_type_change"
+    [com.android.internal.FrameworksBaseTrackEvent.fg_service_state_changed_event] {
+      uid: 10001
+      pid: 100
+      component_name: "com.example/.FgsNormal"
+      prev_foreground_service_type: 1
+      foreground_service_type: 9
+      fgs_start_ns: 2000
+    }
+  }
+}
+packet {
+  timestamp: 5000
+  trusted_packet_sequence_id: 1
+  track_event {
+    type: TYPE_INSTANT
+    track_uuid: 1
+    name: "fgs_stop"
+    [com.android.internal.FrameworksBaseTrackEvent.fg_service_state_changed_event] {
+      uid: 10001
+      pid: 100
+      component_name: "com.example/.FgsNormal"
+      foreground_service_type: 9
+      fgs_start_ns: 2000
+    }
+  }
+}
+
+# FGS B: pre-existing FGS whose earliest event is fgs_type_change.
+packet {
+  timestamp: 2500
+  trusted_packet_sequence_id: 1
+  track_event {
+    type: TYPE_INSTANT
+    track_uuid: 1
+    name: "fgs_type_change"
+    [com.android.internal.FrameworksBaseTrackEvent.fg_service_state_changed_event] {
+      uid: 10002
+      pid: 200
+      component_name: "com.example/.FgsPreExistingTypeChange"
+      prev_foreground_service_type: 2
+      foreground_service_type: 64
+      fgs_start_ns: 500
+    }
+  }
+}
+
+# FGS C: pre-existing FGS whose earliest event is fgs_stop.
+packet {
+  timestamp: 3500
+  trusted_packet_sequence_id: 1
+  track_event {
+    type: TYPE_INSTANT
+    track_uuid: 1
+    name: "fgs_stop"
+    [com.android.internal.FrameworksBaseTrackEvent.fg_service_state_changed_event] {
+      uid: 10001
+      pid: 100
+      component_name: "com.example/.FgsPreExistingStop"
+      foreground_service_type: 128
+      fgs_start_ns: 1200
+    }
+  }
+}
+
+# FGS RootZero: uid=0, omitted prev_foreground_service_type=0 on fgs_type_change,
+# invalid negative fgs_start_ns=-10.
+packet {
+  timestamp: 2200
+  trusted_packet_sequence_id: 1
+  track_event {
+    type: TYPE_INSTANT
+    track_uuid: 1
+    name: "fgs_type_change"
+    [com.android.internal.FrameworksBaseTrackEvent.fg_service_state_changed_event] {
+      pid: 100
+      component_name: "com.example/.FgsRootZero"
+      foreground_service_type: 1
+      fgs_start_ns: -10
+    }
+  }
+}
+
+# FGS DyingHost: started on pid 800, which dies at 4500 without fgs_stop.
+packet {
+  timestamp: 2000
+  trusted_packet_sequence_id: 1
+  track_event {
+    type: TYPE_INSTANT
+    track_uuid: 1
+    name: "fgs_start"
+    [com.android.internal.FrameworksBaseTrackEvent.fg_service_state_changed_event] {
+      uid: 10008
+      pid: 800
+      component_name: "com.example/.FgsDyingHost"
+      foreground_service_type: 1
+    }
+  }
+}
+
+# Binding 1: cold bind (pid=-1) -> added (backfill pid 100) -> flags_changed ->
+# host_died (clears backfill) -> reconnect (pid 500) -> removed.
+packet {
+  timestamp: 2000
+  trusted_packet_sequence_id: 1
+  track_event {
+    type: TYPE_INSTANT
+    track_uuid: 1
+    name: "service_binding"
+    [com.android.internal.FrameworksBaseTrackEvent.service_state_changed_event] {
+      uid: 10001
+      pid: -1
+      component_name: "com.example/.BoundSvc"
+      bind_id: 1
+      caller_uid: 10003
+      caller_pid: 300
+      bind_flags_32: 1
+      bind_flags_32_to_64: 0
+    }
+  }
+}
+packet {
+  timestamp: 2500
+  trusted_packet_sequence_id: 1
+  track_event {
+    type: TYPE_INSTANT
+    track_uuid: 1
+    name: "service_connection_added"
+    [com.android.internal.FrameworksBaseTrackEvent.service_state_changed_event] {
+      uid: 10001
+      pid: 100
+      component_name: "com.example/.BoundSvc"
+      bind_id: 1
+      caller_uid: 10003
+      caller_pid: 300
+    }
+  }
+}
+packet {
+  timestamp: 3000
+  trusted_packet_sequence_id: 1
+  track_event {
+    type: TYPE_INSTANT
+    track_uuid: 1
+    name: "service_connection_flags_changed"
+    [com.android.internal.FrameworksBaseTrackEvent.service_state_changed_event] {
+      uid: 10001
+      pid: 100
+      component_name: "com.example/.BoundSvc"
+      bind_id: 1
+      caller_uid: 10003
+      caller_pid: 300
+      prev_bind_flags_32: 1
+      prev_bind_flags_32_to_64: 0
+      bind_flags_32: 65
+      bind_flags_32_to_64: 4
+    }
+  }
+}
+packet {
+  timestamp: 4000
+  trusted_packet_sequence_id: 1
+  track_event {
+    type: TYPE_INSTANT
+    track_uuid: 1
+    name: "service_connection_host_died"
+    [com.android.internal.FrameworksBaseTrackEvent.service_state_changed_event] {
+      uid: 10001
+      pid: 100
+      component_name: "com.example/.BoundSvc"
+      bind_id: 1
+      caller_uid: 10003
+      caller_pid: 300
+    }
+  }
+}
+packet {
+  timestamp: 4500
+  trusted_packet_sequence_id: 1
+  track_event {
+    type: TYPE_INSTANT
+    track_uuid: 1
+    name: "service_connection_added"
+    [com.android.internal.FrameworksBaseTrackEvent.service_state_changed_event] {
+      uid: 10001
+      pid: 500
+      component_name: "com.example/.BoundSvc"
+      bind_id: 1
+      caller_uid: 10003
+      caller_pid: 300
+    }
+  }
+}
+packet {
+  timestamp: 6000
+  trusted_packet_sequence_id: 1
+  track_event {
+    type: TYPE_INSTANT
+    track_uuid: 1
+    name: "service_connection_removed"
+    [com.android.internal.FrameworksBaseTrackEvent.service_state_changed_event] {
+      uid: 10001
+      pid: 500
+      component_name: "com.example/.BoundSvc"
+      bind_id: 1
+      caller_uid: 10003
+      caller_pid: 300
+      bind_start_ns: 2000
+    }
+  }
+}
+
+# Binding 2: cold bind (pid=-1) -> host_died (pid=-1) -> reconnect (pid=500).
+# Post-restart pid 500 must NOT backfill pre-death cold bind row at 2100.
+packet {
+  timestamp: 2100
+  trusted_packet_sequence_id: 1
+  track_event {
+    type: TYPE_INSTANT
+    track_uuid: 1
+    name: "service_binding"
+    [com.android.internal.FrameworksBaseTrackEvent.service_state_changed_event] {
+      uid: 10002
+      pid: -1
+      component_name: "com.example/.ColdDieSvc"
+      bind_id: 2
+      caller_uid: 10003
+      caller_pid: 300
+      bind_flags_32: 1
+    }
+  }
+}
+packet {
+  timestamp: 3100
+  trusted_packet_sequence_id: 1
+  track_event {
+    type: TYPE_INSTANT
+    track_uuid: 1
+    name: "service_connection_host_died"
+    [com.android.internal.FrameworksBaseTrackEvent.service_state_changed_event] {
+      uid: 10002
+      pid: -1
+      component_name: "com.example/.ColdDieSvc"
+      bind_id: 2
+      caller_uid: 10003
+      caller_pid: 300
+    }
+  }
+}
+packet {
+  timestamp: 4100
+  trusted_packet_sequence_id: 1
+  track_event {
+    type: TYPE_INSTANT
+    track_uuid: 1
+    name: "service_connection_added"
+    [com.android.internal.FrameworksBaseTrackEvent.service_state_changed_event] {
+      uid: 10002
+      pid: 500
+      component_name: "com.example/.ColdDieSvc"
+      bind_id: 2
+      caller_uid: 10003
+      caller_pid: 300
+    }
+  }
+}
+
+# Binding 3: pre-existing binding in snapshot + flags_changed during trace.
+packet {
+  timestamp: 3200
+  trusted_packet_sequence_id: 1
+  track_event {
+    type: TYPE_INSTANT
+    track_uuid: 1
+    name: "service_connection_flags_changed"
+    [com.android.internal.FrameworksBaseTrackEvent.service_state_changed_event] {
+      uid: 10002
+      pid: 200
+      component_name: "com.example/.PreExistingBoundSvc"
+      bind_id: 3
+      caller_uid: 10003
+      caller_pid: 300
+      prev_bind_flags_32: 1
+      prev_bind_flags_32_to_64: 0
+      bind_flags_32: 33
+      bind_flags_32_to_64: 0
+    }
+  }
+}
+
+# Binding 4: pre-existing binding that dies via service_connection_dead and is
+# removed before snapshot (after-event bind_start_ns=5000 is invalid and dropped).
+packet {
+  timestamp: 2800
+  trusted_packet_sequence_id: 1
+  track_event {
+    type: TYPE_INSTANT
+    track_uuid: 1
+    name: "service_connection_dead"
+    [com.android.internal.FrameworksBaseTrackEvent.service_state_changed_event] {
+      uid: 10002
+      pid: 200
+      component_name: "com.example/.RemovedPreExistingSvc"
+      bind_id: 4
+      caller_uid: 10003
+      caller_pid: 300
+    }
+  }
+}
+packet {
+  timestamp: 3800
+  trusted_packet_sequence_id: 1
+  track_event {
+    type: TYPE_INSTANT
+    track_uuid: 1
+    name: "service_connection_removed"
+    [com.android.internal.FrameworksBaseTrackEvent.service_state_changed_event] {
+      uid: 10002
+      pid: 200
+      component_name: "com.example/.RemovedPreExistingSvc"
+      bind_id: 4
+      caller_uid: 10003
+      caller_pid: 300
+      bind_start_ns: 5000
+    }
+  }
+}
+
+# Binding 6: pre-existing binding -> service_connection_host_died
+# (pid 100) -> snapshot has service_dead=true, host_pid=500.
+# Initial row MUST have service_dead=0 and host_pid=100 (NOT snapshot's 1/500).
+packet {
+  timestamp: 3400
+  trusted_packet_sequence_id: 1
+  track_event {
+    type: TYPE_INSTANT
+    track_uuid: 1
+    name: "service_connection_host_died"
+    [com.android.internal.FrameworksBaseTrackEvent.service_state_changed_event] {
+      uid: 10001
+      pid: 100
+      component_name: "com.example/.PreExistingHostDiedSvc"
+      bind_id: 6
+      caller_uid: 10003
+      caller_pid: 300
+    }
+  }
+}
+
+# Binding 7: cold bind (pid=-1) resolved only from snapshot (no added event).
+packet {
+  timestamp: 2300
+  trusted_packet_sequence_id: 1
+  track_event {
+    type: TYPE_INSTANT
+    track_uuid: 1
+    name: "service_binding"
+    [com.android.internal.FrameworksBaseTrackEvent.service_state_changed_event] {
+      uid: 10006
+      pid: -1
+      component_name: "com.example/.ColdSnapBackfill"
+      bind_id: 7
+      caller_uid: 10003
+      caller_pid: 300
+      bind_flags_32: 1
+    }
+  }
+}
+
+# Binding 8: unknown pid=999 > 0 must NOT be backfilled by later added(pid=100).
+packet {
+  timestamp: 2400
+  trusted_packet_sequence_id: 1
+  track_event {
+    type: TYPE_INSTANT
+    track_uuid: 1
+    name: "service_binding"
+    [com.android.internal.FrameworksBaseTrackEvent.service_state_changed_event] {
+      uid: 10001
+      pid: 999
+      component_name: "com.example/.UnknownPidNoBackfill"
+      bind_id: 8
+      caller_uid: 10003
+      caller_pid: 300
+      bind_flags_32: 1
+    }
+  }
+}
+packet {
+  timestamp: 2600
+  trusted_packet_sequence_id: 1
+  track_event {
+    type: TYPE_INSTANT
+    track_uuid: 1
+    name: "service_connection_added"
+    [com.android.internal.FrameworksBaseTrackEvent.service_state_changed_event] {
+      uid: 10001
+      pid: 100
+      component_name: "com.example/.UnknownPidNoBackfill"
+      bind_id: 8
+      caller_uid: 10003
+      caller_pid: 300
+    }
+  }
+}
+
+# Binding 9: client pid 801 binds to live host pid 200; client dies at 4600.
+packet {
+  timestamp: 2000
+  trusted_packet_sequence_id: 1
+  track_event {
+    type: TYPE_INSTANT
+    track_uuid: 1
+    name: "service_binding"
+    [com.android.internal.FrameworksBaseTrackEvent.service_state_changed_event] {
+      uid: 10002
+      pid: 200
+      component_name: "com.example/.ClientDeathSvc"
+      bind_id: 9
+      caller_uid: 10009
+      caller_pid: 801
+      bind_flags_32: 1
+    }
+  }
+}
+
+# Service group change + destroy (not in snapshot).
+packet {
+  timestamp: 2200
+  trusted_packet_sequence_id: 1
+  track_event {
+    type: TYPE_INSTANT
+    track_uuid: 1
+    name: "service_group_changed"
+    [com.android.internal.FrameworksBaseTrackEvent.service_state_changed_event] {
+      uid: 10004
+      pid: 400
+      component_name: "com.example/.IsolatedSvc"
+      caller_uid: 10003
+      caller_pid: 300
+      prev_connection_group: 1
+      prev_connection_importance: 10
+      connection_group: 2
+      connection_importance: 20
+    }
+  }
+}
+packet {
+  timestamp: 5000
+  trusted_packet_sequence_id: 1
+  track_event {
+    type: TYPE_INSTANT
+    track_uuid: 1
+    name: "service_destroy"
+    [com.android.internal.FrameworksBaseTrackEvent.service_state_changed_event] {
+      uid: 10004
+      pid: 400
+      component_name: "com.example/.IsolatedSvc"
+    }
+  }
+}
+
+# Service group on dying host pid 800 (dies at 4500 without service_destroy).
+packet {
+  timestamp: 2000
+  trusted_packet_sequence_id: 1
+  track_event {
+    type: TYPE_INSTANT
+    track_uuid: 1
+    name: "service_group_changed"
+    [com.android.internal.FrameworksBaseTrackEvent.service_state_changed_event] {
+      uid: 10008
+      pid: 800
+      component_name: "com.example/.IsolatedDyingHost"
+      connection_group: 4
+      connection_importance: 40
+    }
+  }
+}
+
+# Host pid 800 dies at 4500; client pid 801 dies at 4600.
+packet {
+  timestamp: 4500
+  trusted_packet_sequence_id: 1
+  track_event {
+    type: TYPE_INSTANT
+    track_uuid: 1
+    name: "binder_died"
+    [com.android.internal.FrameworksBaseTrackEvent.binder_died_event] {
+      uid: 10008
+      pid: 800
+      process_name: "com.example.dying_host"
+    }
+  }
+}
+packet {
+  timestamp: 4600
+  trusted_packet_sequence_id: 1
+  track_event {
+    type: TYPE_INSTANT
+    track_uuid: 1
+    name: "binder_died"
+    [com.android.internal.FrameworksBaseTrackEvent.binder_died_event] {
+      uid: 10009
+      pid: 801
+      process_name: "com.example.dying_client"
+    }
+  }
+}
+
+# First AndroidServiceStateSnapshot (CLONE at 8000): earliest snapshot wins!
+packet {
+  timestamp: 8000
+  [com.android.internal.FrameworksBaseTracePacket.android_service_state] {
+    omitted_connections: 7
+    record {
+      uid: 10002
+      host_pid: 200
+      component_name: "com.example/.FgsPreExistingTypeChange"
+      is_foreground: true
+      foreground_service_type: 64
+      fgs_start_ns: 500
+    }
+    record {
+      uid: 10002
+      host_pid: 200
+      component_name: "com.example/.PreExistingBoundSvc"
+      connection {
+        bind_id: 3
+        client_uid: 10003
+        client_pid: 300
+        bind_flags_32: 33
+        bind_start_ns: 700
+      }
+    }
+    record {
+      uid: 10002
+      host_pid: 500
+      component_name: "com.example/.ColdDieSvc"
+      connection {
+        bind_id: 2
+        client_uid: 10003
+        client_pid: 300
+        bind_flags_32: 1
+        bind_start_ns: 2100
+      }
+    }
+    record {
+      uid: 10006
+      host_pid: 600
+      component_name: "com.example/.FgsSnapshotOnly"
+      start_requested: true
+      is_foreground: true
+      foreground_service_type: 8
+      fgs_start_ns: 400
+      connection {
+        bind_id: 5
+        client_uid: 10003
+        client_pid: 300
+        bind_flags_32: 1
+        service_dead: true
+        bind_start_ns: 600
+      }
+    }
+    record {
+      uid: 10006
+      host_pid: 600
+      component_name: "com.example/.ColdSnapBackfill"
+      connection {
+        bind_id: 7
+        client_uid: 10003
+        client_pid: 300
+        bind_flags_32: 1
+        bind_start_ns: 2300
+      }
+    }
+    record {
+      uid: 10007
+      host_pid: 700
+      component_name: "com.example/.IsolatedSvc2"
+      start_requested: true
+      connection_group: 3
+      connection_importance: 30
+    }
+  }
+}
+
+# Second AndroidServiceStateSnapshot (END at 10000): should NOT overwrite CLONE
+# snapshot entries for IsolatedSvc2 or FgsSnapshotOnly, and adds PreExistingHostDiedSvc.
+packet {
+  timestamp: 10000
+  [com.android.internal.FrameworksBaseTracePacket.android_service_state] {
+    omitted_connections: 3
+    record {
+      uid: 10006
+      host_pid: 600
+      component_name: "com.example/.FgsSnapshotOnly"
+      is_foreground: true
+      foreground_service_type: 16
+      fgs_start_ns: 900
+      connection {
+        bind_id: 5
+        client_uid: 10003
+        client_pid: 300
+        bind_flags_32: 33
+        service_dead: false
+        bind_start_ns: 900
+      }
+    }
+    record {
+      uid: 10007
+      host_pid: 700
+      component_name: "com.example/.IsolatedSvc2"
+      connection_group: 9
+      connection_importance: 99
+    }
+    record {
+      uid: 10001
+      host_pid: 500
+      component_name: "com.example/.PreExistingHostDiedSvc"
+      connection {
+        bind_id: 6
+        client_uid: 10003
+        client_pid: 300
+        bind_flags_32: 1
+        service_dead: true
+        bind_start_ns: 800
+      }
+    }
+  }
+}

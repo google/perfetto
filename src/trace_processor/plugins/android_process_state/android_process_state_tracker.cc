@@ -52,11 +52,15 @@ void RecordInvalidStartTs(TraceProcessorContext* context,
                           const char* reason,
                           const char* source,
                           const char* field,
-                          UniquePid upid,
+                          std::optional<UniquePid> upid,
+                          int64_t raw_pid,
                           int64_t start_ns,
                           std::optional<int64_t> start_ts) {
   TraceStorage* storage = context->storage.get();
-  int64_t pid = storage->process_table()[upid].pid();
+  std::optional<int64_t> pid =
+      upid.has_value()
+          ? std::make_optional(storage->process_table()[*upid].pid())
+          : (raw_pid > 0 ? std::make_optional(raw_pid) : std::nullopt);
   context->import_logs_tracker->RecordParserLog(
       stats::android_process_state_invalid_start_ts, event_ts,
       [&](ArgsInserter& inserter) {
@@ -66,9 +70,14 @@ void RecordInvalidStartTs(TraceProcessorContext* context,
                         Variadic::String(storage->InternString(source)));
         inserter.AddArg(storage->InternString("field"),
                         Variadic::String(storage->InternString(field)));
-        inserter.AddArg(storage->InternString("pid"), Variadic::Integer(pid));
-        inserter.AddArg(storage->InternString("upid"),
-                        Variadic::Integer(static_cast<int64_t>(upid)));
+        if (pid.has_value()) {
+          inserter.AddArg(storage->InternString("pid"),
+                          Variadic::Integer(*pid));
+        }
+        if (upid.has_value()) {
+          inserter.AddArg(storage->InternString("upid"),
+                          Variadic::Integer(static_cast<int64_t>(*upid)));
+        }
         inserter.AddArg(storage->InternString("event_ts"),
                         Variadic::Integer(event_ts));
         inserter.AddArg(storage->InternString("start_ns"),
@@ -132,14 +141,15 @@ std::optional<int64_t> AndroidProcessStateTracker::StartNsToTraceTime(
     int64_t event_ts,
     const char* source,
     const char* field,
-    UniquePid upid,
+    std::optional<UniquePid> upid,
+    int64_t raw_pid,
     int64_t boottime_ns) {
   if (boottime_ns == 0) {
     return std::nullopt;
   }
   if (boottime_ns < 0) {
     RecordInvalidStartTs(context_, event_ts, "negative", source, field, upid,
-                         boottime_ns, /*start_ts=*/std::nullopt);
+                         raw_pid, boottime_ns, /*start_ts=*/std::nullopt);
     return std::nullopt;
   }
   std::optional<int64_t> start_ts = context_->clock_tracker->ToTraceTime(
@@ -147,7 +157,7 @@ std::optional<int64_t> AndroidProcessStateTracker::StartNsToTraceTime(
       boottime_ns);
   if (start_ts && *start_ts > event_ts) {
     RecordInvalidStartTs(context_, event_ts, "after_event", source, field, upid,
-                         boottime_ns, start_ts);
+                         raw_pid, boottime_ns, start_ts);
     return std::nullopt;
   }
   return start_ts;

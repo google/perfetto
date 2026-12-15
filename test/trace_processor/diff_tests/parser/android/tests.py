@@ -1949,3 +1949,148 @@ class AndroidParser(TestSuite):
         "process_state",1001,100,1,"PROCESS_STATE_SERVICE",900
         "process_state",1001,100,0,"PROCESS_STATE_CACHED_EMPTY","[NULL]"
         """))
+
+  def test_android_fgs_state(self):
+    return DiffTestBlueprint(
+        trace=Path('android_service_state.textproto'),
+        query="""
+        SELECT
+          t.ts,
+          t.fgs_start_ts,
+          p.pid,
+          t.uid,
+          t.component_name,
+          t.event_name,
+          t.fgs_type,
+          cp.pid AS caller_pid,
+          t.caller_uid,
+          GROUP_CONCAT(a.string_value, ',') AS decoded_types,
+          t.is_initial
+        FROM __intrinsic_android_fgs_state t
+        LEFT JOIN process p USING (upid)
+        LEFT JOIN process cp ON cp.upid = t.caller_upid
+        LEFT JOIN args a USING (arg_set_id)
+        GROUP BY t.id
+        ORDER BY t.uid, t.component_name, t.is_initial DESC, t.ts;
+        """,
+        out=Csv("""
+          "ts","fgs_start_ts","pid","uid","component_name","event_name","fgs_type","caller_pid","caller_uid","decoded_types","is_initial"
+          "[NULL]","[NULL]",100,0,"com.example/.FgsRootZero","[NULL]",0,"[NULL]","[NULL]","[NULL]",1
+          2200,"[NULL]",100,0,"com.example/.FgsRootZero","fgs_type_change",1,"[NULL]","[NULL]","FOREGROUND_SERVICE_TYPE_DATA_SYNC",0
+          2000,"[NULL]",100,10001,"com.example/.FgsNormal","fgs_start",1,300,10003,"FOREGROUND_SERVICE_TYPE_DATA_SYNC",0
+          3000,2000,100,10001,"com.example/.FgsNormal","fgs_type_change",9,"[NULL]","[NULL]","FOREGROUND_SERVICE_TYPE_DATA_SYNC,FOREGROUND_SERVICE_TYPE_LOCATION",0
+          5000,2000,100,10001,"com.example/.FgsNormal","fgs_stop",9,"[NULL]","[NULL]","FOREGROUND_SERVICE_TYPE_DATA_SYNC,FOREGROUND_SERVICE_TYPE_LOCATION",0
+          "[NULL]",1200,100,10001,"com.example/.FgsPreExistingStop","[NULL]",128,"[NULL]","[NULL]","FOREGROUND_SERVICE_TYPE_MICROPHONE",1
+          3500,1200,100,10001,"com.example/.FgsPreExistingStop","fgs_stop",128,"[NULL]","[NULL]","FOREGROUND_SERVICE_TYPE_MICROPHONE",0
+          "[NULL]",500,200,10002,"com.example/.FgsPreExistingTypeChange","[NULL]",2,"[NULL]","[NULL]","FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK",1
+          2500,500,200,10002,"com.example/.FgsPreExistingTypeChange","fgs_type_change",64,"[NULL]","[NULL]","FOREGROUND_SERVICE_TYPE_CAMERA",0
+          "[NULL]",400,600,10006,"com.example/.FgsSnapshotOnly","[NULL]",8,"[NULL]","[NULL]","FOREGROUND_SERVICE_TYPE_LOCATION",1
+          2000,"[NULL]",800,10008,"com.example/.FgsDyingHost","fgs_start",1,"[NULL]","[NULL]","FOREGROUND_SERVICE_TYPE_DATA_SYNC",0
+        """))
+
+  def test_android_service_connection_state(self):
+    return DiffTestBlueprint(
+        trace=Path('android_service_state.textproto'),
+        query="""
+        SELECT
+          t.ts,
+          t.bind_start_ts,
+          t.bind_id,
+          hp.pid AS host_pid,
+          t.host_uid,
+          t.component_name,
+          cp.pid AS client_pid,
+          t.client_uid,
+          t.event_name,
+          t.bind_flags_32,
+          t.bind_flags_32_to_64,
+          t.service_dead,
+          GROUP_CONCAT(a.string_value, ',') AS decoded_flags,
+          t.is_initial
+        FROM __intrinsic_android_service_connection_state t
+        LEFT JOIN process hp ON hp.upid = t.host_upid
+        LEFT JOIN process cp ON cp.upid = t.client_upid
+        LEFT JOIN args a USING (arg_set_id)
+        GROUP BY t.id
+        ORDER BY t.bind_id, t.is_initial DESC, t.ts;
+        """,
+        out=Csv("""
+          "ts","bind_start_ts","bind_id","host_pid","host_uid","component_name","client_pid","client_uid","event_name","bind_flags_32","bind_flags_32_to_64","service_dead","decoded_flags","is_initial"
+          2000,"[NULL]",1,100,10001,"com.example/.BoundSvc",300,10003,"service_binding",1,0,0,"SERVICE_BIND_FLAG_AUTO_CREATE",0
+          2500,"[NULL]",1,100,10001,"com.example/.BoundSvc",300,10003,"service_connection_added","[NULL]","[NULL]",0,"[NULL]",0
+          3000,"[NULL]",1,100,10001,"com.example/.BoundSvc",300,10003,"service_connection_flags_changed",65,4,"[NULL]","SERVICE_BIND_FLAG_AUTO_CREATE,SERVICE_BIND_FLAG_IMPORTANT,SERVICE_BIND_FLAG_LONG_ALLOW_FREEZE",0
+          4000,"[NULL]",1,100,10001,"com.example/.BoundSvc",300,10003,"service_connection_host_died","[NULL]","[NULL]",1,"[NULL]",0
+          4500,"[NULL]",1,500,10001,"com.example/.BoundSvc",300,10003,"service_connection_added","[NULL]","[NULL]",0,"[NULL]",0
+          6000,2000,1,500,10001,"com.example/.BoundSvc",300,10003,"service_connection_removed","[NULL]","[NULL]","[NULL]","[NULL]",0
+          2100,"[NULL]",2,"[NULL]",10002,"com.example/.ColdDieSvc",300,10003,"service_binding",1,0,0,"SERVICE_BIND_FLAG_AUTO_CREATE",0
+          3100,"[NULL]",2,"[NULL]",10002,"com.example/.ColdDieSvc",300,10003,"service_connection_host_died","[NULL]","[NULL]",1,"[NULL]",0
+          4100,"[NULL]",2,500,10002,"com.example/.ColdDieSvc",300,10003,"service_connection_added","[NULL]","[NULL]",0,"[NULL]",0
+          "[NULL]",700,3,200,10002,"com.example/.PreExistingBoundSvc",300,10003,"[NULL]",1,0,0,"SERVICE_BIND_FLAG_AUTO_CREATE",1
+          3200,"[NULL]",3,200,10002,"com.example/.PreExistingBoundSvc",300,10003,"service_connection_flags_changed",33,0,"[NULL]","SERVICE_BIND_FLAG_AUTO_CREATE,SERVICE_BIND_FLAG_WAIVE_PRIORITY",0
+          "[NULL]","[NULL]",4,200,10002,"com.example/.RemovedPreExistingSvc",300,10003,"[NULL]","[NULL]","[NULL]",0,"[NULL]",1
+          2800,"[NULL]",4,200,10002,"com.example/.RemovedPreExistingSvc",300,10003,"service_connection_dead","[NULL]","[NULL]",1,"[NULL]",0
+          3800,"[NULL]",4,200,10002,"com.example/.RemovedPreExistingSvc",300,10003,"service_connection_removed","[NULL]","[NULL]","[NULL]","[NULL]",0
+          "[NULL]",600,5,600,10006,"com.example/.FgsSnapshotOnly",300,10003,"[NULL]",1,0,1,"SERVICE_BIND_FLAG_AUTO_CREATE",1
+          "[NULL]",800,6,100,10001,"com.example/.PreExistingHostDiedSvc",300,10003,"[NULL]",1,0,0,"SERVICE_BIND_FLAG_AUTO_CREATE",1
+          3400,"[NULL]",6,100,10001,"com.example/.PreExistingHostDiedSvc",300,10003,"service_connection_host_died","[NULL]","[NULL]",1,"[NULL]",0
+          2300,"[NULL]",7,600,10006,"com.example/.ColdSnapBackfill",300,10003,"service_binding",1,0,0,"SERVICE_BIND_FLAG_AUTO_CREATE",0
+          2400,"[NULL]",8,"[NULL]",10001,"com.example/.UnknownPidNoBackfill",300,10003,"service_binding",1,0,0,"SERVICE_BIND_FLAG_AUTO_CREATE",0
+          2600,"[NULL]",8,100,10001,"com.example/.UnknownPidNoBackfill",300,10003,"service_connection_added","[NULL]","[NULL]",0,"[NULL]",0
+          2000,"[NULL]",9,200,10002,"com.example/.ClientDeathSvc",801,10009,"service_binding",1,0,0,"SERVICE_BIND_FLAG_AUTO_CREATE",0
+        """))
+
+  def test_android_service_group_state(self):
+    return DiffTestBlueprint(
+        trace=Path('android_service_state.textproto'),
+        query="""
+        SELECT
+          t.ts,
+          p.pid,
+          t.uid,
+          t.component_name,
+          t.event_name,
+          t.connection_group,
+          t.connection_importance,
+          cp.pid AS caller_pid,
+          t.caller_uid,
+          t.is_initial
+        FROM __intrinsic_android_service_group_state t
+        LEFT JOIN process p USING (upid)
+        LEFT JOIN process cp ON cp.upid = t.caller_upid
+        ORDER BY t.uid, t.component_name, t.is_initial DESC, t.ts;
+        """,
+        out=Csv("""
+          "ts","pid","uid","component_name","event_name","connection_group","connection_importance","caller_pid","caller_uid","is_initial"
+          "[NULL]",400,10004,"com.example/.IsolatedSvc","[NULL]",1,10,"[NULL]","[NULL]",1
+          2200,400,10004,"com.example/.IsolatedSvc","service_group_changed",2,20,300,10003,0
+          5000,400,10004,"com.example/.IsolatedSvc","service_destroy","[NULL]","[NULL]","[NULL]","[NULL]",0
+          "[NULL]",700,10007,"com.example/.IsolatedSvc2","[NULL]",3,30,"[NULL]","[NULL]",1
+          "[NULL]",800,10008,"com.example/.IsolatedDyingHost","[NULL]",0,0,"[NULL]","[NULL]",1
+          2000,800,10008,"com.example/.IsolatedDyingHost","service_group_changed",4,40,"[NULL]","[NULL]",0
+        """))
+
+  def test_android_service_state_stats_and_invalid_start_ts(self):
+    return DiffTestBlueprint(
+        trace=Path('android_service_state.textproto'),
+        query="""
+        SELECT name, value
+        FROM stats
+        WHERE name IN (
+          'android_service_state_snapshot_omitted_connections',
+          'android_process_state_invalid_start_ts'
+        )
+        UNION ALL
+        SELECT
+          extract_arg(arg_set_id, 'source') || ':' || extract_arg(arg_set_id, 'field') || ':' || extract_arg(arg_set_id, 'reason'),
+          ts
+        FROM _trace_import_logs
+        WHERE name = 'android_process_state_invalid_start_ts'
+        ORDER BY 1, 2;
+        """,
+        out=Csv("""
+          "name","value"
+          "android_process_state_invalid_start_ts",2
+          "android_service_state_snapshot_omitted_connections",10
+          "fgs_type_change:fgs_start_ns:negative",2200
+          "service_connection_removed:bind_start_ns:after_event",3800
+        """))
