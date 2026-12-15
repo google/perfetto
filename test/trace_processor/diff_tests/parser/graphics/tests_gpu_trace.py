@@ -1027,6 +1027,61 @@ class GraphicsGpuTrace(TestSuite):
           20,0.000000,"CounterB",1
         """))
 
+  def test_gpu_counter_interned_descriptor_domains(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+          packet {
+            trusted_packet_sequence_id: 1
+            sequence_flags: 1
+            interned_data {
+              gpu_counter_descriptors {
+                iid: 1 gpu_id: 2 gpu_domain_id: 0
+                counter_descriptor { specs { counter_id: 1 name: "Power" } }
+              }
+              gpu_counter_descriptors {
+                iid: 2 gpu_id: 2 gpu_domain_id: 7
+                counter_descriptor { specs { counter_id: 1 name: "Power" } }
+              }
+              gpu_counter_descriptors {
+                iid: 3 gpu_id: 2
+                counter_descriptor { specs { counter_id: 1 name: "Power" } }
+              }
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 10
+            gpu_counter_event { counter_descriptor_iid: 1
+              counters { counter_id: 1 int_value: 10 } }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 20
+            gpu_counter_event { counter_descriptor_iid: 2
+              counters { counter_id: 1 int_value: 20 } }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 30
+            gpu_counter_event { counter_descriptor_iid: 3
+              counters { counter_id: 1 int_value: 30 } }
+          }
+        """),
+        query="""
+          SELECT c.ts, g.name, g.gpu_id,
+                 extract_arg(t.dimension_arg_set_id, 'gpu_domain') AS domain
+          FROM counter c
+          JOIN gpu_counter_track g ON g.id = c.track_id
+          JOIN track t ON t.id = c.track_id
+          ORDER BY c.ts;
+        """,
+        out=Csv("""
+          "ts","name","gpu_id","domain"
+          10,"Power",2,0
+          20,"Power",2,7
+          30,"Power",2,"[NULL]"
+        """))
+
   def test_gpu_counter_missing_timestamp_dropped(self):
     # A GpuCounterEvent packet without a timestamp on the containing TracePacket
     # cannot be placed on the timeline, so it is dropped at tokenization time
