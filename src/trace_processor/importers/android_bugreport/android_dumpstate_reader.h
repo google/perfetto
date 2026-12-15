@@ -49,9 +49,9 @@ class AndroidDumpstateReader : public ChunkedLineReader {
   AndroidBatteryStatsReader battery_stats_reader_;
   std::unique_ptr<BufferingAndroidLogReader> default_log_reader_;
   Section current_section_ = Section::kOther;
-  base::StringView current_service_ = "";
   StringId current_section_id_ = StringId::Null();
   StringId current_service_id_ = StringId::Null();
+  const StringId alarm_service_id_;
 };
 
 }  // namespace perfetto::trace_processor
