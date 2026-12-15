@@ -24,4 +24,5 @@ export class PerfettoUiEmbedder implements Embedder {
   };
   readonly brandingBadge = undefined;
   readonly defaultPlugins = defaultPlugins;
+  readonly enableFestiveMode = true;
 }

@@ -62,4 +62,8 @@ export interface Embedder {
 
   // Returns the list of plugin IDs that should be enabled by default.
   readonly defaultPlugins: ReadonlyArray<string>;
+
+  // Whether seasonal festive branding (festive logos and favicon) is enabled
+  // for this embedder. Defaults to false when omitted.
+  readonly enableFestiveMode?: boolean;
 }

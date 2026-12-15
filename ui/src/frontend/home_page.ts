@@ -47,16 +47,20 @@ import {
   type CachedTraceEntry,
 } from '../core/cache_manager';
 import {formatBytesSi} from '../base/bytes_format';
+import {isFestiveModeEnabled} from './festive';
 
 export class HomePage implements m.ClassComponent {
   view() {
+    const logoAsset = isFestiveModeEnabled(AppImpl.instance)
+      ? 'assets/logo-3d-festive.png'
+      : 'assets/logo-3d.png';
     return m(
       '.pf-home-page',
       m(
         '.pf-home-page__center',
         m(
           '.pf-home-page__title',
-          m(`img.logo[src=${assetSrc('assets/logo-3d.png')}]`),
+          m(`img.logo[src=${assetSrc(logoAsset)}]`),
           'Perfetto',
         ),
         m(Hints),
