@@ -297,6 +297,8 @@ const RPC_METHODS = {
   GetTraceStats: {
     argType: protos.GetTraceStatsRequest,
     respType: protos.GetTraceStatsResponse,
+    // Best-effort buffer-usage polling; avoid error dialogs on older traced or
+    // session stop races.
     failSilently: true,
   },
   CloneSession: {
