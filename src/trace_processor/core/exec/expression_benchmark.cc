@@ -335,8 +335,9 @@ void BM_ExprGlobNoRepeats(benchmark::State& state) {
   std::vector<ExprProgram> programs;
   programs.push_back(std::move(p));
   Compute compute(std::move(programs), &pool);
-  Context context;
   for (auto _ : state) {
+    // A state lives as long as its context, so each one gets its own.
+    Context context;
     auto op_state = compute.MakeState(context);
     for (uint32_t i = 0; i < kRuns; ++i) {
       RowBatch batch;

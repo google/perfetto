@@ -96,6 +96,82 @@ describe('ScreenSnapshot.take', () => {
     root.append(wrapper);
     expect(readBoxes().map((b) => b.owner)).toEqual(['a', 'b']);
   });
+
+  describe('overlays', () => {
+    test('are painted last, with everything inside them', () => {
+      const overlay = layout(div({owner: 'overlay'}), 0, 0, 50, 50);
+      overlay.setAttribute('data-owner-is-overlay', '');
+      overlay.append(layout(div({owner: 'in overlay'}), 0, 0, 10, 10));
+      root.append(overlay, layout(div({owner: 'later'}), 0, 0, 100, 100));
+      expect(readBoxes().map((b) => b.owner)).toEqual([
+        'later',
+        'overlay',
+        'in overlay',
+      ]);
+    });
+
+    test('are painted in page order among themselves', () => {
+      const dialog = layout(div(), 0, 0, 100, 100);
+      dialog.setAttribute('data-owner-is-overlay', '');
+      const menu = layout(div({owner: 'menu'}), 0, 0, 10, 10);
+      menu.setAttribute('data-owner-is-overlay', '');
+      root.append(dialog, menu);
+      expect(readBoxes().map((b) => b.owner)).toEqual([UNATTRIBUTED, 'menu']);
+    });
+
+    test('inherit the surrounding owner when unlabeled', () => {
+      const overlay = () => {
+        const el = layout(div(), 0, 0, 10, 10);
+        el.setAttribute('data-owner-is-overlay', '');
+        return el;
+      };
+      const labeled = div({owner: 'a'});
+      labeled.append(overlay());
+      root.append(overlay(), labeled);
+      expect(readBoxes().map((b) => b.owner)).toEqual([UNATTRIBUTED, 'a']);
+    });
+  });
+
+  describe('sticky headers', () => {
+    test('are painted over what follows them in their parent', () => {
+      // A group: a sticky header, then child tracks that scroll under it.
+      const group = div();
+      const header = layout(
+        div({owner: 'header', style: 'position: sticky'}),
+        0,
+        0,
+        100,
+        10,
+      );
+      header.append(layout(div({owner: 'in header'}), 0, 0, 10, 10));
+      group.append(header, layout(div({owner: 'child'}), 0, 0, 100, 10));
+      root.append(group, layout(div({owner: 'after group'}), 0, 0, 100, 10));
+      expect(readBoxes().map((b) => b.owner)).toEqual([
+        'child',
+        'header',
+        'in header',
+        'after group',
+      ]);
+    });
+
+    test('are painted inner before outer when nested', () => {
+      const sticky = (owner: string) =>
+        layout(div({owner, style: 'position: sticky'}), 0, 0, 100, 10);
+      const inner = div();
+      inner.append(
+        sticky('inner header'),
+        layout(div({owner: 'leaf'}), 0, 0, 100, 10),
+      );
+      const outer = div();
+      outer.append(sticky('outer header'), inner);
+      root.append(outer);
+      expect(readBoxes().map((b) => b.owner)).toEqual([
+        'leaf',
+        'inner header',
+        'outer header',
+      ]);
+    });
+  });
 });
 
 describe('ScreenSnapshot', () => {

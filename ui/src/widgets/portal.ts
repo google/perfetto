@@ -13,7 +13,10 @@
 // limitations under the License.
 
 import m from 'mithril';
-import {OWNER_ATTRIBUTE} from '../base/owner_attribute';
+import {
+  OWNER_ATTRIBUTE,
+  OWNER_IS_OVERLAY_ATTRIBUTE,
+} from '../base/owner_attribute';
 
 type Style = string | Partial<CSSStyleDeclaration>;
 
@@ -77,6 +80,10 @@ export class Portal implements m.ClassComponent<PortalAttrs> {
     this.containerElement = container;
 
     this.portalElement = document.createElement('div');
+    // Portals hold content drawn on top of the page, such as popups and
+    // tooltips. Mark them as overlays so ownership attribution paints them
+    // over the rest of the page even when mounted inside the app.
+    this.portalElement.setAttribute(OWNER_IS_OVERLAY_ATTRIBUTE, '');
     container.appendChild(this.portalElement);
     this.applyPortalProps(attrs);
     copyOwner(dom, this.portalElement);

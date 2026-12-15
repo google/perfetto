@@ -21,12 +21,12 @@
 #include <cstring>
 #include <limits>
 #include <type_traits>
-#include <vector>
 
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/endian.h"
 #include "perfetto/base/logging.h"
 #include "perfetto/ext/base/span.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::core {
 
@@ -147,7 +147,7 @@ class RowLayout {
     return Encode(bits);
   }
 
-  std::vector<Slot> slots_;
+  FlexVector<Slot> slots_;
   uint32_t stride_ = 0;
 };
 

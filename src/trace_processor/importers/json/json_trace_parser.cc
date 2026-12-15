@@ -163,11 +163,14 @@ void JsonTraceParser::ParseJsonPacket(int64_t timestamp, JsonEvent event) {
       TrackId track_id = context_->track_tracker->InternThreadTrack(utid());
       auto slice_id = slice_tracker->Begin(timestamp, track_id, event.cat,
                                            slice_name_id, args_inserter);
-      if (slice_id && event.tts != std::numeric_limits<int64_t>::max()) {
-        auto rr = (*context_->storage->mutable_slice_table())[*slice_id];
-        rr.set_thread_ts(event.tts);
+      if (slice_id) {
+        if (event.tts != std::numeric_limits<int64_t>::max()) {
+          auto rr = (*context_->storage->mutable_slice_table())[*slice_id];
+          rr.set_thread_ts(event.tts);
+        }
+        MaybeAddFlow(timestamp, storage->mutable_string_pool(), *slice_id,
+                     event);
       }
-      MaybeAddFlow(timestamp, storage->mutable_string_pool(), track_id, event);
       break;
     }
     case 'E': {  // TRACE_EVENT_END.
@@ -210,20 +213,24 @@ void JsonTraceParser::ParseJsonPacket(int64_t timestamp, JsonEvent event) {
             AsyncSliceTypeForPhase(event.phase));
       }
       if (event.phase == 'b') {
-        slice_tracker->Begin(timestamp, track_id, event.cat, slice_name_id,
-                             args_inserter);
-        MaybeAddFlow(timestamp, storage->mutable_string_pool(), track_id,
-                     event);
+        auto slice_id = slice_tracker->Begin(timestamp, track_id, event.cat,
+                                             slice_name_id, args_inserter);
+        if (slice_id) {
+          MaybeAddFlow(timestamp, storage->mutable_string_pool(), *slice_id,
+                       event);
+        }
       } else if (event.phase == 'e') {
         slice_tracker->End(timestamp, track_id, event.cat, event.name,
                            args_inserter);
         // We don't handle tts here as we do in the 'E'
         // case above as it's not well defined for async slices.
       } else {
-        context_->slice_tracker->Scoped(timestamp, track_id, event.cat,
-                                        event.name, 0, args_inserter);
-        MaybeAddFlow(timestamp, storage->mutable_string_pool(), track_id,
-                     event);
+        auto slice_id = context_->slice_tracker->Scoped(
+            timestamp, track_id, event.cat, event.name, 0, args_inserter);
+        if (slice_id) {
+          MaybeAddFlow(timestamp, storage->mutable_string_pool(), *slice_id,
+                       event);
+        }
       }
       break;
     }
@@ -265,8 +272,9 @@ void JsonTraceParser::ParseJsonPacket(int64_t timestamp, JsonEvent event) {
         if (event.tdur != std::numeric_limits<int64_t>::max()) {
           rr.set_thread_dur(event.tdur);
         }
+        MaybeAddFlow(timestamp, storage->mutable_string_pool(), *slice_id,
+                     event);
       }
-      MaybeAddFlow(timestamp, storage->mutable_string_pool(), track_id, event);
       break;
     }
     case 'C': {  // TRACE_EVENT_COUNTER
@@ -569,19 +577,18 @@ void JsonTraceParser::ParseJsonPacket(int64_t timestamp, JsonEvent event) {
 
 void JsonTraceParser::MaybeAddFlow(int64_t timestamp,
                                    StringPool* pool,
-                                   TrackId track_id,
+                                   SliceId slice_id,
                                    const JsonEvent& event) {
   auto opt_bind_id =
       MaybeExtractFlowIdentifier(pool, event, /* version2 = */ true);
   if (opt_bind_id) {
     FlowTracker* flow_tracker = context_->flow_tracker.get();
     if (event.flow_in && event.flow_out) {
-      flow_tracker->Step(track_id, opt_bind_id.value());
+      flow_tracker->Step(slice_id, opt_bind_id.value());
     } else if (event.flow_out) {
-      flow_tracker->Begin(track_id, opt_bind_id.value());
+      flow_tracker->Begin(slice_id, opt_bind_id.value());
     } else if (event.flow_in) {
-      // bind_enclosing_slice is always true for v2 flow events
-      flow_tracker->End(track_id, opt_bind_id.value(), true,
+      flow_tracker->End(slice_id, opt_bind_id.value(),
                         /* close_flow = */ false);
     } else {
       RecordEventError(timestamp, event, stats::flow_without_direction);

@@ -64,6 +64,7 @@ struct PendingClone {
   std::vector<int64_t> buffer_cloned_timestamps;
   bool flush_failed = false;
   base::WeakPtr<ConsumerEndpointImpl> weak_consumer;
+  bool skip_max_retention_ms = false;
   bool skip_trace_filter = false;
   std::optional<TriggerInfo> clone_trigger;
   int64_t clone_started_timestamp_ns = 0;

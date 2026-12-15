@@ -12,7 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {computeFlatFunctions} from './tree_explorer_table_views';
+import {
+  computeFlatFunctions,
+  expandSingleChildChains,
+} from './tree_explorer_table_views';
 import type {
   TreeExplorerData,
   TreeExplorerNode,
@@ -203,4 +206,66 @@ test('computeFlatFunctions ignores the caller direction of pivot views', () => {
   expect(fns.get('Caller')).toBeUndefined();
   expect(fns.get('Pivot')).toEqual({name: 'Pivot', self: 3, total: 10});
   expect(fns.get('Callee')).toEqual({name: 'Callee', self: 7, total: 7});
+});
+
+// Children by parent id, built from [parent, child] edges.
+function childMap(
+  edges: ReadonlyArray<[number, number]>,
+): Map<number, {id: number}[]> {
+  const map = new Map<number, {id: number}[]>();
+  for (const [parent, child] of edges) {
+    map.set(parent, [...(map.get(parent) ?? []), {id: child}]);
+  }
+  return map;
+}
+
+function sorted(ids: ReadonlySet<bigint>): number[] {
+  return [...ids].map(Number).sort((a, b) => a - b);
+}
+
+test('expandSingleChildChains opens a chain down to the next branch', () => {
+  // 1 -> 2 -> 3 -> 4 -> {5, 6}
+  const children = childMap([
+    [1, 2],
+    [2, 3],
+    [3, 4],
+    [4, 5],
+    [4, 6],
+  ]);
+  const expanded = expandSingleChildChains(children, new Set([1n]), [1]);
+  expect(sorted(expanded)).toEqual([1, 2, 3]);
+});
+
+test('expandSingleChildChains leaves nodes with several children alone', () => {
+  // 1 -> {2, 3}, 2 -> 4 -> 5
+  const children = childMap([
+    [1, 2],
+    [1, 3],
+    [2, 4],
+    [4, 5],
+  ]);
+  const expanded = expandSingleChildChains(children, new Set([1n]), [1]);
+  expect(sorted(expanded)).toEqual([1]);
+});
+
+test('expandSingleChildChains does not expand leaves', () => {
+  // 1 -> 2 -> 3
+  const children = childMap([
+    [1, 2],
+    [2, 3],
+  ]);
+  const expanded = expandSingleChildChains(children, new Set([1n]), [1]);
+  expect(sorted(expanded)).toEqual([1, 2]);
+});
+
+test('expandSingleChildChains keeps existing expansions', () => {
+  // 1 -> 2 -> 3 -> 4, 10 -> 11
+  const children = childMap([
+    [1, 2],
+    [2, 3],
+    [3, 4],
+    [10, 11],
+  ]);
+  const expanded = expandSingleChildChains(children, new Set([1n, 10n]), [1]);
+  expect(sorted(expanded)).toEqual([1, 2, 3, 10]);
 });

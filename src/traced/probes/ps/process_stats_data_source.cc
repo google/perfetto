@@ -20,7 +20,6 @@
 #include <unistd.h>
 
 #include <algorithm>
-#include <array>
 #include <optional>
 
 #include "perfetto/base/task_runner.h"
@@ -172,7 +171,6 @@ ProcessStatsDataSource::ProcessStatsDataSource(
   ProcessStatsConfig::Decoder cfg(ds_config.process_stats_config_raw());
   record_thread_names_ = cfg.record_thread_names();
   dump_all_procs_on_start_ = cfg.scan_all_processes_on_start();
-  resolve_process_fds_ = cfg.resolve_process_fds();
   scan_smaps_rollup_ = cfg.scan_smaps_rollup();
   record_process_age_ = cfg.record_process_age();
   record_process_runtime_ = cfg.record_process_runtime();
@@ -227,7 +225,6 @@ void ProcessStatsDataSource::WriteAllProcesses() {
   base::ScopedDir proc_dir = OpenProcDir();
   if (!proc_dir)
     return;
-  base::FlatSet<int32_t> pids;
   while (int32_t pid = ReadNextNumericDir(*proc_dir)) {
     std::string pid_status = ReadProcPidFile(pid, "status");
     std::string pid_stat =
@@ -249,15 +246,6 @@ void ProcessStatsDataSource::WriteAllProcesses() {
         WriteThread(tid, pid);
       }
     }
-
-    pids.insert(pid);
-  }
-  FinalizeCurPacket();
-
-  // Also collect any fds open when starting up (niche option).
-  for (const auto pid : pids) {
-    cur_ps_stats_process_ = nullptr;
-    WriteFds(pid);
   }
   FinalizeCurPacket();
 }
@@ -290,33 +278,6 @@ void ProcessStatsDataSource::OnRenamePids(const base::FlatSet<int32_t>& pids) {
   PERFETTO_DCHECK(!cur_ps_tree_);
   for (int32_t pid : pids)
     seen_pids_.erase(pid);
-}
-
-void ProcessStatsDataSource::OnFds(
-    const base::FlatSet<std::pair<pid_t, uint64_t>>& fds) {
-  if (!resolve_process_fds_)
-    return;
-
-  pid_t last_pid = 0;
-  for (const auto& tid_fd : fds) {
-    const auto tid = tid_fd.first;
-    const auto fd = tid_fd.second;
-
-    auto it = seen_pids_.find(tid);
-    if (it == seen_pids_.end()) {
-      // TID is not known yet, skip resolving the fd and let the
-      // periodic stats scanner resolve the fd together with its TID later
-      continue;
-    }
-    const auto pid = it->tgid;
-
-    if (last_pid != pid) {
-      cur_ps_stats_process_ = nullptr;
-      last_pid = pid;
-    }
-    WriteSingleFd(pid, fd);
-  }
-  FinalizeCurPacket();
 }
 
 void ProcessStatsDataSource::Flush(FlushRequestID,
@@ -411,7 +372,7 @@ bool ProcessStatsDataSource::WriteProcess(int32_t pid,
     WriteDetailedThread(pid, pid, proc_status);
   }
 
-  seen_pids_.insert({pid, pid});
+  seen_pids_.insert(pid);
   return namespaced;
 }
 
@@ -419,7 +380,7 @@ void ProcessStatsDataSource::WriteThread(int32_t tid, int32_t tgid) {
   auto* thread = GetOrCreatePsTree()->add_threads();
   thread->set_tid(tid);
   thread->set_tgid(tgid);
-  seen_pids_.insert({tid, tgid});
+  seen_pids_.insert(tid);
 }
 
 // Emit thread proto that requires /proc/tid/status contents. May also be called
@@ -440,18 +401,13 @@ void ProcessStatsDataSource::WriteDetailedThread(
     std::string thread_name = ProcStatusEntry(proc_status, "Name:");
     thread->set_name(thread_name);
   }
-  seen_pids_.insert({tid, tgid});
-}
-
-const char* ProcessStatsDataSource::GetProcMountpoint() {
-  static constexpr char kDefaultProcMountpoint[] = "/proc";
-  return kDefaultProcMountpoint;
+  seen_pids_.insert(tid);
 }
 
 base::ScopedDir ProcessStatsDataSource::OpenProcDir() {
-  base::ScopedDir proc_dir(opendir(GetProcMountpoint()));
+  base::ScopedDir proc_dir(opendir("/proc"));
   if (!proc_dir)
-    PERFETTO_PLOG("Failed to opendir(%s)", GetProcMountpoint());
+    PERFETTO_PLOG("Failed to opendir(/proc)");
   return proc_dir;
 }
 
@@ -605,9 +561,6 @@ void ProcessStatsDataSource::WriteAllProcessStats() {
         cached.oom_score_adj = counter;
       }
     }
-
-    // Ensure we write data on any fds not seen before (niche option).
-    WriteFds(pid);
 
     pids.insert(pid);
   }
@@ -784,46 +737,6 @@ bool ProcessStatsDataSource::WriteMemCounters(int32_t pid,
     }
   }
   return proc_status_has_mem_counters;
-}
-
-void ProcessStatsDataSource::WriteFds(int32_t pid) {
-  if (!resolve_process_fds_) {
-    return;
-  }
-
-  base::StackString<256> path("%s/%" PRId32 "/fd", GetProcMountpoint(), pid);
-  base::ScopedDir proc_dir(opendir(path.c_str()));
-  if (!proc_dir) {
-    PERFETTO_DPLOG("Failed to opendir(%s)", path.c_str());
-    return;
-  }
-  while (struct dirent* dir_ent = readdir(*proc_dir)) {
-    if (dir_ent->d_type != DT_LNK)
-      continue;
-    auto fd = base::CStringToUInt64(dir_ent->d_name);
-    if (fd)
-      WriteSingleFd(pid, *fd);
-  }
-}
-
-void ProcessStatsDataSource::WriteSingleFd(int32_t pid, uint64_t fd) {
-  CachedProcessStats& cached = process_stats_cache_[pid];
-  if (cached.seen_fds.count(fd)) {
-    return;
-  }
-
-  base::StackString<128> proc_fd("%s/%" PRId32 "/fd/%" PRIu64,
-                                 GetProcMountpoint(), pid, fd);
-  std::array<char, 256> path;
-  ssize_t actual = readlink(proc_fd.c_str(), path.data(), path.size());
-  if (actual >= 0) {
-    auto* fd_info = GetOrCreateStatsProcess(pid)->add_fds();
-    fd_info->set_fd(fd);
-    fd_info->set_path(path.data(), static_cast<size_t>(actual));
-    cached.seen_fds.insert(fd);
-  } else if (ENOENT != errno) {
-    PERFETTO_DPLOG("Failed to readlink '%s'", proc_fd.c_str());
-  }
 }
 
 uint64_t ProcessStatsDataSource::CacheProcFsScanStartTimestamp() {

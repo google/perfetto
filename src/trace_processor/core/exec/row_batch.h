@@ -144,6 +144,8 @@ class RowBatch {
 
   // Removes every column and row.
   void Reset();
+  // Empties a batch a run fills (see RunArena).
+  void EndRun(uint64_t) { Reset(); }
 
  private:
   static ColumnView NullView(StorageType type, const ColumnBuffer& nulls) {

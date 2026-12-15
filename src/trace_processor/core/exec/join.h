@@ -18,13 +18,13 @@
 #define SRC_TRACE_PROCESSOR_CORE_EXEC_JOIN_H_
 
 #include <cstdint>
-#include <memory>
-#include <vector>
 
 #include "perfetto/base/status.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/sink.h"
+#include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::core::exec {
 
@@ -39,20 +39,19 @@ class JoinBuild final : public Sink {
 
   // `key` is the column holding the Int64 join keys. `unread[c]` is true for
   // each column the join doesn't output; those columns aren't stored.
-  JoinBuild(uint32_t key, std::vector<bool> unread);
-  ~JoinBuild() override;
+  JoinBuild(uint32_t key, BitVector unread);
 
-  std::unique_ptr<OperatorState> MakeSinkState(Context&) const override;
+  OperatorState* MakeSinkState(Context& context) const override;
   base::Status ConsumeBatch(const RowBatch& in,
                             OperatorState& state) const override;
   base::Status FinalizeSink(OperatorState& state) const override;
 
- private:
-  friend class Join;
+  // The rows built and how to find them by key, which Join reads.
   struct Built;
 
+ private:
   uint32_t key_;
-  std::vector<bool> unread_;
+  BitVector unread_;
 };
 
 struct JoinSpec {
@@ -69,7 +68,7 @@ struct JoinSpec {
   uint32_t probe_key = 0;
   // Which of the plan's pipelines ends in the JoinBuild.
   uint32_t build = 0;
-  std::vector<Output> outputs;
+  FlexVector<Output> outputs;
 };
 
 // Joins each input row to the build row with the same key (see JoinBuild) and
@@ -83,14 +82,12 @@ class Join final : public Operator {
   const void* type() const override { return &kType; }
 
   explicit Join(JoinSpec spec);
-  ~Join() override;
 
   void DescribeColumns(StepColumns* out) const override;
-  std::unique_ptr<OperatorState> MakeState(Context&) const override;
+  OperatorState* MakeState(Context& context) const override;
   OpResult Execute(const RowBatch& in,
                    RowBatch& out,
                    OperatorState& state) const override;
-  base::Status status(const OperatorState& state) const override;
 
  private:
   friend class PipelineFormatter;

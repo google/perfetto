@@ -324,7 +324,15 @@ export function genSqlTablesMd(jsonPaths) {
     graph += "\n```\n";
   }
 
-  let md = "# PerfettoSQL Prelude\n" + graph;
+  let md =
+    "# PerfettoSQL Prelude\n\n" +
+    "NOTE: Timestamp (`ts`) columns in Trace Processor tables are in " +
+    "nanoseconds in the trace's primary clock domain (typically " +
+    "`CLOCK_BOOTTIME` since device boot on Linux/Android), not relative to " +
+    "the start of the trace. Subtract `trace_start()` to compute " +
+    "trace-relative timestamps — see " +
+    "[Timestamps](/docs/analysis/perfetto-sql-getting-started.md#timestamps).\n\n" +
+    graph;
   for (const tableGroup of tableGroups) {
     md += `## ${tableGroup}\n`;
     for (const table of tablesByGroup[tableGroup]) {

@@ -19,6 +19,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -38,7 +39,9 @@ class ProtoLogParser {
   explicit ProtoLogParser(winscope::WinscopeContext*);
   void ParseProtoLogMessage(PacketSequenceStateGeneration* sequence_state,
                             protozero::ConstBytes,
-                            int64_t timestamp);
+                            int64_t timestamp,
+                            std::optional<int32_t> trusted_pid,
+                            std::optional<int32_t> trusted_uid);
   void ParseAndAddViewerConfigToMessageDecoder(protozero::ConstBytes,
                                                size_t packet_offset);
 

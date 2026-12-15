@@ -266,6 +266,9 @@ class SharedRingBuffer {
   MetadataPage* meta_ = nullptr;  // Start of the mmaped region.
   uint8_t* mem_ = nullptr;  // Start of the contents (i.e. meta_ + pagesize).
 
+  // Size of the metadata page (creator's page size; may exceed local).
+  size_t meta_page_size_ = 0;
+
   // Size of the ring buffer contents, without including metadata or the 2nd
   // mmap.
   size_t size_ = 0;

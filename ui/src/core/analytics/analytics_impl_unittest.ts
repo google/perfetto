@@ -35,13 +35,17 @@ const POLICY_OFF = policyWithAdvancedAnalytics(false);
 
 // Creates the real analytics class (not the no-op one), as for a normal
 // visit: not in testing or embedded mode, enabled, and with a GA ID.
-function createAnalytics(getPolicy: () => Policy) {
+function createAnalytics(
+  getPolicy: () => Policy,
+  getCurrentTraceLoadId: () => TraceLoadId | undefined = () => undefined,
+) {
   return initAnalytics(
     /* testingMode= */ false,
     /* embeddedMode= */ false,
     /* enable= */ true,
     /* analyticsId= */ 'G-TEST',
     getPolicy,
+    getCurrentTraceLoadId,
   );
 }
 
@@ -55,8 +59,8 @@ function traceInfo(traceLoadId: string): TraceInfoImpl {
   };
 }
 
-// Reports a trace load that took 8420 ms, in which 'dev.perfetto.Sched' took
-// 312 ms and registered tracks.
+// Reports a trace load that took 8420 ms (5100 ms reading the stream), in which
+// 'dev.perfetto.Sched' took 312 ms and registered tracks.
 function loadTrace(
   analytics: ReturnType<typeof initAnalytics>,
   traceLoadId = 'load-1',
@@ -64,6 +68,7 @@ function loadTrace(
   analytics.traceLoaded(
     traceInfo(traceLoadId),
     8420,
+    5100,
     new Map([['dev.perfetto.Sched', 312]]),
     new Set(['dev.perfetto.Sched']),
   );
@@ -103,7 +108,9 @@ describe('AnalyticsImpl', () => {
           trace_load_id: 'load-1',
           trace_format: 'json+proto',
           trace_size_bucket: '100MB-1GB',
+          trace_source: 'url',
           load_ms: 8420,
+          stream_read_ms: 5100,
         },
       ]);
     });
@@ -162,6 +169,7 @@ describe('AnalyticsImpl', () => {
       analytics.traceLoaded(
         traceInfo(traceLoadId),
         1000,
+        0,
         new Map([...SLOW_PLUGINS, ['late', 20]]),
         new Set(),
       );
@@ -194,6 +202,163 @@ describe('AnalyticsImpl', () => {
       // loaded.
       analytics.trackRegistered('load-1' as TraceLoadId, 'late');
       expect(lateEvents()).toEqual([]);
+    });
+  });
+
+  describe('usage measuring', () => {
+    // How many listeners have been added to the page (window and document)
+    // and not removed yet.
+    let pageListeners: number;
+
+    beforeEach(() => {
+      gtagGlobals.dataLayer = [];
+      vi.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout', 'performance'],
+      });
+      pageListeners = 0;
+      // jsdom's selector engine adds its own listeners to the document on the
+      // first query. Run one now so they aren't counted.
+      document.querySelector('*');
+      for (const target of [window, document]) {
+        const add = target.addEventListener.bind(target);
+        const remove = target.removeEventListener.bind(target);
+        vi.spyOn(target, 'addEventListener').mockImplementation((...args) => {
+          pageListeners++;
+          add(...args);
+        });
+        vi.spyOn(target, 'removeEventListener').mockImplementation(
+          (...args) => {
+            pageListeners--;
+            remove(...args);
+          },
+        );
+      }
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
+
+    test('should listen for nothing and set no timers when the policy is off', async () => {
+      const analytics = createAnalytics(() => POLICY_OFF);
+      await analytics.initialize();
+      expect(pageListeners).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(analytics.usagePreview()).toBeUndefined();
+    });
+
+    test('should follow the policy: on from the start, off once the answer says so', async () => {
+      let policy = policyWithAdvancedAnalytics(true);
+      const analytics = createAnalytics(() => policy);
+      const answer = defer<boolean>();
+      analytics.setIsInternalUser(answer);
+      // Measuring starts with the saved policy, before this visit's answer.
+      const initialized = analytics.initialize();
+      expect(pageListeners).toBeGreaterThan(0);
+      expect(vi.getTimerCount()).toBeGreaterThan(0);
+      expect(analytics.usagePreview()).toBeDefined();
+
+      // Once the answer turns the policy off, nothing is left behind.
+      policy = POLICY_OFF;
+      answer.resolve(false);
+      await initialized;
+      expect(pageListeners).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(analytics.usagePreview()).toBeUndefined();
+    });
+
+    test('should read the active trace load ID from its getter on trace change and close', async () => {
+      let traceLoadId: TraceLoadId | undefined;
+      const policy = policyWithAdvancedAnalytics(true);
+      const analytics = createAnalytics(
+        () => policy,
+        () => traceLoadId,
+      );
+      await analytics.initialize();
+      expect(analytics.usagePreview()?.traceLoadId).toBeUndefined();
+
+      traceLoadId = 'load-1' as TraceLoadId;
+      analytics.activeTraceChanged();
+      expect(analytics.usagePreview()?.traceLoadId).toBe('load-1');
+
+      traceLoadId = undefined;
+      analytics.activeTraceChanged();
+      expect(analytics.usagePreview()?.traceLoadId).toBeUndefined();
+    });
+  });
+
+  describe('plugin_usage', () => {
+    beforeEach(() => {
+      gtagGlobals.dataLayer = [];
+      vi.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout', 'performance'],
+      });
+      vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+      // The first screen snapshot of each interval comes halfway through the
+      // 5 s period.
+      vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
+
+    // The fields of every plugin_usage event sent so far.
+    function usageEvents(): Array<Record<string, unknown>> {
+      return gaEvents()
+        .filter(([name]) => name === 'plugin_usage')
+        .map(([, fields]) => fields as Record<string, unknown>);
+    }
+
+    test('should send the report when the page is closed', async () => {
+      const policy = policyWithAdvancedAnalytics(true);
+      const analytics = createAnalytics(() => policy);
+      await analytics.initialize();
+      vi.advanceTimersByTime(5000);
+      window.dispatchEvent(new Event('pagehide'));
+      // jsdom has no layout, so the whole screen is unattributed.
+      expect(usageEvents()).toEqual([
+        {
+          report_id: expect.any(String),
+          interval_ms: 5000,
+          plugin: 'unattributed',
+          // One snapshot, at 2.5 s.
+          screen_samples: 1000,
+          mouse_ms: 0,
+          interactions: 0,
+        },
+      ]);
+    });
+
+    test('should send the trace load ID if a trace is loaded', async () => {
+      const policy = policyWithAdvancedAnalytics(true);
+      let traceLoadId: TraceLoadId | undefined = undefined;
+      const analytics = createAnalytics(
+        () => policy,
+        () => traceLoadId,
+      );
+      await analytics.initialize();
+      // The new trace ends the interval that ran before it, which has no
+      // trace load ID. Each interval runs long enough for one snapshot.
+      vi.advanceTimersByTime(3000);
+      traceLoadId = 'load-1' as TraceLoadId;
+      analytics.activeTraceChanged();
+      vi.advanceTimersByTime(3000);
+      window.dispatchEvent(new Event('pagehide'));
+      expect(usageEvents().map((e) => e.trace_load_id)).toEqual([
+        undefined,
+        'load-1',
+      ]);
+    });
+
+    test('should send nothing when the policy is off', async () => {
+      const analytics = createAnalytics(() => POLICY_OFF);
+      await analytics.initialize();
+      vi.advanceTimersByTime(60_000);
+      window.dispatchEvent(new Event('pagehide'));
+      expect(usageEvents()).toEqual([]);
     });
   });
 
@@ -289,6 +454,68 @@ describe('AnalyticsImpl', () => {
       answer.resolve(true);
       await initialized;
       expect(gaConfig()?.perfetto_is_internal_user).toBe('1');
+    });
+  });
+
+  describe('setUserProperty', () => {
+    beforeEach(() => {
+      gtagGlobals.dataLayer = [];
+    });
+
+    function gaUserPropertyCalls(): Array<Record<string, unknown>> {
+      return gtagGlobals.dataLayer
+        .map((entry) => Array.from(entry))
+        .filter(([command, target]) => {
+          return command === 'set' && target === 'user_properties';
+        })
+        .map(([, , fields]) => fields as Record<string, unknown>);
+    }
+
+    test('enqueues user_properties before config and page_view when called before initialize()', async () => {
+      const analytics = createAnalytics(() => POLICY_OFF);
+      analytics.setUserProperty('perfetto_theme', 'dark');
+      await analytics.initialize();
+
+      const commands = gtagGlobals.dataLayer.map((entry) => {
+        const [command, target] = Array.from(entry);
+        return `${command}:${String(target)}`;
+      });
+      const setIdx = commands.indexOf('set:user_properties');
+      const configIdx = commands.indexOf('config:G-TEST');
+      const pageViewIdx = commands.indexOf('event:page_view');
+
+      expect(setIdx).toBeGreaterThanOrEqual(0);
+      expect(setIdx).toBeLessThan(configIdx);
+      expect(configIdx).toBeLessThan(pageViewIdx);
+      expect(gaUserPropertyCalls()).toEqual([{perfetto_theme: 'dark'}]);
+    });
+
+    test('updates user_properties after initialize() without sending an event', async () => {
+      const analytics = createAnalytics(() => POLICY_OFF);
+      analytics.setUserProperty('perfetto_theme', 'light');
+      await analytics.initialize();
+      const eventsBefore = gaEvents().length;
+
+      analytics.setUserProperty('perfetto_theme', 'dark');
+
+      expect(gaUserPropertyCalls()).toEqual([
+        {perfetto_theme: 'light'},
+        {perfetto_theme: 'dark'},
+      ]);
+      expect(gaEvents().length).toBe(eventsBefore);
+    });
+
+    test('is a no-op when analytics is disabled', () => {
+      const analytics = initAnalytics(
+        /* testingMode= */ false,
+        /* embeddedMode= */ false,
+        /* enable= */ false,
+        /* analyticsId= */ 'G-TEST',
+        () => POLICY_OFF,
+        () => undefined,
+      );
+      analytics.setUserProperty('perfetto_theme', 'dark');
+      expect(gtagGlobals.dataLayer).toEqual([]);
     });
   });
 });

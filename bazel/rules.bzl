@@ -108,6 +108,22 @@ def perfetto_py_proto_library(**kwargs):
 def perfetto_jspb_proto_library(**kwargs):
     _rule_override("jspb_proto_library", **kwargs)
 
+# Unlike the other rules, this is a noop by default because Bazel does not
+# support Kotlin proto libraries.
+def perfetto_kt_jvm_proto_library(**kwargs):
+    _rule_override("kt_jvm_proto_library", **kwargs)
+
+def perfetto_kt_jvm_lite_proto_library(**kwargs):
+    _rule_override("kt_jvm_lite_proto_library", **kwargs)
+
+# Group targets export leaf Kotlin proto libraries because kt_jvm_proto_library
+# does not support sourceless forwarding proto_library targets (b/369900177).
+def perfetto_kt_jvm_proto_group(**kwargs):
+    _rule_override("kt_jvm_proto_group", **kwargs)
+
+def perfetto_kt_jvm_lite_proto_group(**kwargs):
+    _rule_override("kt_jvm_lite_proto_group", **kwargs)
+
 # +----------------------------------------------------------------------------+
 # | Android-related rules                                                      |
 # +----------------------------------------------------------------------------+

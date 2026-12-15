@@ -33,7 +33,6 @@ class TraceProcessorContext;
 class TraceReaderRegistry;
 class TraceStorage;
 struct ProtoImporterModuleContext;
-struct TrackEventExtensionParserContext;
 
 // Compile-time tag for plugin identity. Each Plugin subclass gets a unique
 // runtime ID via the address of a per-instantiation static member.
@@ -62,11 +61,11 @@ class PluginBase {
   virtual size_t GetDepCount() const = 0;
 
   virtual void RegisterImporters(TraceReaderRegistry& registry);
+  // Called once per ProtoTraceReader (per trace and machine) to register
+  // proto importer modules and TrackEvent/TrackDescriptor extension parsers
+  // (via module_context->track_event_extension_parser_context, if non-null).
   virtual void RegisterProtoImporterModules(
       ProtoImporterModuleContext* module_context,
-      TraceProcessorContext* trace_context);
-  virtual void RegisterTrackEventExtensions(
-      TrackEventExtensionParserContext* context,
       TraceProcessorContext* trace_context);
   virtual void RegisterDataframes(std::vector<PluginDataframe>& tables);
   // Called once after every plugin's RegisterDataframes has run, with the

@@ -15,6 +15,10 @@
 import './ownership_debug.scss';
 import m from 'mithril';
 import {hash} from '../base/hash';
+import type {AnalyticsInternal} from '../core/analytics/analytics_impl';
+import {AppImpl} from '../core/app_impl';
+import {MAX_INTERVAL_MS} from '../core/analytics/plugin_usage/interval_controller';
+import type {UsagePreview} from '../core/analytics/plugin_usage_reporter';
 import {findAttributionAt, UNATTRIBUTED} from '../core/ownership';
 import {
   type PointComparison,
@@ -52,12 +56,14 @@ function outlineFor(owner: string): string {
 //   outlined and named;
 // - a red dot wherever the browser draws something whose owner differs from
 //   what the boxes say;
-// - a legend with each owner's share of the screen and the disagreements;
+// - a legend with one table of owners: their share of the screen now and,
+//   for the next usage report, their share this interval, mouse time and
+//   actions (hold Alt for raw numbers); then the disagreements;
 // - a readout next to the pointer with the owner under it.
 //
 // Everything has `pointer-events: none` and no owner label, so the UI stays
 // usable and neither the boxes nor the point lookup see the overlay.
-class OwnershipOverlay {
+export class OwnershipOverlay {
   private root?: HTMLElement;
   private canvas?: HTMLCanvasElement;
   private legend?: HTMLElement;
@@ -66,6 +72,16 @@ class OwnershipOverlay {
   private snapshot?: ScreenSnapshot;
   private comparison?: PointComparison;
   private comparedAt = 0;
+  // Whether Alt is held, to show raw numbers.
+  private raw = false;
+
+  constructor(
+    // Where the usage preview comes from. Tests pass a fake.
+    private readonly getAnalytics: () => Pick<
+      AnalyticsInternal,
+      'usagePreview'
+    > = () => AppImpl.instance.analytics,
+  ) {}
 
   toggle(): void {
     this.root ? this.hide() : this.show();
@@ -87,6 +103,9 @@ class OwnershipOverlay {
     this.legend = legend;
     this.cursor = cursor;
     window.addEventListener('pointermove', this.onPointerMove);
+    window.addEventListener('keydown', this.onKey);
+    window.addEventListener('keyup', this.onKey);
+    window.addEventListener('blur', this.onBlur);
     this.refresh();
     this.timer = setInterval(() => this.refresh(), REFRESH_MS);
   }
@@ -95,6 +114,10 @@ class OwnershipOverlay {
     clearInterval(this.timer);
     this.timer = undefined;
     window.removeEventListener('pointermove', this.onPointerMove);
+    window.removeEventListener('keydown', this.onKey);
+    window.removeEventListener('keyup', this.onKey);
+    window.removeEventListener('blur', this.onBlur);
+    this.raw = false;
     if (this.legend) m.render(this.legend, null);
     if (this.cursor) m.render(this.cursor, null);
     this.root?.remove();
@@ -105,6 +128,33 @@ class OwnershipOverlay {
     this.snapshot = undefined;
     this.comparison = undefined;
     this.comparedAt = 0;
+  }
+
+  // Holding Alt shows raw numbers; releasing it goes back. Alt alone is no
+  // hotkey, so this doesn't clash with anything.
+  private readonly onKey = (e: KeyboardEvent) => {
+    if (e.key !== 'Alt') return;
+    this.raw = e.type === 'keydown';
+    this.renderLegend();
+  };
+
+  // A key released while the window is in the background never arrives.
+  private readonly onBlur = () => {
+    this.raw = false;
+    this.renderLegend();
+  };
+
+  private renderLegend(): void {
+    if (!this.legend || !this.snapshot || !this.comparison) return;
+    m.render(
+      this.legend,
+      renderLegend(
+        this.snapshot,
+        this.comparison,
+        this.getAnalytics().usagePreview(),
+        this.raw,
+      ),
+    );
   }
 
   private readonly onPointerMove = (e: PointerEvent) => {
@@ -168,7 +218,7 @@ class OwnershipOverlay {
     }
     const comparison: PointComparison | undefined = this.comparison;
 
-    m.render(legend, renderLegend(snapshot, comparison));
+    this.renderLegend();
 
     const dpr = window.devicePixelRatio;
     canvas.width = Math.round(width * dpr);
@@ -222,42 +272,151 @@ function drawSnapshot(
   }
 }
 
-// Each owner's share of the screen, then the disagreements grouped by element
-// and owners.
+// The summary line, the owners table, the hint, then the disagreements.
 function renderLegend(
   snapshot: ScreenSnapshot,
   comparison: PointComparison,
+  usage: UsagePreview | undefined,
+  raw: boolean,
 ): m.Children {
-  const shares = Array.from(snapshot.computeShares().entries()).sort(
-    (a, b) => b[1] - a[1],
-  );
+  const table = buildOwnersTable(snapshot.computeShares(), usage, raw);
   const groups = new Map<string, number>();
   for (const d of comparison.disagreements) {
-    const key = `${d.element}: page ${d.pageOwner}, snapshot ${d.snapshotOwner}`;
+    const key = `${d.element}: page ${d.pageOwner} ≠ snapshot ${d.snapshotOwner}`;
     groups.set(key, (groups.get(key) ?? 0) + 1);
   }
   const topGroups = Array.from(groups.entries())
     .sort((a, b) => b[1] - a[1])
     .slice(0, 6);
   return [
-    m('.pf-ownership-overlay__title', 'Share of the screen (thousandths)'),
-    shares.map(([owner, share]) => legendRow(fillFor(owner), owner, share)),
+    m('.pf-ownership-overlay__title', table.summary),
+    m(
+      '.pf-ownership-overlay__table',
+      m('span'),
+      table.header.map((h, i) =>
+        m(
+          i === 0
+            ? 'span.pf-ownership-overlay__header.pf-ownership-overlay__header--owner'
+            : 'span.pf-ownership-overlay__header',
+          h,
+        ),
+      ),
+      table.rows.map((r) => [
+        m('span.pf-ownership-overlay__swatch', {
+          style: {background: fillFor(r.owner)},
+        }),
+        m('span.pf-ownership-overlay__label', r.owner),
+        r.cells.map((c) => m('span.pf-ownership-overlay__value', c)),
+      ]),
+    ),
+    table.more > 0 && m('.pf-ownership-overlay__more', `+${table.more} more`),
+    m('.pf-ownership-overlay__hint', 'hold Alt for raw numbers'),
     m(
       '.pf-ownership-overlay__title.pf-ownership-overlay__title--diff',
       `Disagreements: ${comparison.disagreements.length} of ` +
         `${comparison.compared} points`,
     ),
-    topGroups.map(([key, count]) => legendRow(DISAGREEMENT_COLOR, key, count)),
+    topGroups.map(([key, count]) =>
+      m('.pf-ownership-overlay__diff', `${count} × ${key}`),
+    ),
   ];
 }
 
-function legendRow(color: string, label: string, value: number): m.Children {
-  return m(
-    '.pf-ownership-overlay__row',
-    m('span.pf-ownership-overlay__swatch', {style: {background: color}}),
-    m('span.pf-ownership-overlay__label', label),
-    m('span.pf-ownership-overlay__value', value),
+// How many owners the table lists; the rest are counted.
+const MAX_TABLE_ROWS = 8;
+
+const NOT_MEASURED = '–';
+
+/**
+ * Builds the owners table: for each owner on screen now or active in the
+ * running interval, its share of the screen now, and for the next usage
+ * report its share of the screen this interval, mouse time and actions
+ * (clicks and commands). Sorted by share this interval, then now; top
+ * MAX_TABLE_ROWS. With `raw`, shows the numbers as measured: thousandths,
+ * samples and milliseconds.
+ */
+export function buildOwnersTable(
+  sharesNow: ReadonlyMap<string, number>,
+  usage: UsagePreview | undefined,
+  raw: boolean,
+): {
+  summary: string;
+  header: string[];
+  rows: Array<{owner: string; cells: string[]}>;
+  more: number;
+} {
+  const counts = usage?.counts ?? new Map();
+  const totalSamples = Array.from(counts.values()).reduce(
+    (sum, c) => sum + c.screenSamples,
+    0,
   );
+  const owners = new Set([...sharesNow.keys(), ...counts.keys()]);
+  const active = Array.from(owners)
+    .map((owner) => ({
+      owner,
+      now: sharesNow.get(owner) ?? 0,
+      c: counts.get(owner),
+    }))
+    .filter(
+      ({now, c}) =>
+        now > 0 ||
+        (c !== undefined &&
+          (c.screenSamples > 0 || c.mouseMs > 0 || c.interactions > 0)),
+    )
+    .sort(
+      (a, b) =>
+        (b.c?.screenSamples ?? 0) - (a.c?.screenSamples ?? 0) || b.now - a.now,
+    );
+  const rows = active.slice(0, MAX_TABLE_ROWS).map(({owner, now, c}) => {
+    const nowCell = raw ? String(now) : `${Math.round(now / 10)}`;
+    if (usage === undefined) {
+      return {
+        owner,
+        cells: [nowCell, NOT_MEASURED, NOT_MEASURED, NOT_MEASURED],
+      };
+    }
+    if (c === undefined) {
+      return {owner, cells: [nowCell, '0', raw ? '0' : '0.0', '0']};
+    }
+    const interval = raw
+      ? String(c.screenSamples)
+      : String(
+          totalSamples > 0
+            ? Math.round((100 * c.screenSamples) / totalSamples)
+            : 0,
+        );
+    const mouse = raw ? String(c.mouseMs) : (c.mouseMs / 1000).toFixed(1);
+    return {owner, cells: [nowCell, interval, mouse, String(c.interactions)]};
+  });
+  return {
+    summary: summarize(usage),
+    header: raw
+      ? ['owner', 'current samples', 'interval samples', 'mouse ms', 'actions']
+      : ['owner', 'current %', 'interval %', 'mouse s', 'actions'],
+    rows,
+    more: active.length - rows.length,
+  };
+}
+
+// "Interval 0:42 / 1:00 · trace 1a2b3c4d · next report: 5 rows".
+function summarize(usage: UsagePreview | undefined): string {
+  if (usage === undefined) {
+    return 'Usage: not measured (advanced analytics is off)';
+  }
+  const elapsed =
+    usage.elapsedMs === undefined ? '-' : formatMinutes(usage.elapsedMs);
+  const trace = usage.traceLoadId?.slice(0, 8) ?? 'none';
+  return (
+    `Interval ${elapsed} / ${formatMinutes(MAX_INTERVAL_MS)} · ` +
+    `trace ${trace} · next report: ${usage.counts.size} rows`
+  );
+}
+
+// Formats a duration as m:ss.
+function formatMinutes(ms: number): string {
+  const totalSeconds = Math.floor(ms / 1000);
+  const seconds = totalSeconds % 60;
+  return `${Math.floor(totalSeconds / 60)}:${String(seconds).padStart(2, '0')}`;
 }
 
 export const ownershipOverlay = new OwnershipOverlay();

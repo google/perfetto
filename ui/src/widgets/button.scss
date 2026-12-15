@@ -273,7 +273,6 @@
   flex-direction: row;
   align-items: baseline;
 
-  // Use *-of-type so hidden portal spans from Popup/Tooltip don't flatten outer corners.
   .pf-button:not(:last-of-type) {
     border-top-right-radius: unset;
     border-bottom-right-radius: unset;

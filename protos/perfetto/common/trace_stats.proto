@@ -186,7 +186,7 @@ message TraceStats {
     // Introduced in: perfetto v60.
     // Supported on: Android 27Q1+.
     //
-    // Next id: 12.
+    // Next id: 14.
     message ExperimentalV3Stats {
       // Bundles stored so far.
       optional uint64 bundles_written = 1;
@@ -204,6 +204,13 @@ message TraceStats {
 
       // Packet bytes in |bundles_overwritten|, before compression.
       optional uint64 uncompressed_bytes_overwritten = 11;
+
+      // Bundles dropped at read time because they were older than
+      // BufferTypeConfig.V3.max_retention_ms.
+      optional uint64 bundles_expired = 12;
+
+      // Packet bytes in |bundles_expired|, before compression.
+      optional uint64 uncompressed_bytes_expired = 13;
 
       // Bundles dropped because their stored size exceeds
       // |BufferStats.buffer_size| or their uncompressed size exceeds 32 bits.

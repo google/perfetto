@@ -52,4 +52,25 @@ describe('TrackShell', () => {
       container.querySelector('.child-track')?.closest('[data-owner]'),
     ).toBeNull();
   });
+
+  test('omits data-owner on lite tracks and sets it on non-lite tracks', () => {
+    const render = (lite: boolean) =>
+      m.render(
+        container,
+        m(TrackShell, {
+          title: 'T',
+          collapsed: true,
+          heightPx: 20,
+          pluginId: 'com.example.A',
+          lite,
+        }),
+      );
+
+    render(true);
+    const header = () => container.querySelector('.pf-track__header');
+    expect(header()?.hasAttribute('data-owner')).toBe(false);
+
+    render(false);
+    expect(header()?.getAttribute('data-owner')).toBe('com.example.A');
+  });
 });

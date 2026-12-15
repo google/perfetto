@@ -394,6 +394,26 @@ inline uint64_t Rdtsc() {
 }
 #endif
 
+// Returns a free-running CPU cycle/timer counter, read directly from
+// userspace without syscalls (rdtsc on x86-64, cntvct_el0 on arm64).
+// Only available where PERFETTO_HAS_CPU_CYCLE_COUNTER() is 1.
+#if PERFETTO_BUILDFLAG(PERFETTO_ARCH_CPU_X86_64)
+#define PERFETTO_HAS_CPU_CYCLE_COUNTER() 1
+inline uint64_t GetCpuCycleCounter() {
+  return Rdtsc();
+}
+#elif PERFETTO_BUILDFLAG(PERFETTO_ARCH_CPU_ARM64) && \
+    !PERFETTO_BUILDFLAG(PERFETTO_COMPILER_MSVC)
+#define PERFETTO_HAS_CPU_CYCLE_COUNTER() 1
+inline uint64_t GetCpuCycleCounter() {
+  uint64_t cycles;
+  __asm__ volatile("mrs %0, cntvct_el0" : "=r"(cycles));
+  return cycles;
+}
+#else
+#define PERFETTO_HAS_CPU_CYCLE_COUNTER() 0
+#endif
+
 std::optional<int32_t> GetTimezoneOffsetMins();
 
 }  // namespace base

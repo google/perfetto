@@ -2054,3 +2054,218 @@ class JsonParser(TestSuite):
           "slice_count","spill_count","drop_count"
           2,1,0
         """))
+
+  def test_json_v2_flow_async_begin_and_instant(self):
+    return DiffTestBlueprint(
+        trace=Json('''
+          {
+            "traceEvents": [
+              {
+                "ph": "b",
+                "cat": "async",
+                "name": "AsyncStart",
+                "pid": 1,
+                "tid": 1,
+                "id": "0x10",
+                "ts": 100,
+                "bind_id": "0xaa",
+                "flow_out": true
+              },
+              {
+                "ph": "n",
+                "cat": "async",
+                "name": "AsyncInstantStep",
+                "pid": 1,
+                "tid": 1,
+                "id": "0x10",
+                "ts": 150,
+                "bind_id": "0xaa",
+                "flow_in": true,
+                "flow_out": true
+              },
+              {
+                "ph": "e",
+                "cat": "async",
+                "name": "AsyncStart",
+                "pid": 1,
+                "tid": 1,
+                "id": "0x10",
+                "ts": 200
+              },
+              {
+                "ph": "b",
+                "cat": "async",
+                "name": "AsyncEnd",
+                "pid": 1,
+                "tid": 2,
+                "id": "0x20",
+                "ts": 250,
+                "bind_id": "0xaa",
+                "flow_in": true
+              },
+              {
+                "ph": "e",
+                "cat": "async",
+                "name": "AsyncEnd",
+                "pid": 1,
+                "tid": 2,
+                "id": "0x20",
+                "ts": 300
+              }
+            ]
+          }
+        '''),
+        query='''
+          SELECT
+            s_out.name AS slice_out,
+            s_out.ts AS out_ts,
+            s_in.name AS slice_in,
+            s_in.ts AS in_ts
+          FROM flow AS f
+          JOIN slice AS s_out ON f.slice_out = s_out.id
+          JOIN slice AS s_in ON f.slice_in = s_in.id
+          ORDER BY s_out.ts, s_in.ts;
+        ''',
+        out=Csv("""
+          "slice_out","out_ts","slice_in","in_ts"
+          "AsyncStart",100000,"AsyncInstantStep",150000
+          "AsyncInstantStep",150000,"AsyncEnd",250000
+        """))
+
+  def test_json_v2_flow_overlapping_complete_event(self):
+    return DiffTestBlueprint(
+        trace=Json('''
+          {
+            "traceEvents": [
+              {
+                "ph": "X",
+                "ts": 100,
+                "dur": 100,
+                "pid": 1,
+                "tid": 1,
+                "name": "outer",
+                "bind_id": "0xbb",
+                "flow_out": true
+              },
+              {
+                "ph": "X",
+                "ts": 150,
+                "dur": 100,
+                "pid": 1,
+                "tid": 1,
+                "name": "inner",
+                "bind_id": "0xbb",
+                "flow_in": true,
+                "flow_out": true
+              },
+              {
+                "ph": "X",
+                "ts": 300,
+                "dur": 50,
+                "pid": 1,
+                "tid": 1,
+                "name": "after",
+                "bind_id": "0xbb",
+                "flow_in": true
+              }
+            ]
+          }
+        '''),
+        query='''
+          SELECT
+            s_out.name AS slice_out,
+            s_out.ts AS out_ts,
+            s_in.name AS slice_in,
+            s_in.ts AS in_ts,
+            s_out.track_id != s_in.track_id AS cross_track
+          FROM flow AS f
+          JOIN slice AS s_out ON f.slice_out = s_out.id
+          JOIN slice AS s_in ON f.slice_in = s_in.id
+          ORDER BY s_out.ts, s_in.ts;
+        ''',
+        out=Csv("""
+          "slice_out","out_ts","slice_in","in_ts","cross_track"
+          "outer",100000,"inner",150000,1
+          "inner",150000,"after",300000,1
+        """))
+
+  def test_json_v2_flow_dropped_slice_not_bound_to_parent(self):
+    return DiffTestBlueprint(
+        trace=Json('''
+          {
+            "traceEvents": [
+              {
+                "ph": "X",
+                "ts": 50,
+                "dur": 30,
+                "pid": 1,
+                "tid": 1,
+                "name": "before",
+                "bind_id": "0xdd",
+                "flow_out": true
+              },
+              {
+                "ph": "X",
+                "ts": 100,
+                "dur": 100,
+                "pid": 1,
+                "tid": 1,
+                "name": "outer"
+              },
+              {
+                "ph": "X",
+                "ts": 150,
+                "dur": -1,
+                "pid": 1,
+                "tid": 1,
+                "name": "dropped_out",
+                "bind_id": "0xcc",
+                "flow_out": true
+              },
+              {
+                "ph": "X",
+                "ts": 160,
+                "dur": -1,
+                "pid": 1,
+                "tid": 1,
+                "name": "dropped_step",
+                "bind_id": "0xdd",
+                "flow_in": true,
+                "flow_out": true
+              },
+              {
+                "ph": "X",
+                "ts": 170,
+                "dur": -1,
+                "pid": 1,
+                "tid": 1,
+                "name": "dropped_end",
+                "bind_id": "0xdd",
+                "flow_in": true
+              },
+              {
+                "ph": "X",
+                "ts": 300,
+                "dur": 50,
+                "pid": 1,
+                "tid": 1,
+                "name": "after",
+                "bind_id": "0xcc",
+                "flow_in": true
+              }
+            ]
+          }
+        '''),
+        query='''
+          SELECT
+            (SELECT COUNT(*) FROM flow) AS flow_count,
+            (SELECT COUNT(*) FROM slice) AS slice_count,
+            (SELECT value FROM stats WHERE name = 'slice_negative_duration')
+              AS neg_dur_count,
+            (SELECT value FROM stats WHERE name = 'flow_end_without_start')
+              AS flow_end_without_start;
+        ''',
+        out=Csv("""
+          "flow_count","slice_count","neg_dur_count","flow_end_without_start"
+          0,3,3,1
+        """))

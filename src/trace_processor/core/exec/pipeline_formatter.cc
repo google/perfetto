@@ -20,7 +20,6 @@
 #include <memory>
 #include <string>
 #include <variant>
-#include <vector>
 
 #include "perfetto/base/logging.h"
 #include "perfetto/ext/base/span.h"
@@ -55,6 +54,8 @@
 #include "src/trace_processor/core/exec/tree_key_paths.h"
 #include "src/trace_processor/core/exec/tree_number_nodes.h"
 #include "src/trace_processor/core/exec/tree_order.h"
+#include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::core::exec {
 namespace {
@@ -99,10 +100,10 @@ std::string Columns(base::Span<const uint32_t> positions) {
 }
 
 // The columns a step holding rows does not hold, if any.
-std::string Unread(const std::vector<bool>& unread) {
-  std::vector<uint32_t> positions;
+std::string Unread(const BitVector& unread) {
+  FlexVector<uint32_t> positions;
   for (uint32_t c = 0; c < unread.size(); ++c) {
-    if (unread[c]) {
+    if (unread.is_set(c)) {
       positions.push_back(c);
     }
   }
@@ -251,11 +252,10 @@ std::string PipelineFormatter::Format(const Pipeline& pipeline,
   }
   for (const Pipeline::Step& step : pipeline.steps()) {
     out += " | ";
-    if (const auto* transform =
-            std::get_if<std::unique_ptr<Transform>>(&step)) {
+    if (const auto* transform = std::get_if<const Transform*>(&step)) {
       out += TransformString(**transform);
     } else {
-      out += OperatorString(*std::get<std::unique_ptr<Operator>>(step));
+      out += OperatorString(*std::get<const Operator*>(step));
     }
   }
   return out;

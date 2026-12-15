@@ -150,6 +150,11 @@ PERFETTO_CONFIG = struct(
 
         java_lite_proto_library = None,
 
+        kt_jvm_proto_library = None,
+        kt_jvm_lite_proto_library = None,
+        kt_jvm_proto_group = None,
+        kt_jvm_lite_proto_group = None,
+
         py_binary = None,
         py_library = None,
         py_proto_library = None,

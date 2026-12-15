@@ -448,6 +448,9 @@ struct BitVector {
   // Returns the number of bits in the vector.
   PERFETTO_ALWAYS_INLINE uint64_t size() const { return size_; }
 
+  // Returns the number of bits the vector can hold without allocating.
+  uint64_t capacity() const { return words_.capacity() * kWordBits; }
+
   // Reads `n` (1..=64) bits starting at `bit`, packed at the bottom of the
   // returned word.
   uint64_t ReadBits(uint64_t bit, uint64_t n) const {
@@ -457,6 +460,18 @@ struct BitVector {
       value |= words_[bit / 64 + 1] << (64 - shift);
     }
     return n == 64 ? value : value & ((uint64_t{1} << n) - 1);
+  }
+
+  // Whether the `count` bits starting at `bit` are all set.
+  bool AllSet(uint64_t bit, uint64_t count) const {
+    for (uint64_t done = 0; done < count; done += 64) {
+      uint64_t n = std::min<uint64_t>(count - done, 64);
+      uint64_t all_set = std::numeric_limits<uint64_t>::max() >> (64 - n);
+      if (ReadBits(bit + done, n) != all_set) {
+        return false;
+      }
+    }
+    return true;
   }
 
  private:

@@ -766,6 +766,11 @@ PERFETTO_PB_FIELD(perfetto_protos_TraceConfig_BufferConfig_BufferTypeConfig,
                   3);
 
 PERFETTO_PB_MSG(perfetto_protos_TraceConfig_BufferConfig_BufferTypeConfig_V3);
+PERFETTO_PB_FIELD(perfetto_protos_TraceConfig_BufferConfig_BufferTypeConfig_V3,
+                  VARINT,
+                  uint32_t,
+                  max_retention_ms,
+                  1);
 
 PERFETTO_PB_MSG(perfetto_protos_TraceConfig_BufferConfig_BufferTypeConfig_V2);
 

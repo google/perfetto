@@ -17,14 +17,11 @@
 #ifndef SRC_TRACE_PROCESSOR_CORE_EXEC_BREAKER_H_
 #define SRC_TRACE_PROCESSOR_CORE_EXEC_BREAKER_H_
 
-#include <memory>
-#include <vector>
-
 #include "perfetto/base/status.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
-#include "src/trace_processor/core/exec/run_held.h"
 #include "src/trace_processor/core/exec/sink.h"
+#include "src/trace_processor/core/util/bit_vector.h"
 
 namespace perfetto::trace_processor::core::exec {
 
@@ -34,21 +31,18 @@ namespace perfetto::trace_processor::core::exec {
 class Breaker : public Sink {
  public:
   struct State : OperatorState {
-    State() = default;
-    ~State() override;
-
-    // What the columns served are filled in.
-    Context* context = nullptr;
-    Held<base::Status> status{this};
+    explicit State(Context& context) : OperatorState(context) {}
   };
-
-  ~Breaker() override;
 
   // Which of its input's columns it reads and keeps (see StepColumns).
   virtual void DescribeColumns(StepColumns* out) const = 0;
 
   // Same as Operator::SetUnreadColumns().
-  virtual void SetUnreadColumns(std::vector<bool>) {}
+  virtual void SetUnreadColumns(BitVector) {}
+
+  // Fills `out` from what was consumed, or returns false when nothing is
+  // left or on failure (see Context::failed()).
+  virtual bool Serve(RowBatch& out, State& state) const = 0;
 
   // As Source::InPlace(), for the batches Serve() outputs.
   virtual const RowsInPlace* InPlace(const OperatorState&) const {
@@ -56,28 +50,23 @@ class Breaker : public Sink {
   }
 
   // Sink.
-  std::unique_ptr<OperatorState> MakeSinkState(Context&) const final;
+  OperatorState* MakeSinkState(Context& context) const final;
   base::Status ConsumeBatch(const RowBatch& in,
                             OperatorState& state) const final;
   base::Status FinalizeSink(OperatorState& state) const final;
 
  protected:
   Breaker() = default;
+  ~Breaker() = default;
 
  private:
-  friend class Served;
-
   // Creates the state for the buffered data.
-  virtual std::unique_ptr<State> CreateState() const = 0;
+  virtual State* CreateState(Context& context) const = 0;
 
   // Each batch of the input goes into Consume(), then Finalize() runs once.
-  // Both return false on failure, having set the status.
+  // Both return false on failure, having said why with Context::Fail().
   virtual bool Consume(const RowBatch& in, State& state) const = 0;
   virtual bool Finalize(State& state) const = 0;
-
-  // Fills `out` from what was consumed, or returns false when nothing is
-  // left or on failure.
-  virtual bool Serve(RowBatch& out, State& state) const = 0;
 };
 
 }  // namespace perfetto::trace_processor::core::exec

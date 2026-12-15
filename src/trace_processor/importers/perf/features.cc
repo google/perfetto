@@ -114,23 +114,33 @@ bool ParseBuildId(const perf_event_header& header,
 
 base::Status ParseEventTypeInfo(std::string value, SimpleperfMetaInfo& out) {
   for (const auto& line : base::SplitString(value, "\n")) {
-    auto tokens = base::SplitString(line, ",");
-    if (tokens.size() < 3) {
+    // Event names can contain commas inside PMU options (e.g.
+    // "arm_spe_0/ts_enable=1,pa_enable=1/,13,3,0,0,0,0"), so locate the
+    // delimiter comma after any closing '/'.
+    size_t last_slash = line.rfind('/');
+    size_t search_start = last_slash != std::string::npos ? last_slash + 1 : 0;
+    size_t comma_pos = line.find(',', search_start);
+    if (comma_pos == std::string::npos || comma_pos == 0) {
       return base::ErrStatus("Invalid event_type_info: '%s'", line.c_str());
     }
 
-    auto type = base::StringToUInt32(tokens[1]);
-    if (!type) {
-      return base::ErrStatus("Could not parse type in event_type_info: '%s'",
-                             tokens[1].c_str());
-    }
-    auto config = base::StringToUInt64(tokens[2]);
-    if (!config) {
-      return base::ErrStatus("Could not parse config in event_type_info: '%s'",
-                             tokens[2].c_str());
+    auto tokens = base::SplitString(line.substr(comma_pos + 1), ",");
+    if (tokens.size() < 2) {
+      return base::ErrStatus("Invalid event_type_info: '%s'", line.c_str());
     }
 
-    out.event_type_info.Insert({*type, *config}, std::move(tokens[0]));
+    auto type = base::StringToUInt32(tokens[0]);
+    if (!type) {
+      return base::ErrStatus("Could not parse type in event_type_info: '%s'",
+                             tokens[0].c_str());
+    }
+    auto config = base::StringToUInt64(tokens[1]);
+    if (!config) {
+      return base::ErrStatus("Could not parse config in event_type_info: '%s'",
+                             tokens[1].c_str());
+    }
+
+    out.event_type_info.Insert({*type, *config}, line.substr(0, comma_pos));
   }
 
   return base::OkStatus();

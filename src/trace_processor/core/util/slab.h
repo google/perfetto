@@ -20,6 +20,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
+#include <utility>
 
 #include "perfetto/base/logging.h"
 #include "perfetto/ext/base/span.h"
@@ -52,7 +53,8 @@ inline constexpr size_t SlabAlignment(uint64_t bytes, size_t align) {
 // but with enforced alignment and additional compile-time checks.
 //
 // This class enforces several important constraints:
-// - Elements must be trivially constructible and destructible
+// - Elements must be trivially copyable and destructible. Memory is not
+//   initialized: every element must be written before it is read
 //
 // Usage example:
 //   auto slab = Slab<float>::Alloc(1024);  // Allocates space for 1024 floats
@@ -62,8 +64,8 @@ inline constexpr size_t SlabAlignment(uint64_t bytes, size_t align) {
 template <typename T>
 class Slab {
  public:
-  static_assert(std::is_trivially_constructible_v<T>,
-                "Slab elements must be trivially constructible");
+  static_assert(std::is_trivially_copyable_v<T>,
+                "Slab elements must be trivially copyable");
   static_assert(std::is_trivially_destructible_v<T>,
                 "Slab elements must be trivially destructible");
 
@@ -73,9 +75,14 @@ class Slab {
   // Default constructor creates an empty slab.
   Slab() = default;
 
-  // Move operations are supported.
-  constexpr Slab(Slab&&) = default;
-  constexpr Slab& operator=(Slab&&) = default;
+  // Moving leaves `other` empty.
+  Slab(Slab&& other) noexcept
+      : data_(std::move(other.data_)), size_(std::exchange(other.size_, 0)) {}
+  Slab& operator=(Slab&& other) noexcept {
+    data_ = std::move(other.data_);
+    size_ = std::exchange(other.size_, 0);
+    return *this;
+  }
 
   // Copy operations are deleted to avoid accidental copies.
   Slab(const Slab&) = delete;

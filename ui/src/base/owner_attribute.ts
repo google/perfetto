@@ -20,6 +20,11 @@ import m from 'mithril';
 // core/, can write it too.
 export const OWNER_ATTRIBUTE = 'data-owner';
 
+// Marks an element drawn above the rest of the page (a popup, dialog backdrop,
+// or cookie banner), so ownership attribution treats it as covering whatever
+// sits behind it.
+export const OWNER_IS_OVERLAY_ATTRIBUTE = 'data-owner-is-overlay';
+
 /**
  * Wraps `children` in an element that names their owner. The element uses
  * display: contents, so it doesn't affect layout.

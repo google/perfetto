@@ -53,7 +53,7 @@ const INDEX_TIMEOUT_MS = 3000;
 
 // Use more relaxed timeouts when caching the subresources for the new version
 // in the background.
-const INSTALL_TIMEOUT_MS = 30000;
+const INSTALL_TIMEOUT_MS = 60000;
 
 // Files passed to POST /_open_trace/NNNN.
 let postedFiles = new Map<string, File>();
@@ -268,7 +268,7 @@ async function handleHttpRequest(req: Request): Promise<Response> {
   if (url.pathname === '/') {
     try {
       console.debug(LOG_TAG + `Fetching live ${req.url}`);
-      // The await bleow is needed to fall through in case of an exception.
+      // The await below is needed to fall through in case of an exception.
       return await fetchWithTimeout(req, INDEX_TIMEOUT_MS);
     } catch (err) {
       console.warn(LOG_TAG + `Failed to fetch ${req.url}, using cache.`, err);

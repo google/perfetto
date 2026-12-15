@@ -432,11 +432,14 @@ base::StatusOr<WindowManagerHierarchyWalker::TokenAndTitle>
 WindowManagerHierarchyWalker::ParseIdentifierProto(
     const com::android::internal::pbzero::IdentifierProto::Decoder&
         identifier) {
-  if (!identifier.has_title() || !identifier.has_hash_code()) {
+  if (!identifier.has_hash_code()) {
     return base::ErrStatus(kErrorMessageMissingField);
   }
   int32_t token = identifier.hash_code();
-  auto title = pool_->InternString(identifier.title());
+  auto title = identifier.has_title()
+                   ? pool_->InternString(identifier.title())
+                   : pool_->InternString(base::StringView(
+                         base::IntToHexString(static_cast<uint32_t>(token))));
   return base::StatusOr(TokenAndTitle{token, title});
 }
 

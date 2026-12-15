@@ -22,10 +22,8 @@
 #include <utility>
 #include <vector>
 
-#include "perfetto/base/status.h"
-#include "src/perfetto_sql/syntaqlite/syntaqlite_perfetto.h"
 #include "src/trace_processor/core/exec/distinct.h"
-#include "src/trace_processor/perfetto_sql/pipeline/compiler.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/perfetto_sql/pipeline/physical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_serialization.h"
 
@@ -33,30 +31,7 @@ namespace perfetto::trace_processor::pipeline {
 namespace ex = core::exec;
 
 constexpr OperationRegistration Distinct::kRegistration{
-    SYNTAQLITE_NODE_PERFETTO_PIPE_DISTINCT, &BuildPlan,
-    OperationRegistration::Encoding{7, &MakeOperation<Distinct>}};
-
-base::Status Distinct::BuildPlan(Compiler* c, uint32_t stage) {
-  c->SetOperation("DISTINCT");
-  // Other columns have no single value per output row, so they are dropped.
-  Distinct distinct;
-  std::vector<Compiler::RowColumn> row;
-  std::vector<std::pair<ColumnId, ColumnId>> kept;
-  for (const Compiler::RowColumn& column : c->row()) {
-    if (!column.qualified_only) {
-      distinct.columns_.push_back(column.column.id);
-      row.push_back(column);
-      kept.emplace_back(column.column.id, column.column.id);
-    }
-  }
-  if (distinct.columns_.size() > ex::Distinct::kMaxColumns) {
-    return c->Unsupported(stage, "a row of more than 64 columns");
-  }
-  c->ReplaceRow(std::move(row));
-  c->ReplaceAliasColumns(kept);
-  c->AddNode(std::move(distinct), {c->plan().root()});
-  return base::OkStatus();
-}
+    7, &MakeOperation<Distinct>};
 
 std::optional<uint32_t> Distinct::Prune(std::vector<bool>* needed) {
   for (ColumnId column : columns_) {
@@ -73,21 +48,17 @@ OutputProperties Distinct::Derive(DeriveContext& c) const {
 
 void Distinct::Lower(Lowering* c, const PlanNode& node) const {
   c->LowerInput(node, 0);
-  std::vector<uint32_t> positions;
+  core::FlexVector<uint32_t> positions;
   positions.reserve(columns_.size());
   for (ColumnId column : columns_) {
     positions.push_back(c->QueryPosition(column));
   }
   // Rows kept stay in their input order, so any known arrangement survives.
-  c->AddOperator(std::make_unique<ex::Distinct>(std::move(positions)));
+  c->AddOperator(c->New<ex::Distinct>(std::move(positions)));
 }
 
 const OperationRegistration& Distinct::registration() const {
   return kRegistration;
-}
-
-std::unique_ptr<PlanOperation> Distinct::Clone() const {
-  return std::make_unique<Distinct>(*this);
 }
 
 void Distinct::Serialize(PlanCodec& c) {

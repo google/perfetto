@@ -53,7 +53,7 @@ struct Column {
 
 // Runs `breaker` over `rows` rows of `columns`.
 void RunColumns(benchmark::State& state,
-                std::unique_ptr<Breaker> breaker,
+                const Breaker* breaker,
                 uint32_t rows,
                 const std::vector<Column>& columns) {
   std::vector<RowBatch> batches;
@@ -66,7 +66,7 @@ void RunColumns(benchmark::State& state,
     }
     batch.SetRowCount(count);
   }
-  test::BreakerRun run(batches, std::move(breaker));
+  test::BreakerRun run(batches, breaker);
   for (auto _ : state) {
     benchmark::DoNotOptimize(run.Run());
   }
@@ -76,7 +76,7 @@ void RunColumns(benchmark::State& state,
 // Runs `breaker` over `rows` rows of `key_columns` Int64 keys with `distinct`
 // values spread through them.
 void Run(benchmark::State& state,
-         std::unique_ptr<Breaker> breaker,
+         const Breaker* breaker,
          uint32_t rows,
          uint32_t distinct,
          uint32_t key_columns = 1) {
@@ -116,32 +116,37 @@ std::vector<int64_t> KeepKeys(int64_t input) {
 }
 
 // A TopK of `count` rows, or with 0, a Sort.
-std::unique_ptr<Breaker> SortFirst(int64_t count, const StringPool* pool) {
+const Breaker* SortFirst(ObjectArena& arena,
+                         int64_t count,
+                         const StringPool* pool) {
   if (count == 0) {
-    return std::make_unique<Sort>(SortSpec{{{0, false}}, pool});
+    return arena.New<Sort>(SortSpec{{{0, false}}, pool});
   }
-  return std::make_unique<TopK>(
+  return arena.New<TopK>(
       TopKSpec{{{0, false}}, pool, static_cast<uint32_t>(count)});
 }
 
 void BM_SortInt64(benchmark::State& state) {
-  Run(state, std::make_unique<Sort>(SortSpec{{{0, false}}}), kRows, 1u << 30);
+  ObjectArena arena;
+  Run(state, arena.New<Sort>(SortSpec{{{0, false}}}), kRows, 1u << 30);
 }
 BENCHMARK(BM_SortInt64);
 
 void BM_SortInt64OneRow(benchmark::State& state) {
-  Run(state, std::make_unique<Sort>(SortSpec{{{0, false}}}), 1, 1);
+  ObjectArena arena;
+  Run(state, arena.New<Sort>(SortSpec{{{0, false}}}), 1, 1);
 }
 BENCHMARK(BM_SortInt64OneRow);
 
 // Args: rows kept, with 0 for a full sort; the KeepInput; Int64 columns
 // carried beside the key.
 void BM_TopKInt64(benchmark::State& state) {
-  std::unique_ptr<Breaker> op = SortFirst(state.range(0), nullptr);
+  ObjectArena arena;
+  const Breaker* op = SortFirst(arena, state.range(0), nullptr);
   std::vector<int64_t> keys = KeepKeys(state.range(1));
   std::vector<Column> columns(1 + static_cast<size_t>(state.range(2)),
                               {StorageType{Int64{}}, keys.data()});
-  RunColumns(state, std::move(op), kKeepRows, columns);
+  RunColumns(state, op, kKeepRows, columns);
 }
 BENCHMARK(BM_TopKInt64)
     ->ArgNames({"keep", "input", "payload"})
@@ -151,35 +156,38 @@ BENCHMARK(BM_TopKInt64)
 
 // Args: rows kept, with 0 for a full sort; the KeepInput.
 void BM_TopKString(benchmark::State& state) {
+  ObjectArena arena;
   StringPool pool;
   std::vector<StringPool::Id> keys;
   for (int64_t key : KeepKeys(state.range(1))) {
     keys.push_back(
         pool.InternString(base::StringView("key" + std::to_string(key))));
   }
-  std::unique_ptr<Breaker> op = SortFirst(state.range(0), &pool);
-  RunColumns(state, std::move(op), kKeepRows,
-             {{StorageType{String{}}, keys.data()}});
+  const Breaker* op = SortFirst(arena, state.range(0), &pool);
+  RunColumns(state, op, kKeepRows, {{StorageType{String{}}, keys.data()}});
 }
 BENCHMARK(BM_TopKString)
     ->ArgNames({"keep", "input"})
     ->ArgsProduct({{0, 1, 100, 10000}, {kRandom, kDescending, kFewDistinct}});
 
 void BM_GroupByInt64(benchmark::State& state) {
-  Run(state, std::make_unique<GroupedSort>(GroupedSortSpec{{0}, {}}), kRows,
+  ObjectArena arena;
+  Run(state, arena.New<GroupedSort>(GroupedSortSpec{{0}, {}}), kRows,
       static_cast<uint32_t>(state.range(0)));
 }
 BENCHMARK(BM_GroupByInt64)->Arg(16)->Arg(kRows);
 
 // Keys too long for std::string to hold inline.
 void BM_GroupByThreeKeys(benchmark::State& state) {
-  Run(state, std::make_unique<GroupedSort>(GroupedSortSpec{{0, 1, 2}, {}}),
-      kRows, kRows, 3);
+  ObjectArena arena;
+  Run(state, arena.New<GroupedSort>(GroupedSortSpec{{0, 1, 2}, {}}), kRows,
+      kRows, 3);
 }
 BENCHMARK(BM_GroupByThreeKeys);
 
 void BM_GroupByInt64OneRow(benchmark::State& state) {
-  Run(state, std::make_unique<GroupedSort>(GroupedSortSpec{{0}, {}}), 1, 1);
+  ObjectArena arena;
+  Run(state, arena.New<GroupedSort>(GroupedSortSpec{{0}, {}}), 1, 1);
 }
 BENCHMARK(BM_GroupByInt64OneRow);
 

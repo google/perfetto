@@ -66,3 +66,53 @@ class PrimesTraceParser(TestSuite):
         65,"Executor_9",8
         73,"Executor_10",9
       '''))
+
+  def test_primes_trace_flow_counts(self):
+    return DiffTestBlueprint(
+        trace=DataPath('primes_trace_for_test.primestrace'),
+        query="""
+          SELECT
+            COUNT(*) AS total_flows,
+            SUM(CASE WHEN s_out.dur = 0 THEN 1 ELSE 0 END) AS mark_out,
+            SUM(CASE WHEN s_in.dur = 0 THEN 1 ELSE 0 END) AS mark_in,
+            COUNT(DISTINCT f.trace_id) AS distinct_trace_ids
+          FROM flow AS f
+          JOIN slice AS s_out ON f.slice_out = s_out.id
+          JOIN slice AS s_in ON f.slice_in = s_in.id
+        """,
+        out=Csv('''
+          "total_flows","mark_out","mark_in","distinct_trace_ids"
+          363,88,88,289
+        '''))
+
+  def test_primes_trace_flow_smoke(self):
+    return DiffTestBlueprint(
+        trace=DataPath('primes_trace_for_test.primestrace'),
+        query="""
+          SELECT
+            s_out.name AS out_name,
+            s_out.ts AS out_ts,
+            s_out.dur AS out_dur,
+            s_in.name AS in_name,
+            s_in.ts AS in_ts,
+            s_in.dur AS in_dur,
+            f.trace_id
+          FROM flow AS f
+          JOIN slice AS s_out ON f.slice_out = s_out.id
+          JOIN slice AS s_in ON f.slice_in = s_in.id
+          ORDER BY s_out.ts, s_in.ts, out_name, in_name, f.trace_id
+          LIMIT 10
+        """,
+        out=Csv('''
+          "out_name","out_ts","out_dur","in_name","in_ts","in_dur","trace_id"
+          "Entity_5",1770756106900042708,2750,"Entity_356",1770756107077882250,1917,8
+          "Entity_26",1770756106905094667,0,"Entity_27",1770756106905125917,2625,31
+          "Entity_27",1770756106905125917,2625,"Entity_28",1770756106905134000,0,32
+          "Entity_27",1770756106905125917,2625,"Entity_27",1770756106908778583,3167,32
+          "Entity_25",1770756106908069792,734541,"Entity_236",1770756106995011833,1834,49
+          "Entity_37",1770756106908183333,4420334,"Entity_52",1770756106912611458,3099542,50
+          "Entity_39",1770756106908285708,50709,"Entity_39",1770756106912649875,13958,52
+          "Entity_26",1770756106908766667,0,"Entity_27",1770756106908778583,3167,53
+          "Entity_27",1770756106908778583,3167,"Entity_28",1770756106908785917,0,54
+          "Entity_27",1770756106908778583,3167,"Entity_27",1770756106929157875,2458,54
+        '''))

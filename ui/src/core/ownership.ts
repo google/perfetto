@@ -81,6 +81,20 @@ export function findAttributionForElement(el: Element | null): Attribution {
 }
 
 /**
+ * Returns who owns an event's target (e.g. `e.target`). For non-Element nodes
+ * such as text nodes, walks up to the parent element.
+ */
+export function findAttributionForEventTarget(
+  target: EventTarget | null,
+): Attribution {
+  if (target instanceof Element) return findAttributionForElement(target);
+  if (target instanceof Node) {
+    return findAttributionForElement(target.parentElement);
+  }
+  return {owner: UNATTRIBUTED};
+}
+
+/**
  * Returns who owns what's drawn at (x, y) on the screen. Use this if you don't
  * have the element and only have a coordinate.
  */
