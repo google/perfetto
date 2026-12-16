@@ -6945,6 +6945,8 @@ perfetto_filegroup(
         "src/trace_redaction/prune_perf_events.h",
         "src/trace_redaction/prune_shell_packets.cc",
         "src/trace_redaction/prune_shell_packets.h",
+        "src/trace_redaction/redact_binder_events.cc",
+        "src/trace_redaction/redact_binder_events.h",
         "src/trace_redaction/redact_ftrace_events.cc",
         "src/trace_redaction/redact_ftrace_events.h",
         "src/trace_redaction/redact_process_events.cc",

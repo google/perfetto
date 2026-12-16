@@ -22,6 +22,7 @@
 #include <limits>
 #include <optional>
 #include <set>
+#include <string>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
@@ -125,6 +126,15 @@ class RawBinderPrint {
   // optionally followed by a single trailing '\n'. Anything starting with 'B'
   // or 'E' that does not match is classified as kMalformed.
   static RawBinderPrint Parse(std::string_view buf, uint64_t ts = 0);
+
+  // Validates `buf` as an expected binder slice edge (`kAidlBegin` when
+  // `expect_begin` is true, `kEnd` when false) and returns the buffer with its
+  // tgid rewritten to `tgid` ("B|<tgid>|<name>" or "E|<tgid>", preserving any
+  // trailing '\n'). Returns std::nullopt if `buf` does not match the expected
+  // edge kind.
+  static std::optional<std::string> RewriteTgid(std::string_view buf,
+                                                int32_t tgid,
+                                                bool expect_begin);
 
   Kind kind() const { return kind_; }
   uint64_t ts() const { return ts_; }
