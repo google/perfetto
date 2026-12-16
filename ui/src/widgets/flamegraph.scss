@@ -57,7 +57,12 @@
   font-size: 15px;
   display: flex;
   flex-direction: column;
-  padding: 4px;
+
+  &.pf-popup {
+    .pf-popup-content {
+      padding: 8px;
+    }
+  }
 
   .tooltip-text-line {
     display: flex;

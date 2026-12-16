@@ -44,6 +44,12 @@
   &__popup {
     max-height: 300px;
     overflow-y: auto;
+
+    &.pf-popup {
+      .pf-popup-content {
+        padding: 4px;
+      }
+    }
   }
 
   &__scroller {

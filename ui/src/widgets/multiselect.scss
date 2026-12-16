@@ -12,6 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+.pf-popup.pf-multiselect-popup {
+  .pf-popup-content {
+    padding: 4px;
+  }
+}
+
 // Generic list with y-overflow, move me to a common file if we want to reuse.
 .pf-list {
   overflow-y: auto;
