@@ -52,6 +52,9 @@ Unreleased:
    * Added the `arrow_zstd_tar` export format: `arrow_tar` with every Arrow
      buffer compressed with zstd, typically 4-6x smaller.
   UI:
+   * Changed the embedder API for branding: `Embedder.brandingBadge` moved to
+     `Embedder.branding.badge`. `Embedder.branding` can also replace the
+     sidebar logo, home page logo and favicon.
    * Merged the Heap Dump Explorer into Memscope as a unified Memory Explorer
      page (`/memory`).
    * Fixed "Add debug track" failing when a query column isn't a plain name,
