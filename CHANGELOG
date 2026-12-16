@@ -4,6 +4,9 @@ Unreleased:
      source (deprecated since v52). The option is now a no-op.
    * Removed: "linux.inode_file_map" data source (deprecated since v52).
   Trace Processor:
+   * Fixed ART method v2 traces producing shifted/overflowed timestamps due to
+     missing `start_tsc` subtraction, `int64_t` scaling overflow, `thread-cpu`
+     clock scaling (`tsc_frequency == 1`), and the 2-byte summary length header.
    * Fixed a startup crash (`PERFETTO_CHECK` failure on
      `SQLITE_DBCONFIG_FP_DIGITS`) when built against SQLite 3.55.0+, which
      disabled that option. SQL double-to-text conversions now use SQLite's
