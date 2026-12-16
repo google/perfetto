@@ -195,7 +195,15 @@ export function renderDetails(
         right: m(Timestamp, {trace, ts: slice.ts}),
       }),
       exists(slice.absTime) &&
-        m(TreeNode, {left: 'Absolute Time', right: slice.absTime}),
+        slice.absTime.length > 0 &&
+        m(TreeNode, {
+          left: 'Absolute Time',
+          // Trace Processor's ABS_TIME_STR() omits the timezone suffix for SQL
+          // compatibility; append 'Z' in the UI so UTC is explicit.
+          right: slice.absTime.endsWith('Z')
+            ? slice.absTime
+            : `${slice.absTime}Z`,
+        }),
       m(
         TreeNode,
         {

@@ -540,6 +540,20 @@ export function formatDate(
 }
 
 /**
+ * Given a timezone offset from UTC in minutes, format it as a signed ISO-8601
+ * offset without the `UTC` prefix. E.g.: `+01:00`, `-07:00`, `+00:00`.
+ */
+export function formatTimezoneOffset(tzOffsetMins: number): string {
+  const sign = tzOffsetMins >= 0 ? '+' : '-';
+  const absMins = Math.abs(tzOffsetMins);
+  const hours = Math.floor(absMins / 60);
+  const mins = absMins % 60;
+  const hoursStr = String(hours).padStart(2, '0');
+  const minsStr = String(mins).padStart(2, '0');
+  return `${sign}${hoursStr}:${minsStr}`;
+}
+
+/**
  * Given a timezone as an offset from UTC in minutes, format it in the usual ISO
  * standard way. E.g.: UTC+01:00
  *
@@ -547,13 +561,7 @@ export function formatDate(
  * @returns A string representing the timezone in ISO format.
  */
 export function formatTimezone(tzOffsetMins: number): string {
-  const sign = tzOffsetMins >= 0 ? '+' : '-';
-  const absMins = Math.abs(tzOffsetMins);
-  const hours = Math.floor(absMins / 60);
-  const mins = absMins % 60;
-  const hoursStr = String(hours).padStart(2, '0');
-  const minsStr = String(mins).padStart(2, '0');
-  return `UTC${sign}${hoursStr}:${minsStr}`;
+  return `UTC${formatTimezoneOffset(tzOffsetMins)}`;
 }
 
 /**

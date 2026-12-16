@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import z from 'zod';
-import {Time} from '../base/time';
+import {Time, timezoneOffsetMap} from '../base/time';
 import {EngineBase} from '../trace_processor/engine';
 import {createTraceLoadId} from './analytics/analytics_impl';
 import {AppImpl} from './app_impl';
@@ -21,7 +21,11 @@ import {InMemoryStorage} from './in_memory_storage';
 import {SettingsManagerImpl} from './settings_manager';
 import {TraceImpl} from './trace_impl';
 import type {TraceInfoImpl} from './trace_info_impl';
-import {DurationPrecision, TimestampFormat} from '../public/timeline';
+import {
+  DurationPrecision,
+  RealtimeTimestampStyle,
+  TimestampFormat,
+} from '../public/timeline';
 import {commandInvocationArraySchema} from './command_manager';
 
 export interface FakeTraceImplArgs {
@@ -29,6 +33,8 @@ export interface FakeTraceImplArgs {
   // catch bugs where we are trying to query an empty instance. However some
   // unittests need to do so. Default: false.
   allowQueries?: boolean;
+  // Optional overrides applied to the default fake trace info.
+  traceInfo?: Partial<TraceInfoImpl>;
 }
 
 let appImplInitialized = false;
@@ -55,12 +61,19 @@ export function initializeAppImplForTesting(): AppImpl {
         defaultValue: DurationPrecision.Full,
         schema: z.enum(DurationPrecision),
       }),
+      realtimeTimestampStyleSetting: settingsManager.register({
+        id: 'realtimeTimestampStyle',
+        name: 'Realtime Timestamp Style',
+        description: '',
+        defaultValue: RealtimeTimestampStyle.Iso8601,
+        schema: z.enum(RealtimeTimestampStyle),
+      }),
       timezoneOverrideSetting: settingsManager.register({
         id: 'timezoneOverride',
         name: 'Timezone Override',
         description: 'What timezone to use for displaying timestamps.',
-        schema: z.enum(['dummy']),
-        defaultValue: 'dummy',
+        schema: z.enum(Object.keys(timezoneOffsetMap) as [string, ...string[]]),
+        defaultValue: '(UTC+00:00) London, Dublin, Lisbon, Casablanca',
       }),
       analyticsSetting: settingsManager.register({
         id: 'analyticsEnable',
@@ -116,7 +129,7 @@ export function createFakeTraceImpl(args: FakeTraceImplArgs = {}) {
   const trace = new TraceImpl(
     AppImpl.instance,
     new FakeEngine(args.allowQueries ?? false),
-    createFakeTraceInfo(),
+    {...createFakeTraceInfo(), ...args.traceInfo},
   );
   AppImpl.instance.setActiveTrace(trace);
   return trace;
