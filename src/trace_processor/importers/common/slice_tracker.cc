@@ -17,6 +17,7 @@
 #include <cinttypes>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <utility>
 
@@ -344,15 +345,17 @@ std::optional<SliceId> SliceTracker::MaybeCloseStackAndGetTopmostSlice(
   auto* iter = stacks_.Find(track_id);
   if (!iter)
     return std::nullopt;
+  const auto& stack = iter->slice_stack;
+  const auto& slice = context_->storage->slice_table();
+  PERFETTO_DCHECK(stack.empty() ||
+                  timestamp >= stack.back().row.ToRowReference(slice).ts());
   // Close any Scoped/instant slices that have ended by |timestamp| using the
   // same rules as starting a zero-duration event at |timestamp|.
   bool ok = MaybeCloseStack(*iter, timestamp, /*new_dur=*/0,
                             /*overlap_out=*/nullptr);
   PERFETTO_DCHECK(ok);
-  const auto& stack = iter->slice_stack;
   if (stack.empty())
     return std::nullopt;
-  const auto& slice = context_->storage->slice_table();
   return stack.back().row.ToRowReference(slice).id();
 }
 
@@ -369,17 +372,22 @@ bool SliceTracker::MaybeCloseStack(TrackInfo& track_info,
 
     int64_t start_ts = ref.ts();
     int64_t dur = ref.dur();
-    int64_t end_ts = start_ts + dur;
     if (dur == kPendingDuration) {
       incomplete_descendent = true;
       continue;
     }
 
+    PERFETTO_DCHECK(dur >= 0);
+    bool end_overflows =
+        start_ts > 0 && dur > std::numeric_limits<int64_t>::max() - start_ts;
+    int64_t end_ts =
+        end_overflows ? std::numeric_limits<int64_t>::max() : start_ts + dur;
+
     if (incomplete_descendent) {
       PERFETTO_DCHECK(new_ts >= start_ts);
 
       // Only process slices if the ts is past the end of the slice.
-      if (new_ts <= end_ts)
+      if (end_overflows || new_ts <= end_ts)
         continue;
 
       // This usually happens because we have two slices that are partially
@@ -419,7 +427,7 @@ bool SliceTracker::MaybeCloseStack(TrackInfo& track_info,
 
     // Slices that have ended before the new slice begins can be popped from the
     // stack.
-    bool ends_before = end_ts < new_ts;
+    bool ends_before = !end_overflows && end_ts < new_ts;
 
     // If a slice ends at exactly the same timestamp as another slice, there are
     // multiple cases to consider:
@@ -437,7 +445,7 @@ bool SliceTracker::MaybeCloseStack(TrackInfo& track_info,
     // Case 3) we want to pop.
     // Case 4) we want to keep (instants "stack" on top of each other).
     bool ends_same_and_should_drop =
-        end_ts == new_ts && !(dur == 0 && new_dur == 0);
+        !end_overflows && end_ts == new_ts && !(dur == 0 && new_dur == 0);
 
     if (ends_before || ends_same_and_should_drop) {
       StackPop(track_info);
@@ -455,7 +463,24 @@ bool SliceTracker::MaybeCloseStack(TrackInfo& track_info,
     //          [     slice 2     ]
     // This is invalid stacking by the producer and should be fixed. Duration
     // events should either be nested or disjoint, never partially intersecting.
-    if (new_ts < end_ts && new_ts + new_dur > end_ts) {
+    bool new_end_overflows =
+        new_ts > 0 && new_dur > std::numeric_limits<int64_t>::max() - new_ts;
+    bool starts_inside = end_overflows || new_ts < end_ts;
+    bool ends_after = false;
+    if (new_end_overflows && end_overflows) {
+      // Both true ends exceed INT64_MAX; compare excess past INT64_MAX
+      // (both values are in [1, INT64_MAX], so no overflow is possible).
+      int64_t new_excess =
+          new_dur - (std::numeric_limits<int64_t>::max() - new_ts);
+      int64_t old_excess =
+          dur - (std::numeric_limits<int64_t>::max() - start_ts);
+      ends_after = new_excess > old_excess;
+    } else if (new_end_overflows) {
+      ends_after = true;
+    } else if (!end_overflows) {
+      ends_after = new_ts + new_dur > end_ts;
+    }
+    if (starts_inside && ends_after) {
       // The incoming slice [new_ts, new_ts + new_dur) starts inside the
       // already-open slice [start_ts, end_ts) but ends after it, so the shared
       // (ambiguous) region is [new_ts, end_ts).

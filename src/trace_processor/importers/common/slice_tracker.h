@@ -178,8 +178,9 @@ class SliceTracker {
   // Closes any Scoped/instant slices on |track_id| that have ended by
   // |timestamp| (via MaybeCloseStack with new_dur = 0) and returns the
   // innermost remaining open slice on |track_id|'s stack (or std::nullopt).
-  // Requires |timestamp| to be monotonic relative to slices already on
-  // |track_id|.
+  // Any expired slices (and any unclosed Begin descendants nested inside
+  // expired Scoped parents) are permanently popped. Requires |timestamp| >=
+  // the start timestamp of slices currently on |track_id|.
   std::optional<SliceId> MaybeCloseStackAndGetTopmostSlice(TrackId track_id,
                                                            int64_t timestamp);
 
