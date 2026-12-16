@@ -16829,7 +16829,7 @@ class InternedGraphicsContext(_message.Message):
     def __init__(self, iid: _Optional[int] = ..., pid: _Optional[int] = ..., api: _Optional[_Union[InternedGraphicsContext.Api, str]] = ...) -> None: ...
 
 class InternedGpuRenderStageSpecification(_message.Message):
-    __slots__ = ("iid", "name", "description", "category")
+    __slots__ = ("iid", "name", "description", "category", "hw_queue_id")
     class RenderStageCategory(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
         __slots__ = ()
         OTHER: _ClassVar[InternedGpuRenderStageSpecification.RenderStageCategory]
@@ -16842,11 +16842,13 @@ class InternedGpuRenderStageSpecification(_message.Message):
     NAME_FIELD_NUMBER: _ClassVar[int]
     DESCRIPTION_FIELD_NUMBER: _ClassVar[int]
     CATEGORY_FIELD_NUMBER: _ClassVar[int]
+    HW_QUEUE_ID_FIELD_NUMBER: _ClassVar[int]
     iid: int
     name: str
     description: str
     category: InternedGpuRenderStageSpecification.RenderStageCategory
-    def __init__(self, iid: _Optional[int] = ..., name: _Optional[str] = ..., description: _Optional[str] = ..., category: _Optional[_Union[InternedGpuRenderStageSpecification.RenderStageCategory, str]] = ...) -> None: ...
+    hw_queue_id: int
+    def __init__(self, iid: _Optional[int] = ..., name: _Optional[str] = ..., description: _Optional[str] = ..., category: _Optional[_Union[InternedGpuRenderStageSpecification.RenderStageCategory, str]] = ..., hw_queue_id: _Optional[int] = ...) -> None: ...
 
 class InternedComputeKernel(_message.Message):
     __slots__ = ("iid", "name", "demangled_name", "arch", "args")
