@@ -331,6 +331,7 @@ void ConsumerIPCService::CloneSession(
   RemoteConsumer* remote_consumer = GetConsumerForCurrentRequest();
   remote_consumer->clone_session_response = std::move(resp);
   ConsumerEndpoint::CloneSessionArgs args;
+  args.skip_max_retention_ms = req.skip_max_retention_ms();
   args.skip_trace_filter = req.skip_trace_filter();
   args.for_bugreport = req.for_bugreport();
   if (req.has_session_id()) {

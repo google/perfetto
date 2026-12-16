@@ -32,6 +32,7 @@
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/importers/common/args_tracker.h"
 #include "src/trace_processor/importers/common/import_logs_tracker.h"
+#include "src/trace_processor/importers/common/process_tracker.h"
 #include "src/trace_processor/importers/common/stats_tracker.h"
 #include "src/trace_processor/importers/proto/packet_sequence_state_generation.h"
 #include "src/trace_processor/plugins/winscope_importer/protolog_message_decoder.h"
@@ -74,7 +75,9 @@ ProtoLogParser::ProtoLogParser(winscope::WinscopeContext* context)
 void ProtoLogParser::ParseProtoLogMessage(
     PacketSequenceStateGeneration* sequence_state,
     protozero::ConstBytes blob,
-    int64_t timestamp) {
+    int64_t timestamp,
+    std::optional<int32_t> trusted_pid,
+    std::optional<int32_t> trusted_uid) {
   com::android::internal::pbzero::ProtoLogMessage::Decoder protolog_message(
       blob);
 
@@ -134,6 +137,15 @@ void ProtoLogParser::ParseProtoLogMessage(
 
   tables::ProtoLogTable::Row row;
   row.ts = timestamp;
+  if (trusted_pid.has_value() && *trusted_pid > 0) {
+    UniquePid upid = context_->trace_processor_context_->process_tracker
+                         ->GetOrCreateProcessWithoutMainThread(*trusted_pid);
+    row.upid = upid;
+    if (trusted_uid.has_value() && *trusted_uid >= 0) {
+      context_->trace_processor_context_->process_tracker->SetProcessUid(
+          upid, static_cast<uint32_t>(*trusted_uid));
+    }
+  }
   auto row_id = protolog_table->Insert(row).id;
 
   auto decoded_message_opt = context_->protolog_message_decoder_.Decode(

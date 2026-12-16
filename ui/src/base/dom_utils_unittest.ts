@@ -162,4 +162,20 @@ describe('bindEventListener', () => {
       disposable[Symbol.dispose]();
     }).not.toThrow();
   });
+
+  test('removes capture-phase listeners when disposed', () => {
+    const child = document.createElement('div');
+    element.appendChild(child);
+    const disposable = bindEventListener(element, 'click', handler, {
+      capture: true,
+    });
+
+    child.dispatchEvent(new Event('click', {bubbles: true}));
+    expect(handler).toHaveBeenCalledTimes(1);
+
+    disposable[Symbol.dispose]();
+    handler.mockReset();
+    child.dispatchEvent(new Event('click', {bubbles: true}));
+    expect(handler).not.toHaveBeenCalled();
+  });
 });

@@ -67,6 +67,7 @@ import {
 import {type HotkeyConfig, HotkeyContext} from '../widgets/hotkey_context';
 import {sleepMs} from '../base/utils';
 import type {Route} from '../public/app';
+import {isFestiveModeEnabled} from './festive';
 
 // =============================================================================
 // UI INITIALIZATION STAGES
@@ -342,7 +343,11 @@ function main() {
   css.onerror = (err) => cssLoadPromise.reject(err);
   const favicon = document.head.querySelector('#favicon');
   if (favicon instanceof HTMLLinkElement) {
-    favicon.href = assetSrc('assets/favicon.png');
+    favicon.href = assetSrc(
+      isFestiveModeEnabled(AppImpl.instance)
+        ? 'assets/favicon-festive.png'
+        : 'assets/favicon.png',
+    );
   }
   document.body.classList.add('pf-fonts-loading');
   document.head.append(css);
@@ -436,7 +441,7 @@ function onCssLoaded(app: AppImpl) {
       for (const {id, defaultHotkey} of commands.getCommands()) {
         if (defaultHotkey) {
           hotkeys.push({
-            callback: () => commands.runCommand(id),
+            callback: () => commands.runCommandFromUser(id),
             hotkey: defaultHotkey,
           });
         }
@@ -527,6 +532,7 @@ function onCssLoaded(app: AppImpl) {
 
   // Initialize analytics after plugins have been activated, so that plugins
   // (e.g. ExtensionServers) can add dimensions before GA is configured.
+  app.analytics.setUserProperty('perfetto_theme', themeSetting.get());
   app.analytics.initialize();
 }
 

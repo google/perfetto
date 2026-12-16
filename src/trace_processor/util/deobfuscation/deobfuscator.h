@@ -113,6 +113,9 @@ class ProguardParser {
  private:
   std::map<std::string, ObfuscatedClass> mapping_;
   ObfuscatedClass* current_class_ = nullptr;
+  // True while parsing a class that R8 removed (mapped to a
+  // R8$$REMOVED$$CLASS$$<n> / L8$$REMOVED$$CLASS$$<n> placeholder).
+  bool skipping_removed_class_ = false;
   // Set to true if the mapping file declares R8 mapping format version >= 2.3
   // or contains any `com.android.tools.r8.mergedClasses` comment.
   bool supports_merged_classes_ = false;

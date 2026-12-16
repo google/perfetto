@@ -6,12 +6,18 @@ and what not.
 
 #### In summary
 
-* The public C++ API in `include/perfetto/tracing/` is mostly stable but can
-  occasionally break at compile-time throughout 2020.
+* The C API/ABI in `include/perfetto/public/` (`libperfetto_c`) is the
+  recommended SDK surface for new C and C++ code and the shared base for the
+  Java and Rust bindings. We try to avoid deliberate breakages. However,
+  occasional compile-time or ABI breakages can occur before ABI stability at the
+  end of 27Q1. See
+  [Choosing a tracing SDK](/docs/instrumentation/choosing-an-sdk.md) and
+  [How the tracing SDKs work](/docs/instrumentation/sdk-architecture.md).
+* The public C++ API in `include/perfetto/tracing/` is in maintenance mode
+  (no new features planned or active development) for existing C++ SDK and
+  Chromium codebases.
 * The C++ API within `include/perfetto/ext/` is internal-only and exposed only
   for Chromium.
-* A new C API/ABI for a tracing shared library is in the works in
-  `include/perfetto/public`. It is not stable yet.
 * The tracing protocol ABI is based on protobuf-over-UNIX-socket and shared
   memory. It is long-term stable and maintains compatibility in both directions
   (old service + newer client and vice-versa).
@@ -57,10 +63,11 @@ For details and instructions see the [Client Library doc][cli_lib].
 Both the Track Event API and the custom data source are meant to be a public
 API.
 
-WARNING: The team is still iterating on this API surface. While we try to avoid
-         deliberate breakages, some occasional compile-time breakages might be
-         encountered when updating the library. The interface is expected to
-         stabilize by the end of 2020.
+NOTE: For new C and C++ codebases, prefer the C SDK in
+`include/perfetto/public/` (see
+[Choosing a tracing SDK](/docs/instrumentation/choosing-an-sdk.md)). The C++
+Client API below is in maintenance mode with no new features planned or active
+development.
 
 ### Producer / Consumer API (internal)
 
@@ -514,7 +521,13 @@ library is prohibitively expensive and too prone to break in extremely subtle
 ways. For this reason the team has ruled out shared library distributions for
 the time being.
 
-A new C Client library API/ABI is in the works, but it's not stable yet.
+For shared-library distributions and cross-ABI boundaries, use the C SDK
+(`libperfetto_c`, headers in `include/perfetto/public/`). It isolates its
+runtime behind a C ABI (`include/perfetto/public/abi/`). We try to avoid
+deliberate breakages. However, occasional compile-time or ABI breakages can
+occur before full C ABI stability at the end of 27Q1. See
+[How the tracing SDKs work](/docs/instrumentation/sdk-architecture.md#c-sdk-layers)
+and the [C SDK API reference](/docs/reference/c-sdk-api.md).
 
 [cli_lib]: /docs/instrumentation/tracing-sdk.md
 [selinux_producer]: https://cs.android.com/search?q=perfetto_producer%20f:sepolicy.*%5C.te&sq=

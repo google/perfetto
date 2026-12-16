@@ -747,6 +747,8 @@ CREATE PERFETTO VIEW vulkan_memory_allocations(
   memory_size LONG,
   -- Offset within device_memory (in bytes).
   offset LONG,
+  -- Usage category cluster.
+  cluster STRING,
   -- Scope.
   scope STRING
 )
@@ -1028,7 +1030,9 @@ CREATE PERFETTO VIEW protolog(
   -- Stacktrace captured at the message's logpoint.
   stacktrace STRING,
   -- The location of the logpoint.
-  location STRING
+  location STRING,
+  -- Unique process id of the producer that emitted the log message.
+  upid JOINID(process.id)
 )
 AS
 SELECT * FROM __intrinsic_protolog;

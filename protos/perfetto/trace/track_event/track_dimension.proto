@@ -34,6 +34,8 @@ package perfetto.protos;
 //  * `machine`: the machine the track belongs to.
 //  * `gpu`: the GPU the track belongs to (`GpuTrackDescriptor.gpu_id` for
 //    TrackDescriptor tracks).
+//  * `gpu_domain`: the domain of the GPU the track belongs to
+//    (`GpuTrackDescriptor.gpu_domain_id` for TrackDescriptor tracks).
 //  * `cpu`: the CPU the track belongs to.
 //  * `process`: the process the track belongs to.
 //  * `thread`: the thread the track belongs to.

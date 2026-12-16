@@ -29,6 +29,7 @@
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/test_utils.h"
 #include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "test/gtest_and_gmock.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -45,12 +46,16 @@ using Columns = std::vector<std::vector<std::optional<int64_t>>>;
 // Runs `spec` over `batches`, ending a pipeline in it as a plan does. Returns
 // each column of the one batch it outputs, none if it failed, with how it
 // ended in `status`.
-Columns Aggregate(HashAggregateSpec spec,
+Columns Aggregate(const HashAggregateSpec& spec,
                   std::vector<const RowBatch*> batches,
                   base::Status* status = nullptr) {
+  ObjectArena arena;
   test::BatchesSource source(std::move(batches));
-  test::AfterBreaker run(source, {},
-                         std::make_unique<HashAggregate>(std::move(spec)));
+  test::AfterBreaker run(
+      source, {},
+      arena.New<HashAggregate>(HashAggregateSpec{
+          FlexVector<uint32_t>::CopyOf(spec.key_columns),
+          FlexVector<AggregateCall>::CopyOf(spec.aggregates)}));
   Columns out;
   base::Status ended = run.Drain([&](const RowBatch& batch) {
     EXPECT_TRUE(out.empty());

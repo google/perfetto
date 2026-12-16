@@ -31,7 +31,7 @@ import path from "node:path";
 import ejs from "ejs";
 import { Renderer, marked } from "marked";
 import hljs from "highlight.js";
-import { headingAnchor } from "./md_utils.mjs";
+import { createHeadingAnchor } from "./md_utils.mjs";
 
 const railroad = createRequire(import.meta.url)("railroad-diagrams");
 
@@ -69,6 +69,8 @@ export function newContext(mdFile, blogSlug) {
     blogSlug,
     // sitePath -> absolute source path, for every image the page references.
     assets: new Map(),
+    // Per-page heading anchor generator (deduplicates repeated headings).
+    headingAnchor: createHeadingAnchor(),
   };
 }
 
@@ -104,13 +106,14 @@ function assertNoDeadLink(ctx, relPathFromRoot) {
 }
 
 function renderHeading(ctx, text, level) {
-  // The anchor id is derived by headingAnchor() (shared with search_index.mjs
-  // so search deep-links stay in sync). Note the right-hand-side TOC is
-  // dynamically generated from these anchors (explicit or implicit).
+  // The anchor id is derived by ctx.headingAnchor() (shared with
+  // search_index.mjs so search deep-links stay in sync). Note the
+  // right-hand-side TOC is dynamically generated from these anchors (explicit
+  // or implicit).
   if (level === 1 && !ctx.title) {
     ctx.title = text;
   }
-  const anchorId = headingAnchor(text, level);
+  const anchorId = ctx.headingAnchor(text, level);
   // Strip an explicit {#anchor} marker from the visible heading text.
   text = text.replace(/{#[\w-_.]+}/, "");
   let anchor = "";

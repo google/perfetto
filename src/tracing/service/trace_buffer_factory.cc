@@ -107,7 +107,8 @@ std::unique_ptr<TraceBuffer> TraceBufferFactory::CreateLatestSupportedVersion(
       codec.reset(new ZstdFrameCodec(TraceBufferV3::kMaxBundleTargetSize));
       v3_codec_ = codec;
     }
-    return TraceBufferV3::Create(size_in_bytes, policy, std::move(codec));
+    return TraceBufferV3::Create(size_in_bytes, policy, std::move(codec),
+                                 types.v3().max_retention_ms());
   }
 #endif
   if (types.has_v2())

@@ -14,6 +14,7 @@
 
 import m from 'mithril';
 import {afterEach, beforeEach, describe, expect, test} from 'vitest';
+import {featureName} from '../../base/feature_name';
 import {AppImpl} from '../../core/app_impl';
 import {createFakeTraceImpl} from '../../core/fake_trace_impl';
 import {setOwner} from '../../core/ownership';
@@ -96,18 +97,19 @@ describe('SidebarItem', () => {
     expect(href()).toBe('https://example.com/b');
   });
 
-  test('labels each item with its owner', () => {
+  test('labels each item with its owner and optional feature', () => {
     const item: SidebarMenuItemInternal = {
       id: 'a',
       section: 'support',
       text: 'Owned',
+      feature: featureName('shortcuts'),
       action: () => {},
     };
     setOwner(item, 'com.example.Owner');
 
     renderItems([item]);
-    expect(container.querySelector('li')?.getAttribute('data-owner')).toBe(
-      'com.example.Owner',
-    );
+    const li = container.querySelector('li');
+    expect(li?.getAttribute('data-owner')).toBe('com.example.Owner');
+    expect(li?.getAttribute('data-feature')).toBe('shortcuts');
   });
 });

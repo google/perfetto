@@ -131,7 +131,10 @@ CREATE PERFETTO TABLE chrome_scroll_update_input_pipeline (
   is_presented BOOL,
   -- Whether the corresponding frame is janky based on the
   -- Event.ScrollJank.DelayedFramesPercentage.FixedWindow metric. This comes
-  -- directly from `perfetto.protos.EventLatency.is_janky_scrolled_frame`.
+  -- directly from `perfetto.protos.EventLatency.is_janky_scrolled_frame` and
+  -- is NULL when the v1 metric did not assign jankiness to this EventLatency
+  -- (e.g. unpresented/coalesced/non-damaging scroll updates, scroll starts
+  -- presented in the same frame, or older Chrome versions).
   is_janky BOOL,
   -- Whether the corresponding scroll is inertial (fling).
   -- If this is `true`, "generation" and "touch_move" related timestamps and
@@ -662,6 +665,7 @@ WITH
       scroll_id AS id,
       min(ts) AS ts,
       cast_int!(MAX(ts + dur) - MIN(ts)) AS dur,
+      min(coalesce(arrived_in_renderer_compositor_ts, ts)) AS min_arrival_ts,
       MAX(event_type = 'FIRST_GESTURE_SCROLL_UPDATE') = 1 AS has_first_scroll_update,
       LAG(scroll_id) OVER (ORDER BY scroll_id) AS prev_scroll_id,
       LEAD(scroll_id) OVER (ORDER BY scroll_id) AS next_scroll_id
@@ -671,14 +675,18 @@ WITH
   ),
   scroll_ends AS (
     SELECT
-      ts
+      ts,
+      coalesce(arrived_in_renderer_compositor_ts, ts) AS arrival_ts,
+      TRUE AS is_event_latency
     FROM chrome_event_latencies
     WHERE
       event_type IN ('GESTURE_SCROLL_END', 'INERTIAL_GESTURE_SCROLL_END')
     UNION ALL
     -- Gesture scroll end is not emitted in EventLatency slices.
     SELECT
-      ts
+      ts,
+      NULL AS arrival_ts,
+      FALSE AS is_event_latency
     FROM slice
     WHERE
       name = 'InputLatency::GestureScrollEnd'
@@ -698,7 +706,7 @@ SELECT
         SELECT 1
         FROM scroll_ends e
         WHERE
-          e.ts >= s.ts
+          iif(e.is_event_latency, e.arrival_ts >= s.min_arrival_ts, e.ts >= s.ts)
       )
     )
   ) AS is_fully_captured
@@ -747,7 +755,10 @@ CREATE PERFETTO TABLE chrome_scroll_update_info (
   is_presented BOOL,
   -- Whether the corresponding frame is janky based on the
   -- Event.ScrollJank.DelayedFramesPercentage.FixedWindow metric. This comes
-  -- directly from `perfetto.protos.EventLatency.is_janky_scrolled_frame`.
+  -- directly from `perfetto.protos.EventLatency.is_janky_scrolled_frame` and
+  -- is NULL when the v1 metric did not assign jankiness to this EventLatency
+  -- (e.g. unpresented/coalesced/non-damaging scroll updates, scroll starts
+  -- presented in the same frame, or older Chrome versions).
   is_janky BOOL,
   -- Whether the corresponding scroll is inertial (fling).
   -- If this is `true`, "generation" and "touch_move" related timestamps and
@@ -1041,7 +1052,10 @@ CREATE PERFETTO TABLE chrome_scroll_frame_info (
   vsync_interval_dur DURATION,
   -- Whether the corresponding frame is janky based on the
   -- Event.ScrollJank.DelayedFramesPercentage.FixedWindow metric. This comes
-  -- directly from `perfetto.protos.EventLatency.is_janky_scrolled_frame`.
+  -- directly from `perfetto.protos.EventLatency.is_janky_scrolled_frame` and
+  -- is NULL when the v1 metric did not assign jankiness to this EventLatency
+  -- (e.g. unpresented/coalesced/non-damaging scroll updates, scroll starts
+  -- presented in the same frame, or older Chrome versions).
   is_janky BOOL,
   -- Whether the corresponding scroll is inertial (fling).
   is_inertial BOOL,

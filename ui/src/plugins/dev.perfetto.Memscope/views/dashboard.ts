@@ -19,6 +19,7 @@ import type {
   LineChartSeries,
 } from '../../../components/widgets/charts/line_chart';
 import type {App} from '../../../public/app';
+import type {Setting} from '../../../public/settings';
 import {Button, ButtonVariant} from '../../../widgets/button';
 import {Chip} from '../../../widgets/chip';
 import {Intent} from '../../../widgets/common';
@@ -107,6 +108,7 @@ function buildProcessMemoryBreakdown(
 interface DashboardAttrs {
   readonly app: App;
   readonly session: LiveSession;
+  readonly profileDisplayVideo: Setting<boolean>;
   readonly onStopped: () => void;
 }
 
@@ -233,7 +235,11 @@ export class Dashboard implements m.ClassComponent<DashboardAttrs> {
   private renderDashboard(attrs: DashboardAttrs): m.Children {
     const {session} = attrs;
     return [
-      this.activeTab === 'processes' && m(ProcessesTab, {session}),
+      this.activeTab === 'processes' &&
+        m(ProcessesTab, {
+          session,
+          profileDisplayVideo: attrs.profileDisplayVideo,
+        }),
       this.activeTab === 'system' && renderSystemTab(session),
       this.activeTab === 'file_cache' && renderPageCacheTab(session),
       this.activeTab === 'pressure_swap' && renderPressureSwapTab(session),
@@ -347,6 +353,8 @@ export class Dashboard implements m.ClassComponent<DashboardAttrs> {
       processName: profile.processName,
       pid: profile.pid,
       startMs: profile.startMs,
+      recordVideo: profile.recordVideo,
+      isUserDebug: data?.isUserDebug ?? false,
       chartData,
       baseline: this.profileBaseline,
       onStop: () => {

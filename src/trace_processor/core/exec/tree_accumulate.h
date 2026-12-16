@@ -19,12 +19,12 @@
 
 #include <cstdint>
 #include <memory>
-#include <vector>
 
 #include "perfetto/base/status.h"
 #include "src/trace_processor/core/exec/aggregate_function.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::core::exec {
 
@@ -33,7 +33,7 @@ namespace perfetto::trace_processor::core::exec {
 struct TreeAccumulateSpec {
   uint32_t node_column = 0;
   uint32_t parent_column = 1;
-  std::vector<AggregateCall> aggregates;
+  FlexVector<AggregateCall> aggregates;
 };
 
 // Aggregates each node's row with the rows of everything below it.
@@ -53,17 +53,15 @@ class TreeAccumulateUp final : public Transform {
   }
 
   explicit TreeAccumulateUp(TreeAccumulateSpec);
-  ~TreeAccumulateUp() override;
 
-  std::unique_ptr<OperatorState> MakeState(Context&) const override;
+  OperatorState* MakeState(Context& context) const override;
   bool Process(RowBatch&, OperatorState&) const override;
-  base::Status status(const OperatorState&) const override;
 
  private:
   friend class PipelineFormatter;
 
   TreeAccumulateSpec spec_;
-  std::vector<std::unique_ptr<AggregateFunction>> functions_;
+  FlexVector<const AggregateFunction*> functions_;
 };
 
 // Aggregates each node's row with the rows of everything above it.
@@ -82,17 +80,15 @@ class TreeAccumulateDown final : public Transform {
   }
 
   explicit TreeAccumulateDown(TreeAccumulateSpec);
-  ~TreeAccumulateDown() override;
 
-  std::unique_ptr<OperatorState> MakeState(Context&) const override;
+  OperatorState* MakeState(Context& context) const override;
   bool Process(RowBatch&, OperatorState&) const override;
-  base::Status status(const OperatorState&) const override;
 
  private:
   friend class PipelineFormatter;
 
   TreeAccumulateSpec spec_;
-  std::vector<std::unique_ptr<AggregateFunction>> functions_;
+  FlexVector<const AggregateFunction*> functions_;
 };
 
 }  // namespace perfetto::trace_processor::core::exec

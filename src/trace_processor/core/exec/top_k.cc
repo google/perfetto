@@ -22,7 +22,6 @@
 #include <memory>
 #include <optional>
 #include <utility>
-#include <vector>
 
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/span.h"
@@ -38,15 +37,11 @@
 namespace perfetto::trace_processor::core::exec {
 
 TopK::TopK(TopKSpec spec) : spec_(std::move(spec)) {}
-TopK::~TopK() = default;
-TopK::State::~State() = default;
 
-std::unique_ptr<Breaker::State> TopK::CreateState() const {
-  auto state = std::make_unique<State>();
-  state->rows = std::make_unique<SortedRows>();
-  state->spare = std::make_unique<SortedRows>();
-  state->rows->SetUnread(unread_);
-  state->spare->SetUnread(unread_);
+Breaker::State* TopK::CreateState(Context& context) const {
+  auto state = context.NewState<State>();
+  state->rows->SetUnread(&unread_);
+  state->spare->SetUnread(&unread_);
   return state;
 }
 
@@ -61,7 +56,7 @@ bool TopK::Consume(const RowBatch& in, Breaker::State& state) const {
     status = Add(in, s);
   }
   if (!status.ok()) {
-    s.status = base::ErrStatus("SORT: %s", status.c_message());
+    s.Fail(base::ErrStatus("SORT: %s", status.c_message()));
     return false;
   }
   return true;
@@ -71,12 +66,12 @@ base::Status TopK::Add(const RowBatch& in, State& s) const {
   if (s.has_cutoff) {
     const RowBatch& passed = BeforeCutoff(in, s);
     base::Status status = s.rows->AppendLaidOut(passed, spec_.keys, spec_.pool,
-                                                *s.context, s.keys.data());
+                                                s.context(), s.keys.data());
     // Not to keep the batch's buffers until the next one.
     s.passed.Reset();
     RETURN_IF_ERROR(status);
   } else {
-    RETURN_IF_ERROR(s.rows->Append(in, spec_.keys, spec_.pool, *s.context));
+    RETURN_IF_ERROR(s.rows->Append(in, spec_.keys, spec_.pool, s.context()));
   }
   if (s.rows->size() >=
       uint64_t{spec_.count} + std::max(spec_.count, kMaxBatchRows)) {
@@ -93,7 +88,8 @@ const RowBatch& TopK::BeforeCutoff(const RowBatch& in, State& s) const {
   s.strings.clear();
   for (uint32_t k = 0; k < spec_.keys.size(); ++k) {
     if (s.rows->is_string(k)) {
-      s.strings.emplace_back(in, spec_.keys[k].column);
+      s.strings.push_back(
+          FlatColumnReader<StringPool::Id>(in, spec_.keys[k].column));
     }
   }
   s.passing.clear();
@@ -156,11 +152,12 @@ base::Status TopK::Prune(State& s) const {
   rows.order().resize(spec_.count);
   RowBatch first;
   for (uint32_t at = 0; at < spec_.count;) {
-    at += rows.GatherInPlace(&first, at, *s.context);
-    RETURN_IF_ERROR(s.spare->Append(first, spec_.keys, spec_.pool, *s.context));
+    at += rows.GatherInPlace(&first, at, s.context());
+    RETURN_IF_ERROR(
+        s.spare->Append(first, spec_.keys, spec_.pool, s.context()));
   }
   rows.Clear();
-  s.rows.swap(s.spare);
+  std::swap(s.rows, s.spare);
 
   const SortedRows& kept = *s.rows;
   uint32_t last = spec_.count - 1;
@@ -192,7 +189,7 @@ bool TopK::Serve(RowBatch& out, Breaker::State& state) const {
   if (s.emitted == s.rows->order().size()) {
     return false;
   }
-  s.emitted += s.rows->GatherInPlace(&out, s.emitted, *s.context);
+  s.emitted += s.rows->GatherInPlace(&out, s.emitted, s.context());
   return true;
 }
 

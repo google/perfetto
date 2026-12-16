@@ -58,7 +58,6 @@ struct FtraceDataSourceConfig {
       std::vector<std::string> atrace_categories_sdk_optout_in,
       bool symbolize_ksyms_in,
       uint32_t buffer_percent_in,
-      base::FlatSet<int64_t> syscalls_returning_fd_in,
       base::FlatHashMap<uint32_t, protos::pbzero::KprobeEvent::KprobeType>
           kprobes_in,
       bool debug_ftrace_abi_in,
@@ -73,7 +72,6 @@ struct FtraceDataSourceConfig {
             std::move(atrace_categories_sdk_optout_in)),
         symbolize_ksyms(symbolize_ksyms_in),
         buffer_percent(buffer_percent_in),
-        syscalls_returning_fd(std::move(syscalls_returning_fd_in)),
         kprobes(std::move(kprobes_in)),
         debug_ftrace_abi(debug_ftrace_abi_in),
         write_generic_evt_descriptors(write_generic_evt_descriptors_in) {}
@@ -103,9 +101,6 @@ struct FtraceDataSourceConfig {
 
   // FtraceConfig.drain_buffer_percent for poll-based reads. Zero if unset.
   const uint32_t buffer_percent;
-
-  // Niche: syscall numbers to scan for new file descriptors.
-  base::FlatSet<int64_t> syscalls_returning_fd;
 
   // Keyed by ftrace event id.
   base::FlatHashMap<uint32_t, protos::pbzero::KprobeEvent::KprobeType> kprobes;
@@ -204,12 +199,6 @@ class FtraceConfigMuxer {
   }
 
   size_t GetDataSourcesCount() const { return ds_configs_.size(); }
-
-  // Returns the syscall ids for the current architecture
-  // matching the (subjectively) most commonly used syscalls
-  // producing a new file descriptor as their return value.
-  static base::FlatSet<int64_t> GetSyscallsReturningFds(
-      const SyscallTable& syscalls);
 
  private:
   struct FtraceState {

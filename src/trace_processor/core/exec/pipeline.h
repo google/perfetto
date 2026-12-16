@@ -20,13 +20,14 @@
 #include <cstdint>
 #include <memory>
 #include <variant>
-#include <vector>
 
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/exec/batch_buffer.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::core::exec {
 
@@ -43,21 +44,19 @@ class Pipeline final : public Source {
   static constexpr char kType = 0;
   const void* type() const override { return &kType; }
 
-  using Step =
-      std::variant<std::unique_ptr<Transform>, std::unique_ptr<Operator>>;
+  // A step, owned by whoever owns the plan, which must outlive the pipeline.
+  using Step = std::variant<const Transform*, const Operator*>;
 
-  Pipeline(const Source&, std::vector<Step>);
-  Pipeline(Source&&, std::vector<Step>) = delete;
-  ~Pipeline() override;
+  Pipeline(const Source&, FlexVector<Step>);
+  Pipeline(Source&&, FlexVector<Step>) = delete;
 
-  std::unique_ptr<OperatorState> MakeState(Context&) const override;
+  OperatorState* MakeState(Context& context) const override;
   RowBatch* Next(RowBatch& scratch, OperatorState& state) const override;
 
   // As Next(): a pipeline outputs batches it holds, so needs no scratch.
   RowBatch* Next(OperatorState& state) const;
   bool GetData(RowBatch& out, OperatorState& state) const override;
   void Rewind(OperatorState& state) const override;
-  base::Status status(const OperatorState& state) const override;
   // The last step's rows in place, if it is an operator serving them so.
   const RowsInPlace* InPlace(const OperatorState& state) const override;
   bool HasInPlace() const override;
@@ -66,7 +65,7 @@ class Pipeline final : public Source {
   const Source& input() const { return source_; }
 
   // The operators and transforms, in the order they run.
-  const std::vector<Step>& steps() const { return steps_; }
+  const FlexVector<Step>& steps() const { return steps_; }
 
  private:
   friend class PipelineFormatter;
@@ -80,13 +79,14 @@ class Pipeline final : public Source {
     uint32_t end = 0;
   };
 
-  struct State : OperatorState {
-    ~State() override;
+  // Aligned so that the fields Next() reads on its fast path share a line.
+  struct alignas(64) State : OperatorState {
+    explicit State(Context& context) : OperatorState(context) {}
 
     // What a run has run into, and what the plan is, in one byte.
     enum Flag : uint8_t {
       kStopped = 1,
-      // Mirrors !status.ok().
+      // A step failed (see Context::Fail()).
       kFailed = 2,
       kSourceDone = 4,
       // The rest are the plan's, set again when a run starts.
@@ -97,34 +97,30 @@ class Pipeline final : public Source {
     static constexpr uint8_t kNextSlow = kStopped | kFailed;
     // Reasons to take the source's segment off its fast path.
     static constexpr uint8_t kAttention = kStopped | kFailed | kSourceDone;
-    // An operator may hold rows between batches.
-    static constexpr uint8_t kHolds = kSegmented;
 
     struct Link {
       const Transform* op;
       OperatorState* state;
     };
 
-    // What Next() reads on its fast path, together.
+    // What Next() reads on its fast path, together in one cache line.
     uint8_t flags = 0;
-    Context* context = nullptr;
+    uint32_t output_link_count = 0;
     const Source* source = nullptr;
     OperatorState* source_state = nullptr;
+    // The batch returned to the caller.
+    RowBatch* output = nullptr;
     // The last segment's transforms, whichever segment that is.
-    const std::vector<Link>* output_links = nullptr;
-    std::vector<Link> source_links;
+    const Link* output_links = nullptr;
 
-    // Why the run failed, while kFailed is set.
-    base::Status status = base::OkStatus();
+    base::Span<const Link> source_links;
 
-    // The source's state and the steps' states, by step: made once, with
-    // each run ended as soon as its stream ends.
-    std::unique_ptr<OperatorState> owned_source_state;
-    std::vector<std::unique_ptr<OperatorState>> operators;
+    // The steps' states, by step: made once and kept for every run.
+    base::Span<OperatorState* const> operators;
 
     // The segments starting with an operator, by segment.
     struct Start {
-      std::vector<Link> links;
+      FlexVector<Link> links;
       RowBatch input;
       // Kept across continuations.
       RowBatch* current = nullptr;
@@ -135,18 +131,9 @@ class Pipeline final : public Source {
       // The run this was last used in; reset on first use in a new one.
       uint64_t run = 0;
     };
-    std::vector<Start> starts;
+    // In the state's arena, as are the lists the spans above point into.
+    base::Span<Start> starts;
     uint64_t run = 0;
-    // Everything the source and the steps hold for a run, merged by segment:
-    // all ending a segment's run touches.
-    std::vector<OperatorState::Registry> held;
-    bool holds_any = false;
-    bool source_holds = false;
-    // How many segments, from the first, have had their runs ended.
-    uint32_t ended_segments = 0;
-
-    // The batch returned to the caller.
-    RowBatch output;
   };
 
   // Makes every step's state, and points the links at them.
@@ -163,32 +150,15 @@ class Pipeline final : public Source {
   // Stopping and failing.
   bool CanContinue(State&) const;
   void Stop(State&) const;
-  // The source has no batches left: records why, and ends its run and those
-  // of the first segment's transforms.
+  // The source has no batches left, or failed.
   void SourceDone(State&) const;
-  // Nothing more comes out of `segment`, nor of any segment before it: ends
-  // the run of the source and of every step up to its end, once a run.
-  PERFETTO_ALWAYS_INLINE void EndUpTo(uint32_t segment, State& s) const {
-    if (s.ended_segments > segment) {
-      return;
-    }
-    if (!s.holds_any) {
-      s.ended_segments = segment + 1;
-      return;
-    }
-    EndRunsUpTo(segment, s);
-  }
-  static void EndRunsUpTo(uint32_t segment, State&);
-  static void EndStateRun(void* state);
-  // Records a failure; an ok status records nothing.
-  static void Fail(State&, base::Status status);
-  static void StepFailed(base::Status status, State&);
-  static void TransformFailed(const State::Link& link, State&);
+  // A step failed, having said why with Context::Fail().
+  static void StepFailed(State&);
 
   // The plan.
   const Source& source_;
-  std::vector<Step> steps_;
-  std::vector<Segment> segments_;
+  FlexVector<Step> steps_;
+  FlexVector<Segment> segments_;
   uint32_t last_segment_ = 0;
 
   // How it runs: the options, and the State::Flags every run starts with.

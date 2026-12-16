@@ -831,6 +831,18 @@ base::Status TracingServiceImpl::EnableTracing(ConsumerEndpointImpl* consumer,
     }
   }
 
+  for (size_t i = 0; i < num_buffers; ++i) {
+    const auto& buf = cfg.buffers()[i];
+    if (buf.buffer_type().v3().max_retention_ms() > 0 &&
+        buf.fill_policy() == TraceConfig::BufferConfig::DISCARD) {
+      MaybeLogUploadEvent(
+          cfg, uuid,
+          PerfettoStatsdAtom::kTracedEnableTracingInvalidMaxRetention);
+      return PERFETTO_SVC_ERR(
+          "buffers[%zu]: max_retention_ms requires fill_policy RING_BUFFER", i);
+    }
+  }
+
   // For each buffer: the name of a data source with a ProtoVM, and of one
   // that can use tracing v2.
   // Tracing v2 does not support ProtoVM on the same buffer yet.
@@ -908,12 +920,30 @@ base::Status TracingServiceImpl::EnableTracing(ConsumerEndpointImpl* consumer,
     if (tracing_v2_config.use_v2_probability_percent() > 0)
       tracing_v2_source[target_buffer] = &ds_config.name();
     if (protovm_source[target_buffer] && tracing_v2_source[target_buffer]) {
+      MaybeLogUploadEvent(
+          cfg, uuid,
+          PerfettoStatsdAtom::kTracedEnableTracingProtovmConfigInvalid);
       return PERFETTO_SVC_ERR(
           "Data source \"%s\" has a ProtoVM and data source \"%s\" has "
           "experimental_tracing_v2 on the same buffer %zu. Tracing v2 does not "
           "support ProtoVM",
           protovm_source[target_buffer]->c_str(),
           tracing_v2_source[target_buffer]->c_str(), target_buffer);
+    }
+
+    // TODO(sashwinbalaji): Support ProtoVMs with max_retention_ms.
+    // MaybeEmitProtoVmInstances() runs before BeginRead() drops expired
+    // bundles, so the VM state misses them.
+    const auto& buffer_type = cfg.buffers()[target_buffer].buffer_type();
+    if (ds_config.has_protovm_config() &&
+        buffer_type.v3().max_retention_ms() > 0) {
+      MaybeLogUploadEvent(
+          cfg, uuid,
+          PerfettoStatsdAtom::kTracedEnableTracingProtovmConfigInvalid);
+      return PERFETTO_SVC_ERR(
+          "Data source \"%s\" has a ProtoVM, but buffer %zu sets "
+          "max_retention_ms, which doesn't support ProtoVMs yet",
+          ds_config.name().c_str(), target_buffer);
     }
   }
 
@@ -4851,7 +4881,8 @@ base::Status TracingServiceImpl::FlushAndCloneSession(
       // clone only a single session using the magic ID kBugreportSessionId.
       // The newer perfetto --clone-all-for-bugreport first queries the existing
       // sessions and then issues individual clone requests specifying real
-      // session IDs, setting args.{for_bugreport,skip_trace_filter}=true.
+      // session IDs, setting args.{for_bugreport,skip_max_retention_ms,
+      // skip_trace_filter}=true.
       PERFETTO_LOG("Looking for sessions for bugreport");
       session = FindTracingSessionWithMaxBugreportScore();
       if (!session) {
@@ -4860,6 +4891,7 @@ base::Status TracingServiceImpl::FlushAndCloneSession(
       }
       args.tsid = session->id;
       clone_target = FlushFlags::CloneTarget::kBugreport;
+      args.skip_max_retention_ms = true;
       args.skip_trace_filter = true;
     } else {
       session = GetTracingSession(args.tsid);
@@ -4956,6 +4988,7 @@ base::Status TracingServiceImpl::FlushAndCloneSession(
   clone_op.buffers.reserve(session->buffers_index.size());
   clone_op.buffer_cloned_timestamps.reserve(session->buffers_index.size());
   clone_op.weak_consumer = weak_consumer;
+  clone_op.skip_max_retention_ms = args.skip_max_retention_ms;
   clone_op.skip_trace_filter = args.skip_trace_filter;
   if (!args.clone_trigger_name.empty()) {
     clone_op.clone_trigger = {args.clone_trigger_boot_time_ns,
@@ -5068,12 +5101,8 @@ void TracingServiceImpl::OnFlushDoneForClone(TracingSessionID tsid,
 
     if (clone_op.weak_consumer) {
       was_write_into_file = static_cast<bool>(clone_op.output_file_fd);
-      result = FinishCloneSession(
-          &*clone_op.weak_consumer, tsid, std::move(clone_op.buffers),
-          std::move(clone_op.buffer_cloned_timestamps),
-          clone_op.skip_trace_filter, !clone_op.flush_failed,
-          clone_op.clone_trigger, &uuid, clone_op.clone_started_timestamp_ns,
-          std::move(clone_op.output_file_fd));
+      // FinishCloneSession() moves the buffers and the file out of |clone_op|.
+      result = FinishCloneSession(tsid, &clone_op, &uuid);
     }
   }  // if (result.ok())
 
@@ -5123,20 +5152,26 @@ bool TracingServiceImpl::DoCloneBuffers(const TracingSession& src,
   return true;
 }
 
-base::Status TracingServiceImpl::FinishCloneSession(
-    ConsumerEndpointImpl* consumer,
-    TracingSessionID src_tsid,
-    std::vector<std::unique_ptr<TraceBuffer>> buf_snaps,
-    std::vector<int64_t> buf_cloned_timestamps,
-    bool skip_trace_filter,
-    bool final_flush_outcome,
-    std::optional<TriggerInfo> clone_trigger,
-    base::Uuid* new_uuid,
-    int64_t clone_started_timestamp_ns,
-    base::ScopedFile output_file_fd) {
+base::Status TracingServiceImpl::FinishCloneSession(TracingSessionID src_tsid,
+                                                    PendingClone* clone_op,
+                                                    base::Uuid* new_uuid) {
+  ConsumerEndpointImpl* consumer = clone_op->weak_consumer.get();
+  PERFETTO_DCHECK(consumer);
+
+  // Take the buffers and the file out of |clone_op|, so an early return still
+  // frees them.
+  std::vector<std::unique_ptr<TraceBuffer>> buf_snaps =
+      std::move(clone_op->buffers);
+  std::vector<int64_t> buf_cloned_timestamps =
+      std::move(clone_op->buffer_cloned_timestamps);
+  base::ScopedFile output_file_fd = std::move(clone_op->output_file_fd);
+  const std::optional<TriggerInfo>& clone_trigger = clone_op->clone_trigger;
+
   PERFETTO_DLOG("CloneSession(%" PRIu64
-                ", skip_trace_filter=%d) started, consumer uid: %d",
-                src_tsid, skip_trace_filter, static_cast<int>(consumer->uid_));
+                ", skip_max_retention_ms=%d, skip_trace_filter=%d) started, "
+                "consumer uid: %d",
+                src_tsid, clone_op->skip_max_retention_ms,
+                clone_op->skip_trace_filter, static_cast<int>(consumer->uid_));
 
   TracingSession* src = GetTracingSession(src_tsid);
 
@@ -5185,6 +5220,8 @@ base::Status TracingServiceImpl::FinishCloneSession(
     // in case of an allocation failure we will put std::move() the original
     // buffer back in its place and in that case should not be made read-only.
     buf->set_read_only();
+    if (clone_op->skip_max_retention_ms)
+      buf->ClearMaxRetentionMs();
     buffers_.emplace(buf_global_id, std::move(buf));
     cloned_session->buffers_index.emplace_back(buf_global_id);
   }
@@ -5220,7 +5257,7 @@ base::Status TracingServiceImpl::FinishCloneSession(
   cloned_session->flushes_failed = src->flushes_failed;
   cloned_session->tracing_v2_producer_stats_at_clone =
       GetTracingV2ProducerStats(*src);
-  if (src->trace_filter && !skip_trace_filter) {
+  if (src->trace_filter && !clone_op->skip_trace_filter) {
     // Copy the trace filter, unless it's a clone-for-bugreport (b/317065412).
     cloned_session->trace_filter.reset(
         new protozero::MessageFilter(src->trace_filter->config()));
@@ -5231,7 +5268,7 @@ base::Status TracingServiceImpl::FinishCloneSession(
   SetSingleLifecycleEvent(
       cloned_session,
       protos::pbzero::TracingServiceEvent::kCloneStartedFieldNumber,
-      clone_started_timestamp_ns);
+      clone_op->clone_started_timestamp_ns);
 
   SnapshotLifecycleEvent(
       cloned_session,
@@ -5243,9 +5280,9 @@ base::Status TracingServiceImpl::FinishCloneSession(
                 static_cast<int>(consumer->uid_), src_tsid, tsid);
 
   consumer->tracing_session_id_ = tsid;
-  cloned_session->final_flush_outcome = final_flush_outcome
-                                            ? TraceStats::FINAL_FLUSH_SUCCEEDED
-                                            : TraceStats::FINAL_FLUSH_FAILED;
+  cloned_session->final_flush_outcome = clone_op->flush_failed
+                                            ? TraceStats::FINAL_FLUSH_FAILED
+                                            : TraceStats::FINAL_FLUSH_SUCCEEDED;
   if (output_file_fd) {
     cloned_session->write_into_file = std::move(output_file_fd);
     cloned_session->write_period_ms = 0;

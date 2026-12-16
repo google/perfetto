@@ -15,6 +15,7 @@
 import './modal.scss';
 import m from 'mithril';
 import {defer} from '../base/deferred';
+import {OWNER_IS_OVERLAY_ATTRIBUTE} from '../base/owner_attribute';
 import {Icon} from './icon';
 import {Button, ButtonVariant} from './button';
 import {Intent} from './common';
@@ -156,6 +157,10 @@ export class Modal implements m.ClassComponent<ModalAttrs> {
     return m(
       '.pf-modal-backdrop',
       {
+        // The backdrop covers the whole page, so mark it as an overlay. It has
+        // no owner, so the area it covers counts as unattributed instead of
+        // going to whatever sits underneath.
+        [OWNER_IS_OVERLAY_ATTRIBUTE]: '',
         onclick: this.onBackdropClick.bind(this, attrs),
         onkeydown: this.onBackdropKeydown.bind(this, attrs),
         tabIndex: 0,

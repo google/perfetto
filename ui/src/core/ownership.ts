@@ -21,9 +21,15 @@
 // property: object spread ({...obj}) copies it, so the owner survives copies
 // of the object.
 
+import {FEATURE_ATTRIBUTE, type FeatureName} from '../base/feature_name';
 import {OWNER_ATTRIBUTE} from '../base/owner_attribute';
 
 const OWNER = Symbol('perfetto.owner');
+
+// Separator used when encoding `{owner, feature}` into a single string key.
+// NUL cannot appear in plugin IDs or FeatureName values, avoiding collisions
+// with '/' in feature paths.
+const ATTRIBUTION_KEY_SEP = '\0';
 
 /** The owner of UI that core adds itself, rather than through a plugin. */
 export const CORE_OWNER = 'core';
@@ -34,6 +40,29 @@ export const UNATTRIBUTED = 'unattributed';
 /** Who a point on the screen is credited to. */
 export interface Attribution {
   readonly owner: string;
+  readonly feature?: FeatureName;
+}
+
+/** Encodes an `Attribution` into a unique map/label key. */
+export function attributionKey(attr: Attribution): string {
+  return attr.feature
+    ? `${attr.owner}${ATTRIBUTION_KEY_SEP}${attr.feature}`
+    : attr.owner;
+}
+
+/** Decodes a key produced by `attributionKey()` back into an `Attribution`. */
+export function parseAttributionKey(key: string): Attribution {
+  const sep = key.indexOf(ATTRIBUTION_KEY_SEP);
+  if (sep === -1) return {owner: key};
+  return {
+    owner: key.slice(0, sep),
+    feature: key.slice(sep + 1) as FeatureName,
+  };
+}
+
+/** Formats an `Attribution` for display (`owner/feature` or `owner`). */
+export function formatAttribution(attr: Attribution): string {
+  return attr.feature ? `${attr.owner}/${attr.feature}` : attr.owner;
 }
 
 interface Owned {
@@ -70,14 +99,37 @@ export function carryOwner<T extends object>(from: object, to: T): T {
 }
 
 /**
- * Returns who owns `el`, from the nearest owner label on it or above it. Use
- * this if you have the element.
+ * Returns who owns `el` (and optional sub-feature within that owner), from the
+ * nearest owner and feature labels on it or above it. A feature label only
+ * applies within the owner that contains it and never crosses an outer owner
+ * boundary. Use this if you have the element.
  */
 export function findAttributionForElement(el: Element | null): Attribution {
-  const owner = el
-    ?.closest(`[${OWNER_ATTRIBUTE}]`)
-    ?.getAttribute(OWNER_ATTRIBUTE);
-  return {owner: owner || UNATTRIBUTED};
+  const ownerEl = el?.closest(`[${OWNER_ATTRIBUTE}]`) ?? null;
+  const owner = ownerEl?.getAttribute(OWNER_ATTRIBUTE);
+  if (!owner) return {owner: UNATTRIBUTED};
+
+  const featureEl = el?.closest(`[${FEATURE_ATTRIBUTE}]`) ?? null;
+  const feature =
+    featureEl && ownerEl!.contains(featureEl)
+      ? (featureEl.getAttribute(FEATURE_ATTRIBUTE) as FeatureName | null) ||
+        undefined
+      : undefined;
+  return feature ? {owner, feature} : {owner};
+}
+
+/**
+ * Returns who owns an event's target (e.g. `e.target`). For non-Element nodes
+ * such as text nodes, walks up to the parent element.
+ */
+export function findAttributionForEventTarget(
+  target: EventTarget | null,
+): Attribution {
+  if (target instanceof Element) return findAttributionForElement(target);
+  if (target instanceof Node) {
+    return findAttributionForElement(target.parentElement);
+  }
+  return {owner: UNATTRIBUTED};
 }
 
 /**

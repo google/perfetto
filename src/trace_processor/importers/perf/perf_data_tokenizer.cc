@@ -38,8 +38,10 @@
 #include "perfetto/trace_processor/trace_blob_view.h"
 #include "protos/perfetto/common/builtin_clock.pbzero.h"
 #include "protos/third_party/simpleperf/record_file.pbzero.h"
+#include "src/trace_processor/importers/common/args_tracker.h"
 #include "src/trace_processor/importers/common/builtin_trace_importers.h"
 #include "src/trace_processor/importers/common/clock_tracker.h"
+#include "src/trace_processor/importers/common/import_logs_tracker.h"
 #include "src/trace_processor/importers/common/metadata_tracker.h"
 #include "src/trace_processor/importers/common/process_tracker.h"
 #include "src/trace_processor/importers/common/slice_tracker.h"
@@ -65,6 +67,7 @@
 #include "src/trace_processor/sorter/trace_sorter.h"
 #include "src/trace_processor/storage/metadata.h"
 #include "src/trace_processor/storage/stats.h"
+#include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/types/variadic.h"
 #include "src/trace_processor/util/build_id.h"
 #include "src/trace_processor/util/clock_synchronizer.h"
@@ -196,7 +199,16 @@ base::Status PerfDataTokenizer::Parse(TraceBlobView blob) {
 
       case ParsingState::kDone:
         if (!buffer_.empty()) {
-          return base::ErrStatus("Unexpected data, %zu", buffer_.avail());
+          // Bytes after the last section aren't referenced by the header,
+          // and `simpleperf report` ignores them too.
+          StringId bytes_key = context_->storage->InternString("bytes");
+          uint64_t bytes = buffer_.avail();
+          context_->import_logs_tracker->RecordTokenizationLog(
+              stats::perf_trailing_bytes_ignored, buffer_.start_offset(),
+              [bytes_key, bytes](ArgsInserter& inserter) {
+                inserter.AddArg(bytes_key, Variadic::UnsignedInteger(bytes));
+              });
+          buffer_.PopFrontUntil(buffer_.end_offset());
         }
         return base::OkStatus();
     }

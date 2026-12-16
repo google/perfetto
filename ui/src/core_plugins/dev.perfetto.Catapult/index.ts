@@ -15,6 +15,7 @@
 import type {App} from '../../public/app';
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
+import {TRACECONV_ENABLED} from '../../virtual/build_config';
 import {
   isLegacyTrace,
   openFileWithLegacyTraceViewer,
@@ -62,6 +63,7 @@ export default class implements PerfettoPlugin {
   }
 
   async onTraceLoad(trace: Trace): Promise<void> {
+    if (!TRACECONV_ENABLED) return;
     trace.sidebar.addMenuItem({
       section: 'convert_trace',
       text: 'Switch to legacy UI',

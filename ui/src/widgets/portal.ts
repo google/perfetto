@@ -13,7 +13,11 @@
 // limitations under the License.
 
 import m from 'mithril';
-import {OWNER_ATTRIBUTE} from '../base/owner_attribute';
+import {FEATURE_ATTRIBUTE} from '../base/feature_name';
+import {
+  OWNER_ATTRIBUTE,
+  OWNER_IS_OVERLAY_ATTRIBUTE,
+} from '../base/owner_attribute';
 
 type Style = string | Partial<CSSStyleDeclaration>;
 
@@ -77,6 +81,10 @@ export class Portal implements m.ClassComponent<PortalAttrs> {
     this.containerElement = container;
 
     this.portalElement = document.createElement('div');
+    // Portals hold content drawn on top of the page, such as popups and
+    // tooltips. Mark them as overlays so ownership attribution paints them
+    // over the rest of the page even when mounted inside the app.
+    this.portalElement.setAttribute(OWNER_IS_OVERLAY_ATTRIBUTE, '');
     container.appendChild(this.portalElement);
     this.applyPortalProps(attrs);
     copyOwner(dom, this.portalElement);
@@ -129,23 +137,34 @@ export class Portal implements m.ClassComponent<PortalAttrs> {
   }
 }
 
-// Copies the owner of the area around the portal's placeholder onto the
-// portal element, so the moved content keeps the owner it was opened from:
+// Copies the owner (and optional feature within that owner) of the area around
+// the portal's placeholder onto the portal element, so the moved content keeps
+// the attribution it was opened from:
 //
-//   <div data-owner="A">
+//   <div data-owner="A" data-feature="f">
 //     <div></div>               <- the portal's placeholder
 //   </div>
 //   ...
-//   <div data-owner="A">        <- the portal element, at the end of the page,
-//     popup content                 gets a copy of the placeholder's owner
+//   <div data-owner="A" data-feature="f"> <- the portal element, at the end
+//     popup content                           of the page, gets a copy
 //   </div>
 function copyOwner(placeholder: Element, portal: HTMLElement) {
-  const owner = placeholder
-    .closest(`[${OWNER_ATTRIBUTE}]`)
-    ?.getAttribute(OWNER_ATTRIBUTE);
+  const ownerEl = placeholder.closest(`[${OWNER_ATTRIBUTE}]`);
+  const owner = ownerEl?.getAttribute(OWNER_ATTRIBUTE);
   if (owner) {
     portal.setAttribute(OWNER_ATTRIBUTE, owner);
+    const featureEl = placeholder.closest(`[${FEATURE_ATTRIBUTE}]`);
+    const feature =
+      featureEl && ownerEl!.contains(featureEl)
+        ? featureEl.getAttribute(FEATURE_ATTRIBUTE)
+        : null;
+    if (feature) {
+      portal.setAttribute(FEATURE_ATTRIBUTE, feature);
+    } else {
+      portal.removeAttribute(FEATURE_ATTRIBUTE);
+    }
   } else {
     portal.removeAttribute(OWNER_ATTRIBUTE);
+    portal.removeAttribute(FEATURE_ATTRIBUTE);
   }
 }

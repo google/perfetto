@@ -56,8 +56,13 @@ export async function getAdbTracingServiceState(
   const stream = status.value;
   using consumerPort = await TracingProtocol.create(stream);
   const req = new protos.QueryServiceStateRequest({});
-  const rpcCall = consumerPort.invokeStreaming('QueryServiceState', req);
-  const resp = await rpcCall.promise;
+  let resp: protos.QueryServiceStateResponse;
+  try {
+    const rpcCall = consumerPort.invokeStreaming('QueryServiceState', req);
+    resp = await rpcCall.promise;
+  } catch (err) {
+    return errResult(err instanceof Error ? err.message : String(err));
+  }
   if (!exists(resp.serviceState)) {
     return errResult('Failed to decode QueryServiceStateResponse');
   }

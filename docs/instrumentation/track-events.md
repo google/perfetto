@@ -1,6 +1,15 @@
-# Track events (Tracing SDK)
+# Track events (C++ Tracing SDK)
 
-Track events are part of the [Perfetto Tracing SDK](tracing-sdk.md).
+NOTE: For new C and C++ projects, use the
+[Perfetto C SDK](/docs/getting-started/c-sdk.md) and the shared
+instrumentation guides ([slices and annotations](/docs/instrumentation/slices-and-annotations.md),
+[counters and states](/docs/instrumentation/counters-and-states.md), and
+[tracks and flows](/docs/instrumentation/tracks-flows-and-correlation.md)). The
+C++ Client API (`TRACE_EVENT*`) on this page is in maintenance mode with no new
+features or active development. If you plan to switch, see
+[Migrating from the C++ SDK to the C SDK](/docs/instrumentation/cpp-sdk-migration-and-legacy.md).
+
+Track events are part of the [Perfetto Tracing SDK](/docs/instrumentation/tracing-sdk.md).
 
 *Track events* are application specific, time bounded events recorded into a
 *trace* while the application is running. Track events are always associated
@@ -11,9 +20,8 @@ in a process.
 ![Track events shown in the Perfetto UI](
   /docs/images/track-events.png "Track events in the Perfetto UI")
 
-See the [Getting started](/docs/instrumentation/tracing-sdk#getting-started)
-section of the Tracing SDK page for instructions on how to check out and
-build the SDK.
+See the [In-App Tracing (C++ SDK)](/docs/getting-started/in-app-tracing.md)
+guide for instructions on how to check out and build the C++ SDK.
 
 TIP: The code from these examples is also available [in the
 repository](/examples/sdk/README.md).
@@ -119,7 +127,7 @@ might terminate the original event unexpectedly; for events that cross
 function boundaries it's usually best to emit them on a [separate
 track](#tracks).
 
-You can also supply (up to two) debug annotations together with the event.
+You can also supply debug annotations together with the event.
 
 ```C++
 int player_number = 1;
@@ -189,7 +197,7 @@ the given category. It is always called synchronously and possibly multiple
 times if multiple concurrent tracing sessions are active.
 
 Now that you have instrumented your app with track events, you are ready to
-start [recording traces](tracing-sdk.md#recording).
+start [recording traces](/docs/getting-started/in-app-tracing.md#collecting-your-first-app-trace).
 
 ## Category configuration
 
@@ -333,9 +341,9 @@ There are two ways to use dynamic event name:
   TRACE_EVENT("category", perfetto::DynamicString{dynamic_name});
 ```
 
-DANGER: `perfetto::DynamicString` must be passed as a prvalue (temporary).
-        This is to ensure that the underlying string survives until the event
-        is recorded.
+WARNING: `perfetto::DynamicString` must be passed as a prvalue (temporary).
+         This is to ensure that the underlying string survives until the event
+         is recorded.
 
 Note: Below is the old way of using dynamic event names. It's not recommended
       anymore.
@@ -354,8 +362,8 @@ TRACE_EVENT("category", perfetto::StaticString{name});
 TRACE_EVENT("category", perfetto::StaticString{i % 2 == 0 ? "A" : "B"});
 ```
 
-DANGER: Using perfetto::StaticString with strings whose contents change
-        dynamically can cause silent trace data corruption.
+WARNING: Using perfetto::StaticString with strings whose contents change
+         dynamically can cause silent trace data corruption.
 
 ## Advanced topics
 

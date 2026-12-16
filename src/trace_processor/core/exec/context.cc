@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <utility>
 
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/logging.h"
@@ -35,9 +36,6 @@
 namespace perfetto::trace_processor::core::exec {
 
 Context::Context() = default;
-
-Context::Slot::Slot() = default;
-Context::Slot::~Slot() = default;
 
 Context::~Context() {
   nulls_ = ColumnBuffer();
@@ -67,12 +65,19 @@ Context::Slot& Context::Start(uint32_t id) {
   Slot& slot = slots_[id];
   const Pipelines::Entry& entry = (*pipelines_)[id];
   if (!slot.pipeline) {
+    RunMemory* outer = making_;
+    making_ = &slot.memory;
     slot.pipeline = entry.pipeline->MakeState(*this);
     if (entry.sink) {
       slot.state = entry.sink->MakeSinkState(*this);
     }
+    making_ = outer;
   } else {
-    Restart(*entry.pipeline, *slot.pipeline);
+    // A run ended by EndPipelineRun() is cleared already.
+    if (slot.running) {
+      EndRun(slot.memory);
+    }
+    entry.pipeline->Rewind(*slot.pipeline);
   }
   slot.running = true;
   return slot;
@@ -80,7 +85,7 @@ Context::Slot& Context::Start(uint32_t id) {
 
 base::StatusOr<OperatorState*> Context::BuildSink(uint32_t id) {
   if (slots_[id].built) {
-    return slots_[id].state.get();
+    return slots_[id].state;
   }
   Slot& slot = Start(id);
   const Pipelines::Entry& entry = (*pipelines_)[id];
@@ -93,8 +98,8 @@ base::StatusOr<OperatorState*> Context::BuildSink(uint32_t id) {
       break;
     }
   }
-  if (status.ok()) {
-    status = pipeline.status(*slot.pipeline);
+  if (status.ok() && failed()) {
+    status = error_;
   }
   if (status.ok()) {
     status = sink.FinalizeSink(*slot.state);
@@ -104,26 +109,17 @@ base::StatusOr<OperatorState*> Context::BuildSink(uint32_t id) {
     return status;
   }
   slot.built = true;
-  return slot.state.get();
+  return slot.state;
 }
 
 OperatorState* Context::IfBuilt(uint32_t id) const {
-  return slots_[id].built ? slots_[id].state.get() : nullptr;
+  return slots_[id].built ? slots_[id].state : nullptr;
 }
 
 RowBatch* Context::NextBatch(uint32_t id) {
   Slot& slot = slots_[id].running ? slots_[id] : Start(id);
   const Pipelines::Entry& entry = (*pipelines_)[id];
   return entry.pipeline->Next(*slot.pipeline);
-}
-
-base::Status Context::PipelineStatus(uint32_t id) const {
-  const Slot& slot = slots_[id];
-  if (!slot.pipeline) {
-    return base::OkStatus();
-  }
-  const Pipelines::Entry& entry = (*pipelines_)[id];
-  return entry.pipeline->status(*slot.pipeline);
 }
 
 void Context::EndPipelineRun(uint32_t id) {
@@ -133,9 +129,21 @@ void Context::EndPipelineRun(uint32_t id) {
   }
   slot.running = false;
   slot.built = false;
-  slot.pipeline->EndRun();
-  if (slot.state) {
-    slot.state->EndRun();
+  EndRun(slot.memory);
+}
+
+void Context::EndRun(RunMemory& memory) {
+  memory.run.Clear();
+  memory.scratch.Clear();
+  memory.values.Clear();
+  for (uint32_t id : memory.uses) {
+    EndPipelineRun(id);
+  }
+}
+
+void Context::Fail(base::Status status) {
+  if (error_.ok()) {
+    error_ = std::move(status);
   }
 }
 

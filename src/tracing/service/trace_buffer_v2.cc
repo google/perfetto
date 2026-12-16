@@ -1530,8 +1530,6 @@ void TraceBufferV2::StopAcceptingWrites() {
   TRACE_BUFFER_V2_DLOG("  stopping writes");
 }
 
-void TraceBufferV2::OnWriteCheckpoint() {}
-
 // We have to defer the deletion of SequenceState outside of
 // ReadNextTracePacket() calls, as that caches SequenceState* pointers in
 // chunk_seq_reader_. This is called only at the end of CopyChunkUntrusted()

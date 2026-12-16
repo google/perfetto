@@ -40,8 +40,6 @@ enum FtraceFieldType {
   kFtraceCString,
   kFtraceStringPtr,
   kFtraceBool,
-  kFtraceInode32,
-  kFtraceInode64,
   kFtracePid32,
   kFtraceCommonPid32,
   kFtraceDevId32,
@@ -76,8 +74,6 @@ enum TranslationStrategy {
   kStringPtrToString,
   kBoolToUint32,
   kBoolToUint64,
-  kInode32ToUint64,
-  kInode64ToUint64,
   kPid32ToInt32,
   kPid32ToInt64,
   kCommonPid32ToInt32,
@@ -116,10 +112,6 @@ inline const char* ToString(FtraceFieldType v) {
       return "string ptr";
     case kFtraceBool:
       return "bool";
-    case kFtraceInode32:
-      return "inode32";
-    case kFtraceInode64:
-      return "inode64";
     case kFtracePid32:
       return "pid32";
     case kFtraceCommonPid32:

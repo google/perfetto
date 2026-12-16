@@ -157,12 +157,6 @@ SqliteConnection::SqliteConnection(std::shared_ptr<SqliteDatabase> database)
   // An authorizer blocks ATTACH/DETACH unless explicitly enabled, and still
   // blocks VACUUM INTO even when read-only ATTACH is enabled.
   ApplyAttachCreateWriteConfig(db, /*enabled=*/false);
-#ifdef SQLITE_DBCONFIG_FP_DIGITS
-  // SQLite 3.52 went from 15 to 17 significant digits when turning a double
-  // into text. Keep the 15 older versions produce.
-  PERFETTO_CHECK(sqlite3_db_config(db, SQLITE_DBCONFIG_FP_DIGITS, 15,
-                                   nullptr) == SQLITE_OK);
-#endif
   InitializeSqlite(db);
   db_.reset(db);
   PERFETTO_CHECK(sqlite3_set_authorizer(db_.get(),

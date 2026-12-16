@@ -43,12 +43,14 @@ import type {TraceImpl} from '../core/trace_impl';
 //
 // In a nutshell:
 //   AppState:  {viewport: {...}, pinnedTracks: {...}, notes: {...}}
-//   Permalink: {appState: {see above}, traceUrl: 'https://gcs/trace/file'}
+//   Permalink: {appState: {see above}, traceUrl: 'https://gcs/trace/file',
+//               traceTitle: 'my_trace.pftrace'}
 //
 // This file deals with the outer layer, state_serialization.ts with the inner.
 
 const PERMALINK_SCHEMA = z.object({
   traceUrl: z.string().optional(),
+  traceTitle: z.string().optional(),
 
   // We don't want to enforce validation at this level but want to delegate it
   // to parseAppState(), for two reasons:
@@ -128,6 +130,7 @@ export async function createPermalink(
 
   const permalinkData: PermalinkState = {
     traceUrl,
+    traceTitle: trace.traceInfo.traceTitle,
     appState: serializeAppState(trace),
   };
 
@@ -194,7 +197,11 @@ export async function loadPermalink(gcsFileName: string): Promise<void> {
     }
   }
   if (permalink.traceUrl) {
-    AppImpl.instance.openTraceFromUrl(permalink.traceUrl, serializedAppState);
+    AppImpl.instance.openTraceFromUrl(
+      permalink.traceUrl,
+      serializedAppState,
+      permalink.traceTitle,
+    );
   }
 
   if (error) {

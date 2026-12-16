@@ -28,6 +28,7 @@
 
 #include "protos/perfetto/config/data_source_config.pbzero.h"
 #include "protos/perfetto/config/ftrace/ftrace_config.pbzero.h"
+#include "protos/perfetto/config/process_stats/process_stats_config.pbzero.h"
 #include "protos/perfetto/config/profiling/heapprofd_config.pbzero.h"
 #include "protos/perfetto/config/trace_config.pbzero.h"
 
@@ -390,6 +391,28 @@ void RuleDisplayVideoNotEnabled(const TraceConfigDecoder& config,
       0.7);
 }
 
+// linux.process_stats sets resolve_process_fds, which was deprecated in v52 and
+// removed in v61. Recent versions of traced_probes ignore it.
+void RuleResolveProcessFdsRemoved(const TraceConfigDecoder& config,
+                                  TraceDiagnosticsHelper* helper) {
+  helper->ForEachDataSourceConfig(
+      config, [&](const protos::pbzero::DataSourceConfig::Decoder& ds_cfg) {
+        if (!ds_cfg.has_process_stats_config())
+          return;
+        protos::pbzero::ProcessStatsConfig::Decoder ps(
+            ds_cfg.process_stats_config());
+        if (!ps.resolve_process_fds())
+          return;
+        helper->AddTraceDiagnostic(
+            "resolve_process_fds_removed", "Removed option resolve_process_fds",
+            "resolve_process_fds is set in the linux.process_stats config. "
+            "This option was deprecated in perfetto v52 and removed in v61; "
+            "newer versions of traced_probes ignore it and do not record any "
+            "file descriptor paths.",
+            "Remove resolve_process_fds from the process_stats_config.", 0.8);
+      });
+}
+
 constexpr RuleFn kRules[] = {
     &RulePreserveFtraceBufferLateStart,    //
     &RuleTinyFtraceBuffer,                 //
@@ -400,6 +423,7 @@ constexpr RuleFn kRules[] = {
     &RuleDiscardBufferForStreaming,        //
     &RuleHeapprofdSamplingIntervalTooLow,  //
     &RuleDisplayVideoNotEnabled,           //
+    &RuleResolveProcessFdsRemoved,         //
 };
 
 }  // namespace

@@ -120,13 +120,22 @@ void WinscopeModule::ParseField(const ParseFieldArgs& args) {
           args.field.Cast<
               FrameworksBaseWinscopeTracePacket::kShellHandlerMappings>());
       return;
-    case FrameworksNativeWinscopeTracePacket::kProtologMessageFieldNumber:
+    case FrameworksNativeWinscopeTracePacket::kProtologMessageFieldNumber: {
+      std::optional<int32_t> trusted_pid;
+      if (args.decoder.has_trusted_pid()) {
+        trusted_pid = args.decoder.trusted_pid();
+      }
+      std::optional<int32_t> trusted_uid;
+      if (args.decoder.has_trusted_uid()) {
+        trusted_uid = args.decoder.trusted_uid();
+      }
       protolog_parser_.ParseProtoLogMessage(
           args.data.sequence_state.get(),
           args.field
               .Cast<FrameworksNativeWinscopeTracePacket::kProtologMessage>(),
-          args.ts);
+          args.ts, trusted_pid, trusted_uid);
       return;
+    }
     case FrameworksNativeWinscopeTracePacket::kWinscopeExtensionsFieldNumber:
       ParseWinscopeExtensionsData(
           args.field

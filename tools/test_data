@@ -12,6 +12,8 @@ Usage:
 ./test_data status     # Prints the status of new & modified files.
 ./test_data download   # To sync remote>local (used by install-build-deps).
 ./test_data upload     # To upload newly created and modified files.
+./test_data clean      # To remove stale (removed upstream), untracked, and
+                       # locally modified files.
 """
 
 import argparse

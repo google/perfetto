@@ -14,8 +14,13 @@
 
 import m from 'mithril';
 import {reportError} from '../base/logging';
+import {getLoopbackPermission} from '../base/loopback_permission';
 import {tryGetTrace} from '../core/cache_manager';
-import {showModal} from '../widgets/modal';
+import {closeModal, showModal} from '../widgets/modal';
+import {Callout} from '../widgets/callout';
+import {Intent} from '../widgets/common';
+import {Spinner} from '../widgets/spinner';
+import {Inline, Stack} from '../widgets/stack';
 import {loadPermalink} from './permalink';
 import {loadAndroidBugToolInfo} from './android_bug_tool';
 import {Router} from '../core/router';
@@ -230,7 +235,9 @@ function loadTraceFromUrl(url: string) {
     // seen the HTTP GET request. In those cases store the trace as a file, so
     // when users click on share we don't fail the re-fetch().
     const fileName = url.split('/').pop() ?? 'local_trace.pftrace';
-    const request = fetch(url)
+    const request = warnIfLoopbackPromptIsComing(url)
+      .then(() => fetch(url))
+      .finally(() => closeModal(LOOPBACK_PROMPT_MODAL_KEY))
       .then((response) => {
         if (!response.ok) {
           throw new Error(`HTTP ${response.status} ${response.statusText}`);
@@ -247,6 +254,33 @@ function loadTraceFromUrl(url: string) {
     taskTracker.trackPromise(request, 'Downloading local trace');
   } else {
     AppImpl.instance.openTraceFromUrl(url);
+  }
+}
+
+const LOOPBACK_PROMPT_MODAL_KEY = 'loopback-prompt';
+
+// Shown until the fetch settles, i.e. until the user answers the prompt.
+async function warnIfLoopbackPromptIsComing(url: string) {
+  if ((await getLoopbackPermission()) === 'prompt') {
+    showModal({
+      key: LOOPBACK_PROMPT_MODAL_KEY,
+      title: 'Allow access to this computer',
+      content: m(
+        Stack,
+        {spacing: 'large'},
+        m('span', [
+          'Perfetto is loading the trace from a program on this computer (',
+          m('code', url),
+          ').',
+        ]),
+        m(Callout, {icon: 'computer', intent: Intent.Primary}, [
+          'Your browser will ask to access apps on this device. Click ',
+          m('b', 'Allow'),
+          '.',
+        ]),
+        m(Inline, {spacing: 'medium'}, m(Spinner), 'Waiting for your answer…'),
+      ),
+    });
   }
 }
 

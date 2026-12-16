@@ -57,6 +57,7 @@ bool RowCursor::Pull() {
   index_ = 0;
   size_ = 0;
   current_ = nullptr;
+  context_.EndRun();
   return false;
 }
 

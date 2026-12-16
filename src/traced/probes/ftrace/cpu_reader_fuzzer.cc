@@ -59,7 +59,6 @@ void FuzzCpuReaderProcessPagesForDataSource(const uint8_t* data, size_t size) {
       /*atrace_categories_prefer_track_event=*/{},
       /*symbolize_ksyms=*/false,
       /*preserve_ftrace_buffer=*/false,
-      /*syscalls_returning_fd=*/{},
       /*kprobes=*/
       base::FlatHashMap<uint32_t, protos::pbzero::KprobeEvent::KprobeType>{0},
       /*debug_ftrace_abi=*/false,

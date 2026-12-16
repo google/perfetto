@@ -16,7 +16,7 @@ import type {Engine} from '../../../../trace_processor/engine';
 import {
   materializeRows,
   NUM,
-  STR,
+  STR_NULL,
 } from '../../../../trace_processor/query_result';
 
 // Per-process memory-capture counts, used to populate and score the process
@@ -24,7 +24,7 @@ import {
 export interface ProcMemStat {
   readonly upid: number;
   readonly pid: number;
-  readonly procName: string;
+  readonly procName: string | undefined;
   readonly heapDumps: number;
   readonly smapsSnapshots: number;
   readonly nativeDumps: number;
@@ -40,7 +40,7 @@ export async function loadProcessMemoryStats(
     SELECT
       p.upid,
       p.pid,
-      COALESCE(p.cmdline, p.name, '<unknown>') AS procName,
+      COALESCE(p.cmdline, p.name) AS procName,
       (
         SELECT count(*)
         FROM heap_graph g
@@ -63,11 +63,11 @@ export async function loadProcessMemoryStats(
   return materializeRows(result, {
     upid: NUM,
     pid: NUM,
-    procName: STR,
+    procName: STR_NULL,
     heapDumps: NUM,
     smapsSnapshots: NUM,
     nativeDumps: NUM,
-  });
+  }).map((x) => ({...x, procName: x.procName ?? undefined}));
 }
 
 // Scores a process to determine how relevant it is for the landing page.
@@ -81,11 +81,4 @@ export function scoreProc(p: ProcMemStat): number {
 export function pickBestProc(procs: ProcWithMem): ProcMemStat | undefined {
   if (procs.length === 0) return undefined;
   return procs.reduce((best, p) => (scoreProc(p) > scoreProc(best) ? p : best));
-}
-
-export async function getBestProcess(
-  engine: Engine,
-): Promise<number | undefined> {
-  const procs = await loadProcessMemoryStats(engine);
-  return pickBestProc(procs)?.upid;
 }

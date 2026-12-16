@@ -272,3 +272,60 @@ describe('CommandManagerImpl macro execution', () => {
     );
   });
 });
+
+describe('CommandManagerImpl.runCommandFromUser', () => {
+  let commandManager: CommandManagerImpl;
+  let reported: string[];
+
+  beforeEach(() => {
+    reported = [];
+    commandManager = new CommandManagerImpl(new OmniboxManagerImpl(), (cmd) =>
+      reported.push(cmd.id),
+    );
+  });
+
+  test('reports the command via onUserCommand and runs it', async () => {
+    let ran = false;
+    commandManager.registerCommand({
+      id: 'cmd.ok',
+      name: 'OK',
+      callback: () => {
+        ran = true;
+      },
+    });
+    await commandManager.runCommandFromUser('cmd.ok');
+    expect(reported).toEqual(['cmd.ok']);
+    expect(ran).toBe(true);
+  });
+
+  test('reports a command that fails, as an attempt', async () => {
+    commandManager.registerCommand({
+      id: 'cmd.fail',
+      name: 'Fail',
+      callback: () => {
+        throw new Error('failed');
+      },
+    });
+    await expect(commandManager.runCommandFromUser('cmd.fail')).rejects.toThrow(
+      CommandError,
+    );
+    expect(reported).toEqual(['cmd.fail']);
+  });
+
+  test("doesn't report an unknown command", async () => {
+    await expect(
+      commandManager.runCommandFromUser('cmd.unknown'),
+    ).rejects.toThrow();
+    expect(reported).toEqual([]);
+  });
+
+  test("runCommand doesn't report anything", async () => {
+    commandManager.registerCommand({
+      id: 'cmd.ok',
+      name: 'OK',
+      callback: () => {},
+    });
+    await commandManager.runCommand('cmd.ok');
+    expect(reported).toEqual([]);
+  });
+});
