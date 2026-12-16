@@ -29,7 +29,7 @@ import {
   STR_NULL,
 } from '../../../../../trace_processor/query_result';
 import {Panel} from '../../../components/panel';
-import {Callout} from '../../../components/callout';
+import {Callout} from '../../../../../widgets/callout';
 import {Anchor} from '../../../../../widgets/anchor';
 import {Intent} from '../../../../../widgets/common';
 import {
@@ -428,7 +428,7 @@ export class BitmapsSection implements m.ClassComponent<BitmapsSectionAttrs> {
       m(
         Panel.Body,
         m(Stack, {spacing: 'large'}, [
-          m(Callout, {intent: Intent.Primary}, insight),
+          m(Callout, {icon: 'lightbulb', intent: Intent.Primary}, insight),
           m(BillboardStrip, [
             statCard([
               {

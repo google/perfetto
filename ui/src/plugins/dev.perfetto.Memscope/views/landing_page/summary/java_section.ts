@@ -22,7 +22,7 @@ import {Time, type time} from '../../../../../base/time';
 import type {Trace} from '../../../../../public/trace';
 import {LONG, NUM, STR} from '../../../../../trace_processor/query_result';
 import {Panel} from '../../../components/panel';
-import {Callout} from '../../../components/callout';
+import {Callout} from '../../../../../widgets/callout';
 import {Intent} from '../../../../../widgets/common';
 import {
   deltaText,
@@ -677,7 +677,8 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
       m(
         Panel.Body,
         m(Stack, {spacing: 'large'}, [
-          insight.length > 0 && m(Callout, {intent: Intent.Primary}, insight),
+          insight.length > 0 &&
+            m(Callout, {icon: 'lightbulb', intent: Intent.Primary}, insight),
           m(BillboardStrip, [
             statCard([
               {
