@@ -1469,3 +1469,173 @@ class GraphicsGpuTrace(TestSuite):
           "Known Counter Enums","VALUE_TYPE_INCREMENTAL_SUM","STANDARD_COUNTER_ACTIVE_CYCLES"
           "Unknown Counter Enums","[NULL]","[NULL]"
         '''))
+
+  def test_gpu_render_stage_hw_queue_id_multi_sequence(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+          packet {
+            trusted_packet_sequence_id: 1
+            sequence_flags: 1
+            interned_data {
+              gpu_specifications { iid: 5 hw_queue_id: 0 }
+              gpu_specifications { iid: 10 name: "k0" category: COMPUTE }
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 2
+            sequence_flags: 1
+            interned_data {
+              gpu_specifications {
+                iid: 9
+                hw_queue_id: 0
+                name: "Compute 0"
+                description: "Primary compute"
+              }
+              gpu_specifications { iid: 20 name: "k1" category: COMPUTE }
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            sequence_flags: 2
+            timestamp: 10
+            gpu_render_stage_event {
+              event_id: 1
+              duration: 20
+              hw_queue_iid: 5
+              stage_iid: 10
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 2
+            sequence_flags: 2
+            timestamp: 15
+            gpu_render_stage_event {
+              event_id: 2
+              duration: 20
+              hw_queue_iid: 9
+              stage_iid: 20
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 2
+            sequence_flags: 2
+            timestamp: 40
+            gpu_render_stage_event {
+              event_id: 3
+              duration: 10
+              hw_queue_iid: 9
+              stage_iid: 20
+            }
+          }
+        """),
+        query="""
+          SELECT
+            s.ts,
+            s.name AS slice_name,
+            s.hw_queue_id,
+            g.name AS track_name,
+            g.description AS track_desc,
+            extract_arg(t.dimension_arg_set_id, 'gpu') AS gpu,
+            extract_arg(t.dimension_arg_set_id, 'gpu_hw_queue') AS gpu_hw_queue,
+            extract_arg(t.dimension_arg_set_id, 'track_compressor_idx') AS lane,
+            (
+              SELECT COUNT(DISTINCT t2.track_group_id)
+              FROM gpu_slice s2
+              JOIN track t2 ON t2.id = s2.track_id
+            ) AS group_count
+          FROM gpu_slice s
+          JOIN gpu_track g ON g.id = s.track_id
+          JOIN track t ON t.id = s.track_id
+          ORDER BY s.ts;
+        """,
+        out=Csv("""
+          "ts","slice_name","hw_queue_id","track_name","track_desc","gpu","gpu_hw_queue","lane","group_count"
+          10,"k0",0,"Compute 0","Primary compute",0,0,0,1
+          15,"k1",0,"Compute 0","Primary compute",0,0,1,1
+          40,"k1",0,"Compute 0","Primary compute",0,0,0,1
+        """))
+
+  def test_gpu_render_stage_hw_queue_id_isolation(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+          packet {
+            trusted_packet_sequence_id: 1
+            sequence_flags: 1
+            interned_data {
+              gpu_specifications { iid: 1 name: "Legacy 1" }
+              gpu_specifications { iid: 2 hw_queue_id: 1 name: "Explicit 1" }
+              gpu_specifications {
+                iid: 3
+                hw_queue_id: 4294967297
+                name: "High A"
+              }
+              gpu_specifications {
+                iid: 4
+                hw_queue_id: 8589934593
+                name: "High B"
+              }
+              gpu_specifications { iid: 10 name: "stage" category: COMPUTE }
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            sequence_flags: 2
+            timestamp: 10
+            gpu_render_stage_event {
+              event_id: 1 duration: 10 gpu_id: 0 hw_queue_iid: 1 stage_iid: 10
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            sequence_flags: 2
+            timestamp: 20
+            gpu_render_stage_event {
+              event_id: 2 duration: 10 gpu_id: 0 hw_queue_iid: 2 stage_iid: 10
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            sequence_flags: 2
+            timestamp: 30
+            gpu_render_stage_event {
+              event_id: 3 duration: 10 gpu_id: 1 hw_queue_iid: 2 stage_iid: 10
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            sequence_flags: 2
+            timestamp: 40
+            gpu_render_stage_event {
+              event_id: 4 duration: 10 gpu_id: 0 hw_queue_iid: 3 stage_iid: 10
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            sequence_flags: 2
+            timestamp: 50
+            gpu_render_stage_event {
+              event_id: 5 duration: 10 gpu_id: 0 hw_queue_iid: 4 stage_iid: 10
+            }
+          }
+        """),
+        query="""
+          SELECT
+            s.ts,
+            g.name AS track_name,
+            s.hw_queue_id,
+            extract_arg(t.dimension_arg_set_id, 'gpu') AS gpu,
+            extract_arg(t.dimension_arg_set_id, 'gpu_hw_queue') AS gpu_hw_queue,
+            (SELECT COUNT(DISTINCT track_id) FROM gpu_slice) AS distinct_tracks
+          FROM gpu_slice s
+          JOIN gpu_track g ON g.id = s.track_id
+          JOIN track t ON t.id = s.track_id
+          ORDER BY s.ts;
+        """,
+        out=Csv("""
+          "ts","track_name","hw_queue_id","gpu","gpu_hw_queue","distinct_tracks"
+          10,"Legacy 1",1,0,"[NULL]",5
+          20,"Explicit 1",1,0,1,5
+          30,"Explicit 1",1,1,1,5
+          40,"High A",4294967297,0,4294967297,5
+          50,"High B",8589934593,0,8589934593,5
+        """))

@@ -795,6 +795,7 @@ void GpuEventParser::ParseGpuRenderStageEvent(
   }
 
   if (event.has_event_id()) {
+    std::optional<TrackId> track_id;
     StringId track_name = kNullStringId;
     StringId track_description = kNullStringId;
     StringId dimension_name = kNullStringId;
@@ -810,11 +811,21 @@ void GpuEventParser::ParseGpuRenderStageEvent(
       if (!decoder) {
         return;
       }
-      track_name = context_->storage->InternString(decoder->name());
-      dimension_name = track_name;
       if (decoder->description().size > 0) {
         track_description =
             context_->storage->InternString(decoder->description());
+      }
+      if (decoder->has_hw_queue_id()) {
+        hw_queue_id = decoder->hw_queue_id();
+        if (decoder->name().size > 0) {
+          track_name = context_->storage->InternString(decoder->name());
+        }
+        track_id = context_->gpu_tracker->InternGpuHwQueueTrack(
+            gpu_id, hw_queue_id, ts, static_cast<int64_t>(event.duration()),
+            track_name, track_description);
+      } else {
+        track_name = context_->storage->InternString(decoder->name());
+        dimension_name = track_name;
       }
     } else {
       source = "id";
@@ -837,18 +848,21 @@ void GpuEventParser::ParseGpuRenderStageEvent(
       }
     }
 
-    auto ugpu = context_->gpu_tracker->GetOrCreateGpu(gpu_id);
-    TrackId track_id = context_->track_compressor->InternScoped(
-        kRenderStageBlueprint,
-        tracks::Dimensions(ugpu.value, gpu_id, base::StringView(source),
-                           static_cast<uint32_t>(hw_queue_id), dimension_name),
-        ts, static_cast<int64_t>(event.duration()),
-        tracks::DynamicName(track_name), [&](ArgsInserter& inserter) {
-          if (track_description != kNullStringId) {
-            inserter.AddArg(description_id_,
-                            Variadic::String(track_description));
-          }
-        });
+    if (!track_id) {
+      auto ugpu = context_->gpu_tracker->GetOrCreateGpu(gpu_id);
+      track_id = context_->track_compressor->InternScoped(
+          kRenderStageBlueprint,
+          tracks::Dimensions(ugpu.value, gpu_id, base::StringView(source),
+                             static_cast<uint32_t>(hw_queue_id),
+                             dimension_name),
+          ts, static_cast<int64_t>(event.duration()),
+          tracks::DynamicName(track_name), [&](ArgsInserter& inserter) {
+            if (track_description != kNullStringId) {
+              inserter.AddArg(description_id_,
+                              Variadic::String(track_description));
+            }
+          });
+    }
 
     StringId name_id = kNullStringId;
     if (event.has_name_iid()) {
@@ -865,7 +879,7 @@ void GpuEventParser::ParseGpuRenderStageEvent(
       name_id = GetFullStageName(sequence_state, event);
     }
     auto opt_slice_id = context_->slice_tracker->Scoped(
-        ts, track_id, kNullStringId, name_id,
+        ts, *track_id, kNullStringId, name_id,
         static_cast<int64_t>(event.duration()), [&](ArgsInserter& inserter) {
           if (event.has_stage_iid()) {
             auto stage_iid = static_cast<size_t>(event.stage_iid());
