@@ -485,13 +485,14 @@ export class ProcessesTab implements m.ClassComponent<ProcessesTabAttrs> {
             )
           : latestProcesses;
 
+    const searchLower = this.processSearch.trim().toLowerCase();
     const filteredProcesses =
-      this.processSearch.trim() === ''
+      searchLower === ''
         ? processes
-        : processes.filter((p) =>
-            p.processName
-              .toLowerCase()
-              .includes(this.processSearch.toLowerCase()),
+        : processes.filter(
+            (p) =>
+              p.processName.toLowerCase().includes(searchLower) ||
+              String(p.pid).includes(searchLower),
           );
 
     const drillName = cat?.name ?? oomBucket?.name;
