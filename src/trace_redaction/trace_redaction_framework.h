@@ -34,6 +34,7 @@
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/flat_hash_map.h"
 #include "perfetto/ext/base/murmur_hash.h"
+#include "src/trace_redaction/atrace_events.h"
 #include "src/trace_redaction/frame_cookie.h"
 #include "src/trace_redaction/process_thread_timeline.h"
 #include "src/trace_redaction/redactor_clock_converter.h"
@@ -682,6 +683,10 @@ class Context {
     uint32_t deobfuscation_mappings_kept = 0;
   };
   mutable Stats stats;
+
+  // Paired atrace BEGIN/END slices collected in pass 1 by AtraceCollector,
+  // grouped by AtraceEventType.
+  std::optional<AtraceEvents> atrace_events;
 
   // Pass 1: facts gathered by VerifyIntegrity from system-written packets and
   // evaluated in its End(): the trace_config and the trace_stats can come in

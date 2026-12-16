@@ -30,6 +30,9 @@ source_set("trace_redaction") {
   sources = [
     "add_synth_threads_to_process_trees.cc",
     "add_synth_threads_to_process_trees.h",
+    "atrace_collector.cc",
+    "atrace_collector.h",
+    "atrace_events.h",
     "broadphase_packet_filter.cc",
     "broadphase_packet_filter.h",
     "collect_clocks.cc",
@@ -171,6 +174,7 @@ if (enable_perfetto_integration_tests) {
 perfetto_unittest_source_set("unittests") {
   testonly = true
   sources = [
+    "atrace_collector_unittest.cc",
     "broadphase_packet_filter_unittest.cc",
     "collect_clocks_unittest.cc",
     "collect_frame_cookies_unittest.cc",

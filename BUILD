@@ -6887,6 +6887,9 @@ perfetto_filegroup(
     srcs = [
         "src/trace_redaction/add_synth_threads_to_process_trees.cc",
         "src/trace_redaction/add_synth_threads_to_process_trees.h",
+        "src/trace_redaction/atrace_collector.cc",
+        "src/trace_redaction/atrace_collector.h",
+        "src/trace_redaction/atrace_events.h",
         "src/trace_redaction/broadphase_packet_filter.cc",
         "src/trace_redaction/broadphase_packet_filter.h",
         "src/trace_redaction/collect_clocks.cc",
