@@ -4,6 +4,9 @@ Unreleased:
      source (deprecated since v52). The option is now a no-op.
    * Removed: "linux.inode_file_map" data source (deprecated since v52).
   Trace Processor:
+   * Fixed ART method v2 traces producing shifted/overflowed timestamps due to
+     missing `start_tsc` subtraction, `int64_t` scaling overflow, `thread-cpu`
+     clock scaling (`tsc_frequency == 1`), and the 2-byte summary length header.
    * Fixed a startup crash (`PERFETTO_CHECK` failure on
      `SQLITE_DBCONFIG_FP_DIGITS`) when built against SQLite 3.55.0+, which
      disabled that option. SQL double-to-text conversions now use SQLite's
@@ -44,6 +47,10 @@ Unreleased:
      `device_memory` are now ignored instead of subtracting `memory_size` and
      making counters wrap negative (events with `0` handles still subtract,
      clamped at zero).
+   * `perfetto` exports are now zstd compressed using Arrow's per-buffer
+     compression, making them 5-12x smaller on large traces.
+   * Added the `arrow_zstd_tar` export format: `arrow_tar` with every Arrow
+     buffer compressed with zstd, typically 4-6x smaller.
    * `.ninja_log` import now reads v6 and v7 logs (ninja 1.12 and later).
      Builds appended to the same log are laid out one after the other
      instead of on top of each other, recompacted logs are handled, the
