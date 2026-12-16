@@ -21,14 +21,14 @@ import {PerfettoUiEmbedder} from './perfetto_ui_embedder';
  * Uses PerfettoUiEmbedder when running on ui.perfetto.dev or localhost,
  * and DefaultEmbedder otherwise.
  */
-export function createEmbedder(): Embedder {
+export function createEmbedder(testingMode: boolean): Embedder {
   const origin = self.location?.origin ?? '';
   if (
     origin.endsWith('.perfetto.dev') ||
     origin.startsWith('http://localhost:') ||
     origin.startsWith('http://127.0.0.1:')
   ) {
-    return new PerfettoUiEmbedder();
+    return new PerfettoUiEmbedder(testingMode);
   }
   return new DefaultEmbedder();
 }
