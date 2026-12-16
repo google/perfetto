@@ -16,11 +16,8 @@ import './ratio.scss';
 import m from 'mithril';
 import {ProportionBar} from '../../../components/widgets/charts/proportion_bar';
 import {Inset} from './inset';
-import {
-  deltaColor,
-  formatBytes,
-  formatDelta,
-} from '../views/landing_page/mem_format';
+import {deltaColor, formatDelta} from '../views/landing_page/mem_format';
+import {formatBytesIec} from '../../../base/bytes_format';
 
 // A single ratio shown as a labelled block (recessed in an Inset): an uppercase
 // label, a big percentage headline, and a two-tone ProportionBar that splits a
@@ -76,13 +73,13 @@ export class Ratio implements m.ClassComponent<RatioAttrs> {
             label: attrs.aLabel,
             weight: pct,
             color: attrs.color,
-            value: [formatBytes(attrs.aBytes), legDelta(attrs.aDelta)],
+            value: [formatBytesIec(attrs.aBytes), legDelta(attrs.aDelta)],
           },
           {
             label: attrs.bLabel,
             weight: 100 - pct,
             color: '#c3c7cc',
-            value: [formatBytes(attrs.bBytes), legDelta(attrs.bDelta)],
+            value: [formatBytesIec(attrs.bBytes), legDelta(attrs.bDelta)],
           },
         ],
       }),

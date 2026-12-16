@@ -34,7 +34,6 @@ import {Anchor} from '../../../../../widgets/anchor';
 import {Intent} from '../../../../../widgets/common';
 import {
   deltaText,
-  formatBytes,
   formatCountDelta,
   formatDelta,
   statCard,
@@ -52,6 +51,7 @@ import {
 import {ProgressBar} from '../../../components/progress_bar';
 import {Stack} from '../../../../../widgets/stack';
 import {BillboardStrip} from '../../../components/billboard';
+import {formatBytesIec} from '../../../../../base/bytes_format';
 
 const TITLE = 'Bitmaps';
 
@@ -365,13 +365,13 @@ export class BitmapsSection implements m.ClassComponent<BitmapsSectionAttrs> {
           ' bitmaps of ',
           m('b', largest.key),
           ' alone account for ',
-          m('b', formatBytes(largest.bytes)),
+          m('b', formatBytesIec(largest.bytes)),
           ashmemBytes > heapBytes
             ? [
                 '. Most bitmap bytes live in ',
                 m('b', 'ashmem'),
-                ` (${formatBytes(ashmemBytes)}) rather than the Java heap ` +
-                  `(${formatBytes(heapBytes)}).`,
+                ` (${formatBytesIec(ashmemBytes)}) rather than the Java heap ` +
+                  `(${formatBytesIec(heapBytes)}).`,
               ]
             : '.',
           retainerNote,
@@ -396,7 +396,7 @@ export class BitmapsSection implements m.ClassComponent<BitmapsSectionAttrs> {
             formatCountDelta,
           ),
           deltaCell(
-            formatBytes(d.bytes),
+            formatBytesIec(d.bytes),
             base !== undefined ? d.bytes - base.bytes : undefined,
             comparing,
           ),
@@ -445,13 +445,13 @@ export class BitmapsSection implements m.ClassComponent<BitmapsSectionAttrs> {
             statCard([
               {
                 label: 'Bitmap memory',
-                value: formatBytes(totalBytes),
+                value: formatBytesIec(totalBytes),
                 sub: comparing
                   ? deltaText(
                       totalBytes - baseBytes,
                       `Δ ${formatDelta(totalBytes - baseBytes)} vs baseline`,
                     )
-                  : `${formatBytes(heapBytes)} heap - ${formatBytes(
+                  : `${formatBytesIec(heapBytes)} heap - ${formatBytesIec(
                       ashmemBytes,
                     )} ashmem (est.)`,
               },
@@ -460,7 +460,7 @@ export class BitmapsSection implements m.ClassComponent<BitmapsSectionAttrs> {
               statCard([
                 {
                   label: 'Largest group',
-                  value: formatBytes(largest.bytes),
+                  value: formatBytesIec(largest.bytes),
                   sub: `${largest.key} ×${largest.count}`,
                 },
               ]),

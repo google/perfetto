@@ -31,7 +31,7 @@ import {LONG, NUM, STR} from '../../../../../trace_processor/query_result';
 import {Callout} from '../../../components/callout';
 import {Intent} from '../../../../../widgets/common';
 import {Panel} from '../../../components/panel';
-import {deltaText, formatBytes, formatDelta} from '../mem_format';
+import {deltaText, formatDelta} from '../mem_format';
 import {findProcessTrack, showInTimelineLink} from '../process_links';
 import {nearestByTs} from '../selection';
 import {emptyPanel, loadingPanel} from '../section_widgets';
@@ -42,6 +42,7 @@ import {
   SMAPS_FILE_BUCKET_CASE_SQL,
   smapsCategoryColor,
 } from '../smaps_categories';
+import {formatBytesIec} from '../../../../../base/bytes_format';
 
 // File-backed subcategories for the memory map's second level, in display
 // order. Keys match the buckets produced by SMAPS_FILE_BUCKET_CASE_SQL. All
@@ -280,7 +281,7 @@ export class MemoryMap implements m.ClassComponent<MemoryMapAttrs> {
           tree !== undefined
             ? m(FlamegraphChart, {
                 data: tree,
-                formatValue: formatBytes,
+                formatValue: formatBytesIec,
                 hideRoot: true,
               })
             : m('.pf-memscope-placeholder', 'Building memory map…'),
@@ -484,7 +485,10 @@ function buildMemTree(
     const share = total > 0 ? ((bytes / total) * 100).toFixed(1) : '0';
     const tip: m.Children = [
       m('.pf-flamechart-tooltip__name', label),
-      m('.pf-flamechart-tooltip__value', `${formatBytes(bytes)} - ${share}%`),
+      m(
+        '.pf-flamechart-tooltip__value',
+        `${formatBytesIec(bytes)} - ${share}%`,
+      ),
     ];
     const baseBytes = baseByLabel?.get(label);
     if (baseBytes !== undefined) {
