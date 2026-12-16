@@ -34,6 +34,7 @@
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/flat_hash_map.h"
 #include "perfetto/ext/base/murmur_hash.h"
+#include "src/trace_redaction/binder_transaction_index.h"
 #include "src/trace_redaction/frame_cookie.h"
 #include "src/trace_redaction/process_thread_timeline.h"
 #include "src/trace_redaction/redactor_clock_converter.h"
@@ -647,6 +648,17 @@ class Context {
     uint32_t deobfuscation_mappings_kept = 0;
   };
   mutable Stats stats;
+
+  // Binder mode (pass 1, decided in CollectBinderTransactions from the trusted
+  // trace_config): true iff a system-written trace_config has a linux.ftrace
+  // data source enabling the "aidl" atrace category. When false, all binder
+  // primitives are no-ops (base behavior).
+  bool binder_enabled = false;
+
+  // Raw kernel binder and B/E atrace print records collected in pass 1
+  // (CollectBinderTransactions) and freed by BuildBinderTransactions (or in
+  // End() without binder mode).
+  std::optional<RawBinderRecords> raw_binder_records;
 };
 
 // True if `tid` is a process (non-CPU) synthetic thread on SyntheticProcess.

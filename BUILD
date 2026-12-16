@@ -6888,8 +6888,12 @@ perfetto_filegroup(
     srcs = [
         "src/trace_redaction/add_synth_threads_to_process_trees.cc",
         "src/trace_redaction/add_synth_threads_to_process_trees.h",
+        "src/trace_redaction/binder_transaction_index.cc",
+        "src/trace_redaction/binder_transaction_index.h",
         "src/trace_redaction/broadphase_packet_filter.cc",
         "src/trace_redaction/broadphase_packet_filter.h",
+        "src/trace_redaction/collect_binder_transactions.cc",
+        "src/trace_redaction/collect_binder_transactions.h",
         "src/trace_redaction/collect_clocks.cc",
         "src/trace_redaction/collect_clocks.h",
         "src/trace_redaction/collect_frame_cookies.cc",
