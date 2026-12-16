@@ -19,7 +19,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
+#include <set>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
@@ -190,6 +192,200 @@ struct RawBinderRecords {
     messages_by_debug_id.clear();
     raw_atrace_prints_by_tid.clear();
   }
+};
+
+// Identifies a kept foreign binder atrace `print` event by (kernel tid, ts).
+struct AtraceEventKey {
+  int32_t tid = 0;  // Kernel-stamped thread ID (ftrace event pid).
+  uint64_t ts = 0;  // Ftrace event timestamp in nanoseconds.
+
+  bool operator==(const AtraceEventKey& o) const {
+    return tid == o.tid && ts == o.ts;
+  }
+
+  struct Hash {
+    size_t operator()(const AtraceEventKey& k) const {
+      uint64_t h = k.ts * 1000003u ^ static_cast<uint32_t>(k.tid);
+      return static_cast<size_t>(h ^ (h >> 32));
+    }
+  };
+};
+
+// A binder transaction where a target process instance is the sender, the
+// receiver, or both. Joined from the kernel events by debug_id. Kernel ids
+// are kept here for matching only and are never written to the output.
+struct BinderTransaction {
+  static constexpr uint64_t kNoTimestamp = std::numeric_limits<uint64_t>::max();
+
+  // Stable id: position in the by-sender vector.
+  uint32_t index = 0;
+
+  // Request (binder_transaction on the sender thread).
+  int32_t debug_id = 0;
+  int32_t sender_tid = 0;
+  uint64_t sent_ts = 0;
+  uint32_t code = 0;
+  bool oneway = false;
+  // to_thread of the request (usually 0).
+  int32_t to_thread = 0;
+
+  // binder_transaction_alloc_buf of the request, on sender_tid.
+  std::optional<uint64_t> alloc_ts;
+
+  // to_proc of the kernel send event.
+  int32_t receiver_pid = 0;
+
+  // From binder_transaction_received.
+  int32_t receiver_tid = 0;
+  uint64_t received_ts = 0;
+
+  // Next non-reply binder_transaction_received on receiver_tid, or
+  // kNoTimestamp if there is none.
+  uint64_t next_received_ts = kNoTimestamp;
+
+  bool sender_is_target = false;
+  bool receiver_is_target = false;
+
+  // For synchronous transactions: the reply matched on receiver_tid (see
+  // BuildBinderTransactions).
+  struct Reply {
+    int32_t debug_id = 0;
+    uint64_t sent_ts = 0;  // binder_transaction(reply=1) on receiver_tid.
+    int32_t to_proc = 0;
+    int32_t to_thread = 0;
+    std::optional<uint64_t> alloc_ts;  // On receiver_tid.
+    // binder_transaction_received of the reply (thread and timestamp).
+    std::optional<int32_t> received_tid;
+    uint64_t received_ts = 0;
+  };
+  std::optional<Reply> reply;
+
+  // Kept foreign server AIDL atrace slice (BEGIN/END timestamps on
+  // `receiver_tid`) verified for this transaction by BuildBinderTransactions,
+  // if any.
+  struct ServerAidlSlice {
+    uint64_t begin_ts = 0;
+    uint64_t end_ts = 0;
+  };
+  std::optional<ServerAidlSlice> server_aidl_slice;
+
+  // Upper bound for the end of the server-side slice handling this
+  // transaction:
+  // - Synchronous transactions: the matched reply send timestamp
+  //   (`reply->sent_ts`), or std::nullopt if no reply was matched (fail-closed
+  //   so a missing or ambiguous sync reply never opens an unbounded window).
+  // - Oneway (async) transactions: `next_received_ts` (the next non-reply
+  //   binder_transaction_received on `receiver_tid` from any process, or
+  //   kNoTimestamp if none). Linux binder ftrace emits no completion event for
+  //   oneway calls, so `next_received_ts` is the tightest kernel bound
+  //   available; safety is preserved by requiring depth-0 direct children, the
+  //   strict `AIDL::`/`HIDL::` server prefix, and at most one earliest slice.
+  std::optional<uint64_t> server_end_cap() const {
+    if (oneway) {
+      return next_received_ts;
+    }
+    if (!reply.has_value()) {
+      return std::nullopt;
+    }
+    return reply->sent_ts;
+  }
+};
+
+// Index over target-involved binder transactions. Supports O(log N) lookup by
+// receiver thread and timestamp (FindReceiverAt), O(1) lookup by raw kernel
+// debug_id (FindByDebugId), O(1) lookup by kept foreign atrace event key
+// (FindByAtraceEventKey), and iteration in (sender_tid, sent_ts) order.
+class BinderTransactionIndex {
+ public:
+  struct Stats {
+    uint64_t kept_aidl_slices = 0;
+    uint64_t dropped_aidl_slices = 0;
+  };
+
+  BinderTransactionIndex() = default;
+
+  // `transactions` must be sorted by (sender_tid, sent_ts). Each record's
+  // `index` is (re)assigned to its position.
+  explicit BinderTransactionIndex(std::vector<BinderTransaction> transactions);
+
+  // Transaction delivered to (pid, tid) whose server receive window
+  // `[received_ts, min(next_received_ts, *server_end_cap())]` contains `ts`
+  // (exclusive of `next_received_ts`, and requiring `server_end_cap()` to be
+  // populated: matched reply for sync, `next_received_ts` for oneway). Returns
+  // nullptr if none.
+  const BinderTransaction* FindReceiverAt(int32_t pid,
+                                          int32_t tid,
+                                          uint64_t ts) const;
+
+  // Transaction whose request or reply carries raw kernel `debug_id`, or
+  // nullptr if none.
+  const BinderTransaction* FindByDebugId(int32_t debug_id) const;
+
+  // Transaction owning a kept foreign AIDL atrace BEGIN/END event at `key`, or
+  // nullptr if none.
+  const BinderTransaction* FindByAtraceEventKey(AtraceEventKey key) const;
+
+  // Stores `slice` on transaction `txn_index` and indexes its BEGIN and END
+  // keys for O(1) lookup via FindByAtraceEventKey().
+  void IndexServerAidlSlice(uint32_t txn_index,
+                            BinderTransaction::ServerAidlSlice slice);
+
+  // Returns the sorted set of unique non-target receiver thread IDs present in
+  // this index.
+  std::set<int32_t> GetForeignReceiverThreads() const;
+
+  const BinderTransaction* Get(uint32_t index) const {
+    return index < by_sender_.size() ? &by_sender_[index] : nullptr;
+  }
+
+  size_t size() const { return by_sender_.size(); }
+
+  const std::vector<BinderTransaction>& transactions() const {
+    return by_sender_;
+  }
+
+  const Stats& GetStats() const { return stats_; }
+  Stats& GetStats() { return stats_; }
+
+ private:
+  struct ReceiverKey {
+    int32_t pid = 0;
+    int32_t tid = 0;
+
+    bool operator==(const ReceiverKey& o) const {
+      return pid == o.pid && tid == o.tid;
+    }
+
+    struct Hash {
+      size_t operator()(const ReceiverKey& k) const {
+        uint64_t v =
+            (static_cast<uint64_t>(static_cast<uint32_t>(k.pid)) << 32) |
+            static_cast<uint32_t>(k.tid);
+        v ^= v >> 30;
+        v *= 0xbf58476d1ce4e5b9ULL;
+        v ^= v >> 27;
+        v *= 0x94d049bb133111ebULL;
+        v ^= v >> 31;
+        return static_cast<size_t>(v);
+      }
+    };
+  };
+
+  std::vector<BinderTransaction> by_sender_;
+
+  // Per-(receiver_pid, receiver_tid) indices into by_sender_, sorted by
+  // received_ts.
+  std::unordered_map<ReceiverKey, std::vector<uint32_t>, ReceiverKey::Hash>
+      by_receiver_;
+
+  // Raw kernel debug_id (request or reply) -> index into by_sender_.
+  std::unordered_map<int32_t, uint32_t> by_debug_id_;
+
+  // Kept foreign AIDL print {tid, begin_ts/end_ts} -> index into by_sender_.
+  std::unordered_map<AtraceEventKey, uint32_t, AtraceEventKey::Hash>
+      by_atrace_key_;
+
+  Stats stats_;
 };
 
 }  // namespace perfetto::trace_redaction

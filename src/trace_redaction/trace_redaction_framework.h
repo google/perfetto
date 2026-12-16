@@ -659,6 +659,10 @@ class Context {
   // (CollectBinderTransactions) and freed by BuildBinderTransactions (or in
   // End() without binder mode).
   std::optional<RawBinderRecords> raw_binder_records;
+
+  // Binder transactions where a target process instance is the sender or the
+  // receiver (pass 1, BuildBinderTransactions).
+  std::optional<BinderTransactionIndex> binder_transactions;
 };
 
 // True if `tid` is a process (non-CPU) synthetic thread on SyntheticProcess.

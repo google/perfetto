@@ -19,7 +19,10 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
+#include <set>
 #include <string_view>
+#include <utility>
 
 #include "perfetto/ext/base/string_utils.h"
 
@@ -111,6 +114,87 @@ RawBinderPrint RawBinderPrint::Parse(std::string_view buf, uint64_t ts) {
       break;
   }
   return result;
+}
+
+BinderTransactionIndex::BinderTransactionIndex(
+    std::vector<BinderTransaction> transactions)
+    : by_sender_(std::move(transactions)) {
+  by_debug_id_.reserve(by_sender_.size() * 2);
+  for (uint32_t i = 0; i < by_sender_.size(); ++i) {
+    by_sender_[i].index = i;
+    by_receiver_[{by_sender_[i].receiver_pid, by_sender_[i].receiver_tid}]
+        .push_back(i);
+    by_debug_id_.emplace(by_sender_[i].debug_id, i);
+    if (by_sender_[i].reply.has_value()) {
+      by_debug_id_.emplace(by_sender_[i].reply->debug_id, i);
+    }
+  }
+  for (auto& [key, indices] : by_receiver_) {
+    std::sort(indices.begin(), indices.end(), [this](uint32_t l, uint32_t r) {
+      return by_sender_[l].received_ts < by_sender_[r].received_ts;
+    });
+  }
+}
+
+const BinderTransaction* BinderTransactionIndex::FindReceiverAt(
+    int32_t pid,
+    int32_t tid,
+    uint64_t ts) const {
+  auto map_it = by_receiver_.find({pid, tid});
+  if (map_it == by_receiver_.end()) {
+    return nullptr;
+  }
+  const auto& indices = map_it->second;
+  // First transaction on (pid, tid) with received_ts strictly after ts; the
+  // candidate is the one immediately before it.
+  auto it = std::upper_bound(indices.begin(), indices.end(), ts,
+                             [this](uint64_t key, uint32_t idx) {
+                               return key < by_sender_[idx].received_ts;
+                             });
+  if (it == indices.begin()) {
+    return nullptr;
+  }
+  const auto& txn = by_sender_[*std::prev(it)];
+  std::optional<uint64_t> end_cap = txn.server_end_cap();
+  if (!end_cap.has_value() || ts < txn.received_ts ||
+      ts >= txn.next_received_ts || ts > *end_cap) {
+    return nullptr;
+  }
+  return &txn;
+}
+
+const BinderTransaction* BinderTransactionIndex::FindByDebugId(
+    int32_t debug_id) const {
+  auto it = by_debug_id_.find(debug_id);
+  return it == by_debug_id_.end() ? nullptr : &by_sender_[it->second];
+}
+
+const BinderTransaction* BinderTransactionIndex::FindByAtraceEventKey(
+    AtraceEventKey key) const {
+  auto it = by_atrace_key_.find(key);
+  return it == by_atrace_key_.end() ? nullptr : &by_sender_[it->second];
+}
+
+void BinderTransactionIndex::IndexServerAidlSlice(
+    uint32_t txn_index,
+    BinderTransaction::ServerAidlSlice slice) {
+  if (txn_index >= by_sender_.size()) {
+    return;
+  }
+  auto& txn = by_sender_[txn_index];
+  txn.server_aidl_slice = slice;
+  by_atrace_key_[{txn.receiver_tid, slice.begin_ts}] = txn_index;
+  by_atrace_key_[{txn.receiver_tid, slice.end_ts}] = txn_index;
+}
+
+std::set<int32_t> BinderTransactionIndex::GetForeignReceiverThreads() const {
+  std::set<int32_t> tids;
+  for (const BinderTransaction& txn : by_sender_) {
+    if (!txn.receiver_is_target) {
+      tids.insert(txn.receiver_tid);
+    }
+  }
+  return tids;
 }
 
 }  // namespace perfetto::trace_redaction
