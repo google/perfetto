@@ -38,7 +38,6 @@ class Interner {
     Entry(Interner<T>* in, InternID i, U... args)
         : data(std::forward<U...>(args...)), id(i), interner(in) {}
 
-    bool operator<(const Entry& other) const { return data < other.data; }
     bool operator==(const Entry& other) const { return data == other.data; }
 
     struct Hash {
