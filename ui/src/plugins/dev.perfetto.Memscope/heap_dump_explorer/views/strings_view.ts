@@ -13,33 +13,39 @@
 // limitations under the License.
 
 import m from 'mithril';
-import type {Engine} from '../../../../trace_processor/engine';
-import type {SqlValue, Row} from '../../../../trace_processor/query_result';
-import {Spinner} from '../../../../widgets/spinner';
-import {EmptyState} from '../../../../widgets/empty_state';
+import {AsyncMemo} from '../../../../base/async_memo';
+import {Memo} from '../../../../base/memo';
 import {DataGrid} from '../../../../components/widgets/datagrid/datagrid';
-import {SQLDataSource} from '../../../../components/widgets/datagrid/sql_data_source';
 import type {ColumnSchema} from '../../../../components/widgets/datagrid/datagrid_schema';
-import type {StringListRow} from '../types';
-import {fmtSize, fmtHex} from '../format';
-import type {Filter} from '../../../../components/widgets/datagrid/model';
+import {SQLDataSource} from '../../../../components/widgets/datagrid/sql_data_source';
+import type {Engine} from '../../../../trace_processor/engine';
+import type {Row, SqlValue} from '../../../../trace_processor/query_result';
+import {Anchor} from '../../../../widgets/anchor';
+import {Button, ButtonVariant} from '../../../../widgets/button';
+import {DetailsShell} from '../../../../widgets/details_shell';
+import {EmptyState} from '../../../../widgets/empty_state';
+import {RadioGroup} from '../../../../widgets/radio_group';
+import {Spinner} from '../../../../widgets/spinner';
+import {TextInput} from '../../../../widgets/text_input';
 import {
-  type HeapLinks,
-  sizeRenderer,
+  buildTextMatchSql,
+  COL_INFO,
   countRenderer,
-  SQL_PREAMBLE,
+  type HeapLinks,
+  readStickyTextFilter,
   RowCounter,
   rowCountHeading,
-  COL_INFO,
+  sizeRenderer,
+  SQL_PREAMBLE,
+  type TextMatchMode,
+  updateStickyTextFilter,
 } from '../components';
+import {fmtHex, fmtSize} from '../format';
 import * as queries from '../queries';
 import {dumpFilterSql} from '../queries';
 import type {HeapDump} from '../types';
-import {Anchor} from '../../../../widgets/anchor';
-import {DetailsShell} from '../../../../widgets/details_shell';
-import {AsyncMemo} from '../../../../base/async_memo';
 
-function buildQuery(activeDump: HeapDump): string {
+function buildBaseQuery(activeDump: HeapDump): string {
   return `
     SELECT base.*,
       a.cumulative_size AS reachable_size,
@@ -66,6 +72,12 @@ function buildQuery(activeDump: HeapDump): string {
     ) base
     LEFT JOIN heap_graph_shortest_path_tree a ON a.id = base.id
   `;
+}
+
+function buildFilteredQuery(activeDump: HeapDump, whereSql?: string): string {
+  const base = buildBaseQuery(activeDump);
+  if (whereSql === undefined || whereSql === '') return base;
+  return `SELECT * FROM (${base}) WHERE ${whereSql}`;
 }
 
 function makeUiSchema(links: HeapLinks): ColumnSchema {
@@ -118,12 +130,6 @@ function makeUiSchema(links: HeapLinks): ColumnSchema {
       title: 'Value',
       columnType: 'text',
     },
-    self_size: {
-      title: 'Shallow',
-      description: COL_INFO.shallow,
-      columnType: 'quantitative',
-      cellRenderer: sizeRenderer,
-    },
     reachable_size: {
       title: 'Reachable',
       description: COL_INFO.reachable,
@@ -131,13 +137,13 @@ function makeUiSchema(links: HeapLinks): ColumnSchema {
       cellRenderer: sizeRenderer,
     },
     reachable_native: {
-      title: 'Reachable native',
+      title: 'Reachable Native',
       description: COL_INFO.reachableNative,
       columnType: 'quantitative',
       cellRenderer: sizeRenderer,
     },
     reachable_count: {
-      title: 'Reachable count',
+      title: 'Reachable #',
       description: COL_INFO.reachableCount,
       columnType: 'quantitative',
       cellRenderer: countRenderer,
@@ -150,60 +156,57 @@ const SUMMARY_SCHEMA: ColumnSchema = {
   value: {title: 'Value', columnType: 'text'},
 };
 
-// --- StringsView -------------------------------------------------------------
-
 interface StringsViewAttrs {
   readonly engine: Engine;
   readonly activeDump: HeapDump;
   readonly links: HeapLinks;
-  readonly clearNavParam: (key: string) => void;
   readonly initialQuery?: string;
   readonly hasFieldValues?: boolean;
 }
 
-export function StringsView({
-  attrs: {engine, activeDump},
-}: m.Vnode<StringsViewAttrs>): m.Component<StringsViewAttrs> {
-  const query = buildQuery(activeDump);
-  const datasource = new SQLDataSource({
-    engine,
-    tableOrSubquery: query,
-    preamble: SQL_PREAMBLE,
-  });
+export function StringsView(): m.Component<StringsViewAttrs> {
+  const datasourceMemo = new Memo<SQLDataSource>();
   const counter = new RowCounter();
-  const allRowsMemo = new AsyncMemo<readonly StringListRow[]>();
-  let filters: Filter[] = [];
-
-  function applyNavFilter(
-    q: string | undefined,
-    clearNavParam: (key: string) => void,
-  ) {
-    if (!q) return;
-    filters = [{field: 'value', op: '=' as const, value: q}];
-    clearNavParam('q');
-  }
+  const totalStatsMemo = new AsyncMemo<queries.StringSummaryStats>();
+  const filteredStatsMemo = new AsyncMemo<queries.StringSummaryStats>();
 
   return {
-    oninit(vnode) {
-      applyNavFilter(vnode.attrs.initialQuery, vnode.attrs.clearNavParam);
-    },
-    onbeforeupdate(vnode) {
-      applyNavFilter(vnode.attrs.initialQuery, vnode.attrs.clearNavParam);
-    },
     onremove() {
-      datasource.dispose();
+      datasourceMemo.dispose();
       counter.dispose();
-      allRowsMemo.dispose();
+      totalStatsMemo.dispose();
+      filteredStatsMemo.dispose();
     },
     view(vnode) {
-      const {links} = vnode.attrs;
+      const {engine, activeDump, links, initialQuery} = vnode.attrs;
+      const {value: queryFilter, mode} = readStickyTextFilter(
+        initialQuery,
+        'q',
+        'match',
+      );
 
-      const {isPending, data: allRows} = allRowsMemo.use({
-        key: {},
-        compute: () => queries.getStringList(engine, activeDump),
+      const whereSql = buildTextMatchSql('value', queryFilter, mode);
+      const rawWhereSql = buildTextMatchSql(
+        'od.value_string',
+        queryFilter,
+        mode,
+      );
+
+      const {isPending, data: totalStats} = totalStatsMemo.use({
+        key: {upid: activeDump.upid, ts: activeDump.ts},
+        compute: () => queries.getStringSummaryStats(engine, activeDump),
       });
 
-      if (isPending) {
+      const filteredStats =
+        rawWhereSql !== undefined
+          ? filteredStatsMemo.use({
+              key: {upid: activeDump.upid, ts: activeDump.ts, rawWhereSql},
+              compute: () =>
+                queries.getStringSummaryStats(engine, activeDump, rawWhereSql),
+            }).data
+          : totalStats;
+
+      if (isPending || totalStats === undefined) {
         return m(
           DetailsShell,
           {title: 'Strings', fillHeight: true, className: 'pf-hde-tab--padded'},
@@ -211,7 +214,7 @@ export function StringsView({
         );
       }
 
-      if (allRows.length === 0) {
+      if (totalStats.totalCount === 0) {
         return m(
           DetailsShell,
           {title: 'Strings', fillHeight: true, className: 'pf-hde-tab--padded'},
@@ -226,30 +229,89 @@ export function StringsView({
         );
       }
 
-      const totalRetained = allRows.reduce((s, r) => s + r.retainedSize, 0);
-      const uniqueCount = (() => {
-        const seen = new Set<string>();
-        for (const r of allRows) seen.add(r.value);
-        return seen.size;
-      })();
+      const baseQuery = buildBaseQuery(activeDump);
+      const datasource = datasourceMemo.use({
+        key: {upid: activeDump.upid, ts: activeDump.ts, whereSql},
+        compute: () =>
+          new SQLDataSource({
+            engine,
+            tableOrSubquery: buildFilteredQuery(activeDump, whereSql),
+            preamble: SQL_PREAMBLE,
+          }),
+      });
 
+      const isFiltered = queryFilter !== undefined;
+      const stats = filteredStats ?? totalStats;
       const summaryRows: Row[] = [
-        {property: 'Total strings', value: allRows.length.toLocaleString()},
-        {property: 'Unique values', value: uniqueCount.toLocaleString()},
-        {property: 'Total retained', value: fmtSize(totalRetained)},
+        {
+          property: isFiltered ? 'Matching strings' : 'Total strings',
+          value: isFiltered
+            ? `${stats.totalCount.toLocaleString()} / ${totalStats.totalCount.toLocaleString()}`
+            : stats.totalCount.toLocaleString(),
+        },
+        {property: 'Unique values', value: stats.uniqueCount.toLocaleString()},
+        {
+          property: isFiltered ? 'Retained (filtered)' : 'Total retained',
+          value: fmtSize(stats.totalRetained),
+        },
       ];
+
+      const setQuery = (next: string | undefined) =>
+        updateStickyTextFilter('q', 'match', next, mode);
+      const setMode = (nextMode: TextMatchMode) =>
+        updateStickyTextFilter('q', 'match', queryFilter, nextMode);
 
       return m(
         DetailsShell,
         {
           title: rowCountHeading(
             'Strings',
-            counter.use({engine, query, preamble: SQL_PREAMBLE, filters}),
+            counter.use({
+              engine,
+              query: baseQuery,
+              preamble: SQL_PREAMBLE,
+              filters: [],
+              whereSql,
+            }),
           ),
           fillHeight: true,
           className: 'pf-hde-tab--padded',
         },
         [
+          m('.pf-hde-filter-bar.pf-hde-filter-bar--card', [
+            m('.pf-hde-filter-bar__group.pf-hde-filter-bar__group--grow', [
+              m('span.pf-hde-filter-bar__label', 'String value'),
+              m(TextInput, {
+                leftIcon: 'search',
+                placeholder: 'Search string values…',
+                value: queryFilter ?? '',
+                onInput: (next) => setQuery(next !== '' ? next : undefined),
+              }),
+            ]),
+            m(
+              '.pf-hde-filter-bar__group',
+              m(
+                RadioGroup,
+                {
+                  selectedValue: mode,
+                  onValueChange: (v) => setMode(v as TextMatchMode),
+                },
+                [
+                  m(RadioGroup.Button, {value: 'contains'}, 'Contains'),
+                  m(RadioGroup.Button, {value: 'exact'}, 'Exact'),
+                ],
+              ),
+            ),
+            isFiltered &&
+              m(Button, {
+                icon: 'close',
+                label: 'Clear',
+                variant: ButtonVariant.Minimal,
+                compact: true,
+                onclick: () => setQuery(undefined),
+              }),
+          ]),
+
           m('.pf-hde-card.pf-hde-mb-4.pf-hde-flex-none', [
             m(DataGrid, {
               schema: SUMMARY_SCHEMA,
@@ -258,6 +320,8 @@ export function StringsView({
                 {id: 'property', field: 'property'},
                 {id: 'value', field: 'value'},
               ],
+              filters: [],
+              disableFilterControls: true,
             }),
           ]),
 
@@ -275,11 +339,9 @@ export function StringsView({
               {id: 'len', field: 'len'},
               {id: 'heap', field: 'heap'},
             ],
-            filters,
+            filters: [],
+            disableFilterControls: true,
             showExportButton: true,
-            onFiltersChanged: (f) => {
-              filters = [...f];
-            },
           }),
         ],
       );

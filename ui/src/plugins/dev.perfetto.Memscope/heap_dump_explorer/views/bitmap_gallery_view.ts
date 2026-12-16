@@ -13,31 +13,36 @@
 // limitations under the License.
 
 import m from 'mithril';
-import type {Engine} from '../../../../trace_processor/engine';
-import type {SqlValue} from '../../../../trace_processor/query_result';
-import type {Row} from '../../../../trace_processor/query_result';
-import {Spinner} from '../../../../widgets/spinner';
-import {EmptyState} from '../../../../widgets/empty_state';
-import {Select} from '../../../../widgets/select';
 import {DataGrid} from '../../../../components/widgets/datagrid/datagrid';
 import type {ColumnSchema} from '../../../../components/widgets/datagrid/datagrid_schema';
-import type {Filter} from '../../../../components/widgets/datagrid/model';
-import type {BitmapListRow, InstanceDetail} from '../types';
-import {fmtSize, fmtHex} from '../format';
-import {
-  type HeapLinks,
-  sizeRenderer,
-  countRenderer,
-  shortClassName,
-  BitmapImage,
-  renderPath,
-  COL_INFO,
-} from '../components';
-import type {PathEntry} from '../types';
-import * as queries from '../queries';
-import type {HeapDump} from '../types';
+import type {Engine} from '../../../../trace_processor/engine';
+import type {Row, SqlValue} from '../../../../trace_processor/query_result';
 import {Anchor} from '../../../../widgets/anchor';
+import {Button, ButtonVariant} from '../../../../widgets/button';
 import {DetailsShell} from '../../../../widgets/details_shell';
+import {EmptyState} from '../../../../widgets/empty_state';
+import {RadioGroup} from '../../../../widgets/radio_group';
+import {Select} from '../../../../widgets/select';
+import {Spinner} from '../../../../widgets/spinner';
+import {TextInput} from '../../../../widgets/text_input';
+import {
+  BitmapImage,
+  COL_INFO,
+  countRenderer,
+  type HeapLinks,
+  renderPath,
+  shortClassName,
+  sizeRenderer,
+} from '../components';
+import {fmtHex, fmtSize} from '../format';
+import {readStickyParam, replaceMatrixParam} from '../nav_state';
+import * as queries from '../queries';
+import type {
+  BitmapListRow,
+  HeapDump,
+  InstanceDetail,
+  PathEntry,
+} from '../types';
 
 const SUMMARY_SCHEMA: ColumnSchema = {
   property: {title: 'Property', columnType: 'text'},
@@ -330,9 +335,16 @@ interface BitmapGalleryViewAttrs {
   readonly engine: Engine;
   readonly activeDump: HeapDump;
   readonly links: HeapLinks;
-  readonly clearNavParam: (key: string) => void;
   readonly hasFieldValues?: boolean;
   readonly filterKey?: string;
+  readonly initialDim?: string;
+  readonly initialQuery?: string;
+}
+
+type PixelFilterMode = 'all' | 'with' | 'without';
+
+function bitmapDimensionsLabel(r: BitmapListRow): string {
+  return `${r.width}x${r.height}`;
 }
 
 export function BitmapGalleryView(): m.Component<BitmapGalleryViewAttrs> {
@@ -350,7 +362,6 @@ export function BitmapGalleryView(): m.Component<BitmapGalleryViewAttrs> {
     shortest: new Map(),
     dominator: new Map(),
   };
-  let filters: Filter[] = [];
 
   function fetchPaths(
     engine: Engine,
@@ -374,18 +385,8 @@ export function BitmapGalleryView(): m.Component<BitmapGalleryViewAttrs> {
       .catch(console.error);
   }
 
-  function applyNavFilter(
-    fk: string | undefined,
-    clearNavParam: (key: string) => void,
-  ) {
-    if (!fk) return;
-    filters = [{field: 'buffer_hash', op: '=' as const, value: fk}];
-    clearNavParam('fk');
-  }
-
   return {
     oninit(vnode) {
-      applyNavFilter(vnode.attrs.filterKey, vnode.attrs.clearNavParam);
       queries
         .getBitmapList(vnode.attrs.engine, vnode.attrs.activeDump)
         .then((r) => {
@@ -401,14 +402,12 @@ export function BitmapGalleryView(): m.Component<BitmapGalleryViewAttrs> {
         })
         .catch(console.error);
     },
-    onbeforeupdate(vnode) {
-      applyNavFilter(vnode.attrs.filterKey, vnode.attrs.clearNavParam);
-    },
     onremove() {
       alive = false;
     },
     view(vnode) {
-      const {engine, activeDump, links} = vnode.attrs;
+      const {engine, activeDump, links, filterKey, initialDim, initialQuery} =
+        vnode.attrs;
 
       if (!rows) {
         return m(
@@ -417,13 +416,6 @@ export function BitmapGalleryView(): m.Component<BitmapGalleryViewAttrs> {
           m('.pf-hde-loading', m(Spinner, {easing: true})),
         );
       }
-
-      const totalRetained = rows.reduce(
-        (sum, r) => sum + r.row.retainedTotal,
-        0,
-      );
-      const withPixels = rows.filter((r) => r.hasPixelData);
-      const withoutPixels = rows.filter((r) => !r.hasPixelData);
 
       if (vnode.attrs.hasFieldValues === false || rows.length === 0) {
         return m(
@@ -439,6 +431,69 @@ export function BitmapGalleryView(): m.Component<BitmapGalleryViewAttrs> {
           }),
         );
       }
+
+      const activeFk = readStickyParam('fk', filterKey);
+      const activeDim = readStickyParam('dim', initialDim);
+      const activeQuery = readStickyParam('q', initialQuery);
+      const rawPx = readStickyParam('px');
+      const activePx: PixelFilterMode =
+        rawPx === 'with' || rawPx === 'without' ? rawPx : 'all';
+
+      const dimCounts = new Map<string, number>();
+      for (const r of rows) {
+        const d = bitmapDimensionsLabel(r);
+        dimCounts.set(d, (dimCounts.get(d) ?? 0) + 1);
+      }
+      const dimensions = Array.from(dimCounts.entries()).sort(
+        (a, b) => b[1] - a[1],
+      );
+
+      const queryLower =
+        activeQuery !== undefined && activeQuery.trim() !== ''
+          ? activeQuery.trim().toLowerCase()
+          : undefined;
+      const isFiltered =
+        activeFk !== undefined ||
+        activeDim !== undefined ||
+        queryLower !== undefined ||
+        activePx !== 'all';
+
+      const filteredRows = isFiltered
+        ? rows.filter((r) => {
+            if (activeFk !== undefined && r.bufferHash !== activeFk) {
+              return false;
+            }
+            if (
+              activeDim !== undefined &&
+              bitmapDimensionsLabel(r) !== activeDim
+            ) {
+              return false;
+            }
+            if (activePx === 'with' && !r.hasPixelData) return false;
+            if (activePx === 'without' && r.hasPixelData) return false;
+            if (queryLower !== undefined) {
+              const hay = [
+                r.row.className,
+                fmtHex(r.row.id),
+                bitmapDimensionsLabel(r),
+                r.storageType,
+                r.sourceProcessName ?? '',
+                r.sourceStorageType ?? '',
+              ]
+                .join('\n')
+                .toLowerCase();
+              if (!hay.includes(queryLower)) return false;
+            }
+            return true;
+          })
+        : rows;
+
+      const totalRetained = filteredRows.reduce(
+        (sum, r) => sum + r.row.retainedTotal,
+        0,
+      );
+      const withPixels = filteredRows.filter((r) => r.hasPixelData);
+      const withoutPixels = filteredRows.filter((r) => !r.hasPixelData);
 
       const bitmapSchema = makeBitmapListSchema(links);
       const bitmapColumns = [
@@ -461,14 +516,22 @@ export function BitmapGalleryView(): m.Component<BitmapGalleryViewAttrs> {
         {id: 'source_id', field: 'source_id'},
         {id: 'buffer_hash', field: 'buffer_hash'},
       ];
-      const onFiltersChanged = (f: readonly Filter[]) => {
-        filters = [...f];
+
+      const clearAll = () => {
+        replaceMatrixParam('fk', undefined);
+        replaceMatrixParam('dim', undefined);
+        replaceMatrixParam('q', undefined);
+        replaceMatrixParam('px', undefined);
       };
+
+      const title = isFiltered
+        ? `Bitmaps (${filteredRows.length.toLocaleString()} / ${rows.length.toLocaleString()})`
+        : `Bitmaps (${rows.length.toLocaleString()})`;
 
       return m(
         DetailsShell,
         {
-          title: `Bitmaps (${rows.length.toLocaleString()})`,
+          title,
           fillHeight: true,
           className: 'pf-hde-tab--padded',
           buttons: m(
@@ -508,11 +571,90 @@ export function BitmapGalleryView(): m.Component<BitmapGalleryViewAttrs> {
           ),
         },
         [
+          m('.pf-hde-filter-bar.pf-hde-filter-bar--card', [
+            m('.pf-hde-filter-bar__group.pf-hde-filter-bar__group--grow', [
+              m('span.pf-hde-filter-bar__label', 'Search'),
+              m(TextInput, {
+                leftIcon: 'search',
+                placeholder: 'Filter class, id, source…',
+                value: activeQuery ?? '',
+                onInput: (next) =>
+                  replaceMatrixParam('q', next !== '' ? next : undefined),
+              }),
+            ]),
+            m('.pf-hde-filter-bar__group', [
+              m('span.pf-hde-filter-bar__label', 'Dimensions'),
+              m(
+                Select,
+                {
+                  value: activeDim ?? '',
+                  onchange: (e: Event) => {
+                    const v = (e.target as HTMLSelectElement).value;
+                    replaceMatrixParam('dim', v !== '' ? v : undefined);
+                  },
+                },
+                [
+                  m(
+                    'option',
+                    {value: '', selected: activeDim === undefined},
+                    `All (${rows.length})`,
+                  ),
+                  dimensions.map(([dim, cnt]) =>
+                    m(
+                      'option',
+                      {value: dim, selected: activeDim === dim},
+                      `${dim} (${cnt})`,
+                    ),
+                  ),
+                ],
+              ),
+            ]),
+            m(
+              '.pf-hde-filter-bar__group',
+              m(
+                RadioGroup,
+                {
+                  selectedValue: activePx,
+                  onValueChange: (v) =>
+                    replaceMatrixParam('px', v !== 'all' ? v : undefined),
+                },
+                [
+                  m(RadioGroup.Button, {value: 'all'}, 'All'),
+                  m(RadioGroup.Button, {value: 'with'}, 'With pixels'),
+                  m(RadioGroup.Button, {value: 'without'}, 'No pixels'),
+                ],
+              ),
+            ),
+            activeFk !== undefined &&
+              m('.pf-hde-filter-bar__chip', [
+                `pixels=${activeFk.slice(0, 12)}`,
+                m(Button, {
+                  icon: 'close',
+                  compact: true,
+                  variant: ButtonVariant.Minimal,
+                  title: 'Clear duplicate pixel group filter',
+                  onclick: () => replaceMatrixParam('fk', undefined),
+                }),
+              ]),
+            isFiltered &&
+              m(Button, {
+                icon: 'close',
+                label: 'Clear',
+                variant: ButtonVariant.Minimal,
+                compact: true,
+                onclick: clearAll,
+              }),
+          ]),
           m('.pf-hde-card.pf-hde-mb-4', [
             m(DataGrid, {
               schema: SUMMARY_SCHEMA,
               data: [
-                {property: 'Total bitmaps', value: String(rows.length)},
+                {
+                  property: isFiltered ? 'Matching bitmaps' : 'Total bitmaps',
+                  value: isFiltered
+                    ? `${filteredRows.length.toLocaleString()} / ${rows.length.toLocaleString()}`
+                    : String(rows.length),
+                },
                 ...(withPixels.length > 0
                   ? [
                       {
@@ -521,14 +663,27 @@ export function BitmapGalleryView(): m.Component<BitmapGalleryViewAttrs> {
                       },
                     ]
                   : []),
-                {property: 'Total retained', value: fmtSize(totalRetained)},
+                {
+                  property: isFiltered
+                    ? 'Retained (filtered)'
+                    : 'Total retained',
+                  value: fmtSize(totalRetained),
+                },
               ],
               initialColumns: [
                 {id: 'property', field: 'property'},
                 {id: 'value', field: 'value'},
               ],
+              filters: [],
+              disableFilterControls: true,
             }),
           ]),
+          filteredRows.length === 0
+            ? m(EmptyState, {
+                icon: 'filter_list',
+                title: 'No bitmaps match the active filter',
+              })
+            : null,
           withPixels.length > 0
             ? m(
                 '.pf-hde-mb-4',
@@ -559,8 +714,8 @@ export function BitmapGalleryView(): m.Component<BitmapGalleryViewAttrs> {
                   schema: bitmapSchema,
                   data: withPixels.map(bitmapRowToRow),
                   initialColumns: bitmapColumns,
-                  filters,
-                  onFiltersChanged,
+                  filters: [],
+                  disableFilterControls: true,
                   showExportButton: true,
                 }),
               ])
@@ -576,8 +731,8 @@ export function BitmapGalleryView(): m.Component<BitmapGalleryViewAttrs> {
                   schema: bitmapSchema,
                   data: withoutPixels.map(bitmapRowToRow),
                   initialColumns: bitmapColumns,
-                  filters,
-                  onFiltersChanged,
+                  filters: [],
+                  disableFilterControls: true,
                   showExportButton: true,
                 }),
               ])
