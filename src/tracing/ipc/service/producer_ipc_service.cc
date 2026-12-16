@@ -455,7 +455,8 @@ void ProducerIPCService::AttachV2RingBuffer(
   auto pending =
       std::make_shared<DeferredAttachV2RingBufferResponse>(std::move(resp));
   producer->service_endpoint->AttachV2RingBuffer(
-      memory, req.chunk_size_bytes(), [pending](bool accepted) {
+      memory, req.chunk_size_bytes(), req.drain_occupancy_threshold(),
+      [pending](bool accepted) {
         if (!accepted) {
           pending->Reject();
           return;

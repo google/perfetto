@@ -46,6 +46,7 @@ class ProxyProducerEndpoint : public ProducerEndpoint {
   void InitializeV2RingBuffer(const DataSourceConfig&) override;
   void AttachV2RingBuffer(const std::shared_ptr<SharedMemory>&,
                           uint32_t chunk_size_bytes,
+                          uint32_t drain_occupancy_threshold,
                           std::function<void(bool)> callback) override;
   void DrainV2RingBuffer() override;
   size_t shared_buffer_page_size_kb() const override;

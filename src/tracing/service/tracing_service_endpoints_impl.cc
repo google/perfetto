@@ -833,6 +833,7 @@ void ProducerEndpointImpl::InitializeV2RingBuffer(
   auto* arbiter = v2_ring_buffer_arbiter_->get();
   AttachV2RingBuffer(
       arbiter->memory(), arbiter->ring_buffer()->chunk_size(),
+      arbiter->drain_occupancy_threshold(),
       [weak_arbiter = arbiter->GetWeakPtr()](bool reader_attached) {
         // Writers already use the ring buffer, so only a rejection needs
         // handling. |weak_arbiter| is null if the endpoint was destroyed
@@ -847,6 +848,7 @@ void ProducerEndpointImpl::InitializeV2RingBuffer(
 void ProducerEndpointImpl::AttachV2RingBuffer(
     const std::shared_ptr<SharedMemory>& memory,
     uint32_t chunk_size_bytes,
+    uint32_t drain_occupancy_threshold,
     std::function<void(bool)> callback) {
   PERFETTO_DCHECK_THREAD(thread_checker_);
 
@@ -871,7 +873,8 @@ void ProducerEndpointImpl::AttachV2RingBuffer(
 
   v2_ring_buffer_drainer_ =
       std::make_unique<tracing_v2::ServiceRingBufferDrainer>(
-          memory, chunk_size_bytes, id_, client_identity_, this);
+          memory, chunk_size_bytes, drain_occupancy_threshold, id_,
+          client_identity_, this);
   service_->UpdateMemoryGuardrail();
   DrainV2RingBuffer();
   callback(true);

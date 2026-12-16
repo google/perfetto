@@ -82,10 +82,12 @@ class ServiceRingBufferDrainer : public SharedRingBufferReader::Delegate {
   };
 
   // Shares ownership of |memory|. The mapping and |chunk_size_bytes| must
-  // describe a valid ring buffer layout. |delegate| must remain valid until
-  // destruction.
+  // describe a valid ring buffer layout. |drain_occupancy_threshold| is the
+  // producer's untrusted hint for how often the reader publishes read_pos.
+  // |delegate| must remain valid until destruction.
   ServiceRingBufferDrainer(std::shared_ptr<SharedMemory> memory,
                            uint32_t chunk_size_bytes,
+                           uint32_t drain_occupancy_threshold,
                            ProducerID,
                            ClientIdentity,
                            Delegate* delegate);

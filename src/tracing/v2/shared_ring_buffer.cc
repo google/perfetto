@@ -353,7 +353,7 @@ void SharedRingBuffer::PublishReadPosFromSnapshot(uint64_t rw_positions,
   // Wake everyone because one drain pass can free many chunks. Waking one
   // writer could leave capacity unused.
   //
-  // This runs once per pass rather than once per reclaimed chunk.
+  // This runs once per publication rather than once per reclaimed chunk.
   //
   // Waits are bounded, so a failed wake delays writers but cannot strand them.
   base::FutexWake(ReadPosFutexAddress(&ring_header->rw_positions), INT_MAX);
