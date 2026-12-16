@@ -19,6 +19,7 @@ import {ProportionBar} from '../../../../components/widgets/charts/proportion_ba
 import type {Trace} from '../../../../public/trace';
 import {LONG, NUM, STR} from '../../../../trace_processor/query_result';
 import {EmptyState} from '../../../../widgets/empty_state';
+import {HelpTooltip} from '../../../../widgets/help_tooltip';
 import {Inset} from '../../components/inset';
 import {SubPage} from '../../components/page';
 import {deltaColor, formatDelta} from './mem_format';
@@ -308,7 +309,15 @@ export class ProcessMemDetails implements m.ClassComponent<ProcessMemDetailsAttr
       spanSeconds > 0 ? (total / spanSeconds) * 3600 : undefined;
 
     return m(Inset, {className: 'pf-memscope-growth'}, [
-      m('.pf-memscope-growth__label', 'Memory delta'),
+      m('.pf-memscope-growth__label-row', [
+        m('span.pf-memscope-growth__label', 'Memory delta'),
+        m(
+          HelpTooltip,
+          'Net RSS + swap change between the baseline (or first) snapshot ' +
+            'and the selected snapshot. Only categories moving in the overall ' +
+            'direction size the bar; all category deltas appear in the legend.',
+        ),
+      ]),
       m('.pf-memscope-growth__headline', [
         m(
           'span.pf-memscope-growth__delta',

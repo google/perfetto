@@ -13,25 +13,32 @@
 // limitations under the License.
 
 import m from 'mithril';
-import {Icons} from '../../../base/semantic_icons';
-import {Icon} from '../../../widgets/icon';
-import {Tooltip} from '../../../widgets/tooltip';
+import {Icons} from '../base/semantic_icons';
+import {Icon} from './icon';
+import {Tooltip} from './tooltip';
+import './help_tooltip.scss';
+import {classNames} from '../base/classnames';
 
 export interface HelpTooltipAttrs {
-  // Content revealed in the tooltip on hover.
-  readonly content: m.Children;
+  // Optional class name.
+  readonly className?: string;
 }
 
 // A small filled question-mark icon that reveals `content` in a tooltip.
 // Used for section/billboard help text so the visible layout stays terse.
 export const HelpTooltip: m.Component<HelpTooltipAttrs> = {
-  view({attrs}: m.Vnode<HelpTooltipAttrs>) {
+  view({attrs, children}: m.Vnode<HelpTooltipAttrs>) {
+    const {className} = attrs;
     return m(
       Tooltip,
       {
-        trigger: m('span.pf-memscope-help', m(Icon, {icon: Icons.Help})),
+        showDelayMs: 0,
+        trigger: m(Icon, {
+          className: classNames('pf-help-tooltip', className),
+          icon: Icons.Help,
+        }),
       },
-      attrs.content,
+      m('.pf-help-tooltip__content', children),
     );
   },
 };

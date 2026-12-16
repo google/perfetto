@@ -568,9 +568,28 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
     const classCols = [
       {label: 'Class'},
       {label: 'Instances', num: true},
-      {label: 'Shallow', num: true},
-      {label: 'Native', num: true},
-      {label: 'Retained', num: true},
+      {
+        label: 'Shallow',
+        num: true,
+        help:
+          'Memory consumed directly by the instances of this class alone, ' +
+          'excluding objects they reference.',
+      },
+      {
+        label: 'Native',
+        num: true,
+        help:
+          'Native memory registered directly against reachable instances of ' +
+          'this class (e.g. via NativeAllocationRegistry).',
+      },
+      {
+        label: 'Retained',
+        num: true,
+        help:
+          'Total Java + native memory that would be freed if all reachable ' +
+          'instances of this class were garbage collected (from the ' +
+          'dominator tree).',
+      },
       {label: 'Share', num: true},
     ];
     const classRow = (
@@ -666,6 +685,9 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
       Panel,
       m(Panel.Header, {
         title: TITLE,
+        help:
+          'Summary of the selected ART Java heap graph dump (heap_graph). ' +
+          'ART overhead comes from the nearest smaps snapshot.',
         controls: [
           showInTimelineLink(
             trace,
@@ -683,6 +705,10 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
             statCard([
               {
                 label: 'Heap',
+                desc:
+                  'Total shallow size of all objects in the Java heap dump, ' +
+                  'including both reachable objects and unreachable garbage ' +
+                  'awaiting collection.',
                 value: formatBytesIec(cur.totalHeapSize),
                 sub: comparing
                   ? deltaText(
@@ -695,6 +721,10 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
             statCard([
               {
                 label: 'Live objects',
+                desc:
+                  'Total number of object instances recorded in the Java ' +
+                  'heap dump, split below into reachable and unreachable ' +
+                  'counts.',
                 value: cur.totalObjCount.toLocaleString(),
                 sub: comparing
                   ? deltaText(
@@ -710,6 +740,10 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
             statCard([
               {
                 label: 'Registered native',
+                desc:
+                  'Native memory tied to reachable Java objects via ' +
+                  'NativeAllocationRegistry (such as bitmap pixel buffers ' +
+                  'and direct ByteBuffers).',
                 value: formatBytesIec(cur.reachableNativeSize),
                 sub: comparing
                   ? deltaText(
@@ -724,6 +758,10 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
               statCard([
                 {
                   label: 'ART overhead',
+                  desc:
+                    'Resident + swapped memory in ART runtime mappings ' +
+                    '(.art images and JIT code cache) from the nearest smaps ' +
+                    'snapshot.',
                   value: formatBytesIec(curArt),
                   sub:
                     comparing && baseArt !== undefined

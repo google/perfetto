@@ -15,6 +15,7 @@
 import './ratio.scss';
 import m from 'mithril';
 import {ProportionBar} from '../../../components/widgets/charts/proportion_bar';
+import {HelpTooltip} from '../../../widgets/help_tooltip';
 import {Inset} from './inset';
 import {deltaColor, formatDelta} from '../views/landing_page/mem_format';
 import {formatBytesIec} from '../../../base/bytes_format';
@@ -56,7 +57,10 @@ export class Ratio implements m.ClassComponent<RatioAttrs> {
         ` (${formatDelta(d)})`,
       );
     return m(Inset, {className: 'pf-memscope-ratio'}, [
-      m('.pf-memscope-ratio__label', {title: attrs.tooltip}, attrs.label),
+      m('.pf-memscope-ratio__label-row', [
+        m('span.pf-memscope-ratio__label', attrs.label),
+        m(HelpTooltip, attrs.tooltip),
+      ]),
       m('.pf-memscope-ratio__headline', [
         m('span.pf-memscope-ratio__pct', `${Math.round(pct)}%`),
         m('span.pf-memscope-ratio__text', attrs.headline),
