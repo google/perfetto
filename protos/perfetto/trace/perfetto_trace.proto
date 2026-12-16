@@ -418,6 +418,16 @@ enum VmCursorEnum {
   VM_CURSOR_UNSPECIFIED = 0;
   VM_CURSOR_SRC = 1;
   VM_CURSOR_DST = 2;
+
+  // This cursor is valid for VmOpSelect only. It moves SRC and DST along the
+  // same relative_path. For each path component, the VM enters SRC first and
+  // then DST. If SRC does not have the field or element, the VM does not enter
+  // DST for that component. With create_if_not_exist=true on a multi-component
+  // path, earlier components can still create nodes in DST if a later component
+  // is missing in SRC.
+  //
+  // This cursor supports only field_id and array_index path components. The
+  // decoder rejects is_repeated and map_key_field_id.
   VM_CURSOR_BOTH = 3;
 }
 

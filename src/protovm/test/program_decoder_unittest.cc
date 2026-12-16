@@ -252,24 +252,52 @@ TEST(ProgramDecoderTest, RejectsInvalidCursor) {
   }
 }
 
-// Rejects VM_CURSOR_BOTH because not supported yet
-TEST(ProgramDecoderTest, RejectsCursorBoth) {
-  {
-    protozero::HeapBuffered<perfetto::protos::pbzero::VmProgram> proto_program;
-    auto* select = proto_program->add_instructions()->set_select();
-    select->set_cursor(perfetto::protos::pbzero::VM_CURSOR_BOTH);
-    select->add_relative_path()->set_field_id(1);
+TEST(ProgramDecoderTest, RejectsRegLoadWithCursorBoth) {
+  perfetto::protos::VmProgram proto_program{};
+  auto* reg_load = proto_program.add_instructions()->mutable_reg_load();
+  reg_load->set_cursor(perfetto::protos::VM_CURSOR_BOTH);
+  reg_load->set_dst_register(0);
 
+  std::string bytes = proto_program.SerializeAsString();
+  StatusOr<Program> program = DecodeProgram(AsConstBytes(bytes));
+  ASSERT_TRUE(program.IsAbort());
+}
+
+TEST(ProgramDecoderTest, RejectsCursorBothSelectWithUnsupportedPathComponent) {
+  // is_repeated (inlined)
+  {
+    perfetto::protos::VmProgram proto_program{};
+    auto* select = proto_program.add_instructions()->mutable_select();
+    select->set_cursor(perfetto::protos::VM_CURSOR_BOTH);
+    auto* component = select->add_relative_path();
+    component->set_field_id(1);
+    component->set_is_repeated(true);
     std::string bytes = proto_program.SerializeAsString();
     StatusOr<Program> program = DecodeProgram(AsConstBytes(bytes));
     ASSERT_TRUE(program.IsAbort());
   }
+  // is_repeated (non-inlined)
   {
-    protozero::HeapBuffered<perfetto::protos::pbzero::VmProgram> proto_program;
-    auto* reg_load = proto_program->add_instructions()->set_reg_load();
-    reg_load->set_cursor(perfetto::protos::pbzero::VM_CURSOR_BOTH);
-    reg_load->set_dst_register(0);
-
+    perfetto::protos::VmProgram proto_program{};
+    auto* select = proto_program.add_instructions()->mutable_select();
+    select->set_cursor(perfetto::protos::VM_CURSOR_BOTH);
+    select->add_relative_path()->set_field_id(1);
+    auto* component = select->add_relative_path();
+    component->set_field_id(2);
+    component->set_is_repeated(true);
+    std::string bytes = proto_program.SerializeAsString();
+    StatusOr<Program> program = DecodeProgram(AsConstBytes(bytes));
+    ASSERT_TRUE(program.IsAbort());
+  }
+  // map_key_field_id
+  {
+    perfetto::protos::VmProgram proto_program{};
+    auto* select = proto_program.add_instructions()->mutable_select();
+    select->set_cursor(perfetto::protos::VM_CURSOR_BOTH);
+    select->add_relative_path()->set_field_id(1);
+    auto* map_key = select->add_relative_path();
+    map_key->set_map_key_field_id(2);
+    map_key->set_register_to_match(0);
     std::string bytes = proto_program.SerializeAsString();
     StatusOr<Program> program = DecodeProgram(AsConstBytes(bytes));
     ASSERT_TRUE(program.IsAbort());

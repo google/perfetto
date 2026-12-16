@@ -71,6 +71,7 @@ enum class CursorSelection : uint8_t {
   kUnspecified = 0,
   kSrc = 1,
   kDst = 2,
+  kBoth = 3,
 };
 
 struct Instruction {
