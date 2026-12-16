@@ -24,6 +24,7 @@ export const SMAPS_CATEGORY_CASE_SQL = `
       THEN 'java'
     WHEN s.path GLOB '[anon:scudo*' OR s.path GLOB '[anon:libc_malloc*'
       OR s.path GLOB '[anon:jemalloc*' OR s.path GLOB '[anon:GWP-ASan*'
+      OR s.path GLOB '[anon:partition_alloc*' OR s.path GLOB '[anon:.bss*'
       OR s.path = '[heap]'
       THEN 'native'
     WHEN s.path = '[stack]' OR s.path GLOB '[anon:stack*'

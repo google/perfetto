@@ -13,18 +13,19 @@
 // limitations under the License.
 
 // The "Memory Breakdown" panel: a complete breakdown of resident
-// memory for one process, from smaps, rendered as a nested flame-chart. The
-// Native and Java blocks are optionally split a third level using cross-source
-// figures (heapprofd unreleased / heap-graph reachable). Self-contained: owns
-// its own query slot and loading logic and shows the latest smaps snapshot.
+// memory for one process, from smaps, rendered as an interactive SVG treemap.
+// The Native and Java blocks are optionally split a third level using
+// cross-source figures (heapprofd unreleased / heap-graph reachable).
+// Self-contained: owns its own query slot and loading logic and shows the
+// selected smaps snapshot.
 
 import m from 'mithril';
 import {AsyncMemo} from '../../../../../base/async_memo';
 import {Time, type time} from '../../../../../base/time';
 import {
-  FlamegraphChart,
-  type FlamegraphChartSegment,
-} from '../../../../../components/widgets/charts/flamegraph_chart';
+  TreemapSvg,
+  type TreemapSegment,
+} from '../../../../../components/widgets/charts_svg/treemap_svg';
 import type {Trace} from '../../../../../public/trace';
 import {SMAPS_TRACK_KIND} from '../../../../../public/track_kinds';
 import {LONG, NUM, STR} from '../../../../../trace_processor/query_result';
@@ -141,7 +142,7 @@ interface MemExtras {
 // the whole tree (and its baseline diff) on each one is wasted work. In compare
 // mode each block carries its Δ vs the baseline snapshot's tree.
 interface MemTreeResult {
-  readonly tree: FlamegraphChartSegment;
+  readonly tree: TreemapSegment;
 }
 
 interface MemoryMapData {
@@ -284,10 +285,9 @@ export class MemoryMap implements m.ClassComponent<MemoryMapAttrs> {
         m('.pf-memscope-memmap', [
           m(Callout, {icon: 'lightbulb', intent: Intent.Primary}, insight),
           tree !== undefined
-            ? m(FlamegraphChart, {
+            ? m(TreemapSvg, {
                 data: tree,
                 formatValue: formatBytesIec,
-                hideRoot: true,
               })
             : m('.pf-memscope-placeholder', 'Building memory map…'),
         ]),
@@ -437,19 +437,20 @@ async function loadExtras(
   return {nativeSeen, javaReachable};
 }
 
-// Builds the nested region tree for one snapshot, shaped for FlameChartSimple.
+// Builds the nested region tree for one snapshot, shaped for TreemapSvg.
 // The root is the resident+swap total; each level splits proportionally:
 //   root        → File-backed / Anonymous / Graphics / Other
 //   File-backed → .so / .jar-.oat / resources / other
 //   Anonymous   → Native / Java / Thread stacks / Other anon
 //   Native      → Seen by profiler / Allocator overhead
 //   Java        → Reachable / Unreachable / other
-// `baseByLabel` (compare mode) adds a "Δ vs baseline" line to each tooltip.
+// `baseByLabel` (compare mode) adds a "Δ vs baseline" line to each tooltip
+// and inline legend badge.
 function buildMemTree(
   snap: MemSnapshot,
   extras: MemExtras,
   baseByLabel?: Map<string, number>,
-): FlamegraphChartSegment {
+): TreemapSegment {
   const get = (key: string) => snap.byCategory.get(key);
   const resSwap = (r?: CategoryBytes) => (r ? r.rss + r.swap : 0);
 
@@ -485,27 +486,33 @@ function buildMemTree(
     label: string,
     bytes: number,
     color: string,
-    children: FlamegraphChartSegment[] = [],
-  ): FlamegraphChartSegment => {
+    children: TreemapSegment[] = [],
+  ): TreemapSegment => {
     const share = total > 0 ? ((bytes / total) * 100).toFixed(1) : '0';
     const tip: m.Children = [
-      m('.pf-flamechart-tooltip__name', label),
-      m(
-        '.pf-flamechart-tooltip__value',
-        `${formatBytesIec(bytes)} - ${share}%`,
-      ),
+      m('.pf-hierarchy-tooltip__name', label),
+      m('.pf-hierarchy-tooltip__value', `${formatBytesIec(bytes)} - ${share}%`),
     ];
     const baseBytes = baseByLabel?.get(label);
-    if (baseBytes !== undefined) {
-      tip.push(
-        deltaText(bytes - baseBytes, `Δ ${formatDelta(bytes - baseBytes)}`),
-      );
+    const delta =
+      baseBytes !== undefined
+        ? deltaText(bytes - baseBytes, `Δ ${formatDelta(bytes - baseBytes)}`)
+        : undefined;
+    if (delta !== undefined) {
+      tip.push(delta);
     }
     const info = MEMMAP_BLOCK_INFO[label];
     if (info !== undefined) {
-      tip.push(m('.pf-flamechart-tooltip__desc', info));
+      tip.push(m('.pf-hierarchy-tooltip__desc', info));
     }
-    return {name: label, value: bytes, cssColor: color, children, tooltip: tip};
+    return {
+      name: label,
+      value: bytes,
+      color,
+      children,
+      delta,
+      tooltip: tip,
+    };
   };
 
   // File-backed second level: split into path buckets, scaled so they sum to
@@ -571,7 +578,7 @@ function buildMemTree(
 // Flattens a region tree to a label → bytes map, for diffing one snapshot's
 // tree against another's (labels are unique across the tree).
 function flattenMemTree(
-  seg: FlamegraphChartSegment,
+  seg: TreemapSegment,
   out: Map<string, number>,
 ): Map<string, number> {
   out.set(seg.name, seg.value);
