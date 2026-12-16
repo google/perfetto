@@ -17,6 +17,7 @@
 #include "src/trace_processor/importers/proto/graphics_event_module.h"
 
 #include <cstdint>
+#include <optional>
 #include <utility>
 
 #include "perfetto/ext/base/flat_hash_map.h"
@@ -127,6 +128,10 @@ void GraphicsEventModule::TokenizeGpuCounterEvent(
 
     GpuCounterDescriptor::Decoder desc(interned->counter_descriptor());
     auto gpu_id = interned->gpu_id();
+    std::optional<uint32_t> gpu_domain_id;
+    if (interned->has_gpu_domain_id()) {
+      gpu_domain_id = interned->gpu_domain_id();
+    }
     auto group_metadata = parser_.BuildGroupMetadata(desc);
 
     base::FlatHashMap<uint32_t, GpuCounterSequenceState::CounterTrackInfo>
@@ -137,7 +142,8 @@ void GraphicsEventModule::TokenizeGpuCounterEvent(
       if (!spec.has_counter_id() || !spec.has_name()) {
         continue;
       }
-      auto track_id = parser_.InternGpuCounterTrack(gpu_id, spec);
+      auto track_id =
+          parser_.InternGpuCounterTrack(gpu_id, spec, gpu_domain_id);
       if (counter_id_to_track.Insert(spec.counter_id(), track_id).second) {
         parser_.InsertCounterGroups(track_id, spec, group_metadata);
       }

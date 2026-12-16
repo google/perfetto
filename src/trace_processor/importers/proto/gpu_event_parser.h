@@ -65,8 +65,8 @@ class GpuEventParser {
       base::FlatHashMap<uint32_t, GpuCounterSequenceState::CounterTrackInfo>;
   TrackId InternGpuCounterTrack(
       int32_t gpu_id,
-      const protos::pbzero::GpuCounterDescriptor::GpuCounterSpec::Decoder&
-          spec);
+      const protos::pbzero::GpuCounterDescriptor::GpuCounterSpec::Decoder& spec,
+      std::optional<uint32_t> gpu_domain_id = std::nullopt);
   GroupMetadataMap BuildGroupMetadata(
       const protos::pbzero::GpuCounterDescriptor::Decoder& desc);
   void InsertCounterGroups(

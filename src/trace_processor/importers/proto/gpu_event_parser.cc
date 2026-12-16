@@ -332,46 +332,51 @@ StringId GpuEventParser::FormatCounterUnit(
 
 TrackId GpuEventParser::InternGpuCounterTrack(
     int32_t gpu_id,
-    const GpuCounterDescriptor::GpuCounterSpec::Decoder& spec) {
+    const GpuCounterDescriptor::GpuCounterSpec::Decoder& spec,
+    std::optional<uint32_t> gpu_domain_id) {
   auto name = spec.name();
   auto name_id = context_->storage->InternString(name);
   auto desc_id = context_->storage->InternString(spec.description());
   auto unit_id = FormatCounterUnit(spec);
 
-  auto ugpu =
-      context_->gpu_tracker->GetOrCreateGpu(static_cast<uint32_t>(gpu_id));
+  auto gpu = static_cast<uint32_t>(gpu_id);
+  auto ugpu = context_->gpu_tracker->GetOrCreateGpu(gpu);
+  auto args = [&](ArgsInserter& inserter) {
+    inserter.AddArg(description_id_, Variadic::String(desc_id));
+    inserter.AddArg(counter_id_id_,
+                    Variadic::UnsignedInteger(spec.counter_id()));
+    if (spec.has_short_description()) {
+      inserter.AddArg(short_description_id_,
+                      Variadic::String(context_->storage->InternString(
+                          spec.short_description())));
+    }
+    if (spec.has_value_type() &&
+        spec.value_type() !=
+            GpuCounterDescriptor::GpuCounterSpec::VALUE_TYPE_UNSPECIFIED) {
+      using ValueType = GpuCounterDescriptor::GpuCounterSpec::ValueType;
+      AddProtoEnumArg(context_->storage.get(), inserter, value_type_id_,
+                      GpuCounterDescriptor::GpuCounterSpec::ValueType_Name(
+                          static_cast<ValueType>(spec.value_type())));
+    }
+    if (spec.has_standard_counter() &&
+        spec.standard_counter() !=
+            GpuCounterDescriptor::STANDARD_COUNTER_UNSPECIFIED) {
+      using StandardCounter = GpuCounterDescriptor::StandardCounter;
+      AddProtoEnumArg(
+          context_->storage.get(), inserter, standard_counter_id_,
+          GpuCounterDescriptor::StandardCounter_Name(
+              static_cast<StandardCounter>(spec.standard_counter())));
+    }
+  };
+  if (gpu_domain_id) {
+    return context_->track_tracker->InternTrack(
+        tracks::kGpuDomainCounterBlueprint,
+        tracks::Dimensions(ugpu.value, gpu, *gpu_domain_id, name),
+        tracks::DynamicName(name_id), args, tracks::DynamicUnit(unit_id));
+  }
   return context_->track_tracker->InternTrack(
-      tracks::kGpuCounterBlueprint,
-      tracks::Dimensions(ugpu.value, static_cast<uint32_t>(gpu_id), name),
-      tracks::DynamicName(name_id),
-      [&, this](ArgsInserter& inserter) {
-        inserter.AddArg(description_id_, Variadic::String(desc_id));
-        inserter.AddArg(counter_id_id_,
-                        Variadic::UnsignedInteger(spec.counter_id()));
-        if (spec.has_short_description()) {
-          inserter.AddArg(short_description_id_,
-                          Variadic::String(context_->storage->InternString(
-                              spec.short_description())));
-        }
-        if (spec.has_value_type() &&
-            spec.value_type() !=
-                GpuCounterDescriptor::GpuCounterSpec::VALUE_TYPE_UNSPECIFIED) {
-          using ValueType = GpuCounterDescriptor::GpuCounterSpec::ValueType;
-          AddProtoEnumArg(context_->storage.get(), inserter, value_type_id_,
-                          GpuCounterDescriptor::GpuCounterSpec::ValueType_Name(
-                              static_cast<ValueType>(spec.value_type())));
-        }
-        if (spec.has_standard_counter() &&
-            spec.standard_counter() !=
-                GpuCounterDescriptor::STANDARD_COUNTER_UNSPECIFIED) {
-          using StandardCounter = GpuCounterDescriptor::StandardCounter;
-          AddProtoEnumArg(
-              context_->storage.get(), inserter, standard_counter_id_,
-              GpuCounterDescriptor::StandardCounter_Name(
-                  static_cast<StandardCounter>(spec.standard_counter())));
-        }
-      },
-      tracks::DynamicUnit(unit_id));
+      tracks::kGpuCounterBlueprint, tracks::Dimensions(ugpu.value, gpu, name),
+      tracks::DynamicName(name_id), args, tracks::DynamicUnit(unit_id));
 }
 
 GpuEventParser::GroupMetadataMap GpuEventParser::BuildGroupMetadata(

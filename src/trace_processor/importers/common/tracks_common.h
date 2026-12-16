@@ -491,6 +491,17 @@ inline constexpr auto kGpuCounterBlueprint = tracks::CounterBlueprint(
                                 tracks::kNameFromTraceDimensionBlueprint),
     tracks::DynamicNameBlueprint());
 
+// Keep the same track type for consumers while including the domain in the
+// identity of counters that declare one. A missing domain is not domain 0.
+inline constexpr auto kGpuDomainCounterBlueprint = tracks::CounterBlueprint(
+    "gpu_counter",
+    tracks::DynamicUnitBlueprint(),
+    tracks::DimensionBlueprints(tracks::kUgpuDimensionBlueprint,
+                                tracks::kGpuIdDimensionBlueprint,
+                                tracks::UintDimensionBlueprint("gpu_domain"),
+                                tracks::kNameFromTraceDimensionBlueprint),
+    tracks::DynamicNameBlueprint());
+
 // End counter blueprints.
 
 }  // namespace perfetto::trace_processor::tracks

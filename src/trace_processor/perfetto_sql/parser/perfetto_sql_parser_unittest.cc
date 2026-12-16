@@ -752,7 +752,7 @@ TEST_F(PerfettoSqlParserTest, PipelineSyntaxDoesNotLeakIntoSql) {
       testing::ElementsAre(testing::VariantWith<SqliteSql>(SqliteSql{})));
   ASSERT_THAT(
       *Parse(SqlSource::FromExecuteQuery(
-          "SELECT paths, siblings, parent, indirect, invert, expand, charge, "
+          "SELECT paths, parent, indirect, invert, expand, charge, "
           "leaf, root, find, nearest, ancestor, descendant, self, "
           "contract, absorb, prune, reparent FROM t")),
       testing::ElementsAre(testing::VariantWith<SqliteSql>(SqliteSql{})));
@@ -783,7 +783,9 @@ TEST_F(PerfettoSqlParserTest, TreeGrammarRejections) {
            "TREE PRUNE AT t OVER t",
            "TREE KEEP IF DESCENDANT OF t",
            "TREE FLATTEN RECURSION BY a",
-           "TREE MERGE SIBLINGS BY a ORDERED AGGREGATE SUM(b) AS b",
+           "TREE MERGE SIBLINGS BY a AGGREGATE SUM(b) AS b",
+           "TREE MERGE CONSECUTIVE PATHS BY a AGGREGATE SUM(b) AS b",
+           "TREE MERGE PATHS BY a ORDERED AGGREGATE SUM(b) AS b",
            "TREE EXPAND DOWN t BY a ORDERED BY b",
        }) {
     std::string sql = std::string("FROM (SELECT 1 AS a) AS s |> ") + stage;
@@ -834,10 +836,10 @@ TEST_F(PerfettoSqlParserTest, StagesNotSupportedYet) {
             "TREE ABSORB"},
            {"TREE PRUNE AT t", "TREE PRUNE"},
            {"TREE REPARENT TO NEAREST ANCESTOR IN t", "TREE REPARENT"},
-           {"TREE MERGE SIBLINGS BY a AGGREGATE SUM(b) AS b",
-            "TREE MERGE SIBLINGS"},
-           {"TREE MERGE CONSECUTIVE SIBLINGS BY a, b AGGREGATE SUM(c) AS c",
-            "TREE MERGE SIBLINGS"},
+           {"TREE KEY PATHS BY a, b ORDER BY c, x AS (k, p)",
+            "TREE KEY PATHS with ORDER BY"},
+           {"TREE MERGE PATHS BY a, b ORDER BY c, x AGGREGATE SUM(c) AS c",
+            "TREE MERGE PATHS with ORDER BY"},
            {"TREE MERGE INTO PARENT BY a AGGREGATE SUM(b) AS b",
             "TREE MERGE INTO PARENT"},
            {"TREE MERGE INTO PARENT BY a INDIRECT AGGREGATE SUM(b) AS b",

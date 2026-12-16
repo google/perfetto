@@ -363,6 +363,10 @@ the rows already walk the tree that way, and `TreeKeyPaths`, which streams:
 
 Memory grows with the number of nodes and paths. No rows are held.
 
+A `TREE MERGE PATHS` stage is a `TREE KEY PATHS` stage followed by an
+`AGGREGATE` grouped by the two keys and the columns. It has no operator of its
+own.
+
 ---
 
 ## `GRAPH ... TREE`

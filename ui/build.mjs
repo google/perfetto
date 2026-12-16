@@ -762,11 +762,7 @@ function buildWasm(skipWasmBuild) {
 function copySyntaqliteRuntime() {
   const srcDir = pjoin(ROOT_DIR, 'ui/node_modules/syntaqlite/wasm');
   const dstDir = pjoin(cfg.outDistDir, 'assets');
-  for (const fname of [
-    'syntaqlite-runtime.js',
-    'syntaqlite-runtime.wasm',
-    'syntaqlite-sqlite.wasm',
-  ]) {
+  for (const fname of ['syntaqlite-runtime.js', 'syntaqlite-runtime.wasm']) {
     addTask(cp, [pjoin(srcDir, fname), pjoin(dstDir, fname)]);
     // The bigtrace bundle resolves assets against its own serving root.
     if (cfg.bigtrace) {

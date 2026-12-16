@@ -54,6 +54,35 @@ base::StatusOr<ColumnId> FindRequiredColumn(Translator* t,
   return *column;
 }
 
+// A column of a tree stage's BY list, named without its qualifier.
+struct PathColumn {
+  NamedColumn column;
+  uint32_t node = 0;
+};
+
+// Resolves a BY list, keeping the first of columns listed twice.
+base::StatusOr<std::vector<PathColumn>> ResolvePathColumns(Translator* t,
+                                                           uint32_t list_id) {
+  std::vector<PathColumn> columns;
+  const auto* list =
+      Node<SyntaqlitePerfettoPipeColumnList>(t->parser(), list_id);
+  for (uint32_t i = 0; i < syntaqlite_list_count(list); ++i) {
+    uint32_t item_id = syntaqlite_list_child_id(list, i);
+    const auto* item = Node<SyntaqlitePerfettoPipeColumn>(t->parser(), item_id);
+    std::optional<NameId> qualifier;
+    if (IsSpanPresent(item->qualifier)) {
+      qualifier = t->Name(item->qualifier);
+    }
+    NameId name = t->Name(item->name);
+    ASSIGN_OR_RETURN(ColumnId id, t->Resolve(qualifier, name, item_id));
+    if (std::none_of(columns.begin(), columns.end(),
+                     [id](const PathColumn& c) { return c.column.id == id; })) {
+      columns.push_back({NamedColumn{name, id}, item_id});
+    }
+  }
+  return columns;
+}
+
 }  // namespace
 
 base::Status TranslateTreeAccumulate(Translator* t, uint32_t stage) {
@@ -82,26 +111,18 @@ base::Status TranslateTreeAccumulate(Translator* t, uint32_t stage) {
 base::Status TranslateTreeKeyPaths(Translator* t, uint32_t stage) {
   t->SetOperation("TREE KEY PATHS");
   const auto* n = Node<SyntaqlitePerfettoTreeKeyPaths>(t->parser(), stage);
+  if (syntaqlite_node_is_present(n->order)) {
+    return t->Unsupported(stage, "TREE KEY PATHS with ORDER BY");
+  }
 
   ASSIGN_OR_RETURN(ColumnId node_column, t->Resolve(t->Name("id"), stage));
   ASSIGN_OR_RETURN(ColumnId parent_column,
                    t->Resolve(t->Name("parent_id"), stage));
-
+  ASSIGN_OR_RETURN(std::vector<PathColumn> columns,
+                   ResolvePathColumns(t, n->columns));
   std::vector<ColumnId> keys;
-  const auto* list =
-      Node<SyntaqlitePerfettoPipeColumnList>(t->parser(), n->columns);
-  for (uint32_t i = 0; i < syntaqlite_list_count(list); ++i) {
-    uint32_t item_id = syntaqlite_list_child_id(list, i);
-    const auto* item = Node<SyntaqlitePerfettoPipeColumn>(t->parser(), item_id);
-    std::optional<NameId> qualifier;
-    if (IsSpanPresent(item->qualifier)) {
-      qualifier = t->Name(item->qualifier);
-    }
-    ASSIGN_OR_RETURN(ColumnId key,
-                     t->Resolve(qualifier, t->Name(item->name), item_id));
-    if (std::find(keys.begin(), keys.end(), key) == keys.end()) {
-      keys.push_back(key);
-    }
+  for (const PathColumn& column : columns) {
+    keys.push_back(column.column.id);
   }
 
   NameId path_name = t->Name(n->key_name);
@@ -111,6 +132,50 @@ base::Status TranslateTreeKeyPaths(Translator* t, uint32_t stage) {
   t->SetRoot(built.relation);
   t->Append(NamedColumn{path_name, built.path}, stage);
   t->Append(NamedColumn{parent_path_name, built.parent_path}, stage);
+  return base::OkStatus();
+}
+
+base::Status TranslateTreeMergePaths(Translator* t, uint32_t stage) {
+  t->SetOperation("TREE MERGE PATHS");
+  const auto* n = Node<SyntaqlitePerfettoTreeMergePaths>(t->parser(), stage);
+  if (syntaqlite_node_is_present(n->order)) {
+    return t->Unsupported(stage, "TREE MERGE PATHS with ORDER BY");
+  }
+
+  ASSIGN_OR_RETURN(ColumnId node_column, t->Resolve(t->Name("id"), stage));
+  ASSIGN_OR_RETURN(ColumnId parent_column,
+                   t->Resolve(t->Name("parent_id"), stage));
+  ASSIGN_OR_RETURN(std::vector<PathColumn> columns,
+                   ResolvePathColumns(t, n->columns));
+  std::vector<ColumnId> keys;
+  for (const PathColumn& column : columns) {
+    keys.push_back(column.column.id);
+  }
+
+  // Nodes with the same path are one node of the merged tree, so the path
+  // keys become its id and parent_id.
+  NameId id_name = t->Name("id");
+  NameId parent_id_name = t->Name("parent_id");
+  auto paths = t->builder().TreeKeyPaths(t->root(), node_column, parent_column,
+                                         keys, id_name, parent_id_name);
+  std::vector<ColumnId> group_keys = {paths.path, paths.parent_path};
+  group_keys.insert(group_keys.end(), keys.begin(), keys.end());
+
+  ASSIGN_OR_RETURN(Translator::TranslatedAggregates aggs,
+                   t->TranslateAggregateList(n->aggregates));
+  auto built = t->builder().Aggregate(paths.relation, group_keys, aggs.items);
+  t->SetRoot(built.relation);
+
+  t->ReplaceRow({});
+  t->ClearAliases();
+  t->Append(NamedColumn{id_name, paths.path}, stage);
+  t->Append(NamedColumn{parent_id_name, paths.parent_path}, stage);
+  for (const PathColumn& column : columns) {
+    t->Append(column.column, column.node);
+  }
+  for (size_t i = 0; i < aggs.items.size(); ++i) {
+    t->Append(NamedColumn{aggs.items[i].name, built.columns[i]}, aggs.nodes[i]);
+  }
   return base::OkStatus();
 }
 
