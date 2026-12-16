@@ -97,9 +97,8 @@ export class CompositionTimeline implements m.ClassComponent<CompositionTimeline
     const lastIdx = snaps.length - 1;
     const idxOfTs = (ts: time) => snaps.indexOf(nearestByTs(snaps, ts)!);
     const selIdx = selection !== undefined ? idxOfTs(selection.sel) : lastIdx;
-    let baseIdx =
+    const baseIdx =
       selection?.base !== undefined ? idxOfTs(selection.base) : undefined;
-    if (baseIdx === selIdx) baseIdx = undefined;
     const snap = snaps[selIdx]!;
     const base = baseIdx !== undefined ? snaps[baseIdx] : undefined;
 
@@ -177,7 +176,8 @@ export class CompositionTimeline implements m.ClassComponent<CompositionTimeline
               // In compare mode the range runs baseline → selected; colour the
               // baseline (start) red and the selected end snapshot green.
               base !== undefined &&
-                baseIdx !== undefined && {
+                baseIdx !== undefined &&
+                baseIdx !== selIdx && {
                   x: base.x,
                   label: `#${baseIdx + 1}`,
                   color: 'var(--pf-color-danger)',
@@ -193,7 +193,12 @@ export class CompositionTimeline implements m.ClassComponent<CompositionTimeline
               color?: string;
             }>,
             selection:
-              base !== undefined ? {start: base.x, end: snap.x} : undefined,
+              base !== undefined && baseIdx !== selIdx
+                ? {
+                    start: Math.min(base.x, snap.x),
+                    end: Math.max(base.x, snap.x),
+                  }
+                : undefined,
             onPointClick: (x: number) => {
               onSelect({sel: snaps[nearestSnap(x)]!.ts});
             },

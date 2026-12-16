@@ -18,10 +18,13 @@ import {
   LineChartSvg,
   type LineChartData,
 } from '../../../components/widgets/charts_svg/line_chart_svg';
+import {Anchor} from '../../../widgets/anchor';
 import {Button, ButtonVariant} from '../../../widgets/button';
 import {Intent} from '../../../widgets/common';
+import {CopyToClipboardButton} from '../../../widgets/copy_to_clipboard_button';
 import {Icon} from '../../../widgets/icon';
 import {Billboard} from '../components/billboard';
+import {Callout} from '../components/callout';
 import {ProgressBar} from '../components/progress_bar';
 import {
   billboardBytes,
@@ -40,12 +43,19 @@ export interface ProfilePageAttrs {
   readonly processName: string;
   readonly pid: number;
   readonly startMs: number;
+  readonly recordVideo: boolean;
+  readonly isUserDebug: boolean;
   readonly chartData?: LineChartData;
   readonly baseline?: {anonSwap: number; file: number; dmabuf: number};
   readonly onStop: () => void;
   readonly onStopAndDownload: () => void;
   readonly onCancel: () => void;
 }
+
+const DISPLAY_VIDEO_UNLOCK_CMD =
+  'adb shell setprop debug.tracing_video_allowed true';
+const DISPLAY_VIDEO_DOCS_URL =
+  'https://perfetto.dev/docs/data-sources/video-frames';
 
 function formatElapsed(startMs: number): string {
   const sec = Math.floor((Date.now() - startMs) / 1000);
@@ -117,6 +127,15 @@ export class ProfilePage implements m.ClassComponent<ProfilePageAttrs> {
                     m('span.pf-memscope-source-chip__meta', 'every 10 s'),
                   ),
                 ),
+                attrs.recordVideo &&
+                  m(
+                    '.pf-memscope-source-chip',
+                    m(
+                      '.pf-memscope-source-chip__name',
+                      m(Icon, {icon: 'videocam'}),
+                      'display.video',
+                    ),
+                  ),
               ),
             ),
 
@@ -146,6 +165,38 @@ export class ProfilePage implements m.ClassComponent<ProfilePageAttrs> {
             ),
         ],
       ),
+
+      !stopped &&
+        attrs.recordVideo &&
+        !attrs.isUserDebug &&
+        m(
+          Callout,
+          {intent: Intent.Warning},
+          m('.pf-memscope-video-callout', [
+            m('span', [
+              'On user builds, display video requires running ',
+              m('code', DISPLAY_VIDEO_UNLOCK_CMD),
+              ' before profiling (resets on reboot).',
+            ]),
+            m('.pf-memscope-video-callout__actions', [
+              m(CopyToClipboardButton, {
+                textToCopy: DISPLAY_VIDEO_UNLOCK_CMD,
+                label: 'Copy command',
+                variant: ButtonVariant.Outlined,
+                compact: true,
+              }),
+              m(
+                Anchor,
+                {
+                  href: DISPLAY_VIDEO_DOCS_URL,
+                  target: '_blank',
+                  icon: Icons.ExternalLink,
+                },
+                'Docs',
+              ),
+            ]),
+          ]),
+        ),
 
       renderBillboards(attrs.chartData, attrs.baseline),
       renderBreakdownChart(attrs),

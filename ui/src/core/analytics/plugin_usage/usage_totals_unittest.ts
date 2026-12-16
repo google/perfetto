@@ -13,6 +13,8 @@
 // limitations under the License.
 
 import {describe, expect, test} from 'vitest';
+import {featureName} from '../../../base/feature_name';
+import {attributionKey} from '../../ownership';
 import {UsageTotals} from './usage_totals';
 
 describe('UsageTotals', () => {
@@ -37,9 +39,20 @@ describe('UsageTotals', () => {
     );
   });
 
-  test('lists only owners with some usage', () => {
+  test('lists only entries with some usage and separates features from their owner', () => {
     const totals = new UsageTotals();
-    totals.addInteraction('clicked');
-    expect([...totals.counts.keys()]).toEqual(['clicked']);
+    const featureKey = attributionKey({
+      owner: 'a',
+      feature: featureName('cpu_chart'),
+    });
+    totals.addInteraction('a');
+    totals.addInteraction(featureKey);
+    totals.addMouseMs(featureKey, 250);
+    expect(totals.counts).toEqual(
+      new Map([
+        ['a', {screenSamples: 0, mouseMs: 0, interactions: 1}],
+        [featureKey, {screenSamples: 0, mouseMs: 250, interactions: 1}],
+      ]),
+    );
   });
 });

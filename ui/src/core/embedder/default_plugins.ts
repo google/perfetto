@@ -40,7 +40,6 @@ export const defaultPlugins = [
   'com.android.CujFrameDebugTrack',
   'com.android.DayExplorer',
   'com.android.GpuWorkPeriod',
-  'com.android.HeapDumpExplorer',
   'com.android.LargeScreensPerf',
   'com.android.MemoryViz',
   'com.android.PinAndroidPerfMetrics',

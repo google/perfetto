@@ -110,16 +110,23 @@ export class HighPrecisionTimeSpan {
     center: number,
     minDur: number = 0,
   ): HighPrecisionTimeSpan {
+    if (!Number.isFinite(ratio) || !Number.isFinite(center)) {
+      return this;
+    }
     const currentDuration = this.duration;
     const newDuration = Math.max(currentDuration * ratio, minDur);
     // Delta between new and old duration
     // +ve if new duration is shorter than old duration
     const durationDeltaNanos = currentDuration - newDuration;
+    const startOffset = durationDeltaNanos * center;
+    if (!Number.isFinite(newDuration) || !Number.isFinite(startOffset)) {
+      return this;
+    }
     // If offset is 0, don't move the start at all
     // If offset if 1, move the start by the amount the duration has changed
     // If new duration is shorter - move start to right
     // If new duration is longer - move start to left
-    const start = this.start.addNumber(durationDeltaNanos * center);
+    const start = this.start.addNumber(startOffset);
     return new HighPrecisionTimeSpan(start, newDuration);
   }
 

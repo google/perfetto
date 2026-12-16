@@ -19,54 +19,23 @@
 
 #include <cstdint>
 #include <string>
-#include <vector>
-
-#include "perfetto/ext/base/status_or.h"
-#include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
-#include "src/trace_processor/perfetto_sql/pipeline/plan_key.h"
-#include "src/trace_processor/perfetto_sql/pipeline/plan_serialization.h"
 
 namespace perfetto::trace_processor::pipeline {
 
-// -----------------------------------------------------------------------------
-// SQL integration
-// -----------------------------------------------------------------------------
+// Maximum number of output columns supported by the `__intrinsic_pipeline`
+// SQLite table function.
+inline constexpr uint32_t kMaxPipelineColumns = 256;
 
-// The table function which runs a serialized plan. It outputs at most
-// kMaxPipelineColumns columns.
+// Table function that runs a serialized PreparedStatement.
 inline constexpr char kPipelineFunction[] = "__intrinsic_pipeline";
 
-// The aggregate which builds a dataframe of a relation's rows, for a pipeline
-// to read: `__intrinsic_dataframe_agg('a,b', a, b)`.
+// Aggregate function that materializes a SQL subquery into a dataframe.
 inline constexpr char kDataframeAggFunction[] = "__intrinsic_dataframe_agg";
 
-// The function which gathers the dataframes a pipeline reads into the one
-// argument the table function takes them in:
-// `__intrinsic_dataframes((SELECT ...), (SELECT ...))`.
+// Function that packs hoisted dataframe inputs into a single argument.
 inline constexpr char kDataframesFunction[] = "__intrinsic_dataframes";
 
-// A plan whose SQL sources have been moved out into dataframe arguments: the
-// plan reads its i-th SQL source as dataframe argument i, and `args[i]` is the
-// SQL building it.
-struct PlanWithDataframeArgs {
-  LogicalPlan plan;
-  std::vector<std::string> args;
-};
-PlanWithDataframeArgs MoveSqlSourcesToDataframeArgs(LogicalPlan plan);
-
-// SQL reading `plan`'s output under its own column names. The plan is
-// serialized into the SQL, stamped with `key`, and each relation it reads from
-// SQL is built into a dataframe where that SQL runs, so it sees whatever is in
-// scope there.
-base::StatusOr<std::string> SelectPipelineSql(const LogicalPlan& plan,
-                                              const PlanKey& key);
-
-// -----------------------------------------------------------------------------
-// SQL quoting
-// -----------------------------------------------------------------------------
-
 std::string QuoteIdentifier(const std::string& name);
-
 std::string QuoteString(const std::string& text);
 
 }  // namespace perfetto::trace_processor::pipeline

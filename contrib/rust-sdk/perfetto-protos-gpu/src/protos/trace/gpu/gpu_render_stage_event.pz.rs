@@ -52,6 +52,7 @@ pb_msg!(InternedGpuRenderStageSpecification {
     name: String, primitive, 2,
     description: String, primitive, 3,
     category: InternedGpuRenderStageSpecificationRenderStageCategory, enum, 4,
+    hw_queue_id: u64, primitive, 5,
 });
 
 pb_msg!(InternedGraphicsContext {

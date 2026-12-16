@@ -234,4 +234,54 @@ describe('ConfigManager', () => {
     cfgMgr.setProbeEnabled('atrace', false);
     expect(cfgMgr.isProbeEnabled(ADV_PROC_ASSOC_PROBE_ID)).toBe(false);
   });
+
+  it('sets dataSourceStopTimeoutMs when ART heap dumps are enabled', () => {
+    const cfgMgr = newConfigManager();
+    const initial = cfgMgr.genTraceConfig('ANDROID');
+    expect(Object.hasOwn(initial, 'dataSourceStopTimeoutMs')).toEqual(false);
+
+    // Add heap dumps to the config and check timeout.
+    cfgMgr.setProbeEnabled('mem_heapdumps', true);
+    const withHeapDump = cfgMgr.genTraceConfig('ANDROID');
+    expect(withHeapDump.dataSourceStopTimeoutMs).toEqual(100_000);
+
+    // Disabling the probe must not leave the timeout behind.
+    cfgMgr.setProbeEnabled('mem_heapdumps', false);
+    const withoutHeapDump = cfgMgr.genTraceConfig('ANDROID');
+    expect(Object.hasOwn(withoutHeapDump, 'dataSourceStopTimeoutMs')).toEqual(
+      false,
+    );
+  });
+
+  it('uses the largest dataSourceStopTimeoutMs requested by probes', () => {
+    const cfgMgr = newConfigManager();
+    cfgMgr.registerProbes([
+      {
+        id: 'test_short_timeout',
+        title: 'Short timeout',
+        genConfig: (tc) => tc.requestDataSourceStopTimeoutMs(10_000),
+      },
+      {
+        id: 'test_long_timeout',
+        title: 'Long timeout',
+        genConfig: (tc) => tc.requestDataSourceStopTimeoutMs(60_000),
+      },
+      {
+        id: 'test_shorter_timeout_after',
+        title: 'Shorter timeout after',
+        genConfig: (tc) => tc.requestDataSourceStopTimeoutMs(5_000),
+      },
+    ]);
+
+    cfgMgr.setProbeEnabled('test_short_timeout', true);
+    expect(cfgMgr.genTraceConfig('ANDROID').dataSourceStopTimeoutMs).toEqual(
+      10_000,
+    );
+
+    cfgMgr.setProbeEnabled('test_long_timeout', true);
+    cfgMgr.setProbeEnabled('test_shorter_timeout_after', true);
+    expect(cfgMgr.genTraceConfig('ANDROID').dataSourceStopTimeoutMs).toEqual(
+      60_000,
+    );
+  });
 });

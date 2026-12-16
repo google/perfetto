@@ -25,6 +25,7 @@ import {
 import {TreeExplorerPanel} from '../../components/tree_explorer_panel';
 import {FlamegraphProfile} from '../../components/flamegraph_profile';
 import {type PprofProfileType, convertTrace} from '../../base/trace_converter';
+import {TRACECONV_ENABLED} from '../../virtual/build_config';
 
 import {Timestamp} from '../../components/widgets/timestamp';
 import type {
@@ -330,6 +331,9 @@ export class HeapProfileFlamegraphDetailsPanel
     type: ProfileType,
     ts: time,
   ): ReadonlyArray<ExportDownloadItem> {
+    if (!TRACECONV_ENABLED) {
+      return [];
+    }
     const profileType = pprofProfileType(type);
     if (profileType === undefined || this.isAreaSelection) {
       return [];
@@ -770,26 +774,19 @@ function getHeapGraphNodeOptionalActions(
   isDominator: boolean,
   onNodeSelected?: (pathHashes: string, isDominator: boolean) => void,
 ): ReadonlyArray<TreeExplorerOptionalAction> {
-  if (!trace.plugins.isPluginEnabled('com.android.HeapDumpExplorer')) {
+  if (!trace.plugins.isPluginEnabled('dev.perfetto.Memscope')) {
     return [];
   }
   return [
     {
-      name: 'Open in Heapdump Explorer',
+      name: 'Open in Memory Explorer',
       icon: 'open_in_new',
       category: 'DRILL',
-      description:
-        "Inspect this class's retained objects in the Heap Dump Explorer.",
-      execute: async ({properties, node}) => {
+      description: "Inspect this class's retained objects in Memory Explorer.",
+      execute: async ({properties}) => {
         const pathHashes = properties.get('path_hash_stable');
         if (pathHashes === undefined) return;
-
         onNodeSelected?.(pathHashes, isDominator);
-
-        const name = node?.name;
-        const nameSuffix =
-          name !== undefined ? `_${encodeURIComponent(name)}` : '';
-        trace.navigate(`#!/heapdump/flamegraph_objects${nameSuffix}`);
       },
     },
   ];

@@ -632,6 +632,18 @@ const config = ConfigSchema.parse(JSON.parse(data));
 ```
 
 
+### Choosing the Right Test Type
+
+Pick the lightest test environment that can actually verify the behavior you care about. The distinction is the environment and tooling each test provides, not "state vs flow":
+
+| Test file | Environment | Run command | Use for |
+| --- | --- | --- | --- |
+| `*_unittest.ts` | Node (Vitest, no DOM) | `ui/run-unittests` | Pure TypeScript logic: algorithms, parsers, formatters, data transforms, state machines. |
+| `*_jsdomtest.ts` | Simulated DOM (Vitest + jsdom) | `ui/run-unittests` | Fast component rendering, interaction flows, and callback wiring that do not need real layout, CSS, or screenshots. |
+| `*.fixture.ts` | Component harness (browser) | `ui/run-dev-server --enable-component-harness` | Interactive states and demos for manual inspection, styling, and backing `*.ctest.ts` tests. |
+| `*.ctest.ts` | Real browser (Playwright + harness) | `ui/run-integrationtests` | Isolated components that need real layout, CSS, positioning, focus/input, canvas, or visual screenshots (can test single states or multi-step flows). |
+| `ui/src/test/*.test.ts` | Full UI + TraceProcessor (Playwright) | `ui/run-integrationtests` | End-to-end flows across the app and real trace loading / SQL queries. |
+
 ### UI Unit Tests
 
 Unit tests are run with:
@@ -684,15 +696,15 @@ Vite, so saving a fixture or a component it shows reloads the page.
   `ui/build --serve --no-build`.
 
 **Accessing a fixture:**
-`/component_harness.html?fixture=<name>[&theme=dark][&guides=1][&<arg>=<value>...]`
+`/component_harness.html#/<name>[?theme=dark&guides=0&<arg>=<value>...]`
 
 - `<name>` is the fixture file's path relative to `ui/src`, without
   `.fixture.ts`, plus the fixture's key, e.g.
   `widgets/popup/scroll_container` for the `scroll_container` export of
   `ui/src/widgets/popup.fixture.ts`.
-- Any other query params are passed to the fixture as string args.
-- The sidebar includes **Dark mode** (`&theme=dark`) and **Show guides**
-  (`&guides=1`, crop marks around the component's edges) toggles. The fixture's
+- Any other query params after `?` are passed to the fixture as string args.
+- The sidebar includes **Dark mode** (`theme=dark`) and **Show guides**
+  (`guides=0` to hide crop marks around the component's edges) toggles. The fixture's
   root element is inside `#harness-root`; `window.__harnessReady` becomes `true`
   once it has rendered.
 - To look at a fixture as an agent, take a Playwright screenshot of the page

@@ -253,7 +253,7 @@ class TestQueryResultIterator(unittest.TestCase):
                                       [batch])
 
     qr_df = qr_iterator.as_pandas_dataframe()
-    for num, row in qr_df.iterrows():
+    for num, (_, row) in enumerate(qr_df.iterrows()):
       self.assertEqual(row['foo_id'], str_values[num])
       self.assertEqual(row['foo_num'], int_values[num])
       self.assertEqual(row['foo_null'], None)
@@ -292,7 +292,7 @@ class TestQueryResultIterator(unittest.TestCase):
                                       [batch_1, batch_2])
 
     qr_df = qr_iterator.as_pandas_dataframe()
-    for num, row in qr_df.iterrows():
+    for num, (_, row) in enumerate(qr_df.iterrows()):
       self.assertEqual(row['foo_id'], str_values[num])
       self.assertEqual(row['foo_num'], int_values[num])
       self.assertEqual(row['foo_null'], None)
@@ -304,9 +304,7 @@ class TestQueryResultIterator(unittest.TestCase):
     qr_iterator = QueryResultIterator([], [batch])
 
     qr_df = qr_iterator.as_pandas_dataframe()
-    for num, row in qr_df.iterrows():
-      self.assertEqual(row['foo_id'], str_values[num])
-      self.assertEqual(row['foo_num'], int_values[num])
+    self.assertTrue(qr_df.empty)
 
   def test_null_cells_as_pandas(self):
     int_values = [100, 200, 300, 500, 600]
@@ -336,7 +334,7 @@ class TestQueryResultIterator(unittest.TestCase):
     # In this query result, foo_num_2 of row 2 was set to null
     # Test to see that all the rows are still returned correctly
     int_values_check = [100, 200, 300, None, 500, 600]
-    for num, row in qr_df.iterrows():
+    for num, (_, row) in enumerate(qr_df.iterrows()):
       self.assertEqual(row['foo_id'], str_values[num])
       self.assertEqual(row['foo_num'], int_values_check[num * 2])
       self.assertEqual(row['foo_num_2'], int_values_check[num * 2 + 1])

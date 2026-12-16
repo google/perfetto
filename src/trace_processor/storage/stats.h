@@ -669,13 +669,13 @@ namespace perfetto::trace_processor::stats {
   F(heap_graph_missing_packet,            kIndexed, kError,    kTrace, Scope::kGlobal,             ""), \
   F(heapprofd_buffer_corrupted,           kIndexed, kError,    kTrace, Scope::kMachineAndTrace,         \
       "Shared memory buffer corrupted. This is a bug or memory corruption "    \
-      "in the target. Indexed by target upid."),                               \
+      "in the target. Indexed by target pid."),                                \
   F(heapprofd_hit_guardrail,              kIndexed, kError,    kTrace, Scope::kMachineAndTrace,         \
       "HeapprofdConfig specified a CPU or Memory Guardrail that was hit. "     \
-      "Indexed by target upid."),                                              \
+      "Indexed by target pid."),                                               \
   F(heapprofd_buffer_overran,             kIndexed, kDataLoss, kTrace, Scope::kMachineAndTrace,         \
       "The shared memory buffer between the target and heapprofd overran. "    \
-      "The profile was truncated early. Indexed by target upid."),             \
+      "The profile was truncated early. Indexed by target pid."),              \
   F(heapprofd_client_error,               kIndexed, kError,    kTrace, Scope::kMachineAndTrace,         \
       "The heapprofd client ran into a problem and disconnected. "             \
       "See profile_packet.proto  for error codes."),                           \
@@ -684,7 +684,7 @@ namespace perfetto::trace_processor::stats {
   F(heapprofd_missing_packet,             kSingle,  kError,    kTrace, Scope::kMachineAndTrace,    ""), \
   F(heapprofd_rejected_concurrent,        kIndexed, kError,    kTrace, Scope::kMachineAndTrace,         \
       "The target was already profiled by another tracing session, so the "    \
-      "profile was not taken. Indexed by target upid."),                       \
+      "profile was not taken. Indexed by target pid."),                        \
   F(heapprofd_non_finalized_profile,      kSingle,  kError,    kTrace, Scope::kMachineAndTrace,    ""), \
   F(heapprofd_sampling_interval_adjusted,                                      \
     kIndexed, kInfo,    kTrace, Scope::kMachineAndTrace,                                                \
@@ -696,11 +696,36 @@ namespace perfetto::trace_processor::stats {
       "Histogram of callstack unwinding times (us), per pid."),                \
   F(heapprofd_unwind_samples,             kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,         \
       "Number of samples unwound."),                                           \
+  F(heapprofd_unwinding_errors,           kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,         \
+      "Samples whose unwind stopped with an error, so the callstack is "       \
+      "truncated and ends in an ERROR frame. Indexed by target pid."),         \
+  F(heapprofd_map_reparses,               kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,         \
+      "Samples for which maps were reparsed after the first unwind found "     \
+      "stale maps. Indexed by target pid."),                                   \
+  F(heapprofd_stale_map_samples,          kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,         \
+      "Samples whose first unwind found stale maps, triggering a maps "        \
+      "reparse unless rate limited. Indexed by target pid."),                  \
+  F(heapprofd_stale_map_after_reparse_samples,                                 \
+    kIndexed, kInfo,    kTrace, Scope::kMachineAndTrace,                       \
+      "Samples that still found stale maps after reparsing maps and "          \
+      "retrying the unwind. Indexed by target pid."),                          \
+  F(heapprofd_unknown_mapping_samples,    kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,         \
+      "Samples with at least one frame without a known mapping (shown as "     \
+      "unknown). Indexed by target pid."),                                     \
+  F(heapprofd_unknown_mapping_frames,     kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,         \
+      "Total frames without a known mapping, summed over samples. "            \
+      "Indexed by target pid."),                                               \
+  F(heapprofd_unknown_frame_samples,      kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,         \
+      "Samples with at least one frame without a function name after "         \
+      "on-device symbolization. Indexed by target pid."),                      \
+  F(heapprofd_unknown_frames,             kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,         \
+      "Total frames without a function name, summed over samples. "            \
+      "Indexed by target pid."),                                               \
   F(heapprofd_client_spinlock_blocked,    kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,         \
        "Time (us) the heapprofd client was blocked on the spinlock."),         \
   F(heapprofd_last_profile_timestamp,     kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,         \
        "The timestamp (in trace time) for the last dump for a process"),       \
-  F(symbolization_tmp_build_id_not_found,     kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace,  \
+  F(symbolization_tmp_build_id_not_found,     kSingle,  kError,    kAnalysis, Scope::kGlobal,           \
        "Number of file mappings in /data/local/tmp without a build id. "       \
        "Symbolization doesn't work for executables in /data/local/tmp "        \
        "because of SELinux. Please use /data/local/tests"),                    \
@@ -739,7 +764,7 @@ namespace perfetto::trace_processor::stats {
   F(perf_guardrail_stop_ts,               kIndexed, kDataLoss, kTrace, Scope::kMachineAndTrace,    ""), \
   F(perf_unknown_record_type,             kIndexed, kInfo,     kAnalysis, Scope::kMachineAndTrace, ""), \
   F(perf_record_skipped,                  kIndexed, kError,    kAnalysis, Scope::kMachineAndTrace, ""), \
-  F(perf_samples_skipped,                 kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace,      \
+  F(perf_samples_skipped,                 kSingle,  kInfo,     kAnalysis, Scope::kMachineAndTrace,      \
       "Count of skipped perf samples that otherwise matched the tracing "      \
       "config. This will cause a process to be completely absent from the "    \
       "trace, but does *not* imply data loss for processes that do have "      \
@@ -774,6 +799,11 @@ namespace perfetto::trace_processor::stats {
       "AUX data type encountered for which there is no known parser."),        \
   F(perf_no_tsc_data,                     kSingle,  kInfo,     kTrace, Scope::kMachineAndTrace,         \
       "TSC data unavailable. Will be unable to translate HW clocks."),         \
+  F(perf_trailing_bytes_ignored,          kSingle,  kInfo,     kTrace, Scope::kMachineAndTrace,         \
+      "Bytes after the last section of a perf.data file were ignored; the "    \
+      "import logs have their offset and size. simpleperf doesn't truncate "   \
+      "its output file, so recording again to the same path can leave the "    \
+      "end of an older, longer recording behind."),                            \
   F(spe_no_timestamp,                     kSingle,  kInfo,     kTrace, Scope::kMachineAndTrace,         \
       "SPE record with no timestamp. Will try our best to assign a "           \
       "timestamp."),                                                           \

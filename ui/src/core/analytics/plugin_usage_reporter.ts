@@ -15,7 +15,13 @@
 import {DisposableStack} from '../../base/disposable_stack';
 import {uuidv4} from '../../base/uuid';
 import type {Command} from '../../public/commands';
-import {getOwner, UNATTRIBUTED} from '../ownership';
+import {
+  type Attribution,
+  attributionKey,
+  getOwner,
+  parseAttributionKey,
+  UNATTRIBUTED,
+} from '../ownership';
 import {ScreenSnapshot} from '../screen_share/screen_snapshot';
 import type {PluginUsageEvent, TraceLoadId} from './analytics_impl';
 import {Clicks} from './plugin_usage/clicks';
@@ -45,19 +51,23 @@ export interface UsagePreview {
   readonly counts: ReadonlyMap<string, UsageCounts>;
 }
 
-// Turns a report into its plugin_usage events: one per owner with some usage,
-// all sharing the report's ID.
+// Turns a report into its plugin_usage events: one per attributed owner or
+// (owner, feature) pair with some usage, all sharing the report's ID.
 export function toPluginUsageEvents(report: UsageReport): PluginUsageEvent[] {
-  return Array.from(report.counts, ([owner, counts]) => ({
-    kind: 'plugin_usage',
-    reportId: report.reportId,
-    traceLoadId: report.traceLoadId,
-    intervalMs: report.intervalDurationMs,
-    plugin: owner,
-    screenSamples: counts.screenSamples,
-    mouseMs: counts.mouseMs,
-    interactions: counts.interactions,
-  }));
+  return Array.from(report.counts, ([key, counts]) => {
+    const {owner, feature} = parseAttributionKey(key);
+    return {
+      kind: 'plugin_usage',
+      reportId: report.reportId,
+      traceLoadId: report.traceLoadId,
+      intervalMs: report.intervalDurationMs,
+      plugin: owner,
+      ...(feature !== undefined && {feature}),
+      screenSamples: counts.screenSamples,
+      mouseMs: counts.mouseMs,
+      interactions: counts.interactions,
+    };
+  });
 }
 
 type MeasureScreen = () => ReadonlyMap<string, number>;
@@ -100,9 +110,13 @@ export class PluginUsageReporter implements Disposable {
     );
     // Then start the usage trackers for each activity type.
     this.trash.use(
-      new MouseActivity((owner, ms) => this.totals.addMouseMs(owner, ms)),
+      new MouseActivity((attr, ms) =>
+        this.totals.addMouseMs(attributionKey(attr), ms),
+      ),
     );
-    this.trash.use(new Clicks((owner) => this.totals.addInteraction(owner)));
+    this.trash.use(
+      new Clicks((attr) => this.totals.addInteraction(attributionKey(attr))),
+    );
     this.trash.defer(() => clearTimeout(this.snapshotTimer));
   }
 
@@ -113,9 +127,14 @@ export class PluginUsageReporter implements Disposable {
   }
 
   // The user ran a command with its hotkey or from the omnibox: one
-  // interaction for the command's owner.
+  // interaction for the command's owner (and optional feature).
   userRanCommand(command: Command): void {
-    this.totals.addInteraction(getOwner(command) ?? UNATTRIBUTED);
+    const owner = getOwner(command);
+    const attr: Attribution =
+      owner !== undefined
+        ? {owner, feature: command.feature}
+        : {owner: UNATTRIBUTED};
+    this.totals.addInteraction(attributionKey(attr));
   }
 
   // What the running interval's report holds so far.

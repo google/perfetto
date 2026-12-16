@@ -14,6 +14,7 @@
 
 import m from 'mithril';
 import {afterEach, beforeEach, describe, expect, test} from 'vitest';
+import {featureName} from '../base/feature_name';
 import {AppImpl} from '../core/app_impl';
 import {createFakeTraceImpl} from '../core/fake_trace_impl';
 import {setOwner} from '../core/ownership';
@@ -41,20 +42,31 @@ function inputOwner(): string | null | undefined {
     ?.getAttribute('data-owner');
 }
 
+function inputFeature(): string | null | undefined {
+  m.render(container, m(Omnibox));
+  return container
+    .querySelector('input')
+    ?.closest('[data-feature]')
+    ?.getAttribute('data-feature');
+}
+
 describe('Omnibox', () => {
-  test("labels a registered mode with the mode's owner", () => {
+  test("labels a registered mode with the mode's owner and optional feature", () => {
     const omnibox = AppImpl.instance.omnibox;
     const mode: OmniboxModeDescriptor = {
       trigger: '?',
       placeholder: 'Ask',
+      feature: featureName('ai_search'),
       onSubmit: () => {},
     };
     setOwner(mode, 'com.example.Owner');
     omnibox.registerMode(mode);
 
     expect(inputOwner()).toBeUndefined();
+    expect(inputFeature()).toBeUndefined();
 
     omnibox.activateRegisteredMode('?');
     expect(inputOwner()).toBe('com.example.Owner');
+    expect(inputFeature()).toBe('ai_search');
   });
 });

@@ -146,12 +146,19 @@ state, Perfetto provides powerful insights.
 
 - **How can I see the detailed flow of execution and state within my own code?**
   To understand the timing and sequence of specific operations within your
-  codebase (app or platform service), add custom trace points via
-  instrumentation (`android.os.Trace` or ATrace NDK). These appear as distinct
-  slices in the trace, helping you debug logic flows and measure internal
-  durations.
+  codebase, add custom trace points via instrumentation. On Android platform
+  services, use the officially supported Perfetto Java SDK (`dev.perfetto.sdk`)
+  or C SDK (which will soon become the default as legacy `atrace` migrates to
+  them). For Play Store apps, use
+  [`androidx.tracing`](https://developer.android.com/jetpack/androidx/releases/tracing).
+  These appear as slices, counters, and states in the trace, helping you debug
+  logic flows and measure internal durations.
 
-  - **Tutorial**:
+  - **Tutorial (Android platform Java SDK, recommended)**:
+    [Recording traces with the Java SDK (Android)](/docs/getting-started/java-sdk.md)
+  - **Tutorial (Android native C/C++ services, recommended)**:
+    [Recording traces with the C SDK](/docs/getting-started/c-sdk.md)
+  - **Tutorial (legacy atrace)**:
     [Instrumenting Android code with atrace](/docs/getting-started/atrace.md)
   - **Reference**: [ATrace Data Source](/docs/data-sources/atrace.md)
 
@@ -346,10 +353,14 @@ Here’s how Perfetto can help:
   identify slow sections, and debug complex interactions within your code. These
   traces can be collected and viewed with the Perfetto UI.
 
-  - **Tutorial**:
-    [Recording In-App Traces with Perfetto](/docs/getting-started/in-app-tracing.md)
-  - **Reference**:
-    [Perfetto Tracing SDK Details](/docs/instrumentation/tracing-sdk.md)
+  - **Tutorial (recommended)**:
+    [Recording traces with the C SDK](/docs/getting-started/c-sdk.md)
+  - **Tutorial (C SDK app + system)**:
+    [Recording app and system traces with the C SDK](/docs/getting-started/c-sdk-system-tracing.md)
+  - **Tutorial (C++ SDK, maintenance mode)**:
+    [Recording In-App Traces with Perfetto (C++ SDK)](/docs/getting-started/in-app-tracing.md)
+  - **Overview**:
+    [Perfetto Tracing SDK](/docs/instrumentation/tracing-sdk.md)
 
 - **(Linux-specific) How do I reduce my application's CPU usage?** If your
   application is CPU-bound or you want to optimize its CPU consumption on Linux,
@@ -373,7 +384,8 @@ Here’s how Perfetto can help:
 ## {#rust-developers} Rust Developers
 
 If you're developing Rust applications, the community-maintained Perfetto
-Rust SDK allows you to instrument your code with trace points, record
+Rust SDK (maintained by [David Reveman](https://github.com/dreveman) and other
+Meta engineers) allows you to instrument your code with trace points, record
 traces, and integrate with the Perfetto tracing service. It supports the
 standard Rust `tracing` crate as well as direct Perfetto track event
 macros.
@@ -384,9 +396,10 @@ macros.
   the Rust `tracing` ecosystem to Perfetto.
 
   - **Tutorial**:
-    [Recording Traces with the Rust SDK](/docs/getting-started/rust-sdk.md)
+    [Recording traces with the Rust SDK](/docs/getting-started/rust-sdk.md)
   - **Reference**:
-    [Rust SDK on crates.io](https://crates.io/crates/perfetto-sdk)
+    [Rust SDK API reference](/docs/reference/rust-sdk-api.md) and
+    [crates.io](https://crates.io/crates/perfetto-sdk)
 
 ## {#chromium-developers} Chromium Developers
 
@@ -447,9 +460,9 @@ Perfetto excels in several key areas:
     from your application and/or the system it runs on.
 
     - **Think creatively:** Could your problem be understood by instrumenting
-      your C/C++ code to log events on a timeline? Our
-      [Recording In-App Traces with Perfetto Tutorial](/docs/getting-started/in-app-tracing.md)
-      shows how.
+      your C/C++, Java, or Rust code to log events on a timeline? Start with our
+      [C SDK guide](/docs/getting-started/c-sdk.md) or browse the
+      [Tracing SDK overview](/docs/instrumentation/tracing-sdk.md).
     - Are you working with an existing system that produces timestamped data? It
       might be convertible to a format Perfetto understands. See our
       [guide on converting custom data](/docs/getting-started/converting.md).

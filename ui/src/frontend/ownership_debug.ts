@@ -19,7 +19,13 @@ import type {AnalyticsInternal} from '../core/analytics/analytics_impl';
 import {AppImpl} from '../core/app_impl';
 import {MAX_INTERVAL_MS} from '../core/analytics/plugin_usage/interval_controller';
 import type {UsagePreview} from '../core/analytics/plugin_usage_reporter';
-import {findAttributionAt, UNATTRIBUTED} from '../core/ownership';
+import {
+  attributionKey,
+  findAttributionAt,
+  formatAttribution,
+  parseAttributionKey,
+  UNATTRIBUTED,
+} from '../core/ownership';
 import {
   type PointComparison,
   ScreenSnapshot,
@@ -172,23 +178,25 @@ export class OwnershipOverlay {
     legend.classList.toggle('pf-ownership-overlay__legend--faded', over);
   }
 
-  // Shows the owner under the pointer. When the boxes and the point lookup
-  // disagree, shows both, in red.
+  // Shows the attribution under the pointer. When the boxes and the point
+  // lookup disagree, shows both, in red.
   private updateCursor(x: number, y: number): void {
     const cursor = this.cursor;
     if (!cursor || !this.snapshot) return;
-    const snapshotOwner = this.snapshot.findOwnerAt(x, y);
-    const pageOwner = findAttributionAt(x, y).owner;
+    const snapshotLabel = formatAttribution(
+      this.snapshot.findAttributionAt(x, y),
+    );
+    const pageLabel = formatAttribution(findAttributionAt(x, y));
     m.render(
       cursor,
-      snapshotOwner === pageOwner
-        ? m('div', snapshotOwner)
+      snapshotLabel === pageLabel
+        ? m('div', snapshotLabel)
         : [
             m(
               '.pf-ownership-overlay__cursor-diff',
-              `snapshot: ${snapshotOwner}`,
+              `snapshot: ${snapshotLabel}`,
             ),
-            m('.pf-ownership-overlay__cursor-diff', `page: ${pageOwner}`),
+            m('.pf-ownership-overlay__cursor-diff', `page: ${pageLabel}`),
           ],
     );
     // Keep the readout inside the window.
@@ -242,13 +250,13 @@ function drawSnapshot(
   ctx: CanvasRenderingContext2D,
   snapshot: ScreenSnapshot,
 ): void {
-  for (const {bounds: r, owner} of snapshot.listRegions()) {
-    ctx.fillStyle = fillFor(owner);
+  for (const {bounds: r, owner, feature} of snapshot.listRegions()) {
+    ctx.fillStyle = fillFor(formatAttribution({owner, feature}));
     ctx.fillRect(r.left, r.top, r.right - r.left, r.bottom - r.top);
   }
   ctx.lineWidth = 1;
-  for (const {bounds: b, owner} of snapshot.boxes) {
-    ctx.strokeStyle = outlineFor(owner);
+  for (const {bounds: b, owner, feature} of snapshot.boxes) {
+    ctx.strokeStyle = outlineFor(formatAttribution({owner, feature}));
     ctx.strokeRect(
       b.left + 0.5,
       b.top + 0.5,
@@ -258,17 +266,23 @@ function drawSnapshot(
   }
   ctx.font = '10px monospace';
   ctx.textBaseline = 'top';
-  for (const {bounds: b, owner} of snapshot.boxes) {
+  for (const {bounds: b, owner, feature} of snapshot.boxes) {
     if (b.right - b.left < MIN_LABELED_WIDTH) continue;
     if (b.bottom - b.top < MIN_LABELED_HEIGHT) continue;
     const x = b.left + 3;
     const y = b.top + 3;
-    if (snapshot.findOwnerAt(x, y) !== owner) continue;
-    const w = ctx.measureText(owner).width;
+    const attr = {owner, feature};
+    if (
+      attributionKey(snapshot.findAttributionAt(x, y)) !== attributionKey(attr)
+    ) {
+      continue;
+    }
+    const label = formatAttribution(attr);
+    const w = ctx.measureText(label).width;
     ctx.fillStyle = 'rgba(255, 255, 255, 0.3)';
     ctx.fillRect(x - 1, y - 1, w + 2, 12);
     ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
-    ctx.fillText(owner, x, y);
+    ctx.fillText(label, x, y);
   }
 }
 
@@ -350,12 +364,12 @@ export function buildOwnersTable(
     (sum, c) => sum + c.screenSamples,
     0,
   );
-  const owners = new Set([...sharesNow.keys(), ...counts.keys()]);
-  const active = Array.from(owners)
-    .map((owner) => ({
-      owner,
-      now: sharesNow.get(owner) ?? 0,
-      c: counts.get(owner),
+  const keys = new Set([...sharesNow.keys(), ...counts.keys()]);
+  const active = Array.from(keys)
+    .map((key) => ({
+      owner: formatAttribution(parseAttributionKey(key)),
+      now: sharesNow.get(key) ?? 0,
+      c: counts.get(key),
     }))
     .filter(
       ({now, c}) =>
