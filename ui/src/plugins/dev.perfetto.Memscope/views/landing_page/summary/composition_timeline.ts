@@ -118,6 +118,10 @@ export class CompositionTimeline implements m.ClassComponent<CompositionTimeline
       Panel,
       m(Panel.Header, {
         title: 'Composition over time',
+        help:
+          'Stacked RSS + swap across periodic /proc/<pid>/smaps snapshots ' +
+          '(profiler_smaps). Click a snapshot chip or drag across the chart ' +
+          'to select or compare two snapshots.',
         controls: [
           m('span.pf-memscope-memmap__badge', [
             m(Icon, {icon: 'photo_camera'}),

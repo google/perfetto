@@ -272,6 +272,11 @@ export class MemoryMap implements m.ClassComponent<MemoryMapAttrs> {
       Panel,
       m(Panel.Header, {
         title: TITLE,
+        help:
+          'Proportional breakdown of RSS + swap from the selected ' +
+          '/proc/<pid>/smaps snapshot (profiler_smaps). Native and Java ' +
+          'sub-blocks cross-reference heapprofd and Java heap graph data ' +
+          'when available.',
         controls: showInTimelineLink(trace, smapsTrackNode?.uri, snap.eventId),
       }),
       m(

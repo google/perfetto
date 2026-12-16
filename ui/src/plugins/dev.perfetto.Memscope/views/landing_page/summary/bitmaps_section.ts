@@ -416,6 +416,10 @@ export class BitmapsSection implements m.ClassComponent<BitmapsSectionAttrs> {
       Panel,
       m(Panel.Header, {
         title: TITLE,
+        help:
+          'Reachable android.graphics.Bitmap instances from the selected ' +
+          'Java heap graph (heap_graph_bitmaps). Dimensions require ART ' +
+          'HPROF dumps with field values.',
         controls: m(
           Anchor,
           {
@@ -433,6 +437,9 @@ export class BitmapsSection implements m.ClassComponent<BitmapsSectionAttrs> {
             statCard([
               {
                 label: 'Total bitmaps',
+                desc:
+                  'Count of reachable android.graphics.Bitmap instances in ' +
+                  'the selected heap dump.',
                 value: totalCount.toLocaleString(),
                 sub: comparing
                   ? deltaText(
@@ -445,6 +452,10 @@ export class BitmapsSection implements m.ClassComponent<BitmapsSectionAttrs> {
             statCard([
               {
                 label: 'Bitmap memory',
+                desc:
+                  'Combined Java shallow and registered native size of ' +
+                  'reachable bitmaps, plus estimated pixel bytes ' +
+                  '(width × height × 4) for ashmem and hardware-backed bitmaps.',
                 value: formatBytesIec(totalBytes),
                 sub: comparing
                   ? deltaText(
@@ -460,6 +471,9 @@ export class BitmapsSection implements m.ClassComponent<BitmapsSectionAttrs> {
               statCard([
                 {
                   label: 'Largest group',
+                  desc:
+                    'Total memory held by the single bitmap dimension bucket ' +
+                    '(width × height) consuming the most bytes.',
                   value: formatBytesIec(largest.bytes),
                   sub: `${largest.key} ×${largest.count}`,
                 },
@@ -468,6 +482,10 @@ export class BitmapsSection implements m.ClassComponent<BitmapsSectionAttrs> {
               statCard([
                 {
                   label: 'Of Java retained',
+                  desc:
+                    'Bitmap Java shallow + registered native bytes as a ' +
+                    'percentage of total reachable Java heap + native ' +
+                    'registry bytes (excludes estimated non-heap pixels).',
                   value: `${Math.round(javaRetainedPct)}%`,
                   sub: comparing
                     ? deltaText(

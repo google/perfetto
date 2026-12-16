@@ -18,6 +18,7 @@
 
 import m from 'mithril';
 import {EmptyState} from '../../../../widgets/empty_state';
+import {HelpTooltip} from '../../../../widgets/help_tooltip';
 import {Stack} from '../../../../widgets/stack';
 import {Panel} from '../../components/panel';
 import {Table} from '../../components/table';
@@ -86,13 +87,17 @@ export function shortClassName(name: string): string {
 // Compact titled table used by the Java / bitmaps / native sections.
 export function topTable(opts: {
   title: string;
+  help?: m.Children;
   controls?: m.Children;
-  cols: {label: string; num?: boolean}[];
+  cols: {label: string; num?: boolean; help?: m.Children}[];
   rows: m.Children[][];
 }): m.Child {
   return m('.pf-memscope-toptable', [
     m('.pf-memscope-toptable__header', [
-      m('.pf-memscope-toptable__title', opts.title),
+      m('.pf-memscope-toptable__title-row', [
+        m('.pf-memscope-toptable__title', opts.title),
+        opts.help !== undefined && m(HelpTooltip, opts.help),
+      ]),
       opts.controls,
     ]),
     m(
@@ -103,7 +108,15 @@ export function topTable(opts: {
         m(
           'tr',
           opts.cols.map((c) =>
-            m(c.num ? 'th.pf-memscope-table__num' : 'th', c.label),
+            m(
+              c.num ? 'th.pf-memscope-table__num' : 'th',
+              c.help !== undefined
+                ? m('span.pf-memscope-toptable__col-label', [
+                    c.label,
+                    m(HelpTooltip, c.help),
+                  ])
+                : c.label,
+            ),
           ),
         ),
       ),

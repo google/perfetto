@@ -486,6 +486,10 @@ export class SmapsDetail implements m.ClassComponent<SmapsDetailAttrs> {
             statCard([
               {
                 label: 'Total RSS',
+                desc:
+                  'Resident Set Size — total physical RAM currently mapped ' +
+                  'by this process across all listed mappings, including ' +
+                  'pages shared with other processes.',
                 value: formatBytesIec(totalRss),
                 sub: comparing
                   ? deltaText(
@@ -498,6 +502,10 @@ export class SmapsDetail implements m.ClassComponent<SmapsDetailAttrs> {
             statCard([
               {
                 label: 'RSS anon + swap',
+                desc:
+                  'Anonymous resident memory plus swapped-out pages. Tracks ' +
+                  'the process’s private, non-file-backed footprint even ' +
+                  'when pages are paged out to zram.',
                 value: formatBytesIec(totalAnonSwap),
                 sub: comparing
                   ? deltaText(
@@ -510,6 +518,9 @@ export class SmapsDetail implements m.ClassComponent<SmapsDetailAttrs> {
             statCard([
               {
                 label: 'Total PSS',
+                desc:
+                  'Proportional Set Size — resident memory with shared pages ' +
+                  'divided evenly across the processes sharing them.',
                 value: formatBytesIec(totalPss),
                 sub: comparing
                   ? deltaText(
@@ -522,6 +533,9 @@ export class SmapsDetail implements m.ClassComponent<SmapsDetailAttrs> {
             statCard([
               {
                 label: 'Private dirty',
+                desc:
+                  'Modified pages owned exclusively by this process that ' +
+                  'cannot be discarded cleanly or shared with other processes.',
                 value: formatBytesIec(totalPrivDirty),
                 sub: comparing
                   ? deltaText(
@@ -534,6 +548,9 @@ export class SmapsDetail implements m.ClassComponent<SmapsDetailAttrs> {
             statCard([
               {
                 label: 'Swap',
+                desc:
+                  'Anonymous pages moved out of RAM into swap space ' +
+                  '(typically zram on Android).',
                 value: formatBytesIec(totalSwap),
                 sub: comparing
                   ? deltaText(
