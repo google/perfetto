@@ -59,11 +59,11 @@ struct IntervalLaneSpec {
   uint32_t group_column = 0;
 };
 
-// Adds the columns an interval input reads to `out`.
+// Adds the columns a LaneBatch reads to `out`. A stage which outputs the keys
+// reads those too.
 inline void DescribeLaneReads(const IntervalLaneSpec& lanes, StepColumns* out) {
   out->reads.push_back(lanes.ts_column);
   out->reads.push_back(lanes.dur_column);
-  out->reads.append(lanes.key_columns);
   if (!lanes.key_columns.empty()) {
     out->reads.push_back(lanes.group_column);
   }

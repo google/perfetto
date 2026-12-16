@@ -36,6 +36,7 @@
 #include "src/trace_processor/perfetto_sql/pipeline/operations/interval_fill_gaps.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/interval_flatten.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/interval_intersect.h"
+#include "src/trace_processor/perfetto_sql/pipeline/operations/interval_key_overlapping.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/intervals_from_events.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/limit.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/order_by.h"
@@ -146,6 +147,9 @@ class LogicalPlanFormatter {
                                           const TreeAccumulate&);
   static std::string IntervalFlattenString(const LogicalPlan&,
                                            const IntervalFlatten&);
+  static std::string IntervalKeyOverlappingString(
+      const LogicalPlan&,
+      const IntervalKeyOverlapping&);
   static std::string IntervalIntersectString(const LogicalPlan&,
                                              const PlanNode&);
   static std::string GraphTreeString(const LogicalPlan&, const PlanNode&);
@@ -313,6 +317,17 @@ std::string LogicalPlanFormatter::TreeKeyPathsString(
   out += " -> " + ColumnString(plan, paths.path_) + ", " +
          ColumnString(plan, paths.parent_path_);
   return out + ")";
+}
+
+std::string LogicalPlanFormatter::IntervalKeyOverlappingString(
+    const LogicalPlan& plan,
+    const IntervalKeyOverlapping& stage) {
+  std::string out = "IntervalKeyOverlapping(ts=#" + std::to_string(stage.ts_) +
+                    ", dur=#" + std::to_string(stage.dur_);
+  for (ColumnId column : stage.keys_) {
+    out += ", per=#" + std::to_string(column);
+  }
+  return out + ") -> " + ColumnString(plan, stage.key_);
 }
 
 std::string LogicalPlanFormatter::IntervalFlattenString(
@@ -506,6 +521,12 @@ std::string LogicalPlanFormatter::SubtreeString(const LogicalPlan& plan,
   if (node.Is<IntervalFillGaps>()) {
     return SubtreeString(plan, node.children()[0]) +
            IntervalFillGapsString(plan, node) + "\n";
+  }
+  if (node.Is<IntervalKeyOverlapping>()) {
+    return SubtreeString(plan, node.children()[0]) +
+           IntervalKeyOverlappingString(plan,
+                                        node.Cast<IntervalKeyOverlapping>()) +
+           "\n";
   }
   if (node.Is<IntervalsFromEvents>()) {
     return SubtreeString(plan, node.children()[0]) +

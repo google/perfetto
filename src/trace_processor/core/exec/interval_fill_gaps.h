@@ -83,6 +83,7 @@ class IntervalFillGaps final : public Operator {
   void DescribeColumns(StepColumns* out) const override {
     out->keeps = StepColumns::Keeps::kNone;
     DescribeLaneReads(spec_.input, out);
+    out->reads.append(spec_.input.key_columns);
     out->reads.append(input_columns_);
     out->added = static_cast<uint32_t>(spec_.outputs.size());
   }

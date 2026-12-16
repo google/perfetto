@@ -2388,11 +2388,6 @@ typedef enum SyntaqlitePerfettoTreeChargeEnd {
     SYNTAQLITE_PERFETTO_TREE_CHARGE_END_ROOT = 1
 } SyntaqlitePerfettoTreeChargeEnd;
 
-typedef enum SyntaqlitePerfettoIntervalMergeKind {
-    SYNTAQLITE_PERFETTO_INTERVAL_MERGE_KIND_OVERLAPPING = 0,
-    SYNTAQLITE_PERFETTO_INTERVAL_MERGE_KIND_CONSECUTIVE = 1
-} SyntaqlitePerfettoIntervalMergeKind;
-
 typedef enum SyntaqlitePerfettoEventsLast {
     SYNTAQLITE_PERFETTO_EVENTS_LAST_KEEP_OPEN = 0,
     SYNTAQLITE_PERFETTO_EVENTS_LAST_CLOSE_AT = 1
@@ -2630,11 +2625,12 @@ typedef enum SyntaqliteNodeTag {
     SYNTAQLITE_NODE_PERFETTO_PER_COLUMN_LIST = 144,
     SYNTAQLITE_NODE_PERFETTO_INTERVAL_FLATTEN = 145,
     SYNTAQLITE_NODE_PERFETTO_INTERVAL_FILL_GAPS = 146,
-    SYNTAQLITE_NODE_PERFETTO_INTERVAL_MERGE = 147,
-    SYNTAQLITE_NODE_PERFETTO_INTERVALS_FROM_EVENTS = 148,
-    SYNTAQLITE_NODE_PERFETTO_INTERVAL_INTERSECTION = 149,
-    SYNTAQLITE_NODE_PERFETTO_GRAPH_TREE = 150,
-    SYNTAQLITE_NODE_PERFETTO_PIPELINE = 151,
+    SYNTAQLITE_NODE_PERFETTO_INTERVAL_KEY_OVERLAPPING = 147,
+    SYNTAQLITE_NODE_PERFETTO_INTERVAL_MERGE_OVERLAPPING = 148,
+    SYNTAQLITE_NODE_PERFETTO_INTERVALS_FROM_EVENTS = 149,
+    SYNTAQLITE_NODE_PERFETTO_INTERVAL_INTERSECTION = 150,
+    SYNTAQLITE_NODE_PERFETTO_GRAPH_TREE = 151,
+    SYNTAQLITE_NODE_PERFETTO_PIPELINE = 152,
     SYNTAQLITE_NODE_COUNT
 } SyntaqliteNodeTag;
 SYNQ_STATIC_ASSERT(sizeof(SyntaqliteNodeTag) == sizeof(uint32_t),
@@ -3708,13 +3704,17 @@ typedef struct SyntaqlitePerfettoIntervalFillGaps {
     uint32_t per;
 } SyntaqlitePerfettoIntervalFillGaps;
 
-typedef struct SyntaqlitePerfettoIntervalMerge {
+typedef struct SyntaqlitePerfettoIntervalKeyOverlapping {
     SyntaqliteNodeTag tag;
-    SyntaqlitePerfettoIntervalMergeKind kind;
-    uint32_t keys;
+    uint32_t per;
+    SyntaqliteTextSpan key_name;
+} SyntaqlitePerfettoIntervalKeyOverlapping;
+
+typedef struct SyntaqlitePerfettoIntervalMergeOverlapping {
+    SyntaqliteNodeTag tag;
     uint32_t per;
     uint32_t aggregates;
-} SyntaqlitePerfettoIntervalMerge;
+} SyntaqlitePerfettoIntervalMergeOverlapping;
 
 typedef struct SyntaqlitePerfettoIntervalsFromEvents {
     SyntaqliteNodeTag tag;
@@ -3896,7 +3896,8 @@ typedef union SyntaqliteNode {
     SyntaqlitePerfettoPerColumnList perfetto_per_column_list;
     SyntaqlitePerfettoIntervalFlatten perfetto_interval_flatten;
     SyntaqlitePerfettoIntervalFillGaps perfetto_interval_fill_gaps;
-    SyntaqlitePerfettoIntervalMerge perfetto_interval_merge;
+    SyntaqlitePerfettoIntervalKeyOverlapping perfetto_interval_key_overlapping;
+    SyntaqlitePerfettoIntervalMergeOverlapping perfetto_interval_merge_overlapping;
     SyntaqlitePerfettoIntervalsFromEvents perfetto_intervals_from_events;
     SyntaqlitePerfettoIntervalIntersection perfetto_interval_intersection;
     SyntaqlitePerfettoGraphTree perfetto_graph_tree;
@@ -4432,7 +4433,8 @@ typedef union SyntaqlitePerfettoPipeStage {
     SyntaqlitePerfettoTreeExpand perfetto_tree_expand;
     SyntaqlitePerfettoIntervalFlatten perfetto_interval_flatten;
     SyntaqlitePerfettoIntervalFillGaps perfetto_interval_fill_gaps;
-    SyntaqlitePerfettoIntervalMerge perfetto_interval_merge;
+    SyntaqlitePerfettoIntervalKeyOverlapping perfetto_interval_key_overlapping;
+    SyntaqlitePerfettoIntervalMergeOverlapping perfetto_interval_merge_overlapping;
     SyntaqlitePerfettoIntervalsFromEvents perfetto_intervals_from_events;
     SyntaqlitePerfettoPipeJoin perfetto_pipe_join;
     SyntaqlitePerfettoPipeOrderBy perfetto_pipe_order_by;
@@ -4462,7 +4464,8 @@ static inline int syntaqlite_is_perfetto_pipe_stage(SyntaqliteNodeTag tag) {
         case SYNTAQLITE_NODE_PERFETTO_TREE_EXPAND: return 1;
         case SYNTAQLITE_NODE_PERFETTO_INTERVAL_FLATTEN: return 1;
         case SYNTAQLITE_NODE_PERFETTO_INTERVAL_FILL_GAPS: return 1;
-        case SYNTAQLITE_NODE_PERFETTO_INTERVAL_MERGE: return 1;
+        case SYNTAQLITE_NODE_PERFETTO_INTERVAL_KEY_OVERLAPPING: return 1;
+        case SYNTAQLITE_NODE_PERFETTO_INTERVAL_MERGE_OVERLAPPING: return 1;
         case SYNTAQLITE_NODE_PERFETTO_INTERVALS_FROM_EVENTS: return 1;
         case SYNTAQLITE_NODE_PERFETTO_PIPE_JOIN: return 1;
         case SYNTAQLITE_NODE_PERFETTO_PIPE_ORDER_BY: return 1;
@@ -4537,8 +4540,12 @@ static inline const SyntaqlitePerfettoIntervalFillGaps* syntaqlite_perfetto_pipe
     return node->tag == SYNTAQLITE_NODE_PERFETTO_INTERVAL_FILL_GAPS ? &node->perfetto_interval_fill_gaps : NULL;
 }
 
-static inline const SyntaqlitePerfettoIntervalMerge* syntaqlite_perfetto_pipe_stage_as_perfetto_interval_merge(const SyntaqlitePerfettoPipeStage* node) {
-    return node->tag == SYNTAQLITE_NODE_PERFETTO_INTERVAL_MERGE ? &node->perfetto_interval_merge : NULL;
+static inline const SyntaqlitePerfettoIntervalKeyOverlapping* syntaqlite_perfetto_pipe_stage_as_perfetto_interval_key_overlapping(const SyntaqlitePerfettoPipeStage* node) {
+    return node->tag == SYNTAQLITE_NODE_PERFETTO_INTERVAL_KEY_OVERLAPPING ? &node->perfetto_interval_key_overlapping : NULL;
+}
+
+static inline const SyntaqlitePerfettoIntervalMergeOverlapping* syntaqlite_perfetto_pipe_stage_as_perfetto_interval_merge_overlapping(const SyntaqlitePerfettoPipeStage* node) {
+    return node->tag == SYNTAQLITE_NODE_PERFETTO_INTERVAL_MERGE_OVERLAPPING ? &node->perfetto_interval_merge_overlapping : NULL;
 }
 
 static inline const SyntaqlitePerfettoIntervalsFromEvents* syntaqlite_perfetto_pipe_stage_as_perfetto_intervals_from_events(const SyntaqlitePerfettoPipeStage* node) {
@@ -5175,9 +5182,13 @@ template <> struct NodeTag<SyntaqlitePerfettoIntervalFillGaps> {
   static constexpr bool kHasTag = true;
   static constexpr uint32_t kValue = SYNTAQLITE_NODE_PERFETTO_INTERVAL_FILL_GAPS;
 };
-template <> struct NodeTag<SyntaqlitePerfettoIntervalMerge> {
+template <> struct NodeTag<SyntaqlitePerfettoIntervalKeyOverlapping> {
   static constexpr bool kHasTag = true;
-  static constexpr uint32_t kValue = SYNTAQLITE_NODE_PERFETTO_INTERVAL_MERGE;
+  static constexpr uint32_t kValue = SYNTAQLITE_NODE_PERFETTO_INTERVAL_KEY_OVERLAPPING;
+};
+template <> struct NodeTag<SyntaqlitePerfettoIntervalMergeOverlapping> {
+  static constexpr bool kHasTag = true;
+  static constexpr uint32_t kValue = SYNTAQLITE_NODE_PERFETTO_INTERVAL_MERGE_OVERLAPPING;
 };
 template <> struct NodeTag<SyntaqlitePerfettoIntervalsFromEvents> {
   static constexpr bool kHasTag = true;
@@ -5423,32 +5434,31 @@ template <> struct NodeTag<SyntaqlitePerfettoPipeline> {
 #define SYNTAQLITE_TK_EDGES                          212
 #define SYNTAQLITE_TK_MERGE                          213
 #define SYNTAQLITE_TK_OVERLAPPING                    214
-#define SYNTAQLITE_TK_CONSECUTIVE                    215
-#define SYNTAQLITE_TK_INTERVALS                      216
-#define SYNTAQLITE_TK_EVENTS                         217
-#define SYNTAQLITE_TK_STOP                           218
-#define SYNTAQLITE_TK_KEEPING                        219
-#define SYNTAQLITE_TK_OPEN                           220
-#define SYNTAQLITE_TK_CLOSING                        221
-#define SYNTAQLITE_TK_AT                             222
-#define SYNTAQLITE_TK_PATHS                          223
-#define SYNTAQLITE_TK_PARENT                         224
-#define SYNTAQLITE_TK_INDIRECT                       225
-#define SYNTAQLITE_TK_INVERT                         226
-#define SYNTAQLITE_TK_EXPAND                         227
-#define SYNTAQLITE_TK_CHARGE                         228
-#define SYNTAQLITE_TK_LEAF                           229
-#define SYNTAQLITE_TK_ROOT                           230
-#define SYNTAQLITE_TK_FIND                           231
-#define SYNTAQLITE_TK_NEAREST                        232
-#define SYNTAQLITE_TK_ANCESTOR                       233
-#define SYNTAQLITE_TK_DESCENDANT                     234
-#define SYNTAQLITE_TK_SELF                           235
-#define SYNTAQLITE_TK_CONTRACT                       236
-#define SYNTAQLITE_TK_ABSORB                         237
-#define SYNTAQLITE_TK_PRUNE                          238
-#define SYNTAQLITE_TK_REPARENT                       239
-#define SYNTAQLITE_TK_PIPE                           240
+#define SYNTAQLITE_TK_INTERVALS                      215
+#define SYNTAQLITE_TK_EVENTS                         216
+#define SYNTAQLITE_TK_STOP                           217
+#define SYNTAQLITE_TK_KEEPING                        218
+#define SYNTAQLITE_TK_OPEN                           219
+#define SYNTAQLITE_TK_CLOSING                        220
+#define SYNTAQLITE_TK_AT                             221
+#define SYNTAQLITE_TK_PATHS                          222
+#define SYNTAQLITE_TK_PARENT                         223
+#define SYNTAQLITE_TK_INDIRECT                       224
+#define SYNTAQLITE_TK_INVERT                         225
+#define SYNTAQLITE_TK_EXPAND                         226
+#define SYNTAQLITE_TK_CHARGE                         227
+#define SYNTAQLITE_TK_LEAF                           228
+#define SYNTAQLITE_TK_ROOT                           229
+#define SYNTAQLITE_TK_FIND                           230
+#define SYNTAQLITE_TK_NEAREST                        231
+#define SYNTAQLITE_TK_ANCESTOR                       232
+#define SYNTAQLITE_TK_DESCENDANT                     233
+#define SYNTAQLITE_TK_SELF                           234
+#define SYNTAQLITE_TK_CONTRACT                       235
+#define SYNTAQLITE_TK_ABSORB                         236
+#define SYNTAQLITE_TK_PRUNE                          237
+#define SYNTAQLITE_TK_REPARENT                       238
+#define SYNTAQLITE_TK_PIPE                           239
 
 /* syntaqlite extension: expected terminals for current parser state. */
 uint32_t SynqPerfettoParseExpectedTokens(void* parser, uint32_t* out_tokens, uint32_t out_cap);

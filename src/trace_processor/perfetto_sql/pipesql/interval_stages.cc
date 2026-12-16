@@ -28,6 +28,7 @@
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/status_or.h"
 #include "src/perfetto_sql/syntaqlite/syntaqlite_perfetto.h"
+#include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/expression.h"
 #include "src/trace_processor/perfetto_sql/pipeline/builder.h"
@@ -355,6 +356,87 @@ base::Status TranslateIntervalsFromEvents(Translator* t, uint32_t stage) {
     *old_dur = dur;
   }
   t->ReplaceRow(std::move(row));
+  return base::OkStatus();
+}
+
+base::Status TranslateIntervalKeyOverlapping(Translator* t, uint32_t stage) {
+  t->SetOperation("INTERVAL KEY OVERLAPPING");
+  const auto* n =
+      Node<SyntaqlitePerfettoIntervalKeyOverlapping>(t->parser(), stage);
+  ASSIGN_OR_RETURN(ColumnId ts, t->Resolve(t->Name("ts"), stage));
+  ASSIGN_OR_RETURN(ColumnId dur, t->Resolve(t->Name("dur"), stage));
+  ASSIGN_OR_RETURN(std::vector<Translator::ListedColumn> per,
+                   t->ResolveList(n->per));
+
+  NameId key_name = t->Name(n->key_name);
+  std::vector<ColumnId> keys = Translator::IdsOf(per);
+  ASSIGN_OR_RETURN(auto built, t->builder().IntervalKeyOverlapping(
+                                   t->root(), ts, dur, keys, key_name));
+  t->SetRoot(built.relation);
+  t->Append(NamedColumn{key_name, built.columns[0]}, stage);
+  return base::OkStatus();
+}
+
+base::Status TranslateIntervalMergeOverlapping(Translator* t, uint32_t stage) {
+  using AggregateItem = Builder::AggregateItem;
+  using Op = core::exec::ExprStep::Op;
+  t->SetOperation("INTERVAL MERGE OVERLAPPING");
+  const auto* n =
+      Node<SyntaqlitePerfettoIntervalMergeOverlapping>(t->parser(), stage);
+  NameId ts_name = t->Name("ts");
+  NameId dur_name = t->Name("dur");
+  NameId end_name = t->Name("end");
+  ASSIGN_OR_RETURN(ColumnId ts, t->Resolve(ts_name, stage));
+  ASSIGN_OR_RETURN(ColumnId dur, t->Resolve(dur_name, stage));
+  ASSIGN_OR_RETURN(std::vector<Translator::ListedColumn> per,
+                   t->ResolveList(n->per));
+  ASSIGN_OR_RETURN(Translator::TranslatedAggregates aggs,
+                   t->TranslateAggregateList(n->aggregates));
+  auto columns_expr = [](Op op, ColumnId a, ColumnId b) {
+    pipeline::Expr expr;
+    expr.nodes = {core::exec::MakeStep(Op::kColumn, a, 0),
+                  core::exec::MakeStep(Op::kColumn, b, 0),
+                  core::exec::MakeStep(op, 0, 1)};
+    return expr;
+  };
+
+  // Key the rows, then aggregate by the key. Rows without a key have no ts or
+  // dur, so cover no time.
+  Builder& b = t->builder();
+  std::vector<ColumnId> keys = Translator::IdsOf(per);
+  ASSIGN_OR_RETURN(auto keyed, b.IntervalKeyOverlapping(t->root(), ts, dur,
+                                                        keys, t->Name("key")));
+  ColumnId key = keyed.columns[0];
+  Builder::Relation rows = b.Where(
+      keyed.relation, {pipeline::MakePredicate(key, core::IsNotNull{}, {})});
+  auto ends = b.Compute(
+      rows, {{end_name, core::Int64{}, columns_expr(Op::kAdd, ts, dur)}});
+
+  keys.push_back(key);
+  std::vector<AggregateItem> items = std::move(aggs.items);
+  size_t count = items.size();
+  items.push_back({ts_name, AggregateItem::Function::kMin, ts,
+                   AggregateItem::Input::kInt64});
+  items.push_back({end_name, AggregateItem::Function::kMax, ends.columns[0],
+                   AggregateItem::Input::kInt64});
+  ASSIGN_OR_RETURN(auto merged, b.Aggregate(ends.relation, keys, items));
+  ColumnId merged_ts = merged.columns[count];
+  ColumnId merged_end = merged.columns[count + 1];
+  auto built = b.Compute(merged.relation,
+                         {{dur_name, core::Int64{},
+                           columns_expr(Op::kSub, merged_end, merged_ts)}});
+  t->SetRoot(built.relation);
+
+  t->ReplaceRow({});
+  t->ClearAliases();
+  t->Append({ts_name, merged_ts}, stage);
+  t->Append({dur_name, built.columns[0]}, stage);
+  for (const Translator::ListedColumn& listed : per) {
+    t->Append(listed.column, listed.item);
+  }
+  for (size_t i = 0; i < count; ++i) {
+    t->Append(NamedColumn{items[i].name, merged.columns[i]}, aggs.nodes[i]);
+  }
   return base::OkStatus();
 }
 

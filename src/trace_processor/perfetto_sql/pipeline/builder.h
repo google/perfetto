@@ -196,6 +196,13 @@ class Builder {
       base::Span<const IntervalOperand> operands,
       NameId ts_name,
       NameId dur_name);
+  // Every row with the key of the unbroken span of time it is part of.
+  base::StatusOr<RelationWithColumns> IntervalKeyOverlapping(
+      Relation input,
+      ColumnId ts,
+      ColumnId dur,
+      base::Span<const ColumnId> keys,
+      NameId key_name);
   base::StatusOr<RelationWithColumns> IntervalFlatten(
       Relation input,
       ColumnId ts,

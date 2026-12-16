@@ -1116,15 +1116,143 @@ class PerfettoPipeline(TestSuite):
         """,
         out=ExpectedError('ON or USING'))
 
-  def test_interval_merge_is_not_supported_yet(self):
+  # Overlapping and abutting rows share a key, and a gap ends it. Rows without
+  # bounds are kept, with no key.
+  def test_interval_key_overlapping(self):
     return DiffTestBlueprint(
         trace=TextProto(r''),
         query="""
         PERFETTO PRAGMA pipelines = 1;
-        FROM (SELECT 0 AS ts, 1 AS dur)
+        CREATE PERFETTO TABLE spans AS
+        SELECT 1 AS id, 0 AS ts, 10 AS dur, 'a' AS lane
+        UNION ALL SELECT 2, 30, 5, 'a'
+        UNION ALL SELECT 3, 5, 5, 'a'
+        UNION ALL SELECT 4, 10, 2, 'a'
+        UNION ALL SELECT 5, 5, 5, 'b'
+        UNION ALL SELECT 6, NULL, 5, 'b';
+
+        CREATE PERFETTO TABLE keyed AS
+        FROM spans AS s
+        |> INTERVAL KEY OVERLAPPING PER lane AS island
+        |> SELECT s.id, island;
+
+        SELECT
+          a.id,
+          a.island IS NULL AS no_key,
+          (SELECT GROUP_CONCAT(b.id) FROM keyed b WHERE b.island = a.island)
+            AS together
+        FROM keyed a
+        ORDER BY a.id;
+        """,
+        out=Csv("""
+        "id","no_key","together"
+        1,0,"1,3,4"
+        2,0,"2"
+        3,0,"1,3,4"
+        4,0,"1,3,4"
+        5,0,"5"
+        6,1,"[NULL]"
+        """))
+
+  def test_interval_merge_overlapping(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE states AS
+        SELECT 0 AS ts, 10 AS dur, 1 AS utid, 'R' AS state, 1 AS w
+        UNION ALL SELECT 10, 5, 1, 'R', 2
+        UNION ALL SELECT 15, 5, 1, 'S', 4
+        UNION ALL SELECT 20, 5, 1, 'R', 8
+        UNION ALL SELECT 40, 5, 1, 'R', 16
+        UNION ALL SELECT 3, 4, 2, 'R', 32
+        UNION ALL SELECT NULL, 4, 2, 'R', 64;
+
+        CREATE PERFETTO TABLE by_thread AS
+        FROM states
+        |> INTERVAL MERGE OVERLAPPING PER utid
+           AGGREGATE COUNT(*) AS n, SUM(w) AS w;
+
+        CREATE PERFETTO TABLE runs AS
+        FROM states
+        |> INTERVAL MERGE OVERLAPPING PER utid, state
+           AGGREGATE COUNT(*) AS n, SUM(w) AS w;
+
+        SELECT 'thread' AS merged, ts, dur, utid, NULL AS state, n, w
+        FROM by_thread
+        UNION ALL
+        SELECT 'run', * FROM runs
+        ORDER BY merged, utid, ts;
+        """,
+        out=Csv("""
+        "merged","ts","dur","utid","state","n","w"
+        "run",0,15,1,"R",2,3
+        "run",15,5,1,"S",1,4
+        "run",20,5,1,"R",1,8
+        "run",40,5,1,"R",1,16
+        "run",3,4,2,"R",1,32
+        "thread",0,25,1,"[NULL]",4,15
+        "thread",40,5,1,"[NULL]",1,16
+        "thread",3,4,2,"[NULL]",1,32
+        """))
+
+  def test_interval_merge_overlapping_matches_sql(self):
+    return DiffTestBlueprint(
+        trace=DataPath('example_android_trace_30s.pb'),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE finished AS
+        SELECT ts, dur, utid, state FROM thread_state WHERE dur >= 0;
+
+        CREATE PERFETTO TABLE merged AS
+        FROM finished
+        |> INTERVAL MERGE OVERLAPPING PER utid, state
+           AGGREGATE COUNT(*) AS n;
+
+        CREATE PERFETTO TABLE expected AS
+        WITH bounds AS (
+          SELECT ts, utid, state, ts + dur AS ts_end FROM finished
+        ),
+        starts AS (
+          SELECT *,
+            ts > IFNULL(MAX(ts_end) OVER (
+              PARTITION BY utid, state ORDER BY ts
+              ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), -1) AS is_start
+          FROM bounds
+        ),
+        islands AS (
+          SELECT *, SUM(is_start) OVER (
+            PARTITION BY utid, state ORDER BY ts ROWS UNBOUNDED PRECEDING
+          ) AS island
+          FROM starts
+        )
+        SELECT MIN(ts) AS ts, MAX(ts_end) - MIN(ts) AS dur, utid, state,
+          COUNT(*) AS n
+        FROM islands GROUP BY utid, state, island;
+
+        SELECT
+          (SELECT COUNT(*) FROM merged) > 0 AS has_rows,
+          (SELECT COUNT(*) FROM merged) < (SELECT COUNT(*) FROM finished)
+            AS some_merged,
+          (SELECT COUNT(*) FROM (SELECT * FROM merged EXCEPT
+            SELECT * FROM expected)) AS extra,
+          (SELECT COUNT(*) FROM (SELECT * FROM expected EXCEPT
+            SELECT * FROM merged)) AS missing;
+        """,
+        out=Csv("""
+        "has_rows","some_merged","extra","missing"
+        1,1,0,0
+        """))
+
+  def test_interval_merge_overlapping_refuses_unfinished_rows(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        FROM (SELECT 5 AS ts, -1 AS dur)
         |> INTERVAL MERGE OVERLAPPING AGGREGATE COUNT(*) AS n;
         """,
-        out=ExpectedError('INTERVAL MERGE is not supported yet'))
+        out=ExpectedError('ts or dur is below zero'))
 
   def test_tree_merge_paths_order_by_is_not_supported_yet(self):
     return DiffTestBlueprint(
