@@ -88,6 +88,7 @@ describe('AppImpl', () => {
         app.analytics.traceLoaded(
           createFakeTraceInfo(),
           312,
+          0,
           new Map([['dev.perfetto.Sched', 312]]),
           new Set(['dev.perfetto.Sched']),
         );

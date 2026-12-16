@@ -89,6 +89,7 @@ from diff_tests.parser.generic_kernel.tests import GenericKernelParser
 from diff_tests.parser.graphics.tests import GraphicsParser
 from diff_tests.parser.graphics.tests_drm_related_ftrace_events import GraphicsDrmRelatedFtraceEvents
 from diff_tests.parser.graphics.tests_gpu_trace import GraphicsGpuTrace
+from diff_tests.parser.graphics.tests_vulkan_memory import GraphicsVulkanMemory
 from diff_tests.parser.gzip.tests import Gzip
 from diff_tests.parser.instruments.tests import Instruments
 from diff_tests.parser.json.tests import JsonParser
@@ -246,6 +247,7 @@ def fetch_all_diff_tests(
       GraphicsDrmRelatedFtraceEvents,
       GraphicsGpuTrace,
       GraphicsParser,
+      GraphicsVulkanMemory,
       JsonParser,
       KernelTrackevent,
       Linux,

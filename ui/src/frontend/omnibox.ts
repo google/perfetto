@@ -255,6 +255,7 @@ export class Omnibox implements m.ClassComponent<OmniboxAttrs> {
           }
         },
       }),
+      desc.feature,
     );
   }
 

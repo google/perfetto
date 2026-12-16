@@ -19,6 +19,6 @@ import {defaultPlugins} from './default_plugins';
 export class DefaultEmbedder implements Embedder {
   readonly analyticsId = undefined;
   readonly extensionServer = undefined;
-  readonly brandingBadge = undefined;
+  readonly branding = undefined;
   readonly defaultPlugins = defaultPlugins;
 }

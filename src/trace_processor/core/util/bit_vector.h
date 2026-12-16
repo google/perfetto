@@ -114,6 +114,16 @@ struct BitVector {
     return BitVector(std::move(words), size);
   }
 
+  // Takes |words|, holding bit i at bit i % 64 of word i / 64, as a BitVector
+  // of |size| bits.
+  static BitVector CreateFromWords(FlexVector<uint64_t> words, uint64_t size) {
+    PERFETTO_DCHECK(words.size() == (size + 63u) / 64u);
+    if (size % 64u != 0u) {
+      words.back() &= (1ull << (size % 64u)) - 1ull;
+    }
+    return BitVector(std::move(words), size);
+  }
+
   // The words holding the bits, bit i at bit i % 64 of word i / 64.
   const Word* data() const { return words_.data(); }
 
@@ -460,6 +470,18 @@ struct BitVector {
       value |= words_[bit / 64 + 1] << (64 - shift);
     }
     return n == 64 ? value : value & ((uint64_t{1} << n) - 1);
+  }
+
+  // Whether the `count` bits starting at `bit` are all set.
+  bool AllSet(uint64_t bit, uint64_t count) const {
+    for (uint64_t done = 0; done < count; done += 64) {
+      uint64_t n = std::min<uint64_t>(count - done, 64);
+      uint64_t all_set = std::numeric_limits<uint64_t>::max() >> (64 - n);
+      if (ReadBits(bit + done, n) != all_set) {
+        return false;
+      }
+    }
+    return true;
   }
 
  private:

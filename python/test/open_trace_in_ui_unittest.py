@@ -22,6 +22,7 @@ _SPEC = spec_from_loader(
     'open_trace_in_ui',
     SourceFileLoader('open_trace_in_ui',
                      str(ROOT_DIR / 'tools/open_trace_in_ui')))
+assert _SPEC is not None and _SPEC.loader is not None
 open_trace_mod = module_from_spec(_SPEC)
 _SPEC.loader.exec_module(open_trace_mod)
 

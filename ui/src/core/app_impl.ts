@@ -182,7 +182,7 @@ export class AppImpl implements App {
       disabled: this.embeddedMode,
       hidden: this.initialRouteArgs.hideSidebar,
     });
-    this.embedder = createEmbedder();
+    this.embedder = createEmbedder(this.testingMode);
     this.plugins = new PluginManagerImpl([
       ...this.embedder.defaultPlugins,
       ...this.policy.defaultPlugins,
@@ -273,8 +273,12 @@ export class AppImpl implements App {
     return this.openTrace({type: 'MULTIPLE_FILES', files});
   }
 
-  openTraceFromUrl(url: string, serializedAppState?: SerializedAppState) {
-    return this.openTrace({type: 'URL', url, serializedAppState});
+  openTraceFromUrl(
+    url: string,
+    serializedAppState?: SerializedAppState,
+    title?: string,
+  ) {
+    return this.openTrace({type: 'URL', url, title, serializedAppState});
   }
 
   openTraceFromStream(

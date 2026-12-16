@@ -545,6 +545,19 @@
         border-radius: $border-radius-large;
       }
 
+      // Firefox does not understand the -webkit- pseudo-elements and drops
+      // those rules entirely, leaving the track invisible (we disabled the
+      // native appearance above). It needs its own -moz- equivalents, which
+      // must live in separate rules: a selector list mixing unknown
+      // pseudo-elements invalidates the whole rule in every browser.
+      &::-moz-range-track {
+        margin: 10px;
+        width: 100%;
+        height: 10px;
+        background-color: var(--pf-color-border);
+        border-radius: $border-radius-large;
+      }
+
       &::-webkit-slider-thumb {
         @include transition();
         appearance: none;
@@ -564,13 +577,39 @@
         box-shadow: 0 0 4px var(--pf-color-primary);
         transform: scale(1, 1.1);
       }
+
+      // Firefox renders the thumb centered on the track, so unlike the
+      // WebKit thumb it needs no negative margin-top.
+      &::-moz-range-thumb {
+        @include transition();
+        border: none;
+        border-radius: 3px;
+        height: 20px;
+        width: 40px;
+        background-color: var(--pf-color-primary);
+        cursor: pointer;
+      }
+
+      &:hover::-moz-range-thumb,
+      &:focus::-moz-range-thumb {
+        box-shadow: 0 0 4px var(--pf-color-primary);
+      }
     }
 
     &.thin input[type="range"]::-webkit-slider-runnable-track {
       height: 8px;
     }
 
+    &.thin input[type="range"]::-moz-range-track {
+      height: 8px;
+    }
+
     &.thin input[type="range"]::-webkit-slider-thumb {
+      width: 20px;
+      border-radius: 100%;
+    }
+
+    &.thin input[type="range"]::-moz-range-thumb {
       width: 20px;
       border-radius: 100%;
     }

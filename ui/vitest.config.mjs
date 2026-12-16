@@ -21,7 +21,7 @@ import {defineConfig} from 'vitest/config';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {lezer} from '@lezer/generator/rollup';
-import {pluginPerfettoVersion} from './vite.config.mjs';
+import {pluginBuildConfig, pluginPerfettoVersion} from './vite.config.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -35,6 +35,7 @@ export default defineConfig({
     lezer(),
     // Synthesised modules under ui/src/virtual.
     pluginPerfettoVersion(),
+    pluginBuildConfig(),
   ],
   define: {
     'process.env.NODE_ENV': JSON.stringify('test'),

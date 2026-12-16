@@ -19,6 +19,16 @@
   flex-direction: column;
   gap: 8px;
 
+  &__label-row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+
+    .pf-help-tooltip {
+      font-size: var(--pf-font-size-s);
+    }
+  }
+
   &__label {
     font-size: var(--pf-font-size-xs);
     font-weight: 600;

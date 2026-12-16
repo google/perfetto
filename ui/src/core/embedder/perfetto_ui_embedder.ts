@@ -12,8 +12,23 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import type {Embedder} from './embedder';
+import {OverrideState} from '../../public/feature_flag';
+import {featureFlags} from '../feature_flags';
+import type {Branding, Embedder} from './embedder';
 import {defaultPlugins} from './default_plugins';
+
+const FESTIVE_MODE_FLAG = featureFlags.register({
+  id: 'dev.perfetto.FestiveMode',
+  name: 'Festive UI theme',
+  description: 'Enables seasonal festive logos and favicon.',
+  defaultValue: true,
+});
+
+const FESTIVE_BRANDING: Branding = {
+  sidebarLogo: 'assets/brand-festive.png',
+  homePageLogo: 'assets/logo-3d-festive.png',
+  favicon: 'assets/favicon-festive.png',
+};
 
 /** Embedder implementation for ui.perfetto.dev and localhost development. */
 export class PerfettoUiEmbedder implements Embedder {
@@ -21,7 +36,23 @@ export class PerfettoUiEmbedder implements Embedder {
   readonly extensionServer = {
     url: 'https://perfetto-gae-internal.googleplex.com/extension_server_assets',
     authType: 'https_sso' as const,
+    previousUrls: ['https://perfetto-gae-internal.googleplex.com/'],
   };
-  readonly brandingBadge = undefined;
+  readonly branding: Branding | undefined;
   readonly defaultPlugins = defaultPlugins;
+
+  constructor(testingMode: boolean) {
+    this.branding = isFestiveModeEnabled(testingMode)
+      ? FESTIVE_BRANDING
+      : undefined;
+  }
+}
+
+function isFestiveModeEnabled(testingMode: boolean): boolean {
+  // Unless explicitly overridden, stay off in testing mode so screenshot tests
+  // are unaffected.
+  if (FESTIVE_MODE_FLAG.overriddenState() === OverrideState.DEFAULT) {
+    return !testingMode && FESTIVE_MODE_FLAG.defaultValue;
+  }
+  return FESTIVE_MODE_FLAG.get();
 }

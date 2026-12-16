@@ -16,8 +16,10 @@
 
 #include "src/trace_processor/core/exec/filter.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <numeric>
 #include <string>
 #include <utility>
 #include <variant>
@@ -43,7 +45,10 @@
 namespace perfetto::trace_processor::core::exec {
 namespace {
 
+using testing::Contains;
 using testing::ElementsAre;
+using testing::IsEmpty;
+using testing::Not;
 
 // A value as SQLite would pass it.
 using Value = std::variant<std::nullptr_t, int64_t, double, const char*>;
@@ -434,6 +439,53 @@ TEST(FilterNullTest, ReadsVariantColumns) {
   };
   EXPECT_THAT(kept(IsNull{}), ElementsAre(10, 40));
   EXPECT_THAT(kept(IsNotNull{}), ElementsAre(20, 30));
+}
+
+// A batch is checked for nulls as a whole before row by row, which must see a
+// null in the batch's window and nothing outside it.
+TEST(FilterNullTest, FindsTheOnlyNullOfABatch) {
+  constexpr uint32_t kStart = 5;
+  constexpr uint32_t kRows = 150;
+  StringPool pool;
+  std::vector<StringPool::Id> strings(kStart + kRows + 1,
+                                      pool.InternString("a"));
+  std::vector<int64_t> ids(kRows);
+  std::iota(ids.begin(), ids.end(), 0);
+  auto kept = [&](Op op, uint32_t null_at) {
+    BitVector validity = BitVector::CreateWithSize(strings.size(), true);
+    validity.clear(null_at);
+    Filter filter({{0, op, 0}}, &pool);
+    Context context;
+    OperatorState* state = filter.MakeState(context);
+    ParamValue cast[1];
+    if (op.Is<Lt>()) {
+      Values fetcher;
+      fetcher.v = {"b"};
+      GetParamCaster<Values>(StorageType{String{}}, op)(fetcher, 0, pool,
+                                                        &cast[0]);
+    }
+    context.SetParams(base::Span<const ParamValue>(cast));
+    RowBatch batch;
+    batch.AddBorrowedColumn(ColumnView::Reference(
+        StorageType{String{}}, strings.data(), &validity, kStart));
+    batch.AddBorrowedColumn(
+        ColumnView::Reference(StorageType{Int64{}}, ids.data(), nullptr));
+    batch.SetRowCount(kRows);
+    PERFETTO_CHECK(filter.Process(batch, *state));
+    return test::ReadColumn<int64_t>(batch, 1);
+  };
+  for (int64_t row : {0, 64, 149}) {
+    uint32_t at = kStart + static_cast<uint32_t>(row);
+    EXPECT_THAT(kept(IsNull{}, at), ElementsAre(row));
+    EXPECT_THAT(kept(IsNotNull{}, at), Not(Contains(row)));
+    EXPECT_THAT(kept(Lt{}, at), Not(Contains(row)));
+    EXPECT_EQ(kept(Lt{}, at).size(), kRows - 1);
+  }
+  for (uint32_t at : {kStart - 1, kStart + kRows}) {
+    EXPECT_THAT(kept(IsNull{}, at), IsEmpty());
+    EXPECT_EQ(kept(IsNotNull{}, at).size(), kRows);
+    EXPECT_EQ(kept(Lt{}, at).size(), kRows);
+  }
 }
 
 // A nullable flat column is compared before its nulls are dropped, so a null

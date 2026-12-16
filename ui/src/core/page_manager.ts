@@ -86,7 +86,7 @@ export class PageManagerImpl implements PageManager {
         return m(
           Gate,
           {open: key === route.page},
-          withOwner(handler.pluginId, content),
+          withOwner(handler.pluginId, content, handler.feature),
         );
       });
   }

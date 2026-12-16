@@ -98,8 +98,7 @@ bool DoUnwind(WireMessage* msg,
               ProcessUnwindState* unwind_state,
               AllocRecord* out,
               base::TimeMillis* last_maps_reparse_time) {
-  out->error = false;
-  out->reparsed_map = false;
+  out->unwind_stats = {};
   AllocMetadata* alloc_metadata = msg->alloc_header;
   std::optional<CpuRegisters> cpu_regs = CreateRegsFromRawData(
       alloc_metadata->arch, alloc_metadata->register_data);
@@ -112,7 +111,7 @@ bool DoUnwind(WireMessage* msg,
     out->build_ids.clear();
     out->frames.emplace_back(std::move(frame_data));
     out->build_ids.emplace_back("");
-    out->error = true;
+    out->unwind_stats.error = true;
     return false;
   }
 
@@ -142,19 +141,26 @@ bool DoUnwind(WireMessage* msg,
       unwind_state->ReparseMaps();
       if (last_maps_reparse_time)
         *last_maps_reparse_time = base::GetWallTimeMs();
-      out->reparsed_map = true;
+      out->unwind_stats.reparsed_map = true;
     }
     result = unwind_state->Unwind(sample, options, &out->frames);
     if (!result.maps_stale) {
       break;
     }
+    out->unwind_stats.stale_maps =
+        attempt == 0 ? AllocRecord::StaleMapsStatus::kInitial
+                     : AllocRecord::StaleMapsStatus::kAfterReparse;
   }
 
   out->build_ids.resize(out->frames.size());
   for (size_t i = 0; i < out->frames.size(); ++i) {
-    out->build_ids[i] = out->frames[i].map_info != nullptr
-                            ? out->frames[i].map_info->build_id
-                            : "";
+    const FrameData& frame = out->frames[i];
+    const auto& map_info = frame.map_info;
+    out->build_ids[i] = map_info != nullptr ? map_info->build_id : "";
+    if (map_info == nullptr)
+      out->unwind_stats.unknown_mapping_frames++;
+    if (frame.function_name.empty())
+      out->unwind_stats.unknown_frames++;
   }
 
   if (result.error_code != UnwindErrorCode::kNone) {
@@ -166,7 +172,7 @@ bool DoUnwind(WireMessage* msg,
 
     out->frames.emplace_back(std::move(frame_data));
     out->build_ids.emplace_back("");
-    out->error = true;
+    out->unwind_stats.error = true;
   }
   return true;
 }
@@ -389,10 +395,10 @@ void UnwindingWorker::HandleBuffer(UnwindingWorker* self,
     if (!client_data->stream_allocations) {
       DoUnwind(&msg, unwind_state, rec.get(),
                &client_data->last_maps_reparse_time);
-      if (rec->reparsed_map)
+      if (rec->unwind_stats.reparsed_map)
         client_data->reparses++;
     }
-    rec->unwinding_time_us = static_cast<uint64_t>(
+    rec->unwind_stats.unwinding_time_us = static_cast<uint64_t>(
         ((base::GetWallTimeNs() / 1000) - start_time_us).count());
     delegate->PostAllocRecord(self, std::move(rec));
   } else if (msg.record_type == RecordType::Free) {
@@ -515,8 +521,7 @@ std::unique_ptr<AllocRecord> AllocRecordArena::BorrowAllocRecord() {
   if (!alloc_records_.empty()) {
     std::unique_ptr<AllocRecord> result = std::move(alloc_records_.back());
     alloc_records_.pop_back();
-    result->error = false;
-    result->reparsed_map = false;
+    result->unwind_stats = {};
     return result;
   }
   return std::unique_ptr<AllocRecord>(new AllocRecord());

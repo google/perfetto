@@ -248,70 +248,22 @@ impl TrackEventCategory {
             TrackEventType::SliceBegin(name) => Some(name),
             _ => None,
         };
-        let mut te_extras: Vec<*mut PerfettoTeHlExtra> = ctx
-            .extras
-            .iter_mut()
-            .map(|e| match e {
-                TeHlExtra::Flush(te_flush) => te_flush as *mut PerfettoTeHlExtra,
-                TeHlExtra::NoIntern(te_no_intern) => te_no_intern as *mut PerfettoTeHlExtra,
-                TeHlExtra::Timestamp(te_timstamp) => {
-                    &mut te_timstamp.header as *mut PerfettoTeHlExtra
-                }
-                TeHlExtra::DebugArgBool(te_debug_arg, _) => {
-                    &mut te_debug_arg.header as *mut PerfettoTeHlExtra
-                }
-                TeHlExtra::DebugArgUint64(te_debug_arg, _) => {
-                    &mut te_debug_arg.header as *mut PerfettoTeHlExtra
-                }
-                TeHlExtra::DebugArgInt64(te_debug_arg, _) => {
-                    &mut te_debug_arg.header as *mut PerfettoTeHlExtra
-                }
-                TeHlExtra::DebugArgDouble(te_debug_arg, _) => {
-                    &mut te_debug_arg.header as *mut PerfettoTeHlExtra
-                }
-                TeHlExtra::DebugArgString(te_debug_arg, _, _) => {
-                    &mut te_debug_arg.header as *mut PerfettoTeHlExtra
-                }
-                TeHlExtra::DebugArgPointer(te_debug_arg, _) => {
-                    &mut te_debug_arg.header as *mut PerfettoTeHlExtra
-                }
-                TeHlExtra::Track(te_track) => &mut te_track.header as *mut PerfettoTeHlExtra,
-                TeHlExtra::NamedTrack(te_track, _) => {
-                    &mut te_track.header as *mut PerfettoTeHlExtra
-                }
-                TeHlExtra::Flow(te_flow) => &mut te_flow.header as *mut PerfettoTeHlExtra,
-                TeHlExtra::CounterInt64(te_counter) => {
-                    &mut te_counter.header as *mut PerfettoTeHlExtra
-                }
-                TeHlExtra::CounterDouble(te_counter) => {
-                    &mut te_counter.header as *mut PerfettoTeHlExtra
-                }
-                TeHlExtra::ProtoFields(te_fields, _, _) => {
-                    &mut te_fields.header as *mut PerfettoTeHlExtra
-                }
-                TeHlExtra::ProtoTrack(te_fields, _, _) => {
-                    &mut te_fields.header as *mut PerfettoTeHlExtra
-                }
-                TeHlExtra::NestedTracks(te_fields, _, _) => {
-                    &mut te_fields.header as *mut PerfettoTeHlExtra
-                }
-            })
-            .collect();
-        te_extras.push(ptr::null_mut());
-
-        // SAFETY:
-        // - `self.impl_` must be previously created using PerfettoTeCategoryImplCreate.
-        // - `te_type` must be a valid PerfettoTeType_* value.
-        // - `name` must be a null-terminated C string or null.
-        // - `te_extras` must be a null-terminated array of PerfettoTeHlExtra pointers.
-        unsafe {
-            PerfettoTeHlEmitImpl(
-                self.impl_,
-                te_type as i32,
-                te_name.unwrap_or(ptr::null_mut()),
-                te_extras.as_ptr(),
-            )
-        };
+        let impl_ = self.impl_;
+        ctx.with_extra_ptrs(|extras| {
+            // SAFETY:
+            // - `impl_` must be previously created using PerfettoTeCategoryImplCreate.
+            // - `te_type` must be a valid PerfettoTeType_* value.
+            // - `name` must be a null-terminated C string or null.
+            // - `extras` must be a null-terminated array of PerfettoTeHlExtra pointers.
+            unsafe {
+                PerfettoTeHlEmitImpl(
+                    impl_,
+                    te_type as i32,
+                    te_name.unwrap_or(ptr::null_mut()),
+                    extras,
+                )
+            };
+        });
     }
 
     /// Calls `cb` for all active track event data source instances for this category.
@@ -934,16 +886,13 @@ pub(crate) trait ToTeHlProtoField {
 impl ToTeHlProtoField for TrackEventProtoField<'_> {
     fn to_proto_field(&self) -> TeHlProtoField {
         use TrackEventProtoField::*;
-        use std::{os::raw::c_void, ptr};
+        use std::os::raw::c_void;
         match self {
             Nested(id, nested_fields) => {
                 let mut te_fields: Vec<TeHlProtoField> =
                     nested_fields.iter().map(|f| f.to_proto_field()).collect();
-                let mut te_field_ptrs: Vec<*mut PerfettoTeHlProtoField> = te_fields
-                    .iter_mut()
-                    .map(|f| f.as_proto_field_ptr())
-                    .collect();
-                te_field_ptrs.push(ptr::null_mut());
+                let te_field_ptrs =
+                    null_terminated_ptrs(&mut te_fields, |f| f.as_proto_field_ptr());
                 TeHlProtoField::Nested(
                     PerfettoTeHlProtoFieldNested {
                         header: PerfettoTeHlProtoField {
@@ -992,6 +941,13 @@ impl ToTeHlProtoField for TrackEventProtoField<'_> {
             }
         }
     }
+}
+
+fn null_terminated_ptrs<T, P>(items: &mut [T], f: impl FnMut(&mut T) -> *mut P) -> Vec<*mut P> {
+    let mut ptrs = Vec::with_capacity(items.len() + 1);
+    ptrs.extend(items.iter_mut().map(f));
+    ptrs.push(ptr::null_mut());
+    ptrs
 }
 
 /// Struct containing references to a number of proto fields.
@@ -1063,7 +1019,6 @@ pub(crate) trait ToTeHlNestedTrack {
 impl ToTeHlNestedTrack for TrackEventNestedTrack<'_> {
     fn to_nested_track(&self) -> TeHlNestedTrack {
         use TrackEventNestedTrack::*;
-        use std::ptr;
         match self {
             Named(name, id) => {
                 let cname = CString::new(*name).unwrap();
@@ -1088,11 +1043,8 @@ impl ToTeHlNestedTrack for TrackEventNestedTrack<'_> {
             Proto(id, fields) => {
                 let mut te_fields: Vec<TeHlProtoField> =
                     fields.iter().map(|f| f.to_proto_field()).collect();
-                let mut te_field_ptrs: Vec<*mut PerfettoTeHlProtoField> = te_fields
-                    .iter_mut()
-                    .map(|f| f.as_proto_field_ptr())
-                    .collect();
-                te_field_ptrs.push(ptr::null_mut());
+                let te_field_ptrs =
+                    null_terminated_ptrs(&mut te_fields, |f| f.as_proto_field_ptr());
                 TeHlNestedTrack::Proto(
                     PerfettoTeHlNestedTrackProto {
                         header: PerfettoTeHlNestedTrack {
@@ -1164,6 +1116,30 @@ pub(crate) enum TeHlExtra {
     ),
 }
 
+impl TeHlExtra {
+    fn as_extra_ptr(&mut self) -> *mut PerfettoTeHlExtra {
+        use TeHlExtra::*;
+        match self {
+            Flush(e) | NoIntern(e) => e,
+            Timestamp(e) => &mut e.header,
+            DebugArgBool(e, _) => &mut e.header,
+            DebugArgUint64(e, _) => &mut e.header,
+            DebugArgInt64(e, _) => &mut e.header,
+            DebugArgDouble(e, _) => &mut e.header,
+            DebugArgString(e, _, _) => &mut e.header,
+            DebugArgPointer(e, _) => &mut e.header,
+            Track(e) => &mut e.header,
+            NamedTrack(e, _) => &mut e.header,
+            Flow(e) => &mut e.header,
+            CounterInt64(e) => &mut e.header,
+            CounterDouble(e) => &mut e.header,
+            ProtoFields(e, _, _) => &mut e.header,
+            ProtoTrack(e, _, _) => &mut e.header,
+            NestedTracks(e, _, _) => &mut e.header,
+        }
+    }
+}
+
 /// Struct with extra data for a track event instance.
 #[derive(Default)]
 pub struct EventContext {
@@ -1171,6 +1147,24 @@ pub struct EventContext {
 }
 
 impl EventContext {
+    /// Calls `f` with the null-terminated extras array expected by
+    /// PerfettoTeHlEmitImpl, kept on the stack unless there are many extras.
+    #[inline]
+    fn with_extra_ptrs(&mut self, f: impl FnOnce(*const *mut PerfettoTeHlExtra)) {
+        const INLINE_EXTRAS: usize = 8;
+        let n = self.extras.len();
+        if n <= INLINE_EXTRAS {
+            let mut ptrs = [ptr::null_mut(); INLINE_EXTRAS + 1];
+            for (slot, e) in ptrs.iter_mut().zip(self.extras.iter_mut()) {
+                *slot = e.as_extra_ptr();
+            }
+            f(ptrs.as_ptr());
+        } else {
+            let ptrs = null_terminated_ptrs(&mut self.extras, |e| e.as_extra_ptr());
+            f(ptrs.as_ptr());
+        }
+    }
+
     /// Add flush flag.
     pub fn set_flush(&mut self) -> &mut Self {
         let flush = PerfettoTeHlExtra {
@@ -1400,15 +1394,9 @@ impl EventContext {
 
     /// Add proto fields.
     pub fn set_proto_fields(&mut self, fields: &TrackEventProtoFields) -> &mut Self {
-        use std::ptr;
-
         let mut te_fields: Vec<TeHlProtoField> =
             fields.fields.iter().map(|f| f.to_proto_field()).collect();
-        let mut te_field_ptrs: Vec<*mut PerfettoTeHlProtoField> = te_fields
-            .iter_mut()
-            .map(|f| f.as_proto_field_ptr())
-            .collect();
-        te_field_ptrs.push(ptr::null_mut());
+        let te_field_ptrs = null_terminated_ptrs(&mut te_fields, |f| f.as_proto_field_ptr());
 
         let proto_fields = PerfettoTeHlExtraProtoFields {
             header: PerfettoTeHlExtra {
@@ -1426,15 +1414,9 @@ impl EventContext {
 
     /// Add proto track.
     pub fn set_proto_track(&mut self, track: &TrackEventProtoTrack) -> &mut Self {
-        use std::ptr;
-
         let mut te_fields: Vec<TeHlProtoField> =
             track.fields.iter().map(|f| f.to_proto_field()).collect();
-        let mut te_field_ptrs: Vec<*mut PerfettoTeHlProtoField> = te_fields
-            .iter_mut()
-            .map(|f| f.as_proto_field_ptr())
-            .collect();
-        te_field_ptrs.push(ptr::null_mut());
+        let te_field_ptrs = null_terminated_ptrs(&mut te_fields, |f| f.as_proto_field_ptr());
 
         let proto_track = PerfettoTeHlExtraProtoTrack {
             header: PerfettoTeHlExtra {
@@ -1450,15 +1432,9 @@ impl EventContext {
 
     /// Add nested track.
     pub fn set_nested_tracks(&mut self, tracks: &TrackEventNestedTracks) -> &mut Self {
-        use std::ptr;
-
         let mut te_tracks: Vec<TeHlNestedTrack> =
             tracks.tracks.iter().map(|f| f.to_nested_track()).collect();
-        let mut te_track_ptrs: Vec<*mut PerfettoTeHlNestedTrack> = te_tracks
-            .iter_mut()
-            .map(|f| f.as_nested_track_ptr())
-            .collect();
-        te_track_ptrs.push(ptr::null_mut());
+        let te_track_ptrs = null_terminated_ptrs(&mut te_tracks, |f| f.as_nested_track_ptr());
 
         let nested_tracks = PerfettoTeHlExtraNestedTracks {
             header: PerfettoTeHlExtra {
@@ -1970,6 +1946,37 @@ mod tests {
             Some("this is a string value".to_string())
         );
         assert!(events[0].debug_annotations[5].pointer_value.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn with_many_debug_args() -> Result<(), Box<dyn Error>> {
+        use test_te_ns as perfetto_te_ns;
+        let _fx = TeTestFixture::new();
+        let mut session = TracingSessionBuilder::new()
+            .set_data_source_name("track_event")
+            .add_enabled_category("cat2")
+            .add_disabled_category("*")
+            .build()?;
+        session.start_blocking();
+        for count in [8, 9, 20] {
+            track_event_instant!("cat2", "name", |ctx: &mut EventContext| {
+                for i in 0..count {
+                    ctx.add_debug_arg("arg", TrackEventDebugArg::Uint64(i));
+                }
+            });
+        }
+        session.stop_blocking();
+        let events = read_trace_events(&mut session);
+        assert_eq!(events.len(), 3);
+        for (event, count) in events.iter().zip([8, 9, 20]) {
+            let values: Vec<_> = event
+                .debug_annotations
+                .iter()
+                .map(|a| a.uint64_value.unwrap())
+                .collect();
+            assert_eq!(values, (0..count).collect::<Vec<u64>>());
+        }
         Ok(())
     }
 

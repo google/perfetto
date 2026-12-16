@@ -14,6 +14,7 @@
 
 import {splitLinesNonEmpty} from '../../../base/string_utils';
 import protos from '../../../protos';
+import {ADV_PROC_ASSOC_PROBE_ID} from './advanced';
 import type {RecordSubpage, RecordProbe} from '../config/config_interfaces';
 import type {TraceConfigBuilder} from '../config/trace_config_builder';
 import {TypedMultiselect} from './widgets/multiselect';
@@ -70,6 +71,7 @@ function atrace(): RecordProbe {
     id: 'atrace',
     title: 'Atrace userspace annotations',
     image: 'rec_atrace.png',
+    dependencies: [ADV_PROC_ASSOC_PROBE_ID],
     description:
       'Enables C++ / Java codebase annotations (ATRACE_BEGIN() / os.Trace())',
     supportedPlatforms: ['ANDROID'],

@@ -459,6 +459,74 @@ class AndroidStdlib(TestSuite):
           "boolean com.android.server.am.ActivityManagerService.forceStopPackageLocked(java.lang.String, int, boolean, boolean, boolean, boolean, boolean, int, java.lang.String)","boolean com.android.server.am.ActivityManagerService.isUidActive(int, java.lang.String)","com.android.server.am.ActivityManagerService.forceStopPackageLocked","com.android.server.am.ActivityManagerService.isUidActive"
         """))
 
+  def test_monitor_contention_lock_name(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+          packet {
+            process_tree {
+              processes { pid: 1000 ppid: 1 cmdline: "system_server" }
+              threads { tid: 1000 tgid: 1000 name: "holder" }
+              threads { tid: 1001 tgid: 1000 name: "t_adjacent" }
+              threads { tid: 1002 tgid: 1000 name: "t_child" }
+              threads { tid: 1003 tgid: 1000 name: "t_uninstrumented" }
+              threads { tid: 1004 tgid: 1000 name: "t_acquire_only" }
+              threads { tid: 1005 tgid: 1000 name: "t_mismatch" }
+            }
+          }
+          packet {
+            ftrace_events {
+              cpu: 0
+              # Scenario A: immediate adjacency (ams_lock_acquire -> contention -> ams_lock_held).
+              event { timestamp: 1000 pid: 1001 print { buf: "B|1000|ams_lock_acquire\n" } }
+              event { timestamp: 1100 pid: 1001 print { buf: "B|1000|monitor contention with owner holder (1000) at void Foo.hold()(Foo.java:10) waiters=0 blocking from void Foo.wait()(Foo.java:20)\n" } }
+              event { timestamp: 1400 pid: 1001 print { buf: "E|1000\n" } }
+              event { timestamp: 1500 pid: 1001 print { buf: "E|1000\n" } }
+              event { timestamp: 1500 pid: 1001 print { buf: "B|1000|ams_lock_held\n" } }
+              event { timestamp: 2000 pid: 1001 print { buf: "E|1000\n" } }
+              # Scenario B: child 'Lock contention' slice before wms_lock_held.
+              event { timestamp: 1000 pid: 1002 print { buf: "B|1000|wms_lock_acquire\n" } }
+              event { timestamp: 1100 pid: 1002 print { buf: "B|1000|monitor contention with owner holder (1000) at void Foo.hold()(Foo.java:10) waiters=0 blocking from void Foo.wait()(Foo.java:20)\n" } }
+              event { timestamp: 1150 pid: 1002 print { buf: "B|1000|Lock contention on a monitor lock\n" } }
+              event { timestamp: 1350 pid: 1002 print { buf: "E|1000\n" } }
+              event { timestamp: 1400 pid: 1002 print { buf: "E|1000\n" } }
+              event { timestamp: 1500 pid: 1002 print { buf: "E|1000\n" } }
+              event { timestamp: 1500 pid: 1002 print { buf: "B|1000|wms_lock_held\n" } }
+              event { timestamp: 2000 pid: 1002 print { buf: "E|1000\n" } }
+              # Uninstrumented track (no lock slices).
+              event { timestamp: 1000 pid: 1003 print { buf: "B|1000|other_work\n" } }
+              event { timestamp: 1050 pid: 1003 print { buf: "E|1000\n" } }
+              event { timestamp: 1100 pid: 1003 print { buf: "B|1000|monitor contention with owner holder (1000) at void Foo.hold()(Foo.java:10) waiters=0 blocking from void Foo.wait()(Foo.java:20)\n" } }
+              event { timestamp: 1400 pid: 1003 print { buf: "E|1000\n" } }
+              # Partially instrumented track (_lock_acquire without _lock_held).
+              event { timestamp: 1000 pid: 1004 print { buf: "B|1000|pms_lock_acquire\n" } }
+              event { timestamp: 1100 pid: 1004 print { buf: "B|1000|monitor contention with owner holder (1000) at void Foo.hold()(Foo.java:10) waiters=0 blocking from void Foo.wait()(Foo.java:20)\n" } }
+              event { timestamp: 1400 pid: 1004 print { buf: "E|1000\n" } }
+              event { timestamp: 1500 pid: 1004 print { buf: "E|1000\n" } }
+              # Mismatched acquire/held lock names.
+              event { timestamp: 1000 pid: 1005 print { buf: "B|1000|ams_lock_acquire\n" } }
+              event { timestamp: 1100 pid: 1005 print { buf: "B|1000|monitor contention with owner holder (1000) at void Foo.hold()(Foo.java:10) waiters=0 blocking from void Foo.wait()(Foo.java:20)\n" } }
+              event { timestamp: 1400 pid: 1005 print { buf: "E|1000\n" } }
+              event { timestamp: 1500 pid: 1005 print { buf: "E|1000\n" } }
+              event { timestamp: 1500 pid: 1005 print { buf: "B|1000|wms_lock_held\n" } }
+              event { timestamp: 2000 pid: 1005 print { buf: "E|1000\n" } }
+            }
+          }
+        """),
+        query="""
+          INCLUDE PERFETTO MODULE android.monitor_contention;
+          SELECT blocked_thread_name, lock_name
+          FROM android_monitor_contention
+          ORDER BY blocked_thread_name;
+        """,
+        out=Csv("""
+          "blocked_thread_name","lock_name"
+          "t_acquire_only","[NULL]"
+          "t_adjacent","ams"
+          "t_child","wms"
+          "t_mismatch","[NULL]"
+          "t_uninstrumented","[NULL]"
+        """))
+
   def test_monitor_contention_chain_blocked_functions(self):
     return DiffTestBlueprint(
         trace=DataPath('android_monitor_contention_trace.atr'),

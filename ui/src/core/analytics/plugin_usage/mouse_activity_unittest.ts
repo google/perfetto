@@ -13,7 +13,9 @@
 // limitations under the License.
 
 import {afterEach, beforeEach, describe, expect, test, vi} from 'vitest';
+import {FEATURE_ATTRIBUTE} from '../../../base/feature_name';
 import {OWNER_ATTRIBUTE} from '../../../base/owner_attribute';
+import {formatAttribution} from '../../ownership';
 import {MOUSE_STEP_MS, MouseActivity} from './mouse_activity';
 
 let mouseMs: Record<string, number>;
@@ -33,8 +35,9 @@ beforeEach(() => {
   right.setAttribute(OWNER_ATTRIBUTE, 'right');
   document.body.append(left, right);
   mouseMs = {};
-  mouse = new MouseActivity((owner, ms) => {
-    mouseMs[owner] = (mouseMs[owner] ?? 0) + ms;
+  mouse = new MouseActivity((attr, ms) => {
+    const label = formatAttribution(attr);
+    mouseMs[label] = (mouseMs[label] ?? 0) + ms;
   });
 });
 
@@ -79,6 +82,14 @@ describe('MouseActivity', () => {
     child.addEventListener('mousemove', (e) => e.stopPropagation());
     move(child);
     expect(mouseMs).toEqual({left: MOUSE_STEP_MS});
+  });
+
+  test('credits a step to the owner and feature under the pointer', () => {
+    const chart = document.createElement('div');
+    chart.setAttribute(FEATURE_ATTRIBUTE, 'cpu_chart');
+    left.appendChild(chart);
+    move(chart);
+    expect(mouseMs).toEqual({'left/cpu_chart': MOUSE_STEP_MS});
   });
 
   test('stops counting when disposed', () => {

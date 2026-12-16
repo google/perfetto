@@ -19,8 +19,9 @@
  that Playwright can test widgets without booting the full UI. Only built when
  ui/build is run with --enable-component-harness; never shipped.
 
- Query string:
-   fixture=<name>   fixture to mount, e.g. widgets/popup/scroll_container for
+ Hash route:
+   #/<name>[?<params>]
+   <name>           fixture to mount, e.g. widgets/popup/scroll_container for
                     the 'scroll_container' export of widgets/popup.fixture.ts.
                     Omit for a list.
    theme=dark       use the dark theme (default light)

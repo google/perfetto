@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {test, type Page} from '@playwright/test';
+import {expect, test, type Page} from '@playwright/test';
 import {PerfettoTestHelper} from './perfetto_ui_test_helper';
 
 let pth: PerfettoTestHelper;
@@ -20,6 +20,13 @@ let page: Page;
 
 const SQL_QUERY = `select id, ts, dur, name, category, track_id from slices
 where category is not null  limit 1000`;
+
+// Column names that aren't plain identifiers: SQLite names an expression
+// without AS after its text (e.g. `dur / 1000`), and the second `id` of the
+// subquery comes back as `id:1`.
+const SQL_QUERY_QUOTED_COLUMNS = `select * from (
+  select id, ts, dur, name, dur / 1000, extract_arg(arg_set_id, 'foo'), id
+  from slices where category is not null limit 1000)`;
 
 test.beforeAll(async ({browser}, _testInfo) => {
   page = await browser.newPage();
@@ -91,4 +98,24 @@ test('debug_tracks', async () => {
       locator: page.locator('.pf-timeline-page__timeline'),
     });
   });
+});
+
+test('debug track with column names that need quoting', async () => {
+  const omnibox = page.locator('input[ref=omnibox]');
+  await omnibox.focus();
+  await omnibox.selectText();
+  await omnibox.press(':');
+  await pth.waitForPerfettoIdle();
+  await omnibox.fill(SQL_QUERY_QUOTED_COLUMNS);
+  await pth.waitForPerfettoIdle();
+  await omnibox.press('Enter');
+  await pth.waitForPerfettoIdle();
+
+  await page.getByRole('button', {name: 'Add debug track'}).click();
+  await pth.waitForPerfettoIdle();
+  await page.keyboard.type('quoted columns'); // The track name
+  await page.keyboard.press('Enter');
+  await pth.waitForPerfettoIdle();
+
+  await expect(pth.locateTrack('quoted columns')).toBeVisible();
 });

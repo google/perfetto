@@ -16,17 +16,30 @@
 
 #include "perfetto/ext/base/uuid.h"
 
+#include <algorithm>
 #include <array>
-#include <cinttypes>
-#include <set>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <thread>
+#include <vector>
 
 #include "perfetto/base/logging.h"
-#include "perfetto/base/time.h"
 #include "test/gtest_and_gmock.h"
 
 namespace perfetto {
 namespace base {
 namespace {
+
+// Runs fn(0) ... fn(num_tasks - 1), each on its own thread, and joins them.
+template <typename Fn>
+void RunInParallel(size_t num_tasks, Fn fn) {
+  std::vector<std::thread> threads;
+  for (size_t i = 0; i < num_tasks; i++)
+    threads.emplace_back(fn, i);
+  for (auto& thread : threads)
+    thread.join();
+}
 
 TEST(UuidTest, DefaultConstructorIsBlank) {
   Uuid a;
@@ -117,29 +130,53 @@ TEST(UuidTest, DISABLED_BitRandomDistribution) {
   ASSERT_LT(diff_pct, 5.0);
 }
 
-// This test checks for collisions in a space of 300M traces.
-// It takes ~20  minutes to run (hence the disabled-by-default)
+// Generates kSpace UUIDs using all the CPUs of the system and checks that
+// neither the msb nor the lsb halves collide.
+// It takes a few minutes and ~5GB of RAM, hence the disabled-by-default.
 TEST(UuidTest, DISABLED_NoCollisions) {
-  std::set<int64_t> rand_nums;
-  uint64_t num_collisions = 0;
-  const uint64_t kSpace = 300ull * 1000ull * 1000ull;
-  const int64_t t_start = base::GetWallTimeMs().count();
-  for (uint64_t i = 0; i < kSpace; i++) {
-    Uuid uuid = Uuidv4();
-    int64_t lsb = uuid.lsb();
-    int64_t msb = uuid.msb();
-    if (!rand_nums.insert(lsb).second || !rand_nums.insert(msb).second) {
-      PERFETTO_ELOG("Found collision @ step %" PRIu64, i);
+  const size_t kSpace = 300ul * 1000ul * 1000ul;
+  const size_t num_threads = std::max(1u, std::thread::hardware_concurrency());
+
+  // Thread t handles the slice [bounds[t], bounds[t + 1]).
+  std::vector<size_t> bounds;
+  for (size_t t = 0; t <= num_threads; t++)
+    bounds.push_back(kSpace * t / num_threads);
+
+  std::vector<uint64_t> msbs(kSpace);
+  std::vector<uint64_t> lsbs(kSpace);
+  PERFETTO_LOG("Generating %zu UUIDs on %zu threads", kSpace, num_threads);
+  RunInParallel(num_threads, [&](size_t t) {
+    for (size_t i = bounds[t]; i < bounds[t + 1]; i++) {
+      Uuid uuid = Uuidv4();
+      msbs[i] = static_cast<uint64_t>(uuid.msb());
+      lsbs[i] = static_cast<uint64_t>(uuid.lsb());
     }
-    if (i % 1000000 == 0 && i > 0) {
-      int64_t now = base::GetWallTimeMs().count();
-      uint64_t elapsed = static_cast<uint64_t>(now - t_start);
-      uint64_t eta_ms = kSpace * elapsed / i - elapsed;
-      PERFETTO_LOG("Running... %" PRIu64 " %%, ETA: %" PRIu64 " seconds",
-                   i * 100 / kSpace, eta_ms / 1000);
+  });
+
+  auto count_collisions = [&](std::vector<uint64_t>* v) {
+    auto at = [v](size_t i) { return v->begin() + static_cast<ptrdiff_t>(i); };
+    // Sort each slice in parallel, then merge pairs of adjacent slices in
+    // parallel, doubling the width at each round.
+    RunInParallel(num_threads, [&](size_t t) {
+      std::sort(at(bounds[t]), at(bounds[t + 1]));
+    });
+    for (size_t width = 1; width < num_threads; width *= 2) {
+      size_t num_merges = (num_threads + 2 * width - 1) / (2 * width);
+      RunInParallel(num_merges, [&](size_t m) {
+        size_t lo = m * 2 * width;
+        size_t mid = std::min(lo + width, num_threads);
+        size_t hi = std::min(lo + 2 * width, num_threads);
+        std::inplace_merge(at(bounds[lo]), at(bounds[mid]), at(bounds[hi]));
+      });
     }
-  }
-  EXPECT_EQ(num_collisions, 0u);
+    size_t collisions = 0;
+    for (size_t i = 1; i < v->size(); i++)
+      collisions += (*v)[i] == (*v)[i - 1] ? 1 : 0;
+    return collisions;
+  };
+
+  EXPECT_EQ(count_collisions(&msbs), 0u);
+  EXPECT_EQ(count_collisions(&lsbs), 0u);
 }
 
 }  // namespace

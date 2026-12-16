@@ -104,3 +104,25 @@ class AndroidDumpstate(TestSuite):
         1732816430414000000,"*telephony-radio*",20000000
         1732816430424000000,"*telephony-radio*",20000000
         """))
+
+  # History events that point past the end of the "hsp" string pool must not
+  # read out of bounds.
+  def test_standalone_battery_stats_checkin_hsp_out_of_range(self):
+    return DiffTestBlueprint(
+        trace=RawText("""9,0,i,vers,36,214,AP1A.240305.019.A1,AP2A.240805.005.S4
+9,hsp,0,10216,"com.android.chrome"
+9,h,0:RESET:TIME:1732816430344
+9,h,10,+w=5
+9,h,10,-w=5
+9,h,10,+Epr=7
+"""),
+        query="""
+        SELECT ts, slice.name, dur
+        FROM slice
+        ORDER BY ts, slice.name
+        """,
+        out=Csv("""
+        "ts","name","dur"
+        1732816430354000000,"",10000000
+        1732816430374000000,"+proc=-1:""\",0
+        """))

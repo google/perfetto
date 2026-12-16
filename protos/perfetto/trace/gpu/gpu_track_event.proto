@@ -70,10 +70,10 @@ message GpuTrackDescriptor {
   // The render stage queue whose GpuRenderStageEvents are placed on this
   // track.
   oneof render_stage_queue {
-    // Matches GpuRenderStageEvent.hw_queue_iid on the same trusted packet
-    // sequence. Producers must not reuse the iid for a different queue after
-    // an incremental state reset.
-    uint64 hw_queue_iid = 2;
+    // Matches InternedGpuRenderStageSpecification.hw_queue_id of the events'
+    // hardware queue on the GPU of this track (either `gpu_id` on this
+    // descriptor or inherited from a `parent_uuid` ancestor).
+    uint64 hw_queue_id = 2;
 
     // Matches GpuRenderStageEvent.logical_queue_id of the events whose
     // graphics context belongs to the process of this track, which it inherits

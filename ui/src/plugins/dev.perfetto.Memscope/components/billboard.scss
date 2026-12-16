@@ -33,6 +33,10 @@
   flex: 1 1 0;
   min-width: 0;
 
+  .pf-memscope-billboard__label-row {
+    margin-top: 0;
+  }
+
   // Thin divider between adjacent sections.
   & + & {
     border-left: 1px solid var(--pf-col-border);

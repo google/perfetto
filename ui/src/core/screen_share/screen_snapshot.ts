@@ -13,18 +13,27 @@
 // limitations under the License.
 
 import {type Bounds2D, Rect2D} from '../../base/geom';
+import {FEATURE_ATTRIBUTE, type FeatureName} from '../../base/feature_name';
 import {
   OWNER_ATTRIBUTE,
   OWNER_IS_OVERLAY_ATTRIBUTE,
 } from '../../base/owner_attribute';
-import {findAttributionForElement, UNATTRIBUTED} from '../ownership';
+import {
+  type Attribution,
+  attributionKey,
+  findAttributionForElement,
+  formatAttribution,
+  parseAttributionKey,
+  UNATTRIBUTED,
+} from '../ownership';
 import {type LabeledRect, PaintedRects} from './painted_rects';
 import {VisibleRects} from './visible_rects';
 
-/** A part of the screen and its owner. */
+/** A part of the screen and its owner (with optional sub-feature). */
 export interface OwnedBox {
   readonly bounds: Bounds2D;
   readonly owner: string;
+  readonly feature?: FeatureName;
 }
 
 /** A point where the snapshot and the page name different owners. */
@@ -99,38 +108,49 @@ export class ScreenSnapshot {
     const background: LabeledRect = {bounds: viewport, label: UNATTRIBUTED};
     const labeled: LabeledRect[] = boxes.map((b) => ({
       bounds: b.bounds,
-      label: b.owner,
+      label: attributionKey(b),
     }));
     this.painted = new PaintedRects([background, ...labeled]);
   }
 
+  /** Finds the owner (and optional feature) of the point (x, y). */
+  findAttributionAt(x: number, y: number): Attribution {
+    const key = this.painted.findLabelAt(x, y);
+    return key === undefined ? {owner: UNATTRIBUTED} : parseAttributionKey(key);
+  }
+
   /** Finds the owner of the point (x, y). */
   findOwnerAt(x: number, y: number): string {
-    return this.painted.findLabelAt(x, y) ?? UNATTRIBUTED;
+    return this.findAttributionAt(x, y).owner;
   }
 
   /**
    * Lists the flat picture as rectangles that don't overlap, each with the
-   * owner that shows there. Unlike `boxes`, which are the labeled elements
-   * as-read and overlap each other, these are only what ends up on top.
+   * owner (and optional feature) that shows there. Unlike `boxes`, which are
+   * the labeled elements as-read and overlap each other, these are only what
+   * ends up on top.
    */
   listRegions(): OwnedBox[] {
-    return this.painted.listRegions().map((r) => ({
-      bounds: r.bounds,
-      owner: r.label,
-    }));
+    return this.painted.listRegions().map((r) => {
+      const {owner, feature} = parseAttributionKey(r.label);
+      return feature
+        ? {bounds: r.bounds, owner, feature}
+        : {bounds: r.bounds, owner};
+    });
   }
 
   /**
-   * Computes how much of the screen each owner covers, out of 1000. E.g. 412
-   * for dev.perfetto.Timeline means the timeline page shows on 41.2% of the
-   * screen.
+   * Computes how much of the screen each attribution key covers, out of 1000.
+   * Keys are encoded with `attributionKey()` (e.g. `'dev.perfetto.Timeline'`
+   * or `'org.kernel.Wattson\0estimates_tab'`). E.g. 412 means that entry shows
+   * on 41.2% of the screen.
    */
   computeShares(): Map<string, number> {
     const areas = new Map<string, number>();
-    for (const {bounds, owner} of this.listRegions()) {
+    for (const {bounds, owner, feature} of this.listRegions()) {
+      const key = attributionKey({owner, feature});
       const area = (bounds.right - bounds.left) * (bounds.bottom - bounds.top);
-      areas.set(owner, (areas.get(owner) ?? 0) + area);
+      areas.set(key, (areas.get(key) ?? 0) + area);
     }
     return toThousandths(areas);
   }
@@ -153,15 +173,15 @@ export class ScreenSnapshot {
       for (let x = left + step / 2; x < right; x += step) {
         if (this.painted.measureDistanceToEdge(x, y) < edgeBand) continue;
         compared++;
-        const snapshotOwner = this.findOwnerAt(x, y);
+        const snapshotAttr = this.findAttributionAt(x, y);
         const element = document.elementFromPoint(x, y);
-        const pageOwner = findAttributionForElement(element).owner;
-        if (pageOwner !== snapshotOwner) {
+        const pageAttr = findAttributionForElement(element);
+        if (attributionKey(pageAttr) !== attributionKey(snapshotAttr)) {
           disagreements.push({
             x,
             y,
-            pageOwner,
-            snapshotOwner,
+            pageOwner: formatAttribution(pageAttr),
+            snapshotOwner: formatAttribution(snapshotAttr),
             element: describeElement(element),
           });
         }
@@ -195,9 +215,11 @@ function readOwnedBoxes(viewport: Rect2D): OwnedBox[] {
   // painted over outer ones.
   for (const el of Array.from(document.querySelectorAll(ELEMENTS_TO_READ))) {
     // Elements marked only as an overlay, such as a dialog's backdrop, take
-    // the owner around them, as the point lookup does.
-    const owner = findAttributionForElement(el).owner;
-    const boxes = visible.of(el).map((bounds) => ({bounds, owner}));
+    // the attribution around them, as the point lookup does.
+    const {owner, feature} = findAttributionForElement(el);
+    const boxes = visible
+      .of(el)
+      .map((bounds) => (feature ? {bounds, owner, feature} : {bounds, owner}));
     if (isInOverlay(el)) {
       overlays.push(...boxes);
     } else {
@@ -258,7 +280,7 @@ class StickyOrder {
   }
 }
 // The elements a snapshot reads.
-const ELEMENTS_TO_READ = `[${OWNER_ATTRIBUTE}], [${OWNER_IS_OVERLAY_ATTRIBUTE}]`;
+const ELEMENTS_TO_READ = `[${OWNER_ATTRIBUTE}], [${FEATURE_ATTRIBUTE}], [${OWNER_IS_OVERLAY_ATTRIBUTE}]`;
 
 // Converts areas to whole thousandths of their total that add up to 1000,
 // giving the rounding leftovers to the largest remainders. Leaves out areas

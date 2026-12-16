@@ -342,7 +342,9 @@ function main() {
   css.onerror = (err) => cssLoadPromise.reject(err);
   const favicon = document.head.querySelector('#favicon');
   if (favicon instanceof HTMLLinkElement) {
-    favicon.href = assetSrc('assets/favicon.png');
+    favicon.href = assetSrc(
+      AppImpl.instance.embedder.branding?.favicon ?? 'assets/favicon.png',
+    );
   }
   document.body.classList.add('pf-fonts-loading');
   document.head.append(css);
@@ -527,6 +529,7 @@ function onCssLoaded(app: AppImpl) {
 
   // Initialize analytics after plugins have been activated, so that plugins
   // (e.g. ExtensionServers) can add dimensions before GA is configured.
+  app.analytics.setUserProperty('perfetto_theme', themeSetting.get());
   app.analytics.initialize();
 }
 

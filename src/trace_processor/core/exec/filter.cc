@@ -78,42 +78,57 @@ PERFETTO_ALWAYS_INLINE inline Rows MaybeMaterialize(Rows r) {
   return r.contiguous ? Materialize(r) : r;
 }
 
-// Keeps the rows which are null if `nulls`, or which are not otherwise.
-PERFETTO_NO_INLINE Rows KeepNulls(const ColumnView& column,
-                                  bool nulls,
-                                  Rows r) {
-  const BitVector* validity = column.validity();
-  if (column.kind() != ColumnView::Kind::kVariant && !validity) {
+// Keeps the rows of a variant `column` which are null if `nulls`, or which
+// are not otherwise.
+Rows KeepVariantNulls(const ColumnView& column, bool nulls, Rows r) {
+  r = MaybeMaterialize(r);
+  const auto* data =
+      static_cast<const Variant*>(column.data()) + column.start();
+  uint32_t* rows = r.rows;
+  uint32_t kept = 0;
+  for (uint32_t i = 0; i < r.count; ++i) {
+    uint32_t row = rows[i];
+    rows[kept] = row;
+    kept += (data[row].type == Variant::Type::kNull) == nulls;
+  }
+  r.count = kept;
+  return r;
+}
+
+// Keeps the rows of a flat column with `validity` from `start` which are null
+// if `nulls`, or which are not otherwise.
+Rows KeepFlatNulls(const BitVector& validity,
+                   uint32_t start,
+                   bool nulls,
+                   Rows r) {
+  // Most nullable columns hold few nulls, so most batches hold none.
+  if (r.contiguous && validity.AllSet(start, r.count)) {
     r.count = nulls ? 0 : r.count;
     return r;
   }
   r = MaybeMaterialize(r);
-  if (column.kind() == ColumnView::Kind::kVariant) {
-    const auto* data = static_cast<const Variant*>(column.data());
-    uint32_t start = column.start();
-    uint32_t* rows = r.rows;
-    uint32_t count = r.count;
-    uint32_t kept = 0;
-    for (uint32_t i = 0; i < count; ++i) {
-      uint32_t row = rows[i];
-      if ((data[start + row].type == Variant::Type::kNull) == nulls) {
-        rows[kept++] = row;
-      }
-    }
-    r.count = kept;
-    return r;
-  }
-  uint32_t start = column.start();
   uint32_t* rows = r.rows;
-  uint32_t count = r.count;
   uint32_t kept = 0;
-  for (uint32_t i = 0; i < count; ++i) {
+  for (uint32_t i = 0; i < r.count; ++i) {
     uint32_t row = rows[i];
-    if (validity->is_set(start + row) != nulls) {
-      rows[kept++] = row;
-    }
+    rows[kept] = row;
+    kept += validity.is_set(start + row) != nulls;
   }
   r.count = kept;
+  return r;
+}
+
+// Keeps the rows which are null if `nulls`, or which are not otherwise.
+PERFETTO_NO_INLINE Rows KeepNulls(const ColumnView& column,
+                                  bool nulls,
+                                  Rows r) {
+  if (column.kind() == ColumnView::Kind::kVariant) {
+    return KeepVariantNulls(column, nulls, r);
+  }
+  if (const BitVector* validity = column.validity()) {
+    return KeepFlatNulls(*validity, column.start(), nulls, r);
+  }
+  r.count = nulls ? 0 : r.count;
   return r;
 }
 

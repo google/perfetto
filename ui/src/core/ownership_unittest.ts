@@ -13,13 +13,18 @@
 // limitations under the License.
 
 import m from 'mithril';
+import {featureName} from '../base/feature_name';
 import {withOwner} from '../base/owner_attribute';
+import {FeatureArea} from '../widgets/feature_area';
 import {Portal} from '../widgets/portal';
 import {
+  attributionKey,
   carryOwner,
   findAttributionForElement,
   findAttributionForEventTarget,
+  formatAttribution,
   getOwner,
+  parseAttributionKey,
   setOwner,
   UNATTRIBUTED,
 } from './ownership';
@@ -158,6 +163,126 @@ describe('findAttributionForElement', () => {
       m('', {'data-owner': 'com.example.A'}, m(Portal, m('.target'))),
     );
     expect(ownerOf('.target')).toBe('com.example.A');
+  });
+
+  test('finds a feature inside an owner and on the same element as the owner', () => {
+    const f = featureName('estimates_tab');
+    m.render(
+      container,
+      m(
+        '',
+        {'data-owner': 'com.example.A'},
+        m(FeatureArea, {name: f}, m('.inside')),
+      ),
+    );
+    expect(
+      findAttributionForElement(document.querySelector('.inside')),
+    ).toEqual({
+      owner: 'com.example.A',
+      feature: f,
+    });
+
+    m.render(container, withOwner('com.example.A', m('.same'), f));
+    expect(findAttributionForElement(document.querySelector('.same'))).toEqual({
+      owner: 'com.example.A',
+      feature: f,
+    });
+  });
+
+  test('the innermost feature label wins within an owner', () => {
+    const outer = featureName('estimates_tab');
+    const inner = featureName('estimates_tab/cpu_chart');
+    m.render(
+      container,
+      m(
+        '',
+        {'data-owner': 'com.example.A'},
+        m(
+          FeatureArea,
+          {name: outer},
+          m(FeatureArea, {name: inner}, m('.target')),
+        ),
+      ),
+    );
+    expect(
+      findAttributionForElement(document.querySelector('.target')),
+    ).toEqual({
+      owner: 'com.example.A',
+      feature: inner,
+    });
+  });
+
+  test('a nested owner does not inherit a feature from an outer owner', () => {
+    const outerFeature = featureName('outer_feature');
+    m.render(
+      container,
+      m(
+        '',
+        {'data-owner': 'com.example.Outer'},
+        m(
+          FeatureArea,
+          {name: outerFeature},
+          m('', {'data-owner': 'com.example.Inner'}, m('.target')),
+        ),
+      ),
+    );
+    expect(
+      findAttributionForElement(document.querySelector('.target')),
+    ).toEqual({
+      owner: 'com.example.Inner',
+    });
+  });
+
+  test('a feature label without an enclosing owner is unattributed', () => {
+    m.render(
+      container,
+      m(FeatureArea, {name: featureName('orphan')}, m('.target')),
+    );
+    expect(
+      findAttributionForElement(document.querySelector('.target')),
+    ).toEqual({
+      owner: UNATTRIBUTED,
+    });
+  });
+
+  test('content moved by a portal gets both owner and feature', () => {
+    const f = featureName('popup_menu');
+    m.render(
+      container,
+      m(
+        '',
+        {'data-owner': 'com.example.A'},
+        m(FeatureArea, {name: f}, m(Portal, m('.target'))),
+      ),
+    );
+    expect(
+      findAttributionForElement(document.querySelector('.target')),
+    ).toEqual({
+      owner: 'com.example.A',
+      feature: f,
+    });
+  });
+});
+
+describe('attributionKey / parseAttributionKey / formatAttribution', () => {
+  test('round-trips an owner without a feature', () => {
+    const attr = {owner: 'com.example.A'};
+    const key = attributionKey(attr);
+    expect(key).toBe('com.example.A');
+    expect(parseAttributionKey(key)).toEqual(attr);
+    expect(formatAttribution(attr)).toBe('com.example.A');
+  });
+
+  test('round-trips an owner with a slashed feature path', () => {
+    const attr = {
+      owner: 'com.example.A',
+      feature: featureName('estimates_tab/cpu_chart'),
+    };
+    const key = attributionKey(attr);
+    expect(parseAttributionKey(key)).toEqual(attr);
+    expect(formatAttribution(attr)).toBe(
+      'com.example.A/estimates_tab/cpu_chart',
+    );
   });
 });
 

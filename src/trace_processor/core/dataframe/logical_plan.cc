@@ -645,8 +645,12 @@ std::optional<BestIndex> GetBestIndexForFilterSpecs(
           continue;
         }
         const FilterSpec& current_spec = all_specs[spec_idx];
-        if (current_spec.col == column &&
-            (current_spec.op.Is<Eq>() || current_spec.op.Is<In>())) {
+        // An In is only taken on the leading column: its scan fallback reads
+        // the whole row range, ignoring any narrowing by earlier Eqs.
+        bool usable =
+            current_spec.op.Is<Eq>() ||
+            (current_spec.op.Is<In>() && current_specs_for_this_index.empty());
+        if (current_spec.col == column && usable) {
           current_specs_for_this_index.push_back(spec_idx);
           found_spec_for_column = true;
           break;
