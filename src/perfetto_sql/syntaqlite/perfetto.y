@@ -24,7 +24,7 @@
 %fallback ID PERFETTO FUNCTION MODULE RETURNS MACRO DELEGATES INCLUDE
           TREE ACCUMULATE UP DOWN INTERVAL INTERSECTION PER EXTEND FLATTEN
           AGGREGATE FILL GAPS GRAPH BFS DFS DOMINATOR NODES EDGES MERGE
-          OVERLAPPING CONSECUTIVE INTERVALS EVENTS STOP KEEPING OPEN CLOSING
+          OVERLAPPING INTERVALS EVENTS STOP KEEPING OPEN CLOSING
           AT PATHS PARENT INDIRECT INVERT EXPAND CHARGE LEAF ROOT FIND
           NEAREST ANCESTOR DESCENDANT SELF CONTRACT ABSORB PRUNE REPARENT.
 
@@ -467,17 +467,13 @@ perfetto_pipe_stage(A) ::= INTERVAL FILL GAPS WITH perfetto_pipe_source(B)
                            perfetto_per(P). {
     A = synq_parse_perfetto_interval_fill_gaps(pCtx, B, P);
 }
+perfetto_pipe_stage(A) ::= INTERVAL KEY OVERLAPPING perfetto_per(P) AS nm(K). {
+    A = synq_parse_perfetto_interval_key_overlapping(pCtx, P,
+        synq_span_dequote(pCtx, K));
+}
 perfetto_pipe_stage(A) ::= INTERVAL MERGE OVERLAPPING perfetto_per(P)
                            AGGREGATE perfetto_aggregate_list(L). {
-    A = synq_parse_perfetto_interval_merge(pCtx,
-        SYNTAQLITE_PERFETTO_INTERVAL_MERGE_KIND_OVERLAPPING,
-        SYNTAQLITE_NULL_NODE, P, L);
-}
-perfetto_pipe_stage(A) ::= INTERVAL MERGE CONSECUTIVE BY
-                           perfetto_per_col_list(K) perfetto_per(P)
-                           AGGREGATE perfetto_aggregate_list(L). {
-    A = synq_parse_perfetto_interval_merge(pCtx,
-        SYNTAQLITE_PERFETTO_INTERVAL_MERGE_KIND_CONSECUTIVE, K, P, L);
+    A = synq_parse_perfetto_interval_merge_overlapping(pCtx, P, L);
 }
 perfetto_pipe_stage(A) ::= INTERVALS FROM EVENTS perfetto_per(P)
                            perfetto_events_stop(S) KEEPING LAST OPEN. {

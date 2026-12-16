@@ -1,0 +1,75 @@
+/*
+ * Copyright (C) 2026 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#include "src/trace_processor/perfetto_sql/pipeline/operations/interval_key_overlapping.h"
+
+#include <cstdint>
+#include <optional>
+#include <vector>
+
+#include "src/trace_processor/core/exec/interval_key_overlapping.h"
+#include "src/trace_processor/perfetto_sql/pipeline/physical_plan.h"
+#include "src/trace_processor/perfetto_sql/pipeline/plan_serialization.h"
+
+namespace perfetto::trace_processor::pipeline {
+namespace ex = core::exec;
+
+constexpr OperationRegistration IntervalKeyOverlapping::kRegistration{
+    16, &MakeOperation<IntervalKeyOverlapping>};
+
+std::optional<uint32_t> IntervalKeyOverlapping::Prune(
+    std::vector<bool>* needed) {
+  // As with TREE KEY PATHS, an unread key skips the stage and its checks.
+  if (!(*needed)[key_]) {
+    return 0;
+  }
+  (*needed)[ts_] = true;
+  (*needed)[dur_] = true;
+  for (ColumnId column : per_) {
+    (*needed)[column] = true;
+  }
+  return std::nullopt;
+}
+
+InputNeeds IntervalKeyOverlapping::Needs(uint32_t) const {
+  return IntervalLaneNeeds(ts_, dur_, per_);
+}
+
+OutputProperties IntervalKeyOverlapping::Derive(DeriveContext& c) const {
+  OutputProperties out = c.input(0);
+  out.open_sort.reset();
+  out.columns.push_back(c.ColumnOf(key_));
+  return out;
+}
+
+void IntervalKeyOverlapping::Lower(Lowering* c, const PlanNode& node) const {
+  c->LowerInput(node, 0);
+  c->AddOperator(c->New<ex::IntervalKeyOverlapping>(
+      c->QueryIntervalLanes(ts_, dur_, per_)));
+}
+
+const OperationRegistration& IntervalKeyOverlapping::registration() const {
+  return kRegistration;
+}
+
+void IntervalKeyOverlapping::Serialize(PlanCodec& c) {
+  c.Pod(&ts_);
+  c.Pod(&dur_);
+  c.Vec(&per_);
+  c.Pod(&key_);
+}
+
+}  // namespace perfetto::trace_processor::pipeline

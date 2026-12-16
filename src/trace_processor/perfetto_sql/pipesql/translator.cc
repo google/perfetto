@@ -206,10 +206,11 @@ base::Status Translator::TranslateStage(uint32_t stage) {
       return TranslateIntervalFlatten(this, stage);
     case SYNTAQLITE_NODE_PERFETTO_INTERVAL_FILL_GAPS:
       return TranslateIntervalFillGaps(this, stage);
+    case SYNTAQLITE_NODE_PERFETTO_INTERVAL_KEY_OVERLAPPING:
+      return TranslateIntervalKeyOverlapping(this, stage);
+    case SYNTAQLITE_NODE_PERFETTO_INTERVAL_MERGE_OVERLAPPING:
+      return TranslateIntervalMergeOverlapping(this, stage);
     // Grammar-accepted stages that do not yet have execution support.
-    case SYNTAQLITE_NODE_PERFETTO_INTERVAL_MERGE:
-      unsupported = "INTERVAL MERGE";
-      break;
     case SYNTAQLITE_NODE_PERFETTO_INTERVALS_FROM_EVENTS:
       unsupported = "INTERVALS FROM EVENTS";
       break;
