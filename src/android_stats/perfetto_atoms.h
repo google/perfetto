@@ -82,6 +82,9 @@ enum class PerfettoStatsdAtom {
   kTracedEnableTracingInvalidMaxRetention = 70,
   kTracedEnableTracingProtovmConfigInvalid = 71,
 
+  // Errors inside traced after tracing started.
+  kTracedWriteIntoFileFailed = 72,
+
   // Checkpoints inside perfetto_cmd after tracing has finished.
   kOnTracingDisabled = 4,
   kFinalizeTraceAndExit = 11,

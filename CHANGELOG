@@ -3,6 +3,8 @@ Unreleased:
    * Removed: "resolve_process_fds" option in "linux.process_stats" data
      source (deprecated since v52). The option is now a no-op.
    * Removed: "linux.inode_file_map" data source (deprecated since v52).
+   * Fixed `write_into_file` traces getting corrupted when `writev()`
+     wrote only part of the data, e.g. when the disk was almost full.
   Trace Processor:
    * Fixed a startup crash (`PERFETTO_CHECK` failure on
      `SQLITE_DBCONFIG_FP_DIGITS`) when built against SQLite 3.55.0+, which

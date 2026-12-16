@@ -3177,17 +3177,31 @@ bool TracingServiceImpl::WriteIntoFile(TracingSession* tracing_session,
 
   uint64_t total_wr_size = 0;
 
-  // writev() can take at most IOV_MAX entries per call. Batch them.
+  // writev() can take at most IOV_MAX entries per call. It can also write
+  // fewer bytes than asked, e.g. when the disk is almost full. Skip what was
+  // written and retry the rest.
   constexpr size_t kIOVMax = IOV_MAX;
-  for (size_t i = 0; i < num_iovecs; i += kIOVMax) {
+  for (size_t i = 0; i < num_iovecs;) {
     int iov_batch_size = static_cast<int>(std::min(num_iovecs - i, kIOVMax));
     ssize_t wr_size = PERFETTO_EINTR(writev(fd, &iovecs[i], iov_batch_size));
     if (wr_size <= 0) {
       PERFETTO_PLOG("writev() failed");
+      MaybeLogUploadEvent(tracing_session->config, tracing_session->trace_uuid,
+                          PerfettoStatsdAtom::kTracedWriteIntoFileFailed);
       stop_writing_into_file = true;
       break;
     }
     total_wr_size += static_cast<size_t>(wr_size);
+    // Skip the iovecs that this writev() wrote in full.
+    size_t written = static_cast<size_t>(wr_size);
+    for (; i < num_iovecs && iovecs[i].iov_len <= written; i++)
+      written -= iovecs[i].iov_len;
+
+    // If it stopped in the middle of iovecs[i], keep only the unwritten part.
+    if (written > 0) {
+      iovecs[i].iov_base = static_cast<char*>(iovecs[i].iov_base) + written;
+      iovecs[i].iov_len -= written;
+    }
   }
 
   tracing_session->bytes_written_into_file += total_wr_size;
