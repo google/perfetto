@@ -59,11 +59,9 @@ std::vector<protozero::ConstBytes> ExtractPatches(
   return patches;
 }
 
-void SurfaceFlingerTrace(benchmark::State& state) {
+void BenchmarkTrace(benchmark::State& state, const char* trace_path) {
   std::string trace;
-  PERFETTO_CHECK(base::ReadFile(
-      base::GetTestDataPath("test/data/protovm_surfaceflinger.pftrace"),
-      &trace));
+  PERFETTO_CHECK(base::ReadFile(base::GetTestDataPath(trace_path), &trace));
 
   protozero::ConstBytes program = test::ExtractProgram(trace);
 
@@ -80,7 +78,14 @@ void SurfaceFlingerTrace(benchmark::State& state) {
   }
 }
 
-BENCHMARK(SurfaceFlingerTrace)->Apply(BenchmarkArgs);
+BENCHMARK_CAPTURE(BenchmarkTrace,
+                  SurfaceFlinger,
+                  "test/data/protovm_surfaceflinger.pftrace")
+    ->Apply(BenchmarkArgs);
+BENCHMARK_CAPTURE(BenchmarkTrace,
+                  WindowManager,
+                  "test/data/protovm_windowmanager.pftrace")
+    ->Apply(BenchmarkArgs);
 
 }  // namespace
 }  // namespace protovm
