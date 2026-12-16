@@ -29,7 +29,7 @@ import {
 import {Panel} from '../../../components/panel';
 import {Callout} from '../../../components/callout';
 import {Intent} from '../../../../../widgets/common';
-import {deltaText, formatBytes, formatDelta, statCard} from '../mem_format';
+import {deltaText, formatDelta, statCard} from '../mem_format';
 import {Ratio} from '../../../components/ratio';
 import {ProgressBar} from '../../../components/progress_bar';
 import {findProcessTrack, showAreaInTimelineLink} from '../process_links';
@@ -45,6 +45,7 @@ import {
   extractProcessToken,
   type FrameCategory,
 } from './frame_categories';
+import {formatBytesIec} from '../../../../../base/bytes_format';
 
 const TITLE = 'Native Memory';
 const MAX_STACK_ROWS = 5;
@@ -468,7 +469,7 @@ export class NativeSection implements m.ClassComponent<NativeSectionAttrs> {
               })
             : m('.pf-memscope-stack__empty', '(all frames hidden by filter)'),
         ),
-        formatBytes(s.unreleased),
+        formatBytesIec(s.unreleased),
         s.allocs.toLocaleString(),
         m(ProgressBar, {
           pct: profileTotal > 0 ? (s.unreleased / profileTotal) * 100 : 0,
@@ -523,14 +524,14 @@ export class NativeSection implements m.ClassComponent<NativeSectionAttrs> {
               statCard([
                 {
                   label: 'RSS anon + swap',
-                  value: formatBytes(nativeRss),
+                  value: formatBytesIec(nativeRss),
                   sub: 'total native private footprint',
                 },
               ]),
             statCard([
               {
                 label: 'Seen by profiler',
-                value: formatBytes(seen),
+                value: formatBytesIec(seen),
                 sub:
                   comparing && baseSeen !== undefined
                     ? deltaText(
@@ -546,7 +547,7 @@ export class NativeSection implements m.ClassComponent<NativeSectionAttrs> {
               statCard([
                 {
                   label: 'Allocator overhead + unseen',
-                  value: formatBytes(overhead),
+                  value: formatBytesIec(overhead),
                   sub: 'metadata, fragmentation, pre-trace',
                 },
               ]),
@@ -554,7 +555,7 @@ export class NativeSection implements m.ClassComponent<NativeSectionAttrs> {
               statCard([
                 {
                   label: 'Thread stacks',
-                  value: formatBytes(stackBytes),
+                  value: formatBytesIec(stackBytes),
                   sub: threads !== undefined ? `${threads} threads` : undefined,
                 },
               ]),

@@ -28,10 +28,11 @@ import {
   NUM_NULL,
   STR,
 } from '../../../../../trace_processor/query_result';
-import {deltaText, formatBytes, formatDelta, statCard} from '../mem_format';
+import {deltaText, formatDelta, statCard} from '../mem_format';
 import {BillboardStrip} from '../../../components/billboard';
 import {ColorChip} from '../../../components/color_chip';
 import {oomScoreBucket, oomBucketLabel} from '../../../process_data';
+import {formatBytesIec} from '../../../../../base/bytes_format';
 
 // Uptime + OOM score, from the process's last heap-graph dump.
 interface StatsData {
@@ -232,7 +233,7 @@ export class TraceOverview implements m.ClassComponent<TraceOverviewAttrs> {
       {
         label: 'Peak RSS',
         loading: snapsLoading,
-        value: peak !== undefined ? formatBytes(peak) : undefined,
+        value: peak !== undefined ? formatBytesIec(peak) : undefined,
         sub: 'rss anon + swap',
       },
       {

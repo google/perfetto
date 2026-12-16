@@ -22,21 +22,6 @@ import {
 } from '../../../../base/bytes_format';
 import {Billboard} from '../../components/billboard';
 
-// Memory sizes are always shown in mebibytes (base-1024) for consistency across
-// the page, rather than auto-scaling to B/KiB/GiB. Pass an explicit forceUnit to
-// override for a specific call.
-const UNIT: BytesFormatOptions['forceUnit'] = 'MiB';
-
-export function formatBytes(
-  bytes: number,
-  options?: BytesFormatOptions,
-): string {
-  return formatBytesIec(bytes, {
-    ...options,
-    forceUnit: options?.forceUnit ?? UNIT,
-  });
-}
-
 // Formats a signed byte delta, e.g. "+1.20 MiB" / "-0.50 MiB" / "±0.00 MiB".
 // Pass {fractionDigits} to control decimal places (default 2). Uses the
 // current locale for grouping/decimals automatically.
@@ -44,10 +29,10 @@ export function formatDelta(
   bytes: number,
   options?: BytesFormatOptions,
 ): string {
-  if (bytes === 0) return `±${formatBytes(0, options)}`;
+  if (bytes === 0) return `±${formatBytesIec(0, options)}`;
   const sign = bytes > 0 ? '+' : '-';
   const absBytes = Math.abs(bytes);
-  return `${sign}${formatBytes(absBytes, options)}`;
+  return `${sign}${formatBytesIec(absBytes, options)}`;
 }
 
 // Consistent delta coloring across the page: red when a value grew (up),

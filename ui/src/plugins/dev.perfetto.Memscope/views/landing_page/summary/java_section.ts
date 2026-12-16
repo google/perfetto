@@ -26,7 +26,6 @@ import {Callout} from '../../../components/callout';
 import {Intent} from '../../../../../widgets/common';
 import {
   deltaText,
-  formatBytes,
   formatCountDelta,
   formatDelta,
   statCard,
@@ -46,6 +45,7 @@ import {ProgressBar} from '../../../components/progress_bar';
 import {Stack} from '../../../../../widgets/stack';
 import {BillboardStrip} from '../../../components/billboard';
 import type {SnapshotSelection} from '../snapshot_clusters';
+import {formatBytesIec} from '../../../../../base/bytes_format';
 
 const TITLE = 'Java Memory';
 
@@ -543,7 +543,7 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
       insight.push(
         m('b', shortClassName(topRetainer.typeName)),
         ' retains ',
-        m('b', formatBytes(retained)),
+        m('b', formatBytesIec(retained)),
         ' - ',
         m(
           'b',
@@ -600,21 +600,21 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
           formatCountDelta,
         ),
         withDelta(
-          formatBytes(c.reachableSizeBytes),
+          formatBytesIec(c.reachableSizeBytes),
           b !== undefined
             ? c.reachableSizeBytes - b.reachableSizeBytes
             : undefined,
         ),
         withDelta(
           c.reachableNativeSizeBytes > 0
-            ? formatBytes(c.reachableNativeSizeBytes)
+            ? formatBytesIec(c.reachableNativeSizeBytes)
             : '-',
           b !== undefined
             ? c.reachableNativeSizeBytes - b.reachableNativeSizeBytes
             : undefined,
         ),
         withDelta(
-          formatBytes(retained),
+          formatBytesIec(retained),
           baseRetained !== undefined ? retained - baseRetained : undefined,
         ),
         shareCell(
@@ -682,7 +682,7 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
             statCard([
               {
                 label: 'Heap',
-                value: formatBytes(cur.totalHeapSize),
+                value: formatBytesIec(cur.totalHeapSize),
                 sub: comparing
                   ? deltaText(
                       cur.totalHeapSize - baseStats.totalHeapSize,
@@ -709,7 +709,7 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
             statCard([
               {
                 label: 'Registered native',
-                value: formatBytes(cur.reachableNativeSize),
+                value: formatBytesIec(cur.reachableNativeSize),
                 sub: comparing
                   ? deltaText(
                       cur.reachableNativeSize - baseStats.reachableNativeSize,
@@ -723,7 +723,7 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
               statCard([
                 {
                   label: 'ART overhead',
-                  value: formatBytes(curArt),
+                  value: formatBytesIec(curArt),
                   sub:
                     comparing && baseArt !== undefined
                       ? deltaText(

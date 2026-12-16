@@ -21,9 +21,10 @@ import {EmptyState} from '../../../../widgets/empty_state';
 import {Stack} from '../../../../widgets/stack';
 import {Panel} from '../../components/panel';
 import {Table} from '../../components/table';
-import {deltaColor, formatBytes, formatDelta} from './mem_format';
+import {deltaColor, formatDelta} from './mem_format';
 import {memoryOverviewHref} from './memory_overview_route';
 import type {SnapshotSelection} from './snapshot_clusters';
+import {formatBytesIec} from '../../../../base/bytes_format';
 
 // A section panel shown when the trace has no data for it: keeps the panel's
 // title (so the page reads consistently) and states what's missing in the
@@ -150,7 +151,7 @@ export function classNameCell(
     ...vias.map((r) =>
       m(
         'span.pf-memscope-classcell__via',
-        {title: `Retained via ${r.name}: ${formatBytes(r.bytes)}`},
+        {title: `Retained via ${r.name}: ${formatBytesIec(r.bytes)}`},
         [
           '↳ via ',
           m(
@@ -158,7 +159,7 @@ export function classNameCell(
             {href: memoryOverviewHref.javaClassObjects(upid, snap, r.name)},
             shortClassName(r.name),
           ),
-          showBytes ? ` - ${formatBytes(r.bytes)}` : '',
+          showBytes ? ` - ${formatBytesIec(r.bytes)}` : '',
         ],
       ),
     ),
