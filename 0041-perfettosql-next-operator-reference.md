@@ -48,8 +48,13 @@ stage. Reading order is execution order.
 **Interval and event rows.** An **interval row** has two distinguished `INT64`
 columns, `ts` and `dur`, denoting `[ts, ts + dur)`; other columns are payload.
 An **event row** has `ts` but no `dur`. Any relation exposing `ts`/`dur`
-participates in interval operators. (`dur = -1` denotes an interval truncated by
-trace end.)
+participates in interval operators.
+
+`dur = -1` marks an interval which had not ended when the trace did, so where it
+ends is not known. Every interval operator rejects such a row, as it does any
+negative `ts` or `dur`. The query has to say what it means: drop the row with
+`WHERE dur >= 0`, or give it an end such as `trace_end()`. The examples below
+leave this step out.
 
 **Trees and graphs: nodes + edges.** A tree and a graph are both a **node**
 relation (rows with an `id` and payload) plus an **edge** relation. For a tree
@@ -331,7 +336,8 @@ source := "INTERVALS FROM EVENTS" rel [ "PER" cols ] [ "STOP" rel ]
 Each event opens an interval closed by the next event in its lane (or a `STOP`
 event). The final open interval is retained with `dur = -1`
 (`KEEPING LAST OPEN`) or closed at `CLOSING LAST AT (expr)`; the `expr` may
-reference the lane's columns (e.g. a per-process end).
+reference the lane's columns (e.g. a per-process end). Use `CLOSING LAST AT` if
+another interval operator follows, as those reject `dur = -1` (§1).
 
 Events are **not** coalesced, a run of equal-valued samples yields one interval
 each; collapse them with a following `INTERVAL MERGE OVERLAPPING` (§5.2) with
@@ -393,9 +399,9 @@ value to cover it with; there is no built-in extent, so the caller names it
 - **Background.** `rel` may hold several intervals per lane with different
   payloads; a gap takes whichever background is live there. `rel` must not
   self-overlap within a lane.
-- **Fixed behaviour.** Input rows are never cut, and may overlap each other. A
-  `dur = -1` row covers to the end of `rel`. No zero-width fillers are emitted.
-  Input outside `rel` passes through: filling never clips.
+- **Fixed behaviour.** Input rows are never cut, and may overlap each other. No
+  zero-width fillers are emitted. Input outside `rel` passes through: filling
+  never clips.
 
 For the gaps _alone_, subtract the stream from the background with
 `INTERVAL SUBTRACT`.
