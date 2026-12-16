@@ -14285,6 +14285,13 @@ message InternedGpuRenderStageSpecification {
     COMPUTE = 2;
   }
   optional RenderStageCategory category = 4;
+
+  // optional. Identifier for the hardware queue, scoped to the GPU
+  // (GpuRenderStageEvent.gpu_id), when this specification describes a hardware
+  // queue. Unlike `iid`, which is scoped to a packet sequence, this identifies
+  // the same hardware queue across packet sequences and data sources. See
+  // GpuTrackDescriptor.hw_queue_id.
+  optional uint64 hw_queue_id = 5;
 }
 
 message InternedComputeKernel {
