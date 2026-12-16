@@ -79,6 +79,9 @@ class SamplePackets {
     auto* element0 = patch.add_elements_to_merge();
     element0->set_id(0);
     element0->set_value(10);
+    auto* nested = element0->mutable_nested_element();
+    nested->set_id(10);
+    nested->set_value(20);
 
     return patch;
   }
@@ -89,6 +92,7 @@ class SamplePackets {
     auto* element0 = patch.add_elements_to_merge();
     element0->set_id(0);
     element0->set_value(100);
+    element0->mutable_nested_element()->set_value(200);
 
     auto* element1 = patch.add_elements_to_merge();
     element1->set_id(1);

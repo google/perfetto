@@ -122,6 +122,12 @@ TEST_F(InterpreterTest, Select_AllCursorTypes) {
                                                      CursorSelection::kDst),
                                       3))
         .WillOnce(testing::Return(testing::ByMove(StatusOr<void>::Ok())));
+
+    // BOTH
+    EXPECT_CALL(executor_, EnterField(testing::Field(&Cursors::selected,
+                                                     CursorSelection::kBoth),
+                                      4))
+        .WillOnce(testing::Return(testing::ByMove(StatusOr<void>::Ok())));
   }
 
   ASSERT_TRUE(RunProgram(SamplePrograms::Select_AllCursorTypes()).IsOk());

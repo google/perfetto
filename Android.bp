@@ -17391,6 +17391,7 @@ filegroup {
     name: "perfetto_src_protovm_unittests",
     srcs: [
         "src/protovm/test/allocator_unittest.cc",
+        "src/protovm/test/executor_unittest.cc",
         "src/protovm/test/interpreter_unittest.cc",
         "src/protovm/test/program_decoder_unittest.cc",
         "src/protovm/test/ro_cursor_unittest.cc",

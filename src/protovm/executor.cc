@@ -26,6 +26,11 @@ StatusOr<void> Executor::EnterField(Cursors* cursors, uint32_t field_id) const {
     return cursors->src.EnterField(field_id);
   }
 
+  if (cursors->selected == CursorSelection::kBoth) {
+    auto status = cursors->src.EnterField(field_id);
+    PROTOVM_RETURN_IF_NOT_OK(status);
+  }
+
   auto has_field = cursors->dst.HasField(field_id);
   PROTOVM_RETURN_IF_NOT_OK(has_field);
 
@@ -43,6 +48,11 @@ StatusOr<void> Executor::EnterRepeatedFieldAt(Cursors* cursors,
     return cursors->src.EnterRepeatedFieldAt(field_id, index);
   }
 
+  if (cursors->selected == CursorSelection::kBoth) {
+    auto status = cursors->src.EnterRepeatedFieldAt(field_id, index);
+    PROTOVM_RETURN_IF_NOT_OK(status);
+  }
+
   return cursors->dst.EnterRepeatedFieldAt(field_id, index);
 }
 
@@ -55,6 +65,7 @@ StatusOr<void> Executor::EnterRepeatedFieldByKey(Cursors* cursors,
         "Mapped repeated fields are currently supported only in RwProto");
   }
 
+  PERFETTO_DCHECK(cursors->selected == CursorSelection::kDst);
   auto has_field = cursors->dst.HasField(field_id);
   PROTOVM_RETURN_IF_NOT_OK(has_field);
 
@@ -92,6 +103,8 @@ StatusOr<void> Executor::WriteRegister(const Cursors& cursors, uint8_t reg_id) {
     PROTOVM_ABORT("Register (id = %d) is out of bounds", reg_id);
   }
 
+  PERFETTO_DCHECK(cursors.selected == CursorSelection::kSrc ||
+                  cursors.selected == CursorSelection::kDst);
   auto status_or_scalar = cursors.selected == CursorSelection::kSrc
                               ? cursors.src.GetScalar()
                               : cursors.dst.GetScalar();
