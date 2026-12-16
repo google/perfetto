@@ -106,6 +106,9 @@ const SMAPS_TREE: {
 // graphics devices before the generic file-backed '/' check, and the dalvik
 // heap spaces before the generic dalvik bucket.
 function classifyMapping(path: string): {group: string; sub: string} {
+  if (/^\/dev\/ashmem\/dalvik/.test(path)) {
+    return {group: 'anon', sub: 'java_other'};
+  }
   if (/dmabuf|^\/dev\/ashmem/.test(path)) {
     return {group: 'gfx', sub: 'ashmem'};
   }

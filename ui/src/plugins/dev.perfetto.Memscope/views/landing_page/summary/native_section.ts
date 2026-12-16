@@ -549,7 +549,7 @@ export class NativeSection implements m.ClassComponent<NativeSectionAttrs> {
                       )
                     : coveragePct !== undefined
                       ? `${Math.round(coveragePct)}% coverage`
-                      : 'unreleased over the whole trace',
+                      : 'unreleased up to this snapshot',
               },
             ]),
             overhead > 0 &&
