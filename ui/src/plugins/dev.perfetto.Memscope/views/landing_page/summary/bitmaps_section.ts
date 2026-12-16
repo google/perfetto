@@ -29,9 +29,7 @@ import {
   STR_NULL,
 } from '../../../../../trace_processor/query_result';
 import {Panel} from '../../../components/panel';
-import {Callout} from '../../../components/callout';
 import {Anchor} from '../../../../../widgets/anchor';
-import {Intent} from '../../../../../widgets/common';
 import {
   deltaText,
   formatBytes,
@@ -45,13 +43,19 @@ import type {SnapshotSelection} from '../snapshot_clusters';
 import {
   deltaCell,
   emptyPanel,
+  insightCallout,
   loadingPanel,
   shortClassName,
-  topTable,
+  TopTable,
 } from '../section_widgets';
 import {ProgressBar} from '../../../components/progress_bar';
 import {Stack} from '../../../../../widgets/stack';
 import {BillboardStrip} from '../../../components/billboard';
+import {getDuplicateBitmaps} from '../../../heap_dump_explorer/queries';
+import type {
+  DuplicateBitmapGroup,
+  HeapDump,
+} from '../../../heap_dump_explorer/types';
 
 const TITLE = 'Bitmaps';
 
@@ -263,6 +267,8 @@ export interface BitmapsSectionAttrs {
   readonly trace: Trace;
   readonly upid: number;
   readonly snapSelection: SnapshotSelection;
+  readonly activeDump?: HeapDump;
+  readonly hasFieldValues: boolean;
   // The page-wide selection (by ts). Undefined → latest dump.
   readonly selTs?: time;
   readonly baseTs?: time;
@@ -270,13 +276,23 @@ export interface BitmapsSectionAttrs {
 
 export class BitmapsSection implements m.ClassComponent<BitmapsSectionAttrs> {
   private readonly slot = new AsyncMemo<BitmapsData>();
+  private readonly dupSlot = new AsyncMemo<readonly DuplicateBitmapGroup[]>();
 
   onremove() {
     this.slot.dispose();
+    this.dupSlot.dispose();
   }
 
   view({attrs}: m.Vnode<BitmapsSectionAttrs>): m.Children {
-    const {trace, upid, snapSelection, selTs, baseTs} = attrs;
+    const {
+      trace,
+      upid,
+      snapSelection,
+      activeDump,
+      hasFieldValues,
+      selTs,
+      baseTs,
+    } = attrs;
     const data = this.slot.use({
       key: {traceId: trace.traceInfo.uuid, upid},
       compute: () => loadBitmapsData(trace, upid),
@@ -287,6 +303,17 @@ export class BitmapsSection implements m.ClassComponent<BitmapsSectionAttrs> {
       //   javaRetainedByTs: new Map<bigint, number>(),
       // }),
     }).data;
+    const canQueryDupes = hasFieldValues && activeDump !== undefined;
+    const dupBitmaps = canQueryDupes
+      ? this.dupSlot.use({
+          key: {
+            traceId: trace.traceInfo.uuid,
+            upid: activeDump.upid,
+            ts: activeDump.ts.toString(),
+          },
+          compute: () => getDuplicateBitmaps(trace.engine, activeDump),
+        }).data
+      : undefined;
     if (data === undefined) {
       return loadingPanel({title: TITLE}); // Still loading.
     }
@@ -324,7 +351,6 @@ export class BitmapsSection implements m.ClassComponent<BitmapsSectionAttrs> {
     const byDimsBase = comparing ? groupByDims(baseGroups) : undefined;
     const dims = Array.from(byDims.entries()).map(([key, e]) => ({key, ...e}));
     const bySize = dims.slice().sort((a, b) => b.bytes - a.bytes);
-    const byCount = dims.slice().sort((a, b) => b.count - a.count);
     const hasDims = dims.some((d) => d.key !== 'unknown');
     const largest = bySize[0]!;
 
@@ -350,39 +376,52 @@ export class BitmapsSection implements m.ClassComponent<BitmapsSectionAttrs> {
         ? (baseBitmapHeapNative / baseJavaRetained) * 100
         : 0;
     const javaRetainedPtsDelta = javaRetainedPct - baseJavaRetainedPct;
-    const retainerNote: m.Children =
-      data.bitmapRetainer !== undefined
-        ? [
-            ' Mostly retained by ',
-            m('b', shortClassName(data.bitmapRetainer)),
-            '.',
-          ]
-        : '';
+    const totalDupWasted =
+      dupBitmaps !== undefined
+        ? dupBitmaps.reduce((acc, g) => acc + g.wastedBytes, 0)
+        : 0;
 
-    const insight: m.Children = hasDims
-      ? [
-          m('b', largest.count.toLocaleString()),
-          ' bitmaps of ',
-          m('b', largest.key),
-          ' alone account for ',
-          m('b', formatBytes(largest.bytes)),
-          ashmemBytes > heapBytes
-            ? [
-                '. Most bitmap bytes live in ',
-                m('b', 'ashmem'),
-                ` (${formatBytes(ashmemBytes)}) rather than the Java heap ` +
-                  `(${formatBytes(heapBytes)}).`,
-              ]
-            : '.',
-          retainerNote,
-        ]
-      : [
-          'This trace format does not record bitmap dimensions - only ' +
-            'counts and sizes are available.',
-        ];
+    const insights: m.Children[] = [];
+    if (hasDims) {
+      insights.push([
+        m('b', largest.count.toLocaleString()),
+        ' bitmaps of ',
+        m('b', largest.key),
+        ' alone account for ',
+        m('b', formatBytes(largest.bytes)),
+        '.',
+      ]);
+      if (ashmemBytes > heapBytes) {
+        insights.push([
+          'Most bitmap bytes live in ',
+          m('b', 'ashmem'),
+          ` (${formatBytes(ashmemBytes)}) rather than the Java heap ` +
+            `(${formatBytes(heapBytes)}).`,
+        ]);
+      }
+      if (data.bitmapRetainer !== undefined) {
+        insights.push([
+          'Mostly retained by ',
+          m('b', shortClassName(data.bitmapRetainer)),
+          '.',
+        ]);
+      }
+      if (dupBitmaps !== undefined && dupBitmaps.length > 0) {
+        insights.push([
+          'Wasting ',
+          m('b', formatBytes(totalDupWasted)),
+          ` in duplicate bitmaps (${dupBitmaps.length.toLocaleString()} ${dupBitmaps.length === 1 ? 'group' : 'groups'}).`,
+        ]);
+      }
+    } else {
+      insights.push(
+        'This trace format does not record bitmap dimensions - only ' +
+          'counts and sizes are available.',
+      );
+    }
 
     const dimRows = (list: {key: string; count: number; bytes: number}[]) =>
-      list.slice(0, 5).map((d) => {
+      list.map((d) => {
         const base = byDimsBase?.get(d.key);
         const shareFrac = totalBytes > 0 ? d.bytes / totalBytes : 0;
         const baseShareFrac =
@@ -412,6 +451,12 @@ export class BitmapsSection implements m.ClassComponent<BitmapsSectionAttrs> {
         ];
       });
 
+    const dupEmptyMessage = !canQueryDupes
+      ? 'No values present'
+      : dupBitmaps === undefined
+        ? 'Loading…'
+        : 'No duplicate bitmaps';
+
     return m(
       Panel,
       m(Panel.Header, {
@@ -428,7 +473,7 @@ export class BitmapsSection implements m.ClassComponent<BitmapsSectionAttrs> {
       m(
         Panel.Body,
         m(Stack, {spacing: 'large'}, [
-          m(Callout, {intent: Intent.Primary}, insight),
+          insightCallout(insights),
           m(BillboardStrip, [
             statCard([
               {
@@ -482,7 +527,8 @@ export class BitmapsSection implements m.ClassComponent<BitmapsSectionAttrs> {
           ]),
           hasDims &&
             m('.pf-memscope-tables', [
-              topTable({
+              m(TopTable, {
+                key: 'largest-bitmaps',
                 title: 'Largest bitmaps',
                 cols: [
                   {label: 'Dimensions'},
@@ -490,17 +536,44 @@ export class BitmapsSection implements m.ClassComponent<BitmapsSectionAttrs> {
                   {label: 'Size', num: true},
                   {label: 'Share of all bitmap', num: true},
                 ],
-                rows: dimRows(bySize),
+                totalRows: bySize.length,
+                renderRows: (limit) => dimRows(bySize.slice(0, limit)),
               }),
-              topTable({
-                title: 'Most frequent bitmaps',
+              m(TopTable, {
+                key: 'dup-bitmaps',
+                title: 'Duplicate bitmaps',
+                controls:
+                  dupBitmaps !== undefined && dupBitmaps.length > 0
+                    ? m(
+                        'span.pf-memscope-toptable__summary',
+                        `${dupBitmaps.length} ${dupBitmaps.length === 1 ? 'group' : 'groups'} · ${formatBytes(totalDupWasted)} wasted`,
+                      )
+                    : undefined,
                 cols: [
                   {label: 'Dimensions'},
-                  {label: 'Count', num: true},
-                  {label: 'Size', num: true},
-                  {label: 'Share of all bitmap', num: true},
+                  {label: 'Copies', num: true},
+                  {label: 'Total', num: true},
+                  {label: 'Wasted', num: true},
                 ],
-                rows: dimRows(byCount),
+                totalRows: dupBitmaps?.length ?? 0,
+                renderRows: (limit) =>
+                  (dupBitmaps ?? []).slice(0, limit).map((g) => [
+                    `${g.width}×${g.height}`,
+                    m(
+                      Anchor,
+                      {
+                        href: memoryOverviewHref.javaBitmaps(
+                          upid,
+                          snapSelection,
+                          {filterKey: g.groupKey},
+                        ),
+                      },
+                      g.count.toLocaleString(),
+                    ),
+                    formatBytes(g.totalBytes),
+                    formatBytes(g.wastedBytes),
+                  ]),
+                emptyMessage: dupEmptyMessage,
               }),
             ]),
         ]),

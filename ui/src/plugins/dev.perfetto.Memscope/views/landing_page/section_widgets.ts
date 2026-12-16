@@ -17,6 +17,9 @@
 // and the single-ratio bar.
 
 import m from 'mithril';
+import {classNames} from '../../../../base/classnames';
+import {Callout} from '../../../../widgets/callout';
+import {Intent} from '../../../../widgets/common';
 import {EmptyState} from '../../../../widgets/empty_state';
 import {Stack} from '../../../../widgets/stack';
 import {Panel} from '../../components/panel';
@@ -24,6 +27,25 @@ import {Table} from '../../components/table';
 import {deltaColor, formatBytes, formatDelta} from './mem_format';
 import {memoryOverviewHref} from './memory_overview_route';
 import type {SnapshotSelection} from './snapshot_clusters';
+
+// Insight callout used at the top of summary sections. A single item renders
+// inline; multiple items render as a titled bullet list so each finding gets
+// its own line.
+export function insightCallout(
+  items: ReadonlyArray<m.Children>,
+  title = 'Insights',
+): m.Child {
+  if (items.length === 0) return null;
+  if (items.length === 1) {
+    return m(Callout, {intent: Intent.Primary, icon: 'lightbulb'}, items[0]);
+  }
+  return m(Callout, {intent: Intent.Primary, title, icon: 'lightbulb'}, [
+    m(
+      'ul.pf-memscope-insights__list',
+      items.map((item) => m('li', item)),
+    ),
+  ]);
+}
 
 // A section panel shown when the trace has no data for it: keeps the panel's
 // title (so the page reads consistently) and states what's missing in the
@@ -82,43 +104,126 @@ export function shortClassName(name: string): string {
   return last + '[]'.repeat(arrayDepth);
 }
 
-// Compact titled table used by the Java / bitmaps / native sections.
-export function topTable(opts: {
-  title: string;
-  controls?: m.Children;
-  cols: {label: string; num?: boolean}[];
-  rows: m.Children[][];
-}): m.Child {
-  return m('.pf-memscope-toptable', [
-    m('.pf-memscope-toptable__header', [
-      m('.pf-memscope-toptable__title', opts.title),
-      opts.controls,
-    ]),
-    m(
-      Table,
-      {className: 'pf-memscope-table--flush'},
-      m(
-        'thead',
+const DEFAULT_TOP_TABLE_LIMIT = 5;
+const DEFAULT_TOP_TABLE_PAGE_SIZE = 10;
+
+export interface TopTableAttrs {
+  readonly title: string;
+  readonly controls?: m.Children;
+  readonly cols: ReadonlyArray<{
+    readonly label: string;
+    readonly num?: boolean;
+  }>;
+  readonly totalRows: number;
+  readonly renderRows: (limit: number) => ReadonlyArray<m.Children[]>;
+  readonly initialLimit?: number;
+  readonly pageSize?: number;
+  readonly emptyMessage?: string;
+}
+
+// Compact titled table used by the Java / bitmaps / native sections, with
+// built-in "Show more" / "Show fewer" pagination.
+export class TopTable implements m.ClassComponent<TopTableAttrs> {
+  private limit?: number;
+
+  view({attrs}: m.Vnode<TopTableAttrs>): m.Children {
+    const {
+      title,
+      controls,
+      cols,
+      totalRows,
+      renderRows,
+      initialLimit = DEFAULT_TOP_TABLE_LIMIT,
+      pageSize = DEFAULT_TOP_TABLE_PAGE_SIZE,
+      emptyMessage,
+    } = attrs;
+    const limit = this.limit ?? initialLimit;
+    const isEmpty = totalRows === 0 && emptyMessage !== undefined;
+    const rows = isEmpty ? [] : renderRows(limit);
+    const remaining = Math.max(0, totalRows - rows.length);
+    const canCollapse = limit > initialLimit && totalRows > initialLimit;
+
+    return m(
+      '.pf-memscope-toptable',
+      {className: classNames(isEmpty && 'pf-memscope-toptable--empty')},
+      [
+        m('.pf-memscope-toptable__header', [
+          m('.pf-memscope-toptable__title', title),
+          controls,
+        ]),
         m(
-          'tr',
-          opts.cols.map((c) =>
-            m(c.num ? 'th.pf-memscope-table__num' : 'th', c.label),
-          ),
-        ),
-      ),
-      m(
-        'tbody',
-        opts.rows.map((cells) =>
+          '.pf-memscope-toptable__frame',
           m(
-            'tr',
-            cells.map((cell, i) =>
-              m(opts.cols[i]!.num ? 'td.pf-memscope-table__num' : 'td', cell),
+            Table,
+            {className: 'pf-memscope-table--flush'},
+            m(
+              'thead',
+              m(
+                'tr',
+                cols.map((c) =>
+                  m(c.num ? 'th.pf-memscope-table__num' : 'th', c.label),
+                ),
+              ),
             ),
+            !isEmpty &&
+              m(
+                'tbody',
+                rows.map((cells) =>
+                  m(
+                    'tr',
+                    cells.map((cell, i) =>
+                      m(
+                        cols[i]!.num ? 'td.pf-memscope-table__num' : 'td',
+                        cell,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            !isEmpty &&
+              (remaining > 0 || canCollapse) &&
+              m(
+                'tfoot',
+                m(
+                  'tr',
+                  m(
+                    'td',
+                    {colspan: cols.length},
+                    m('.pf-memscope-toptable__footer', [
+                      remaining > 0 &&
+                        m(
+                          'a.pf-memscope-show-more',
+                          {
+                            href: '#',
+                            onclick: (e: Event) => {
+                              e.preventDefault();
+                              this.limit = limit + pageSize;
+                            },
+                          },
+                          `Show more (${remaining.toLocaleString()} remaining)…`,
+                        ),
+                      canCollapse &&
+                        m(
+                          'a.pf-memscope-show-more',
+                          {
+                            href: '#',
+                            onclick: (e: Event) => {
+                              e.preventDefault();
+                              this.limit = initialLimit;
+                            },
+                          },
+                          'Show fewer',
+                        ),
+                    ]),
+                  ),
+                ),
+              ),
           ),
+          isEmpty && m('.pf-memscope-toptable__empty', emptyMessage),
         ),
-      ),
-    ),
-  ]);
+      ],
+    );
+  }
 }
 
 // A class-name cell. The class name links to that class's instances in the Heap

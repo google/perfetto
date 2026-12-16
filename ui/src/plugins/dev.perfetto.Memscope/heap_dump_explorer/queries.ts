@@ -24,9 +24,7 @@ import {
   type QueryResult,
 } from '../../../trace_processor/query_result';
 import type {
-  OverviewData,
   OomeData,
-  HeapInfo,
   InstanceRow,
   InstanceDetail,
   PathEntry,
@@ -266,89 +264,15 @@ export async function getPotentiallyMergedClasses(
   return names;
 }
 
-export async function getOverview(
+export async function getDuplicateBitmaps(
   engine: Engine,
   activeDump: HeapDump,
-  hasPrimitives: boolean,
-): Promise<OverviewData> {
+): Promise<readonly DuplicateBitmapGroup[]> {
   const dumpFilter = dumpFilterSql(activeDump, 'o');
-  const oomeInfo = await getOome(engine, activeDump);
-  const countRes = await engine.query(`
-    SELECT
-      sum(iif(o.reachable, 1, 0)) AS reachable,
-      sum(iif(NOT o.reachable, 1, 0)) AS unreachable,
-      count(DISTINCT o.type_id) AS classes
-    FROM heap_graph_object o
-    WHERE ${dumpFilter}
-  `);
-  const countIt = countRes.iter({
-    reachable: NUM,
-    unreachable: NUM,
-    classes: NUM,
-  });
-  const reachableInstanceCount = countIt.reachable;
-  const unreachableInstanceCount = countIt.unreachable;
-  const classCount = countIt.classes;
-
-  // Process stats at the dump instant. Null when the trace carries no such stats.
-  const statsRes = await engine.query(`
-    INCLUDE PERFETTO MODULE android.oom_adjuster;
-    INCLUDE PERFETTO MODULE android.memory.heap_graph.heap_graph_stats;
-    SELECT
-      CAST(oom_score_adj AS INT) AS score,
-      android_oom_adj_score_to_bucket_name(CAST(oom_score_adj AS INT)) AS bucket,
-      anon_rss_and_swap_size AS anonRssAndSwapSize,
-      dmabuf_rss_size AS dmabufRssSize,
-      process_uptime AS processUptime
-    FROM android_heap_graph_stats
-    WHERE upid = ${activeDump.upid}
-      AND graph_sample_ts = ${activeDump.ts}
-    LIMIT 1
-  `);
-  const statsIt = statsRes.iter({
-    score: NUM_NULL,
-    bucket: STR_NULL,
-    anonRssAndSwapSize: LONG_NULL,
-    dmabufRssSize: LONG_NULL,
-    processUptime: LONG_NULL,
-  });
-  let oomScore: number | null = null;
-  let oomBucket: string | null = null;
-  let anonRssAndSwapSize: bigint | null = null;
-  let dmabufRssSize: bigint | null = null;
-  let processUptime: bigint | null = null;
-  if (statsIt.valid()) {
-    oomScore = statsIt.score;
-    oomBucket = statsIt.bucket;
-    anonRssAndSwapSize = statsIt.anonRssAndSwapSize;
-    dmabufRssSize = statsIt.dmabufRssSize;
-    processUptime = statsIt.processUptime;
-  }
-
-  const heapRes = await engine.query(`
-    SELECT
-      ifnull(o.heap_type, 'default') AS heap,
-      SUM(o.self_size) AS java,
-      SUM(o.native_size) AS native_
-    FROM heap_graph_object o
-    WHERE o.reachable != 0 AND ${dumpFilter}
-    GROUP BY heap
-    ORDER BY heap
-  `);
-  const heaps: HeapInfo[] = [];
-  for (
-    const it = heapRes.iter({heap: STR, java: NUM, native_: NUM});
-    it.valid();
-    it.next()
-  ) {
-    heaps.push({name: it.heap, java: it.java, native_: it.native_});
-  }
-
   // Duplicate bitmaps grouped by pixel content hash. Each bitmap's compressed
   // DumpData buffer is hashed to detect true content duplicates rather than
-  // just matching on dimensions. Skipped for proto heap graphs (no HPROF data).
-  const dupRes = hasPrimitives
-    ? await engine.query(`
+  // just matching on dimensions.
+  const dupRes = await engine.query(`
     SELECT
       o.id,
       MAX(CASE WHEN f.field_name GLOB '*mWidth' THEN f.int_value END) AS w,
@@ -366,8 +290,7 @@ export async function getOverview(
         OR c.deobfuscated_name = 'android.graphics.Bitmap')
     GROUP BY o.id
     HAVING w IS NOT NULL AND h IS NOT NULL
-  `)
-    : null;
+  `);
 
   // Collect bitmap info and compute content hashes.
   const bitmapInfos: Array<{
@@ -377,26 +300,24 @@ export async function getOverview(
     totalBytes: number;
     nativePtr: bigint | null;
   }> = [];
-  if (dupRes !== null) {
-    for (
-      const it = dupRes.iter({
-        id: NUM,
-        w: NUM,
-        h: NUM,
-        native_ptr: LONG_NULL,
-        total_bytes: NUM,
-      });
-      it.valid();
-      it.next()
-    ) {
-      bitmapInfos.push({
-        id: it.id,
-        w: it.w,
-        h: it.h,
-        totalBytes: it.total_bytes,
-        nativePtr: it.native_ptr === null ? null : toNativePtr(it.native_ptr),
-      });
-    }
+  for (
+    const it = dupRes.iter({
+      id: NUM,
+      w: NUM,
+      h: NUM,
+      native_ptr: LONG_NULL,
+      total_bytes: NUM,
+    });
+    it.valid();
+    it.next()
+  ) {
+    bitmapInfos.push({
+      id: it.id,
+      w: it.w,
+      h: it.h,
+      totalBytes: it.total_bytes,
+      nativePtr: it.native_ptr === null ? null : toNativePtr(it.native_ptr),
+    });
   }
 
   const hashInputs = bitmapInfos
@@ -442,48 +363,60 @@ export async function getOverview(
     });
   }
   duplicateBitmaps.sort((a, b) => b.wastedBytes - a.wastedBytes);
+  return duplicateBitmaps;
+}
 
+export async function getDuplicateStrings(
+  engine: Engine,
+  activeDump: HeapDump,
+): Promise<readonly DuplicateStringGroup[]> {
+  const dumpFilter = dumpFilterSql(activeDump, 'o');
   // Duplicate strings grouped by value. Only available for HPROF dumps
   // which populate heap_graph_object_data.value_string.
   const duplicateStrings: DuplicateStringGroup[] = [];
-  if (hasPrimitives) {
-    const strRes = await engine.query(`
-      SELECT
-        od.value_string AS value,
-        COUNT(*) AS cnt,
-        SUM(o.self_size) AS total_bytes,
-        MIN(o.self_size) AS min_bytes
-      FROM heap_graph_object o
-      JOIN heap_graph_class c ON o.type_id = c.id
-      LEFT JOIN heap_graph_object_data od ON o.object_data_id = od.id
-      WHERE o.reachable != 0
-        AND ${dumpFilter}
-        AND od.value_string IS NOT NULL
-        AND (c.name = 'java.lang.String'
-          OR c.deobfuscated_name = 'java.lang.String')
-      GROUP BY od.value_string
-      HAVING cnt > 1
-      ORDER BY total_bytes - min_bytes DESC
-    `);
-    for (
-      const it = strRes.iter({
-        value: STR,
-        cnt: NUM,
-        total_bytes: NUM,
-        min_bytes: NUM,
-      });
-      it.valid();
-      it.next()
-    ) {
-      duplicateStrings.push({
-        value: it.value,
-        count: it.cnt,
-        totalBytes: it.total_bytes,
-        wastedBytes: it.total_bytes - it.min_bytes,
-      });
-    }
+  const strRes = await engine.query(`
+    SELECT
+      od.value_string AS value,
+      COUNT(*) AS cnt,
+      SUM(o.self_size) AS total_bytes,
+      MIN(o.self_size) AS min_bytes
+    FROM heap_graph_object o
+    JOIN heap_graph_class c ON o.type_id = c.id
+    LEFT JOIN heap_graph_object_data od ON o.object_data_id = od.id
+    WHERE o.reachable != 0
+      AND ${dumpFilter}
+      AND od.value_string IS NOT NULL
+      AND (c.name = 'java.lang.String'
+        OR c.deobfuscated_name = 'java.lang.String')
+    GROUP BY od.value_string
+    HAVING cnt > 1
+    ORDER BY total_bytes - min_bytes DESC
+  `);
+  for (
+    const it = strRes.iter({
+      value: STR,
+      cnt: NUM,
+      total_bytes: NUM,
+      min_bytes: NUM,
+    });
+    it.valid();
+    it.next()
+  ) {
+    duplicateStrings.push({
+      value: it.value,
+      count: it.cnt,
+      totalBytes: it.total_bytes,
+      wastedBytes: it.total_bytes - it.min_bytes,
+    });
   }
+  return duplicateStrings;
+}
 
+export async function getDuplicateArrays(
+  engine: Engine,
+  activeDump: HeapDump,
+): Promise<readonly DuplicateArrayGroup[]> {
+  const dumpFilter = dumpFilterSql(activeDump, 'o');
   const duplicateArrays: DuplicateArrayGroup[] = [];
   const dupArrRes = await engine.query(`
     SELECT
@@ -521,24 +454,7 @@ export async function getOverview(
       wastedBytes: it.total_bytes - it.min_bytes,
     });
   }
-
-  return {
-    reachableInstanceCount,
-    unreachableInstanceCount,
-    classCount,
-    heaps,
-    duplicateBitmaps:
-      duplicateBitmaps.length > 0 ? duplicateBitmaps : undefined,
-    duplicateStrings:
-      duplicateStrings.length > 0 ? duplicateStrings : undefined,
-    duplicateArrays: duplicateArrays.length > 0 ? duplicateArrays : undefined,
-    oomScore,
-    oomBucket,
-    anonRssAndSwapSize,
-    dmabufRssSize,
-    processUptime,
-    oome: oomeInfo?.details,
-  };
+  return duplicateArrays;
 }
 
 export async function getOome(

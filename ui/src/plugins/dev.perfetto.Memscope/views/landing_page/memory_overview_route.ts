@@ -14,7 +14,6 @@
 
 import {matchRoute, type RouteMatch} from '../../../../widgets/router';
 import {
-  type DefaultNavView,
   type HeapDynamicTab,
   type NavState,
   normalizePathHashes,
@@ -36,7 +35,6 @@ export const MEMORY_ROUTES = {
   summary: 'memory/upid/:upid/snapshot/:snap',
   smaps: 'memory/upid/:upid/snapshot/:snap/smaps',
   javaDefault: 'memory/upid/:upid/snapshot/:snap/java',
-  javaOverview: 'memory/upid/:upid/snapshot/:snap/java/overview',
   javaFlamegraph: 'memory/upid/:upid/snapshot/:snap/java/flamegraph',
   javaClasses: 'memory/upid/:upid/snapshot/:snap/java/classes',
   javaObjects: 'memory/upid/:upid/snapshot/:snap/java/objects',
@@ -56,7 +54,6 @@ export const MEMORY_ROUTES = {
 export const MEMORY_VIEW_ROUTES = {
   summary: '',
   smaps: 'smaps',
-  javaOverview: 'java/overview',
   javaFlamegraph: 'java/flamegraph',
   javaClasses: 'java/classes',
   javaObjects: 'java/objects',
@@ -206,6 +203,26 @@ export const memoryOverviewHref = {
       view: 'bitmaps',
       params,
     }),
+
+  javaStrings: (
+    upid: number,
+    snap: SnapshotSelection,
+    params: {readonly q?: string} = {},
+  ): string =>
+    memoryOverviewHref.java(upid, snap, {
+      view: 'strings',
+      params,
+    }),
+
+  javaArrays: (
+    upid: number,
+    snap: SnapshotSelection,
+    params: {readonly arrayHash?: string} = {},
+  ): string =>
+    memoryOverviewHref.java(upid, snap, {
+      view: 'arrays',
+      params,
+    }),
 };
 
 // Peels the leading `upid/<upid>` segment off a `/memory/<subpage>` path once
@@ -333,7 +350,6 @@ export interface RetargetSnapshotOpts {
   readonly upid: number;
   readonly nextSnap: SnapshotSelection;
   readonly preserveDynamicTab: boolean;
-  readonly defaultHeapView: DefaultNavView;
 }
 
 // Computes the subpage (without leading slash) when changing the active
@@ -341,7 +357,7 @@ export interface RetargetSnapshotOpts {
 // dynamic Java tab when `preserveDynamicTab` is true, i.e. the resolved Java
 // dump did not change).
 export function retargetSubpageForSnapshot(opts: RetargetSnapshotOpts): string {
-  const {match, upid, nextSnap, preserveDynamicTab, defaultHeapView} = opts;
+  const {match, upid, nextSnap, preserveDynamicTab} = opts;
   const prefix = snapshotSubpage(upid, nextSnap);
   if (
     match === undefined ||
@@ -354,7 +370,7 @@ export function retargetSubpageForSnapshot(opts: RetargetSnapshotOpts): string {
     return `${prefix}/smaps`;
   }
   if (match.pattern === MEMORY_ROUTES.javaDefault) {
-    return `${prefix}/java/${defaultHeapView}`;
+    return `${prefix}/java/flamegraph`;
   }
   if (match.pattern === MEMORY_ROUTES.javaObject) {
     if (preserveDynamicTab) {
@@ -363,7 +379,7 @@ export function retargetSubpageForSnapshot(opts: RetargetSnapshotOpts): string {
         return `${prefix}/${javaObjectViewPath(id)}`;
       }
     }
-    return `${prefix}/java/${defaultHeapView}`;
+    return `${prefix}/java/flamegraph`;
   }
   if (match.pattern === MEMORY_ROUTES.javaFlamegraphObjects) {
     if (preserveDynamicTab) {
@@ -373,7 +389,7 @@ export function retargetSubpageForSnapshot(opts: RetargetSnapshotOpts): string {
         return `${prefix}/${javaFlamegraphObjectsViewPath(hashes, isDom)}`;
       }
     }
-    return `${prefix}/java/${defaultHeapView}`;
+    return `${prefix}/java/flamegraph`;
   }
   if (match.pattern.startsWith(JAVA_ROUTE_PREFIX)) {
     return `${prefix}/java/${match.pattern.slice(JAVA_ROUTE_PREFIX.length)}`;
@@ -387,21 +403,13 @@ export interface RetargetSubpageOpts {
   readonly targetSnap: SnapshotSelection | undefined;
   readonly targetHasSmaps: boolean;
   readonly targetHasJava: boolean;
-  readonly defaultHeapView: DefaultNavView;
 }
 
 // Computes the subpage (without leading slash) to navigate to when switching
 // processes from the process picker. Preserves static tabs when supported by
 // the new process, strips one-shot filter params, and resets dynamic tabs.
 export function retargetSubpageForProcess(opts: RetargetSubpageOpts): string {
-  const {
-    match,
-    newUpid,
-    targetSnap,
-    targetHasSmaps,
-    targetHasJava,
-    defaultHeapView,
-  } = opts;
+  const {match, newUpid, targetSnap, targetHasSmaps, targetHasJava} = opts;
   if (targetSnap === undefined) {
     return upidSubpage(newUpid);
   }
@@ -424,7 +432,7 @@ export function retargetSubpageForProcess(opts: RetargetSubpageOpts): string {
     match.pattern === MEMORY_ROUTES.javaObject ||
     match.pattern === MEMORY_ROUTES.javaFlamegraphObjects
   ) {
-    return `${prefix}/java/${defaultHeapView}`;
+    return `${prefix}/java/flamegraph`;
   }
   if (match.pattern.startsWith(JAVA_ROUTE_PREFIX)) {
     return `${prefix}/java/${match.pattern.slice(JAVA_ROUTE_PREFIX.length)}`;

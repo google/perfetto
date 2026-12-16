@@ -30,7 +30,6 @@ describe('nav_state', () => {
   const patterns = Object.values(HEAP_SUBROUTES);
 
   it('serializes static views', () => {
-    expect(stateToSubpage({view: 'overview', params: {}})).toBe('overview');
     expect(stateToSubpage({view: 'flamegraph', params: {}})).toBe('flamegraph');
     expect(stateToSubpage({view: 'dominators', params: {}})).toBe('dominators');
     expect(stateToSubpage({view: 'callstack', params: {}})).toBe('callstack');

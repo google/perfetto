@@ -69,7 +69,7 @@ export default class MemscopePlugin implements PerfettoPlugin {
       id: 'com.android.HeapDumpExplorerDefaultFlamegraph',
       name: 'Memory Explorer: Default to Flamegraph',
       description:
-        'Make the flamegraph the first selected tab rather than the overview page in Memory Explorer',
+        'Make the flamegraph the first selected tab rather than the summary page in Memory Explorer',
       schema: z.boolean(),
       defaultValue: false,
     });
@@ -138,7 +138,6 @@ export default class MemscopePlugin implements PerfettoPlugin {
     const hdeSession = new HeapDumpExplorerSession(
       trace,
       trace.engine,
-      defaultFlamegraph,
       hdeStorage,
     );
     if (availability.hasHeapDumps) {
@@ -185,15 +184,6 @@ export default class MemscopePlugin implements PerfettoPlugin {
       if (targetUpid === undefined) return undefined;
       const defaultSnap = clusters.defaultSelectionForUpid(targetUpid);
       if (defaultSnap === undefined) return undefined;
-      const proc = procs.find((p) => p.upid === targetUpid);
-      if (
-        proc !== undefined &&
-        proc.smapsSnapshots === 0 &&
-        proc.heapDumps === 1 &&
-        clusters.resolve(targetUpid, defaultSnap)?.active.javaDump !== undefined
-      ) {
-        return `${snapshotSubpage(targetUpid, defaultSnap)}/java/${hdeSession.defaultView}`;
-      }
       return snapshotSubpage(targetUpid, defaultSnap);
     };
 
@@ -217,7 +207,7 @@ export default class MemscopePlugin implements PerfettoPlugin {
         const resolved = clusters.resolve(match.upid, match.snap);
         if (resolved === undefined) return;
         if (match.pattern === MEMORY_ROUTES.javaDefault) {
-          persistedSubpage = `${snapshotSubpage(match.upid, resolved.selection)}/java/${hdeSession.defaultView}`;
+          persistedSubpage = `${snapshotSubpage(match.upid, resolved.selection)}/java/flamegraph`;
         }
         if (clusters.syncFromRoute(match.upid, resolved.selection)) {
           sessionChanged = true;
@@ -287,7 +277,6 @@ export default class MemscopePlugin implements PerfettoPlugin {
             targetSnap: clusters.defaultSelectionForUpid(newUpid),
             targetHasSmaps: (targetProc?.smapsSnapshots ?? 0) > 0,
             targetHasJava: (targetProc?.heapDumps ?? 0) > 0,
-            defaultHeapView: hdeSession.defaultView,
           });
           trace.navigate(memoryOverviewHref.subpage(targetSubpage));
         },
@@ -319,7 +308,7 @@ export default class MemscopePlugin implements PerfettoPlugin {
                 ) {
                   return undefined;
                 }
-                return `${snapshotSubpage(targetUpid, snap)}/java/${hdeSession.defaultView}`;
+                return `${snapshotSubpage(targetUpid, snap)}/java/flamegraph`;
               },
             },
           },
@@ -359,32 +348,14 @@ export default class MemscopePlugin implements PerfettoPlugin {
           ? findInitialFlamegraphRoute(bestUpid, clusters, hdeSession)
           : undefined;
 
-      if (availability.hasSmapsSnapshots) {
+      if (
+        availability.hasSmapsSnapshots ||
+        (availability.hasHeapDumps && !(await traceHasTimelineData(trace)))
+      ) {
         trace.initialPage.suggest(
           initialFlamegraphRoute ?? defaultSummaryRoute(),
           SUGGESTED_PAGE_PRIO,
         );
-      } else if (
-        availability.hasHeapDumps &&
-        !(await traceHasTimelineData(trace))
-      ) {
-        let route: string;
-        if (initialFlamegraphRoute !== undefined) {
-          route = initialFlamegraphRoute;
-        } else if (hdeSession.dumps.length > 1) {
-          route = defaultSummaryRoute();
-        } else {
-          const firstDump = hdeSession.dumps[0];
-          const firstCluster =
-            firstDump !== undefined
-              ? clusters.clusterForJavaDump(firstDump.upid, firstDump.ts)
-              : undefined;
-          route =
-            firstDump !== undefined && firstCluster !== undefined
-              ? `${MEMORY_OVERVIEW_ROUTE}/${snapshotSubpage(firstDump.upid, {id: firstCluster.id})}/java/overview${calloutSuffix}`
-              : defaultSummaryRoute();
-        }
-        trace.initialPage.suggest(route, SUGGESTED_PAGE_PRIO);
       }
     }
   }

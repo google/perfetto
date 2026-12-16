@@ -227,6 +227,19 @@
   gap: 12px;
 }
 
+.pf-memscope-insights__title {
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.pf-memscope-insights__list {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
 // Empty section panels are deliberately quieter than panels with data, while
 // retaining enough contrast to explain what was not captured.
 .pf-memscope-panel--empty {
@@ -307,6 +320,61 @@
   .pf-memscope-toptable__title {
     font-weight: 600;
     color: var(--pf-color-text);
+  }
+
+  .pf-memscope-toptable__summary {
+    font-size: var(--pf-font-size-xs);
+    color: var(--pf-color-text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .pf-memscope-toptable__footer {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  &--empty {
+    align-self: stretch;
+    display: flex;
+    flex-direction: column;
+
+    .pf-memscope-toptable__title {
+      color: var(--pf-color-text-muted);
+    }
+
+    .pf-memscope-toptable__frame {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      border: 1px dashed
+        color-mix(in srgb, var(--pf-color-text-muted) 45%, transparent);
+      border-radius: 6px;
+      background: color-mix(
+        in srgb,
+        var(--pf-color-text-muted) 4%,
+        transparent
+      );
+      overflow: hidden;
+    }
+
+    .pf-memscope-table {
+      border: none;
+      border-radius: 0;
+      opacity: 0.6;
+    }
+
+    .pf-memscope-toptable__empty {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 96px;
+      padding: 16px 12px;
+      font-size: var(--pf-font-size-s);
+      color: var(--pf-color-text-muted);
+      text-align: center;
+    }
   }
 }
 

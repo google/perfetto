@@ -21,3 +21,14 @@ export function fmtSize(n: number): string {
 export function fmtHex(id: number): string {
   return '0x' + id.toString(16).padStart(8, '0');
 }
+
+// Formats a signed 64-bit decimal hash string (e.g. from SQLite INT64) as an
+// unsigned 16-digit lowercase hex string ("0x...").
+export function fmtHashHex(raw: string): string {
+  try {
+    const u64 = BigInt.asUintN(64, BigInt(raw));
+    return '0x' + u64.toString(16).padStart(16, '0');
+  } catch {
+    return raw;
+  }
+}
