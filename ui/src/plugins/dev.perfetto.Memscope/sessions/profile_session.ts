@@ -23,8 +23,19 @@ const HEAPPROFD_DUMP_INTERVAL_MS = 5_000;
 const PROC_STATS_BUFFER_SIZE_KB = 4 * 1024;
 const HEAPPROFD_BUFFER_SIZE_KB = 512 * 1024;
 const JAVA_HPROF_BUFFER_SIZE_KB = 512 * 1024;
+const FTRACE_BUFFER_SIZE_KB = 4 * 1024;
 const VIDEO_BUFFER_SIZE_KB = 256 * 1024;
 const STATS_POLL_INTERVAL_MS = 3_000;
+
+export function profileTotalBufferMb(recordVideo: boolean): number {
+  const totalKb =
+    PROC_STATS_BUFFER_SIZE_KB +
+    HEAPPROFD_BUFFER_SIZE_KB +
+    JAVA_HPROF_BUFFER_SIZE_KB +
+    FTRACE_BUFFER_SIZE_KB +
+    (recordVideo ? VIDEO_BUFFER_SIZE_KB : 0);
+  return totalKb / 1024;
+}
 
 export type ProfileState = 'recording' | 'stopping' | 'finished' | 'error';
 
@@ -161,7 +172,7 @@ function buildProcessProfileConfig(
       },
       {
         name: 'ftrace',
-        sizeKb: 4 * 1024,
+        sizeKb: FTRACE_BUFFER_SIZE_KB,
         fillPolicy: protos.TraceConfig.BufferConfig.FillPolicy.RING_BUFFER,
       },
       ...(options.recordVideo

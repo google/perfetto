@@ -907,42 +907,7 @@ class ProcessTable implements m.ClassComponent<ProcessTableAttrs> {
       ];
     });
 
-    const profile = session.profile;
-    const isStopping = profile?.state === 'stopping';
-
     return [
-      profile !== undefined &&
-        m(
-          '.pf-memscope-status-bar',
-          m('.pf-memscope-status-bar__dot'),
-          isStopping
-            ? `Stopping and reading trace for ${profile.processName}\u2026`
-            : `Recording heap profile for ${profile.processName} (PID ${profile.pid})`,
-          !isStopping && [
-            m(Button, {
-              label: 'Stop & Download',
-              icon: 'download',
-              minimal: true,
-              intent: Intent.Danger,
-              onclick: () =>
-                session.stopAndDownloadProfile().then(() => m.redraw()),
-            }),
-            m(Button, {
-              label: 'Stop & Open',
-              icon: 'stop',
-              minimal: true,
-              intent: Intent.Danger,
-              onclick: () =>
-                session.stopAndOpenProfile().then(() => m.redraw()),
-            }),
-            m(Button, {
-              label: 'Cancel',
-              icon: 'close',
-              minimal: true,
-              onclick: () => session.cancelProfile().then(() => m.redraw()),
-            }),
-          ],
-        ),
       m(
         '.pf-memscope-panel__header.pf-memscope-search-row',
         m(TextInput, {

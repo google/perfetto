@@ -26,13 +26,8 @@ import {
 } from '../../../../../components/widgets/charts_svg/line_chart_svg';
 import type {Trace} from '../../../../../public/trace';
 import {LONG, NUM, STR} from '../../../../../trace_processor/query_result';
-import {Chip} from '../../../../../widgets/chip';
-import {Intent} from '../../../../../widgets/common';
-import {Icon} from '../../../../../widgets/icon';
-import {Stack} from '../../../../../widgets/stack';
 import {Panel} from '../../../components/panel';
 import {niceKbInterval} from '../../../utils';
-import {deltaText} from '../mem_format';
 import {type MemSelection, nearestByTs} from '../selection';
 import {emptyPanel, loadingPanel} from '../section_widgets';
 import {SMAPS_CATEGORIES, SMAPS_CATEGORY_CASE_SQL} from '../smaps_categories';
@@ -120,41 +115,8 @@ export class CompositionTimeline implements m.ClassComponent<CompositionTimeline
         title: 'Composition over time',
         help:
           'Stacked RSS + swap across periodic /proc/<pid>/smaps snapshots ' +
-          '(profiler_smaps). Click a snapshot chip or drag across the chart ' +
-          'to select or compare two snapshots.',
-        controls: [
-          m('span.pf-memscope-memmap__badge', [
-            m(Icon, {icon: 'photo_camera'}),
-            base !== undefined && baseIdx !== undefined
-              ? [
-                  `Snapshot #${baseIdx + 1} → #${selIdx + 1} - `,
-                  deltaText(snap.total - base.total),
-                ]
-              : `Snapshot #${selIdx + 1} - ${formatBytesIec(snap.total)}`,
-          ]),
-          m(
-            Stack,
-            {orientation: 'horizontal', wrap: true, spacing: 'small'},
-            snaps.map((s, i) =>
-              m(Chip, {
-                key: s.ts.toString(),
-                label: `#${i + 1}`,
-                rounded: true,
-                interactive: true,
-                // Match the chart's range markers: the selected end snapshot is
-                // green, the baseline (start) is red.
-                intent:
-                  i === selIdx
-                    ? Intent.Success
-                    : i === baseIdx
-                      ? Intent.Danger
-                      : Intent.None,
-                title: `t=${s.x.toFixed(1)}s - ${formatBytesIec(s.total)}`,
-                onclick: () => onSelect({sel: s.ts}),
-              }),
-            ),
-          ),
-        ],
+          '(profiler_smaps). Click a point or drag across the chart to ' +
+          'select or compare two snapshots.',
       }),
       m(
         Panel.Body,
@@ -178,14 +140,15 @@ export class CompositionTimeline implements m.ClassComponent<CompositionTimeline
               niceKbInterval(Math.max(0, ...snaps.map((s) => s.total)) / 1024) *
               1024,
             markers: [
-              // In compare mode the range runs baseline → selected; colour the
-              // baseline (start) red and the selected end snapshot green.
+              // In compare mode the range runs baseline → selected; match the
+              // global SnapshotSelector colors (baseline primary, selected
+              // success).
               base !== undefined &&
                 baseIdx !== undefined &&
                 baseIdx !== selIdx && {
                   x: base.x,
                   label: `#${baseIdx + 1}`,
-                  color: 'var(--pf-color-danger)',
+                  color: 'var(--pf-color-primary)',
                 },
               {
                 x: snap.x,

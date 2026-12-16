@@ -35,6 +35,7 @@ export interface ProfileView {
   readonly pid: number;
   readonly processName: string;
   readonly state: ProfileState;
+  readonly error?: string;
   readonly bufferUsagePct?: number;
   /** Wall-clock timestamp (ms) at which profiling started. */
   readonly startMs: number;
@@ -147,6 +148,7 @@ export class LiveSession {
       pid: p.session.pid,
       processName: p.session.processName,
       state: p.session.state,
+      error: p.session.error,
       bufferUsagePct: p.session.bufferUsagePct,
       startMs: p.startMs,
       recordVideo: p.session.recordVideo,

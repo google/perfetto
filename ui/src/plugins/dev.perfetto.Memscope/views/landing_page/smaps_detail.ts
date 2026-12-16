@@ -36,7 +36,7 @@ import {MEMMAP_GREY} from './smaps_categories';
 import type {SnapshotCluster} from './snapshot_clusters';
 import {formatBytesIec} from '../../../../base/bytes_format';
 
-const TITLE = 'Memory Map';
+const TITLE = 'Smaps Detail';
 
 // One smaps path (VMA group) at a snapshot, with the full residency split.
 interface SmapsPathRow {
