@@ -68,7 +68,8 @@ base::StatusOr<InstructionEmitter::Scope> InstructionEmitter::Select(
   if (cursor == Cursor::VM_CURSOR_SRC) {
     current_proto = &new_scope.src_proto;
   } else {
-    PERFETTO_CHECK(cursor == Cursor::VM_CURSOR_DST);
+    PERFETTO_CHECK(cursor == Cursor::VM_CURSOR_DST ||
+                   cursor == Cursor::VM_CURSOR_BOTH);
     current_proto = &new_scope.dst_proto;
     select->set_cursor(cursor);
     if (create_if_not_exist) {
@@ -84,6 +85,12 @@ base::StatusOr<InstructionEmitter::Scope> InstructionEmitter::Select(
       path_component->set_is_repeated(true);
     }
     *current_proto = field.proto;
+  }
+
+  if (cursor == Cursor::VM_CURSOR_BOTH) {
+    // The path is resolved once, so src and dst must be the same proto.
+    PERFETTO_CHECK(scope.src_proto == scope.dst_proto);
+    new_scope.src_proto = new_scope.dst_proto;
   }
 
   return new_scope;
@@ -168,9 +175,11 @@ base::Status InstructionEmitter::Merge(
         // options to be included/skipped.
         continue;
       }
-      RETURN_IF_ERROR(Merge(dst, {field_descriptor.name()},
-                            {field_descriptor.name()}, true,
-                            AbortLevel::SKIP_CURRENT_INSTRUCTION));
+      ASSIGN_OR_RETURN(
+          auto submessage,
+          Select(dst, {field_descriptor.name()}, Cursor::VM_CURSOR_BOTH, true,
+                 AbortLevel::SKIP_CURRENT_INSTRUCTION));
+      RETURN_IF_ERROR(Merge(submessage, {}, {}, true, kDefaultAbortLevel));
     }
   }
 
