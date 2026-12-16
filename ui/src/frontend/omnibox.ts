@@ -21,7 +21,6 @@ import {isString} from '../base/object_utils';
 import {exists} from '../base/utils';
 import {AppImpl} from '../core/app_impl';
 import {OmniboxMode} from '../core/omnibox_manager';
-import {raf} from '../core/raf_scheduler';
 import type {TraceImpl} from '../core/trace_impl';
 import {Button} from '../widgets/button';
 import {Chip} from '../widgets/chip';
@@ -444,7 +443,7 @@ class OmniboxOptionRow implements m.ClassComponent<OmniboxOptionRowAttrs> {
 }
 
 // Omnibox option.
-interface OmniboxOption {
+export interface OmniboxOption {
   // The value to place into the omnibox. This is what's returned in onSubmit.
   readonly key: string;
 
@@ -463,7 +462,7 @@ interface OmniboxOption {
   readonly rightContent?: m.Children;
 }
 
-interface OmniboxWidgetAttrs extends HTMLAttrs {
+export interface OmniboxWidgetAttrs extends HTMLAttrs {
   // Current value of the omnibox input.
   readonly value: string;
 
@@ -515,7 +514,7 @@ interface OmniboxWidgetAttrs extends HTMLAttrs {
   readonly onSelectedOptionChanged?: (index: number) => void;
 }
 
-class OmniboxWidget implements m.ClassComponent<OmniboxWidgetAttrs> {
+export class OmniboxWidget implements m.ClassComponent<OmniboxWidgetAttrs> {
   private popupElement?: HTMLElement;
   private dom?: Element;
   private attrs?: OmniboxWidgetAttrs;
@@ -695,7 +694,7 @@ class OmniboxWidget implements m.ClassComponent<OmniboxWidgetAttrs> {
   private onMouseDown = (e: Event) => {
     // We need to schedule a redraw manually as this event handler was added
     // manually to the DOM and doesn't use Mithril's auto-redraw system.
-    raf.scheduleFullRedraw();
+    m.redraw();
 
     // Don't close if the click was within ourselves or our popup.
     if (e.target instanceof Node) {
