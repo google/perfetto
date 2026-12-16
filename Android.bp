@@ -18685,6 +18685,7 @@ filegroup {
         "src/trace_processor/importers/etw/etw_module_impl.cc",
         "src/trace_processor/importers/etw/etw_parser.cc",
         "src/trace_processor/importers/etw/etw_tokenizer.cc",
+        "src/trace_processor/importers/etw/stack_walk_tracker.cc",
     ],
 }
 

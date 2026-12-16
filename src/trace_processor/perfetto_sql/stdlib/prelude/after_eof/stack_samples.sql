@@ -139,7 +139,9 @@ CREATE PERFETTO VIEW stack_sample(
   -- The captured callstack.
   callsite_id JOINID(stack_profile_callsite.id),
   -- The sampling session this sample came from, if known.
-  session_id JOINID(stack_sample_session.id)
+  session_id JOINID(stack_sample_session.id),
+  -- An optional display name for the sample, to override the default "Sample".
+  name STRING
 )
 AS
 SELECT
@@ -149,7 +151,8 @@ SELECT
   task_context_id,
   execution_context_id,
   callsite_id,
-  session_id
+  session_id,
+  name
 FROM __intrinsic_profiler_sample
 WHERE
   callsite_id IS NOT NULL;
