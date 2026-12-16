@@ -17,6 +17,7 @@
 #include "src/trace_processor/plugins/android_framework_track_event/android_framework_track_event.h"
 
 #include <cstdint>
+#include <cstdlib>
 #include <memory>
 #include <optional>
 #include <string>
@@ -26,12 +27,14 @@
 #include "perfetto/ext/base/flat_hash_map.h"
 #include "perfetto/ext/base/string_view.h"
 #include "perfetto/protozero/field.h"
+#include "protos/perfetto/common/builtin_clock.pbzero.h"
 #include "protos/third_party/android/frameworks/base/proto/tracing/frameworks_base_trace_packet.pbzero.h"
 #include "protos/third_party/android/frameworks/base/proto/tracing/frameworks_base_track_event.pbzero.h"
 #include "src/trace_processor/core/plugin/plugin.h"
 #include "src/trace_processor/core/plugin/registration.h"
 #include "src/trace_processor/importers/android/unknown_process_logger.h"
 #include "src/trace_processor/importers/common/args_tracker.h"
+#include "src/trace_processor/importers/common/clock_tracker.h"
 #include "src/trace_processor/importers/common/import_logs_tracker.h"
 #include "src/trace_processor/importers/common/process_tracker.h"
 #include "src/trace_processor/importers/proto/proto_importer_module.h"
@@ -58,6 +61,14 @@ using AndroidBinderDiedEvent =
 using AndroidProcessStateSnapshot =
     ::com::android::internal::pbzero::AndroidProcessStateSnapshot;
 using AndroidTrackEventProcessTable = tables::AndroidTrackEventProcessTable;
+
+template <typename Decoder>
+std::optional<uint32_t> UidOf(const Decoder& decoder) {
+  if (!decoder.has_uid()) {
+    return std::nullopt;
+  }
+  return static_cast<uint32_t>(decoder.uid());
+}
 
 // __intrinsic_android_track_event_process, with a single row per process.
 // Shared by Parser and StartDumpModule.
@@ -107,6 +118,68 @@ class AndroidTrackEventProcessTableHolder {
       return std::nullopt;
     }
     return row;
+  }
+
+  // Returns the process matching (|pid|, |uid|, |start_seq_id|, |start_ts|), or
+  // std::nullopt if none exists or the live process for |pid| contradicts any
+  // known property.
+  //
+  // |start_seq_id| is checked first because a death event can arrive after the
+  // process has already been ended and its pid reused.
+  std::optional<UniquePid> FindProcess(
+      TraceProcessorContext* context,
+      uint32_t pid,
+      std::optional<uint32_t> uid,
+      std::optional<int64_t> start_seq_id,
+      std::optional<int64_t> start_ts = std::nullopt) {
+    if (auto row = FindRowByStartSeqId(start_seq_id)) {
+      return context->storage->process_table()[row->upid()].pid() == pid
+                 ? std::make_optional(row->upid())
+                 : std::nullopt;
+    }
+    std::optional<UniquePid> upid =
+        context->process_tracker->GetProcessOrNull(pid);
+    if (!upid) {
+      return std::nullopt;
+    }
+    auto process = context->storage->process_table()[*upid];
+    if (uid && process.uid() && *uid != *process.uid()) {
+      return std::nullopt;
+    }
+    if (auto* id = upid_to_row_.Find(*upid); id && start_seq_id) {
+      if (auto known = table_[*id].start_seq_id();
+          known && *known != *start_seq_id) {
+        return std::nullopt;
+      }
+    }
+    // With record_process_age, process.start_ts() is the kernel's creation
+    // time, which separates same-uid processes across pid reuse. system_server
+    // kills processes that don't attach within 10s (PROC_START_TIMEOUT), so
+    // legitimate deltas are well within 30s.
+    static constexpr int64_t kMaxStartTsDeltaNs = 30ll * 1000 * 1000 * 1000;
+    if (start_ts && process.start_ts() &&
+        std::abs(*start_ts - *process.start_ts()) > kMaxStartTsDeltaNs) {
+      return std::nullopt;
+    }
+    return upid;
+  }
+
+  // Returns the process for a start event, creating a new one if the live
+  // process for |pid| doesn't match (pid reuse).
+  UniquePid GetOrStartProcess(TraceProcessorContext* context,
+                              uint32_t pid,
+                              std::optional<uint32_t> uid,
+                              std::optional<int64_t> start_seq_id,
+                              std::optional<int64_t> start_ts) {
+    if (auto upid = FindProcess(context, pid, uid, start_seq_id, start_ts)) {
+      return *upid;
+    }
+    ProcessTracker* tracker = context->process_tracker.get();
+    if (!tracker->GetProcessOrNull(pid)) {
+      return tracker->GetOrCreateProcess(pid);
+    }
+    return tracker->StartNewProcess(std::nullopt, std::nullopt, pid,
+                                    kNullStringId, ThreadNamePriority::kOther);
   }
 
  private:
@@ -199,13 +272,20 @@ class Parser : public TrackEventExtensionParser {
     if (!evt.has_pid() || evt.pid() <= 0) {
       return;
     }
-    UniquePid upid = trace_context_->process_tracker->GetOrCreateProcess(
-        static_cast<uint32_t>(evt.pid()));
+    std::optional<int64_t> start_seq_id;
+    if (evt.has_start_seq_id()) {
+      start_seq_id = evt.start_seq_id();
+    }
+    // The event is emitted while the process starts, so the process was
+    // created just before |ts|.
+    UniquePid upid = table_->GetOrStartProcess(trace_context_,
+                                               static_cast<uint32_t>(evt.pid()),
+                                               UidOf(evt), start_seq_id, ts);
     SetProcessMetadata(upid, data);
 
     auto row = table_->GetOrInsertRow(upid);
-    if (evt.has_start_seq_id()) {
-      table_->SetStartSeqId(row, evt.start_seq_id());
+    if (start_seq_id) {
+      table_->SetStartSeqId(row, *start_seq_id);
     }
     if (evt.has_package_uid()) {
       row.set_package_uid(evt.package_uid());
@@ -241,32 +321,15 @@ class Parser : public TrackEventExtensionParser {
     }
   }
 
-  // Returns the row of the process a death event refers to, identified by
-  // |start_seq_id| and cross-checked against |pid|. Falls back to the live
-  // process for |pid| when the event has no start_seq_id or it is unknown.
-  // Returns nullopt if the process is unknown or the two values disagree. On
-  // the |pid| fallback, records an unknown-process notice (with |ts|,
-  // |source|, |process_name| and |start_seq_id|) when no live process exists
-  // for |pid|.
-  //
-  // start_seq_id check comes first because AndroidProcessDiedEvent can arrive
-  // up to ~15s after AndroidBinderDiedEvent, when the pid has already been
-  // ended and possibly reused by another process.
   std::optional<AndroidTrackEventProcessTable::RowReference>
   ResolveDyingProcess(uint32_t pid,
+                      std::optional<uint32_t> uid,
                       std::optional<int64_t> start_seq_id,
                       int64_t ts,
                       const char* source,
                       protozero::ConstChars process_name) {
-    if (auto row = table_->FindRowByStartSeqId(start_seq_id)) {
-      auto process = trace_context_->storage->process_table()[row->upid()];
-      if (process.pid() != pid) {
-        return std::nullopt;
-      }
-      return row;
-    }
     std::optional<UniquePid> upid =
-        trace_context_->process_tracker->GetProcessOrNull(pid);
+        table_->FindProcess(trace_context_, pid, uid, start_seq_id);
     if (!upid) {
       unknown_process_logger_.Record(ts, source, pid, process_name,
                                      start_seq_id);
@@ -274,11 +337,6 @@ class Parser : public TrackEventExtensionParser {
     }
     auto row = table_->GetOrInsertRow(*upid);
     if (start_seq_id) {
-      std::optional<int64_t> known = row.start_seq_id();
-      if (known && *known != *start_seq_id) {
-        // The pid now belongs to another process.
-        return std::nullopt;
-      }
       table_->SetStartSeqId(row, *start_seq_id);
     }
     return row;
@@ -297,8 +355,8 @@ class Parser : public TrackEventExtensionParser {
     }
     // Ignores deaths for another process (e.g. an older process whose pid was
     // reused before it was ended) instead of ending the current one.
-    auto row = ResolveDyingProcess(pid, start_seq_id, ts, "binder_died",
-                                   evt.process_name());
+    auto row = ResolveDyingProcess(pid, UidOf(evt), start_seq_id, ts,
+                                   "binder_died", evt.process_name());
     if (!row) {
       return;
     }
@@ -326,9 +384,9 @@ class Parser : public TrackEventExtensionParser {
     if (evt.has_start_seq_id()) {
       start_seq_id = evt.start_seq_id();
     }
-    auto row =
-        ResolveDyingProcess(static_cast<uint32_t>(evt.pid()), start_seq_id, ts,
-                            "process_died", evt.process_name());
+    auto row = ResolveDyingProcess(static_cast<uint32_t>(evt.pid()), UidOf(evt),
+                                   start_seq_id, ts, "process_died",
+                                   evt.process_name());
     if (!row) {
       return;
     }
@@ -396,8 +454,21 @@ class StartDumpModule : public ProtoImporterModule {
       if (!rec.has_pid() || rec.pid() <= 0) {
         continue;
       }
-      UniquePid upid = trace_context_->process_tracker->GetOrCreateProcess(
-          static_cast<uint32_t>(rec.pid()));
+      std::optional<int64_t> start_seq_id;
+      if (rec.has_start_seq_id()) {
+        start_seq_id = rec.start_seq_id();
+      }
+      // start_time_ms is CLOCK_BOOTTIME; 0 (unknown) is not serialized.
+      std::optional<int64_t> start_ts;
+      if (rec.has_start_time_ms()) {
+        start_ts = trace_context_->clock_tracker->ToTraceTime(
+            ClockTracker::ClockId::Machine(
+                protos::pbzero::BUILTIN_CLOCK_BOOTTIME),
+            rec.start_time_ms() * 1000 * 1000);
+      }
+      UniquePid upid = table_->GetOrStartProcess(
+          trace_context_, static_cast<uint32_t>(rec.pid()), UidOf(rec),
+          start_seq_id, start_ts);
       if (rec.has_process_name()) {
         trace_context_->process_tracker->UpdateProcessName(
             upid, trace_context_->storage->InternString(rec.process_name()),
@@ -407,8 +478,8 @@ class StartDumpModule : public ProtoImporterModule {
         trace_context_->process_tracker->SetProcessUid(
             upid, static_cast<uint32_t>(rec.uid()));
       }
-      if (rec.has_start_seq_id()) {
-        table_->SetStartSeqId(table_->GetOrInsertRow(upid), rec.start_seq_id());
+      if (start_seq_id) {
+        table_->SetStartSeqId(table_->GetOrInsertRow(upid), *start_seq_id);
       }
     }
   }

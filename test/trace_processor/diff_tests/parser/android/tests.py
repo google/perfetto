@@ -339,9 +339,11 @@ class AndroidParser(TestSuite):
           500,6,1000000000,"[NULL]","[NULL]","[NULL]","[NULL]"
           600,"[NULL]","[NULL]","[NULL]","[NULL]","APP_EXIT_REASON_SIGNALED","[NULL]"
           700,7,"[NULL]",2000000000,2000000000,"APP_EXIT_REASON_FREEZER","[NULL]"
-          800,9,1000000000,"[NULL]","[NULL]","[NULL]","[NULL]"
+          800,8,1000000000,3000000000,"[NULL]","[NULL]","[NULL]"
+          800,9,2000000000,"[NULL]","[NULL]","[NULL]","[NULL]"
           1100,10,1000000000,4000000000,2000000000,"[NULL]","[NULL]"
           1100,11,3000000000,"[NULL]","[NULL]","[NULL]","[NULL]"
+          1200,13,1000000000,"[NULL]","[NULL]","[NULL]","[NULL]"
         """))
 
   def test_android_framework_track_event_system_server_restart(self):
@@ -1948,4 +1950,324 @@ class AndroidParser(TestSuite):
         "process_state",0,100,1,"PROCESS_STATE_TOP",0
         "process_state",1001,100,1,"PROCESS_STATE_SERVICE",900
         "process_state",1001,100,0,"PROCESS_STATE_CACHED_EMPTY","[NULL]"
+        """))
+
+  def test_android_framework_track_event_pid_reuse_uid(self):
+    # Processes listed by linux.process_stats whose exit is not in the trace,
+    # and whose pids are later reused by processes of another uid.
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          timestamp: 100
+          process_tree {
+            processes { pid: 2 ppid: 0 cmdline: "kthreadd" uid: 0 }
+            processes { pid: 100 ppid: 2 cmdline: "kworker/3:1" uid: 0 }
+            processes { pid: 400 ppid: 10 cmdline: "com.example.same" uid: 1010123 }
+            processes { pid: 600 ppid: 2 cmdline: "kworker/1:1" uid: 0 }
+            processes { pid: 700 ppid: 2 cmdline: "kworker/2:2" uid: 0 }
+          }
+        }
+        # pid 600: reused before the trace-start dump.
+        packet {
+          timestamp: 200
+          [com.android.internal.FrameworksBaseTracePacket.android_process_state] {
+            dump_reason: DUMP_REASON_START
+            record {
+              pid: 600
+              uid: 1099001
+              process_name: "com.example.isolated"
+              start_seq_id: 60
+            }
+          }
+        }
+        # pid 100: reused by an app. Both of its start events and its state
+        # change go to the app, not to the kernel thread.
+        packet {
+          timestamp: 1000
+          trusted_packet_sequence_id: 1
+          track_event {
+            type: TYPE_INSTANT
+            name: "process_bound"
+            [com.android.internal.FrameworksBaseTrackEvent.process_start_event] {
+              pid: 100
+              uid: 10200
+              process_name: "com.example.app"
+              start_seq_id: 10
+            }
+          }
+        }
+        packet {
+          timestamp: 1100
+          trusted_packet_sequence_id: 1
+          track_event {
+            type: TYPE_INSTANT
+            name: "process_start"
+            [com.android.internal.FrameworksBaseTrackEvent.process_start_event] {
+              pid: 100
+              uid: 10200
+              start_seq_id: 10
+            }
+          }
+        }
+        packet {
+          timestamp: 2000
+          trusted_packet_sequence_id: 1
+          track_event {
+            type: TYPE_INSTANT
+            name: "proc_state_change"
+            [com.android.internal.FrameworksBaseTrackEvent.process_state_changed_event] {
+              pid: 100
+              uid: 10200
+              prev_proc_state: PROCESS_STATE_NONEXISTENT
+              cur_proc_state: PROCESS_STATE_TOP
+            }
+          }
+        }
+        # pid 400: same uid, so the same process.
+        packet {
+          timestamp: 1400
+          trusted_packet_sequence_id: 1
+          track_event {
+            type: TYPE_INSTANT
+            name: "process_bound"
+            [com.android.internal.FrameworksBaseTrackEvent.process_start_event] {
+              pid: 400
+              uid: 1010123
+              process_name: "com.example.same"
+              start_seq_id: 40
+            }
+          }
+        }
+        # pid 700: events of an app whose start is not in the trace. None of
+        # them may be attributed to the kernel thread, nor end it.
+        packet {
+          timestamp: 2200
+          trusted_packet_sequence_id: 1
+          track_event {
+            type: TYPE_INSTANT
+            name: "proc_state_change"
+            [com.android.internal.FrameworksBaseTrackEvent.process_state_changed_event] {
+              pid: 700
+              uid: 10500
+              prev_proc_state: PROCESS_STATE_TOP
+              cur_proc_state: PROCESS_STATE_CACHED_EMPTY
+            }
+          }
+        }
+        packet {
+          timestamp: 2300
+          trusted_packet_sequence_id: 1
+          track_event {
+            type: TYPE_INSTANT
+            name: "freezer_event"
+            [com.android.internal.FrameworksBaseTrackEvent.freezer_event] {
+              pid: 700
+              uid: 10500
+              unfrozen_dur_ms: 50
+            }
+          }
+        }
+        packet {
+          timestamp: 2500
+          trusted_packet_sequence_id: 1
+          track_event {
+            type: TYPE_INSTANT
+            name: "process_state_died"
+            [com.android.internal.FrameworksBaseTrackEvent.process_state_died_event] {
+              pid: 700
+              uid: 10500
+              prev_proc_state: PROCESS_STATE_CACHED_EMPTY
+            }
+          }
+        }
+        packet {
+          timestamp: 2600
+          trusted_packet_sequence_id: 1
+          track_event {
+            type: TYPE_INSTANT
+            name: "binder_died"
+            [com.android.internal.FrameworksBaseTrackEvent.binder_died_event] {
+              pid: 700
+              uid: 10500
+              start_seq_id: 70
+            }
+          }
+        }
+        packet {
+          timestamp: 2700
+          trusted_packet_sequence_id: 1
+          track_event {
+            type: TYPE_INSTANT
+            name: "process_died"
+            [com.android.internal.FrameworksBaseTrackEvent.process_died_event] {
+              pid: 700
+              uid: 10500
+              start_seq_id: 70
+              reason: APP_EXIT_REASON_LOW_MEMORY
+            }
+          }
+        }
+        packet {
+          timestamp: 3000
+          [com.android.internal.FrameworksBaseTracePacket.android_process_state] {
+            dump_reason: DUMP_REASON_END
+            record { pid: 700 uid: 10500 proc_state: 1002 }
+          }
+        }
+        packet {
+          timestamp: 3000
+          [com.android.internal.FrameworksBaseTracePacket.android_freezer_state] {
+            record { pid: 700 uid: 10500 unfrozen_dur_ms: 100 }
+          }
+        }
+        """),
+        query="""
+        SELECT
+          p.pid,
+          p.name,
+          p.uid,
+          p.end_ts,
+          t.start_seq_id,
+          t.fw_start_ts,
+          t.exit_reason,
+          (
+            SELECT count() FROM __intrinsic_android_process_state s
+            WHERE s.upid = p.upid
+          ) AS states,
+          (
+            SELECT count() FROM __intrinsic_android_freezer_state f
+            WHERE f.upid = p.upid
+          ) AS freezes
+        FROM process p
+        LEFT JOIN __intrinsic_android_track_event_process t USING (upid)
+        WHERE p.pid IN (100, 400, 600, 700)
+        ORDER BY p.pid, p.uid;
+        """,
+        out=Csv("""
+          "pid","name","uid","end_ts","start_seq_id","fw_start_ts","exit_reason","states","freezes"
+          100,"kworker/3:1",0,"[NULL]","[NULL]","[NULL]","[NULL]",0,0
+          100,"com.example.app",10200,"[NULL]",10,1000,"[NULL]",2,0
+          400,"com.example.same",1010123,"[NULL]",40,1400,"[NULL]",0,0
+          600,"kworker/1:1",0,"[NULL]","[NULL]","[NULL]","[NULL]",0,0
+          600,"com.example.isolated",1099001,"[NULL]",60,"[NULL]","[NULL]",0,0
+          700,"kworker/2:2",0,"[NULL]","[NULL]","[NULL]","[NULL]",0,0
+        """))
+
+  def test_android_framework_track_event_pid_reuse_start_ts(self):
+    # Processes listed by linux.process_stats with record_process_age, whose
+    # pids are later reused by processes of the same uid. The trace starts 5h
+    # after boot.
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          clock_snapshot {
+            primary_trace_clock: BUILTIN_CLOCK_BOOTTIME
+            clocks { clock_id: 6 timestamp: 18000000000000 }
+          }
+          trusted_packet_sequence_id: 1
+        }
+        packet {
+          timestamp: 18000000000000
+          process_tree {
+            # Native processes, started 1s and 2s after boot.
+            processes {
+              pid: 100
+              ppid: 1
+              cmdline: "/system/bin/native1"
+              uid: 1000
+              process_start_from_boot: 1000000000
+            }
+            processes {
+              pid: 400
+              ppid: 1
+              cmdline: "/system/bin/native2"
+              uid: 1000
+              process_start_from_boot: 2000000000
+            }
+            # An app which is still starting, forked 100ms ago.
+            processes {
+              pid: 200
+              ppid: 50
+              cmdline: "<pre-initialized>"
+              uid: 1000
+              process_start_from_boot: 17999900000000
+            }
+            # An app started 10s after boot.
+            processes {
+              pid: 300
+              ppid: 50
+              cmdline: "com.example.old"
+              uid: 10100
+              process_start_from_boot: 10000000000
+            }
+          }
+        }
+        # pid 300 was started when the kernel says: same process.
+        # pid 400 was started 200ms ago, not 5h ago: its pid was reused.
+        packet {
+          timestamp: 18000000000000
+          [com.android.internal.FrameworksBaseTracePacket.android_process_state] {
+            dump_reason: DUMP_REASON_START
+            record {
+              pid: 300
+              uid: 10100
+              process_name: "com.example.old"
+              start_seq_id: 30
+              start_time_ms: 9900
+            }
+            record {
+              pid: 400
+              uid: 1000
+              process_name: "com.example.reused_before_dump"
+              start_seq_id: 40
+              start_time_ms: 17999800
+            }
+          }
+        }
+        # pid 200 attaches 1s into the trace: same process.
+        packet {
+          timestamp: 18001000000000
+          trusted_packet_sequence_id: 1
+          track_event {
+            type: TYPE_INSTANT
+            name: "process_bound"
+            [com.android.internal.FrameworksBaseTrackEvent.process_start_event] {
+              pid: 200
+              uid: 1000
+              process_name: "com.example.starting"
+              start_seq_id: 20
+            }
+          }
+        }
+        # pid 100 attaches 10min into the trace: its pid was reused.
+        packet {
+          timestamp: 18600000000000
+          trusted_packet_sequence_id: 1
+          track_event {
+            type: TYPE_INSTANT
+            name: "process_bound"
+            [com.android.internal.FrameworksBaseTrackEvent.process_start_event] {
+              pid: 100
+              uid: 1000
+              process_name: "com.example.reused"
+              start_seq_id: 10
+            }
+          }
+        }
+        """),
+        query="""
+        SELECT p.pid, p.name, p.start_ts, t.start_seq_id
+        FROM process p
+        LEFT JOIN __intrinsic_android_track_event_process t USING (upid)
+        WHERE p.pid IN (100, 200, 300, 400)
+        ORDER BY p.pid, p.upid;
+        """,
+        out=Csv("""
+          "pid","name","start_ts","start_seq_id"
+          100,"/system/bin/native1",1000000000,"[NULL]"
+          100,"com.example.reused","[NULL]",10
+          200,"<pre-initialized>",17999900000000,20
+          300,"com.example.old",10000000000,30
+          400,"/system/bin/native2",2000000000,"[NULL]"
+          400,"com.example.reused_before_dump","[NULL]",40
         """))

@@ -45,6 +45,14 @@ namespace perfetto::trace_processor::android_process_state {
 namespace {
 namespace fb = com::android::internal::pbzero;
 
+template <typename Decoder>
+std::optional<uint32_t> UidOf(const Decoder& decoder) {
+  if (!decoder.has_uid()) {
+    return std::nullopt;
+  }
+  return static_cast<uint32_t>(decoder.uid());
+}
+
 // Records the android_process_state_invalid_start_ts stat and an import log
 // with details of a dropped negative or post-event start time.
 void RecordInvalidStartTs(TraceProcessorContext* context,
@@ -114,6 +122,7 @@ std::optional<UniquePid> AndroidProcessStateTracker::ResolveLiveProcess(
     int64_t ts,
     const char* source,
     int64_t pid,
+    std::optional<uint32_t> uid,
     protozero::ConstChars process_name,
     std::optional<int64_t> start_seq_id) {
   // A missing pid decodes as 0. pids <= 0 don't identify a target process.
@@ -121,7 +130,14 @@ std::optional<UniquePid> AndroidProcessStateTracker::ResolveLiveProcess(
     return std::nullopt;
   }
   std::optional<UniquePid> upid =
-      context_->process_tracker->GetProcessOrNull(static_cast<uint32_t>(pid));
+      context_->process_tracker->GetProcessOrNull(pid);
+  if (upid && uid) {
+    std::optional<uint32_t> known =
+        context_->storage->process_table()[*upid].uid();
+    if (known && *known != *uid) {
+      upid = std::nullopt;
+    }
+  }
   if (!upid) {
     unknown_process_logger_.Record(ts, source, pid, process_name, start_seq_id);
   }
@@ -190,7 +206,7 @@ void AndroidProcessStateTracker::ParseProcessStateChange(
     protozero::ConstBytes bytes) {
   fb::AndroidProcessStateChangedEvent::Decoder p(bytes);
   std::optional<UniquePid> opt_upid =
-      ResolveLiveProcess(ts, "process_state_changed", p.pid());
+      ResolveLiveProcess(ts, "process_state_changed", p.pid(), UidOf(p));
   if (!opt_upid) {
     return;
   }
@@ -253,7 +269,7 @@ void AndroidProcessStateTracker::ParseProcessStateDied(
   // pid is still live (not yet ended by e.g. sched_process_free) and has not
   // already been reused for another process.
   std::optional<UniquePid> opt_upid =
-      ResolveLiveProcess(ts, "process_state_died", p.pid());
+      ResolveLiveProcess(ts, "process_state_died", p.pid(), UidOf(p));
   if (!opt_upid) {
     return;
   }
@@ -273,7 +289,7 @@ void AndroidProcessStateTracker::ParseProcessStateDump(
   for (auto it = dump.record(); it; ++it) {
     fb::AndroidProcessStateSnapshot::Record::Decoder rec(*it);
     std::optional<UniquePid> opt_upid = ResolveLiveProcess(
-        ts, "process_dump", rec.pid(), rec.process_name(),
+        ts, "process_dump", rec.pid(), UidOf(rec), rec.process_name(),
         rec.has_start_seq_id() ? std::make_optional(rec.start_seq_id())
                                : std::nullopt);
     if (!opt_upid) {
@@ -309,7 +325,7 @@ void AndroidProcessStateTracker::ParseFreezerEvent(
     protozero::ConstBytes bytes) {
   fb::AndroidFreezerEvent::Decoder evt(bytes);
   std::optional<UniquePid> opt_upid =
-      ResolveLiveProcess(ts, "freezer_event", evt.pid());
+      ResolveLiveProcess(ts, "freezer_event", evt.pid(), UidOf(evt));
   if (!opt_upid) {
     return;
   }
@@ -350,7 +366,7 @@ void AndroidProcessStateTracker::ParseFreezerDump(int64_t ts,
   for (auto it = dump.record(); it; ++it) {
     fb::AndroidFreezerStateSnapshot::Record::Decoder rec(*it);
     std::optional<UniquePid> opt_upid =
-        ResolveLiveProcess(ts, "freezer_dump", rec.pid());
+        ResolveLiveProcess(ts, "freezer_dump", rec.pid(), UidOf(rec));
     if (!opt_upid) {
       continue;
     }
@@ -386,8 +402,10 @@ void AndroidProcessStateTracker::ParseProcessGroupChange(
     int64_t ts,
     protozero::ConstBytes bytes) {
   fb::AndroidProcessGroupChangedEvent::Decoder evt(bytes);
-  std::optional<UniquePid> opt_upid =
-      ResolveLiveProcess(ts, "process_group_changed", evt.pid());
+  // The uid of this event is the one of the process's cgroup, which for an
+  // isolated process is its app's and not its own: it can't be matched.
+  std::optional<UniquePid> opt_upid = ResolveLiveProcess(
+      ts, "process_group_changed", evt.pid(), /*uid=*/std::nullopt);
   if (!opt_upid) {
     return;
   }

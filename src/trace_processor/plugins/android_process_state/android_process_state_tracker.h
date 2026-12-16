@@ -81,12 +81,14 @@ class AndroidProcessStateTracker {
  private:
   // Returns the live process for |pid|, or std::nullopt if |pid| is <= 0 (also
   // when it is missing from the event, as it then decodes as 0) or has no live
-  // process. In the latter case, records an android_track_event_process_unknown
-  // notice for |source|, with |process_name| and |start_seq_id| when known.
+  // process running as |uid|. In the latter case, records an
+  // android_track_event_process_unknown notice for |source|, with
+  // |process_name| and |start_seq_id| when known.
   std::optional<UniquePid> ResolveLiveProcess(
       int64_t ts,
       const char* source,
       int64_t pid,
+      std::optional<uint32_t> uid,
       protozero::ConstChars process_name = {},
       std::optional<int64_t> start_seq_id = std::nullopt);
 
