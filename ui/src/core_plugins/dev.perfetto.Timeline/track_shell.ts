@@ -14,19 +14,19 @@
 
 import './track_shell.scss';
 import m from 'mithril';
-import {classNames} from '../base/classnames';
-import {currentTargetOffset} from '../base/dom_utils';
-import type {Bounds2D, Point2D, Vector2D} from '../base/geom';
-import {clamp} from '../base/math_utils';
-import {hasChildren, type MithrilEvent} from '../base/mithril_utils';
-import {Icons} from '../base/semantic_icons';
-import {Button, ButtonBar, ButtonVariant} from './button';
-import {Chip} from './chip';
-import {type HTMLAttrs, Intent} from './common';
-import {Popup} from './popup';
-import {Stack} from './stack';
-import {FEATURE_ATTRIBUTE, type FeatureName} from '../base/feature_name';
-import {OWNER_ATTRIBUTE} from '../base/owner_attribute';
+import {classNames} from '../../base/classnames';
+import {currentTargetOffset} from '../../base/dom_utils';
+import type {Bounds2D, Point2D, Vector2D} from '../../base/geom';
+import {clamp} from '../../base/math_utils';
+import {hasChildren, type MithrilEvent} from '../../base/mithril_utils';
+import {Icons} from '../../base/semantic_icons';
+import {Button, ButtonBar, ButtonVariant} from '../../widgets/button';
+import {Chip} from '../../widgets/chip';
+import {type HTMLAttrs, Intent} from '../../widgets/common';
+import {Popup} from '../../widgets/popup';
+import {Stack} from '../../widgets/stack';
+import {FEATURE_ATTRIBUTE, type FeatureName} from '../../base/feature_name';
+import {OWNER_ATTRIBUTE} from '../../base/owner_attribute';
 
 /**
  * This component defines the look and style of the DOM parts of a track (mainly

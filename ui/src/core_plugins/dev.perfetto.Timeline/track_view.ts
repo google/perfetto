@@ -44,7 +44,7 @@ import type {TrackNode, Workspace} from '../../public/workspace';
 import {Button} from '../../widgets/button';
 import {MenuDivider, MenuItem, MenuTitle, PopupMenu} from '../../widgets/menu';
 import {renderTrackSettingMenu} from '../../components/track_settings_renderer';
-import {TrackShell} from '../../widgets/track_shell';
+import {TrackShell} from './track_shell';
 import {Tree, TreeNode} from '../../widgets/tree';
 import {COLOR_ACCENT} from '../../frontend/css_constants';
 import {calculateResolution} from '../../base/resolution';

@@ -13,7 +13,7 @@
 // limitations under the License.
 
 @use "sass:math";
-@use "../assets/theme" as *;
+@use "../../assets/theme" as *;
 
 .pf-track {
   --indent-size: 8px;

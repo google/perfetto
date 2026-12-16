@@ -59,7 +59,6 @@ import {renderTagInput} from './demos/tag_input_demo';
 import {renderTextInput} from './demos/text_input_demo';
 import {renderTextParagraph} from './demos/text_paragraph_demo';
 import {renderTooltip} from './demos/tooltip_demo';
-import {renderTrackShell} from './demos/track_shell_demo';
 import {renderTree} from './demos/tree_demo';
 import {renderTreeTable} from './demos/treetable_demo';
 import {renderVirtualCanvas} from './demos/virtual_canvas_demo';
@@ -122,7 +121,6 @@ const WIDGET_SECTIONS: WidgetSection[] = [
   {id: 'textinput', label: 'TextInput', view: renderTextInput},
   {id: 'textparagraph', label: 'TextParagraph', view: renderTextParagraph},
   {id: 'tooltip', label: 'Tooltip', view: renderTooltip},
-  {id: 'trackshell', label: 'TrackShell', view: renderTrackShell},
   {id: 'tree', label: 'Tree', view: renderTree},
   {id: 'treetable', label: 'TreeTable', view: renderTreeTable},
   {id: 'virtualcanvas', label: 'VirtualCanvas', view: renderVirtualCanvas},

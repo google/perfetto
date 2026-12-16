@@ -14,7 +14,7 @@
 
 import m from 'mithril';
 import {afterEach, beforeEach, describe, expect, test} from 'vitest';
-import {featureName} from '../base/feature_name';
+import {featureName} from '../../base/feature_name';
 import {TrackShell} from './track_shell';
 
 let container: HTMLElement;
