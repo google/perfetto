@@ -105,6 +105,9 @@ v60.0 - 2026-12-09:
     * Added range brushing and an "Add debug track for selection" button to
       the slice duration histogram, plus bucketed histograms on
       Overview > Statistics.
+   * Changed the embedder API for branding: `Embedder.brandingBadge` moved to
+     `Embedder.branding.badge`. `Embedder.branding` can also replace the
+     sidebar logo, home page logo and favicon.
     * Embedders can now hide the status bar with the hideStatusbar route arg,
       and open a specific heap profile by passing `process`, `type`, and
       `metric` in dev.perfetto.HeapProfile postMessage pluginArgs.
