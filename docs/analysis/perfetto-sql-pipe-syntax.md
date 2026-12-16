@@ -71,6 +71,7 @@ Diagram(Choice(0,
   Link(Terminal('INTERVAL FILL GAPS'), '#interval-fill-gaps'),
   Link(Terminal('TREE ACCUMULATE'), '#tree-accumulate'),
   Link(Terminal('TREE KEY PATHS'), '#tree-key-paths'),
+  Link(Terminal('TREE MERGE PATHS'), '#tree-merge-paths'),
   Link(Terminal('AGGREGATE'), '#aggregate'),
   Link(Terminal('SELECT'), '#select'),
   Link(Terminal('EXTEND'), '#extend'),
@@ -556,14 +557,42 @@ Diagram(
   include the new columns.
 - **Errors:** The same as `TREE ACCUMULATE`, also only checked if a later stage
   reads a key. A column changing type between rows.
+- `ORDER BY` after the columns, which keys only adjacent nodes together, is not
+  supported yet.
 
-To build a tree with one node per distinct path, aggregate by the keys:
+To build a tree with one node per distinct path, use
+[`TREE MERGE PATHS`](#tree-merge-paths).
+
+### `TREE MERGE PATHS` {#tree-merge-paths}
+
+Merges the nodes with the same root-to-node path of some columns into one:
+
+```railroad
+Diagram(
+  Terminal('TREE'), Terminal('MERGE'), Terminal('PATHS'), Terminal('BY'),
+  OneOrMore(NonTerminal('column'), Terminal(',')),
+  Terminal('AGGREGATE'), NonTerminal('aggregate-list'))
+```
+
+- **Tree:** Bare `id` and `parent_id`. Roots have `parent_id IS NULL`.
+- **Merging:** Nodes are merged when [`TREE KEY PATHS`](#tree-key-paths)
+  would give them the same key. Sibling nodes which agree on the columns merge,
+  and so do their children, giving one node per distinct path. Roots which
+  agree on the columns merge too.
+- **Aggregates:** At least one; see [Aggregates](#aggregates). They combine the
+  rows of each merged node.
+- **Output:** `id` and `parent_id` for the merged tree, the columns, then the
+  aggregates. Every other column and all aliases are dropped. The ids are not
+  stable across queries.
+- **Errors:** The same as `TREE KEY PATHS`.
+- `ORDER BY` after the columns is not supported yet, as in `TREE KEY PATHS`.
+
+For example, a flamegraph of callstacks:
 
 ```
 FROM callstacks
-|> TREE KEY PATHS BY name AS (node_id, parent_node_id)
-|> AGGREGATE SUM(self_weight) AS self_weight
-   GROUP BY node_id, parent_node_id, name;
+|> TREE MERGE PATHS BY name AGGREGATE SUM(self_weight) AS self_weight
+|> TREE ACCUMULATE UP SUM(self_weight) AS total_weight;
 ```
 
 ### `AGGREGATE` {#aggregate}

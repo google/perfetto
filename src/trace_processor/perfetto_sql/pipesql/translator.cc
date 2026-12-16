@@ -196,6 +196,8 @@ base::Status Translator::TranslateStage(uint32_t stage) {
       return TranslateTreeAccumulate(this, stage);
     case SYNTAQLITE_NODE_PERFETTO_TREE_KEY_PATHS:
       return TranslateTreeKeyPaths(this, stage);
+    case SYNTAQLITE_NODE_PERFETTO_TREE_MERGE_PATHS:
+      return TranslateTreeMergePaths(this, stage);
     case SYNTAQLITE_NODE_PERFETTO_GRAPH_TREE:
       return TranslateGraphTree(this, stage);
     case SYNTAQLITE_NODE_PERFETTO_INTERVAL_INTERSECTION:
@@ -232,9 +234,6 @@ base::Status Translator::TranslateStage(uint32_t stage) {
       break;
     case SYNTAQLITE_NODE_PERFETTO_TREE_REPARENT:
       unsupported = "TREE REPARENT";
-      break;
-    case SYNTAQLITE_NODE_PERFETTO_TREE_MERGE_SIBLINGS:
-      unsupported = "TREE MERGE SIBLINGS";
       break;
     case SYNTAQLITE_NODE_PERFETTO_TREE_MERGE_INTO_PARENT:
       unsupported = "TREE MERGE INTO PARENT";
