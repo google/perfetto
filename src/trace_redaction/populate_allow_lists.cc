@@ -126,6 +126,18 @@ base::Status PopulateAllowlists::Build(Context* context) const {
   ftrace_masks.set(protos::pbzero::FtraceEvent::kTaskRenameFieldNumber);
   ftrace_masks.set(protos::pbzero::FtraceEvent::kTimestampFieldNumber);
 
+  // Binder mode (see CollectBinderTransactions): the kernel binder events are
+  // allowed; RedactBinderEvents then keeps (and anonymizes) only the
+  // transactions populated by PopulateBinderAnonymization.
+  if (context->binder_enabled) {
+    ftrace_masks.set(
+        protos::pbzero::FtraceEvent::kBinderTransactionFieldNumber);
+    ftrace_masks.set(
+        protos::pbzero::FtraceEvent::kBinderTransactionReceivedFieldNumber);
+    ftrace_masks.set(
+        protos::pbzero::FtraceEvent::kBinderTransactionAllocBufFieldNumber);
+  }
+
   return base::OkStatus();
 }
 

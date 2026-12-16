@@ -27,6 +27,7 @@
 #include "src/trace_redaction/filtering.h"
 #include "src/trace_redaction/merge_threads.h"
 #include "src/trace_redaction/modify.h"
+#include "src/trace_redaction/populate_allow_lists.h"
 #include "src/trace_redaction/process_thread_timeline.h"
 #include "src/trace_redaction/redact_process_events.h"
 #include "src/trace_redaction/trace_redaction_framework.h"
@@ -308,6 +309,29 @@ TEST(RawBinderPrintRewriteTest, RewritesValidEdgesAndPreservesNewline) {
       RawBinderPrint::RewriteTgid("B|200|AIDL::java::IFoo::bar::server",
                                   4194305, /*expect_begin=*/false)
           .has_value());
+}
+
+TEST(PopulateAllowlistsBinderTest, BinderEventsOnlyInBinderMode) {
+  using FtraceEvent = protos::pbzero::FtraceEvent;
+  Context off;
+  ASSERT_OK(PopulateAllowlists().Build(&off));
+  EXPECT_FALSE(
+      off.ftrace_mask.test(FtraceEvent::kBinderTransactionFieldNumber));
+  EXPECT_FALSE(
+      off.ftrace_mask.test(FtraceEvent::kBinderTransactionReceivedFieldNumber));
+  EXPECT_FALSE(
+      off.ftrace_mask.test(FtraceEvent::kBinderTransactionAllocBufFieldNumber));
+
+  Context on;
+  on.binder_enabled = true;
+  ASSERT_OK(PopulateAllowlists().Build(&on));
+  EXPECT_TRUE(on.ftrace_mask.test(FtraceEvent::kBinderTransactionFieldNumber));
+  EXPECT_TRUE(
+      on.ftrace_mask.test(FtraceEvent::kBinderTransactionReceivedFieldNumber));
+  EXPECT_TRUE(
+      on.ftrace_mask.test(FtraceEvent::kBinderTransactionAllocBufFieldNumber));
+  EXPECT_FALSE(on.ftrace_mask.test(FtraceEvent::kBinderSetPriorityFieldNumber));
+  EXPECT_FALSE(on.ftrace_mask.test(FtraceEvent::kBinderLockFieldNumber));
 }
 
 }  // namespace
