@@ -25,6 +25,7 @@
 #include <utility>
 
 #include "perfetto/ext/base/string_utils.h"
+#include "src/trace_redaction/trace_redaction_framework.h"
 
 namespace perfetto::trace_redaction {
 namespace {
@@ -114,6 +115,95 @@ RawBinderPrint RawBinderPrint::Parse(std::string_view buf, uint64_t ts) {
       break;
   }
   return result;
+}
+
+BinderTransaction::ResolvedBinderTids BinderTransaction::ResolveTransactionTids(
+    const ProcessThreadTimeline& timeline,
+    uint64_t target_uid,
+    SyntheticProcess* synth) const {
+  ResolvedBinderTids tids;
+  tids.sender = sender_is_target
+                    ? sender_tid
+                    : synth->ResolveOrCreateThread(timeline, target_uid,
+                                                   sender_tid, sent_ts);
+  tids.receiver = receiver_is_target
+                      ? receiver_tid
+                      : synth->ResolveOrCreateThread(timeline, target_uid,
+                                                     receiver_tid, received_ts);
+
+  if (to_thread != 0) {
+    tids.to_thread = (to_thread == receiver_tid)
+                         ? tids.receiver
+                         : synth->ResolveOrCreateThread(timeline, target_uid,
+                                                        to_thread, sent_ts);
+  }
+
+  if (!reply.has_value()) {
+    return tids;
+  }
+
+  auto resolve_or_reuse_sender = [&](int32_t tid, uint64_t ts) -> int32_t {
+    return tid == sender_tid
+               ? tids.sender
+               : synth->ResolveOrCreateThread(timeline, target_uid, tid, ts);
+  };
+
+  const auto& r = *reply;
+  if (r.to_thread != 0) {
+    tids.reply_to_thread = resolve_or_reuse_sender(r.to_thread, r.sent_ts);
+  }
+  if (r.received_tid.has_value()) {
+    tids.reply_receiver =
+        resolve_or_reuse_sender(*r.received_tid, r.received_ts);
+  }
+  return tids;
+}
+
+uint64_t BinderTransaction::CountKernelEvents() const {
+  uint64_t events = 2;  // request send + receive.
+  if (alloc_ts.has_value()) {
+    events++;
+  }
+  if (reply.has_value()) {
+    events++;  // reply send.
+    if (reply->alloc_ts.has_value()) {
+      events++;
+    }
+    if (reply->received_tid.has_value()) {
+      events++;
+    }
+  }
+  return events;
+}
+
+void BinderTransaction::PopulateAnonymization(
+    const ProcessThreadTimeline& timeline,
+    uint64_t target_uid,
+    SyntheticProcess* synth,
+    int32_t* next_debug_id) {
+  ResolvedBinderTids tids = ResolveTransactionTids(timeline, target_uid, synth);
+
+  AnonymizedBinderFields anon;
+  anon.request_debug_id = (*next_debug_id)++;
+  anon.sender_tid = tids.sender;
+  anon.receiver_tid = tids.receiver;
+  anon.to_proc =
+      synth->ResolveProcess(timeline, target_uid, receiver_pid, sent_ts);
+  anon.to_thread = tids.to_thread;
+  anon.kernel_events = CountKernelEvents();
+
+  if (reply.has_value()) {
+    const auto& r = *reply;
+    anon.reply_debug_id = (*next_debug_id)++;
+    anon.reply_to_proc =
+        synth->ResolveProcess(timeline, target_uid, r.to_proc, r.sent_ts);
+    anon.reply_to_thread = tids.reply_to_thread;
+    if (r.received_tid.has_value()) {
+      anon.reply_receiver_tid = tids.reply_receiver;
+    }
+  }
+
+  anonymized = anon;
 }
 
 BinderTransactionIndex::BinderTransactionIndex(

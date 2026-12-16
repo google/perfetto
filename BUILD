@@ -6929,6 +6929,8 @@ perfetto_filegroup(
         "src/trace_redaction/package_validation.h",
         "src/trace_redaction/populate_allow_lists.cc",
         "src/trace_redaction/populate_allow_lists.h",
+        "src/trace_redaction/populate_binder_anonymization.cc",
+        "src/trace_redaction/populate_binder_anonymization.h",
         "src/trace_redaction/process_thread_timeline.cc",
         "src/trace_redaction/process_thread_timeline.h",
         "src/trace_redaction/proto_util.cc",
