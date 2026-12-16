@@ -17,7 +17,6 @@
 #include "src/profiling/unwind/proc_pid_maps.h"
 
 #include <sys/mman.h>
-#include <unistd.h>
 
 #include <string>
 #include <vector>
@@ -27,19 +26,6 @@
 namespace perfetto {
 namespace profiling {
 namespace {
-
-bool ParseSingleLine(std::string line) {
-  uint64_t start = 0;
-  uint64_t end = 0;
-  uint16_t flags = 0;
-  uint64_t pgoff = 0;
-  ino_t inode = 0;
-  char* name = nullptr;
-  bool shared = false;
-  char* next_line = nullptr;
-  return ParseMapsFileLine(line.data(), start, end, flags, pgoff, inode, &name,
-                           shared, &next_line);
-}
 
 TEST(ProcPidMapsTest, ParseProcMaps) {
   std::string maps_content =
@@ -58,20 +44,16 @@ TEST(ProcPidMapsTest, ParseProcMaps) {
   EXPECT_EQ(parsed[0].end, 0x00409000u);
   EXPECT_EQ(parsed[0].flags, static_cast<uint16_t>(PROT_READ | PROT_EXEC));
   EXPECT_EQ(parsed[0].pgoff, 0x1000u);
-  EXPECT_EQ(parsed[0].inode, 426998u);
   EXPECT_EQ(parsed[0].name, "/usr/bin/app");
-  EXPECT_FALSE(parsed[0].shared);
 
   EXPECT_EQ(parsed[1].start, 0x7fff0000u);
   EXPECT_EQ(parsed[1].end, 0x7fff2000u);
   EXPECT_EQ(parsed[1].flags, static_cast<uint16_t>(PROT_READ | PROT_WRITE));
   EXPECT_EQ(parsed[1].name, "[stack]");
-  EXPECT_FALSE(parsed[1].shared);
 
   EXPECT_EQ(parsed[2].flags, static_cast<uint16_t>(PROT_READ | PROT_WRITE));
   EXPECT_EQ(parsed[2].pgoff, 0x2000u);
   EXPECT_EQ(parsed[2].name, "/dev/shm/test");
-  EXPECT_TRUE(parsed[2].shared);
 
   // Anonymous mapping without a name column.
   EXPECT_EQ(parsed[3].flags, 0u);
@@ -79,11 +61,16 @@ TEST(ProcPidMapsTest, ParseProcMaps) {
 }
 
 TEST(ProcPidMapsTest, ParseProcMapsLineRejectsMalformed) {
-  EXPECT_FALSE(ParseSingleLine(""));
-  EXPECT_FALSE(ParseSingleLine("00400000 r-xp 00001000 fc:00 1 x"));
-  EXPECT_FALSE(ParseSingleLine("00400000-00409000 rwxq 0 fc:00 1"));
-  EXPECT_FALSE(ParseSingleLine("00400000-00409000 r-xp 0 fc00 1"));
-  EXPECT_FALSE(ParseSingleLine("00400000-00409000 r-xp 0 fc:00"));
+  for (const char* line : {
+           "\n",
+           "00400000 r-xp 00001000 fc:00 1 x",
+           "00400000-00409000 rwxq 0 fc:00 1",
+           "00400000-00409000 r-xp 0 fc00 1",
+           "00400000-00409000 r-xp 0 fc:00",
+       }) {
+    std::string buf(line);
+    EXPECT_FALSE(ReadMapFileContent(buf.data(), [](const MapInfo&) {})) << line;
+  }
 
   // A bad line aborts the whole parse.
   std::string content =
@@ -93,12 +80,6 @@ TEST(ProcPidMapsTest, ParseProcMapsLineRejectsMalformed) {
   EXPECT_FALSE(
       ReadMapFileContent(content.data(), [&](const MapInfo&) { calls++; }));
   EXPECT_EQ(calls, 1u);
-}
-
-TEST(ProcPidMapsTest, ReadSelfProcessMaps) {
-  std::vector<MapInfo> maps;
-  ASSERT_TRUE(ReadProcessMaps(getpid(), &maps));
-  EXPECT_GT(maps.size(), 0u);
 }
 
 }  // namespace

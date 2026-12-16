@@ -17178,6 +17178,9 @@ filegroup {
 // GN: //src/profiling/unwind:proc_pid_maps
 filegroup {
     name: "perfetto_src_profiling_unwind_proc_pid_maps",
+    srcs: [
+        "src/profiling/unwind/proc_pid_maps.cc",
+    ],
 }
 
 // GN: //src/profiling/unwind:unittests
