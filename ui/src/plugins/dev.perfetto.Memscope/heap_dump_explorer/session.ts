@@ -30,7 +30,6 @@ import {
   type NavState,
   type NavView,
   normalizePathHashes,
-  stripMatrixParamFromHash,
 } from './nav_state';
 import type {TreeExplorerState} from '../../../widgets/tree_explorer';
 import type {HdeState} from './persisted_state';
@@ -172,18 +171,6 @@ export class HeapDumpExplorerSession {
     label?: string,
   ): void {
     this.openInstanceTab(upid, ts, objId, label);
-  }
-
-  clearNavParam(key: string): void {
-    // A consumed nav param becomes a one-shot grid filter, so drop it from the
-    // URL without pushing a browser history entry or firing hashchange.
-    // Otherwise it re-applies on the next redraw and clobbers the user's later
-    // manual filter edits.
-    const currentHash = location.hash;
-    const nextHash = stripMatrixParamFromHash(currentHash, key);
-    if (nextHash !== currentHash) {
-      history.replaceState(null, '', nextHash);
-    }
   }
 
   // Syncs session state for the active Java dump `(upid, ts)` and any dynamic
