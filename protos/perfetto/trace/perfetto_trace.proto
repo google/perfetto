@@ -14175,7 +14175,7 @@ message GpuMemTotalEvent {
 
 // Begin of protos/perfetto/trace/gpu/gpu_render_stage_event.proto
 
-// next id: 25
+// next id: 26
 message GpuRenderStageEvent {
   // required. Unique ID for the event.
   optional uint64 event_id = 1;
@@ -14334,6 +14334,10 @@ message GpuRenderStageEvent {
   // Empty on pass-level stages or when served commands are unknown. Optional
   // on a CUSTOM stage; when set, the same rules apply to the values.
   repeated uint64 command_instance_ids = 24;
+
+  // optional. ID to a GPU execution graph node in the interned data
+  // (InternedGpuGraphNode) that this event executed.
+  optional uint64 graph_node_iid = 25;
 
   // DEPRECATED
 
@@ -14497,6 +14501,43 @@ message InternedComputeKernel {
 message InternedComputeArgName {
   optional uint64 iid = 1;
   optional string name = 2;
+}
+
+// Reusable GPU execution graph (e.g. CUDA/HIP graph, SYCL command graph,
+// D3D12 work graph, or compiled accelerator DAG) interned once per packet
+// sequence and referenced across executions via its nodes.
+message InternedGpuGraph {
+  optional uint64 iid = 1;
+  optional string name = 2;
+  // Additional typed graph attributes.
+  repeated GpuRenderStageEvent.ExtraComputeArg args = 3;
+}
+
+// Node in an InternedGpuGraph representing a static unit of work or
+// synchronization point and its DAG dependencies within the graph.
+// Referenced by GpuRenderStageEvent.graph_node_iid when executed.
+message InternedGpuGraphNode {
+  // Incoming DAG dependency edge from a predecessor node.
+  message DependencyEdge {
+    // Predecessor node (InternedGpuGraphNode.iid).
+    optional uint64 node_iid = 1;
+    // Additional typed edge attributes (e.g. programmatic dependency launch
+    // flags, ports, or barrier stage masks).
+    repeated GpuRenderStageEvent.ExtraComputeArg args = 2;
+  }
+
+  optional uint64 iid = 1;
+  // The graph this node belongs to (InternedGpuGraph.iid).
+  optional uint64 graph_iid = 2;
+  // Optional label, mainly useful for non-GPU structural nodes (such as
+  // barriers, event syncs, or host callbacks) that emit no render stage event.
+  optional string name = 3;
+  // Incoming DAG edges from predecessor nodes in the graph.
+  repeated DependencyEdge dependency_edges = 4;
+  // Optional nested child graph (InternedGpuGraph.iid).
+  optional uint64 subgraph_iid = 5;
+  // Additional typed node attributes.
+  repeated GpuRenderStageEvent.ExtraComputeArg args = 6;
 }
 
 // End of protos/perfetto/trace/gpu/gpu_render_stage_event.proto
