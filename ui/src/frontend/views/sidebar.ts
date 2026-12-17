@@ -14,7 +14,6 @@
 
 import './sidebar.scss';
 import m from 'mithril';
-import {assetSrc} from '../../base/assets';
 import type {AppImpl} from '../../core/app_impl';
 import {getCurrentChannel} from '../../core/channels';
 import {raf} from '../../core/raf_scheduler';
@@ -68,14 +67,13 @@ export class Sidebar implements m.ClassComponent<SidebarAttrs> {
   private renderSidebarHeader(app: AppImpl) {
     const sidebar = app.sidebar;
     const branding = app.embedder.branding;
-    const badge = branding?.badge;
-    const brandAsset = branding?.sidebarLogo ?? 'assets/brand.png';
+    const badge = branding.badge;
     return m(
       `header.pf-sidebar__header`,
       {
         className: `pf-sidebar__header--${getCurrentChannel()}`,
       },
-      m(`img[src=${assetSrc(brandAsset)}].pf-sidebar__brand`),
+      m(`img[src=${branding.sidebarLogoUrl}].pf-sidebar__brand`),
       badge &&
         m(
           'span.pf-sidebar__branding-badge',

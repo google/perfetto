@@ -1,0 +1,62 @@
+// Copyright (C) 2026 The Android Open Source Project
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import {assetSrc} from '../../base/assets';
+import type {Embedder} from './embedder';
+import {ResolvedEmbedder} from './resolved_embedder';
+
+function makeEmbedder(overrides: Partial<Embedder> = {}): Embedder {
+  return {
+    analyticsId: undefined,
+    extensionServer: undefined,
+    branding: undefined,
+    defaultPlugins: ['dev.perfetto.Example'],
+    ...overrides,
+  };
+}
+
+describe('ResolvedEmbedder', () => {
+  test('provides default branding assets when omitted', () => {
+    const resolved = new ResolvedEmbedder(makeEmbedder());
+    expect(resolved.defaultPlugins).toEqual(['dev.perfetto.Example']);
+    expect(resolved.branding).toEqual({
+      badge: undefined,
+      sidebarLogoUrl: assetSrc('assets/brand.png'),
+      homePageLogoUrl: assetSrc('assets/logo-3d.png'),
+      faviconUrl: assetSrc('assets/favicon.png'),
+    });
+  });
+
+  test('forwards custom branding assets and embedder fields', () => {
+    const badge = {text: 'DEV', color: '#ff0000'};
+    const resolved = new ResolvedEmbedder(
+      makeEmbedder({
+        analyticsId: 'G-TEST',
+        branding: {
+          badge,
+          sidebarLogo: 'assets/custom-brand.png',
+          homePageLogo: 'assets/custom-home.png',
+          favicon: 'assets/custom-favicon.png',
+        },
+      }),
+    );
+    expect(resolved.analyticsId).toBe('G-TEST');
+    expect(resolved.branding).toEqual({
+      badge,
+      sidebarLogoUrl: assetSrc('assets/custom-brand.png'),
+      homePageLogoUrl: assetSrc('assets/custom-home.png'),
+      faviconUrl: assetSrc('assets/custom-favicon.png'),
+    });
+  });
+});

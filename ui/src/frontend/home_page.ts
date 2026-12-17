@@ -26,7 +26,6 @@ import {Button, ButtonVariant} from '../widgets/button';
 import {Intent} from '../widgets/common';
 import {HotkeyGlyphs, Keycap} from '../widgets/hotkey_glyphs';
 import {Switch} from '../widgets/switch';
-import {assetSrc} from '../base/assets';
 import {Stack} from '../widgets/stack';
 import {MiddleEllipsis} from '../widgets/middle_ellipsis';
 import {Icons} from '../base/semantic_icons';
@@ -50,17 +49,12 @@ import {formatBytesSi} from '../base/bytes_format';
 
 export class HomePage implements m.ClassComponent {
   view() {
-    const logoAsset =
-      AppImpl.instance.embedder.branding?.homePageLogo ?? 'assets/logo-3d.png';
+    const logoUrl = AppImpl.instance.embedder.branding.homePageLogoUrl;
     return m(
       '.pf-home-page',
       m(
         '.pf-home-page__center',
-        m(
-          '.pf-home-page__title',
-          m(`img.logo[src=${assetSrc(logoAsset)}]`),
-          'Perfetto',
-        ),
+        m('.pf-home-page__title', m(`img.logo[src=${logoUrl}]`), 'Perfetto'),
         m(Hints),
         m(ChannelSelect),
       ),
