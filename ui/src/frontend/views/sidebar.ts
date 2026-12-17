@@ -73,7 +73,7 @@ export class Sidebar implements m.ClassComponent<SidebarAttrs> {
       {
         className: `pf-sidebar__header--${getCurrentChannel()}`,
       },
-      m(`img[src=${branding.sidebarLogoUrl}].pf-sidebar__brand`),
+      m('img.pf-sidebar__brand', {src: branding.sidebarLogoUrl}),
       badge &&
         m(
           'span.pf-sidebar__branding-badge',

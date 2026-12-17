@@ -46,8 +46,9 @@ export interface BrandingBadge {
  * Embedder customization of the UI's branding. Every field is optional and
  * omitted fields keep the Perfetto default.
  *
- * Logo and favicon values are paths relative to the UI root, e.g.
- * 'assets/my-logo.png', so the images must be bundled with the UI.
+ * Logo and favicon values may be either paths relative to the UI root (e.g.
+ * 'assets/my-logo.png', bundled with the UI) or inline data URIs (e.g.
+ * 'data:image/svg+xml,...'). External URLs are not allowed.
  *
  * Example: a custom sidebar logo with a text badge on top of it:
  *   readonly branding = {
