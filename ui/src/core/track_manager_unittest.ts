@@ -77,7 +77,7 @@ let workspaces: WorkspaceManagerImpl;
 let trackNode: TrackNode;
 let trackManager: TrackManagerImpl;
 const visibleWindow = new HighPrecisionTimeSpan(HighPrecisionTime.ZERO, 0);
-const dummyTrackNode = new TrackNode({name: 'test', uri: 'foo'});
+const dummyTrackNode = new TrackNode({id: 'foo', name: 'test'});
 const dummyCtx: TrackRenderContext = {
   trackUri: 'foo',
   trackNode: dummyTrackNode,

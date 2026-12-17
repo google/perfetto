@@ -693,7 +693,7 @@ async function resolveTracksFromSliceQuery(
   }
   const resolved = await ctx.selection.resolveSqlEvents('slice', sliceIds);
   return resolved
-    .map((event) => ctx.currentWorkspace.getTrackByUri(event.trackUri))
+    .map((event) => ctx.currentWorkspace.getTrackByKey(event.trackUri))
     .filter((track) => track !== undefined);
 }
 

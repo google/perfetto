@@ -15,13 +15,13 @@
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
 import {PROCESS_FACET, THREAD_FACET} from '../../public/track';
-import {getThreadOrProcUri} from '../../public/utils';
 import {
   LONG_NULL,
   NUM,
   NUM_NULL,
   STR,
 } from '../../trace_processor/query_result';
+import ProcessThreadGroupsPlugin from '../dev.perfetto.ProcessThreadGroups';
 import ThreadPlugin from '../dev.perfetto.Thread';
 import TrackDimensionsPlugin from '../dev.perfetto.TrackDimensions';
 import {
@@ -37,13 +37,20 @@ import {
 // groups.
 export default class implements PerfettoPlugin {
   static readonly id = 'dev.perfetto.ProcessSummary';
-  static readonly dependencies = [ThreadPlugin, TrackDimensionsPlugin];
+  static readonly dependencies = [
+    ProcessThreadGroupsPlugin,
+    ThreadPlugin,
+    TrackDimensionsPlugin,
+  ];
 
   async onTraceLoad(ctx: Trace): Promise<void> {
     await this.addProcessTrackGroups(ctx);
   }
 
   private async addProcessTrackGroups(ctx: Trace): Promise<void> {
+    const processThreadGroups = ctx.plugins.getPlugin(
+      ProcessThreadGroupsPlugin,
+    );
     const threads = ctx.plugins.getPlugin(ThreadPlugin).getThreadMap();
     registerGroupSummaryTrackRenderer(ctx, threads);
     const dimensions = ctx.plugins
@@ -141,7 +148,6 @@ export default class implements PerfettoPlugin {
 
       // Group by upid if present else by utid.
       const pidForColor = pid ?? tid ?? upid ?? utid ?? 0;
-      const uri = getThreadOrProcUri(upid, utid);
 
       const chips: string[] = [];
       isDebuggable && chips.push('debuggable');
@@ -164,7 +170,12 @@ export default class implements PerfettoPlugin {
 
       // Attach the summary TrackComponent directly onto the existing process/
       // thread group TrackNode.
-      const trackNode = ctx.defaultWorkspace.getTrackByUri(uri);
+      const trackNode =
+        upid !== null
+          ? processThreadGroups.getGroupForProcess(upid)
+          : utid !== null
+            ? processThreadGroups.getGroupForThread(utid)
+            : undefined;
       if (trackNode) {
         trackNode.setRenderer(
           GROUP_SUMMARY_TRACK_RENDERER.bind({

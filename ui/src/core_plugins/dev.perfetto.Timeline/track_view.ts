@@ -474,9 +474,7 @@ export class TrackView {
       // Highlight if this or any children match the search results
       if (
         uri !== undefined &&
-        (uri === node.key ||
-          uri === node.uri ||
-          Boolean(node.getTrackByUri(uri)))
+        (uri === node.key || Boolean(node.getTrackByKey(uri)))
       ) {
         return true;
       }
@@ -486,8 +484,7 @@ export class TrackView {
     if (
       curSelection.selection.kind === 'track' &&
       node.hasContent &&
-      (curSelection.selection.trackUri === node.key ||
-        curSelection.selection.trackUri === node.uri)
+      curSelection.selection.trackUri === node.key
     ) {
       return true;
     }
@@ -506,23 +503,16 @@ export class TrackView {
       case 'area':
         if (node.isSummary) {
           return selection.trackUris.some((uri) =>
-            Boolean(node.getTrackByUri(uri)),
+            Boolean(node.getTrackByKey(uri)),
           );
         }
-        return (
-          node.hasContent &&
-          (selection.trackUris.includes(node.key) ||
-            (node.uri !== undefined && selection.trackUris.includes(node.uri)))
-        );
+        return node.hasContent && selection.trackUris.includes(node.key);
       case 'track':
       case 'track_event':
         if (node.isSummary) {
-          return Boolean(node.getTrackByUri(selection.trackUri));
+          return Boolean(node.getTrackByKey(selection.trackUri));
         }
-        return (
-          node.hasContent &&
-          (node.key === selection.trackUri || node.uri === selection.trackUri)
-        );
+        return node.hasContent && node.key === selection.trackUri;
       default:
         return false;
     }
@@ -537,10 +527,8 @@ export class TrackView {
         const selectableTracks = node.flatTracks.filter((t) => t.hasContent);
 
         // Check if any nodes within are selected
-        const childTracksInSelection = selectableTracks.map(
-          (t) =>
-            selection.trackUris.includes(t.key) ||
-            (t.uri !== undefined && selection.trackUris.includes(t.uri)),
+        const childTracksInSelection = selectableTracks.map((t) =>
+          selection.trackUris.includes(t.key),
         );
 
         function renderButton(icon: string, title: string) {
@@ -576,9 +564,7 @@ export class TrackView {
         }
       } else if (node.hasContent) {
         const nodeKey = node.key;
-        const inSelection =
-          selection.trackUris.includes(nodeKey) ||
-          (node.uri !== undefined && selection.trackUris.includes(node.uri));
+        const inSelection = selection.trackUris.includes(nodeKey);
         return m(Button, {
           onclick: () => {
             selectionManager.toggleTrackAreaSelection(nodeKey);
@@ -611,15 +597,12 @@ export class TrackView {
       // area selecion, highlight this track as if it were in the area
       // selection too.
       selected = selection.trackUris.some((uri) =>
-        Boolean(this.node.getTrackByUri(uri)),
+        Boolean(this.node.getTrackByKey(uri)),
       );
     } else if (this.node.hasContent) {
       // For non-summary tracks, simply highlight this track if it's in the area
       // selection.
-      selected =
-        selection.trackUris.includes(this.node.key) ||
-        (this.node.uri !== undefined &&
-          selection.trackUris.includes(this.node.uri));
+      selected = selection.trackUris.includes(this.node.key);
     }
 
     if (selected) {
@@ -827,7 +810,6 @@ function renderTrackDetailsMenu(node: TrackNode, wrapper?: TrackWrapper) {
       m(TreeNode, {left: 'Track Node ID', right: node.id}),
       m(TreeNode, {left: 'Track Key', right: node.key}),
       m(TreeNode, {left: 'Collapsed', right: `${node.collapsed}`}),
-      node.uri !== undefined && m(TreeNode, {left: 'URI', right: node.uri}),
       node.renderer !== undefined &&
         m(TreeNode, {left: 'Renderer ID', right: node.renderer.id}),
       node.renderer !== undefined &&

@@ -526,7 +526,7 @@ export class FlowManager {
 
     if (selection.kind === 'track_event') {
       const tpSliceFacet = this.workspaces?.currentWorkspace
-        .getTrackByUri(selection.trackUri)
+        .getTrackByKey(selection.trackUri)
         ?.getFacet(TP_SLICE_FACET);
       const isFacetSliceTrack = tpSliceFacet !== undefined;
       if (isFacetSliceTrack) {

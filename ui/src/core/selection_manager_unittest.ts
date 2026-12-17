@@ -88,7 +88,7 @@ describe('SelectionManagerImpl track event details panels', () => {
       }),
     );
     const node = new TrackNode({
-      uri: 'test.track',
+      id: 'test.track',
       name: 'Test Track',
       renderer: TEST_RENDERER.bind({}),
     });

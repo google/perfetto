@@ -53,9 +53,6 @@ export class ArrowVisualiser {
     for (const track of renderedTracks) {
       if (track.node.hasContent) {
         trackBoundsMap.set(track.node.key, track);
-        if (track.node.uri !== undefined) {
-          trackBoundsMap.set(track.node.uri, track);
-        }
       }
     }
 

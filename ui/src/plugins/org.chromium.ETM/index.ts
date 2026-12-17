@@ -22,7 +22,6 @@ export default class ChromiumEtmPlugin implements PerfettoPlugin {
 
   async onTraceLoad(trace: Trace) {
     const title = 'ETM Session ID';
-    const uri = `${ChromiumEtmPlugin.id}#ETMSessionID`;
     const query =
       'select ts, value from counter inner join ' +
       'counter_track on counter_track.id = counter.track_id ' +
@@ -34,7 +33,6 @@ export default class ChromiumEtmPlugin implements PerfettoPlugin {
     });
 
     const trackNode = new TrackNode({
-      uri,
       name: title,
       renderer: QUERY_COUNTER_TRACK_RENDERER.bind({
         sqlSource: query,

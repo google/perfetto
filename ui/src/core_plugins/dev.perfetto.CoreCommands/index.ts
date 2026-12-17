@@ -844,14 +844,14 @@ export default class CoreCommands implements PerfettoPlugin {
             // If the entire time range is already covered, update the selection
             // to cover all tracks.
             tracksToSelect = ctx.currentWorkspace.flatTracks
-              .map((t) => t.uri)
-              .filter((uri) => uri !== undefined);
+              .filter((t) => t.hasContent)
+              .map((t) => t.key);
           }
         } else {
           // If the current selection is not an area, select all.
           tracksToSelect = ctx.currentWorkspace.flatTracks
-            .map((t) => t.uri)
-            .filter((uri) => uri !== undefined);
+            .filter((t) => t.hasContent)
+            .map((t) => t.key);
         }
         const {start, end} = ctx.traceInfo;
         ctx.selection.selectArea({
@@ -942,7 +942,7 @@ export default class CoreCommands implements PerfettoPlugin {
         if (!workspace) return;
 
         for (const uri of selection.trackUris) {
-          const node = ctx.currentWorkspace.getTrackByUri(uri);
+          const node = ctx.currentWorkspace.getTrackByKey(uri);
           if (!node) continue;
           const newNode = node.clone();
           workspace.addChildLast(newNode);

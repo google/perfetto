@@ -17,9 +17,9 @@ import type {Trace} from '../../public/trace';
 import type {PerfettoPlugin} from '../../public/plugin';
 import {PROCESS_FACET, THREAD_FACET} from '../../public/track';
 import {TrackNode, type Workspace} from '../../public/workspace';
-import FramesPlugin, {
-  getProcessFrameTimelineUris,
-} from '../dev.perfetto.Frames';
+import FramesPlugin from '../dev.perfetto.Frames';
+import {ACTUAL_FRAMES_TRACK_RENDERER} from '../dev.perfetto.Frames/actual_frames_track';
+import {EXPECTED_FRAMES_TRACK_RENDERER} from '../dev.perfetto.Frames/expected_frames_track';
 
 const TRACKS_TO_COPY: string[] = [
   'L<',
@@ -133,11 +133,37 @@ class ProcessWorkspaceFactory {
     });
   }
 
-  // Matched by key rather than by name: the per-layer frame timelines share the
-  // names of the process-level ones.
+  // Matched by renderer params rather than by name: the per-layer frame
+  // timelines share the names of the process-level ones, but have `layerName`
+  // set. Ordered: actual, actual (experimental), expected.
   private pinFrameTimelines() {
-    for (const uri of getProcessFrameTimelineUris(this.process.upid)) {
-      const track = this.processTracks.find((t) => t.key === uri);
+    const actual = this.processTracks.find((t) => {
+      const p = t.getRendererParams(ACTUAL_FRAMES_TRACK_RENDERER);
+      return (
+        p !== undefined &&
+        p.upid === this.process.upid &&
+        p.layerName === undefined &&
+        !p.useExperimentalJank
+      );
+    });
+    const actualExperimental = this.processTracks.find((t) => {
+      const p = t.getRendererParams(ACTUAL_FRAMES_TRACK_RENDERER);
+      return (
+        p !== undefined &&
+        p.upid === this.process.upid &&
+        p.layerName === undefined &&
+        p.useExperimentalJank
+      );
+    });
+    const expected = this.processTracks.find((t) => {
+      const p = t.getRendererParams(EXPECTED_FRAMES_TRACK_RENDERER);
+      return (
+        p !== undefined &&
+        p.upid === this.process.upid &&
+        p.layerName === undefined
+      );
+    });
+    for (const track of [actual, actualExperimental, expected]) {
       if (track) this.ws.addChildLast(track.clone());
     }
   }

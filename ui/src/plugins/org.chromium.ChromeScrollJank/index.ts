@@ -13,7 +13,6 @@
 // limitations under the License.
 
 import m from 'mithril';
-import {v4} from 'uuid';
 import {AsyncLazy} from '../../base/async_lazy';
 import {ThreadSliceDetailsPanel} from '../../components/details/thread_slice_details_tab';
 import {
@@ -186,11 +185,9 @@ export default class implements PerfettoPlugin {
       INCLUDE PERFETTO MODULE chrome.event_latency;
     `);
 
-    const uri = 'org.chromium.ChromeScrollJank#toplevelScrolls';
     const title = 'Chrome Scrolls';
 
     const track = new TrackNode({
-      uri,
       name: title,
       renderer: QUERY_SLICE_TRACK_RENDERER.bind({
         sqlSource: TOP_LEVEL_SCROLL_SQL,
@@ -209,7 +206,6 @@ export default class implements PerfettoPlugin {
     await createEventLatencyModel(ctx.engine);
 
     const track = new TrackNode({
-      uri: EVENT_LATENCY_TRACK.uri,
       name: EVENT_LATENCY_TRACK.name,
       renderer: EVENT_LATENCY_TRACK_RENDERER.bind({}),
     });
@@ -224,11 +220,9 @@ export default class implements PerfettoPlugin {
       `INCLUDE PERFETTO MODULE chrome.scroll_jank.scroll_jank_intervals`,
     );
 
-    const uri = 'org.chromium.ChromeScrollJank#scrollJankV3';
     const title = 'Chrome Scroll Janks';
 
     const track = new TrackNode({
-      uri,
       name: title,
       renderer: SCROLL_JANK_V3_TRACK_RENDERER.bind({}),
     });
@@ -242,7 +236,6 @@ export default class implements PerfettoPlugin {
     await createScrollTimelineModel(ctx.engine);
 
     const track = new TrackNode({
-      uri: SCROLL_TIMELINE_TRACK.uri,
       name: SCROLL_TIMELINE_TRACK.name,
       renderer: SCROLL_TIMELINE_TRACK_RENDERER.bind({}),
     });
@@ -256,7 +249,6 @@ export default class implements PerfettoPlugin {
     await createScrollTimelineV4Model(ctx.engine);
 
     const track = new TrackNode({
-      uri: SCROLL_TIMELINE_V4_TRACK.uri,
       name: SCROLL_TIMELINE_V4_TRACK.name,
       renderer: SCROLL_TIMELINE_V4_TRACK_RENDERER.bind({}),
     });
@@ -284,10 +276,8 @@ export default class implements PerfettoPlugin {
 
     {
       // Add a track for the VSync slices.
-      const uri = 'org.chromium.ChromeScrollJank#ChromeVsync';
       group.addChildInOrder(
         new TrackNode({
-          uri,
           name: 'Chrome VSync',
           renderer: QUERY_SLICE_TRACK_RENDERER.bind({
             sqlSource: vsyncTable,
@@ -299,10 +289,8 @@ export default class implements PerfettoPlugin {
 
     {
       // Add a track which tracks the differences between VSyncs.
-      const uri = 'org.chromium.ChromeScrollJank#ChromeVsyncDelta';
       group.addChildInOrder(
         new TrackNode({
-          uri,
           name: 'Chrome VSync delta',
           renderer: FLAT_COLORED_DURATION_TRACK_RENDERER.bind({
             sqlSrc: `(SELECT id, ts, LEAD(ts) OVER (ORDER BY ts) - ts as dur FROM ${vsyncTable})`,
@@ -313,10 +301,8 @@ export default class implements PerfettoPlugin {
 
     {
       // Add a track which tracks the differences between inputs.
-      const uri = 'org.chromium.ChromeScrollJank#ChromeInputDelta';
       group.addChildInOrder(
         new TrackNode({
-          uri,
           name: 'Chrome input delta',
           renderer: FLAT_COLORED_DURATION_TRACK_RENDERER.bind({
             sqlSrc: `(SELECT
@@ -355,9 +341,7 @@ export default class implements PerfettoPlugin {
       ];
 
       for (const step of steps) {
-        const uri = `org.chromium.ChromeScrollJank#chrome_scroll_update_info.${step.column}`;
         const track = new TrackNode({
-          uri,
           name: step.name,
           renderer: QUERY_SLICE_TRACK_RENDERER.bind({
             sqlSource: buildScrollUpdateStepSql(step.column, step.name),
@@ -407,9 +391,7 @@ export default class implements PerfettoPlugin {
           // the frame time.
         }
 
-        const uri = `org.chromium.ChromeScrollJank#frameTimelines_${v4()}`;
         const node = new TrackNode({
-          uri,
           name: 'Frame timelines',
           removable: true,
           renderer: FRAME_TIMELINE_TRACK_RENDERER.bind({

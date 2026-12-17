@@ -28,7 +28,7 @@ import type {CanvasColors} from '../../public/canvas_colors';
 import type {Selection, TrackEventSelection} from '../../public/selection';
 import type {Trace} from '../../public/trace';
 import type {Overlay, TrackBounds} from '../../public/track';
-import {CPU_SLICE_URI_PREFIX, uriForSchedTrack} from './common';
+import {SCHED_SLICE_FACET} from './facets';
 
 const MARGIN = 3;
 const DIAMOND_SIZE = 8;
@@ -104,10 +104,9 @@ export class WakerOverlay implements Overlay {
   private cpuSliceTrackSelected(
     selection: Selection,
   ): selection is TrackEventSelection {
-    return (
-      selection.kind === 'track_event' &&
-      selection.trackUri.startsWith(CPU_SLICE_URI_PREFIX)
-    );
+    if (selection.kind !== 'track_event') return false;
+    const node = this.trace.currentWorkspace.getTrackByKey(selection.trackUri);
+    return node?.hasFacet(SCHED_SLICE_FACET) === true;
   }
 
   private async loadWakeupInfo(
@@ -130,9 +129,8 @@ export class WakerOverlay implements Overlay {
     wakerCpu: number,
     color: string,
   ): void {
-    const wakerCpuTrackUri = uriForSchedTrack(wakerCpu);
     const wakerTrack = renderedTracks.find(
-      (track) => wakerCpuTrackUri === track.node.uri,
+      (track) => track.node.getFacet(SCHED_SLICE_FACET)?.ucpu === wakerCpu,
     );
 
     if (!wakerTrack) return;
@@ -167,7 +165,7 @@ export class WakerOverlay implements Overlay {
     textColor: string,
   ): void {
     const wakedTrack = renderedTracks.find(
-      (track) => wakedTrackUri === track.node.uri,
+      (track) => wakedTrackUri === track.node.key,
     );
 
     if (!wakedTrack) return;

@@ -74,11 +74,7 @@ export async function addWattsonThreadTrack(
   // Find the thread track and add the new track as a sibling
   let threadNode: TrackNode | undefined;
   if (options?.threadTrackUri) {
-    threadNode =
-      trace.currentWorkspace.getTrackByUri(options.threadTrackUri) ??
-      trace.currentWorkspace.flatTracks.find(
-        (t) => t.key === options.threadTrackUri,
-      );
+    threadNode = trace.currentWorkspace.getTrackByKey(options.threadTrackUri);
   } else {
     threadNode = trace.currentWorkspace.flatTracks.find(
       (t) => t.getFacet(THREAD_STATE_FACET)?.utid === utid,

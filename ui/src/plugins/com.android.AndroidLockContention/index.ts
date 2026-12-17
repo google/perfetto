@@ -120,9 +120,7 @@ export default class AndroidLockContentionPlugin implements PerfettoPlugin {
 
   // Event ids are only unique within a table, so check the event is a slice.
   public isContentionSlice(trace: Trace, sel: TrackEventSelection): boolean {
-    const node =
-      trace.currentWorkspace.getTrackById(sel.trackUri) ??
-      trace.currentWorkspace.getTrackByUri(sel.trackUri);
+    const node = trace.currentWorkspace.getTrackByKey(sel.trackUri);
     const isSliceTable = node?.hasFacet(TP_SLICE_FACET) ?? false;
     return isSliceTable && this.contentionSliceIds.has(sel.eventId);
   }

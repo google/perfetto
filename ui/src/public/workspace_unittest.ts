@@ -72,18 +72,18 @@ describe('workspace', () => {
     expect(workspace.getTrackById(track.id)).toBe(undefined);
   });
 
-  test('getTrackByUri()', () => {
+  test('getTrackByKey()', () => {
     const workspace = new Workspace();
 
     const group = new TrackNode();
 
-    const track = new TrackNode({uri: 'foo'});
+    const track = new TrackNode({id: 'foo'});
     group.addChildLast(track);
 
     // Add group to workspace
     workspace.addChildLast(group);
 
-    expect(workspace.getTrackByUri('foo')).toBe(track);
+    expect(workspace.getTrackByKey('foo')).toBe(track);
   });
 
   test('findClosestVisibleAncestor()', () => {
@@ -299,19 +299,19 @@ describe('TrackNode.expandAll / collapseAll', () => {
 test('TrackNode::flatTracksOrdered', () => {
   const root = new TrackNode();
 
-  const removeme = new TrackNode({uri: 'removeme'});
+  const removeme = new TrackNode({name: 'removeme'});
   root.addChildFirst(removeme);
 
-  const foo = new TrackNode({uri: 'foo'});
+  const foo = new TrackNode({name: 'foo'});
   root.addChildLast(foo);
-  foo.addChildLast(new TrackNode({uri: 'fooBar'})); // <-- Note this one is added as a child of foo
-  const bar = new TrackNode({uri: 'bar'});
+  foo.addChildLast(new TrackNode({name: 'fooBar'})); // <-- Note this one is added as a child of foo
+  const bar = new TrackNode({name: 'bar'});
   root.addChildLast(bar);
-  root.addChildFirst(new TrackNode({uri: 'baz'})); // <- Note this one is added first so should appear before the others in flatTracks
+  root.addChildFirst(new TrackNode({name: 'baz'})); // <- Note this one is added first so should appear before the others in flatTracks
 
   root.removeChild(removeme);
 
-  expect(root.flatTracksOrdered.map(({uri}) => uri)).toEqual([
+  expect(root.flatTracksOrdered.map(({name}) => name)).toEqual([
     'baz',
     'foo',
     'fooBar',
@@ -322,18 +322,18 @@ test('TrackNode::flatTracksOrdered', () => {
 test('TrackNode::flatTracks', () => {
   const root = new TrackNode();
 
-  const removeme = new TrackNode({uri: 'removeme'});
+  const removeme = new TrackNode({name: 'removeme'});
   root.addChildFirst(removeme);
 
-  const foo = new TrackNode({uri: 'foo'});
+  const foo = new TrackNode({name: 'foo'});
   root.addChildLast(foo);
-  foo.addChildLast(new TrackNode({uri: 'fooBar'})); // <-- Note this one is added as a child of foo
-  root.addChildLast(new TrackNode({uri: 'bar'}));
-  root.addChildFirst(new TrackNode({uri: 'baz'})); // <- Note this one is added first so should appear before the others in flatTracks
+  foo.addChildLast(new TrackNode({name: 'fooBar'})); // <-- Note this one is added as a child of foo
+  root.addChildLast(new TrackNode({name: 'bar'}));
+  root.addChildFirst(new TrackNode({name: 'baz'})); // <- Note this one is added first so should appear before the others in flatTracks
 
   root.removeChild(removeme);
 
-  expect(root.flatTracks.map(({uri}) => uri)).toEqual(
+  expect(root.flatTracks.map(({name}) => name)).toEqual(
     expect.arrayContaining(['baz', 'foo', 'fooBar', 'bar']),
   );
   expect(root.flatTracks.length).toBe(4);
@@ -350,7 +350,6 @@ test('TrackNode::clone', () => {
   const cloned = root.clone();
 
   expect(cloned.id).not.toBe(root.id); // id should be different
-  expect(cloned.uri).toBe(root.uri);
   expect(cloned.expanded).toBe(root.expanded);
   expect(cloned.name).toBe(root.name);
   expect(cloned.headless).toBe(root.headless);
@@ -370,7 +369,6 @@ test('TrackNode::clone(deep)', () => {
   const cloned = root.clone(true);
 
   expect(cloned.id).not.toBe(root.id); // id should be different
-  expect(cloned.uri).toBe(root.uri);
   expect(cloned.expanded).toBe(root.expanded);
   expect(cloned.name).toBe(root.name);
   expect(cloned.headless).toBe(root.headless);
@@ -379,10 +377,7 @@ test('TrackNode::clone(deep)', () => {
   expect(cloned.children).toHaveLength(2);
 
   expect(cloned.children[0]!.name).toBe(childA.name);
-  expect(cloned.children[0]!.uri).toBe(childA.uri);
-
   expect(cloned.children[1]!.name).toBe(childB.name);
-  expect(cloned.children[1]!.uri).toBe(childB.uri);
 });
 
 describe('TrackNode ECS facets, renderer slot, and URI-less pinning', () => {
@@ -449,7 +444,6 @@ describe('TrackNode ECS facets, renderer slot, and URI-less pinning', () => {
     });
 
     expect(node.hasContent).toBe(true);
-    expect(node.uri).toBeUndefined();
     expect(node.key).toBe(node.id);
     expect(node.getRendererParams(TEST_RENDERER)).toEqual({
       sql: 'SELECT * FROM slice',
@@ -565,7 +559,7 @@ describe('TrackNode ECS facets, renderer slot, and URI-less pinning', () => {
     });
     ws.addChildLast(node);
 
-    expect(ws.getTrackByUri(node.key)).toBe(node);
+    expect(ws.getTrackByKey(node.key)).toBe(node);
     expect(node.isPinned).toBe(false);
 
     node.pin();
@@ -606,7 +600,7 @@ describe('TrackNode ECS facets, renderer slot, and URI-less pinning', () => {
     expect(ws.pinnedTracks).toHaveLength(0);
   });
 
-  test('looks up standalone pinned URI-less tracks via getTrackByUri(node.key)', () => {
+  test('looks up standalone pinned tracks via getTrackByKey(node.key)', () => {
     const ws = new Workspace();
     const debugNode = new TrackNode({
       name: 'Debug Slice',
@@ -618,7 +612,7 @@ describe('TrackNode ECS facets, renderer slot, and URI-less pinning', () => {
     });
     ws.pinnedTracksNode.addChildLast(debugNode);
 
-    expect(ws.getTrackByUri(debugNode.key)).toBe(debugNode);
+    expect(ws.getTrackByKey(debugNode.key)).toBe(debugNode);
     expect(debugNode.isPinned).toBe(true);
   });
 });

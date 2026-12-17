@@ -130,7 +130,6 @@ function parseWithMemo<P>(
 export interface TrackNodeArgs {
   id: string;
   name: string;
-  uri: string;
   pinnedSourceId: string;
   headless: boolean;
   sortOrder: number;
@@ -157,10 +156,6 @@ export class TrackNode {
 
   // A human readable name for this track - displayed in the track shell.
   public name: string;
-
-  // Legacy URI of the track content to display here. Optional for ECS tracks
-  // that bind a `renderer` directly on the TrackNode.
-  public uri?: string;
 
   // When this node is a pinned projection created by Workspace.pinTrack(),
   // holds the `id` of the originating TrackNode so both views share identity
@@ -198,7 +193,6 @@ export class TrackNode {
   protected _collapsed = true;
   protected _children: Array<TrackNode> = [];
   protected readonly tracksById = new Map<string, TrackNode>();
-  protected readonly tracksByUri = new Map<string, TrackNode>();
   private _parent?: TrackNode;
   private _onExpand?: () => void;
   private _renderer?: TrackRendererBinding<unknown>;
@@ -211,26 +205,24 @@ export class TrackNode {
 
   /**
    * Logical key identifying this track's content for selection, pinning, and
-   * mounted TrackComponentInstance sharing. Uses `uri` when present (for
-   * backwards compatibility), otherwise `pinnedSourceId ?? id`.
+   * mounted TrackComponentInstance sharing (`pinnedSourceId ?? id`).
    */
   get key(): string {
-    return this.uri ?? this.pinnedSourceId ?? this.id;
+    return this.pinnedSourceId ?? this.id;
   }
 
   /**
-   * True if this node has renderable track content (either a bound `renderer`
-   * component or a legacy `uri`).
+   * True if this node has renderable track content (a bound `renderer`
+   * component).
    */
   get hasContent(): boolean {
-    return this._renderer !== undefined || this.uri !== undefined;
+    return this._renderer !== undefined;
   }
 
   constructor(args?: Partial<TrackNodeArgs>) {
     const {
       id,
       name = '',
-      uri,
       pinnedSourceId,
       headless = false,
       sortOrder,
@@ -250,7 +242,6 @@ export class TrackNode {
     } else {
       this.id = createSessionUniqueId();
     }
-    this.uri = uri;
     this.pinnedSourceId = pinnedSourceId;
     this.headless = headless;
     this.name = name;
@@ -770,7 +761,6 @@ export class TrackNode {
     }
     this._children = [];
     this.tracksById.clear();
-    this.tracksByUri.clear();
     prevWorkspace?._notifyNodesRemoved();
   }
 
@@ -787,15 +777,20 @@ export class TrackNode {
   }
 
   /**
-   * Get a track node via its URI or logical key (`key`).
+   * Get a track node via its logical key (`pinnedSourceId ?? id`).
    *
-   * Note: This is an O(1) operation.
-   *
-   * @param uri The uri or key of the track to find.
-   * @returns The node or undefined if no such node exists with this URI/key.
+   * @param key The logical key (or id) of the track to find.
+   * @returns The node or undefined if no such node exists with this key.
    */
-  getTrackByUri(uri: string): TrackNode | undefined {
-    return this.tracksByUri.get(uri) ?? this.tracksById.get(uri);
+  getTrackByKey(key: string): TrackNode | undefined {
+    const byId = this.tracksById.get(key);
+    if (byId !== undefined) return byId;
+    for (const node of this.tracksById.values()) {
+      if (node.key === key) {
+        return node;
+      }
+    }
+    return undefined;
   }
 
   /**
@@ -809,7 +804,6 @@ export class TrackNode {
   clone(deep = false): TrackNode {
     const cloned = new TrackNode({
       name: this.name,
-      uri: this.uri,
       headless: this.headless,
       sortOrder: this.sortOrder,
       collapsed: this._collapsed,
@@ -855,32 +849,12 @@ export class TrackNode {
     for (const [id, node] of child.tracksById) {
       this.tracksById.set(id, node);
     }
-
-    this.tracksByUri.set(child.key, child);
-    if (child.uri !== undefined) {
-      this.tracksByUri.set(child.uri, child);
-    }
-    for (const [uri, node] of child.tracksByUri) {
-      this.tracksByUri.set(uri, node);
-    }
   }
 
   private removeFromIndex(child: TrackNode) {
     this.tracksById.delete(child.id);
     for (const [id] of child.tracksById) {
       this.tracksById.delete(id);
-    }
-
-    if (this.tracksByUri.get(child.key) === child) {
-      this.tracksByUri.delete(child.key);
-    }
-    if (child.uri !== undefined && this.tracksByUri.get(child.uri) === child) {
-      this.tracksByUri.delete(child.uri);
-    }
-    for (const [uri, node] of child.tracksByUri) {
-      if (this.tracksByUri.get(uri) === node) {
-        this.tracksByUri.delete(uri);
-      }
     }
   }
 
@@ -956,7 +930,6 @@ export class Workspace {
   pinTrack(track: TrackNode): void {
     if (this.hasPinnedTrack(track)) return;
     const cloned = new TrackNode({
-      uri: track.uri,
       pinnedSourceId: track.pinnedSourceId ?? track.id,
       name: track.name,
       subtitle: track.subtitle,
@@ -991,12 +964,13 @@ export class Workspace {
   }
 
   /**
-   * Get a track node via its URI or logical key (`key`). Checks the main track
-   * tree first, then falls back to standalone pinned tracks (e.g. debug tracks).
+   * Get a track node via its logical key (`pinnedSourceId ?? id`). Checks the
+   * main track tree first, then falls back to pinned tracks (e.g. standalone
+   * debug tracks or pinned twins).
    */
-  getTrackByUri(uri: string): TrackNode | undefined {
+  getTrackByKey(key: string): TrackNode | undefined {
     return (
-      this.tracks.getTrackByUri(uri) ?? this.pinnedTracksNode.getTrackByUri(uri)
+      this.tracks.getTrackByKey(key) ?? this.pinnedTracksNode.getTrackByKey(key)
     );
   }
 

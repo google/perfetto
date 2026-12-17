@@ -349,19 +349,19 @@ function setup() {
     collapsed: true,
   });
   const cpu0 = new TrackNode({
+    id: 'perfetto.Cpu#0',
     name: 'CPU 0',
-    uri: 'perfetto.Cpu#0',
     renderer: TEST_TRACK_RENDERER.bind({description: 'CPU 0 scheduling'}),
     facets: [PROCESS_FACET.bind({upid: 1})],
   });
-  const cpu1 = new TrackNode({name: 'CPU 1', uri: 'perfetto.Cpu#1'});
+  const cpu1 = new TrackNode({id: 'perfetto.Cpu#1', name: 'CPU 1'});
   cpuGroup.addChildLast(cpu0);
   cpuGroup.addChildLast(cpu1);
 
   const headlessContainer = new TrackNode({name: 'Hidden', headless: true});
   const surfaceFlinger = new TrackNode({
+    id: 'perfetto.Proc#sf',
     name: 'SurfaceFlinger',
-    uri: 'perfetto.Proc#sf',
     subtitle: 'pid 123',
     chips: ['GPU'],
     renderer: TEST_TRACK_RENDERER.bind({
@@ -621,24 +621,27 @@ describe('timeline_tools', () => {
     const group = JSON.parse(
       await reg.call('create_track_group', {name: 'My Group'}),
     );
+    const sfInWs = trace.currentWorkspace.flatTracks.find(
+      (t) => t.name === 'SurfaceFlinger',
+    )!;
+    expect(sfInWs).toBeDefined();
     await reg.call('move_track', {
-      trackUri: 'perfetto.Proc#sf',
+      trackUri: sfInWs.key,
       targetParentId: group.id,
       position: 'first',
     });
-    const sfInWs = trace.currentWorkspace.getTrackByUri('perfetto.Proc#sf');
-    expect(sfInWs?.parent?.id).toBe(group.id);
+    expect(
+      trace.currentWorkspace.getTrackByKey(sfInWs.key)?.parent?.id,
+    ).toBe(group.id);
 
     await reg.call('rename_track', {
-      trackUri: 'perfetto.Proc#sf',
+      trackUri: sfInWs.key,
       name: 'SF Renamed',
     });
-    expect(sfInWs?.name).toBe('SF Renamed');
+    expect(sfInWs.name).toBe('SF Renamed');
 
-    await reg.call('remove_tracks', {trackUris: ['perfetto.Proc#sf']});
-    expect(
-      trace.currentWorkspace.getTrackByUri('perfetto.Proc#sf'),
-    ).toBeUndefined();
+    await reg.call('remove_tracks', {trackUris: [sfInWs.key]});
+    expect(trace.currentWorkspace.getTrackByKey(sfInWs.key)).toBeUndefined();
 
     await reg.call('switch_workspace', {title: 'Default Workspace'});
     await reg.call('remove_workspace', {workspaceId: ws.id});

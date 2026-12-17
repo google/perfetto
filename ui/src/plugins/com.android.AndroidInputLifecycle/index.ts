@@ -227,8 +227,7 @@ export default class AndroidInputLifecyclePlugin implements PerfettoPlugin {
     const selection = trace.selection.selection;
     const selectedNode =
       selection.kind === 'track_event'
-        ? (trace.currentWorkspace.getTrackById(selection.trackUri) ??
-          trace.currentWorkspace.getTrackByUri(selection.trackUri))
+        ? trace.currentWorkspace.getTrackByKey(selection.trackUri)
         : undefined;
     const isSliceTable = selectedNode?.hasFacet(TP_SLICE_FACET) ?? false;
     if (selection.kind !== 'track_event' || !isSliceTable) {

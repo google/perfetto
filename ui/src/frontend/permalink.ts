@@ -244,7 +244,6 @@ function tryLoadLegacyPermalink(data: unknown): PermalinkState | undefined {
   const legacyData = data as {
     version?: number;
     engine?: {source?: {url?: string}};
-    pinnedTracks?: string[];
     frontendLocalState?: {
       visibleState?: {start?: {value?: string}; end?: {value?: string}};
     };
@@ -255,11 +254,10 @@ function tryLoadLegacyPermalink(data: unknown): PermalinkState | undefined {
     traceUrl: legacyData.engine?.source?.url,
     appState: {
       version: SERIALIZED_STATE_VERSION,
-      pinnedTracks: legacyData.pinnedTracks ?? [],
       viewport: vizState
         ? {start: vizState.start?.value, end: vizState.end?.value}
         : undefined,
-    } as SerializedAppState,
+    } as unknown as SerializedAppState,
   } as PermalinkState;
 }
 

@@ -16,9 +16,27 @@ import {NUM} from '../../trace_processor/query_result';
 import type {Trace} from '../../public/trace';
 import type {PerfettoPlugin} from '../../public/plugin';
 import {PROCESS_FACET, THREAD_FACET} from '../../public/track';
-import FramesPlugin, {
-  getProcessFrameTimelineUris,
-} from '../dev.perfetto.Frames';
+import type {TrackNode} from '../../public/workspace';
+import FramesPlugin from '../dev.perfetto.Frames';
+import {ACTUAL_FRAMES_TRACK_RENDERER} from '../dev.perfetto.Frames/actual_frames_track';
+import {EXPECTED_FRAMES_TRACK_RENDERER} from '../dev.perfetto.Frames/expected_frames_track';
+
+function isProcessFrameTimeline(track: TrackNode, upid: number): boolean {
+  const actual = track.getRendererParams(ACTUAL_FRAMES_TRACK_RENDERER);
+  if (
+    actual !== undefined &&
+    actual.upid === upid &&
+    actual.layerName === undefined
+  ) {
+    return true;
+  }
+  const expected = track.getRendererParams(EXPECTED_FRAMES_TRACK_RENDERER);
+  return (
+    expected !== undefined &&
+    expected.upid === upid &&
+    expected.layerName === undefined
+  );
+}
 
 // List of tracks to pin, in addition to the frame timelines
 const TRACKS_TO_PIN: string[] = [
@@ -51,10 +69,6 @@ export default class implements PerfettoPlugin {
       upid: NUM,
     }).upid;
 
-    // Matched by URI rather than by name: the per-layer frame timelines share
-    // the names of the process-level ones.
-    const frameTimelineUris = new Set(getProcessFrameTimelineUris(sysuiUpid));
-
     ctx.commands.registerCommand({
       id: 'com.android.PinSysUITracks',
       name: 'Pin: System UI Related Tracks',
@@ -66,7 +80,7 @@ export default class implements PerfettoPlugin {
             track.getFacet(THREAD_FACET)?.upid;
           if (trackUpid !== sysuiUpid) return;
           if (
-            !frameTimelineUris.has(track.key) &&
+            !isProcessFrameTimeline(track, sysuiUpid) &&
             !TRACKS_TO_PIN.some((trackName) => track.name.startsWith(trackName))
           ) {
             return;

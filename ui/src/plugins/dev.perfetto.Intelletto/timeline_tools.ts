@@ -145,8 +145,7 @@ function registerSelectionTools(reg: ToolRegistry, trace: Trace): void {
     },
     callback: async ({trackUri, scrollToSelection}) => {
       const exists =
-        trace.currentWorkspace.getTrackByUri(trackUri) !== undefined ||
-        trace.currentWorkspace.flatTracks.some((t) => t.key === trackUri);
+        trace.currentWorkspace.getTrackByKey(trackUri) !== undefined;
       if (!exists) {
         throw new Error(`Track "${trackUri}" not found.`);
       }
@@ -416,7 +415,7 @@ function registerViewportTools(reg: ToolRegistry, trace: Trace): void {
         if (shouldExpand) {
           node.reveal();
         }
-        targetUri = node.uri;
+        targetUri = node.key;
       } else if (trackUri !== undefined) {
         resolveTrackNode(ws, {trackUri});
       }
@@ -584,10 +583,7 @@ function registerTrackTools(reg: ToolRegistry, trace: Trace): void {
 
       let candidates: TrackNode[];
       if (pinnedOnly === true && parentId === undefined) {
-        candidates = ws.pinnedTracks.map(
-          (p) =>
-            (p.uri !== undefined ? ws.getTrackByUri(p.uri) : undefined) ?? p,
-        );
+        candidates = ws.pinnedTracks.map((p) => ws.getTrackByKey(p.key) ?? p);
       } else if (parentId !== undefined) {
         const parentNode =
           parentId === 'root'
@@ -610,11 +606,11 @@ function registerTrackTools(reg: ToolRegistry, trace: Trace): void {
         }
         if (queryLower !== undefined && queryLower !== '') {
           const pathStr = node.fullPath.join(' > ').toLowerCase();
-          const uriStr = (node.uri ?? '').toLowerCase();
+          const keyStr = node.key.toLowerCase();
           if (
             !node.name.toLowerCase().includes(queryLower) &&
             !pathStr.includes(queryLower) &&
-            !uriStr.includes(queryLower)
+            !keyStr.includes(queryLower)
           ) {
             return false;
           }
@@ -736,7 +732,7 @@ function registerTrackTools(reg: ToolRegistry, trace: Trace): void {
       const notFound: string[] = [];
 
       for (const uri of trackUris) {
-        const node = ws.getTrackByUri(uri);
+        const node = ws.getTrackByKey(uri);
         if (node === undefined) {
           notFound.push(uri);
           continue;
@@ -784,12 +780,11 @@ function registerTrackTools(reg: ToolRegistry, trace: Trace): void {
       if (all === true) {
         for (const node of [...ws.pinnedTracks]) {
           ws.unpinTrack(node);
-          unpinned.push(node.uri ?? node.name);
+          unpinned.push(node.key);
         }
       } else if (trackUris !== undefined && trackUris.length > 0) {
         for (const uri of trackUris) {
-          const node =
-            ws.getTrackByUri(uri) ?? ws.pinnedTracks.find((t) => t.uri === uri);
+          const node = ws.getTrackByKey(uri);
           if (node === undefined || !node.isPinned) {
             notPinned.push(uri);
             continue;
@@ -1760,9 +1755,7 @@ function resolveTrackNode(
     return node;
   }
   if (ref.trackUri !== undefined) {
-    const node =
-      ws.getTrackByUri(ref.trackUri) ??
-      ws.flatTracks.find((t) => t.key === ref.trackUri);
+    const node = ws.getTrackByKey(ref.trackUri);
     if (node === undefined) {
       throw new Error(
         `Track with URI "${ref.trackUri}" not found in workspace "${ws.title}".`,
@@ -1828,7 +1821,7 @@ function serializeTrackNode(node: TrackNode) {
   return {
     id: node.id,
     name: node.name,
-    uri: node.uri,
+    uri: node.key,
     fullPath: node.fullPath,
     isPinned: node.isPinned,
     hasChildren: node.hasChildren,

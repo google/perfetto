@@ -47,31 +47,30 @@ const ACTUAL_TIMELINE_EXPERIMENTAL_TRACK_NAME =
 const TIMELINE_SORT_ORDER = -50;
 const EXPERIMENTAL_TIMELINE_SORT_ORDER = -49;
 
-// Build a standardized URI for a frames track
-function makeUri(upid: number, kind: string) {
-  return `/process_${upid}/${kind}`;
-}
-
-// Build a standardized URI for a frames track scoped to a single layer.
-function makeLayerUri(upid: number, kind: string, layerName: string) {
-  return `${makeUri(upid, kind)}/${encodeURIComponent(layerName)}`;
-}
-
 /**
- * Returns the URIs of the process-level frame timeline tracks of a process:
- * actual, actual (experimental) and expected, in this order. The per-layer
- * tracks are not included.
- *
- * Use this rather than matching on track names, as the per-layer tracks share
- * the names of the process-level ones. Not all of these tracks necessarily
- * exist.
+ * Returns true if `node` is a process-level frame timeline track (actual,
+ * actual experimental, or expected), optionally filtered to a specific `upid`.
+ * Per-layer frame timeline tracks return false.
  */
-export function getProcessFrameTimelineUris(upid: number): string[] {
-  return [
-    makeUri(upid, 'actual_frames'),
-    makeUri(upid, 'actual_frames_experimental'),
-    makeUri(upid, 'expected_frames'),
-  ];
+export function isProcessFrameTimelineTrack(
+  node: TrackNode,
+  upid?: number,
+): boolean {
+  const actual = node.getRendererParams(ACTUAL_FRAMES_TRACK_RENDERER);
+  if (actual !== undefined) {
+    return (
+      actual.layerName === undefined &&
+      (upid === undefined || actual.upid === upid)
+    );
+  }
+  const expected = node.getRendererParams(EXPECTED_FRAMES_TRACK_RENDERER);
+  if (expected !== undefined) {
+    return (
+      expected.layerName === undefined &&
+      (upid === undefined || expected.upid === upid)
+    );
+  }
+  return false;
 }
 
 export default class FramesPlugin implements PerfettoPlugin {
@@ -131,12 +130,10 @@ export default class FramesPlugin implements PerfettoPlugin {
       const trackIds = rawTrackIds.split(',').map((v) => Number(v));
       const maxDepth = it.maxDepth;
 
-      const uri = makeUri(upid, 'expected_frames');
       const group = ctx.plugins
         .getPlugin(ProcessThreadGroupsPlugin)
         .getGroupForProcess(upid);
       const track = new TrackNode({
-        uri,
         name: EXPECTED_TIMELINE_TRACK_NAME,
         sortOrder: TIMELINE_SORT_ORDER,
         renderer: EXPECTED_FRAMES_TRACK_RENDERER.bind({upid, maxDepth}),
@@ -186,9 +183,7 @@ export default class FramesPlugin implements PerfettoPlugin {
         .getGroupForProcess(upid);
 
       // Standard actual frames track
-      const standardUri = makeUri(upid, 'actual_frames');
       const actualTimeline = new TrackNode({
-        uri: standardUri,
         name: ACTUAL_TIMELINE_TRACK_NAME,
         sortOrder: TIMELINE_SORT_ORDER,
         renderer: ACTUAL_FRAMES_TRACK_RENDERER.bind({
@@ -206,10 +201,8 @@ export default class FramesPlugin implements PerfettoPlugin {
 
       // Experimental jank classification track (if enabled)
       if (FramesPlugin.showExperimentalJankClassification.get()) {
-        const experimentalUri = makeUri(upid, 'actual_frames_experimental');
         group?.addChildInOrder(
           new TrackNode({
-            uri: experimentalUri,
             name: ACTUAL_TIMELINE_EXPERIMENTAL_TRACK_NAME,
             sortOrder: EXPERIMENTAL_TIMELINE_SORT_ORDER,
             renderer: ACTUAL_FRAMES_TRACK_RENDERER.bind({
@@ -271,10 +264,8 @@ export default class FramesPlugin implements PerfettoPlugin {
     layerName: string,
     track: FrameTrackSummary,
   ): void {
-    const uri = makeLayerUri(upid, 'expected_frames', layerName);
     layerNode.addChildLast(
       new TrackNode({
-        uri,
         name: EXPECTED_TIMELINE_TRACK_NAME,
         renderer: EXPECTED_FRAMES_TRACK_RENDERER.bind({
           upid,
@@ -292,10 +283,8 @@ export default class FramesPlugin implements PerfettoPlugin {
     layerName: string,
     track: FrameTrackSummary,
   ): void {
-    const uri = makeLayerUri(upid, 'actual_frames', layerName);
     layerNode.addChildLast(
       new TrackNode({
-        uri,
         name: ACTUAL_TIMELINE_TRACK_NAME,
         renderer: ACTUAL_FRAMES_TRACK_RENDERER.bind({
           upid,
@@ -310,14 +299,8 @@ export default class FramesPlugin implements PerfettoPlugin {
     // Experimental jank classification track (if enabled)
     if (!FramesPlugin.showExperimentalJankClassification.get()) return;
 
-    const experimentalUri = makeLayerUri(
-      upid,
-      'actual_frames_experimental',
-      layerName,
-    );
     layerNode.addChildLast(
       new TrackNode({
-        uri: experimentalUri,
         name: ACTUAL_TIMELINE_EXPERIMENTAL_TRACK_NAME,
         renderer: ACTUAL_FRAMES_TRACK_RENDERER.bind({
           upid,

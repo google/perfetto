@@ -104,14 +104,11 @@ export default class implements PerfettoPlugin {
       },
     });
 
-    const uri = `/critical_user_interactions`;
-
     ctx.commands.registerCommand({
       id: 'org.chromium.CriticalUserInteraction.AddInteractionTrack',
       name: 'Add track: Chrome interactions',
       callback: () => {
         const track = new TrackNode({
-          uri,
           name: 'Chrome Interactions',
           renderer: QUERY_SLICE_TRACK_RENDERER.bind({
             sqlSource: INTERACTIONS_SQL,

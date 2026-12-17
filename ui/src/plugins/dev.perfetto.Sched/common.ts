@@ -16,13 +16,6 @@ import {HSLColor} from '../../base/color';
 import type {ColorScheme} from '../../base/color_scheme';
 import {GRAY, makeColorScheme, WHITE_COLOR} from '../../components/colorizer';
 
-export const CPU_SLICE_URI_PREFIX = '/sched_cpu';
-
-// Helper function moved here as it's only used by the overlay.
-export function uriForSchedTrack(cpu: number): string {
-  return `${CPU_SLICE_URI_PREFIX}${cpu}`;
-}
-
 const DESAT_RED = makeColorScheme(new HSLColor([3, 30, 49]));
 const DARK_GREEN = makeColorScheme(new HSLColor([120, 44, 34]));
 const LIME_GREEN = makeColorScheme(new HSLColor([75, 55, 47]));

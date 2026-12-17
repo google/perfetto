@@ -283,14 +283,13 @@ export default class GpuPlugin implements PerfettoPlugin {
     if (group === undefined) {
       return node;
     }
-    const parentId = node.uri ?? 'root';
+    const parentId = node.id;
     const groupId = `gpu_group_${scopeId}_${parentId}_${group.toLowerCase().replace(' ', '_')}`;
     const groupNode = this.groups.get(groupId);
     if (groupNode) {
       return groupNode;
     }
     const newGroup = new TrackNode({
-      uri: `/${group}`,
       isSummary: true,
       name: group,
       collapsed: true,
@@ -526,7 +525,6 @@ export default class GpuPlugin implements PerfettoPlugin {
         let groupNode = this.groups.get(key);
         if (!groupNode) {
           groupNode = new TrackNode({
-            uri: `/gpu_group_${customGroup.groupId}`,
             isSummary: true,
             name: customGroup.groupName,
             collapsed: true,

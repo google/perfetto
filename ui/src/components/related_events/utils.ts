@@ -74,7 +74,7 @@ export class TrackPinningManager {
 
   pinTracks(uris: ReadonlyArray<string>) {
     uris.forEach((uri) => {
-      const trackNode = this.trace.currentWorkspace.getTrackByUri(uri);
+      const trackNode = this.trace.currentWorkspace.getTrackByKey(uri);
       if (trackNode) {
         if (!trackNode.isPinned) {
           trackNode.pin();
@@ -87,7 +87,7 @@ export class TrackPinningManager {
   unpinTracks(uris: ReadonlyArray<string>) {
     uris.forEach((uri) => {
       if (this.managedPinnedTrackUris.has(uri)) {
-        const trackNode = this.trace.currentWorkspace.getTrackByUri(uri);
+        const trackNode = this.trace.currentWorkspace.getTrackByKey(uri);
         if (trackNode && trackNode.isPinned) {
           trackNode.unpin();
         }
@@ -97,7 +97,7 @@ export class TrackPinningManager {
   }
 
   isTrackPinned(uri: string): boolean {
-    const trackNode = this.trace.currentWorkspace.getTrackByUri(uri);
+    const trackNode = this.trace.currentWorkspace.getTrackByKey(uri);
     const isTimelinePinned = trackNode?.isPinned ?? false;
 
     // If the track was unpinned manually on the timeline, forget that we managed it.
@@ -112,8 +112,8 @@ export class TrackPinningManager {
   getPinnedUris(): ReadonlySet<string> {
     const uris = new Set<string>();
     this.trace.currentWorkspace.flatTracks.forEach((t) => {
-      if (t.uri && t.isPinned) {
-        uris.add(t.uri);
+      if (t.hasContent && t.isPinned) {
+        uris.add(t.key);
       }
     });
     return uris;

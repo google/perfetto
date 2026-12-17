@@ -100,10 +100,8 @@ export default class implements PerfettoPlugin {
     for (; it.valid(); it.next()) {
       const utid = it.utid;
       const upid = it.upid;
-      const uri = `org.chromium.ChromeTasks#thread.${utid}`;
       const name = `${it.threadName} ${it.tid}`;
       const track = new TrackNode({
-        uri,
         name,
         renderer: QUERY_SLICE_TRACK_RENDERER.bind({
           sqlSource: `SELECT id, ts, dur, name FROM chrome_tasks WHERE utid = ${utid}`,

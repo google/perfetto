@@ -329,10 +329,6 @@ function registerMemorySnapshotTrackRenderer(trace: Trace): void {
   });
 }
 
-function trackUri(upid: number): string {
-  return `/process_${upid}/chrome_memory_snapshots`;
-}
-
 export default class implements PerfettoPlugin {
   static readonly id = 'org.chromium.MemorySnapshots';
   static readonly description =
@@ -363,10 +359,8 @@ export default class implements PerfettoPlugin {
       const group = groupsPlugin.getGroupForProcess(upid);
       if (!group) continue;
 
-      const uri = trackUri(upid);
       group.addChildInOrder(
         new TrackNode({
-          uri,
           name: 'Chrome memory snapshots',
           sortOrder: -24,
           renderer: MEMORY_SNAPSHOT_TRACK_RENDERER.bind({upid}),

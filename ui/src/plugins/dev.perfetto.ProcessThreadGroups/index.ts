@@ -140,7 +140,6 @@ export default class implements PerfettoPlugin {
         );
         kernelThreadsGroup = new TrackNode({
           name: `Kernel threads${machineLabel}`,
-          uri: machineId === 0 ? '/kernel' : `/kernel_${machineId}`,
           sortOrder: 50,
           isSummary: true,
         });
@@ -149,7 +148,6 @@ export default class implements PerfettoPlugin {
       }
 
       const threadGroup = new TrackNode({
-        uri: `thread${utid}`,
         name: `Thread ${utid}`,
         isSummary: true,
         headless: true,
@@ -292,7 +290,6 @@ export default class implements PerfettoPlugin {
 
         const displayName = getProcessDisplayName(name ?? undefined, id);
         const group = new TrackNode({
-          uri: `/process_${uid}`,
           name: displayName,
           isSummary: true,
           sortOrder: 50,
@@ -320,7 +317,6 @@ export default class implements PerfettoPlugin {
           machineLabel,
         );
         const group = new TrackNode({
-          uri: `/thread_${uid}`,
           name: displayName,
           isSummary: true,
           sortOrder: 50,
@@ -391,7 +387,6 @@ export default class implements PerfettoPlugin {
       }
 
       const group = new TrackNode({
-        uri: `/thread_${utid}`,
         name: getThreadDisplayName(threadName ?? undefined, tid),
         isSummary: true,
         headless: true,

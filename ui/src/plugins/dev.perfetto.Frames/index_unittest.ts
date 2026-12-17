@@ -21,7 +21,8 @@ import {
   createQueryResult,
   type QueryResult,
 } from '../../trace_processor/query_result';
-import FramesPlugin, {getProcessFrameTimelineUris} from './index';
+import {ACTUAL_FRAMES_TRACK_RENDERER} from './actual_frames_track';
+import FramesPlugin, {isProcessFrameTimelineTrack} from './index';
 
 const CELL_TYPE = protos.QueryResult.CellsBatch.CellType;
 
@@ -177,7 +178,6 @@ describe('FramesPlugin layers', () => {
       ],
       actualLayers: [{upid: 1, layerName: 'StatusBar', maxDepth: 3}],
     });
-    const tracks = collectTrackNodes(groups);
 
     const actualTimeline = findChild(groups.get(1), 'Actual Timeline');
 
@@ -198,22 +198,23 @@ describe('FramesPlugin layers', () => {
     const shade = findChild(actualTimeline, 'NotificationShade');
     expect(childNames(shade)).toEqual(['Expected Timeline']);
 
-    // Track nodes bind registered ECS renderers and preserve expected URIs.
+    // Track nodes bind registered ECS renderers with layer params.
     const actualNode = findChild(statusBar, 'Actual Timeline');
-    expect(actualNode?.uri).toBe('/process_1/actual_frames/StatusBar');
+    expect(
+      actualNode?.getRendererParams(ACTUAL_FRAMES_TRACK_RENDERER),
+    ).toMatchObject({upid: 1, layerName: 'StatusBar'});
     expect(actualNode?.renderer).toBeDefined();
     expect(renderers.has(actualNode!.renderer!.id)).toBe(true);
 
     // Layer tracks must not claim the process' track ids, otherwise they
     // shadow the process level timelines in the global track id index.
     expect(actualNode?.getFacet(TP_SLICE_FACET)).toBeUndefined();
-    expect(
-      tracks.get('/process_1/actual_frames')?.getFacet(TP_SLICE_FACET)
-        ?.trackIds,
-    ).toEqual([10, 11]);
+    expect(actualTimeline?.getFacet(TP_SLICE_FACET)?.trackIds).toEqual([
+      10, 11,
+    ]);
   });
 
-  test('escapes layer names in track uris', async () => {
+  test('preserves special characters in layer names', async () => {
     const {groups} = await loadTrace({
       actualTimelines: [PROCESS_1],
       actualLayers: [{upid: 1, layerName: 'TX - VRI#0', maxDepth: 1}],
@@ -221,9 +222,11 @@ describe('FramesPlugin layers', () => {
 
     const actualTimeline = findChild(groups.get(1), 'Actual Timeline');
     const layer = findChild(actualTimeline, 'TX - VRI#0');
-    expect(findChild(layer, 'Actual Timeline')?.uri).toBe(
-      '/process_1/actual_frames/TX%20-%20VRI%230',
-    );
+    expect(
+      findChild(layer, 'Actual Timeline')?.getRendererParams(
+        ACTUAL_FRAMES_TRACK_RENDERER,
+      )?.layerName,
+    ).toBe('TX - VRI#0');
   });
 
   test('adds the experimental timeline only when the setting is on', async () => {
@@ -254,7 +257,9 @@ describe('FramesPlugin layers', () => {
     const tracks = collectTrackNodes(groups);
 
     // Only the process level expected timeline is created.
-    expect(Array.from(tracks.keys())).toEqual(['/process_1/expected_frames']);
+    expect(Array.from(tracks.values()).map((t) => t.name)).toEqual([
+      'Expected Timeline',
+    ]);
   });
 
   test('layer tracks are not reported as process level timelines', async () => {
@@ -266,16 +271,22 @@ describe('FramesPlugin layers', () => {
     });
     const tracks = collectTrackNodes(groups);
 
-    // Other plugins rely on these uris to pick the process level timelines
-    // without also picking the identically named layer tracks.
-    const processUris = getProcessFrameTimelineUris(1);
-    const layerUris = Array.from(tracks.keys()).filter(
-      (uri) => !processUris.includes(uri),
+    // Other plugins rely on isProcessFrameTimelineTrack to pick the process
+    // level timelines without also picking the identically named layer tracks.
+    const processTracks = Array.from(tracks.values()).filter((node) =>
+      isProcessFrameTimelineTrack(node, 1),
     );
-    expect(layerUris).toEqual([
-      '/process_1/expected_frames/StatusBar',
-      '/process_1/actual_frames/StatusBar',
-      '/process_1/actual_frames_experimental/StatusBar',
+    const layerTracks = Array.from(tracks.values()).filter(
+      (node) => !isProcessFrameTimelineTrack(node, 1),
+    );
+    expect(processTracks.map((t) => t.name)).toEqual([
+      'Actual Timeline',
+      'Actual Timeline (Experimental)',
+    ]);
+    expect(layerTracks.map((t) => t.name)).toEqual([
+      'Expected Timeline',
+      'Actual Timeline',
+      'Actual Timeline (Experimental)',
     ]);
   });
 });

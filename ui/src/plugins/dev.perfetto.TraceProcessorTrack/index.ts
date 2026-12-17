@@ -713,7 +713,6 @@ export default class TraceProcessorTrackPlugin implements PerfettoPlugin {
       return groupNode;
     }
     const newGroup = new TrackNode({
-      uri: `/${group}`,
       isSummary: true,
       name,
       collapsed: !expanded,

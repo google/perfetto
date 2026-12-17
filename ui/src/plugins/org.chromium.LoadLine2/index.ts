@@ -31,13 +31,6 @@ import {
   generateBreakdownQuery,
 } from './queries';
 
-const METRIC_TRACK_URI = 'org.chromium.LoadLine2#MetricTrack';
-const VISUAL_TRACK_URI = 'org.chromium.LoadLine2#VisualBreakdownTrack';
-const INTERACTIVE_TRACK_URI =
-  'org.chromium.LoadLine2#InteractiveBreakdownTrack';
-const JS_SCRIPT_LIFECYCLE_TRACK_URI =
-  'org.chromium.LoadLine2#JsScriptLifecycleTrack';
-
 export default class LoadLine2Plugin implements PerfettoPlugin {
   static readonly id = 'org.chromium.LoadLine2';
   static readonly description =
@@ -75,7 +68,6 @@ async function prepareTables(trace: Trace): Promise<void> {
 
 function addTracks(trace: Trace): void {
   const metricTrack = new TrackNode({
-    uri: METRIC_TRACK_URI,
     name: 'LoadLine 2 metrics',
     renderer: QUERY_SLICE_TRACK_RENDERER.bind({
       sqlSource: '_chrome_loadline2_plugin_metric',
@@ -87,7 +79,6 @@ function addTracks(trace: Trace): void {
   trace.defaultWorkspace.addChildInOrder(metricTrack);
 
   const visualBreakdownTrack = new TrackNode({
-    uri: VISUAL_TRACK_URI,
     name: 'Visual metric breakdown',
     renderer: LOADLINE2_BREAKDOWN_TRACK_RENDERER.bind({
       src: '_chrome_loadline2_plugin_visual_breakdown',
@@ -97,7 +88,6 @@ function addTracks(trace: Trace): void {
     }),
   });
   const interactiveBreakdownTrack = new TrackNode({
-    uri: INTERACTIVE_TRACK_URI,
     name: 'Interactive metric breakdown',
     renderer: LOADLINE2_BREAKDOWN_TRACK_RENDERER.bind({
       src: '_chrome_loadline2_plugin_interactive_breakdown',
@@ -107,7 +97,6 @@ function addTracks(trace: Trace): void {
     }),
   });
   const jsScriptLifecycleTrack = new TrackNode({
-    uri: JS_SCRIPT_LIFECYCLE_TRACK_URI,
     name: 'JS script lifecycle',
     renderer: LOADLINE2_JS_SCRIPT_LIFECYCLE_TRACK_RENDERER.bind({
       src: '_chrome_loadline2_plugin_js_script_lifecycle',

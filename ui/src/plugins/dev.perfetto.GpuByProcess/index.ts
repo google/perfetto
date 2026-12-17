@@ -494,7 +494,6 @@ export default class implements PerfettoPlugin {
         const info = processInfoByUpid.get(t.upid)!;
         const displayName = getProcessDisplayName(info.processName, info.pid);
         processGroup = new TrackNode({
-          uri: `/process_${t.upid}`,
           name: `${displayName} ${info.pid ?? t.upid}`,
           isSummary: true,
           sortOrder: 50,
@@ -505,7 +504,6 @@ export default class implements PerfettoPlugin {
       let gpuGroup = gpuGroupByUpid.get(t.upid);
       if (gpuGroup === undefined) {
         gpuGroup = new TrackNode({
-          uri: `dev.perfetto.GpuByProcess#${t.upid}`,
           name: 'GPU',
           isSummary: true,
           sortOrder: -50,
@@ -522,7 +520,6 @@ export default class implements PerfettoPlugin {
         let sub = subGroupByKey.get(cumulativeKey);
         if (sub === undefined) {
           sub = new TrackNode({
-            uri: `dev.perfetto.GpuByProcess#${cumulativeKey}`,
             name: part.name,
             isSummary: true,
             sortOrder: part.sortOrder,

@@ -78,7 +78,6 @@ const TRACK_RENDERER_BINDING_SCHEMA = z.object({
 const TRACK_NODE_SCHEMA = z.object({
   id: z.string().optional(),
   name: z.string().optional(),
-  uri: z.string().optional(),
   pinnedSourceId: z.string().optional(),
   headless: z.boolean().optional(),
   sortOrder: z.number().optional(),
@@ -108,8 +107,6 @@ export type SerializedWorkspace = z.infer<typeof WORKSPACE_SCHEMA>;
 
 export const APP_STATE_SCHEMA = z.object({
   version: z.number(),
-  pinnedTracks: z.array(z.string()).default([]),
-  defaultWorkspacePinnedNodes: z.array(TRACK_NODE_SCHEMA).optional(),
   viewport: z
     .object({
       start: zTime,

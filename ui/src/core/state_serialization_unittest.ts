@@ -69,8 +69,8 @@ const DETAILS_PANEL_TRACK_RENDERER = defineTrackRendererId(
 
 function registerMockTrack(
   trace: ReturnType<typeof createFakeTraceImpl>,
-  uri: string,
-): void {
+  name: string,
+): TrackNode {
   if (trace.tracks.getTrackRenderer(MOCK_TRACK_RENDERER.id) === undefined) {
     trace.tracks.registerTrackRenderer(
       defineTrackComponent({
@@ -89,13 +89,12 @@ function registerMockTrack(
       }),
     );
   }
-  trace.defaultWorkspace.addChildLast(
-    new TrackNode({
-      uri,
-      name: uri,
-      renderer: MOCK_TRACK_RENDERER.bind({}),
-    }),
-  );
+  const node = new TrackNode({
+    name,
+    renderer: MOCK_TRACK_RENDERER.bind({}),
+  });
+  trace.defaultWorkspace.addChildLast(node);
+  return node;
 }
 
 // Registers a track whose renderer provides a details panel that supports
@@ -103,8 +102,10 @@ function registerMockTrack(
 // getPanel() so tests can inspect/mutate its serialized state.
 function registerDetailsPanelTrack(
   trace: ReturnType<typeof createFakeTraceImpl>,
-  uri: string,
+  name: string,
+  withDetailsPanel = true,
 ): {
+  node: TrackNode;
   getPanel: () => TrackEventDetailsPanel | undefined;
 } {
   let latestPanel: TrackEventDetailsPanel | undefined;
@@ -124,32 +125,35 @@ function registerDetailsPanelTrack(
       },
     }),
   );
-  trace.selection.registerTrackEventDetailsPanel({
-    id: 'test.DetailsPanel',
-    name: 'Details',
-    create(_sel, node) {
-      if (node.getRendererParams(DETAILS_PANEL_TRACK_RENDERER) === undefined) {
-        return undefined;
-      }
-      const panel: TrackEventDetailsPanel = {
-        render: () => null,
-        serialization: {
-          schema: z.object({tab: z.string()}),
-          state: {tab: 'cpu'},
-        },
-      };
-      latestPanel = panel;
-      return panel;
-    },
+  if (withDetailsPanel) {
+    trace.selection.registerTrackEventDetailsPanel({
+      id: 'test.DetailsPanel',
+      name: 'Details',
+      create(_sel, node) {
+        if (
+          node.getRendererParams(DETAILS_PANEL_TRACK_RENDERER) === undefined
+        ) {
+          return undefined;
+        }
+        const panel: TrackEventDetailsPanel = {
+          render: () => null,
+          serialization: {
+            schema: z.object({tab: z.string()}),
+            state: {tab: 'cpu'},
+          },
+        };
+        latestPanel = panel;
+        return panel;
+      },
+    });
+  }
+  const node = new TrackNode({
+    name,
+    renderer: DETAILS_PANEL_TRACK_RENDERER.bind({}),
   });
-  trace.defaultWorkspace.addChildLast(
-    new TrackNode({
-      uri,
-      name: uri,
-      renderer: DETAILS_PANEL_TRACK_RENDERER.bind({}),
-    }),
-  );
+  trace.defaultWorkspace.addChildLast(node);
   return {
+    node,
     getPanel: () => latestPanel,
   };
 }
@@ -157,12 +161,12 @@ function registerDetailsPanelTrack(
 describe('state serialization', () => {
   test('restores track event selection', async () => {
     const trace1 = createFakeTraceImpl({allowQueries: true});
-    registerMockTrack(trace1, 'test_track');
+    const node1 = registerMockTrack(trace1, 'test_track');
 
-    await trace1.selection.selectTrackEvent('test_track', 123);
+    await trace1.selection.selectTrackEvent(node1.key, 123);
     expect(trace1.selection.selection).toEqual({
       kind: 'track_event',
-      trackUri: 'test_track',
+      trackUri: node1.key,
       eventId: 123,
       ts: Time.fromRaw(1000n),
       dur: 500n,
@@ -176,7 +180,7 @@ describe('state serialization', () => {
     if (!parseResult.ok) return;
 
     const trace2 = createFakeTraceImpl({allowQueries: true});
-    registerMockTrack(trace2, 'test_track');
+    registerMockTrack(trace2, 'other_track');
 
     deserializeAppStatePhase1(parseResult.value, trace2);
     deserializeAppStatePhase2(parseResult.value, trace2);
@@ -184,7 +188,7 @@ describe('state serialization', () => {
     await vi.waitFor(() => {
       expect(trace2.selection.selection).toEqual({
         kind: 'track_event',
-        trackUri: 'test_track',
+        trackUri: node1.key,
         eventId: 123,
         ts: Time.fromRaw(1000n),
         dur: 500n,
@@ -194,9 +198,12 @@ describe('state serialization', () => {
 
   test('restores details panel state', async () => {
     const trace1 = createFakeTraceImpl({allowQueries: true});
-    const {getPanel} = registerDetailsPanelTrack(trace1, 'test_track');
+    const {node: node1, getPanel} = registerDetailsPanelTrack(
+      trace1,
+      'test_track',
+    );
 
-    await trace1.selection.selectTrackEvent('test_track', 123);
+    await trace1.selection.selectTrackEvent(node1.key, 123);
     // Simulate the user switching the details panel to a non-default tab.
     getPanel()!.serialization!.state = {tab: 'mem'};
 
@@ -227,9 +234,12 @@ describe('state serialization', () => {
 
   test('survives when the details panel is not present on restore', async () => {
     const trace1 = createFakeTraceImpl({allowQueries: true});
-    const {getPanel} = registerDetailsPanelTrack(trace1, 'test_track');
+    const {node: node1, getPanel} = registerDetailsPanelTrack(
+      trace1,
+      'test_track',
+    );
 
-    await trace1.selection.selectTrackEvent('test_track', 123);
+    await trace1.selection.selectTrackEvent(node1.key, 123);
     getPanel()!.serialization!.state = {tab: 'mem'};
 
     const serialized = serializeAppState(trace1);
@@ -243,9 +253,9 @@ describe('state serialization', () => {
       detailsPanel: {tab: 'mem'},
     });
 
-    // The receiving trace has a track WITHOUT a details panel.
+    // The receiving trace has the track renderer registered WITHOUT a details panel.
     const trace2 = createFakeTraceImpl({allowQueries: true});
-    registerMockTrack(trace2, 'test_track');
+    registerDetailsPanelTrack(trace2, 'test_track', false);
 
     deserializeAppStatePhase1(parseResult.value, trace2);
     deserializeAppStatePhase2(parseResult.value, trace2);
@@ -254,7 +264,7 @@ describe('state serialization', () => {
     await vi.waitFor(() => {
       expect(trace2.selection.selection).toEqual({
         kind: 'track_event',
-        trackUri: 'test_track',
+        trackUri: node1.key,
         eventId: 123,
         ts: Time.fromRaw(1000n),
         dur: 500n,
@@ -273,9 +283,9 @@ describe('state serialization', () => {
     });
     const child = new TrackNode({
       name: 'Track 1',
-      uri: 'test.track.1',
       collapsed: true,
       removable: true,
+      renderer: MOCK_TRACK_RENDERER.bind({}),
     });
     root.addChildLast(child);
 
@@ -286,8 +296,12 @@ describe('state serialization', () => {
     expect(serialized.subtitle).toBe('example.com');
     expect(serialized.chips).toEqual(['debuggable']);
     expect(serialized.children).toHaveLength(1);
+    expect(serialized.children![0]!.id).toBe(child.id);
     expect(serialized.children![0]!.name).toBe('Track 1');
-    expect(serialized.children![0]!.uri).toBe('test.track.1');
+    expect(serialized.children![0]!.renderer).toEqual({
+      id: MOCK_TRACK_RENDERER.id,
+      params: {},
+    });
 
     const deserialized = deserializeTrackNode(serialized);
     expect(deserialized.name).toBe('Group A');
@@ -296,54 +310,102 @@ describe('state serialization', () => {
     expect(deserialized.subtitle).toBe('example.com');
     expect(deserialized.chips).toEqual(['debuggable']);
     expect(deserialized.children).toHaveLength(1);
+    expect(deserialized.children[0]!.id).toBe(child.id);
     expect(deserialized.children[0]!.name).toBe('Track 1');
-    expect(deserialized.children[0]!.uri).toBe('test.track.1');
     expect(deserialized.children[0]!.removable).toBe(true);
+    expect(
+      deserialized.children[0]!.getRendererParams(MOCK_TRACK_RENDERER),
+    ).toEqual({});
   });
 
-  test('serialize and deserialize non-default workspaces', () => {
+  test('serialize and deserialize default and non-default workspaces', () => {
     const trace = createFakeTraceImpl();
+
+    const defaultGroup = new TrackNode({
+      name: 'Process Group',
+      collapsed: false,
+    });
+    const defaultTrack = new TrackNode({
+      name: 'Default Track',
+      renderer: MOCK_TRACK_RENDERER.bind({}),
+      facets: [PROCESS_FACET.bind({upid: 7})],
+    });
+    defaultGroup.addChildLast(defaultTrack);
+    trace.defaultWorkspace.tracks.addChildLast(defaultGroup);
+    defaultTrack.pin();
 
     const customWs = trace.workspaces.createEmptyWorkspace('Custom Workspace');
     customWs.userEditable = false;
 
     const track = new TrackNode({
       name: 'Custom Track',
-      uri: 'foo.bar.track',
+      renderer: MOCK_TRACK_RENDERER.bind({}),
     });
     customWs.tracks.addChildLast(track);
 
     const pinnedTrack = new TrackNode({
       name: 'Pinned Track',
-      uri: 'foo.bar.pinned',
+      renderer: MOCK_TRACK_RENDERER.bind({}),
     });
     customWs.pinnedTracksNode.addChildLast(pinnedTrack);
 
     const serialized = serializeAppState(trace);
-    expect(serialized.workspaces).toHaveLength(1);
-    expect(serialized.workspaces![0]!.title).toBe('Custom Workspace');
-    expect(serialized.workspaces![0]!.userEditable).toBe(false);
-    expect(serialized.workspaces![0]!.tracks).toHaveLength(1);
-    expect(serialized.workspaces![0]!.tracks[0]!.name).toBe('Custom Track');
-    expect(serialized.workspaces![0]!.tracks[0]!.uri).toBe('foo.bar.track');
-    expect(serialized.workspaces![0]!.pinnedTracks).toHaveLength(1);
-    expect(serialized.workspaces![0]!.pinnedTracks[0]!.uri).toBe(
-      'foo.bar.pinned',
+    expect(serialized.workspaces).toHaveLength(2);
+
+    const sDefaultWs = serialized.workspaces!.find(
+      (w) => w.id === trace.defaultWorkspace.id,
     );
+    expect(sDefaultWs).toBeDefined();
+    expect(sDefaultWs!.tracks).toHaveLength(1);
+    expect(sDefaultWs!.tracks[0]!.name).toBe('Process Group');
+    expect(sDefaultWs!.tracks[0]!.children).toHaveLength(1);
+    expect(sDefaultWs!.tracks[0]!.children![0]!.id).toBe(defaultTrack.id);
+    expect(sDefaultWs!.pinnedTracks).toHaveLength(1);
+    expect(sDefaultWs!.pinnedTracks[0]!.pinnedSourceId).toBe(defaultTrack.id);
+
+    const sCustomWs = serialized.workspaces!.find(
+      (w) => w.title === 'Custom Workspace',
+    );
+    expect(sCustomWs).toBeDefined();
+    expect(sCustomWs!.userEditable).toBe(false);
+    expect(sCustomWs!.tracks).toHaveLength(1);
+    expect(sCustomWs!.tracks[0]!.id).toBe(track.id);
+    expect(sCustomWs!.tracks[0]!.name).toBe('Custom Track');
+    expect(sCustomWs!.pinnedTracks).toHaveLength(1);
+    expect(sCustomWs!.pinnedTracks[0]!.id).toBe(pinnedTrack.id);
 
     const targetTrace = createFakeTraceImpl();
+    // Pre-populate targetTrace.defaultWorkspace to verify it gets replaced
+    targetTrace.defaultWorkspace.addChildLast(
+      new TrackNode({name: 'Stale Track'}),
+    );
     deserializeAppStatePhase2(serialized, targetTrace);
+
+    expect(targetTrace.defaultWorkspace.tracks.children).toHaveLength(1);
+    const restoredGroup = ensureExists(
+      targetTrace.defaultWorkspace.tracks.children[0],
+    );
+    expect(restoredGroup.name).toBe('Process Group');
+    expect(restoredGroup.collapsed).toBe(false);
+    const restoredDefaultTrack = ensureExists(restoredGroup.children[0]);
+    expect(restoredDefaultTrack.id).toBe(defaultTrack.id);
+    expect(restoredDefaultTrack.getFacet(PROCESS_FACET)).toEqual({upid: 7});
+    expect(restoredDefaultTrack.isPinned).toBe(true);
+    expect(targetTrace.defaultWorkspace.pinnedTracks).toHaveLength(1);
+    expect(targetTrace.defaultWorkspace.pinnedTracks[0]!.pinnedSourceId).toBe(
+      defaultTrack.id,
+    );
 
     const workspaces = targetTrace.workspaces.all;
     const restoredWs = workspaces.find((w) => w.title === 'Custom Workspace');
     expect(restoredWs).toBeDefined();
     expect(restoredWs!.userEditable).toBe(false);
     expect(restoredWs!.tracks.children).toHaveLength(1);
+    expect(restoredWs!.tracks.children[0]!.id).toBe(track.id);
     expect(restoredWs!.tracks.children[0]!.name).toBe('Custom Track');
-    expect(restoredWs!.tracks.children[0]!.uri).toBe('foo.bar.track');
     expect(restoredWs!.pinnedTracks).toHaveLength(1);
+    expect(restoredWs!.pinnedTracks[0]!.id).toBe(pinnedTrack.id);
     expect(restoredWs!.pinnedTracks[0]!.name).toBe('Pinned Track');
-    expect(restoredWs!.pinnedTracks[0]!.uri).toBe('foo.bar.pinned');
   });
 
   test('serialize and deserialize current workspace', () => {
@@ -393,11 +455,14 @@ describe('state serialization', () => {
       'stable-plugin-id-1234',
     );
     customWs.tracks.addChildLast(
-      new TrackNode({name: 'Track A', uri: 'track.a'}),
+      new TrackNode({name: 'Track A', renderer: MOCK_TRACK_RENDERER.bind({})}),
     );
 
     const serialized = serializeAppState(trace);
-    expect(serialized.workspaces![0]!.id).toBe('stable-plugin-id-1234');
+    const sCustom = serialized.workspaces!.find(
+      (w) => w.id === 'stable-plugin-id-1234',
+    );
+    expect(sCustom).toBeDefined();
 
     const targetTrace = createFakeTraceImpl();
     deserializeAppStatePhase2(serialized, targetTrace);
