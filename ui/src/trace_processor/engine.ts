@@ -802,6 +802,9 @@ export abstract class EngineBase implements Engine, Disposable {
     rejectAll(this.pendingResetTraceProcessors);
     rejectAll(this.pendingRestoreTables);
     rejectAll(this.pendingComputeMetrics);
+    while (this.pendingQueries.length > 0) {
+      this.pendingQueries.shift()!.setError(err.message);
+    }
     for (const field of [
       'pendingReadMetatrace',
       'pendingRegisterSqlPackage',

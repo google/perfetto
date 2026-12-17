@@ -14,6 +14,8 @@
 
 import {vi} from 'vitest';
 import {defer} from '../base/deferred';
+import {errResult} from '../base/result';
+import {createQueryResult} from './query_result';
 
 interface MockWorkerRecord {
   onerror: ((e: ErrorEvent) => void) | null;
@@ -192,5 +194,53 @@ describe('WasmEngineProxy', () => {
       engine.onMessage({data: {error: 'late port failure'}} as MessageEvent),
     ).not.toThrow();
     expect(engine.failed).toBeUndefined();
+  });
+
+  it('rejects in-flight query and waitAllRows on worker error', async () => {
+    const {WasmEngineProxy} = await import('./wasm_engine_proxy');
+    const engine = new WasmEngineProxy('test-inflight-query-error');
+    const queryPromise = engine.query('SELECT 1');
+    const streamingQr = createQueryResult({query: 'SELECT 2'});
+    engine.streamingQuery(streamingQr, 'SELECT 2');
+    const waitAllPromise = streamingQr.waitAllRows();
+    const waitMorePromise = streamingQr.waitMoreRows();
+
+    const worker = createdWorkers[0];
+    expect(() =>
+      worker?.onerror?.({message: 'Worker crashed mid-query'} as ErrorEvent),
+    ).toThrow('Worker crashed mid-query');
+
+    expect(engine.failed).toBe('Worker crashed mid-query');
+    await expect(queryPromise).rejects.toThrow('Worker crashed mid-query');
+    await expect(waitAllPromise).rejects.toThrow('Worker crashed mid-query');
+    await expect(waitMorePromise).rejects.toThrow('Worker crashed mid-query');
+    expect(streamingQr.isComplete()).toBe(true);
+    expect(streamingQr.error()).toBe('Worker crashed mid-query');
+  });
+
+  it('rejects query and tryQuery issued after worker failure', async () => {
+    const {WasmEngineProxy} = await import('./wasm_engine_proxy');
+    const engine = new WasmEngineProxy('test-post-failure-query');
+
+    const worker = createdWorkers[0];
+    expect(() =>
+      worker?.onerror?.({message: 'Worker load crashed'} as ErrorEvent),
+    ).toThrow('Worker load crashed');
+
+    expect(engine.failed).toBe('Worker load crashed');
+    await expect(engine.query('SELECT 1')).rejects.toThrow(
+      'Worker load crashed',
+    );
+    await expect(engine.tryQuery('SELECT 2')).resolves.toEqual(
+      errResult('Worker load crashed'),
+    );
+
+    const streamingQr = createQueryResult({query: 'SELECT 3'});
+    engine.streamingQuery(streamingQr, 'SELECT 3');
+    expect(streamingQr.isComplete()).toBe(true);
+    expect(streamingQr.error()).toBe('Worker load crashed');
+    await expect(streamingQr.waitAllRows()).rejects.toThrow(
+      'Worker load crashed',
+    );
   });
 });
