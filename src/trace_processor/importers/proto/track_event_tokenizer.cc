@@ -97,7 +97,8 @@ using protos::pbzero::CounterDescriptor;
 // the list of reserved names documented in track_dimension.proto.
 bool IsWellKnownDimensionName(base::StringView name) {
   return name == "machine" || name == "gpu" || name == "gpu_domain" ||
-         name == "cpu" || name == "process" || name == "thread";
+         name == "gpu_hw_queue" || name == "cpu" || name == "process" ||
+         name == "thread";
 }
 
 // Parses `TrackDescriptor.dimensions` into |reservation|. Dimensions without a

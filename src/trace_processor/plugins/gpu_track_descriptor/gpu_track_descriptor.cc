@@ -46,7 +46,8 @@ class GpuTrackDescriptorParser : public TrackEventExtensionParser {
         trace_context_(context),
         ugpu_key_(context->storage->InternString("ugpu")),
         gpu_key_(context->storage->InternString("gpu")),
-        gpu_domain_key_(context->storage->InternString("gpu_domain")) {
+        gpu_domain_key_(context->storage->InternString("gpu_domain")),
+        gpu_hw_queue_key_(context->storage->InternString("gpu_hw_queue")) {
     RegisterTrackDescriptorExtension(
         GpuTrackDescriptorExtension::kGpuTrackFieldNumber);
   }
@@ -72,6 +73,10 @@ class GpuTrackDescriptorParser : public TrackEventExtensionParser {
     if (gpu.has_gpu_domain_id()) {
       descriptor->dimensions.push_back({gpu_domain_key_, gpu.gpu_domain_id()});
     }
+    if (gpu.has_hw_queue_id()) {
+      descriptor->dimensions.push_back(
+          {gpu_hw_queue_key_, static_cast<int64_t>(gpu.hw_queue_id())});
+    }
   }
 
  private:
@@ -79,6 +84,7 @@ class GpuTrackDescriptorParser : public TrackEventExtensionParser {
   const StringId ugpu_key_;
   const StringId gpu_key_;
   const StringId gpu_domain_key_;
+  const StringId gpu_hw_queue_key_;
 };
 
 class GpuTrackDescriptorPlugin : public Plugin<GpuTrackDescriptorPlugin> {
