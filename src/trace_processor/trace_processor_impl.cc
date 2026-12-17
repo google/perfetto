@@ -659,7 +659,11 @@ void TraceProcessorImpl::CacheBoundsAndBuildTable() {
 Iterator TraceProcessorImpl::ExecuteQuery(const std::string& sql) {
   PERFETTO_TP_TRACE(metatrace::Category::API_TIMELINE, "EXECUTE_QUERY",
                     [&](metatrace::Record* r) { r->AddArg("query", sql); });
-  engine_->ClearInterrupt();
+  // A new query starts afresh, unless it's a step of Summarize(): an interrupt
+  // which landed between two steps must still stop the summary.
+  if (!in_summary_) {
+    engine_->ClearInterrupt();
+  }
 
   uint32_t sql_stats_row =
       context()->storage->mutable_sql_stats()->RecordQueryBegin(
@@ -776,8 +780,17 @@ base::Status TraceProcessorImpl::Summarize(
     const std::vector<TraceSummarySpecBytes>& specs,
     std::vector<uint8_t>* output,
     const TraceSummaryOutputSpec& output_spec) {
-  return summary::Summarize(this, *context()->descriptor_pool_, computation,
-                            specs, output, output_spec);
+  engine_->ClearInterrupt();
+  in_summary_ = true;
+  std::vector<std::string> tables;
+  base::Status status =
+      summary::Summarize(this, *context()->descriptor_pool_, computation, specs,
+                         output, output_spec, &tables);
+  in_summary_ = false;
+  // Only after the steps: each drop is then a new query, so an interrupt which
+  // stopped the summary doesn't stop its cleanup.
+  summary::DropTables(this, tables);
+  return status;
 }
 
 // =================================================================

@@ -226,6 +226,10 @@ class TraceProcessorImpl : public TraceProcessor,
 
   // Auto-incrementing counter for generating unique summarizer ids.
   uint32_t next_summarizer_id_ = 0;
+
+  // True while Summarize() runs its steps: each is a query, but not a new
+  // call, so it keeps an interrupt meant for the summary.
+  bool in_summary_ = false;
 };
 
 }  // namespace perfetto::trace_processor

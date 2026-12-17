@@ -18,6 +18,7 @@
 #define SRC_TRACE_PROCESSOR_TRACE_SUMMARY_SUMMARY_H_
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "perfetto/base/status.h"
@@ -30,13 +31,20 @@ namespace perfetto::trace_processor::summary {
 // Computes a set of v2 metrics.
 //
 // See the documentation on TraceProcessor: this is just a 1:1 implementation of
-// that API.
+// that API, except for the tables it creates for shared queries. Instead of
+// dropping them, it adds their names to |tables_to_drop|, for the caller to
+// drop with DropTables() once the summary is over, even if it failed.
 base::Status Summarize(TraceProcessor* processor,
                        const DescriptorPool& pool,
                        const TraceSummaryComputationSpec& computation,
                        const std::vector<TraceSummarySpecBytes>& specs,
                        std::vector<uint8_t>* output,
-                       const TraceSummaryOutputSpec& output_spec);
+                       const TraceSummaryOutputSpec& output_spec,
+                       std::vector<std::string>* tables_to_drop);
+
+// Drops the tables which Summarize() added to |tables_to_drop|.
+void DropTables(TraceProcessor* processor,
+                const std::vector<std::string>& tables);
 
 }  // namespace perfetto::trace_processor::summary
 
