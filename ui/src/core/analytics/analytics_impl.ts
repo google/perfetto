@@ -24,13 +24,19 @@ import type {Analytics, BasicAnalyticsEvent} from '../../public/analytics';
 import type {Command} from '../../public/commands';
 import type {Policy} from '../../public/policy';
 import type {TraceInfoImpl} from '../trace_info_impl';
+import type {TraceSource} from '../trace_source';
 import {PluginLoadedReporter} from './plugin_loaded_reporter';
 import {
   PluginUsageReporter,
   toPluginUsageEvents,
   type UsagePreview,
 } from './plugin_usage_reporter';
-import {buildTraceLoadedEvent} from './trace_loaded_reporter';
+import {
+  buildTraceLoadedEvent,
+  knownTraceSizeBytes,
+  toSizeBucket,
+  toTraceSourceKind,
+} from './trace_loaded_reporter';
 
 const PAGE_TITLE = 'no-page-title';
 
@@ -78,7 +84,10 @@ function getReferrer(): string {
 // Policy.useAdvancedAnalytics is on. Each kind of event has a unique `kind`,
 // which is how code tells them apart.
 export type AdvancedAnalyticsEvent =
-  TraceLoadedEvent | PluginLoadedEvent | PluginUsageEvent;
+  | TraceLoadedEvent
+  | TraceLoadAbandonedEvent
+  | PluginLoadedEvent
+  | PluginUsageEvent;
 
 // A random ID for one trace load, shared by all of its events.
 export type TraceLoadId = Brand<string, 'TraceLoadId'>;
@@ -96,6 +105,10 @@ export type TraceSizeBucket =
 export type TraceSourceKind =
   'file' | 'url' | 'array_buffer' | 'http_rpc' | 'stream' | 'multiple_files';
 
+// The coarse stage of an in-flight trace load, reported if the user closes the
+// tab before the trace finishes loading.
+export type TraceLoadStage = 'opening' | 'loading_trace' | 'loading_plugins';
+
 // A trace finished loading.
 export interface TraceLoadedEvent {
   readonly kind: 'trace_loaded';
@@ -108,6 +121,17 @@ export interface TraceLoadedEvent {
   // Wall-clock time spent waiting on the trace input stream (0 when no stream
   // was read, e.g. HTTP+RPC).
   readonly streamReadMs: number;
+}
+
+// The user closed or navigated away from the tab while a trace was still
+// loading.
+export interface TraceLoadAbandonedEvent {
+  readonly kind: 'trace_load_abandoned';
+  readonly traceLoadId: TraceLoadId;
+  readonly stage: TraceLoadStage;
+  readonly traceSource: TraceSourceKind;
+  readonly traceSizeBucket: TraceSizeBucket;
+  readonly elapsedMs: number;
 }
 
 // One plugin's part in a trace load.
@@ -167,6 +191,21 @@ export interface AnalyticsInternal extends Analytics {
   // trace.
   activeTraceChanged(): void;
 
+  // A trace load started. Tracked until traceLoaded() or traceLoadEnded() so
+  // that closing the tab mid-load emits trace_load_abandoned.
+  traceLoadStarted(traceLoadId: TraceLoadId, source: TraceSource): void;
+  // The in-flight trace load advanced to a new stage. `sizeBytes`, when
+  // provided, updates the trace size once it becomes known (for example, after
+  // streaming a URL trace).
+  traceLoadStageChanged(
+    traceLoadId: TraceLoadId,
+    stage: TraceLoadStage,
+    sizeBytes?: number,
+  ): void;
+  // The in-flight trace load ended (completed or failed) and is no longer
+  // tracked for abandonment.
+  traceLoadEnded(traceLoadId: TraceLoadId): void;
+
   // A trace finished loading, `loadMs` after it started: every plugin's
   // onTraceLoad() is done. `streamReadMs` is how much of `loadMs` was spent
   // waiting on the trace input stream (0 when no stream was read, e.g.
@@ -224,6 +263,13 @@ class NullAnalytics implements AnalyticsInternal {
   setUserProperty(_name: string, _value: string) {}
   async initialize() {}
   activeTraceChanged() {}
+  traceLoadStarted(_traceLoadId: TraceLoadId, _source: TraceSource) {}
+  traceLoadStageChanged(
+    _traceLoadId: TraceLoadId,
+    _stage: TraceLoadStage,
+    _sizeBytes?: number,
+  ) {}
+  traceLoadEnded(_traceLoadId: TraceLoadId) {}
   traceLoaded(
     _traceInfo: TraceInfoImpl,
     _loadMs: number,
@@ -261,6 +307,16 @@ class AnalyticsImpl implements AnalyticsInternal {
   private pluginLoadedReporter?: PluginLoadedReporter;
   // Measures plugin usage, only while the policy allows advanced analytics.
   private usageReporter?: PluginUsageReporter;
+  // Tracks the active in-flight trace load so pagehide can emit
+  // trace_load_abandoned if the user leaves before loading finishes.
+  private inFlightTraceLoad?: {
+    readonly traceLoadId: TraceLoadId;
+    readonly startMs: number;
+    readonly traceSource: TraceSourceKind;
+    stage: TraceLoadStage;
+    sizeBytes?: number;
+  };
+  private readonly onPageHide = () => this.onTraceLoadAbandoned();
 
   constructor(
     analyticsId: string,
@@ -388,6 +444,36 @@ class AnalyticsImpl implements AnalyticsInternal {
     this.usageReporter?.activeTraceChanged();
   }
 
+  traceLoadStarted(traceLoadId: TraceLoadId, source: TraceSource) {
+    this.clearInFlightTraceLoad();
+    if (!this.getPolicy().useAdvancedAnalytics) return;
+    this.inFlightTraceLoad = {
+      traceLoadId,
+      startMs: performance.now(),
+      traceSource: toTraceSourceKind(source.type),
+      stage: 'opening',
+      sizeBytes: knownTraceSizeBytes(source),
+    };
+    window.addEventListener('pagehide', this.onPageHide);
+  }
+
+  traceLoadStageChanged(
+    traceLoadId: TraceLoadId,
+    stage: TraceLoadStage,
+    sizeBytes?: number,
+  ) {
+    if (this.inFlightTraceLoad?.traceLoadId !== traceLoadId) return;
+    this.inFlightTraceLoad.stage = stage;
+    if (sizeBytes !== undefined) {
+      this.inFlightTraceLoad.sizeBytes = sizeBytes;
+    }
+  }
+
+  traceLoadEnded(traceLoadId: TraceLoadId) {
+    if (this.inFlightTraceLoad?.traceLoadId !== traceLoadId) return;
+    this.clearInFlightTraceLoad();
+  }
+
   traceLoaded(
     traceInfo: TraceInfoImpl,
     loadMs: number,
@@ -395,6 +481,7 @@ class AnalyticsImpl implements AnalyticsInternal {
     pluginLoadTimesMs: ReadonlyMap<string, number>,
     pluginsWithTracks: ReadonlySet<string>,
   ) {
+    this.traceLoadEnded(traceInfo.traceLoadId);
     this.logAdvancedEvent(
       buildTraceLoadedEvent(traceInfo, loadMs, streamReadMs),
     );
@@ -432,10 +519,33 @@ class AnalyticsImpl implements AnalyticsInternal {
           this.logAdvancedEvent(event);
         }
       }, this.getCurrentTraceLoadId);
-    } else if (!allowed && this.usageReporter !== undefined) {
-      this.usageReporter[Symbol.dispose]();
-      this.usageReporter = undefined;
+    } else if (!allowed) {
+      if (this.usageReporter !== undefined) {
+        this.usageReporter[Symbol.dispose]();
+        this.usageReporter = undefined;
+      }
+      this.clearInFlightTraceLoad();
     }
+  }
+
+  private clearInFlightTraceLoad() {
+    if (this.inFlightTraceLoad === undefined) return;
+    this.inFlightTraceLoad = undefined;
+    window.removeEventListener('pagehide', this.onPageHide);
+  }
+
+  private onTraceLoadAbandoned() {
+    const inFlight = this.inFlightTraceLoad;
+    if (inFlight === undefined) return;
+    this.clearInFlightTraceLoad();
+    this.logAdvancedEvent({
+      kind: 'trace_load_abandoned',
+      traceLoadId: inFlight.traceLoadId,
+      stage: inFlight.stage,
+      traceSource: inFlight.traceSource,
+      traceSizeBucket: toSizeBucket(inFlight.sizeBytes),
+      elapsedMs: Math.max(0, Math.round(performance.now() - inFlight.startMs)),
+    });
   }
 
   // Sends an advanced event, but only if the policy allows advanced analytics
@@ -487,6 +597,15 @@ function toGoogleAnalyticsParams(
         trace_source: event.traceSource,
         load_ms: event.loadMs,
         stream_read_ms: event.streamReadMs,
+      };
+    case 'trace_load_abandoned':
+      return {
+        trace_load_id: event.traceLoadId,
+        stage: event.stage,
+        trace_source: event.traceSource,
+        trace_size_bucket: event.traceSizeBucket,
+        elapsed_ms: event.elapsedMs,
+        transport_type: 'beacon',
       };
     case 'plugin_loaded':
       return {

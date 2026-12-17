@@ -18,6 +18,7 @@ import type {Policy} from '../../public/policy';
 import {createFakeTraceInfo} from '../fake_trace_impl';
 import {setOwner} from '../ownership';
 import type {TraceInfoImpl} from '../trace_info_impl';
+import type {TraceSource} from '../trace_source';
 import {type TraceLoadId, initAnalytics} from './analytics_impl';
 
 const gtagGlobals = window as {} as {dataLayer: IArguments[]};
@@ -150,6 +151,206 @@ describe('AnalyticsImpl', () => {
         'trace_loaded',
         'plugin_loaded',
       ]);
+    });
+  });
+
+  describe('traceLoadAbandoned', () => {
+    let pageHideListeners: number;
+
+    beforeEach(() => {
+      gtagGlobals.dataLayer = [];
+      vi.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout', 'performance'],
+      });
+      pageHideListeners = 0;
+      const add = window.addEventListener.bind(window);
+      const remove = window.removeEventListener.bind(window);
+      vi.spyOn(window, 'addEventListener').mockImplementation((...args) => {
+        if (args[0] === 'pagehide') pageHideListeners++;
+        add(...args);
+      });
+      vi.spyOn(window, 'removeEventListener').mockImplementation((...args) => {
+        if (args[0] === 'pagehide') pageHideListeners--;
+        remove(...args);
+      });
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
+
+    function abandonedEvents(): Array<Record<string, unknown>> {
+      return gaEvents()
+        .filter(([name]) => name === 'trace_load_abandoned')
+        .map(([, fields]) => fields as Record<string, unknown>);
+    }
+
+    const URL_SOURCE: TraceSource = {
+      type: 'URL',
+      url: 'https://example.com/trace.pftrace',
+    };
+
+    test('should fire trace_load_abandoned once on pagehide mid-load with stage, elapsed time, and beacon transport', () => {
+      const policy = policyWithAdvancedAnalytics(true);
+      const analytics = createAnalytics(() => policy);
+      const fileSource: TraceSource = {
+        type: 'FILE',
+        file: new File([new Uint8Array(20 * 1e6)], 'trace.pftrace'),
+      };
+
+      analytics.traceLoadStarted('load-1' as TraceLoadId, fileSource);
+      expect(pageHideListeners).toBe(1);
+      vi.advanceTimersByTime(1250);
+      analytics.traceLoadStageChanged('load-1' as TraceLoadId, 'loading_trace');
+      vi.advanceTimersByTime(3400);
+
+      window.dispatchEvent(new Event('pagehide'));
+      window.dispatchEvent(new Event('pagehide'));
+
+      expect(pageHideListeners).toBe(0);
+      expect(abandonedEvents()).toEqual([
+        {
+          trace_load_id: 'load-1',
+          stage: 'loading_trace',
+          trace_source: 'file',
+          trace_size_bucket: '10-100MB',
+          elapsed_ms: 4650,
+          transport_type: 'beacon',
+        },
+      ]);
+    });
+
+    test('should update size bucket when size becomes known at loading_plugins', () => {
+      const policy = policyWithAdvancedAnalytics(true);
+      const analytics = createAnalytics(() => policy);
+
+      analytics.traceLoadStarted('load-1' as TraceLoadId, URL_SOURCE);
+      analytics.traceLoadStageChanged(
+        'load-1' as TraceLoadId,
+        'loading_plugins',
+        250 * 1e6,
+      );
+      vi.advanceTimersByTime(800);
+      window.dispatchEvent(new Event('pagehide'));
+
+      expect(abandonedEvents()).toEqual([
+        {
+          trace_load_id: 'load-1',
+          stage: 'loading_plugins',
+          trace_source: 'url',
+          trace_size_bucket: '100MB-1GB',
+          elapsed_ms: 800,
+          transport_type: 'beacon',
+        },
+      ]);
+    });
+
+    test('should not fire on pagehide after normal traceLoaded completion', () => {
+      const policy = policyWithAdvancedAnalytics(true);
+      const analytics = createAnalytics(() => policy);
+
+      analytics.traceLoadStarted('load-1' as TraceLoadId, URL_SOURCE);
+      expect(pageHideListeners).toBe(1);
+      loadTrace(analytics, 'load-1');
+      expect(pageHideListeners).toBe(0);
+
+      window.dispatchEvent(new Event('pagehide'));
+      expect(abandonedEvents()).toEqual([]);
+    });
+
+    test('should not fire on pagehide after traceLoadEnded (error path)', () => {
+      const policy = policyWithAdvancedAnalytics(true);
+      const analytics = createAnalytics(() => policy);
+
+      analytics.traceLoadStarted('load-1' as TraceLoadId, URL_SOURCE);
+      expect(pageHideListeners).toBe(1);
+      analytics.traceLoadEnded('load-1' as TraceLoadId);
+      expect(pageHideListeners).toBe(0);
+
+      window.dispatchEvent(new Event('pagehide'));
+      expect(abandonedEvents()).toEqual([]);
+    });
+
+    test('should track only the newest load when replaced and ignore stale updates', () => {
+      const policy = policyWithAdvancedAnalytics(true);
+      const analytics = createAnalytics(() => policy);
+
+      analytics.traceLoadStarted('load-1' as TraceLoadId, URL_SOURCE);
+      vi.advanceTimersByTime(1000);
+      analytics.traceLoadStarted('load-2' as TraceLoadId, {
+        type: 'ARRAY_BUFFER',
+        buffer: new ArrayBuffer(5 * 1e6),
+        title: 'second',
+      });
+      expect(pageHideListeners).toBe(1);
+
+      // Stale updates for load-1 must not affect load-2.
+      analytics.traceLoadStageChanged(
+        'load-1' as TraceLoadId,
+        'loading_plugins',
+      );
+      analytics.traceLoadEnded('load-1' as TraceLoadId);
+      expect(pageHideListeners).toBe(1);
+
+      vi.advanceTimersByTime(500);
+      window.dispatchEvent(new Event('pagehide'));
+
+      expect(pageHideListeners).toBe(0);
+      expect(abandonedEvents()).toEqual([
+        {
+          trace_load_id: 'load-2',
+          stage: 'opening',
+          trace_source: 'array_buffer',
+          trace_size_bucket: '<10MB',
+          elapsed_ms: 500,
+          transport_type: 'beacon',
+        },
+      ]);
+    });
+
+    test('should not attach listeners or fire when policy is off', () => {
+      const analytics = createAnalytics(() => POLICY_OFF);
+
+      analytics.traceLoadStarted('load-1' as TraceLoadId, URL_SOURCE);
+      expect(pageHideListeners).toBe(0);
+      window.dispatchEvent(new Event('pagehide'));
+      expect(abandonedEvents()).toEqual([]);
+    });
+
+    test('should clear listener and not fire if policy turns off mid-load', async () => {
+      let policy = policyWithAdvancedAnalytics(true);
+      const analytics = createAnalytics(() => policy);
+      const answer = defer<boolean>();
+      analytics.setIsInternalUser(answer);
+      const initialized = analytics.initialize();
+
+      analytics.traceLoadStarted('load-1' as TraceLoadId, URL_SOURCE);
+      expect(pageHideListeners).toBeGreaterThan(0);
+
+      policy = POLICY_OFF;
+      answer.resolve(false);
+      await initialized;
+      expect(pageHideListeners).toBe(0);
+
+      window.dispatchEvent(new Event('pagehide'));
+      expect(abandonedEvents()).toEqual([]);
+    });
+
+    test('should not attach listeners or fire when analytics is disabled', () => {
+      const analytics = initAnalytics(
+        /* testingMode= */ false,
+        /* embeddedMode= */ false,
+        /* enable= */ false,
+        /* analyticsId= */ 'G-TEST',
+        () => policyWithAdvancedAnalytics(true),
+        () => undefined,
+      );
+
+      analytics.traceLoadStarted('load-1' as TraceLoadId, URL_SOURCE);
+      expect(pageHideListeners).toBe(0);
+      window.dispatchEvent(new Event('pagehide'));
+      expect(gtagGlobals.dataLayer).toEqual([]);
     });
   });
 
