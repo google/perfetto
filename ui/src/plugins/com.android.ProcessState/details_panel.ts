@@ -27,6 +27,7 @@ import {DetailsShell} from '../../widgets/details_shell';
 import {GridLayout} from '../../widgets/grid_layout';
 import {Section} from '../../widgets/section';
 import {Tree, TreeNode} from '../../widgets/tree';
+import {bindsToPeerTrackUri, boundByPeerTrackUri} from './aggregators';
 
 export interface ProcessStateRow extends Row {
   readonly id: number;
@@ -89,6 +90,136 @@ export class ProcessStateDetailsPanel implements TrackEventDetailsPanel {
                       : text,
                 });
               }),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+export interface ServiceBindingRow extends Row {
+  readonly id: number;
+  readonly ts: bigint;
+  readonly dur: bigint;
+  readonly bind_id: number;
+  readonly bind_start_ts: bigint | null;
+  readonly host_upid: number;
+  readonly host_pid: number | null;
+  readonly host_process_name: string | null;
+  readonly client_upid: number;
+  readonly client_pid: number | null;
+  readonly client_process_name: string | null;
+  readonly component_name: string;
+  readonly bind_flags: string | null;
+}
+
+export class ServiceBindingDetailsPanel implements TrackEventDetailsPanel {
+  constructor(
+    private readonly trace: Trace,
+    private readonly row: ServiceBindingRow,
+    private readonly direction: 'bound_by' | 'binds_to',
+    private readonly ownerUri?: string,
+  ) {}
+
+  render(): m.Children {
+    const {trace, row, direction, ownerUri} = this;
+    const formatEndpoint = (
+      name: string | null,
+      pid: number | null,
+      upid: number,
+    ): string => {
+      if (name !== null && pid !== null) return `${name} (pid ${pid})`;
+      if (name !== null) return name;
+      return pid !== null ? `pid ${pid}` : `upid ${upid}`;
+    };
+
+    const renderEndpoint = (
+      text: string,
+      targetUri: string,
+      isSameDirection: boolean,
+      peerTitle: string,
+    ): m.Children => {
+      const resolvedUri = isSameDirection ? ownerUri : targetUri;
+      if (
+        resolvedUri === undefined ||
+        trace.tracks.getTrack(resolvedUri) === undefined
+      ) {
+        return text;
+      }
+      return m(
+        Anchor,
+        {
+          icon: Icons.UpdateSelection,
+          title: isSameDirection ? 'Show in process group' : peerTitle,
+          onclick: () => {
+            void trace.selection.selectTrackEvent(resolvedUri, row.id, {
+              scrollToSelection: true,
+            });
+          },
+        },
+        text,
+      );
+    };
+
+    return m(
+      DetailsShell,
+      {title: 'Service binding'},
+      m(
+        GridLayout,
+        m(
+          Section,
+          {title: 'Details'},
+          m(Tree, [
+            m(TreeNode, {left: 'ID', right: row.id}),
+            m(TreeNode, {
+              left: 'Start time',
+              right: m(Timestamp, {trace, ts: Time.fromRaw(row.ts)}),
+            }),
+            m(TreeNode, {
+              left: 'Duration',
+              right: m(DurationWidget, {trace, dur: row.dur}),
+            }),
+            m(TreeNode, {left: 'Bind ID', right: row.bind_id}),
+            row.bind_start_ts !== null &&
+              m(TreeNode, {
+                left: 'Bind start time',
+                right: m(Timestamp, {
+                  trace,
+                  ts: Time.fromRaw(row.bind_start_ts),
+                }),
+              }),
+            m(TreeNode, {
+              left: 'Client',
+              right: renderEndpoint(
+                formatEndpoint(
+                  row.client_process_name,
+                  row.client_pid,
+                  row.client_upid,
+                ),
+                bindsToPeerTrackUri(row.client_upid, row.host_upid),
+                direction === 'binds_to',
+                "Go to client's Binds to slice",
+              ),
+            }),
+            m(TreeNode, {
+              left: 'Host',
+              right: renderEndpoint(
+                formatEndpoint(
+                  row.host_process_name,
+                  row.host_pid,
+                  row.host_upid,
+                ),
+                boundByPeerTrackUri(row.host_upid, row.client_upid),
+                direction === 'bound_by',
+                "Go to host's Bound by slice",
+              ),
+            }),
+            m(TreeNode, {
+              left: 'Component',
+              right: row.component_name || '(unknown)',
+            }),
+            row.bind_flags !== null &&
+              m(TreeNode, {left: 'Bind flags', right: row.bind_flags}),
           ]),
         ),
       ),
