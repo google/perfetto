@@ -21,7 +21,6 @@ import type {TabDescriptor} from '../../public/tab';
 import {DurationPrecision, TimestampFormat} from '../../public/timeline';
 import type {Trace} from '../../public/trace';
 import {
-  CPU_FACET,
   defineTrackComponent,
   defineTrackRendererId,
   PROCESS_FACET,
@@ -353,7 +352,7 @@ function setup() {
     name: 'CPU 0',
     uri: 'perfetto.Cpu#0',
     renderer: TEST_TRACK_RENDERER.bind({description: 'CPU 0 scheduling'}),
-    facets: [CPU_FACET.bind({cpu: 0})],
+    facets: [PROCESS_FACET.bind({upid: 1})],
   });
   const cpu1 = new TrackNode({name: 'CPU 1', uri: 'perfetto.Cpu#1'});
   cpuGroup.addChildLast(cpu0);
@@ -423,7 +422,7 @@ describe('timeline_tools', () => {
     expect(details.description).toBe('CPU 0 scheduling');
     expect(details.rendererId).toBe(TEST_TRACK_RENDERER.id);
     expect(details.facets).toEqual({
-      [CPU_FACET.id]: {cpu: 0},
+      [PROCESS_FACET.id]: {upid: 1},
     });
   });
 

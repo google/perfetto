@@ -18,7 +18,7 @@ import {
   QUERY_COUNTER_TRACK_RENDERER,
   type QueryCounterTrackParams,
 } from '../../components/tracks/query_counter_track';
-import {CPU_FACET, type TrackFacetValue} from '../../public/track';
+import type {TrackFacetValue} from '../../public/track';
 import {TrackNode} from '../../public/workspace';
 import StandardGroupsPlugin from '../dev.perfetto.StandardGroups';
 import {NUM, NUM_NULL, STR, STR_NULL} from '../../trace_processor/query_result';
@@ -107,7 +107,6 @@ export default class implements PerfettoPlugin {
           and cpu = ${cpu}
       `,
       },
-      [CPU_FACET.bind({cpu})],
     );
   }
 

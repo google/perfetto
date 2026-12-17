@@ -16,6 +16,7 @@ import m from 'mithril';
 import {z} from 'zod';
 import {Icons} from '../../base/semantic_icons';
 import {Duration, Time} from '../../base/time';
+import type {Cpu} from '../../components/cpu';
 import {colorForPriority, colorForThread} from '../../components/colorizer';
 import {SliceTrack, ColorVariant} from '../../components/tracks/slice_track';
 import {LONG, NUM, NUM_NULL} from '../../trace_processor/query_result';
@@ -32,10 +33,10 @@ import {Anchor} from '../../widgets/anchor';
 import {SchedSliceDetailsPanel} from './sched_details_tab';
 import SchedPlugin from './index';
 
+export const NON_IDLE_SCHED_SLICES_TABLE = 'non_idle_sched_slices';
+
 export const CPU_SLICE_TRACK_PARAMS_SCHEMA = z.object({
-  tableName: z.string(),
   ucpu: z.number(),
-  cpuLabel: z.string().optional(),
 });
 
 export type CpuSliceTrackParams = z.infer<typeof CPU_SLICE_TRACK_PARAMS_SCHEMA>;
@@ -45,9 +46,9 @@ export const CPU_SLICE_TRACK_RENDERER = defineTrackRendererId(
   CPU_SLICE_TRACK_PARAMS_SCHEMA,
 );
 
-export function buildCpuSliceDataset(tableName: string, ucpu: number) {
+export function buildCpuSliceDataset(ucpu: number) {
   return new SourceDataset({
-    src: tableName,
+    src: NON_IDLE_SCHED_SLICES_TABLE,
     schema: CPU_SLICE_SCHEMA,
     filter: {
       col: 'ucpu',
@@ -59,12 +60,15 @@ export function buildCpuSliceDataset(tableName: string, ucpu: number) {
 export function registerCpuSliceTrackRenderer(
   trace: Trace,
   threads: ThreadMap,
+  cpus: ReadonlyArray<Cpu>,
 ): void {
   if (
     trace.tracks.getTrackRenderer(CPU_SLICE_TRACK_RENDERER.id) !== undefined
   ) {
     return;
   }
+
+  const cpuByUcpu = new Map(cpus.map((c) => [c.ucpu, c]));
 
   trace.tracks.registerTrackRenderer(
     defineTrackComponent<CpuSliceTrackParams>({
@@ -73,7 +77,7 @@ export function registerCpuSliceTrackRenderer(
       rootTableName: 'sched_slice',
       description: (params) =>
         m('', [
-          `Shows which threads were running on CPU ${params.cpuLabel ?? params.ucpu} over time.`,
+          `Shows which threads were running on CPU ${cpuByUcpu.get(params.ucpu)?.toString() ?? params.ucpu} over time.`,
           m('br'),
           m(
             Anchor,
@@ -92,7 +96,6 @@ export function registerCpuSliceTrackRenderer(
         const track = createCpuSliceTrack(
           trace,
           trackKey,
-          initialParams.tableName,
           initialParams.ucpu,
           threads,
         );
@@ -136,7 +139,7 @@ export function registerCpuSliceTrackRenderer(
       async resolveEventBounds(eventId, params) {
         const res = await trace.engine.query(`
           SELECT ts, dur
-          FROM ${params.tableName}
+          FROM ${NON_IDLE_SCHED_SLICES_TABLE}
           WHERE id = ${eventId} AND ucpu = ${params.ucpu}
         `);
         const row = res.maybeFirstRow({ts: LONG, dur: LONG});
@@ -153,7 +156,7 @@ export function registerCpuSliceTrackRenderer(
             SELECT
               id,
               ${windowFunc}(id) OVER (ORDER BY ts, id) AS adjacentId
-            FROM ${params.tableName}
+            FROM ${NON_IDLE_SCHED_SLICES_TABLE}
             WHERE ucpu = ${params.ucpu}
           )
           SELECT adjacentId FROM cte WHERE id = ${eventId}
@@ -198,7 +201,6 @@ type CpuSliceRow = typeof CPU_SLICE_SCHEMA;
 export function createCpuSliceTrack(
   trace: Trace,
   uri: string,
-  tableName: string,
   ucpu: number,
   threads: ThreadMap,
 ): SliceTrack<CpuSliceRow> {
@@ -209,7 +211,7 @@ export function createCpuSliceTrack(
 
     dataset: () =>
       new SourceDataset({
-        src: tableName,
+        src: NON_IDLE_SCHED_SLICES_TABLE,
         schema: CPU_SLICE_SCHEMA,
         filter: {
           col: 'ucpu',

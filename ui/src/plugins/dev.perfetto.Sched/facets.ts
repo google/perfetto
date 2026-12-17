@@ -18,8 +18,7 @@ import {defineTrackFacet} from '../../public/track';
 export const SCHED_SLICE_FACET = defineTrackFacet(
   'dev.perfetto.SchedSlice',
   z.object({
-    cpu: z.number(),
-    ucpu: z.number().optional(),
+    ucpu: z.number(),
   }),
 );
 

@@ -17,7 +17,6 @@ import m from 'mithril';
 
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
-import {CPU_FACET} from '../../public/track';
 import {TrackNode} from '../../public/workspace';
 import {NUM, NUM_NULL, STR_NULL} from '../../trace_processor/query_result';
 import {Cpu} from '../../components/cpu';
@@ -73,7 +72,6 @@ export default class implements PerfettoPlugin {
           ucpu: cpu.ucpu,
           cpuLabel: cpu.toString(),
         }),
-        facets: [CPU_FACET.bind({cpu: cpu.cpu, ucpu: cpu.ucpu})],
       });
       group.addChildInOrder(track);
     }

@@ -301,11 +301,3 @@ export const PROCESS_FACET = defineTrackFacet(
     upid: z.number(),
   }),
 );
-
-export const CPU_FACET = defineTrackFacet(
-  'dev.perfetto.Cpu',
-  z.object({
-    cpu: z.number(),
-    ucpu: z.number().optional(),
-  }),
-);

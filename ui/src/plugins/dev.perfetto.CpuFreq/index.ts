@@ -14,7 +14,7 @@
 
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
-import {CPU_FACET, TP_COUNTER_FACET} from '../../public/track';
+import {TP_COUNTER_FACET} from '../../public/track';
 import {TrackNode} from '../../public/workspace';
 import {NUM, NUM_NULL, STR_NULL} from '../../trace_processor/query_result';
 import {
@@ -117,7 +117,6 @@ export default class implements PerfettoPlugin {
           idleTrackId: idleTrackId ?? undefined,
         }),
         facets: [
-          CPU_FACET.bind({cpu, ucpu}),
           TP_COUNTER_FACET.bind({
             trackId: freqTrackId,
             type: 'cpu_frequency',

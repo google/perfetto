@@ -19,26 +19,26 @@ import {WATTSON_THREAD_FACET} from './track_kinds';
 
 // The tracks in an area selection that Wattson can attribute CPU power to.
 export interface WattsonTrackSelection {
-  readonly cpus: ReadonlyArray<number>;
+  readonly ucpus: ReadonlyArray<number>;
   readonly utids: ReadonlyArray<number>;
 }
 
 export function getWattsonTrackSelection(
   area: AreaSelection,
 ): WattsonTrackSelection {
-  const cpus: number[] = [];
+  const ucpus: number[] = [];
   const utids: number[] = [];
   for (const node of area.trackNodes ?? []) {
     const sched = node.getFacet(SCHED_SLICE_FACET);
     if (sched !== undefined) {
-      cpus.push(sched.cpu);
+      ucpus.push(sched.ucpu);
     }
     const wattsonThread = node.getFacet(WATTSON_THREAD_FACET);
     if (wattsonThread !== undefined) {
       utids.push(wattsonThread.utid);
     }
   }
-  return {cpus, utids};
+  return {ucpus, utids};
 }
 
 /**
@@ -57,23 +57,27 @@ export class WattsonTaskSummary {
 
   build(
     area: AreaSelection,
-    {cpus, utids}: WattsonTrackSelection,
+    {ucpus, utids}: WattsonTrackSelection,
   ): Promise<void> {
     if (!this.cached || !areaSelectionsEqual(this.cached.area, area)) {
-      this.cached = {area, done: this.createTaskSummary(area, cpus, utids)};
+      this.cached = {area, done: this.createTaskSummary(area, ucpus, utids)};
     }
     return this.cached.done;
   }
 
   private async createTaskSummary(
     area: AreaSelection,
-    cpus: ReadonlyArray<number>,
+    ucpus: ReadonlyArray<number>,
     utids: ReadonlyArray<number>,
   ): Promise<void> {
     const duration = area.end - area.start;
+    const cpuSubquery =
+      ucpus.length > 0
+        ? `SELECT cpu FROM cpu WHERE ucpu IN (${ucpus.join()})`
+        : undefined;
     const filters = [];
-    if (cpus.length > 0) {
-      filters.push(`cpu IN (${cpus.join()})`);
+    if (cpuSubquery !== undefined) {
+      filters.push(`cpu IN (${cpuSubquery})`);
     }
     if (utids.length > 0) {
       filters.push(`utid IN (${utids.join()})`);
@@ -104,7 +108,7 @@ export class WattsonTaskSummary {
       -- Use a dedicated CPUs table to avoid incorrectly filtering idle costs
       CREATE OR REPLACE PERFETTO TABLE _wattson_ui_selected_cpus AS
       SELECT cpu FROM _wattson_cpus
-      ${cpus.length > 0 ? `WHERE cpu IN (${cpus.join()})` : ''};
+      ${cpuSubquery !== undefined ? `WHERE cpu IN (${cpuSubquery})` : ''};
 
       -- Materialize the thread-level summary once.
       CREATE OR REPLACE PERFETTO TABLE wattson_plugin_thread_summary AS

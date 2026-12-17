@@ -25,7 +25,6 @@ import {
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
 import {
-  CPU_FACET,
   defineTrackComponent,
   defineTrackRendererId,
   TP_COUNTER_FACET,
@@ -344,10 +343,7 @@ export default class implements PerfettoPlugin {
             metric,
             yMode: 'delta',
           }),
-          facets: [
-            TP_COUNTER_FACET.bind({trackId, type: 'cpustat'}),
-            CPU_FACET.bind({cpu, ucpu}),
-          ],
+          facets: [TP_COUNTER_FACET.bind({trackId, type: 'cpustat'})],
         }),
       );
     }

@@ -37,7 +37,7 @@ export class WattsonProcessSelectionAggregator implements Aggregator {
 
   probe(area: AreaSelection) {
     const selection = getWattsonTrackSelection(area);
-    if (selection.cpus.length === 0) return undefined;
+    if (selection.ucpus.length === 0) return undefined;
 
     return {
       getGridConfig: () => this.getGridConfig(),

@@ -25,7 +25,7 @@ import type {App} from '../../public/app';
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {RouteArgs} from '../../public/route_schema';
 import type {Trace} from '../../public/trace';
-import {CPU_FACET, defineTrackRendererId} from '../../public/track';
+import {defineTrackRendererId} from '../../public/track';
 import {TrackNode} from '../../public/workspace';
 import type {Engine} from '../../trace_processor/engine';
 import {NUM} from '../../trace_processor/query_result';
@@ -306,10 +306,7 @@ async function addWattsonCpuElements(
           yRangeSharingKey: 'CpuSubsystem',
           missingEvents: missingEvents.length > 0 ? missingEvents : undefined,
         }),
-        facets: [
-          WATTSON_ESTIMATE_FACET.bind({wattson: `CPU${it.cpu}`}),
-          CPU_FACET.bind({cpu: it.cpu}),
-        ],
+        facets: [WATTSON_ESTIMATE_FACET.bind({wattson: `CPU${it.cpu}`})],
       }),
     );
   }

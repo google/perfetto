@@ -23,7 +23,6 @@ import type {Renderer} from '../base/renderer';
 import type {TrackComponent} from './track_entity';
 
 export {
-  CPU_FACET,
   defineTrackComponent,
   defineTrackFacet,
   defineTrackParamSetting,

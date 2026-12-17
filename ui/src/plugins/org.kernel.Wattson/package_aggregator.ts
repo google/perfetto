@@ -166,7 +166,7 @@ export class WattsonCpuPackageSelectionAggregator extends WattsonBasePackageSele
 
   protected doProbe(area: AreaSelection) {
     const selection = getWattsonTrackSelection(area);
-    return selection.cpus.length > 0 ? selection : undefined;
+    return selection.ucpus.length > 0 ? selection : undefined;
   }
 
   protected override async prepare(

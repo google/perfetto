@@ -45,7 +45,7 @@ export class WattsonThreadSelectionAggregator implements Aggregator {
 
   probe(area: AreaSelection): Aggregation | undefined {
     const selection = getWattsonTrackSelection(area);
-    if (selection.cpus.length === 0 && selection.utids.length === 0) {
+    if (selection.ucpus.length === 0 && selection.utids.length === 0) {
       return undefined;
     }
 

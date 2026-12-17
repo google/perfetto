@@ -20,7 +20,6 @@ import {NUM, STR} from '../../trace_processor/query_result';
 import {exists, getOrCreate} from '../../base/utils';
 import StandardGroupsPlugin from '../dev.perfetto.StandardGroups';
 import {TrackNode} from '../../public/workspace';
-import {CPU_FACET} from '../../public/track';
 import {sqlNameSafe} from '../../base/string_utils';
 import {QUERY_COUNTER_TRACK_RENDERER} from '../../components/tracks/query_counter_track';
 import RecordTraceV2Plugin, {
@@ -284,7 +283,6 @@ export default class ArmTelemetryPlugin implements PerfettoPlugin {
             renderer: QUERY_COUNTER_TRACK_RENDERER.bind({
               sqlSource: `select * from ${tableName} where cpu = ${c}`,
             }),
-            facets: [CPU_FACET.bind({cpu: c})],
           }),
         );
       }

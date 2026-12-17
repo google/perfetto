@@ -75,7 +75,7 @@ export class CpuSliceSelectionAggregator implements Aggregator {
     for (const node of area.trackNodes ?? []) {
       const params = node.getRendererParams(CPU_SLICE_TRACK_RENDERER);
       if (params === undefined) continue;
-      const dataset = buildCpuSliceDataset(params.tableName, params.ucpu);
+      const dataset = buildCpuSliceDataset(params.ucpu);
       datasets.push(dataset);
       trackDatasetMap.set(dataset, node);
     }

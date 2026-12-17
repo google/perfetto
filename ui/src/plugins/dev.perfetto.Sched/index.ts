@@ -21,11 +21,7 @@ import {QUERY_COUNTER_TRACK_RENDERER} from '../../components/tracks/query_counte
 import type {MinimapRow} from '../../public/minimap';
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
-import {
-  CPU_FACET,
-  PROCESS_FACET,
-  THREAD_FACET,
-} from '../../public/track';
+import {PROCESS_FACET, THREAD_FACET} from '../../public/track';
 import {
   getMachineCount,
   getThreadUriPrefix,
@@ -52,6 +48,7 @@ import {uriForSchedTrack} from './common';
 import {CpuSliceSelectionAggregator} from './cpu_slice_selection_aggregator';
 import {
   CPU_SLICE_TRACK_RENDERER,
+  NON_IDLE_SCHED_SLICES_TABLE,
   registerCpuSliceTrackRenderer,
 } from './cpu_slice_track';
 import {ThreadStateSelectionAggregator} from './thread_state_selection_aggregator';
@@ -126,7 +123,7 @@ export default class SchedPlugin implements PerfettoPlugin {
     }
 
     const threads = ctx.plugins.getPlugin(ThreadPlugin).getThreadMap();
-    registerCpuSliceTrackRenderer(ctx, threads);
+    registerCpuSliceTrackRenderer(ctx, threads, cpus);
     registerThreadStateTrackRenderer(ctx);
 
     const resolveSchedEvents = async (
@@ -134,25 +131,20 @@ export default class SchedPlugin implements PerfettoPlugin {
       nodes: ReadonlyArray<TrackNode>,
     ) => {
       const trackKeyByUcpu = new Map<number, string>();
-      const trackKeyByCpu = new Map<number, string>();
       for (const node of nodes) {
         const facet = node.getFacet(SCHED_SLICE_FACET);
         if (facet !== undefined) {
-          if (facet.ucpu !== undefined) {
-            trackKeyByUcpu.set(facet.ucpu, node.key);
-          }
-          trackKeyByCpu.set(facet.cpu, node.key);
+          trackKeyByUcpu.set(facet.ucpu, node.key);
         }
       }
-      if (trackKeyByUcpu.size === 0 && trackKeyByCpu.size === 0) return [];
+      if (trackKeyByUcpu.size === 0) return [];
       const res = await ctx.engine.query(
-        `SELECT id, cpu, ucpu FROM sched WHERE id IN (${ids.join(',')})`,
+        `SELECT id, ucpu FROM sched WHERE id IN (${ids.join(',')})`,
       );
       const matches = [];
-      const it = res.iter({id: NUM, cpu: NUM, ucpu: NUM});
+      const it = res.iter({id: NUM, ucpu: NUM});
       for (; it.valid(); it.next()) {
-        const trackUri =
-          trackKeyByUcpu.get(it.ucpu) ?? trackKeyByCpu.get(it.cpu);
+        const trackUri = trackKeyByUcpu.get(it.ucpu);
         if (trackUri !== undefined) {
           matches.push({eventId: it.id, trackUri});
         }
@@ -171,17 +163,13 @@ export default class SchedPlugin implements PerfettoPlugin {
       name: 'CPU sched tracks',
       async search(nodes, searchTerm, engine) {
         const trackKeyByUcpu = new Map<number, string>();
-        const trackKeyByCpu = new Map<number, string>();
         for (const node of nodes) {
           const facet = node.getFacet(SCHED_SLICE_FACET);
           if (facet !== undefined) {
-            if (facet.ucpu !== undefined) {
-              trackKeyByUcpu.set(facet.ucpu, node.key);
-            }
-            trackKeyByCpu.set(facet.cpu, node.key);
+            trackKeyByUcpu.set(facet.ucpu, node.key);
           }
         }
-        if (trackKeyByUcpu.size === 0 && trackKeyByCpu.size === 0) return [];
+        if (trackKeyByUcpu.size === 0) return [];
 
         const searchLiteral = escapeSearchQuery(searchTerm);
         const utidRes = await engine.query(`
@@ -198,16 +186,15 @@ export default class SchedPlugin implements PerfettoPlugin {
         if (utids.length === 0) return [];
 
         const res = await engine.query(`
-          SELECT id, ts, cpu, ucpu
+          SELECT id, ts, ucpu
           FROM sched
           WHERE utid IN (${utids.join(',')})
           ORDER BY ts
         `);
         const matches = [];
-        const it = res.iter({id: NUM, ts: LONG, cpu: NUM, ucpu: NUM});
+        const it = res.iter({id: NUM, ts: LONG, ucpu: NUM});
         for (; it.valid(); it.next()) {
-          const trackKey =
-            trackKeyByUcpu.get(it.ucpu) ?? trackKeyByCpu.get(it.cpu);
+          const trackKey = trackKeyByUcpu.get(it.ucpu);
           if (trackKey !== undefined) {
             matches.push({
               eventId: it.id,
@@ -272,7 +259,7 @@ export default class SchedPlugin implements PerfettoPlugin {
         for (const node of nodes) {
           const facet = node.getFacet(SCHED_SLICE_FACET);
           if (facet !== undefined) {
-            trackKeyByUcpu.set(facet.ucpu ?? facet.cpu, node.key);
+            trackKeyByUcpu.set(facet.ucpu, node.key);
           }
         }
         if (trackKeyByUcpu.size === 0) return [];
@@ -323,9 +310,9 @@ export default class SchedPlugin implements PerfettoPlugin {
 
     const cpuToClusterType = await this.getAndroidCpuClusterTypes(ctx.engine);
 
-    const table = await createPerfettoTable({
+    await createPerfettoTable({
       engine: ctx.engine,
-      name: 'non_idle_sched_slices',
+      name: NON_IDLE_SCHED_SLICES_TABLE,
       as: `
         SELECT
           s.id,
@@ -359,15 +346,8 @@ export default class SchedPlugin implements PerfettoPlugin {
         new TrackNode({
           name,
           uri,
-          renderer: CPU_SLICE_TRACK_RENDERER.bind({
-            tableName: table.name,
-            ucpu: cpu.ucpu,
-            cpuLabel: cpu.toString(),
-          }),
-          facets: [
-            SCHED_SLICE_FACET.bind({cpu: cpu.cpu, ucpu: cpu.ucpu}),
-            CPU_FACET.bind({cpu: cpu.cpu, ucpu: cpu.ucpu}),
-          ],
+          renderer: CPU_SLICE_TRACK_RENDERER.bind({ucpu: cpu.ucpu}),
+          facets: [SCHED_SLICE_FACET.bind({ucpu: cpu.ucpu})],
         }),
       );
     }

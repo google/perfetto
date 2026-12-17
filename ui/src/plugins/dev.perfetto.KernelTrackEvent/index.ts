@@ -16,7 +16,6 @@ import {ensureExists} from '../../base/assert';
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
 import {
-  CPU_FACET,
   PROCESS_FACET,
   THREAD_FACET,
   TP_COUNTER_FACET,
@@ -140,7 +139,6 @@ export default class implements PerfettoPlugin {
               }),
             ]
           : []),
-        ...(cpu !== null ? [CPU_FACET.bind({cpu})] : []),
       ];
 
       // Create pure ECS TrackNode and add it to the relevant group.
