@@ -660,7 +660,7 @@ export default class GpuPlugin implements PerfettoPlugin {
             trackName,
             description: it.description ?? undefined,
           }),
-          facets: [TP_SLICE_FACET.bind({trackIds, rootTable: 'slice'})],
+          facets: [TP_SLICE_FACET.bind({trackIds})],
         }),
       );
     }

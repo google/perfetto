@@ -330,7 +330,7 @@ export class GroupSummaryTrack
           name: node.name || node.key,
           dataset: new SourceDataset({
             schema: sliceSchema,
-            src: sliceFacet.rootTable ?? 'slice',
+            src: 'slice',
             filter: {
               col: 'track_id',
               in: sliceFacet.trackIds,

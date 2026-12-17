@@ -106,12 +106,7 @@ export default class AndroidInputLifecyclePlugin implements PerfettoPlugin {
       id: 'android_input_lifecycle',
       name: 'Input Lifecycle',
       create: (_sel, node) => {
-        const sliceFacet = node.getFacet(TP_SLICE_FACET);
-        const isSliceTable =
-          sliceFacet !== undefined &&
-          (sliceFacet.rootTable === undefined ||
-            sliceFacet.rootTable === 'slice');
-        if (!isSliceTable) return undefined;
+        if (!node.hasFacet(TP_SLICE_FACET)) return undefined;
         return {
           render: () => {
             const {data: rows} = this.useRows(trace, source);
@@ -235,10 +230,7 @@ export default class AndroidInputLifecyclePlugin implements PerfettoPlugin {
         ? (trace.currentWorkspace.getTrackById(selection.trackUri) ??
           trace.currentWorkspace.getTrackByUri(selection.trackUri))
         : undefined;
-    const sliceFacet = selectedNode?.getFacet(TP_SLICE_FACET);
-    const isSliceTable =
-      sliceFacet !== undefined &&
-      (sliceFacet.rootTable === undefined || sliceFacet.rootTable === 'slice');
+    const isSliceTable = selectedNode?.hasFacet(TP_SLICE_FACET) ?? false;
     if (selection.kind !== 'track_event' || !isSliceTable) {
       this.lastAppliedEventId = undefined;
       this.visibleRowIds.clear();

@@ -83,7 +83,7 @@ export default class FirefoxProfilerMarkersPlugin implements PerfettoPlugin {
           sortOrder: 30,
           renderer: TP_SLICE_TRACK_RENDERER.bind({trackIds: [r.trackId]}),
           facets: [
-            TP_SLICE_FACET.bind({trackIds: [r.trackId], rootTable: 'slice'}),
+            TP_SLICE_FACET.bind({trackIds: [r.trackId]}),
             THREAD_FACET.bind({utid: r.utid}),
           ],
         }),

@@ -146,7 +146,7 @@ export default class TraceProcessorTrackPlugin implements PerfettoPlugin {
         const trackKeyByTpTrackId = new Map<number, string>();
         for (const node of nodes) {
           const facet = node.getFacet(TP_SLICE_FACET);
-          if (facet !== undefined && (facet.rootTable ?? 'slice') === 'slice') {
+          if (facet !== undefined) {
             for (const tid of facet.trackIds) {
               trackKeyByTpTrackId.set(tid, node.key);
             }
@@ -567,7 +567,6 @@ export default class TraceProcessorTrackPlugin implements PerfettoPlugin {
           facets: [
             TP_SLICE_FACET.bind({
               trackIds,
-              rootTable: 'slice',
               depthTableName,
             }),
             ...(hasCallstacks === 1
@@ -640,9 +639,6 @@ export default class TraceProcessorTrackPlugin implements PerfettoPlugin {
           name: trackName,
           chips: getDimensionChips(dimensions, [trackId], topLevelGroup, null),
           renderer: TP_STATE_TRACK_RENDERER.bind({trackId, trackName}),
-          facets: [
-            TP_SLICE_FACET.bind({trackIds: [trackId], rootTable: 'state'}),
-          ],
         }),
       );
     }
@@ -795,7 +791,7 @@ export default class TraceProcessorTrackPlugin implements PerfettoPlugin {
     const trackIds = [];
     for (const node of currentSelection.trackNodes ?? []) {
       const facet = node.getFacet(TP_SLICE_FACET);
-      if (facet !== undefined && (facet.rootTable ?? 'slice') === 'slice') {
+      if (facet !== undefined) {
         trackIds.push(...facet.trackIds);
       }
     }
@@ -1048,7 +1044,7 @@ export default class TraceProcessorTrackPlugin implements PerfettoPlugin {
         const trackKeyByTpTrackId = new Map<number, string>();
         for (const node of nodes) {
           const facet = node.getFacet(TP_SLICE_FACET);
-          if (facet !== undefined && (facet.rootTable ?? 'slice') === 'slice') {
+          if (facet !== undefined) {
             for (const tid of facet.trackIds) {
               trackKeyByTpTrackId.set(tid, node.key);
             }

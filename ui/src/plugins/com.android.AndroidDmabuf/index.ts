@@ -145,7 +145,7 @@ async function addGlobalAllocs(ctx: Trace, parent: () => TrackNode) {
       hasId: true,
       rootTableName: 'slice',
     }),
-    facets: [TP_SLICE_FACET.bind({trackIds: ids, rootTable: 'slice'})],
+    facets: [TP_SLICE_FACET.bind({trackIds: ids})],
   });
   parent().addChildInOrder(node);
 }

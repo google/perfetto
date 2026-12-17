@@ -292,12 +292,9 @@ export default class TrackEventPlugin implements PerfettoPlugin {
           trackId,
           trackName,
         });
-        facets.push(
-          TP_SLICE_FACET.bind({trackIds, rootTable: 'state'}),
-          ...(hasCallstacks === 1
-            ? [TP_CALLSTACK_FACET.bind({hasCallstacks: true})]
-            : []),
-        );
+        if (hasCallstacks === 1) {
+          facets.push(TP_CALLSTACK_FACET.bind({hasCallstacks: true}));
+        }
       } else if (hasData) {
         const depthTableName =
           trackIds.length > 1 ? '__trackevent_track_layout_depth' : undefined;
@@ -311,7 +308,6 @@ export default class TrackEventPlugin implements PerfettoPlugin {
         facets.push(
           TP_SLICE_FACET.bind({
             trackIds,
-            rootTable: 'slice',
             depthTableName,
           }),
           ...(hasCallstacks === 1

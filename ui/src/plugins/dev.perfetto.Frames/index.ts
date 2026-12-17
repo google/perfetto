@@ -141,7 +141,7 @@ export default class FramesPlugin implements PerfettoPlugin {
         sortOrder: TIMELINE_SORT_ORDER,
         renderer: EXPECTED_FRAMES_TRACK_RENDERER.bind({upid, maxDepth}),
         facets: [
-          TP_SLICE_FACET.bind({trackIds, rootTable: 'slice'}),
+          TP_SLICE_FACET.bind({trackIds}),
           PROCESS_FACET.bind({upid}),
         ],
       });
@@ -197,7 +197,7 @@ export default class FramesPlugin implements PerfettoPlugin {
           useExperimentalJank: false,
         }),
         facets: [
-          TP_SLICE_FACET.bind({trackIds, rootTable: 'slice'}),
+          TP_SLICE_FACET.bind({trackIds}),
           PROCESS_FACET.bind({upid}),
         ],
       });
@@ -218,7 +218,7 @@ export default class FramesPlugin implements PerfettoPlugin {
               useExperimentalJank: true,
             }),
             facets: [
-              TP_SLICE_FACET.bind({trackIds, rootTable: 'slice'}),
+              TP_SLICE_FACET.bind({trackIds}),
               PROCESS_FACET.bind({upid}),
             ],
           }),

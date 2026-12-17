@@ -76,7 +76,7 @@ export function findSliceTrackDataset(
     n.getFacet(TP_SLICE_FACET)?.trackIds.includes(trackId),
   );
   const facet = node?.getFacet(TP_SLICE_FACET);
-  if (facet === undefined || (facet.rootTable ?? 'slice') !== 'slice') {
+  if (facet === undefined) {
     return undefined;
   }
   return new SourceDataset({
@@ -93,7 +93,7 @@ export function findWholeTraceSliceDataset(trace: Trace): Dataset | undefined {
   const trackIds = new Set<number>();
   for (const node of trace.currentWorkspace.flatTracks) {
     const facet = node.getFacet(TP_SLICE_FACET);
-    if (facet !== undefined && (facet.rootTable ?? 'slice') === 'slice') {
+    if (facet !== undefined) {
       for (const id of facet.trackIds) {
         trackIds.add(id);
       }

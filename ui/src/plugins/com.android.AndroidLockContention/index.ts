@@ -123,10 +123,7 @@ export default class AndroidLockContentionPlugin implements PerfettoPlugin {
     const node =
       trace.currentWorkspace.getTrackById(sel.trackUri) ??
       trace.currentWorkspace.getTrackByUri(sel.trackUri);
-    const sliceFacet = node?.getFacet(TP_SLICE_FACET);
-    const isSliceTable =
-      sliceFacet !== undefined &&
-      (sliceFacet.rootTable === undefined || sliceFacet.rootTable === 'slice');
+    const isSliceTable = node?.hasFacet(TP_SLICE_FACET) ?? false;
     return isSliceTable && this.contentionSliceIds.has(sel.eventId);
   }
 

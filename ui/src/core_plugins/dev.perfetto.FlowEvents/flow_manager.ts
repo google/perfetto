@@ -434,7 +434,7 @@ export class FlowManager {
 
     for (const node of area.trackNodes) {
       const facet = node.getFacet(TP_SLICE_FACET);
-      if (facet !== undefined && (facet.rootTable ?? 'slice') === 'slice') {
+      if (facet !== undefined) {
         for (const trackId of facet.trackIds) {
           trackIds.add(trackId);
         }
@@ -528,9 +528,7 @@ export class FlowManager {
       const tpSliceFacet = this.workspaces?.currentWorkspace
         .getTrackByUri(selection.trackUri)
         ?.getFacet(TP_SLICE_FACET);
-      const isFacetSliceTrack =
-        tpSliceFacet !== undefined &&
-        (tpSliceFacet.rootTable ?? 'slice') === 'slice';
+      const isFacetSliceTrack = tpSliceFacet !== undefined;
       if (isFacetSliceTrack) {
         this.sliceSelected(selection.eventId);
       } else {

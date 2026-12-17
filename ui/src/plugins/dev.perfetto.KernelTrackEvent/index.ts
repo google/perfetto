@@ -162,7 +162,7 @@ export default class implements PerfettoPlugin {
               trackName: displayTrackName,
             }),
             facets: [
-              TP_SLICE_FACET.bind({trackIds: [trackId], rootTable: 'slice'}),
+              TP_SLICE_FACET.bind({trackIds: [trackId]}),
               ...sharedFacets,
             ],
           });
