@@ -100,8 +100,6 @@ export class Combobox implements m.ClassComponent<ComboboxAttrs> {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
         this.isOpen = true;
-        // totalItems is 0 while the popup is closed (the options list is not
-        // built), so clamp to 0 to avoid ending up with a negative index.
         this.highlightIdx = Math.max(
           0,
           Math.min(this.highlightIdx + 1, totalItems - 1),
@@ -112,7 +110,6 @@ export class Combobox implements m.ClassComponent<ComboboxAttrs> {
       } else if (e.key === 'Enter') {
         e.preventDefault();
         if (this.isOpen) {
-          // There may be nothing to select, e.g. no suggestions and no text.
           const item = allItems[this.highlightIdx];
           if (item !== undefined) {
             onChange(item.value);

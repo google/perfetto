@@ -16,23 +16,12 @@ import m from 'mithril';
 import {afterEach, beforeEach, describe, expect, test} from 'vitest';
 import {Combobox} from './combobox';
 
-// DOM tests for the keyboard navigation of Combobox.
-//
-// The combobox is mounted into `container` (jsdom) as a controlled component
-// and driven with synthetic focus/keydown events on its input. The popup
-// content is rendered in a portal, so items are queried from `document`.
-//
-// Exceptions thrown from DOM event handlers don't propagate to the code that
-// dispatched the event: they are reported as 'error' events on window, which
-// we collect in `errors`.
-
 let container: HTMLElement;
 let errors: string[];
 let origScrollIntoView: typeof Element.prototype.scrollIntoView;
 
 function onWindowError(e: ErrorEvent) {
   errors.push(e.message);
-  // Stop jsdom from also dumping the error on the console.
   e.preventDefault();
 }
 
@@ -41,7 +30,6 @@ beforeEach(() => {
   document.body.appendChild(container);
   errors = [];
   window.addEventListener('error', onWindowError);
-  // Not implemented by jsdom, but called by the highlighted item.
   origScrollIntoView = Element.prototype.scrollIntoView;
   Element.prototype.scrollIntoView = () => {};
 });
@@ -115,7 +103,6 @@ describe('Combobox keyboard navigation', () => {
     cb.press('Escape');
     expect(cb.items()).toHaveLength(0);
 
-    // The popup is closed, but the input is still focused.
     cb.press('ArrowDown');
     expect(cb.items()).toHaveLength(3);
     expect(cb.highlightedIdx()).toBe(0);
