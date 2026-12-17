@@ -139,19 +139,6 @@ export default class TrackEventPlugin implements PerfettoPlugin {
       `,
     });
 
-    // Step 2: Create shared depth table for slice tracks with multiple trackIds
-    await createPerfettoTable({
-      name: '__trackevent_track_layout_depth',
-      engine: ctx.engine,
-      as: `
-        select id, t.minTrackId, layout_depth as depth
-        from __track_event_tracks t
-        join experimental_slice_layout(t.trackIds) s
-        where isCounter = 0 and isState = 0 and trackCount > 1
-        order by s.id
-      `,
-    });
-
     const res = await ctx.engine.query('select * from __track_event_tracks');
     const it = res.iter({
       upid: NUM_NULL,
@@ -297,19 +284,13 @@ export default class TrackEventPlugin implements PerfettoPlugin {
           facets.push(TP_CALLSTACK_FACET.bind({hasCallstacks: true}));
         }
       } else if (hasData) {
-        const depthTableName =
-          trackIds.length > 1 ? '__trackevent_track_layout_depth' : undefined;
         renderer = TP_SLICE_TRACK_RENDERER.bind({
           trackIds,
-          depthTableName,
           description: description ?? undefined,
           trackName,
         });
         facets.push(
-          TP_SLICE_FACET.bind({
-            trackIds,
-            depthTableName,
-          }),
+          TP_SLICE_FACET.bind({trackIds}),
           ...(hasCallstacks === 1
             ? [TP_CALLSTACK_FACET.bind({hasCallstacks: true})]
             : []),

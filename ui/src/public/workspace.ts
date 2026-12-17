@@ -671,7 +671,10 @@ export class TrackNode {
     this.removeFromIndex(child);
     this.propagateRemoval(child);
     if (prunePins && prevWorkspace !== undefined) {
-      const removedIds = new Set<string>([child.id, ...child.tracksById.keys()]);
+      const removedIds = new Set<string>([
+        child.id,
+        ...child.tracksById.keys(),
+      ]);
       prevWorkspace._prunePinnedIds(removedIds);
     }
     prevWorkspace?._notifyNodesRemoved();

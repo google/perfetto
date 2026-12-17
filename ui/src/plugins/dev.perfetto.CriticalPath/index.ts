@@ -26,6 +26,7 @@ import {
 import type {PerfettoPlugin} from '../../public/plugin';
 import {asUtid, type Utid} from '../../components/sql_utils/core_types';
 import QueryPagePlugin from '../dev.perfetto.QueryPage';
+import SchedPlugin from '../dev.perfetto.Sched';
 import {showModal} from '../../widgets/modal';
 import {
   CRITICAL_PATH_CMD,
@@ -170,7 +171,7 @@ async function getUtid(trace: Trace): Promise<Utid | undefined> {
 
 export default class implements PerfettoPlugin {
   static readonly id = 'dev.perfetto.CriticalPath';
-  static readonly dependencies = [QueryPagePlugin];
+  static readonly dependencies = [QueryPagePlugin, SchedPlugin];
   async onTraceLoad(ctx: Trace): Promise<void> {
     // The 3 commands below are used in two contextes:
     // 1. By clicking a slice and using the command palette. In this case the

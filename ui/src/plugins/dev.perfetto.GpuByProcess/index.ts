@@ -14,12 +14,7 @@
 
 import {z} from 'zod';
 import {AsyncDisposableStack} from '../../base/disposable_stack';
-import {
-  NUM,
-  NUM_NULL,
-  STR,
-  STR_NULL,
-} from '../../trace_processor/query_result';
+import {NUM, NUM_NULL, STR, STR_NULL} from '../../trace_processor/query_result';
 import type {Engine} from '../../trace_processor/engine';
 import {createPerfettoTable} from '../../trace_processor/sql_utils';
 import type {Trace} from '../../public/trace';

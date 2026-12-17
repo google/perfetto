@@ -105,7 +105,11 @@ export function registerThreadStateTrackRenderer(trace: Trace): void {
         {trackKey},
         initialParams,
       ): TrackComponentInstance<ThreadStateTrackParams> => {
-        const track = createThreadStateTrack(trace, trackKey, initialParams.utid);
+        const track = createThreadStateTrack(
+          trace,
+          trackKey,
+          initialParams.utid,
+        );
 
         return {
           render(ctx, _params) {

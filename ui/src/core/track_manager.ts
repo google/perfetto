@@ -222,11 +222,7 @@ export class TrackManagerImpl implements TrackManager, Disposable {
 
     const parsed = node.parseRendererParams(component.schema);
     if (!parsed.ok) {
-      return createErrorTrackWrapper(
-        node.id,
-        parsed.error,
-        component.pluginId,
-      );
+      return createErrorTrackWrapper(node.id, parsed.error, component.pluginId);
     }
 
     const instanceKey = `${binding.id}::${node.id}`;

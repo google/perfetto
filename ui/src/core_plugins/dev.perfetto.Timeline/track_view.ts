@@ -37,10 +37,7 @@ import {AppImpl} from '../../core/app_impl';
 import {PerfStats, runningStatStr} from '../../core/perf_stats';
 import {raf} from '../../core/raf_scheduler';
 import type {TraceImpl} from '../../core/trace_impl';
-import type {
-  BoundTrackInstance,
-  TrackWrapper,
-} from '../../core/track_manager';
+import type {BoundTrackInstance, TrackWrapper} from '../../core/track_manager';
 import type {TrackNode, Workspace} from '../../public/workspace';
 import {Button} from '../../widgets/button';
 import {MenuDivider, MenuItem, MenuTitle, PopupMenu} from '../../widgets/menu';

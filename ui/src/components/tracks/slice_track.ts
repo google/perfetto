@@ -445,7 +445,10 @@ export class SliceTrack<T extends RowSchema> implements Disposable {
       rootTableName: config.rootTableName,
       settings: config.settings,
       pluginId: config.pluginId,
-      createInstance: ({trackKey}, initialParams): TrackComponentInstance<P> => {
+      createInstance: (
+        {trackKey},
+        initialParams,
+      ): TrackComponentInstance<P> => {
         let currentParams = initialParams;
         const prepareQueue =
           config.prepare !== undefined ? new AtomicTaskQueue() : undefined;

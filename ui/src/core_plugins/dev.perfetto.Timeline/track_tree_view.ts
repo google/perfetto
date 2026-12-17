@@ -262,7 +262,11 @@ export class TrackTreeView implements m.ClassComponent<TrackTreeViewAttrs> {
 
       const childNodes: m.Children = [];
       let atLeastOneChildVisible = false;
-      if (!isFlatList && (node.expanded || filtersApplied) && node.hasChildren) {
+      if (
+        !isFlatList &&
+        (node.expanded || filtersApplied) &&
+        node.hasChildren
+      ) {
         for (const child of node.children) {
           const {vnodes, isVisible} = renderTrack(
             child,

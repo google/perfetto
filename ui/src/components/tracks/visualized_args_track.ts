@@ -105,7 +105,8 @@ export function registerVisualizedArgsTrackRenderer(trace: Trace): void {
       },
       getTrackShellButtons: (params) =>
         m(Button, {
-          onclick: () => removeVisualizedArgsTracksForArg(trace, params.argName),
+          onclick: () =>
+            removeVisualizedArgsTracksForArg(trace, params.argName),
           icon: Icons.Close,
           title: 'Close all visualised args tracks for this arg',
           compact: true,
@@ -118,7 +119,9 @@ export function registerVisualizedArgsTrackRenderer(trace: Trace): void {
     name: 'Slice Details',
     priority: 10,
     create(_sel, node) {
-      if (node.getRendererParams(VISUALIZED_ARGS_TRACK_RENDERER) === undefined) {
+      if (
+        node.getRendererParams(VISUALIZED_ARGS_TRACK_RENDERER) === undefined
+      ) {
         return undefined;
       }
       return new ThreadSliceDetailsPanel(trace);

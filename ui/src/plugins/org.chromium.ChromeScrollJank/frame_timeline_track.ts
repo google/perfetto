@@ -97,8 +97,7 @@ export function registerFrameTimelineTrackRenderer(trace: Trace): void {
       trace,
       rootTableName: (params) => params.tableName,
       dataset: (params) => buildDataset(params.tableName),
-      colorizer: (row) =>
-        toColorScheme(row.type) ?? getColorForSlice(row.name),
+      colorizer: (row) => toColorScheme(row.type) ?? getColorForSlice(row.name),
     }),
   );
 

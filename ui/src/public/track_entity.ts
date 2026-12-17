@@ -270,7 +270,6 @@ export const TP_SLICE_FACET = defineTrackFacet(
   'dev.perfetto.TpSlice',
   z.object({
     trackIds: z.array(z.number()).readonly(),
-    depthTableName: z.string().optional(),
   }),
 );
 

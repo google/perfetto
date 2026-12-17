@@ -100,8 +100,7 @@ function probeScope(
     const facet = node.getFacet(PROCESS_STATE_TRACK_FACET);
     if (facet === undefined) continue;
     if (facet.type === processTag && facet.upid !== undefined) {
-      const value =
-        valueTag === 'capability' ? facet.capability : undefined;
+      const value = valueTag === 'capability' ? facet.capability : undefined;
       if (typeof value === 'string') {
         values.push({upid: facet.upid, value});
       } else {

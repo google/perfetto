@@ -55,7 +55,9 @@ export const OOM_SCORE_TRACK_RENDERER = defineTrackRendererId(
 );
 
 export function registerOomScoreTrackRenderer(trace: Trace): void {
-  if (trace.tracks.getTrackRenderer(OOM_SCORE_TRACK_RENDERER.id) !== undefined) {
+  if (
+    trace.tracks.getTrackRenderer(OOM_SCORE_TRACK_RENDERER.id) !== undefined
+  ) {
     return;
   }
 

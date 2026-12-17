@@ -139,7 +139,9 @@ function renderDescription(blurb: string): m.Children {
 }
 
 function registerCoarseCpuTrackRenderer(trace: Trace): void {
-  if (trace.tracks.getTrackRenderer(COARSE_CPU_TRACK_RENDERER.id) !== undefined) {
+  if (
+    trace.tracks.getTrackRenderer(COARSE_CPU_TRACK_RENDERER.id) !== undefined
+  ) {
     return;
   }
 

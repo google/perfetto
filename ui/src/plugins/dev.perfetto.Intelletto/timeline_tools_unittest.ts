@@ -630,9 +630,9 @@ describe('timeline_tools', () => {
       targetParentId: group.id,
       position: 'first',
     });
-    expect(
-      trace.currentWorkspace.getTrackById(sfInWs.id)?.parent?.id,
-    ).toBe(group.id);
+    expect(trace.currentWorkspace.getTrackById(sfInWs.id)?.parent?.id).toBe(
+      group.id,
+    );
 
     await reg.call('rename_track', {
       trackUri: sfInWs.id,

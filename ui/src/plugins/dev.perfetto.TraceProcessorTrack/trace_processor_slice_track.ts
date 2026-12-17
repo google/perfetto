@@ -44,7 +44,6 @@ export const TP_CALLSTACK_FACET = defineTrackFacet(
 export const TP_SLICE_TRACK_PARAMS_SCHEMA = z.object({
   trackIds: z.array(z.number()).readonly(),
   maxDepth: z.number().optional(),
-  depthTableName: z.string().optional(),
   description: z.string().optional(),
   schemaType: z.string().optional(),
   trackName: z.string().optional(),
@@ -61,10 +60,17 @@ export const TP_SLICE_TRACK_RENDERER = defineTrackRendererId(
 
 const sliceSchemaByType = new Map(SLICE_TRACK_SCHEMAS.map((s) => [s.type, s]));
 
-function buildSyncDataset(
-  trackIds: ReadonlyArray<number>,
-  depthTableName?: string,
-) {
+function asyncSliceDepthTableName(trackIds: ReadonlyArray<number>): string {
+  const key = trackIds.join(',');
+  let hash = 2166136261;
+  for (let i = 0; i < key.length; i++) {
+    hash ^= key.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `__async_slice_depth_${(hash >>> 0).toString(16)}`;
+}
+
+function buildSyncDataset(trackIds: ReadonlyArray<number>) {
   assertTrue(trackIds.length > 0);
 
   if (trackIds.length === 1) {
@@ -91,7 +97,7 @@ function buildSyncDataset(
     });
   }
 
-  const tableName = depthTableName ?? `__async_slice_depth_${trackIds[0]}`;
+  const tableName = asyncSliceDepthTableName(trackIds);
   return new SourceDataset({
     schema,
     select: {
@@ -151,10 +157,10 @@ export function registerTraceProcessorSliceTrackRenderer(trace: Trace): void {
         return params.description;
       },
       prepare: (params) => {
-        if (params.trackIds.length <= 1 || params.depthTableName !== undefined) {
+        if (params.trackIds.length <= 1) {
           return undefined;
         }
-        const tableName = `__async_slice_depth_${params.trackIds[0]}`;
+        const tableName = asyncSliceDepthTableName(params.trackIds);
         return {
           key: params.trackIds.join(','),
           compute: async () => {
@@ -164,16 +170,15 @@ export function registerTraceProcessorSliceTrackRenderer(trace: Trace): void {
               as: `
                 select
                   id,
-                  layout_depth as depth,
-                  ${Math.min(...params.trackIds)} AS minTrackId
+                  layout_depth as depth
                 from experimental_slice_layout('${params.trackIds.join(',')}')
+                order by id
               `,
             });
           },
         };
       },
-      dataset: (params) =>
-        buildSyncDataset(params.trackIds, params.depthTableName),
+      dataset: (params) => buildSyncDataset(params.trackIds),
       sliceName: (row) => (row.name === null ? '[null]' : row.name),
       fillRatio: (row) => {
         if (row.dur > 0n && row.thread_dur !== null) {

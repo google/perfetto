@@ -295,9 +295,9 @@ export interface CounterOptions {
   readonly endTs?: time;
 }
 
-export function counterDisplayParamSettings<P extends CounterDisplayParams>(
-  defaults?: {readonly yMode?: YMode},
-): ReadonlyArray<TrackParamSetting<P>> {
+export function counterDisplayParamSettings<
+  P extends CounterDisplayParams,
+>(defaults?: {readonly yMode?: YMode}): ReadonlyArray<TrackParamSetting<P>> {
   const defaultYMode = defaults?.yMode ?? 'value';
   return [
     defineTrackParamSetting<P, YMode>({
@@ -503,7 +503,10 @@ export class CounterTrack implements Disposable {
       rootTableName: config.rootTableName,
       settings: config.settings,
       pluginId: config.pluginId,
-      createInstance: ({trackKey}, initialParams): TrackComponentInstance<P> => {
+      createInstance: (
+        {trackKey},
+        initialParams,
+      ): TrackComponentInstance<P> => {
         let currentParams = initialParams;
         const prepareQueue =
           config.prepare !== undefined ? new AtomicTaskQueue() : undefined;

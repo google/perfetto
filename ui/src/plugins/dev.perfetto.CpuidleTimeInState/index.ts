@@ -89,15 +89,12 @@ export default class implements PerfettoPlugin {
       machineLabelIndex: machine.labelIndex,
       numMachines: machine.count,
     });
-    this.addCounterTrack(
-      name,
-      group,
-      {
-        unit: 'percent',
-        yOverrideMaximum: 100,
-        yOverrideMinimum: 0,
-        modules: ['linux.cpu.idle_time_in_state'],
-        sqlSource: `
+    this.addCounterTrack(name, group, {
+      unit: 'percent',
+      yOverrideMaximum: 100,
+      yOverrideMinimum: 0,
+      modules: ['linux.cpu.idle_time_in_state'],
+      sqlSource: `
         select
           ts,
           idle_percentage as value
@@ -106,8 +103,7 @@ export default class implements PerfettoPlugin {
           and state = ${sqlValueToSqliteString(state)}
           and cpu = ${cpu}
       `,
-      },
-    );
+    });
   }
 
   async onTraceLoad(ctx: Trace): Promise<void> {

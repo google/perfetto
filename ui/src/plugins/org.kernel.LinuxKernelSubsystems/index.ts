@@ -17,12 +17,7 @@ import type {Trace} from '../../public/trace';
 import {TP_SLICE_FACET} from '../../public/track';
 import {getMachineCount, getTrackName} from '../../public/utils';
 import {TrackNode} from '../../public/workspace';
-import {
-  NUM,
-  NUM_NULL,
-  STR,
-  STR_NULL,
-} from '../../trace_processor/query_result';
+import {NUM, NUM_NULL, STR, STR_NULL} from '../../trace_processor/query_result';
 import TraceProcessorTrackPlugin from '../dev.perfetto.TraceProcessorTrack';
 import {TP_SLICE_TRACK_RENDERER} from '../dev.perfetto.TraceProcessorTrack/trace_processor_slice_track';
 

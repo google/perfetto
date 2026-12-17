@@ -32,9 +32,7 @@ import {
   EXPECTED_FRAMES_TRACK_RENDERER,
   registerExpectedFramesTrackRenderer,
 } from './expected_frames_track';
-import {
-  FrameSelectionAggregator,
-} from './frame_selection_aggregator';
+import {FrameSelectionAggregator} from './frame_selection_aggregator';
 import type {Setting} from '../../public/settings';
 import {z} from 'zod';
 
@@ -137,10 +135,7 @@ export default class FramesPlugin implements PerfettoPlugin {
         name: EXPECTED_TIMELINE_TRACK_NAME,
         sortOrder: TIMELINE_SORT_ORDER,
         renderer: EXPECTED_FRAMES_TRACK_RENDERER.bind({upid, maxDepth}),
-        facets: [
-          TP_SLICE_FACET.bind({trackIds}),
-          PROCESS_FACET.bind({upid}),
-        ],
+        facets: [TP_SLICE_FACET.bind({trackIds}), PROCESS_FACET.bind({upid})],
       });
       group?.addChildInOrder(track);
     }
@@ -191,10 +186,7 @@ export default class FramesPlugin implements PerfettoPlugin {
           maxDepth,
           useExperimentalJank: false,
         }),
-        facets: [
-          TP_SLICE_FACET.bind({trackIds}),
-          PROCESS_FACET.bind({upid}),
-        ],
+        facets: [TP_SLICE_FACET.bind({trackIds}), PROCESS_FACET.bind({upid})],
       });
       group?.addChildInOrder(actualTimeline);
       this.addLayers(actualTimeline, upid, layersByProcess.get(upid));

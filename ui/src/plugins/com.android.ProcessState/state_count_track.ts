@@ -62,7 +62,8 @@ function toCountSource(params: ProcessStateCountTrackParams): CountSource {
     label: params.label,
     concurrencyTable: params.concurrencyTable,
     intervalsTable: params.intervalsTable,
-    trackUri: params.trackKind === 'freezer' ? freezerTrackUri : processTrackUri,
+    trackUri:
+      params.trackKind === 'freezer' ? freezerTrackUri : processTrackUri,
   };
 }
 

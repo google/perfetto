@@ -151,9 +151,7 @@ export function registerActualFramesTrackRenderer(trace: Trace): void {
         renderActualFrameTooltip(slice.row, params.useExperimentalJank),
       colorizer: (row, params) =>
         getColorSchemeForJank(
-          params.useExperimentalJank
-            ? row.jank_tag_experimental
-            : row.jank_tag,
+          params.useExperimentalJank ? row.jank_tag_experimental : row.jank_tag,
           row.jank_severity_type,
         ),
     }),

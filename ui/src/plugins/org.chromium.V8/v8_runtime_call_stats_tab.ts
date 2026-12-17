@@ -311,9 +311,7 @@ export class V8RuntimeCallStatsTab implements Tab {
       ]);
       shouldLoad = trackIds.length > 0;
     } else if (selection.kind === 'track') {
-      const node = this.trace.currentWorkspace.getTrackById(
-        selection.trackUri,
-      );
+      const node = this.trace.currentWorkspace.getTrackById(selection.trackUri);
       trackIds = [...(node?.getFacet(TP_SLICE_FACET)?.trackIds ?? [])];
       shouldLoad = trackIds.length > 0;
     } else if (selection.kind === 'track_event') {

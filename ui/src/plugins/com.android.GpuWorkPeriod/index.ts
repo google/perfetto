@@ -13,12 +13,7 @@
 // limitations under the License.
 
 import {Gpu} from '../../components/gpu';
-import {
-  NUM,
-  NUM_NULL,
-  STR,
-  STR_NULL,
-} from '../../trace_processor/query_result';
+import {NUM, NUM_NULL, STR, STR_NULL} from '../../trace_processor/query_result';
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
 import {TP_SLICE_FACET} from '../../public/track';

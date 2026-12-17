@@ -20,16 +20,9 @@ import {formatBytesIec} from '../../base/bytes_format';
 import {SliceTrack} from '../../components/tracks/slice_track';
 import {Memo} from '../../base/memo';
 import type {Trace} from '../../public/trace';
-import {
-  defineTrackRendererId,
-} from '../../public/track';
+import {defineTrackRendererId} from '../../public/track';
 import {SourceDataset} from '../../trace_processor/dataset';
-import {
-  LONG,
-  LONG_NULL,
-  NUM,
-  STR,
-} from '../../trace_processor/query_result';
+import {LONG, LONG_NULL, NUM, STR} from '../../trace_processor/query_result';
 import type {TreeExplorerState} from '../../widgets/tree_explorer';
 import {profileDescriptor, type ProfileType} from './common';
 import {HeapProfileFlamegraphDetailsPanel} from './heap_profile_details_panel';

@@ -194,7 +194,11 @@ export default class TraceProcessorTrackPlugin implements PerfettoPlugin {
           `SELECT id, track_id AS trackId FROM state WHERE id IN (${ids.join(',')})`,
         );
         const matches = [];
-        for (const it = res.iter({id: NUM, trackId: NUM}); it.valid(); it.next()) {
+        for (
+          const it = res.iter({id: NUM, trackId: NUM});
+          it.valid();
+          it.next()
+        ) {
           const trackUri = trackKeyByTrackId.get(it.trackId);
           if (trackUri !== undefined) {
             matches.push({eventId: it.id, trackUri});
@@ -463,21 +467,7 @@ export default class TraceProcessorTrackPlugin implements PerfettoPlugin {
       `,
     });
 
-    // Step 2: Create shared depth table by joining with
-    // experimental_slice_layout
-    await createPerfettoTable({
-      name: '__tp_track_layout_depth',
-      engine: ctx.engine,
-      as: `
-        select id, minTrackId, layout_depth as depth
-        from __tracks_to_create t
-        join experimental_slice_layout(t.trackIds) s
-        where trackCount > 1
-        order by s.id
-      `,
-    });
-
-    // Step 3: Query materialized table and create tracks
+    // Step 2: Query materialized table and create tracks
     const result = await ctx.engine.query('select * from __tracks_to_create');
 
     const schemas = new Map(SLICE_TRACK_SCHEMAS.map((x) => [x.type, x]));
@@ -548,9 +538,6 @@ export default class TraceProcessorTrackPlugin implements PerfettoPlugin {
         ? schema.displayName(trackName)
         : trackName;
 
-      const depthTableName =
-        trackIds.length > 1 ? '__tp_track_layout_depth' : undefined;
-
       this.addTrack(
         ctx,
         topLevelGroup,
@@ -569,16 +556,12 @@ export default class TraceProcessorTrackPlugin implements PerfettoPlugin {
           renderer: TP_SLICE_TRACK_RENDERER.bind({
             trackIds,
             maxDepth,
-            depthTableName,
             description: description ?? undefined,
             schemaType: type,
             trackName,
           }),
           facets: [
-            TP_SLICE_FACET.bind({
-              trackIds,
-              depthTableName,
-            }),
+            TP_SLICE_FACET.bind({trackIds}),
             ...(hasCallstacks === 1
               ? [TP_CALLSTACK_FACET.bind({hasCallstacks: true})]
               : []),

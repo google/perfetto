@@ -57,7 +57,9 @@ export class TrackEventCallstackFlamegraphTab implements AreaSelectionTab {
 
   render(selection: AreaSelection) {
     const trackIds = (selection.trackNodes ?? [])
-      .filter((node) => node.getFacet(TP_CALLSTACK_FACET)?.hasCallstacks === true)
+      .filter(
+        (node) => node.getFacet(TP_CALLSTACK_FACET)?.hasCallstacks === true,
+      )
       .flatMap((node) => node.getFacet(TP_SLICE_FACET)?.trackIds ?? []);
     if (trackIds.length === 0) return undefined;
 

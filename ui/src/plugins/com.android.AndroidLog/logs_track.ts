@@ -151,9 +151,7 @@ function makeDetailsPanel(trace: Trace, eventId: number) {
         prio = r.prio;
         tag = r.tag;
         msg = r.msg;
-        threadInfo = r.thread_name
-          ? `${r.thread_name} [${r.tid}]`
-          : `${r.tid}`;
+        threadInfo = r.thread_name ? `${r.thread_name} [${r.tid}]` : `${r.tid}`;
       }
       loaded = true;
     });
@@ -259,10 +257,7 @@ export function registerAndroidLogTrackRenderer(trace: Trace): void {
       dataset: (params) => buildDataset(params),
       initialMaxDepth: 4,
       colorizer: (row) => PRIO_TO_COLOR[row.prio] ?? DEFAULT_PRIO_COLOR,
-      tooltip: (slice) => [
-        m('', m('b', slice.row.tag)),
-        m('', slice.row.msg),
-      ],
+      tooltip: (slice) => [m('', m('b', slice.row.tag)), m('', slice.row.msg)],
       // All log events are instant events, render them as a little box
       // rather than the default chevron.
       instantStyle: {

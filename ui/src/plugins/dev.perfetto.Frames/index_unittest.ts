@@ -131,7 +131,9 @@ function fakeTrace(args: FakeTraceArgs) {
   return {trace, renderers, groups};
 }
 
-function collectTrackNodes(groups: Map<number, TrackNode>): Map<string, TrackNode> {
+function collectTrackNodes(
+  groups: Map<number, TrackNode>,
+): Map<string, TrackNode> {
   const out = new Map<string, TrackNode>();
   for (const group of groups.values()) {
     for (const node of group.flatTracksOrdered) {

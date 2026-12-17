@@ -113,7 +113,13 @@ export function registerVideoFramesTrackRenderer(trace: Trace): void {
       ): TrackComponentInstance<VideoFramesTrackParams> => {
         const createTrack = (displayId: number) => {
           const {player, panel} = getOrCreateState(trackKey, displayId);
-          return createVideoFramesTrack(trace, trackKey, displayId, player, panel);
+          return createVideoFramesTrack(
+            trace,
+            trackKey,
+            displayId,
+            player,
+            panel,
+          );
         };
 
         let lastDisplayId = initialParams.displayId;

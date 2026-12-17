@@ -110,9 +110,7 @@ const ROW_SCHEMA = {
 type FlamechartRow = InferRowType<typeof ROW_SCHEMA>;
 
 // Owns sampled-stack preparation, keeping the shared SliceTrack API unchanged.
-export class CallstackTrack
-  implements TrackComponentInstance<CallstackFlamechartTrackParams>
-{
+export class CallstackTrack implements TrackComponentInstance<CallstackFlamechartTrackParams> {
   private readonly inner: SliceTrack<typeof ROW_SCHEMA>;
   private colorBy: FlamechartColorBy = 'function';
   private readonly initializationSlot = new AsyncMemo<boolean>();

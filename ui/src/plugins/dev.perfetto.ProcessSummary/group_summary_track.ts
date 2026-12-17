@@ -183,12 +183,11 @@ interface MipmapTable extends AsyncDisposable {
   sliceTracks: Array<{key: string; name: string; dataset: Dataset}>;
 }
 
-export class GroupSummaryTrack
-  implements TrackComponentInstance<GroupSummaryTrackParams>
-{
+export class GroupSummaryTrack implements TrackComponentInstance<GroupSummaryTrackParams> {
   private hover?: GroupSummaryHover;
   private readonly mode: Mode;
-  private sliceTracks: Array<{key: string; name: string; dataset: Dataset}> = [];
+  private sliceTracks: Array<{key: string; name: string; dataset: Dataset}> =
+    [];
 
   // Cached color scheme for 'slices' mode (constant for track lifetime).
   private readonly slicesModeColor: ColorScheme;

@@ -26,6 +26,7 @@ import HeapProfilePlugin, {
   traceHasTimelineData,
 } from '../dev.perfetto.HeapProfile';
 import RecordPageV2 from '../dev.perfetto.RecordTraceV2';
+import SmapsPlugin from '../dev.perfetto.Smaps';
 import {
   DEFAULT_HDE_STATE,
   HDE_STATE_SCHEMA,
@@ -61,7 +62,7 @@ export default class MemscopePlugin implements PerfettoPlugin {
   static readonly id = 'dev.perfetto.Memscope';
   static readonly description =
     'Live memory profiler for Android/Linux devices';
-  static readonly dependencies = [RecordPageV2, HeapProfilePlugin];
+  static readonly dependencies = [RecordPageV2, HeapProfilePlugin, SmapsPlugin];
   private static defaultFlamegraphSetting: Setting<boolean>;
 
   static onActivate(app: App) {

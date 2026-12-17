@@ -30,6 +30,7 @@ import {TrackNode} from '../../public/workspace';
 import type {Engine} from '../../trace_processor/engine';
 import {NUM} from '../../trace_processor/query_result';
 import SchedPlugin from '../dev.perfetto.Sched';
+import TraceProcessorTrackPlugin from '../dev.perfetto.TraceProcessorTrack';
 import {WattsonEstimateSelectionAggregator} from './estimate_aggregator';
 import {
   WattsonCpuPackageSelectionAggregator,
@@ -115,7 +116,7 @@ const WINDOW_MAP: Record<string, string> = {
 
 export default class Wattson implements PerfettoPlugin {
   static readonly id = `org.kernel.Wattson`;
-  static readonly dependencies = [SchedPlugin];
+  static readonly dependencies = [SchedPlugin, TraceProcessorTrackPlugin];
   public static windowsOfInterest = new Set<string>();
 
   static onActivate(_app: App, args: RouteArgs): void {

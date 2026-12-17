@@ -159,9 +159,7 @@ function computeHover(
   };
 }
 
-export class CpuFreqTrack
-  implements TrackComponentInstance<CpuFreqTrackParams>
-{
+export class CpuFreqTrack implements TrackComponentInstance<CpuFreqTrackParams> {
   private hover?: CpuFreqHover;
 
   // Cached color for this CPU (constant for track lifetime).

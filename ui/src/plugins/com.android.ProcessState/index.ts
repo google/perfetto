@@ -62,10 +62,7 @@ import {
   TAG_OOM_SCORE_TRACK,
   TAG_PROCESS_TRACK,
 } from './aggregators';
-import {
-  ProcessStateDetailsPanel,
-  type ProcessStateRow,
-} from './details_panel';
+import {ProcessStateDetailsPanel, type ProcessStateRow} from './details_panel';
 import {
   OOM_SCORE_TRACK_RENDERER,
   registerOomScoreTrackRenderer,
@@ -871,8 +868,7 @@ export default class ProcessState implements PerfettoPlugin {
 
     const packageRenderer = (pkg: string, userId?: number, byUser = false) => {
       const key = packageGroupKey(pkg, userId, byUser);
-      const inUser =
-        byUser && userId !== undefined ? ` in user ${userId}` : '';
+      const inUser = byUser && userId !== undefined ? ` in user ${userId}` : '';
       return PROCESS_STATE_GROUP_TRACK_RENDERER.bind({
         table: byUser
           ? '_android_process_state_user_package_states'

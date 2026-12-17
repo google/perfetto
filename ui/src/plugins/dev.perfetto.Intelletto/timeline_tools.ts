@@ -686,8 +686,7 @@ function registerTrackTools(reg: ToolRegistry, trace: Trace): void {
       }
 
       const rawFacets = node.rawFacets;
-      const facets =
-        Object.keys(rawFacets).length > 0 ? rawFacets : undefined;
+      const facets = Object.keys(rawFacets).length > 0 ? rawFacets : undefined;
 
       return JSON.stringify({
         ...serializeTrackNode(node),
