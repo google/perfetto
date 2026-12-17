@@ -15,84 +15,62 @@
  */
 
 #include "src/trace_processor/importers/common/import_logs_tracker.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <optional>
 #include <utility>
 
 #include "src/trace_processor/importers/common/args_tracker.h"
-#include "src/trace_processor/importers/common/stats_tracker.h"
-#include "src/trace_processor/storage/trace_storage.h"
-#include "src/trace_processor/tables/metadata_tables_py.h"
+#include "src/trace_processor/importers/common/global_import_logs_tracker.h"
 #include "src/trace_processor/types/trace_processor_context.h"
 
 namespace perfetto::trace_processor {
 
-ImportLogsTracker::ImportLogsTracker(TraceProcessorContext* context,
-                                     tables::TraceFileTable::Id trace_id)
-    : context_(context), trace_id_(trace_id) {}
-
-void ImportLogsTracker::RecordImportLog(
-    size_t stat_key,
-    std::optional<int64_t> timestamp,
-    std::optional<int64_t> byte_offset,
-    std::function<void(ArgsInserter&)> args_callback) {
-  context_->stats_tracker->IncrementStats(stat_key);
-
-  tables::TraceImportLogsTable::Row row;
-  row.trace_id = trace_id_;
-  row.ts = timestamp;
-  row.byte_offset = byte_offset;
-  row.stat_key = static_cast<int64_t>(stat_key);
-
-  auto id =
-      context_->storage->mutable_trace_import_logs_table()->Insert(row).id;
-
-  if (args_callback) {
-    auto inserter = context_->args_tracker->AddArgsTo(id);
-    args_callback(inserter);
-  }
-}
+ImportLogsTracker::ImportLogsTracker(TraceProcessorContext* context)
+    : context_(context) {}
 
 void ImportLogsTracker::RecordTokenizationLog(
     size_t stat_key,
     int64_t byte_offset,
     std::function<void(ArgsInserter&)> args_callback) {
-  RecordImportLog(stat_key,
-                  /*timestamp=*/std::nullopt, byte_offset,
-                  std::move(args_callback));
+  context_->global_import_logs_tracker->RecordTokenizationLog(
+      context_->machine_id(), context_->trace_id(), stat_key, byte_offset,
+      std::move(args_callback));
 }
 
 void ImportLogsTracker::RecordParserLog(
     size_t stat_key,
     int64_t timestamp,
     std::function<void(ArgsInserter&)> args_callback) {
-  RecordImportLog(stat_key, timestamp,
-                  /*byte_offset=*/std::nullopt, std::move(args_callback));
+  context_->global_import_logs_tracker->RecordParserLog(
+      context_->machine_id(), context_->trace_id(), stat_key, timestamp,
+      std::move(args_callback));
 }
 
 void ImportLogsTracker::RecordCollectionLog(
     size_t stat_key,
     int64_t timestamp,
     std::function<void(ArgsInserter&)> args_callback) {
-  RecordImportLog(stat_key, timestamp,
-                  /*byte_offset=*/std::nullopt, std::move(args_callback));
+  context_->global_import_logs_tracker->RecordCollectionLog(
+      context_->machine_id(), context_->trace_id(), stat_key, timestamp,
+      std::move(args_callback));
 }
 
 void ImportLogsTracker::RecordCollectionLog(
     size_t stat_key,
     std::function<void(ArgsInserter&)> args_callback) {
-  RecordImportLog(stat_key, /*timestamp=*/std::nullopt,
-                  /*byte_offset=*/std::nullopt, std::move(args_callback));
+  context_->global_import_logs_tracker->RecordCollectionLog(
+      context_->machine_id(), context_->trace_id(), stat_key,
+      std::move(args_callback));
 }
 
 void ImportLogsTracker::RecordAnalysisLog(
     size_t stat_key,
     std::function<void(ArgsInserter&)> args_callback) {
-  RecordImportLog(stat_key,
-                  /*timestamp=*/std::nullopt,
-                  /*byte_offset=*/std::nullopt, std::move(args_callback));
+  context_->global_import_logs_tracker->RecordAnalysisLog(
+      context_->machine_id(), context_->trace_id(), stat_key,
+      std::move(args_callback));
 }
 
 }  // namespace perfetto::trace_processor

@@ -39,6 +39,7 @@
 #include "src/trace_processor/importers/common/cpu_tracker.h"
 #include "src/trace_processor/importers/common/event_tracker.h"
 #include "src/trace_processor/importers/common/flow_tracker.h"
+#include "src/trace_processor/importers/common/global_import_logs_tracker.h"
 #include "src/trace_processor/importers/common/global_metadata_tracker.h"
 #include "src/trace_processor/importers/common/global_stats_tracker.h"
 #include "src/trace_processor/importers/common/gpu_tracker.h"
@@ -254,8 +255,12 @@ class ProtoTraceParserTest : public ::testing::Test {
         std::make_unique<GlobalMetadataTracker>(context_.storage.get());
     context_.global_stats_tracker =
         std::make_unique<GlobalStatsTracker>(context_.storage.get());
+    context_.global_import_logs_tracker =
+        std::make_unique<GlobalImportLogsTracker>(
+            context_.storage.get(), context_.global_stats_tracker.get(),
+            context_.args_tracker.get());
     context_.import_logs_tracker =
-        std::make_unique<ImportLogsTracker>(&context_, TraceId(1));
+        std::make_unique<ImportLogsTracker>(&context_);
     context_.mapping_tracker.reset(new MappingTracker(&context_));
     context_.trace_state =
         TraceProcessorContextPtr<TraceProcessorContext::TraceState>::MakeRoot(
@@ -295,7 +300,8 @@ class ProtoTraceParserTest : public ::testing::Test {
     context_.descriptor_pool_ = std::make_unique<DescriptorPool>();
     context_.uuid_state = std::make_unique<TraceProcessorContext::UuidState>();
     context_.heap_graph_tracker = std::make_unique<HeapGraphTracker>(
-        storage_, context_.global_stats_tracker.get());
+        storage_, context_.global_stats_tracker.get(),
+        context_.global_import_logs_tracker.get());
     context_.trace_diagnostics_tracker =
         std::make_unique<TraceDiagnosticsTracker>(&context_);
     context_.track_compressor.reset(new TrackCompressor(&context_));

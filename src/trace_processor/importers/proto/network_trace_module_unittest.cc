@@ -32,6 +32,7 @@
 #include "src/trace_processor/importers/common/args_tracker.h"
 #include "src/trace_processor/importers/common/args_translation_table.h"
 #include "src/trace_processor/importers/common/clock_tracker.h"
+#include "src/trace_processor/importers/common/global_import_logs_tracker.h"
 #include "src/trace_processor/importers/common/global_metadata_tracker.h"
 #include "src/trace_processor/importers/common/global_stats_tracker.h"
 #include "src/trace_processor/importers/common/import_logs_tracker.h"
@@ -77,13 +78,18 @@ class NetworkTraceModuleTest : public testing::Test {
         std::make_unique<MachineTracker>(&context_, kDefaultMachineId);
     context_.global_metadata_tracker =
         std::make_unique<GlobalMetadataTracker>(context_.storage.get());
+    context_.args_tracker = std::make_unique<ArgsTracker>(storage_);
+    context_.global_import_logs_tracker =
+        std::make_unique<GlobalImportLogsTracker>(
+            context_.storage.get(), context_.global_stats_tracker.get(),
+            context_.args_tracker.get());
     context_.trace_state =
         TraceProcessorContextPtr<TraceProcessorContext::TraceState>::MakeRoot(
             TraceProcessorContext::TraceState{TraceId(0)});
     context_.stats_tracker = std::make_unique<StatsTracker>(&context_);
     context_.metadata_tracker = std::make_unique<MetadataTracker>(&context_);
     context_.import_logs_tracker =
-        std::make_unique<ImportLogsTracker>(&context_, TraceId(1));
+        std::make_unique<ImportLogsTracker>(&context_);
     context_.trace_time_state = std::make_unique<TraceTimeState>(
         ClockId::Machine(protos::pbzero::BUILTIN_CLOCK_BOOTTIME));
     primary_sync_ = std::make_unique<ClockSynchronizer>(
@@ -93,7 +99,6 @@ class NetworkTraceModuleTest : public testing::Test {
         &context_, primary_sync_.get(), /*is_primary=*/true);
     context_.track_tracker = std::make_unique<TrackTracker>(&context_);
     context_.slice_tracker = std::make_unique<SliceTracker>(&context_);
-    context_.args_tracker = std::make_unique<ArgsTracker>(storage_);
     context_.slice_translation_table =
         std::make_unique<SliceTranslationTable>(storage_);
     context_.process_track_translation_table =

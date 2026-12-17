@@ -22,6 +22,7 @@
 #include "perfetto/ext/base/string_view.h"
 #include "src/trace_processor/importers/common/args_tracker.h"
 #include "src/trace_processor/importers/common/event_tracker.h"
+#include "src/trace_processor/importers/common/global_import_logs_tracker.h"
 #include "src/trace_processor/importers/common/global_stats_tracker.h"
 #include "src/trace_processor/importers/common/import_logs_tracker.h"
 #include "src/trace_processor/importers/common/machine_tracker.h"
@@ -42,14 +43,17 @@ class ProcessTrackerTest : public ::testing::Test {
     context.global_stats_tracker =
         std::make_unique<GlobalStatsTracker>(context.storage.get());
     context.args_tracker = std::make_unique<ArgsTracker>(context.storage.get());
+    context.global_import_logs_tracker =
+        std::make_unique<GlobalImportLogsTracker>(
+            context.storage.get(), context.global_stats_tracker.get(),
+            context.args_tracker.get());
     context.machine_tracker =
         std::make_unique<MachineTracker>(&context, kDefaultMachineId);
     context.trace_state =
         TraceProcessorContextPtr<TraceProcessorContext::TraceState>::MakeRoot(
             TraceProcessorContext::TraceState{TraceId{0}});
     context.stats_tracker = std::make_unique<StatsTracker>(&context);
-    context.import_logs_tracker.reset(
-        new ImportLogsTracker(&context, TraceId{1}));
+    context.import_logs_tracker = std::make_unique<ImportLogsTracker>(&context);
     context.process_tracker = std::make_unique<ProcessTracker>(&context);
     context.event_tracker = std::make_unique<EventTracker>(&context);
   }

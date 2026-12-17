@@ -1045,8 +1045,10 @@ SELECT DISTINCT key, severity, name FROM stats ORDER BY key;
 CREATE PERFETTO VIEW _trace_import_logs(
   -- The id of the log entry.
   id ID,
-  -- The id of the trace file this log belongs to.
+  -- The id of the trace file this log belongs to (NULL for global logs).
   trace_id LONG,
+  -- The id of the machine this log belongs to (NULL for global logs).
+  machine_id JOINID(machine.id),
   -- The timestamp when the error occurred (if available).
   ts TIMESTAMP,
   -- The byte offset in the trace file where the error occurred (if available).
@@ -1059,6 +1061,14 @@ CREATE PERFETTO VIEW _trace_import_logs(
   arg_set_id ARGSETID
 )
 AS
-SELECT l.id, l.trace_id, l.ts, l.byte_offset, s.severity, s.name, l.arg_set_id
+SELECT
+  l.id,
+  l.trace_id,
+  l.machine_id,
+  l.ts,
+  l.byte_offset,
+  s.severity,
+  s.name,
+  l.arg_set_id
 FROM __intrinsic_trace_import_logs AS l
 JOIN _stat_key_to_severity_and_name AS s ON l.stat_key = s.key;

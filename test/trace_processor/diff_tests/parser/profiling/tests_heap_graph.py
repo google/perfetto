@@ -1426,3 +1426,175 @@ class ProfilingHeapGraph(TestSuite):
         "AppModel","a.b","AppModel.item"
         "AppSub","a.b","LibClient.token"
         """))
+
+  # Unmatched deobfuscation fields (missing from string pool, absent from
+  # heap_graph_reference, or present only in another package) record a global
+  # info import log.
+  def test_heap_graph_deobfuscation_field_not_found_logs(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          process_tree {
+            processes {
+              pid: 2
+              ppid: 1
+              cmdline: "com.example.app"
+              uid: 10001
+            }
+          }
+        }
+        packet {
+          packages_list {
+            packages {
+              name: "com.example.app"
+              uid: 10001
+            }
+          }
+        }
+        packet {
+          trusted_packet_sequence_id: 999
+          timestamp: 10
+          [com.android.art.tracing.ArtHeapGraphTracePacket.heap_graph] {
+            pid: 2
+            location_names {
+              iid: 1
+              str: "/data/app/~~ASDFG==/com.example.lib-SDASD/module.apk"
+            }
+            field_names {
+              iid: 1
+              str: "java.lang.Object a.b"
+            }
+            types {
+              id: 1
+              class_name: "a"
+              location_id: 1
+              reference_field_id: 1
+            }
+            types {
+              id: 2
+              class_name: "a.unused"
+              location_id: 1
+            }
+            objects {
+              id: 1
+              type_id: 1
+              self_size: 32
+              reference_object_id: 2
+            }
+            objects {
+              id: 2
+              type_id: 2
+              self_size: 16
+            }
+            continued: false
+            index: 0
+          }
+        }
+        packet {
+          deobfuscation_mapping {
+            package_name: "com.example.app"
+            obfuscated_classes {
+              obfuscated_name: "a"
+              deobfuscated_name: "AppModel"
+              obfuscated_members {
+                obfuscated_name: "missing"
+                deobfuscated_name: "missingField"
+              }
+              obfuscated_members {
+                obfuscated_name: "unused"
+                deobfuscated_name: "unusedField"
+              }
+              obfuscated_members {
+                obfuscated_name: "b"
+                deobfuscated_name: "wrongPkgField"
+              }
+            }
+          }
+        }
+        """),
+        query="""
+        SELECT
+          l.trace_id,
+          l.machine_id,
+          l.ts,
+          l.severity,
+          l.name,
+          extract_arg(l.arg_set_id, 'field_name') AS field_name,
+          extract_arg(l.arg_set_id, 'package_name') AS package_name,
+          s.value AS stat_value
+        FROM _trace_import_logs AS l
+        JOIN stats AS s USING (name)
+        WHERE l.name = 'deobfuscation_field_not_found'
+        ORDER BY field_name;
+        """,
+        out=Csv("""
+        "trace_id","machine_id","ts","severity","name","field_name","package_name","stat_value"
+        "[NULL]","[NULL]","[NULL]","info","deobfuscation_field_not_found","a.b","com.example.app",3
+        "[NULL]","[NULL]","[NULL]","info","deobfuscation_field_not_found","a.missing","com.example.app",3
+        "[NULL]","[NULL]","[NULL]","info","deobfuscation_field_not_found","a.unused","com.example.app",3
+        """))
+
+  # A HeapGraphType with an unknown field_name_id records a global error import
+  # log with the graph timestamp, class name, and field id.
+  def test_heap_graph_invalid_field_id_log(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          process_tree {
+            processes {
+              pid: 2
+              ppid: 1
+              cmdline: "com.example.app"
+              uid: 10001
+            }
+          }
+        }
+        packet {
+          trusted_packet_sequence_id: 999
+          timestamp: 42
+          [com.android.art.tracing.ArtHeapGraphTracePacket.heap_graph] {
+            pid: 2
+            types {
+              id: 1
+              class_name: "com.example.Broken"
+              reference_field_id: 99
+            }
+            types {
+              id: 2
+              class_name: "java.lang.Object"
+            }
+            objects {
+              id: 1
+              type_id: 1
+              self_size: 32
+              reference_object_id: 2
+            }
+            objects {
+              id: 2
+              type_id: 2
+              self_size: 16
+            }
+            continued: false
+            index: 0
+          }
+        }
+        """),
+        query="""
+        SELECT
+          l.trace_id,
+          l.machine_id,
+          l.ts,
+          l.severity,
+          l.name,
+          extract_arg(l.arg_set_id, 'class_name') AS class_name,
+          extract_arg(l.arg_set_id, 'field_id') AS field_id,
+          extract_arg(l.arg_set_id, 'upid') IS NOT NULL AS has_upid,
+          s.value AS stat_value
+        FROM _trace_import_logs AS l
+        JOIN stats AS s USING (name)
+        WHERE l.name = 'heap_graph_invalid_field_id';
+        """,
+        out=Csv("""
+        "trace_id","machine_id","ts","severity","name","class_name","field_id","has_upid","stat_value"
+        "[NULL]","[NULL]",42,"error","heap_graph_invalid_field_id","com.example.Broken",99,1,1
+        """))

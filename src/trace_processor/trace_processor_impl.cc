@@ -483,7 +483,8 @@ TraceProcessorImpl::TraceProcessorImpl(
   // TODO(lalitm): remove heap graph tracker from global context and get rid
   // of this.
   context()->heap_graph_tracker = std::make_unique<HeapGraphTracker>(
-      context()->storage.get(), context()->global_stats_tracker.get());
+      context()->storage.get(), context()->global_stats_tracker.get(),
+      context()->global_import_logs_tracker.get());
 
   // Initialize deobfuscation tracker.
   context()->deobfuscation_tracker =

@@ -31,6 +31,7 @@
 #include "src/trace_processor/importers/common/cpu_tracker.h"
 #include "src/trace_processor/importers/common/event_tracker.h"
 #include "src/trace_processor/importers/common/flow_tracker.h"
+#include "src/trace_processor/importers/common/global_import_logs_tracker.h"
 #include "src/trace_processor/importers/common/global_metadata_tracker.h"
 #include "src/trace_processor/importers/common/global_stats_tracker.h"
 #include "src/trace_processor/importers/common/gpu_tracker.h"
@@ -91,6 +92,7 @@ void InitPerTraceAndMachineState(TraceProcessorContext* context,
       Ptr<ArgsTranslationTable>::MakeRoot(context->storage.get());
   context->metadata_tracker = Ptr<MetadataTracker>::MakeRoot(context);
   context->stats_tracker = Ptr<StatsTracker>::MakeRoot(context);
+  context->import_logs_tracker = Ptr<ImportLogsTracker>::MakeRoot(context);
   context->trace_diagnostics_tracker =
       Ptr<TraceDiagnosticsTracker>::MakeRoot(context);
   context->sparse_counter_tracker =
@@ -127,15 +129,12 @@ void InitPerTraceState(TraceProcessorContext* context, TraceId trace_id) {
   context->trace_state = Ptr<TraceProcessorContext::TraceState>::MakeRoot(
       TraceProcessorContext::TraceState{trace_id});
   context->content_analyzer = nullptr;
-  context->import_logs_tracker =
-      Ptr<ImportLogsTracker>::MakeRoot(context, trace_id);
 }
 
 void CopyTraceState(const TraceProcessorContext* source,
                     TraceProcessorContext* dest) {
   dest->trace_state = source->trace_state.Fork();
   dest->content_analyzer = source->content_analyzer.Fork();
-  dest->import_logs_tracker = source->import_logs_tracker.Fork();
 }
 
 Ptr<TraceSorter> CreateSorter(TraceProcessorContext* context,
@@ -183,6 +182,9 @@ void InitGlobalState(TraceProcessorContext* context,
   context->args_tracker = Ptr<ArgsTracker>::MakeRoot(context->storage.get());
   context->global_metadata_tracker =
       Ptr<GlobalMetadataTracker>::MakeRoot(context->storage.get());
+  context->global_import_logs_tracker = Ptr<GlobalImportLogsTracker>::MakeRoot(
+      context->storage.get(), context->global_stats_tracker.get(),
+      context->args_tracker.get());
   context->trace_file_tracker = Ptr<TraceFileTracker>::MakeRoot(context);
   context->descriptor_pool_ = Ptr<DescriptorPool>::MakeRoot();
   context->forked_context_state =
@@ -223,6 +225,7 @@ void CopyGlobalState(const TraceProcessorContext* source,
   dest->args_tracker = source->args_tracker.Fork();
   dest->global_metadata_tracker = source->global_metadata_tracker.Fork();
   dest->global_stats_tracker = source->global_stats_tracker.Fork();
+  dest->global_import_logs_tracker = source->global_import_logs_tracker.Fork();
   dest->trace_file_tracker = source->trace_file_tracker.Fork();
   dest->descriptor_pool_ = source->descriptor_pool_.Fork();
   dest->forked_context_state = source->forked_context_state.Fork();

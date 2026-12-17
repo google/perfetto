@@ -35,11 +35,14 @@
 #include "perfetto/ext/base/string_view.h"
 #include "protos/third_party/android/art/heap_graph.pbzero.h"
 #include "src/trace_processor/core/dataframe/specs.h"
+#include "src/trace_processor/importers/common/args_tracker.h"
+#include "src/trace_processor/importers/common/global_import_logs_tracker.h"
 #include "src/trace_processor/importers/common/global_stats_tracker.h"
 #include "src/trace_processor/storage/stats.h"
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/tables/metadata_tables_py.h"
 #include "src/trace_processor/tables/profiler_tables_py.h"
+#include "src/trace_processor/types/variadic.h"
 #include "src/trace_processor/util/profiler_util.h"
 #include "src/trace_processor/util/sort.h"
 
@@ -287,9 +290,11 @@ std::string DenormalizeTypeName(NormalizedType normalized,
 }
 
 HeapGraphTracker::HeapGraphTracker(TraceStorage* storage,
-                                   GlobalStatsTracker* stats_tracker)
+                                   GlobalStatsTracker* stats_tracker,
+                                   GlobalImportLogsTracker* import_logs_tracker)
     : storage_(storage),
       global_stats_tracker_(stats_tracker),
+      global_import_logs_tracker_(import_logs_tracker),
       class_cursor_(storage->mutable_heap_graph_class_table()->CreateCursor({
           dataframe::FilterSpec{
               tables::HeapGraphClassTable::ColumnIndex::name,
@@ -849,10 +854,17 @@ void HeapGraphTracker::FinalizeProfile(uint32_t seq_id) {
                 current_type->field_name_ids[field_offset_in_cls++];
             auto* ptr = sequence_state.interned_fields.Find(field_id);
             if (!ptr) {
-              PERFETTO_DLOG("Invalid field id.");
-              global_stats_tracker_->IncrementGlobalIndexedStats(
-                  stats::heap_graph_malformed_packet,
-                  static_cast<int>(sequence_state.current_upid));
+              global_import_logs_tracker_->RecordGlobalParserLog(
+                  stats::heap_graph_invalid_field_id, sequence_state.current_ts,
+                  [&](ArgsInserter& inserter) {
+                    inserter.AddArg(storage_->InternString("upid"),
+                                    Variadic::Integer(static_cast<int64_t>(
+                                        sequence_state.current_upid)));
+                    inserter.AddArg(storage_->InternString("class_name"),
+                                    Variadic::String(current_type->name));
+                    inserter.AddArg(storage_->InternString("field_id"),
+                                    Variadic::UnsignedInteger(field_id));
+                  });
               return true;
             }
             const InternedField& field = *ptr;

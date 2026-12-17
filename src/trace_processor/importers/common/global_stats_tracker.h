@@ -73,10 +73,10 @@ class GlobalStatsTracker {
                 size_t key,
                 int64_t value);
 
-  void IncrementStats(std::optional<MachineId> machine_id,
-                      std::optional<TraceId> trace_id,
-                      size_t key,
-                      int64_t increment = 1);
+  tables::StatsTable_Id IncrementStats(std::optional<MachineId> machine_id,
+                                       std::optional<TraceId> trace_id,
+                                       size_t key,
+                                       int64_t increment = 1);
 
   void SetIndexedStats(std::optional<MachineId> machine_id,
                        std::optional<TraceId> trace_id,

@@ -28,6 +28,8 @@
 #include "perfetto/ext/base/string_view.h"
 #include "protos/third_party/android/art/heap_graph.pbzero.h"
 #include "src/trace_processor/containers/string_pool.h"
+#include "src/trace_processor/importers/common/args_tracker.h"
+#include "src/trace_processor/importers/common/global_import_logs_tracker.h"
 #include "src/trace_processor/importers/common/global_stats_tracker.h"
 #include "src/trace_processor/importers/common/machine_tracker.h"
 #include "src/trace_processor/importers/common/process_tracker.h"
@@ -50,8 +52,13 @@ void InitHeapGraphTestContext(TraceProcessorContext* context, UniquePid pid) {
       std::make_unique<MachineTracker>(context, kDefaultMachineId);
   context->process_tracker = std::make_unique<ProcessTracker>(context);
   context->process_tracker->GetOrCreateProcess(pid);
+  context->args_tracker = std::make_unique<ArgsTracker>(context->storage.get());
   context->global_stats_tracker =
       std::make_unique<GlobalStatsTracker>(context->storage.get());
+  context->global_import_logs_tracker =
+      std::make_unique<GlobalImportLogsTracker>(
+          context->storage.get(), context->global_stats_tracker.get(),
+          context->args_tracker.get());
   context->trace_state =
       TraceProcessorContextPtr<TraceProcessorContext::TraceState>::MakeRoot(
           TraceProcessorContext::TraceState{TraceId{0}});
@@ -92,7 +99,8 @@ TEST(HeapGraphTrackerTest, PopulateNativeSize) {
   TraceProcessorContext context;
   InitHeapGraphTestContext(&context, kPid);
   HeapGraphTracker tracker(context.storage.get(),
-                           context.global_stats_tracker.get());
+                           context.global_stats_tracker.get(),
+                           context.global_import_logs_tracker.get());
 
   constexpr uint64_t kLocation = 0;
   tracker.AddInternedLocationName(kSeqId, kLocation,
@@ -222,7 +230,8 @@ TEST(HeapGraphTrackerTest, MarkReachableObjectsRootDistance) {
   TraceProcessorContext context;
   InitHeapGraphTestContext(&context, kPid);
   HeapGraphTracker tracker(context.storage.get(),
-                           context.global_stats_tracker.get());
+                           context.global_stats_tracker.get(),
+                           context.global_import_logs_tracker.get());
 
   constexpr uint64_t kLocation = 0;
   tracker.AddInternedLocationName(kSeqId, kLocation,

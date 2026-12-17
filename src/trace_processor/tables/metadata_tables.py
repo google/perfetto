@@ -1130,7 +1130,8 @@ TRACE_IMPORT_LOGS_TABLE = Table(
     class_name='TraceImportLogsTable',
     sql_name='__intrinsic_trace_import_logs',
     columns=[
-        C('trace_id', CppTableId(TRACE_FILE_TABLE)),
+        C('trace_id', CppOptional(CppTableId(TRACE_FILE_TABLE))),
+        C('machine_id', CppOptional(CppTableId(MACHINE_TABLE))),
         C('ts', CppOptional(CppInt64())),
         C('byte_offset', CppOptional(CppInt64())),
         C('stat_key', CppInt64()),

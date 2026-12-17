@@ -39,6 +39,7 @@
 
 namespace perfetto::trace_processor {
 
+class GlobalImportLogsTracker;
 class GlobalStatsTracker;
 class TraceProcessorContext;
 
@@ -95,7 +96,9 @@ class HeapGraphTracker : public Destructible {
     std::vector<uint64_t> object_ids;
   };
 
-  HeapGraphTracker(TraceStorage* storage, GlobalStatsTracker* stats_tracker);
+  HeapGraphTracker(TraceStorage* storage,
+                   GlobalStatsTracker* stats_tracker,
+                   GlobalImportLogsTracker* import_logs_tracker);
 
   static HeapGraphTracker* Get(TraceProcessorContext* context) {
     return static_cast<HeapGraphTracker*>(context->heap_graph_tracker.get());
@@ -284,6 +287,7 @@ class HeapGraphTracker : public Destructible {
 
   TraceStorage* const storage_;
   GlobalStatsTracker* const global_stats_tracker_;
+  GlobalImportLogsTracker* const global_import_logs_tracker_;
   std::map<uint32_t, SequenceState> sequence_state_;
 
   tables::HeapGraphClassTable::Cursor class_cursor_;

@@ -45,6 +45,7 @@ class FileIoTracker;
 class FlowTracker;
 class BlobPacketWriter;
 class ArgsTracker;
+class GlobalImportLogsTracker;
 class GlobalMetadataTracker;
 class GlobalStatsTracker;
 class ImportLogsTracker;
@@ -190,6 +191,7 @@ class TraceProcessorContext {
   GlobalPtr<ArgsTracker> args_tracker;
   GlobalPtr<GlobalMetadataTracker> global_metadata_tracker;
   GlobalPtr<GlobalStatsTracker> global_stats_tracker;
+  GlobalPtr<GlobalImportLogsTracker> global_import_logs_tracker;
   GlobalPtr<TraceFileTracker> trace_file_tracker;
   GlobalPtr<DescriptorPool> descriptor_pool_;
   GlobalPtr<ForkedContextState> forked_context_state;
@@ -240,7 +242,6 @@ class TraceProcessorContext {
 
   PerTracePtr<TraceState> trace_state;
   PerTracePtr<Destructible> content_analyzer;
-  PerTracePtr<ImportLogsTracker> import_logs_tracker;
   PerTracePtr<TraceDiagnosticsTracker> trace_diagnostics_tracker;
 
   // Per-Machine State
@@ -277,6 +278,7 @@ class TraceProcessorContext {
   PerTraceAndMachinePtr<SchedEventTracker> sched_event_tracker;
   PerTraceAndMachinePtr<MetadataTracker> metadata_tracker;
   PerTraceAndMachinePtr<StatsTracker> stats_tracker;
+  PerTraceAndMachinePtr<ImportLogsTracker> import_logs_tracker;
   PerTraceAndMachinePtr<SparseCounterTracker> sparse_counter_tracker;
 
   // These fields are stored as pointers to Destructible objects rather than

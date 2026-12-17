@@ -23,6 +23,7 @@
 
 #include "src/trace_processor/importers/common/args_tracker.h"
 #include "src/trace_processor/importers/common/args_translation_table.h"
+#include "src/trace_processor/importers/common/global_import_logs_tracker.h"
 #include "src/trace_processor/importers/common/global_stats_tracker.h"
 #include "src/trace_processor/importers/common/import_logs_tracker.h"
 #include "src/trace_processor/importers/common/machine_tracker.h"
@@ -71,6 +72,10 @@ class SliceTrackerTest : public ::testing::Test {
         std::make_unique<ArgsTracker>(context_.storage.get());
     context_.global_stats_tracker =
         std::make_unique<GlobalStatsTracker>(context_.storage.get());
+    context_.global_import_logs_tracker =
+        std::make_unique<GlobalImportLogsTracker>(
+            context_.storage.get(), context_.global_stats_tracker.get(),
+            context_.args_tracker.get());
     context_.machine_tracker =
         std::make_unique<MachineTracker>(&context_, kDefaultMachineId);
     context_.args_translation_table =
@@ -81,8 +86,8 @@ class SliceTrackerTest : public ::testing::Test {
         TraceProcessorContextPtr<TraceProcessorContext::TraceState>::MakeRoot(
             TraceProcessorContext::TraceState{TraceId{0}});
     context_.stats_tracker = std::make_unique<StatsTracker>(&context_);
-    context_.import_logs_tracker = std::make_unique<ImportLogsTracker>(
-        &context_, tables::TraceFileTable::Id{0});
+    context_.import_logs_tracker =
+        std::make_unique<ImportLogsTracker>(&context_);
   }
 
  protected:

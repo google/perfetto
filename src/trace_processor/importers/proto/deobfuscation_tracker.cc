@@ -31,12 +31,16 @@
 #include "perfetto/trace_processor/trace_blob.h"
 #include "protos/perfetto/trace/profiling/deobfuscation.pbzero.h"
 #include "src/trace_processor/core/dataframe/specs.h"
+#include "src/trace_processor/importers/common/args_tracker.h"
+#include "src/trace_processor/importers/common/global_import_logs_tracker.h"
 #include "src/trace_processor/importers/common/stack_profile_tracker.h"
 #include "src/trace_processor/importers/proto/heap_graph_tracker.h"
+#include "src/trace_processor/storage/stats.h"
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/tables/metadata_tables_py.h"
 #include "src/trace_processor/tables/profiler_tables_py.h"
 #include "src/trace_processor/types/trace_processor_context.h"
+#include "src/trace_processor/types/variadic.h"
 #include "src/trace_processor/util/profiler_util.h"
 
 namespace perfetto::trace_processor {
@@ -344,6 +348,20 @@ void DeobfuscationTracker::DeobfuscateHeapGraph(
         return any_package || !row_package || row_package == package_name_id;
       };
 
+  auto record_field_not_found = [&](base::StringView field_name) {
+    context_->global_import_logs_tracker->RecordGlobalAnalysisLog(
+        stats::deobfuscation_field_not_found, [&](ArgsInserter& inserter) {
+          inserter.AddArg(
+              context_->storage->InternString("field_name"),
+              Variadic::String(context_->storage->InternString(field_name)));
+          if (!any_package) {
+            inserter.AddArg(context_->storage->InternString("package_name"),
+                            Variadic::String(context_->storage->InternString(
+                                deobfuscation_mapping.package_name())));
+          }
+        });
+  };
+
   auto* reference_table =
       context_->storage->mutable_heap_graph_reference_table();
   for (auto class_it = deobfuscation_mapping.obfuscated_classes(); class_it;
@@ -372,17 +390,15 @@ void DeobfuscationTracker::DeobfuscateHeapGraph(
       std::string merged_obfuscated = cls.obfuscated_name().ToStdString() +
                                       "." +
                                       member.obfuscated_name().ToStdString();
-      auto obfuscated_field_name_id = context_->storage->string_pool().GetId(
-          base::StringView(merged_obfuscated));
-      if (!obfuscated_field_name_id) {
-        PERFETTO_DLOG("Field string %s not found", merged_obfuscated.c_str());
-        continue;
-      }
-
+      base::StringView merged_obfuscated_view(merged_obfuscated);
+      auto obfuscated_field_name_id =
+          context_->storage->string_pool().GetId(merged_obfuscated_view);
       const std::vector<HeapGraphTracker::FieldRows>* field_by_package =
-          heap_graph_tracker->RowsForField(*obfuscated_field_name_id);
+          obfuscated_field_name_id
+              ? heap_graph_tracker->RowsForField(*obfuscated_field_name_id)
+              : nullptr;
       if (!field_by_package) {
-        PERFETTO_DLOG("Field %s not found", merged_obfuscated.c_str());
+        record_field_not_found(merged_obfuscated_view);
         continue;
       }
 
@@ -403,6 +419,9 @@ void DeobfuscationTracker::DeobfuscateHeapGraph(
           auto row_ref = row_number.ToRowReference(reference_table);
           row_ref.set_deobfuscated_field_name(*interned_deobfuscated_name);
         }
+      }
+      if (!interned_deobfuscated_name) {
+        record_field_not_found(merged_obfuscated_view);
       }
     }
   }

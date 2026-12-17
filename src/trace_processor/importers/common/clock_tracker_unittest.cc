@@ -24,6 +24,7 @@
 
 #include "perfetto/base/logging.h"
 #include "perfetto/ext/base/utils.h"
+#include "src/trace_processor/importers/common/global_import_logs_tracker.h"
 #include "src/trace_processor/importers/common/global_metadata_tracker.h"
 #include "src/trace_processor/importers/common/global_stats_tracker.h"
 #include "src/trace_processor/importers/common/import_logs_tracker.h"
@@ -50,6 +51,10 @@ class ClockTrackerTest : public ::testing::Test {
     context_.args_tracker.reset(new ArgsTracker(context_.storage.get()));
     context_.global_metadata_tracker.reset(
         new GlobalMetadataTracker(context_.storage.get()));
+    context_.global_import_logs_tracker =
+        std::make_unique<GlobalImportLogsTracker>(
+            context_.storage.get(), context_.global_stats_tracker.get(),
+            context_.args_tracker.get());
     context_.trace_state =
         TraceProcessorContextPtr<TraceProcessorContext::TraceState>::MakeRoot(
             TraceProcessorContext::TraceState{TraceId(0)});
@@ -57,8 +62,8 @@ class ClockTrackerTest : public ::testing::Test {
         std::make_unique<MachineTracker>(&context_, kDefaultMachineId);
     context_.stats_tracker = std::make_unique<StatsTracker>(&context_);
     context_.metadata_tracker.reset(new MetadataTracker(&context_));
-    context_.import_logs_tracker.reset(
-        new ImportLogsTracker(&context_, TraceId(1)));
+    context_.import_logs_tracker =
+        std::make_unique<ImportLogsTracker>(&context_);
     context_.trace_time_state = std::make_unique<TraceTimeState>(
         ClockId::Machine(protos::pbzero::BUILTIN_CLOCK_BOOTTIME));
     primary_sync_ = std::make_unique<ClockSynchronizer>(

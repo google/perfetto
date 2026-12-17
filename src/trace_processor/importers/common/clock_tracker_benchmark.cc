@@ -21,6 +21,7 @@
 #include <memory>
 
 #include "src/trace_processor/importers/common/args_tracker.h"
+#include "src/trace_processor/importers/common/global_import_logs_tracker.h"
 #include "src/trace_processor/importers/common/global_metadata_tracker.h"
 #include "src/trace_processor/importers/common/global_stats_tracker.h"
 #include "src/trace_processor/importers/common/import_logs_tracker.h"
@@ -54,6 +55,10 @@ struct Harness {
     context.args_tracker.reset(new ArgsTracker(context.storage.get()));
     context.global_metadata_tracker.reset(
         new GlobalMetadataTracker(context.storage.get()));
+    context.global_import_logs_tracker =
+        std::make_unique<GlobalImportLogsTracker>(
+            context.storage.get(), context.global_stats_tracker.get(),
+            context.args_tracker.get());
     context.trace_state =
         TraceProcessorContextPtr<TraceProcessorContext::TraceState>::MakeRoot(
             TraceProcessorContext::TraceState{tables::TraceFileTable::Id(0)});
@@ -61,8 +66,7 @@ struct Harness {
         std::make_unique<MachineTracker>(&context, kDefaultMachineId);
     context.stats_tracker = std::make_unique<StatsTracker>(&context);
     context.metadata_tracker.reset(new MetadataTracker(&context));
-    context.import_logs_tracker.reset(
-        new ImportLogsTracker(&context, tables::TraceFileTable::Id(1)));
+    context.import_logs_tracker = std::make_unique<ImportLogsTracker>(&context);
     context.trace_time_state = std::make_unique<TraceTimeState>(BOOTTIME);
     sync = std::make_unique<ClockSynchronizer>(
         context.trace_time_state.get(),

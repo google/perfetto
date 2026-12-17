@@ -93,6 +93,11 @@ namespace perfetto::trace_processor::stats {
       "trace_import_logs for the reason, source, field, pid, upid, event_ts, " \
       "start_ns and (for after_event) start_ts."),                           \
   F(deobfuscate_location_parse_error,     kSingle,  kError,    kAnalysis, Scope::kGlobal,          ""), \
+  F(deobfuscation_field_not_found,        kSingle,  kInfo,     kAnalysis, Scope::kGlobal,               \
+      "A field in a DeobfuscationMapping packet did not match any "            \
+      "heap_graph_reference row in that package. This is normal when the "     \
+      "mapping includes fields absent from the heap graph. See "               \
+      "trace_import_logs for field_name and package_name."),                   \
   F(energy_breakdown_missing_values,      kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace, ""), \
   F(energy_descriptor_invalid,            kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace, ""), \
   F(entity_state_descriptor_invalid,      kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace, ""), \
@@ -664,6 +669,10 @@ namespace perfetto::trace_processor::stats {
      specific (machine, trace). Until the tracker itself is reworked to be   \
      per-context, the heap_graph_* stats below are kGlobal — heap-graph      \
      errors are aggregated rather than broken out per machine. */            \
+  F(heap_graph_invalid_field_id,          kSingle,  kError,    kAnalysis, Scope::kGlobal,               \
+      "A HeapGraphType referenced a field_name_id with no interned field "     \
+      "name. Affected heap_graph_reference rows have no field_name. See "      \
+      "trace_import_logs for upid, class_name, and field_id."),                \
   F(heap_graph_invalid_string_id,         kIndexed, kError,    kTrace, Scope::kGlobal,             ""), \
   F(heap_graph_malformed_packet,          kIndexed, kError,    kTrace, Scope::kGlobal,             ""), \
   F(heap_graph_missing_packet,            kIndexed, kError,    kTrace, Scope::kGlobal,             ""), \

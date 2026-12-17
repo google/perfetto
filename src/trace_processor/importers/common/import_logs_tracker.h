@@ -20,23 +20,20 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <optional>
 #include <utility>
 
 #include "src/trace_processor/importers/common/args_tracker.h"
-#include "src/trace_processor/tables/metadata_tables_fwd.h"
 
 namespace perfetto::trace_processor {
 
 class TraceProcessorContext;
 
-// Tracks errors and other notable import-time events, recording them both as
-// stats (for aggregate metrics) and in the TraceImportLogsTable (for detailed,
-// queryable logs with context).
+// Records import logs for one (machine, trace) context. Each call delegates
+// to GlobalImportLogsTracker with machine_id and trace_id from |context_|,
+// which updates both StatsTable and TraceImportLogsTable.
 class ImportLogsTracker {
  public:
-  explicit ImportLogsTracker(TraceProcessorContext*,
-                             tables::TraceFileTable_Id trace_id);
+  explicit ImportLogsTracker(TraceProcessorContext* context);
 
   // For "tokenization" logs (pre-parsing, only have byte offset).
   // Use when reading raw bytes and encountering malformed data.
@@ -86,13 +83,7 @@ class ImportLogsTracker {
                          std::function<void(ArgsInserter&)> args_callback);
 
  private:
-  void RecordImportLog(size_t stat_key,
-                       std::optional<int64_t> timestamp,
-                       std::optional<int64_t> byte_offset,
-                       std::function<void(ArgsInserter&)> args_callback);
-
-  TraceProcessorContext* context_;
-  tables::TraceFileTable_Id trace_id_;
+  TraceProcessorContext* const context_;
 };
 
 }  // namespace perfetto::trace_processor

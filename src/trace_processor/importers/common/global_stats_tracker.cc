@@ -76,16 +76,17 @@ void GlobalStatsTracker::SetStats(std::optional<MachineId> machine_id,
       .set_value(value);
 }
 
-void GlobalStatsTracker::IncrementStats(std::optional<MachineId> machine_id,
-                                        std::optional<TraceId> trace_id,
-                                        size_t key,
-                                        int64_t increment) {
+tables::StatsTable_Id GlobalStatsTracker::IncrementStats(
+    std::optional<MachineId> machine_id,
+    std::optional<TraceId> trace_id,
+    size_t key,
+    int64_t increment) {
   PERFETTO_CHECK(GetDescriptor(key).type == stats::kSingle);
   auto ctx = GetContextIds(key, machine_id, trace_id);
-  auto rr =
-      (*storage_
-            ->mutable_stats_table())[FindOrInsertRow(key, std::nullopt, ctx)];
+  tables::StatsTable_Id id = FindOrInsertRow(key, std::nullopt, ctx);
+  auto rr = (*storage_->mutable_stats_table())[id];
   rr.set_value(rr.value() + increment);
+  return id;
 }
 
 void GlobalStatsTracker::SetIndexedStats(std::optional<MachineId> machine_id,

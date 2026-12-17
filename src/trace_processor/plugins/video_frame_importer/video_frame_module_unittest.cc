@@ -25,6 +25,7 @@
 #include "perfetto/trace_processor/trace_blob.h"
 #include "perfetto/trace_processor/trace_blob_view.h"
 #include "src/trace_processor/importers/common/args_tracker.h"
+#include "src/trace_processor/importers/common/global_import_logs_tracker.h"
 #include "src/trace_processor/importers/common/import_logs_tracker.h"
 #include "src/trace_processor/importers/common/machine_tracker.h"
 #include "src/trace_processor/importers/common/parser_types.h"
@@ -66,8 +67,12 @@ class VideoFrameModuleTest : public testing::Test {
     // The cap path records to the import logs, which interns args.
     context_.args_tracker =
         std::make_unique<ArgsTracker>(context_.storage.get());
+    context_.global_import_logs_tracker =
+        std::make_unique<GlobalImportLogsTracker>(
+            context_.storage.get(), context_.global_stats_tracker.get(),
+            context_.args_tracker.get());
     context_.import_logs_tracker =
-        std::make_unique<ImportLogsTracker>(&context_, TraceId(1));
+        std::make_unique<ImportLogsTracker>(&context_);
     // The table + au_data vector are owned by the plugin in production; the
     // test owns them directly and passes them to the module.
     table_ = std::make_unique<tables::AndroidVideoFramesTable>(

@@ -31,6 +31,7 @@
 #include "protos/perfetto/trace/trace.pbzero.h"
 #include "src/trace_processor/importers/common/args_tracker.h"
 #include "src/trace_processor/importers/common/clock_tracker.h"
+#include "src/trace_processor/importers/common/global_import_logs_tracker.h"
 #include "src/trace_processor/importers/common/global_metadata_tracker.h"
 #include "src/trace_processor/importers/common/global_stats_tracker.h"
 #include "src/trace_processor/importers/common/import_logs_tracker.h"
@@ -73,12 +74,18 @@ class ProtoTraceReaderTest : public ::testing::Test {
         std::make_unique<ArgsTracker>(host_context_.storage.get());
     host_context_.global_stats_tracker =
         std::make_unique<GlobalStatsTracker>(host_context_.storage.get());
+    host_context_.global_import_logs_tracker =
+        std::make_unique<GlobalImportLogsTracker>(
+            host_context_.storage.get(),
+            host_context_.global_stats_tracker.get(),
+            host_context_.args_tracker.get());
     host_context_.heap_graph_tracker = std::make_unique<HeapGraphTracker>(
-        host_context_.storage.get(), host_context_.global_stats_tracker.get());
+        host_context_.storage.get(), host_context_.global_stats_tracker.get(),
+        host_context_.global_import_logs_tracker.get());
     host_context_.stats_tracker =
         std::make_unique<StatsTracker>(&host_context_);
     host_context_.import_logs_tracker =
-        std::make_unique<ImportLogsTracker>(&host_context_, TraceId(1));
+        std::make_unique<ImportLogsTracker>(&host_context_);
     host_context_.trace_time_state = std::make_unique<TraceTimeState>(
         ClockId::Machine(protos::pbzero::BUILTIN_CLOCK_BOOTTIME));
     host_context_.clock_sync =
