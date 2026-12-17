@@ -93,8 +93,14 @@ export class ConsumerIpcTracingSession implements TracingSession {
   private async start(traceConfig: protos.ITraceConfig): Promise<void> {
     const req = new protos.EnableTracingRequest({traceConfig});
     this.log(`Starting trace, durationMs: ${traceConfig.durationMs}`);
-    const resp = await this.consumerIpc.invoke('EnableTracing', req);
-    this.onTraceStopped(resp.error);
+    try {
+      const resp = await this.consumerIpc.invoke('EnableTracing', req);
+      this.onTraceStopped(resp.error);
+    } catch (e) {
+      if (this._state === 'RECORDING') {
+        this.fail(`${e}`);
+      }
+    }
   }
 
   async stop(): Promise<void> {
@@ -249,15 +255,25 @@ export class ConsumerIpcTracingSession implements TracingSession {
 }
 
 function readAllTraceBytes(consumerIpc: TracingProtocol): Promise<Uint8Array> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
+    let settled = false;
     const buf = new ResizableArrayBuffer(64 * 1024);
     const stream = consumerIpc.invokeStreaming(
       'ReadBuffers',
       new protos.ReadBuffersRequest({}),
     );
     stream.onTraceData = (data: Uint8Array, hasMore: boolean) => {
+      if (settled) return;
       buf.append(data);
-      if (!hasMore) resolve(buf.get());
+      if (!hasMore) {
+        settled = true;
+        resolve(buf.get());
+      }
+    };
+    stream.onError = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
     };
   });
 }
