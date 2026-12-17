@@ -701,7 +701,7 @@ Treat a flagged class's numbers as an upper bound for the class shown:
 part of the memory may belong to classes that were merged into it. To
 see which classes were merged, look up the class in the deobfuscation
 mapping. If the mapping doesn't record merged classes (for example, R8
-mapping files older than format 2.3), every renamed class is flagged.
+mapping files older than format 2.4), every renamed class is flagged.
 
 ## Case studies
 
