@@ -135,6 +135,16 @@ class ProtoImporterModule {
 
   virtual ~ProtoImporterModule();
 
+  // Called by ProtoTraceReader for raw TracePacket fields registered via
+  // RegisterForRawField(), before ProtoVM expansion or incremental-state
+  // skipping (after compressed-bundle inflation and remote-machine dispatch).
+  // Returns true if the module accounted for the packet and no further raw
+  // field notifications should be dispatched for this packet.
+  virtual bool OnRawPacketField(TracePacketField /*field*/,
+                                const TraceBlobView& /*packet*/) {
+    return false;
+  }
+
   // Called by ProtoTraceReader during the tokenization stage, i.e. before
   // sorting. It's called for each TracePacket that contains fields for which
   // the module was registered, with |field| holding the (first occurrence of
@@ -174,6 +184,7 @@ class ProtoImporterModule {
 
  protected:
   void RegisterForField(uint32_t field_id);
+  void RegisterForRawField(uint32_t field_id);
 
   ProtoImporterModuleContext* module_context_;
 };
@@ -190,6 +201,14 @@ struct ProtoImporterModuleContext {
   // The module at the index N is registered to handle field id N in
   // TracePacket.
   std::vector<std::vector<ProtoImporterModule*>> modules_by_field;
+  // The modules at index N opted in via RegisterForRawField() to observe raw
+  // field id N in TracePacket before ProtoVM expansion or skipping.
+  std::vector<std::vector<ProtoImporterModule*>> raw_modules_by_field;
+  // Dense-mask TracePacket fields supported by RegisterForRawField().
+  // |raw_interned_data_observers| are only notified when the packet has no
+  // protovms, track_event, or unknown_fields().
+  std::vector<ProtoImporterModule*> raw_protovms_observers;
+  std::vector<ProtoImporterModule*> raw_interned_data_observers;
   std::vector<std::unique_ptr<ProtoImporterModule>> modules;
   FtraceModule* ftrace_module = nullptr;
   EtwModule* etw_module = nullptr;

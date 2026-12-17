@@ -3559,6 +3559,7 @@ cc_test {
         "perfetto_src_trace_processor_plugins_wattson_gen_l3_curves",
         "perfetto_src_trace_processor_plugins_wattson_gen_tpu_curves",
         "perfetto_src_trace_processor_plugins_wattson_tables",
+        "perfetto_src_trace_processor_plugins_winscope_importer_tables",
         "perfetto_src_trace_processor_plugins_winscope_proto_to_args_with_defaults_tables",
         "perfetto_src_trace_processor_tables_tables_python",
         "perfetto_src_trace_processor_trace_summary_gen_cc_trace_summary_descriptor",
@@ -19872,6 +19873,7 @@ filegroup {
         "src/trace_processor/perfetto_sql/stdlib/android/user_list.sql",
         "src/trace_processor/perfetto_sql/stdlib/android/version.sql",
         "src/trace_processor/perfetto_sql/stdlib/android/wakeups.sql",
+        "src/trace_processor/perfetto_sql/stdlib/android/winscope/buffer_stats.sql",
         "src/trace_processor/perfetto_sql/stdlib/android/winscope/inputmethod.sql",
         "src/trace_processor/perfetto_sql/stdlib/android/winscope/rect.sql",
         "src/trace_processor/perfetto_sql/stdlib/android/winscope/surfaceflinger.sql",
@@ -21585,6 +21587,53 @@ filegroup {
     ],
 }
 
+// GN: //src/trace_processor/plugins/winscope_importer:tables
+genrule {
+    name: "perfetto_src_trace_processor_plugins_winscope_importer_tables",
+    srcs: [
+        "src/trace_processor/plugins/winscope_importer/tables.py",
+    ],
+    tools: [
+        "perfetto_src_trace_processor_plugins_winscope_importer_tables_binary",
+    ],
+    cmd: "$(location perfetto_src_trace_processor_plugins_winscope_importer_tables_binary) --gen-dir=$(genDir) --relative-input-dir=external/perfetto --inputs $(in)",
+    out: [
+        "src/trace_processor/plugins/winscope_importer/all_tables_fwd.h",
+        "src/trace_processor/plugins/winscope_importer/tables_fwd.h",
+        "src/trace_processor/plugins/winscope_importer/tables_py.h",
+    ],
+}
+
+// GN: //src/trace_processor/plugins/winscope_importer:tables
+python_binary_host {
+    name: "perfetto_src_trace_processor_plugins_winscope_importer_tables_binary",
+    srcs: [
+        "python/generators/trace_processor_table/public.py",
+        "python/generators/trace_processor_table/serialize.py",
+        "python/generators/trace_processor_table/util.py",
+        "src/trace_processor/plugins/winscope_importer/tables.py",
+        "src/trace_processor/tables/android_tables.py",
+        "src/trace_processor/tables/counter_tables.py",
+        "src/trace_processor/tables/etm_tables.py",
+        "src/trace_processor/tables/flow_tables.py",
+        "src/trace_processor/tables/jit_tables.py",
+        "src/trace_processor/tables/log_tables.py",
+        "src/trace_processor/tables/memory_tables.py",
+        "src/trace_processor/tables/metadata_tables.py",
+        "src/trace_processor/tables/perf_tables.py",
+        "src/trace_processor/tables/profiler_tables.py",
+        "src/trace_processor/tables/sched_tables.py",
+        "src/trace_processor/tables/slice_tables.py",
+        "src/trace_processor/tables/state_tables.py",
+        "src/trace_processor/tables/trace_proto_tables.py",
+        "src/trace_processor/tables/track_tables.py",
+        "src/trace_processor/tables/v8_tables.py",
+        "src/trace_processor/tables/winscope_tables.py",
+        "tools/gen_tp_table_headers.py",
+    ],
+    main: "tools/gen_tp_table_headers.py",
+}
+
 // GN: //src/trace_processor/plugins/winscope_importer:unittests
 filegroup {
     name: "perfetto_src_trace_processor_plugins_winscope_importer_unittests",
@@ -22407,6 +22456,7 @@ cc_library_static {
         "perfetto_src_trace_processor_plugins_wattson_gen_l3_curves",
         "perfetto_src_trace_processor_plugins_wattson_gen_tpu_curves",
         "perfetto_src_trace_processor_plugins_wattson_tables",
+        "perfetto_src_trace_processor_plugins_winscope_importer_tables",
         "perfetto_src_trace_processor_plugins_winscope_proto_to_args_with_defaults_tables",
         "perfetto_src_trace_processor_tables_tables_python",
         "perfetto_src_trace_processor_trace_summary_gen_cc_trace_summary_descriptor",
@@ -22516,6 +22566,7 @@ cc_library_static {
         "perfetto_src_trace_processor_plugins_wattson_gen_l3_curves",
         "perfetto_src_trace_processor_plugins_wattson_gen_tpu_curves",
         "perfetto_src_trace_processor_plugins_wattson_tables",
+        "perfetto_src_trace_processor_plugins_winscope_importer_tables",
         "perfetto_src_trace_processor_plugins_winscope_proto_to_args_with_defaults_tables",
         "perfetto_src_trace_processor_tables_tables_python",
         "perfetto_src_trace_processor_trace_summary_gen_cc_trace_summary_descriptor",
@@ -25775,6 +25826,7 @@ cc_test {
         "perfetto_src_trace_processor_plugins_wattson_gen_l3_curves",
         "perfetto_src_trace_processor_plugins_wattson_gen_tpu_curves",
         "perfetto_src_trace_processor_plugins_wattson_tables",
+        "perfetto_src_trace_processor_plugins_winscope_importer_tables",
         "perfetto_src_trace_processor_plugins_winscope_proto_to_args_with_defaults_tables",
         "perfetto_src_trace_processor_tables_tables_python",
         "perfetto_src_trace_processor_trace_summary_gen_cc_trace_summary_descriptor",
@@ -26699,6 +26751,7 @@ cc_library_static {
         "perfetto_src_trace_processor_plugins_wattson_gen_l3_curves",
         "perfetto_src_trace_processor_plugins_wattson_gen_tpu_curves",
         "perfetto_src_trace_processor_plugins_wattson_tables",
+        "perfetto_src_trace_processor_plugins_winscope_importer_tables",
         "perfetto_src_trace_processor_plugins_winscope_proto_to_args_with_defaults_tables",
         "perfetto_src_trace_processor_tables_tables_python",
         "perfetto_src_trace_processor_trace_summary_gen_cc_trace_summary_descriptor",
@@ -26806,6 +26859,7 @@ cc_library_static {
         "perfetto_src_trace_processor_plugins_wattson_gen_l3_curves",
         "perfetto_src_trace_processor_plugins_wattson_gen_tpu_curves",
         "perfetto_src_trace_processor_plugins_wattson_tables",
+        "perfetto_src_trace_processor_plugins_winscope_importer_tables",
         "perfetto_src_trace_processor_plugins_winscope_proto_to_args_with_defaults_tables",
         "perfetto_src_trace_processor_tables_tables_python",
         "perfetto_src_trace_processor_trace_summary_gen_cc_trace_summary_descriptor",
