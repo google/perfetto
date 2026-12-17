@@ -43,7 +43,7 @@ export interface AdbMsg extends AdbMsgHdr {
 // };
 export function parseAdbMsgHdr(dv: DataView): AdbMsgHdr {
   assertTrue(dv.byteLength === ADB_MSG_SIZE);
-  const cmd = utf8Decode(dv.buffer.slice(0, 4));
+  const cmd = utf8Decode(new Uint8Array(dv.buffer, dv.byteOffset, 4));
   const cmdNum = dv.getUint32(0, true);
   const arg0 = dv.getUint32(4, true);
   const arg1 = dv.getUint32(8, true);

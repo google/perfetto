@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import z from 'zod';
-import {ensureExists, assertTrue} from '../../../../base/assert';
+import {assertTrue} from '../../../../base/assert';
 import {ByteStream} from '../../interfaces/byte_stream';
 import {base64Decode} from '../../../../base/string_utils';
 
@@ -38,9 +38,11 @@ export class WdpWebSocketStream extends ByteStream {
         //
         // Unmarshall this transparently to caller.
         const parsed = this.schema.safeParse(JSON.parse(e.data));
-        this.onData(
-          new Uint8Array(base64Decode(ensureExists(parsed.data).response)),
-        );
+        if (!parsed.success) {
+          this.close();
+          return;
+        }
+        this.onData(new Uint8Array(base64Decode(parsed.data.response)));
       } else {
         assertTrue(e.data instanceof ArrayBuffer);
         this.onData(new Uint8Array(e.data as ArrayBuffer));
