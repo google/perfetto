@@ -387,6 +387,9 @@ TEST(ArrowDeserializerTest, RoundTripEmptySparseColumn) {
   auto src = Dataframe::CreateFromTypedSpec(kInt32Sparse, &pool);
   auto dst = RoundTrip(kInt32Sparse, src, &pool);
   EXPECT_EQ(dst.row_count(), 0u);
+  auto split_dst =
+      RoundTrip(kInt32Sparse, src, &pool, ArrowSparseColumns::kSplit);
+  EXPECT_EQ(split_dst.row_count(), 0u);
 }
 
 TEST(ArrowDeserializerTest, RoundTripAllNullSparseColumn) {
@@ -720,6 +723,14 @@ TEST(ArrowDeserializerTest, RoundTripEmptyDataframe) {
   StringPool pool;
   auto src = Dataframe::CreateFromTypedSpec(kMultiColumn, &pool);
   auto dst = RoundTrip(kMultiColumn, src, &pool);
+  EXPECT_EQ(dst.row_count(), 0u);
+}
+
+TEST(ArrowDeserializerTest, RoundTripSplitEmptyMixedColumns) {
+  StringPool pool;
+  auto src = Dataframe::CreateFromTypedSpec(kMixedNullability, &pool);
+  auto dst =
+      RoundTrip(kMixedNullability, src, &pool, ArrowSparseColumns::kSplit);
   EXPECT_EQ(dst.row_count(), 0u);
 }
 
