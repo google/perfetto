@@ -20,10 +20,12 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "perfetto/base/logging.h"
 #include "perfetto/ext/base/flat_hash_map.h"
+#include "perfetto/ext/base/string_view.h"
 #include "src/trace_processor/importers/common/args_tracker.h"
 #include "src/trace_processor/importers/proto/typed_proto_field.h"
 #include "src/trace_processor/storage/trace_storage.h"
@@ -75,13 +77,28 @@ struct TrackEventFieldContext {
   }
 };
 
+// Token for a well-known TrackDescriptor dimension registered via
+// TrackEventExtensionParser::RegisterWellKnownDimension. Only an extension
+// parser can construct one, ensuring every dimension emitted in
+// TrackDescriptorFieldContext::dimensions has been reserved against custom
+// TrackDimensions.
+class WellKnownDimensionId {
+ public:
+  StringId string_id() const { return id_; }
+
+ private:
+  friend class TrackEventExtensionParser;
+  explicit WellKnownDimensionId(StringId id) : id_(id) {}
+  StringId id_ = kNullStringId;
+};
+
 // A dimension contributed by the parser of an extension of a TrackDescriptor.
 // The importer treats it like the dimensions the producer declares in
 // `TrackDescriptor.dimensions`: it is part of the identity of the track, it is
 // inherited by the parent_uuid descendants of the track, and it becomes an arg
-// of the track's dimensions, keyed by |name|.
+// of the track's dimensions, keyed by |dimension|.
 struct TrackDescriptorDimension {
-  StringId name = kNullStringId;
+  WellKnownDimensionId dimension;
   int64_t value = 0;
 };
 
@@ -136,18 +153,34 @@ class TrackEventExtensionParser {
   // (CHECKs if already owned).
   void RegisterTrackDescriptorExtension(uint32_t field_id);
 
+  // Registers |name| as a well-known TrackDescriptor dimension owned by this
+  // parser (CHECKs if |name| is empty, a core built-in dimension, or already
+  // owned). Producers cannot declare a custom TrackDimension with a registered
+  // name.
+  WellKnownDimensionId RegisterWellKnownDimension(TraceStorage* storage,
+                                                  base::StringView name);
+
   TrackEventExtensionParserContext* context_;
 };
 
 // Per-trace registry of TrackEvent field parsers, mirroring
 // ProtoImporterModuleContext: |parsers| owns them, |parsers_by_field| maps
-// each registered TrackEvent field id to its owner and
-// |descriptor_parsers_by_field| each registered TrackDescriptor field id.
+// each registered TrackEvent field id to its owner,
+// |descriptor_parsers_by_field| each registered TrackDescriptor field id, and
+// |parsers_by_dimension| each registered well-known TrackDescriptor dimension.
 struct TrackEventExtensionParserContext {
+  static bool IsCoreDimensionName(base::StringView name);
+
+  bool IsReservedDimensionName(
+      const TraceStorage* storage,
+      base::StringView name,
+      std::optional<StringId>* resolved_id = nullptr) const;
+
   std::vector<std::unique_ptr<TrackEventExtensionParser>> parsers;
   base::FlatHashMap<uint32_t, TrackEventExtensionParser*> parsers_by_field;
   base::FlatHashMap<uint32_t, TrackEventExtensionParser*>
       descriptor_parsers_by_field;
+  base::FlatHashMap<StringId, TrackEventExtensionParser*> parsers_by_dimension;
 };
 
 }  // namespace perfetto::trace_processor

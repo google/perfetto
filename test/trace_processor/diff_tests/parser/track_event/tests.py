@@ -3240,6 +3240,11 @@ class TrackEvent(TestSuite):
           track_descriptor { uuid: 4 name: "reserved"
             sibling_merge_behavior: SIBLING_MERGE_BEHAVIOR_NONE
             dimensions { name: "gpu_hw_queue" int_value: 5 } } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 5 name: "reserved ugpu"
+            sibling_merge_behavior: SIBLING_MERGE_BEHAVIOR_NONE
+            [perfetto.protos.GpuTrackDescriptorExtension.gpu_track] { gpu_id: 1 }
+            dimensions { name: "ugpu" int_value: 99 } } }
         packet { trusted_packet_sequence_id: 1 timestamp: 100
           track_event { track_uuid: 1 type: TYPE_INSTANT name: "a" } }
         packet { trusted_packet_sequence_id: 1 timestamp: 100
@@ -3248,11 +3253,15 @@ class TrackEvent(TestSuite):
           track_event { track_uuid: 3 type: TYPE_INSTANT name: "c" } }
         packet { trusted_packet_sequence_id: 1 timestamp: 100
           track_event { track_uuid: 4 type: TYPE_INSTANT name: "d" } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 100
+          track_event { track_uuid: 5 type: TYPE_INSTANT name: "e" } }
         """),
         query="""
         SELECT
           t.name AS name,
-          extract_arg(t.dimension_arg_set_id, 'gpu_hw_queue') AS value
+          COALESCE(
+            extract_arg(t.dimension_arg_set_id, 'gpu_hw_queue'),
+            extract_arg(t.dimension_arg_set_id, 'ugpu')) AS value
         FROM track AS t
         WHERE t.name IS NOT NULL
         UNION ALL
@@ -3269,6 +3278,7 @@ class TrackEvent(TestSuite):
         "no gpu",4
         "parent",1
         "reserved","[NULL]"
-        "track_descriptor_reserved_dimension_name",1
+        "reserved ugpu",1
+        "track_descriptor_reserved_dimension_name",2
         "track_dimension_conflicting_value",1
         """))
