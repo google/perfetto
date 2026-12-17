@@ -133,10 +133,6 @@ message TraceProcessorRpc {
     TPM_DESTROY_SUMMARIZER = 19;
     TPM_STATEMENT_STREAMING = 20;
     TPM_EXPORT = 21;
-    // Asks the server to stop the request named in CancelRequestArgs. It gets
-    // no reply of its own: the cancelled request's last reply says how it
-    // ended. Only send it if StatusResult.cancel_support says that the server
-    // can cancel.
     TPM_CANCEL_REQUEST = 22;
   }
 
@@ -603,7 +599,9 @@ message ExportResult {
   optional bool has_more = 3;
 }
 
-// Input for TPM_CANCEL_REQUEST.
+// Input for TPM_CANCEL_REQUEST: asks the server to stop a request. It gets no
+// reply of its own: the cancelled request's last reply says how it ended. Only
+// send it if StatusResult.cancel_support says that the server can cancel.
 message CancelRequestArgs {
   // The request_id of the request to stop.
   optional uint64 request_id = 1;

@@ -732,6 +732,8 @@ void Rpc::ParseRpcRequest(Outbox& outbox,
     case RpcProto::TPM_CANCEL_REQUEST: {
       // No reply of its own. Nothing can be cancelled yet: GetStatus()
       // reports CANCEL_SUPPORT_NONE, so clients don't send this.
+      // TODO(vibhuagarwal): stop the named request once requests run on a
+      // thread of their own, and report CANCEL_SUPPORT_QUEUED_AND_RUNNING then.
       break;
     }
     default: {
