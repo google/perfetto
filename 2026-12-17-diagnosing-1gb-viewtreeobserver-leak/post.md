@@ -1,5 +1,4 @@
 ---
-hidden: true
 title: Diagnosing a 1 GB ViewTreeObserver Memory Leak with Perfetto
 author: @goldenluk
 summary: How a scrim view leaked almost 1 GB of dead UI in a production app, and how we tracked it down with Perfetto.
