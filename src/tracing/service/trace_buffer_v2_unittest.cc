@@ -989,6 +989,37 @@ TEST_F(TraceBufferV2Test, Patching_ReadmittedChunkStillValidated) {
   ASSERT_THAT(ReadPacket(), IsEmpty());
 }
 
+// After a kDiscard buffer fills, it counts failed patches in
+// patches_discarded, but patches for already-stored chunks still succeed.
+TEST_F(TraceBufferV2Test, Patching_DiscardFullBuffer) {
+  ResetBuffer(4096, TraceBuffer::kDiscard);
+  CreateChunk(1, 1, 0).AddPacket(9, 'b').ClearBytes(5, 4).CopyIntoTraceBuffer();
+  CreateChunk(2, 1, 0).AddPacket(4000, 'f').CopyIntoTraceBuffer();
+
+  // Before the buffer fills, it counts failed patches in patches_failed.
+  EXPECT_FALSE(TryPatchChunkContents(1, 1, 1, {{0, {{'X', 'X', 'X', 'X'}}}}));
+  EXPECT_EQ(trace_buffer()->stats().patches_failed(), 1u);
+  EXPECT_EQ(trace_buffer()->stats().patches_discarded(), 0u);
+
+  // Chunk 1 does not fit, so the buffer sets discard_writes_. Then it discards
+  // the chunk from new writer {3, 1} and does not create its SequenceState.
+  CreateChunk(1, 1, 1).AddPacket(100, 'x').CopyIntoTraceBuffer();
+  CreateChunk(3, 1, 0).AddPacket(16, 'y').CopyIntoTraceBuffer();
+  ASSERT_EQ(trace_buffer()->stats().chunks_discarded(), 2u);
+
+  EXPECT_FALSE(TryPatchChunkContents(
+      1, 1, 1, {{0, {{'X', 'X', 'X', 'X'}}}, {4, {{'Y', 'Y', 'Y', 'Y'}}}}));
+  EXPECT_FALSE(TryPatchChunkContents(3, 1, 0, {{0, {{'X', 'X', 'X', 'X'}}}}));
+  EXPECT_EQ(trace_buffer()->stats().patches_failed(), 1u);
+  EXPECT_EQ(trace_buffer()->stats().patches_discarded(), 3u);
+
+  ASSERT_TRUE(TryPatchChunkContents(1, 1, 0, {{5, {{'Y', 'M', 'C', 'A'}}}}));
+  trace_buffer()->BeginRead();
+  ASSERT_THAT(ReadPacket(), ElementsAre(FakePacketFragment("b00-YMCA", 8)));
+  ASSERT_THAT(ReadPacket(), ElementsAre(FakePacketFragment(4000, 'f')));
+  ASSERT_THAT(ReadPacket(), IsEmpty());
+}
+
 TEST_F(TraceBufferV2Test, Patching_AtBoundariesOfChunk) {
   ResetBuffer(4096);
   CreateChunk(ProducerID(1), WriterID(1), ChunkID(0))
