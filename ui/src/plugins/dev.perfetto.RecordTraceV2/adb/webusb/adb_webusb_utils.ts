@@ -25,6 +25,7 @@ export interface AdbUsbInterface {
   readonly configurationValue: number;
   readonly usbInterfaceNumber: number;
   readonly rx: number;
+  readonly rxPacketSize: number;
   readonly tx: number;
   readonly txPacketSize: number;
 }
@@ -61,8 +62,9 @@ export function getAdbWebUsbInterface(
             configurationValue: config.configurationValue,
             usbInterfaceNumber: iface.interfaceNumber,
             rx: rxEndpoint.endpointNumber,
+            rxPacketSize: rxEndpoint.packetSize || 512,
             tx: txEndpoint.endpointNumber,
-            txPacketSize: txEndpoint.packetSize,
+            txPacketSize: txEndpoint.packetSize || 512,
           };
         } // if (alternate)
       } // for (interface.alternates)
