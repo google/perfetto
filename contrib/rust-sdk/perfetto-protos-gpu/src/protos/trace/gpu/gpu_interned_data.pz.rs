@@ -24,4 +24,6 @@ use perfetto_sdk::protos::trace::interned_data::interned_data::*;
 pb_msg_ext!(InternedData {
     compute_kernels: InternedComputeKernel, msg, 1000,
     compute_arg_names: InternedComputeArgName, msg, 1001,
+    gpu_graphs: InternedGpuGraph, msg, 1002,
+    gpu_graph_nodes: InternedGpuGraphNode, msg, 1003,
 });
