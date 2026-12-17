@@ -96,9 +96,9 @@ class Rpc {
   class Outbox;
 
   // A reservation inside a Stream's tokenizer to read into. Must be consumed
-  // exactly once: EndRequest() reports how many bytes were written and
-  // dispatches whatever messages completed, AbortRequest() discards it;
-  // dropping one fails a CHECK.
+  // exactly once: EndRequest() reports how many bytes were written,
+  // dispatches whatever messages completed and then marks the end of their
+  // responses; AbortRequest() discards it; dropping one fails a CHECK.
   class RequestHandle {
    public:
     RequestHandle() = default;
@@ -145,9 +145,15 @@ class Rpc {
     // possibly several times for a single request.
     //
     // Without |task_runner|, whoever sends a response writes it inline, before
-    // the send returns. With one, responses may be sent from any thread: they
-    // are queued and written in order by tasks posted to |task_runner|, which
-    // must run on the thread that owns the connection and outlive every send.
+    // the send returns.
+    //
+    // With |task_runner|, which must outlive this, the thread running it (the
+    // transport thread) owns the stream: it creates, disconnects and destroys
+    // it, and it alone calls |response_fn| and |request_done_fn|. Other
+    // threads send the responses, through a one-slot outbox: a send waits
+    // while the previous response is still in it, and the transport thread
+    // takes the responses out and writes them in order. Destroy the stream
+    // only once no other thread can send to it.
     //
     // |request_done_fn|, if set, runs after the responses to the messages that
     // each EndRequest() completed, in order with them and on the same thread.
@@ -167,21 +173,29 @@ class Rpc {
     // peer's bytes in order and without gaps.
     PERFETTO_WARN_UNUSED_RESULT RequestHandle BeginRequest(size_t size);
 
+    // For the transport thread, when the connection goes away. With a task
+    // runner, it drops the response waiting in the outbox, wakes a sender
+    // waiting for room, and drops anything sent afterwards: once it returns,
+    // |response_fn| and |request_done_fn| are never called again. It doesn't
+    // wait for a sender to leave: one it just woke, or one about to send,
+    // still touches the stream. So destroying the stream must still wait until
+    // no other thread can send to it. Without a task runner, it does nothing.
+    void Disconnect();
+
    private:
     friend class Rpc;
     friend class RequestHandle;
 
-    // Ends a request: releases its reservation, dispatches the messages it
+    // Ends a request: closes its reservation, dispatches the messages it
     // completed, and then marks the end of their responses.
     void EndRequest();
-    // Releases the reservation. Shared by EndRequest() and AbortRequest(): an
-    // aborted request dispatches nothing, and doesn't end the responses.
-    void FinishRequest();
+    // Closes the reservation, so that BeginRequest() can open the next one.
+    // Shared by EndRequest() and AbortRequest(): an aborted request
+    // dispatches nothing, and doesn't end the responses.
+    void CloseReservation();
 
     Rpc& rpc_;
-    // Shared so that the tasks which drain it can hold it weakly: once the
-    // stream is gone, they find nothing and write nothing.
-    std::shared_ptr<Outbox> outbox_;
+    std::unique_ptr<Outbox> outbox_;
     protozero::ProtoRingBuffer rxbuf_;
     bool request_in_flight_ = false;
   };

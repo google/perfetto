@@ -237,8 +237,8 @@ void Httpd::OnHttpRequest(const base::HttpRequest& req) {
   //    This is unused and will be removed at some point.
 
   if (req.uri == "/rpc") {
-    // Start the chunked reply. The stream ends it, once the replies to this
-    // request have been sent (see GetRpcStream()).
+    // Start the chunked reply. The stream ends it, once the RPC responses to
+    // this POST have been sent (see GetRpcStream()).
     conn.SendResponseHeaders("200 OK", chunked_headers,
                              base::HttpServerConnection::kOmitContentLength);
     if (req.body.empty()) {
@@ -392,8 +392,8 @@ Rpc::Stream& Httpd::GetRpcStream(base::HttpServerConnection* conn) {
           SendRpcChunk(conn, data, len);
         },
         /*task_runner=*/nullptr,
-        // Ends a POST /rpc reply with the chunked terminator, after the
-        // replies to that request.
+        // Ends a POST /rpc reply with the chunked terminator, after the RPC
+        // responses to that POST.
         [conn] {
           if (!conn->is_websocket())
             conn->SendResponseBody("0\r\n\r\n", 5);
