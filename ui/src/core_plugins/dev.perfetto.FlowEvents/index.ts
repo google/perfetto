@@ -18,6 +18,8 @@ import type {TraceImpl} from '../../core/trace_impl';
 import type {App} from '../../public/app';
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Setting} from '../../public/settings';
+import {TP_SLICE_FACET} from '../../public/track';
+import {ConnectedFlowsDetailsPanel} from './connected_flows_panel';
 import {FlowEventsAreaSelectedPanel} from './flow_events_panel';
 import {renderFlows} from './flow_events_renderer';
 import {FlowManager} from './flow_manager';
@@ -77,6 +79,16 @@ export default class FlowEventsPlugin implements PerfettoPlugin {
         } else {
           return undefined;
         }
+      },
+    });
+
+    trace.selection.registerTrackEventDetailsPanel({
+      id: 'dev.perfetto.ConnectedFlows',
+      name: 'Flows',
+      priority: -20,
+      create(_sel, node) {
+        if (!node.hasFacet(TP_SLICE_FACET)) return undefined;
+        return new ConnectedFlowsDetailsPanel(trace);
       },
     });
 

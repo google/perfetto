@@ -21,7 +21,6 @@ import {exists} from '../../base/utils';
 import {getColorForSlice} from '../../components/colorizer';
 import {ThreadSliceDetailsPanel} from '../../components/details/thread_slice_details_tab';
 import {SliceTrack, renderTooltip} from '../../components/tracks/slice_track';
-import type {TrackEventDetailsPanel} from '../../public/details_panel';
 import type {Trace} from '../../public/trace';
 import {defineTrackFacet, defineTrackRendererId} from '../../public/track';
 import {SourceDataset} from '../../trace_processor/dataset';
@@ -33,7 +32,6 @@ import {
   STR_NULL,
 } from '../../trace_processor/query_result';
 import {createPerfettoTable} from '../../trace_processor/sql_utils';
-import {CallstackDetailsSection} from './callstack_details_section';
 import {SLICE_TRACK_SCHEMAS} from './slice_tracks';
 
 export const TP_CALLSTACK_FACET = defineTrackFacet(
@@ -47,7 +45,6 @@ export const TP_SLICE_TRACK_PARAMS_SCHEMA = z.object({
   trackIds: z.array(z.number()).readonly(),
   maxDepth: z.number().optional(),
   depthTableName: z.string().optional(),
-  showCallstackDetails: z.boolean().optional(),
   description: z.string().optional(),
   schemaType: z.string().optional(),
   trackName: z.string().optional(),
@@ -125,18 +122,6 @@ function buildSyncDataset(
       in: trackIds,
     },
   });
-}
-
-function createTpSliceDetailsPanel(
-  trace: Trace,
-  showCallstackDetails?: boolean,
-): TrackEventDetailsPanel {
-  if (showCallstackDetails) {
-    return new ThreadSliceDetailsPanel(trace, {
-      rightSections: [new CallstackDetailsSection(trace)],
-    });
-  }
-  return new ThreadSliceDetailsPanel(trace);
 }
 
 export function registerTraceProcessorSliceTrackRenderer(trace: Trace): void {
@@ -222,9 +207,10 @@ export function registerTraceProcessorSliceTrackRenderer(trace: Trace): void {
     name: 'Slice Details',
     priority: 0,
     create(_sel, node) {
-      const params = node.getRendererParams(TP_SLICE_TRACK_RENDERER);
-      if (params === undefined) return undefined;
-      return createTpSliceDetailsPanel(trace, params.showCallstackDetails);
+      if (node.getRendererParams(TP_SLICE_TRACK_RENDERER) === undefined) {
+        return undefined;
+      }
+      return new ThreadSliceDetailsPanel(trace);
     },
   });
 }

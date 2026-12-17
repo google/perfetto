@@ -63,6 +63,7 @@ import {
   GROUP_SUMMARY_TRACK_RENDERER,
   registerGroupSummaryTrackRenderer,
 } from '../dev.perfetto.ProcessSummary/group_summary_track';
+import {TrackEventCallstackDetailsPanel} from './callstack_details_panel';
 import {TrackEventCallstackFlamegraphTab} from './track_event_callstack_flamegraph';
 
 export const TRACK_EVENT_PLUGIN_STATE_SCHEMA = z.object({
@@ -301,7 +302,6 @@ export default class TrackEventPlugin implements PerfettoPlugin {
         renderer = TP_SLICE_TRACK_RENDERER.bind({
           trackIds,
           depthTableName,
-          showCallstackDetails: true,
           description: description ?? undefined,
           trackName,
         });
@@ -358,6 +358,18 @@ export default class TrackEventPlugin implements PerfettoPlugin {
         ...ownDimensions,
       ]);
     }
+
+    ctx.selection.registerTrackEventDetailsPanel({
+      id: 'dev.perfetto.TrackEventCallstack',
+      name: 'Callstack',
+      priority: -5,
+      create(_sel, node) {
+        if (node.getFacet(TP_CALLSTACK_FACET)?.hasCallstacks !== true) {
+          return undefined;
+        }
+        return new TrackEventCallstackDetailsPanel(ctx);
+      },
+    });
 
     ctx.selection.registerAreaSelectionTab(
       new TrackEventCallstackFlamegraphTab(

@@ -77,6 +77,7 @@ import {
   TP_CALLSTACK_FACET,
   TP_SLICE_TRACK_RENDERER,
 } from './trace_processor_slice_track';
+import {SliceDistributionDetailsPanel} from './slice_distribution_panel';
 import {
   registerTraceProcessorStateTrackRenderer,
   TP_STATE_TRACK_RENDERER,
@@ -139,6 +140,16 @@ export default class TraceProcessorTrackPlugin implements PerfettoPlugin {
     registerTraceProcessorCounterTrackRenderer(ctx);
     registerTraceProcessorSliceTrackRenderer(ctx);
     registerTraceProcessorStateTrackRenderer(ctx);
+
+    ctx.selection.registerTrackEventDetailsPanel({
+      id: 'dev.perfetto.SliceDistribution',
+      name: 'Distribution',
+      priority: -30,
+      create(_sel, node) {
+        if (!node.hasFacet(TP_SLICE_FACET)) return undefined;
+        return new SliceDistributionDetailsPanel(ctx);
+      },
+    });
 
     ctx.selection.registerSqlSelectionResolver({
       sqlTableName: 'slice',
@@ -559,7 +570,6 @@ export default class TraceProcessorTrackPlugin implements PerfettoPlugin {
             trackIds,
             maxDepth,
             depthTableName,
-            showCallstackDetails: utid !== null,
             description: description ?? undefined,
             schemaType: type,
             trackName,

@@ -51,6 +51,7 @@ import {
   registerThreadStateTrackRenderer,
   THREAD_STATE_TRACK_RENDERER,
 } from './thread_state_track';
+import {ThreadStateBreakdownPanel} from './thread_state_breakdown_panel';
 import {WakerOverlay} from './waker_overlay';
 import {Cpu} from '../../components/cpu';
 import type {App} from '../../public/app';
@@ -103,6 +104,21 @@ export default class SchedPlugin implements PerfettoPlugin {
     const threads = ctx.plugins.getPlugin(ThreadPlugin).getThreadMap();
     registerCpuSliceTrackRenderer(ctx, threads, cpus);
     registerThreadStateTrackRenderer(ctx);
+
+    ctx.selection.registerTrackEventDetailsPanel({
+      id: 'dev.perfetto.ThreadStateBreakdown',
+      name: 'Thread State',
+      priority: -10,
+      create(sel, node) {
+        if (sel.dur === undefined || sel.dur <= 0n) return undefined;
+        if (node.getRendererParams(THREAD_STATE_TRACK_RENDERER) !== undefined) {
+          return undefined;
+        }
+        const threadFacet = node.getFacet(THREAD_FACET);
+        if (threadFacet === undefined) return undefined;
+        return new ThreadStateBreakdownPanel(ctx, threadFacet.utid);
+      },
+    });
 
     const resolveSchedEvents = async (
       ids: ReadonlyArray<number>,
