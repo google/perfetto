@@ -54,8 +54,10 @@ export namespace Panel {
         '.pf-memscope-panel__header',
         m(
           '.pf-memscope-panel__title-row',
-          m('h2.pf-memscope-panel__title', attrs.title),
-          attrs.help !== undefined && m(HelpTooltip, attrs.help),
+          m('h2.pf-memscope-panel__title', [
+            attrs.title,
+            attrs.help !== undefined && [' ', m(HelpTooltip, attrs.help)],
+          ]),
           attrs.controls !== undefined &&
             m('.pf-memscope-panel__controls', attrs.controls),
         ),

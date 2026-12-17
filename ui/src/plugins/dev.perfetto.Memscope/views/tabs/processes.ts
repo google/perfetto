@@ -545,17 +545,20 @@ export class ProcessesTab implements m.ClassComponent<ProcessesTabAttrs> {
                   this.selectedOomBucket = undefined;
                 },
               }),
-            m('h2', title),
-            m(HelpTooltip, [
-              m('div', [
-                'Stacked memory per process (or per category / OOM bucket). ' +
-                  'Totals may exceed actual usage because RSS counts shared ' +
-                  'pages (COW, mmap) in every process that maps them.',
-              ]),
-              m('div', [
-                'Source: linux.process_stats data source (traced_probes) polling ' +
-                  '/proc/<pid>/status, /proc/<pid>/dmabuf_rss, /proc/<pid>/oom_score_adj ' +
-                  'and /proc/<pid>/stat.',
+            m('h2', [
+              title,
+              ' ',
+              m(HelpTooltip, [
+                m('div', [
+                  'Stacked memory per process (or per category / OOM bucket). ' +
+                    'Totals may exceed actual usage because RSS counts shared ' +
+                    'pages (COW, mmap) in every process that maps them.',
+                ]),
+                m('div', [
+                  'Source: linux.process_stats data source (traced_probes) polling ' +
+                    '/proc/<pid>/status, /proc/<pid>/dmabuf_rss, /proc/<pid>/oom_score_adj ' +
+                    'and /proc/<pid>/stat.',
+                ]),
               ]),
             ]),
             m(

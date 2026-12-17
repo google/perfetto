@@ -102,6 +102,16 @@
     margin-left: 6px; // Make some room between the icon and label
   }
 
+  // Pull outer padding on icon sides down to match the icon-to-label gap so
+  // icons sit with even left/right padding.
+  &:not(.pf-icon-only):has(> .pf-left-icon) {
+    padding-left: 6px;
+  }
+
+  &:not(.pf-icon-only):has(> .pf-right-icon) {
+    padding-right: 6px;
+  }
+
   &__tooltip {
     font-size: var(--pf-font-size-s);
   }
@@ -119,6 +129,14 @@
 
     & > .pf-right-icon {
       margin-left: 2px;
+    }
+
+    &:not(.pf-icon-only):has(> .pf-left-icon) {
+      padding-left: 2px;
+    }
+
+    &:not(.pf-icon-only):has(> .pf-right-icon) {
+      padding-right: 2px;
     }
   }
 

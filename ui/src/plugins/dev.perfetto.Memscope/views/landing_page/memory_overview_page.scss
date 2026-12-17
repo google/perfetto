@@ -298,32 +298,15 @@
 
   .pf-memscope-toptable__header {
     display: flex;
-    align-items: center;
+    align-items: baseline;
     justify-content: space-between;
     gap: 8px;
     margin-bottom: 4px;
   }
 
-  .pf-memscope-toptable__title-row {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-  }
-
   .pf-memscope-toptable__title {
     font-weight: 600;
     color: var(--pf-color-text);
-  }
-
-  .pf-memscope-toptable__col-label {
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
-    vertical-align: middle;
-
-    .pf-help-tooltip {
-      font-size: var(--pf-font-size-s);
-    }
   }
 }
 
@@ -437,22 +420,16 @@ a.pf-memscope-classname {
   flex-direction: column;
   gap: 10px;
 
-  &__label-row {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-
-    .pf-help-tooltip {
-      font-size: var(--pf-font-size-s);
-    }
-  }
-
   &__label {
     font-size: var(--pf-font-size-xs);
     font-weight: 600;
     text-transform: uppercase;
     letter-spacing: 0.06em;
     color: var(--pf-color-text-muted);
+
+    .pf-help-tooltip {
+      margin-left: 2px; // 6px net gap (offsets -4px hit-target margin)
+    }
   }
 
   &__headline {

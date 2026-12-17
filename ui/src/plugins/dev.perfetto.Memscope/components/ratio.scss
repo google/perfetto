@@ -19,22 +19,16 @@
   flex-direction: column;
   gap: 8px;
 
-  &__label-row {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-
-    .pf-help-tooltip {
-      font-size: var(--pf-font-size-s);
-    }
-  }
-
   &__label {
     font-size: var(--pf-font-size-xs);
     font-weight: 600;
     text-transform: uppercase;
     letter-spacing: 0.06em;
     color: var(--pf-color-text-muted);
+
+    .pf-help-tooltip {
+      margin-left: 2px; // 6px net gap (offsets -4px hit-target margin)
+    }
   }
 
   &__headline {

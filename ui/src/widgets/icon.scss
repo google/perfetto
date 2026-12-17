@@ -23,9 +23,12 @@
       @include icon-filled;
     }
 
-    line-height: inherit;
+    // Material Symbols glyphs are centered at +0.50em above the baseline, while
+    // Roboto's cap-height midpoint is +0.355em. Shifting down 0.145em centers
+    // inline icons on surrounding caps while preserving baseline alignment.
+    line-height: 1;
     font-size: inherit;
-    vertical-align: bottom;
+    vertical-align: -0.145em;
     user-select: none; // We usually don't expect icons to be selectable.
 
     &.pf-intent-primary {

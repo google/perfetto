@@ -15,12 +15,7 @@
 @use "../assets/theme" as *;
 
 .pf-help-tooltip {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
   color: var(--pf-color-text-muted);
-  line-height: 1;
   padding: 4px;
   margin: -4px;
   border-radius: 100px;

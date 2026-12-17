@@ -71,10 +71,7 @@ export class Billboard implements m.ClassComponent<BillboardAttrs> {
         m('.pf-memscope-billboard__unit', unit),
         deltaEl,
       ]),
-      m('.pf-memscope-billboard__label-row', [
-        m('.pf-memscope-billboard__label', label),
-        desc && m(HelpTooltip, desc),
-      ]),
+      m('.pf-memscope-billboard__label', [label, desc && m(HelpTooltip, desc)]),
     ]);
   }
 }
@@ -98,8 +95,8 @@ export namespace Billboard {
   export class Section implements m.ClassComponent<SectionAttrs> {
     view({attrs}: m.Vnode<SectionAttrs>) {
       return m('.pf-memscope-billboard__section', [
-        m('.pf-memscope-billboard__label-row', [
-          m('span.pf-memscope-billboard__label', attrs.label),
+        m('.pf-memscope-billboard__label', [
+          attrs.label,
           attrs.desc !== undefined && m(HelpTooltip, attrs.desc),
         ]),
         m('.pf-memscope-billboard__value', attrs.value),
