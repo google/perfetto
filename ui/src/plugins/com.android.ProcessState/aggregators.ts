@@ -14,6 +14,7 @@
 
 import m from 'mithril';
 import {
+  type Aggregation,
   type Aggregator,
   type AggregatorGridConfig,
   createAggregationData,
@@ -799,5 +800,341 @@ export class OomScoreTransitionsAggregator implements Aggregator {
 
   getTabName() {
     return 'OOM Score Transitions';
+  }
+}
+
+interface BindingPair {
+  readonly hostUpid: number;
+  readonly clientUpid: number;
+}
+
+interface BindingScope {
+  readonly hostUpids: ReadonlyArray<number>;
+  readonly clientUpids: ReadonlyArray<number>;
+  readonly pairs: ReadonlyArray<BindingPair>;
+  // `${hostUpid}:${clientUpid}` of the selected Bound by peer lanes.
+  readonly boundByPairs: ReadonlySet<string>;
+}
+
+function probeBindingScope(area: AreaSelection): BindingScope | undefined {
+  const hostUpids = new Set<number>();
+  const clientUpids = new Set<number>();
+  const rawPairs: BindingPair[] = [];
+  const boundByPairs = new Set<string>();
+  let hasBoundBy = false;
+  let hasBindsTo = false;
+
+  for (const track of area.tracks) {
+    const tags = track.tags;
+    if (tags?.upid === undefined) continue;
+    const peerUpid =
+      typeof tags.peerUpid === 'number' ? tags.peerUpid : undefined;
+    if (tags.type === TAG_BOUND_BY_TRACK) {
+      hasBoundBy = true;
+      if (peerUpid !== undefined) {
+        rawPairs.push({hostUpid: tags.upid, clientUpid: peerUpid});
+        boundByPairs.add(`${tags.upid}:${peerUpid}`);
+      } else {
+        hostUpids.add(tags.upid);
+      }
+    } else if (tags.type === TAG_BINDS_TO_TRACK) {
+      hasBindsTo = true;
+      if (peerUpid !== undefined) {
+        rawPairs.push({hostUpid: peerUpid, clientUpid: tags.upid});
+      } else {
+        clientUpids.add(tags.upid);
+      }
+    }
+  }
+
+  if (!hasBoundBy && !hasBindsTo) {
+    return undefined;
+  }
+
+  const seenPairs = new Set<string>();
+  const pairs: BindingPair[] = [];
+  for (const pair of rawPairs) {
+    if (hostUpids.has(pair.hostUpid) || clientUpids.has(pair.clientUpid)) {
+      continue;
+    }
+    const key = `${pair.hostUpid}:${pair.clientUpid}`;
+    if (seenPairs.has(key)) continue;
+    seenPairs.add(key);
+    pairs.push(pair);
+  }
+
+  return {
+    hostUpids: [...hostUpids],
+    clientUpids: [...clientUpids],
+    pairs,
+    boundByPairs,
+  };
+}
+
+function bindingScopeWhere(scope: BindingScope, area: AreaSelection): string {
+  const terms: string[] = [];
+  if (scope.hostUpids.length > 0) {
+    terms.push(`host_upid IN (${scope.hostUpids.join(',')})`);
+  }
+  if (scope.clientUpids.length > 0) {
+    terms.push(`client_upid IN (${scope.clientUpids.join(',')})`);
+  }
+  for (const {hostUpid, clientUpid} of scope.pairs) {
+    terms.push(`(host_upid = ${hostUpid} AND client_upid = ${clientUpid})`);
+  }
+  return `(${terms.join(' OR ')})
+    AND ${area.end} > ${area.start}
+    AND ts < ${area.end}
+    AND (dur < 0 OR ts + dur > ${area.start})`;
+}
+
+// Jumps to the host's Bound by lane for rows selected through it, otherwise to
+// the client's Binds to lane, so the target is always a selected lane.
+function bindingSliceIdColumn(trace: Trace, scope: BindingScope): ColumnDef {
+  return {
+    title: 'Slice ID',
+    columnType: 'identifier',
+    cellRenderer: (value) => {
+      if (typeof value !== 'string') {
+        return renderCell(value);
+      }
+      const {id, hostUpid, clientUpid} = JSON.parse(value) as {
+        id: number;
+        hostUpid: number;
+        clientUpid: number;
+      };
+      const viaBoundBy =
+        scope.hostUpids.includes(hostUpid) ||
+        scope.boundByPairs.has(`${hostUpid}:${clientUpid}`);
+      const targetUri = viaBoundBy
+        ? boundByPeerTrackUri(hostUpid, clientUpid)
+        : bindsToPeerTrackUri(clientUpid, hostUpid);
+      return m(
+        Anchor,
+        {
+          title: 'Go to slice',
+          icon: Icons.UpdateSelection,
+          onclick: () => {
+            void trace.selection.selectTrackEvent(targetUri, id, {
+              scrollToSelection: true,
+              switchToCurrentSelectionTab: false,
+            });
+          },
+        },
+        String(id),
+      );
+    },
+    cellFormatter: (value) => {
+      if (typeof value === 'string') {
+        return String((JSON.parse(value) as {id: number}).id);
+      }
+      return String(value ?? '');
+    },
+  };
+}
+
+/** Wall-clock bound duration per (client, host, component) over the selection. */
+export class ServiceBindingResidencyAggregator implements Aggregator {
+  readonly id = 'android_service_binding_residency';
+
+  constructor(private readonly trace: Trace) {}
+
+  probe(area: AreaSelection): Aggregation | undefined {
+    const scope = probeBindingScope(area);
+    if (scope === undefined) {
+      return undefined;
+    }
+
+    return {
+      getGridConfig: () => this.getGridConfig(),
+      prepareData: async (engine: Engine) => {
+        const selectionDur = area.end - area.start;
+        const where = bindingScopeWhere(scope, area);
+        // Clip to the selection window and flatten concurrent bind_ids so
+        // occupancy never exceeds 100%.
+        await using flattened = await createPerfettoTable({
+          engine,
+          as: `
+            INTERVAL INTERSECTION OF (
+              (
+                SELECT
+                  ts,
+                  iif(dur < 0, trace_end() - ts, dur) AS dur,
+                  client_upid,
+                  host_upid,
+                  component_name
+                FROM _android_process_service_bindings
+                WHERE ${where}
+                  AND iif(dur < 0, trace_end() - ts, dur) > 0
+              ) AS bindings,
+              (
+                SELECT ${area.start} AS ts, ${selectionDur} AS dur
+                WHERE ${area.end} > ${area.start}
+              ) AS selection
+            )
+            |> INTERVAL FLATTEN PER client_upid, host_upid, component_name
+              AGGREGATE COUNT(*) AS active
+            |> AGGREGATE SUM(dur) AS total_dur
+              GROUP BY client_upid, host_upid, component_name
+          `,
+        });
+        const table = await createPerfettoTable({
+          engine,
+          as: `
+            WITH
+              summary AS (
+                SELECT
+                  client_upid,
+                  client_pid,
+                  client_process_name,
+                  host_upid,
+                  host_pid,
+                  host_process_name,
+                  component_name,
+                  count(DISTINCT bind_id) AS bindings
+                FROM _android_process_service_bindings
+                WHERE ${where}
+                GROUP BY client_upid, host_upid, component_name
+              )
+            SELECT
+              s.client_process_name,
+              s.client_pid,
+              s.host_process_name,
+              s.host_pid,
+              s.component_name,
+              f.total_dur,
+              f.total_dur / ${selectionDur}.0 AS occupancy,
+              s.bindings
+            FROM summary AS s
+            JOIN ${flattened.name} AS f
+              USING (client_upid, host_upid, component_name)
+          `,
+        });
+        return createAggregationData(table);
+      },
+    };
+  }
+
+  private getGridConfig(): AggregatorGridConfig {
+    return {
+      schema: {
+        client_process_name: {title: 'Client', columnType: 'text'},
+        client_pid: {title: 'Client PID', columnType: 'identifier'},
+        host_process_name: {title: 'Host', columnType: 'text'},
+        host_pid: {title: 'Host PID', columnType: 'identifier'},
+        component_name: {title: 'Component', columnType: 'text'},
+        total_dur: durationColumn(
+          this.trace,
+          'Time bound',
+          'Wall-clock time within the selection with at least one active binding for this client, host, and component.',
+        ),
+        occupancy: {
+          title: '% of selection',
+          columnType: 'quantitative',
+          cellRenderer: formatPercentValue,
+        },
+        bindings: {
+          title: 'Bindings',
+          description:
+            'Distinct binding connections active during the selection.',
+          columnType: 'quantitative',
+        },
+      },
+      initialColumns: [
+        {id: 'client_process_name', field: 'client_process_name'},
+        {id: 'client_pid', field: 'client_pid'},
+        {id: 'host_process_name', field: 'host_process_name'},
+        {id: 'host_pid', field: 'host_pid'},
+        {id: 'component_name', field: 'component_name'},
+        {id: 'total_dur', field: 'total_dur', aggregate: 'SUM', sort: 'DESC'},
+        {id: 'occupancy', field: 'occupancy'},
+        {id: 'bindings', field: 'bindings', aggregate: 'SUM'},
+      ],
+    };
+  }
+
+  getTabName(): string {
+    return 'Service Binding Residency';
+  }
+}
+
+/** Every service binding interval overlapping the selection, with bind flags. */
+export class ServiceBindingEventsAggregator implements Aggregator {
+  readonly id = 'android_service_binding_events';
+
+  constructor(private readonly trace: Trace) {}
+
+  probe(area: AreaSelection): Aggregation | undefined {
+    const scope = probeBindingScope(area);
+    if (scope === undefined) {
+      return undefined;
+    }
+
+    return {
+      getGridConfig: () => this.getGridConfig(scope),
+      prepareData: async (engine: Engine) => {
+        const where = bindingScopeWhere(scope, area);
+        const table = await createPerfettoTable({
+          engine,
+          as: `
+            SELECT
+              ts,
+              json_object(
+                'id', id,
+                'hostUpid', host_upid,
+                'clientUpid', client_upid
+              ) AS slice_id,
+              iif(dur < 0, trace_end() - ts, dur) AS dur,
+              bind_id,
+              client_process_name,
+              client_pid,
+              host_process_name,
+              host_pid,
+              component_name,
+              bind_flags
+            FROM _android_process_service_bindings
+            WHERE ${where}
+          `,
+        });
+        return createAggregationData(table);
+      },
+    };
+  }
+
+  private getGridConfig(scope: BindingScope): AggregatorGridConfig {
+    return {
+      schema: {
+        ts: timestampColumn(this.trace, 'Start ts'),
+        slice_id: bindingSliceIdColumn(this.trace, scope),
+        dur: durationColumn(
+          this.trace,
+          'Duration',
+          'Total elapsed duration of this binding interval, unclipped by the selection window.',
+        ),
+        bind_id: {title: 'Bind ID', columnType: 'identifier'},
+        client_process_name: {title: 'Client', columnType: 'text'},
+        client_pid: {title: 'Client PID', columnType: 'identifier'},
+        host_process_name: {title: 'Host', columnType: 'text'},
+        host_pid: {title: 'Host PID', columnType: 'identifier'},
+        component_name: {title: 'Component', columnType: 'text'},
+        bind_flags: {title: 'Bind flags', columnType: 'text'},
+      },
+      initialColumns: [
+        {id: 'ts', field: 'ts', sort: 'ASC'},
+        {id: 'slice_id', field: 'slice_id'},
+        {id: 'dur', field: 'dur'},
+        {id: 'bind_id', field: 'bind_id'},
+        {id: 'client_process_name', field: 'client_process_name'},
+        {id: 'client_pid', field: 'client_pid'},
+        {id: 'host_process_name', field: 'host_process_name'},
+        {id: 'host_pid', field: 'host_pid'},
+        {id: 'component_name', field: 'component_name'},
+        {id: 'bind_flags', field: 'bind_flags'},
+      ],
+    };
+  }
+
+  getTabName(): string {
+    return 'Service Bindings';
   }
 }
