@@ -83,7 +83,6 @@ function registerStartupTrackRenderer(trace: Trace): void {
           },
           src: STARTUP_SQL_SOURCE,
         }),
-      detailsPanel: () => new StartupDetailsPanel(trace),
     }),
   );
 

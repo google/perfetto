@@ -23,12 +23,7 @@ import {Timestamp} from '../../components/widgets/timestamp';
 import type {TrackEventDetailsPanel} from '../../public/details_panel';
 import type {TrackEventSelection} from '../../public/selection';
 import type {Trace} from '../../public/trace';
-import {
-  defineTrackComponent,
-  defineTrackRendererId,
-  type TrackComponentInstance,
-  type TrackMouseEvent,
-} from '../../public/track';
+import {defineTrackRendererId} from '../../public/track';
 import {LONG, NUM, type Row} from '../../trace_processor/query_result';
 import {Anchor} from '../../widgets/anchor';
 import {DetailsShell} from '../../widgets/details_shell';
@@ -76,61 +71,31 @@ export function registerProcessStateCountTrackRenderer(trace: Trace): void {
   }
 
   trace.tracks.registerTrackRenderer(
-    defineTrackComponent<ProcessStateCountTrackParams>({
+    CounterTrack.defineComponent<ProcessStateCountTrackParams>({
       id: PROCESS_STATE_COUNT_TRACK_RENDERER.id,
       schema: PROCESS_STATE_COUNT_TRACK_PARAMS_SCHEMA,
+      trace,
       description: (params) => params.description,
-      createInstance: (
-        {trackKey},
-        initialParams,
-      ): TrackComponentInstance<ProcessStateCountTrackParams> => {
-        const getKey = (params: ProcessStateCountTrackParams) =>
-          `${params.concurrencyTable}|${params.state}|${params.trackKind}`;
-
-        let currentKey = getKey(initialParams);
-        let track = new ProcessStateCountTrack(
-          trace,
-          trackKey,
-          toCountSource(initialParams),
-        );
-
-        const ensureTrack = (params: ProcessStateCountTrackParams) => {
-          const key = getKey(params);
-          if (currentKey !== key) {
-            track[Symbol.dispose]();
-            track = new ProcessStateCountTrack(
-              trace,
-              trackKey,
-              toCountSource(params),
-            );
-            currentKey = key;
-          }
-          return track;
-        };
-
-        return {
-          render(ctx, params) {
-            return ensureTrack(params).render(ctx);
-          },
-          getHeight(params) {
-            return ensureTrack(params).getHeight();
-          },
-          onMouseMove(event, params) {
-            ensureTrack(params).onMouseMove(event);
-          },
-          onMouseClick(event, params) {
-            return ensureTrack(params).onMouseClick(event);
-          },
-          onMouseOut(params) {
-            ensureTrack(params).onMouseOut();
-          },
-          renderTooltip(params) {
-            return ensureTrack(params).renderTooltip();
-          },
-          [Symbol.dispose]() {
-            track[Symbol.dispose]();
-          },
-        };
+      sqlSource: (params) => `
+        SELECT ts, concurrency AS value
+        FROM ${params.concurrencyTable}
+        WHERE state = ${sqliteString(params.state)}
+      `,
+      onMouseClick: ({x, timescale}, params, trackKey) => {
+        const ts = timescale.pxToHpTime(x).toTime('floor');
+        trace.engine
+          .query(
+            `
+            SELECT id FROM ${params.concurrencyTable}
+            WHERE state = ${sqliteString(params.state)} AND ts <= ${ts}
+            ORDER BY ts DESC LIMIT 1
+          `,
+          )
+          .then((result) => {
+            const it = result.iter({id: NUM});
+            if (it.valid()) trace.selection.selectTrackEvent(trackKey, it.id);
+          });
+        return true;
       },
       async resolveEventBounds(eventId, params) {
         const res = await trace.engine.query(`
@@ -166,55 +131,6 @@ export interface CountSource {
   readonly concurrencyTable: string;
   readonly intervalsTable: string;
   readonly trackUri: (upid: number) => string;
-}
-
-/** Concurrency counter for one state; clicking it lists the processes in it. */
-export class ProcessStateCountTrack extends CounterTrack {
-  constructor(
-    trace: Trace,
-    uri: string,
-    private readonly source: CountSource,
-  ) {
-    super({
-      trace,
-      uri,
-      sqlSource: `
-        SELECT ts, concurrency AS value
-        FROM ${source.concurrencyTable}
-        WHERE state = ${sqliteString(source.state)}
-      `,
-    });
-  }
-
-  onMouseClick({x, timescale}: TrackMouseEvent): boolean {
-    const ts = timescale.pxToHpTime(x).toTime('floor');
-    this.engine
-      .query(
-        `
-        SELECT id FROM ${this.source.concurrencyTable}
-        WHERE state = ${sqliteString(this.source.state)} AND ts <= ${ts}
-        ORDER BY ts DESC LIMIT 1
-      `,
-      )
-      .then((result) => {
-        const it = result.iter({id: NUM});
-        if (it.valid()) this.trace.selection.selectTrackEvent(this.uri, it.id);
-      });
-    return true;
-  }
-
-  async getSelectionDetails(id: number) {
-    const row = (
-      await this.engine.query(`
-        SELECT ts, dur FROM ${this.source.concurrencyTable} WHERE id = ${id}
-      `)
-    ).firstRow({ts: LONG, dur: LONG});
-    return {ts: Time.fromRaw(row.ts), dur: Duration.fromRaw(row.dur)};
-  }
-
-  detailsPanel(): TrackEventDetailsPanel {
-    return new ProcessesInStatePanel(this.trace, this.source);
-  }
 }
 
 class ProcessesInStatePanel implements TrackEventDetailsPanel {

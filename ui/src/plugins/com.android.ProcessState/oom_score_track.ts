@@ -14,19 +14,14 @@
 
 import m from 'mithril';
 import {z} from 'zod';
-import {Duration, Time, type time} from '../../base/time';
+import {Duration, Time} from '../../base/time';
 import {CounterTrack} from '../../components/tracks/counter_track';
 import {DurationWidget} from '../../components/widgets/duration';
 import {Timestamp} from '../../components/widgets/timestamp';
 import type {TrackEventDetailsPanel} from '../../public/details_panel';
 import type {TrackEventSelection} from '../../public/selection';
 import type {Trace} from '../../public/trace';
-import {
-  defineTrackComponent,
-  defineTrackRendererId,
-  type TrackComponentInstance,
-  type TrackMouseEvent,
-} from '../../public/track';
+import {defineTrackRendererId} from '../../public/track';
 import {
   LONG,
   LONG_NULL,
@@ -62,64 +57,44 @@ export function registerOomScoreTrackRenderer(trace: Trace): void {
   }
 
   trace.tracks.registerTrackRenderer(
-    defineTrackComponent<OomScoreTrackParams>({
+    CounterTrack.defineComponent<OomScoreTrackParams>({
       id: OOM_SCORE_TRACK_RENDERER.id,
       schema: OOM_SCORE_TRACK_PARAMS_SCHEMA,
+      trace,
       description: (params) => params.description,
-      createInstance: (
-        {trackKey},
-        initialParams,
-      ): TrackComponentInstance<OomScoreTrackParams> => {
-        const getKey = (params: OomScoreTrackParams) =>
-          `${params.upid}|${params.label}|${params.processEnd ?? ''}`;
-
-        const createTrack = (params: OomScoreTrackParams) =>
-          new OomScoreTrack(
-            trace,
-            trackKey,
-            params.upid,
-            params.label,
-            params.processEnd !== undefined
-              ? Time.fromRaw(BigInt(params.processEnd))
-              : undefined,
-          );
-
-        let currentKey = getKey(initialParams);
-        let track = createTrack(initialParams);
-
-        const ensureTrack = (params: OomScoreTrackParams) => {
-          const key = getKey(params);
-          if (currentKey !== key) {
-            track[Symbol.dispose]();
-            track = createTrack(params);
-            currentKey = key;
-          }
-          return track;
-        };
-
-        return {
-          render(ctx, params) {
-            return ensureTrack(params).render(ctx);
-          },
-          getHeight(params) {
-            return ensureTrack(params).getHeight();
-          },
-          onMouseMove(event, params) {
-            ensureTrack(params).onMouseMove(event);
-          },
-          onMouseClick(event, params) {
-            return ensureTrack(params).onMouseClick(event);
-          },
-          onMouseOut(params) {
-            ensureTrack(params).onMouseOut();
-          },
-          renderTooltip(params) {
-            return ensureTrack(params).renderTooltip();
-          },
-          [Symbol.dispose]() {
-            track[Symbol.dispose]();
-          },
-        };
+      sqlSource: (params) => `
+        SELECT ts, oom_score AS value
+        FROM _android_process_oom_scores
+        WHERE upid = ${params.upid}
+      `,
+      options: (params) => ({
+        endTs:
+          params.processEnd !== undefined
+            ? Time.fromRaw(BigInt(params.processEnd))
+            : undefined,
+      }),
+      onMouseClick: ({x, timescale}, params, trackKey) => {
+        const ts = timescale.pxToHpTime(x).toTime('floor');
+        if (
+          params.processEnd !== undefined &&
+          ts >= Time.fromRaw(BigInt(params.processEnd))
+        ) {
+          return false;
+        }
+        trace.engine
+          .query(
+            `
+            SELECT id FROM (${oomScoreChanges([params.upid])})
+            WHERE ts <= ${ts}
+            ORDER BY ts DESC
+            LIMIT 1
+          `,
+          )
+          .then((result) => {
+            const it = result.iter({id: NUM});
+            if (it.valid()) trace.selection.selectTrackEvent(trackKey, it.id);
+          });
+        return true;
       },
       async resolveEventBounds(eventId, params) {
         const res = await trace.engine.query(`
@@ -145,63 +120,6 @@ export function registerOomScoreTrackRenderer(trace: Trace): void {
       return new OomScoreDetailsPanel(trace, params.upid, params.label);
     },
   });
-}
-
-/** OOM score of one process; clicking a step shows that score change. */
-export class OomScoreTrack extends CounterTrack {
-  constructor(
-    trace: Trace,
-    uri: string,
-    private readonly upid: number,
-    // Process name and pid, shown next to the details panel title.
-    private readonly label: string,
-    private readonly processEnd: time | undefined,
-  ) {
-    super({
-      trace,
-      uri,
-      endTs: processEnd,
-      sqlSource: `
-        SELECT ts, oom_score AS value
-        FROM _android_process_oom_scores
-        WHERE upid = ${upid}
-      `,
-    });
-  }
-
-  onMouseClick({x, timescale}: TrackMouseEvent): boolean {
-    const ts = timescale.pxToHpTime(x).toTime('floor');
-    if (this.processEnd !== undefined && ts >= this.processEnd) {
-      return false;
-    }
-    this.engine
-      .query(
-        `
-        SELECT id FROM (${oomScoreChanges([this.upid])})
-        WHERE ts <= ${ts}
-        ORDER BY ts DESC
-        LIMIT 1
-      `,
-      )
-      .then((result) => {
-        const it = result.iter({id: NUM});
-        if (it.valid()) this.trace.selection.selectTrackEvent(this.uri, it.id);
-      });
-    return true;
-  }
-
-  async getSelectionDetails(id: number) {
-    const row = (
-      await this.engine.query(`
-        SELECT ts, dur FROM (${oomScoreChanges([this.upid])}) WHERE id = ${id}
-      `)
-    ).firstRow({ts: LONG, dur: LONG});
-    return {ts: Time.fromRaw(row.ts), dur: Duration.fromRaw(row.dur)};
-  }
-
-  detailsPanel(): TrackEventDetailsPanel {
-    return new OomScoreDetailsPanel(this.trace, this.upid, this.label);
-  }
 }
 
 interface ScoreChange {

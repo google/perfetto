@@ -82,7 +82,6 @@ function registerAnrTrackRenderer(trace: Trace): void {
           },
           src: ANR_SQL_SOURCE,
         }),
-      detailsPanel: () => new AnrDetailsPanel(trace),
     }),
   );
 

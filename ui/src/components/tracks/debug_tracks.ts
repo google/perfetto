@@ -360,9 +360,10 @@ export function registerDebugTrackRenderers(trace: Trace): void {
       async search(nodes, searchTerm, engine) {
         const searchLiteral = escapeSearchQuery(searchTerm);
         const parsedId = Number(searchTerm);
-        const idClause = Number.isInteger(parsedId)
-          ? `OR id = ${parsedId}`
-          : '';
+        const idClause =
+          searchTerm.trim() !== '' && Number.isInteger(parsedId)
+            ? `OR id = ${parsedId}`
+            : '';
         const matches = [];
 
         for (const node of nodes) {

@@ -13,21 +13,15 @@
 // limitations under the License.
 
 import {z} from 'zod';
-import {Time} from '../../base/time';
+import {type time, Time} from '../../base/time';
 import {
   COUNTER_DISPLAY_PARAMS_SCHEMA,
   counterDisplayParamSettings,
   CounterTrack,
-  type CounterTrackAttrs,
 } from '../../components/tracks/counter_track';
 import type {TrackEventDetails} from '../../public/selection';
 import type {Trace} from '../../public/trace';
-import {
-  defineTrackComponent,
-  defineTrackRendererId,
-  type TrackComponentInstance,
-  type TrackMouseEvent,
-} from '../../public/track';
+import {defineTrackRendererId, type TrackMouseEvent} from '../../public/track';
 import {LONG, LONG_NULL, NUM} from '../../trace_processor/query_result';
 import {CounterDetailsPanel} from './counter_details_panel';
 import {COUNTER_TRACK_SCHEMAS} from './counter_tracks';
@@ -72,6 +66,80 @@ function resolveCounterSqlSource(params: TraceProcessorCounterTrackParams) {
   );
 }
 
+export function handleTpCounterClick(
+  trace: Trace,
+  trackKey: string,
+  {x, timescale}: TrackMouseEvent,
+  trackId: number,
+  rootTable = 'counter',
+): boolean {
+  const time = timescale.pxToHpTime(x).toTime('floor');
+
+  const query = `
+    select
+      id
+    from ${rootTable}
+    where
+      track_id = ${trackId}
+      and ts < ${time}
+    order by ts DESC
+    limit 1
+  `;
+
+  trace.engine.query(query).then((result) => {
+    const it = result.iter({
+      id: NUM,
+    });
+    if (!it.valid()) {
+      return;
+    }
+    trace.selection.selectTrackEvent(trackKey, it.id);
+  });
+
+  return true;
+}
+
+export async function resolveTpCounterEventBounds(
+  trace: Trace,
+  eventId: number,
+  trackId: number,
+  rootTable = 'counter',
+  fallbackEndTs?: time,
+): Promise<TrackEventDetails | undefined> {
+  const query = `
+    WITH CTE AS (
+      SELECT
+        id,
+        ts as leftTs
+      FROM ${rootTable}
+      WHERE track_id = ${trackId} AND id = ${eventId}
+    )
+    SELECT
+      *,
+      (
+        SELECT
+          ts
+        FROM ${rootTable}
+        WHERE track_id = ${trackId} AND ts > leftTs
+        ORDER BY ts ASC
+        LIMIT 1
+      ) as rightTs
+    FROM CTE
+  `;
+  const counter = await trace.engine.query(query);
+  const row = counter.maybeFirstRow({
+    leftTs: LONG,
+    rightTs: LONG_NULL,
+  });
+  if (row === undefined) return undefined;
+  const leftTs = Time.fromRaw(row.leftTs);
+  const rightTs =
+    row.rightTs !== null
+      ? Time.fromRaw(row.rightTs)
+      : (fallbackEndTs ?? leftTs);
+  return {ts: leftTs, dur: Time.sub(rightTs, leftTs)};
+}
+
 export function registerTraceProcessorCounterTrackRenderer(trace: Trace): void {
   if (
     trace.tracks.getTrackRenderer(TP_COUNTER_TRACK_RENDERER.id) !== undefined
@@ -80,9 +148,10 @@ export function registerTraceProcessorCounterTrackRenderer(trace: Trace): void {
   }
 
   trace.tracks.registerTrackRenderer(
-    defineTrackComponent<TraceProcessorCounterTrackParams>({
+    CounterTrack.defineComponent<TraceProcessorCounterTrackParams>({
       id: TP_COUNTER_TRACK_RENDERER.id,
       schema: TP_COUNTER_TRACK_PARAMS_SCHEMA,
+      trace,
       description: (params) => {
         const schema =
           params.schemaType !== undefined
@@ -98,105 +167,34 @@ export function registerTraceProcessorCounterTrackRenderer(trace: Trace): void {
         return params.description;
       },
       settings: counterDisplayParamSettings<TraceProcessorCounterTrackParams>(),
-      createInstance: (
-        {trackKey},
-        initialParams,
-      ): TrackComponentInstance<TraceProcessorCounterTrackParams> => {
-        const track = new TraceProcessorCounterTrack({
+      sqlSource: (params) => resolveCounterSqlSource(params),
+      options: (params) => ({
+        yMode: params.yMode ?? 'value',
+        yRange: params.yRange ?? 'all',
+        yDisplay: params.yDisplay ?? 'zero',
+        yRangeRounding: params.yRangeRounding ?? 'human_readable',
+        chartHeightSize: params.chartHeightSize ?? 1,
+        unit: params.unit,
+        rateUnit: params.rateUnit,
+        yOverrideMinimum: params.yOverrideMinimum,
+        yOverrideMaximum: params.yOverrideMaximum,
+        yRangeSharingKey: params.yRangeSharingKey,
+      }),
+      onMouseClick: (event, params, trackKey) =>
+        handleTpCounterClick(
           trace,
-          uri: trackKey,
-          trackId: initialParams.trackId,
-          trackName: initialParams.trackName,
-          rootTable: initialParams.rootTable,
-          sqlSource: initialParams.sqlSource,
-          unit: initialParams.unit,
-          rateUnit: initialParams.rateUnit,
-          yMode: initialParams.yMode,
-          yRange: initialParams.yRange,
-          yDisplay: initialParams.yDisplay,
-          yRangeRounding: initialParams.yRangeRounding,
-          chartHeightSize: initialParams.chartHeightSize,
-          yOverrideMinimum: initialParams.yOverrideMinimum,
-          yOverrideMaximum: initialParams.yOverrideMaximum,
-          yRangeSharingKey: initialParams.yRangeSharingKey,
-        });
-
-        const syncDisplayOptions = (
-          params: TraceProcessorCounterTrackParams,
-        ) => {
-          track.setDisplayOptions({
-            yMode: params.yMode ?? 'value',
-            yRange: params.yRange ?? 'all',
-            yDisplay: params.yDisplay ?? 'zero',
-            yRangeRounding: params.yRangeRounding ?? 'human_readable',
-            chartHeightSize: params.chartHeightSize ?? 1,
-            unit: params.unit,
-            rateUnit: params.rateUnit,
-            yOverrideMinimum: params.yOverrideMinimum,
-            yOverrideMaximum: params.yOverrideMaximum,
-            yRangeSharingKey: params.yRangeSharingKey,
-          });
-        };
-
-        return {
-          render(ctx, params) {
-            syncDisplayOptions(params);
-            return track.render(ctx);
-          },
-          getHeight(params) {
-            syncDisplayOptions(params);
-            return track.getHeight();
-          },
-          onMouseMove(event, _params) {
-            track.onMouseMove(event);
-          },
-          onMouseClick(event, _params) {
-            return track.onMouseClick(event);
-          },
-          onMouseOut(_params) {
-            track.onMouseOut();
-          },
-          renderTooltip(_params) {
-            return track.renderTooltip();
-          },
-          [Symbol.dispose]() {
-            track[Symbol.dispose]();
-          },
-        };
-      },
-      async resolveEventBounds(eventId, params) {
-        const rootTable = params.rootTable ?? 'counter';
-        const query = `
-          WITH CTE AS (
-            SELECT
-              id,
-              ts as leftTs
-            FROM ${rootTable}
-            WHERE track_id = ${params.trackId} AND id = ${eventId}
-          )
-          SELECT
-            *,
-            (
-              SELECT
-                ts
-              FROM ${rootTable}
-              WHERE track_id = ${params.trackId} AND ts > leftTs
-              ORDER BY ts ASC
-              LIMIT 1
-            ) as rightTs
-          FROM CTE
-        `;
-        const counter = await trace.engine.query(query);
-        const row = counter.maybeFirstRow({
-          leftTs: LONG,
-          rightTs: LONG_NULL,
-        });
-        if (row === undefined) return undefined;
-        const leftTs = Time.fromRaw(row.leftTs);
-        const rightTs =
-          row.rightTs !== null ? Time.fromRaw(row.rightTs) : leftTs;
-        return {ts: leftTs, dur: rightTs - leftTs};
-      },
+          trackKey,
+          event,
+          params.trackId,
+          params.rootTable ?? 'counter',
+        ),
+      resolveEventBounds: (eventId, params) =>
+        resolveTpCounterEventBounds(
+          trace,
+          eventId,
+          params.trackId,
+          params.rootTable ?? 'counter',
+        ),
     }),
   );
 
@@ -218,121 +216,4 @@ export function registerTraceProcessorCounterTrackRenderer(trace: Trace): void {
       );
     },
   });
-}
-
-export interface TraceProcessorCounterTrackAttrs extends Omit<
-  CounterTrackAttrs,
-  'sqlSource'
-> {
-  /** The trace processor track id. */
-  readonly trackId: number;
-
-  /** The display name of the track. */
-  readonly trackName: string;
-
-  /** The root table to query. Defaults to 'counter'. */
-  readonly rootTable?: string;
-
-  /**
-   * SQL source selecting the necessary data.
-   * If omitted, defaults to selecting from rootTable where track_id = trackId.
-   */
-  readonly sqlSource?: string;
-}
-
-export class TraceProcessorCounterTrack extends CounterTrack {
-  protected readonly trackId: number;
-  protected readonly trackName: string;
-  protected readonly rootTable: string;
-
-  constructor(attrs: TraceProcessorCounterTrackAttrs) {
-    const {trackId, trackName, rootTable = 'counter', sqlSource} = attrs;
-    const resolvedSqlSource =
-      sqlSource ??
-      `
-      select id, ts, value, arg_set_id
-      from ${rootTable}
-      where track_id = ${trackId}
-    `;
-    super({...attrs, sqlSource: resolvedSqlSource});
-    this.trackId = trackId;
-    this.trackName = trackName;
-    this.rootTable = rootTable;
-  }
-
-  onMouseClick({x, timescale}: TrackMouseEvent): boolean {
-    const time = timescale.pxToHpTime(x).toTime('floor');
-
-    const query = `
-      select
-        id
-      from ${this.rootTable}
-      where
-        track_id = ${this.trackId}
-        and ts < ${time}
-      order by ts DESC
-      limit 1
-    `;
-
-    this.engine.query(query).then((result) => {
-      const it = result.iter({
-        id: NUM,
-      });
-      if (!it.valid()) {
-        return;
-      }
-      const id = it.id;
-      this.trace.selection.selectTrackEvent(this.uri, id);
-    });
-
-    return true;
-  }
-
-  // We must define this here instead of in `CounterTrack` because
-  // `CounterTrack` does not require the query to have an id column. Here,
-  // however, we make the assumption that `rootTable` has an id column, as we
-  // need it ot make selections in `onMouseClick` above. Whether or not we
-  // SHOULD assume `rootTable` has an id column is another matter...
-  async getSelectionDetails(id: number): Promise<TrackEventDetails> {
-    const query = `
-      WITH CTE AS (
-        SELECT
-          id,
-          ts as leftTs
-        FROM ${this.rootTable}
-        WHERE track_id = ${this.trackId} AND id = ${id}
-      )
-      SELECT
-        *,
-        (
-          SELECT
-            ts
-          FROM ${this.rootTable}
-          WHERE track_id = ${this.trackId} AND ts > leftTs
-          ORDER BY ts ASC
-          LIMIT 1
-        ) as rightTs
-      FROM CTE
-    `;
-
-    const counter = await this.engine.query(query);
-    const row = counter.iter({
-      leftTs: LONG,
-      rightTs: LONG_NULL,
-    });
-    const leftTs = Time.fromRaw(row.leftTs);
-    const rightTs = row.rightTs !== null ? Time.fromRaw(row.rightTs) : leftTs;
-    const duration = rightTs - leftTs;
-    return {ts: leftTs, dur: duration};
-  }
-
-  detailsPanel() {
-    return new CounterDetailsPanel(
-      this.trace,
-      this.trackName,
-      this.unit,
-      this.rateUnit,
-      this.sqlSource,
-    );
-  }
 }

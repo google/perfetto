@@ -269,7 +269,6 @@ export function registerAndroidLogTrackRenderer(trace: Trace): void {
         padding: 2,
         sliceHeight: 7,
       },
-      detailsPanel: (row) => makeDetailsPanel(trace, row.id),
     }),
   );
 

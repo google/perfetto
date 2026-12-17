@@ -16,35 +16,26 @@ import m from 'mithril';
 import {z} from 'zod';
 import {ensureExists} from '../../base/assert';
 import {Icons} from '../../base/semantic_icons';
-import {Time} from '../../base/time';
 import {Cpu} from '../../components/cpu';
 import {
   COUNTER_DISPLAY_PARAMS_SCHEMA,
   counterDisplayParamSettings,
+  CounterTrack,
 } from '../../components/tracks/counter_track';
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
-import {
-  defineTrackComponent,
-  defineTrackRendererId,
-  TP_COUNTER_FACET,
-  type TrackComponentInstance,
-} from '../../public/track';
+import {defineTrackRendererId, TP_COUNTER_FACET} from '../../public/track';
 import {getMachineCount} from '../../public/utils';
 import {TrackNode} from '../../public/workspace';
-import {
-  LONG,
-  LONG_NULL,
-  NUM,
-  NUM_NULL,
-  STR,
-  STR_NULL,
-} from '../../trace_processor/query_result';
+import {NUM, NUM_NULL, STR, STR_NULL} from '../../trace_processor/query_result';
 import {Anchor} from '../../widgets/anchor';
 import StandardGroupsPlugin from '../dev.perfetto.StandardGroups';
 import TraceProcessorTrackPlugin from '../dev.perfetto.TraceProcessorTrack';
 import {CounterDetailsPanel} from '../dev.perfetto.TraceProcessorTrack/counter_details_panel';
-import {TraceProcessorCounterTrack} from '../dev.perfetto.TraceProcessorTrack/trace_processor_counter_track';
+import {
+  handleTpCounterClick,
+  resolveTpCounterEventBounds,
+} from '../dev.perfetto.TraceProcessorTrack/trace_processor_counter_track';
 
 export const COARSE_CPU_TRACK_PARAMS_SCHEMA =
   COUNTER_DISPLAY_PARAMS_SCHEMA.extend({
@@ -146,9 +137,10 @@ function registerCoarseCpuTrackRenderer(trace: Trace): void {
   }
 
   trace.tracks.registerTrackRenderer(
-    defineTrackComponent<CoarseCpuTrackParams>({
+    CounterTrack.defineComponent<CoarseCpuTrackParams>({
       id: COARSE_CPU_TRACK_RENDERER.id,
       schema: COARSE_CPU_TRACK_PARAMS_SCHEMA,
+      trace,
       description: (params) => {
         const info = METRICS[params.metric];
         return info !== undefined ? renderDescription(info.blurb) : undefined;
@@ -156,87 +148,28 @@ function registerCoarseCpuTrackRenderer(trace: Trace): void {
       settings: counterDisplayParamSettings<CoarseCpuTrackParams>({
         yMode: 'delta',
       }),
-      createInstance: (
-        {trackKey},
-        initialParams,
-      ): TrackComponentInstance<CoarseCpuTrackParams> => {
-        const track = new TraceProcessorCounterTrack({
+      sqlSource: (params) => `
+        select id, ts, value, arg_set_id
+        from counter
+        where track_id = ${params.trackId}
+      `,
+      options: (params) => ({
+        yMode: params.yMode ?? 'delta',
+        yRange: params.yRange ?? 'all',
+        yDisplay: params.yDisplay ?? 'zero',
+        yRangeRounding: params.yRangeRounding ?? 'human_readable',
+        chartHeightSize: params.chartHeightSize ?? 1,
+      }),
+      onMouseClick: (event, params, trackKey) =>
+        handleTpCounterClick(trace, trackKey, event, params.trackId),
+      resolveEventBounds: (eventId, params) =>
+        resolveTpCounterEventBounds(
           trace,
-          uri: trackKey,
-          trackId: initialParams.trackId,
-          trackName: initialParams.trackName,
-          yMode: initialParams.yMode ?? 'delta',
-          yRange: initialParams.yRange,
-          yDisplay: initialParams.yDisplay,
-          yRangeRounding: initialParams.yRangeRounding,
-          chartHeightSize: initialParams.chartHeightSize,
-        });
-
-        const syncDisplayOptions = (params: CoarseCpuTrackParams) => {
-          track.setDisplayOptions({
-            yMode: params.yMode ?? 'delta',
-            yRange: params.yRange ?? 'all',
-            yDisplay: params.yDisplay ?? 'zero',
-            yRangeRounding: params.yRangeRounding ?? 'human_readable',
-            chartHeightSize: params.chartHeightSize ?? 1,
-          });
-        };
-
-        return {
-          render(ctx, params) {
-            syncDisplayOptions(params);
-            return track.render(ctx);
-          },
-          getHeight(params) {
-            syncDisplayOptions(params);
-            return track.getHeight();
-          },
-          onMouseMove(event, _params) {
-            track.onMouseMove(event);
-          },
-          onMouseClick(event, _params) {
-            return track.onMouseClick(event);
-          },
-          onMouseOut(_params) {
-            track.onMouseOut();
-          },
-          renderTooltip(_params) {
-            return track.renderTooltip();
-          },
-          [Symbol.dispose]() {
-            track[Symbol.dispose]();
-          },
-        };
-      },
-      async resolveEventBounds(eventId, params) {
-        const res = await trace.engine.query(`
-          WITH CTE AS (
-            SELECT
-              id,
-              ts AS leftTs
-            FROM counter
-            WHERE track_id = ${params.trackId} AND id = ${eventId}
-          )
-          SELECT
-            *,
-            (
-              SELECT ts
-              FROM counter
-              WHERE track_id = ${params.trackId} AND ts > leftTs
-              ORDER BY ts ASC
-              LIMIT 1
-            ) AS rightTs
-          FROM CTE
-        `);
-        const row = res.maybeFirstRow({leftTs: LONG, rightTs: LONG_NULL});
-        if (row === undefined) return undefined;
-        const ts = Time.fromRaw(row.leftTs);
-        const dur =
-          row.rightTs !== null
-            ? Time.sub(Time.fromRaw(row.rightTs), ts)
-            : Time.sub(trace.traceInfo.end, ts);
-        return {ts, dur};
-      },
+          eventId,
+          params.trackId,
+          'counter',
+          trace.traceInfo.end,
+        ),
     }),
   );
 

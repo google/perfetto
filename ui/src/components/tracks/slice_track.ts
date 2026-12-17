@@ -353,13 +353,26 @@ export interface SliceTrackComponentConfig<P, T extends RowSchema> {
   readonly tooltip?: (
     slice: SliceOrInstant<InferRowType<T>>,
     params: P,
+    trackKey: string,
   ) => m.Children;
   readonly fillRatio?: (row: InferRowType<T>, params: P) => number;
   readonly slicePattern?: (row: InferRowType<T>, params: P) => number;
-  readonly detailsPanel?: (
-    row: InferRowType<T>,
+  readonly onUpdatedSlices?: (
+    slices: readonly SliceOrInstant<InferRowType<T>>[],
     params: P,
-  ) => TrackEventDetailsPanel;
+    trackKey: string,
+  ) => ColorVariant[];
+  readonly onSliceOver?: (
+    args: OnSliceOverArgs<InferRowType<T>>,
+    params: P,
+    trackKey: string,
+  ) => void;
+  readonly onSliceOut?: (
+    args: OnSliceOutArgs<InferRowType<T>>,
+    params: P,
+    trackKey: string,
+  ) => void;
+  readonly onDispose?: (trackKey: string) => void;
   readonly getTrackShellButtons?: (
     params: P,
     updateParams: (updater: P | ((prev: P) => P)) => void,
@@ -492,7 +505,7 @@ export class SliceTrack<T extends RowSchema> implements Disposable {
               : undefined,
           tooltip:
             config.tooltip !== undefined
-              ? (slice) => config.tooltip!(slice, currentParams)
+              ? (slice) => config.tooltip!(slice, currentParams, trackKey)
               : undefined,
           fillRatio:
             config.fillRatio !== undefined
@@ -502,9 +515,18 @@ export class SliceTrack<T extends RowSchema> implements Disposable {
             config.slicePattern !== undefined
               ? (row) => config.slicePattern!(row, currentParams)
               : undefined,
-          detailsPanel:
-            config.detailsPanel !== undefined
-              ? (row) => config.detailsPanel!(row, currentParams)
+          onUpdatedSlices:
+            config.onUpdatedSlices !== undefined
+              ? (slices) =>
+                  config.onUpdatedSlices!(slices, currentParams, trackKey)
+              : undefined,
+          onSliceOver:
+            config.onSliceOver !== undefined
+              ? (args) => config.onSliceOver!(args, currentParams, trackKey)
+              : undefined,
+          onSliceOut:
+            config.onSliceOut !== undefined
+              ? (args) => config.onSliceOut!(args, currentParams, trackKey)
               : undefined,
         });
 
@@ -567,6 +589,7 @@ export class SliceTrack<T extends RowSchema> implements Disposable {
           [Symbol.dispose]() {
             sliceTrack[Symbol.dispose]();
             prepareMemo?.dispose();
+            config.onDispose?.(trackKey);
           },
         };
       },

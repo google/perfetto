@@ -254,38 +254,6 @@ function registerProcessStateSliceTrackRenderer(trace: Trace): void {
         }
         return getColorForSlice(state);
       },
-      detailsPanel: (row, params) => {
-        const stateRow = row as unknown as ProcessStateRow;
-        if (params.kind === 'process_state') {
-          const state = stateRow['state'];
-          const schema =
-            state === 'NONEXISTENT'
-              ? NONEXISTENT_SCHEMA
-              : state === 'EXITED'
-                ? EXITED_SCHEMA
-                : BASE_SCHEMA;
-          return new ProcessStateDetailsPanel(
-            trace,
-            schema,
-            stateRow,
-            params.ownerTrackKey,
-          );
-        }
-        if (params.kind === 'freezer') {
-          return new ProcessStateDetailsPanel(
-            trace,
-            FREEZER_SCHEMA,
-            stateRow,
-            params.ownerTrackKey,
-          );
-        }
-        return new ProcessStateDetailsPanel(
-          trace,
-          CAPABILITY_SCHEMA,
-          stateRow,
-          params.ownerTrackKey,
-        );
-      },
     }),
   );
 

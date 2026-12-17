@@ -1033,23 +1033,29 @@ export default class TraceProcessorTrackPlugin implements PerfettoPlugin {
     ctx.search.registerNodeSearchProvider({
       name: 'TP slice facet tracks',
       async search(nodes, searchTerm, engine) {
-        const trackKeyByTpTrackId = new Map<number, string>();
+        const trackKeysByTpTrackId = new Map<number, string[]>();
         for (const node of nodes) {
           const facet = node.getFacet(TP_SLICE_FACET);
           if (facet !== undefined) {
             for (const tid of facet.trackIds) {
-              trackKeyByTpTrackId.set(tid, node.id);
+              let keys = trackKeysByTpTrackId.get(tid);
+              if (keys === undefined) {
+                keys = [];
+                trackKeysByTpTrackId.set(tid, keys);
+              }
+              keys.push(node.id);
             }
           }
         }
-        if (trackKeyByTpTrackId.size === 0) return [];
+        if (trackKeysByTpTrackId.size === 0) return [];
 
-        const trackIdList = Array.from(trackKeyByTpTrackId.keys()).join(',');
+        const trackIdList = Array.from(trackKeysByTpTrackId.keys()).join(',');
         const searchLiteral = escapeSearchQuery(searchTerm);
         const parsedId = Number(searchTerm);
-        const idClause = Number.isInteger(parsedId)
-          ? `OR slice.id = ${parsedId}`
-          : '';
+        const idClause =
+          searchTerm.trim() !== '' && Number.isInteger(parsedId)
+            ? `OR slice.id = ${parsedId}`
+            : '';
 
         const res = await engine.query(`
           SELECT DISTINCT
@@ -1071,13 +1077,16 @@ export default class TraceProcessorTrackPlugin implements PerfettoPlugin {
         const matches = [];
         const it = res.iter({id: NUM, ts: LONG, trackId: NUM});
         for (; it.valid(); it.next()) {
-          const trackKey = trackKeyByTpTrackId.get(it.trackId);
-          if (trackKey !== undefined) {
-            matches.push({
-              eventId: it.id,
-              ts: Time.fromRaw(it.ts),
-              trackKey,
-            });
+          const trackKeys = trackKeysByTpTrackId.get(it.trackId);
+          if (trackKeys !== undefined) {
+            const ts = Time.fromRaw(it.ts);
+            for (const trackKey of trackKeys) {
+              matches.push({
+                eventId: it.id,
+                ts,
+                trackKey,
+              });
+            }
           }
         }
         return matches;

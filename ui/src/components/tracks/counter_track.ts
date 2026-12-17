@@ -344,6 +344,11 @@ export interface CounterTrackComponentConfig<P> {
         readonly compute: () => Promise<void>;
       }
     | undefined;
+  readonly onMouseClick?: (
+    event: TrackMouseEvent,
+    params: P,
+    trackKey: string,
+  ) => boolean;
   readonly resolveEventBounds?: (
     eventId: number,
     params: P,
@@ -559,6 +564,14 @@ export class CounterTrack implements Disposable {
             currentParams = params;
             counterTrack.onMouseMove(event);
           },
+          ...(config.onMouseClick !== undefined
+            ? {
+                onMouseClick(event: TrackMouseEvent, params: P) {
+                  currentParams = params;
+                  return config.onMouseClick!(event, params, trackKey);
+                },
+              }
+            : {}),
           onMouseOut(params) {
             currentParams = params;
             counterTrack.onMouseOut();

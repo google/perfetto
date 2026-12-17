@@ -13,24 +13,14 @@
 // limitations under the License.
 
 import m from 'mithril';
-import {sampleColorScheme} from './sample_colors';
-import {
-  metricsFromTableOrSubquery,
-  TreeExplorerFetcher,
-} from '../../components/tree_explorer_fetcher';
+import type {TreeExplorerFetcher} from '../../components/tree_explorer_fetcher';
 import {TreeExplorerPanel} from '../../components/tree_explorer_panel';
 import {FlamegraphProfile} from '../../components/flamegraph_profile';
 import {DetailsShell} from '../../widgets/details_shell';
 import {Timestamp} from '../../components/widgets/timestamp';
-import {Time, type time} from '../../base/time';
-import {Memo} from '../../base/memo';
-import {
-  createDefaultTreeExplorerState,
-  type TreeExplorerState,
-  TREE_EXPLORER_STATE_SCHEMA,
-} from '../../widgets/tree_explorer';
+import type {time} from '../../base/time';
+import type {TreeExplorerState} from '../../widgets/tree_explorer';
 import type {Trace} from '../../public/trace';
-import {SliceTrack} from '../../components/tracks/slice_track';
 import type {SourceDataset} from '../../trace_processor/dataset';
 import type {LONG, NUM, STR} from '../../trace_processor/query_result';
 
@@ -89,112 +79,6 @@ export interface ProfilingTrackConfig {
    * Examples: 'CPU Sample', 'Perf sample', 'Instruments Sample'
    */
   readonly sliceName: string;
-}
-
-/**
- * Creates a profiling track (CPU profile, perf samples, Instruments samples, etc).
- *
- * This is a unified factory function that handles all types of profiling tracks.
- * The differences between track types are abstracted through the ProfilingTrackConfig.
- *
- * @param trace - The trace object
- * @param uri - Unique URI for this track
- * @param config - Configuration specific to the profiling track type
- * @param detailsPanelState - Current flamegraph state (for persistence)
- * @param onDetailsPanelStateChange - Callback when flamegraph state changes
- * @returns A configured SliceTrack instance
- */
-export function createProfilingTrack(
-  trace: Trace,
-  uri: string,
-  config: ProfilingTrackConfig,
-  detailsPanelState: TreeExplorerState | undefined,
-  onDetailsPanelStateChange: (state: TreeExplorerState) => void,
-) {
-  // The metrics (and so the fetcher which owns the virtual tables built from
-  // them) depend only on the selected sample timestamp: the memo keeps exactly
-  // one generation alive and disposes it when the selection moves on.
-  const fetcherMemo = new Memo<TreeExplorerFetcher>();
-
-  return SliceTrack.create({
-    trace,
-    uri,
-    dataset: config.dataset,
-    sliceName: () => config.sliceName,
-    colorizer: (row) => sampleColorScheme(row.category, row.mappingName),
-    detailsPanel: (row) => {
-      const ts = Time.fromRaw(row.ts);
-      const fetcher = fetcherMemo.use({
-        key: {ts},
-        compute: () => {
-          const metrics = metricsFromTableOrSubquery({
-            tableOrSubquery: `
-            (
-              select
-                id,
-                parent_id as parentId,
-                name,
-                mapping_name,
-                source_file || ':' || line_number as source_location,
-                self_count
-              from _callstacks_for_callsites!((
-                ${config.callsiteQuery(ts)}
-              ))
-            )
-          `,
-            tableMetrics: [
-              {
-                name: config.metricName,
-                unit: '',
-                columnName: 'self_count',
-              },
-            ],
-            dependencySql: `include perfetto module ${config.sqlModule}`,
-            unaggregatableProperties: [
-              {name: 'mapping_name', displayName: 'Mapping'},
-            ],
-            aggregatableProperties: [
-              {
-                name: 'source_location',
-                displayName: 'Source Location',
-                mergeAggregation: 'ONE_OR_SUMMARY',
-              },
-            ],
-            nameColumnLabel: 'Symbol',
-          });
-          return new TreeExplorerFetcher(trace, metrics);
-        },
-      });
-      const metrics = fetcher.metrics;
-      // Use provided state or create initial state once
-      let state = detailsPanelState ?? createDefaultTreeExplorerState(metrics);
-      if (detailsPanelState === undefined) {
-        onDetailsPanelStateChange(state);
-      }
-      return {
-        load: async () => {},
-        render: () =>
-          renderProfilingDetailsPanel(
-            trace,
-            ts,
-            config,
-            state,
-            (newState) => {
-              state = newState;
-              onDetailsPanelStateChange(newState);
-            },
-            fetcher,
-          ),
-        // TODO(lalitm): we should be able remove this around the 26Q2 timeframe
-        // We moved serialization from being attached to selections to instead being
-        // attached to the plugin that loaded the panel.
-        serialization: {
-          schema: TREE_EXPLORER_STATE_SCHEMA.optional(),
-          state: undefined as TreeExplorerState | undefined,
-        },
-      };
-    },
-  });
 }
 
 /**
