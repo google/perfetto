@@ -233,6 +233,9 @@ class BodyReader {
                          size_t kept) {
     for (const TraceBlobView& piece : pieces) {
       size_t copied = std::min(kept, piece.size());
+      if (copied == 0) {
+        continue;
+      }
       memcpy(out, piece.data(), copied);
       out += copied;
       kept -= copied;
