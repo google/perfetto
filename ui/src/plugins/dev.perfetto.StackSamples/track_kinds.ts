@@ -12,5 +12,24 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import {z} from 'zod';
+import {defineTrackFacet} from '../../public/track';
+
 export const STACK_SAMPLE_TRACK_KIND = 'StackSampleTrack';
 export const STACK_SAMPLE_FLAMECHART_TRACK_KIND = 'StackSampleFlamechartTrack';
+
+export const STACK_SAMPLE_FACET_SCHEMA = z.object({
+  source: z.string(),
+  upid: z.number().optional(),
+  utid: z.number().optional(),
+  sessionId: z.number().nullable().optional(),
+  summary: z.boolean().optional(),
+  isFlamechart: z.boolean().optional(),
+});
+
+export type StackSampleFacet = z.infer<typeof STACK_SAMPLE_FACET_SCHEMA>;
+
+export const STACK_SAMPLE_FACET = defineTrackFacet(
+  'dev.perfetto.StackSample',
+  STACK_SAMPLE_FACET_SCHEMA,
+);

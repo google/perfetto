@@ -25,14 +25,17 @@ import {
 } from '../../components/aggregation_adapter';
 import type {AreaSelection} from '../../public/selection';
 import type {Trace} from '../../public/trace';
-import type {Track} from '../../public/track';
-import {THREAD_STATE_TRACK_KIND} from '../../public/track_kinds';
+import type {TrackNode} from '../../public/workspace';
 import {
   type Dataset,
   type DatasetSchema,
   SourceDataset,
   UnionDatasetWithLineage,
 } from '../../trace_processor/dataset';
+import {
+  buildThreadStateDataset,
+  THREAD_STATE_TRACK_RENDERER,
+} from './thread_state_track';
 import type {Engine} from '../../trace_processor/engine';
 import {
   LONG,
@@ -71,29 +74,19 @@ export class ThreadStateSelectionAggregator implements Aggregator {
   }
 
   probe(area: AreaSelection): Aggregation | undefined {
-    // Collect thread state tracks
-    const threadStateTracks: Track[] = [];
-
-    for (const track of area.tracks) {
-      if (!track.tags?.kinds?.includes(THREAD_STATE_TRACK_KIND)) continue;
-      const dataset = track.renderer.getDataset?.();
-      if (!dataset || !(dataset instanceof SourceDataset)) continue;
-      if (!dataset.implements(THREAD_STATE_SPEC)) continue;
-      threadStateTracks.push(track);
-    }
-
-    if (threadStateTracks.length === 0) return undefined;
-
-    // Build track-to-dataset mapping synchronously
-    const trackDatasetMap = new Map<Dataset, Track>();
+    // Collect thread state tracks and build track-to-dataset mapping
+    const trackDatasetMap = new Map<Dataset, TrackNode>();
     const datasets: Dataset[] = [];
-    for (const track of threadStateTracks) {
-      const dataset = track.renderer.getDataset?.();
-      if (dataset) {
-        datasets.push(dataset);
-        trackDatasetMap.set(dataset, track);
-      }
+
+    for (const node of area.trackNodes ?? []) {
+      const params = node.getRendererParams(THREAD_STATE_TRACK_RENDERER);
+      if (params === undefined) continue;
+      const dataset = buildThreadStateDataset(params.utid);
+      datasets.push(dataset);
+      trackDatasetMap.set(dataset, node);
     }
+
+    if (datasets.length === 0) return undefined;
 
     // Create union dataset with lineage tracking
     const unionDataset = UnionDatasetWithLineage.create(datasets);
@@ -176,7 +169,10 @@ export class ThreadStateSelectionAggregator implements Aggregator {
   }
 
   private getGridConfig(
-    resolveTrack: (groupId: number, partition: SqlValue) => Track | undefined,
+    resolveTrack: (
+      groupId: number,
+      partition: SqlValue,
+    ) => TrackNode | undefined,
   ): ReadonlyArray<AggregatorGridPreset> {
     const schema = {
       id_with_lineage: {
@@ -207,7 +203,7 @@ export class ThreadStateSelectionAggregator implements Aggregator {
               title: 'Go to thread state',
               icon: Icons.UpdateSelection,
               onclick: () => {
-                this.trace.selection.selectTrackEvent(track.uri, id, {
+                this.trace.selection.selectTrackEvent(track.key, id, {
                   scrollToSelection: true,
                   switchToCurrentSelectionTab: false,
                 });
@@ -322,9 +318,9 @@ export class ThreadStateSelectionAggregator implements Aggregator {
   private resolveTrack(
     groupId: number,
     partition: SqlValue,
-    trackDatasetMap: Map<Dataset, Track>,
+    trackDatasetMap: Map<Dataset, TrackNode>,
     unionDataset?: UnionDatasetWithLineage<DatasetSchema>,
-  ): Track | undefined {
+  ): TrackNode | undefined {
     if (!unionDataset) return undefined;
 
     // Ensure partition is a valid SqlValue

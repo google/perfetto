@@ -139,7 +139,7 @@ export class StartupDetailsPanel implements TrackEventDetailsPanel {
     ) as ProcessThreadGroupsPlugin;
 
     const group = processGroups.getGroupForProcess(this.startup.upid);
-    if (!group?.uri) return;
+    if (!group) return;
 
     group.expand();
 
@@ -156,7 +156,7 @@ export class StartupDetailsPanel implements TrackEventDetailsPanel {
 
     scrollToTrackAndSelect(
       this.trace,
-      group.uri,
+      group.key,
       tracksToSelect,
       this.selection.ts,
       this.selection.dur ?? 0n,

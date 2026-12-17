@@ -15,9 +15,15 @@
 import type {Trace} from '../../public/trace';
 import type {PerfettoPlugin} from '../../public/plugin';
 import {
-  CounterTrack,
-  type CounterTrackAttrs,
-} from '../../components/tracks/counter_track';
+  QUERY_COUNTER_TRACK_RENDERER,
+  type QueryCounterTrackParams,
+} from '../../components/tracks/query_counter_track';
+import {
+  CPU_FACET,
+  TRACK_KIND_FACET,
+  type TrackFacetValue,
+} from '../../public/track';
+import {COUNTER_TRACK_KIND} from '../../public/track_kinds';
 import {TrackNode} from '../../public/workspace';
 import StandardGroupsPlugin from '../dev.perfetto.StandardGroups';
 import {NUM, NUM_NULL, STR, STR_NULL} from '../../trace_processor/query_result';
@@ -35,48 +41,37 @@ export default class implements PerfettoPlugin {
   static readonly id = 'dev.perfetto.CpuidleTimeInState';
   static readonly dependencies = [StandardGroupsPlugin];
 
-  private async addCounterTrack(
-    ctx: Trace,
-    uri: string,
+  private addCounterTrack(
     name: string,
     group: TrackNode,
-    config: Omit<CounterTrackAttrs, 'trace' | 'uri'>,
+    params: QueryCounterTrackParams,
+    facets: ReadonlyArray<TrackFacetValue<unknown>> = [],
   ) {
-    const track = await CounterTrack.createMaterialized({
-      trace: ctx,
-      uri,
-      ...config,
+    const node = new TrackNode({
+      name,
+      renderer: QUERY_COUNTER_TRACK_RENDERER.bind(params),
+      facets: [TRACK_KIND_FACET.bind({kinds: [COUNTER_TRACK_KIND]}), ...facets],
     });
-    ctx.tracks.registerTrack({
-      uri,
-      renderer: track,
-    });
-    const node = new TrackNode({uri, name});
     group.addChildInOrder(node);
   }
 
-  async addIdleStateTrack(
-    ctx: Trace,
+  addIdleStateTrack(
     state: string,
     machine: MachineInfo,
     group: TrackNode,
-  ): Promise<void> {
+  ): void {
     const name = getTrackName({
       name: `cpuidle.${state}`,
       machineName: machine.name,
       machineLabelIndex: machine.labelIndex,
       numMachines: machine.count,
     });
-    await this.addCounterTrack(
-      ctx,
-      `/cpuidle_time_in_state_${machine.id}_${encodeURIComponent(state)}`,
-      name,
-      group,
-      {
-        unit: 'percent',
-        yOverrideMaximum: 100,
-        yOverrideMinimum: 0,
-        sqlSource: `
+    this.addCounterTrack(name, group, {
+      unit: 'percent',
+      yOverrideMaximum: 100,
+      yOverrideMinimum: 0,
+      modules: ['linux.cpu.idle_time_in_state'],
+      sqlSource: `
         select
           ts,
           idle_percentage as value
@@ -84,32 +79,29 @@ export default class implements PerfettoPlugin {
         where machine_id = ${machine.id}
           and state = ${sqlValueToSqliteString(state)}
       `,
-      },
-    );
+    });
   }
 
-  async addPerCpuIdleStateTrack(
-    ctx: Trace,
+  addPerCpuIdleStateTrack(
     state: string,
     cpu: number,
     machine: MachineInfo,
     group: TrackNode,
-  ): Promise<void> {
+  ): void {
     const name = getTrackName({
       name: `cpuidle.cpu${cpu}.${state} Residency`,
       machineName: machine.name,
       machineLabelIndex: machine.labelIndex,
       numMachines: machine.count,
     });
-    await this.addCounterTrack(
-      ctx,
-      `/cpuidle_time_in_state_${machine.id}_${cpu}_${encodeURIComponent(state)}`,
+    this.addCounterTrack(
       name,
       group,
       {
         unit: 'percent',
         yOverrideMaximum: 100,
         yOverrideMinimum: 0,
+        modules: ['linux.cpu.idle_time_in_state'],
         sqlSource: `
         select
           ts,
@@ -120,6 +112,7 @@ export default class implements PerfettoPlugin {
           and cpu = ${cpu}
       `,
       },
+      [CPU_FACET.bind({cpu})],
     );
   }
 
@@ -149,8 +142,7 @@ export default class implements PerfettoPlugin {
       state: STR,
     });
     for (; it.valid(); it.next()) {
-      await this.addIdleStateTrack(
-        ctx,
+      this.addIdleStateTrack(
         it.state,
         {
           id: it.machineId,
@@ -194,8 +186,7 @@ export default class implements PerfettoPlugin {
     });
 
     for (; pIt.valid(); pIt.next()) {
-      await this.addPerCpuIdleStateTrack(
-        ctx,
+      this.addPerCpuIdleStateTrack(
         pIt.state,
         pIt.cpu,
         {

@@ -12,64 +12,36 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {SliceTrack} from '../../components/tracks/slice_track';
+import {QUERY_SLICE_TRACK_RENDERER} from '../../components/tracks/query_slice_track';
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
 import {TrackNode} from '../../public/workspace';
-import {SourceDataset} from '../../trace_processor/dataset';
-import {LONG, NUM, STR} from '../../trace_processor/query_result';
 
 export default class implements PerfettoPlugin {
   static readonly id = 'com.android.TrustyTeeCpuTimeline';
 
   async onTraceLoad(ctx: Trace): Promise<void> {
-    const uri = `com.android.TrustyTeeCpuTimeline#TrustyTeeCpuTimeline`;
     const query = `
       SELECT
         sched.id AS id,
         ts,
         dur,
-        cpu,
-        priority,
         name,
-        utid,
-        thread.name AS threadName,
         cpu AS depth
       FROM sched
       JOIN thread
         USING (utid)
-      WHERE threadName GLOB 'trusty-nop*'
+      WHERE thread.name GLOB 'trusty-nop*'
     `;
 
-    ctx.tracks.registerTrack({
-      uri,
-      renderer: SliceTrack.create({
-        trace: ctx,
-        uri,
-        dataset: new SourceDataset({
-          src: query,
-          schema: {
-            id: NUM,
-            ts: LONG,
-            dur: LONG,
-            name: STR,
-            depth: NUM,
-          },
-        }),
-        // Blank details panel - overrides details panel that assumes slices are
-        // from the slice table.
-        detailsPanel: () => {
-          return {
-            render: () => undefined,
-          };
-        },
-      }),
-    });
-
     const trackNode = new TrackNode({
-      uri,
       name: 'Trusty Tee CPU Timeline',
       sortOrder: -100,
+      renderer: QUERY_SLICE_TRACK_RENDERER.bind({
+        sqlSource: query,
+        hasId: true,
+        hasDepth: true,
+      }),
     });
     ctx.defaultWorkspace.addChildInOrder(trackNode);
   }

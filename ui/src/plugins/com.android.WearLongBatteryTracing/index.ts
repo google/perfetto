@@ -15,11 +15,10 @@
 import type {Trace} from '../../public/trace';
 import type {PerfettoPlugin} from '../../public/plugin';
 import {TrackNode} from '../../public/workspace';
-import {SliceTrack} from '../../components/tracks/slice_track';
-import {CounterTrack} from '../../components/tracks/counter_track';
-import {SourceDataset} from '../../trace_processor/dataset';
+import {QUERY_COUNTER_TRACK_RENDERER} from '../../components/tracks/query_counter_track';
+import {QUERY_SLICE_TRACK_RENDERER} from '../../components/tracks/query_slice_track';
 import type {Engine} from '../../trace_processor/engine';
-import {STR, LONG, LONG_NULL} from '../../trace_processor/query_result';
+import {STR, LONG_NULL} from '../../trace_processor/query_result';
 import StandardGroupsPlugin from '../dev.perfetto.StandardGroups';
 
 const VALID_SUBSCRIPTION_IDS = [
@@ -49,49 +48,28 @@ export default class WearLongBatteryTracingPlugin implements PerfettoPlugin {
   }
 
   async addCounterTrack(
-    ctx: Trace,
+    _ctx: Trace,
     name: string,
     query: string,
     group: TrackNode,
   ) {
-    const uri = `/wear_long_battery_tracing_${name}`;
-    const track = await CounterTrack.createMaterialized({
-      trace: ctx,
-      uri,
-      sqlSource: query,
+    const trackNode = new TrackNode({
+      name,
+      renderer: QUERY_COUNTER_TRACK_RENDERER.bind({sqlSource: query}),
     });
-    ctx.tracks.registerTrack({
-      uri,
-      renderer: track,
-    });
-    const trackNode = new TrackNode({uri, name});
     group.addChildInOrder(trackNode);
   }
 
   async addSliceTrack(
-    ctx: Trace,
+    _ctx: Trace,
     name: string,
     query: string,
     group: TrackNode,
   ) {
-    const uri = `/wear_long_battery_tracing_${name}`;
-    const track = await SliceTrack.createMaterialized({
-      trace: ctx,
-      uri,
-      dataset: new SourceDataset({
-        src: query,
-        schema: {
-          ts: LONG,
-          dur: LONG_NULL,
-          name: STR,
-        },
-      }),
+    const trackNode = new TrackNode({
+      name,
+      renderer: QUERY_SLICE_TRACK_RENDERER.bind({sqlSource: query}),
     });
-    ctx.tracks.registerTrack({
-      uri,
-      renderer: track,
-    });
-    const trackNode = new TrackNode({uri, name});
     group.addChildInOrder(trackNode);
   }
 

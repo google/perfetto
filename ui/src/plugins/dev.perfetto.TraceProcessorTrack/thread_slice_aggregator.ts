@@ -25,7 +25,8 @@ import {
 import {Timestamp} from '../../components/widgets/timestamp';
 import type {AreaSelection} from '../../public/selection';
 import type {Trace} from '../../public/trace';
-import type {Track} from '../../public/track';
+import {TP_SLICE_FACET} from '../../public/track';
+import type {TrackNode} from '../../public/workspace';
 import {SourceDataset} from '../../trace_processor/dataset';
 import type {Engine} from '../../trace_processor/engine';
 import {LONG, NUM, STR_NULL} from '../../trace_processor/query_result';
@@ -36,7 +37,6 @@ import {Anchor} from '../../widgets/anchor';
 import {formatDurationValue} from '../../components/aggregation_panel';
 import {getOrCreate} from '../../base/utils';
 import {MenuItem, PopupMenu} from '../../widgets/menu';
-import {SLICE_TRACK_KIND} from '../../public/track_kinds';
 
 const TRACK_SCHEMA: ColumnSchema = {
   id: {
@@ -123,19 +123,15 @@ export class ThreadSliceAggregator implements Aggregator {
   }
 
   probe(area: AreaSelection): Aggregation | undefined {
-    // Collect up all tracks with the slice kind and a trackIds tag, retaining a mapping from trackId -> tag
-    const trackIdMap = new Map<number, Track[]>();
+    // Collect all TrackNodes with TP_SLICE_FACET, indexing by trackId.
+    const trackIdMap = new Map<number, TrackNode[]>();
 
-    // Iterate all selected tracks and index tracks by track id
-    for (const track of area.tracks) {
-      const tags = track.tags;
-      const kinds = tags?.kinds;
-      const trackIds = tags?.trackIds;
-
-      if (kinds?.includes(SLICE_TRACK_KIND) && trackIds) {
-        for (const trackId of trackIds) {
+    for (const node of area.trackNodes ?? []) {
+      const sliceFacet = node.getFacet(TP_SLICE_FACET);
+      if (sliceFacet !== undefined) {
+        for (const trackId of sliceFacet.trackIds) {
           const bucket = getOrCreate(trackIdMap, trackId, () => []);
-          bucket.push(track);
+          bucket.push(node);
         }
       }
     }
@@ -253,7 +249,7 @@ export class ThreadSliceAggregator implements Aggregator {
   }
 
   private getGridConfig(
-    trackIdMap: Map<number, Track[]>,
+    trackIdMap: Map<number, TrackNode[]>,
   ): AggregatorGridConfig {
     const schema: ColumnSchema = {
       id_with_lineage: {
@@ -292,9 +288,9 @@ export class ThreadSliceAggregator implements Aggregator {
               },
               tracks.map((t) =>
                 m(MenuItem, {
-                  label: t.uri,
+                  label: t.name || t.key,
                   onclick: () => {
-                    this.trace.selection.selectTrackEvent(t.uri, id, {
+                    this.trace.selection.selectTrackEvent(t.key, id, {
                       scrollToSelection: true,
                       switchToCurrentSelectionTab: false,
                     });
@@ -310,7 +306,7 @@ export class ThreadSliceAggregator implements Aggregator {
                 title: 'Go to slice',
                 icon: Icons.UpdateSelection,
                 onclick: () => {
-                  this.trace.selection.selectTrackEvent(track.uri, id, {
+                  this.trace.selection.selectTrackEvent(track.key, id, {
                     scrollToSelection: true,
                     switchToCurrentSelectionTab: false,
                   });

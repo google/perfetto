@@ -41,7 +41,8 @@ import {
   STR_NULL,
 } from '../../trace_processor/query_result';
 import {Time} from '../../base/time';
-import {type Dataset, UnionDataset} from '../../trace_processor/dataset';
+import {TP_SLICE_FACET} from '../../public/track';
+import {type Dataset, SourceDataset} from '../../trace_processor/dataset';
 
 export type DistributionScope = 'track' | 'all';
 
@@ -71,30 +72,42 @@ export function findSliceTrackDataset(
   trace: Trace,
   trackId: number,
 ): Dataset | undefined {
-  const track = trace.tracks.findTrack((t) =>
-    t.tags?.trackIds?.includes(trackId),
+  const node = trace.currentWorkspace.flatTracks.find((n) =>
+    n.getFacet(TP_SLICE_FACET)?.trackIds.includes(trackId),
   );
-  const dataset = track?.renderer.getDataset?.();
-  if (dataset === undefined || !dataset.implements(SLICE_DISTRIBUTION_SCHEMA)) {
+  const facet = node?.getFacet(TP_SLICE_FACET);
+  if (facet === undefined || (facet.rootTable ?? 'slice') !== 'slice') {
     return undefined;
   }
-  return dataset;
+  return new SourceDataset({
+    src: 'slice',
+    schema: SLICE_DISTRIBUTION_SCHEMA,
+    filter: {
+      col: 'track_id',
+      in: facet.trackIds,
+    },
+  });
 }
 
-// Mirrors the dataset-union approach used by trace search (core/dataset_search.ts):
-// the "whole trace" scope is the union of what each track exposes rather than a
-// raw query against the slice table.
 export function findWholeTraceSliceDataset(trace: Trace): Dataset | undefined {
-  const datasets: Dataset[] = [];
-  for (const track of trace.tracks.getAllTracks()) {
-    const dataset = track.renderer.getDataset?.();
-    if (dataset?.implements(SLICE_DISTRIBUTION_SCHEMA)) {
-      datasets.push(dataset);
+  const trackIds = new Set<number>();
+  for (const node of trace.currentWorkspace.flatTracks) {
+    const facet = node.getFacet(TP_SLICE_FACET);
+    if (facet !== undefined && (facet.rootTable ?? 'slice') === 'slice') {
+      for (const id of facet.trackIds) {
+        trackIds.add(id);
+      }
     }
   }
-  if (datasets.length === 0) return undefined;
-  if (datasets.length === 1) return datasets[0];
-  return UnionDataset.create(datasets);
+  if (trackIds.size === 0) return undefined;
+  return new SourceDataset({
+    src: 'slice',
+    schema: SLICE_DISTRIBUTION_SCHEMA,
+    filter: {
+      col: 'track_id',
+      in: Array.from(trackIds),
+    },
+  });
 }
 
 export function sliceDistributionConfig(

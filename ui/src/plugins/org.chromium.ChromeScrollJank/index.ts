@@ -12,45 +12,238 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import type {Trace} from '../../public/trace';
-import type {PerfettoPlugin} from '../../public/plugin';
-import {createEventLatencyTrack} from './event_latency_track';
-import {createScrollJankV3Track} from './scroll_jank_v3_track';
-import {ScrollJankCauseMap} from './scroll_jank_cause_map';
-import {TrackNode} from '../../public/workspace';
-import SqlModulesPlugin from '../dev.perfetto.SqlModules';
-import {createScrollTimelineModel} from './scroll_timeline_model';
-import {createFlatColoredDurationTrack} from './flat_colored_duration_track';
-import {createTopLevelScrollTrack} from './scroll_track';
-import {createScrollTimelineTrack} from './scroll_timeline_track';
-import {LONG, LONG_NULL, NUM, STR} from '../../trace_processor/query_result';
-import {SourceDataset} from '../../trace_processor/dataset';
-import {SliceTrack} from '../../components/tracks/slice_track';
-import {escapeQuery} from '../../trace_processor/query_utils';
+import m from 'mithril';
+import {v4} from 'uuid';
+import {z} from 'zod';
+import {AsyncLazy} from '../../base/async_lazy';
+import {Duration, Time} from '../../base/time';
 import {ThreadSliceDetailsPanel} from '../../components/details/thread_slice_details_tab';
-import {createScrollTimelineV4Track} from './scroll_timeline_v4_track';
+import {QUERY_SLICE_TRACK_RENDERER} from '../../components/tracks/query_slice_track';
+import {SliceTrack} from '../../components/tracks/slice_track';
+import type {PerfettoPlugin} from '../../public/plugin';
+import type {Trace} from '../../public/trace';
+import {
+  defineTrackComponent,
+  defineTrackRendererId,
+  type TrackComponentInstance,
+} from '../../public/track';
+import {TrackNode} from '../../public/workspace';
+import {SourceDataset} from '../../trace_processor/dataset';
+import {
+  LONG,
+  LONG_NULL,
+  NUM,
+  NUM_NULL,
+  STR,
+} from '../../trace_processor/query_result';
+import {escapeQuery} from '../../trace_processor/query_utils';
+import {showModal} from '../../widgets/modal';
+import SqlModulesPlugin from '../dev.perfetto.SqlModules';
+import {createEventLatencyModel} from './event_latency_model';
+import {
+  EVENT_LATENCY_TRACK_RENDERER,
+  registerEventLatencyTrackRenderer,
+} from './event_latency_track';
+import {
+  FLAT_COLORED_DURATION_TRACK_RENDERER,
+  registerFlatColoredDurationTrackRenderer,
+} from './flat_colored_duration_track';
+import {
+  createFrameTimelineModel,
+  type FrameTimelineModel,
+} from './frame_timeline_model';
+import {
+  FRAME_TIMELINE_TRACK_RENDERER,
+  registerFrameTimelineTrackRenderer,
+} from './frame_timeline_track';
+import {ScrollJankCauseMap} from './scroll_jank_cause_map';
+import {
+  registerScrollJankV3TrackRenderer,
+  SCROLL_JANK_V3_TRACK_RENDERER,
+} from './scroll_jank_v3_track';
+import {createScrollTimelineModel} from './scroll_timeline_model';
+import {
+  registerScrollTimelineTrackRenderer,
+  SCROLL_TIMELINE_TRACK_RENDERER,
+} from './scroll_timeline_track';
 import {createScrollTimelineV4Model} from './scroll_timeline_v4_model';
+import {
+  registerScrollTimelineV4TrackRenderer,
+  SCROLL_TIMELINE_V4_TRACK_RENDERER,
+} from './scroll_timeline_v4_track';
+import {
+  registerTopLevelScrollTrackRenderer,
+  TOP_LEVEL_SCROLL_TRACK_RENDERER,
+} from './scroll_track';
 import {
   EVENT_LATENCY_TRACK,
   SCROLL_TIMELINE_TRACK,
   SCROLL_TIMELINE_V4_TRACK,
 } from './tracks';
-import {createEventLatencyModel} from './event_latency_model';
-import {
-  createFrameTimelineModel,
-  type FrameTimelineModel,
-} from './frame_timeline_model';
-import {createFrameTimelineTrack} from './frame_timeline_track';
-import {v4} from 'uuid';
-import {showModal} from '../../widgets/modal';
-import m from 'mithril';
-import {AsyncLazy} from '../../base/async_lazy';
+
+export const SCROLL_UPDATE_STEP_TRACK_PARAMS_SCHEMA = z.object({
+  column: z.string(),
+  stepName: z.string(),
+});
+
+export type ScrollUpdateStepTrackParams = z.infer<
+  typeof SCROLL_UPDATE_STEP_TRACK_PARAMS_SCHEMA
+>;
+
+export const SCROLL_UPDATE_STEP_TRACK_RENDERER = defineTrackRendererId(
+  'org.chromium.ChromeScrollJank.ScrollUpdateStepTrack',
+  SCROLL_UPDATE_STEP_TRACK_PARAMS_SCHEMA,
+);
+
+function buildScrollUpdateStepSql(column: string, stepName: string): string {
+  return `
+    WITH slice_ids AS MATERIALIZED (
+      SELECT DISTINCT ${column} AS slice_id
+      FROM chrome_scroll_update_info
+      WHERE ${column} IS NOT NULL
+    )
+    SELECT
+      slice.id,
+      slice.ts,
+      slice.dur,
+      ${escapeQuery(stepName)} AS name
+    FROM slice_ids
+    JOIN slice USING (slice_id)
+  `;
+}
+
+function registerScrollUpdateStepTrackRenderer(trace: Trace): void {
+  if (
+    trace.tracks.getTrackRenderer(SCROLL_UPDATE_STEP_TRACK_RENDERER.id) !==
+    undefined
+  ) {
+    return;
+  }
+
+  trace.tracks.registerTrackRenderer(
+    defineTrackComponent<ScrollUpdateStepTrackParams>({
+      id: SCROLL_UPDATE_STEP_TRACK_RENDERER.id,
+      schema: SCROLL_UPDATE_STEP_TRACK_PARAMS_SCHEMA,
+      createInstance: ({
+        trackKey,
+      }): TrackComponentInstance<ScrollUpdateStepTrackParams> => {
+        let currentParams: ScrollUpdateStepTrackParams | undefined;
+
+        const sliceTrack = SliceTrack.create({
+          trace,
+          uri: trackKey,
+          dataset: () =>
+            new SourceDataset({
+              schema: {
+                id: NUM,
+                ts: LONG,
+                dur: LONG_NULL,
+                name: STR,
+              },
+              src:
+                currentParams !== undefined
+                  ? buildScrollUpdateStepSql(
+                      currentParams.column,
+                      currentParams.stepName,
+                    )
+                  : 'SELECT 0 AS id, 0 AS ts, 0 AS dur, "" AS name WHERE 0',
+            }),
+          detailsPanel: () => new ThreadSliceDetailsPanel(trace),
+        });
+
+        return {
+          render(ctx, params) {
+            currentParams = params;
+            return sliceTrack.render(ctx);
+          },
+          getHeight(_params) {
+            return sliceTrack.getHeight();
+          },
+          getSliceVerticalBounds(depth, _params) {
+            return sliceTrack.getSliceVerticalBounds(depth);
+          },
+          getTrackShellButtons(_params) {
+            return sliceTrack.getTrackShellButtons();
+          },
+          onMouseMove(event, params) {
+            currentParams = params;
+            sliceTrack.onMouseMove(event);
+          },
+          onMouseClick(event, params) {
+            currentParams = params;
+            return sliceTrack.onMouseClick(event);
+          },
+          onMouseDoubleClick(event, params) {
+            currentParams = params;
+            return sliceTrack.onMouseDoubleClick(event);
+          },
+          onMouseOut(params) {
+            currentParams = params;
+            sliceTrack.onMouseOut();
+          },
+          renderTooltip(params) {
+            currentParams = params;
+            return sliceTrack.renderTooltip();
+          },
+          getSnapPoint(targetTime, thresholdPx, timescale, params) {
+            currentParams = params;
+            return sliceTrack.getSnapPoint(targetTime, thresholdPx, timescale);
+          },
+          [Symbol.dispose]() {
+            sliceTrack[Symbol.dispose]();
+          },
+        };
+      },
+      async resolveEventBounds(eventId, params) {
+        const res = await trace.engine.query(`
+          SELECT ts, dur
+          FROM (${buildScrollUpdateStepSql(params.column, params.stepName)})
+          WHERE id = ${eventId}
+        `);
+        const row = res.maybeFirstRow({ts: LONG, dur: LONG_NULL});
+        if (row === undefined) return undefined;
+        return {
+          ts: Time.fromRaw(row.ts),
+          dur: row.dur !== null ? Duration.fromRaw(row.dur) : Duration.ZERO,
+        };
+      },
+      async findAdjacentEvent(eventId, direction, params) {
+        const windowFunc = direction === 'next' ? 'LEAD' : 'LAG';
+        const res = await trace.engine.query(`
+          WITH cte AS (
+            SELECT
+              id,
+              ${windowFunc}(id) OVER (ORDER BY ts, id) AS adjacentId
+            FROM (${buildScrollUpdateStepSql(params.column, params.stepName)})
+          )
+          SELECT adjacentId FROM cte WHERE id = ${eventId}
+        `);
+        const adjacentId = res.maybeFirstRow({
+          adjacentId: NUM_NULL,
+        })?.adjacentId;
+        return adjacentId ?? undefined;
+      },
+      detailsPanel() {
+        return new ThreadSliceDetailsPanel(trace);
+      },
+    }),
+  );
+}
 
 export default class implements PerfettoPlugin {
   static readonly id = 'org.chromium.ChromeScrollJank';
   static readonly dependencies = [SqlModulesPlugin];
 
   async onTraceLoad(ctx: Trace): Promise<void> {
+    registerTopLevelScrollTrackRenderer(ctx);
+    registerEventLatencyTrackRenderer(ctx);
+    registerScrollJankV3TrackRenderer(ctx);
+    registerScrollTimelineTrackRenderer(ctx);
+    registerScrollTimelineV4TrackRenderer(ctx);
+    registerFlatColoredDurationTrackRenderer(ctx);
+    registerScrollUpdateStepTrackRenderer(ctx);
+    registerFrameTimelineTrackRenderer(ctx);
+
     const group = new TrackNode({
       name: 'Chrome Scroll Jank',
       sortOrder: -30,
@@ -81,12 +274,11 @@ export default class implements PerfettoPlugin {
     const uri = 'org.chromium.ChromeScrollJank#toplevelScrolls';
     const title = 'Chrome Scrolls';
 
-    ctx.tracks.registerTrack({
+    const track = new TrackNode({
       uri,
-      renderer: createTopLevelScrollTrack(ctx, uri),
+      name: title,
+      renderer: TOP_LEVEL_SCROLL_TRACK_RENDERER.bind({}),
     });
-
-    const track = new TrackNode({uri, name: title});
     group.addChildInOrder(track);
   }
 
@@ -96,14 +288,10 @@ export default class implements PerfettoPlugin {
   ): Promise<void> {
     await createEventLatencyModel(ctx.engine);
 
-    ctx.tracks.registerTrack({
-      uri: EVENT_LATENCY_TRACK.uri,
-      renderer: createEventLatencyTrack(ctx),
-    });
-
     const track = new TrackNode({
       uri: EVENT_LATENCY_TRACK.uri,
       name: EVENT_LATENCY_TRACK.name,
+      renderer: EVENT_LATENCY_TRACK_RENDERER.bind({}),
     });
     group.addChildInOrder(track);
   }
@@ -119,12 +307,11 @@ export default class implements PerfettoPlugin {
     const uri = 'org.chromium.ChromeScrollJank#scrollJankV3';
     const title = 'Chrome Scroll Janks';
 
-    ctx.tracks.registerTrack({
+    const track = new TrackNode({
       uri,
-      renderer: createScrollJankV3Track(ctx, uri),
+      name: title,
+      renderer: SCROLL_JANK_V3_TRACK_RENDERER.bind({}),
     });
-
-    const track = new TrackNode({uri, name: title});
     group.addChildInOrder(track);
   }
 
@@ -134,14 +321,10 @@ export default class implements PerfettoPlugin {
   ): Promise<void> {
     await createScrollTimelineModel(ctx.engine);
 
-    ctx.tracks.registerTrack({
-      uri: SCROLL_TIMELINE_TRACK.uri,
-      renderer: createScrollTimelineTrack(ctx),
-    });
-
     const track = new TrackNode({
       uri: SCROLL_TIMELINE_TRACK.uri,
       name: SCROLL_TIMELINE_TRACK.name,
+      renderer: SCROLL_TIMELINE_TRACK_RENDERER.bind({}),
     });
     group.addChildInOrder(track);
   }
@@ -152,14 +335,10 @@ export default class implements PerfettoPlugin {
   ): Promise<void> {
     await createScrollTimelineV4Model(ctx.engine);
 
-    ctx.tracks.registerTrack({
-      uri: SCROLL_TIMELINE_V4_TRACK.uri,
-      renderer: createScrollTimelineV4Track(ctx),
-    });
-
     const track = new TrackNode({
       uri: SCROLL_TIMELINE_V4_TRACK.uri,
       name: SCROLL_TIMELINE_V4_TRACK.name,
+      renderer: SCROLL_TIMELINE_V4_TRACK_RENDERER.bind({}),
     });
     group.addChildInOrder(track);
   }
@@ -182,51 +361,49 @@ export default class implements PerfettoPlugin {
     {
       // Add a track for the VSync slices.
       const uri = 'org.chromium.ChromeScrollJank#ChromeVsync';
-      const track = await SliceTrack.createMaterialized({
-        trace: ctx,
-        uri,
-        dataset: new SourceDataset({
-          schema: {
-            id: NUM,
-            ts: LONG,
-            dur: LONG_NULL,
-            name: STR,
-          },
-          src: vsyncTable,
+      group.addChildInOrder(
+        new TrackNode({
+          uri,
+          name: 'Chrome VSync',
+          renderer: QUERY_SLICE_TRACK_RENDERER.bind({
+            sqlSource: vsyncTable,
+            hasId: true,
+          }),
         }),
-        // Use default details panel
-      });
-      ctx.tracks.registerTrack({uri, renderer: track});
-      group.addChildInOrder(new TrackNode({uri, name: 'Chrome VSync'}));
+      );
     }
 
     {
       // Add a track which tracks the differences between VSyncs.
       const uri = 'org.chromium.ChromeScrollJank#ChromeVsyncDelta';
-      const track = createFlatColoredDurationTrack(
-        ctx,
-        uri,
-        `(SELECT id, ts, LEAD(ts) OVER (ORDER BY ts) - ts as dur FROM ${vsyncTable})`,
+      group.addChildInOrder(
+        new TrackNode({
+          uri,
+          name: 'Chrome VSync delta',
+          renderer: FLAT_COLORED_DURATION_TRACK_RENDERER.bind({
+            sqlSrc: `(SELECT id, ts, LEAD(ts) OVER (ORDER BY ts) - ts as dur FROM ${vsyncTable})`,
+          }),
+        }),
       );
-      ctx.tracks.registerTrack({uri, renderer: track});
-      group.addChildInOrder(new TrackNode({uri, name: 'Chrome VSync delta'}));
     }
 
     {
       // Add a track which tracks the differences between inputs.
       const uri = 'org.chromium.ChromeScrollJank#ChromeInputDelta';
-      const track = createFlatColoredDurationTrack(
-        ctx,
-        uri,
-        `(SELECT
+      group.addChildInOrder(
+        new TrackNode({
+          uri,
+          name: 'Chrome input delta',
+          renderer: FLAT_COLORED_DURATION_TRACK_RENDERER.bind({
+            sqlSrc: `(SELECT
           ROW_NUMBER() OVER () AS id,
           generation_ts AS ts,
           LEAD(generation_ts) OVER (ORDER BY generation_ts) - generation_ts as dur
         FROM chrome_scroll_update_info
         WHERE generation_ts IS NOT NULL)`,
+          }),
+        }),
       );
-      ctx.tracks.registerTrack({uri, renderer: track});
-      group.addChildInOrder(new TrackNode({uri, name: 'Chrome input delta'}));
     }
 
     {
@@ -255,35 +432,16 @@ export default class implements PerfettoPlugin {
 
       for (const step of steps) {
         const uri = `org.chromium.ChromeScrollJank#chrome_scroll_update_info.${step.column}`;
-        const track = await SliceTrack.createMaterialized({
-          trace: ctx,
-          uri,
-          dataset: new SourceDataset({
-            schema: {
-              id: NUM,
-              ts: LONG,
-              dur: LONG_NULL,
-              name: STR,
-            },
-            src: `
-              WITH slice_ids AS MATERIALIZED (
-                SELECT DISTINCT ${step.column} AS slice_id
-                FROM chrome_scroll_update_info
-                WHERE ${step.column} IS NOT NULL
-              )
-              SELECT
-                slice.id,
-                slice.ts,
-                slice.dur,
-                 ${escapeQuery(step.name)} AS name
-              FROM slice_ids
-              JOIN slice USING (slice_id)
-            `,
+        group.addChildInOrder(
+          new TrackNode({
+            uri,
+            name: step.name,
+            renderer: SCROLL_UPDATE_STEP_TRACK_RENDERER.bind({
+              column: step.column,
+              stepName: step.name,
+            }),
           }),
-          detailsPanel: () => new ThreadSliceDetailsPanel(ctx),
-        });
-        ctx.tracks.registerTrack({uri, renderer: track});
-        group.addChildInOrder(new TrackNode({uri, name: step.name}));
+        );
       }
     }
   }
@@ -326,16 +484,16 @@ export default class implements PerfettoPlugin {
         }
 
         const uri = `org.chromium.ChromeScrollJank#frameTimelines_${v4()}`;
-        const track = createFrameTimelineTrack(
-          ctx,
+        const node = new TrackNode({
           uri,
-          result.value.tableName,
-        );
-        ctx.tracks.registerTrack({uri, renderer: track});
-        group.addChildInOrder(
-          new TrackNode({uri, name: 'Frame timelines', removable: true}),
-        );
-        ctx.scrollTo({track: {uri: uri, expandGroup: true}});
+          name: 'Frame timelines',
+          removable: true,
+          renderer: FRAME_TIMELINE_TRACK_RENDERER.bind({
+            tableName: result.value.tableName,
+          }),
+        });
+        group.addChildInOrder(node);
+        ctx.scrollTo({track: {uri: node.key, expandGroup: true}});
       },
     });
   }

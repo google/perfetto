@@ -12,23 +12,202 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import {z} from 'zod';
 import {assertUnreachable} from '../../base/assert';
 import {sqliteString} from '../../base/string_utils';
+import {Duration, Time} from '../../base/time';
 import {uuidv4} from '../../base/uuid';
-import {SliceTrack} from './slice_track';
-import {CounterTrack} from './counter_track';
+import type {TrackEventDetailsPanel} from '../../public/details_panel';
 import type {Trace} from '../../public/trace';
+import {
+  defineTrackComponent,
+  defineTrackRendererId,
+  type TrackComponentInstance,
+  type TrackRendererBinding,
+} from '../../public/track';
 import {TrackNode} from '../../public/workspace';
 import {SourceDataset} from '../../trace_processor/dataset';
 import {
-  type SqlValue,
+  type InferRowType,
   LONG,
-  STR,
-  type QueryResult,
   NUM,
+  NUM_NULL,
+  type QueryResult,
+  type SqlValue,
+  STR,
 } from '../../trace_processor/query_result';
-import type {TrackRenderer} from '../../public/track';
-import type {TrackEventDetailsPanel} from '../../public/details_panel';
+import {
+  QUERY_COUNTER_TRACK_RENDERER,
+  registerQueryCounterTrackRenderer,
+} from './query_counter_track';
+import {
+  QUERY_SLICE_TRACK_RENDERER,
+  registerQuerySliceTrackRenderer,
+} from './query_slice_track';
+import {SliceTrack} from './slice_track';
+import {SliceTrackDetailsPanel} from './slice_track_details_panel';
+
+export const BREAKDOWN_SLICE_TRACK_PARAMS_SCHEMA = z.object({
+  sqlSource: z.string(),
+  detailsPanelId: z.string().optional(),
+});
+
+export type BreakdownSliceTrackParams = z.infer<
+  typeof BREAKDOWN_SLICE_TRACK_PARAMS_SCHEMA
+>;
+
+export const BREAKDOWN_SLICE_TRACK_RENDERER = defineTrackRendererId(
+  'dev.perfetto.BreakdownSliceTrack',
+  BREAKDOWN_SLICE_TRACK_PARAMS_SCHEMA,
+);
+
+type DetailsPanelFactory = (trace: Trace) => TrackEventDetailsPanel;
+
+const detailsPanelsByTrackManager = new WeakMap<
+  object,
+  Map<string, DetailsPanelFactory>
+>();
+
+function getDetailsPanelRegistry(
+  trace: Trace,
+): Map<string, DetailsPanelFactory> {
+  let reg = detailsPanelsByTrackManager.get(trace.tracks);
+  if (reg === undefined) {
+    reg = new Map<string, DetailsPanelFactory>();
+    detailsPanelsByTrackManager.set(trace.tracks, reg);
+  }
+  return reg;
+}
+
+function buildBreakdownSliceDataset(sqlSource: string) {
+  return new SourceDataset({
+    schema: {
+      id: NUM,
+      ts: LONG,
+      dur: LONG,
+      name: STR,
+    },
+    src: sqlSource,
+  });
+}
+
+function registerBreakdownSliceTrackRenderer(trace: Trace): void {
+  if (
+    trace.tracks.getTrackRenderer(BREAKDOWN_SLICE_TRACK_RENDERER.id) !==
+    undefined
+  ) {
+    return;
+  }
+
+  const panelRegistry = getDetailsPanelRegistry(trace);
+
+  trace.tracks.registerTrackRenderer(
+    defineTrackComponent<BreakdownSliceTrackParams>({
+      id: BREAKDOWN_SLICE_TRACK_RENDERER.id,
+      schema: BREAKDOWN_SLICE_TRACK_PARAMS_SCHEMA,
+      createInstance: ({
+        trackKey,
+      }): TrackComponentInstance<BreakdownSliceTrackParams> => {
+        let currentParams: BreakdownSliceTrackParams | undefined;
+
+        const sliceTrack = SliceTrack.create({
+          trace,
+          uri: trackKey,
+          dataset: () =>
+            buildBreakdownSliceDataset(currentParams?.sqlSource ?? ''),
+        });
+
+        return {
+          render(ctx, params) {
+            currentParams = params;
+            return sliceTrack.render(ctx);
+          },
+          getHeight(_params) {
+            return sliceTrack.getHeight();
+          },
+          getSliceVerticalBounds(depth, _params) {
+            return sliceTrack.getSliceVerticalBounds(depth);
+          },
+          getTrackShellButtons(_params) {
+            return sliceTrack.getTrackShellButtons();
+          },
+          onMouseMove(event, params) {
+            currentParams = params;
+            sliceTrack.onMouseMove(event);
+          },
+          onMouseClick(event, params) {
+            currentParams = params;
+            return sliceTrack.onMouseClick(event);
+          },
+          onMouseDoubleClick(event, params) {
+            currentParams = params;
+            return sliceTrack.onMouseDoubleClick(event);
+          },
+          onMouseOut(params) {
+            currentParams = params;
+            sliceTrack.onMouseOut();
+          },
+          renderTooltip(params) {
+            currentParams = params;
+            return sliceTrack.renderTooltip();
+          },
+          getSnapPoint(targetTime, thresholdPx, timescale, params) {
+            currentParams = params;
+            return sliceTrack.getSnapPoint(targetTime, thresholdPx, timescale);
+          },
+          [Symbol.dispose]() {
+            sliceTrack[Symbol.dispose]();
+          },
+        };
+      },
+      async resolveEventBounds(eventId, params) {
+        const res = await trace.engine.query(`
+          SELECT id, ts, dur, name
+          FROM (${params.sqlSource})
+          WHERE id = ${eventId}
+        `);
+        const row = res.maybeFirstRow({id: NUM, ts: LONG, dur: LONG, name: STR});
+        if (row === undefined) return undefined;
+        return {
+          ...row,
+          ts: Time.fromRaw(row.ts),
+          dur: Duration.fromRaw(row.dur),
+        };
+      },
+      async findAdjacentEvent(eventId, direction, params) {
+        const windowFunc = direction === 'next' ? 'LEAD' : 'LAG';
+        const res = await trace.engine.query(`
+          WITH cte AS (
+            SELECT
+              id,
+              ${windowFunc}(id) OVER (ORDER BY ts, id) AS adjacentId
+            FROM (${params.sqlSource})
+          )
+          SELECT adjacentId FROM cte WHERE id = ${eventId}
+        `);
+        const adjacentId = res.maybeFirstRow({
+          adjacentId: NUM_NULL,
+        })?.adjacentId;
+        return adjacentId ?? undefined;
+      },
+      detailsPanel(sel, params) {
+        const factory =
+          params.detailsPanelId !== undefined
+            ? panelRegistry.get(params.detailsPanelId)
+            : undefined;
+        if (factory !== undefined) {
+          return factory(trace);
+        }
+        const dataset = buildBreakdownSliceDataset(params.sqlSource);
+        return new SliceTrackDetailsPanel(
+          trace,
+          dataset,
+          sel as unknown as InferRowType<typeof dataset.schema>,
+        );
+      },
+    }),
+  );
+}
 
 /**
  * Aggregation types for the BreakdownTracks.
@@ -171,7 +350,7 @@ interface Filter {
  */
 export class BreakdownTracks {
   private readonly props: BreakdownTrackProps;
-  private readonly uri: string;
+  private readonly detailsPanelId?: string;
 
   // Precomputed SQL fragments, assembled once in the constructor: the
   // `INCLUDE PERFETTO MODULE` preamble, and the LEFT JOIN clauses attaching the
@@ -215,9 +394,15 @@ export class BreakdownTracks {
     }
 
     this.props = props;
-    this.uri = `/breakdown_tracks_${props.aggregation.tableName}`;
 
     const unique = uuidv4().replace(/-/g, '_');
+    if (props.detailsPanel !== undefined) {
+      this.detailsPanelId = `breakdown_panel_${unique}`;
+      getDetailsPanelRegistry(props.trace).set(
+        this.detailsPanelId,
+        props.detailsPanel,
+      );
+    }
     this.intervalsTableName = `_breakdown_intervals_${unique}`;
     this.segmentsTableName = `_breakdown_segments_${unique}`;
     this.projectedTableName = `_breakdown_projected_${unique}`;
@@ -399,6 +584,12 @@ export class BreakdownTracks {
   }
 
   async createTracks(): Promise<TrackNode> {
+    registerQueryCounterTrackRenderer(this.props.trace);
+    registerQuerySliceTrackRenderer(this.props.trace);
+    if (this.detailsPanelId !== undefined) {
+      registerBreakdownSliceTrackRenderer(this.props.trace);
+    }
+
     await this.buildTables();
     if (this.props.sortTracks) {
       await this.loadPeaks();
@@ -442,9 +633,7 @@ export class BreakdownTracks {
     pivotColumns: ReadonlyArray<string>,
   ): Promise<void> {
     const cache: Map<string, Map<string, TrackNode>> = new Map();
-    if (rootNode.uri) {
-      cache.set(rootNode.uri, new Map<string, TrackNode>());
-    }
+    cache.set(rootNode.key, new Map<string, TrackNode>());
 
     const iter = queryResult.iter({});
     for (; iter.valid(); iter.next()) {
@@ -496,10 +685,10 @@ export class BreakdownTracks {
     ) => Promise<TrackNode>,
   ): Promise<{currentNode: TrackNode; currentFilters: Filter[]}> {
     for (let colIndex = 0; colIndex < columns.length; colIndex++) {
-      let children = cache.get(currentNode.uri!);
+      let children = cache.get(currentNode.key);
       if (!children) {
         children = new Map<string, TrackNode>();
-        cache.set(currentNode.uri!, children);
+        cache.set(currentNode.key, children);
       }
       const colName = columns[colIndex]!;
       const colResRaw = iter.get(colName);
@@ -527,7 +716,7 @@ export class BreakdownTracks {
     columnIndex: number,
     isPivot: boolean,
   ): Promise<TrackNode> {
-    return this.createTrackNode(title, newFilters, (uri, filtersClause) => {
+    return this.createTrackNode(title, newFilters, (filtersClause) => {
       // Pivot tracks render the joined sub-intervals (one slice per joined row)
       // on the pivot's own timeline; each fanned row is a distinct slice, so a
       // synthetic row id is used. Slice tracks render the source intervals once,
@@ -560,21 +749,17 @@ export class BreakdownTracks {
                 ${filtersClause}
               )
             `;
-      return SliceTrack.create({
-        trace: this.props.trace,
-        uri,
-        dataset: new SourceDataset({
-          schema: {
-            id: NUM,
-            ts: LONG,
-            dur: LONG,
-            name: STR,
-          },
-          src,
-        }),
-        detailsPanel: this.props.detailsPanel
-          ? () => this.props.detailsPanel!(this.props.trace)
-          : undefined,
+      if (this.detailsPanelId !== undefined) {
+        return BREAKDOWN_SLICE_TRACK_RENDERER.bind({
+          sqlSource: src,
+          detailsPanelId: this.detailsPanelId,
+        });
+      }
+      return QUERY_SLICE_TRACK_RENDERER.bind({
+        sqlSource: src,
+        hasId: true,
+        hasDur: true,
+        hasName: true,
       });
     });
   }
@@ -611,48 +796,38 @@ export class BreakdownTracks {
     const sortOrder = this.props.sortTracks
       ? (this.peaks.get(filters.map((f) => f.value).join('\0')) ?? 0)
       : undefined;
+    const description =
+      newFilters.length === 0 ? this.props.description : undefined;
     return this.createTrackNode(
       name,
       filters,
-      (uri, filtersClause) =>
+      (filtersClause) =>
         // Lazy: getAggregationQuery is a cheap filter over the shared segments
         // table, and CounterTrack's useData fires it only on render — nothing is
         // materialized per node at trace load.
-        CounterTrack.create({
-          trace: this.props.trace,
-          uri,
+        QUERY_COUNTER_TRACK_RENDERER.bind({
           sqlSource: `
             SELECT ts, value
             FROM (${this.getAggregationQuery(filtersClause)})
           `,
+          ...(description !== undefined ? {description} : {}),
         }),
       sortOrder,
-      newFilters.length === 0 ? this.props.description : undefined,
     );
   }
 
   private async createTrackNode(
     name: string,
     filters: Filter[],
-    createTrack: (uri: string, filtersClause: string) => TrackRenderer,
+    createBinding: (filtersClause: string) => TrackRendererBinding<unknown>,
     sortOrder?: number,
-    description?: string,
   ): Promise<TrackNode> {
     const filtersClause =
       filters.length > 0 ? `\nWHERE ${buildFilterSqlClause(filters)}` : '';
-    const uri = `${this.uri}_${uuidv4()}`;
-
-    const renderer = createTrack(uri, filtersClause);
-
-    this.props.trace.tracks.registerTrack({
-      uri,
-      renderer,
-      ...(description && {description}),
-    });
 
     return new TrackNode({
       name,
-      uri,
+      renderer: createBinding(filtersClause),
       sortOrder: sortOrder !== undefined ? -sortOrder : undefined,
     });
   }

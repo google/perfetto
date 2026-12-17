@@ -121,7 +121,7 @@ export class AggregationDrilldownPanel implements m.ClassComponent<AggregationDr
             dur: Time.durationBetween(area.start, area.end),
           }),
           ') ',
-          `${area.tracks.length} tracks`,
+          `${area.trackNodes.length} tracks`,
         ],
         buttons: this.renderButtons(trace, this.datasource),
       },

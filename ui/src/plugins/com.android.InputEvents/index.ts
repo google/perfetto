@@ -12,14 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {CounterTrack} from '../../components/tracks/counter_track';
+import {QUERY_COUNTER_TRACK_RENDERER} from '../../components/tracks/query_counter_track';
+import {QUERY_SLICE_TRACK_RENDERER} from '../../components/tracks/query_slice_track';
 import {getTimeSpanOfSelectionOrVisibleWindow} from '../../public/utils';
-import {uuidv4} from '../../base/uuid';
-import {LONG, LONG_NULL, STR} from '../../trace_processor/query_result';
+import {LONG, STR} from '../../trace_processor/query_result';
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
-import {SliceTrack} from '../../components/tracks/slice_track';
-import {SourceDataset} from '../../trace_processor/dataset';
+import {PROCESS_FACET} from '../../public/track';
 import {TrackNode} from '../../public/workspace';
 import StandardGroupsPlugin from '../dev.perfetto.StandardGroups';
 import type {TimeSpan} from '../../base/time';
@@ -50,12 +49,10 @@ export default class AndroidInputEvents implements PerfettoPlugin {
       return;
     }
 
-    const uri = 'com.android.InputEvents#InputEventsTrack';
-    const track = await SliceTrack.createMaterialized({
-      trace: ctx,
-      uri,
-      dataset: new SourceDataset({
-        src: `
+    const node = new TrackNode({
+      name: 'Input Events',
+      renderer: QUERY_SLICE_TRACK_RENDERER.bind({
+        sqlSource: `
           SELECT
             read_time AS ts,
             end_to_end_latency_dur AS dur,
@@ -63,18 +60,9 @@ export default class AndroidInputEvents implements PerfettoPlugin {
           FROM android_input_events
           WHERE end_to_end_latency_dur > 0
         `,
-        schema: {
-          ts: LONG,
-          dur: LONG_NULL,
-          name: STR,
-        },
+        modules: ['android.input'],
       }),
     });
-    ctx.tracks.registerTrack({
-      uri,
-      renderer: track,
-    });
-    const node = new TrackNode({uri, name: 'Input Events'});
     const group = ctx.plugins
       .getPlugin(StandardGroupsPlugin)
       .getOrCreateStandardGroup(ctx.defaultWorkspace, 'USER_INTERACTION');
@@ -83,7 +71,7 @@ export default class AndroidInputEvents implements PerfettoPlugin {
 
   async visualizeOverlaps(ctx: Trace): Promise<void> {
     const window = await getTimeSpanOfSelectionOrVisibleWindow(ctx);
-    const rootNode = await this.createRootTrack(ctx, window);
+    const rootNode = this.createRootTrack(window);
     ctx.defaultWorkspace.pinnedTracksNode.addChildLast(rootNode);
 
     const processes = await this.getProcesses(ctx, window);
@@ -107,15 +95,9 @@ export default class AndroidInputEvents implements PerfettoPlugin {
     }
   }
 
-  private async createRootTrack(
-    ctx: Trace,
-    window: TimeSpan,
-  ): Promise<TrackNode> {
-    const uri = `com.android.InputEvents.event_overlaps_parent.${uuidv4()}`;
+  private createRootTrack(window: TimeSpan): TrackNode {
     const sqlSource = this.getOverlapSqlSource(window);
     return this.createTrack(
-      ctx,
-      uri,
       sqlSource,
       'Input Events',
       'Number of concurrent input events (from input dispatch to input ACK received).',
@@ -148,37 +130,27 @@ export default class AndroidInputEvents implements PerfettoPlugin {
     upid: number,
     processName: string,
   ): Promise<TrackNode> {
-    const uri = `com.android.InputEvents.event_overlaps.proc_${upid}.${uuidv4()}`;
-
     const channels = await this.getChannels(ctx, window, upid);
     const numberOfChannels = channels.numRows();
     const plural = numberOfChannels === 1 ? '' : 's';
     const name = `${processName} ${upid} (${numberOfChannels} channel${plural})`;
 
     const sqlSource = this.getOverlapSqlSource(window, [`upid = ${upid}`]);
-    const processNode = await this.createTrack(
-      ctx,
-      uri,
+    const processNode = this.createTrack(
       sqlSource,
       name,
       `Number of concurrent input events received by process ${processName} ${upid} (from input dispatch to input ACK received).`,
+      true,
+      upid,
     );
 
-    const channelTrackPromises: Promise<TrackNode>[] = [];
     for (
       const it = channels.iter({event_channel: STR});
       it.valid();
       it.next()
     ) {
       const channel = it.event_channel;
-      channelTrackPromises.push(
-        this.createChannelTrack(ctx, window, channel, upid),
-      );
-    }
-
-    const channelTracks = await Promise.all(channelTrackPromises);
-    for (const channelTrack of channelTracks) {
-      processNode.addChildLast(channelTrack);
+      processNode.addChildLast(this.createChannelTrack(window, channel, upid));
     }
     return processNode;
   }
@@ -194,49 +166,40 @@ export default class AndroidInputEvents implements PerfettoPlugin {
     `);
   }
 
-  private async createChannelTrack(
-    ctx: Trace,
+  private createChannelTrack(
     window: TimeSpan,
     channel: string,
     upid: number,
-  ): Promise<TrackNode> {
-    const uri = `com.android.InputEvents.event_overlaps.proc_${upid}.${channel}.${uuidv4()}`;
+  ): TrackNode {
     const sqlSource = this.getOverlapSqlSource(window, [
       `upid = ${upid}`,
       `event_channel = '${channel}'`,
     ]);
     return this.createTrack(
-      ctx,
-      uri,
       sqlSource,
       `Channel: ${channel}`,
       `Number of concurrent input events on the ${channel} channel (from input dispatch to input ACK received).`,
+      true,
+      upid,
     );
   }
 
-  private async createTrack(
-    ctx: Trace,
-    uri: string,
+  private createTrack(
     sqlSource: string,
     name: string,
     description: string,
     removable = true,
-  ): Promise<TrackNode> {
-    const track = CounterTrack.create({
-      trace: ctx,
-      uri,
-      sqlSource,
-    });
-    ctx.tracks.registerTrack({
-      uri,
-      renderer: track,
-      description,
-    });
-
+    upid?: number,
+  ): TrackNode {
     return new TrackNode({
-      uri,
       name,
       removable,
+      renderer: QUERY_COUNTER_TRACK_RENDERER.bind({
+        sqlSource,
+        description,
+        modules: ['android.input', 'intervals.overlap'],
+      }),
+      facets: upid !== undefined ? [PROCESS_FACET.bind({upid})] : undefined,
     });
   }
 

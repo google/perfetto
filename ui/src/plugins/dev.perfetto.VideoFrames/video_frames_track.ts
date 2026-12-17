@@ -14,27 +14,42 @@
 
 import './video_frames.scss';
 import m from 'mithril';
+import {z} from 'zod';
 import {AsyncMemo} from '../../base/async_memo';
+import {Time} from '../../base/time';
 import {materialColorScheme} from '../../components/colorizer';
 import {SliceTrack} from '../../components/tracks/slice_track';
 import type {Trace} from '../../public/trace';
+import {
+  defineTrackComponent,
+  defineTrackRendererId,
+  type TrackComponentInstance,
+} from '../../public/track';
 import {SourceDataset} from '../../trace_processor/dataset';
-import {LONG, NUM, STR} from '../../trace_processor/query_result';
+import {LONG, NUM, NUM_NULL, STR} from '../../trace_processor/query_result';
 import {VideoFrameDetailsPanel} from './video_frame_details_panel';
-import type {VideoFramePlayer} from './video_frame_player';
+import {VideoFramePlayer} from './video_frame_player';
 
-export function createVideoFramesTrack(
-  trace: Trace,
-  uri: string,
-  displayId: number,
-  player: VideoFramePlayer,
-) {
+export const VIDEO_FRAMES_TRACK_PARAMS_SCHEMA = z.object({
+  displayId: z.number(),
+});
+
+export type VideoFramesTrackParams = z.infer<
+  typeof VIDEO_FRAMES_TRACK_PARAMS_SCHEMA
+>;
+
+export const VIDEO_FRAMES_TRACK_RENDERER = defineTrackRendererId(
+  'dev.perfetto.VideoFramesTrack',
+  VIDEO_FRAMES_TRACK_PARAMS_SCHEMA,
+);
+
+function buildVideoFramesSql(displayId: number): string {
   // dur spans each frame to the next (last frame: 0). is_config rows are
   // decoder setup, not displayable, so excluded. Frames before the first key
   // frame can't be decoded (no key frame to seed the decoder, e.g. a ring
   // buffer whose GOP start was overwritten), so start the track at the first
   // key frame.
-  const src = `
+  return `
     SELECT
       id,
       ts,
@@ -55,6 +70,149 @@ export function createVideoFramesTrack(
         WHERE display_id = ${displayId} AND is_key_frame = 1
       )
   `;
+}
+
+export function registerVideoFramesTrackRenderer(trace: Trace): void {
+  if (
+    trace.tracks.getTrackRenderer(VIDEO_FRAMES_TRACK_RENDERER.id) !== undefined
+  ) {
+    return;
+  }
+
+  // Singleton player + panel per trackKey so Mithril patches in place instead
+  // of remounting the canvas on every selection (a remount would detach the
+  // canvas and stop playback, and flicker).
+  const stateByTrackKey = new Map<
+    string,
+    {
+      readonly displayId: number;
+      readonly player: VideoFramePlayer;
+      readonly panel: VideoFrameDetailsPanel;
+    }
+  >();
+
+  const getOrCreateState = (trackKey: string, displayId: number) => {
+    let entry = stateByTrackKey.get(trackKey);
+    if (entry === undefined || entry.displayId !== displayId) {
+      const player = new VideoFramePlayer(trace, trackKey, displayId);
+      const panel = new VideoFrameDetailsPanel(player);
+      entry = {displayId, player, panel};
+      stateByTrackKey.set(trackKey, entry);
+    }
+    return entry;
+  };
+
+  trace.tracks.registerTrackRenderer(
+    defineTrackComponent<VideoFramesTrackParams>({
+      id: VIDEO_FRAMES_TRACK_RENDERER.id,
+      schema: VIDEO_FRAMES_TRACK_PARAMS_SCHEMA,
+      rootTableName: '__intrinsic_video_frames',
+      createInstance: ({
+        trackKey,
+      }): TrackComponentInstance<VideoFramesTrackParams> => {
+        let sliceTrack: ReturnType<typeof createVideoFramesTrack> | undefined;
+        let lastDisplayId: number | undefined;
+
+        const getOrCreateTrack = (params: VideoFramesTrackParams) => {
+          if (sliceTrack === undefined || lastDisplayId !== params.displayId) {
+            sliceTrack?.[Symbol.dispose]();
+            lastDisplayId = params.displayId;
+            const {player, panel} = getOrCreateState(
+              trackKey,
+              params.displayId,
+            );
+            sliceTrack = createVideoFramesTrack(
+              trace,
+              trackKey,
+              params.displayId,
+              player,
+              panel,
+            );
+          }
+          return sliceTrack;
+        };
+
+        return {
+          render(ctx, params) {
+            return getOrCreateTrack(params).render(ctx);
+          },
+          getHeight(params) {
+            return getOrCreateTrack(params).getHeight();
+          },
+          getSliceVerticalBounds(depth, params) {
+            return getOrCreateTrack(params).getSliceVerticalBounds(depth);
+          },
+          getTrackShellButtons(params) {
+            return getOrCreateTrack(params).getTrackShellButtons();
+          },
+          onMouseMove(event, params) {
+            getOrCreateTrack(params).onMouseMove(event);
+          },
+          onMouseClick(event, params) {
+            return getOrCreateTrack(params).onMouseClick(event);
+          },
+          onMouseDoubleClick(event, params) {
+            return getOrCreateTrack(params).onMouseDoubleClick(event);
+          },
+          onMouseOut(params) {
+            getOrCreateTrack(params).onMouseOut();
+          },
+          renderTooltip(params) {
+            return getOrCreateTrack(params).renderTooltip();
+          },
+          getSnapPoint(targetTime, thresholdPx, timescale, params) {
+            return getOrCreateTrack(params).getSnapPoint(
+              targetTime,
+              thresholdPx,
+              timescale,
+            );
+          },
+          [Symbol.dispose]() {
+            sliceTrack?.[Symbol.dispose]();
+            stateByTrackKey.delete(trackKey);
+          },
+        };
+      },
+      async resolveEventBounds(eventId, params) {
+        const res = await trace.engine.query(`
+          SELECT ts, dur
+          FROM (${buildVideoFramesSql(params.displayId)})
+          WHERE id = ${eventId}
+        `);
+        const row = res.maybeFirstRow({ts: LONG, dur: LONG});
+        if (row === undefined) return undefined;
+        return {ts: Time.fromRaw(row.ts), dur: row.dur};
+      },
+      async findAdjacentEvent(eventId, direction, params) {
+        const windowFunc = direction === 'next' ? 'LEAD' : 'LAG';
+        const res = await trace.engine.query(`
+          WITH cte AS (
+            SELECT
+              id,
+              ${windowFunc}(id) OVER (ORDER BY ts, id) AS adjacentId
+            FROM (${buildVideoFramesSql(params.displayId)})
+          )
+          SELECT adjacentId FROM cte WHERE id = ${eventId}
+        `);
+        return (
+          res.maybeFirstRow({adjacentId: NUM_NULL})?.adjacentId ?? undefined
+        );
+      },
+      detailsPanel(sel, params) {
+        return getOrCreateState(sel.trackUri, params.displayId).panel;
+      },
+    }),
+  );
+}
+
+export function createVideoFramesTrack(
+  trace: Trace,
+  uri: string,
+  displayId: number,
+  player: VideoFramePlayer,
+  existingPanel?: VideoFrameDetailsPanel,
+) {
+  const src = buildVideoFramesSql(displayId);
 
   // QuerySlot caches the decoded hover image per frame id.
   const imageSlot = new AsyncMemo<string | undefined>();
@@ -62,7 +220,7 @@ export function createVideoFramesTrack(
   // Singleton panel so mithril patches in place instead of remounting the
   // canvas on every selection (a remount would detach the canvas and stop
   // playback, and flicker).
-  const panel = new VideoFrameDetailsPanel(player);
+  const panel = existingPanel ?? new VideoFrameDetailsPanel(player);
 
   return SliceTrack.create({
     trace,

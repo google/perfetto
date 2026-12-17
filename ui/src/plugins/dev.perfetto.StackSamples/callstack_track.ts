@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import m from 'mithril';
+import {z} from 'zod';
 import {valueIfAllEqual} from '../../base/array_utils';
 import {Icons} from '../../base/semantic_icons';
 import {getColorForSlice} from '../../components/colorizer';
@@ -23,14 +24,17 @@ import {Time, type time} from '../../base/time';
 import {formatDuration} from '../../components/time_utils';
 import {SliceTrack} from '../../components/tracks/slice_track';
 import type {Trace} from '../../public/trace';
-import type {
-  Track,
-  TrackRenderContext,
-  TrackRenderer,
-  TrackMouseEvent,
-  SnapPoint,
-  TrackSetting,
-  TrackSettingDescriptor,
+import {
+  defineTrackComponent,
+  defineTrackParamSetting,
+  defineTrackRendererId,
+  type SnapPoint,
+  type TrackComponentInstance,
+  type TrackMouseEvent,
+  type TrackRenderContext,
+  type TrackRenderer,
+  type TrackSetting,
+  type TrackSettingDescriptor,
 } from '../../public/track';
 import type {TrackEventSelection} from '../../public/selection';
 import type {TimeScale} from '../../base/time_scale';
@@ -44,10 +48,23 @@ import {
 import {sqlValueToSqliteString} from '../../trace_processor/sql_utils';
 import {FlamechartFrameDetailsPanel} from './frame_details_panel';
 import {sampleColorScheme} from './sample_colors';
-import {
-  STACK_SAMPLE_FLAMECHART_TRACK_KIND,
-  STACK_SAMPLE_TRACK_KIND,
-} from './track_kinds';
+
+export const CALLSTACK_FLAMECHART_TRACK_PARAMS_SCHEMA = z.object({
+  source: z.string(),
+  utid: z.number(),
+  upid: z.number().optional(),
+  sessionId: z.number().nullable().optional(),
+  colorBy: z.enum(['mapping', 'function']).optional(),
+});
+
+export type CallstackFlamechartTrackParams = z.infer<
+  typeof CALLSTACK_FLAMECHART_TRACK_PARAMS_SCHEMA
+>;
+
+export const CALLSTACK_FLAMECHART_TRACK_RENDERER = defineTrackRendererId(
+  'dev.perfetto.CallstackFlamechartTrack',
+  CALLSTACK_FLAMECHART_TRACK_PARAMS_SCHEMA,
+);
 
 type FlamechartColorBy = 'mapping' | 'function';
 
@@ -141,6 +158,12 @@ export class CallstackTrack implements TrackRenderer {
         });
       },
     });
+  }
+
+  setColorBy(colorBy: FlamechartColorBy): void {
+    if (colorBy === this.colorBy) return;
+    this.colorBy = colorBy;
+    this.trace.raf.scheduleFullRedraw();
   }
 
   get settings(): ReadonlyArray<TrackSetting> {
@@ -273,37 +296,124 @@ export class CallstackTrack implements TrackRenderer {
       )
     `);
   }
+  [Symbol.dispose](): void {
+    this.initializationSlot.dispose();
+    this.inner[Symbol.dispose]();
+  }
 }
 
-export function createCallstackTrack(
-  trace: Trace,
-  uri: string,
-  config: CallstackTrackConfig,
-): Track {
-  const renderer = new CallstackTrack(trace, uri, config);
-  const track: Track = {
-    uri,
-    description:
-      'This track shows sampled callstacks. Each row is a stack depth, and ' +
-      'each block represents a frame observed in consecutive samples. ' +
-      'Unlike instrumented slices, block boundaries and durations are inferred ' +
-      'from samples, not recorded function entry and exit times. Calls between ' +
-      'samples may be missed. Frames still open at the last sample extend ' +
-      'to trace end as incomplete.',
-    tags: {
-      // Preserve stack-sample area selection for the child as well.
-      // Automatic sample-track discovery excludes the flamechart kind.
-      kinds: [STACK_SAMPLE_TRACK_KIND, STACK_SAMPLE_FLAMECHART_TRACK_KIND],
-      utid: config.utid,
-      upid: config.upid,
-      stackSampleSource: config.source,
-      ...(config.sessionId !== undefined &&
-        config.sessionId !== null && {
-          stackSampleSessionId: config.sessionId,
-        }),
-      ...(config.sessionId === null && {stackSampleNullSession: true}),
-    },
-    renderer,
+const CALLSTACK_TRACK_DESCRIPTION =
+  'This track shows sampled callstacks. Each row is a stack depth, and ' +
+  'each block represents a frame observed in consecutive samples. ' +
+  'Unlike instrumented slices, block boundaries and durations are inferred ' +
+  'from samples, not recorded function entry and exit times. Calls between ' +
+  'samples may be missed. Frames still open at the last sample extend ' +
+  'to trace end as incomplete.';
+
+export function registerCallstackFlamechartTrackRenderer(trace: Trace): void {
+  if (
+    trace.tracks.getTrackRenderer(CALLSTACK_FLAMECHART_TRACK_RENDERER.id) !==
+    undefined
+  ) {
+    return;
+  }
+
+  const tracksByKey = new Map<string, CallstackTrack>();
+  const getOrCreateByParams = (
+    key: string,
+    params: CallstackFlamechartTrackParams,
+  ): CallstackTrack => {
+    let track = tracksByKey.get(key);
+    if (track === undefined) {
+      track = new CallstackTrack(trace, key, {
+        source: params.source,
+        utid: params.utid,
+        upid: params.upid,
+        sessionId: params.sessionId,
+      });
+      tracksByKey.set(key, track);
+    }
+    track.setColorBy(params.colorBy ?? 'function');
+    return track;
   };
-  return track;
+
+  trace.tracks.registerTrackRenderer(
+    defineTrackComponent<CallstackFlamechartTrackParams>({
+      id: CALLSTACK_FLAMECHART_TRACK_RENDERER.id,
+      schema: CALLSTACK_FLAMECHART_TRACK_PARAMS_SCHEMA,
+      description: CALLSTACK_TRACK_DESCRIPTION,
+      settings: [
+        defineTrackParamSetting<
+          CallstackFlamechartTrackParams,
+          FlamechartColorBy
+        >({
+          descriptor: colorByDescriptor,
+          getValue: (p) => p.colorBy ?? 'function',
+          setValue: (p, colorBy) => ({...p, colorBy}),
+        }),
+      ],
+      createInstance: ({
+        trackKey,
+      }): TrackComponentInstance<CallstackFlamechartTrackParams> => {
+        return {
+          render(ctx, params) {
+            return getOrCreateByParams(trackKey, params).render(ctx);
+          },
+          getHeight(params) {
+            return getOrCreateByParams(trackKey, params).getHeight();
+          },
+          getSliceVerticalBounds(depth, params) {
+            return getOrCreateByParams(trackKey, params).getSliceVerticalBounds(
+              depth,
+            );
+          },
+          getTrackShellButtons(params) {
+            return getOrCreateByParams(trackKey, params).getTrackShellButtons();
+          },
+          onMouseMove(event, params) {
+            getOrCreateByParams(trackKey, params).onMouseMove(event);
+          },
+          onMouseClick(event, params) {
+            return getOrCreateByParams(trackKey, params).onMouseClick(event);
+          },
+          onMouseDoubleClick(event, params) {
+            return getOrCreateByParams(trackKey, params).onMouseDoubleClick(
+              event,
+            );
+          },
+          onMouseOut(params) {
+            getOrCreateByParams(trackKey, params).onMouseOut();
+          },
+          renderTooltip(params) {
+            return getOrCreateByParams(trackKey, params).renderTooltip();
+          },
+          getSnapPoint(targetTime, thresholdPx, timescale, params) {
+            return getOrCreateByParams(trackKey, params).getSnapPoint(
+              targetTime,
+              thresholdPx,
+              timescale,
+            );
+          },
+          [Symbol.dispose]() {
+            const track = tracksByKey.get(trackKey);
+            if (track !== undefined) {
+              track[Symbol.dispose]();
+              tracksByKey.delete(trackKey);
+            }
+          },
+        };
+      },
+      async resolveEventBounds(eventId, params) {
+        // Find any existing mounted track for this (source, utid, sessionId)
+        // or create a temporary one to resolve bounds.
+        const fallbackKey = `callstack:${params.source}:${params.utid}:${params.sessionId ?? 'all'}`;
+        const track = getOrCreateByParams(fallbackKey, params);
+        return track.getSelectionDetails(eventId);
+      },
+      detailsPanel(sel, params) {
+        const track = getOrCreateByParams(sel.trackUri, params);
+        return track.detailsPanel(sel);
+      },
+    }),
+  );
 }

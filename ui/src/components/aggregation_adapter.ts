@@ -15,19 +15,13 @@
 import './aggregation_adapter.scss';
 import m from 'mithril';
 import {type time, Time} from '../base/time';
-import {exists} from '../base/utils';
 import {
   areaSelectionKey,
   type AreaSelection,
   type AreaSelectionTab,
 } from '../public/selection';
 import type {Trace} from '../public/trace';
-import type {Track} from '../public/track';
-import {
-  UnionDataset,
-  type Dataset,
-  type DatasetSchema,
-} from '../trace_processor/dataset';
+import type {Dataset} from '../trace_processor/dataset';
 import type {Engine} from '../trace_processor/engine';
 import {EmptyState} from '../widgets/empty_state';
 import {Spinner} from '../widgets/spinner';
@@ -146,24 +140,6 @@ export interface Aggregator {
 
   // Optional controls to render in the top bar of the aggregation panel.
   renderTopbarControls?(): m.Children;
-}
-
-export function selectTracksAndGetDataset<T extends DatasetSchema>(
-  tracks: ReadonlyArray<Track>,
-  spec: T,
-  kind?: string,
-) {
-  const datasets = tracks
-    .filter((t) => kind === undefined || t.tags?.kinds?.includes(kind))
-    .map((t) => t.renderer.getDataset?.())
-    .filter(exists)
-    .filter((d) => d.implements(spec));
-
-  if (datasets.length > 0) {
-    return UnionDataset.create(datasets);
-  } else {
-    return undefined;
-  }
 }
 
 /**

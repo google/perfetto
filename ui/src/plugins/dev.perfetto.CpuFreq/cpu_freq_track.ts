@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import type m from 'mithril';
+import m from 'mithril';
+import {z} from 'zod';
 import {BigintMath as BIMath} from '../../base/bigint_math';
 import {searchSegment} from '../../base/binary_search';
 import {deferChunkedTask} from '../../base/chunked_task';
@@ -33,11 +34,16 @@ import type {TimeScale} from '../../base/time_scale';
 import {checkerboardExcept} from '../../components/checkerboard';
 import {colorForCpu} from '../../components/colorizer';
 import type {Trace} from '../../public/trace';
-import type {
-  TrackMouseEvent,
-  TrackRenderContext,
-  TrackRenderer,
+import {
+  defineTrackComponent,
+  defineTrackRendererId,
+  type TrackComponentInstance,
+  type TrackMouseEvent,
+  type TrackRenderContext,
+  type TrackRenderer,
 } from '../../public/track';
+import {Icons} from '../../base/semantic_icons';
+import {Anchor} from '../../widgets/anchor';
 import {LONG, NUM} from '../../trace_processor/query_result';
 import {
   createPerfettoTable,
@@ -69,6 +75,78 @@ export interface Data {
 interface MipmapTables extends AsyncDisposable {
   freqTableName: string;
   idleTableName: string;
+}
+
+export const CPU_FREQ_TRACK_PARAMS_SCHEMA = z.object({
+  cpu: z.number(),
+  freqTrackId: z.number(),
+  idleTrackId: z.number().optional(),
+  maximumValue: z.number(),
+});
+
+export type CpuFreqTrackParams = z.infer<typeof CPU_FREQ_TRACK_PARAMS_SCHEMA>;
+
+export const CPU_FREQ_TRACK_RENDERER = defineTrackRendererId(
+  'dev.perfetto.CpuFreqTrack',
+  CPU_FREQ_TRACK_PARAMS_SCHEMA,
+);
+
+export function registerCpuFreqTrackRenderer(trace: Trace): void {
+  if (trace.tracks.getTrackRenderer(CPU_FREQ_TRACK_RENDERER.id) !== undefined) {
+    return;
+  }
+
+  trace.tracks.registerTrackRenderer(
+    defineTrackComponent<CpuFreqTrackParams>({
+      id: CPU_FREQ_TRACK_RENDERER.id,
+      schema: CPU_FREQ_TRACK_PARAMS_SCHEMA,
+      description: (params) =>
+        m('', [
+          `Shows the CPU frequency ${params.cpu.toString()} over time.`,
+          m('br'),
+          m(
+            Anchor,
+            {
+              href: 'https://perfetto.dev/docs/data-sources/cpu-freq',
+              target: '_blank',
+              icon: Icons.ExternalLink,
+            },
+            'Documentation',
+          ),
+        ]),
+      createInstance: (): TrackComponentInstance<CpuFreqTrackParams> => {
+        let track: CpuFreqTrack | undefined;
+
+        const getOrCreateTrack = (params: CpuFreqTrackParams): CpuFreqTrack => {
+          if (track === undefined) {
+            track = new CpuFreqTrack(params, trace);
+          }
+          return track;
+        };
+
+        return {
+          render(ctx, params) {
+            return getOrCreateTrack(params).render(ctx);
+          },
+          getHeight(params) {
+            return getOrCreateTrack(params).getHeight();
+          },
+          onMouseMove(event, params) {
+            getOrCreateTrack(params).onMouseMove(event);
+          },
+          onMouseOut(params) {
+            getOrCreateTrack(params).onMouseOut();
+          },
+          renderTooltip(params) {
+            return getOrCreateTrack(params).renderTooltip();
+          },
+          [Symbol.dispose]() {
+            track?.[Symbol.dispose]();
+          },
+        };
+      },
+    }),
+  );
 }
 
 interface Config {
@@ -556,5 +634,10 @@ export class CpuFreqTrack implements TrackRenderer {
     if (this.hoverMonitor.ifStateChanged()) {
       this.trace.raf.scheduleFullRedraw();
     }
+  }
+
+  [Symbol.dispose](): void {
+    this.dataSlot.dispose();
+    this.tableSlot.dispose();
   }
 }

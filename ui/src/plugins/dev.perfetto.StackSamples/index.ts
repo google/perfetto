@@ -15,6 +15,7 @@
 import m from 'mithril';
 import {z} from 'zod';
 import {Memo} from '../../base/memo';
+import {Duration, Time} from '../../base/time';
 import {
   metricsFromTableOrSubquery,
   TreeExplorerFetcher,
@@ -28,7 +29,16 @@ import {
   type AreaSelectionTab,
 } from '../../public/selection';
 import type {Storage, Trace} from '../../public/trace';
-import type {Track} from '../../public/track';
+import {
+  defineTrackComponent,
+  defineTrackRendererId,
+  PROCESS_FACET,
+  THREAD_FACET,
+  TP_SLICE_FACET,
+  TRACK_KIND_FACET,
+  type TrackComponentInstance,
+  type TrackFacetValue,
+} from '../../public/track';
 import {getThreadUriPrefix} from '../../public/utils';
 import {TrackNode} from '../../public/workspace';
 import {
@@ -42,24 +52,50 @@ import {
 import {SourceDataset} from '../../trace_processor/dataset';
 import {sqlValueToSqliteString} from '../../trace_processor/sql_utils';
 import {
+  createDefaultTreeExplorerState,
   TREE_EXPLORER_STATE_SCHEMA,
   updateTreeExplorerState,
   type TreeExplorerState,
 } from '../../widgets/tree_explorer';
 import {SLICE_TRACK_KIND} from '../../public/track_kinds';
 import ProcessThreadGroupsPlugin from '../dev.perfetto.ProcessThreadGroups';
-import {createCallstackTrack} from './callstack_track';
-import {createProfilingTrack} from './profiling_track';
+import {
+  CALLSTACK_FLAMECHART_TRACK_RENDERER,
+  registerCallstackFlamechartTrackRenderer,
+} from './callstack_track';
+import {
+  createProfilingTrack,
+  renderProfilingDetailsPanel,
+} from './profiling_track';
 import {
   getStackSampleSourceSchema,
   type StackSampleSourceSchema,
 } from './stack_sample_sources';
 import {
-  STACK_SAMPLE_TRACK_KIND,
+  STACK_SAMPLE_FACET,
   STACK_SAMPLE_FLAMECHART_TRACK_KIND,
+  STACK_SAMPLE_TRACK_KIND,
 } from './track_kinds';
 
-export {STACK_SAMPLE_TRACK_KIND} from './track_kinds';
+export {STACK_SAMPLE_FACET, STACK_SAMPLE_TRACK_KIND} from './track_kinds';
+export {CALLSTACK_FLAMECHART_TRACK_RENDERER} from './callstack_track';
+
+export const STACK_SAMPLE_TRACK_PARAMS_SCHEMA = z.object({
+  source: z.string(),
+  upid: z.number().optional(),
+  utid: z.number().optional(),
+  sessionId: z.number().nullable().optional(),
+  summary: z.boolean().optional(),
+});
+
+export type StackSampleTrackParams = z.infer<
+  typeof STACK_SAMPLE_TRACK_PARAMS_SCHEMA
+>;
+
+export const STACK_SAMPLE_TRACK_RENDERER = defineTrackRendererId(
+  'dev.perfetto.StackSampleTrack',
+  STACK_SAMPLE_TRACK_PARAMS_SCHEMA,
+);
 const LINUX_PERF_SOURCE = 'linux.perf';
 const MAX_AUTO_REVEALED_FLAMECHARTS = 16;
 
@@ -135,16 +171,7 @@ function named(base: string, ...qualifiers: (string | undefined)[]): string {
   return quals.length === 0 ? base : `${base} (${quals.join(', ')})`;
 }
 
-// Creates the common stack-sample track definition. Source plugins retain
-// responsibility for deciding which tracks to register and where to place
-// them in the workspace.
-export function createStackSampleTrack(
-  trace: Trace,
-  uri: string,
-  config: StackSampleTrackConfig,
-  detailsPanelState: TreeExplorerState | undefined,
-  onDetailsPanelStateChange: (state: TreeExplorerState) => void,
-): Track {
+function buildStackSampleConstraints(config: StackSampleTrackConfig): string {
   const source = sqlValueToSqliteString(config.source);
   const constraints = [`ss.source = ${source}`];
   if (config.utid !== undefined) {
@@ -157,66 +184,303 @@ export function createStackSampleTrack(
   } else if (config.sessionId !== undefined) {
     constraints.push(`ss.session_id = ${config.sessionId}`);
   }
-  const trackConstraints = constraints.join(' and ');
-  return {
-    uri,
-    tags: {
-      kinds: [STACK_SAMPLE_TRACK_KIND],
+  return constraints.join(' and ');
+}
+
+function buildStackSampleFacets(
+  config: StackSampleTrackConfig,
+  isFlamechart = false,
+): TrackFacetValue<unknown>[] {
+  const kinds = isFlamechart
+    ? [STACK_SAMPLE_TRACK_KIND, STACK_SAMPLE_FLAMECHART_TRACK_KIND]
+    : [STACK_SAMPLE_TRACK_KIND];
+  const facets: TrackFacetValue<unknown>[] = [
+    STACK_SAMPLE_FACET.bind({
+      source: config.source,
       upid: config.upid,
       utid: config.utid,
-      stackSampleSource: config.source,
-      ...(config.sessionId !== undefined &&
-        config.sessionId !== null && {
-          stackSampleSessionId: config.sessionId,
-        }),
-      ...(config.sessionId === null && {stackSampleNullSession: true}),
-      ...(config.summary && {stackSampleSummary: true}),
+      sessionId: config.sessionId,
+      summary: config.summary,
+      isFlamechart: isFlamechart || undefined,
+    }),
+    TRACK_KIND_FACET.bind({kinds}),
+  ];
+  if (config.utid !== undefined) {
+    facets.push(THREAD_FACET.bind({utid: config.utid, upid: config.upid}));
+  } else if (config.upid !== undefined) {
+    facets.push(PROCESS_FACET.bind({upid: config.upid}));
+  }
+  return facets;
+}
+
+export function createStackSampleSliceTrack(
+  trace: Trace,
+  uri: string,
+  config: StackSampleTrackConfig,
+  detailsPanelState: TreeExplorerState | undefined,
+  onDetailsPanelStateChange: (state: TreeExplorerState) => void,
+) {
+  const trackConstraints = buildStackSampleConstraints(config);
+  return createProfilingTrack(
+    trace,
+    uri,
+    {
+      dataset: new SourceDataset({
+        schema: {
+          id: NUM,
+          ts: LONG,
+          callsiteId: NUM,
+          category: NUM,
+          mappingName: STR,
+        },
+        src: `
+          select
+            ss.id,
+            ss.ts,
+            ss.callsite_id as callsiteId,
+            coalesce(mp.category, 3) as category,
+            coalesce(mp.name, '') as mappingName
+          from stack_sample ss
+          left join stack_sample_task_context tc on tc.id = ss.task_context_id
+          left join thread t on t.utid = tc.utid
+          left join stack_profile_callsite c on c.id = ss.callsite_id
+          left join stack_profile_frame fr on fr.id = c.frame_id
+          left join _stack_sample_mapping_classification mp on mp.id = fr.mapping
+          where ${trackConstraints}
+          order by ss.ts
+        `,
+      }),
+      callsiteQuery: (ts) => `
+        select ss.callsite_id
+        from stack_sample ss
+        left join stack_sample_task_context tc on tc.id = ss.task_context_id
+        left join thread t on t.utid = tc.utid
+        where ss.ts = ${ts} and ${trackConstraints}
+      `,
+      sqlModule: 'callstacks.stack_profile',
+      metricName: 'Samples',
+      panelTitle: 'Callstack',
+      sliceName: 'Sample',
     },
-    renderer: createProfilingTrack(
-      trace,
-      uri,
-      {
-        dataset: new SourceDataset({
-          schema: {
-            id: NUM,
-            ts: LONG,
-            callsiteId: NUM,
-            category: NUM,
-            mappingName: STR,
+    detailsPanelState,
+    onDetailsPanelStateChange,
+  );
+}
+
+function registerStackSampleTrackRenderer(
+  trace: Trace,
+  storage: Storage<StackSamplesPluginState>,
+): void {
+  if (
+    trace.tracks.getTrackRenderer(STACK_SAMPLE_TRACK_RENDERER.id) !== undefined
+  ) {
+    return;
+  }
+
+  const getDetailsPanelState = (source: string) =>
+    storage.get().detailsPanelFlamegraphStates?.[source];
+  const setDetailsPanelState = (source: string, state: TreeExplorerState) => {
+    const current = storage.get();
+    storage.set({
+      ...current,
+      detailsPanelFlamegraphStates: {
+        ...current.detailsPanelFlamegraphStates,
+        [source]: state,
+      },
+    });
+  };
+
+  const fetcherMemo = new Memo<TreeExplorerFetcher>();
+
+  trace.tracks.registerTrackRenderer(
+    defineTrackComponent<StackSampleTrackParams>({
+      id: STACK_SAMPLE_TRACK_RENDERER.id,
+      schema: STACK_SAMPLE_TRACK_PARAMS_SCHEMA,
+      createInstance: ({
+        trackKey,
+      }): TrackComponentInstance<StackSampleTrackParams> => {
+        let sliceTrack: ReturnType<typeof createProfilingTrack> | undefined;
+        let lastKey: string | undefined;
+
+        const getOrCreateTrack = (params: StackSampleTrackParams) => {
+          const key = `${params.source}:${params.upid}:${params.utid}:${params.sessionId}`;
+          if (sliceTrack === undefined || lastKey !== key) {
+            sliceTrack?.[Symbol.dispose]();
+            lastKey = key;
+            sliceTrack = createStackSampleSliceTrack(
+              trace,
+              trackKey,
+              params,
+              getDetailsPanelState(params.source),
+              (state) => setDetailsPanelState(params.source, state),
+            );
+          }
+          return sliceTrack;
+        };
+
+        return {
+          render(ctx, params) {
+            return getOrCreateTrack(params).render(ctx);
           },
-          src: `
+          getHeight(params) {
+            return getOrCreateTrack(params).getHeight();
+          },
+          getSliceVerticalBounds(depth, params) {
+            return getOrCreateTrack(params).getSliceVerticalBounds(depth);
+          },
+          getTrackShellButtons(params) {
+            return getOrCreateTrack(params).getTrackShellButtons();
+          },
+          onMouseMove(event, params) {
+            getOrCreateTrack(params).onMouseMove(event);
+          },
+          onMouseClick(event, params) {
+            return getOrCreateTrack(params).onMouseClick(event);
+          },
+          onMouseDoubleClick(event, params) {
+            return getOrCreateTrack(params).onMouseDoubleClick(event);
+          },
+          onMouseOut(params) {
+            getOrCreateTrack(params).onMouseOut();
+          },
+          renderTooltip(params) {
+            return getOrCreateTrack(params).renderTooltip();
+          },
+          getSnapPoint(targetTime, thresholdPx, timescale, params) {
+            return getOrCreateTrack(params).getSnapPoint(
+              targetTime,
+              thresholdPx,
+              timescale,
+            );
+          },
+          [Symbol.dispose]() {
+            sliceTrack?.[Symbol.dispose]();
+          },
+        };
+      },
+      async resolveEventBounds(eventId, params) {
+        const trackConstraints = buildStackSampleConstraints(params);
+        const res = await trace.engine.query(`
+          select ss.ts
+          from stack_sample ss
+          left join stack_sample_task_context tc on tc.id = ss.task_context_id
+          left join thread t on t.utid = tc.utid
+          where ss.id = ${eventId} and ${trackConstraints}
+        `);
+        const row = res.maybeFirstRow({ts: LONG});
+        if (row === undefined) return undefined;
+        return {ts: Time.fromRaw(row.ts), dur: Duration.ZERO};
+      },
+      async findAdjacentEvent(eventId, direction, params) {
+        const trackConstraints = buildStackSampleConstraints(params);
+        const windowFunc = direction === 'next' ? 'LEAD' : 'LAG';
+        const res = await trace.engine.query(`
+          with cte as (
             select
               ss.id,
-              ss.ts,
-              ss.callsite_id as callsiteId,
-              coalesce(mp.category, 3) as category,
-              coalesce(mp.name, '') as mappingName
+              ${windowFunc}(ss.id) over (order by ss.ts, ss.id) as adjacentId
             from stack_sample ss
             left join stack_sample_task_context tc on tc.id = ss.task_context_id
             left join thread t on t.utid = tc.utid
-            left join stack_profile_callsite c on c.id = ss.callsite_id
-            left join stack_profile_frame fr on fr.id = c.frame_id
-            left join _stack_sample_mapping_classification mp on mp.id = fr.mapping
             where ${trackConstraints}
-            order by ss.ts
-          `,
-        }),
-        callsiteQuery: (ts) => `
+          )
+          select adjacentId from cte where id = ${eventId}
+        `);
+        return (
+          res.maybeFirstRow({adjacentId: NUM_NULL})?.adjacentId ?? undefined
+        );
+      },
+      detailsPanel(sel, params) {
+        const ts = sel.ts;
+        const trackConstraints = buildStackSampleConstraints(params);
+        const callsiteQuery = (sampleTs: bigint) => `
           select ss.callsite_id
           from stack_sample ss
           left join stack_sample_task_context tc on tc.id = ss.task_context_id
           left join thread t on t.utid = tc.utid
-          where ss.ts = ${ts} and ${trackConstraints}
-        `,
-        sqlModule: 'callstacks.stack_profile',
-        metricName: 'Samples',
-        panelTitle: 'Callstack',
-        sliceName: 'Sample',
+          where ss.ts = ${sampleTs} and ${trackConstraints}
+        `;
+        const fetcher = fetcherMemo.use({
+          key: {
+            source: params.source,
+            upid: params.upid,
+            utid: params.utid,
+            sessionId: params.sessionId,
+            ts,
+          },
+          compute: () => {
+            const metrics = metricsFromTableOrSubquery({
+              tableOrSubquery: `
+                (
+                  select
+                    id,
+                    parent_id as parentId,
+                    name,
+                    mapping_name,
+                    source_file || ':' || line_number as source_location,
+                    self_count
+                  from _callstacks_for_callsites!((
+                    ${callsiteQuery(ts)}
+                  ))
+                )
+              `,
+              tableMetrics: [
+                {
+                  name: 'Samples',
+                  unit: '',
+                  columnName: 'self_count',
+                },
+              ],
+              dependencySql: 'include perfetto module callstacks.stack_profile',
+              unaggregatableProperties: [
+                {name: 'mapping_name', displayName: 'Mapping'},
+              ],
+              aggregatableProperties: [
+                {
+                  name: 'source_location',
+                  displayName: 'Source Location',
+                  mergeAggregation: 'ONE_OR_SUMMARY',
+                },
+              ],
+              nameColumnLabel: 'Symbol',
+            });
+            return new TreeExplorerFetcher(trace, metrics);
+          },
+        });
+        const existingState = getDetailsPanelState(params.source);
+        let state =
+          existingState ?? createDefaultTreeExplorerState(fetcher.metrics);
+        if (existingState === undefined) {
+          setDetailsPanelState(params.source, state);
+        }
+        return {
+          load: async () => {},
+          render: () =>
+            renderProfilingDetailsPanel(
+              trace,
+              ts,
+              {
+                callsiteQuery,
+                sqlModule: 'callstacks.stack_profile',
+                metricName: 'Samples',
+                panelTitle: 'Callstack',
+                sliceName: 'Sample',
+              },
+              state,
+              (newState) => {
+                state = newState;
+                setDetailsPanelState(params.source, newState);
+              },
+              fetcher,
+            ),
+          serialization: {
+            schema: TREE_EXPLORER_STATE_SCHEMA.optional(),
+            state: undefined as TreeExplorerState | undefined,
+          },
+        };
       },
-      detailsPanelState,
-      onDetailsPanelStateChange,
-    ),
-  };
+    }),
+  );
 }
 
 export function createStackSampleAreaSelectionTab(
@@ -261,27 +525,23 @@ function computeFlamegraphMetrics(
   const constraints: string[] = [];
   const sessionIds = new Set<number>();
   let includesAllSessions = false;
-  for (const trackInfo of selection.tracks) {
-    const tags = trackInfo?.tags;
-    if (
-      !tags?.kinds?.includes(STACK_SAMPLE_TRACK_KIND) ||
-      tags.stackSampleSource !== config.source
-    ) {
+  for (const node of selection.trackNodes ?? []) {
+    const facet = node.getFacet(STACK_SAMPLE_FACET);
+    if (facet === undefined || facet.source !== config.source) {
       continue;
     }
     const parts = [`p.source = ${sqlValueToSqliteString(config.source)}`];
-    if (tags.utid !== undefined) {
-      parts.push(`tc.utid = ${tags.utid}`);
-    } else if (tags.upid !== undefined) {
-      parts.push(`coalesce(tc.upid, t.upid) = ${tags.upid}`);
+    if (facet.utid !== undefined) {
+      parts.push(`tc.utid = ${facet.utid}`);
+    } else if (facet.upid !== undefined) {
+      parts.push(`coalesce(tc.upid, t.upid) = ${facet.upid}`);
     } else {
       continue;
     }
-    if (tags.stackSampleSessionId !== undefined) {
-      const sessionId = Number(tags.stackSampleSessionId);
-      parts.push(`p.session_id = ${sessionId}`);
-      sessionIds.add(sessionId);
-    } else if (tags.stackSampleNullSession === true) {
+    if (facet.sessionId !== undefined && facet.sessionId !== null) {
+      parts.push(`p.session_id = ${facet.sessionId}`);
+      sessionIds.add(facet.sessionId);
+    } else if (facet.sessionId === null) {
       parts.push('p.session_id is null');
     } else {
       includesAllSessions = true;
@@ -382,25 +642,24 @@ function getScopedTrackUris(
   source: string,
   scope: {readonly upid?: number; readonly utid?: number},
 ): string[] {
-  return trace.tracks
-    .getAllTracks()
-    .filter((track) => {
-      const tags = track.tags;
+  return trace.defaultWorkspace.flatTracks
+    .filter((node) => {
+      const facet = node.getFacet(STACK_SAMPLE_FACET);
+      if (facet === undefined) return false;
       const matchesScope =
         scope.utid !== undefined
-          ? tags?.utid === scope.utid
-          : tags?.upid !== undefined &&
-            (scope.upid === undefined || tags.upid === scope.upid) &&
-            tags.utid === undefined;
+          ? facet.utid === scope.utid
+          : facet.upid !== undefined &&
+            (scope.upid === undefined || facet.upid === scope.upid) &&
+            facet.utid === undefined;
       return (
-        tags?.kinds?.includes(STACK_SAMPLE_TRACK_KIND) === true &&
-        tags.stackSampleSource === source &&
-        tags.stackSampleSummary !== true &&
-        !tags.kinds.includes(STACK_SAMPLE_FLAMECHART_TRACK_KIND) &&
+        facet.source === source &&
+        facet.summary !== true &&
+        facet.isFlamechart !== true &&
         matchesScope
       );
     })
-    .map((track) => track.uri);
+    .map((node) => node.key);
 }
 
 export default class StackSamplesPlugin implements PerfettoPlugin {
@@ -416,6 +675,8 @@ export default class StackSamplesPlugin implements PerfettoPlugin {
       schema: STACK_SAMPLES_PLUGIN_STATE_SCHEMA,
       defaultValue: {},
     });
+    registerStackSampleTrackRenderer(trace, storage);
+    registerCallstackFlamechartTrackRenderer(trace);
     await this.cacheCounterNames(trace);
 
     const result = await trace.engine.query(`
@@ -438,7 +699,7 @@ export default class StackSamplesPlugin implements PerfettoPlugin {
     }
     const multiSource = configs.length > 1;
     for (const config of configs) {
-      await this.addTracksForSource(trace, config, multiSource, storage);
+      await this.addTracksForSource(trace, config, multiSource);
       trace.selection.registerAreaSelectionTab(
         createStackSampleAreaSelectionTab(trace, {
           source: config.source,
@@ -491,7 +752,6 @@ export default class StackSamplesPlugin implements PerfettoPlugin {
     trace: Trace,
     config: StackSampleSourceSchema,
     multiSource: boolean,
-    storage: Storage<StackSamplesPluginState>,
   ): Promise<void> {
     // With a single stack-sample source there is nothing to disambiguate;
     // only prefix track names with the source when several sources emit.
@@ -590,32 +850,17 @@ export default class StackSamplesPlugin implements PerfettoPlugin {
       ) {
         continue;
       }
-      const node = this.addScopeTracks(trace, config, storage, {
+      const node = this.addScopeTracks(config, {
         upid,
         utid: undefined,
         sessionIds,
         labelSessions,
         summaryName: named('Process Callstacks', displayTitle),
         leafName: (label) => named('Process Callstacks', displayTitle, label),
-        uri: (sessionId) =>
-          processStackSampleTrackUri(config.source, upid, sessionId),
         sortOrder: -40,
       });
       groups.getGroupForProcess(upid)?.addChildInOrder(node);
     }
-
-    const detailsPanelState = () =>
-      storage.get().detailsPanelFlamegraphStates?.[config.source];
-    const onDetailsPanelStateChange = (state: TreeExplorerState) => {
-      const current = storage.get();
-      storage.set({
-        ...current,
-        detailsPanelFlamegraphStates: {
-          ...current.detailsPanelFlamegraphStates,
-          [config.source]: state,
-        },
-      });
-    };
 
     // Keep sample instants on the parent, with a lazy frame-only child for
     // clock-, cycle-, or instruction-based sessions.
@@ -623,36 +868,33 @@ export default class StackSamplesPlugin implements PerfettoPlugin {
       [];
     for (const [utid, {threadName, tid, upid, sessionIds}] of byUtid) {
       const threadPrefix = `${threadName ?? 'Thread'} ${tid}`;
-      const registerThreadTrack = (
-        uri: string,
+      const createThreadTrack = (
         sessionId: SessionId | undefined,
         name: string,
       ): TrackNode => {
-        const trackConfig = {
+        const trackConfig: StackSampleTrackConfig = {
           source: config.source,
           utid,
           upid,
           sessionId,
         };
-        trace.tracks.registerTrack(
-          createStackSampleTrack(
-            trace,
-            uri,
-            trackConfig,
-            detailsPanelState(),
-            onDetailsPanelStateChange,
-          ),
-        );
-        const node = new TrackNode({uri, name, sortOrder: -50});
+        const node = new TrackNode({
+          name,
+          sortOrder: -50,
+          renderer: STACK_SAMPLE_TRACK_RENDERER.bind(trackConfig),
+          facets: buildStackSampleFacets(trackConfig),
+        });
         const supported = flamechartSessions.get(sessionId ?? null) ?? false;
         if (supported) {
-          const childUri = `${uri}/flamechart`;
-          trace.tracks.registerTrack(
-            createCallstackTrack(trace, childUri, trackConfig),
-          );
           const child = new TrackNode({
-            uri: childUri,
             name: 'Callstack flamechart',
+            renderer: CALLSTACK_FLAMECHART_TRACK_RENDERER.bind({
+              source: config.source,
+              utid,
+              upid,
+              sessionId,
+            }),
+            facets: buildStackSampleFacets(trackConfig, true),
           });
           node.addChildInOrder(child);
           flamechartNodes.push({utid, node: child});
@@ -661,14 +903,12 @@ export default class StackSamplesPlugin implements PerfettoPlugin {
       };
 
       if (sessionIds.length <= 1) {
-        const uri = threadStackSampleTrackUri(config.source, upid, utid);
         const sessionId = sessionIds[0];
         const sessionLabel =
           labelSessions && sessionId !== undefined && sessionId !== null
             ? this.getSessionLabel(sessionId)
             : undefined;
-        const node = registerThreadTrack(
-          uri,
+        const node = createThreadTrack(
           sessionId,
           `${threadPrefix} ${named('Callstacks', displayTitle, sessionLabel)}`,
         );
@@ -676,37 +916,22 @@ export default class StackSamplesPlugin implements PerfettoPlugin {
         continue;
       }
 
-      const summaryUri = threadStackSampleTrackUri(config.source, upid, utid);
-      trace.tracks.registerTrack(
-        createStackSampleTrack(
-          trace,
-          summaryUri,
-          {
-            source: config.source,
-            utid,
-            upid,
-            summary: true,
-          },
-          detailsPanelState(),
-          onDetailsPanelStateChange,
-        ),
-      );
+      const summaryConfig: StackSampleTrackConfig = {
+        source: config.source,
+        utid,
+        upid,
+        summary: true,
+      };
       const summaryNode = new TrackNode({
-        uri: summaryUri,
         name: `${threadPrefix} ${named('Callstacks', displayTitle)}`,
         isSummary: true,
         sortOrder: -50,
+        renderer: STACK_SAMPLE_TRACK_RENDERER.bind(summaryConfig),
+        facets: buildStackSampleFacets(summaryConfig),
       });
       for (const sessionId of sessionIds) {
-        const uri = threadStackSampleTrackUri(
-          config.source,
-          upid,
-          utid,
-          sessionId,
-        );
         summaryNode.addChildInOrder(
-          registerThreadTrack(
-            uri,
+          createThreadTrack(
             sessionId,
             `${threadPrefix} ${named('Callstacks', displayTitle, this.sessionLabel(sessionId))}`,
           ),
@@ -721,13 +946,16 @@ export default class StackSamplesPlugin implements PerfettoPlugin {
       // defaults run once, never during pan or zoom.
       trace.onTraceReady.addListener(() => {
         const utidsWithSlices = new Set<number>();
-        for (const track of trace.tracks.getAllTracks()) {
-          const tags = track.tags;
-          if (
-            tags?.kinds?.includes(SLICE_TRACK_KIND) === true &&
-            tags.utid !== undefined
-          ) {
-            utidsWithSlices.add(tags.utid);
+        for (const node of trace.defaultWorkspace.flatTracks) {
+          const threadFacet = node.getFacet(THREAD_FACET);
+          if (threadFacet === undefined) continue;
+          const isSliceTrack =
+            node.getFacet(TP_SLICE_FACET) !== undefined ||
+            node
+              .getFacet(TRACK_KIND_FACET)
+              ?.kinds.includes(SLICE_TRACK_KIND) === true;
+          if (isSliceTrack) {
+            utidsWithSlices.add(threadFacet.utid);
           }
         }
         const toReveal = flamechartNodes.filter(
@@ -767,9 +995,7 @@ export default class StackSamplesPlugin implements PerfettoPlugin {
   }
 
   private addScopeTracks(
-    trace: Trace,
     config: StackSampleSourceSchema,
-    storage: Storage<StackSamplesPluginState>,
     args: {
       readonly upid: number | undefined;
       readonly utid: number | undefined;
@@ -777,79 +1003,58 @@ export default class StackSamplesPlugin implements PerfettoPlugin {
       readonly labelSessions: boolean;
       readonly summaryName: string;
       readonly leafName: (label: string) => string;
-      readonly uri: (sessionId?: SessionId) => string;
       readonly sortOrder: number;
     },
   ): TrackNode {
-    const registerTrack = (
-      uri: string,
+    const makeConfig = (
       sessionId: SessionId | undefined,
       summary: boolean,
-    ) => {
-      trace.tracks.registerTrack(
-        createStackSampleTrack(
-          trace,
-          uri,
-          {
-            source: config.source,
-            upid: args.upid,
-            utid: args.utid,
-            sessionId,
-            summary,
-          },
-          storage.get().detailsPanelFlamegraphStates?.[config.source],
-          (state) => {
-            const current = storage.get();
-            storage.set({
-              ...current,
-              detailsPanelFlamegraphStates: {
-                ...current.detailsPanelFlamegraphStates,
-                [config.source]: state,
-              },
-            });
-          },
-        ),
-      );
-    };
+    ): StackSampleTrackConfig => ({
+      source: config.source,
+      upid: args.upid,
+      utid: args.utid,
+      sessionId,
+      summary: summary || undefined,
+    });
 
     // Only split into per-session tracks when this scope has several, but
     // label a lone session whenever the trace as a whole is multi-session.
     const splitBySession = args.sessionIds.length > 1;
     if (!splitBySession) {
-      // Keep the merged uri but carry the lone session in the track's tags,
-      // so area selection only surfaces the measures it actually has.
-      const uri = args.uri();
-      registerTrack(uri, args.sessionIds[0], false);
+      // Carry the lone session in the track's facets so area selection only
+      // surfaces the measures it actually has.
       const sessionId = args.sessionIds[0];
+      const trackConfig = makeConfig(sessionId, false);
       const name =
         args.labelSessions && sessionId !== undefined && sessionId !== null
           ? args.leafName(this.getSessionLabel(sessionId))
           : args.summaryName;
       return new TrackNode({
-        uri,
         name,
         sortOrder: args.sortOrder,
+        renderer: STACK_SAMPLE_TRACK_RENDERER.bind(trackConfig),
+        facets: buildStackSampleFacets(trackConfig),
       });
     }
 
-    const summaryUri = args.uri();
-    registerTrack(summaryUri, undefined, true);
+    const summaryConfig = makeConfig(undefined, true);
     const summaryTrack = new TrackNode({
-      uri: summaryUri,
       name: args.summaryName,
       isSummary: true,
       headless: args.sessionIds.length === 1,
       sortOrder: args.sortOrder,
+      renderer: STACK_SAMPLE_TRACK_RENDERER.bind(summaryConfig),
+      facets: buildStackSampleFacets(summaryConfig),
     });
     for (const sessionId of args.sessionIds) {
-      const uri = args.uri(sessionId);
-      registerTrack(uri, sessionId, false);
+      const leafConfig = makeConfig(sessionId, false);
       const label = this.sessionLabel(sessionId);
       summaryTrack.addChildInOrder(
         new TrackNode({
-          uri,
           name: args.leafName(label),
           sortOrder: args.sortOrder,
+          renderer: STACK_SAMPLE_TRACK_RENDERER.bind(leafConfig),
+          facets: buildStackSampleFacets(leafConfig),
         }),
       );
     }

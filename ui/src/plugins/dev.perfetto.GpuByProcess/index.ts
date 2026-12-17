@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import {z} from 'zod';
 import {AsyncDisposableStack} from '../../base/disposable_stack';
+import {Time} from '../../base/time';
 import {
   LONG,
   NUM,
@@ -24,6 +26,14 @@ import type {Engine} from '../../trace_processor/engine';
 import {createPerfettoTable} from '../../trace_processor/sql_utils';
 import type {Trace} from '../../public/trace';
 import type {PerfettoPlugin} from '../../public/plugin';
+import {
+  defineTrackComponent,
+  defineTrackRendererId,
+  PROCESS_FACET,
+  TRACK_KIND_FACET,
+  type TrackComponentInstance,
+} from '../../public/track';
+import {SLICE_TRACK_KIND} from '../../public/track_kinds';
 import {TrackNode} from '../../public/workspace';
 import {SliceTrack} from '../../components/tracks/slice_track';
 import {SourceDataset} from '../../trace_processor/dataset';
@@ -31,6 +41,138 @@ import {ThreadSliceDetailsPanel} from '../../components/details/thread_slice_det
 import {Gpu} from '../../components/gpu';
 import {getMachineCount} from '../../public/utils';
 import ProcessThreadGroupsPlugin from '../dev.perfetto.ProcessThreadGroups';
+
+export const GPU_BY_PROCESS_TRACK_PARAMS_SCHEMA = z.object({
+  tableName: z.string(),
+});
+
+export type GpuByProcessTrackParams = z.infer<
+  typeof GPU_BY_PROCESS_TRACK_PARAMS_SCHEMA
+>;
+
+export const GPU_BY_PROCESS_TRACK_RENDERER = defineTrackRendererId(
+  'dev.perfetto.GpuByProcessTrack',
+  GPU_BY_PROCESS_TRACK_PARAMS_SCHEMA,
+);
+
+const GPU_SLICE_SCHEMA = {
+  id: NUM,
+  name: STR,
+  ts: LONG,
+  dur: LONG,
+  depth: NUM,
+};
+
+function registerGpuByProcessTrackRenderer(trace: Trace): void {
+  if (
+    trace.tracks.getTrackRenderer(GPU_BY_PROCESS_TRACK_RENDERER.id) !==
+    undefined
+  ) {
+    return;
+  }
+
+  trace.tracks.registerTrackRenderer(
+    defineTrackComponent<GpuByProcessTrackParams>({
+      id: GPU_BY_PROCESS_TRACK_RENDERER.id,
+      schema: GPU_BY_PROCESS_TRACK_PARAMS_SCHEMA,
+      rootTableName: 'gpu_slice',
+      createInstance: ({
+        trackKey,
+      }): TrackComponentInstance<GpuByProcessTrackParams> => {
+        let currentParams: GpuByProcessTrackParams | undefined;
+        let sliceTrack: SliceTrack<typeof GPU_SLICE_SCHEMA> | undefined;
+
+        const getOrCreateTrack = (
+          params: GpuByProcessTrackParams,
+        ): SliceTrack<typeof GPU_SLICE_SCHEMA> => {
+          currentParams = params;
+          if (sliceTrack === undefined) {
+            sliceTrack = SliceTrack.create({
+              trace,
+              uri: trackKey,
+              rootTableName: 'gpu_slice',
+              dataset: () =>
+                new SourceDataset({
+                  src: (currentParams ?? params).tableName,
+                  schema: GPU_SLICE_SCHEMA,
+                }),
+              detailsPanel: () => new ThreadSliceDetailsPanel(trace),
+            });
+          }
+          return sliceTrack;
+        };
+
+        return {
+          render(ctx, params) {
+            return getOrCreateTrack(params).render(ctx);
+          },
+          getHeight(params) {
+            return getOrCreateTrack(params).getHeight();
+          },
+          getSliceVerticalBounds(depth, params) {
+            return getOrCreateTrack(params).getSliceVerticalBounds(depth);
+          },
+          getTrackShellButtons(params) {
+            return getOrCreateTrack(params).getTrackShellButtons();
+          },
+          onMouseMove(event, params) {
+            getOrCreateTrack(params).onMouseMove(event);
+          },
+          onMouseClick(event, params) {
+            return getOrCreateTrack(params).onMouseClick(event);
+          },
+          onMouseDoubleClick(event, params) {
+            return getOrCreateTrack(params).onMouseDoubleClick(event);
+          },
+          onMouseOut(params) {
+            getOrCreateTrack(params).onMouseOut();
+          },
+          renderTooltip(params) {
+            return getOrCreateTrack(params).renderTooltip();
+          },
+          getSnapPoint(targetTime, thresholdPx, timescale, params) {
+            return getOrCreateTrack(params).getSnapPoint(
+              targetTime,
+              thresholdPx,
+              timescale,
+            );
+          },
+          [Symbol.dispose]() {
+            sliceTrack?.[Symbol.dispose]();
+          },
+        };
+      },
+      async resolveEventBounds(eventId, params) {
+        const res = await trace.engine.query(`
+          SELECT ts, dur
+          FROM ${params.tableName}
+          WHERE id = ${eventId}
+        `);
+        const row = res.maybeFirstRow({ts: LONG, dur: LONG});
+        if (row === undefined) return undefined;
+        return {ts: Time.fromRaw(row.ts), dur: row.dur};
+      },
+      async findAdjacentEvent(eventId, direction, params) {
+        const windowFunc = direction === 'next' ? 'LEAD' : 'LAG';
+        const res = await trace.engine.query(`
+          WITH cte AS (
+            SELECT
+              id,
+              ${windowFunc}(id) OVER (ORDER BY ts, id) AS adjacentId
+            FROM ${params.tableName}
+          )
+          SELECT adjacentId FROM cte WHERE id = ${eventId}
+        `);
+        return (
+          res.maybeFirstRow({adjacentId: NUM_NULL})?.adjacentId ?? undefined
+        );
+      },
+      detailsPanel() {
+        return new ThreadSliceDetailsPanel(trace);
+      },
+    }),
+  );
+}
 
 function getProcessDisplayName(
   name: string | null,
@@ -52,14 +194,6 @@ interface PathPart {
   // Stable key used to dedupe groups (combined with upid + ancestors).
   key: string;
 }
-
-type GpuSliceDataset = SourceDataset<{
-  id: typeof NUM;
-  name: typeof STR;
-  ts: typeof LONG;
-  dur: typeof LONG;
-  depth: typeof NUM;
-}>;
 
 // gpu_slice columns the leaves partition on, with the device/stream launch
 // args extracted once rather than per slice in every leaf query. Only integer
@@ -116,13 +250,13 @@ async function createGpuSliceTable(engine: Engine) {
 // across multiple raw track_ids (e.g. Channel #1 + Channel #2 for the same
 // stream), and without an explicit ORDER BY SQLite's row order is unspecified,
 // causing the mipmap to silently skip out-of-order rows.
-async function createLeafDataset(
+async function createLeafTable(
   engine: Engine,
   sliceTable: string,
   whereClause: string,
   layoutByTrackIds: Map<string, string>,
   trash: AsyncDisposableStack,
-): Promise<GpuSliceDataset> {
+): Promise<string> {
   const {trackIds} = (
     await engine.query(`
       SELECT COALESCE(group_concat(track_id), '') AS trackIds
@@ -148,22 +282,20 @@ async function createLeafDataset(
     layoutTable = table.name;
     layoutByTrackIds.set(trackIds, layoutTable);
   }
-  return new SourceDataset({
-    src: `(
+  // Materialized: SliceTrack re-runs its dataset query inside every render
+  // query, once per visible slice, so the dataset must be a plain table rather
+  // than a filter + relayout over the GPU slices.
+  const leafTable = await createPerfettoTable({
+    engine,
+    as: `
       SELECT id, name, ts, dur, depth
       FROM ${sliceTable}
       JOIN ${layoutTable} USING (id)
       WHERE ${whereClause}
       ORDER BY ts
-    )`,
-    schema: {
-      id: NUM,
-      name: STR,
-      ts: LONG,
-      dur: LONG,
-      depth: NUM,
-    },
+    `,
   });
+  return leafTable.name;
 }
 
 interface LeafTrack {
@@ -446,6 +578,8 @@ export default class implements PerfettoPlugin {
   static readonly dependencies = [ProcessThreadGroupsPlugin];
 
   async onTraceLoad(ctx: Trace): Promise<void> {
+    registerGpuByProcessTrackRenderer(ctx);
+
     // Only needed until every leaf is materialized below.
     await using trash = new AsyncDisposableStack();
     const sliceTable = trash.use(await createGpuSliceTable(ctx.engine)).name;
@@ -476,25 +610,13 @@ export default class implements PerfettoPlugin {
 
     const layoutByTrackIds = new Map<string, string>();
     for (const t of allTracks) {
-      const uri = `dev.perfetto.GpuByProcess#${t.upid}#${t.uriSuffix}`;
-      // Materialized: SliceTrack re-runs its dataset query inside every
-      // render query, once per visible slice, so the dataset must be a plain
-      // table rather than a filter + relayout over the GPU slices.
-      ctx.tracks.registerTrack({
-        uri,
-        renderer: await SliceTrack.createMaterialized({
-          trace: ctx,
-          uri,
-          dataset: await createLeafDataset(
-            ctx.engine,
-            sliceTable,
-            t.whereClause,
-            layoutByTrackIds,
-            trash,
-          ),
-          detailsPanel: () => new ThreadSliceDetailsPanel(ctx),
-        }),
-      });
+      const tableName = await createLeafTable(
+        ctx.engine,
+        sliceTable,
+        t.whereClause,
+        layoutByTrackIds,
+        trash,
+      );
 
       let processGroup = processGroups.getGroupForProcess(t.upid);
       if (processGroup === undefined) {
@@ -542,9 +664,13 @@ export default class implements PerfettoPlugin {
 
       parent.addChildInOrder(
         new TrackNode({
-          uri,
           name: t.leafName,
           sortOrder: t.leafSortOrder,
+          renderer: GPU_BY_PROCESS_TRACK_RENDERER.bind({tableName}),
+          facets: [
+            PROCESS_FACET.bind({upid: t.upid}),
+            TRACK_KIND_FACET.bind({kinds: [SLICE_TRACK_KIND]}),
+          ],
         }),
       );
     }

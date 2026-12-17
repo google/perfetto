@@ -691,7 +691,7 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
         controls: [
           showInTimelineLink(
             trace,
-            findProcessTrack(trace, upid, (k) => k === 'java_heap_graph')?.uri,
+            findProcessTrack(trace, upid, (k) => k === 'java_heap_graph')?.key,
             cur.eventId,
           ),
         ],

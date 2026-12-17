@@ -13,26 +13,14 @@
 // limitations under the License.
 
 import type {Trace} from '../../public/trace';
-import {STR, NUM, LONG, UNKNOWN} from '../../trace_processor/query_result';
-import {
-  type Dataset,
-  UnionDatasetWithLineage,
-} from '../../trace_processor/dataset';
-
-const RELATION_SCHEMA = {
-  id: NUM,
-  name: STR,
-  ts: LONG,
-  dur: LONG,
-  track_id: NUM,
-  depth: NUM,
-};
+import {TP_SLICE_FACET} from '../../public/track';
+import {NUM} from '../../trace_processor/query_result';
 
 export function getTrackUriForTrackId(trace: Trace, trackId: number): string {
-  const track = trace.tracks.findTrack((t) =>
-    t.tags?.trackIds?.includes(trackId),
+  const node = trace.currentWorkspace.flatTracks.find((n) =>
+    n.getFacet(TP_SLICE_FACET)?.trackIds.includes(trackId),
   );
-  return track?.uri || `/slice_${trackId}`;
+  return node?.key ?? `/slice_${trackId}`;
 }
 
 interface DepthTarget {
@@ -46,13 +34,11 @@ export async function enrichDepths(
   trace: Trace,
   targets: ReadonlyArray<DepthTarget>,
 ): Promise<void> {
-  const trackUris = new Set<string>();
   const eventIds = new Set<number>();
   const nodeMap = new Map<number, DepthTarget[]>();
 
   for (const target of targets) {
     if (target.trackUri) {
-      trackUris.add(target.trackUri);
       eventIds.add(target.id);
       if (!nodeMap.has(target.id)) nodeMap.set(target.id, []);
       nodeMap.get(target.id)!.push(target);
@@ -61,30 +47,12 @@ export async function enrichDepths(
 
   if (eventIds.size === 0) return;
 
-  const trackDatasets: Dataset[] = [];
-  for (const trackUri of trackUris) {
-    const track = trace.tracks.getTrack(trackUri);
-    if (track?.renderer?.getDataset) {
-      const ds = track.renderer.getDataset();
-      if (ds) trackDatasets.push(ds);
-    }
-  }
-
-  if (trackDatasets.length === 0) return;
-
-  const unionDataset = UnionDatasetWithLineage.create(trackDatasets);
   const idsArray = Array.from(eventIds);
-  const querySchema = {
-    ...RELATION_SCHEMA,
-    __groupid: NUM,
-    __partition: UNKNOWN,
-  };
-
-  const sql = `SELECT * FROM (${unionDataset.query(querySchema)}) WHERE id IN (${idsArray.join(',')})`;
+  const sql = `SELECT id, depth FROM slice WHERE id IN (${idsArray.join(',')})`;
 
   try {
     const result = await trace.engine.query(sql);
-    const it = result.iter(querySchema);
+    const it = result.iter({id: NUM, depth: NUM});
     while (it.valid()) {
       const nodes = nodeMap.get(it.id);
       if (nodes) {

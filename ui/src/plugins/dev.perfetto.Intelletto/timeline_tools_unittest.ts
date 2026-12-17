@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import {z} from 'zod';
 import {HighPrecisionTimeSpan} from '../../base/high_precision_time_span';
 import {Time} from '../../base/time';
 import type {Note, SpanNote} from '../../public/note';
@@ -19,11 +20,27 @@ import type {Selection} from '../../public/selection';
 import type {TabDescriptor} from '../../public/tab';
 import {DurationPrecision, TimestampFormat} from '../../public/timeline';
 import type {Trace} from '../../public/trace';
-import type {Track, TrackFilterCriteria} from '../../public/track';
+import {
+  CPU_FACET,
+  defineTrackComponent,
+  defineTrackRendererId,
+  TRACK_KIND_FACET,
+  type TrackComponent,
+  type TrackFilterCriteria,
+} from '../../public/track';
 import {TrackNode, Workspace} from '../../public/workspace';
 import {DrawerPanelVisibility} from '../../widgets/drawer_panel';
 import {registerTimelineTools} from './timeline_tools';
 import {ToolRegistry} from './tools';
+
+const TEST_TRACK_PARAMS_SCHEMA = z.object({
+  description: z.string().optional(),
+});
+
+const TEST_TRACK_RENDERER = defineTrackRendererId(
+  'test.MockTrack',
+  TEST_TRACK_PARAMS_SCHEMA,
+);
 
 function createFakeTrace() {
   const defaultWs = new Workspace('default');
@@ -33,7 +50,7 @@ function createFakeTrace() {
   const allWorkspaces: Workspace[] = [defaultWs];
   let currentWs: Workspace = defaultWs;
 
-  const registeredTracks = new Map<string, Track>();
+  const registeredRenderers = new Map<string, TrackComponent<unknown>>();
   const filterCriteria: TrackFilterCriteria[] = [];
   const criteriaFilters = new Map<string, string[]>();
   const filters = {
@@ -117,14 +134,19 @@ function createFakeTrace() {
       },
     },
     tracks: {
-      registerTrack(track: Track) {
-        registeredTracks.set(track.uri, track);
+      registerTrackRenderer<P>(component: TrackComponent<P>) {
+        registeredRenderers.set(
+          component.id,
+          component as TrackComponent<unknown>,
+        );
+        return {
+          [Symbol.dispose]: () => {
+            registeredRenderers.delete(component.id);
+          },
+        };
       },
-      getTrack(uri: string) {
-        return registeredTracks.get(uri);
-      },
-      getAllTracks() {
-        return Array.from(registeredTracks.values());
+      getTrackRenderer(id: string) {
+        return registeredRenderers.get(id);
       },
       findTrack: vi.fn(),
       registerTrackFilterCriteria(c: TrackFilterCriteria) {
@@ -238,7 +260,7 @@ function createFakeTrace() {
       },
     },
     search: {
-      registerSearchProvider: vi.fn(),
+      registerNodeSearchProvider: vi.fn(),
       search(text: string) {
         searchText = text;
         resultIndex = -1;
@@ -311,12 +333,29 @@ function setup() {
   const reg = new ToolRegistry();
   registerTimelineTools(reg, trace);
 
+  trace.tracks.registerTrackRenderer(
+    defineTrackComponent({
+      id: TEST_TRACK_RENDERER.id,
+      schema: TEST_TRACK_PARAMS_SCHEMA,
+      description: (params) => params.description,
+      createInstance: () => ({render: () => {}}),
+    }),
+  );
+
   const cpuGroup = new TrackNode({
     name: 'CPU',
     isSummary: true,
     collapsed: true,
   });
-  const cpu0 = new TrackNode({name: 'CPU 0', uri: 'perfetto.Cpu#0'});
+  const cpu0 = new TrackNode({
+    name: 'CPU 0',
+    uri: 'perfetto.Cpu#0',
+    renderer: TEST_TRACK_RENDERER.bind({description: 'CPU 0 scheduling'}),
+    facets: [
+      CPU_FACET.bind({cpu: 0}),
+      TRACK_KIND_FACET.bind({kinds: ['cpu_sched']}),
+    ],
+  });
   const cpu1 = new TrackNode({name: 'CPU 1', uri: 'perfetto.Cpu#1'});
   cpuGroup.addChildLast(cpu0);
   cpuGroup.addChildLast(cpu1);
@@ -327,28 +366,15 @@ function setup() {
     uri: 'perfetto.Proc#sf',
     subtitle: 'pid 123',
     chips: ['GPU'],
+    renderer: TEST_TRACK_RENDERER.bind({
+      description: 'SurfaceFlinger process',
+    }),
+    facets: [TRACK_KIND_FACET.bind({kinds: ['process']})],
   });
   headlessContainer.addChildLast(surfaceFlinger);
 
   trace.currentWorkspace.addChildLast(cpuGroup);
   trace.currentWorkspace.addChildLast(headlessContainer);
-
-  trace.tracks.registerTrack({
-    uri: 'perfetto.Cpu#0',
-    description: 'CPU 0 scheduling',
-    tags: {cpu: 0, kinds: ['cpu_sched']},
-    renderer: {
-      render: () => {},
-    },
-  });
-  trace.tracks.registerTrack({
-    uri: 'perfetto.Proc#sf',
-    description: 'SurfaceFlinger process',
-    tags: {kinds: ['process']},
-    renderer: {
-      render: () => {},
-    },
-  });
 
   return {trace, reg, cpuGroup, cpu0, cpu1, surfaceFlinger};
 }
@@ -389,14 +415,18 @@ describe('timeline_tools', () => {
     ]);
   });
 
-  test('get_track_details returns descriptor metadata', async () => {
+  test('get_track_details returns component metadata and facets', async () => {
     const {reg} = setup();
     const details = JSON.parse(
       await reg.call('get_track_details', {trackUri: 'perfetto.Cpu#0'}),
     );
     expect(details.name).toBe('CPU 0');
     expect(details.description).toBe('CPU 0 scheduling');
-    expect(details.tags).toEqual({cpu: 0, kinds: ['cpu_sched']});
+    expect(details.rendererId).toBe(TEST_TRACK_RENDERER.id);
+    expect(details.facets).toEqual({
+      [CPU_FACET.id]: {cpu: 0},
+      [TRACK_KIND_FACET.id]: {kinds: ['cpu_sched']},
+    });
   });
 
   test('pin_tracks and unpin_tracks avoid duplicates and support all', async () => {

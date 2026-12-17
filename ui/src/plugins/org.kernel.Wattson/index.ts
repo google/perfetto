@@ -13,20 +13,39 @@
 // limitations under the License.
 
 import './styles.scss';
-import {addWattsonThreadTrack} from './wattson_thread_utils';
-import type {App} from '../../public/app';
+import {z} from 'zod';
+import {AsyncMemo, AtomicTaskQueue} from '../../base/async_memo';
 import {createAggregationTab} from '../../components/aggregation_adapter';
-import {CounterTrack} from '../../components/tracks/counter_track';
-import {SliceTrack} from '../../components/tracks/slice_track';
+import {
+  type ChartHeightSize,
+  chartSizeDescriptor,
+  CounterTrack,
+  yDisplayDescriptor,
+  type YMode,
+  yModeDescriptor,
+  type YRange,
+  yRangeRoundingDescriptor,
+  yRangeSettingDescriptor,
+} from '../../components/tracks/counter_track';
+import {QUERY_COUNTER_CHART_HEIGHT_SCHEMA} from '../../components/tracks/query_counter_track';
+import {QUERY_SLICE_TRACK_RENDERER} from '../../components/tracks/query_slice_track';
+import type {App} from '../../public/app';
 import type {PerfettoPlugin} from '../../public/plugin';
+import type {RouteArgs} from '../../public/route_schema';
 import type {Trace} from '../../public/trace';
+import {
+  CPU_FACET,
+  defineTrackComponent,
+  defineTrackParamSetting,
+  defineTrackRendererId,
+  TRACK_KIND_FACET,
+  type TrackComponentInstance,
+} from '../../public/track';
 import {SLICE_TRACK_KIND} from '../../public/track_kinds';
 import {TrackNode} from '../../public/workspace';
 import type {Engine} from '../../trace_processor/engine';
+import {NUM} from '../../trace_processor/query_result';
 import SchedPlugin from '../dev.perfetto.Sched';
-import {SourceDataset} from '../../trace_processor/dataset';
-import {LONG, LONG_NULL, NUM, STR} from '../../trace_processor/query_result';
-import type {RouteArgs} from '../../public/route_schema';
 import {WattsonEstimateSelectionAggregator} from './estimate_aggregator';
 import {
   WattsonCpuPackageSelectionAggregator,
@@ -39,8 +58,163 @@ import {
   CPUSS_ESTIMATE_TRACK_KIND,
   GPUSS_ESTIMATE_TRACK_KIND,
   TPUSS_ESTIMATE_TRACK_KIND,
+  WATTSON_ESTIMATE_FACET,
 } from './track_kinds';
 import {createCpuWarnings, missingWattsonCpuConfigs} from './warning';
+import {addWattsonThreadTrack} from './wattson_thread_utils';
+
+export const WATTSON_ESTIMATE_TRACK_PARAMS_SCHEMA = z.object({
+  queryKey: z.string(),
+  yRangeSharingKey: z.string(),
+  missingEvents: z.array(z.string()).readonly().optional(),
+  yMode: z.enum(['value', 'delta', 'rate']).optional(),
+  yRange: z.enum(['all', 'viewport']).optional(),
+  yDisplay: z.enum(['zero', 'minmax', 'log']).optional(),
+  yRangeRounding: z.enum(['strict', 'human_readable']).optional(),
+  chartHeightSize: QUERY_COUNTER_CHART_HEIGHT_SCHEMA.optional(),
+});
+
+export type WattsonEstimateTrackParams = z.infer<
+  typeof WATTSON_ESTIMATE_TRACK_PARAMS_SCHEMA
+>;
+
+export const WATTSON_ESTIMATE_TRACK_RENDERER = defineTrackRendererId(
+  'org.kernel.Wattson.EstimateTrack',
+  WATTSON_ESTIMATE_TRACK_PARAMS_SCHEMA,
+);
+
+function registerWattsonEstimateTrackRenderer(trace: Trace): void {
+  if (
+    trace.tracks.getTrackRenderer(WATTSON_ESTIMATE_TRACK_RENDERER.id) !==
+    undefined
+  ) {
+    return;
+  }
+
+  let moduleIncluded: Promise<void> | undefined;
+  const ensureModule = () => {
+    if (moduleIncluded === undefined) {
+      moduleIncluded = trace.engine
+        .query(`INCLUDE PERFETTO MODULE wattson.ui.continuous_estimates;`)
+        .then(() => undefined);
+    }
+    return moduleIncluded;
+  };
+
+  trace.tracks.registerTrackRenderer(
+    defineTrackComponent<WattsonEstimateTrackParams>({
+      id: WATTSON_ESTIMATE_TRACK_RENDERER.id,
+      schema: WATTSON_ESTIMATE_TRACK_PARAMS_SCHEMA,
+      pluginId: 'org.kernel.Wattson',
+      description: (params) =>
+        params.missingEvents !== undefined && params.missingEvents.length > 0
+          ? createCpuWarnings([...params.missingEvents])
+          : undefined,
+      settings: [
+        defineTrackParamSetting({
+          descriptor: yModeDescriptor,
+          getValue: (p: WattsonEstimateTrackParams): YMode =>
+            p.yMode ?? 'value',
+          setValue: (p, yMode) => ({...p, yMode}),
+        }),
+        defineTrackParamSetting({
+          descriptor: yRangeSettingDescriptor,
+          getValue: (p: WattsonEstimateTrackParams): YRange =>
+            p.yRange ?? 'all',
+          setValue: (p, yRange) => ({...p, yRange}),
+        }),
+        defineTrackParamSetting({
+          descriptor: yDisplayDescriptor,
+          getValue: (
+            p: WattsonEstimateTrackParams,
+          ): 'zero' | 'minmax' | 'log' => p.yDisplay ?? 'zero',
+          setValue: (p, yDisplay) => ({...p, yDisplay}),
+        }),
+        defineTrackParamSetting({
+          descriptor: yRangeRoundingDescriptor,
+          getValue: (
+            p: WattsonEstimateTrackParams,
+          ): 'strict' | 'human_readable' =>
+            p.yRangeRounding ?? 'human_readable',
+          setValue: (p, yRangeRounding) => ({...p, yRangeRounding}),
+        }),
+        defineTrackParamSetting({
+          descriptor: chartSizeDescriptor,
+          getValue: (p: WattsonEstimateTrackParams): ChartHeightSize =>
+            p.chartHeightSize ?? 1,
+          setValue: (p, chartHeightSize) => ({...p, chartHeightSize}),
+        }),
+      ],
+      createInstance: ({
+        trackKey,
+      }): TrackComponentInstance<WattsonEstimateTrackParams> => {
+        const queue = new AtomicTaskQueue();
+        const moduleMemo = new AsyncMemo<boolean>(queue);
+        let currentParams: WattsonEstimateTrackParams | undefined;
+
+        const counterTrack = CounterTrack.create({
+          trace,
+          uri: trackKey,
+          sqlSource: () => {
+            const qk = currentParams?.queryKey ?? '';
+            return `SELECT ts, ${qk} AS value FROM _system_state_${qk}`;
+          },
+          unit: 'mW',
+        });
+
+        const syncDisplayOptions = (params: WattsonEstimateTrackParams) => {
+          counterTrack.setDisplayOptions({
+            yMode: params.yMode ?? 'value',
+            yRange: params.yRange ?? 'all',
+            yDisplay: params.yDisplay ?? 'zero',
+            yRangeRounding: params.yRangeRounding ?? 'human_readable',
+            chartHeightSize: params.chartHeightSize ?? 1,
+            unit: 'mW',
+            yRangeSharingKey: params.yRangeSharingKey,
+          });
+        };
+
+        return {
+          render(ctx, params) {
+            currentParams = params;
+            syncDisplayOptions(params);
+            const res = moduleMemo.use({
+              key: true,
+              compute: async () => {
+                await ensureModule();
+                return true;
+              },
+            });
+            if (res.data === undefined) {
+              return;
+            }
+            return counterTrack.render(ctx);
+          },
+          getHeight(params) {
+            syncDisplayOptions(params);
+            return counterTrack.getHeight();
+          },
+          onMouseMove(event, params) {
+            currentParams = params;
+            counterTrack.onMouseMove(event);
+          },
+          onMouseOut(params) {
+            currentParams = params;
+            counterTrack.onMouseOut();
+          },
+          renderTooltip(params) {
+            currentParams = params;
+            return counterTrack.renderTooltip();
+          },
+          [Symbol.dispose]() {
+            counterTrack[Symbol.dispose]();
+            moduleMemo.dispose();
+          },
+        };
+      },
+    }),
+  );
+}
 
 const WINDOW_MAP: Record<string, string> = {
   perfetto_wattson_markers: 'markers',
@@ -79,6 +253,8 @@ export default class Wattson implements PerfettoPlugin {
     if (!(markersSupported || cpuSupported || gpuSupported || tpuSupported)) {
       return;
     }
+
+    registerWattsonEstimateTrackRenderer(ctx);
 
     // Register selection aggregators that are common to all subsystems.
     ctx.selection.registerAreaSelectionTab(
@@ -157,26 +333,6 @@ export default class Wattson implements PerfettoPlugin {
   }
 }
 
-function makeWattsonEstimateTrack(
-  trace: Trace,
-  uri: string,
-  queryKey: string,
-  yRangeKey: string,
-): CounterTrack {
-  return CounterTrack.create({
-    trace,
-    uri,
-    sqlSource: `SELECT ts, ${queryKey} AS value FROM _system_state_${queryKey}`,
-    unit: 'mW',
-    yRangeSharingKey: yRangeKey,
-    onInit: async () => {
-      await trace.engine.query(
-        `INCLUDE PERFETTO MODULE wattson.ui.continuous_estimates;`,
-      );
-    },
-  });
-}
-
 async function hasWattsonMarkersSupport(engine: Engine): Promise<boolean> {
   const result = await engine.query(`
     INCLUDE PERFETTO MODULE wattson.windows;
@@ -223,29 +379,20 @@ async function hasWattsonTpuSupport(engine: Engine): Promise<boolean> {
   return !!result.firstRow({supported: NUM}).supported;
 }
 
-async function addWattsonMarkersElements(ctx: Trace, group: TrackNode) {
-  const uri = `/wattson/markers_window`;
-  const track = await SliceTrack.createMaterialized({
-    trace: ctx,
-    uri,
-    dataset: new SourceDataset({
-      schema: {
-        ts: LONG,
-        dur: LONG_NULL,
-        name: STR,
-      },
-      src: '_wattson_markers_window',
+async function addWattsonMarkersElements(_ctx: Trace, group: TrackNode) {
+  group.addChildInOrder(
+    new TrackNode({
+      name: 'Wattson markers window',
+      renderer: QUERY_SLICE_TRACK_RENDERER.bind({
+        sqlSource: '_wattson_markers_window',
+        hasId: false,
+        hasDur: true,
+        hasName: true,
+        modules: ['wattson.windows'],
+      }),
+      facets: [TRACK_KIND_FACET.bind({kinds: [SLICE_TRACK_KIND]})],
     }),
-    // Use default details panel
-  });
-  ctx.tracks.registerTrack({
-    uri,
-    tags: {
-      kinds: [SLICE_TRACK_KIND],
-    },
-    renderer: track,
-  });
-  group.addChildInOrder(new TrackNode({uri, name: 'Wattson markers window'}));
+  );
 }
 
 async function addWattsonCpuElements(
@@ -254,7 +401,6 @@ async function addWattsonCpuElements(
   missingEvents: string[],
 ) {
   const taskSummary = new WattsonTaskSummary(ctx.engine);
-  const warningDesc = createCpuWarnings(missingEvents);
 
   // CPUs estimate as part of CPU subsystem
   const cpuResult = await ctx.engine.query(
@@ -263,34 +409,36 @@ async function addWattsonCpuElements(
   const it = cpuResult.iter({cpu: NUM});
   for (; it.valid(); it.next()) {
     const queryKey = `cpu${it.cpu}_mw`;
-    const uri = `/wattson/cpu_subsystem_estimate_cpu${it.cpu}`;
-    ctx.tracks.registerTrack({
-      uri,
-      description: () => warningDesc,
-      renderer: makeWattsonEstimateTrack(ctx, uri, queryKey, `CpuSubsystem`),
-      tags: {
-        kinds: [CPUSS_ESTIMATE_TRACK_KIND],
-        wattson: `CPU${it.cpu}`,
-      },
-    });
     group.addChildInOrder(
       new TrackNode({
-        uri,
         name: `Cpu${it.cpu} estimate`,
+        renderer: WATTSON_ESTIMATE_TRACK_RENDERER.bind({
+          queryKey,
+          yRangeSharingKey: 'CpuSubsystem',
+          missingEvents: missingEvents.length > 0 ? missingEvents : undefined,
+        }),
+        facets: [
+          TRACK_KIND_FACET.bind({kinds: [CPUSS_ESTIMATE_TRACK_KIND]}),
+          WATTSON_ESTIMATE_FACET.bind({wattson: `CPU${it.cpu}`}),
+          CPU_FACET.bind({cpu: it.cpu}),
+        ],
       }),
     );
   }
 
-  const uri = `/wattson/cpu_subsystem_estimate_dsu_scu`;
-  ctx.tracks.registerTrack({
-    uri,
-    renderer: makeWattsonEstimateTrack(ctx, uri, `dsu_scu_mw`, `CpuSubsystem`),
-    tags: {
-      kinds: [CPUSS_ESTIMATE_TRACK_KIND],
-      wattson: 'Dsu_Scu',
-    },
-  });
-  group.addChildInOrder(new TrackNode({uri, name: `DSU/SCU estimate`}));
+  group.addChildInOrder(
+    new TrackNode({
+      name: `DSU/SCU estimate`,
+      renderer: WATTSON_ESTIMATE_TRACK_RENDERER.bind({
+        queryKey: 'dsu_scu_mw',
+        yRangeSharingKey: 'CpuSubsystem',
+      }),
+      facets: [
+        TRACK_KIND_FACET.bind({kinds: [CPUSS_ESTIMATE_TRACK_KIND]}),
+        WATTSON_ESTIMATE_FACET.bind({wattson: 'Dsu_Scu'}),
+      ],
+    }),
+  );
 
   // Register selection aggregators.
   ctx.selection.registerAreaSelectionTab(
@@ -326,31 +474,37 @@ async function isProcessMetadataPresent(engine: Engine) {
 }
 
 async function addWattsonGpuElements(ctx: Trace, group: TrackNode) {
-  const id = `/wattson/gpu_subsystem_estimate`;
-  ctx.tracks.registerTrack({
-    uri: id,
-    renderer: makeWattsonEstimateTrack(ctx, id, `gpu_mw`, `GpuSubsystem`),
-    tags: {
-      kinds: [GPUSS_ESTIMATE_TRACK_KIND],
-      wattson: 'Gpu',
-    },
-  });
-  group.addChildInOrder(new TrackNode({uri: id, name: `GPU Estimate`}));
+  group.addChildInOrder(
+    new TrackNode({
+      name: `GPU Estimate`,
+      renderer: WATTSON_ESTIMATE_TRACK_RENDERER.bind({
+        queryKey: 'gpu_mw',
+        yRangeSharingKey: 'GpuSubsystem',
+      }),
+      facets: [
+        TRACK_KIND_FACET.bind({kinds: [GPUSS_ESTIMATE_TRACK_KIND]}),
+        WATTSON_ESTIMATE_FACET.bind({wattson: 'Gpu'}),
+      ],
+    }),
+  );
 
   ctx.selection.registerAreaSelectionTab(
     createAggregationTab(ctx, new WattsonGpuPackageSelectionAggregator()),
   );
 }
 
-async function addWattsonTpuElements(ctx: Trace, group: TrackNode) {
-  const id = `/wattson/tpu_subsystem_estimate`;
-  ctx.tracks.registerTrack({
-    uri: id,
-    renderer: makeWattsonEstimateTrack(ctx, id, `tpu_mw`, `TpuSubsystem`),
-    tags: {
-      kinds: [TPUSS_ESTIMATE_TRACK_KIND],
-      wattson: 'Tpu',
-    },
-  });
-  group.addChildInOrder(new TrackNode({uri: id, name: `TPU Estimate`}));
+async function addWattsonTpuElements(_ctx: Trace, group: TrackNode) {
+  group.addChildInOrder(
+    new TrackNode({
+      name: `TPU Estimate`,
+      renderer: WATTSON_ESTIMATE_TRACK_RENDERER.bind({
+        queryKey: 'tpu_mw',
+        yRangeSharingKey: 'TpuSubsystem',
+      }),
+      facets: [
+        TRACK_KIND_FACET.bind({kinds: [TPUSS_ESTIMATE_TRACK_KIND]}),
+        WATTSON_ESTIMATE_FACET.bind({wattson: 'Tpu'}),
+      ],
+    }),
+  );
 }

@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import {z} from 'zod';
 import {
   LONG,
   LONG_NULL,
@@ -22,17 +23,120 @@ import {
 } from '../../trace_processor/query_result';
 import type {Trace} from '../../public/trace';
 import type {PerfettoPlugin} from '../../public/plugin';
+import {
+  defineTrackComponent,
+  defineTrackRendererId,
+  type TrackComponentInstance,
+} from '../../public/track';
 import {SliceTrack} from '../../components/tracks/slice_track';
 import {SourceDataset} from '../../trace_processor/dataset';
 import {TrackNode} from '../../public/workspace';
-import {Time} from '../../base/time';
+import {Duration, Time} from '../../base/time';
 import type {App} from '../../public/app';
 import type {RouteArgs} from '../../public/route_schema';
 import ProcessThreadGroupsPlugin from '../dev.perfetto.ProcessThreadGroups';
 import {AnrDetailsPanel} from './details_panel';
 import {findMainThreadTrackUri, scrollToTrackAndSelect} from './navigate';
 
-const ANR_TRACK_URI = '/android_anrs';
+export const ANR_TRACK_PARAMS_SCHEMA = z.object({});
+
+export type AnrTrackParams = z.infer<typeof ANR_TRACK_PARAMS_SCHEMA>;
+
+export const ANR_TRACK_RENDERER = defineTrackRendererId(
+  'com.android.AndroidAnrTrack',
+  ANR_TRACK_PARAMS_SCHEMA,
+);
+
+const ANR_SQL_SOURCE = `
+  SELECT
+    row_number() OVER (ORDER BY ts) AS id,
+    ts - coalesce(anr_dur_ms, default_anr_dur_ms, 0) * 1000000 AS ts,
+    coalesce(anr_dur_ms, default_anr_dur_ms, 0) * 1000000 AS dur,
+    process_name || ' ' || pid || ' : ' || anr_type AS name,
+    upid,
+    process_name,
+    pid,
+    anr_type,
+    subject
+  FROM android_anrs
+`;
+
+function registerAnrTrackRenderer(trace: Trace): void {
+  if (trace.tracks.getTrackRenderer(ANR_TRACK_RENDERER.id) !== undefined) {
+    return;
+  }
+
+  trace.tracks.registerTrackRenderer(
+    defineTrackComponent<AnrTrackParams>({
+      id: ANR_TRACK_RENDERER.id,
+      schema: ANR_TRACK_PARAMS_SCHEMA,
+      createInstance: ({trackKey}): TrackComponentInstance<AnrTrackParams> => {
+        const sliceTrack = SliceTrack.create({
+          trace,
+          uri: trackKey,
+          dataset: new SourceDataset({
+            schema: {
+              id: NUM,
+              ts: LONG,
+              dur: LONG_NULL,
+              name: STR,
+              upid: NUM_NULL,
+              process_name: STR,
+              pid: NUM_NULL,
+              anr_type: STR,
+              subject: STR_NULL,
+            },
+            src: ANR_SQL_SOURCE,
+          }),
+          detailsPanel: () => new AnrDetailsPanel(trace),
+        });
+
+        return {
+          render: (ctx) => sliceTrack.render(ctx),
+          getHeight: () => sliceTrack.getHeight(),
+          getSliceVerticalBounds: (depth) =>
+            sliceTrack.getSliceVerticalBounds(depth),
+          getTrackShellButtons: () => sliceTrack.getTrackShellButtons(),
+          onMouseMove: (event) => sliceTrack.onMouseMove(event),
+          onMouseClick: (event) => sliceTrack.onMouseClick(event),
+          onMouseDoubleClick: (event) => sliceTrack.onMouseDoubleClick(event),
+          onMouseOut: () => sliceTrack.onMouseOut(),
+          renderTooltip: () => sliceTrack.renderTooltip(),
+          getSnapPoint: (targetTime, thresholdPx, timescale) =>
+            sliceTrack.getSnapPoint(targetTime, thresholdPx, timescale),
+          [Symbol.dispose]: () => sliceTrack[Symbol.dispose](),
+        };
+      },
+      async resolveEventBounds(eventId) {
+        const res = await trace.engine.query(`
+          SELECT ts, dur, upid, process_name, pid, anr_type, subject
+          FROM (${ANR_SQL_SOURCE})
+          WHERE id = ${eventId}
+        `);
+        const row = res.maybeFirstRow({
+          ts: LONG,
+          dur: LONG_NULL,
+          upid: NUM_NULL,
+          process_name: STR,
+          pid: NUM_NULL,
+          anr_type: STR,
+          subject: STR_NULL,
+        });
+        if (row === undefined) return undefined;
+        return {
+          ts: Time.fromRaw(row.ts),
+          dur: row.dur !== null ? Duration.fromRaw(row.dur) : Duration.ZERO,
+          upid: row.upid,
+          process_name: row.process_name,
+          pid: row.pid,
+          anr_type: row.anr_type,
+          subject: row.subject,
+        };
+      },
+      detailsPanel: () => new AnrDetailsPanel(trace),
+    }),
+  );
+}
 
 interface AnrArgs {
   processName?: string;
@@ -95,58 +199,20 @@ export default class AndroidAnr implements PerfettoPlugin {
       return;
     }
 
-    ctx.tracks.registerTrack({
-      uri: ANR_TRACK_URI,
-      renderer: await SliceTrack.createMaterialized({
-        trace: ctx,
-        uri: ANR_TRACK_URI,
-        dataset: new SourceDataset({
-          schema: {
-            ts: LONG,
-            dur: LONG_NULL,
-            name: STR,
-            upid: NUM_NULL,
-            process_name: STR,
-            pid: NUM_NULL,
-            anr_type: STR,
-            subject: STR_NULL,
-          },
-          src: `
-            SELECT
-              ts - coalesce(anr_dur_ms, default_anr_dur_ms, 0) * 1000000 AS ts,
-              coalesce(anr_dur_ms, default_anr_dur_ms, 0) * 1000000 AS dur,
-              process_name || ' ' || pid || ' : ' || anr_type AS name,
-              upid,
-              process_name,
-              pid,
-              anr_type,
-              subject
-            FROM android_anrs
-          `,
-        }),
-        detailsPanel: () => new AnrDetailsPanel(ctx),
-      }),
-    });
+    registerAnrTrackRenderer(ctx);
 
     // Needs a sort order lower than 'Ftrace Events' so that it is prioritized in the UI.
     const anrTrack = new TrackNode({
       name: 'Android ANRs',
-      uri: ANR_TRACK_URI,
       sortOrder: -6,
+      renderer: ANR_TRACK_RENDERER.bind({}),
     });
     ctx.defaultWorkspace.addChildInOrder(anrTrack);
 
-    await this.selectAnr(ctx, anrArgs);
+    await this.selectAnr(ctx, anrArgs, anrTrack);
   }
 
-  private pinAnrTrack(ctx: Trace) {
-    const trackNode = ctx.currentWorkspace.getTrackByUri(ANR_TRACK_URI);
-    if (trackNode) {
-      trackNode.pin();
-    }
-  }
-
-  private async selectAnr(ctx: Trace, args: AnrArgs) {
+  private async selectAnr(ctx: Trace, args: AnrArgs, anrTrack: TrackNode) {
     const e = ctx.engine;
 
     const whereFilters = [];
@@ -212,7 +278,7 @@ export default class AndroidAnr implements PerfettoPlugin {
       mainThreadTrackId: it.main_thread_track_id,
     };
 
-    this.pinAnrTrack(ctx);
+    anrTrack.pin();
 
     const startTime = Time.fromRaw(BigInt(anrInfo.ts));
 
@@ -223,7 +289,7 @@ export default class AndroidAnr implements PerfettoPlugin {
         ) as ProcessThreadGroupsPlugin
       ).getGroupForProcess(anrInfo.upid);
 
-      if (!group?.uri) {
+      if (!group) {
         return;
       }
       group.expand();
@@ -238,7 +304,7 @@ export default class AndroidAnr implements PerfettoPlugin {
 
       scrollToTrackAndSelect(
         ctx,
-        group.uri,
+        group.key,
         tracksToSelect,
         startTime,
         anrInfo.dur,

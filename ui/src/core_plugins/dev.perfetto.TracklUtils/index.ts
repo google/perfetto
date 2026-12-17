@@ -18,8 +18,7 @@ import type {PerfettoPlugin} from '../../public/plugin';
 import {AppImpl} from '../../core/app_impl';
 import type {TraceImpl} from '../../core/trace_impl';
 import {getTimeSpanOfSelectionOrVisibleWindow} from '../../public/utils';
-import {exists} from '../../base/utils';
-import {LONG, NUM, NUM_NULL} from '../../trace_processor/query_result';
+import {NUM} from '../../trace_processor/query_result';
 import {THREAD_FACET} from '../../public/track';
 import type {TrackNode, Workspace} from '../../public/workspace';
 import type {App} from '../../public/app';
@@ -525,31 +524,7 @@ async function selectAdjacentTrackEvent(
     return;
   }
 
-  if (direction === 'up' || direction === 'down') {
-    return;
-  }
-
-  const td = ctx.tracks.getTrack(selection.trackUri);
-  const dataset = td?.renderer.getDataset?.();
-  if (!dataset || !dataset.implements({id: NUM, ts: LONG})) return;
-
-  const windowFunc = direction === 'next' ? 'LEAD' : 'LAG';
-  const result = await ctx.engine.query(`
-      WITH
-        CTE AS (
-          SELECT
-            id,
-            ${windowFunc}(id) OVER (ORDER BY ts) AS resultId
-          FROM (${dataset.query()})
-        )
-      SELECT * FROM CTE WHERE id = ${selection.eventId}
-    `);
-  const resultId = result.maybeFirstRow({resultId: NUM_NULL})?.resultId;
-  if (!exists(resultId)) return;
-
-  ctx.selection.selectTrackEvent(selection.trackUri, resultId, {
-    scrollToSelection: true,
-  });
+  return;
 }
 
 // Helper function to get a regex from an argument or prompt the user for one.
@@ -726,21 +701,9 @@ function copyMainThreadTracksToWorkspace(
   ctx: Trace,
   workspaceName: string,
 ): void {
-  const matched = new Map<string, TrackNode>();
-  for (const track of ctx.tracks.getAllTracks()) {
-    if (track.tags?.isMainThread === true) {
-      const node = ctx.currentWorkspace.getTrackByUri(track.uri);
-      if (node !== undefined) {
-        matched.set(node.id, node);
-      }
-    }
-  }
-  for (const node of ctx.currentWorkspace.flatTracks) {
-    if (node.getFacet(THREAD_FACET)?.isMainThread === true) {
-      matched.set(node.id, node);
-    }
-  }
-  const tracks = Array.from(matched.values());
+  const tracks = ctx.currentWorkspace.flatTracks.filter(
+    (node) => node.getFacet(THREAD_FACET)?.isMainThread === true,
+  );
 
   const targetWorkspace =
     ctx.workspaces.all.find((ws) => ws.title === workspaceName) ??

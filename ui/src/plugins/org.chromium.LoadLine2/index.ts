@@ -12,14 +12,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {SliceTrack} from '../../components/tracks/slice_track';
+import {QUERY_SLICE_TRACK_RENDERER} from '../../components/tracks/query_slice_track';
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
 import {TrackNode} from '../../public/workspace';
-import {SourceDataset} from '../../trace_processor/dataset';
-import {LONG, NUM, STR} from '../../trace_processor/query_result';
-import {registerBreakdownTrack} from './breakdown_track';
-import {registerJsScriptLifecycleTrack} from './js_script_track';
+import {NUM} from '../../trace_processor/query_result';
+import {
+  LOADLINE2_BREAKDOWN_TRACK_RENDERER,
+  registerLoadLine2BreakdownTrackRenderer,
+} from './breakdown_track';
+import {
+  LOADLINE2_JS_SCRIPT_LIFECYCLE_TRACK_RENDERER,
+  registerJsScriptLifecycleTrackRenderer,
+} from './js_script_track';
 import {
   JS_SCRIPT_LIFECYCLE_QUERY,
   METRIC_QUERY,
@@ -43,30 +48,8 @@ export default class LoadLine2Plugin implements PerfettoPlugin {
       return;
     }
     await prepareTables(trace);
-    registerMetricTrack(
-      trace,
-      METRIC_TRACK_URI,
-      '_chrome_loadline2_plugin_metric',
-    );
-    registerBreakdownTrack(
-      trace,
-      VISUAL_TRACK_URI,
-      '_chrome_loadline2_plugin_visual_breakdown',
-      'visual',
-      'Breakdown of LoadLine 2 visual metric stages and subsystems.',
-    );
-    registerBreakdownTrack(
-      trace,
-      INTERACTIVE_TRACK_URI,
-      '_chrome_loadline2_plugin_interactive_breakdown',
-      'interactive',
-      'Breakdown of LoadLine 2 interactive metric stages and subsystems.',
-    );
-    registerJsScriptLifecycleTrack(
-      trace,
-      JS_SCRIPT_LIFECYCLE_TRACK_URI,
-      '_chrome_loadline2_plugin_js_script_lifecycle',
-    );
+    registerLoadLine2BreakdownTrackRenderer(trace);
+    registerJsScriptLifecycleTrackRenderer(trace);
     addTracks(trace);
   }
 }
@@ -90,46 +73,45 @@ async function prepareTables(trace: Trace): Promise<void> {
   await trace.engine.query(JS_SCRIPT_LIFECYCLE_QUERY);
 }
 
-function registerMetricTrack(trace: Trace, uri: string, src: string): void {
-  trace.tracks.registerTrack({
-    uri,
-    description: 'High-level story, interactive, and visual durations.',
-    renderer: SliceTrack.create({
-      trace,
-      uri,
-      dataset: new SourceDataset({
-        src,
-        schema: {
-          id: NUM,
-          ts: LONG,
-          dur: LONG,
-          depth: NUM,
-          name: STR,
-          page: STR,
-        },
-      }),
-    }),
-  });
-}
-
 function addTracks(trace: Trace): void {
   const metricTrack = new TrackNode({
     uri: METRIC_TRACK_URI,
     name: 'LoadLine 2 metrics',
+    renderer: QUERY_SLICE_TRACK_RENDERER.bind({
+      sqlSource: '_chrome_loadline2_plugin_metric',
+      hasId: true,
+      hasDepth: true,
+      description: 'High-level story, interactive, and visual durations.',
+    }),
   });
   trace.defaultWorkspace.addChildInOrder(metricTrack);
 
   const visualBreakdownTrack = new TrackNode({
     uri: VISUAL_TRACK_URI,
     name: 'Visual metric breakdown',
+    renderer: LOADLINE2_BREAKDOWN_TRACK_RENDERER.bind({
+      src: '_chrome_loadline2_plugin_visual_breakdown',
+      metric: 'visual',
+      description:
+        'Breakdown of LoadLine 2 visual metric stages and subsystems.',
+    }),
   });
   const interactiveBreakdownTrack = new TrackNode({
     uri: INTERACTIVE_TRACK_URI,
     name: 'Interactive metric breakdown',
+    renderer: LOADLINE2_BREAKDOWN_TRACK_RENDERER.bind({
+      src: '_chrome_loadline2_plugin_interactive_breakdown',
+      metric: 'interactive',
+      description:
+        'Breakdown of LoadLine 2 interactive metric stages and subsystems.',
+    }),
   });
   const jsScriptLifecycleTrack = new TrackNode({
     uri: JS_SCRIPT_LIFECYCLE_TRACK_URI,
     name: 'JS script lifecycle',
+    renderer: LOADLINE2_JS_SCRIPT_LIFECYCLE_TRACK_RENDERER.bind({
+      src: '_chrome_loadline2_plugin_js_script_lifecycle',
+    }),
   });
 
   metricTrack.addChildLast(visualBreakdownTrack);

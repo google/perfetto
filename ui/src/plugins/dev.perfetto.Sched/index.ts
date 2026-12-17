@@ -13,14 +13,22 @@
 // limitations under the License.
 
 import './styles.scss';
-import m from 'mithril';
 import {removeFalsyValues} from '../../base/array_utils';
-import {Icons} from '../../base/semantic_icons';
+import {sqliteString} from '../../base/string_utils';
 import {type duration, type time, Time} from '../../base/time';
 import {createAggregationTab} from '../../components/aggregation_adapter';
+import {QUERY_COUNTER_TRACK_RENDERER} from '../../components/tracks/query_counter_track';
 import type {MinimapRow} from '../../public/minimap';
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
+import {
+  CPU_FACET,
+  PROCESS_FACET,
+  SCHED_SLICE_FACET,
+  THREAD_FACET,
+  THREAD_STATE_FACET,
+  TRACK_KIND_FACET,
+} from '../../public/track';
 import {
   CPU_SLICE_TRACK_KIND,
   THREAD_STATE_TRACK_KIND,
@@ -41,19 +49,20 @@ import {
 } from '../../trace_processor/query_result';
 import {escapeSearchQuery} from '../../trace_processor/query_utils';
 import {createPerfettoTable} from '../../trace_processor/sql_utils';
-import {Anchor} from '../../widgets/anchor';
 import ProcessThreadGroupsPlugin from '../dev.perfetto.ProcessThreadGroups';
 import ThreadPlugin from '../dev.perfetto.Thread';
-import {ActiveCPUCountTrack, CPUType} from './active_cpu_count';
+import {CPUType} from './active_cpu_count';
 import {uriForSchedTrack} from './common';
 import {CpuSliceSelectionAggregator} from './cpu_slice_selection_aggregator';
-import {createCpuSliceTrack} from './cpu_slice_track';
 import {
-  RunnableThreadCountTrack,
-  UninterruptibleSleepThreadCountTrack,
-} from './thread_count';
+  CPU_SLICE_TRACK_RENDERER,
+  registerCpuSliceTrackRenderer,
+} from './cpu_slice_track';
 import {ThreadStateSelectionAggregator} from './thread_state_selection_aggregator';
-import {createThreadStateTrack} from './thread_state_track';
+import {
+  registerThreadStateTrackRenderer,
+  THREAD_STATE_TRACK_RENDERER,
+} from './thread_state_track';
 import {WakerOverlay} from './waker_overlay';
 import {Cpu} from '../../components/cpu';
 import type {App} from '../../public/app';
@@ -120,6 +129,10 @@ export default class SchedPlugin implements PerfettoPlugin {
       return;
     }
 
+    const threads = ctx.plugins.getPlugin(ThreadPlugin).getThreadMap();
+    registerCpuSliceTrackRenderer(ctx, threads);
+    registerThreadStateTrackRenderer(ctx);
+
     await this.addCpuSliceTracks(ctx, cpus);
     await this.addThreadStateTracks(ctx);
     await this.addMinimapProvider(ctx);
@@ -129,31 +142,31 @@ export default class SchedPlugin implements PerfettoPlugin {
       id: 'dev.perfetto.SelectAllThreadStateTracks',
       name: 'Select all thread state tracks',
       callback: () => {
-        const tracks = ctx.tracks
-          .getAllTracks()
-          .filter((t) => t.tags?.kinds?.includes(THREAD_STATE_TRACK_KIND));
+        const tracks = ctx.currentWorkspace.flatTracks.filter((n) =>
+          n.hasFacet(THREAD_STATE_FACET),
+        );
         ctx.selection.selectArea({
-          trackUris: tracks.map((t) => t.uri),
+          trackUris: tracks.map((t) => t.key),
           start: ctx.traceInfo.start,
           end: ctx.traceInfo.end,
         });
       },
     });
 
-    ctx.search.registerSearchProvider({
+    ctx.search.registerNodeSearchProvider({
       name: 'Sched Slices',
-      selectTracks(tracks) {
-        return tracks
-          .filter((t) => t.tags?.kinds?.includes(CPU_SLICE_TRACK_KIND))
-          .filter((track) =>
-            track.renderer.getDataset?.()?.implements({utid: NUM_NULL}),
-          );
-      },
-      async getSearchFilter(searchTerm) {
-        // Look up all the utids of threads and processes that match the search
-        // term, and return a filter on those utids.
+      async search(nodes, searchTerm, engine) {
+        const trackKeyByUcpu = new Map<number, string>();
+        for (const node of nodes) {
+          const facet = node.getFacet(SCHED_SLICE_FACET);
+          if (facet !== undefined) {
+            trackKeyByUcpu.set(facet.ucpu ?? facet.cpu, node.key);
+          }
+        }
+        if (trackKeyByUcpu.size === 0) return [];
+
         const searchLiteral = escapeSearchQuery(searchTerm);
-        const utidRes = await ctx.engine.query(`
+        const utidRes = await engine.query(`
           SELECT utid
           FROM thread
           JOIN process USING(upid)
@@ -161,14 +174,32 @@ export default class SchedPlugin implements PerfettoPlugin {
             thread.name GLOB ${searchLiteral} OR
             process.name GLOB ${searchLiteral}
         `);
-        const utids = [];
+        const utids: number[] = [];
         for (const it = utidRes.iter({utid: NUM}); it.valid(); it.next()) {
           utids.push(it.utid);
         }
-        return {
-          where: `utid IN (${utids.join()})`,
-          columns: {utid: NUM_NULL},
-        };
+        if (utids.length === 0) return [];
+
+        const ucpuList = Array.from(trackKeyByUcpu.keys()).join(',');
+        const res = await engine.query(`
+          SELECT id, ts, ucpu
+          FROM non_idle_sched_slices
+          WHERE ucpu IN (${ucpuList}) AND utid IN (${utids.join(',')})
+          ORDER BY ts
+        `);
+        const matches = [];
+        const it = res.iter({id: NUM, ts: LONG, ucpu: NUM});
+        for (; it.valid(); it.next()) {
+          const trackKey = trackKeyByUcpu.get(it.ucpu);
+          if (trackKey !== undefined) {
+            matches.push({
+              eventId: it.id,
+              ts: Time.fromRaw(it.ts),
+              trackKey,
+            });
+          }
+        }
+        return matches;
       },
     });
   }
@@ -212,31 +243,22 @@ export default class SchedPlugin implements PerfettoPlugin {
       const sizeStr = size === undefined ? `` : ` (${size})`;
       const name = `CPU ${cpu.cpu} Scheduling${sizeStr}${cpu.maybeMachineLabel()}`;
 
-      const threads = ctx.plugins.getPlugin(ThreadPlugin).getThreadMap();
-      ctx.tracks.registerTrack({
-        description: () => {
-          return m('', [
-            `Shows which threads were running on CPU ${cpu.toString()} over time.`,
-            m('br'),
-            m(
-              Anchor,
-              {
-                href: 'https://perfetto.dev/docs/data-sources/cpu-scheduling',
-                target: '_blank',
-                icon: Icons.ExternalLink,
-              },
-              'Documentation',
-            ),
-          ]);
-        },
-        uri,
-        tags: {
-          kinds: [CPU_SLICE_TRACK_KIND],
-          cpu: cpu.ucpu,
-        },
-        renderer: createCpuSliceTrack(ctx, uri, table.name, cpu.ucpu, threads),
-      });
-      group.addChildInOrder(new TrackNode({name, uri}));
+      group.addChildInOrder(
+        new TrackNode({
+          name,
+          uri,
+          renderer: CPU_SLICE_TRACK_RENDERER.bind({
+            tableName: table.name,
+            ucpu: cpu.ucpu,
+            cpuLabel: cpu.toString(),
+          }),
+          facets: [
+            SCHED_SLICE_FACET.bind({cpu: cpu.cpu, ucpu: cpu.ucpu}),
+            CPU_FACET.bind({cpu: cpu.cpu, ucpu: cpu.ucpu}),
+            TRACK_KIND_FACET.bind({kinds: [CPU_SLICE_TRACK_KIND]}),
+          ],
+        }),
+      );
     }
     if (group.children.length > 0) {
       ctx.defaultWorkspace.addChildInOrder(group);
@@ -328,33 +350,6 @@ export default class SchedPlugin implements PerfettoPlugin {
       });
 
       const uri = uriForThreadStateTrack(upid, utid);
-      ctx.tracks.registerTrack({
-        uri,
-        description: () => {
-          return m('', [
-            `Shows the scheduling state of the thread over time, e.g. Running, Runnable, Sleeping.`,
-            m('br'),
-            m(
-              Anchor,
-              {
-                href: 'https://perfetto.dev/docs/data-sources/cpu-scheduling',
-                target: '_blank',
-                icon: Icons.ExternalLink,
-              },
-              'Documentation',
-            ),
-          ]);
-        },
-        tags: {
-          kinds: [THREAD_STATE_TRACK_KIND],
-          utid,
-          upid: upid ?? undefined,
-          ...(isKernelThread === 1 && {kernelThread: true}),
-          ...(isMainThread === 1 && {isMainThread: true}),
-        },
-        renderer: createThreadStateTrack(ctx, uri, utid),
-      });
-
       const group = ctx.plugins
         .getPlugin(ProcessThreadGroupsPlugin)
         .getGroupForThread(utid);
@@ -365,6 +360,21 @@ export default class SchedPlugin implements PerfettoPlugin {
         chips: removeFalsyValues([
           isKernelThread === 0 && isMainThread === 1 && 'main thread',
         ]),
+        renderer: THREAD_STATE_TRACK_RENDERER.bind({utid}),
+        facets: [
+          THREAD_STATE_FACET.bind({
+            utid,
+            ...(upid !== null ? {upid} : {}),
+          }),
+          THREAD_FACET.bind({
+            utid,
+            ...(upid !== null ? {upid} : {}),
+            isMainThread: isMainThread === 1,
+            isKernelThread: isKernelThread === 1,
+          }),
+          ...(upid !== null ? [PROCESS_FACET.bind({upid})] : []),
+          TRACK_KIND_FACET.bind({kinds: [THREAD_STATE_TRACK_KIND]}),
+        ],
       });
       group?.addChildInOrder(track);
     }
@@ -474,17 +484,19 @@ export default class SchedPlugin implements PerfettoPlugin {
 
       const runnableThreadCountTitle = `Runnable thread count${suffix}`;
       const runnableThreadCountUri = `/runnable_thread_count${uriSuffix}`;
-      ctx.tracks.registerTrack({
-        uri: runnableThreadCountUri,
-        renderer: new RunnableThreadCountTrack(
-          ctx,
-          runnableThreadCountUri,
-          machine.machine,
-        ),
-      });
       const runnableThreadCountTrackNode = new TrackNode({
         name: runnableThreadCountTitle,
         uri: runnableThreadCountUri,
+        renderer: QUERY_COUNTER_TRACK_RENDERER.bind({
+          sqlSource: `
+            select ts, runnable_thread_count as value
+            from sched_runnable_thread_count
+            where machine_id = ${machine.machine}
+          `,
+          yRangeRounding: 'strict',
+          yRange: 'viewport',
+          modules: ['sched.thread_level_parallelism'],
+        }),
       });
       summaryGroup.addChildLast(runnableThreadCountTrackNode);
       // This command only pins the track but the name remains for legacy reasons.
@@ -496,17 +508,19 @@ export default class SchedPlugin implements PerfettoPlugin {
 
       const uninterruptibleSleepThreadCountUri = `/uninterruptible_sleep_thread_count${uriSuffix}`;
       const uninterruptibleSleepThreadCountTitle = `Uninterruptible Sleep thread count${suffix}`;
-      ctx.tracks.registerTrack({
-        uri: uninterruptibleSleepThreadCountUri,
-        renderer: new UninterruptibleSleepThreadCountTrack(
-          ctx,
-          uninterruptibleSleepThreadCountUri,
-          machine.machine,
-        ),
-      });
       const uninterruptibleSleepThreadCountTrackNode = new TrackNode({
         name: uninterruptibleSleepThreadCountTitle,
         uri: uninterruptibleSleepThreadCountUri,
+        renderer: QUERY_COUNTER_TRACK_RENDERER.bind({
+          sqlSource: `
+            select ts, uninterruptible_sleep_thread_count as value
+            from sched_uninterruptible_sleep_thread_count
+            where machine_id = ${machine.machine}
+          `,
+          yRangeRounding: 'strict',
+          yRange: 'viewport',
+          modules: ['sched.thread_level_parallelism'],
+        }),
       });
       summaryGroup.addChildLast(uninterruptibleSleepThreadCountTrackNode);
       ctx.commands.registerCommand({
@@ -517,17 +531,22 @@ export default class SchedPlugin implements PerfettoPlugin {
 
       const activeCpuCountUri = uriForActiveCPUCountTrack(machine.machine);
       const activeCpuCountTitle = `Active CPU count${suffix}`;
-      ctx.tracks.registerTrack({
-        uri: activeCpuCountUri,
-        renderer: new ActiveCPUCountTrack(
-          activeCpuCountUri,
-          ctx,
-          machine.machine,
-        ),
-      });
       const activeCpuCountTrackNode = new TrackNode({
         name: activeCpuCountTitle,
         uri: activeCpuCountUri,
+        renderer: QUERY_COUNTER_TRACK_RENDERER.bind({
+          sqlSource: `
+            select ts, active_cpu_count as value
+            from sched_active_cpu_count
+            where machine_id = ${machine.machine}
+          `,
+          yRangeRounding: 'strict',
+          yRange: 'viewport',
+          modules: [
+            'sched.thread_level_parallelism',
+            'android.cpu.cluster_type',
+          ],
+        }),
       });
       summaryGroup.addChildLast(activeCpuCountTrackNode);
       ctx.commands.registerCommand({
@@ -542,18 +561,22 @@ export default class SchedPlugin implements PerfettoPlugin {
           cpuType,
         );
         const activeCpuTypeCountTitle = `Active CPU count: ${cpuType}${suffix}`;
-        ctx.tracks.registerTrack({
-          uri: activeCpuTypeCountUri,
-          renderer: new ActiveCPUCountTrack(
-            activeCpuTypeCountUri,
-            ctx,
-            machine.machine,
-            cpuType,
-          ),
-        });
         const activeCpuTypeCountTrackNode = new TrackNode({
           name: activeCpuTypeCountTitle,
           uri: activeCpuTypeCountUri,
+          renderer: QUERY_COUNTER_TRACK_RENDERER.bind({
+            sqlSource: `
+              select ts, active_cpu_count as value
+              from _active_cpu_count_for_cluster_type(${sqliteString(cpuType)})
+              where machine_id = ${machine.machine}
+            `,
+            yRangeRounding: 'strict',
+            yRange: 'viewport',
+            modules: [
+              'sched.thread_level_parallelism',
+              'android.cpu.cluster_type',
+            ],
+          }),
         });
         activeCpuCountTrackNode.addChildLast(activeCpuTypeCountTrackNode);
 

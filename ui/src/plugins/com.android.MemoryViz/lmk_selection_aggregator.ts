@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import m from 'mithril';
+import {z} from 'zod';
 import {Icons} from '../../base/semantic_icons';
 import {Time} from '../../base/time';
 import {
@@ -20,33 +21,27 @@ import {
   type Aggregator,
   type AggregatorGridConfig,
   createAggregationData,
-  selectTracksAndGetDataset,
 } from '../../components/aggregation_adapter';
 import {Timestamp} from '../../components/widgets/timestamp';
 import type {AreaSelection} from '../../public/selection';
 import type {Trace} from '../../public/trace';
+import {defineTrackFacet} from '../../public/track';
 import type {Engine} from '../../trace_processor/engine';
 import {
-  LONG,
-  NUM,
-  NUM_NULL,
-  STR,
-  STR_NULL,
-} from '../../trace_processor/query_result';
-import {createPerfettoTable} from '../../trace_processor/sql_utils';
+  createPerfettoTable,
+  sqlValueToSqliteString,
+} from '../../trace_processor/sql_utils';
 import {Anchor} from '../../widgets/anchor';
 
 export const LMK_TRACK_KIND = 'LmkTrack';
 
-const LMK_SPEC = {
-  id: NUM,
-  ts: LONG,
-  name: STR,
-  pid: NUM_NULL,
-  oom_bucket: STR,
-  oom_score_adj: NUM,
-  kill_reason: STR_NULL,
-};
+export const LMK_TRACK_FACET = defineTrackFacet(
+  'com.android.MemoryVizLmk',
+  z.object({
+    tableName: z.string(),
+    bucket: z.string().optional(),
+  }),
+);
 
 export class LmkSelectionAggregator implements Aggregator {
   readonly id = 'android_lmk_aggregation';
@@ -57,12 +52,12 @@ export class LmkSelectionAggregator implements Aggregator {
   ) {}
 
   probe(area: AreaSelection): Aggregation | undefined {
-    const dataset = selectTracksAndGetDataset(
-      area.tracks,
-      LMK_SPEC,
-      LMK_TRACK_KIND,
-    );
-    if (dataset === undefined) return undefined;
+    const buckets = (area.trackNodes ?? [])
+      .map((node) => node.getFacet(LMK_TRACK_FACET)?.bucket)
+      .filter((b): b is string => b !== undefined)
+      .map((b) => sqlValueToSqliteString(b));
+
+    if (buckets.length === 0) return undefined;
 
     return {
       getGridConfig: () => this.getGridConfig(),
@@ -71,8 +66,9 @@ export class LmkSelectionAggregator implements Aggregator {
           engine,
           as: `
             SELECT ts, id, name, pid, oom_bucket, oom_score_adj, kill_reason
-            FROM (${dataset.query()})
-            WHERE ts BETWEEN ${area.start} AND ${area.end}
+            FROM ${this.tableName}
+            WHERE oom_bucket IN (${buckets.join(', ')})
+              AND ts BETWEEN ${area.start} AND ${area.end}
           `,
         });
         return createAggregationData(table);

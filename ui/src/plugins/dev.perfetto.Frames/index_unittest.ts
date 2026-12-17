@@ -15,7 +15,7 @@
 import {getOrCreate} from '../../base/utils';
 import protos from '../../protos';
 import type {Trace} from '../../public/trace';
-import type {Track} from '../../public/track';
+import {TP_SLICE_FACET, type TrackComponent} from '../../public/track';
 import {TrackNode} from '../../public/workspace';
 import {
   createQueryResult,
@@ -85,7 +85,7 @@ interface FakeTraceArgs {
 // A trace whose engine answers each of the plugin's queries based on what it
 // queries, and whose processes all have a (fake) process track group.
 function fakeTrace(args: FakeTraceArgs) {
-  const tracks = new Map<string, Track>();
+  const renderers = new Map<string, TrackComponent<unknown>>();
   const groups = new Map<number, TrackNode>();
   const query = async (sql: string) => {
     if (sql.includes('internal_layout')) {
@@ -106,7 +106,11 @@ function fakeTrace(args: FakeTraceArgs) {
   const trace = {
     engine: {query},
     tracks: {
-      registerTrack: (track: Track) => tracks.set(track.uri, track),
+      getTrackRenderer: (id: string) => renderers.get(id),
+      registerTrackRenderer: (component: TrackComponent<unknown>) => {
+        renderers.set(component.id, component);
+        return {[Symbol.dispose]: () => renderers.delete(component.id)};
+      },
     },
     plugins: {
       getPlugin: () => ({
@@ -120,7 +124,19 @@ function fakeTrace(args: FakeTraceArgs) {
     },
     selection: {registerAreaSelectionTab: () => {}},
   } as unknown as Trace;
-  return {trace, tracks, groups};
+  return {trace, renderers, groups};
+}
+
+function collectTrackNodes(groups: Map<number, TrackNode>): Map<string, TrackNode> {
+  const out = new Map<string, TrackNode>();
+  for (const group of groups.values()) {
+    for (const node of group.flatTracksOrdered) {
+      if (node.renderer !== undefined) {
+        out.set(node.key, node);
+      }
+    }
+  }
+  return out;
 }
 
 async function loadTrace(args: FakeTraceArgs) {
@@ -149,7 +165,7 @@ beforeEach(() => setExperimentalJankEnabled(false));
 
 describe('FramesPlugin layers', () => {
   test('groups the frame timelines of each layer under the actual timeline track', async () => {
-    const {tracks, groups} = await loadTrace({
+    const {renderers, groups} = await loadTrace({
       expectedTimelines: [PROCESS_1],
       actualTimelines: [PROCESS_1],
       expectedLayers: [
@@ -158,6 +174,7 @@ describe('FramesPlugin layers', () => {
       ],
       actualLayers: [{upid: 1, layerName: 'StatusBar', maxDepth: 3}],
     });
+    const tracks = collectTrackNodes(groups);
 
     const actualTimeline = findChild(groups.get(1), 'Actual Timeline');
 
@@ -178,18 +195,19 @@ describe('FramesPlugin layers', () => {
     const shade = findChild(actualTimeline, 'NotificationShade');
     expect(childNames(shade)).toEqual(['Expected Timeline']);
 
-    // Tracks are registered under the uri referenced by the track nodes.
-    const actualUri = findChild(statusBar, 'Actual Timeline')?.uri;
-    expect(actualUri).toBe('/process_1/actual_frames/StatusBar');
-    const actualTrack = tracks.get(actualUri!);
-    expect(actualTrack).toBeDefined();
+    // Track nodes bind registered ECS renderers and preserve expected URIs.
+    const actualNode = findChild(statusBar, 'Actual Timeline');
+    expect(actualNode?.uri).toBe('/process_1/actual_frames/StatusBar');
+    expect(actualNode?.renderer).toBeDefined();
+    expect(renderers.has(actualNode!.renderer!.id)).toBe(true);
 
     // Layer tracks must not claim the process' track ids, otherwise they
     // shadow the process level timelines in the global track id index.
-    expect(actualTrack?.tags?.trackIds).toBeUndefined();
-    expect(tracks.get('/process_1/actual_frames')?.tags?.trackIds).toEqual([
-      10, 11,
-    ]);
+    expect(actualNode?.getFacet(TP_SLICE_FACET)).toBeUndefined();
+    expect(
+      tracks.get('/process_1/actual_frames')?.getFacet(TP_SLICE_FACET)
+        ?.trackIds,
+    ).toEqual([10, 11]);
   });
 
   test('escapes layer names in track uris', async () => {
@@ -226,22 +244,24 @@ describe('FramesPlugin layers', () => {
   });
 
   test('skips processes without an actual timeline track', async () => {
-    const {tracks} = await loadTrace({
+    const {groups} = await loadTrace({
       expectedTimelines: [PROCESS_1],
       expectedLayers: [{upid: 1, layerName: 'StatusBar', maxDepth: 1}],
     });
+    const tracks = collectTrackNodes(groups);
 
-    // Only the process level expected timeline is registered.
+    // Only the process level expected timeline is created.
     expect(Array.from(tracks.keys())).toEqual(['/process_1/expected_frames']);
   });
 
   test('layer tracks are not reported as process level timelines', async () => {
     setExperimentalJankEnabled(true);
-    const {tracks} = await loadTrace({
+    const {groups} = await loadTrace({
       actualTimelines: [PROCESS_1],
       expectedLayers: [{upid: 1, layerName: 'StatusBar', maxDepth: 1}],
       actualLayers: [{upid: 1, layerName: 'StatusBar', maxDepth: 1}],
     });
+    const tracks = collectTrackNodes(groups);
 
     // Other plugins rely on these uris to pick the process level timelines
     // without also picking the identically named layer tracks.

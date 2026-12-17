@@ -472,12 +472,85 @@ describe('TrackNode ECS facets, renderer slot, and URI-less pinning', () => {
       options: {scale: 2},
     });
 
-    // Mutating nested objects in the original must not mutate the clone
+    // Renderer params are deep-frozen, so mutating nested objects throws
     const rawParams = ensureExists(node.renderer).params as {
       options: {scale: number};
     };
-    rawParams.options.scale = 999;
+    expect(() => {
+      rawParams.options.scale = 999;
+    }).toThrow(TypeError);
     expect(cloned.getRendererParams(TEST_RENDERER)?.options.scale).toBe(2);
+  });
+
+  test('deep-freezes renderer params and facets and memoizes Zod validation via WeakMap', () => {
+    const schema = z.object({
+      sql: z.string(),
+      nested: z.object({limit: z.number()}),
+    });
+    const safeParseSpy = vi.spyOn(schema, 'safeParse');
+    const rendererId = defineTrackRendererId('test.MemoRenderer', schema);
+
+    const facetSchema = z.object({
+      tags: z.array(z.string()),
+    });
+    const facetSpy = vi.spyOn(facetSchema, 'safeParse');
+    const facetDesc = defineTrackFacet('test.MemoFacet', facetSchema);
+
+    const paramsObj = {sql: 'SELECT 1', nested: {limit: 10}};
+    const facetObj = {tags: ['a', 'b']};
+
+    const node = new TrackNode({
+      name: 'Memo Track',
+      renderer: rendererId.bind(paramsObj),
+      facets: [facetDesc.bind(facetObj)],
+    });
+
+    // Construction deep-freezes params and facets in place
+    expect(() => {
+      paramsObj.nested.limit = 99;
+    }).toThrow(TypeError);
+    expect(() => {
+      facetObj.tags.push('c');
+    }).toThrow(TypeError);
+
+    // Repeated reads run Zod validation at most once per unique object reference
+    expect(node.getRendererParams(rendererId)).toEqual({
+      sql: 'SELECT 1',
+      nested: {limit: 10},
+    });
+    expect(node.getRendererParams(rendererId)).toEqual({
+      sql: 'SELECT 1',
+      nested: {limit: 10},
+    });
+    expect(safeParseSpy).toHaveBeenCalledTimes(1);
+
+    expect(node.getFacet(facetDesc)).toEqual({tags: ['a', 'b']});
+    expect(node.getFacet(facetDesc)).toEqual({tags: ['a', 'b']});
+    expect(facetSpy).toHaveBeenCalledTimes(1);
+
+    // A second TrackNode sharing the same frozen object reference reuses the memo
+    const node2 = new TrackNode({
+      name: 'Memo Track 2',
+      renderer: rendererId.bind(paramsObj),
+      facets: [facetDesc.bind(facetObj)],
+    });
+    expect(node2.getRendererParams(rendererId)).toEqual({
+      sql: 'SELECT 1',
+      nested: {limit: 10},
+    });
+    expect(node2.getFacet(facetDesc)).toEqual({tags: ['a', 'b']});
+    expect(safeParseSpy).toHaveBeenCalledTimes(1);
+    expect(facetSpy).toHaveBeenCalledTimes(1);
+
+    // Replacing with a new object validates the new reference once and deep-freezes it
+    const nextParams = {sql: 'SELECT 2', nested: {limit: 20}};
+    node.updateRendererParams(rendererId, nextParams);
+    expect(() => {
+      nextParams.nested.limit = 0;
+    }).toThrow(TypeError);
+    expect(node.getRendererParams(rendererId)?.nested.limit).toBe(20);
+    expect(node.getRendererParams(rendererId)?.nested.limit).toBe(20);
+    expect(safeParseSpy).toHaveBeenCalledTimes(2);
   });
 
   test('pins, unpins, looks up, and syncs URI-less ECS TrackNodes', () => {

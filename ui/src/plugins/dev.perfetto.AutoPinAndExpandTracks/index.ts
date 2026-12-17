@@ -16,7 +16,7 @@ import type {TrackNode} from '../../public/workspace';
 import type {App} from '../../public/app';
 import type {Trace} from '../../public/trace';
 import type {PerfettoPlugin} from '../../public/plugin';
-import type {Track} from '../../public/track';
+import {THREAD_FACET, TRACK_KIND_FACET} from '../../public/track';
 import {z} from 'zod';
 import {ensureIsInstance} from '../../base/assert';
 import type {RouteArg, RouteArgs} from '../../public/route_schema';
@@ -359,17 +359,21 @@ export default class AutoPinAndExpandTracks implements PerfettoPlugin {
   }
 
   private toSavedTrack(trackNode: TrackNode): SavedPinnedTrack {
-    let track: Track | undefined = undefined;
-    if (trackNode.uri != undefined) {
-      track = this.ctx.tracks.getTrack(trackNode.uri);
-    }
+    const renderer =
+      trackNode.renderer !== undefined
+        ? this.ctx.tracks.getTrackRenderer(trackNode.renderer.id)
+        : undefined;
+    const kinds = trackNode.getFacet(TRACK_KIND_FACET)?.kinds;
 
     return {
       groupName: groupName(trackNode),
       trackName: trackNode.name,
-      pluginId: track?.pluginId,
-      kinds: track?.tags?.kinds,
-      isMainThread: trackNode.chips?.includes('main thread') || false,
+      pluginId: renderer?.pluginId,
+      kinds,
+      isMainThread:
+        trackNode.getFacet(THREAD_FACET)?.isMainThread ??
+        trackNode.chips?.includes('main thread') ??
+        false,
     };
   }
 }

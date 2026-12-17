@@ -298,24 +298,16 @@ function createTraceProxy(trace: TraceImpl, pluginId: string): TraceImpl {
     },
     get tracks() {
       return createProxy(trace.tracks, {
-        registerTrack(track) {
-          const registration = trace.tracks.registerTrack({
-            ...track,
+        registerTrackRenderer(component) {
+          const registration = trace.tracks.registerTrackRenderer({
+            ...component,
             pluginId,
           });
-          // Analytics sends a late plugin_loaded event if this is the
-          // plugin's first track after the trace loaded.
           trace.app.analytics.trackRegistered(
             trace.traceInfo.traceLoadId,
             pluginId,
           );
           return registration;
-        },
-        registerTrackRenderer(component) {
-          return trace.tracks.registerTrackRenderer({
-            ...component,
-            pluginId,
-          });
         },
       });
     },

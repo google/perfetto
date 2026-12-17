@@ -218,6 +218,7 @@ export interface TrackComponent<P = unknown> {
   readonly id: string;
   readonly schema: z.ZodType<P>;
   readonly description?: string | ((params: P) => m.Children);
+  readonly rootTableName?: string | ((params: P) => string | undefined);
   readonly settings?: ReadonlyArray<TrackParamSetting<P>>;
   readonly pluginId?: string;
 
@@ -286,6 +287,8 @@ export const TP_COUNTER_FACET = defineTrackFacet(
   z.object({
     trackId: z.number(),
     unit: z.string().optional(),
+    type: z.string().optional(),
+    description: z.string().optional(),
   }),
 );
 
@@ -311,5 +314,37 @@ export const CPU_FACET = defineTrackFacet(
   z.object({
     cpu: z.number(),
     ucpu: z.number().optional(),
+  }),
+);
+
+export const SCHED_SLICE_FACET = defineTrackFacet(
+  'dev.perfetto.SchedSlice',
+  z.object({
+    cpu: z.number(),
+    ucpu: z.number().optional(),
+  }),
+);
+
+export const THREAD_STATE_FACET = defineTrackFacet(
+  'dev.perfetto.ThreadState',
+  z.object({
+    utid: z.number(),
+    upid: z.number().optional(),
+  }),
+);
+
+export const ANDROID_LOG_FACET = defineTrackFacet(
+  'dev.perfetto.AndroidLog',
+  z.object({
+    utid: z.number().optional(),
+    machineId: z.number().optional(),
+  }),
+);
+
+export const TRACK_KIND_FACET = defineTrackFacet(
+  'dev.perfetto.TrackKind',
+  z.object({
+    kinds: z.array(z.string()).readonly(),
+    type: z.string().optional(),
   }),
 );

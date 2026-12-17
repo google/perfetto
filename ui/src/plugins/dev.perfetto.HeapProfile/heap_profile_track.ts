@@ -13,17 +13,203 @@
 // limitations under the License.
 
 import m from 'mithril';
+import {z} from 'zod';
 import {materialColorScheme} from '../../components/colorizer';
-import {Time, type time} from '../../base/time';
+import {Duration, Time, type time} from '../../base/time';
 import {formatBytesIec} from '../../base/bytes_format';
 import {SliceTrack} from '../../components/tracks/slice_track';
 import {Memo} from '../../base/memo';
 import type {Trace} from '../../public/trace';
+import {
+  defineTrackComponent,
+  defineTrackRendererId,
+  type TrackComponentInstance,
+} from '../../public/track';
 import {SourceDataset} from '../../trace_processor/dataset';
-import {LONG, LONG_NULL, NUM, STR} from '../../trace_processor/query_result';
+import {
+  LONG,
+  LONG_NULL,
+  NUM,
+  NUM_NULL,
+  STR,
+} from '../../trace_processor/query_result';
 import type {TreeExplorerState} from '../../widgets/tree_explorer';
-import {profileDescriptor} from './common';
+import {profileDescriptor, type ProfileType} from './common';
 import {HeapProfileFlamegraphDetailsPanel} from './heap_profile_details_panel';
+
+export const HEAP_PROFILE_TRACK_PARAMS_SCHEMA = z.object({
+  tableName: z.string(),
+  upid: z.number(),
+  profileType: z.string(),
+  incomplete: z.boolean(),
+});
+
+export type HeapProfileTrackParams = z.infer<
+  typeof HEAP_PROFILE_TRACK_PARAMS_SCHEMA
+>;
+
+export const HEAP_PROFILE_TRACK_RENDERER = defineTrackRendererId(
+  'dev.perfetto.HeapProfileTrack',
+  HEAP_PROFILE_TRACK_PARAMS_SCHEMA,
+);
+
+export interface HeapProfileTrackCallbacks {
+  readonly getDetailsPanelState: (
+    type: ProfileType,
+  ) => TreeExplorerState | undefined;
+  readonly setDetailsPanelState: (
+    type: ProfileType,
+    state: TreeExplorerState,
+  ) => void;
+  readonly onNodeSelected: (args: {
+    pathHashes: string;
+    isDominator: boolean;
+    upid: number;
+    ts: time;
+  }) => void;
+}
+
+export function registerHeapProfileTrackRenderer(
+  trace: Trace,
+  callbacks: HeapProfileTrackCallbacks,
+): void {
+  if (
+    trace.tracks.getTrackRenderer(HEAP_PROFILE_TRACK_RENDERER.id) !== undefined
+  ) {
+    return;
+  }
+
+  const panelMemo = new Memo<HeapProfileFlamegraphDetailsPanel>();
+
+  trace.tracks.registerTrackRenderer(
+    defineTrackComponent<HeapProfileTrackParams>({
+      id: HEAP_PROFILE_TRACK_RENDERER.id,
+      schema: HEAP_PROFILE_TRACK_PARAMS_SCHEMA,
+      createInstance: ({
+        trackKey,
+      }): TrackComponentInstance<HeapProfileTrackParams> => {
+        let sliceTrack: ReturnType<typeof createHeapProfileTrack> | undefined;
+        let lastKey: string | undefined;
+
+        const getOrCreateTrack = (params: HeapProfileTrackParams) => {
+          const key = `${params.tableName}:${params.upid}:${params.profileType}:${params.incomplete}`;
+          if (sliceTrack === undefined || lastKey !== key) {
+            sliceTrack?.[Symbol.dispose]();
+            lastKey = key;
+            const descriptor = profileDescriptor(params.profileType);
+            sliceTrack = createHeapProfileTrack(
+              trace,
+              trackKey,
+              params.tableName,
+              params.upid,
+              params.incomplete,
+              callbacks.getDetailsPanelState(descriptor.type),
+              (state) => callbacks.setDetailsPanelState(descriptor.type, state),
+              params.profileType === 'java_heap_graph'
+                ? callbacks.onNodeSelected
+                : undefined,
+            );
+          }
+          return sliceTrack;
+        };
+
+        return {
+          render(ctx, params) {
+            return getOrCreateTrack(params).render(ctx);
+          },
+          getHeight(params) {
+            return getOrCreateTrack(params).getHeight();
+          },
+          getSliceVerticalBounds(depth, params) {
+            return getOrCreateTrack(params).getSliceVerticalBounds(depth);
+          },
+          getTrackShellButtons(params) {
+            return getOrCreateTrack(params).getTrackShellButtons();
+          },
+          onMouseMove(event, params) {
+            getOrCreateTrack(params).onMouseMove(event);
+          },
+          onMouseClick(event, params) {
+            return getOrCreateTrack(params).onMouseClick(event);
+          },
+          onMouseDoubleClick(event, params) {
+            return getOrCreateTrack(params).onMouseDoubleClick(event);
+          },
+          onMouseOut(params) {
+            getOrCreateTrack(params).onMouseOut();
+          },
+          renderTooltip(params) {
+            return getOrCreateTrack(params).renderTooltip();
+          },
+          getSnapPoint(targetTime, thresholdPx, timescale, params) {
+            return getOrCreateTrack(params).getSnapPoint(
+              targetTime,
+              thresholdPx,
+              timescale,
+            );
+          },
+          [Symbol.dispose]() {
+            sliceTrack?.[Symbol.dispose]();
+          },
+        };
+      },
+      async resolveEventBounds(eventId, params) {
+        const res = await trace.engine.query(`
+          SELECT ts, dur
+          FROM ${params.tableName}
+          WHERE id = ${eventId} AND upid = ${params.upid}
+        `);
+        const row = res.maybeFirstRow({ts: LONG, dur: LONG});
+        if (row === undefined) return undefined;
+        return {ts: Time.fromRaw(row.ts), dur: row.dur};
+      },
+      async findAdjacentEvent(eventId, direction, params) {
+        const windowFunc = direction === 'next' ? 'LEAD' : 'LAG';
+        const res = await trace.engine.query(`
+          WITH cte AS (
+            SELECT
+              id,
+              ${windowFunc}(id) OVER (ORDER BY ts, id) AS adjacentId
+            FROM ${params.tableName}
+            WHERE upid = ${params.upid}
+          )
+          SELECT adjacentId FROM cte WHERE id = ${eventId}
+        `);
+        return (
+          res.maybeFirstRow({adjacentId: NUM_NULL})?.adjacentId ?? undefined
+        );
+      },
+      detailsPanel(sel, params) {
+        const ts = sel.ts;
+        const tsEnd = Time.add(ts, sel.dur ?? Duration.ZERO);
+        const descriptor = profileDescriptor(params.profileType);
+        return panelMemo.use({
+          key: {
+            upid: params.upid,
+            type: params.profileType,
+            ts,
+            tsEnd,
+          },
+          compute: () =>
+            new HeapProfileFlamegraphDetailsPanel(
+              trace,
+              params.incomplete,
+              params.upid,
+              descriptor,
+              ts,
+              tsEnd,
+              callbacks.getDetailsPanelState(descriptor.type),
+              (state) => callbacks.setDetailsPanelState(descriptor.type, state),
+              /* isAreaSelection= */ false,
+              params.profileType === 'java_heap_graph'
+                ? callbacks.onNodeSelected
+                : undefined,
+            ),
+        });
+      },
+    }),
+  );
+}
 
 export function createHeapProfileTrack(
   trace: Trace,

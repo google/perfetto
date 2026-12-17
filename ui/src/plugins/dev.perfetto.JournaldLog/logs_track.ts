@@ -13,10 +13,17 @@
 // limitations under the License.
 
 import m from 'mithril';
+import {z} from 'zod';
 import {makeColorScheme} from '../../components/colorizer';
 import {HSLColor} from '../../base/color';
+import type {TrackEventDetailsPanel} from '../../public/details_panel';
 import type {Trace} from '../../public/trace';
-import {Time} from '../../base/time';
+import {
+  defineTrackComponent,
+  defineTrackRendererId,
+  type TrackComponentInstance,
+} from '../../public/track';
+import {Duration, Time} from '../../base/time';
 import {
   LONG,
   NUM,
@@ -30,6 +37,17 @@ import {GridLayout, GridLayoutColumn} from '../../widgets/grid_layout';
 import {Section} from '../../widgets/section';
 import {Tree, TreeNode} from '../../widgets/tree';
 import {Timestamp} from '../../components/widgets/timestamp';
+
+export const JOURNALD_LOG_TRACK_PARAMS_SCHEMA = z.object({});
+
+export type JournaldLogTrackParams = z.infer<
+  typeof JOURNALD_LOG_TRACK_PARAMS_SCHEMA
+>;
+
+export const JOURNALD_LOG_TRACK_RENDERER = defineTrackRendererId(
+  'dev.perfetto.JournaldLogTrack',
+  JOURNALD_LOG_TRACK_PARAMS_SCHEMA,
+);
 
 // Journald priority: 0=EMERG … 7=DEBUG (lower number = increased severity).
 const DEPTH_TO_COLOR = [
@@ -74,6 +92,164 @@ const LOGS_SCHEMA = {
   msg: STR_NULL,
 };
 
+interface JournaldLogRow {
+  readonly id: number;
+  readonly ts: bigint;
+  readonly prio: number;
+  readonly utid: number | null;
+  readonly tag: string | null;
+  readonly msg: string | null;
+}
+
+function renderJournaldLogDetails(
+  trace: Trace,
+  row: JournaldLogRow,
+): m.Children {
+  return m(
+    DetailsShell,
+    {title: 'Journald Log'},
+    m(
+      GridLayout,
+      m(
+        GridLayoutColumn,
+        m(
+          Section,
+          {title: 'Details'},
+          m(
+            Tree,
+            m(TreeNode, {left: 'ID', right: row.id}),
+            m(TreeNode, {
+              left: 'Timestamp',
+              right: m(Timestamp, {trace, ts: Time.fromRaw(row.ts)}),
+            }),
+            m(TreeNode, {left: 'Priority', right: row.prio}),
+            m(TreeNode, {left: 'Tag', right: row.tag}),
+            m(TreeNode, {left: 'Utid', right: row.utid}),
+            m(TreeNode, {left: 'Message', right: row.msg}),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+class JournaldLogDetailsPanel implements TrackEventDetailsPanel {
+  private row?: JournaldLogRow;
+
+  constructor(
+    private readonly trace: Trace,
+    private readonly eventId: number,
+  ) {}
+
+  async load() {
+    const res = await this.trace.engine.query(`
+      SELECT id, ts, prio, utid, tag, msg
+      FROM linux_systemd_journald_logs
+      WHERE id = ${this.eventId}
+    `);
+    this.row = res.maybeFirstRow({
+      id: NUM,
+      ts: LONG,
+      prio: NUM,
+      utid: NUM_NULL,
+      tag: STR_NULL,
+      msg: STR_NULL,
+    });
+  }
+
+  render() {
+    if (this.row === undefined) {
+      return m(DetailsShell, {title: 'Journald Log'});
+    }
+    return renderJournaldLogDetails(this.trace, this.row);
+  }
+}
+
+export function registerJournaldLogTrackRenderer(trace: Trace): void {
+  if (
+    trace.tracks.getTrackRenderer(JOURNALD_LOG_TRACK_RENDERER.id) !== undefined
+  ) {
+    return;
+  }
+
+  trace.tracks.registerTrackRenderer(
+    defineTrackComponent<JournaldLogTrackParams>({
+      id: JOURNALD_LOG_TRACK_RENDERER.id,
+      schema: JOURNALD_LOG_TRACK_PARAMS_SCHEMA,
+      rootTableName: 'linux_systemd_journald_logs',
+      createInstance: ({
+        trackKey,
+      }): TrackComponentInstance<JournaldLogTrackParams> => {
+        const sliceTrack = createJournaldLogTrack(trace, trackKey);
+
+        return {
+          render(ctx) {
+            return sliceTrack.render(ctx);
+          },
+          getHeight() {
+            return sliceTrack.getHeight();
+          },
+          getSliceVerticalBounds(depth) {
+            return sliceTrack.getSliceVerticalBounds(depth);
+          },
+          getTrackShellButtons() {
+            return sliceTrack.getTrackShellButtons();
+          },
+          onMouseMove(event) {
+            sliceTrack.onMouseMove(event);
+          },
+          onMouseClick(event) {
+            return sliceTrack.onMouseClick(event);
+          },
+          onMouseDoubleClick(event) {
+            return sliceTrack.onMouseDoubleClick(event);
+          },
+          onMouseOut() {
+            sliceTrack.onMouseOut();
+          },
+          renderTooltip() {
+            return sliceTrack.renderTooltip();
+          },
+          getSnapPoint(targetTime, thresholdPx, timescale) {
+            return sliceTrack.getSnapPoint(targetTime, thresholdPx, timescale);
+          },
+          [Symbol.dispose]() {
+            sliceTrack[Symbol.dispose]();
+          },
+        };
+      },
+      async resolveEventBounds(eventId) {
+        const res = await trace.engine.query(`
+          SELECT ts
+          FROM linux_systemd_journald_logs
+          WHERE id = ${eventId}
+        `);
+        const row = res.maybeFirstRow({ts: LONG});
+        if (row === undefined) return undefined;
+        return {ts: Time.fromRaw(row.ts), dur: Duration.ZERO};
+      },
+      async findAdjacentEvent(eventId, direction) {
+        const windowFunc = direction === 'next' ? 'LEAD' : 'LAG';
+        const res = await trace.engine.query(`
+          WITH cte AS (
+            SELECT
+              id,
+              ${windowFunc}(id) OVER (ORDER BY ts, id) AS adjacentId
+            FROM linux_systemd_journald_logs
+          )
+          SELECT adjacentId FROM cte WHERE id = ${eventId}
+        `);
+        return (
+          res.maybeFirstRow({adjacentId: NUM_NULL})?.adjacentId ?? undefined
+        );
+      },
+      detailsPanel(sel) {
+        return new JournaldLogDetailsPanel(trace, sel.eventId);
+      },
+    }),
+  );
+}
+
 export function createJournaldLogTrack(trace: Trace, uri: string) {
   return SliceTrack.create({
     trace,
@@ -91,37 +267,8 @@ export function createJournaldLogTrack(trace: Trace, uri: string) {
       render: (ctx, r) => ctx.fillRect(r.x, r.y, r.width, r.height),
     },
     sliceLayout: {padding: 2, sliceHeight: 7},
-    detailsPanel: (row) => {
-      return {
-        render() {
-          return m(
-            DetailsShell,
-            {title: 'Journald Log'},
-            m(
-              GridLayout,
-              m(
-                GridLayoutColumn,
-                m(
-                  Section,
-                  {title: 'Details'},
-                  m(
-                    Tree,
-                    m(TreeNode, {left: 'ID', right: row.id}),
-                    m(TreeNode, {
-                      left: 'Timestamp',
-                      right: m(Timestamp, {trace, ts: Time.fromRaw(row.ts)}),
-                    }),
-                    m(TreeNode, {left: 'Priority', right: row.prio}),
-                    m(TreeNode, {left: 'Tag', right: row.tag}),
-                    m(TreeNode, {left: 'Utid', right: row.utid}),
-                    m(TreeNode, {left: 'Message', right: row.msg}),
-                  ),
-                ),
-              ),
-            ),
-          );
-        },
-      };
-    },
+    detailsPanel: (row) => ({
+      render: () => renderJournaldLogDetails(trace, row),
+    }),
   });
 }

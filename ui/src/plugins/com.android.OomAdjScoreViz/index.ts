@@ -14,12 +14,12 @@
 
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
+import {PROCESS_FACET} from '../../public/track';
 import {TrackNode} from '../../public/workspace';
-import {uuidv4} from '../../base/uuid';
 import {getTimeSpanOfSelectionOrVisibleWindow} from '../../public/utils';
 import {type time, TimeSpan} from '../../base/time';
 import {z} from 'zod';
-import {CounterTrack} from '../../components/tracks/counter_track';
+import {QUERY_COUNTER_TRACK_RENDERER} from '../../components/tracks/query_counter_track';
 
 export default class OomAdjScoreViz implements PerfettoPlugin {
   static readonly id = 'com.android.OomAdjScoreViz';
@@ -107,21 +107,13 @@ export default class OomAdjScoreViz implements PerfettoPlugin {
     window: TimeSpan,
     bucket: string,
   ): Promise<TrackNode> {
-    const concurrencyUri = `${OomAdjScoreViz.id}.${bucket}.concurrency.${uuidv4()}`;
-    ctx.tracks.registerTrack({
-      uri: concurrencyUri,
-      renderer: CounterTrack.create({
-        trace: ctx,
-        uri: concurrencyUri,
-        sqlSource: OomAdjScoreViz.getConcurrencyTrackQuery(window, bucket),
-      }),
-      description: `This track shows the number of processes that are concurrently in the same OOM score bucket '${bucket}' over time.`,
-    });
-
     const concurrencyNode = new TrackNode({
-      uri: concurrencyUri,
       name: `${bucket} processes count`,
       removable: true,
+      renderer: QUERY_COUNTER_TRACK_RENDERER.bind({
+        sqlSource: OomAdjScoreViz.getConcurrencyTrackQuery(window, bucket),
+        description: `This track shows the number of processes that are concurrently in the same OOM score bucket '${bucket}' over time.`,
+      }),
     });
 
     const processes = await ctx.engine.query(
@@ -135,8 +127,7 @@ export default class OomAdjScoreViz implements PerfettoPlugin {
       const processName = procIter.get('process_name') as string;
       const upid = procIter.get('upid') as number;
       const pid = procIter.get('pid') as number;
-      const processNode = await this.createSingleProcessTrack(
-        ctx,
+      const processNode = this.createSingleProcessTrack(
         window,
         upid,
         pid,
@@ -147,28 +138,20 @@ export default class OomAdjScoreViz implements PerfettoPlugin {
     return concurrencyNode;
   }
 
-  private async createSingleProcessTrack(
-    ctx: Trace,
+  private createSingleProcessTrack(
     window: TimeSpan,
     upid: number,
     pid: number,
     processName: string,
-  ): Promise<TrackNode> {
+  ): TrackNode {
     const name = `${processName} ${pid}`;
-    const uri = `${OomAdjScoreViz.id}.process.${upid}.${uuidv4()}`;
-    const renderer = CounterTrack.create({
-      trace: ctx,
-      uri,
-      sqlSource: OomAdjScoreViz.getOomScoreTrackQuery(window, upid),
-    });
-    ctx.tracks.registerTrack({
-      uri,
-      renderer,
-      description: `This track shows the OOM adjustment score of process '${processName}' (${pid}) over time.`,
-    });
     return new TrackNode({
       name,
-      uri,
+      renderer: QUERY_COUNTER_TRACK_RENDERER.bind({
+        sqlSource: OomAdjScoreViz.getOomScoreTrackQuery(window, upid),
+        description: `This track shows the OOM adjustment score of process '${processName}' (${pid}) over time.`,
+      }),
+      facets: [PROCESS_FACET.bind({upid})],
     });
   }
 

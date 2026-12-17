@@ -13,11 +13,12 @@
 // limitations under the License.
 
 import './styles.scss';
+import {z} from 'zod';
 import {AsyncMemo, AtomicTaskQueue} from '../../base/async_memo';
 import {LockContentionDetailsTab} from './lock_owner_details_panel';
 import {LOCK_CONTENTION_SQL} from './lock_contention_sql';
 import type {Selection, TrackEventSelection} from '../../public/selection';
-import {Time} from '../../base/time';
+import {Duration, Time} from '../../base/time';
 import {TrackNode} from '../../public/workspace';
 import {
   LONG,
@@ -33,13 +34,132 @@ import {
   TrackPinningManager,
 } from '../../components/related_events/utils';
 import {SliceTrack} from '../../components/tracks/slice_track';
-import {CounterTrack} from '../../components/tracks/counter_track';
+import {QUERY_COUNTER_TRACK_RENDERER} from '../../components/tracks/query_counter_track';
 import {SourceDataset} from '../../trace_processor/dataset';
 import {addDebugSliceTrack} from '../../components/tracks/debug_tracks';
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
+import {
+  defineTrackComponent,
+  defineTrackRendererId,
+  THREAD_FACET,
+  TP_SLICE_FACET,
+  type TrackComponentInstance,
+} from '../../public/track';
 import {RelatedEventsOverlay} from '../../components/related_events/related_events_overlay';
 import TraceProcessorTrackPlugin from '../dev.perfetto.TraceProcessorTrack';
+
+export const LOCK_CONTENTION_OWNER_SLICE_PARAMS_SCHEMA = z.object({
+  tableName: z.string(),
+  ownerBlockedKey: z.string(),
+  initialMaxDepth: z.number(),
+  description: z.string().optional(),
+});
+
+export type LockContentionOwnerSliceParams = z.infer<
+  typeof LOCK_CONTENTION_OWNER_SLICE_PARAMS_SCHEMA
+>;
+
+export const LOCK_CONTENTION_OWNER_SLICE_RENDERER = defineTrackRendererId(
+  'com.android.AndroidLockContentionOwnerSliceTrack',
+  LOCK_CONTENTION_OWNER_SLICE_PARAMS_SCHEMA,
+);
+
+function registerLockContentionOwnerSliceRenderer(trace: Trace): void {
+  if (
+    trace.tracks.getTrackRenderer(LOCK_CONTENTION_OWNER_SLICE_RENDERER.id) !==
+    undefined
+  ) {
+    return;
+  }
+
+  trace.tracks.registerTrackRenderer(
+    defineTrackComponent<LockContentionOwnerSliceParams>({
+      id: LOCK_CONTENTION_OWNER_SLICE_RENDERER.id,
+      schema: LOCK_CONTENTION_OWNER_SLICE_PARAMS_SCHEMA,
+      description: (params) => params.description,
+      createInstance: ({
+        trackKey,
+      }): TrackComponentInstance<LockContentionOwnerSliceParams> => {
+        let currentParams: LockContentionOwnerSliceParams | undefined;
+
+        const sliceTrack = SliceTrack.create({
+          trace,
+          uri: trackKey,
+          dataset: () =>
+            new SourceDataset({
+              schema: {
+                id: NUM,
+                ts: LONG,
+                dur: LONG,
+                name: STR,
+                depth: NUM,
+              },
+              src:
+                currentParams?.tableName ??
+                '__android_lock_contention_owner_events',
+              filter: {
+                col: 'owner_blocked_key',
+                eq: currentParams?.ownerBlockedKey ?? '',
+              },
+            }),
+          sliceName: (row) => row.name,
+          sliceLayout: {
+            sliceHeight: 14,
+            titleSizePx: 10,
+          },
+        });
+
+        return {
+          render(ctx, params) {
+            currentParams = params;
+            return sliceTrack.render(ctx);
+          },
+          getHeight: () => sliceTrack.getHeight(),
+          getSliceVerticalBounds: (depth) =>
+            sliceTrack.getSliceVerticalBounds(depth),
+          getTrackShellButtons: () => sliceTrack.getTrackShellButtons(),
+          onMouseMove(event, params) {
+            currentParams = params;
+            sliceTrack.onMouseMove(event);
+          },
+          onMouseClick(event, params) {
+            currentParams = params;
+            return sliceTrack.onMouseClick(event);
+          },
+          onMouseDoubleClick(event, params) {
+            currentParams = params;
+            return sliceTrack.onMouseDoubleClick(event);
+          },
+          onMouseOut(params) {
+            currentParams = params;
+            sliceTrack.onMouseOut();
+          },
+          renderTooltip(params) {
+            currentParams = params;
+            return sliceTrack.renderTooltip();
+          },
+          getSnapPoint(targetTime, thresholdPx, timescale, params) {
+            currentParams = params;
+            return sliceTrack.getSnapPoint(targetTime, thresholdPx, timescale);
+          },
+          [Symbol.dispose]: () => sliceTrack[Symbol.dispose](),
+        };
+      },
+      async resolveEventBounds(eventId, params) {
+        const res = await trace.engine.query(`
+          SELECT ts, dur FROM ${params.tableName} WHERE id = ${eventId}
+        `);
+        const row = res.maybeFirstRow({ts: LONG, dur: LONG});
+        if (row === undefined) return undefined;
+        return {
+          ts: Time.fromRaw(row.ts),
+          dur: Duration.fromRaw(row.dur),
+        };
+      },
+    }),
+  );
+}
 
 export default class AndroidLockContentionPlugin implements PerfettoPlugin {
   static readonly id = 'com.android.AndroidLockContention';
@@ -59,8 +179,14 @@ export default class AndroidLockContentionPlugin implements PerfettoPlugin {
 
   // Event ids are only unique within a table, so check the event is a slice.
   public isContentionSlice(trace: Trace, sel: TrackEventSelection): boolean {
-    const table = trace.tracks.getTrack(sel.trackUri)?.renderer.rootTableName;
-    return table === 'slice' && this.contentionSliceIds.has(sel.eventId);
+    const node =
+      trace.currentWorkspace.getTrackById(sel.trackUri) ??
+      trace.currentWorkspace.getTrackByUri(sel.trackUri);
+    const sliceFacet = node?.getFacet(TP_SLICE_FACET);
+    const isSliceTable =
+      sliceFacet !== undefined &&
+      (sliceFacet.rootTable === undefined || sliceFacet.rootTable === 'slice');
+    return isSliceTable && this.contentionSliceIds.has(sel.eventId);
   }
 
   private async contextualJump(trace: Trace) {
@@ -431,86 +557,52 @@ export default class AndroidLockContentionPlugin implements PerfettoPlugin {
     trackId: number | null,
     tableName: string,
   ) {
-    const counterTrackUri = `com.android.AndroidLockContention#OwnerEvents_Counter_${tid}`;
+    const counterTrackId = `com.android.AndroidLockContention#OwnerEvents_Counter_${tid}`;
     const groupTrackName = `${threadName} [${tid}] Blocking Contentions`;
 
-    // Create and Register the Counter Track (summary)
-    const counterTrack = CounterTrack.create({
-      trace,
-      uri: counterTrackUri,
-      sqlSource: `
-        SELECT ts, value
-        FROM __android_lock_contention_counters
-        WHERE owner_tid = ${tid}
-      `,
-      yMode: 'value',
-      unit: ' concurrent contention(s)',
-    });
-
-    trace.tracks.registerTrack({
-      uri: counterTrackUri,
-      renderer: counterTrack,
-    });
+    registerLockContentionOwnerSliceRenderer(trace);
 
     const groupNode = new TrackNode({
-      uri: counterTrackUri,
+      id: counterTrackId,
       name: groupTrackName,
       isSummary: true,
       removable: true,
+      renderer: QUERY_COUNTER_TRACK_RENDERER.bind({
+        sqlSource: `
+          SELECT ts, value
+          FROM __android_lock_contention_counters
+          WHERE owner_tid = ${tid}
+        `,
+        yMode: 'value',
+        unit: ' concurrent contention(s)',
+      }),
     });
 
     for (const blocked of blockedThreads) {
-      const sliceTrackUri = `com.android.AndroidLockContention#OwnerEvents_Slice_${tid}_${blocked.blockedUtid}`;
+      const sliceTrackId = `com.android.AndroidLockContention#OwnerEvents_Slice_${tid}_${blocked.blockedUtid}`;
       const name = blocked.blockedThreadName
         ? `${blocked.blockedThreadName} [${blocked.blockedTid}]`
         : `Thread [${blocked.blockedTid}]`;
 
-      trace.tracks.registerTrack({
-        uri: sliceTrackUri,
-        description: `Shows slices representing when thread ${threadName} [${tid}] is blocking ${name}`,
-        renderer: SliceTrack.create({
-          trace,
-          uri: sliceTrackUri,
-          dataset: new SourceDataset({
-            schema: {
-              id: NUM,
-              ts: LONG,
-              dur: LONG,
-              name: STR,
-              depth: NUM,
-            },
-            src: tableName,
-            filter: {
-              col: 'owner_blocked_key',
-              eq: `${tid}_${blocked.blockedUtid}`,
-            },
-          }),
-          initialMaxDepth: blocked.maxDepth,
-
-          sliceName: (row) => row.name,
-          sliceLayout: {
-            sliceHeight: 14,
-            titleSizePx: 10,
-          },
-        }),
-      });
-
       const sliceNode = new TrackNode({
-        uri: sliceTrackUri,
+        id: sliceTrackId,
         name: `Blocked: ${name}`,
+        renderer: LOCK_CONTENTION_OWNER_SLICE_RENDERER.bind({
+          tableName,
+          ownerBlockedKey: `${tid}_${blocked.blockedUtid}`,
+          initialMaxDepth: blocked.maxDepth,
+          description: `Shows slices representing when thread ${threadName} [${tid}] is blocking ${name}`,
+        }),
+        facets: [THREAD_FACET.bind({utid: blocked.blockedUtid})],
       });
       groupNode.addChildLast(sliceNode);
     }
 
     if (trackId !== null) {
-      const track = trace.tracks.findTrack((t) =>
-        t.tags?.trackIds?.includes(trackId),
+      const threadNode = trace.currentWorkspace.flatTracks.find(
+        (n) => n.getFacet(TP_SLICE_FACET)?.trackIds.includes(trackId) ?? false,
       );
-
-      if (track) {
-        const threadNode = trace.currentWorkspace.getTrackByUri(track.uri);
-        threadNode?.parent?.addChildBefore(groupNode, threadNode);
-      }
+      threadNode?.parent?.addChildBefore(groupNode, threadNode);
     }
   }
 }

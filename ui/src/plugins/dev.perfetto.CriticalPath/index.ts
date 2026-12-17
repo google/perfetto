@@ -18,6 +18,13 @@ import {
 } from '../../components/sql_utils/thread';
 import {addDebugSliceTrack} from '../../components/tracks/debug_tracks';
 import type {Trace} from '../../public/trace';
+import {
+  SCHED_SLICE_FACET,
+  THREAD_FACET,
+  THREAD_STATE_FACET,
+  TP_SLICE_FACET,
+  TRACK_KIND_FACET,
+} from '../../public/track';
 import {THREAD_STATE_TRACK_KIND} from '../../public/track_kinds';
 import type {PerfettoPlugin} from '../../public/plugin';
 import {asUtid, type Utid} from '../../components/sql_utils/core_types';
@@ -80,12 +87,15 @@ const sliceColumnNames = ['id', 'utid', 'ts', 'dur', 'name', 'table_name'];
 function getFirstUtidOfSelectionOrVisibleWindow(trace: Trace): number {
   const selection = trace.selection.selection;
   if (selection.kind === 'area') {
-    for (const trackDesc of selection.tracks) {
-      if (
-        trackDesc?.tags?.kinds?.includes(THREAD_STATE_TRACK_KIND) &&
-        trackDesc?.tags?.utid !== undefined
-      ) {
-        return trackDesc.tags.utid;
+    for (const node of selection.trackNodes ?? []) {
+      const threadState = node.getFacet(THREAD_STATE_FACET);
+      if (threadState !== undefined) {
+        return threadState.utid;
+      }
+      const kinds = node.getFacet(TRACK_KIND_FACET)?.kinds;
+      const thread = node.getFacet(THREAD_FACET);
+      if (kinds?.includes(THREAD_STATE_TRACK_KIND) && thread !== undefined) {
+        return thread.utid;
       }
     }
   }
@@ -122,7 +132,7 @@ async function getThreadInfoForUtidOrSelection(
 
 /**
  * Get the utid for the current selection. We either grab the utid from the
- * track tags, or we look it up from the dataset.
+ * track's facets, or we look it up from the underlying SQL table.
  *
  * Returns undefined if the selection doesn't really have a utid.
  */
@@ -132,26 +142,40 @@ async function getUtid(trace: Trace): Promise<Utid | undefined> {
   if (selection.kind !== 'track_event') return undefined;
 
   const trackUri = selection.trackUri;
-  const track = trace.tracks.getTrack(trackUri);
-  if (track === undefined) return undefined;
+  const node =
+    trace.currentWorkspace.getTrackByUri(trackUri) ??
+    trace.currentWorkspace.flatTracks.find((t) => t.key === trackUri);
+  if (node === undefined) return undefined;
 
-  if (
-    track.tags &&
-    'utid' in track.tags &&
-    typeof track.tags.utid === 'number'
-  ) {
-    return asUtid(track.tags.utid);
+  const threadState = node.getFacet(THREAD_STATE_FACET);
+  if (threadState !== undefined) {
+    return asUtid(threadState.utid);
+  }
+  const thread = node.getFacet(THREAD_FACET);
+  if (thread !== undefined) {
+    return asUtid(thread.utid);
   }
 
-  const dataset = track.renderer.getDataset?.();
-  if (dataset === undefined) return undefined;
-  if (!dataset.implements({utid: NUM})) return undefined;
+  if (node.hasFacet(SCHED_SLICE_FACET)) {
+    const result = await trace.engine.query(`
+      SELECT utid FROM sched_slice WHERE id = ${selection.eventId}
+    `);
+    const firstRow = result.maybeFirstRow({utid: NUM});
+    return firstRow !== undefined ? asUtid(firstRow.utid) : undefined;
+  }
 
-  const result = await trace.engine.query(`
-    SELECT utid FROM (${dataset.query()}) WHERE id = ${selection.eventId}
-  `);
-  const firstRow = result.firstRow({utid: NUM});
-  return asUtid(firstRow?.utid);
+  if (node.hasFacet(TP_SLICE_FACET)) {
+    const result = await trace.engine.query(`
+      SELECT thread_track.utid
+      FROM slice
+      JOIN thread_track ON slice.track_id = thread_track.id
+      WHERE slice.id = ${selection.eventId}
+    `);
+    const firstRow = result.maybeFirstRow({utid: NUM});
+    return firstRow !== undefined ? asUtid(firstRow.utid) : undefined;
+  }
+
+  return undefined;
 }
 
 export default class implements PerfettoPlugin {

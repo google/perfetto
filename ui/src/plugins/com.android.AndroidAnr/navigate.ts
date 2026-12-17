@@ -14,19 +14,19 @@
 
 import {type time, Time} from '../../base/time';
 import type {Trace} from '../../public/trace';
+import {TP_SLICE_FACET} from '../../public/track';
 
-// Finds the URI of a main thread track by its track ID, searching
-// through the workspace's track tags.
+// Finds the track key of a main thread track by its track ID, searching
+// through the workspace's track facets.
 export function findMainThreadTrackUri(
   trace: Trace,
   mainThreadTrackId: number,
 ): string | undefined {
   const node = trace.currentWorkspace.flatTracks.find((track) => {
-    if (!track.uri) return false;
-    const desc = trace.tracks.getTrack(track.uri);
-    return desc?.tags?.trackIds?.includes(mainThreadTrackId);
+    const sliceFacet = track.getFacet(TP_SLICE_FACET);
+    return sliceFacet?.trackIds.includes(mainThreadTrackId) ?? false;
   });
-  return node?.uri;
+  return node?.key;
 }
 
 // Scrolls to a track at a specific time region and selects the area on

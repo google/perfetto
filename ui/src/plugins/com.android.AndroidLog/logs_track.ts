@@ -13,8 +13,14 @@
 // limitations under the License.
 
 import m from 'mithril';
-import {LONG, NUM, STR, STR_NULL} from '../../trace_processor/query_result';
+import {z} from 'zod';
+import {LONG, NUM, STR_NULL} from '../../trace_processor/query_result';
 import type {Trace} from '../../public/trace';
+import {
+  defineTrackComponent,
+  defineTrackRendererId,
+  type TrackComponentInstance,
+} from '../../public/track';
 import {SliceTrack} from '../../components/tracks/slice_track';
 import {SourceDataset} from '../../trace_processor/dataset';
 import {makeColorScheme} from '../../components/colorizer';
@@ -22,11 +28,29 @@ import {HSLColor} from '../../base/color';
 import {Section} from '../../widgets/section';
 import {Tree, TreeNode} from '../../widgets/tree';
 import {Timestamp} from '../../components/widgets/timestamp';
-import {Time} from '../../base/time';
+import {Duration, Time} from '../../base/time';
 import {DetailsShell} from '../../widgets/details_shell';
 import {GridLayout, GridLayoutColumn} from '../../widgets/grid_layout';
 import {Spinner} from '../../widgets/spinner';
 import type {ColorScheme} from '../../base/color_scheme';
+import {Anchor} from '../../widgets/anchor';
+import {Icons} from '../../base/semantic_icons';
+import {escapeSearchQuery} from '../../trace_processor/query_utils';
+
+export const ANDROID_LOG_TRACK_PARAMS_SCHEMA = z.object({
+  utid: z.number().optional(),
+  utids: z.array(z.number()).readonly().optional(),
+  isMachineTrack: z.boolean().optional(),
+});
+
+export type AndroidLogTrackParams = z.infer<
+  typeof ANDROID_LOG_TRACK_PARAMS_SCHEMA
+>;
+
+export const ANDROID_LOG_TRACK_RENDERER = defineTrackRendererId(
+  'com.android.AndroidLogTrack',
+  ANDROID_LOG_TRACK_PARAMS_SCHEMA,
+);
 
 const PRIO_TO_COLOR: Record<number, ColorScheme> = {
   2: makeColorScheme(new HSLColor({h: 0, s: 0, l: 60})), // V - grey
@@ -79,42 +103,56 @@ const PRIO_LABELS: Record<number, string> = {
   7: 'Fatal',
 };
 
-function makeDetailsPanel(
-  trace: Trace,
-  row: {
-    id: number;
-    ts: bigint;
-    prio: number;
-    tag: string | null;
-    utid: number;
-  },
-) {
-  // The msg is initially undefined, it'll be filled in when it loads
-  let msg: string | undefined;
+function makeDetailsPanel(trace: Trace, eventId: number) {
+  let loaded = false;
+  let ts: bigint | undefined;
+  let prio: number | undefined;
+  let tag: string | null | undefined;
+  let msg: string | null | undefined;
   let threadInfo: string | undefined;
 
-  // Quickly load the log message
   trace.engine
-    .query(`select msg from android_logs where id = ${row.id}`)
+    .query(
+      `
+      select
+        al.ts,
+        al.prio,
+        al.tag,
+        al.msg,
+        al.utid,
+        t.tid,
+        t.name as thread_name
+      from android_logs al
+      left join thread t on al.utid = t.utid
+      where al.id = ${eventId}
+    `,
+    )
     .then((result) => {
-      msg = result.maybeFirstRow({msg: STR})?.msg;
+      const r = result.maybeFirstRow({
+        ts: LONG,
+        prio: NUM,
+        tag: STR_NULL,
+        msg: STR_NULL,
+        utid: NUM,
+        tid: NUM,
+        thread_name: STR_NULL,
+      });
+      if (r !== undefined) {
+        ts = r.ts;
+        prio = r.prio;
+        tag = r.tag;
+        msg = r.msg;
+        threadInfo = r.thread_name
+          ? `${r.thread_name} [${r.tid}]`
+          : `${r.tid}`;
+      }
+      loaded = true;
     });
-
-  trace.engine
-    .query(`select tid, name from thread where utid = ${row.utid}`)
-    .then((result) => {
-      const r = result.maybeFirstRow({tid: NUM, name: STR_NULL});
-      threadInfo = r
-        ? r.name
-          ? `${r.name} [${r.tid}]`
-          : `${r.tid}`
-        : `utid=${row.utid}`;
-    });
-
-  const prioLabel = PRIO_LABELS[row.prio] ?? `${row.prio}`;
 
   return {
     render() {
+      const prioLabel =
+        prio !== undefined ? (PRIO_LABELS[prio] ?? `${prio}`) : undefined;
       return m(
         DetailsShell,
         {title: `Android Log`},
@@ -127,20 +165,29 @@ function makeDetailsPanel(
               {title: 'Details'},
               m(
                 Tree,
-                m(TreeNode, {left: 'ID', right: row.id}),
+                m(TreeNode, {left: 'ID', right: eventId}),
                 m(TreeNode, {
                   left: 'Timestamp',
-                  right: m(Timestamp, {trace, ts: Time.fromRaw(row.ts)}),
+                  right:
+                    ts !== undefined
+                      ? m(Timestamp, {trace, ts: Time.fromRaw(ts)})
+                      : m(Spinner),
                 }),
-                m(TreeNode, {left: 'Priority', right: prioLabel}),
-                m(TreeNode, {left: 'Tag', right: row.tag}),
+                m(TreeNode, {
+                  left: 'Priority',
+                  right: prioLabel ?? (loaded ? '' : m(Spinner)),
+                }),
+                m(TreeNode, {
+                  left: 'Tag',
+                  right: loaded ? tag : m(Spinner),
+                }),
                 m(TreeNode, {
                   left: 'Thread',
-                  right: threadInfo ?? m(Spinner),
+                  right: threadInfo ?? (loaded ? '' : m(Spinner)),
                 }),
                 m(TreeNode, {
                   left: 'Message',
-                  right: msg !== undefined ? msg : m(Spinner),
+                  right: loaded ? msg : m(Spinner),
                 }),
               ),
             ),
@@ -151,82 +198,170 @@ function makeDetailsPanel(
   };
 }
 
-export function createAndroidLogTrack(trace: Trace, uri: string) {
-  return SliceTrack.create({
-    trace,
-    uri,
-    dataset: new SourceDataset({src: LOGS_SQL, schema: LOGS_SCHEMA}),
-    initialMaxDepth: 4,
-    colorizer: (row) => PRIO_TO_COLOR[row.prio] ?? DEFAULT_PRIO_COLOR,
-    tooltip: (slice) => [m('', m('b', slice.row.tag)), m('', slice.row.msg)],
-    // All log events are instant events, render them as a little box rather
-    // than the default chevron.
-    instantStyle: {
-      width: EVT_PX,
-      render: (ctx, r) => ctx.fillRect(r.x, r.y, r.width, r.height),
-    },
-    // Make rows a little more compact.
-    sliceLayout: {
-      padding: 2,
-      sliceHeight: 7,
-    },
-    detailsPanel: (row) => makeDetailsPanel(trace, row),
-  });
-}
-
-export function createPerProcessLogTrack(
-  trace: Trace,
-  uri: string,
-  utids: number[],
-) {
-  return SliceTrack.create({
-    trace,
-    uri,
-    dataset: new SourceDataset({
+function buildDataset(params?: AndroidLogTrackParams) {
+  if (params?.utid !== undefined) {
+    return new SourceDataset({
       src: LOGS_SQL,
       schema: LOGS_SCHEMA,
-      filter: {col: 'utid', in: utids},
-    }),
-    initialMaxDepth: 4,
-    colorizer: (row) => PRIO_TO_COLOR[row.prio] ?? DEFAULT_PRIO_COLOR,
-    tooltip: (slice) => [m('', m('b', slice.row.tag)), m('', slice.row.msg)],
-    instantStyle: {
-      width: EVT_PX,
-      render: (ctx, r) => ctx.fillRect(r.x, r.y, r.width, r.height),
-    },
-    sliceLayout: {
-      padding: 2,
-      sliceHeight: 7,
-    },
-    detailsPanel: (row) => makeDetailsPanel(trace, row),
-  });
-}
-
-export function createPerThreadLogTrack(
-  trace: Trace,
-  uri: string,
-  utid: number,
-) {
-  return SliceTrack.create({
-    trace,
-    uri,
-    rootTableName: 'android_logs',
-    dataset: new SourceDataset({
+      filter: {col: 'utid', eq: params.utid},
+    });
+  }
+  if (params?.utids !== undefined) {
+    return new SourceDataset({
       src: LOGS_SQL,
       schema: LOGS_SCHEMA,
-      filter: {col: 'utid', eq: utid},
+      filter: {col: 'utid', in: [...params.utids]},
+    });
+  }
+  return new SourceDataset({src: LOGS_SQL, schema: LOGS_SCHEMA});
+}
+
+export function registerAndroidLogTrackRenderer(trace: Trace): void {
+  if (
+    trace.tracks.getTrackRenderer(ANDROID_LOG_TRACK_RENDERER.id) !== undefined
+  ) {
+    return;
+  }
+
+  const machineDescription = () =>
+    m('', [
+      'Android log (logcat) messages.',
+      m('br'),
+      m(
+        Anchor,
+        {
+          href: 'https://perfetto.dev/docs/data-sources/android-log',
+          target: '_blank',
+          icon: Icons.ExternalLink,
+        },
+        'Documentation',
+      ),
+    ]);
+
+  trace.tracks.registerTrackRenderer(
+    defineTrackComponent<AndroidLogTrackParams>({
+      id: ANDROID_LOG_TRACK_RENDERER.id,
+      schema: ANDROID_LOG_TRACK_PARAMS_SCHEMA,
+      rootTableName: (params) =>
+        params.utid !== undefined ? 'android_logs' : undefined,
+      description: (params) =>
+        params.isMachineTrack ? machineDescription() : undefined,
+      createInstance: ({
+        trackKey,
+      }): TrackComponentInstance<AndroidLogTrackParams> => {
+        let currentParams: AndroidLogTrackParams | undefined;
+
+        const sliceTrack = SliceTrack.create({
+          trace,
+          uri: trackKey,
+          dataset: () => buildDataset(currentParams),
+          initialMaxDepth: 4,
+          colorizer: (row) => PRIO_TO_COLOR[row.prio] ?? DEFAULT_PRIO_COLOR,
+          tooltip: (slice) => [
+            m('', m('b', slice.row.tag)),
+            m('', slice.row.msg),
+          ],
+          // All log events are instant events, render them as a little box
+          // rather than the default chevron.
+          instantStyle: {
+            width: EVT_PX,
+            render: (ctx, r) => ctx.fillRect(r.x, r.y, r.width, r.height),
+          },
+          // Make rows a little more compact.
+          sliceLayout: {
+            padding: 2,
+            sliceHeight: 7,
+          },
+          detailsPanel: (row) => makeDetailsPanel(trace, row.id),
+        });
+
+        return {
+          render(ctx, params) {
+            currentParams = params;
+            return sliceTrack.render(ctx);
+          },
+          getHeight: () => sliceTrack.getHeight(),
+          getSliceVerticalBounds: (depth) =>
+            sliceTrack.getSliceVerticalBounds(depth),
+          getTrackShellButtons: () => sliceTrack.getTrackShellButtons(),
+          onMouseMove(event, params) {
+            currentParams = params;
+            sliceTrack.onMouseMove(event);
+          },
+          onMouseClick(event, params) {
+            currentParams = params;
+            return sliceTrack.onMouseClick(event);
+          },
+          onMouseDoubleClick(event, params) {
+            currentParams = params;
+            return sliceTrack.onMouseDoubleClick(event);
+          },
+          onMouseOut(params) {
+            currentParams = params;
+            sliceTrack.onMouseOut();
+          },
+          renderTooltip(params) {
+            currentParams = params;
+            return sliceTrack.renderTooltip();
+          },
+          getSnapPoint(targetTime, thresholdPx, timescale, params) {
+            currentParams = params;
+            return sliceTrack.getSnapPoint(targetTime, thresholdPx, timescale);
+          },
+          [Symbol.dispose]: () => sliceTrack[Symbol.dispose](),
+        };
+      },
+      async resolveEventBounds(eventId) {
+        const res = await trace.engine.query(`
+          SELECT ts FROM android_logs WHERE id = ${eventId}
+        `);
+        const row = res.maybeFirstRow({ts: LONG});
+        if (row === undefined) return undefined;
+        return {
+          ts: Time.fromRaw(row.ts),
+          dur: Duration.ZERO,
+        };
+      },
+      detailsPanel(sel) {
+        return makeDetailsPanel(trace, sel.eventId);
+      },
     }),
-    initialMaxDepth: 4,
-    colorizer: (row) => PRIO_TO_COLOR[row.prio] ?? DEFAULT_PRIO_COLOR,
-    tooltip: (slice) => [m('', m('b', slice.row.tag)), m('', slice.row.msg)],
-    instantStyle: {
-      width: EVT_PX,
-      render: (ctx, r) => ctx.fillRect(r.x, r.y, r.width, r.height),
+  );
+
+  trace.search?.registerNodeSearchProvider({
+    name: 'Android logs',
+    async search(nodes, searchTerm, engine) {
+      const trackKeyByUtid = new Map<number, string>();
+      for (const node of nodes) {
+        const params = node.getRendererParams(ANDROID_LOG_TRACK_RENDERER);
+        if (params?.utid !== undefined) {
+          trackKeyByUtid.set(params.utid, node.key);
+        }
+      }
+      if (trackKeyByUtid.size === 0) return [];
+
+      const utidList = Array.from(trackKeyByUtid.keys()).join(',');
+      const res = await engine.query(`
+        SELECT id, ts, utid
+        FROM android_logs
+        WHERE utid IN (${utidList})
+          AND msg GLOB ${escapeSearchQuery(searchTerm)}
+        ORDER BY ts
+      `);
+
+      const matches = [];
+      const it = res.iter({id: NUM, ts: LONG, utid: NUM});
+      for (; it.valid(); it.next()) {
+        const trackKey = trackKeyByUtid.get(it.utid);
+        if (trackKey !== undefined) {
+          matches.push({
+            eventId: it.id,
+            ts: Time.fromRaw(it.ts),
+            trackKey,
+          });
+        }
+      }
+      return matches;
     },
-    sliceLayout: {
-      padding: 2,
-      sliceHeight: 7,
-    },
-    detailsPanel: (row) => makeDetailsPanel(trace, row),
   });
 }

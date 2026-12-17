@@ -12,8 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import {z} from 'zod';
 import {HSLColor} from '../../base/color';
-import {Time} from '../../base/time';
+import {Duration, Time} from '../../base/time';
 import {getOrCreate} from '../../base/utils';
 import {createAggregationTab} from '../../components/aggregation_adapter';
 import {
@@ -21,11 +22,18 @@ import {
   GRAY,
   makeColorScheme,
 } from '../../components/colorizer';
-import {CounterTrack} from '../../components/tracks/counter_track';
-import {SliceTrack} from '../../components/tracks/slice_track';
+import {QUERY_COUNTER_TRACK_RENDERER} from '../../components/tracks/query_counter_track';
+import {SliceTrack, type RowSchema} from '../../components/tracks/slice_track';
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
-import type {TrackRenderer} from '../../public/track';
+import {
+  defineTrackComponent,
+  defineTrackRendererId,
+  PROCESS_FACET,
+  type TrackComponentInstance,
+  type TrackFacetValue,
+  type TrackRendererBinding,
+} from '../../public/track';
 import {TrackNode} from '../../public/workspace';
 import {SourceDataset} from '../../trace_processor/dataset';
 import {
@@ -44,6 +52,7 @@ import {
   freezerTrackUri,
   OomScoreTransitionsAggregator,
   PROCESS_STATE_RESIDENCY,
+  PROCESS_STATE_TRACK_FACET,
   ProcessExitsAggregator,
   ProcessStartsAggregator,
   ProcessStateTransitionsAggregator,
@@ -56,9 +65,18 @@ import {
   TAG_OOM_SCORE_TRACK,
   TAG_PROCESS_TRACK,
 } from './aggregators';
-import {ProcessStateDetailsPanel} from './details_panel';
-import {OomScoreTrack} from './oom_score_track';
-import {ProcessStateCountTrack} from './state_count_track';
+import {
+  ProcessStateDetailsPanel,
+  type ProcessStateRow,
+} from './details_panel';
+import {
+  OOM_SCORE_TRACK_RENDERER,
+  registerOomScoreTrackRenderer,
+} from './oom_score_track';
+import {
+  PROCESS_STATE_COUNT_TRACK_RENDERER,
+  registerProcessStateCountTrackRenderer,
+} from './state_count_track';
 
 const BASE_SCHEMA = {
   id: NUM,
@@ -136,20 +154,351 @@ const GROUP_STATE_SCHEMA = {
   state: STR,
 } as const;
 
+export const PROCESS_STATE_SLICE_TRACK_PARAMS_SCHEMA = z.object({
+  kind: z.enum(['process_state', 'freezer', 'capability']),
+  upid: z.number(),
+  capability: z.string().optional(),
+  ownerTrackKey: z.string().optional(),
+  description: z.string().optional(),
+});
+
+export type ProcessStateSliceTrackParams = z.infer<
+  typeof PROCESS_STATE_SLICE_TRACK_PARAMS_SCHEMA
+>;
+
+export const PROCESS_STATE_SLICE_TRACK_RENDERER = defineTrackRendererId(
+  'com.android.ProcessStateSliceTrack',
+  PROCESS_STATE_SLICE_TRACK_PARAMS_SCHEMA,
+);
+
+export const PROCESS_STATE_GROUP_TRACK_PARAMS_SCHEMA = z.object({
+  table: z.string(),
+  groupKey: z.string(),
+  description: z.string().optional(),
+});
+
+export type ProcessStateGroupTrackParams = z.infer<
+  typeof PROCESS_STATE_GROUP_TRACK_PARAMS_SCHEMA
+>;
+
+export const PROCESS_STATE_GROUP_TRACK_RENDERER = defineTrackRendererId(
+  'com.android.ProcessStateGroupTrack',
+  PROCESS_STATE_GROUP_TRACK_PARAMS_SCHEMA,
+);
+
+function getRootTableForSliceKind(
+  kind: ProcessStateSliceTrackParams['kind'],
+): string {
+  switch (kind) {
+    case 'process_state':
+      return '_android_process_state_intervals';
+    case 'freezer':
+      return '_android_freezer_intervals';
+    case 'capability':
+      return '_android_process_capability_intervals';
+  }
+}
+
+function registerProcessStateSliceTrackRenderer(trace: Trace): void {
+  if (
+    trace.tracks.getTrackRenderer(PROCESS_STATE_SLICE_TRACK_RENDERER.id) !==
+    undefined
+  ) {
+    return;
+  }
+
+  trace.tracks.registerTrackRenderer(
+    defineTrackComponent<ProcessStateSliceTrackParams>({
+      id: PROCESS_STATE_SLICE_TRACK_RENDERER.id,
+      schema: PROCESS_STATE_SLICE_TRACK_PARAMS_SCHEMA,
+      description: (params) => params.description,
+      rootTableName: (params) =>
+        params.ownerTrackKey === undefined
+          ? getRootTableForSliceKind(params.kind)
+          : undefined,
+      createInstance: ({
+        trackKey,
+      }): TrackComponentInstance<ProcessStateSliceTrackParams> => {
+        let track: SliceTrack<RowSchema> | undefined;
+        let currentKey: string | undefined;
+
+        const ensureTrack = (params: ProcessStateSliceTrackParams) => {
+          const key = `${params.kind}|${params.upid}|${params.capability ?? ''}|${params.ownerTrackKey ?? ''}`;
+          if (track === undefined || currentKey !== key) {
+            track?.[Symbol.dispose]?.();
+            if (params.kind === 'process_state') {
+              track = SliceTrack.create({
+                trace,
+                uri: trackKey,
+                dataset: new SourceDataset({
+                  schema: PROCESS_STATE_SCHEMA,
+                  src: '_android_process_state_intervals',
+                  filter: {col: 'upid', eq: params.upid},
+                }),
+                sliceLayout: COMPACT_SLICES,
+                sliceName: (row) => row.state,
+                colorizer: (row) => {
+                  if (row.state === 'NONEXISTENT') return SLATE;
+                  if (row.state === 'EXITED') return GRAY;
+                  return getColorForSlice(row.state);
+                },
+                detailsPanel: (row) => {
+                  const schema =
+                    row.state === 'NONEXISTENT'
+                      ? NONEXISTENT_SCHEMA
+                      : row.state === 'EXITED'
+                        ? EXITED_SCHEMA
+                        : BASE_SCHEMA;
+                  return new ProcessStateDetailsPanel(
+                    trace,
+                    schema,
+                    row,
+                    params.ownerTrackKey,
+                  );
+                },
+              }) as unknown as SliceTrack<RowSchema>;
+            } else if (params.kind === 'freezer') {
+              track = SliceTrack.create({
+                trace,
+                uri: trackKey,
+                dataset: new SourceDataset({
+                  schema: FREEZER_SCHEMA,
+                  src: '_android_freezer_intervals',
+                  filter: {col: 'upid', eq: params.upid},
+                }),
+                sliceLayout: COMPACT_SLICES,
+                sliceName: (row) => row.state,
+                colorizer: (row) => getColorForSlice(row.state),
+                detailsPanel: (row) =>
+                  new ProcessStateDetailsPanel(
+                    trace,
+                    FREEZER_SCHEMA,
+                    row,
+                    params.ownerTrackKey,
+                  ),
+              }) as unknown as SliceTrack<RowSchema>;
+            } else {
+              track = SliceTrack.create({
+                trace,
+                uri: trackKey,
+                dataset: new SourceDataset({
+                  schema: CAPABILITY_SCHEMA,
+                  src: `
+                    SELECT *
+                    FROM _android_process_capability_intervals
+                    WHERE upid = ${params.upid}
+                  `,
+                  filter: {col: 'capability', eq: params.capability ?? ''},
+                }),
+                sliceLayout: COMPACT_SLICES,
+                sliceName: (row) => row.capability,
+                colorizer: (row) => getColorForSlice(row.capability),
+                detailsPanel: (row) =>
+                  new ProcessStateDetailsPanel(
+                    trace,
+                    CAPABILITY_SCHEMA,
+                    row,
+                    params.ownerTrackKey,
+                  ),
+              }) as unknown as SliceTrack<RowSchema>;
+            }
+            currentKey = key;
+          }
+          return track;
+        };
+
+        return {
+          render(ctx, params) {
+            return ensureTrack(params).render(ctx);
+          },
+          getHeight(params) {
+            return ensureTrack(params).getHeight();
+          },
+          getSliceVerticalBounds(depth, params) {
+            return ensureTrack(params).getSliceVerticalBounds(depth);
+          },
+          getTrackShellButtons(params) {
+            return ensureTrack(params).getTrackShellButtons();
+          },
+          onMouseMove(event, params) {
+            ensureTrack(params).onMouseMove(event);
+          },
+          onMouseClick(event, params) {
+            return ensureTrack(params).onMouseClick(event);
+          },
+          onMouseDoubleClick(event, params) {
+            return ensureTrack(params).onMouseDoubleClick(event);
+          },
+          onMouseOut(params) {
+            ensureTrack(params).onMouseOut();
+          },
+          renderTooltip(params) {
+            return ensureTrack(params).renderTooltip();
+          },
+          getSnapPoint(targetTime, thresholdPx, timescale, params) {
+            return ensureTrack(params).getSnapPoint(
+              targetTime,
+              thresholdPx,
+              timescale,
+            );
+          },
+          [Symbol.dispose]() {
+            track?.[Symbol.dispose]?.();
+          },
+        };
+      },
+      async resolveEventBounds(eventId, params) {
+        const table = getRootTableForSliceKind(params.kind);
+        const schema =
+          params.kind === 'process_state'
+            ? PROCESS_STATE_SCHEMA
+            : params.kind === 'freezer'
+              ? FREEZER_SCHEMA
+              : CAPABILITY_SCHEMA;
+        const res = await trace.engine.query(
+          `SELECT * FROM ${table} WHERE id = ${eventId}`,
+        );
+        const row = res.maybeFirstRow(schema);
+        if (row === undefined) return undefined;
+        return {
+          ...row,
+          ts: Time.fromRaw(row.ts),
+          dur: Duration.fromRaw(row.dur),
+        };
+      },
+      detailsPanel(sel, params) {
+        const row: ProcessStateRow = {
+          ...(sel as unknown as ProcessStateRow),
+          id: sel.eventId,
+          ts: sel.ts,
+          dur: sel.dur ?? 0n,
+        };
+        if (params.kind === 'process_state') {
+          const state = row['state'];
+          const schema =
+            state === 'NONEXISTENT'
+              ? NONEXISTENT_SCHEMA
+              : state === 'EXITED'
+                ? EXITED_SCHEMA
+                : BASE_SCHEMA;
+          return new ProcessStateDetailsPanel(
+            trace,
+            schema,
+            row,
+            params.ownerTrackKey,
+          );
+        }
+        if (params.kind === 'freezer') {
+          return new ProcessStateDetailsPanel(
+            trace,
+            FREEZER_SCHEMA,
+            row,
+            params.ownerTrackKey,
+          );
+        }
+        return new ProcessStateDetailsPanel(
+          trace,
+          CAPABILITY_SCHEMA,
+          row,
+          params.ownerTrackKey,
+        );
+      },
+    }),
+  );
+}
+
+function registerProcessStateGroupTrackRenderer(trace: Trace): void {
+  if (
+    trace.tracks.getTrackRenderer(PROCESS_STATE_GROUP_TRACK_RENDERER.id) !==
+    undefined
+  ) {
+    return;
+  }
+
+  trace.tracks.registerTrackRenderer(
+    defineTrackComponent<ProcessStateGroupTrackParams>({
+      id: PROCESS_STATE_GROUP_TRACK_RENDERER.id,
+      schema: PROCESS_STATE_GROUP_TRACK_PARAMS_SCHEMA,
+      description: (params) => params.description,
+      createInstance: ({
+        trackKey,
+      }): TrackComponentInstance<ProcessStateGroupTrackParams> => {
+        let currentParams: ProcessStateGroupTrackParams | undefined;
+
+        const sliceTrack = SliceTrack.create({
+          trace,
+          uri: trackKey,
+          dataset: () =>
+            new SourceDataset({
+              schema: GROUP_STATE_SCHEMA,
+              src: currentParams?.table ?? '_android_process_state_all_states',
+              filter: {
+                col: 'group_key',
+                eq: currentParams?.groupKey ?? '',
+              },
+            }),
+          sliceLayout: COMPACT_SLICES,
+          sliceName: (row) => row.state,
+          colorizer: (row) => getColorForSlice(row.state),
+        });
+
+        return {
+          render(ctx, params) {
+            currentParams = params;
+            return sliceTrack.render(ctx);
+          },
+          getHeight: () => sliceTrack.getHeight(),
+          getSliceVerticalBounds: (depth) =>
+            sliceTrack.getSliceVerticalBounds(depth),
+          getTrackShellButtons: () => sliceTrack.getTrackShellButtons(),
+          onMouseMove(event, params) {
+            currentParams = params;
+            sliceTrack.onMouseMove(event);
+          },
+          onMouseClick(event, params) {
+            currentParams = params;
+            return sliceTrack.onMouseClick(event);
+          },
+          onMouseDoubleClick(event, params) {
+            currentParams = params;
+            return sliceTrack.onMouseDoubleClick(event);
+          },
+          onMouseOut(params) {
+            currentParams = params;
+            sliceTrack.onMouseOut();
+          },
+          renderTooltip(params) {
+            currentParams = params;
+            return sliceTrack.renderTooltip();
+          },
+          getSnapPoint(targetTime, thresholdPx, timescale, params) {
+            currentParams = params;
+            return sliceTrack.getSnapPoint(targetTime, thresholdPx, timescale);
+          },
+          [Symbol.dispose]: () => sliceTrack[Symbol.dispose](),
+        };
+      },
+      async resolveEventBounds(eventId, params) {
+        const res = await trace.engine.query(`
+          SELECT ts, dur FROM ${params.table} WHERE id = ${eventId}
+        `);
+        const row = res.maybeFirstRow({ts: LONG, dur: LONG});
+        if (row === undefined) return undefined;
+        return {
+          ts: Time.fromRaw(row.ts),
+          dur: Duration.fromRaw(row.dur),
+        };
+      },
+    }),
+  );
+}
+
 function packageGroupKey(
   packageName: string,
   userId: number | undefined,
   byUser: boolean,
 ): string {
   return byUser ? `${userId ?? -1}:${packageName}` : packageName;
-}
-
-function packageTrackUri(key: string, byUser: boolean): string {
-  return `${ProcessState.id}#${byUser ? 'user_package' : 'package'}.${key}`;
-}
-
-function userTrackUri(userId: number): string {
-  return `${ProcessState.id}#user.${userId}`;
 }
 
 // Persistent system processes are always alive.
@@ -167,7 +516,7 @@ function addProcesses(
 function addByPackage(
   parent: TrackNode,
   processes: ReadonlyArray<ProcessTrack>,
-  uriOf: (packageName: string) => string,
+  rendererOf: (packageName: string) => TrackRendererBinding<unknown>,
   fill: (
     node: TrackNode,
     members: ReadonlyArray<ProcessTrack>,
@@ -186,7 +535,7 @@ function addByPackage(
     // A summary node: once expanded, its few processes show the same states.
     const node = new TrackNode({
       name: `Package: ${packageName}`,
-      uri: uriOf(packageName),
+      renderer: rendererOf(packageName),
       isSummary: true,
     });
     fill(node, members, packageName);
@@ -199,7 +548,7 @@ function addByPackage(
 function addByUser(
   parent: TrackNode,
   processes: ReadonlyArray<ProcessTrack>,
-  uriOf: (userId: number) => string,
+  rendererOf: (userId: number) => TrackRendererBinding<unknown>,
   isSummary: boolean,
   fill: (
     node: TrackNode,
@@ -218,7 +567,7 @@ function addByUser(
     }
     const node = new TrackNode({
       name: `User: ${userId}`,
-      uri: uriOf(userId),
+      renderer: rendererOf(userId),
       isSummary,
       sortOrder: userId,
     });
@@ -295,6 +644,11 @@ export default class ProcessState implements PerfettoPlugin {
       createAggregationTab(ctx, new OomScoreTransitionsAggregator(ctx)),
     );
 
+    registerProcessStateCountTrackRenderer(ctx);
+    registerOomScoreTrackRenderer(ctx);
+    registerProcessStateSliceTrackRenderer(ctx);
+    registerProcessStateGroupTrackRenderer(ctx);
+
     const group = new TrackNode({
       name: 'Process states',
       isSummary: true,
@@ -319,25 +673,17 @@ export default class ProcessState implements PerfettoPlugin {
   // time, ordered by declaration order in the proto, then one per freezer
   // state.
   private async createConcurrencyTracks(ctx: Trace): Promise<TrackNode> {
-    const aliveUri = `${ProcessState.id}#count.alive`;
-    ctx.tracks.registerTrack({
-      uri: aliveUri,
-      renderer: CounterTrack.create({
-        trace: ctx,
-        uri: aliveUri,
+    const summary = new TrackNode({
+      name: 'By state',
+      renderer: QUERY_COUNTER_TRACK_RENDERER.bind({
         sqlSource: `
           SELECT ts, concurrency AS value
           FROM _android_process_state_alive_concurrency
         `,
+        description:
+          'Total number of concurrently alive processes over time, broken down ' +
+          'by process state and freezer state underneath.',
       }),
-      description:
-        'Total number of concurrently alive processes over time, broken down ' +
-        'by process state and freezer state underneath.',
-    });
-
-    const summary = new TrackNode({
-      name: 'By state',
-      uri: aliveUri,
     });
 
     // States entered and left within the same timestamp never reach a
@@ -354,20 +700,22 @@ export default class ProcessState implements PerfettoPlugin {
 
     for (const it = states.iter({state: STR}); it.valid(); it.next()) {
       const {state} = it;
-      const uri = `${ProcessState.id}#count.${state}`;
-      ctx.tracks.registerTrack({
-        uri,
-        renderer: new ProcessStateCountTrack(ctx, uri, {
-          state,
-          label: `in ${state}`,
-          concurrencyTable: '_android_process_state_concurrency',
-          intervalsTable: '_android_process_state_intervals',
-          trackUri: processTrackUri,
+      summary.addChildLast(
+        new TrackNode({
+          name: state,
+          renderer: PROCESS_STATE_COUNT_TRACK_RENDERER.bind({
+            state,
+            label: `in ${state}`,
+            concurrencyTable: '_android_process_state_concurrency',
+            intervalsTable: '_android_process_state_intervals',
+            trackKind: 'process',
+            description: `Number of processes concurrently in ${state}.`,
+          }),
+          facets: [
+            PROCESS_STATE_TRACK_FACET.bind({type: TAG_COUNT_TRACK, state}),
+          ],
         }),
-        tags: {type: TAG_COUNT_TRACK, state},
-        description: `Number of processes concurrently in ${state}.`,
-      });
-      summary.addChildLast(new TrackNode({uri, name: state}));
+      );
     }
 
     const freezerStates = await ctx.engine.query(`
@@ -380,20 +728,25 @@ export default class ProcessState implements PerfettoPlugin {
 
     for (const it = freezerStates.iter({state: STR}); it.valid(); it.next()) {
       const {state} = it;
-      const uri = `${ProcessState.id}#count.${state}`;
-      ctx.tracks.registerTrack({
-        uri,
-        renderer: new ProcessStateCountTrack(ctx, uri, {
-          state,
-          label: state.toLowerCase(),
-          concurrencyTable: '_android_freezer_concurrency',
-          intervalsTable: '_android_freezer_intervals',
-          trackUri: freezerTrackUri,
+      summary.addChildLast(
+        new TrackNode({
+          name: state,
+          renderer: PROCESS_STATE_COUNT_TRACK_RENDERER.bind({
+            state,
+            label: state.toLowerCase(),
+            concurrencyTable: '_android_freezer_concurrency',
+            intervalsTable: '_android_freezer_intervals',
+            trackKind: 'freezer',
+            description: `Number of processes concurrently ${state.toLowerCase()}.`,
+          }),
+          facets: [
+            PROCESS_STATE_TRACK_FACET.bind({
+              type: TAG_FREEZER_COUNT_TRACK,
+              state,
+            }),
+          ],
         }),
-        tags: {type: TAG_FREEZER_COUNT_TRACK, state},
-        description: `Number of processes concurrently ${state.toLowerCase()}.`,
-      });
-      summary.addChildLast(new TrackNode({uri, name: state}));
+      );
     }
 
     return summary;
@@ -403,9 +756,19 @@ export default class ProcessState implements PerfettoPlugin {
   // timelines as children when present. Grouped by package, then user, by
   // default, with a command to group by user first.
   private async createProcessTracks(ctx: Trace): Promise<TrackNode> {
-    const byProcessUri = `${ProcessState.id}#by_process`;
     // Not a summary node, so its state lane stays visible when expanded.
-    const byProcess = new TrackNode({name: 'By process', uri: byProcessUri});
+    const byProcess = new TrackNode({
+      name: 'By process',
+      renderer: PROCESS_STATE_GROUP_TRACK_RENDERER.bind({
+        table: '_android_process_state_all_states',
+        groupKey: 'all',
+        description:
+          `Most important framework process state among all processes. ` +
+          `Empty while none of them is alive. ` +
+          `Ignores ${PERSISTENT_STATES.join(' and ')}, which would otherwise ` +
+          `hide all other states.`,
+      }),
+    });
     const groups = ctx.plugins.getPlugin(ProcessThreadGroupsPlugin);
 
     const processes = await ctx.engine.query(`
@@ -461,204 +824,161 @@ export default class ProcessState implements PerfettoPlugin {
     ) {
       const {upid, pid, endTs, hasFreezer, hasOomScore} = it;
       const name = it.name ?? `${pid}`;
-      const uri = processTrackUri(upid);
+      const ownerTrackKey = processTrackUri(upid);
       const processGroup = groups.getGroupForProcess(upid);
-      const overviewUri = this.registerProcessTrack(ctx, processGroup, {
-        uri,
-        tag: TAG_PROCESS_TRACK,
-        upid,
-        description: `Framework process state of ${name} (${pid}) over time.`,
-        create: (trackUri, ownerUri) =>
-          SliceTrack.create({
-            trace: ctx,
-            uri: trackUri,
-            dataset: new SourceDataset({
-              schema: PROCESS_STATE_SCHEMA,
-              src: '_android_process_state_intervals',
-              filter: {col: 'upid', eq: upid},
-            }),
-            sliceLayout: COMPACT_SLICES,
-            sliceName: (row) => row.state,
-            colorizer: (row) => {
-              if (row.state === 'NONEXISTENT') return SLATE;
-              if (row.state === 'EXITED') return GRAY;
-              return getColorForSlice(row.state);
-            },
-            detailsPanel: (row) => {
-              const schema =
-                row.state === 'NONEXISTENT'
-                  ? NONEXISTENT_SCHEMA
-                  : row.state === 'EXITED'
-                    ? EXITED_SCHEMA
-                    : BASE_SCHEMA;
-              return new ProcessStateDetailsPanel(ctx, schema, row, ownerUri);
-            },
-            rootTableName:
-              ownerUri === undefined
-                ? '_android_process_state_intervals'
-                : undefined,
-          }),
-      });
+      const hasProcessGroup = processGroup !== undefined;
+      const procStateFacets: ReadonlyArray<TrackFacetValue<unknown>> = [
+        PROCESS_STATE_TRACK_FACET.bind({type: TAG_PROCESS_TRACK, upid}),
+        PROCESS_FACET.bind({upid}),
+      ];
+      const procStateDesc = `Framework process state of ${name} (${pid}) over time.`;
+
       const overviewNode = new TrackNode({
-        uri: overviewUri,
+        id: hasProcessGroup ? `${ownerTrackKey}.overview` : ownerTrackKey,
         name: `Process: ${name} | PID: ${pid}`,
+        renderer: PROCESS_STATE_SLICE_TRACK_RENDERER.bind({
+          kind: 'process_state',
+          upid,
+          ownerTrackKey: hasProcessGroup ? ownerTrackKey : undefined,
+          description: procStateDesc,
+        }),
+        facets: procStateFacets,
       });
       const groupNode = new TrackNode({
-        uri,
+        id: ownerTrackKey,
         name: 'Process state',
         sortOrder: PROCESS_GROUP_SORT_ORDER,
+        renderer: PROCESS_STATE_SLICE_TRACK_RENDERER.bind({
+          kind: 'process_state',
+          upid,
+          description: procStateDesc,
+        }),
+        facets: procStateFacets,
       });
 
       if (hasFreezer) {
-        const freezerUri = freezerTrackUri(upid);
-        const overviewFreezerUri = this.registerProcessTrack(
-          ctx,
-          processGroup,
-          {
-            uri: freezerUri,
-            tag: TAG_FREEZER_TRACK,
-            upid,
-            description: `Freezer state of ${name} (${pid}) over time.`,
-            create: (trackUri, ownerUri) =>
-              SliceTrack.create({
-                trace: ctx,
-                uri: trackUri,
-                dataset: new SourceDataset({
-                  schema: FREEZER_SCHEMA,
-                  src: '_android_freezer_intervals',
-                  filter: {col: 'upid', eq: upid},
-                }),
-                sliceLayout: COMPACT_SLICES,
-                sliceName: (row) => row.state,
-                colorizer: (row) => getColorForSlice(row.state),
-                detailsPanel: (row) =>
-                  new ProcessStateDetailsPanel(
-                    ctx,
-                    FREEZER_SCHEMA,
-                    row,
-                    ownerUri,
-                  ),
-                rootTableName:
-                  ownerUri === undefined
-                    ? '_android_freezer_intervals'
-                    : undefined,
-              }),
-          },
-        );
+        const freezerKey = freezerTrackUri(upid);
+        const freezerFacets: ReadonlyArray<TrackFacetValue<unknown>> = [
+          PROCESS_STATE_TRACK_FACET.bind({type: TAG_FREEZER_TRACK, upid}),
+          PROCESS_FACET.bind({upid}),
+        ];
+        const freezerDesc = `Freezer state of ${name} (${pid}) over time.`;
         overviewNode.addChildLast(
-          new TrackNode({uri: overviewFreezerUri, name: 'Freezer'}),
+          new TrackNode({
+            id: hasProcessGroup ? `${freezerKey}.overview` : freezerKey,
+            name: 'Freezer',
+            renderer: PROCESS_STATE_SLICE_TRACK_RENDERER.bind({
+              kind: 'freezer',
+              upid,
+              ownerTrackKey: hasProcessGroup ? freezerKey : undefined,
+              description: freezerDesc,
+            }),
+            facets: freezerFacets,
+          }),
         );
         groupNode.addChildLast(
-          new TrackNode({uri: freezerUri, name: 'Freezer'}),
+          new TrackNode({
+            id: freezerKey,
+            name: 'Freezer',
+            renderer: PROCESS_STATE_SLICE_TRACK_RENDERER.bind({
+              kind: 'freezer',
+              upid,
+              description: freezerDesc,
+            }),
+            facets: freezerFacets,
+          }),
         );
       }
 
       if (hasOomScore) {
-        const oomScoreUri = `${uri}.oom_score`;
-        const overviewOomScoreUri = this.registerProcessTrack(
-          ctx,
-          processGroup,
-          {
-            uri: oomScoreUri,
-            tag: TAG_OOM_SCORE_TRACK,
-            upid,
-            description: `OOM adjustment score of ${name} (${pid}) over time.`,
-            create: (trackUri) =>
-              new OomScoreTrack(
-                ctx,
-                trackUri,
-                upid,
-                `${name} ${pid}`,
-                Time.fromRaw(endTs ?? undefined),
-              ),
-          },
-        );
+        const oomFacets: ReadonlyArray<TrackFacetValue<unknown>> = [
+          PROCESS_STATE_TRACK_FACET.bind({type: TAG_OOM_SCORE_TRACK, upid}),
+          PROCESS_FACET.bind({upid}),
+        ];
+        const oomRenderer = OOM_SCORE_TRACK_RENDERER.bind({
+          upid,
+          label: `${name} ${pid}`,
+          processEnd: endTs !== null ? String(endTs) : undefined,
+          description: `OOM adjustment score of ${name} (${pid}) over time.`,
+        });
         overviewNode.addChildLast(
-          new TrackNode({uri: overviewOomScoreUri, name: 'OOM score'}),
+          new TrackNode({
+            name: 'OOM score',
+            renderer: oomRenderer,
+            facets: oomFacets,
+          }),
         );
         groupNode.addChildLast(
-          new TrackNode({uri: oomScoreUri, name: 'OOM score'}),
+          new TrackNode({
+            name: 'OOM score',
+            renderer: oomRenderer,
+            facets: oomFacets,
+          }),
         );
       }
 
       const processCapabilities = capabilitiesByUpid.get(upid);
       if (processCapabilities !== undefined) {
-        const capabilitiesUri = `${uri}.capabilities`;
-        const overviewCapabilitiesUri = this.registerProcessTrack(
-          ctx,
-          processGroup,
-          {
-            uri: capabilitiesUri,
-            tag: TAG_CAPABILITY_TRACK,
-            upid,
-            description: `Number of enabled capabilities of ${name} (${pid}) over time.`,
-            create: (trackUri) =>
-              CounterTrack.create({
-                trace: ctx,
-                uri: trackUri,
-                sqlSource: `
-                  SELECT ts, count AS value
-                  FROM _android_process_capability_count
-                  WHERE upid = ${upid}
-                `,
-              }),
-          },
-        );
+        const capCountFacets: ReadonlyArray<TrackFacetValue<unknown>> = [
+          PROCESS_STATE_TRACK_FACET.bind({type: TAG_CAPABILITY_TRACK, upid}),
+          PROCESS_FACET.bind({upid}),
+        ];
+        const capCountRenderer = QUERY_COUNTER_TRACK_RENDERER.bind({
+          sqlSource: `
+            SELECT ts, count AS value
+            FROM _android_process_capability_count
+            WHERE upid = ${upid}
+          `,
+          description: `Number of enabled capabilities of ${name} (${pid}) over time.`,
+        });
         const overviewCapabilitiesNode = new TrackNode({
-          uri: overviewCapabilitiesUri,
           name: 'Capabilities',
+          renderer: capCountRenderer,
+          facets: capCountFacets,
         });
         const groupCapabilitiesNode = new TrackNode({
-          uri: capabilitiesUri,
           name: 'Capabilities',
+          renderer: capCountRenderer,
+          facets: capCountFacets,
         });
 
         for (const capability of processCapabilities) {
-          const capabilityUri = `${uri}.capability.${capability}`;
-          const overviewCapabilityUri = this.registerProcessTrack(
-            ctx,
-            processGroup,
-            {
-              uri: capabilityUri,
-              tag: TAG_CAPABILITY_TRACK,
+          const capKey = `${ownerTrackKey}.capability.${capability}`;
+          const capFacets: ReadonlyArray<TrackFacetValue<unknown>> = [
+            PROCESS_STATE_TRACK_FACET.bind({
+              type: TAG_CAPABILITY_TRACK,
               upid,
               capability,
-              description: `Intervals where ${capability} is enabled for ${name} (${pid}).`,
-              create: (trackUri, ownerUri) =>
-                SliceTrack.create({
-                  trace: ctx,
-                  uri: trackUri,
-                  dataset: new SourceDataset({
-                    schema: CAPABILITY_SCHEMA,
-                    src: `
-                      SELECT *
-                      FROM _android_process_capability_intervals
-                      WHERE upid = ${upid}
-                    `,
-                    filter: {col: 'capability', eq: capability},
-                  }),
-                  sliceLayout: COMPACT_SLICES,
-                  sliceName: (row) => row.capability,
-                  colorizer: (row) => getColorForSlice(row.capability),
-                  detailsPanel: (row) =>
-                    new ProcessStateDetailsPanel(
-                      ctx,
-                      CAPABILITY_SCHEMA,
-                      row,
-                      ownerUri,
-                    ),
-                  rootTableName:
-                    ownerUri === undefined
-                      ? '_android_process_capability_intervals'
-                      : undefined,
-                }),
-            },
-          );
+            }),
+            PROCESS_FACET.bind({upid}),
+          ];
+          const capDesc = `Intervals where ${capability} is enabled for ${name} (${pid}).`;
           overviewCapabilitiesNode.addChildLast(
-            new TrackNode({uri: overviewCapabilityUri, name: capability}),
+            new TrackNode({
+              id: hasProcessGroup ? `${capKey}.overview` : capKey,
+              name: capability,
+              renderer: PROCESS_STATE_SLICE_TRACK_RENDERER.bind({
+                kind: 'capability',
+                upid,
+                capability,
+                ownerTrackKey: hasProcessGroup ? capKey : undefined,
+                description: capDesc,
+              }),
+              facets: capFacets,
+            }),
           );
           groupCapabilitiesNode.addChildLast(
-            new TrackNode({uri: capabilityUri, name: capability}),
+            new TrackNode({
+              id: capKey,
+              name: capability,
+              renderer: PROCESS_STATE_SLICE_TRACK_RENDERER.bind({
+                kind: 'capability',
+                upid,
+                capability,
+                description: capDesc,
+              }),
+              facets: capFacets,
+            }),
           );
         }
 
@@ -674,25 +994,51 @@ export default class ProcessState implements PerfettoPlugin {
       processGroup?.addChildInOrder(groupNode);
     }
 
+    const packageRenderer = (pkg: string, userId?: number, byUser = false) => {
+      const key = packageGroupKey(pkg, userId, byUser);
+      const inUser =
+        byUser && userId !== undefined ? ` in user ${userId}` : '';
+      return PROCESS_STATE_GROUP_TRACK_RENDERER.bind({
+        table: byUser
+          ? '_android_process_state_user_package_states'
+          : '_android_process_state_package_states',
+        groupKey: key,
+        description:
+          `Most important framework process state among the processes of ${pkg}${inUser}. ` +
+          `Empty while none of them is alive.`,
+      });
+    };
+
+    const userRenderer = (userId: number) =>
+      PROCESS_STATE_GROUP_TRACK_RENDERER.bind({
+        table: '_android_process_state_user_states',
+        groupKey: `${userId}`,
+        description:
+          `Most important framework process state among the processes of user ${userId}. ` +
+          `Empty while none of them is alive. ` +
+          `Ignores ${PERSISTENT_STATES.join(' and ')}, which would otherwise ` +
+          `hide all other states.`,
+      });
+
     let userLanes: Promise<void> | undefined;
     const showGrouping = async (byUser: boolean) => {
       if (byUser) {
-        userLanes ??= this.registerUserStateTracks(ctx, processTracks);
+        userLanes ??= this.buildUserStateTable(ctx, processTracks);
         await userLanes;
       }
       for (const child of [...byProcess.children]) child.remove();
-      const userPackageUri = (pkg: string, userId?: number) =>
-        packageTrackUri(packageGroupKey(pkg, userId, true), true);
       if (byUser) {
         // User rows hold many processes, so they are not summary nodes and
         // keep their lane visible when expanded.
         addByUser(
           byProcess,
           processTracks,
-          userTrackUri,
+          userRenderer,
           /* isSummary= */ false,
           (node, members, userId) =>
-            addByPackage(node, members, (pkg) => userPackageUri(pkg, userId)),
+            addByPackage(node, members, (pkg) =>
+              packageRenderer(pkg, userId, true),
+            ),
         );
       } else {
         // User rows within a package hold a few processes, so they are summary
@@ -700,28 +1046,27 @@ export default class ProcessState implements PerfettoPlugin {
         addByPackage(
           byProcess,
           processTracks,
-          (pkg) => packageTrackUri(pkg, false),
+          (pkg) => packageRenderer(pkg, undefined, false),
           (node, members, pkg) =>
             addByUser(
               node,
               members,
-              (id) => userPackageUri(pkg, id),
+              (id) => packageRenderer(pkg, id, true),
               /* isSummary= */ true,
             ),
         );
       }
     };
 
-    await this.registerMinStateTracks(
+    await this.buildMinStateTable(
       ctx,
       '_android_process_state_all_states',
       `'all'`,
       'TRUE',
-      [{key: 'all', uri: byProcessUri, label: 'all processes'}],
       PERSISTENT_STATES,
     );
-    await this.registerPackageStateTracks(ctx, processTracks, false);
-    await this.registerPackageStateTracks(ctx, processTracks, true);
+    await this.buildPackageStateTable(ctx, processTracks, false);
+    await this.buildPackageStateTable(ctx, processTracks, true);
     await showGrouping(false);
     ctx.commands.registerCommand({
       id: `${ProcessState.id}#GroupByPackageAndUser`,
@@ -739,83 +1084,50 @@ export default class ProcessState implements PerfettoPlugin {
 
   // One lane per package (optionally split by user) with the most important
   // state among its processes at each moment.
-  private async registerPackageStateTracks(
+  private async buildPackageStateTable(
     ctx: Trace,
     processes: ReadonlyArray<ProcessTrack>,
     byUser: boolean,
   ): Promise<void> {
-    const labels = new Map<string, string>();
-    for (const p of processes) {
-      if (p.packageName === undefined) continue;
-      const inUser =
-        byUser && p.userId !== undefined ? ` in user ${p.userId}` : '';
-      labels.set(
-        packageGroupKey(p.packageName, p.userId, byUser),
-        `the processes of ${p.packageName}${inUser}`,
-      );
-    }
+    if (!processes.some((p) => p.packageName !== undefined)) return;
     const table = byUser
       ? '_android_process_state_user_package_states'
       : '_android_process_state_package_states';
     const keyExpr = byUser
       ? `coalesce(user_id, -1) || ':' || package_name`
       : 'package_name';
-    await this.registerMinStateTracks(
+    await this.buildMinStateTable(
       ctx,
       table,
       keyExpr,
       'package_name IS NOT NULL',
-      Array.from(labels, ([key, label]) => ({
-        key,
-        uri: packageTrackUri(key, byUser),
-        label,
-      })),
     );
   }
 
-  private async registerUserStateTracks(
+  private async buildUserStateTable(
     ctx: Trace,
     processes: ReadonlyArray<ProcessTrack>,
   ): Promise<void> {
-    const userIds = new Set<number>();
-    for (const p of processes) {
-      if (p.userId !== undefined) userIds.add(p.userId);
-    }
-    await this.registerMinStateTracks(
+    if (!processes.some((p) => p.userId !== undefined)) return;
+    await this.buildMinStateTable(
       ctx,
       '_android_process_state_user_states',
       'cast(user_id AS TEXT)',
       'user_id IS NOT NULL',
-      Array.from(userIds, (userId) => ({
-        key: `${userId}`,
-        uri: userTrackUri(userId),
-        label: `the processes of user ${userId}`,
-      })),
       PERSISTENT_STATES,
     );
   }
 
-  private async registerMinStateTracks(
+  private async buildMinStateTable(
     ctx: Trace,
     table: string,
     keyExpr: string,
     whereExpr: string,
-    groups: ReadonlyArray<{
-      readonly key: string;
-      readonly uri: string;
-      readonly label: string;
-    }>,
     excludedStates: ReadonlyArray<string> = [],
   ): Promise<void> {
-    if (groups.length === 0) return;
     const ignored = ['NONEXISTENT', 'EXITED', ...excludedStates]
       .map((state) => `'${state}'`)
       .join(', ');
-    const warning =
-      excludedStates.length > 0
-        ? ` Ignores ${excludedStates.join(' and ')}, which would otherwise ` +
-          `hide all other states.`
-        : '';
 
     await ctx.engine.query(`
       -- Open intervals (dur = -1) run to the end of the trace.
@@ -861,57 +1173,5 @@ export default class ProcessState implements PerfettoPlugin {
       JOIN _android_process_state_rank AS r USING (rank)
       GROUP BY group_key, run;
     `);
-
-    for (const {key, uri, label} of groups) {
-      ctx.tracks.registerTrack({
-        uri,
-        renderer: SliceTrack.create({
-          trace: ctx,
-          uri,
-          dataset: new SourceDataset({
-            schema: GROUP_STATE_SCHEMA,
-            src: table,
-            filter: {col: 'group_key', eq: key},
-          }),
-          sliceLayout: COMPACT_SLICES,
-          sliceName: (row) => row.state,
-          colorizer: (row) => getColorForSlice(row.state),
-        }),
-        description:
-          `Most important framework process state among ${label}. ` +
-          `Empty while none of them is alive.${warning}`,
-      });
-    }
-  }
-
-  // Registers a process-scoped track. The process group owns it when there is
-  // one; the 'By process' overview then gets a mirror under `${uri}.overview`
-  // that links back to the owner, which alone keeps rootTableName so that
-  // selecting a slice by id lands on it. Returns the uri for the overview node.
-  private registerProcessTrack(
-    ctx: Trace,
-    processGroup: TrackNode | undefined,
-    track: {
-      uri: string;
-      tag: string;
-      upid: number;
-      // Set on the lane of a single capability.
-      capability?: string;
-      description: string;
-      create: (trackUri: string, ownerUri?: string) => TrackRenderer;
-    },
-  ): string {
-    const {uri, tag, upid, capability, description, create} = track;
-    const overviewUri = processGroup !== undefined ? `${uri}.overview` : uri;
-    for (const trackUri of processGroup ? [uri, overviewUri] : [uri]) {
-      const isOwner = trackUri === uri;
-      ctx.tracks.registerTrack({
-        uri: trackUri,
-        renderer: create(trackUri, isOwner ? undefined : uri),
-        tags: {type: tag, upid, ...(capability !== undefined && {capability})},
-        description,
-      });
-    }
-    return overviewUri;
   }
 }

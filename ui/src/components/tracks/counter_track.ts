@@ -330,13 +330,13 @@ export class CounterTrack implements TrackRenderer, Disposable {
   private yRangeRounding: 'strict' | 'human_readable';
   private chartHeightSize: ChartHeightSize;
 
-  // Immutable display options (set from attrs)
-  private readonly endTs?: time;
-  private readonly _unit?: string;
-  private readonly _rateUnit?: string;
-  private readonly yOverrideMaximum?: number;
-  private readonly yOverrideMinimum?: number;
-  private readonly yRangeSharingKey?: string;
+  // Display options (initialized from attrs, updatable via setDisplayOptions)
+  private endTs?: time;
+  private _unit?: string;
+  private _rateUnit?: string;
+  private yOverrideMaximum?: number;
+  private yOverrideMinimum?: number;
+  private yRangeSharingKey?: string;
 
   // Reference to latest rendered data for hover computation.
   // Always set from QuerySlot results — never cleared manually.
@@ -493,6 +493,12 @@ export class CounterTrack implements TrackRenderer, Disposable {
     readonly yDisplay?: 'zero' | 'minmax' | 'log';
     readonly yRangeRounding?: 'strict' | 'human_readable';
     readonly chartHeightSize?: ChartHeightSize;
+    readonly unit?: string;
+    readonly rateUnit?: string;
+    readonly yOverrideMaximum?: number;
+    readonly yOverrideMinimum?: number;
+    readonly yRangeSharingKey?: string;
+    readonly endTs?: time;
   }): void {
     if (opts.yMode !== undefined) this.yMode = opts.yMode;
     if (opts.yRange !== undefined) this.yRange = opts.yRange;
@@ -503,6 +509,18 @@ export class CounterTrack implements TrackRenderer, Disposable {
     if (opts.chartHeightSize !== undefined) {
       this.chartHeightSize = opts.chartHeightSize;
     }
+    if ('unit' in opts) this._unit = opts.unit;
+    if ('rateUnit' in opts) this._rateUnit = opts.rateUnit;
+    if ('yOverrideMaximum' in opts) {
+      this.yOverrideMaximum = opts.yOverrideMaximum;
+    }
+    if ('yOverrideMinimum' in opts) {
+      this.yOverrideMinimum = opts.yOverrideMinimum;
+    }
+    if ('yRangeSharingKey' in opts) {
+      this.yRangeSharingKey = opts.yRangeSharingKey;
+    }
+    if ('endTs' in opts) this.endTs = opts.endTs;
   }
 
   // Called every render cycle to draw the track to the timeline.

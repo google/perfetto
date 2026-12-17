@@ -277,7 +277,7 @@ export class MemoryMap implements m.ClassComponent<MemoryMapAttrs> {
           '/proc/<pid>/smaps snapshot (profiler_smaps). Native and Java ' +
           'sub-blocks cross-reference heapprofd and Java heap graph data ' +
           'when available.',
-        controls: showInTimelineLink(trace, smapsTrackNode?.uri, snap.eventId),
+        controls: showInTimelineLink(trace, smapsTrackNode?.key, snap.eventId),
       }),
       m(
         Panel.Body,

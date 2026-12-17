@@ -13,9 +13,10 @@
 // limitations under the License.
 
 import {createAggregationTab} from '../../components/aggregation_adapter';
-import {CounterTrack} from '../../components/tracks/counter_track';
+import {QUERY_COUNTER_TRACK_RENDERER} from '../../components/tracks/query_counter_track';
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
+import {TP_COUNTER_FACET, TRACK_KIND_FACET} from '../../public/track';
 import {COUNTER_TRACK_KIND} from '../../public/track_kinds';
 import {getMachineCount, getTrackName} from '../../public/utils';
 import {TrackNode} from '../../public/workspace';
@@ -85,36 +86,32 @@ export default class implements PerfettoPlugin {
         machineLabelIndex,
         numMachines,
       });
-      const uri = `/counter_${trackId}`;
-      const track = await CounterTrack.createMaterialized({
-        trace: ctx,
-        uri,
-        sqlSource: `
-          SELECT
-            ts,
-            value / 1000.0 AS value -- convert uJ to mJ
-          FROM counter
-          WHERE track_id = ${trackId}
-        `,
-        yMode: 'rate',
-        yRangeSharingKey: 'power_rails',
-        unit: 'mJ',
-        rateUnit: 'mW',
-      });
-
-      ctx.tracks.registerTrack({
-        uri,
-        tags: {
-          kinds: [COUNTER_TRACK_KIND],
-          trackIds: [trackId],
-          type: 'power_rails',
-        },
-        renderer: track,
-      });
-
       const trackNode = new TrackNode({
-        uri,
         name: trackName,
+        renderer: QUERY_COUNTER_TRACK_RENDERER.bind({
+          sqlSource: `
+            SELECT
+              ts,
+              value / 1000.0 AS value -- convert uJ to mJ
+            FROM counter
+            WHERE track_id = ${trackId}
+          `,
+          yMode: 'rate',
+          yRangeSharingKey: 'power_rails',
+          unit: 'mJ',
+          rateUnit: 'mW',
+        }),
+        facets: [
+          TP_COUNTER_FACET.bind({
+            trackId,
+            unit: 'mJ',
+            type: 'power_rails',
+          }),
+          TRACK_KIND_FACET.bind({
+            kinds: [COUNTER_TRACK_KIND],
+            type: 'power_rails',
+          }),
+        ],
       });
 
       if (subsystem !== null && subsystem !== '') {

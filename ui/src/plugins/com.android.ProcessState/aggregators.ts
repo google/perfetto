@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import m from 'mithril';
+import {z} from 'zod';
 import {
   type Aggregator,
   type AggregatorGridConfig,
@@ -30,10 +31,21 @@ import {Icons} from '../../base/semantic_icons';
 import {Duration, Time} from '../../base/time';
 import type {AreaSelection} from '../../public/selection';
 import type {Trace} from '../../public/trace';
+import {defineTrackFacet} from '../../public/track';
 import type {Engine} from '../../trace_processor/engine';
 import {createPerfettoTable} from '../../trace_processor/sql_utils';
 import {sqliteString} from '../../base/string_utils';
 import {Anchor} from '../../widgets/anchor';
+
+export const PROCESS_STATE_TRACK_FACET = defineTrackFacet(
+  'com.android.ProcessStateTrack',
+  z.object({
+    type: z.string(),
+    upid: z.number().optional(),
+    state: z.string().optional(),
+    capability: z.string().optional(),
+  }),
+);
 
 /** Track tag `type` of the per-process proc-state timelines. */
 export const TAG_PROCESS_TRACK = 'android_process_state';
@@ -78,24 +90,26 @@ function probeScope(
   area: AreaSelection,
   processTag: string,
   countTag?: string,
-  // Per-process tracks with this tag show only its value.
+  // Per-process tracks with this facet property show only its value.
   valueTag?: string,
 ): Scope | undefined {
   const upids = new Set<number>();
   const states = new Set<string>();
   const values: Array<{upid: number; value: string}> = [];
-  for (const track of area.tracks) {
-    const tags = track.tags;
-    if (tags?.type === processTag && tags.upid !== undefined) {
-      const value = valueTag === undefined ? undefined : tags[valueTag];
+  for (const node of area.trackNodes ?? []) {
+    const facet = node.getFacet(PROCESS_STATE_TRACK_FACET);
+    if (facet === undefined) continue;
+    if (facet.type === processTag && facet.upid !== undefined) {
+      const value =
+        valueTag === 'capability' ? facet.capability : undefined;
       if (typeof value === 'string') {
-        values.push({upid: tags.upid, value});
+        values.push({upid: facet.upid, value});
       } else {
-        upids.add(tags.upid);
+        upids.add(facet.upid);
       }
-    } else if (countTag !== undefined && tags?.type === countTag) {
-      if (typeof tags.state === 'string') {
-        states.add(tags.state);
+    } else if (countTag !== undefined && facet.type === countTag) {
+      if (typeof facet.state === 'string') {
+        states.add(facet.state);
       }
     }
   }

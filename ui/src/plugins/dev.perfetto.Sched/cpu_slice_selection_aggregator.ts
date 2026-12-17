@@ -24,14 +24,17 @@ import {
 } from '../../components/aggregation_adapter';
 import type {AreaSelection} from '../../public/selection';
 import type {Trace} from '../../public/trace';
-import type {Track} from '../../public/track';
-import {CPU_SLICE_TRACK_KIND} from '../../public/track_kinds';
+import type {TrackNode} from '../../public/workspace';
 import {
   type Dataset,
   type DatasetSchema,
   SourceDataset,
   UnionDatasetWithLineage,
 } from '../../trace_processor/dataset';
+import {
+  buildCpuSliceDataset,
+  CPU_SLICE_TRACK_RENDERER,
+} from './cpu_slice_track';
 import type {Engine} from '../../trace_processor/engine';
 import {
   LONG,
@@ -65,29 +68,19 @@ export class CpuSliceSelectionAggregator implements Aggregator {
   }
 
   probe(area: AreaSelection): Aggregation | undefined {
-    // Collect CPU slice tracks
-    const cpuTracks: Track[] = [];
-
-    for (const track of area.tracks) {
-      if (!track.tags?.kinds?.includes(CPU_SLICE_TRACK_KIND)) continue;
-      const dataset = track.renderer.getDataset?.();
-      if (!dataset || !(dataset instanceof SourceDataset)) continue;
-      if (!dataset.implements(CPU_SLICE_SPEC)) continue;
-      cpuTracks.push(track);
-    }
-
-    if (cpuTracks.length === 0) return undefined;
-
-    // Build track-to-dataset mapping synchronously
-    const trackDatasetMap = new Map<Dataset, Track>();
+    // Collect CPU slice tracks and build track-to-dataset mapping
+    const trackDatasetMap = new Map<Dataset, TrackNode>();
     const datasets: Dataset[] = [];
-    for (const track of cpuTracks) {
-      const dataset = track.renderer.getDataset?.();
-      if (dataset) {
-        datasets.push(dataset);
-        trackDatasetMap.set(dataset, track);
-      }
+
+    for (const node of area.trackNodes ?? []) {
+      const params = node.getRendererParams(CPU_SLICE_TRACK_RENDERER);
+      if (params === undefined) continue;
+      const dataset = buildCpuSliceDataset(params.tableName, params.ucpu);
+      datasets.push(dataset);
+      trackDatasetMap.set(dataset, node);
     }
+
+    if (datasets.length === 0) return undefined;
 
     // Create union dataset with lineage tracking
     const unionDataset = UnionDatasetWithLineage.create(datasets);
@@ -145,7 +138,10 @@ export class CpuSliceSelectionAggregator implements Aggregator {
   }
 
   private getGridConfig(
-    resolveTrack: (groupId: number, partition: SqlValue) => Track | undefined,
+    resolveTrack: (
+      groupId: number,
+      partition: SqlValue,
+    ) => TrackNode | undefined,
   ): ReadonlyArray<AggregatorGridPreset> {
     const schema = {
       id_with_lineage: {
@@ -176,7 +172,7 @@ export class CpuSliceSelectionAggregator implements Aggregator {
               title: 'Go to sched slice',
               icon: Icons.UpdateSelection,
               onclick: () => {
-                this.trace.selection.selectTrackEvent(track.uri, id, {
+                this.trace.selection.selectTrackEvent(track.key, id, {
                   scrollToSelection: true,
                   switchToCurrentSelectionTab: false,
                 });
@@ -287,9 +283,9 @@ export class CpuSliceSelectionAggregator implements Aggregator {
   private resolveTrack(
     groupId: number,
     partition: SqlValue,
-    trackDatasetMap: Map<Dataset, Track>,
+    trackDatasetMap: Map<Dataset, TrackNode>,
     unionDataset?: UnionDatasetWithLineage<DatasetSchema>,
-  ): Track | undefined {
+  ): TrackNode | undefined {
     if (!unionDataset) return undefined;
 
     // Ensure partition is a valid SqlValue

@@ -12,12 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {SliceTrack} from '../../components/tracks/slice_track';
+import {QUERY_SLICE_TRACK_RENDERER} from '../../components/tracks/query_slice_track';
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
+import {THREAD_FACET} from '../../public/track';
 import {TrackNode} from '../../public/workspace';
-import {SourceDataset} from '../../trace_processor/dataset';
-import {LONG, NUM, STR} from '../../trace_processor/query_result';
+import {NUM, STR} from '../../trace_processor/query_result';
 import type {Engine} from '../../trace_processor/engine';
 import {ensureExists} from '../../base/assert';
 
@@ -54,7 +54,6 @@ export default class implements PerfettoPlugin {
 
   async createTargetVmTrack(ctx: Trace, targetUtid: number) {
     const name = `Avf VM CPU Timeline utid:${targetUtid}`;
-    const uri = `com.android.AvfVmCpuTimeline#AvfVmCpuTimeline${targetUtid}`;
 
     this.validTargets.delete(targetUtid);
 
@@ -63,9 +62,6 @@ export default class implements PerfettoPlugin {
         sched.id AS id,
         ts,
         dur,
-        cpu,
-        priority,
-        utid,
         name,
         cpu AS depth
       FROM sched
@@ -75,35 +71,16 @@ export default class implements PerfettoPlugin {
         utid == ${targetUtid}
     `;
 
-    ctx.tracks.registerTrack({
-      uri,
-      renderer: SliceTrack.create({
-        trace: ctx,
-        uri,
-        dataset: new SourceDataset({
-          src: query,
-          schema: {
-            id: NUM,
-            ts: LONG,
-            dur: LONG,
-            cpu: NUM,
-            priority: NUM,
-            utid: NUM,
-            name: STR,
-            depth: NUM,
-          },
-        }),
-        // Blank details panel - overrides details panel that assumes slices are
-        // from the slice table.
-        detailsPanel: () => {
-          return {
-            render: () => undefined,
-          };
-        },
+    const trackNode = new TrackNode({
+      name,
+      sortOrder: -90,
+      renderer: QUERY_SLICE_TRACK_RENDERER.bind({
+        sqlSource: query,
+        hasId: true,
+        hasDepth: true,
       }),
+      facets: [THREAD_FACET.bind({utid: targetUtid})],
     });
-
-    const trackNode = new TrackNode({uri, name, sortOrder: -90});
     ctx.defaultWorkspace.addChildInOrder(trackNode);
   }
 

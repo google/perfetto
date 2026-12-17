@@ -17,16 +17,25 @@ import {getOrCreate} from '../../base/utils';
 import {createAggregationTab} from '../../components/aggregation_adapter';
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
+import {
+  PROCESS_FACET,
+  TP_SLICE_FACET,
+  TRACK_KIND_FACET,
+} from '../../public/track';
 import {SLICE_TRACK_KIND} from '../../public/track_kinds';
 import {TrackNode} from '../../public/workspace';
 import {NUM, STR} from '../../trace_processor/query_result';
 import type {QueryResult} from '../../trace_processor/query_result';
 import type {Engine} from '../../trace_processor/engine';
 import ProcessThreadGroupsPlugin from '../dev.perfetto.ProcessThreadGroups';
-import {createActualFramesTrack} from './actual_frames_track';
 import {
-  createExpectedFramesTrack,
+  ACTUAL_FRAMES_TRACK_RENDERER,
+  registerActualFramesTrackRenderer,
+} from './actual_frames_track';
+import {
   EXPECTED_FRAMES_BY_LAYER,
+  EXPECTED_FRAMES_TRACK_RENDERER,
+  registerExpectedFramesTrackRenderer,
 } from './expected_frames_track';
 import {
   ACTUAL_FRAMES_SLICE_TRACK_KIND,
@@ -88,6 +97,8 @@ export default class FramesPlugin implements PerfettoPlugin {
   }
 
   async onTraceLoad(ctx: Trace): Promise<void> {
+    registerActualFramesTrackRenderer(ctx);
+    registerExpectedFramesTrackRenderer(ctx);
     await Promise.all([this.addExpectedFrames(ctx), this.addActualFrames(ctx)]);
     ctx.selection.registerAreaSelectionTab(
       createAggregationTab(ctx, new FrameSelectionAggregator(ctx), 10),
@@ -127,15 +138,6 @@ export default class FramesPlugin implements PerfettoPlugin {
       const maxDepth = it.maxDepth;
 
       const uri = makeUri(upid, 'expected_frames');
-      ctx.tracks.registerTrack({
-        uri,
-        renderer: createExpectedFramesTrack(ctx, uri, maxDepth, upid),
-        tags: {
-          kinds: [SLICE_TRACK_KIND],
-          trackIds,
-          upid,
-        },
-      });
       const group = ctx.plugins
         .getPlugin(ProcessThreadGroupsPlugin)
         .getGroupForProcess(upid);
@@ -143,6 +145,12 @@ export default class FramesPlugin implements PerfettoPlugin {
         uri,
         name: EXPECTED_TIMELINE_TRACK_NAME,
         sortOrder: TIMELINE_SORT_ORDER,
+        renderer: EXPECTED_FRAMES_TRACK_RENDERER.bind({upid, maxDepth}),
+        facets: [
+          TP_SLICE_FACET.bind({trackIds, rootTable: 'slice'}),
+          PROCESS_FACET.bind({upid}),
+          TRACK_KIND_FACET.bind({kinds: [SLICE_TRACK_KIND]}),
+        ],
       });
       group?.addChildInOrder(track);
     }
@@ -186,52 +194,44 @@ export default class FramesPlugin implements PerfettoPlugin {
 
       // Standard actual frames track
       const standardUri = makeUri(upid, 'actual_frames');
-      ctx.tracks.registerTrack({
-        uri: standardUri,
-        renderer: createActualFramesTrack(
-          ctx,
-          standardUri,
-          maxDepth,
-          upid,
-          false,
-        ),
-        tags: {
-          upid,
-          trackIds,
-          kinds: [SLICE_TRACK_KIND, ACTUAL_FRAMES_SLICE_TRACK_KIND],
-        },
-      });
       const actualTimeline = new TrackNode({
         uri: standardUri,
         name: ACTUAL_TIMELINE_TRACK_NAME,
         sortOrder: TIMELINE_SORT_ORDER,
+        renderer: ACTUAL_FRAMES_TRACK_RENDERER.bind({
+          upid,
+          maxDepth,
+          useExperimentalJank: false,
+        }),
+        facets: [
+          TP_SLICE_FACET.bind({trackIds, rootTable: 'slice'}),
+          PROCESS_FACET.bind({upid}),
+          TRACK_KIND_FACET.bind({
+            kinds: [SLICE_TRACK_KIND, ACTUAL_FRAMES_SLICE_TRACK_KIND],
+          }),
+        ],
       });
       group?.addChildInOrder(actualTimeline);
-      this.addLayers(ctx, actualTimeline, upid, layersByProcess.get(upid));
+      this.addLayers(actualTimeline, upid, layersByProcess.get(upid));
 
       // Experimental jank classification track (if enabled)
       if (FramesPlugin.showExperimentalJankClassification.get()) {
         const experimentalUri = makeUri(upid, 'actual_frames_experimental');
-        ctx.tracks.registerTrack({
-          uri: experimentalUri,
-          renderer: createActualFramesTrack(
-            ctx,
-            experimentalUri,
-            maxDepth,
-            upid,
-            true,
-          ),
-          tags: {
-            upid,
-            trackIds,
-            kinds: [SLICE_TRACK_KIND],
-          },
-        });
         group?.addChildInOrder(
           new TrackNode({
             uri: experimentalUri,
             name: ACTUAL_TIMELINE_EXPERIMENTAL_TRACK_NAME,
             sortOrder: EXPERIMENTAL_TIMELINE_SORT_ORDER,
+            renderer: ACTUAL_FRAMES_TRACK_RENDERER.bind({
+              upid,
+              maxDepth,
+              useExperimentalJank: true,
+            }),
+            facets: [
+              TP_SLICE_FACET.bind({trackIds, rootTable: 'slice'}),
+              PROCESS_FACET.bind({upid}),
+              TRACK_KIND_FACET.bind({kinds: [SLICE_TRACK_KIND]}),
+            ],
           }),
         );
       }
@@ -241,7 +241,6 @@ export default class FramesPlugin implements PerfettoPlugin {
   // Adds the expected and actual frame timelines of each of the process'
   // layers as children of the process' 'Actual Timeline' track.
   private addLayers(
-    ctx: Trace,
     actualTimeline: TrackNode,
     upid: number,
     layers: ReadonlyMap<string, LayerFrameTracks> | undefined,
@@ -252,90 +251,79 @@ export default class FramesPlugin implements PerfettoPlugin {
     );
     for (const [layerName, tracks] of sortedLayers) {
       actualTimeline.addChildLast(
-        this.createLayerNode(ctx, upid, layerName, tracks),
+        this.createLayerNode(upid, layerName, tracks),
       );
     }
   }
 
   private createLayerNode(
-    ctx: Trace,
     upid: number,
     layerName: string,
     tracks: LayerFrameTracks,
   ): TrackNode {
     const layerNode = new TrackNode({name: layerName});
     if (tracks.expected !== undefined) {
-      this.addLayerExpectedTrack(
-        ctx,
-        layerNode,
-        upid,
-        layerName,
-        tracks.expected,
-      );
+      this.addLayerExpectedTrack(layerNode, upid, layerName, tracks.expected);
     }
     if (tracks.actual !== undefined) {
-      this.addLayerActualTracks(ctx, layerNode, upid, layerName, tracks.actual);
+      this.addLayerActualTracks(layerNode, upid, layerName, tracks.actual);
     }
     return layerNode;
   }
 
-  // Layer tracks deliberately omit the 'trackIds' tag. That tag feeds a global
+  // Layer tracks deliberately omit TP_SLICE_FACET. That facet feeds a global
   // track id -> track index which assumes a single owner per id, and a layer
   // track only renders a subset of the slices of the process' trace processor
   // tracks. Claiming them would shadow the process level timelines when other
   // subsystems (search, flow events, ...) resolve a slice back to its track.
   private addLayerExpectedTrack(
-    ctx: Trace,
     layerNode: TrackNode,
     upid: number,
     layerName: string,
     track: FrameTrackSummary,
   ): void {
     const uri = makeLayerUri(upid, 'expected_frames', layerName);
-    ctx.tracks.registerTrack({
-      uri,
-      renderer: createExpectedFramesTrack(
-        ctx,
-        uri,
-        track.maxDepth,
-        upid,
-        layerName,
-      ),
-      tags: {
-        kinds: [SLICE_TRACK_KIND],
-        upid,
-      },
-    });
     layerNode.addChildLast(
-      new TrackNode({uri, name: EXPECTED_TIMELINE_TRACK_NAME}),
+      new TrackNode({
+        uri,
+        name: EXPECTED_TIMELINE_TRACK_NAME,
+        renderer: EXPECTED_FRAMES_TRACK_RENDERER.bind({
+          upid,
+          maxDepth: track.maxDepth,
+          layerName,
+        }),
+        facets: [
+          PROCESS_FACET.bind({upid}),
+          TRACK_KIND_FACET.bind({kinds: [SLICE_TRACK_KIND]}),
+        ],
+      }),
     );
   }
 
   private addLayerActualTracks(
-    ctx: Trace,
     layerNode: TrackNode,
     upid: number,
     layerName: string,
     track: FrameTrackSummary,
   ): void {
     const uri = makeLayerUri(upid, 'actual_frames', layerName);
-    ctx.tracks.registerTrack({
-      uri,
-      renderer: createActualFramesTrack(
-        ctx,
-        uri,
-        track.maxDepth,
-        upid,
-        false,
-        layerName,
-      ),
-      tags: {
-        upid,
-        kinds: [SLICE_TRACK_KIND, ACTUAL_FRAMES_SLICE_TRACK_KIND],
-      },
-    });
     layerNode.addChildLast(
-      new TrackNode({uri, name: ACTUAL_TIMELINE_TRACK_NAME}),
+      new TrackNode({
+        uri,
+        name: ACTUAL_TIMELINE_TRACK_NAME,
+        renderer: ACTUAL_FRAMES_TRACK_RENDERER.bind({
+          upid,
+          maxDepth: track.maxDepth,
+          useExperimentalJank: false,
+          layerName,
+        }),
+        facets: [
+          PROCESS_FACET.bind({upid}),
+          TRACK_KIND_FACET.bind({
+            kinds: [SLICE_TRACK_KIND, ACTUAL_FRAMES_SLICE_TRACK_KIND],
+          }),
+        ],
+      }),
     );
 
     // Experimental jank classification track (if enabled)
@@ -346,25 +334,20 @@ export default class FramesPlugin implements PerfettoPlugin {
       'actual_frames_experimental',
       layerName,
     );
-    ctx.tracks.registerTrack({
-      uri: experimentalUri,
-      renderer: createActualFramesTrack(
-        ctx,
-        experimentalUri,
-        track.maxDepth,
-        upid,
-        true,
-        layerName,
-      ),
-      tags: {
-        upid,
-        kinds: [SLICE_TRACK_KIND],
-      },
-    });
     layerNode.addChildLast(
       new TrackNode({
         uri: experimentalUri,
         name: ACTUAL_TIMELINE_EXPERIMENTAL_TRACK_NAME,
+        renderer: ACTUAL_FRAMES_TRACK_RENDERER.bind({
+          upid,
+          maxDepth: track.maxDepth,
+          useExperimentalJank: true,
+          layerName,
+        }),
+        facets: [
+          PROCESS_FACET.bind({upid}),
+          TRACK_KIND_FACET.bind({kinds: [SLICE_TRACK_KIND]}),
+        ],
       }),
     );
   }

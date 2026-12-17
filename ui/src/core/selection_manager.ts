@@ -18,6 +18,7 @@ import type {
   Area,
   SelectionOpts,
   SelectionManager,
+  SqlSelectionResolver,
   TrackEventSelection,
   AreaSelectionTab,
   TrackEventSelectionTab,
@@ -25,7 +26,7 @@ import type {
 } from '../public/selection';
 import {TimeSpan} from '../base/time';
 import {raf} from './raf_scheduler';
-import {exists, getOrCreate} from '../base/utils';
+import {exists} from '../base/utils';
 import type {TrackManagerImpl} from './track_manager';
 import type {Engine} from '../trace_processor/engine';
 import type {ScrollHelper} from './scroll_helper';
@@ -36,9 +37,13 @@ import {AsyncLimiter} from '../base/async_limiter';
 import m from 'mithril';
 import type {SerializedSelection} from './state_serialization_schema';
 import {showModal} from '../widgets/modal';
-import {NUM, type SqlValue, UNKNOWN} from '../trace_processor/query_result';
-import {UnionDataset, type SourceDataset} from '../trace_processor/dataset';
-import {CPU_FACET, TP_SLICE_FACET, type Track} from '../public/track';
+import {NUM, NUM_NULL} from '../trace_processor/query_result';
+import {
+  ANDROID_LOG_FACET,
+  SCHED_SLICE_FACET,
+  THREAD_STATE_FACET,
+  TP_SLICE_FACET,
+} from '../public/track';
 import type {TrackNode} from '../public/workspace';
 
 interface SelectionDetailsPanel {
@@ -63,6 +68,7 @@ export class SelectionManagerImpl implements SelectionManager {
     SelectionDetailsPanel
   >();
   public readonly selectionTabs: SelectionTab[] = [];
+  private readonly sqlSelectionResolvers: SqlSelectionResolver[] = [];
   private _currentSelectionSubTab?: string;
 
   constructor(
@@ -103,27 +109,20 @@ export class SelectionManagerImpl implements SelectionManager {
     const {start, end} = area;
     assertTrue(start <= end);
 
-    // In the case of area selection, the caller provides a list of trackUris.
-    // However, all the consumers want to access the resolved Tracks. Rather
-    // than delegating this to the various consumers, we resolve them now once
-    // and for all and place them in the selection object.
-    const tracks: Track[] = [];
+    // Resolve TrackNodes once so area selection consumers can inspect typed
+    // facets and renderer params directly.
     const trackNodes: TrackNode[] = [];
     for (const uri of area.trackUris) {
       const node = this.trackManager.findTrackNodeByKey(uri);
       if (node !== undefined) {
         trackNodes.push(node);
       }
-      const trackDescr = this.trackManager.getTrack(uri);
-      if (trackDescr === undefined) continue;
-      tracks.push(trackDescr);
     }
 
     this.setSelection(
       {
         ...area,
         kind: 'area',
-        tracks,
         trackNodes,
       },
       opts,
@@ -234,102 +233,52 @@ export class SelectionManagerImpl implements SelectionManager {
     return this.detailsPanels.get(this._selection);
   }
 
+  registerSqlSelectionResolver(resolver: SqlSelectionResolver): Disposable {
+    this.sqlSelectionResolvers.push(resolver);
+    return {
+      [Symbol.dispose]: () => {
+        const idx = this.sqlSelectionResolvers.indexOf(resolver);
+        if (idx !== -1) {
+          this.sqlSelectionResolvers.splice(idx, 1);
+        }
+      },
+    };
+  }
+
   async resolveSqlEvents(
     sqlTableName: string,
     ids: ReadonlyArray<number>,
   ): Promise<ReadonlyArray<{eventId: number; trackUri: string}>> {
-    // This function:
-    // 1. Find the list of tracks whose rootTableName is the same as the one we
-    //    are looking for
-    // 2. Groups them by their filter column - i.e. utid, cpu, or track_id.
-    // 3. Builds a map of which of these column values match which track.
-    // 4. Run one query per group, reading out the filter column value, and
-    //    looking up the originating track in the map.
-    // One flaw of this approach is that.
-    const groups = new Map<string, [SourceDataset, Track][]>();
-    const tracksWithNoFilter: [SourceDataset, Track][] = [];
+    if (ids.length === 0) {
+      return [];
+    }
+
     const matches: {eventId: number; trackUri: string}[] = [];
+    const matchedIds = new Set<number>();
+    const addMatch = (match: {eventId: number; trackUri: string}) => {
+      if (!matchedIds.has(match.eventId)) {
+        matchedIds.add(match.eventId);
+        matches.push(match);
+      }
+    };
 
-    this.trackManager
-      .getAllTracks()
-      .filter((track) => track.renderer.rootTableName === sqlTableName)
-      .map((track) => {
-        const dataset = track.renderer.getDataset?.();
-        if (!dataset) return undefined;
-        return [dataset, track] as const;
-      })
-      .filter(exists)
-      .filter(([dataset]) => dataset.implements({id: NUM}))
-      .forEach(([dataset, track]) => {
-        const col = dataset.filter?.col;
-        if (col) {
-          const existingGroup = getOrCreate(groups, col, () => []);
-          existingGroup.push([dataset, track]);
-        } else {
-          tracksWithNoFilter.push([dataset, track]);
-        }
-      });
+    const wsNodes = this.trackManager.getCurrentWorkspaceNodes();
 
-    // Run one query per no-filter track. This is the only way we can reliably
-    // keep track of which track the event belonged to.
-    for (const [dataset, track] of tracksWithNoFilter) {
-      const query = `select id from (${dataset.query()}) where id IN (${ids.join(',')})`;
-      const result = await this.engine.query(query);
-      if (result.numRows() > 0) {
-        matches.push({
-          eventId: result.firstRow({id: NUM}).id,
-          trackUri: track.uri,
-        });
+    // 1. Run registered plugin SQL selection resolvers for this table.
+    for (const resolver of this.sqlSelectionResolvers) {
+      if (resolver.sqlTableName !== sqlTableName) continue;
+      const unresolved = ids.filter((id) => !matchedIds.has(id));
+      if (unresolved.length === 0) break;
+      const resolved = await resolver.resolve(unresolved, wsNodes);
+      for (const match of resolved) {
+        addMatch(match);
       }
     }
 
-    for (const [colName, values] of groups) {
-      // Build a map of the values -> track uri
-      const map = new Map<SqlValue, string>();
-      values.forEach(([dataset, track]) => {
-        const filter = dataset.filter;
-        if (filter) {
-          if ('eq' in filter) map.set(filter.eq, track.uri);
-          if ('in' in filter) filter.in.forEach((v) => map.set(v, track.uri));
-        }
-      });
-
-      const datasets = values.map(([dataset]) => dataset);
-      const union = UnionDataset.create(datasets);
-
-      // Make sure to include the filter value in the schema.
-      const schema = {...union.schema, [colName]: UNKNOWN};
-      const query = `select * from (${union.query(schema)}) where id IN (${ids.join(',')})`;
-      const result = await this.engine.query(query);
-
-      const getTrackFromFilterValue = function (value: SqlValue) {
-        let trackUri = map.get(value);
-
-        // If that didn't work, try converting the value to a number if it's a
-        // bigint. Unless specified as a NUM type, any integers on the wire will
-        // be parsed as a bigint to avoid losing precision.
-        if (trackUri === undefined && typeof value === 'bigint') {
-          trackUri = map.get(Number(value));
-        }
-        return trackUri;
-      };
-
-      const row = result.iter(schema);
-      for (; row.valid(); row.next()) {
-        const value = row.get(colName);
-        const trackUri = getTrackFromFilterValue(value);
-        if (trackUri) {
-          matches.push({eventId: row.id as number, trackUri});
-        }
-      }
-    }
-
-    // Also resolve pure ECS TrackNodes via TP_SLICE_FACET / CPU_FACET without
-    // requiring getDataset().
-    const matchedIds = new Set(matches.map((m) => m.eventId));
-    const unresolvedIds = ids.filter((id) => !matchedIds.has(id));
-    if (unresolvedIds.length > 0) {
-      const wsNodes = this.trackManager.getCurrentWorkspaceNodes();
+    // 2. Built-in facet-based resolvers for well-known core TraceProcessor
+    //    tables (pure ECS TrackNodes, without requiring getDataset()).
+    const unresolvedForFacets = ids.filter((id) => !matchedIds.has(id));
+    if (unresolvedForFacets.length > 0) {
       if (sqlTableName === 'slice') {
         const trackKeyByTpTrackId = new Map<number, string>();
         for (const node of wsNodes) {
@@ -342,33 +291,85 @@ export class SelectionManagerImpl implements SelectionManager {
         }
         if (trackKeyByTpTrackId.size > 0) {
           const res = await this.engine.query(
-            `SELECT id, track_id AS trackId FROM slice WHERE id IN (${unresolvedIds.join(',')})`,
+            `SELECT id, track_id AS trackId FROM slice WHERE id IN (${unresolvedForFacets.join(',')})`,
           );
           const it = res.iter({id: NUM, trackId: NUM});
           for (; it.valid(); it.next()) {
             const trackUri = trackKeyByTpTrackId.get(it.trackId);
             if (trackUri !== undefined) {
-              matches.push({eventId: it.id, trackUri});
+              addMatch({eventId: it.id, trackUri});
             }
           }
         }
       } else if (sqlTableName === 'sched_slice' || sqlTableName === 'sched') {
+        const trackKeyByUcpu = new Map<number, string>();
         const trackKeyByCpu = new Map<number, string>();
         for (const node of wsNodes) {
-          const facet = node.getFacet(CPU_FACET);
+          const facet = node.getFacet(SCHED_SLICE_FACET);
           if (facet !== undefined) {
+            if (facet.ucpu !== undefined) {
+              trackKeyByUcpu.set(facet.ucpu, node.key);
+            }
             trackKeyByCpu.set(facet.cpu, node.key);
           }
         }
-        if (trackKeyByCpu.size > 0) {
+        if (trackKeyByUcpu.size > 0 || trackKeyByCpu.size > 0) {
           const res = await this.engine.query(
-            `SELECT id, cpu FROM sched WHERE id IN (${unresolvedIds.join(',')})`,
+            `SELECT id, cpu, ucpu FROM sched WHERE id IN (${unresolvedForFacets.join(',')})`,
           );
-          const it = res.iter({id: NUM, cpu: NUM});
+          const it = res.iter({id: NUM, cpu: NUM, ucpu: NUM});
           for (; it.valid(); it.next()) {
-            const trackUri = trackKeyByCpu.get(it.cpu);
+            const trackUri =
+              trackKeyByUcpu.get(it.ucpu) ?? trackKeyByCpu.get(it.cpu);
             if (trackUri !== undefined) {
-              matches.push({eventId: it.id, trackUri});
+              addMatch({eventId: it.id, trackUri});
+            }
+          }
+        }
+      } else if (sqlTableName === 'thread_state') {
+        const trackKeyByUtid = new Map<number, string>();
+        for (const node of wsNodes) {
+          const facet = node.getFacet(THREAD_STATE_FACET);
+          if (facet !== undefined) {
+            trackKeyByUtid.set(facet.utid, node.key);
+          }
+        }
+        if (trackKeyByUtid.size > 0) {
+          const res = await this.engine.query(
+            `SELECT id, utid FROM thread_state WHERE id IN (${unresolvedForFacets.join(',')})`,
+          );
+          const it = res.iter({id: NUM, utid: NUM});
+          for (; it.valid(); it.next()) {
+            const trackUri = trackKeyByUtid.get(it.utid);
+            if (trackUri !== undefined) {
+              addMatch({eventId: it.id, trackUri});
+            }
+          }
+        }
+      } else if (sqlTableName === 'android_logs') {
+        const trackKeyByUtid = new Map<number, string>();
+        let globalLogTrackKey: string | undefined;
+        for (const node of wsNodes) {
+          const facet = node.getFacet(ANDROID_LOG_FACET);
+          if (facet !== undefined) {
+            if (facet.utid !== undefined) {
+              trackKeyByUtid.set(facet.utid, node.key);
+            } else if (globalLogTrackKey === undefined) {
+              globalLogTrackKey = node.key;
+            }
+          }
+        }
+        if (trackKeyByUtid.size > 0 || globalLogTrackKey !== undefined) {
+          const res = await this.engine.query(
+            `SELECT id, utid FROM android_logs WHERE id IN (${unresolvedForFacets.join(',')})`,
+          );
+          const it = res.iter({id: NUM, utid: NUM_NULL});
+          for (; it.valid(); it.next()) {
+            const trackUri =
+              (it.utid !== null ? trackKeyByUtid.get(it.utid) : undefined) ??
+              globalLogTrackKey;
+            if (trackUri !== undefined) {
+              addMatch({eventId: it.id, trackUri});
             }
           }
         }
@@ -482,21 +483,17 @@ export class SelectionManagerImpl implements SelectionManager {
     opts?: SelectionOpts,
     serializedDetailsPanel?: unknown,
   ) {
-    const track = this.trackManager.getTrack(trackUri);
-    if (!track) {
+    const node = this.trackManager.findTrackNodeByKey(trackUri);
+    if (!node) {
       throw new Error(
         `Unable to resolve selection details: Track ${trackUri} not found`,
       );
     }
 
-    const trackRenderer = track.renderer;
-    if (!trackRenderer.getSelectionDetails) {
-      throw new Error(
-        `Unable to resolve selection details: Track ${trackUri} does not support selection details`,
-      );
-    }
-
-    const details = await trackRenderer.getSelectionDetails(eventId);
+    const details = await this.trackManager.resolveEventBounds(
+      trackUri,
+      eventId,
+    );
     if (!exists(details)) {
       throw new Error(
         `Unable to resolve selection details: Track ${trackUri} returned no details for event ${eventId}`,
@@ -517,11 +514,7 @@ export class SelectionManagerImpl implements SelectionManager {
     selection: TrackEventSelection,
     serializedState: unknown,
   ) {
-    const td = this.trackManager.getTrack(selection.trackUri);
-    if (!td) {
-      return;
-    }
-    const panel = td.renderer.detailsPanel?.(selection);
+    const panel = this.trackManager.createDetailsPanel(selection);
     if (!panel) {
       return;
     }

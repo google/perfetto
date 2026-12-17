@@ -15,7 +15,7 @@
 import type {Trace} from '../../public/trace';
 import type {PerfettoPlugin} from '../../public/plugin';
 import {TrackNode} from '../../public/workspace';
-import {CounterTrack} from '../../components/tracks/counter_track';
+import {QUERY_COUNTER_TRACK_RENDERER} from '../../components/tracks/query_counter_track';
 import StandardGroupsPlugin from '../dev.perfetto.StandardGroups';
 import {NUM, STR} from '../../trace_processor/query_result';
 
@@ -25,29 +25,23 @@ export default class implements PerfettoPlugin {
 
   private _topLevelGroup: TrackNode | undefined;
 
-  private async addCpuPerUidTrack(
-    ctx: Trace,
+  private addCpuPerUidTrack(
     sql: string,
     name: string,
-    uri: string,
     group: TrackNode,
     sharing?: string,
   ) {
-    const track = CounterTrack.create({
-      trace: ctx,
-      uri,
-      sqlSource: sql,
-      unit: 'ms',
-      yOverrideMaximum: 100,
-      yOverrideMinimum: 0,
-      yRangeSharingKey: sharing,
-      yMode: 'rate',
+    const node = new TrackNode({
+      name,
+      renderer: QUERY_COUNTER_TRACK_RENDERER.bind({
+        sqlSource: sql,
+        unit: 'ms',
+        yOverrideMaximum: 100,
+        yOverrideMinimum: 0,
+        yRangeSharingKey: sharing,
+        yMode: 'rate',
+      }),
     });
-    ctx.tracks.registerTrack({
-      uri,
-      renderer: track,
-    });
-    const node = new TrackNode({uri, name});
     group.addChildInOrder(node);
   }
 
@@ -55,8 +49,8 @@ export default class implements PerfettoPlugin {
     const e = ctx.engine;
     await e.query(`INCLUDE PERFETTO MODULE android.cpu.cpu_per_uid;`);
     await this.addSummaryCpuCounters(ctx);
-    await this.addCpuCounters(ctx, 50000, 'Major users', 'cpu_per_uid');
-    await this.addCpuCounters(ctx, 0, 'All', 'cpu_per_uid_all');
+    await this.addCpuCounters(ctx, 50000, 'Major users');
+    await this.addCpuCounters(ctx, 0, 'All');
   }
 
   async addSummaryCpuCounters(ctx: Trace): Promise<void> {
@@ -82,13 +76,11 @@ export default class implements PerfettoPlugin {
 
       for (; it.valid(); it.next()) {
         const name = `${it.type} (${clusterName(it.cluster)})`;
-        await this.addCpuPerUidTrack(
-          ctx,
+        this.addCpuPerUidTrack(
           `select ts, value
           from counter
           where track_id = ${it.id}`,
           name,
-          `/cpu_per_uid_summary_${it.type}_${it.cluster}`,
           group,
           'cpu-per-uid-summary',
         );
@@ -100,7 +92,6 @@ export default class implements PerfettoPlugin {
     ctx: Trace,
     thresholdMs: number,
     title: string,
-    uriPrefix: string,
   ): Promise<void> {
     const e = ctx.engine;
     const tracks = await e.query(
@@ -122,15 +113,13 @@ export default class implements PerfettoPlugin {
 
       for (; it.valid(); it.next()) {
         const name = `${it.name} (${clusterName(it.cluster)})`;
-        await this.addCpuPerUidTrack(
-          ctx,
+        this.addCpuPerUidTrack(
           `select
            ts,
            value
          from counter
          where track_id = ${it.id}`,
           name,
-          `/${uriPrefix}_${it.id}`,
           group,
         );
       }

@@ -12,36 +12,159 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {SliceTrack} from '../../components/tracks/slice_track';
-import {JANK_COLOR} from './jank_colors';
-import {EventLatencySliceDetailsPanel} from './event_latency_details_panel';
-import type {Trace} from '../../public/trace';
-import {SourceDataset} from '../../trace_processor/dataset';
-import {LONG, NUM, STR} from '../../trace_processor/query_result';
+import {z} from 'zod';
+import {Duration, Time} from '../../base/time';
 import {getColorForSlice} from '../../components/colorizer';
-import {EVENT_LATENCY_TRACK} from './tracks';
+import {SliceTrack} from '../../components/tracks/slice_track';
+import type {Trace} from '../../public/trace';
+import {
+  defineTrackComponent,
+  defineTrackRendererId,
+  type TrackComponentInstance,
+} from '../../public/track';
+import {SourceDataset} from '../../trace_processor/dataset';
+import {LONG, NUM, NUM_NULL, STR} from '../../trace_processor/query_result';
+import {EventLatencySliceDetailsPanel} from './event_latency_details_panel';
 import {JANKY_LATENCY_NAME} from './event_latency_model';
+import {JANK_COLOR} from './jank_colors';
+import {EVENT_LATENCY_TRACK} from './tracks';
 
-export function createEventLatencyTrack(trace: Trace) {
-  return SliceTrack.create({
-    trace,
-    uri: EVENT_LATENCY_TRACK.uri,
-    rootTableName: EVENT_LATENCY_TRACK.tableName,
-    dataset: new SourceDataset({
-      schema: {
-        id: NUM,
-        ts: LONG,
-        dur: LONG,
-        name: STR,
-        depth: NUM,
+export const EVENT_LATENCY_TRACK_PARAMS_SCHEMA = z.object({});
+
+export type EventLatencyTrackParams = z.infer<
+  typeof EVENT_LATENCY_TRACK_PARAMS_SCHEMA
+>;
+
+export const EVENT_LATENCY_TRACK_RENDERER = defineTrackRendererId(
+  'org.chromium.ChromeScrollJank.EventLatencyTrack',
+  EVENT_LATENCY_TRACK_PARAMS_SCHEMA,
+);
+
+export function registerEventLatencyTrackRenderer(trace: Trace): void {
+  if (
+    trace.tracks.getTrackRenderer(EVENT_LATENCY_TRACK_RENDERER.id) !== undefined
+  ) {
+    return;
+  }
+
+  trace.tracks.registerTrackRenderer(
+    defineTrackComponent<EventLatencyTrackParams>({
+      id: EVENT_LATENCY_TRACK_RENDERER.id,
+      schema: EVENT_LATENCY_TRACK_PARAMS_SCHEMA,
+      rootTableName: EVENT_LATENCY_TRACK.tableName,
+      createInstance: ({
+        trackKey,
+      }): TrackComponentInstance<EventLatencyTrackParams> => {
+        const sliceTrack = SliceTrack.create({
+          trace,
+          uri: trackKey,
+          rootTableName: EVENT_LATENCY_TRACK.tableName,
+          dataset: new SourceDataset({
+            schema: {
+              id: NUM,
+              ts: LONG,
+              dur: LONG,
+              name: STR,
+              depth: NUM,
+            },
+            src: EVENT_LATENCY_TRACK.tableName,
+          }),
+          colorizer: (row) => {
+            return row.name === JANKY_LATENCY_NAME
+              ? JANK_COLOR
+              : getColorForSlice(row.name);
+          },
+          detailsPanel: (row) => new EventLatencySliceDetailsPanel(trace, row.id),
+        });
+
+        return {
+          render(ctx, _params) {
+            return sliceTrack.render(ctx);
+          },
+          getHeight(_params) {
+            return sliceTrack.getHeight();
+          },
+          getSliceVerticalBounds(depth, _params) {
+            return sliceTrack.getSliceVerticalBounds(depth);
+          },
+          getTrackShellButtons(_params) {
+            return sliceTrack.getTrackShellButtons();
+          },
+          onMouseMove(event, _params) {
+            sliceTrack.onMouseMove(event);
+          },
+          onMouseClick(event, _params) {
+            return sliceTrack.onMouseClick(event);
+          },
+          onMouseDoubleClick(event, _params) {
+            return sliceTrack.onMouseDoubleClick(event);
+          },
+          onMouseOut(_params) {
+            sliceTrack.onMouseOut();
+          },
+          renderTooltip(_params) {
+            return sliceTrack.renderTooltip();
+          },
+          getSnapPoint(targetTime, thresholdPx, timescale, _params) {
+            return sliceTrack.getSnapPoint(targetTime, thresholdPx, timescale);
+          },
+          [Symbol.dispose]() {
+            sliceTrack[Symbol.dispose]();
+          },
+        };
       },
-      src: EVENT_LATENCY_TRACK.tableName,
+      async resolveEventBounds(eventId) {
+        const res = await trace.engine.query(`
+          SELECT ts, dur
+          FROM ${EVENT_LATENCY_TRACK.tableName}
+          WHERE id = ${eventId}
+        `);
+        const row = res.maybeFirstRow({ts: LONG, dur: LONG});
+        if (row === undefined) return undefined;
+        return {
+          ts: Time.fromRaw(row.ts),
+          dur: Duration.fromRaw(row.dur),
+        };
+      },
+      async findAdjacentEvent(eventId, direction) {
+        const windowFunc = direction === 'next' ? 'LEAD' : 'LAG';
+        const res = await trace.engine.query(`
+          WITH cte AS (
+            SELECT
+              id,
+              ${windowFunc}(id) OVER (ORDER BY ts, id) AS adjacentId
+            FROM ${EVENT_LATENCY_TRACK.tableName}
+          )
+          SELECT adjacentId FROM cte WHERE id = ${eventId}
+        `);
+        const adjacentId = res.maybeFirstRow({
+          adjacentId: NUM_NULL,
+        })?.adjacentId;
+        return adjacentId ?? undefined;
+      },
+      detailsPanel(sel) {
+        return new EventLatencySliceDetailsPanel(trace, sel.eventId);
+      },
     }),
-    colorizer: (row) => {
-      return row.name === JANKY_LATENCY_NAME
-        ? JANK_COLOR
-        : getColorForSlice(row.name);
+  );
+
+  trace.selection.registerSqlSelectionResolver({
+    sqlTableName: EVENT_LATENCY_TRACK.tableName,
+    async resolve(ids, nodes) {
+      const node = nodes.find(
+        (n) => n.getRendererParams(EVENT_LATENCY_TRACK_RENDERER) !== undefined,
+      );
+      if (node === undefined) return [];
+      const res = await trace.engine.query(`
+        SELECT id
+        FROM ${EVENT_LATENCY_TRACK.tableName}
+        WHERE id IN (${ids.join(',')})
+      `);
+      const matches: {trackUri: string; eventId: number}[] = [];
+      for (const it = res.iter({id: NUM}); it.valid(); it.next()) {
+        matches.push({trackUri: node.key, eventId: it.id});
+      }
+      return matches;
     },
-    detailsPanel: (row) => new EventLatencySliceDetailsPanel(trace, row.id),
   });
 }

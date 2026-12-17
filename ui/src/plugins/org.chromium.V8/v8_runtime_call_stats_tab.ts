@@ -32,7 +32,7 @@ import {
 } from '../../public/selection';
 import type {Tab} from '../../public/tab';
 import type {Trace} from '../../public/trace';
-import {SLICE_TRACK_KIND} from '../../public/track_kinds';
+import {TP_SLICE_FACET} from '../../public/track';
 import {
   NUM,
   type Row,
@@ -306,13 +306,15 @@ export class V8RuntimeCallStatsTab implements Tab {
     let trackIds: number[] = [];
 
     if (selection.kind === 'area') {
-      trackIds = selection.tracks
-        .filter((track) => track.tags?.kinds?.includes(SLICE_TRACK_KIND))
-        .flatMap((track) => track.tags?.trackIds ?? []);
+      trackIds = (selection.trackNodes ?? []).flatMap((node) => [
+        ...(node.getFacet(TP_SLICE_FACET)?.trackIds ?? []),
+      ]);
       shouldLoad = trackIds.length > 0;
     } else if (selection.kind === 'track') {
-      const track = this.trace.tracks.getTrack(selection.trackUri);
-      trackIds = (track?.tags?.trackIds ?? []) as number[];
+      const node = this.trace.currentWorkspace.getTrackByUri(
+        selection.trackUri,
+      );
+      trackIds = [...(node?.getFacet(TP_SLICE_FACET)?.trackIds ?? [])];
       shouldLoad = trackIds.length > 0;
     } else if (selection.kind === 'track_event') {
       const result = await this.trace.engine.query(`

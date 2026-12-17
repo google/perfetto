@@ -149,11 +149,12 @@ export function createBenchmarkTab(trace: Trace): AreaSelectionTab {
         results = undefined;
       }
 
+      const trackNodes = selection.trackNodes ?? [];
       const runBenchmark = () => {
         limiter.schedule(async () => {
           isLoading = true;
           results = undefined;
-          results = await runBenchmarks(trace.engine, selection.tracks);
+          results = await runBenchmarks(trace.engine, trackNodes);
           isLoading = false;
         });
       };
@@ -176,7 +177,7 @@ export function createBenchmarkTab(trace: Trace): AreaSelectionTab {
         return {
           isLoading: false,
           content: m('div', {style: {padding: '16px', textAlign: 'center'}}, [
-            m('p', `Selected ${selection.tracks.length} tracks`),
+            m('p', `Selected ${trackNodes.length} tracks`),
             m(Button, {
               label: 'Run Benchmark',
               onclick: runBenchmark,

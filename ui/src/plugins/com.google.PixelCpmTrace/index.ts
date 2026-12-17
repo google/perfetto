@@ -12,9 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {CounterTrack} from '../../components/tracks/counter_track';
+import {QUERY_COUNTER_TRACK_RENDERER} from '../../components/tracks/query_counter_track';
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
+import {TP_COUNTER_FACET, TRACK_KIND_FACET} from '../../public/track';
 import {COUNTER_TRACK_KIND} from '../../public/track_kinds';
 import {TrackNode} from '../../public/workspace';
 import {NUM, STR} from '../../trace_processor/query_result';
@@ -41,25 +42,22 @@ export default class implements PerfettoPlugin {
     const it = result.iter({trackId: NUM, trackName: STR});
     for (let groupAdded = false; it.valid(); it.next()) {
       const {trackId, trackName} = it;
-      const uri = `/cpm_trace_${trackName}`;
-      const track = await CounterTrack.createMaterialized({
-        trace: ctx,
-        uri,
-        sqlSource: `
-           select ts, value
-           from counter
-           where track_id = ${trackId}
-         `,
-      });
-      ctx.tracks.registerTrack({
-        uri,
-        tags: {
-          kinds: [COUNTER_TRACK_KIND],
-          trackIds: [trackId],
-        },
-        renderer: track,
-      });
-      group.addChildInOrder(new TrackNode({uri, name: trackName}));
+      group.addChildInOrder(
+        new TrackNode({
+          name: trackName,
+          renderer: QUERY_COUNTER_TRACK_RENDERER.bind({
+            sqlSource: `
+              select ts, value
+              from counter
+              where track_id = ${trackId}
+            `,
+          }),
+          facets: [
+            TRACK_KIND_FACET.bind({kinds: [COUNTER_TRACK_KIND]}),
+            TP_COUNTER_FACET.bind({trackId}),
+          ],
+        }),
+      );
       if (!groupAdded) {
         ctx.defaultWorkspace.addChildInOrder(group);
         groupAdded = true;

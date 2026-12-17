@@ -12,17 +12,23 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {CounterTrack} from '../../components/tracks/counter_track';
+import {QUERY_COUNTER_TRACK_RENDERER} from '../../components/tracks/query_counter_track';
+import {QUERY_SLICE_TRACK_RENDERER} from '../../components/tracks/query_slice_track';
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
+import {
+  PROCESS_FACET,
+  THREAD_FACET,
+  TP_COUNTER_FACET,
+  TP_SLICE_FACET,
+  TRACK_KIND_FACET,
+} from '../../public/track';
 import {COUNTER_TRACK_KIND, SLICE_TRACK_KIND} from '../../public/track_kinds';
 import {TrackNode} from '../../public/workspace';
 import {NUM, NUM_NULL, STR} from '../../trace_processor/query_result';
 import ProcessThreadGroupsPlugin from '../dev.perfetto.ProcessThreadGroups';
 import StandardGroupsPlugin from '../dev.perfetto.StandardGroups';
 import TraceProcessorTrackPlugin from '../dev.perfetto.TraceProcessorTrack';
-import {TraceProcessorCounterTrack} from '../dev.perfetto.TraceProcessorTrack/trace_processor_counter_track';
-import {createTraceProcessorSliceTrack} from '../dev.perfetto.TraceProcessorTrack/trace_processor_slice_track';
 
 export default class implements PerfettoPlugin {
   static readonly id = 'com.android.AndroidDmabuf';
@@ -42,47 +48,41 @@ export default class implements PerfettoPlugin {
     const it = pids.iter({upid: NUM_NULL, utid: NUM_NULL});
     for (; it.valid(); it.next()) {
       if (it.upid != null) {
-        const uri = `/android_process_dmabuf_upid_${it.upid}`;
-        ctx.tracks.registerTrack({
-          uri,
-          tags: {
-            upid: it.upid,
-          },
-          renderer: CounterTrack.create({
-            trace: ctx,
-            uri,
-            sqlSource: `
-              SELECT ts, value
-              FROM android_memory_cumulative_dmabuf
-              WHERE upid = ${it.upid}
-            `,
-          }),
-        });
         ctx.plugins
           .getPlugin(ProcessThreadGroupsPlugin)
           .getGroupForProcess(it.upid)
-          ?.addChildInOrder(new TrackNode({uri, name: 'dmabuf allocs'}));
+          ?.addChildInOrder(
+            new TrackNode({
+              name: 'dmabuf allocs',
+              renderer: QUERY_COUNTER_TRACK_RENDERER.bind({
+                sqlSource: `
+                  SELECT ts, value
+                  FROM android_memory_cumulative_dmabuf
+                  WHERE upid = ${it.upid}
+                `,
+                modules: ['android.memory.dmabuf'],
+              }),
+              facets: [PROCESS_FACET.bind({upid: it.upid})],
+            }),
+          );
       } else if (it.utid != null) {
-        const uri = `/android_process_dmabuf_utid_${it.utid}`;
-        ctx.tracks.registerTrack({
-          uri,
-          tags: {
-            utid: it.utid,
-          },
-          renderer: CounterTrack.create({
-            trace: ctx,
-            uri,
-            sqlSource: `
-              SELECT ts, value
-              FROM android_memory_cumulative_dmabuf
-              WHERE utid = ${it.utid}
-            `,
-          }),
-        });
         ctx.plugins
           .getPlugin(ProcessThreadGroupsPlugin)
           .getGroupForThread(it.utid)
-          ?.addChildInOrder(new TrackNode({uri, name: 'dmabuf allocs'}));
+          ?.addChildInOrder(
+            new TrackNode({
+              name: 'dmabuf allocs',
+              renderer: QUERY_COUNTER_TRACK_RENDERER.bind({
+                sqlSource: `
+                  SELECT ts, value
+                  FROM android_memory_cumulative_dmabuf
+                  WHERE utid = ${it.utid}
+                `,
+                modules: ['android.memory.dmabuf'],
+              }),
+              facets: [THREAD_FACET.bind({utid: it.utid})],
+            }),
+          );
       }
     }
     const memoryGroupFn = () => {
@@ -108,23 +108,19 @@ async function addGlobalCounter(ctx: Trace, parent: () => TrackNode) {
     return undefined;
   }
   const {id, name: title} = it;
-  const uri = `/android_dmabuf_counter`;
-  ctx.tracks.registerTrack({
-    uri,
-    tags: {
-      kinds: [COUNTER_TRACK_KIND],
-      trackIds: [id],
-    },
-    renderer: new TraceProcessorCounterTrack({
-      trace: ctx,
-      uri,
-      trackId: id,
-      trackName: title,
-    }),
-  });
   const node = new TrackNode({
-    uri,
     name: title,
+    renderer: QUERY_COUNTER_TRACK_RENDERER.bind({
+      sqlSource: `
+        select ts, value
+        from counter
+        where track_id = ${id}
+      `,
+    }),
+    facets: [
+      TP_COUNTER_FACET.bind({trackId: id}),
+      TRACK_KIND_FACET.bind({kinds: [COUNTER_TRACK_KIND]}),
+    ],
   });
   parent().addChildInOrder(node);
   return node;
@@ -142,23 +138,22 @@ async function addGlobalAllocs(ctx: Trace, parent: () => TrackNode) {
     return undefined;
   }
   const {trackIds, name: title} = it;
-  const uri = `/android_dmabuf_allocs`;
   const ids = trackIds.split(',').map((x) => Number(x));
-  ctx.tracks.registerTrack({
-    uri,
-    tags: {
-      kinds: [SLICE_TRACK_KIND],
-      trackIds: ids,
-    },
-    renderer: await createTraceProcessorSliceTrack({
-      trace: ctx,
-      uri,
-      trackIds: ids,
-    }),
-  });
   const node = new TrackNode({
-    uri,
     name: title,
+    renderer: QUERY_SLICE_TRACK_RENDERER.bind({
+      sqlSource: `
+        select id, ts, dur, name
+        from slice
+        where track_id in (${ids.join(',')})
+      `,
+      hasId: true,
+      rootTableName: 'slice',
+    }),
+    facets: [
+      TP_SLICE_FACET.bind({trackIds: ids, rootTable: 'slice'}),
+      TRACK_KIND_FACET.bind({kinds: [SLICE_TRACK_KIND]}),
+    ],
   });
   parent().addChildInOrder(node);
 }

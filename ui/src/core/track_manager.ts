@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import type m from 'mithril';
+import type {FeatureName} from '../base/feature_name';
 import type {VerticalBounds} from '../base/geom';
 import {Registry} from '../base/registry';
 import type {time} from '../base/time';
@@ -22,7 +23,6 @@ import type {TrackEventDetails, TrackEventSelection} from '../public/selection';
 import type {
   Overlay,
   SnapPoint,
-  Track,
   TrackComponent,
   TrackComponentInstance,
   TrackFilterCriteria,
@@ -46,8 +46,11 @@ import type {TraceImpl} from './trace_impl';
 import type {WorkspaceManagerImpl} from './workspace_manager';
 
 export interface TrackWrapper {
+  readonly key: string;
+  readonly pluginId?: string;
+  readonly feature?: FeatureName;
+  readonly description?: string | (() => m.Children);
   readonly track: TrackRenderer;
-  readonly desc: Track;
   render(ctx: TrackRenderContext): void;
   getError(): Error | undefined;
   getGeometry(): TrackGeometry | undefined;
@@ -92,12 +95,10 @@ interface MountedComponentEntry {
 }
 
 /**
- * TrackManager manages both reusable TrackComponents (Mithril-style track
- * renderers instantiated per TrackNode and kept alive for the TrackNode's
- * lifetime) and legacy URI-keyed Track registrations.
+ * TrackManager manages reusable TrackComponents (Mithril-style track renderers
+ * instantiated per TrackNode and kept alive for the TrackNode's lifetime).
  */
 export class TrackManagerImpl implements TrackManager, Disposable {
-  private readonly tracks = new Registry<TrackWrapperImpl>((x) => x.desc.uri);
   private readonly components = new Registry<TrackComponent<unknown>>(
     (c) => c.id,
   );
@@ -132,10 +133,6 @@ export class TrackManagerImpl implements TrackManager, Disposable {
     return this.components.tryGet(id);
   }
 
-  registerTrack(trackDesc: Track): Disposable {
-    return this.tracks.register(new TrackWrapperImpl(trackDesc));
-  }
-
   registerOverlay(overlay: Overlay): Disposable {
     this._overlays.push(overlay);
     return {
@@ -146,31 +143,6 @@ export class TrackManagerImpl implements TrackManager, Disposable {
         }
       },
     };
-  }
-
-  findTrack(
-    predicate: (desc: Track) => boolean | undefined,
-  ): Track | undefined {
-    for (const t of this.tracks.values()) {
-      if (predicate(t.desc)) return t.desc;
-    }
-    return undefined;
-  }
-
-  getAllTracks(): Track[] {
-    return Array.from(this.tracks.valuesAsArray().map((t) => t.desc));
-  }
-
-  // Look up track info for a given track's URI or logical key.
-  getTrack(uri: string): Track | undefined {
-    const legacy = this.tracks.tryGet(uri)?.desc;
-    if (legacy !== undefined) return legacy;
-
-    const node = this.workspaces?.findTrackByKey(uri);
-    if (node !== undefined) {
-      return this.getWrappedTrackForNode(node)?.desc;
-    }
-    return undefined;
   }
 
   /**
@@ -206,12 +178,9 @@ export class TrackManagerImpl implements TrackManager, Disposable {
     return this.getWrappedTrack(trackKey)?.getEventVerticalBounds(query);
   }
 
-  // Returns a wrapped track that provides error containment for rendering.
-  getWrappedTrack(uri: string): TrackWrapper | undefined {
-    const legacy = this.tracks.tryGet(uri);
-    if (legacy !== undefined) return legacy;
-
-    const node = this.workspaces?.findTrackByKey(uri);
+  // Returns a wrapped track for a logical track key (`uri` or `id`).
+  getWrappedTrack(key: string): TrackWrapper | undefined {
+    const node = this.workspaces?.findTrackByKey(key);
     if (node !== undefined) {
       return this.getWrappedTrackForNode(node);
     }
@@ -219,89 +188,76 @@ export class TrackManagerImpl implements TrackManager, Disposable {
   }
 
   /**
-   * Resolves a TrackWrapper for a TrackNode:
-   * - If `node.renderer` is set, validates `node.renderer.params` via the
-   *   registered TrackComponent's Zod schema (cached on the node), lazily
-   *   mounts a single TrackComponentInstance for `(renderer.id, node.key)`,
-   *   and passes updated `params` into all render/lifecycle calls without
-   *   recreating the instance.
-   * - Otherwise falls back to legacy `node.uri` lookup.
+   * Resolves a TrackWrapper for a TrackNode: validates `node.renderer.params`
+   * via the registered TrackComponent's Zod schema (memoized via WeakMap on the
+   * frozen params object), lazily mounts a single TrackComponentInstance for
+   * `(renderer.id, node.key)`, and passes updated `params` into all
+   * render/lifecycle calls without recreating the instance.
    */
   getWrappedTrackForNode(node: TrackNode): TrackWrapper | undefined {
     const binding = node.renderer;
-    if (binding !== undefined) {
-      const component = this.components.tryGet(binding.id);
-      if (component === undefined) {
-        return createErrorTrackWrapper(
-          node.key,
-          new Error(
-            `Track renderer '${binding.id}' is not registered (its plugin may be disabled).`,
-          ),
-        );
-      }
-
-      const parsed = node.parseRendererParams(component.schema);
-      if (!parsed.ok) {
-        return createErrorTrackWrapper(
-          node.key,
-          parsed.error,
-          component.pluginId,
-        );
-      }
-
-      const instanceKey = `${binding.id}::${node.key}`;
-      let entry = this.mountedInstances.get(instanceKey);
-      if (entry === undefined) {
-        try {
-          const instance = component.createInstance({trackKey: node.key});
-          entry = {
-            rendererId: binding.id,
-            trackKey: node.key,
-            instance,
-          };
-        } catch (e) {
-          const err = e instanceof Error ? e : new Error(String(e));
-          entry = {
-            rendererId: binding.id,
-            trackKey: node.key,
-            instance: {render: () => {}},
-            error: err,
-          };
-        }
-        this.mountedInstances.set(instanceKey, entry);
-      }
-
-      return new ComponentNodeWrapper(node, component, entry, parsed.data);
+    if (binding === undefined) {
+      return undefined;
     }
 
-    if (node.uri !== undefined) {
-      return this.tracks.tryGet(node.uri);
+    const component = this.components.tryGet(binding.id);
+    if (component === undefined) {
+      return createErrorTrackWrapper(
+        node.key,
+        new Error(
+          `Track renderer '${binding.id}' is not registered (its plugin may be disabled).`,
+        ),
+      );
     }
 
-    return undefined;
+    const parsed = node.parseRendererParams(component.schema);
+    if (!parsed.ok) {
+      return createErrorTrackWrapper(
+        node.key,
+        parsed.error,
+        component.pluginId,
+      );
+    }
+
+    const instanceKey = `${binding.id}::${node.key}`;
+    let entry = this.mountedInstances.get(instanceKey);
+    if (entry === undefined) {
+      try {
+        const instance = component.createInstance({trackKey: node.key});
+        entry = {
+          rendererId: binding.id,
+          trackKey: node.key,
+          instance,
+        };
+      } catch (e) {
+        const err = e instanceof Error ? e : new Error(String(e));
+        entry = {
+          rendererId: binding.id,
+          trackKey: node.key,
+          instance: {render: () => {}},
+          error: err,
+        };
+      }
+      this.mountedInstances.set(instanceKey, entry);
+    }
+
+    return new ComponentNodeWrapper(node, component, entry, parsed.data);
   }
 
   /**
-   * Resolves event timestamp/duration for selection on either a TrackComponent
-   * node or a legacy Track.
+   * Resolves event timestamp/duration for selection on a TrackComponent node.
    */
   async resolveEventBounds(
     trackKey: string,
     eventId: number,
   ): Promise<TrackEventDetails | undefined> {
     const node = this.workspaces?.findTrackByKey(trackKey);
-    if (node?.renderer !== undefined) {
-      const component = this.components.tryGet(node.renderer.id);
-      if (component !== undefined) {
-        const parsed = node.parseRendererParams(component.schema);
-        if (parsed.ok && component.resolveEventBounds !== undefined) {
-          return await component.resolveEventBounds(eventId, parsed.data);
-        }
-      }
-    }
-
-    const legacy = this.tracks.tryGet(trackKey);
-    return await legacy?.track.getSelectionDetails?.(eventId);
+    if (node?.renderer === undefined) return undefined;
+    const component = this.components.tryGet(node.renderer.id);
+    if (component?.resolveEventBounds === undefined) return undefined;
+    const parsed = node.parseRendererParams(component.schema);
+    if (!parsed.ok) return undefined;
+    return await component.resolveEventBounds(eventId, parsed.data);
   }
 
   /**
@@ -316,10 +272,8 @@ export class TrackManagerImpl implements TrackManager, Disposable {
     direction: 'next' | 'prev' | 'up' | 'down',
   ): Promise<number | undefined> {
     const node = this.workspaces?.findTrackByKey(trackKey);
-    const wrapper =
-      node !== undefined
-        ? this.getWrappedTrackForNode(node)
-        : this.tracks.tryGet(trackKey);
+    if (node === undefined) return undefined;
+    const wrapper = this.getWrappedTrackForNode(node);
     const geometry = wrapper?.getGeometry();
 
     if (direction === 'up' || direction === 'down') {
@@ -327,7 +281,7 @@ export class TrackManagerImpl implements TrackManager, Disposable {
       return findAdjacentVisibleEventInGeometry(geometry, eventId, direction);
     }
 
-    if (node?.renderer !== undefined) {
+    if (node.renderer !== undefined) {
       const component = this.components.tryGet(node.renderer.id);
       if (component?.findAdjacentEvent !== undefined) {
         const parsed = node.parseRendererParams(component.schema);
@@ -341,7 +295,7 @@ export class TrackManagerImpl implements TrackManager, Disposable {
       }
     }
 
-    if (geometry !== undefined && wrapper?.track.getDataset?.() === undefined) {
+    if (geometry !== undefined) {
       return findAdjacentVisibleEventInGeometry(
         geometry,
         eventId,
@@ -353,23 +307,18 @@ export class TrackManagerImpl implements TrackManager, Disposable {
   }
 
   /**
-   * Creates a details panel for a selected track event on either a
-   * TrackComponent node or a legacy Track.
+   * Creates a details panel for a selected track event on a TrackComponent node.
    */
   createDetailsPanel(
     sel: TrackEventSelection,
   ): TrackEventDetailsPanel | undefined {
     const node = this.workspaces?.findTrackByKey(sel.trackUri);
-    if (node?.renderer !== undefined) {
-      const component = this.components.tryGet(node.renderer.id);
-      if (component?.detailsPanel !== undefined) {
-        const parsed = node.parseRendererParams(component.schema);
-        if (parsed.ok) {
-          return component.detailsPanel(sel, parsed.data);
-        }
-      }
-    }
-    return this.tracks.tryGet(sel.trackUri)?.track.detailsPanel?.(sel);
+    if (node?.renderer === undefined) return undefined;
+    const component = this.components.tryGet(node.renderer.id);
+    if (component?.detailsPanel === undefined) return undefined;
+    const parsed = node.parseRendererParams(component.schema);
+    if (!parsed.ok) return undefined;
+    return component.detailsPanel(sel, parsed.data);
   }
 
   /**
@@ -429,21 +378,17 @@ export class TrackManagerImpl implements TrackManager, Disposable {
 }
 
 function createErrorTrackWrapper(
-  uri: string,
+  key: string,
   error: Error,
   pluginId?: string,
 ): TrackWrapper {
   const noopRenderer: TrackRenderer = {
     render: () => {},
   };
-  const desc: Track = {
-    uri,
-    renderer: noopRenderer,
-    pluginId,
-  };
   return {
+    key,
+    pluginId,
     track: noopRenderer,
-    desc,
     render: () => {},
     getError: () => error,
     getGeometry: () => undefined,
@@ -455,11 +400,13 @@ function createErrorTrackWrapper(
 
 /**
  * Adapts a TrackComponent + mounted TrackComponentInstance + Zod-validated
- * `params` for a specific TrackNode into the unified TrackWrapper interface.
+ * `params` for a specific TrackNode into the TrackWrapper interface.
  */
 class ComponentNodeWrapper implements TrackWrapper {
+  readonly key: string;
+  readonly pluginId?: string;
+  readonly description?: string | (() => m.Children);
   readonly track: TrackRenderer;
-  readonly desc: Track;
 
   constructor(
     private readonly node: TrackNode,
@@ -467,6 +414,12 @@ class ComponentNodeWrapper implements TrackWrapper {
     private readonly entry: MountedComponentEntry,
     private readonly params: unknown,
   ) {
+    this.key = node.key;
+    this.pluginId = component.pluginId;
+    const descFn = component.description;
+    this.description =
+      typeof descFn === 'function' ? () => descFn(this.params) : descFn;
+
     const settings: ReadonlyArray<TrackSetting<unknown>> | undefined =
       component.settings?.map((s) => ({
         descriptor: s.descriptor,
@@ -487,8 +440,15 @@ class ComponentNodeWrapper implements TrackWrapper {
       this.node.setRenderer({id: this.component.id, params: nextParams});
     };
 
+    const rootTableFn = component.rootTableName;
+    const rootTableName =
+      typeof rootTableFn === 'function'
+        ? rootTableFn(this.params)
+        : rootTableFn;
+
     const inst = entry.instance;
     this.track = {
+      rootTableName,
       settings,
       render: (ctx: TrackRenderContext) => this.render(ctx),
       getHeight: inst.getHeight
@@ -547,15 +507,6 @@ class ComponentNodeWrapper implements TrackWrapper {
         }
         return undefined;
       },
-    };
-
-    const descFn = component.description;
-    this.desc = {
-      uri: node.key,
-      renderer: this.track,
-      description:
-        typeof descFn === 'function' ? () => descFn(this.params) : descFn,
-      pluginId: component.pluginId,
     };
   }
 
@@ -619,89 +570,6 @@ class ComponentNodeWrapper implements TrackWrapper {
     timescale: TimeScale,
   ): SnapPoint | undefined {
     return this.track.getSnapPoint?.(targetTime, thresholdPx, timescale);
-  }
-}
-
-/**
- * Wraps a legacy Track and provides error containment plus optional
- * TrackGeometry capture.
- */
-class TrackWrapperImpl implements TrackWrapper {
-  public readonly desc: Track;
-  private error?: Error;
-  private lastGeometry?: TrackGeometry;
-
-  constructor(desc: Track) {
-    this.desc = desc;
-  }
-
-  render(ctx: TrackRenderContext): void {
-    if (this.error !== undefined) {
-      return;
-    }
-
-    try {
-      const geom = this.track.render(ctx);
-      if (geom !== undefined) {
-        this.lastGeometry = geom;
-      }
-    } catch (e) {
-      this.error = e instanceof Error ? e : new Error(String(e));
-    }
-  }
-
-  getError(): Error | undefined {
-    return this.error;
-  }
-
-  get track(): TrackRenderer {
-    return this.desc.renderer;
-  }
-
-  getGeometry(): TrackGeometry | undefined {
-    return this.lastGeometry;
-  }
-
-  getEventVerticalBounds(query: {
-    readonly eventId?: number;
-    readonly depth?: number;
-  }): VerticalBounds | undefined {
-    if (this.lastGeometry !== undefined) {
-      const fromGeom = getVerticalBoundsFromGeometry(this.lastGeometry, query);
-      if (fromGeom !== undefined) return fromGeom;
-    }
-    if (query.depth !== undefined) {
-      return this.track.getSliceVerticalBounds?.(query.depth);
-    }
-    return undefined;
-  }
-
-  hitTestGeometry(
-    xPx: number,
-    yPx: number,
-    timescale: TimeScale,
-  ): GeometryHitResult | undefined {
-    if (this.lastGeometry === undefined) return undefined;
-    return hitTestTrackGeometry(this.lastGeometry, xPx, yPx, timescale);
-  }
-
-  getSnapPoint(
-    targetTime: time,
-    thresholdPx: number,
-    timescale: TimeScale,
-  ): SnapPoint | undefined {
-    if (this.track.getSnapPoint !== undefined) {
-      return this.track.getSnapPoint(targetTime, thresholdPx, timescale);
-    }
-    if (this.lastGeometry !== undefined) {
-      return findSnapPointInGeometry(
-        this.lastGeometry,
-        targetTime,
-        thresholdPx,
-        timescale,
-      );
-    }
-    return undefined;
   }
 }
 

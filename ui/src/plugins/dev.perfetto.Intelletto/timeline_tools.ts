@@ -146,7 +146,7 @@ function registerSelectionTools(reg: ToolRegistry, trace: Trace): void {
     callback: async ({trackUri, scrollToSelection}) => {
       const exists =
         trace.currentWorkspace.getTrackByUri(trackUri) !== undefined ||
-        trace.tracks.getTrack(trackUri) !== undefined;
+        trace.currentWorkspace.flatTracks.some((t) => t.key === trackUri);
       if (!exists) {
         throw new Error(`Track "${trackUri}" not found.`);
       }
@@ -642,11 +642,11 @@ function registerTrackTools(reg: ToolRegistry, trace: Trace): void {
   reg.registerTool({
     name: 'get_track_details',
     description:
-      'Get detailed metadata for a single track or group node (tags, ' +
-      'pluginId, description, SQL dataset query, settings, and direct ' +
-      'children).',
+      'Get detailed metadata for a single track or group node (facets, ' +
+      'rendererId, rendererParams, pluginId, description, rootTableName, ' +
+      'settings, and direct children).',
     shape: {
-      trackUri: z.string().optional().describe('URI of the track.'),
+      trackUri: z.string().optional().describe('URI or key of the track.'),
       nodeId: z.string().optional().describe('Node ID of the track or group.'),
       workspaceId: z
         .string()
@@ -656,25 +656,60 @@ function registerTrackTools(reg: ToolRegistry, trace: Trace): void {
     callback: async ({trackUri, nodeId, workspaceId}) => {
       const ws = resolveWorkspace(trace, {workspaceId});
       const node = resolveTrackNode(ws, {trackUri, nodeId});
-      const descriptor =
-        node.uri !== undefined ? trace.tracks.getTrack(node.uri) : undefined;
-      const dataset = descriptor?.renderer.getDataset?.();
+      const component =
+        node.renderer !== undefined
+          ? trace.tracks.getTrackRenderer(node.renderer.id)
+          : undefined;
+      const parsedParams =
+        component !== undefined
+          ? node.parseRendererParams(component.schema)
+          : undefined;
+      const params = parsedParams?.ok ? parsedParams.data : undefined;
+
+      let description: string | undefined;
+      if (typeof component?.description === 'string') {
+        description = component.description;
+      } else if (
+        typeof component?.description === 'function' &&
+        params !== undefined
+      ) {
+        const rendered = component.description(params);
+        if (typeof rendered === 'string') {
+          description = rendered;
+        }
+      }
+
+      let rootTableName: string | undefined;
+      if (typeof component?.rootTableName === 'string') {
+        rootTableName = component.rootTableName;
+      } else if (
+        typeof component?.rootTableName === 'function' &&
+        params !== undefined
+      ) {
+        rootTableName = component.rootTableName(params);
+      }
+
+      const rawFacets = node.rawFacets;
+      const facets =
+        Object.keys(rawFacets).length > 0 ? rawFacets : undefined;
+
       return JSON.stringify({
         ...serializeTrackNode(node),
         removable: node.removable,
-        description:
-          typeof descriptor?.description === 'string'
-            ? descriptor.description
+        description,
+        pluginId: component?.pluginId,
+        rendererId: node.renderer?.id,
+        rendererParams: params,
+        facets,
+        rootTableName,
+        settings:
+          component?.settings !== undefined && params !== undefined
+            ? component.settings.map((s) => ({
+                name: s.descriptor.name,
+                description: s.descriptor.description,
+                value: s.getValue(params),
+              }))
             : undefined,
-        pluginId: descriptor?.pluginId,
-        tags: descriptor?.tags,
-        rootTableName: descriptor?.renderer.rootTableName,
-        datasetQuery: dataset?.query(),
-        settings: descriptor?.renderer.settings?.map((s) => ({
-          name: s.descriptor.name,
-          description: s.descriptor.description,
-          value: s.value,
-        })),
         children: node.hasChildren
           ? collectVisibleChildren(node).map(serializeTrackNode)
           : undefined,
@@ -1725,7 +1760,9 @@ function resolveTrackNode(
     return node;
   }
   if (ref.trackUri !== undefined) {
-    const node = ws.getTrackByUri(ref.trackUri);
+    const node =
+      ws.getTrackByUri(ref.trackUri) ??
+      ws.flatTracks.find((t) => t.key === ref.trackUri);
     if (node === undefined) {
       throw new Error(
         `Track with URI "${ref.trackUri}" not found in workspace "${ws.title}".`,

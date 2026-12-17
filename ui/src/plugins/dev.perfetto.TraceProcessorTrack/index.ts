@@ -37,6 +37,7 @@ import {
   THREAD_FACET,
   TP_COUNTER_FACET,
   TP_SLICE_FACET,
+  TRACK_KIND_FACET,
 } from '../../public/track';
 import {COUNTER_TRACK_KIND, SLICE_TRACK_KIND} from '../../public/track_kinds';
 import {getMachineCount, getTrackName} from '../../public/utils';
@@ -69,17 +70,25 @@ import {COUNTER_TRACK_SCHEMAS} from './counter_tracks';
 import {ThreadSliceAggregator} from './thread_slice_aggregator';
 import {SLICE_TRACK_SCHEMAS} from './slice_tracks';
 import {STATE_TRACK_SCHEMAS} from './state_tracks';
-import {TraceProcessorCounterTrack} from './trace_processor_counter_track';
-import {createTraceProcessorSliceTrack} from './trace_processor_slice_track';
-import {createTraceProcessorStateTrack} from './trace_processor_state_track';
+import {
+  registerTraceProcessorCounterTrackRenderer,
+  TP_COUNTER_TRACK_RENDERER,
+} from './trace_processor_counter_track';
+import {
+  registerTraceProcessorSliceTrackRenderer,
+  TP_CALLSTACK_FACET,
+  TP_SLICE_TRACK_RENDERER,
+} from './trace_processor_slice_track';
+import {
+  registerTraceProcessorStateTrackRenderer,
+  TP_STATE_TRACK_RENDERER,
+} from './trace_processor_state_track';
 import type {TopLevelTrackGroup, TrackGroupSchema} from './types';
 import {z} from 'zod';
 import {
   createPerfettoIndex,
   createPerfettoTable,
 } from '../../trace_processor/sql_utils';
-import {ThreadSliceDetailsPanel} from '../../components/details/thread_slice_details_tab';
-import {CallstackDetailsSection} from './callstack_details_section';
 import {AsyncMemo, AtomicTaskQueue} from '../../base/async_memo';
 
 export const TRACE_PROCESSOR_TRACK_PLUGIN_STATE_SCHEMA = z.object({
@@ -92,19 +101,6 @@ type TraceProcessorTrackPluginState = z.infer<
 
 interface SliceFlamegraphData extends AsyncDisposable {
   readonly fetcher: TreeExplorerFetcher;
-}
-
-function createDetailsPanel(trace: Trace, utid: number | null) {
-  if (utid === null) {
-    return undefined;
-  }
-  // TrackEvent can end up in this path if it's a "merged" thread track
-  // with events from many different sources. In that case, show the callstack
-  // panel.
-  return () =>
-    new ThreadSliceDetailsPanel(trace, {
-      rightSections: [new CallstackDetailsSection(trace)],
-    });
 }
 
 function getDimensionChips(
@@ -140,6 +136,35 @@ export default class TraceProcessorTrackPlugin implements PerfettoPlugin {
       id: TraceProcessorTrackPlugin.id,
       schema: TRACE_PROCESSOR_TRACK_PLUGIN_STATE_SCHEMA,
       defaultValue: {},
+    });
+
+    registerTraceProcessorCounterTrackRenderer(ctx);
+    registerTraceProcessorSliceTrackRenderer(ctx);
+    registerTraceProcessorStateTrackRenderer(ctx);
+
+    ctx.selection.registerSqlSelectionResolver({
+      sqlTableName: 'state',
+      resolve: async (ids, nodes) => {
+        const trackKeyByTrackId = new Map<number, string>();
+        for (const node of nodes) {
+          const p = node.getRendererParams(TP_STATE_TRACK_RENDERER);
+          if (p !== undefined) {
+            trackKeyByTrackId.set(p.trackId, node.key);
+          }
+        }
+        if (trackKeyByTrackId.size === 0) return [];
+        const res = await ctx.engine.query(
+          `SELECT id, track_id AS trackId FROM state WHERE id IN (${ids.join(',')})`,
+        );
+        const matches = [];
+        for (const it = res.iter({id: NUM, trackId: NUM}); it.valid(); it.next()) {
+          const trackUri = trackKeyByTrackId.get(it.trackId);
+          if (trackUri !== undefined) {
+            matches.push({eventId: it.id, trackUri});
+          }
+        }
+        return matches;
+      },
     });
 
     await this.addCounters(ctx);
@@ -249,34 +274,7 @@ export default class TraceProcessorTrackPlugin implements PerfettoPlugin {
         machineName,
         numMachines,
       });
-      const uri = `/counter_${trackId}`;
-
-      const maybeDescriptionRenderer = schema.description?.({
-        name: trackName ?? undefined,
-        description: description ?? undefined,
-      });
-
-      ctx.tracks.registerTrack({
-        uri,
-        description: maybeDescriptionRenderer ?? description ?? undefined,
-        tags: {
-          kinds: [COUNTER_TRACK_KIND],
-          trackIds: [trackId],
-          type: type,
-          upid: upid ?? undefined,
-          utid: utid ?? undefined,
-          ...(isKernelThread === 1 && {kernelThread: true}),
-        },
-        renderer: new TraceProcessorCounterTrack({
-          trace: ctx,
-          uri,
-          yMode: schema.mode,
-          yRangeSharingKey: schema.shareYAxis ? it.type : undefined,
-          unit: schema.unit ?? unit ?? undefined,
-          trackId,
-          trackName,
-        }),
-      });
+      const resolvedUnit = schema.unit ?? unit ?? undefined;
       this.addTrack(
         ctx,
         topLevelGroup,
@@ -284,7 +282,6 @@ export default class TraceProcessorTrackPlugin implements PerfettoPlugin {
         upid,
         utid,
         new TrackNode({
-          uri,
           name: trackName,
           sortOrder: utid !== undefined || upid !== undefined ? 30 : 0,
           chips: [
@@ -293,16 +290,29 @@ export default class TraceProcessorTrackPlugin implements PerfettoPlugin {
             ]),
             ...getDimensionChips(dimensions, [trackId], topLevelGroup, upid),
           ],
+          renderer: TP_COUNTER_TRACK_RENDERER.bind({
+            trackId,
+            trackName,
+            yMode: schema.mode,
+            yRangeSharingKey: schema.shareYAxis ? it.type : undefined,
+            unit: resolvedUnit,
+            description: description ?? undefined,
+            schemaType: type,
+          }),
           facets: [
             TP_COUNTER_FACET.bind({
               trackId,
-              unit: schema.unit ?? unit ?? undefined,
+              unit: resolvedUnit,
+              type,
+              description: description ?? undefined,
             }),
+            TRACK_KIND_FACET.bind({kinds: [COUNTER_TRACK_KIND], type}),
             ...(upid !== null ? [PROCESS_FACET.bind({upid})] : []),
             ...(utid !== null
               ? [
                   THREAD_FACET.bind({
                     utid,
+                    ...(upid !== null ? {upid} : {}),
                     isMainThread: isMainThread === 1,
                     isKernelThread: isKernelThread === 1,
                   }),
@@ -496,50 +506,22 @@ export default class TraceProcessorTrackPlugin implements PerfettoPlugin {
         machineLabelIndex,
         numMachines,
       });
-      const uri = `/slice_${trackIds[0]}`;
 
       // Apply displayName function from schema if available
       const displayName = schema.displayName
         ? schema.displayName(trackName)
         : trackName;
 
-      const maybeDescriptionRenderer = schema.description?.({
-        name: trackName ?? undefined,
-        description: description ?? undefined,
-      });
+      const depthTableName =
+        trackIds.length > 1 ? '__tp_track_layout_depth' : undefined;
 
-      ctx.tracks.registerTrack({
-        uri,
-        description: maybeDescriptionRenderer ?? description ?? undefined,
-        tags: {
-          kinds: [SLICE_TRACK_KIND],
-          trackIds: trackIds,
-          type: type,
-          upid: upid ?? undefined,
-          utid: utid ?? undefined,
-          ...(isKernelThread === 1 && {kernelThread: true}),
-          ...(isMainThread === 1 && {isMainThread: true}),
-          hasCallstacks: hasCallstacks === 1,
-        },
-        renderer: await createTraceProcessorSliceTrack({
-          trace: ctx,
-          uri,
-          maxDepth,
-          trackIds,
-          detailsPanel: createDetailsPanel(ctx, utid),
-          depthTableName:
-            trackIds.length > 1 ? '__tp_track_layout_depth' : undefined,
-        }),
-      });
       this.addTrack(
         ctx,
         topLevelGroup,
         group,
         upid,
         utid,
-
         new TrackNode({
-          uri,
           name: displayName,
           sortOrder: utid !== undefined || upid !== undefined ? 20 : 0,
           chips: [
@@ -548,13 +530,31 @@ export default class TraceProcessorTrackPlugin implements PerfettoPlugin {
             ]),
             ...getDimensionChips(dimensions, trackIds, topLevelGroup, upid),
           ],
+          renderer: TP_SLICE_TRACK_RENDERER.bind({
+            trackIds,
+            maxDepth,
+            depthTableName,
+            showCallstackDetails: utid !== null,
+            description: description ?? undefined,
+            schemaType: type,
+            trackName,
+          }),
           facets: [
-            TP_SLICE_FACET.bind({trackIds, rootTable: 'slice'}),
+            TP_SLICE_FACET.bind({
+              trackIds,
+              rootTable: 'slice',
+              depthTableName,
+            }),
+            TRACK_KIND_FACET.bind({kinds: [SLICE_TRACK_KIND], type}),
+            ...(hasCallstacks === 1
+              ? [TP_CALLSTACK_FACET.bind({hasCallstacks: true})]
+              : []),
             ...(upid !== null ? [PROCESS_FACET.bind({upid})] : []),
             ...(utid !== null
               ? [
                   THREAD_FACET.bind({
                     utid,
+                    ...(upid !== null ? {upid} : {}),
                     isMainThread: isMainThread === 1,
                     isKernelThread: isKernelThread === 1,
                   }),
@@ -606,21 +606,6 @@ export default class TraceProcessorTrackPlugin implements PerfettoPlugin {
         machineLabelIndex: it.machineLabelIndex,
         numMachines,
       });
-      const uri = `/state_${trackId}`;
-      ctx.tracks.registerTrack({
-        uri,
-        tags: {
-          kinds: [SLICE_TRACK_KIND],
-          trackIds: [trackId],
-          type,
-        },
-        renderer: await createTraceProcessorStateTrack({
-          trace: ctx,
-          uri,
-          trackId,
-          trackName,
-        }),
-      });
       this.addTrack(
         ctx,
         topLevelGroup,
@@ -628,9 +613,13 @@ export default class TraceProcessorTrackPlugin implements PerfettoPlugin {
         null,
         null,
         new TrackNode({
-          uri,
           name: trackName,
           chips: getDimensionChips(dimensions, [trackId], topLevelGroup, null),
+          renderer: TP_STATE_TRACK_RENDERER.bind({trackId, trackName}),
+          facets: [
+            TP_SLICE_FACET.bind({trackIds: [trackId], rootTable: 'state'}),
+            TRACK_KIND_FACET.bind({kinds: [SLICE_TRACK_KIND], type}),
+          ],
         }),
       );
     }
@@ -781,14 +770,11 @@ export default class TraceProcessorTrackPlugin implements PerfettoPlugin {
     storage: Storage<TraceProcessorTrackPluginState>,
   ): Promise<SliceFlamegraphData | undefined> {
     const trackIds = [];
-    for (const trackInfo of currentSelection.tracks) {
-      if (!trackInfo?.tags?.kinds?.includes(SLICE_TRACK_KIND)) {
-        continue;
+    for (const node of currentSelection.trackNodes ?? []) {
+      const facet = node.getFacet(TP_SLICE_FACET);
+      if (facet !== undefined && (facet.rootTable ?? 'slice') === 'slice') {
+        trackIds.push(...facet.trackIds);
       }
-      if (trackInfo.tags?.trackIds === undefined) {
-        continue;
-      }
-      trackIds.push(...trackInfo.tags.trackIds);
     }
     if (trackIds.length === 0) {
       return undefined;
@@ -1031,68 +1017,6 @@ export default class TraceProcessorTrackPlugin implements PerfettoPlugin {
   }
 
   private addSearchProviders(ctx: Trace) {
-    ctx.search.registerSearchProvider({
-      name: 'Slices by name',
-      selectTracks(tracks) {
-        return tracks
-          .filter((t) => t.tags?.kinds?.includes(SLICE_TRACK_KIND))
-          .filter((t) =>
-            t.renderer.getDataset?.()?.implements({name: STR_NULL}),
-          );
-      },
-      async getSearchFilter(searchTerm) {
-        return {
-          where: `name GLOB ${escapeSearchQuery(searchTerm)}`,
-          columns: {name: STR_NULL},
-        };
-      },
-    });
-
-    ctx.search.registerSearchProvider({
-      name: 'Slices by id',
-      selectTracks(tracks) {
-        return tracks
-          .filter((t) => t.tags?.kinds?.includes(SLICE_TRACK_KIND))
-          .filter((t) => t.renderer.getDataset?.()?.implements({id: NUM_NULL}));
-      },
-      async getSearchFilter(searchTerm) {
-        // Attempt to parse the search term as an integer.
-        const id = Number(searchTerm);
-
-        // Note: Number.isInteger also returns false for NaN.
-        if (!Number.isInteger(id)) {
-          return undefined;
-        }
-
-        return {
-          where: `id = ${searchTerm}`,
-        };
-      },
-    });
-
-    ctx.search.registerSearchProvider({
-      name: 'Slice arguments',
-      selectTracks(tracks) {
-        return tracks
-          .filter((t) => t.tags?.kinds?.includes(SLICE_TRACK_KIND))
-          .filter((t) =>
-            t.renderer.getDataset?.()?.implements({arg_set_id: NUM_NULL}),
-          );
-      },
-      async getSearchFilter(searchTerm) {
-        const searchLiteral = escapeSearchQuery(searchTerm);
-        return {
-          join: `args USING(arg_set_id)`,
-          where: `
-            args.string_value GLOB ${searchLiteral}
-            OR
-            args.key GLOB ${searchLiteral}
-          `,
-          columns: {arg_set_id: NUM_NULL},
-        };
-      },
-    });
-
     // Facet-based search provider for pure ECS TrackNodes tagged with
     // TP_SLICE_FACET (without requiring getDataset()).
     ctx.search.registerNodeSearchProvider({
@@ -1100,7 +1024,6 @@ export default class TraceProcessorTrackPlugin implements PerfettoPlugin {
       async search(nodes, searchTerm, engine) {
         const trackKeyByTpTrackId = new Map<number, string>();
         for (const node of nodes) {
-          if (node.uri !== undefined) continue;
           const facet = node.getFacet(TP_SLICE_FACET);
           if (facet !== undefined && (facet.rootTable ?? 'slice') === 'slice') {
             for (const tid of facet.trackIds) {

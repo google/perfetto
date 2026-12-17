@@ -15,6 +15,14 @@
 import {ensureExists} from '../../base/assert';
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
+import {
+  CPU_FACET,
+  PROCESS_FACET,
+  THREAD_FACET,
+  TP_COUNTER_FACET,
+  TP_SLICE_FACET,
+  TRACK_KIND_FACET,
+} from '../../public/track';
 import {COUNTER_TRACK_KIND, SLICE_TRACK_KIND} from '../../public/track_kinds';
 import {TrackNode} from '../../public/workspace';
 import {
@@ -26,8 +34,14 @@ import {
 import ProcessThreadGroupsPlugin from '../dev.perfetto.ProcessThreadGroups';
 import StandardGroupsPlugin from '../dev.perfetto.StandardGroups';
 import TraceProcessorTrackPlugin from '../dev.perfetto.TraceProcessorTrack';
-import {TraceProcessorCounterTrack} from '../dev.perfetto.TraceProcessorTrack/trace_processor_counter_track';
-import {createTraceProcessorSliceTrack} from '../dev.perfetto.TraceProcessorTrack/trace_processor_slice_track';
+import {
+  registerTraceProcessorCounterTrackRenderer,
+  TP_COUNTER_TRACK_RENDERER,
+} from '../dev.perfetto.TraceProcessorTrack/trace_processor_counter_track';
+import {
+  registerTraceProcessorSliceTrackRenderer,
+  TP_SLICE_TRACK_RENDERER,
+} from '../dev.perfetto.TraceProcessorTrack/trace_processor_slice_track';
 
 export default class implements PerfettoPlugin {
   static readonly id = 'dev.perfetto.KernelTrackEvent';
@@ -42,6 +56,8 @@ export default class implements PerfettoPlugin {
   private kernelTrackEventsNode?: TrackNode;
 
   async onTraceLoad(trace: Trace): Promise<void> {
+    registerTraceProcessorCounterTrackRenderer(trace);
+    registerTraceProcessorSliceTrackRenderer(trace);
     await this.addTracks(trace);
   }
 
@@ -116,54 +132,49 @@ export default class implements PerfettoPlugin {
         scope ?? undefined,
       );
 
-      // Register track.
-      const uri = `/kernel_trackevent_${trackId}`;
-      if (isCounter) {
-        ctx.tracks.registerTrack({
-          uri,
-          tags: {
-            kinds: [COUNTER_TRACK_KIND],
-            trackIds: [trackId],
-            upid: upid ?? undefined,
-            utid: utid ?? undefined,
-            cpu: cpu ?? undefined,
-            trackScope: scope ?? undefined,
-          },
-          renderer: new TraceProcessorCounterTrack({
-            trace: ctx,
-            uri,
-            trackId,
-            trackName: displayTrackName,
-          }),
-        });
-      } else {
-        // slice track
-        ctx.tracks.registerTrack({
-          uri,
-          tags: {
-            kinds: [SLICE_TRACK_KIND],
-            trackIds: [trackId],
-            upid: upid ?? undefined,
-            utid: utid ?? undefined,
-            cpu: cpu ?? undefined,
-            trackScope: scope ?? undefined,
-          },
-          renderer: await createTraceProcessorSliceTrack({
-            trace: ctx,
-            uri,
-            trackIds: [trackId],
-          }),
-        });
-      }
+      const sharedFacets = [
+        ...(upid !== null ? [PROCESS_FACET.bind({upid})] : []),
+        ...(utid !== null
+          ? [
+              THREAD_FACET.bind({
+                utid,
+                ...(upid !== null ? {upid} : {}),
+              }),
+            ]
+          : []),
+        ...(cpu !== null ? [CPU_FACET.bind({cpu})] : []),
+      ];
 
-      // Create TrackNode and add it to the relevant group.
+      // Create pure ECS TrackNode and add it to the relevant group.
       // Order calculation copied from dev.perfetto.TraceProcessorTrack.
-      const order = utid !== undefined || upid !== undefined ? 20 : 0;
-      const track = new TrackNode({
-        uri,
-        name: displayTrackName,
-        sortOrder: order,
-      });
+      const order = utid !== null || upid !== null ? 20 : 0;
+      const track = isCounter
+        ? new TrackNode({
+            name: displayTrackName,
+            sortOrder: order,
+            renderer: TP_COUNTER_TRACK_RENDERER.bind({
+              trackId,
+              trackName: displayTrackName,
+            }),
+            facets: [
+              TP_COUNTER_FACET.bind({trackId}),
+              TRACK_KIND_FACET.bind({kinds: [COUNTER_TRACK_KIND]}),
+              ...sharedFacets,
+            ],
+          })
+        : new TrackNode({
+            name: displayTrackName,
+            sortOrder: order,
+            renderer: TP_SLICE_TRACK_RENDERER.bind({
+              trackIds: [trackId],
+              trackName: displayTrackName,
+            }),
+            facets: [
+              TP_SLICE_FACET.bind({trackIds: [trackId], rootTable: 'slice'}),
+              TRACK_KIND_FACET.bind({kinds: [SLICE_TRACK_KIND]}),
+              ...sharedFacets,
+            ],
+          });
       const parent = this.getOrCreateParentTrackNode(
         ctx,
         upid ?? undefined,

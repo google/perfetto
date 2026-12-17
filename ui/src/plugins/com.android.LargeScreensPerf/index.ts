@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import type {Trace} from '../../public/trace';
+import {TP_SLICE_FACET} from '../../public/track';
 import {TrackNode} from '../../public/workspace';
 import type {PerfettoPlugin} from '../../public/plugin';
 import StandardGroupsPlugin from '../dev.perfetto.StandardGroups';
@@ -130,10 +131,8 @@ export default class implements PerfettoPlugin {
     );
     if (result.numRows() === 0) return;
     const trackId = result.iter({id: NUM}).id;
-    const track = ctx.tracks.findTrack((t) =>
-      t.tags?.trackIds?.includes(trackId),
+    return ctx.currentWorkspace.flatTracks.find(
+      (n) => n.getFacet(TP_SLICE_FACET)?.trackIds.includes(trackId) ?? false,
     );
-    if (!track?.uri) return;
-    return ctx.currentWorkspace.getTrackByUri(track.uri);
   }
 }

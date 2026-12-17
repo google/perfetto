@@ -12,10 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {CounterTrack} from '../../components/tracks/counter_track';
+import {QUERY_COUNTER_TRACK_RENDERER} from '../../components/tracks/query_counter_track';
 import type {Trace} from '../../public/trace';
-import {TrackNode} from '../../public/workspace';
+import {
+  THREAD_FACET,
+  THREAD_STATE_FACET,
+  TRACK_KIND_FACET,
+} from '../../public/track';
 import {THREAD_STATE_TRACK_KIND} from '../../public/track_kinds';
+import {TrackNode} from '../../public/workspace';
 import {WATTSON_THREAD_TRACK_KIND} from './track_kinds';
 
 export async function addWattsonThreadTrack(
@@ -27,14 +32,19 @@ export async function addWattsonThreadTrack(
     scrollTo?: boolean;
   },
 ): Promise<void> {
-  const uri = `dev.perfetto.Sched#WattsonThreadCounter_${utid}`;
-  const existingTrack = trace.currentWorkspace.getTrackByUri(uri);
+  const existingTrack = trace.currentWorkspace.flatTracks.find(
+    (t) =>
+      t
+        .getFacet(TRACK_KIND_FACET)
+        ?.kinds.includes(WATTSON_THREAD_TRACK_KIND) &&
+      t.getFacet(THREAD_FACET)?.utid === utid,
+  );
   if (existingTrack) {
     if (options?.pin && !existingTrack.isPinned) {
       existingTrack.pin();
     }
     if (options?.scrollTo ?? !options?.pin) {
-      trace.scrollTo({track: {uri, expandGroup: true}});
+      trace.scrollTo({track: {uri: existingTrack.key, expandGroup: true}});
     }
     return;
   }
@@ -69,42 +79,36 @@ export async function addWattsonThreadTrack(
     ORDER BY ts
   `;
 
-  const renderer = await CounterTrack.createMaterialized({
-    trace,
-    uri,
-    sqlSource,
-  });
-
-  trace.tracks.registerTrack({
-    uri,
-    renderer,
-    tags: {
-      kinds: [WATTSON_THREAD_TRACK_KIND],
-      utid,
-    },
-  });
-
   // Find the thread track and add the new track as a sibling
   let threadNode: TrackNode | undefined;
   if (options?.threadTrackUri) {
-    threadNode = trace.currentWorkspace.getTrackByUri(options.threadTrackUri);
-  } else {
-    const threadTrack = trace.tracks
-      .getAllTracks()
-      .find(
-        (t) =>
-          t.tags?.kinds?.includes(THREAD_STATE_TRACK_KIND) &&
-          t.tags?.utid === utid,
+    threadNode =
+      trace.currentWorkspace.getTrackByUri(options.threadTrackUri) ??
+      trace.currentWorkspace.flatTracks.find(
+        (t) => t.key === options.threadTrackUri,
       );
-    if (threadTrack) {
-      threadNode = trace.currentWorkspace.getTrackByUri(threadTrack.uri);
-    }
+  } else {
+    threadNode = trace.currentWorkspace.flatTracks.find(
+      (t) =>
+        t.getFacet(THREAD_STATE_FACET)?.utid === utid ||
+        (t
+          .getFacet(TRACK_KIND_FACET)
+          ?.kinds.includes(THREAD_STATE_TRACK_KIND) &&
+          t.getFacet(THREAD_FACET)?.utid === utid),
+    );
   }
 
   const name = threadNode?.name ?? (utid === 0 ? 'swapper' : `utid ${utid}`);
   const newNode = new TrackNode({
-    uri,
     name: `${name} Wattson power estimates`,
+    renderer: QUERY_COUNTER_TRACK_RENDERER.bind({
+      sqlSource,
+      modules: ['wattson.tasks.attribution', 'wattson.tasks.task_slices'],
+    }),
+    facets: [
+      TRACK_KIND_FACET.bind({kinds: [WATTSON_THREAD_TRACK_KIND]}),
+      THREAD_FACET.bind({utid}),
+    ],
   });
 
   if (threadNode?.parent) {
@@ -118,6 +122,6 @@ export async function addWattsonThreadTrack(
   }
 
   if (options?.scrollTo ?? !options?.pin) {
-    trace.scrollTo({track: {uri, expandGroup: true}});
+    trace.scrollTo({track: {uri: newNode.key, expandGroup: true}});
   }
 }

@@ -15,6 +15,7 @@
 import {NUM, STR} from '../../trace_processor/query_result';
 import type {Trace} from '../../public/trace';
 import type {PerfettoPlugin} from '../../public/plugin';
+import {PROCESS_FACET, THREAD_FACET} from '../../public/track';
 import {TrackNode, type Workspace} from '../../public/workspace';
 import FramesPlugin, {
   getProcessFrameTimelineUris,
@@ -125,17 +126,18 @@ class ProcessWorkspaceFactory {
 
   private findProcessTracks(): TrackNode[] {
     return this.trace.defaultWorkspace.flatTracks.filter((track) => {
-      if (!track.uri) return false;
-      const descriptor = this.trace.tracks.getTrack(track.uri);
-      return descriptor?.tags?.upid === this.process.upid;
+      const trackUpid =
+        track.getFacet(PROCESS_FACET)?.upid ??
+        track.getFacet(THREAD_FACET)?.upid;
+      return trackUpid === this.process.upid;
     });
   }
 
-  // Matched by URI rather than by name: the per-layer frame timelines share the
+  // Matched by key rather than by name: the per-layer frame timelines share the
   // names of the process-level ones.
   private pinFrameTimelines() {
     for (const uri of getProcessFrameTimelineUris(this.process.upid)) {
-      const track = this.processTracks.find((t) => t.uri === uri);
+      const track = this.processTracks.find((t) => t.key === uri);
       if (track) this.ws.addChildLast(track.clone());
     }
   }
@@ -212,7 +214,7 @@ class ProcessWorkspaceFactory {
   }
 
   private getTrackUtid(node: TrackNode): number | undefined {
-    return this.trace.tracks.getTrack(node.uri!)?.tags?.utid;
+    return node.getFacet(THREAD_FACET)?.utid;
   }
 
   private createGroups() {

@@ -14,11 +14,24 @@
 
 import './styles.scss';
 import m from 'mithril';
+import {z} from 'zod';
 import {HSLColor} from '../../base/color';
+import {Duration, Time} from '../../base/time';
 import {makeColorScheme} from '../../components/colorizer';
 import type {ColorScheme} from '../../base/color_scheme';
-import {LONG, NUM, STR, STR_NULL} from '../../trace_processor/query_result';
+import {
+  LONG,
+  NUM,
+  NUM_NULL,
+  STR,
+  STR_NULL,
+} from '../../trace_processor/query_result';
 import type {Trace} from '../../public/trace';
+import {
+  defineTrackComponent,
+  defineTrackRendererId,
+  type TrackComponentInstance,
+} from '../../public/track';
 import {SourceDataset} from '../../trace_processor/dataset';
 import {SliceTrack} from '../../components/tracks/slice_track';
 import {ThreadSliceDetailsPanel} from '../../components/details/thread_slice_details_tab';
@@ -86,6 +99,165 @@ export function frameTrackRootTableName(
   layerName: string | undefined,
 ): string | undefined {
   return layerName === undefined ? 'slice' : undefined;
+}
+
+export const ACTUAL_FRAMES_TRACK_PARAMS_SCHEMA = z.object({
+  upid: z.number(),
+  maxDepth: z.number(),
+  useExperimentalJank: z.boolean(),
+  layerName: z.string().optional(),
+});
+
+export type ActualFramesTrackParams = z.infer<
+  typeof ACTUAL_FRAMES_TRACK_PARAMS_SCHEMA
+>;
+
+export const ACTUAL_FRAMES_TRACK_RENDERER = defineTrackRendererId(
+  'dev.perfetto.ActualFramesTrack',
+  ACTUAL_FRAMES_TRACK_PARAMS_SCHEMA,
+);
+
+export function buildActualFramesDataset(upid: number, layerName?: string) {
+  const layerClause =
+    layerName === undefined
+      ? ''
+      : `and layer_name = ${sqlValueToSqliteString(layerName)}`;
+  return new SourceDataset({
+    src: `
+      select * from actual_frame_timeline_slice
+      where upid = ${upid} ${layerClause}
+    `,
+    schema: {
+      id: NUM,
+      name: STR,
+      ts: LONG,
+      dur: LONG,
+      jank_type: STR,
+      jank_tag: STR_NULL,
+      jank_tag_experimental: STR_NULL,
+      jank_severity_type: STR_NULL,
+      arg_set_id: NUM,
+      track_id: NUM,
+    },
+  });
+}
+
+export function registerActualFramesTrackRenderer(trace: Trace): void {
+  if (
+    trace.tracks.getTrackRenderer(ACTUAL_FRAMES_TRACK_RENDERER.id) !== undefined
+  ) {
+    return;
+  }
+
+  trace.tracks.registerTrackRenderer(
+    defineTrackComponent<ActualFramesTrackParams>({
+      id: ACTUAL_FRAMES_TRACK_RENDERER.id,
+      schema: ACTUAL_FRAMES_TRACK_PARAMS_SCHEMA,
+      rootTableName: (params) => frameTrackRootTableName(params.layerName),
+      createInstance: ({
+        trackKey,
+      }): TrackComponentInstance<ActualFramesTrackParams> => {
+        let track: ReturnType<typeof createActualFramesTrack> | undefined;
+
+        const getOrCreateTrack = (params: ActualFramesTrackParams) => {
+          if (track === undefined) {
+            track = createActualFramesTrack(
+              trace,
+              trackKey,
+              params.maxDepth,
+              params.upid,
+              params.useExperimentalJank,
+              params.layerName,
+            );
+          }
+          return track;
+        };
+
+        return {
+          render(ctx, params) {
+            return getOrCreateTrack(params).render(ctx);
+          },
+          getHeight(params) {
+            return getOrCreateTrack(params).getHeight();
+          },
+          getSliceVerticalBounds(depth, params) {
+            return getOrCreateTrack(params).getSliceVerticalBounds(depth);
+          },
+          getTrackShellButtons(params) {
+            return getOrCreateTrack(params).getTrackShellButtons();
+          },
+          onMouseMove(event, params) {
+            getOrCreateTrack(params).onMouseMove(event);
+          },
+          onMouseClick(event, params) {
+            return getOrCreateTrack(params).onMouseClick(event);
+          },
+          onMouseDoubleClick(event, params) {
+            return getOrCreateTrack(params).onMouseDoubleClick(event);
+          },
+          onMouseOut(params) {
+            getOrCreateTrack(params).onMouseOut();
+          },
+          renderTooltip(params) {
+            return getOrCreateTrack(params).renderTooltip();
+          },
+          getSnapPoint(targetTime, thresholdPx, timescale, params) {
+            return getOrCreateTrack(params).getSnapPoint(
+              targetTime,
+              thresholdPx,
+              timescale,
+            );
+          },
+          [Symbol.dispose]() {
+            track?.[Symbol.dispose]();
+          },
+        };
+      },
+      async resolveEventBounds(eventId, params) {
+        const layerClause =
+          params.layerName === undefined
+            ? ''
+            : `and layer_name = ${sqlValueToSqliteString(params.layerName)}`;
+        const res = await trace.engine.query(`
+          SELECT ts, dur
+          FROM actual_frame_timeline_slice
+          WHERE id = ${eventId} AND upid = ${params.upid} ${layerClause}
+        `);
+        const row = res.maybeFirstRow({ts: LONG, dur: LONG});
+        if (row === undefined) return undefined;
+        return {
+          ts: Time.fromRaw(row.ts),
+          dur: Duration.fromRaw(row.dur),
+        };
+      },
+      async findAdjacentEvent(eventId, direction, params) {
+        const layerClause =
+          params.layerName === undefined
+            ? ''
+            : `and layer_name = ${sqlValueToSqliteString(params.layerName)}`;
+        const windowFunc = direction === 'next' ? 'LEAD' : 'LAG';
+        const res = await trace.engine.query(`
+          WITH cte AS (
+            SELECT
+              id,
+              ${windowFunc}(id) OVER (ORDER BY ts, id) AS adjacentId
+            FROM actual_frame_timeline_slice
+            WHERE upid = ${params.upid} ${layerClause}
+          )
+          SELECT adjacentId FROM cte WHERE id = ${eventId}
+        `);
+        const adjacentId = res.maybeFirstRow({
+          adjacentId: NUM_NULL,
+        })?.adjacentId;
+        return adjacentId ?? undefined;
+      },
+      detailsPanel() {
+        return new ThreadSliceDetailsPanel(trace, {
+          topSections: [new VideoFrameLinkSection(trace)],
+        });
+      },
+    }),
+  );
 }
 
 /**

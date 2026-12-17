@@ -13,7 +13,6 @@
 // limitations under the License.
 
 import type m from 'mithril';
-import type {FeatureName} from '../base/feature_name';
 import type {duration, time} from '../base/time';
 import type {Size2D, VerticalBounds} from '../base/geom';
 import type {TimeScale} from '../base/time_scale';
@@ -27,15 +26,19 @@ import type {Renderer} from '../base/renderer';
 import type {TrackComponent, TrackGeometry} from './track_entity';
 
 export {
+  ANDROID_LOG_FACET,
   CPU_FACET,
   defineTrackComponent,
   defineTrackFacet,
   defineTrackParamSetting,
   defineTrackRendererId,
   PROCESS_FACET,
+  SCHED_SLICE_FACET,
   THREAD_FACET,
+  THREAD_STATE_FACET,
   TP_COUNTER_FACET,
   TP_SLICE_FACET,
+  TRACK_KIND_FACET,
   type MarkerGeometry,
   type SliceGeometry,
   type StepAreaGeometry,
@@ -90,21 +93,6 @@ export interface TrackManager {
    * Look up a registered TrackComponent by ID.
    */
   getTrackRenderer(id: string): TrackComponent<unknown> | undefined;
-
-  /**
-   * Register a new track against a unique key known as a URI (legacy API).
-   * Prefer `registerTrackRenderer()` + data-only `TrackNode`s with `renderer`
-   * and `facets`.
-   */
-  registerTrack(track: Track): void;
-
-  findTrack(
-    predicate: (track: Track) => boolean | undefined,
-  ): Track | undefined;
-
-  getAllTracks(): Track[];
-
-  getTrack(uri: string): Track | undefined;
 
   /**
    * Finds the adjacent event ID on a track:
@@ -204,29 +192,6 @@ export interface TrackRenderContext extends TrackContext {
    * Uses WebGL when available, with Canvas 2D fallback.
    */
   readonly renderer: Renderer;
-}
-
-// A definition of a track, including a renderer implementation and metadata.
-export interface Track {
-  // A unique identifier for this track.
-  readonly uri: string;
-
-  // Describes how to render the track.
-  readonly renderer: TrackRenderer;
-
-  // Optional: A human readable description of the track. This can be a simple
-  // string or a render function that returns Mithril vnodes.
-  readonly description?: string | (() => m.Children);
-
-  // Optional: A list of tags which provide additional metadata about the track.
-  // Used mainly for legacy purposes that predate facets/dataset.
-  readonly tags?: TrackTags;
-
-  // Filled in by the core.
-  readonly pluginId?: string;
-
-  // Optional sub-feature name for usage attribution, created with featureName().
-  readonly feature?: FeatureName;
 }
 
 /**
@@ -352,27 +317,6 @@ export interface TrackRenderer {
     thresholdPx: number,
     timescale: TimeScale,
   ): SnapPoint | undefined;
-}
-
-// A set of key/value pairs describing a given track.
-export type TrackTags = Partial<WellKnownTrackTags> & {
-  // There may be arbitrary other key/value pairs.
-  [key: string]:
-    | undefined
-    | string
-    | number
-    | boolean
-    | ReadonlyArray<string>
-    | ReadonlyArray<number>;
-};
-
-interface WellKnownTrackTags {
-  kinds: ReadonlyArray<string>;
-  trackIds: ReadonlyArray<number>;
-  cpu: number;
-  utid: number;
-  upid: number;
-  type: string;
 }
 
 /**

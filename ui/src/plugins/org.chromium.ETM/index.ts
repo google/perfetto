@@ -12,10 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import type {Trace} from '../../public/trace';
+import {QUERY_COUNTER_TRACK_RENDERER} from '../../components/tracks/query_counter_track';
 import type {PerfettoPlugin} from '../../public/plugin';
-
-import {CounterTrack} from '../../components/tracks/counter_track';
+import type {Trace} from '../../public/trace';
 import {TrackNode} from '../../public/workspace';
 
 export default class ChromiumEtmPlugin implements PerfettoPlugin {
@@ -29,24 +28,19 @@ export default class ChromiumEtmPlugin implements PerfettoPlugin {
       'counter_track on counter_track.id = counter.track_id ' +
       'where name = "ETMSession"';
 
-    const renderer = await CounterTrack.createMaterialized({
-      trace,
-      uri,
-      sqlSource: query,
-    });
-
-    trace.tracks.registerTrack({
-      uri,
-      renderer,
-      description: 'Track to show current ETM session on timeline',
-    });
-
     const group = new TrackNode({
       name: 'ETM',
       isSummary: true,
     });
 
-    const trackNode = new TrackNode({uri, name: title});
+    const trackNode = new TrackNode({
+      uri,
+      name: title,
+      renderer: QUERY_COUNTER_TRACK_RENDERER.bind({
+        sqlSource: query,
+        description: 'Track to show current ETM session on timeline',
+      }),
+    });
     group.addChildInOrder(trackNode);
     trace.defaultWorkspace.addChildInOrder(group);
   }

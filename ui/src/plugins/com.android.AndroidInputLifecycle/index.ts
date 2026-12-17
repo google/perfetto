@@ -27,6 +27,7 @@ import type {App} from '../../public/app';
 import type {Setting} from '../../public/settings';
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
+import {TP_SLICE_FACET} from '../../public/track';
 
 import {
   AndroidInputEventSource,
@@ -222,11 +223,16 @@ export default class AndroidInputLifecyclePlugin implements PerfettoPlugin {
     source: AndroidInputEventSource,
   ): AsyncMemoResult<InputChainRow[]> {
     const selection = trace.selection.selection;
-    if (
-      selection.kind !== 'track_event' ||
-      trace.tracks.getTrack(selection.trackUri)?.renderer.rootTableName !==
-        'slice'
-    ) {
+    const selectedNode =
+      selection.kind === 'track_event'
+        ? (trace.currentWorkspace.getTrackById(selection.trackUri) ??
+          trace.currentWorkspace.getTrackByUri(selection.trackUri))
+        : undefined;
+    const sliceFacet = selectedNode?.getFacet(TP_SLICE_FACET);
+    const isSliceTable =
+      sliceFacet !== undefined &&
+      (sliceFacet.rootTable === undefined || sliceFacet.rootTable === 'slice');
+    if (selection.kind !== 'track_event' || !isSliceTable) {
       this.lastAppliedEventId = undefined;
       this.visibleRowIds.clear();
       return {data: [], isPending: false};

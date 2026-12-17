@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import m from 'mithril';
+import {z} from 'zod';
 import {BigintMath as BIMath} from '../../base/bigint_math';
 import {searchEq, searchRange} from '../../base/binary_search';
 import {deferChunkedTask} from '../../base/chunked_task';
@@ -34,13 +35,17 @@ import type {TimeScale} from '../../base/time_scale';
 import {checkerboardExcept} from '../../components/checkerboard';
 import {colorForThread, colorForTid} from '../../components/colorizer';
 import type {Trace} from '../../public/trace';
-import type {
-  TrackMouseEvent,
-  TrackRenderContext,
-  TrackRenderer,
+import {
+  defineTrackComponent,
+  defineTrackRendererId,
+  TP_SLICE_FACET,
+  type TrackComponentInstance,
+  type TrackMouseEvent,
+  type TrackRenderContext,
+  type TrackRenderer,
 } from '../../public/track';
 import type {TrackNode} from '../../public/workspace';
-import type {Dataset} from '../../trace_processor/dataset';
+import {SourceDataset, type Dataset} from '../../trace_processor/dataset';
 import {LONG, NUM} from '../../trace_processor/query_result';
 import {
   createPerfettoTable,
@@ -51,6 +56,84 @@ import {CHUNKED_TASK_BACKGROUND_PRIORITY} from '../../components/tracks/feature_
 import {BufferedBounds} from '../../components/tracks/buffered_bounds';
 
 export const SLICE_TRACK_SUMMARY_KIND = 'SliceTrackSummary';
+
+export const GROUP_SUMMARY_TRACK_PARAMS_SCHEMA = z.object({
+  pidForColor: z.string(),
+  upid: z.number().nullable(),
+  utid: z.number().nullable(),
+  cpuCount: z.number(),
+  hasSched: z.boolean(),
+});
+
+export type GroupSummaryTrackParams = z.infer<
+  typeof GROUP_SUMMARY_TRACK_PARAMS_SCHEMA
+>;
+
+export const GROUP_SUMMARY_TRACK_RENDERER = defineTrackRendererId(
+  'dev.perfetto.GroupSummaryTrack',
+  GROUP_SUMMARY_TRACK_PARAMS_SCHEMA,
+);
+
+export function registerGroupSummaryTrackRenderer(
+  trace: Trace,
+  threads: ThreadMap,
+): void {
+  if (
+    trace.tracks.getTrackRenderer(GROUP_SUMMARY_TRACK_RENDERER.id) !== undefined
+  ) {
+    return;
+  }
+
+  trace.tracks.registerTrackRenderer(
+    defineTrackComponent<GroupSummaryTrackParams>({
+      id: GROUP_SUMMARY_TRACK_RENDERER.id,
+      schema: GROUP_SUMMARY_TRACK_PARAMS_SCHEMA,
+      createInstance: (): TrackComponentInstance<GroupSummaryTrackParams> => {
+        let track: GroupSummaryTrack | undefined;
+
+        const getOrCreateTrack = (
+          params: GroupSummaryTrackParams,
+        ): GroupSummaryTrack => {
+          if (track === undefined) {
+            track = new GroupSummaryTrack(
+              trace,
+              {
+                pidForColor: BigInt(params.pidForColor),
+                upid: params.upid,
+                utid: params.utid,
+              },
+              params.cpuCount,
+              threads,
+              params.hasSched,
+            );
+          }
+          return track;
+        };
+
+        return {
+          render(ctx, params) {
+            return getOrCreateTrack(params).render(ctx);
+          },
+          getHeight(params) {
+            return getOrCreateTrack(params).getHeight();
+          },
+          onMouseMove(event, params) {
+            getOrCreateTrack(params).onMouseMove(event);
+          },
+          onMouseOut(params) {
+            getOrCreateTrack(params).onMouseOut();
+          },
+          renderTooltip(params) {
+            return getOrCreateTrack(params).renderTooltip();
+          },
+          [Symbol.dispose]() {
+            track?.[Symbol.dispose]();
+          },
+        };
+      },
+    }),
+  );
+}
 
 const MARGIN_TOP = 5;
 const RECT_HEIGHT = 30;
@@ -126,13 +209,13 @@ function computeHover(
 interface MipmapTable extends AsyncDisposable {
   tableName: string;
   maxLanes: number;
-  sliceTracks: Array<{uri: string; dataset: Dataset}>;
+  sliceTracks: Array<{key: string; name: string; dataset: Dataset}>;
 }
 
 export class GroupSummaryTrack implements TrackRenderer {
   private hover?: GroupSummaryHover;
   private readonly mode: Mode;
-  private sliceTracks: Array<{uri: string; dataset: Dataset}> = [];
+  private sliceTracks: Array<{key: string; name: string; dataset: Dataset}> = [];
 
   // Cached color scheme for 'slices' mode (constant for track lifetime).
   private readonly slicesModeColor: ColorScheme;
@@ -254,38 +337,39 @@ export class GroupSummaryTrack implements TrackRenderer {
 
   private fetchDatasetsFromSliceTracks(
     trackNode: TrackNode,
-  ): Array<{uri: string; dataset: Dataset}> {
+  ): Array<{key: string; name: string; dataset: Dataset}> {
     assertTrue(
       this.mode === 'slices',
       'Can only collect slice tracks in slice mode',
     );
-    const sliceTracks: Array<{uri: string; dataset: Dataset}> = [];
+    const sliceTracks: Array<{key: string; name: string; dataset: Dataset}> =
+      [];
     const stack: TrackNode[] = [trackNode];
+    const sliceSchema = {ts: LONG, dur: LONG, depth: NUM};
     while (stack.length > 0 && sliceTracks.length < 8) {
       const node = stack.pop()!;
 
-      // Try to get track and dataset
-      const track =
-        node.uri !== undefined
-          ? this.trace.tracks.getTrack(node.uri)
-          : undefined;
-      const dataset = track?.renderer.getDataset?.();
-
-      // Check if it's a valid slice track WITH depth column
-      const sliceSchema = {ts: LONG, dur: LONG, depth: NUM};
-      const isValidSliceTrack = dataset?.implements(sliceSchema) ?? false;
-
-      if (isValidSliceTrack && dataset !== undefined) {
-        // Add track - we'll filter to depth = 0 in SQL
+      // Prefer pure ECS TP_SLICE_FACET when present.
+      const sliceFacet = node.getFacet(TP_SLICE_FACET);
+      if (sliceFacet !== undefined && sliceFacet.trackIds.length > 0) {
         sliceTracks.push({
-          uri: node.uri!,
-          dataset: dataset,
+          key: node.key,
+          name: node.name || node.key,
+          dataset: new SourceDataset({
+            schema: sliceSchema,
+            src: sliceFacet.rootTable ?? 'slice',
+            filter: {
+              col: 'track_id',
+              in: sliceFacet.trackIds,
+            },
+          }),
         });
-      } else {
-        // Not valid - traverse children
-        for (let i = node.children.length - 1; i >= 0; i--) {
-          stack.push(node.children[i]!);
-        }
+        continue;
+      }
+
+      // Not valid - traverse children
+      for (let i = node.children.length - 1; i >= 0; i--) {
+        stack.push(node.children[i]!);
       }
     }
     return sliceTracks;
@@ -510,9 +594,7 @@ export class GroupSummaryTrack implements TrackRenderer {
         return undefined;
       }
 
-      const trackUri = this.sliceTracks[laneIndex]!.uri;
-      const track = this.trace.tracks.getTrack(trackUri);
-      const trackTitle = (track as {title?: string})?.title ?? trackUri;
+      const trackTitle = this.sliceTracks[laneIndex]!.name;
 
       const count = this.hover.count;
       const countDiv = count > 1 && m('div', `${count} slices`);
@@ -676,5 +758,10 @@ export class GroupSummaryTrack implements TrackRenderer {
       }
       this.trace.raf.scheduleFullRedraw();
     }
+  }
+
+  [Symbol.dispose](): void {
+    this.dataSlot.dispose();
+    this.tableSlot.dispose();
   }
 }

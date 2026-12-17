@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import m from 'mithril';
+import {z} from 'zod';
 import {Icons} from '../../base/semantic_icons';
 import {sqliteString} from '../../base/string_utils';
 import {Duration, Time} from '../../base/time';
@@ -22,11 +23,123 @@ import {Timestamp} from '../../components/widgets/timestamp';
 import type {TrackEventDetailsPanel} from '../../public/details_panel';
 import type {TrackEventSelection} from '../../public/selection';
 import type {Trace} from '../../public/trace';
-import type {TrackMouseEvent} from '../../public/track';
+import {
+  defineTrackComponent,
+  defineTrackRendererId,
+  type TrackComponentInstance,
+  type TrackMouseEvent,
+} from '../../public/track';
 import {LONG, NUM, type Row} from '../../trace_processor/query_result';
 import {Anchor} from '../../widgets/anchor';
 import {DetailsShell} from '../../widgets/details_shell';
-import {durationCellRenderer} from './aggregators';
+import {
+  durationCellRenderer,
+  freezerTrackUri,
+  processTrackUri,
+} from './aggregators';
+
+export const PROCESS_STATE_COUNT_TRACK_PARAMS_SCHEMA = z.object({
+  state: z.string(),
+  label: z.string(),
+  concurrencyTable: z.string(),
+  intervalsTable: z.string(),
+  trackKind: z.enum(['process', 'freezer']),
+  description: z.string().optional(),
+});
+
+export type ProcessStateCountTrackParams = z.infer<
+  typeof PROCESS_STATE_COUNT_TRACK_PARAMS_SCHEMA
+>;
+
+export const PROCESS_STATE_COUNT_TRACK_RENDERER = defineTrackRendererId(
+  'com.android.ProcessStateCountTrack',
+  PROCESS_STATE_COUNT_TRACK_PARAMS_SCHEMA,
+);
+
+function toCountSource(params: ProcessStateCountTrackParams): CountSource {
+  return {
+    state: params.state,
+    label: params.label,
+    concurrencyTable: params.concurrencyTable,
+    intervalsTable: params.intervalsTable,
+    trackUri: params.trackKind === 'freezer' ? freezerTrackUri : processTrackUri,
+  };
+}
+
+export function registerProcessStateCountTrackRenderer(trace: Trace): void {
+  if (
+    trace.tracks.getTrackRenderer(PROCESS_STATE_COUNT_TRACK_RENDERER.id) !==
+    undefined
+  ) {
+    return;
+  }
+
+  trace.tracks.registerTrackRenderer(
+    defineTrackComponent<ProcessStateCountTrackParams>({
+      id: PROCESS_STATE_COUNT_TRACK_RENDERER.id,
+      schema: PROCESS_STATE_COUNT_TRACK_PARAMS_SCHEMA,
+      description: (params) => params.description,
+      createInstance: ({
+        trackKey,
+      }): TrackComponentInstance<ProcessStateCountTrackParams> => {
+        let track: ProcessStateCountTrack | undefined;
+        let currentKey: string | undefined;
+
+        const ensureTrack = (params: ProcessStateCountTrackParams) => {
+          const key = `${params.concurrencyTable}|${params.state}|${params.trackKind}`;
+          if (track === undefined || currentKey !== key) {
+            track?.[Symbol.dispose]?.();
+            track = new ProcessStateCountTrack(
+              trace,
+              trackKey,
+              toCountSource(params),
+            );
+            currentKey = key;
+          }
+          return track;
+        };
+
+        return {
+          render(ctx, params) {
+            return ensureTrack(params).render(ctx);
+          },
+          getHeight(params) {
+            return ensureTrack(params).getHeight();
+          },
+          onMouseMove(event, params) {
+            ensureTrack(params).onMouseMove(event);
+          },
+          onMouseClick(event, params) {
+            return ensureTrack(params).onMouseClick(event);
+          },
+          onMouseOut(params) {
+            ensureTrack(params).onMouseOut();
+          },
+          renderTooltip(params) {
+            return ensureTrack(params).renderTooltip();
+          },
+          [Symbol.dispose]() {
+            track?.[Symbol.dispose]?.();
+          },
+        };
+      },
+      async resolveEventBounds(eventId, params) {
+        const res = await trace.engine.query(`
+          SELECT ts, dur FROM ${params.concurrencyTable} WHERE id = ${eventId}
+        `);
+        const row = res.maybeFirstRow({ts: LONG, dur: LONG});
+        if (row === undefined) return undefined;
+        return {
+          ts: Time.fromRaw(row.ts),
+          dur: Duration.fromRaw(row.dur),
+        };
+      },
+      detailsPanel(_sel, params) {
+        return new ProcessesInStatePanel(trace, toCountSource(params));
+      },
+    }),
+  );
+}
 
 /** What a count track counts. */
 export interface CountSource {

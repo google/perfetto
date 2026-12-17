@@ -14,8 +14,6 @@
 
 import {Gpu} from '../../components/gpu';
 import {
-  LONG,
-  LONG_NULL,
   NUM,
   NUM_NULL,
   STR,
@@ -23,10 +21,10 @@ import {
 } from '../../trace_processor/query_result';
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
+import {TP_SLICE_FACET, TRACK_KIND_FACET} from '../../public/track';
 import {TrackNode} from '../../public/workspace';
 import {SLICE_TRACK_KIND} from '../../public/track_kinds';
-import {SliceTrack} from '../../components/tracks/slice_track';
-import {SourceDataset} from '../../trace_processor/dataset';
+import {QUERY_SLICE_TRACK_RENDERER} from '../../components/tracks/query_slice_track';
 import GpuPlugin, {SUMMARY_GROUP_SORT_BASE} from '../dev.perfetto.Gpu';
 import StandardGroupsPlugin from '../dev.perfetto.StandardGroups';
 
@@ -89,32 +87,7 @@ export default class implements PerfettoPlugin {
     // Cache the work-period group(s) by name so each is created only once.
     const groupsByName = new Map<string, TrackNode>();
     for (; it.valid(); it.next()) {
-      const {trackId, gpuId, uid, packageName} = it;
-      const uri = `/gpu_work_period_${gpuId}_${uid}`;
-      const track = await SliceTrack.createMaterialized({
-        trace: ctx,
-        uri,
-        dataset: new SourceDataset({
-          src: `
-            select ts, dur, name
-            from slice
-            where track_id = ${trackId}
-          `,
-          schema: {
-            ts: LONG,
-            dur: LONG_NULL,
-            name: STR,
-          },
-        }),
-      });
-      ctx.tracks.registerTrack({
-        uri,
-        tags: {
-          trackIds: [trackId],
-          kinds: [SLICE_TRACK_KIND],
-        },
-        renderer: track,
-      });
+      const {trackId, gpuId, packageName} = it;
 
       // The per-GPU split (when there is more than one GPU) is flattened into
       // the group name rather than adding a second nesting level, keeping the
@@ -142,7 +115,22 @@ export default class implements PerfettoPlugin {
         groupsByName.set(groupName, group);
         getGpuGroup().addChildInOrder(group);
       }
-      group.addChildInOrder(new TrackNode({name: packageName, uri}));
+      group.addChildInOrder(
+        new TrackNode({
+          name: packageName,
+          renderer: QUERY_SLICE_TRACK_RENDERER.bind({
+            sqlSource: `
+              select ts, dur, name
+              from slice
+              where track_id = ${trackId}
+            `,
+          }),
+          facets: [
+            TP_SLICE_FACET.bind({trackIds: [trackId]}),
+            TRACK_KIND_FACET.bind({kinds: [SLICE_TRACK_KIND]}),
+          ],
+        }),
+      );
     }
   }
 }

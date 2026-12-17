@@ -12,15 +12,20 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import type {Trace} from '../../public/trace';
 import type {PerfettoPlugin} from '../../public/plugin';
+import type {Trace} from '../../public/trace';
 import {TrackNode} from '../../public/workspace';
-import {createCriticalUserInteractionTrack} from './critical_user_interaction_track';
+import {
+  CRITICAL_USER_INTERACTION_TRACK_RENDERER,
+  registerCriticalUserInteractionTrackRenderer,
+} from './critical_user_interaction_track';
 
 export default class implements PerfettoPlugin {
   static readonly id = 'org.chromium.CriticalUserInteraction';
   async onTraceLoad(ctx: Trace): Promise<void> {
     await ctx.engine.query('include perfetto module chrome.interactions;');
+
+    registerCriticalUserInteractionTrackRenderer(ctx);
 
     const uri = `/critical_user_interactions`;
 
@@ -31,15 +36,11 @@ export default class implements PerfettoPlugin {
         const track = new TrackNode({
           uri,
           name: 'Chrome Interactions',
+          renderer: CRITICAL_USER_INTERACTION_TRACK_RENDERER.bind({}),
         });
         ctx.currentWorkspace.addChildInOrder(track);
         track.pin();
       },
-    });
-
-    ctx.tracks.registerTrack({
-      uri,
-      renderer: createCriticalUserInteractionTrack(ctx, uri),
     });
   }
 }

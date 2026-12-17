@@ -12,60 +12,44 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {uuidv4} from '../../base/uuid';
-import {NUM} from '../../trace_processor/query_result';
-import {TrackNode} from '../../public/workspace';
+import {sqliteString} from '../../base/string_utils';
 import type {Trace} from '../../public/trace';
-import {SLICE_TRACK_KIND} from '../../public/track_kinds';
-import {createVisualizedArgsTrack} from './visualized_args_track';
-
-const VISUALIZED_ARGS_SLICE_TRACK_URI_PREFIX = 'perfetto.VisualizedArgs';
+import {TP_SLICE_FACET} from '../../public/track';
+import {TrackNode} from '../../public/workspace';
+import {NUM} from '../../trace_processor/query_result';
+import {
+  registerVisualizedArgsTrackRenderer,
+  VISUALIZED_ARGS_TRACK_RENDERER,
+} from './visualized_args_track';
 
 export async function addVisualizedArgTracks(trace: Trace, argName: string) {
+  registerVisualizedArgsTrackRenderer(trace);
+
   const result = await trace.engine.query(`
     select distinct track_id as trackId
     from slice
-    where arg_set_id in (select arg_set_id from args where key = '${argName}')
+    where arg_set_id in (select arg_set_id from args where key = ${sqliteString(argName)})
   `);
-  const addedTracks: TrackNode[] = [];
+
   const it = result.iter({trackId: NUM});
   for (; it.valid(); it.next()) {
     const trackId = it.trackId;
 
-    const uri = `${VISUALIZED_ARGS_SLICE_TRACK_URI_PREFIX}#${uuidv4()}`;
-    trace.tracks.registerTrack({
-      uri,
-      renderer: await createVisualizedArgsTrack({
-        trace,
-        uri,
-        trackId,
-        argName,
-        onClose: () => {
-          // Remove all added for this argument
-          addedTracks.forEach((t) => t.parent?.removeChild(t));
-        },
-      }),
-    });
-
-    // Find the thread slice track that corresponds with this trackID and insert
+    // Find the thread slice track that corresponds with this trackId and insert
     // this track before it.
     const threadSliceTrack = trace.currentWorkspace.flatTracks.find(
-      (trackNode) => {
-        if (!trackNode.uri) return false;
-        const track = trace.tracks.getTrack(trackNode.uri);
-        return (
-          track &&
-          track.tags?.kinds?.includes(SLICE_TRACK_KIND) &&
-          track.tags?.trackIds?.includes(trackId)
-        );
-      },
+      (trackNode) =>
+        trackNode.getFacet(TP_SLICE_FACET)?.trackIds.includes(trackId) === true,
     );
 
     const parentGroup = threadSliceTrack?.parent;
     if (parentGroup) {
-      const newTrack = new TrackNode({uri, name: argName, chips: ['arg']});
+      const newTrack = new TrackNode({
+        name: argName,
+        chips: ['arg'],
+        renderer: VISUALIZED_ARGS_TRACK_RENDERER.bind({trackId, argName}),
+      });
       parentGroup.addChildBefore(newTrack, threadSliceTrack);
-      addedTracks.push(newTrack);
     }
   }
 }

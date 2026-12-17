@@ -13,15 +13,247 @@
 // limitations under the License.
 
 import m from 'mithril';
-import type {Trace} from '../../public/trace';
-import type {PerfettoPlugin} from '../../public/plugin';
-import {TrackNode} from '../../public/workspace';
-import {SliceTrack} from '../../components/tracks/slice_track';
-import {LONG, NUM, STR} from '../../trace_processor/query_result';
-import {SourceDataset} from '../../trace_processor/dataset';
-import {getColorForSlice, makeColorScheme} from '../../components/colorizer';
+import {z} from 'zod';
 import {HSLColor} from '../../base/color';
-import {CounterTrack} from '../../components/tracks/counter_track';
+import {getColorForSlice, makeColorScheme} from '../../components/colorizer';
+import {QUERY_COUNTER_TRACK_RENDERER} from '../../components/tracks/query_counter_track';
+import {QUERY_SLICE_TRACK_RENDERER} from '../../components/tracks/query_slice_track';
+import {SliceTrack} from '../../components/tracks/slice_track';
+import type {PerfettoPlugin} from '../../public/plugin';
+import type {Trace} from '../../public/trace';
+import {
+  defineTrackComponent,
+  defineTrackRendererId,
+  type TrackComponentInstance,
+} from '../../public/track';
+import {TrackNode} from '../../public/workspace';
+import {SourceDataset} from '../../trace_processor/dataset';
+import {LONG, NUM, STR} from '../../trace_processor/query_result';
+
+export const EXAMPLE_CUSTOM_COLOR_SLICE_PARAMS_SCHEMA = z.object({
+  mode: z.enum(['arg', 'fixedRed']),
+});
+
+export type ExampleCustomColorSliceParams = z.infer<
+  typeof EXAMPLE_CUSTOM_COLOR_SLICE_PARAMS_SCHEMA
+>;
+
+export const EXAMPLE_CUSTOM_COLOR_SLICE_RENDERER = defineTrackRendererId(
+  'com.example.Tracks.CustomColorSlice',
+  EXAMPLE_CUSTOM_COLOR_SLICE_PARAMS_SCHEMA,
+);
+
+export const EXAMPLE_HELP_TEXT_SLICE_PARAMS_SCHEMA = z.object({});
+
+export type ExampleHelpTextSliceParams = z.infer<
+  typeof EXAMPLE_HELP_TEXT_SLICE_PARAMS_SCHEMA
+>;
+
+export const EXAMPLE_HELP_TEXT_SLICE_RENDERER = defineTrackRendererId(
+  'com.example.Tracks.HelpTextSlice',
+  EXAMPLE_HELP_TEXT_SLICE_PARAMS_SCHEMA,
+);
+
+export const EXAMPLE_HELP_TEXT_GROUP_PARAMS_SCHEMA = z.object({});
+
+export type ExampleHelpTextGroupParams = z.infer<
+  typeof EXAMPLE_HELP_TEXT_GROUP_PARAMS_SCHEMA
+>;
+
+export const EXAMPLE_HELP_TEXT_GROUP_RENDERER = defineTrackRendererId(
+  'com.example.Tracks.HelpTextGroup',
+  EXAMPLE_HELP_TEXT_GROUP_PARAMS_SCHEMA,
+);
+
+function registerExampleTrackRenderers(trace: Trace): void {
+  if (
+    trace.tracks.getTrackRenderer(EXAMPLE_CUSTOM_COLOR_SLICE_RENDERER.id) ===
+    undefined
+  ) {
+    trace.tracks.registerTrackRenderer(
+      defineTrackComponent<ExampleCustomColorSliceParams>({
+        id: EXAMPLE_CUSTOM_COLOR_SLICE_RENDERER.id,
+        schema: EXAMPLE_CUSTOM_COLOR_SLICE_PARAMS_SCHEMA,
+        pluginId: 'com.example.Tracks',
+        createInstance: ({
+          trackKey,
+        }): TrackComponentInstance<ExampleCustomColorSliceParams> => {
+          const exampleSchema = {
+            id: NUM,
+            ts: LONG,
+            dur: LONG,
+            name: STR,
+            arg: STR,
+          };
+          let currentParams: ExampleCustomColorSliceParams | undefined;
+          let sliceTrack: SliceTrack<typeof exampleSchema> | undefined;
+
+          const getTrack = (
+            params: ExampleCustomColorSliceParams,
+          ): SliceTrack<typeof exampleSchema> => {
+            if (
+              sliceTrack === undefined ||
+              currentParams?.mode !== params.mode
+            ) {
+              sliceTrack?.[Symbol.dispose]();
+              currentParams = params;
+              sliceTrack = SliceTrack.create({
+                trace,
+                uri: trackKey,
+                dataset: new SourceDataset({
+                  src: 'example_events',
+                  schema: exampleSchema,
+                }),
+                colorizer:
+                  params.mode === 'arg'
+                    ? (row) => getColorForSlice(row.arg)
+                    : () => makeColorScheme(new HSLColor({h: 0, s: 50, l: 50})),
+              });
+            }
+            return sliceTrack;
+          };
+
+          return {
+            render(ctx, params) {
+              return getTrack(params).render(ctx);
+            },
+            getHeight(params) {
+              return getTrack(params).getHeight();
+            },
+            getSliceVerticalBounds(depth, params) {
+              return getTrack(params).getSliceVerticalBounds(depth);
+            },
+            getTrackShellButtons(params) {
+              return getTrack(params).getTrackShellButtons();
+            },
+            onMouseMove(event, params) {
+              getTrack(params).onMouseMove(event);
+            },
+            onMouseClick(event, params) {
+              return getTrack(params).onMouseClick(event);
+            },
+            onMouseDoubleClick(event, params) {
+              return getTrack(params).onMouseDoubleClick(event);
+            },
+            onMouseOut(params) {
+              getTrack(params).onMouseOut();
+            },
+            renderTooltip(params) {
+              return getTrack(params).renderTooltip();
+            },
+            getSnapPoint(targetTime, thresholdPx, timescale, params) {
+              return getTrack(params).getSnapPoint(
+                targetTime,
+                thresholdPx,
+                timescale,
+              );
+            },
+            [Symbol.dispose]() {
+              sliceTrack?.[Symbol.dispose]();
+              sliceTrack = undefined;
+            },
+          };
+        },
+      }),
+    );
+  }
+
+  if (
+    trace.tracks.getTrackRenderer(EXAMPLE_HELP_TEXT_SLICE_RENDERER.id) ===
+    undefined
+  ) {
+    trace.tracks.registerTrackRenderer(
+      defineTrackComponent<ExampleHelpTextSliceParams>({
+        id: EXAMPLE_HELP_TEXT_SLICE_RENDERER.id,
+        schema: EXAMPLE_HELP_TEXT_SLICE_PARAMS_SCHEMA,
+        pluginId: 'com.example.Tracks',
+        description: () => [
+          'This track demonstrates how to add help text.',
+          m('br'),
+          'Use Mithril vnodes for formatting.',
+        ],
+        createInstance: ({
+          trackKey,
+        }): TrackComponentInstance<ExampleHelpTextSliceParams> => {
+          const sliceTrack = SliceTrack.create({
+            trace,
+            uri: trackKey,
+            dataset: new SourceDataset({
+              src: 'example_events',
+              schema: {
+                id: NUM,
+                ts: LONG,
+                dur: LONG,
+                name: STR,
+              },
+            }),
+          });
+          return {
+            render(ctx) {
+              return sliceTrack.render(ctx);
+            },
+            getHeight() {
+              return sliceTrack.getHeight();
+            },
+            getSliceVerticalBounds(depth) {
+              return sliceTrack.getSliceVerticalBounds(depth);
+            },
+            getTrackShellButtons() {
+              return sliceTrack.getTrackShellButtons();
+            },
+            onMouseMove(event) {
+              sliceTrack.onMouseMove(event);
+            },
+            onMouseClick(event) {
+              return sliceTrack.onMouseClick(event);
+            },
+            onMouseDoubleClick(event) {
+              return sliceTrack.onMouseDoubleClick(event);
+            },
+            onMouseOut() {
+              sliceTrack.onMouseOut();
+            },
+            renderTooltip() {
+              return sliceTrack.renderTooltip();
+            },
+            getSnapPoint(targetTime, thresholdPx, timescale) {
+              return sliceTrack.getSnapPoint(
+                targetTime,
+                thresholdPx,
+                timescale,
+              );
+            },
+            [Symbol.dispose]() {
+              sliceTrack[Symbol.dispose]();
+            },
+          };
+        },
+      }),
+    );
+  }
+
+  if (
+    trace.tracks.getTrackRenderer(EXAMPLE_HELP_TEXT_GROUP_RENDERER.id) ===
+    undefined
+  ) {
+    trace.tracks.registerTrackRenderer(
+      defineTrackComponent<ExampleHelpTextGroupParams>({
+        id: EXAMPLE_HELP_TEXT_GROUP_RENDERER.id,
+        schema: EXAMPLE_HELP_TEXT_GROUP_PARAMS_SCHEMA,
+        pluginId: 'com.example.Tracks',
+        description: () => [
+          'This is a group track with some help text.',
+          m('br'),
+          'Use Mithril vnodes for formatting.',
+        ],
+        createInstance:
+          (): TrackComponentInstance<ExampleHelpTextGroupParams> => ({
+            render: () => {},
+          }),
+      }),
+    );
+  }
+}
 
 export default class implements PerfettoPlugin {
   static readonly id = 'com.example.Tracks';
@@ -29,6 +261,7 @@ export default class implements PerfettoPlugin {
     'Example plugin showcasing different ways to create tracks.';
 
   async onTraceLoad(trace: Trace): Promise<void> {
+    registerExampleTrackRenderers(trace);
     await createDummyData(trace);
     await addBasicSliceTrack(trace);
     await addFilteredSliceTrack(trace);
@@ -71,212 +304,129 @@ async function createDummyData(trace: Trace) {
 
 // Example 1: A basic slice track showing all data from the table.
 async function addBasicSliceTrack(trace: Trace): Promise<void> {
-  const uri = `com.example.Tracks#BasicSliceTrack`;
-
-  trace.tracks.registerTrack({
-    uri,
-    renderer: SliceTrack.create({
-      trace: trace,
-      uri,
-      dataset: new SourceDataset({
-        src: 'example_events', // Use the whole dummy table
-        schema: {
-          id: NUM,
-          ts: LONG,
-          dur: LONG,
-          name: STR,
-        },
+  trace.defaultWorkspace.addChildInOrder(
+    new TrackNode({
+      name: 'All Example Events',
+      renderer: QUERY_SLICE_TRACK_RENDERER.bind({
+        sqlSource: 'example_events',
+        hasId: true,
+        hasDur: true,
+        hasName: true,
       }),
     }),
-  });
-
-  // Add to workspace
-  trace.defaultWorkspace.addChildInOrder(
-    new TrackNode({uri, name: 'All Example Events'}),
   );
 }
 
 // Example 2: A simple slice track filtering data from an existing table.
 async function addFilteredSliceTrack(trace: Trace): Promise<void> {
-  const name = 'Slices starting with "B"';
-  const uri = `com.example.Tracks#FilteredSliceTrack`;
-
-  trace.tracks.registerTrack({
-    uri,
-    renderer: SliceTrack.create({
-      trace: trace,
-      uri,
-      dataset: new SourceDataset({
-        src: `
+  trace.defaultWorkspace.addChildInOrder(
+    new TrackNode({
+      name: 'Slices starting with "B"',
+      renderer: QUERY_SLICE_TRACK_RENDERER.bind({
+        sqlSource: `
           select
             id,
             ts,
             dur,
             name
-          from example_events -- Use our dummy table
+          from example_events
           where name glob 'B*'
         `,
-        schema: {
-          id: NUM,
-          ts: LONG,
-          dur: LONG,
-          name: STR,
-        },
+        hasId: true,
+        hasDur: true,
+        hasName: true,
       }),
     }),
-  });
-
-  // Add to workspace
-  trace.defaultWorkspace.addChildInOrder(new TrackNode({uri, name}));
+  );
 }
 
 // Example 3: A slice track using a custom colorizer based on arguments.
 async function addSliceTrackWithCustomColorizer(trace: Trace): Promise<void> {
-  const name = 'Slices colorized by arg';
-  const uri = `com.example.Tracks#SliceTrackColorized`;
-
-  trace.tracks.registerTrack({
-    uri,
-    renderer: SliceTrack.create({
-      trace: trace,
-      uri,
-      dataset: new SourceDataset({
-        src: 'example_events', // Use the whole dummy table
-        schema: {
-          id: NUM,
-          ts: LONG,
-          dur: LONG,
-          name: STR,
-          arg: STR, // Need the 'arg' column for colorizing
-        },
-      }),
-      colorizer: (row) => {
-        // Color slices based on the 'arg' column value
-        return getColorForSlice(row.arg);
-      },
+  trace.defaultWorkspace.addChildInOrder(
+    new TrackNode({
+      name: 'Slices colorized by arg',
+      renderer: EXAMPLE_CUSTOM_COLOR_SLICE_RENDERER.bind({mode: 'arg'}),
     }),
-  });
-
-  // Add to workspace
-  trace.defaultWorkspace.addChildInOrder(new TrackNode({uri, name}));
+  );
 }
 
 // Example 4: An instant track (no durations).
 async function addInstantTrack(trace: Trace): Promise<void> {
-  const name = 'Instant Events';
-  const uri = `com.example.Tracks#InstantTrack`;
-
-  trace.tracks.registerTrack({
-    uri,
-    renderer: SliceTrack.create({
-      trace: trace,
-      uri,
-      dataset: new SourceDataset({
-        src: 'example_events', // Use the whole dummy table
-        schema: {
-          id: NUM,
-          ts: LONG,
-          name: STR,
-          // No 'dur' column means instants are drawn
-        },
+  trace.defaultWorkspace.addChildInOrder(
+    new TrackNode({
+      name: 'Instant Events',
+      renderer: QUERY_SLICE_TRACK_RENDERER.bind({
+        sqlSource: 'example_events',
+        hasId: true,
+        hasDur: false,
+        hasName: true,
       }),
     }),
-  });
-
-  // Add to workspace
-  trace.defaultWorkspace.addChildInOrder(new TrackNode({uri, name}));
+  );
 }
 
 // Example 5: A slice track with explicit depth (rendered flat).
 async function addFlatSliceTrack(trace: Trace): Promise<void> {
-  const name = 'Flat Slices (Depth 0)';
-  const uri = `com.example.Tracks#FlatSliceTrack`;
-
-  trace.tracks.registerTrack({
-    uri,
-    renderer: SliceTrack.create({
-      trace: trace,
-      uri,
-      dataset: new SourceDataset({
-        // Explicitly select depth as 0
-        src: 'select 0 as depth, * from example_events',
-        schema: {
-          id: NUM,
-          ts: LONG,
-          dur: LONG,
-          name: STR,
-          depth: NUM, // Include depth in the schema
-        },
+  trace.defaultWorkspace.addChildInOrder(
+    new TrackNode({
+      name: 'Flat Slices (Depth 0)',
+      renderer: QUERY_SLICE_TRACK_RENDERER.bind({
+        sqlSource: 'select 0 as depth, * from example_events',
+        hasId: true,
+        hasDur: true,
+        hasName: true,
+        hasDepth: true,
       }),
     }),
-  });
-
-  // Add to workspace
-  trace.defaultWorkspace.addChildInOrder(new TrackNode({uri, name}));
+  );
 }
 
 // Example 6: A slice track with a fixed color scheme.
 async function addFixedColorSliceTrack(trace: Trace): Promise<void> {
-  const name = 'Fixed Color Slices (Red)';
-  const uri = `com.example.Tracks#FixedColorSliceTrack`;
-
-  trace.tracks.registerTrack({
-    uri,
-    renderer: SliceTrack.create({
-      trace: trace,
-      uri,
-      dataset: new SourceDataset({
-        src: 'example_events',
-        schema: {
-          id: NUM,
-          ts: LONG,
-          dur: LONG,
-          name: STR,
-        },
-      }),
-      // Provide a fixed red color scheme for all slices
-      colorizer: () => makeColorScheme(new HSLColor({h: 0, s: 50, l: 50})),
+  trace.defaultWorkspace.addChildInOrder(
+    new TrackNode({
+      name: 'Fixed Color Slices (Red)',
+      renderer: EXAMPLE_CUSTOM_COLOR_SLICE_RENDERER.bind({mode: 'fixedRed'}),
     }),
-  });
-
-  // Add to workspace
-  trace.defaultWorkspace.addChildInOrder(new TrackNode({uri, name}));
+  );
 }
 
 // Example 7: Creating a nested group of tracks in the workspace.
-// Note: This example focuses on workspace structure, not track content itself.
-// It reuses the 'BasicSliceTrack' for demonstration.
 async function addNestedTrackGroup(trace: Trace): Promise<void> {
-  // Borrow an existing track URI for our nested tracks example.
-  const trackUri = `com.example.Tracks#BasicSliceTrack`;
+  const basicBinding = QUERY_SLICE_TRACK_RENDERER.bind({
+    sqlSource: 'example_events',
+    hasId: true,
+    hasDur: true,
+    hasName: true,
+  });
 
   // Create track nodes for the hierarchy
   const trackRoot = new TrackNode({
     name: 'Nested Track Group',
   });
   const track1 = new TrackNode({
-    uri: trackUri,
     name: 'Nested 1',
+    renderer: basicBinding,
   });
   const track2 = new TrackNode({
-    uri: trackUri,
     name: 'Nested 2',
+    renderer: basicBinding,
   });
   const track11 = new TrackNode({
-    uri: trackUri,
     name: 'Nested 1.1',
+    renderer: basicBinding,
   });
   const track12 = new TrackNode({
-    uri: trackUri,
     name: 'Nested 1.2',
+    renderer: basicBinding,
   });
   const track121 = new TrackNode({
-    uri: trackUri,
     name: 'Nested 1.2.1',
+    renderer: basicBinding,
   });
   const track21 = new TrackNode({
-    uri: trackUri,
     name: 'Nested 2.1',
+    renderer: basicBinding,
   });
 
   // Build the hierarchy
@@ -313,53 +463,20 @@ async function addNestedTrackGroup(trace: Trace): Promise<void> {
 }
 
 function addTracksWithHelpText(trace: Trace) {
-  const uri = `com.example.Tracks#TrackWithHelpText`;
-
-  trace.tracks.registerTrack({
-    uri,
-    renderer: SliceTrack.create({
-      trace: trace,
-      uri,
-      dataset: new SourceDataset({
-        src: 'example_events', // Use the whole dummy table
-        schema: {
-          id: NUM,
-          ts: LONG,
-          dur: LONG,
-          name: STR,
-        },
-      }),
-    }),
-    description: () => [
-      'This track demonstrates how to add help text.',
-      m('br'),
-      'Use Mithril vnodes for formatting.',
-    ],
-  });
-
   const groupNode = addGroupWithHelpText(trace);
-
-  // Add to workspace
-  groupNode.addChildLast(new TrackNode({uri, name: 'Track with Help Text'}));
+  groupNode.addChildLast(
+    new TrackNode({
+      name: 'Track with Help Text',
+      renderer: EXAMPLE_HELP_TEXT_SLICE_RENDERER.bind({}),
+    }),
+  );
 }
 
 function addGroupWithHelpText(trace: Trace) {
-  const uri = `com.example.Tracks#GroupWithHelpText`;
-
-  trace.tracks.registerTrack({
-    uri,
-    renderer: {
-      render: () => {},
-    },
-    description: () => [
-      'This is a group track with some help text.',
-      m('br'),
-      'Use Mithril vnodes for formatting.',
-    ],
+  const groupNode = new TrackNode({
+    name: 'Group with Help Text',
+    renderer: EXAMPLE_HELP_TEXT_GROUP_RENDERER.bind({}),
   });
-
-  // Add to workspace
-  const groupNode = new TrackNode({uri, name: 'Group with Help Text'});
   trace.defaultWorkspace.addChildInOrder(groupNode);
   return groupNode;
 }
@@ -395,29 +512,18 @@ async function addIncompleteSlicesTrack(trace: Trace): Promise<void> {
     ;
   `);
 
-  const name = 'Incomplete Slices (Various Depths)';
-  const uri = `com.example.Tracks#IncompleteSlicesTrack`;
-
-  trace.tracks.registerTrack({
-    uri,
-    renderer: SliceTrack.create({
-      trace: trace,
-      uri,
-      dataset: new SourceDataset({
-        src: tableName,
-        schema: {
-          id: NUM,
-          ts: LONG,
-          dur: LONG,
-          name: STR,
-          depth: NUM,
-        },
+  trace.defaultWorkspace.addChildInOrder(
+    new TrackNode({
+      name: 'Incomplete Slices (Various Depths)',
+      renderer: QUERY_SLICE_TRACK_RENDERER.bind({
+        sqlSource: tableName,
+        hasId: true,
+        hasDur: true,
+        hasName: true,
+        hasDepth: true,
       }),
     }),
-  });
-
-  // Add to workspace
-  trace.defaultWorkspace.addChildInOrder(new TrackNode({uri, name}));
+  );
 }
 
 // Example 9: Counter tracks demonstrating different counter options.
@@ -447,169 +553,109 @@ async function addCounterTracks(trace: Trace): Promise<void> {
     insert into ${tableName} (ts, value) values ${values.join(',')};
   `);
 
-  // Basic counter track
-  const uri1 = 'com.example.Tracks#CounterTrack';
-  trace.tracks.registerTrack({
-    uri: uri1,
-    renderer: CounterTrack.create({
-      trace,
-      uri: uri1,
-      sqlSource: `select ts, value from ${tableName}`,
-    }),
-  });
-
-  // Counter track with range sharing key
-  const uri2 = 'com.example.Tracks#CounterTrackShared1';
-  trace.tracks.registerTrack({
-    uri: uri2,
-    renderer: CounterTrack.create({
-      trace,
-      uri: uri2,
-      sqlSource: `select ts, value from ${tableName}`,
-      yRangeSharingKey: 'example_shared',
-    }),
-  });
-
-  const uri3 = 'com.example.Tracks#CounterTrackShared2';
-  trace.tracks.registerTrack({
-    uri: uri3,
-    renderer: CounterTrack.create({
-      trace,
-      uri: uri3,
-      sqlSource: `select ts, value * 0.5 + 20 as value from ${tableName}`,
-      yRangeSharingKey: 'example_shared',
-    }),
-  });
-
-  // Counter track with negative values
-  const uri4 = 'com.example.Tracks#CounterTrackNegative';
-  trace.tracks.registerTrack({
-    uri: uri4,
-    renderer: CounterTrack.create({
-      trace,
-      uri: uri4,
-      sqlSource: `select ts, value - 40 as value from ${tableName}`,
-    }),
-  });
-
-  // Counter track with only negative values (shifted below zero)
-  const uri5 = 'com.example.Tracks#CounterTrackNegativeOnly';
-  trace.tracks.registerTrack({
-    uri: uri5,
-    renderer: CounterTrack.create({
-      trace,
-      uri: uri5,
-      sqlSource: `select ts, value - 100 as value from ${tableName}`,
-    }),
-  });
-
-  // Counter track with very large values (gigabytes scale)
-  const uri6 = 'com.example.Tracks#CounterTrackLarge';
-  trace.tracks.registerTrack({
-    uri: uri6,
-    renderer: CounterTrack.create({
-      trace,
-      uri: uri6,
-      sqlSource: `select ts, (value + 50) * 20000000 as value from ${tableName}`,
-    }),
-  });
-
-  // Counter track with very small values (nanoseconds scale)
-  const uri7 = 'com.example.Tracks#CounterTrackSmall';
-  trace.tracks.registerTrack({
-    uri: uri7,
-    renderer: CounterTrack.create({
-      trace,
-      uri: uri7,
-      sqlSource: `select ts, (value + 50) * 0.000001 as value from ${tableName}`,
-    }),
-  });
-
-  // Frequency counter (Hz) - values in MHz range
-  const uri8 = 'com.example.Tracks#CounterTrackHz';
-  trace.tracks.registerTrack({
-    uri: uri8,
-    renderer: CounterTrack.create({
-      trace,
-      uri: uri8,
-      sqlSource: `select ts, (value + 50) * 30000000 as value from ${tableName}`,
-      unit: 'Hz',
-    }),
-  });
-
-  // Power counter (W) - values in milliwatt range
-  const uri9 = 'com.example.Tracks#CounterTrackWatts';
-  trace.tracks.registerTrack({
-    uri: uri9,
-    renderer: CounterTrack.create({
-      trace,
-      uri: uri9,
-      sqlSource: `select ts, (value + 50) * 0.001 as value from ${tableName}`,
-      unit: 'W',
-    }),
-  });
-
-  // Memory counter (bytes) - values in megabyte range
-  const uri10 = 'com.example.Tracks#CounterTrackBytes';
-  trace.tracks.registerTrack({
-    uri: uri10,
-    renderer: CounterTrack.create({
-      trace,
-      uri: uri10,
-      sqlSource: `select ts, (value + 50) * 1000000 as value from ${tableName}`,
-      unit: 'B',
-    }),
-  });
-
-  // Duration counter (seconds) - values in millisecond range
-  const uri11 = 'com.example.Tracks#CounterTrackSeconds';
-  trace.tracks.registerTrack({
-    uri: uri11,
-    renderer: CounterTrack.create({
-      trace,
-      uri: uri11,
-      sqlSource: `select ts, (value + 50) * 0.0001 as value from ${tableName}`,
-      unit: 's',
-    }),
-  });
-
-  // Unknown unit counter - prefix attaches to number
-  const uri12 = 'com.example.Tracks#CounterTrackFPS';
-  trace.tracks.registerTrack({
-    uri: uri12,
-    renderer: CounterTrack.create({
-      trace,
-      uri: uri12,
-      sqlSource: `select ts, (value + 50) * 200000 as value from ${tableName}`,
-      unit: 'fps',
-    }),
-  });
-
   const ws = trace.defaultWorkspace;
-  ws.addChildInOrder(new TrackNode({uri: uri1, name: 'Sine Wave Counter'}));
+
   ws.addChildInOrder(
-    new TrackNode({uri: uri2, name: 'Shared Range Counter 1'}),
+    new TrackNode({
+      name: 'Sine Wave Counter',
+      renderer: QUERY_COUNTER_TRACK_RENDERER.bind({
+        sqlSource: `select ts, value from ${tableName}`,
+      }),
+    }),
   );
   ws.addChildInOrder(
-    new TrackNode({uri: uri3, name: 'Shared Range Counter 2'}),
+    new TrackNode({
+      name: 'Shared Range Counter 1',
+      renderer: QUERY_COUNTER_TRACK_RENDERER.bind({
+        sqlSource: `select ts, value from ${tableName}`,
+        yRangeSharingKey: 'example_shared',
+      }),
+    }),
   );
   ws.addChildInOrder(
-    new TrackNode({uri: uri4, name: 'Negative Values Counter'}),
+    new TrackNode({
+      name: 'Shared Range Counter 2',
+      renderer: QUERY_COUNTER_TRACK_RENDERER.bind({
+        sqlSource: `select ts, value * 0.5 + 20 as value from ${tableName}`,
+        yRangeSharingKey: 'example_shared',
+      }),
+    }),
   );
-  ws.addChildInOrder(new TrackNode({uri: uri5, name: 'Negative Only Counter'}));
   ws.addChildInOrder(
-    new TrackNode({uri: uri6, name: 'Large Values Counter (~GBs)'}),
+    new TrackNode({
+      name: 'Negative Values Counter',
+      renderer: QUERY_COUNTER_TRACK_RENDERER.bind({
+        sqlSource: `select ts, value - 40 as value from ${tableName}`,
+      }),
+    }),
   );
   ws.addChildInOrder(
-    new TrackNode({uri: uri7, name: 'Small Values Counter (~µs)'}),
+    new TrackNode({
+      name: 'Negative Only Counter',
+      renderer: QUERY_COUNTER_TRACK_RENDERER.bind({
+        sqlSource: `select ts, value - 100 as value from ${tableName}`,
+      }),
+    }),
   );
   ws.addChildInOrder(
-    new TrackNode({uri: uri8, name: 'Frequency Counter (Hz)'}),
+    new TrackNode({
+      name: 'Large Values Counter (~GBs)',
+      renderer: QUERY_COUNTER_TRACK_RENDERER.bind({
+        sqlSource: `select ts, (value + 50) * 20000000 as value from ${tableName}`,
+      }),
+    }),
   );
-  ws.addChildInOrder(new TrackNode({uri: uri9, name: 'Power Counter (W)'}));
-  ws.addChildInOrder(new TrackNode({uri: uri10, name: 'Memory Counter (B)'}));
-  ws.addChildInOrder(new TrackNode({uri: uri11, name: 'Duration Counter (s)'}));
   ws.addChildInOrder(
-    new TrackNode({uri: uri12, name: 'Frame Rate Counter (fps)'}),
+    new TrackNode({
+      name: 'Small Values Counter (~µs)',
+      renderer: QUERY_COUNTER_TRACK_RENDERER.bind({
+        sqlSource: `select ts, (value + 50) * 0.000001 as value from ${tableName}`,
+      }),
+    }),
+  );
+  ws.addChildInOrder(
+    new TrackNode({
+      name: 'Frequency Counter (Hz)',
+      renderer: QUERY_COUNTER_TRACK_RENDERER.bind({
+        sqlSource: `select ts, (value + 50) * 30000000 as value from ${tableName}`,
+        unit: 'Hz',
+      }),
+    }),
+  );
+  ws.addChildInOrder(
+    new TrackNode({
+      name: 'Power Counter (W)',
+      renderer: QUERY_COUNTER_TRACK_RENDERER.bind({
+        sqlSource: `select ts, (value + 50) * 0.001 as value from ${tableName}`,
+        unit: 'W',
+      }),
+    }),
+  );
+  ws.addChildInOrder(
+    new TrackNode({
+      name: 'Memory Counter (B)',
+      renderer: QUERY_COUNTER_TRACK_RENDERER.bind({
+        sqlSource: `select ts, (value + 50) * 1000000 as value from ${tableName}`,
+        unit: 'B',
+      }),
+    }),
+  );
+  ws.addChildInOrder(
+    new TrackNode({
+      name: 'Duration Counter (s)',
+      renderer: QUERY_COUNTER_TRACK_RENDERER.bind({
+        sqlSource: `select ts, (value + 50) * 0.0001 as value from ${tableName}`,
+        unit: 's',
+      }),
+    }),
+  );
+  ws.addChildInOrder(
+    new TrackNode({
+      name: 'Frame Rate Counter (fps)',
+      renderer: QUERY_COUNTER_TRACK_RENDERER.bind({
+        sqlSource: `select ts, (value + 50) * 200000 as value from ${tableName}`,
+        unit: 'fps',
+      }),
+    }),
   );
 }

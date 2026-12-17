@@ -23,13 +23,19 @@ import {
 import {ANDROID_LOGS_TRACK_KIND} from '../../public/track_kinds';
 import type {Trace} from '../../public/trace';
 import type {PerfettoPlugin} from '../../public/plugin';
+import {
+  ANDROID_LOG_FACET,
+  PROCESS_FACET,
+  THREAD_FACET,
+  TRACK_KIND_FACET,
+} from '../../public/track';
 import type {Engine} from '../../trace_processor/engine';
 import {NUM, NUM_NULL, STR_NULL} from '../../trace_processor/query_result';
-import {createPerProcessLogTrack, createPerThreadLogTrack} from './logs_track';
+import {
+  ANDROID_LOG_TRACK_RENDERER,
+  registerAndroidLogTrackRenderer,
+} from './logs_track';
 import {TrackNode} from '../../public/workspace';
-import {escapeSearchQuery} from '../../trace_processor/query_utils';
-import {Anchor} from '../../widgets/anchor';
-import {Icons} from '../../base/semantic_icons';
 import {AndroidLogSelectionAggregator} from './log_selection_aggregator';
 import {z} from 'zod';
 import {getMachineCount, maybeMachineLabel} from '../../public/utils';
@@ -110,6 +116,7 @@ export default class implements PerfettoPlugin {
     );
 
     if (logCount > 0) {
+      registerAndroidLogTrackRenderer(ctx);
       const threads = await ctx.engine.query(THREADS_QUERY);
       const it = threads.iter({
         utid: NUM,
@@ -188,40 +195,34 @@ export default class implements PerfettoPlugin {
 
       let processSortOrder = 0;
       for (const [upid, proc] of sortedProcesses) {
-        const processUri = `perfetto.AndroidLog/process_${upid ?? 'unknown'}`;
         const processUtids = proc.threads.map((t) => t.utid);
-        ctx.tracks.registerTrack({
-          uri: processUri,
-          tags: {kinds: [ANDROID_LOGS_TRACK_KIND]},
-          renderer: createPerProcessLogTrack(ctx, processUri, processUtids),
-        });
-
         const processGroup = new TrackNode({
           name: proc.processName,
-          uri: processUri,
           isSummary: true,
           collapsed: true,
           sortOrder: processSortOrder++,
+          renderer: ANDROID_LOG_TRACK_RENDERER.bind({utids: processUtids}),
+          facets: [
+            ANDROID_LOG_FACET.bind({}),
+            TRACK_KIND_FACET.bind({kinds: [ANDROID_LOGS_TRACK_KIND]}),
+            ...(upid !== null ? [PROCESS_FACET.bind({upid})] : []),
+          ],
         });
 
         let threadSortOrder = 0;
         for (const thread of proc.threads) {
-          const uri = `perfetto.AndroidLog/thread_${thread.utid}`;
-
-          ctx.tracks.registerTrack({
-            uri,
-            tags: {
-              kinds: [ANDROID_LOGS_TRACK_KIND],
-              utid: thread.utid,
-              upid: thread.upid ?? undefined,
-            },
-            renderer: createPerThreadLogTrack(ctx, uri, thread.utid),
-          });
-
           const threadNode = new TrackNode({
             name: thread.threadName,
-            uri,
             sortOrder: threadSortOrder++,
+            renderer: ANDROID_LOG_TRACK_RENDERER.bind({utid: thread.utid}),
+            facets: [
+              ANDROID_LOG_FACET.bind({utid: thread.utid}),
+              TRACK_KIND_FACET.bind({kinds: [ANDROID_LOGS_TRACK_KIND]}),
+              THREAD_FACET.bind({
+                utid: thread.utid,
+                upid: thread.upid ?? undefined,
+              }),
+            ],
           });
           processGroup.addChildInOrder(threadNode);
         }
@@ -229,29 +230,17 @@ export default class implements PerfettoPlugin {
         machineGroups.get(proc.machineId)!.node.addChildInOrder(processGroup);
       }
 
-      const description = () =>
-        m('', [
-          'Android log (logcat) messages.',
-          m('br'),
-          m(
-            Anchor,
-            {
-              href: 'https://perfetto.dev/docs/data-sources/android-log',
-              target: '_blank',
-              icon: Icons.ExternalLink,
-            },
-            'Documentation',
-          ),
-        ]);
       for (const [machineId, group] of machineGroups) {
-        const uri = `perfetto.AndroidLog/machine_${machineId}`;
-        ctx.tracks.registerTrack({
-          uri,
-          description,
-          tags: {kinds: [ANDROID_LOGS_TRACK_KIND], machineId},
-          renderer: createPerProcessLogTrack(ctx, uri, group.utids),
+        group.node.setRenderer(
+          ANDROID_LOG_TRACK_RENDERER.bind({
+            utids: group.utids,
+            isMachineTrack: true,
+          }),
+        );
+        group.node.setFacet(ANDROID_LOG_FACET, {machineId});
+        group.node.setFacet(TRACK_KIND_FACET, {
+          kinds: [ANDROID_LOGS_TRACK_KIND],
         });
-        group.node.uri = uri;
       }
 
       if (machineGroups.size === 1) {
@@ -317,25 +306,6 @@ export default class implements PerfettoPlugin {
       name: 'Show android logs tab',
       callback: () => {
         ctx.tabs.showTab(androidLogsTabUri);
-      },
-    });
-
-    ctx.search.registerSearchProvider({
-      name: 'Android logs',
-      selectTracks(tracks) {
-        return tracks
-          .filter((track) =>
-            track.tags?.kinds?.includes(ANDROID_LOGS_TRACK_KIND),
-          )
-          .filter((t) =>
-            t.renderer.getDataset?.()?.implements({msg: STR_NULL}),
-          );
-      },
-      async getSearchFilter(searchTerm) {
-        return {
-          where: `msg GLOB ${escapeSearchQuery(searchTerm)}`,
-          columns: {msg: STR_NULL},
-        };
       },
     });
   }

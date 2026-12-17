@@ -15,6 +15,11 @@
 import {Gpu} from '../../components/gpu';
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
+import {
+  TP_COUNTER_FACET,
+  TP_SLICE_FACET,
+  TRACK_KIND_FACET,
+} from '../../public/track';
 import {COUNTER_TRACK_KIND, SLICE_TRACK_KIND} from '../../public/track_kinds';
 import {getMachineCount, getTrackName} from '../../public/utils';
 import {TrackNode} from '../../public/workspace';
@@ -22,33 +27,8 @@ import {NUM, NUM_NULL, STR, STR_NULL} from '../../trace_processor/query_result';
 import {createPerfettoTable} from '../../trace_processor/sql_utils';
 import StandardGroupsPlugin from '../dev.perfetto.StandardGroups';
 import TraceProcessorTrackPlugin from '../dev.perfetto.TraceProcessorTrack';
-import {TraceProcessorCounterTrack} from '../dev.perfetto.TraceProcessorTrack/trace_processor_counter_track';
-import {createTraceProcessorSliceTrack} from '../dev.perfetto.TraceProcessorTrack/trace_processor_slice_track';
-
-// GPU frequency track that converts kHz values to Hz so that the generic
-// counter renderer produces correct SI-prefixed labels (e.g. "2 GHz").
-class GpuFreqTrack extends TraceProcessorCounterTrack {
-  constructor(
-    trace: Trace,
-    uri: string,
-    freqTrackId: number,
-    trackName: string,
-  ) {
-    super({
-      trace,
-      uri,
-      unit: 'Hz',
-      trackId: freqTrackId,
-      trackName,
-      rootTable: 'counter',
-      sqlSource: `
-      select id, ts, value * 1000 as value, arg_set_id
-      from counter
-      where track_id = ${freqTrackId}
-    `,
-    });
-  }
-}
+import {TP_COUNTER_TRACK_RENDERER} from '../dev.perfetto.TraceProcessorTrack/trace_processor_counter_track';
+import {TP_SLICE_TRACK_RENDERER} from '../dev.perfetto.TraceProcessorTrack/trace_processor_slice_track';
 
 interface GpuCounterSchema {
   readonly type: string;
@@ -235,21 +215,26 @@ export default class GpuPlugin implements PerfettoPlugin {
     }
 
     for (const {id, gpu} of tracks) {
-      const uri = `/gpu_frequency_${gpu.ugpu}`;
       const name = `${gpu.displayName} Frequency${gpu.maybeMachineLabel()}`;
-      ctx.tracks.registerTrack({
-        uri,
-        tags: {
-          kinds: [COUNTER_TRACK_KIND],
-          trackIds: [id],
-        },
-        renderer: new GpuFreqTrack(ctx, uri, id, name),
-      });
       parent.addChildInOrder(
         new TrackNode({
-          uri,
           name,
           sortOrder: gpu.sortOrder,
+          renderer: TP_COUNTER_TRACK_RENDERER.bind({
+            trackId: id,
+            trackName: name,
+            unit: 'Hz',
+            rootTable: 'counter',
+            sqlSource: `
+              select id, ts, value * 1000 as value, arg_set_id
+              from counter
+              where track_id = ${id}
+            `,
+          }),
+          facets: [
+            TP_COUNTER_FACET.bind({trackId: id, unit: 'Hz'}),
+            TRACK_KIND_FACET.bind({kinds: [COUNTER_TRACK_KIND]}),
+          ],
         }),
       );
     }
@@ -359,8 +344,9 @@ export default class GpuPlugin implements PerfettoPlugin {
       gpu: Gpu | null;
       trackName: string;
       baseName: string;
-      uri: string;
       trackId: number;
+      unit: string | undefined;
+      description: string | undefined;
     }> = [];
     const it = result.iter({
       id: NUM,
@@ -409,35 +395,15 @@ export default class GpuPlugin implements PerfettoPlugin {
       if (gpu !== null && schema.gpuTrackName !== undefined) {
         trackName = `${gpu.displayName} ${schema.gpuTrackName}${gpu.maybeMachineLabel()}`;
       }
-      const uri = `/counter_${ugpu ?? trackId}_${trackId}`;
-
-      ctx.tracks.registerTrack({
-        uri,
-        description: description ?? undefined,
-        tags: {
-          kinds: [COUNTER_TRACK_KIND],
-          trackIds: [trackId],
-          type,
-          name: name ?? undefined,
-          unit: unit ?? undefined,
-          description: description ?? undefined,
-        },
-        renderer: new TraceProcessorCounterTrack({
-          trace: ctx,
-          uri,
-          unit: unit ?? undefined,
-          trackId,
-          trackName,
-        }),
-      });
 
       counterTracks.push({
         schema,
         gpu,
         trackName,
         baseName: getTrackName({name, kind: COUNTER_TRACK_KIND}),
-        uri,
         trackId,
+        unit: unit ?? undefined,
+        description: description ?? undefined,
       });
     }
 
@@ -509,13 +475,31 @@ export default class GpuPlugin implements PerfettoPlugin {
       gpu,
       trackName,
       baseName,
-      uri,
       trackId,
+      unit,
+      description,
     } of counterTracks) {
       const trackNode = new TrackNode({
-        uri,
         name: trackName,
         sortOrder: gpu?.sortOrder ?? 0,
+        renderer: TP_COUNTER_TRACK_RENDERER.bind({
+          trackId,
+          trackName,
+          unit,
+          description,
+        }),
+        facets: [
+          TP_COUNTER_FACET.bind({
+            trackId,
+            unit,
+            type: schema.type,
+            description,
+          }),
+          TRACK_KIND_FACET.bind({
+            kinds: [COUNTER_TRACK_KIND],
+            type: schema.type,
+          }),
+        ],
       });
 
       // Check if this track has a custom group assignment.
@@ -673,31 +657,25 @@ export default class GpuPlugin implements PerfettoPlugin {
             )
           : null;
       const trackName = getTrackName({name, kind: SLICE_TRACK_KIND});
-      const uri = `/slice_${ugpu ?? trackIds[0]}_${trackIds[0]}`;
 
-      ctx.tracks.registerTrack({
-        uri,
-        tags: {
-          kinds: [SLICE_TRACK_KIND],
-          trackIds,
-          type,
-        },
-        renderer: await createTraceProcessorSliceTrack({
-          trace: ctx,
-          uri,
-          maxDepth,
-          trackIds,
-        }),
-      });
       this.addToGpuGroup(
         ctx,
         schema.group,
         schema.groupSortOrder,
         gpu,
         new TrackNode({
-          uri,
           name: trackName,
           sortOrder: gpu?.sortOrder ?? 0,
+          renderer: TP_SLICE_TRACK_RENDERER.bind({
+            trackIds,
+            maxDepth,
+            trackName,
+            description: it.description ?? undefined,
+          }),
+          facets: [
+            TP_SLICE_FACET.bind({trackIds, rootTable: 'slice'}),
+            TRACK_KIND_FACET.bind({kinds: [SLICE_TRACK_KIND], type}),
+          ],
         }),
       );
     }

@@ -18,14 +18,17 @@ import type {Trace} from '../../public/trace';
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {time} from '../../base/time';
 import {NUM, STR} from '../../trace_processor/query_result';
-import {createHeapProfileTrack} from './heap_profile_track';
+import {
+  HEAP_PROFILE_TRACK_RENDERER,
+  registerHeapProfileTrackRenderer,
+} from './heap_profile_track';
 import {TrackNode} from '../../public/workspace';
 import {
   createPerfettoTable,
   createPerfettoView,
 } from '../../trace_processor/sql_utils';
 import ProcessThreadGroupsPlugin from '../dev.perfetto.ProcessThreadGroups';
-import type {Track} from '../../public/track';
+import {PROCESS_FACET, TRACK_KIND_FACET} from '../../public/track';
 import {TREE_EXPLORER_STATE_SCHEMA} from '../../widgets/tree_explorer';
 import type {Storage} from '../../public/trace';
 import {z} from 'zod';
@@ -91,7 +94,7 @@ export default class HeapProfilePlugin implements PerfettoPlugin {
       });
   }
 
-  private readonly trackMap = new Map<string, Track>();
+  private readonly trackMap = new Map<string, TrackNode>();
 
   private readonly nodeSelectedEvt = new EvtSource<{
     pathHashes: string;
@@ -131,11 +134,25 @@ export default class HeapProfilePlugin implements PerfettoPlugin {
         [ProfileType.OOME_CALLSTACK]: {},
       },
     });
+    registerHeapProfileTrackRenderer(trace, {
+      getDetailsPanelState: (type) => storage.get()[type]?.trackFlamegraphState,
+      setDetailsPanelState: (type, state) => {
+        const current = storage.get();
+        storage.set({
+          ...current,
+          [type]: {
+            ...current[type],
+            trackFlamegraphState: state,
+          },
+        });
+      },
+      onNodeSelected: (args) => this.nodeSelectedEvt.notify(args),
+    });
     await this.createHeapProfileTable(trace);
     // Ordered by priority, so the tracks and the area-selection flamegraph tabs
     // registered below come out in the right order.
     const heapTypes = await this.getHeapTypes(trace);
-    await this.addProcessTracks(trace, heapTypes, storage);
+    await this.addProcessTracks(trace, heapTypes);
 
     // For applicable heap types, register an area selection
     for (const heapType of heapTypes) {
@@ -260,7 +277,6 @@ export default class HeapProfilePlugin implements PerfettoPlugin {
   private async addProcessTracks(
     trace: Trace,
     heapTypes: ReadonlyArray<{type: string; priority: number}>,
-    storage: Storage<HeapProfilePluginState>,
   ) {
     const trackGroupsPlugin = trace.plugins.getPlugin(
       ProcessThreadGroupsPlugin,
@@ -296,44 +312,23 @@ export default class HeapProfilePlugin implements PerfettoPlugin {
         const group = trackGroupsPlugin.getGroupForProcess(upid);
         if (!group) continue;
 
-        const uri = trackUri(upid, heapType.type);
+        const mapKey = trackUri(upid, heapType.type);
         const descriptor = profileDescriptor(heapType.type);
-        const track: Track = {
-          uri,
-          tags: {
-            upid: upid,
-            kinds: [heapType.type],
-          },
-          renderer: createHeapProfileTrack(
-            trace,
-            uri,
-            viewName,
-            upid,
-            incomplete,
-            storage.get()[descriptor.type]?.trackFlamegraphState,
-            (state) => {
-              const current = storage.get();
-              storage.set({
-                ...current,
-                [descriptor.type]: {
-                  ...current[descriptor.type],
-                  trackFlamegraphState: state,
-                },
-              });
-            },
-            heapType.type === 'java_heap_graph'
-              ? (args) => this.nodeSelectedEvt.notify(args)
-              : undefined,
-          ),
-        };
-        trace.tracks.registerTrack(track);
-
-        this.trackMap.set(uri, track);
         const trackNode = new TrackNode({
-          uri,
           name: descriptor.label,
           sortOrder: -30 + heapType.priority,
+          renderer: HEAP_PROFILE_TRACK_RENDERER.bind({
+            tableName: viewName,
+            upid,
+            profileType: heapType.type,
+            incomplete,
+          }),
+          facets: [
+            PROCESS_FACET.bind({upid}),
+            TRACK_KIND_FACET.bind({kinds: [heapType.type]}),
+          ],
         });
+        this.trackMap.set(mapKey, trackNode);
         group.addChildInOrder(trackNode);
       }
     }
@@ -385,9 +380,9 @@ export default class HeapProfilePlugin implements PerfettoPlugin {
       return;
     }
 
-    const uri = trackUri(iter.upid, iter.type);
-    const track = this.trackMap.get(uri);
-    if (!track) {
+    const mapKey = trackUri(iter.upid, iter.type);
+    const trackNode = this.trackMap.get(mapKey);
+    if (!trackNode) {
       if (deeplinkArgs !== undefined) {
         showMissingHeapProfileModal(deeplinkArgs);
       }
@@ -432,14 +427,14 @@ export default class HeapProfilePlugin implements PerfettoPlugin {
       profileType === ProfileType.JAVA_HEAP_GRAPH ||
       profileType === ProfileType.OOME_CALLSTACK
     ) {
-      ctx.selection.selectTrackEvent(track.uri, iter.id);
+      ctx.selection.selectTrackEvent(trackNode.key, iter.id);
     } else {
       let trackUris: string[] = [];
       if (deeplinkArgs?.type !== undefined) {
         // When a specific profile type was requested (e.g. native vs ART),
         // highlight only that profile's track rather than all heap tracks of
         // the process.
-        trackUris = [uri];
+        trackUris = [trackNode.key];
       } else {
         // Select every area-selectable heap track for this process so each heap
         // flamegraph tab has its track in the selection and actually renders.
@@ -451,19 +446,19 @@ export default class HeapProfilePlugin implements PerfettoPlugin {
             AND type != 'oome_callstack'
         `);
         for (const it = tracksResult.iter({type: STR}); it.valid(); it.next()) {
-          const trackUriForType = trackUri(iter.upid, it.type);
-          if (this.trackMap.has(trackUriForType)) {
-            trackUris.push(trackUriForType);
+          const nodeForType = this.trackMap.get(trackUri(iter.upid, it.type));
+          if (nodeForType !== undefined) {
+            trackUris.push(nodeForType.key);
           }
         }
       }
       ctx.selection.selectArea({
         start: ctx.traceInfo.start,
         end: ctx.traceInfo.end,
-        trackUris: trackUris.length > 0 ? trackUris : [uri],
+        trackUris: trackUris.length > 0 ? trackUris : [trackNode.key],
       });
       ctx.scrollTo({
-        track: {uri, expandGroup: true},
+        track: {uri: trackNode.key, expandGroup: true},
       });
     }
   }
@@ -488,9 +483,9 @@ export default class HeapProfilePlugin implements PerfettoPlugin {
         const panel = panelMemo.use({
           key: areaSelectionKey(selection),
           compute: () => {
-            const upids = matchingTracks(selection, descriptor.type).map(
-              (track) => track.tags!.upid,
-            );
+            const upids = matchingTracks(selection, descriptor.type)
+              .map((node) => node.getFacet(PROCESS_FACET)?.upid)
+              .filter((upid): upid is number => upid !== undefined);
             // For the time being support selecting exactly one process.
             return upids.length !== 1
               ? undefined
@@ -549,9 +544,10 @@ function showMissingHeapProfileModal(args: HeapProfileDeeplinkArgs) {
 function matchingTracks(
   selection: AreaSelection,
   profileType: ProfileType,
-): Track[] {
-  return selection.tracks.filter((track) => {
-    for (const kind of track.tags?.kinds || []) {
+): TrackNode[] {
+  return (selection.trackNodes ?? []).filter((node) => {
+    const kinds = node.getFacet(TRACK_KIND_FACET)?.kinds ?? [];
+    for (const kind of kinds) {
       if (
         isProfileDescriptor(kind) &&
         profileDescriptor(kind).type === profileType

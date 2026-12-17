@@ -173,7 +173,7 @@ export class CurrentSelectionTab implements m.ClassComponent<CurrentSelectionTab
     const extraTabs = renderTabs(trace.selection.selectionTabs, selection);
     // The details panel comes from the selected event's track, so it belongs
     // to the plugin (and optional feature) that registered that track.
-    const detailsTrack = trace.tracks.getTrack(selection.trackUri);
+    const detailsTrack = trace.tracks.getWrappedTrack(selection.trackUri);
     const detailsOwner = detailsTrack?.pluginId;
     const detailsFeature = detailsTrack?.feature;
 
@@ -225,11 +225,12 @@ export class CurrentSelectionTab implements m.ClassComponent<CurrentSelectionTab
   }
 
   private renderTrackDetailsPanel(trace: TraceImpl, trackUri: string) {
-    const track = trace.tracks.getTrack(trackUri);
-    if (track) {
+    const node = trace.tracks.findTrackNodeByKey(trackUri);
+    if (node) {
+      const wrapper = trace.tracks.getWrappedTrackForNode(node);
       return m(
         DetailsShell,
-        {title: 'Track', description: track.uri},
+        {title: 'Track', description: node.name || node.key},
         m(
           GridLayout,
           m(
@@ -239,16 +240,19 @@ export class CurrentSelectionTab implements m.ClassComponent<CurrentSelectionTab
               {title: 'Details'},
               m(
                 Tree,
-                m(TreeNode, {left: 'URI', right: track.uri}),
-                m(TreeNode, {left: 'Plugin ID', right: track.pluginId}),
-                m(
-                  TreeNode,
-                  {left: 'Tags'},
-                  track.tags &&
-                    Object.entries(track.tags).map(([key, value]) => {
-                      return m(TreeNode, {left: key, right: value?.toString()});
-                    }),
-                ),
+                m(TreeNode, {left: 'Key', right: node.key}),
+                node.renderer !== undefined &&
+                  m(TreeNode, {left: 'Renderer ID', right: node.renderer.id}),
+                wrapper?.pluginId !== undefined &&
+                  m(TreeNode, {left: 'Plugin ID', right: wrapper.pluginId}),
+                node.hasFacets &&
+                  m(
+                    TreeNode,
+                    {left: 'Facets'},
+                    Object.entries(node.rawFacets).map(([key, value]) =>
+                      m(TreeNode, {left: key, right: JSON.stringify(value)}),
+                    ),
+                  ),
               ),
             ),
           ),

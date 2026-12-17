@@ -69,11 +69,10 @@ export default class implements PerfettoPlugin {
     const parentNode = this.lookupTrackGroupOrCreate(startFrom, parentPath);
 
     const newName = path.at(-1);
-    const cloned = new TrackNode({
-      uri: track.uri,
-      name: newName,
-      removable: track.removable,
-    });
+    const cloned = track.clone();
+    if (newName !== undefined) {
+      cloned.name = newName;
+    }
 
     parentNode.addChildLast(cloned);
   }

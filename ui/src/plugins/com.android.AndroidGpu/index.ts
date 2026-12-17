@@ -12,12 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import {QUERY_COUNTER_TRACK_RENDERER} from '../../components/tracks/query_counter_track';
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
+import {TP_COUNTER_FACET} from '../../public/track';
 import {STR_NULL} from '../../trace_processor/query_result';
 import GpuPlugin from '../dev.perfetto.Gpu';
 import TraceProcessorTrackPlugin from '../dev.perfetto.TraceProcessorTrack';
-import {TraceProcessorCounterTrack} from '../dev.perfetto.TraceProcessorTrack/trace_processor_counter_track';
 
 export default class implements PerfettoPlugin {
   static readonly id = 'com.android.AndroidGpu';
@@ -32,77 +33,40 @@ export default class implements PerfettoPlugin {
     if (fingerprint === null) return;
 
     // Find gpu_counter tracks registered by the GPU plugin and check if
-    // they need RateDelta treatment using metadata from their tags.
-    const gpuCounterTracks = ctx.tracks
-      .getAllTracks()
-      .filter((t) => t.tags?.type === 'gpu_counter');
+    // they need RateDelta treatment using metadata from their facets.
+    for (const node of ctx.defaultWorkspace.flatTracks) {
+      const counterFacet = node.getFacet(TP_COUNTER_FACET);
+      if (counterFacet?.type !== 'gpu_counter') continue;
 
-    for (const track of gpuCounterTracks) {
-      const trackIds = track.tags?.trackIds;
-      if (trackIds === undefined || trackIds.length !== 1) continue;
-      const trackId = trackIds[0]!;
-
-      const name = String(track.tags?.name ?? '');
-      const unit = String(track.tags?.unit ?? '');
-      const description = String(track.tags?.description ?? '');
+      const trackId = counterFacet.trackId;
+      const name = node.name;
+      const unit = counterFacet.unit ?? '';
+      const description = counterFacet.description ?? '';
 
       // If it's not a rate delta, just keep the track as-is.
       if (!isRateDelta(name, description, unit)) continue;
 
-      // Register a new track with cumulative-sum SQL + rate mode.
-      const newUri = `/android_gpu_counter_${trackId}`;
-      ctx.tracks.registerTrack({
-        uri: newUri,
-        description: description || undefined,
-        tags: track.tags,
-        renderer: new CumulativeSumCounterTrack(
-          ctx,
-          newUri,
-          unit,
-          trackId,
-          name,
-        ),
-      });
-
-      // Re-point the existing TrackNode to our new track.
-      const node = ctx.defaultWorkspace.getTrackByUri(track.uri);
-      if (node !== undefined) {
-        node.uri = newUri;
-      }
+      // Rebind the existing TrackNode with cumulative-sum SQL + rate mode.
+      // When combined with yMode 'rate', the base counter track computes
+      // (cumsum[t+1] - cumsum[t]) / dt which equals delta / dt, giving us
+      // the per-second rate we want.
+      node.setRenderer(
+        QUERY_COUNTER_TRACK_RENDERER.bind({
+          sqlSource: `
+            select
+              id,
+              ts,
+              sum(value) over (order by ts) - value as value,
+              arg_set_id
+            from counter
+            where track_id = ${trackId}
+          `,
+          yMode: 'rate',
+          unit: unit || undefined,
+          description: description || undefined,
+        }),
+      );
     }
-  }
-}
-
-// A counter track whose SQL source converts already-delta values into a
-// running sum. When combined with yMode 'rate', the base counter track
-// will compute (cumsum[t+1] - cumsum[t]) / dt which equals delta / dt,
-// giving us the per-second rate we want.
-class CumulativeSumCounterTrack extends TraceProcessorCounterTrack {
-  constructor(
-    trace: Trace,
-    uri: string,
-    unit: string,
-    tid: number,
-    trackName: string,
-  ) {
-    super({
-      trace,
-      uri,
-      yMode: 'rate',
-      unit,
-      trackId: tid,
-      trackName,
-      rootTable: 'counter',
-      sqlSource: `
-      select
-        id,
-        ts,
-        sum(value) over (order by ts) - value as value,
-        arg_set_id
-      from counter
-      where track_id = ${tid}
-    `,
-    });
   }
 }
 

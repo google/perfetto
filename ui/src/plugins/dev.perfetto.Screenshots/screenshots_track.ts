@@ -13,13 +13,113 @@
 // limitations under the License.
 
 import m from 'mithril';
+import {z} from 'zod';
 import {AsyncMemo} from '../../base/async_memo';
+import {Duration, Time} from '../../base/time';
 import {materialColorScheme} from '../../components/colorizer';
 import {SliceTrack} from '../../components/tracks/slice_track';
 import type {Trace} from '../../public/trace';
+import {
+  defineTrackComponent,
+  defineTrackRendererId,
+  type TrackComponentInstance,
+} from '../../public/track';
 import {SourceDataset} from '../../trace_processor/dataset';
-import {LONG, NUM, STR} from '../../trace_processor/query_result';
+import {LONG, NUM, NUM_NULL, STR} from '../../trace_processor/query_result';
 import {ScreenshotDetailsPanel} from './screenshot_panel';
+
+export const SCREENSHOTS_TRACK_PARAMS_SCHEMA = z.object({});
+
+export type ScreenshotsTrackParams = z.infer<
+  typeof SCREENSHOTS_TRACK_PARAMS_SCHEMA
+>;
+
+export const SCREENSHOTS_TRACK_RENDERER = defineTrackRendererId(
+  'dev.perfetto.ScreenshotsTrack',
+  SCREENSHOTS_TRACK_PARAMS_SCHEMA,
+);
+
+export function registerScreenshotsTrackRenderer(trace: Trace): void {
+  if (
+    trace.tracks.getTrackRenderer(SCREENSHOTS_TRACK_RENDERER.id) !== undefined
+  ) {
+    return;
+  }
+
+  trace.tracks.registerTrackRenderer(
+    defineTrackComponent<ScreenshotsTrackParams>({
+      id: SCREENSHOTS_TRACK_RENDERER.id,
+      schema: SCREENSHOTS_TRACK_PARAMS_SCHEMA,
+      createInstance: ({
+        trackKey,
+      }): TrackComponentInstance<ScreenshotsTrackParams> => {
+        const sliceTrack = createScreenshotsTrack(trace, trackKey);
+
+        return {
+          render(ctx) {
+            return sliceTrack.render(ctx);
+          },
+          getHeight() {
+            return sliceTrack.getHeight();
+          },
+          getSliceVerticalBounds(depth) {
+            return sliceTrack.getSliceVerticalBounds(depth);
+          },
+          getTrackShellButtons() {
+            return sliceTrack.getTrackShellButtons();
+          },
+          onMouseMove(event) {
+            sliceTrack.onMouseMove(event);
+          },
+          onMouseClick(event) {
+            return sliceTrack.onMouseClick(event);
+          },
+          onMouseDoubleClick(event) {
+            return sliceTrack.onMouseDoubleClick(event);
+          },
+          onMouseOut() {
+            sliceTrack.onMouseOut();
+          },
+          renderTooltip() {
+            return sliceTrack.renderTooltip();
+          },
+          getSnapPoint(targetTime, thresholdPx, timescale) {
+            return sliceTrack.getSnapPoint(targetTime, thresholdPx, timescale);
+          },
+          [Symbol.dispose]() {
+            sliceTrack[Symbol.dispose]();
+          },
+        };
+      },
+      async resolveEventBounds(eventId) {
+        const res = await trace.engine.query(`
+          SELECT ts FROM android_screenshots WHERE id = ${eventId}
+        `);
+        const row = res.maybeFirstRow({ts: LONG});
+        if (row === undefined) return undefined;
+        return {ts: Time.fromRaw(row.ts), dur: Duration.fromRaw(-1n)};
+      },
+      async findAdjacentEvent(eventId, direction) {
+        const windowFunc = direction === 'next' ? 'LEAD' : 'LAG';
+        const res = await trace.engine.query(`
+          WITH cte AS (
+            SELECT
+              id,
+              ${windowFunc}(id) OVER (ORDER BY ts, id) AS adjacentId
+            FROM android_screenshots
+          )
+          SELECT adjacentId FROM cte WHERE id = ${eventId}
+        `);
+        return (
+          res.maybeFirstRow({adjacentId: NUM_NULL})?.adjacentId ?? undefined
+        );
+      },
+      detailsPanel() {
+        return new ScreenshotDetailsPanel(trace.engine);
+      },
+    }),
+  );
+}
 
 export function createScreenshotsTrack(trace: Trace, uri: string) {
   const imageSlot = new AsyncMemo<string>();

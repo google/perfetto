@@ -20,7 +20,7 @@ import {
   createAggregationData,
 } from '../../components/aggregation_adapter';
 import type {AreaSelection} from '../../public/selection';
-import {COUNTER_TRACK_KIND} from '../../public/track_kinds';
+import {TP_COUNTER_FACET} from '../../public/track';
 import type {Engine} from '../../trace_processor/engine';
 import {createPerfettoTable} from '../../trace_processor/sql_utils';
 
@@ -28,10 +28,11 @@ export class CounterSelectionAggregator implements Aggregator {
   readonly id = 'counter_aggregation';
 
   probe(area: AreaSelection): Aggregation | undefined {
-    const trackIds: (string | number)[] = [];
-    for (const trackInfo of area.tracks) {
-      if (trackInfo?.tags?.kinds?.includes(COUNTER_TRACK_KIND)) {
-        trackInfo.tags?.trackIds && trackIds.push(...trackInfo.tags.trackIds);
+    const trackIds: number[] = [];
+    for (const node of area.trackNodes ?? []) {
+      const facet = node.getFacet(TP_COUNTER_FACET);
+      if (facet !== undefined) {
+        trackIds.push(facet.trackId);
       }
     }
     if (trackIds.length === 0) return undefined;

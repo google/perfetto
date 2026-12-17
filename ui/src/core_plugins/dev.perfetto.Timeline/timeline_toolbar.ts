@@ -103,10 +103,10 @@ export class TimelineToolbar implements m.ClassComponent<TimelineToolbarAttrs> {
           icon: 'check',
           compact: true,
           rounded: true,
-          label: `${selection.tracks.length} ${selection.tracks.length === 1 ? 'track' : 'tracks'}`,
+          label: `${selection.trackNodes.length} ${selection.trackNodes.length === 1 ? 'track' : 'tracks'}`,
           variant: ButtonVariant.Filled,
           intent: Intent.Primary,
-          title: `Bulk operations on all ${selection.tracks.length} selected tracks`,
+          title: `Bulk operations on all ${selection.trackNodes.length} selected tracks`,
         }),
       },
       [
@@ -390,9 +390,7 @@ export class TimelineToolbar implements m.ClassComponent<TimelineToolbarAttrs> {
     if (!ws) {
       ws = trace.workspaces.createEmptyWorkspace('Untitled Workspace');
     }
-    for (const track of selection.tracks) {
-      const node = trace.currentWorkspace.getTrackByUri(track.uri);
-      if (!node) continue;
+    for (const node of selection.trackNodes) {
       const newNode = node.clone();
       ws.addChildLast(newNode);
     }
@@ -408,8 +406,9 @@ export class TimelineToolbar implements m.ClassComponent<TimelineToolbarAttrs> {
       TrackSettingDescriptor<unknown>,
       TrackSetting<unknown>[]
     >();
-    for (const track of selection.tracks) {
-      const settings = track.renderer?.settings;
+    for (const node of selection.trackNodes) {
+      const settings =
+        trace.tracks.getWrappedTrackForNode(node)?.track.settings;
       if (!settings) continue;
       for (const setting of settings) {
         const existing = allSettings.get(setting.descriptor) ?? [];
@@ -420,7 +419,7 @@ export class TimelineToolbar implements m.ClassComponent<TimelineToolbarAttrs> {
 
     // Remove any settings that are not common to all selected tracks.
     for (const [descriptor, settings] of allSettings) {
-      if (settings.length !== selection.tracks.length) {
+      if (settings.length !== selection.trackNodes.length) {
         allSettings.delete(descriptor);
       }
     }

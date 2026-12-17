@@ -12,14 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import m from 'mithril';
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
+import {CPU_FACET, TP_COUNTER_FACET} from '../../public/track';
 import {TrackNode} from '../../public/workspace';
 import {NUM, NUM_NULL, STR_NULL} from '../../trace_processor/query_result';
-import {CpuFreqTrack} from './cpu_freq_track';
-import {Anchor} from '../../widgets/anchor';
-import {Icons} from '../../base/semantic_icons';
+import {
+  CPU_FREQ_TRACK_RENDERER,
+  registerCpuFreqTrackRenderer,
+} from './cpu_freq_track';
 import {Cpu} from '../../components/cpu';
 import {getMachineCount} from '../../public/utils';
 
@@ -27,6 +28,7 @@ export default class implements PerfettoPlugin {
   static readonly id = 'dev.perfetto.CpuFreq';
 
   async onTraceLoad(ctx: Trace): Promise<void> {
+    registerCpuFreqTrackRenderer(ctx);
     const {engine} = ctx;
     const numMachines = await getMachineCount(engine);
     await engine.query(`
@@ -104,44 +106,23 @@ export default class implements PerfettoPlugin {
         ucpu,
         clusterType,
       } = it;
-      const uri = `/cpu_freq_cpu${ucpu}`;
-
-      ctx.tracks.registerTrack({
-        uri,
-        tags: {
-          cpu: ucpu,
-        },
-        renderer: new CpuFreqTrack(
-          {
-            // Coloring based Cpu number, same for all machines.
-            cpu,
-            maximumValue: maxCpuFreq,
-            freqTrackId,
-            idleTrackId: idleTrackId ?? undefined,
-          },
-          ctx,
-        ),
-        description: () => {
-          return m('', [
-            `Shows the CPU frequency ${cpu.toString()} over time.`,
-            m('br'),
-            m(
-              Anchor,
-              {
-                href: 'https://perfetto.dev/docs/data-sources/cpu-freq',
-                target: '_blank',
-                icon: Icons.ExternalLink,
-              },
-              'Documentation',
-            ),
-          ]);
-        },
-      });
-
       const sizeStr = clusterType === null ? '' : ` (${clusterType})`;
       const trackNode = new TrackNode({
-        uri,
         name: `CPU ${new Cpu(ucpu, cpu, machineId, machineName ?? undefined, machineLabelIndex ?? undefined, numMachines).toString()} Frequency${sizeStr}`,
+        renderer: CPU_FREQ_TRACK_RENDERER.bind({
+          // Coloring based Cpu number, same for all machines.
+          cpu,
+          maximumValue: maxCpuFreq,
+          freqTrackId,
+          idleTrackId: idleTrackId ?? undefined,
+        }),
+        facets: [
+          CPU_FACET.bind({cpu, ucpu}),
+          TP_COUNTER_FACET.bind({
+            trackId: freqTrackId,
+            type: 'cpu_frequency',
+          }),
+        ],
       });
 
       group.addChildInOrder(trackNode);

@@ -27,7 +27,6 @@ import {
   defineTrackRendererId,
   PROCESS_FACET,
   THREAD_FACET,
-  type Track,
 } from '../public/track';
 import {TrackNode} from '../public/workspace';
 import {createFakeTraceImpl} from './fake_trace_impl';
@@ -58,38 +57,27 @@ vi.hoisted(() => {
   });
 });
 
-function createMockTrack(uri: string): Track {
-  return {
-    uri,
-    renderer: {
-      render: () => {},
-      async getSelectionDetails(eventId: number) {
-        if (eventId === 123) {
-          return {
-            ts: Time.fromRaw(1000n),
-            dur: 500n,
-          };
-        }
-        return undefined;
-      },
-    },
-  };
-}
+const MOCK_TRACK_RENDERER = defineTrackRendererId(
+  'test.MockTrack',
+  z.object({}),
+);
 
-// Creates a track whose renderer provides a details panel that supports
-// permalink serialization. The most recently created panel is exposed via
-// getPanel() so tests can inspect/mutate its serialized state.
-function createDetailsPanelTrack(uri: string): {
-  track: Track;
-  getPanel: () => TrackEventDetailsPanel | undefined;
-} {
-  let latestPanel: TrackEventDetailsPanel | undefined;
-  return {
-    track: {
-      uri,
-      renderer: {
-        render: () => {},
-        async getSelectionDetails(eventId: number) {
+const DETAILS_PANEL_TRACK_RENDERER = defineTrackRendererId(
+  'test.DetailsPanelTrack',
+  z.object({}),
+);
+
+function registerMockTrack(
+  trace: ReturnType<typeof createFakeTraceImpl>,
+  uri: string,
+): void {
+  if (trace.tracks.getTrackRenderer(MOCK_TRACK_RENDERER.id) === undefined) {
+    trace.tracks.registerTrackRenderer(
+      defineTrackComponent({
+        id: MOCK_TRACK_RENDERER.id,
+        schema: MOCK_TRACK_RENDERER.schema,
+        createInstance: () => ({render: () => {}}),
+        async resolveEventBounds(eventId: number) {
           if (eventId === 123) {
             return {
               ts: Time.fromRaw(1000n),
@@ -98,19 +86,63 @@ function createDetailsPanelTrack(uri: string): {
           }
           return undefined;
         },
-        detailsPanel: () => {
-          const panel: TrackEventDetailsPanel = {
-            render: () => null,
-            serialization: {
-              schema: z.object({tab: z.string()}),
-              state: {tab: 'cpu'},
-            },
+      }),
+    );
+  }
+  trace.defaultWorkspace.addChildLast(
+    new TrackNode({
+      uri,
+      name: uri,
+      renderer: MOCK_TRACK_RENDERER.bind({}),
+    }),
+  );
+}
+
+// Registers a track whose renderer provides a details panel that supports
+// permalink serialization. The most recently created panel is exposed via
+// getPanel() so tests can inspect/mutate its serialized state.
+function registerDetailsPanelTrack(
+  trace: ReturnType<typeof createFakeTraceImpl>,
+  uri: string,
+): {
+  getPanel: () => TrackEventDetailsPanel | undefined;
+} {
+  let latestPanel: TrackEventDetailsPanel | undefined;
+  trace.tracks.registerTrackRenderer(
+    defineTrackComponent({
+      id: DETAILS_PANEL_TRACK_RENDERER.id,
+      schema: DETAILS_PANEL_TRACK_RENDERER.schema,
+      createInstance: () => ({render: () => {}}),
+      async resolveEventBounds(eventId: number) {
+        if (eventId === 123) {
+          return {
+            ts: Time.fromRaw(1000n),
+            dur: 500n,
           };
-          latestPanel = panel;
-          return panel;
-        },
+        }
+        return undefined;
       },
-    },
+      detailsPanel: () => {
+        const panel: TrackEventDetailsPanel = {
+          render: () => null,
+          serialization: {
+            schema: z.object({tab: z.string()}),
+            state: {tab: 'cpu'},
+          },
+        };
+        latestPanel = panel;
+        return panel;
+      },
+    }),
+  );
+  trace.defaultWorkspace.addChildLast(
+    new TrackNode({
+      uri,
+      name: uri,
+      renderer: DETAILS_PANEL_TRACK_RENDERER.bind({}),
+    }),
+  );
+  return {
     getPanel: () => latestPanel,
   };
 }
@@ -118,7 +150,7 @@ function createDetailsPanelTrack(uri: string): {
 describe('state serialization', () => {
   test('restores track event selection', async () => {
     const trace1 = createFakeTraceImpl({allowQueries: true});
-    trace1.tracks.registerTrack(createMockTrack('test_track'));
+    registerMockTrack(trace1, 'test_track');
 
     await trace1.selection.selectTrackEvent('test_track', 123);
     expect(trace1.selection.selection).toEqual({
@@ -137,7 +169,7 @@ describe('state serialization', () => {
     if (!parseResult.ok) return;
 
     const trace2 = createFakeTraceImpl({allowQueries: true});
-    trace2.tracks.registerTrack(createMockTrack('test_track'));
+    registerMockTrack(trace2, 'test_track');
 
     deserializeAppStatePhase1(parseResult.value, trace2);
     deserializeAppStatePhase2(parseResult.value, trace2);
@@ -155,8 +187,7 @@ describe('state serialization', () => {
 
   test('restores details panel state', async () => {
     const trace1 = createFakeTraceImpl({allowQueries: true});
-    const {track, getPanel} = createDetailsPanelTrack('test_track');
-    trace1.tracks.registerTrack(track);
+    const {getPanel} = registerDetailsPanelTrack(trace1, 'test_track');
 
     await trace1.selection.selectTrackEvent('test_track', 123);
     // Simulate the user switching the details panel to a non-default tab.
@@ -175,7 +206,7 @@ describe('state serialization', () => {
     });
 
     const trace2 = createFakeTraceImpl({allowQueries: true});
-    trace2.tracks.registerTrack(createDetailsPanelTrack('test_track').track);
+    registerDetailsPanelTrack(trace2, 'test_track');
 
     deserializeAppStatePhase1(parseResult.value, trace2);
     deserializeAppStatePhase2(parseResult.value, trace2);
@@ -189,8 +220,7 @@ describe('state serialization', () => {
 
   test('survives when the details panel is not present on restore', async () => {
     const trace1 = createFakeTraceImpl({allowQueries: true});
-    const {track, getPanel} = createDetailsPanelTrack('test_track');
-    trace1.tracks.registerTrack(track);
+    const {getPanel} = registerDetailsPanelTrack(trace1, 'test_track');
 
     await trace1.selection.selectTrackEvent('test_track', 123);
     getPanel()!.serialization!.state = {tab: 'mem'};
@@ -208,7 +238,7 @@ describe('state serialization', () => {
 
     // The receiving trace has a track WITHOUT a details panel.
     const trace2 = createFakeTraceImpl({allowQueries: true});
-    trace2.tracks.registerTrack(createMockTrack('test_track'));
+    registerMockTrack(trace2, 'test_track');
 
     deserializeAppStatePhase1(parseResult.value, trace2);
     deserializeAppStatePhase2(parseResult.value, trace2);

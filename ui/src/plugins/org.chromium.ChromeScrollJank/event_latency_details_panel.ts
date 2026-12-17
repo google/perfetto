@@ -66,6 +66,7 @@ import {
 } from './utils';
 import type {TrackEventDetailsPanel} from '../../public/details_panel';
 import type {Trace} from '../../public/trace';
+import {TP_SLICE_FACET} from '../../public/track';
 import {renderSliceArguments} from '../../components/details/slice_args';
 import {TrackEventRef} from '../../components/widgets/track_event_ref';
 import {SLICE_TABLE} from '../../components/widgets/sql/table_definitions';
@@ -168,11 +169,14 @@ export class EventLatencySliceDetailsPanel implements TrackEventDetailsPanel {
     private readonly id: number,
   ) {
     this.tracksByTrackId = new Map<number, string>();
-    this.trace.tracks.getAllTracks().forEach((td) => {
-      td.tags?.trackIds?.forEach((trackId) => {
-        this.tracksByTrackId.set(trackId, td.uri);
-      });
-    });
+    for (const node of this.trace.currentWorkspace.flatTracks) {
+      const sliceFacet = node.getFacet(TP_SLICE_FACET);
+      if (sliceFacet !== undefined) {
+        for (const trackId of sliceFacet.trackIds) {
+          this.tracksByTrackId.set(trackId, node.key);
+        }
+      }
+    }
   }
 
   async load() {

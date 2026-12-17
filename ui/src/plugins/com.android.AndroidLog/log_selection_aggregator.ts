@@ -24,7 +24,7 @@ import {
 import {Timestamp} from '../../components/widgets/timestamp';
 import type {AreaSelection} from '../../public/selection';
 import type {Trace} from '../../public/trace';
-import {ANDROID_LOGS_TRACK_KIND} from '../../public/track_kinds';
+import {ANDROID_LOG_FACET} from '../../public/track';
 import type {Engine} from '../../trace_processor/engine';
 import {createPerfettoTable} from '../../trace_processor/sql_utils';
 import {Anchor} from '../../widgets/anchor';
@@ -35,17 +35,17 @@ export class AndroidLogSelectionAggregator implements Aggregator {
   constructor(private readonly trace: Trace) {}
 
   probe(area: AreaSelection): Aggregation | undefined {
-    const logTracks = area.tracks.filter((t) =>
-      t.tags?.kinds?.includes(ANDROID_LOGS_TRACK_KIND),
-    );
+    const logFacets = (area.trackNodes ?? [])
+      .map((node) => node.getFacet(ANDROID_LOG_FACET))
+      .filter((f) => f !== undefined);
 
-    if (logTracks.length === 0) return undefined;
+    if (logFacets.length === 0) return undefined;
 
-    const utids = logTracks
-      .map((t) => t.tags?.utid as number | undefined)
+    const utids = logFacets
+      .map((f) => f.utid)
       .filter((u): u is number => u !== undefined);
-    const machineIds = logTracks
-      .map((t) => t.tags?.machineId as number | undefined)
+    const machineIds = logFacets
+      .map((f) => f.machineId)
       .filter((id): id is number => id !== undefined);
 
     return {

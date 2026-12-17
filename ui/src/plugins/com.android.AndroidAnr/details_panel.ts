@@ -148,13 +148,13 @@ export class AnrDetailsPanel implements TrackEventDetailsPanel {
     ) as ProcessThreadGroupsPlugin;
 
     const group = processGroups.getGroupForProcess(this.anr.upid);
-    if (!group?.uri) return;
+    if (!group) return;
 
     group.expand();
 
     // Find main thread track, falling back to the process group track.
     const tracksToSelect: string[] = [];
-    let trackToScroll = group.uri;
+    let trackToScroll = group.key;
     if (this.anr.mainThreadTrackId != null) {
       const uri = findMainThreadTrackUri(
         this.trace,

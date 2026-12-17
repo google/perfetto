@@ -12,12 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {asUtid} from '../../components/sql_utils/core_types';
-import {LONG_NULL, NUM, STR_NULL} from '../../trace_processor/query_result';
-import type {Trace} from '../../public/trace';
 import type {PerfettoPlugin} from '../../public/plugin';
-import {createChromeTasksThreadTrack} from './track';
+import type {Trace} from '../../public/trace';
+import {PROCESS_FACET, THREAD_FACET} from '../../public/track';
 import {TrackNode} from '../../public/workspace';
+import {LONG_NULL, NUM, STR_NULL} from '../../trace_processor/query_result';
+import {
+  CHROME_TASKS_TRACK_RENDERER,
+  registerChromeTasksTrackRenderer,
+} from './track';
 
 export default class implements PerfettoPlugin {
   static readonly id = 'org.chromium.ChromeTasks';
@@ -79,16 +82,20 @@ export default class implements PerfettoPlugin {
       utid: NUM,
     });
 
+    registerChromeTasksTrackRenderer(ctx);
+
     const group = new TrackNode({name: 'Chrome Tasks', isSummary: true});
     for (; it.valid(); it.next()) {
       const utid = it.utid;
+      const upid = it.upid;
       const uri = `org.chromium.ChromeTasks#thread.${utid}`;
       const name = `${it.threadName} ${it.tid}`;
-      ctx.tracks.registerTrack({
+      const track = new TrackNode({
         uri,
-        renderer: createChromeTasksThreadTrack(ctx, uri, asUtid(utid)),
+        name,
+        renderer: CHROME_TASKS_TRACK_RENDERER.bind({utid}),
+        facets: [THREAD_FACET.bind({utid, upid}), PROCESS_FACET.bind({upid})],
       });
-      const track = new TrackNode({uri, name});
       group.addChildInOrder(track);
       ctx.defaultWorkspace.addChildInOrder(group);
     }

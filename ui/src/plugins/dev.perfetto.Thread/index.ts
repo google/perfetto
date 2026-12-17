@@ -122,14 +122,12 @@ export default class implements PerfettoPlugin {
       }),
       predicate: (node, filterTerm) => {
         const targetUpid = Number(filterTerm);
-        const facet = node.getFacet(PROCESS_FACET);
-        if (facet !== undefined) {
-          return facet.upid === targetUpid;
+        const processFacet = node.getFacet(PROCESS_FACET);
+        if (processFacet !== undefined) {
+          return processFacet.upid === targetUpid;
         }
-        if (node.uri === undefined) return false;
-        const track = trace.tracks.getTrack(node.uri);
-        if (!track) return false;
-        return track.tags?.upid === targetUpid;
+        const threadFacet = node.getFacet(THREAD_FACET);
+        return threadFacet?.upid === targetUpid;
       },
     });
 
@@ -145,14 +143,7 @@ export default class implements PerfettoPlugin {
       }),
       predicate: (node, filterTerm) => {
         const targetUtid = Number(filterTerm);
-        const facet = node.getFacet(THREAD_FACET);
-        if (facet !== undefined) {
-          return facet.utid === targetUtid;
-        }
-        if (node.uri === undefined) return false;
-        const track = trace.tracks.getTrack(node.uri);
-        if (!track) return false;
-        return track.tags?.utid === targetUtid;
+        return node.getFacet(THREAD_FACET)?.utid === targetUtid;
       },
     });
   }

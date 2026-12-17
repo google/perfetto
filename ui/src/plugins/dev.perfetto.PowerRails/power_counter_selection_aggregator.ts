@@ -20,6 +20,7 @@ import {
   createAggregationData,
 } from '../../components/aggregation_adapter';
 import type {AreaSelection} from '../../public/selection';
+import {TP_COUNTER_FACET} from '../../public/track';
 import {COUNTER_TRACK_KIND} from '../../public/track_kinds';
 import type {Engine} from '../../trace_processor/engine';
 import {LONG, NUM} from '../../trace_processor/query_result';
@@ -38,13 +39,11 @@ export class PowerCounterSelectionAggregator implements Aggregator {
   };
 
   probe(area: AreaSelection): Aggregation | undefined {
-    const trackIds: (string | number)[] = [];
-    for (const trackInfo of area.tracks) {
-      if (
-        trackInfo?.tags?.kinds?.includes(COUNTER_TRACK_KIND) &&
-        trackInfo?.tags?.type === 'power_rails'
-      ) {
-        trackInfo.tags?.trackIds && trackIds.push(...trackInfo.tags.trackIds);
+    const trackIds: number[] = [];
+    for (const node of area.trackNodes ?? []) {
+      const counter = node.getFacet(TP_COUNTER_FACET);
+      if (counter?.type === 'power_rails') {
+        trackIds.push(counter.trackId);
       }
     }
     if (trackIds.length === 0) return undefined;

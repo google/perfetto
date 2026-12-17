@@ -16,11 +16,10 @@ import type {Trace} from '../../public/trace';
 import StandardGroupsPlugin from '../dev.perfetto.StandardGroups';
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Engine} from '../../trace_processor/engine';
-import {SliceTrack, type RowSchema} from '../../components/tracks/slice_track';
-import {
-  CounterTrack,
-  type CounterTrackAttrs,
-} from '../../components/tracks/counter_track';
+import type {RowSchema} from '../../components/tracks/slice_track';
+import type {CounterTrackAttrs} from '../../components/tracks/counter_track';
+import {QUERY_COUNTER_TRACK_RENDERER} from '../../components/tracks/query_counter_track';
+import {QUERY_SLICE_TRACK_RENDERER} from '../../components/tracks/query_slice_track';
 import {TrackNode} from '../../public/workspace';
 import type {SourceDataset} from '../../trace_processor/dataset';
 import {STR} from '../../trace_processor/query_result';
@@ -72,17 +71,17 @@ export default class implements PerfettoPlugin {
     groupName: string,
     groupCollapsed = true,
   ) {
-    const uri = `/long_battery_tracing_${name}`;
-    const track = await SliceTrack.createMaterialized({
-      trace: ctx,
-      uri,
-      dataset,
+    const trackNode = new TrackNode({
+      name,
+      renderer: QUERY_SLICE_TRACK_RENDERER.bind({
+        sqlSource: dataset.src,
+        hasId: 'id' in dataset.schema,
+        hasDur: 'dur' in dataset.schema,
+        hasName: 'name' in dataset.schema,
+        hasDepth: 'depth' in dataset.schema,
+        hasLayer: 'layer' in dataset.schema,
+      }),
     });
-    ctx.tracks.registerTrack({
-      uri,
-      renderer: track,
-    });
-    const trackNode = new TrackNode({uri, name});
     this.addTrack(ctx, trackNode, groupName, groupCollapsed);
   }
 
@@ -94,18 +93,22 @@ export default class implements PerfettoPlugin {
     config?: Omit<CounterTrackAttrs, 'trace' | 'uri' | 'sqlSource'>,
     groupCollapsed = true,
   ) {
-    const uri = `/long_battery_tracing_${name}`;
-    const track = await CounterTrack.createMaterialized({
-      trace: ctx,
-      uri,
-      sqlSource: query,
-      ...config,
+    const trackNode = new TrackNode({
+      name,
+      renderer: QUERY_COUNTER_TRACK_RENDERER.bind({
+        sqlSource: query,
+        unit: config?.unit,
+        rateUnit: config?.rateUnit,
+        yMode: config?.yMode,
+        yRange: config?.yRange,
+        yDisplay: config?.yDisplay,
+        yRangeRounding: config?.yRangeRounding,
+        yOverrideMinimum: config?.yOverrideMinimum,
+        yOverrideMaximum: config?.yOverrideMaximum,
+        yRangeSharingKey: config?.yRangeSharingKey,
+        endTs: config?.endTs !== undefined ? String(config.endTs) : undefined,
+      }),
     });
-    ctx.tracks.registerTrack({
-      uri,
-      renderer: track,
-    });
-    const trackNode = new TrackNode({uri, name});
     this.addTrack(ctx, trackNode, groupName, groupCollapsed);
   }
 

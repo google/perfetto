@@ -12,12 +12,130 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import {z} from 'zod';
+import {Duration, Time} from '../../base/time';
 import type {Trace} from '../../public/trace';
+import {
+  defineTrackComponent,
+  defineTrackRendererId,
+  type TrackComponentInstance,
+} from '../../public/track';
 import {STR, LONG, NUM} from '../../trace_processor/query_result';
 import {TrackNode} from '../../public/workspace';
 import {SliceTrack} from '../../components/tracks/slice_track';
+import {QUERY_SLICE_TRACK_RENDERER} from '../../components/tracks/query_slice_track';
 import {SourceDataset} from '../../trace_processor/dataset';
 import {DebugSliceTrackDetailsPanel} from '../../components/tracks/debug_slice_track_details_panel';
+
+export const STARTUP_OPTIMIZATION_TRACK_PARAMS_SCHEMA = z.object({
+  tableName: z.string(),
+});
+
+export type StartupOptimizationTrackParams = z.infer<
+  typeof STARTUP_OPTIMIZATION_TRACK_PARAMS_SCHEMA
+>;
+
+export const STARTUP_OPTIMIZATION_TRACK_RENDERER = defineTrackRendererId(
+  'com.android.AndroidStartupOptimizationTrack',
+  STARTUP_OPTIMIZATION_TRACK_PARAMS_SCHEMA,
+);
+
+function registerStartupOptimizationTrackRenderer(trace: Trace): void {
+  if (
+    trace.tracks.getTrackRenderer(STARTUP_OPTIMIZATION_TRACK_RENDERER.id) !==
+    undefined
+  ) {
+    return;
+  }
+
+  trace.tracks.registerTrackRenderer(
+    defineTrackComponent<StartupOptimizationTrackParams>({
+      id: STARTUP_OPTIMIZATION_TRACK_RENDERER.id,
+      schema: STARTUP_OPTIMIZATION_TRACK_PARAMS_SCHEMA,
+      createInstance: ({
+        trackKey,
+      }): TrackComponentInstance<StartupOptimizationTrackParams> => {
+        let currentParams: StartupOptimizationTrackParams | undefined;
+
+        const sliceTrack = SliceTrack.create({
+          trace,
+          uri: trackKey,
+          dataset: () =>
+            new SourceDataset({
+              src: currentParams?.tableName ?? '_startup_optimization_slices',
+              schema: {
+                id: NUM,
+                ts: LONG,
+                dur: LONG,
+                name: STR,
+                raw_details: STR,
+              },
+            }),
+          detailsPanel: (row) =>
+            new DebugSliceTrackDetailsPanel(
+              trace,
+              currentParams?.tableName ?? '_startup_optimization_slices',
+              row.id,
+            ),
+        });
+
+        return {
+          render(ctx, params) {
+            currentParams = params;
+            return sliceTrack.render(ctx);
+          },
+          getHeight: () => sliceTrack.getHeight(),
+          getSliceVerticalBounds: (depth) =>
+            sliceTrack.getSliceVerticalBounds(depth),
+          getTrackShellButtons: () => sliceTrack.getTrackShellButtons(),
+          onMouseMove(event, params) {
+            currentParams = params;
+            sliceTrack.onMouseMove(event);
+          },
+          onMouseClick(event, params) {
+            currentParams = params;
+            return sliceTrack.onMouseClick(event);
+          },
+          onMouseDoubleClick(event, params) {
+            currentParams = params;
+            return sliceTrack.onMouseDoubleClick(event);
+          },
+          onMouseOut(params) {
+            currentParams = params;
+            sliceTrack.onMouseOut();
+          },
+          renderTooltip(params) {
+            currentParams = params;
+            return sliceTrack.renderTooltip();
+          },
+          getSnapPoint(targetTime, thresholdPx, timescale, params) {
+            currentParams = params;
+            return sliceTrack.getSnapPoint(targetTime, thresholdPx, timescale);
+          },
+          [Symbol.dispose]: () => sliceTrack[Symbol.dispose](),
+        };
+      },
+      async resolveEventBounds(eventId, params) {
+        const res = await trace.engine.query(`
+          SELECT ts, dur FROM ${params.tableName} WHERE id = ${eventId}
+        `);
+        const row = res.maybeFirstRow({ts: LONG, dur: LONG});
+        if (row === undefined) return undefined;
+        return {
+          ts: Time.fromRaw(row.ts),
+          dur: Duration.fromRaw(row.dur),
+        };
+      },
+      detailsPanel(sel, params) {
+        return new DebugSliceTrackDetailsPanel(
+          trace,
+          params.tableName,
+          sel.eventId,
+        );
+      },
+    }),
+  );
+}
 
 /**
  * Returns a track node that contains optimization status
@@ -44,7 +162,7 @@ export async function optimizationsTrack(
   const classLoadingTracks: Array<TrackNode> = [];
   const it = startupsResult.iter({id: NUM, package: STR});
   for (; it.valid(); it.next()) {
-    const childTrack = classLoadingTrack(trace, {
+    const childTrack = classLoadingTrack({
       id: it.id,
       package: it.package,
     });
@@ -101,69 +219,32 @@ export async function optimizationsTrack(
     `,
   );
 
-  const uri = '/android_startups_optimization_status';
   const tableName = `_startup_optimization_slices`;
-  trace.tracks.registerTrack({
-    uri,
-    renderer: SliceTrack.create({
-      trace: trace,
-      uri,
-      dataset: new SourceDataset({
-        src: tableName,
-        schema: {
-          id: NUM,
-          ts: LONG,
-          dur: LONG,
-          name: STR,
-          raw_details: STR,
-        },
-      }),
-      detailsPanel: (row) => {
-        return new DebugSliceTrackDetailsPanel(trace, tableName, row.id);
-      },
-    }),
+  registerStartupOptimizationTrackRenderer(trace);
+  const trackNode = new TrackNode({
+    name: 'Optimization Status',
+    renderer: STARTUP_OPTIMIZATION_TRACK_RENDERER.bind({tableName}),
   });
-  const trackNode = new TrackNode({name: 'Optimization Status', uri});
-  for (const classLoadingTrack of classLoadingTracks) {
-    trackNode.addChildLast(classLoadingTrack);
+  for (const classLoadingTrackNode of classLoadingTracks) {
+    trackNode.addChildLast(classLoadingTrackNode);
   }
   return trackNode;
 }
 
-function classLoadingTrack(
-  trace: Trace,
-  startup: {id: number; package: string},
-): TrackNode {
-  const uri = `/android_startups/${startup.id}/classloading`;
-  trace.tracks.registerTrack({
-    uri,
-    renderer: SliceTrack.create({
-      trace,
-      uri,
-      dataset: new SourceDataset({
-        src: `
-          SELECT
-            slice_ts as ts,
-            slice_dur as dur,
-            slice_name AS name,
-            slice_id as id
-          FROM android_class_loading_for_startup
-        `,
-        schema: {
-          id: NUM,
-          ts: LONG,
-          dur: LONG,
-          name: STR,
-        },
-        filter: {
-          col: 'id',
-          eq: startup.id,
-        },
-      }),
-    }),
-  });
+function classLoadingTrack(startup: {id: number; package: string}): TrackNode {
   return new TrackNode({
     name: `Unoptimized Class Loading in (${startup.package})`,
-    uri,
+    renderer: QUERY_SLICE_TRACK_RENDERER.bind({
+      sqlSource: `
+        SELECT
+          slice_ts as ts,
+          slice_dur as dur,
+          slice_name AS name,
+          slice_id as id
+        FROM android_class_loading_for_startup
+        WHERE slice_id = ${startup.id}
+      `,
+      hasId: true,
+    }),
   });
 }

@@ -12,8 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {exists} from '../../base/utils';
 import {type AreaSelection, areaSelectionsEqual} from '../../public/selection';
+import {
+  CPU_FACET,
+  SCHED_SLICE_FACET,
+  THREAD_FACET,
+  TRACK_KIND_FACET,
+} from '../../public/track';
 import {CPU_SLICE_TRACK_KIND} from '../../public/track_kinds';
 import type {Engine} from '../../trace_processor/engine';
 import {WATTSON_THREAD_TRACK_KIND} from './track_kinds';
@@ -29,12 +34,18 @@ export function getWattsonTrackSelection(
 ): WattsonTrackSelection {
   const cpus: number[] = [];
   const utids: number[] = [];
-  for (const trackInfo of area.tracks) {
-    if (trackInfo?.tags?.kinds?.includes(CPU_SLICE_TRACK_KIND)) {
-      exists(trackInfo.tags.cpu) && cpus.push(trackInfo.tags.cpu);
+  for (const node of area.trackNodes ?? []) {
+    const sched = node.getFacet(SCHED_SLICE_FACET);
+    const kinds = node.getFacet(TRACK_KIND_FACET)?.kinds;
+    if (sched !== undefined) {
+      cpus.push(sched.cpu);
+    } else if (kinds?.includes(CPU_SLICE_TRACK_KIND)) {
+      const cpu = node.getFacet(CPU_FACET)?.cpu;
+      if (cpu !== undefined) cpus.push(cpu);
     }
-    if (trackInfo?.tags?.kinds?.includes(WATTSON_THREAD_TRACK_KIND)) {
-      exists(trackInfo.tags.utid) && utids.push(trackInfo.tags.utid);
+    if (kinds?.includes(WATTSON_THREAD_TRACK_KIND)) {
+      const utid = node.getFacet(THREAD_FACET)?.utid;
+      if (utid !== undefined) utids.push(utid);
     }
   }
   return {cpus, utids};

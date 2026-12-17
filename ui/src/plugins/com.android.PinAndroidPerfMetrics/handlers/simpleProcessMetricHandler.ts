@@ -14,6 +14,7 @@
 
 import {NUM} from '../../../trace_processor/query_result';
 import type {Trace} from '../../../public/trace';
+import {PROCESS_FACET, THREAD_FACET} from '../../../public/track';
 import {
   expandProcessName,
   type MetricHandler,
@@ -69,40 +70,39 @@ export class SimpleProcessMetricHandler implements MetricHandler {
 
     // Filter tracks for this process first
     const processTracks = ctx.currentWorkspace.flatTracks.filter((track) => {
-      if (!track.uri) {
-        return false;
-      }
-      const descriptor = ctx.tracks.getTrack(track.uri);
-      return descriptor?.tags?.upid === upid;
+      const trackUpid =
+        track.getFacet(PROCESS_FACET)?.upid ??
+        track.getFacet(THREAD_FACET)?.upid;
+      return trackUpid === upid;
     });
 
-    const pinnedUris = new Set<string>();
+    const pinnedKeys = new Set<string>();
 
     // Pin tracks matching prefix matchers in order.
     for (const prefixMatcher of this.trackPrefixMatchers) {
       const tracksToPin = processTracks.filter((track) => {
-        if (pinnedUris.has(track.uri!)) {
+        if (pinnedKeys.has(track.key)) {
           return false;
         }
         return track.name.startsWith(prefixMatcher);
       });
       tracksToPin.forEach((track) => {
         track.pin();
-        pinnedUris.add(track.uri!);
+        pinnedKeys.add(track.key);
       });
     }
 
     // Pin tracks matching regex matchers in order.
     for (const regexMatcher of this.trackRegexpMatchers) {
       const tracksToPin = processTracks.filter((track) => {
-        if (pinnedUris.has(track.uri!)) {
+        if (pinnedKeys.has(track.key)) {
           return false;
         }
         return regexMatcher.test(track.name);
       });
       tracksToPin.forEach((track) => {
         track.pin();
-        pinnedUris.add(track.uri!);
+        pinnedKeys.add(track.key);
       });
     }
   }

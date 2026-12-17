@@ -13,7 +13,6 @@
 // limitations under the License.
 
 import m from 'mithril';
-import {searchTrackEvents} from '../../core/dataset_search';
 import {
   compareSearchResults,
   type SearchResultDifference,
@@ -21,7 +20,7 @@ import {
 } from '../../core/search_result_utils';
 import {executeSqlSearch} from '../../core/sql_search';
 import type {TrackManagerImpl} from '../../core/track_manager';
-import type {SearchProvider} from '../../public/search';
+import type {TrackNodeSearchProvider} from '../../public/search';
 import type {Trace} from '../../public/trace';
 import {Button, ButtonVariant} from '../../widgets/button';
 import {Callout} from '../../widgets/callout';
@@ -414,26 +413,24 @@ export class SearchBenchmarkPage implements m.ClassComponent<PageAttrs> {
     searchTerm: string,
   ): Promise<SearchResultEvent[]> {
     const engine = trace.engine;
-    const trackManager = trace.tracks;
-
-    // Get the search providers from the trace's search manager
-    // Access the internal _providers array from SearchManagerImpl
+    const trackManager = trace.tracks as TrackManagerImpl;
     const searchManager = trace.search as {
-      _providers?: SearchProvider[];
+      _nodeProviders?: TrackNodeSearchProvider[];
     };
-    const searchProviders = searchManager._providers ?? [];
+    const nodeProviders = searchManager._nodeProviders ?? [];
+    const wsNodes = trackManager.getCurrentWorkspaceNodes();
 
-    const allResults = await searchTrackEvents(
-      engine,
-      trackManager.getAllTracks(),
-      searchProviders,
-      searchTerm,
-    );
-
-    return allResults.map((r) => ({
-      id: r.id,
-      ts: r.ts,
-      trackUri: r.track.uri,
-    }));
+    const results: SearchResultEvent[] = [];
+    for (const provider of nodeProviders) {
+      const matches = await provider.search(wsNodes, searchTerm, engine);
+      for (const m of matches) {
+        results.push({
+          id: m.eventId,
+          ts: m.ts,
+          trackUri: m.trackKey,
+        });
+      }
+    }
+    return results;
   }
 }

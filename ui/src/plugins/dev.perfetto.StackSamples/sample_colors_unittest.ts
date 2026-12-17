@@ -16,7 +16,7 @@ import {vi} from 'vitest';
 import {SliceTrack} from '../../components/tracks/slice_track';
 import type {Trace} from '../../public/trace';
 import {CallstackTrack} from './callstack_track';
-import {createStackSampleTrack} from './index';
+import {createStackSampleSliceTrack} from './index';
 import {GRAY, getColorForSlice} from '../../components/colorizer';
 import {sampleColorScheme} from './sample_colors';
 
@@ -30,7 +30,7 @@ describe('stack sample colors', () => {
         .spyOn(SliceTrack, 'create')
         .mockReturnValue({} as ReturnType<typeof SliceTrack.create>);
       const trace = {raf: {scheduleFullRedraw: vi.fn()}} as unknown as Trace;
-      createStackSampleTrack(
+      createStackSampleSliceTrack(
         trace,
         'samples',
         {source: 'linux.perf', utid: 1},

@@ -46,11 +46,12 @@ describe('PinGlobalDmaHeapSizeMetricsHandler.addMetricTrack', () => {
 
   it('pins mem.dma_heap and mem.dma_buffer tracks', async () => {
     const createMockTrack = (
-      uri: string,
+      id: string,
       name: string,
       parent?: {name: string},
     ) => ({
-      uri,
+      id,
+      renderer: {id: 'mock', params: {}},
       name,
       parent,
       pin: vi.fn(),

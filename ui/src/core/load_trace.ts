@@ -57,6 +57,9 @@ import {HighPrecisionTimeSpan} from '../base/high_precision_time_span';
 import {GUTTER_FRACTION} from './timeline';
 import {sha1} from '../base/hash';
 import {showModal} from '../widgets/modal';
+import {registerQueryCounterTrackRenderer} from '../components/tracks/query_counter_track';
+import {registerQuerySliceTrackRenderer} from '../components/tracks/query_slice_track';
+import {registerVisualizedArgsTrackRenderer} from '../components/tracks/visualized_args_track';
 import m from 'mithril';
 
 const ENABLE_CHROME_RELIABLE_RANGE_ZOOM_FLAG = featureFlags.register({
@@ -279,6 +282,13 @@ async function loadTraceIntoEngine(
   const trace = new TraceImpl(app, engine, traceDetails);
   app.setActiveTrace(trace);
 
+  // Register shared generic ECS track renderers before workspace restoration
+  // and plugin trace loading so any plugin or restored workspace can bind
+  // TrackNodes to them without extra registration.
+  registerQueryCounterTrackRenderer(trace);
+  registerQuerySliceTrackRenderer(trace);
+  registerVisualizedArgsTrackRenderer(trace);
+
   const hasJsonTrace = traceDetails.traceTypes.includes('json');
 
   const visibleTimeSpan = await computeVisibleTime(
@@ -316,12 +326,17 @@ async function loadTraceIntoEngine(
   // The trace counts as loaded once every plugin has loaded. Measured before
   // the work below, so it covers the same span as before.
   const loadMs = performance.now() - loadStartMs;
-  const pluginsWithTracks = new Set(
-    trace.tracks
-      .getAllTracks()
-      .map((track) => track.pluginId)
-      .filter((pluginId) => pluginId !== undefined),
-  );
+  const pluginsWithTracks = new Set<string>();
+  for (const node of trace.tracks.getCurrentWorkspaceNodes()) {
+    if (node.renderer !== undefined) {
+      const pluginId = trace.tracks.getTrackRenderer(
+        node.renderer.id,
+      )?.pluginId;
+      if (pluginId !== undefined) {
+        pluginsWithTracks.add(pluginId);
+      }
+    }
+  }
   // Analytics sends trace_loaded and the plugin_loaded events from this.
   app.analytics.traceLoaded(
     traceDetails,

@@ -24,7 +24,6 @@ import {
   defineTrackComponent,
   defineTrackParamSetting,
   defineTrackRendererId,
-  type Track,
   type TrackGeometry,
   type TrackRenderContext,
   type TrackSettingDescriptor,
@@ -71,8 +70,11 @@ function makeMockRenderer(): Renderer {
   };
 }
 
+const BASIC_RENDERER = defineTrackRendererId('test.basic', z.object({}));
+
 let mockTrack: ReturnType<typeof makeMockTrack>;
-let td: Track;
+let workspaces: WorkspaceManagerImpl;
+let trackNode: TrackNode;
 let trackManager: TrackManagerImpl;
 const visibleWindow = new HighPrecisionTimeSpan(HighPrecisionTime.ZERO, 0);
 const dummyTrackNode = new TrackNode({name: 'test', uri: 'foo'});
@@ -100,36 +102,53 @@ const dummyCtx: TrackRenderContext = {
 
 beforeEach(() => {
   mockTrack = makeMockTrack();
-  td = {
-    uri: 'test',
-    renderer: mockTrack,
-  };
-  trackManager = new TrackManagerImpl();
-  trackManager.registerTrack(td);
+  workspaces = new WorkspaceManagerImpl();
+  trackManager = new TrackManagerImpl(workspaces);
+  trackManager.registerTrackRenderer(
+    defineTrackComponent({
+      id: BASIC_RENDERER.id,
+      schema: BASIC_RENDERER.schema,
+      pluginId: 'test.plugin',
+      createInstance: () => ({
+        render: (ctx) => mockTrack.render(ctx),
+        getHeight: () => mockTrack.getHeight(),
+        getSliceVerticalBounds: (d) => mockTrack.getSliceVerticalBounds(d),
+        getTrackShellButtons: () => mockTrack.getTrackShellButtons(),
+        onMouseMove: (e) => mockTrack.onMouseMove(e),
+        onMouseClick: (e) => mockTrack.onMouseClick(e),
+        onMouseOut: () => mockTrack.onMouseOut(),
+      }),
+    }),
+  );
+  trackNode = new TrackNode({
+    name: 'test',
+    renderer: BASIC_RENDERER.bind({}),
+  });
+  workspaces.currentWorkspace.addChildLast(trackNode);
 });
 
 describe('TrackManager', () => {
   it('calls render on the track', () => {
-    const entry = ensureExists(trackManager.getWrappedTrack(td.uri));
+    const entry = ensureExists(trackManager.getWrappedTrack(trackNode.key));
 
     entry.render(dummyCtx);
     expect(mockTrack.render).toHaveBeenCalledTimes(1);
     expect(mockTrack.render).toHaveBeenCalledWith(dummyCtx);
   });
 
-  it('reuses tracks across render cycles', () => {
-    const first = ensureExists(trackManager.getWrappedTrack(td.uri));
+  it('reuses mounted instance across render cycles', () => {
+    const first = ensureExists(trackManager.getWrappedTrack(trackNode.key));
     first.render(dummyCtx);
 
-    const second = ensureExists(trackManager.getWrappedTrack(td.uri));
+    const second = ensureExists(trackManager.getWrappedTrack(trackNode.key));
     second.render(dummyCtx);
 
-    expect(first).toBe(second);
+    expect(trackManager.mountedInstanceCount).toBe(1);
     expect(mockTrack.render).toHaveBeenCalledTimes(2);
   });
 
   it('contains crash inside render()', () => {
-    const entry = ensureExists(trackManager.getWrappedTrack(td.uri));
+    const entry = ensureExists(trackManager.getWrappedTrack(trackNode.key));
     const e = new Error('test error');
 
     // Mock crash inside render
@@ -144,7 +163,7 @@ describe('TrackManager', () => {
   });
 
   it('does not call render after crash', () => {
-    const entry = ensureExists(trackManager.getWrappedTrack(td.uri));
+    const entry = ensureExists(trackManager.getWrappedTrack(trackNode.key));
     const e = new Error('test error');
 
     // Mock crash inside render
@@ -160,14 +179,10 @@ describe('TrackManager', () => {
     expect(mockTrack.render).toHaveBeenCalledTimes(1);
   });
 
-  it('exposes the track renderer', () => {
-    const entry = ensureExists(trackManager.getWrappedTrack(td.uri));
-    expect(entry.track).toBe(mockTrack);
-  });
-
-  it('exposes the track descriptor', () => {
-    const entry = ensureExists(trackManager.getWrappedTrack(td.uri));
-    expect(entry.desc).toBe(td);
+  it('exposes track key and pluginId', () => {
+    const entry = ensureExists(trackManager.getWrappedTrack(trackNode.key));
+    expect(entry.key).toBe(trackNode.key);
+    expect(entry.pluginId).toBe('test.plugin');
   });
 });
 

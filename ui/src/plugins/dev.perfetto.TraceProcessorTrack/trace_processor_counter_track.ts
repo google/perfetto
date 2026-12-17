@@ -12,15 +12,253 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import {z} from 'zod';
 import {Time} from '../../base/time';
 import {
+  type ChartHeightSize,
+  chartSizeDescriptor,
   CounterTrack,
   type CounterTrackAttrs,
+  yDisplayDescriptor,
+  type YMode,
+  yModeDescriptor,
+  type YRange,
+  yRangeRoundingDescriptor,
+  yRangeSettingDescriptor,
 } from '../../components/tracks/counter_track';
+import {QUERY_COUNTER_CHART_HEIGHT_SCHEMA} from '../../components/tracks/query_counter_track';
 import type {TrackEventDetails} from '../../public/selection';
-import type {TrackMouseEvent} from '../../public/track';
+import type {Trace} from '../../public/trace';
+import {
+  defineTrackComponent,
+  defineTrackParamSetting,
+  defineTrackRendererId,
+  type TrackComponentInstance,
+  type TrackMouseEvent,
+} from '../../public/track';
 import {LONG, LONG_NULL, NUM} from '../../trace_processor/query_result';
 import {CounterDetailsPanel} from './counter_details_panel';
+import {COUNTER_TRACK_SCHEMAS} from './counter_tracks';
+
+export const TP_COUNTER_TRACK_PARAMS_SCHEMA = z.object({
+  trackId: z.number(),
+  trackName: z.string(),
+  rootTable: z.string().optional(),
+  sqlSource: z.string().optional(),
+  unit: z.string().optional(),
+  rateUnit: z.string().optional(),
+  yMode: z.enum(['value', 'delta', 'rate']).optional(),
+  yRange: z.enum(['all', 'viewport']).optional(),
+  yDisplay: z.enum(['zero', 'minmax', 'log']).optional(),
+  yRangeRounding: z.enum(['strict', 'human_readable']).optional(),
+  chartHeightSize: QUERY_COUNTER_CHART_HEIGHT_SCHEMA.optional(),
+  yOverrideMinimum: z.number().optional(),
+  yOverrideMaximum: z.number().optional(),
+  yRangeSharingKey: z.string().optional(),
+  description: z.string().optional(),
+  schemaType: z.string().optional(),
+});
+
+export type TraceProcessorCounterTrackParams = z.infer<
+  typeof TP_COUNTER_TRACK_PARAMS_SCHEMA
+>;
+
+export const TP_COUNTER_TRACK_RENDERER = defineTrackRendererId(
+  'dev.perfetto.TraceProcessorCounterTrack',
+  TP_COUNTER_TRACK_PARAMS_SCHEMA,
+);
+
+const counterSchemaByType = new Map(
+  COUNTER_TRACK_SCHEMAS.map((s) => [s.type, s]),
+);
+
+function resolveCounterSqlSource(params: TraceProcessorCounterTrackParams) {
+  const rootTable = params.rootTable ?? 'counter';
+  return (
+    params.sqlSource ??
+    `
+      select id, ts, value, arg_set_id
+      from ${rootTable}
+      where track_id = ${params.trackId}
+    `
+  );
+}
+
+export function registerTraceProcessorCounterTrackRenderer(trace: Trace): void {
+  if (
+    trace.tracks.getTrackRenderer(TP_COUNTER_TRACK_RENDERER.id) !== undefined
+  ) {
+    return;
+  }
+
+  trace.tracks.registerTrackRenderer(
+    defineTrackComponent<TraceProcessorCounterTrackParams>({
+      id: TP_COUNTER_TRACK_RENDERER.id,
+      schema: TP_COUNTER_TRACK_PARAMS_SCHEMA,
+      description: (params) => {
+        const schema =
+          params.schemaType !== undefined
+            ? counterSchemaByType.get(params.schemaType)
+            : undefined;
+        const renderer = schema?.description?.({
+          name: params.trackName,
+          description: params.description,
+        });
+        if (renderer !== undefined) {
+          return renderer();
+        }
+        return params.description;
+      },
+      settings: [
+        defineTrackParamSetting({
+          descriptor: yModeDescriptor,
+          getValue: (p: TraceProcessorCounterTrackParams): YMode =>
+            p.yMode ?? 'value',
+          setValue: (p, yMode) => ({...p, yMode}),
+        }),
+        defineTrackParamSetting({
+          descriptor: yRangeSettingDescriptor,
+          getValue: (p: TraceProcessorCounterTrackParams): YRange =>
+            p.yRange ?? 'all',
+          setValue: (p, yRange) => ({...p, yRange}),
+        }),
+        defineTrackParamSetting({
+          descriptor: yDisplayDescriptor,
+          getValue: (
+            p: TraceProcessorCounterTrackParams,
+          ): 'zero' | 'minmax' | 'log' => p.yDisplay ?? 'zero',
+          setValue: (p, yDisplay) => ({...p, yDisplay}),
+        }),
+        defineTrackParamSetting({
+          descriptor: yRangeRoundingDescriptor,
+          getValue: (
+            p: TraceProcessorCounterTrackParams,
+          ): 'strict' | 'human_readable' =>
+            p.yRangeRounding ?? 'human_readable',
+          setValue: (p, yRangeRounding) => ({...p, yRangeRounding}),
+        }),
+        defineTrackParamSetting({
+          descriptor: chartSizeDescriptor,
+          getValue: (p: TraceProcessorCounterTrackParams): ChartHeightSize =>
+            p.chartHeightSize ?? 1,
+          setValue: (p, chartHeightSize) => ({...p, chartHeightSize}),
+        }),
+      ],
+      createInstance: ({
+        trackKey,
+      }): TrackComponentInstance<TraceProcessorCounterTrackParams> => {
+        let track: TraceProcessorCounterTrack | undefined;
+
+        const syncTrack = (
+          params: TraceProcessorCounterTrackParams,
+        ): TraceProcessorCounterTrack => {
+          if (track === undefined) {
+            track = new TraceProcessorCounterTrack({
+              trace,
+              uri: trackKey,
+              trackId: params.trackId,
+              trackName: params.trackName,
+              rootTable: params.rootTable,
+              sqlSource: params.sqlSource,
+              unit: params.unit,
+              rateUnit: params.rateUnit,
+              yMode: params.yMode,
+              yRange: params.yRange,
+              yDisplay: params.yDisplay,
+              yRangeRounding: params.yRangeRounding,
+              chartHeightSize: params.chartHeightSize,
+              yOverrideMinimum: params.yOverrideMinimum,
+              yOverrideMaximum: params.yOverrideMaximum,
+              yRangeSharingKey: params.yRangeSharingKey,
+            });
+          } else {
+            track.setDisplayOptions({
+              yMode: params.yMode ?? 'value',
+              yRange: params.yRange ?? 'all',
+              yDisplay: params.yDisplay ?? 'zero',
+              yRangeRounding: params.yRangeRounding ?? 'human_readable',
+              chartHeightSize: params.chartHeightSize ?? 1,
+              unit: params.unit,
+              rateUnit: params.rateUnit,
+              yOverrideMinimum: params.yOverrideMinimum,
+              yOverrideMaximum: params.yOverrideMaximum,
+              yRangeSharingKey: params.yRangeSharingKey,
+            });
+          }
+          return track;
+        };
+
+        return {
+          render(ctx, params) {
+            return syncTrack(params).render(ctx);
+          },
+          getHeight(params) {
+            return syncTrack(params).getHeight();
+          },
+          onMouseMove(event, params) {
+            syncTrack(params).onMouseMove(event);
+          },
+          onMouseClick(event, params) {
+            return syncTrack(params).onMouseClick(event);
+          },
+          onMouseOut(params) {
+            syncTrack(params).onMouseOut();
+          },
+          renderTooltip(params) {
+            return syncTrack(params).renderTooltip();
+          },
+          [Symbol.dispose]() {
+            track?.[Symbol.dispose]();
+          },
+        };
+      },
+      async resolveEventBounds(eventId, params) {
+        const rootTable = params.rootTable ?? 'counter';
+        const query = `
+          WITH CTE AS (
+            SELECT
+              id,
+              ts as leftTs
+            FROM ${rootTable}
+            WHERE track_id = ${params.trackId} AND id = ${eventId}
+          )
+          SELECT
+            *,
+            (
+              SELECT
+                ts
+              FROM ${rootTable}
+              WHERE track_id = ${params.trackId} AND ts > leftTs
+              ORDER BY ts ASC
+              LIMIT 1
+            ) as rightTs
+          FROM CTE
+        `;
+        const counter = await trace.engine.query(query);
+        const row = counter.maybeFirstRow({
+          leftTs: LONG,
+          rightTs: LONG_NULL,
+        });
+        if (row === undefined) return undefined;
+        const leftTs = Time.fromRaw(row.leftTs);
+        const rightTs =
+          row.rightTs !== null ? Time.fromRaw(row.rightTs) : leftTs;
+        return {ts: leftTs, dur: rightTs - leftTs};
+      },
+      detailsPanel(_sel, params) {
+        const unit = params.unit ?? '';
+        const rateUnit = params.rateUnit ?? `\u0394${unit}/s`;
+        return new CounterDetailsPanel(
+          trace,
+          params.trackName,
+          unit,
+          rateUnit,
+          resolveCounterSqlSource(params),
+        );
+      },
+    }),
+  );
+}
 
 export interface TraceProcessorCounterTrackAttrs extends Omit<
   CounterTrackAttrs,

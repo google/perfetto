@@ -198,9 +198,9 @@ export function createProfilingTrack(
 }
 
 /**
- * Internal function to render the details panel for a profiling sample.
+ * Renders the details panel for a profiling sample.
  */
-function renderProfilingDetailsPanel(
+export function renderProfilingDetailsPanel(
   trace: Trace,
   ts: time,
   config: Omit<ProfilingTrackConfig, 'dataset'>,

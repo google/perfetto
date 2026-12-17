@@ -15,6 +15,7 @@
 import {NUM} from '../../trace_processor/query_result';
 import type {Trace} from '../../public/trace';
 import type {PerfettoPlugin} from '../../public/plugin';
+import {PROCESS_FACET, THREAD_FACET} from '../../public/track';
 import FramesPlugin, {
   getProcessFrameTimelineUris,
 } from '../dev.perfetto.Frames';
@@ -59,11 +60,13 @@ export default class implements PerfettoPlugin {
       name: 'Pin: System UI Related Tracks',
       callback: () => {
         ctx.currentWorkspace.flatTracks.forEach((track) => {
-          if (!track.uri) return;
           // Ensure we only grab tracks that are in the SysUI process group
-          if (!track.uri.startsWith(`/process_${sysuiUpid}`)) return;
+          const trackUpid =
+            track.getFacet(PROCESS_FACET)?.upid ??
+            track.getFacet(THREAD_FACET)?.upid;
+          if (trackUpid !== sysuiUpid) return;
           if (
-            !frameTimelineUris.has(track.uri) &&
+            !frameTimelineUris.has(track.key) &&
             !TRACKS_TO_PIN.some((trackName) => track.name.startsWith(trackName))
           ) {
             return;

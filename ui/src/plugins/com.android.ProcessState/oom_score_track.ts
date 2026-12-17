@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import m from 'mithril';
+import {z} from 'zod';
 import {Duration, Time, type time} from '../../base/time';
 import {CounterTrack} from '../../components/tracks/counter_track';
 import {DurationWidget} from '../../components/widgets/duration';
@@ -20,7 +21,12 @@ import {Timestamp} from '../../components/widgets/timestamp';
 import type {TrackEventDetailsPanel} from '../../public/details_panel';
 import type {TrackEventSelection} from '../../public/selection';
 import type {Trace} from '../../public/trace';
-import type {TrackMouseEvent} from '../../public/track';
+import {
+  defineTrackComponent,
+  defineTrackRendererId,
+  type TrackComponentInstance,
+  type TrackMouseEvent,
+} from '../../public/track';
 import {
   LONG,
   LONG_NULL,
@@ -33,6 +39,96 @@ import {GridLayout} from '../../widgets/grid_layout';
 import {Section} from '../../widgets/section';
 import {Tree, TreeNode} from '../../widgets/tree';
 import {oomScoreChanges} from './aggregators';
+
+export const OOM_SCORE_TRACK_PARAMS_SCHEMA = z.object({
+  upid: z.number(),
+  label: z.string(),
+  processEnd: z.string().optional(),
+  description: z.string().optional(),
+});
+
+export type OomScoreTrackParams = z.infer<typeof OOM_SCORE_TRACK_PARAMS_SCHEMA>;
+
+export const OOM_SCORE_TRACK_RENDERER = defineTrackRendererId(
+  'com.android.ProcessStateOomScoreTrack',
+  OOM_SCORE_TRACK_PARAMS_SCHEMA,
+);
+
+export function registerOomScoreTrackRenderer(trace: Trace): void {
+  if (trace.tracks.getTrackRenderer(OOM_SCORE_TRACK_RENDERER.id) !== undefined) {
+    return;
+  }
+
+  trace.tracks.registerTrackRenderer(
+    defineTrackComponent<OomScoreTrackParams>({
+      id: OOM_SCORE_TRACK_RENDERER.id,
+      schema: OOM_SCORE_TRACK_PARAMS_SCHEMA,
+      description: (params) => params.description,
+      createInstance: ({
+        trackKey,
+      }): TrackComponentInstance<OomScoreTrackParams> => {
+        let track: OomScoreTrack | undefined;
+        let currentKey: string | undefined;
+
+        const ensureTrack = (params: OomScoreTrackParams) => {
+          const key = `${params.upid}|${params.label}|${params.processEnd ?? ''}`;
+          if (track === undefined || currentKey !== key) {
+            track?.[Symbol.dispose]?.();
+            track = new OomScoreTrack(
+              trace,
+              trackKey,
+              params.upid,
+              params.label,
+              params.processEnd !== undefined
+                ? Time.fromRaw(BigInt(params.processEnd))
+                : undefined,
+            );
+            currentKey = key;
+          }
+          return track;
+        };
+
+        return {
+          render(ctx, params) {
+            return ensureTrack(params).render(ctx);
+          },
+          getHeight(params) {
+            return ensureTrack(params).getHeight();
+          },
+          onMouseMove(event, params) {
+            ensureTrack(params).onMouseMove(event);
+          },
+          onMouseClick(event, params) {
+            return ensureTrack(params).onMouseClick(event);
+          },
+          onMouseOut(params) {
+            ensureTrack(params).onMouseOut();
+          },
+          renderTooltip(params) {
+            return ensureTrack(params).renderTooltip();
+          },
+          [Symbol.dispose]() {
+            track?.[Symbol.dispose]?.();
+          },
+        };
+      },
+      async resolveEventBounds(eventId, params) {
+        const res = await trace.engine.query(`
+          SELECT ts, dur FROM (${oomScoreChanges([params.upid])}) WHERE id = ${eventId}
+        `);
+        const row = res.maybeFirstRow({ts: LONG, dur: LONG});
+        if (row === undefined) return undefined;
+        return {
+          ts: Time.fromRaw(row.ts),
+          dur: Duration.fromRaw(row.dur),
+        };
+      },
+      detailsPanel(_sel, params) {
+        return new OomScoreDetailsPanel(trace, params.upid, params.label);
+      },
+    }),
+  );
+}
 
 /** OOM score of one process; clicking a step shows that score change. */
 export class OomScoreTrack extends CounterTrack {

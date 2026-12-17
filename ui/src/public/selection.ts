@@ -16,7 +16,6 @@ import type m from 'mithril';
 import {arrayEquals} from '../base/array_utils';
 import type {FeatureName} from '../base/feature_name';
 import type {duration, time, TimeSpan} from '../base/time';
-import type {Track} from './track';
 import type {TrackNode} from './workspace';
 
 export interface ContentWithLoadingFlag {
@@ -190,6 +189,12 @@ export interface SelectionManager {
   getTimeSpanOfSelection(): TimeSpan | undefined;
 
   /**
+   * Register a custom SQL selection resolver for `selectSqlEvent` /
+   * `resolveSqlEvents` on a specific SQL table name.
+   */
+  registerSqlSelectionResolver(resolver: SqlSelectionResolver): Disposable;
+
+  /**
    * Register a new tab under the selection details panel.
    */
   registerSelectionTab(tab: SelectionTab): void;
@@ -249,13 +254,9 @@ export interface Area {
 export interface AreaSelection extends Area {
   readonly kind: 'area';
 
-  // This array contains the resolved Tracks from Area.trackUris. The resolution
-  // is done by SelectionManager whenever a kind='area' selection is performed.
-  readonly tracks: ReadonlyArray<Track>;
-
   // Resolved TrackNode entities for Area.trackUris, allowing area selection
   // consumers to inspect typed facets and renderer params directly.
-  readonly trackNodes?: ReadonlyArray<TrackNode>;
+  readonly trackNodes: ReadonlyArray<TrackNode>;
 }
 
 export interface NoteSelection {
@@ -269,8 +270,8 @@ export interface EmptySelection {
 
 export interface SqlSelectionResolver {
   readonly sqlTableName: string;
-  readonly callback: (
-    id: number,
-    sqlTable: string,
-  ) => Promise<{trackUri: string; eventId: number} | undefined>;
+  readonly resolve: (
+    ids: ReadonlyArray<number>,
+    nodes: ReadonlyArray<TrackNode>,
+  ) => Promise<ReadonlyArray<{trackUri: string; eventId: number}>>;
 }

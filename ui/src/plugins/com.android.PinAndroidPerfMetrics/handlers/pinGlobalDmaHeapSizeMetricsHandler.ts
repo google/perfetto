@@ -31,12 +31,12 @@ export class PinGlobalDmaHeapSizeMetricsHandler implements MetricHandler {
 
   public addMetricTrack(_metricData: MetricData, ctx: Trace) {
     const dmaHeapTracks = ctx.currentWorkspace.flatTracks.filter(
-      (t) => t.uri !== undefined && t.name === 'mem.dma_heap',
+      (t) => t.renderer !== undefined && t.name === 'mem.dma_heap',
     );
 
     const dmaBufferTracks = ctx.currentWorkspace.flatTracks.filter(
       (t) =>
-        t.uri !== undefined &&
+        t.renderer !== undefined &&
         // We have many 'mem.dma_buffer' tracks, we only interested in global one
         t.name === 'mem.dma_buffer' &&
         t.parent?.name === 'mem.dma_heap',

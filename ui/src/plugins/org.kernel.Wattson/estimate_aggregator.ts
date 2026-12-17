@@ -13,13 +13,13 @@
 // limitations under the License.
 
 import m from 'mithril';
-import {exists} from '../../base/utils';
 import {
   type Aggregator,
   type AggregatorGridConfig,
   createAggregationData,
 } from '../../components/aggregation_adapter';
 import type {Area, AreaSelection} from '../../public/selection';
+import {TRACK_KIND_FACET} from '../../public/track';
 import type {Engine} from '../../trace_processor/engine';
 import type {SqlValue} from '../../trace_processor/query_result';
 import {createPerfettoTable} from '../../trace_processor/sql_utils';
@@ -28,6 +28,7 @@ import {
   CPUSS_ESTIMATE_TRACK_KIND,
   GPUSS_ESTIMATE_TRACK_KIND,
   TPUSS_ESTIMATE_TRACK_KIND,
+  WATTSON_ESTIMATE_FACET,
 } from './track_kinds';
 
 export class WattsonEstimateSelectionAggregator implements Aggregator {
@@ -36,14 +37,16 @@ export class WattsonEstimateSelectionAggregator implements Aggregator {
 
   probe(area: AreaSelection) {
     const estimateTracks: string[] = [];
-    for (const trackInfo of area.tracks) {
+    for (const node of area.trackNodes ?? []) {
+      const kinds = node.getFacet(TRACK_KIND_FACET)?.kinds;
+      const estimate = node.getFacet(WATTSON_ESTIMATE_FACET);
       if (
-        (trackInfo?.tags?.kinds?.includes(CPUSS_ESTIMATE_TRACK_KIND) ||
-          trackInfo?.tags?.kinds?.includes(GPUSS_ESTIMATE_TRACK_KIND) ||
-          trackInfo?.tags?.kinds?.includes(TPUSS_ESTIMATE_TRACK_KIND)) &&
-        exists(trackInfo.tags?.wattson)
+        (kinds?.includes(CPUSS_ESTIMATE_TRACK_KIND) ||
+          kinds?.includes(GPUSS_ESTIMATE_TRACK_KIND) ||
+          kinds?.includes(TPUSS_ESTIMATE_TRACK_KIND)) &&
+        estimate !== undefined
       ) {
-        estimateTracks.push(`${trackInfo.tags.wattson}`);
+        estimateTracks.push(estimate.wattson);
       }
     }
     if (estimateTracks.length === 0) return undefined;

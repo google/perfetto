@@ -20,7 +20,6 @@ import {
   type AggregatorGridConfig,
   createAggregationData,
   createIITable,
-  selectTracksAndGetDataset,
 } from '../../components/aggregation_adapter';
 import {formatDurationValue} from '../../components/aggregation_panel';
 import type {ColumnSchema} from '../../components/widgets/datagrid/datagrid_schema';
@@ -29,9 +28,13 @@ import {Timestamp} from '../../components/widgets/timestamp';
 import type {AreaSelection} from '../../public/selection';
 import type {Trace} from '../../public/trace';
 import type {Engine} from '../../trace_processor/engine';
-import {SourceDataset} from '../../trace_processor/dataset';
+import {SourceDataset, UnionDataset} from '../../trace_processor/dataset';
 import {LONG, NUM, STR} from '../../trace_processor/query_result';
 import {createPerfettoTable} from '../../trace_processor/sql_utils';
+import {
+  ACTUAL_FRAMES_TRACK_RENDERER,
+  buildActualFramesDataset,
+} from './actual_frames_track';
 
 export const ACTUAL_FRAMES_SLICE_TRACK_KIND = 'ActualFramesSliceTrack';
 
@@ -41,26 +44,29 @@ export class FrameSelectionAggregator implements Aggregator {
   constructor(private readonly trace: Trace) {}
 
   probe(area: AreaSelection): Aggregation | undefined {
-    const tracksDataset = selectTracksAndGetDataset(
-      area.tracks,
-      {
-        id: NUM,
-        ts: LONG,
-        dur: LONG,
-        jank_type: STR,
-        track_id: NUM,
-      },
-      ACTUAL_FRAMES_SLICE_TRACK_KIND,
-    );
-
-    if (!tracksDataset) return undefined;
+    const datasets = [];
+    for (const node of area.trackNodes ?? []) {
+      const params = node.getRendererParams(ACTUAL_FRAMES_TRACK_RENDERER);
+      if (params !== undefined && !params.useExperimentalJank) {
+        datasets.push(buildActualFramesDataset(params.upid, params.layerName));
+      }
+    }
+    if (datasets.length === 0) return undefined;
+    const tracksDataset = UnionDataset.create(datasets);
 
     // The per-layer tracks show a subset of the frames of their process'
     // 'Actual Timeline', so a frame can be shown by more than one of the
     // selected tracks. Make sure each frame is only counted once.
+    const schema = {
+      id: NUM,
+      ts: LONG,
+      dur: LONG,
+      jank_type: STR,
+      track_id: NUM,
+    };
     const dataset = new SourceDataset({
-      src: `select distinct * from (${tracksDataset.query()})`,
-      schema: tracksDataset.schema,
+      src: `select distinct * from (${tracksDataset.query(schema)})`,
+      schema,
     });
 
     return {

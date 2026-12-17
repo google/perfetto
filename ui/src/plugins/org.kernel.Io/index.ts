@@ -12,10 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {TrackNode} from '../../public/workspace';
-import type {Trace} from '../../public/trace';
+import {QUERY_COUNTER_TRACK_RENDERER} from '../../components/tracks/query_counter_track';
 import type {PerfettoPlugin} from '../../public/plugin';
-import {CounterTrack} from '../../components/tracks/counter_track';
+import type {Trace} from '../../public/trace';
+import {TRACK_KIND_FACET} from '../../public/track';
+import {COUNTER_TRACK_KIND} from '../../public/track_kinds';
+import {TrackNode} from '../../public/workspace';
 import type {Engine} from '../../trace_processor/engine';
 import {NUM} from '../../trace_processor/query_result';
 
@@ -30,25 +32,19 @@ export default class implements PerfettoPlugin {
       isSummary: true,
     });
     for (const device of devices) {
-      const uri = `/queued_io_request_count/device_${device['id']}`;
       const name = `dev major:${device['major']} minor:${device['minor']}`;
-      const track = await CounterTrack.createMaterialized({
-        trace: ctx,
-        uri,
-        sqlSource: `
-          SELECT ts, ops_in_queue_or_device as value
-          FROM linux_active_block_io_operations_by_device
-          WHERE dev = ${String(device['id'])}
-        `,
+      const node = new TrackNode({
+        name,
+        renderer: QUERY_COUNTER_TRACK_RENDERER.bind({
+          sqlSource: `
+            SELECT ts, ops_in_queue_or_device as value
+            FROM linux_active_block_io_operations_by_device
+            WHERE dev = ${String(device['id'])}
+          `,
+          modules: ['linux.block_io'],
+        }),
+        facets: [TRACK_KIND_FACET.bind({kinds: [COUNTER_TRACK_KIND]})],
       });
-      ctx.tracks.registerTrack({
-        uri,
-        tags: {
-          device: device['id'],
-        },
-        renderer: track,
-      });
-      const node = new TrackNode({uri, name});
       group.addChildInOrder(node);
     }
     if (group.children.length) {

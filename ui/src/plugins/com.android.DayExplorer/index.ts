@@ -13,11 +13,11 @@
 // limitations under the License.
 
 import m from 'mithril';
-import {uuidv4} from '../../base/uuid';
 import type {Storage, Trace} from '../../public/trace';
 import StandardGroupsPlugin from '../dev.perfetto.StandardGroups';
 import type {PerfettoPlugin} from '../../public/plugin';
-import {CounterTrack} from '../../components/tracks/counter_track';
+import {defineTrackFacet, TRACK_KIND_FACET} from '../../public/track';
+import {QUERY_COUNTER_TRACK_RENDERER} from '../../components/tracks/query_counter_track';
 import {TrackNode} from '../../public/workspace';
 import {STR, LONG, LONG_NULL, NUM} from '../../trace_processor/query_result';
 import {SourceDataset} from '../../trace_processor/dataset';
@@ -37,6 +37,13 @@ import SupportPlugin from '../com.android.AndroidLongBatterySupport';
 import {z} from 'zod';
 
 const DAY_EXPLORER_TRACK_KIND = 'day_explorer_counter_track';
+
+export const DAY_EXPLORER_TRACK_FACET = defineTrackFacet(
+  'com.android.DayExplorerTrack',
+  z.object({
+    trackId: z.number(),
+  }),
+);
 
 export const DAY_EXPLORER_PLUGIN_STATE_SCHEMA = z.object({
   areaSelectionFlamegraphState: TREE_EXPLORER_STATE_SCHEMA.optional(),
@@ -97,8 +104,7 @@ export default class DayExplorerPlugin implements PerfettoPlugin {
       const groupKey = `_day_explorer_ui_hierarchy_under_${parentId}`;
       const trackName = `${childIter.display_name} - ${childIter.energy_mwh}mWh`;
 
-      const node = await this.createDayExplorerTrack(
-        ctx,
+      const node = this.createDayExplorerTrack(
         trackName,
         groupKey,
         query,
@@ -109,33 +115,22 @@ export default class DayExplorerPlugin implements PerfettoPlugin {
     }
   }
 
-  private async createDayExplorerTrack(
-    ctx: Trace,
+  private createDayExplorerTrack(
     name: string,
     groupKey: string,
     query: string,
     trackId: number,
-  ): Promise<TrackNode> {
-    const uri = `/day_explorer_${uuidv4()}`;
-    const renderer = await CounterTrack.createMaterialized({
-      trace: ctx,
-      uri,
-      sqlSource: query,
-      yRangeSharingKey: groupKey,
-    });
-
-    ctx.tracks.registerTrack({
-      uri,
-      renderer,
-      tags: {
-        kinds: [DAY_EXPLORER_TRACK_KIND],
-        trackId: trackId,
-      },
-    });
-
+  ): TrackNode {
     return new TrackNode({
       name,
-      uri,
+      renderer: QUERY_COUNTER_TRACK_RENDERER.bind({
+        sqlSource: query,
+        yRangeSharingKey: groupKey,
+      }),
+      facets: [
+        DAY_EXPLORER_TRACK_FACET.bind({trackId}),
+        TRACK_KIND_FACET.bind({kinds: [DAY_EXPLORER_TRACK_KIND]}),
+      ],
     });
   }
 
@@ -189,15 +184,10 @@ export default class DayExplorerPlugin implements PerfettoPlugin {
     // If a physical track is selected, we exclude label roots to avoid double-counting.
     const selectedTrackIds: number[] = [];
 
-    for (const trackInfo of currentSelection.tracks) {
-      if (
-        trackInfo?.tags?.kinds?.includes(DAY_EXPLORER_TRACK_KIND) &&
-        trackInfo.tags.trackId !== undefined
-      ) {
-        const trackId = trackInfo.tags.trackId;
-        if (typeof trackId === 'number') {
-          selectedTrackIds.push(trackId);
-        }
+    for (const node of currentSelection.trackNodes ?? []) {
+      const facet = node.getFacet(DAY_EXPLORER_TRACK_FACET);
+      if (facet !== undefined) {
+        selectedTrackIds.push(facet.trackId);
       }
     }
 

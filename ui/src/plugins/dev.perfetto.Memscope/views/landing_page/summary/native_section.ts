@@ -505,7 +505,7 @@ export class NativeSection implements m.ClassComponent<NativeSectionAttrs> {
         controls: showAreaInTimelineLink(
           trace,
           findProcessTrack(trace, upid, (k) => k.startsWith('heap_profile:'))
-            ?.uri,
+            ?.key,
           data.rangeStart,
           data.rangeEnd,
         ),

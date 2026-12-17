@@ -12,10 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import type {Track} from '../../public/track';
+import {QUERY_SLICE_TRACK_RENDERER} from '../../components/tracks/query_slice_track';
+import {TP_SLICE_FACET} from '../../public/track';
+import type {TrackNode} from '../../public/workspace';
 import {SourceDataset, UnionDataset} from '../../trace_processor/dataset';
 import type {Engine} from '../../trace_processor/engine';
 import {LONG, NUM, STR_NULL} from '../../trace_processor/query_result';
+import {stripTrailingSemicolons} from '../../trace_processor/sql_utils';
 
 export type ApproachType =
   'uri_string' | 'track_index' | 'groupid' | 'no_lineage';
@@ -35,6 +38,35 @@ const SLICELIKE_SPEC = {
   ts: LONG,
   dur: LONG,
 };
+
+function getSliceDatasetForNode(node: TrackNode): SourceDataset | undefined {
+  const tpSlice = node.getFacet(TP_SLICE_FACET);
+  if (tpSlice !== undefined && tpSlice.trackIds.length > 0) {
+    return new SourceDataset({
+      src: 'slice',
+      schema: SLICELIKE_SPEC,
+      filter:
+        tpSlice.trackIds.length === 1
+          ? {col: 'track_id', eq: tpSlice.trackIds[0]!}
+          : {col: 'track_id', in: tpSlice.trackIds},
+    });
+  }
+
+  const querySlice = node.getRendererParams(QUERY_SLICE_TRACK_RENDERER);
+  if (
+    querySlice !== undefined &&
+    querySlice.hasId === true &&
+    querySlice.hasDur !== false &&
+    querySlice.hasName !== false
+  ) {
+    return new SourceDataset({
+      src: stripTrailingSemicolons(querySlice.sqlSource),
+      schema: SLICELIKE_SPEC,
+    });
+  }
+
+  return undefined;
+}
 
 const CTE_CHUNK_SIZE = 500;
 
@@ -69,20 +101,20 @@ function buildUnionQuery(queries: string[]): string {
 interface TrackGroup {
   groupId: number;
   partitionCol: string;
-  tracks: Track[];
+  tracks: TrackNode[];
   datasets: SourceDataset[];
 }
 
 /**
  * Groups tracks by their dataset source, extracting partition info.
  */
-function groupTracksBySource(tracks: ReadonlyArray<Track>): TrackGroup[] {
+function groupTracksBySource(tracks: ReadonlyArray<TrackNode>): TrackGroup[] {
   const sourceGroups = new Map<string, TrackGroup>();
   let nextGroupId = 0;
 
   for (const track of tracks) {
-    const dataset = track.renderer.getDataset?.();
-    if (!dataset || !(dataset instanceof SourceDataset)) continue;
+    const dataset = getSliceDatasetForNode(track);
+    if (!dataset) continue;
     if (!dataset.implements(SLICELIKE_SPEC)) continue;
 
     let group = sourceGroups.get(dataset.src);
@@ -104,23 +136,23 @@ function groupTracksBySource(tracks: ReadonlyArray<Track>): TrackGroup[] {
 
 /**
  * Approach 1: URI String Literals
- * Each track's URI injected as a string literal in UNION ALL
+ * Each track's key injected as a string literal in UNION ALL
  */
 async function benchmarkUriString(
   engine: Engine,
-  tracks: ReadonlyArray<Track>,
+  tracks: ReadonlyArray<TrackNode>,
 ): Promise<BenchmarkResult> {
   const startBuild = performance.now();
 
-  // Build individual queries with URI string literals
+  // Build individual queries with key string literals
   const queries: string[] = [];
   for (const track of tracks) {
-    const dataset = track.renderer.getDataset?.();
-    if (!dataset || !(dataset instanceof SourceDataset)) continue;
+    const dataset = getSliceDatasetForNode(track);
+    if (!dataset) continue;
     if (!dataset.implements(SLICELIKE_SPEC)) continue;
 
     const baseQuery = dataset.query(SLICELIKE_SPEC);
-    queries.push(`SELECT *, '${track.uri}' AS track_uri FROM (${baseQuery})`);
+    queries.push(`SELECT *, '${track.key}' AS track_uri FROM (${baseQuery})`);
   }
 
   if (queries.length === 0) {
@@ -162,7 +194,7 @@ async function benchmarkUriString(
  */
 async function benchmarkTrackIndex(
   engine: Engine,
-  tracks: ReadonlyArray<Track>,
+  tracks: ReadonlyArray<TrackNode>,
 ): Promise<BenchmarkResult> {
   const startBuild = performance.now();
 
@@ -170,8 +202,8 @@ async function benchmarkTrackIndex(
   const queries: string[] = [];
   let trackIndex = 0;
   for (const track of tracks) {
-    const dataset = track.renderer.getDataset?.();
-    if (!dataset || !(dataset instanceof SourceDataset)) continue;
+    const dataset = getSliceDatasetForNode(track);
+    if (!dataset) continue;
     if (!dataset.implements(SLICELIKE_SPEC)) continue;
 
     const baseQuery = dataset.query(SLICELIKE_SPEC);
@@ -220,7 +252,7 @@ async function benchmarkTrackIndex(
  */
 async function benchmarkGroupId(
   engine: Engine,
-  tracks: ReadonlyArray<Track>,
+  tracks: ReadonlyArray<TrackNode>,
 ): Promise<BenchmarkResult> {
   const startBuild = performance.now();
 
@@ -288,14 +320,14 @@ async function benchmarkGroupId(
  */
 async function benchmarkNoLineage(
   engine: Engine,
-  tracks: ReadonlyArray<Track>,
+  tracks: ReadonlyArray<TrackNode>,
 ): Promise<BenchmarkResult> {
   const startBuild = performance.now();
 
   const datasets: SourceDataset[] = [];
   for (const track of tracks) {
-    const dataset = track.renderer.getDataset?.();
-    if (!dataset || !(dataset instanceof SourceDataset)) continue;
+    const dataset = getSliceDatasetForNode(track);
+    if (!dataset) continue;
     if (!dataset.implements(SLICELIKE_SPEC)) continue;
     datasets.push(dataset);
   }
@@ -338,7 +370,7 @@ const RUNS_PER_APPROACH = 3;
 
 type BenchmarkFn = (
   engine: Engine,
-  tracks: ReadonlyArray<Track>,
+  tracks: ReadonlyArray<TrackNode>,
 ) => Promise<BenchmarkResult>;
 
 /**
@@ -377,13 +409,12 @@ function averageResults(results: BenchmarkResult[]): BenchmarkResult {
  */
 export async function runBenchmarks(
   engine: Engine,
-  tracks: ReadonlyArray<Track>,
+  tracks: ReadonlyArray<TrackNode>,
 ): Promise<BenchmarkResult[]> {
   // Filter to only slice-like tracks
-  const sliceTracks = tracks.filter((t) => {
-    const dataset = t.renderer.getDataset?.();
-    return dataset?.implements(SLICELIKE_SPEC);
-  });
+  const sliceTracks = tracks.filter(
+    (t) => getSliceDatasetForNode(t) !== undefined,
+  );
 
   // Define all benchmark functions
   const benchmarks: BenchmarkFn[] = [

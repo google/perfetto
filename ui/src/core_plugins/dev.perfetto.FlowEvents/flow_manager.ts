@@ -48,7 +48,7 @@ export class FlowManager {
 
   constructor(
     private engine: Engine,
-    private trackMgr: TrackManager,
+    _trackMgr: TrackManager,
     private selectionMgr: SelectionManager,
     private raf?: Raf,
     private directFlowsOnlySetting?: Setting<boolean>,
@@ -220,14 +220,6 @@ export class FlowManager {
       number,
       {readonly uri: string; readonly trackIds: ReadonlyArray<number>}
     >();
-    this.trackMgr.getAllTracks().forEach((track) => {
-      const trackIds = track.tags?.trackIds;
-      if (trackIds !== undefined) {
-        trackIds.forEach((trackId) =>
-          trackIdToEntry.set(trackId, {uri: track.uri, trackIds}),
-        );
-      }
-    });
     if (this.workspaces !== undefined) {
       for (const node of this.workspaces.currentWorkspace.allNodes) {
         const facet = node.getFacet(TP_SLICE_FACET);
@@ -440,24 +432,11 @@ export class FlowManager {
   private areaSelected(area: AreaSelection) {
     const trackIds = new Set<number>();
 
-    for (const trackInfo of area.tracks) {
-      const rootTableName = trackInfo.renderer.rootTableName;
-      if (rootTableName === 'slice') {
-        if (trackInfo?.tags?.trackIds) {
-          for (const trackId of trackInfo.tags.trackIds) {
-            trackIds.add(trackId);
-          }
-        }
-      }
-    }
-
-    if (area.trackNodes !== undefined) {
-      for (const node of area.trackNodes) {
-        const facet = node.getFacet(TP_SLICE_FACET);
-        if (facet !== undefined && (facet.rootTable ?? 'slice') === 'slice') {
-          for (const trackId of facet.trackIds) {
-            trackIds.add(trackId);
-          }
+    for (const node of area.trackNodes) {
+      const facet = node.getFacet(TP_SLICE_FACET);
+      if (facet !== undefined && (facet.rootTable ?? 'slice') === 'slice') {
+        for (const trackId of facet.trackIds) {
+          trackIds.add(trackId);
         }
       }
     }
@@ -546,16 +525,13 @@ export class FlowManager {
     }
 
     if (selection.kind === 'track_event') {
-      const isLegacySliceTrack =
-        this.trackMgr.getTrack(selection.trackUri)?.renderer.rootTableName ===
-        'slice';
       const tpSliceFacet = this.workspaces?.currentWorkspace
         .getTrackByUri(selection.trackUri)
         ?.getFacet(TP_SLICE_FACET);
       const isFacetSliceTrack =
         tpSliceFacet !== undefined &&
         (tpSliceFacet.rootTable ?? 'slice') === 'slice';
-      if (isLegacySliceTrack || isFacetSliceTrack) {
+      if (isFacetSliceTrack) {
         this.sliceSelected(selection.eventId);
       } else {
         this.setConnectedFlows([]);

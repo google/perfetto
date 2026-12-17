@@ -17,11 +17,16 @@ import {TrackNode} from '../../public/workspace';
 import {NUM} from '../../trace_processor/query_result';
 import type {Trace} from '../../public/trace';
 import type {PerfettoPlugin} from '../../public/plugin';
-import {createScreenshotsTrack} from './screenshots_track';
+import {
+  registerScreenshotsTrackRenderer,
+  SCREENSHOTS_TRACK_RENDERER,
+} from './screenshots_track';
 
 export default class implements PerfettoPlugin {
   static readonly id = 'dev.perfetto.Screenshots';
   async onTraceLoad(ctx: Trace): Promise<void> {
+    registerScreenshotsTrackRenderer(ctx);
+
     const res = await ctx.engine.query(`
       INCLUDE PERFETTO MODULE android.screenshots;
       select
@@ -31,15 +36,10 @@ export default class implements PerfettoPlugin {
     const {count} = res.firstRow({count: NUM});
 
     if (count > 0) {
-      const uri = '/screenshots';
-      ctx.tracks.registerTrack({
-        uri,
-        renderer: createScreenshotsTrack(ctx, uri),
-      });
       const trackNode = new TrackNode({
-        uri,
         name: 'Screenshots',
         sortOrder: -60,
+        renderer: SCREENSHOTS_TRACK_RENDERER.bind({}),
       });
       ctx.defaultWorkspace.addChildInOrder(trackNode);
     }

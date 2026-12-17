@@ -20,10 +20,10 @@ import {NUM, STR} from '../../trace_processor/query_result';
 import {exists, getOrCreate} from '../../base/utils';
 import StandardGroupsPlugin from '../dev.perfetto.StandardGroups';
 import {TrackNode} from '../../public/workspace';
+import {CPU_FACET, TRACK_KIND_FACET} from '../../public/track';
 import {COUNTER_TRACK_KIND} from '../../public/track_kinds';
 import {sqlNameSafe} from '../../base/string_utils';
-import {CounterTrack} from '../../components/tracks/counter_track';
-import {uuidv4} from '../../base/uuid';
+import {QUERY_COUNTER_TRACK_RENDERER} from '../../components/tracks/query_counter_track';
 import RecordTraceV2Plugin, {
   registerRecordSubpageProvider,
 } from '../dev.perfetto.RecordTraceV2';
@@ -279,26 +279,17 @@ export default class ArmTelemetryPlugin implements PerfettoPlugin {
 
       for (const c of cpus) {
         const tableName = metricTableName(metricName);
-        // Note: It is not possible to deregister track explicitly.
-        // For this reason it is important to have a UID in the URI.
-        const uri = `/arm_telemetry/${metricName}_${c}#${uuidv4()}`;
-        const track = new CounterTrack({
-          trace,
-          uri,
-          sqlSource: `select * from ${tableName} where cpu = ${c}`,
-        });
-        trace.tracks.registerTrack({
-          uri,
-          tags: {
-            kind: COUNTER_TRACK_KIND,
-            cpu: c,
-            groupName: `arm_telemetry/${metricName}`,
-          },
-          renderer: track,
-        });
-
         telemetryRootNode.addChildInOrder(
-          new TrackNode({uri, name: `${metricName} for CPU ${c}`}),
+          new TrackNode({
+            name: `${metricName} for CPU ${c}`,
+            renderer: QUERY_COUNTER_TRACK_RENDERER.bind({
+              sqlSource: `select * from ${tableName} where cpu = ${c}`,
+            }),
+            facets: [
+              TRACK_KIND_FACET.bind({kinds: [COUNTER_TRACK_KIND]}),
+              CPU_FACET.bind({cpu: c}),
+            ],
+          }),
         );
       }
     }

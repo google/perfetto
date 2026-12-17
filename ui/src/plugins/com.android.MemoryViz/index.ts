@@ -12,37 +12,132 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import {z} from 'zod';
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
+import {
+  defineTrackComponent,
+  defineTrackRendererId,
+  PROCESS_FACET,
+  TRACK_KIND_FACET,
+  type TrackComponentInstance,
+} from '../../public/track';
 import {TrackNode} from '../../public/workspace';
-import {CounterTrack} from '../../components/tracks/counter_track';
+import {QUERY_COUNTER_TRACK_RENDERER} from '../../components/tracks/query_counter_track';
+import {QUERY_SLICE_TRACK_RENDERER} from '../../components/tracks/query_slice_track';
 import {SliceTrack} from '../../components/tracks/slice_track';
 import {
   BreakdownTrackAggType,
   BreakdownTracks,
 } from '../../components/tracks/breakdown_tracks';
-import {uuidv4} from '../../base/uuid';
 import {getTimeSpanOfSelectionOrVisibleWindow} from '../../public/utils';
-import type {TimeSpan} from '../../base/time';
+import {Duration, Time, type TimeSpan} from '../../base/time';
 import {SourceDataset} from '../../trace_processor/dataset';
+import {LONG, NUM, STR} from '../../trace_processor/query_result';
 import {
-  LONG,
-  NUM,
-  NUM_NULL,
-  STR,
-  STR_NULL,
-} from '../../trace_processor/query_result';
-import {createPerfettoTable} from '../../trace_processor/sql_utils';
+  createPerfettoTable,
+  sqlValueToSqliteString,
+} from '../../trace_processor/sql_utils';
 import {HSLColor} from '../../base/color';
 import {createAggregationTab} from '../../components/aggregation_adapter';
 import {makeColorScheme} from '../../components/colorizer';
 import StandardGroupsPlugin from '../dev.perfetto.StandardGroups';
 import {
+  LMK_TRACK_FACET,
   LMK_TRACK_KIND,
   LmkSelectionAggregator,
 } from './lmk_selection_aggregator';
 
 const KSWAPD_COLOR = makeColorScheme(new HSLColor('#2196F3')); // Blue 500
+
+export const KSWAPD_TRACK_PARAMS_SCHEMA = z.object({
+  tableName: z.string(),
+});
+
+export type KswapdTrackParams = z.infer<typeof KSWAPD_TRACK_PARAMS_SCHEMA>;
+
+export const KSWAPD_TRACK_RENDERER = defineTrackRendererId(
+  'com.android.MemoryVizKswapdTrack',
+  KSWAPD_TRACK_PARAMS_SCHEMA,
+);
+
+function registerKswapdTrackRenderer(trace: Trace): void {
+  if (trace.tracks.getTrackRenderer(KSWAPD_TRACK_RENDERER.id) !== undefined) {
+    return;
+  }
+
+  trace.tracks.registerTrackRenderer(
+    defineTrackComponent<KswapdTrackParams>({
+      id: KSWAPD_TRACK_RENDERER.id,
+      schema: KSWAPD_TRACK_PARAMS_SCHEMA,
+      description:
+        'Shows when the background page reclaim daemon (kswapd) is running on a CPU. ',
+      createInstance: ({
+        trackKey,
+      }): TrackComponentInstance<KswapdTrackParams> => {
+        let currentParams: KswapdTrackParams | undefined;
+
+        const sliceTrack = SliceTrack.create({
+          trace,
+          uri: trackKey,
+          dataset: () =>
+            new SourceDataset({
+              src: currentParams?.tableName ?? 'memory_viz_kswapd',
+              schema: {id: NUM, ts: LONG, dur: LONG, name: STR},
+            }),
+          colorizer: () => KSWAPD_COLOR,
+        });
+
+        return {
+          render(ctx, params) {
+            currentParams = params;
+            return sliceTrack.render(ctx);
+          },
+          getHeight: () => sliceTrack.getHeight(),
+          getSliceVerticalBounds: (depth) =>
+            sliceTrack.getSliceVerticalBounds(depth),
+          getTrackShellButtons: () => sliceTrack.getTrackShellButtons(),
+          onMouseMove(event, params) {
+            currentParams = params;
+            sliceTrack.onMouseMove(event);
+          },
+          onMouseClick(event, params) {
+            currentParams = params;
+            return sliceTrack.onMouseClick(event);
+          },
+          onMouseDoubleClick(event, params) {
+            currentParams = params;
+            return sliceTrack.onMouseDoubleClick(event);
+          },
+          onMouseOut(params) {
+            currentParams = params;
+            sliceTrack.onMouseOut();
+          },
+          renderTooltip(params) {
+            currentParams = params;
+            return sliceTrack.renderTooltip();
+          },
+          getSnapPoint(targetTime, thresholdPx, timescale, params) {
+            currentParams = params;
+            return sliceTrack.getSnapPoint(targetTime, thresholdPx, timescale);
+          },
+          [Symbol.dispose]: () => sliceTrack[Symbol.dispose](),
+        };
+      },
+      async resolveEventBounds(eventId, params) {
+        const res = await trace.engine.query(`
+          SELECT ts, dur FROM ${params.tableName} WHERE id = ${eventId}
+        `);
+        const row = res.maybeFirstRow({ts: LONG, dur: LONG});
+        if (row === undefined) return undefined;
+        return {
+          ts: Time.fromRaw(row.ts),
+          dur: Duration.fromRaw(row.dur),
+        };
+      },
+    }),
+  );
+}
 
 export default class MemoryViz implements PerfettoPlugin {
   static readonly id = 'com.android.MemoryViz';
@@ -143,22 +238,12 @@ export default class MemoryViz implements PerfettoPlugin {
       return undefined;
     }
 
-    const uri = `${MemoryViz.id}#kswapd`;
-    ctx.tracks.registerTrack({
-      uri,
-      description:
-        'Shows when the background page reclaim daemon (kswapd) is running on a CPU. ',
-      renderer: SliceTrack.create({
-        trace: ctx,
-        uri,
-        dataset: new SourceDataset({
-          src: tableName,
-          schema: {id: NUM, ts: LONG, dur: LONG, name: STR},
-        }),
-        colorizer: () => KSWAPD_COLOR,
-      }),
+    registerKswapdTrackRenderer(ctx);
+    return new TrackNode({
+      name: 'Kswapd',
+      sortOrder: 101,
+      renderer: KSWAPD_TRACK_RENDERER.bind({tableName}),
     });
-    return new TrackNode({uri, name: 'Kswapd', sortOrder: 101});
   }
 
   private async createDirectReclaimTracks(
@@ -292,68 +377,71 @@ export default class MemoryViz implements PerfettoPlugin {
       return undefined;
     }
 
-    const lmkUri = `${MemoryViz.id}#lmk`;
-    ctx.tracks.registerTrack({
-      uri: lmkUri,
-      description:
-        'Shows Android Low Memory Killer (LMK) events. ' +
-        'Each event marks a process kill.',
-      renderer: SliceTrack.create({
-        trace: ctx,
-        uri: lmkUri,
-        dataset: new SourceDataset({
-          src: tableName,
-          schema: {
-            id: NUM,
-            ts: LONG,
-            dur: LONG,
-            upid: NUM_NULL,
-            pid: NUM_NULL,
-            name: STR,
-            oom_score_adj: NUM,
-            oom_bucket: STR,
-            kill_reason: STR_NULL,
-          },
-        }),
-      }),
-    });
     const lmkGroup = new TrackNode({
-      uri: lmkUri,
       name: 'LMK',
       isSummary: true,
       sortOrder: 100,
+      renderer: QUERY_SLICE_TRACK_RENDERER.bind({
+        sqlSource: tableName,
+        hasId: true,
+        description:
+          'Shows Android Low Memory Killer (LMK) events. ' +
+          'Each event marks a process kill.',
+      }),
+      facets: [LMK_TRACK_FACET.bind({tableName})],
     });
 
     for (const it = buckets.iter({oom_bucket: STR}); it.valid(); it.next()) {
       const bucket = it.oom_bucket;
-      const uri = `${MemoryViz.id}#lmk.${bucket}`;
-      ctx.tracks.registerTrack({
-        uri,
-        tags: {kinds: [LMK_TRACK_KIND]},
-        description: `Low Memory Killer events for processes in the '${bucket}' OOM adjustment bucket.`,
-        renderer: SliceTrack.create({
-          trace: ctx,
-          uri,
-          rootTableName: tableName,
-          dataset: new SourceDataset({
-            src: tableName,
-            schema: {
-              id: NUM,
-              ts: LONG,
-              dur: LONG,
-              upid: NUM_NULL,
-              pid: NUM_NULL,
-              name: STR,
-              oom_score_adj: NUM,
-              oom_bucket: STR,
-              kill_reason: STR_NULL,
-            },
-            filter: {col: 'oom_bucket', eq: bucket},
+      lmkGroup.addChildInOrder(
+        new TrackNode({
+          name: bucket,
+          renderer: QUERY_SLICE_TRACK_RENDERER.bind({
+            sqlSource: `
+              SELECT *
+              FROM ${tableName}
+              WHERE oom_bucket = ${sqlValueToSqliteString(bucket)}
+            `,
+            hasId: true,
+            rootTableName: tableName,
+            description: `Low Memory Killer events for processes in the '${bucket}' OOM adjustment bucket.`,
           }),
+          facets: [
+            LMK_TRACK_FACET.bind({tableName, bucket}),
+            TRACK_KIND_FACET.bind({kinds: [LMK_TRACK_KIND]}),
+          ],
         }),
-      });
-      lmkGroup.addChildInOrder(new TrackNode({uri, name: bucket}));
+      );
     }
+
+    ctx.selection.registerSqlSelectionResolver({
+      sqlTableName: tableName,
+      resolve: async (ids, nodes) => {
+        if (ids.length === 0) return [];
+        const nodeByBucket = new Map<string, TrackNode>();
+        for (const node of nodes) {
+          const facet = node.getFacet(LMK_TRACK_FACET);
+          if (facet?.tableName === tableName && facet.bucket !== undefined) {
+            nodeByBucket.set(facet.bucket, node);
+          }
+        }
+        if (nodeByBucket.size === 0) return [];
+        const res = await ctx.engine.query(`
+          SELECT id, oom_bucket
+          FROM ${tableName}
+          WHERE id IN (${ids.join(',')})
+        `);
+        const matches: Array<{trackUri: string; eventId: number}> = [];
+        const it = res.iter({id: NUM, oom_bucket: STR});
+        for (; it.valid(); it.next()) {
+          const node = nodeByBucket.get(it.oom_bucket);
+          if (node !== undefined) {
+            matches.push({trackUri: node.key, eventId: it.id});
+          }
+        }
+        return matches;
+      },
+    });
 
     ctx.selection.registerAreaSelectionTab(
       createAggregationTab(ctx, new LmkSelectionAggregator(ctx, tableName)),
@@ -362,31 +450,23 @@ export default class MemoryViz implements PerfettoPlugin {
     return lmkGroup;
   }
 
-  private async createTrack(
-    ctx: Trace,
-    uri: string,
+  private createTrack(
     sqlSource: string,
     name: string,
     description: string,
     removable = true,
     sortOrder?: number,
-  ): Promise<TrackNode> {
-    const track = CounterTrack.create({
-      trace: ctx,
-      uri,
-      sqlSource,
-    });
-    ctx.tracks.registerTrack({
-      uri,
-      renderer: track,
-      description,
-    });
-
+    upid?: number,
+  ): TrackNode {
     return new TrackNode({
-      uri,
       name,
       removable,
       sortOrder,
+      renderer: QUERY_COUNTER_TRACK_RENDERER.bind({
+        sqlSource,
+        description,
+      }),
+      facets: upid !== undefined ? [PROCESS_FACET.bind({upid})] : undefined,
     });
   }
 
@@ -394,13 +474,10 @@ export default class MemoryViz implements PerfettoPlugin {
     ctx: Trace,
     window: TimeSpan,
   ): Promise<TrackNode | undefined> {
-    const uri = `${MemoryViz.id}.rss_anon_swap.${uuidv4()}`;
     const sqlSource = this.getSqlSource(window, [
       `memory_track_name IN ('mem.rss.anon', 'mem.swap')`,
     ]);
-    const rootNode = await this.createTrack(
-      ctx,
-      uri,
+    const rootNode = this.createTrack(
       sqlSource,
       'RSS Anon + Swap',
       'Sum of mem.rss.anon and mem.swap memory across all processes.',
@@ -436,13 +513,10 @@ export default class MemoryViz implements PerfettoPlugin {
     trackName: string,
     name: string,
   ): Promise<TrackNode | undefined> {
-    const uri = `${MemoryViz.id}.${trackName}.${uuidv4()}`;
     const sqlSource = this.getSqlSource(window, [
       `memory_track_name = '${trackName}'`,
     ]);
-    const breakdownNode = await this.createTrack(
-      ctx,
-      uri,
+    const breakdownNode = this.createTrack(
       sqlSource,
       name,
       `Sum of ${trackName} memory across all processes.`,
@@ -503,7 +577,6 @@ export default class MemoryViz implements PerfettoPlugin {
     const plural = numProcesses === 1 ? '' : 'es';
     const name = `${bucket} (${numProcesses} process${plural})`;
 
-    const uri = `${MemoryViz.id}.${trackName}.${bucket}.${uuidv4()}`;
     const sqlSource = this.getSqlSource(window, [
       `bucket = '${bucket}'`,
       `memory_track_name = '${trackName}'`,
@@ -513,9 +586,7 @@ export default class MemoryViz implements PerfettoPlugin {
     );
     const peakValue = peak.iter({}).get('peak') as number;
 
-    const bucketNode = await this.createTrack(
-      ctx,
-      uri,
+    const bucketNode = this.createTrack(
       sqlSource,
       name,
       `Sum of ${trackName} memory across all processes while in the '${
@@ -533,8 +604,7 @@ export default class MemoryViz implements PerfettoPlugin {
       const upid = procIter.get('upid') as number;
       const pid = procIter.get('pid') as number;
       const processName = procIter.get('process_name') as string;
-      const processNode = await this.createSingleProcessTrack(
-        ctx,
+      const processNode = this.createSingleProcessTrack(
         window,
         upid,
         pid,
@@ -547,31 +617,29 @@ export default class MemoryViz implements PerfettoPlugin {
     return bucketNode;
   }
 
-  private async createSingleProcessTrack(
-    ctx: Trace,
+  private createSingleProcessTrack(
     window: TimeSpan,
     upid: number,
     pid: number,
     processName: string,
     trackName: string,
     bucket: string,
-  ): Promise<TrackNode> {
+  ): TrackNode {
     const name = `${processName} ${pid}`;
-    const uri = `${MemoryViz.id}.process.${upid}.${trackName}.${uuidv4()}`;
     const sqlSource = this.getSqlSource(window, [
       `bucket = '${bucket}'`,
       `memory_track_name = '${trackName}'`,
       `upid = ${upid}`,
     ]);
     return this.createTrack(
-      ctx,
-      uri,
       sqlSource,
       name,
       `Process ${processName} (${pid}) ${trackName} memory while in the '${
         bucket
       }' OOM bucket (0 otherwise).`,
       true,
+      undefined,
+      upid,
     );
   }
 

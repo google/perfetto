@@ -16,8 +16,10 @@ import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
 import {TrackNode} from '../../public/workspace';
 import {NUM, STR_NULL} from '../../trace_processor/query_result';
-import {VideoFramePlayer} from './video_frame_player';
-import {createVideoFramesTrack} from './video_frames_track';
+import {
+  registerVideoFramesTrackRenderer,
+  VIDEO_FRAMES_TRACK_RENDERER,
+} from './video_frames_track';
 
 interface StreamInfo {
   displayId: number;
@@ -32,6 +34,8 @@ export default class implements PerfettoPlugin {
     'playback.';
 
   async onTraceLoad(ctx: Trace): Promise<void> {
+    registerVideoFramesTrackRenderer(ctx);
+
     const res = await ctx.engine.query(`
       SELECT display_id AS displayId, MAX(display_name) AS displayName
       FROM __intrinsic_video_frames
@@ -56,14 +60,14 @@ export default class implements PerfettoPlugin {
     });
 
     for (const stream of streams) {
-      const uri = `/video_frames/${stream.displayId}`;
-      const player = new VideoFramePlayer(ctx, uri, stream.displayId);
-
-      ctx.tracks.registerTrack({
-        uri,
-        renderer: createVideoFramesTrack(ctx, uri, stream.displayId, player),
-      });
-      group.addChildInOrder(new TrackNode({uri, name: stream.displayName}));
+      group.addChildInOrder(
+        new TrackNode({
+          name: stream.displayName,
+          renderer: VIDEO_FRAMES_TRACK_RENDERER.bind({
+            displayId: stream.displayId,
+          }),
+        }),
+      );
     }
 
     ctx.defaultWorkspace.addChildInOrder(group);

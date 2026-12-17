@@ -17,12 +17,10 @@ import {Time} from '../base/time';
 import type {
   ResultStepEventHandler,
   SearchManager,
-  SearchProvider,
   TrackNodeSearchProvider,
 } from '../public/search';
 import type {Workspace} from '../public/workspace';
 import type {Engine} from '../trace_processor/engine';
-import {searchTrackEvents} from './dataset_search';
 import {featureFlags} from './feature_flags';
 import type {CurrentSearchResults, SearchSource} from './search_data';
 import {executeSqlSearch} from './sql_search';
@@ -62,7 +60,6 @@ export class SearchManagerImpl implements SearchManager {
   private _limiter = new AsyncLimiter();
   private _onResultStep?: ResultStepEventHandler;
 
-  private readonly _providers: SearchProvider[] = [];
   private readonly _nodeProviders: TrackNodeSearchProvider[] = [];
 
   constructor(args?: {
@@ -77,10 +74,6 @@ export class SearchManagerImpl implements SearchManager {
     this._engine = args?.engine;
     this._workspace = args?.workspace;
     this._onResultStep = args?.onResultStep;
-  }
-
-  registerSearchProvider(provider: SearchProvider): void {
-    this._providers.push(provider);
   }
 
   registerNodeSearchProvider(provider: TrackNodeSearchProvider): void {
@@ -153,24 +146,10 @@ export class SearchManagerImpl implements SearchManager {
     trackManager: TrackManagerImpl,
     searchTerm: string,
   ) {
-    const datasetResults = await searchTrackEvents(
-      engine,
-      trackManager.getAllTracks(),
-      this._providers,
-      searchTerm,
-    );
-
     const merged = new Map<
       string,
       {id: number; ts: bigint; trackUri: string}
     >();
-    for (const r of datasetResults) {
-      merged.set(`${r.id}-${r.track.uri}`, {
-        id: r.id,
-        ts: r.ts,
-        trackUri: r.track.uri,
-      });
-    }
 
     if (this._nodeProviders.length > 0) {
       const wsNodes = trackManager.getCurrentWorkspaceNodes();

@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import {assertTrue} from '../base/assert';
+import {deepFreeze} from '../base/object_utils';
 import {errResult, okResult, type Result} from '../base/result';
 import {uuidv4} from '../base/uuid';
 import type {
@@ -71,6 +72,59 @@ function clonePlainData<T>(value: T): T {
     copy[k] = clonePlainData(v);
   }
   return copy as T;
+}
+
+interface SafeParseSchema<P> {
+  safeParse(
+    data: unknown,
+  ): {success: true; data: P} | {success: false; error: {message: string}};
+}
+
+type CachedParseResult =
+  | {readonly ok: true; readonly data: unknown}
+  | {readonly ok: false; readonly message: string};
+
+// WeakMap-backed Zod validation cache keyed by `schema -> (frozen object -> result)`.
+// Because `renderer.params` and facet values are deep-frozen on write, validation
+// runs at most once per unique immutable object reference and old versions are
+// automatically garbage-collected.
+const zodValidationCache = new WeakMap<
+  object,
+  WeakMap<object, CachedParseResult>
+>();
+
+function parseWithMemo<P>(
+  schema: SafeParseSchema<P>,
+  raw: unknown,
+):
+  | {readonly ok: true; readonly data: P}
+  | {readonly ok: false; readonly message: string} {
+  if (raw !== null && typeof raw === 'object') {
+    let byValue = zodValidationCache.get(schema);
+    if (byValue === undefined) {
+      byValue = new WeakMap<object, CachedParseResult>();
+      zodValidationCache.set(schema, byValue);
+    }
+    const cached = byValue.get(raw);
+    if (cached !== undefined) {
+      return cached as
+        | {readonly ok: true; readonly data: P}
+        | {readonly ok: false; readonly message: string};
+    }
+    const res = schema.safeParse(raw);
+    const outcome: CachedParseResult = res.success
+      ? {ok: true, data: deepFreeze(res.data)}
+      : {ok: false, message: res.error.message};
+    byValue.set(raw, outcome);
+    return outcome as
+      | {readonly ok: true; readonly data: P}
+      | {readonly ok: false; readonly message: string};
+  }
+
+  const res = schema.safeParse(raw);
+  return res.success
+    ? {ok: true, data: deepFreeze(res.data)}
+    : {ok: false, message: res.error.message};
 }
 
 export interface TrackNodeArgs {
@@ -148,22 +202,7 @@ export class TrackNode {
   private _parent?: TrackNode;
   private _onExpand?: () => void;
   private _renderer?: TrackRendererBinding<unknown>;
-  private _parsedRendererCache?: {
-    readonly rawParams: unknown;
-    readonly schema: unknown;
-    readonly result:
-      | {readonly ok: true; readonly data: unknown}
-      | {readonly ok: false; readonly error: Error};
-  };
   private readonly _facets = new Map<string, unknown>();
-  private readonly _parsedFacetCache = new Map<
-    string,
-    {
-      readonly schema: unknown;
-      readonly hasValue: boolean;
-      readonly value: unknown;
-    }
-  >();
   public _workspace?: Workspace;
 
   get parent(): TrackNode | undefined {
@@ -222,18 +261,18 @@ export class TrackNode {
     this.subtitle = subtitle;
     this.chips = chips;
     this._onExpand = onExpand;
-    this._renderer = renderer;
+    this._renderer = renderer !== undefined ? deepFreeze(renderer) : undefined;
 
     if (facets !== undefined) {
       if (Array.isArray(facets)) {
         for (const f of facets) {
-          this._facets.set(f.id, f.value);
+          this._facets.set(f.id, deepFreeze(f.value));
         }
       } else {
         const record = facets as Readonly<Record<string, unknown>>;
         for (const [facetId, val] of Object.entries(record)) {
           if (val !== undefined) {
-            this._facets.set(facetId, val);
+            this._facets.set(facetId, deepFreeze(val));
           }
         }
       }
@@ -254,13 +293,14 @@ export class TrackNode {
    * the same workspace.
    */
   setRenderer(binding: TrackRendererBinding<unknown> | undefined): void {
-    this._setRendererInternal(binding);
+    const frozen = binding !== undefined ? deepFreeze(binding) : undefined;
+    this._setRendererInternal(frozen);
     const ws = this.workspace;
     if (ws !== undefined) {
       const targetKey = this.key;
       for (const peer of ws.allNodes) {
         if (peer !== this && peer.key === targetKey) {
-          peer._setRendererInternal(binding);
+          peer._setRendererInternal(frozen);
         }
       }
     }
@@ -270,7 +310,6 @@ export class TrackNode {
     binding: TrackRendererBinding<unknown> | undefined,
   ): void {
     this._renderer = binding;
-    this._parsedRendererCache = undefined;
   }
 
   /**
@@ -293,7 +332,7 @@ export class TrackNode {
 
   /**
    * Validates and returns the typed params if this node uses `rendererId`.
-   * Results are cached until `renderer` changes.
+   * Results are memoized via WeakMap per immutable params object reference.
    */
   getRendererParams<P>(rendererId: TrackRendererId<P>): P | undefined {
     if (this._renderer?.id !== rendererId.id) {
@@ -305,44 +344,25 @@ export class TrackNode {
 
   /**
    * Internal helper used by TrackManager to validate `renderer.params` against
-   * a registered TrackComponent's Zod schema once per param mutation, returning
-   * either the validated data or a descriptive validation Error.
+   * a registered TrackComponent's Zod schema (memoized by WeakMap on the
+   * immutable params object), returning either the validated data or a
+   * descriptive validation Error.
    */
-  parseRendererParams<P>(schema: {
-    safeParse(
-      data: unknown,
-    ): {success: true; data: P} | {success: false; error: {message: string}};
-  }):
+  parseRendererParams<P>(
+    schema: SafeParseSchema<P>,
+  ):
     | {readonly ok: true; readonly data: P}
     | {readonly ok: false; readonly error: Error} {
-    const rawParams = this._renderer?.params;
-    const cached = this._parsedRendererCache;
-    if (
-      cached !== undefined &&
-      cached.rawParams === rawParams &&
-      cached.schema === schema
-    ) {
-      return cached.result as
-        | {readonly ok: true; readonly data: P}
-        | {readonly ok: false; readonly error: Error};
+    const outcome = parseWithMemo(schema, this._renderer?.params);
+    if (outcome.ok) {
+      return outcome;
     }
-
-    const res = schema.safeParse(rawParams);
-    const outcome = res.success
-      ? ({ok: true, data: res.data} as const)
-      : ({
-          ok: false,
-          error: new Error(
-            `Invalid params for track renderer '${this._renderer?.id ?? '<unknown>'}': ${res.error.message}`,
-          ),
-        } as const);
-
-    this._parsedRendererCache = {
-      rawParams,
-      schema,
-      result: outcome,
+    return {
+      ok: false,
+      error: new Error(
+        `Invalid params for track renderer '${this._renderer?.id ?? '<unknown>'}': ${outcome.message}`,
+      ),
     };
-    return outcome;
   }
 
   // ===========================================================================
@@ -350,34 +370,17 @@ export class TrackNode {
   // ===========================================================================
 
   /**
-   * Reads and Zod-validates a facet attached to this node. Cached until the
-   * facet is modified. Returns `undefined` if not present or invalid.
+   * Reads and Zod-validates a facet attached to this node. Memoized via WeakMap
+   * per immutable facet object reference. Returns `undefined` if not present or
+   * invalid.
    */
   getFacet<T>(descriptor: TrackFacetDescriptor<T>): T | undefined {
     if (!this._facets.has(descriptor.id)) {
       return undefined;
     }
-    const cached = this._parsedFacetCache.get(descriptor.id);
-    if (cached !== undefined && cached.schema === descriptor.schema) {
-      return cached.hasValue ? (cached.value as T) : undefined;
-    }
     const raw = this._facets.get(descriptor.id);
-    const parsed = descriptor.schema.safeParse(raw);
-    if (parsed.success) {
-      this._parsedFacetCache.set(descriptor.id, {
-        schema: descriptor.schema,
-        hasValue: true,
-        value: parsed.data,
-      });
-      return parsed.data;
-    } else {
-      this._parsedFacetCache.set(descriptor.id, {
-        schema: descriptor.schema,
-        hasValue: false,
-        value: undefined,
-      });
-      return undefined;
-    }
+    const outcome = parseWithMemo(descriptor.schema, raw);
+    return outcome.ok ? outcome.data : undefined;
   }
 
   hasFacet<T>(descriptor: TrackFacetDescriptor<T>): boolean {
@@ -385,13 +388,14 @@ export class TrackNode {
   }
 
   setFacet<T>(descriptor: TrackFacetDescriptor<T>, value: T): void {
-    this._setFacetInternal(descriptor.id, value);
+    const frozen = deepFreeze(value);
+    this._setFacetInternal(descriptor.id, frozen);
     const ws = this.workspace;
     if (ws !== undefined) {
       const targetKey = this.key;
       for (const peer of ws.allNodes) {
         if (peer !== this && peer.key === targetKey) {
-          peer._setFacetInternal(descriptor.id, value);
+          peer._setFacetInternal(descriptor.id, frozen);
         }
       }
     }
@@ -399,19 +403,16 @@ export class TrackNode {
 
   private _setFacetInternal(facetId: string, value: unknown): void {
     this._facets.set(facetId, value);
-    this._parsedFacetCache.delete(facetId);
   }
 
   removeFacet<T>(descriptor: TrackFacetDescriptor<T>): void {
     this._facets.delete(descriptor.id);
-    this._parsedFacetCache.delete(descriptor.id);
     const ws = this.workspace;
     if (ws !== undefined) {
       const targetKey = this.key;
       for (const peer of ws.allNodes) {
         if (peer !== this && peer.key === targetKey) {
           peer._facets.delete(descriptor.id);
-          peer._parsedFacetCache.delete(descriptor.id);
         }
       }
     }

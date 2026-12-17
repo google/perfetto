@@ -13,12 +13,11 @@
 // limitations under the License.
 
 import {sqliteString} from '../base/string_utils';
-import {exists} from '../base/utils';
-import {CPU_FACET, TP_SLICE_FACET} from '../public/track';
 import {
-  ANDROID_LOGS_TRACK_KIND,
-  CPU_SLICE_TRACK_KIND,
-} from '../public/track_kinds';
+  ANDROID_LOG_FACET,
+  SCHED_SLICE_FACET,
+  TP_SLICE_FACET,
+} from '../public/track';
 import type {Engine} from '../trace_processor/engine';
 import {LONG, NUM, STR} from '../trace_processor/query_result';
 import {escapeSearchQuery} from '../trace_processor/query_utils';
@@ -43,29 +42,14 @@ export async function executeSqlSearch(
   trackManager: TrackManagerImpl,
   searchText: string,
 ): Promise<CurrentSearchResults> {
-  // Build indexes for track lookups
+  // Build indexes for track lookups from TrackNode facets.
   const trackUrisByCpu = new Map<number, string>();
-  const allTracks = trackManager.getAllTracks();
-  allTracks.forEach((td) => {
-    const tags = td?.tags;
-    const cpu = tags?.cpu;
-    const kinds = tags?.kinds;
-    exists(cpu) &&
-      kinds?.includes(CPU_SLICE_TRACK_KIND) &&
-      trackUrisByCpu.set(cpu, td.uri);
-  });
-
   const trackUrisByTrackId = new Map<number, string>();
-  allTracks.forEach((td) => {
-    const trackIds = td?.tags?.trackIds ?? [];
-    trackIds.forEach((trackId) => trackUrisByTrackId.set(trackId, td.uri));
-  });
-
-  // Also index TrackNode facets for pure ECS tracks.
+  let androidLogTrackKey: string | undefined;
   for (const node of trackManager.getCurrentWorkspaceNodes()) {
-    const cpuFacet = node.getFacet(CPU_FACET);
-    if (cpuFacet !== undefined && !trackUrisByCpu.has(cpuFacet.cpu)) {
-      trackUrisByCpu.set(cpuFacet.cpu, node.key);
+    const schedFacet = node.getFacet(SCHED_SLICE_FACET);
+    if (schedFacet !== undefined && !trackUrisByCpu.has(schedFacet.cpu)) {
+      trackUrisByCpu.set(schedFacet.cpu, node.key);
     }
     const sliceFacet = node.getFacet(TP_SLICE_FACET);
     if (sliceFacet !== undefined) {
@@ -74,6 +58,14 @@ export async function executeSqlSearch(
           trackUrisByTrackId.set(trackId, node.key);
         }
       }
+    }
+    const logFacet = node.getFacet(ANDROID_LOG_FACET);
+    if (
+      logFacet !== undefined &&
+      logFacet.utid === undefined &&
+      androidLogTrackKey === undefined
+    ) {
+      androidLogTrackKey = node.key;
     }
   }
 
@@ -165,9 +157,7 @@ export async function executeSqlSearch(
     } else if (it.source === 'slice') {
       track = trackUrisByTrackId.get(it.sourceId);
     } else if (it.source === 'log') {
-      track = trackManager
-        .getAllTracks()
-        .find((td) => td.tags?.kinds?.includes(ANDROID_LOGS_TRACK_KIND))?.uri;
+      track = androidLogTrackKey;
     }
     // The .get() calls above could return undefined, this isn't just an else.
     if (track === undefined) {

@@ -379,7 +379,7 @@ export class TrackTreeView implements m.ClassComponent<TrackTreeViewAttrs> {
     return m(
       CursorTooltip,
       {className: 'pf-track__tooltip'},
-      withOwner(track?.desc.pluginId, tooltipNodes, track?.desc.feature),
+      withOwner(track?.pluginId, tooltipNodes, track?.feature),
     );
   }
 

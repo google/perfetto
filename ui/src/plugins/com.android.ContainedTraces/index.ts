@@ -13,21 +13,18 @@
 // limitations under the License.
 
 import m from 'mithril';
+import {z} from 'zod';
 import type {Trace} from '../../public/trace';
+import {defineTrackFacet} from '../../public/track';
+import {TrackNode} from '../../public/workspace';
+import {QUERY_SLICE_TRACK_RENDERER} from '../../components/tracks/query_slice_track';
 import StandardGroupsPlugin from '../dev.perfetto.StandardGroups';
 import type {PerfettoPlugin} from '../../public/plugin';
-import {
-  STR,
-  STR_NULL,
-  LONG,
-  LONG_NULL,
-} from '../../trace_processor/query_result';
-import {SourceDataset, type Dataset} from '../../trace_processor/dataset';
+import {STR, STR_NULL, LONG} from '../../trace_processor/query_result';
 import SupportPlugin from '../com.android.AndroidLongBatterySupport';
 import {AsyncMemo} from '../../base/async_memo';
 import {Duration, Time, type duration} from '../../base/time';
 import {DurationWidget} from '../../components/widgets/duration';
-import {selectTracksAndGetDataset} from '../../components/aggregation_adapter';
 import {Icons} from '../../base/semantic_icons';
 import {Icon} from '../../widgets/icon';
 import {Button} from '../../widgets/button';
@@ -39,6 +36,13 @@ import type {
   AreaSelectionTab,
   ContentWithLoadingFlag,
 } from '../../public/selection';
+
+export const CONTAINED_TRACE_TRACK_FACET = defineTrackFacet(
+  'com.android.ContainedTraceTrack',
+  z.object({
+    sqlSource: z.string(),
+  }),
+);
 
 interface ContainedTrace {
   uuid: string;
@@ -60,14 +64,6 @@ interface MergeRow {
 const TRACE_UUID_URL = 'http://go/trace-uuid/';
 const TRACE_UUIDS_URL = 'http://go/trace-uuids/';
 
-const CONTAINED_TRACE_SPEC = {
-  ts: LONG,
-  dur: LONG_NULL,
-  name: STR,
-  track: STR,
-  link: STR,
-};
-
 function traceName(t: ContainedTrace): string {
   return t.trigger === '' ? 'Trace' : t.trigger;
 }
@@ -87,11 +83,10 @@ class ContainedTracesTab implements AreaSelectionTab {
   ) {}
 
   render(selection: AreaSelection): ContentWithLoadingFlag | undefined {
-    const dataset = selectTracksAndGetDataset(
-      selection.tracks,
-      CONTAINED_TRACE_SPEC,
-    );
-    if (dataset === undefined) return undefined;
+    const sqlSources = (selection.trackNodes ?? [])
+      .map((node) => node.getFacet(CONTAINED_TRACE_TRACK_FACET)?.sqlSource)
+      .filter((s): s is string => s !== undefined);
+    if (sqlSources.length === 0) return undefined;
 
     const {data, isPending} = this.memo.use({
       key: {
@@ -100,7 +95,7 @@ class ContainedTracesTab implements AreaSelectionTab {
         trackUris: selection.trackUris,
       },
       compute: async () => {
-        const rows = await this.queryRows(dataset, selection);
+        const rows = await this.queryRows(sqlSources, selection);
         return {rows, selected: new Set(rows.map((r) => r.uuid))};
       },
     });
@@ -128,7 +123,7 @@ class ContainedTracesTab implements AreaSelectionTab {
   }
 
   private async queryRows(
-    dataset: Dataset,
+    sqlSources: ReadonlyArray<string>,
     selection: AreaSelection,
   ): Promise<MergeRow[]> {
     const rows: MergeRow[] = [];
@@ -143,13 +138,16 @@ class ContainedTracesTab implements AreaSelectionTab {
       });
     }
 
+    const unionSql = sqlSources
+      .map((src) => `SELECT ts, dur, name, track, link FROM (${src})`)
+      .join(' UNION ALL ');
     const result = await this.trace.engine.query(`
       select
         replace(link, '${TRACE_UUID_URL}', '') as uuid,
         name,
         track,
         coalesce(dur, 0) as dur
-      from (${dataset.query(CONTAINED_TRACE_SPEC)})
+      from (${unionSql})
       where ts < ${selection.end} and ts + coalesce(dur, 0) > ${selection.start}
       order by ts
     `);
@@ -256,31 +254,25 @@ export default class implements PerfettoPlugin {
     }
 
     for (const [subscription, traces] of bySubscription) {
-      await support.addSliceTrack(
-        ctx,
-        subscription,
-        new SourceDataset({
-          src: traces
-            .map(
-              (t) => `
-              SELECT
-                CAST(${t.ts} * 1e6 AS int) AS ts,
-                CAST(${t.dur} * 1e6 AS int) AS dur,
-                '${traceName(t)}' AS name,
-                '${t.subscription}' AS track,
-                '${TRACE_UUID_URL}${t.uuid}' AS link
-              `,
-            )
-            .join(' UNION ALL '),
-          schema: {
-            ts: LONG,
-            dur: LONG_NULL,
-            name: STR,
-            track: STR,
-            link: STR,
-          },
+      const sqlSource = traces
+        .map(
+          (t) => `
+          SELECT
+            CAST(${t.ts} * 1e6 AS int) AS ts,
+            CAST(${t.dur} * 1e6 AS int) AS dur,
+            '${traceName(t)}' AS name,
+            '${t.subscription}' AS track,
+            '${TRACE_UUID_URL}${t.uuid}' AS link
+          `,
+        )
+        .join(' UNION ALL ');
+      const group = support.getOrCreateGroup(ctx, 'Other traces');
+      group.addChildInOrder(
+        new TrackNode({
+          name: subscription,
+          renderer: QUERY_SLICE_TRACK_RENDERER.bind({sqlSource}),
+          facets: [CONTAINED_TRACE_TRACK_FACET.bind({sqlSource})],
         }),
-        'Other traces',
       );
     }
 

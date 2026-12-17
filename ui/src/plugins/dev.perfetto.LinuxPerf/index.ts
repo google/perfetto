@@ -14,11 +14,17 @@
 
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
+import {
+  CPU_FACET,
+  TP_COUNTER_FACET,
+  TRACK_KIND_FACET,
+  type TrackFacetValue,
+} from '../../public/track';
 import {COUNTER_TRACK_KIND} from '../../public/track_kinds';
 import {TrackNode} from '../../public/workspace';
 import {NUM, NUM_NULL, STR_NULL} from '../../trace_processor/query_result';
 import TraceProcessorTrackPlugin from '../dev.perfetto.TraceProcessorTrack';
-import {TraceProcessorCounterTrack} from '../dev.perfetto.TraceProcessorTrack/trace_processor_counter_track';
+import {TP_COUNTER_TRACK_RENDERER} from '../dev.perfetto.TraceProcessorTrack/trace_processor_counter_track';
 
 export default class LinuxPerfPlugin implements PerfettoPlugin {
   static readonly id = 'dev.perfetto.LinuxPerf';
@@ -45,25 +51,29 @@ export default class LinuxPerfPlugin implements PerfettoPlugin {
       it.valid();
       it.next()
     ) {
-      const uri = `/counter_${it.id}`;
       const title = it.cpu === null ? `${it.name}` : `Cpu ${it.cpu} ${it.name}`;
-      trace.tracks.registerTrack({
-        uri,
-        tags: {
-          kinds: [COUNTER_TRACK_KIND],
-          trackIds: [it.id],
-          cpu: it.cpu ?? undefined,
-        },
-        renderer: new TraceProcessorCounterTrack({
-          trace,
-          uri,
-          yMode: 'rate',
-          unit: it.unit ?? undefined,
+      const facets: TrackFacetValue<unknown>[] = [
+        TP_COUNTER_FACET.bind({
           trackId: it.id,
-          trackName: title,
+          unit: it.unit ?? undefined,
         }),
-      });
-      perfCountersGroup.addChildLast(new TrackNode({uri, name: title}));
+        TRACK_KIND_FACET.bind({kinds: [COUNTER_TRACK_KIND]}),
+      ];
+      if (it.cpu !== null) {
+        facets.push(CPU_FACET.bind({cpu: it.cpu}));
+      }
+      perfCountersGroup.addChildLast(
+        new TrackNode({
+          name: title,
+          renderer: TP_COUNTER_TRACK_RENDERER.bind({
+            trackId: it.id,
+            trackName: title,
+            yMode: 'rate',
+            unit: it.unit ?? undefined,
+          }),
+          facets,
+        }),
+      );
     }
     if (perfCountersGroup.hasChildren) {
       trace.defaultWorkspace.addChildInOrder(perfCountersGroup);

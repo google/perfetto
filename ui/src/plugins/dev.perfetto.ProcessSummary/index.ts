@@ -14,6 +14,11 @@
 
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
+import {
+  PROCESS_FACET,
+  THREAD_FACET,
+  TRACK_KIND_FACET,
+} from '../../public/track';
 import {getThreadOrProcUri} from '../../public/utils';
 import {
   LONG_NULL,
@@ -28,9 +33,9 @@ import {
   getProcessCustomDimensions,
 } from '../dev.perfetto.TrackDimensions/custom_dimensions';
 import {
-  type Config,
+  GROUP_SUMMARY_TRACK_RENDERER,
+  registerGroupSummaryTrackRenderer,
   SLICE_TRACK_SUMMARY_KIND,
-  GroupSummaryTrack,
 } from './group_summary_track';
 
 // This plugin is responsible for adding summary tracks for process and thread
@@ -45,6 +50,7 @@ export default class implements PerfettoPlugin {
 
   private async addProcessTrackGroups(ctx: Trace): Promise<void> {
     const threads = ctx.plugins.getPlugin(ThreadPlugin).getThreadMap();
+    registerGroupSummaryTrackRenderer(ctx, threads);
     const dimensions = ctx.plugins
       .getPlugin(TrackDimensionsPlugin)
       .getCustomDimensions();
@@ -161,30 +167,31 @@ export default class implements PerfettoPlugin {
         );
       }
 
-      const config: Config = {
-        pidForColor,
-        upid,
-        utid,
-      };
-      const track = new GroupSummaryTrack(
-        ctx,
-        config,
-        cpuCount,
-        threads,
-        hasSched,
-      );
-      ctx.tracks.registerTrack({
-        uri,
-        tags: {
-          kinds: [SLICE_TRACK_SUMMARY_KIND],
-        },
-        renderer: track,
-      });
-
-      // TODO(stevegolton): Probably add these when we create the process group
-      // node to begin with.
+      // Attach the summary TrackComponent directly onto the existing process/
+      // thread group TrackNode.
       const trackNode = ctx.defaultWorkspace.getTrackByUri(uri);
       if (trackNode) {
+        trackNode.setRenderer(
+          GROUP_SUMMARY_TRACK_RENDERER.bind({
+            pidForColor: pidForColor.toString(),
+            upid,
+            utid,
+            cpuCount,
+            hasSched,
+          }),
+        );
+        trackNode.setFacet(TRACK_KIND_FACET, {
+          kinds: [SLICE_TRACK_SUMMARY_KIND],
+        });
+        if (upid !== null) {
+          trackNode.setFacet(PROCESS_FACET, {upid});
+        }
+        if (utid !== null) {
+          trackNode.setFacet(THREAD_FACET, {
+            utid,
+            ...(upid !== null ? {upid} : {}),
+          });
+        }
         trackNode.subtitle = subtitle;
         trackNode.chips = chips;
       }

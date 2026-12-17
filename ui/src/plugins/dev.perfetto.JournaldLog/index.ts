@@ -13,14 +13,19 @@
 // limitations under the License.
 
 import m from 'mithril';
+import {z} from 'zod';
+import {Time} from '../../base/time';
 import {JOURNALD_FILTER_SCHEMA, JournaldLogPanel} from './logs_panel';
 import type {Trace} from '../../public/trace';
 import type {PerfettoPlugin} from '../../public/plugin';
-import {NUM, STR_NULL} from '../../trace_processor/query_result';
-import {createJournaldLogTrack} from './logs_track';
+import {TRACK_KIND_FACET} from '../../public/track';
+import {LONG, NUM} from '../../trace_processor/query_result';
+import {
+  JOURNALD_LOG_TRACK_RENDERER,
+  registerJournaldLogTrackRenderer,
+} from './logs_track';
 import {TrackNode} from '../../public/workspace';
 import {escapeSearchQuery} from '../../trace_processor/query_utils';
-import {z} from 'zod';
 
 const JOURNALD_LOGS_TRACK_KIND = 'JournaldLogTrack';
 
@@ -32,6 +37,8 @@ export const JOURNALD_STATE_SCHEMA = z.object({
 export default class implements PerfettoPlugin {
   static readonly id = 'dev.perfetto.JournaldLog';
   async onTraceLoad(ctx: Trace): Promise<void> {
+    registerJournaldLogTrackRenderer(ctx);
+
     const storage = ctx.registerStorage({
       id: 'dev.perfetto.JournaldLogFilterState',
       schema: JOURNALD_STATE_SCHEMA,
@@ -53,16 +60,11 @@ export default class implements PerfettoPlugin {
       select count(1) as cnt from linux_systemd_journald_logs;
     `);
     const logCount = result.firstRow({cnt: NUM}).cnt;
-    const uri = 'perfetto.JournaldLog';
     if (logCount > 0) {
-      ctx.tracks.registerTrack({
-        uri,
-        tags: {kinds: [JOURNALD_LOGS_TRACK_KIND]},
-        renderer: createJournaldLogTrack(ctx, uri),
-      });
       const track = new TrackNode({
         name: 'Journald logs',
-        uri,
+        renderer: JOURNALD_LOG_TRACK_RENDERER.bind({}),
+        facets: [TRACK_KIND_FACET.bind({kinds: [JOURNALD_LOGS_TRACK_KIND]})],
       });
       ctx.defaultWorkspace.addChildInOrder(track);
     }
@@ -95,22 +97,35 @@ export default class implements PerfettoPlugin {
       },
     });
 
-    ctx.search.registerSearchProvider({
+    ctx.search.registerNodeSearchProvider({
       name: 'Journald logs',
-      selectTracks(tracks) {
-        return tracks
-          .filter((track) =>
-            track.tags?.kinds?.includes(JOURNALD_LOGS_TRACK_KIND),
-          )
-          .filter((t) =>
-            t.renderer.getDataset?.()?.implements({msg: STR_NULL}),
-          );
-      },
-      async getSearchFilter(searchTerm) {
-        return {
-          where: `msg GLOB ${escapeSearchQuery(searchTerm)}`,
-          columns: {msg: STR_NULL},
-        };
+      async search(nodes, searchTerm, engine) {
+        const journaldNodes = nodes.filter(
+          (node) =>
+            node.getRendererParams(JOURNALD_LOG_TRACK_RENDERER) !== undefined,
+        );
+        if (journaldNodes.length === 0) return [];
+
+        const searchLiteral = escapeSearchQuery(searchTerm);
+        const res = await engine.query(`
+          SELECT id, ts
+          FROM linux_systemd_journald_logs
+          WHERE msg GLOB ${searchLiteral}
+          ORDER BY ts
+        `);
+
+        const matches = [];
+        const it = res.iter({id: NUM, ts: LONG});
+        for (; it.valid(); it.next()) {
+          for (const node of journaldNodes) {
+            matches.push({
+              eventId: it.id,
+              ts: Time.fromRaw(it.ts),
+              trackKey: node.key,
+            });
+          }
+        }
+        return matches;
       },
     });
   }

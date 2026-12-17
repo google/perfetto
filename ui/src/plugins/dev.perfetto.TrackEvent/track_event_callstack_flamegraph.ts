@@ -24,6 +24,8 @@ import {
 } from '../../components/tree_explorer_fetcher';
 import type {AreaSelection, AreaSelectionTab} from '../../public/selection';
 import type {Trace} from '../../public/trace';
+import {TP_SLICE_FACET} from '../../public/track';
+import {TP_CALLSTACK_FACET} from '../dev.perfetto.TraceProcessorTrack/trace_processor_slice_track';
 import {NUM, STR_NULL} from '../../trace_processor/query_result';
 import {
   updateTreeExplorerState,
@@ -54,9 +56,9 @@ export class TrackEventCallstackFlamegraphTab implements AreaSelectionTab {
   ) {}
 
   render(selection: AreaSelection) {
-    const trackIds = selection.tracks
-      .filter((track) => track.tags?.hasCallstacks === true)
-      .flatMap((track) => track.tags?.trackIds ?? []);
+    const trackIds = (selection.trackNodes ?? [])
+      .filter((node) => node.getFacet(TP_CALLSTACK_FACET)?.hasCallstacks === true)
+      .flatMap((node) => node.getFacet(TP_SLICE_FACET)?.trackIds ?? []);
     if (trackIds.length === 0) return undefined;
 
     const samplesSql = buildSamplesSql(selection, trackIds);

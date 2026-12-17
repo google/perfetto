@@ -38,7 +38,7 @@ import {PerfStats, runningStatStr} from '../../core/perf_stats';
 import {raf} from '../../core/raf_scheduler';
 import type {TraceImpl} from '../../core/trace_impl';
 import type {TrackWrapper} from '../../core/track_manager';
-import type {TrackRenderer, Track} from '../../public/track';
+import type {TrackRenderer} from '../../public/track';
 import type {TrackNode, Workspace} from '../../public/workspace';
 import {Button} from '../../widgets/button';
 import {MenuDivider, MenuItem, MenuTitle, PopupMenu} from '../../widgets/menu';
@@ -116,7 +116,6 @@ export class TrackView {
   readonly verticalBounds: VerticalBounds;
 
   private readonly trace: TraceImpl;
-  private readonly descriptor?: Track;
 
   constructor(
     trace: TraceImpl,
@@ -129,7 +128,6 @@ export class TrackView {
 
     if (node.hasContent) {
       this.renderer = this.trace.tracks.getWrappedTrackForNode(node);
-      this.descriptor = this.renderer?.desc;
     }
 
     const heightPx = getTrackHeight(node, this.renderer?.track, showHeadless);
@@ -146,7 +144,7 @@ export class TrackView {
     } = attrs;
     const {node, renderer, height} = this;
 
-    const description = renderer?.desc.description;
+    const description = renderer?.description;
 
     const buttons = attrs.lite
       ? []
@@ -205,8 +203,8 @@ export class TrackView {
         reorderable,
         depth: attrs.depth,
         stickyTop: attrs.stickyTop,
-        pluginId: renderer?.desc.pluginId,
-        feature: renderer?.desc.feature,
+        pluginId: renderer?.pluginId,
+        feature: renderer?.feature,
         lite: attrs.lite,
         onCollapsedChanged: (_, shiftKey) => {
           if (!node.hasChildren) return;
@@ -449,7 +447,7 @@ export class TrackView {
       m(TrackPopupMenu, {
         trace: this.trace,
         node: this.node,
-        descriptor: this.descriptor,
+        wrapper: this.renderer,
       }),
     );
   }
@@ -682,7 +680,7 @@ export class TrackView {
 interface TrackPopupMenuAttrs {
   readonly trace: Trace;
   readonly node: TrackNode;
-  readonly descriptor?: Track;
+  readonly wrapper?: TrackWrapper;
 }
 
 // This component contains the track menu items which are displayed inside a
@@ -705,7 +703,7 @@ const TrackPopupMenu = {
       m(
         MenuItem,
         {label: 'Track details', icon: 'info'},
-        renderTrackDetailsMenu(attrs.node, attrs.descriptor),
+        renderTrackDetailsMenu(attrs.node, attrs.wrapper),
       ),
       m(MenuDivider),
       renderExpandCollapseAllButtons(attrs.node),
@@ -770,7 +768,7 @@ const TrackPopupMenu = {
           attrs.node.remove();
         },
       }),
-      ...renderTrackSettings(attrs.descriptor),
+      ...renderTrackSettings(attrs.wrapper),
     ];
   },
 };
@@ -792,8 +790,8 @@ function renderExpandCollapseAllButtons(node: TrackNode): m.Children[] {
   ];
 }
 
-function renderTrackSettings(descriptor?: Track): m.Children[] {
-  const settings = descriptor?.renderer.settings;
+function renderTrackSettings(wrapper?: TrackWrapper): m.Children[] {
+  const settings = wrapper?.track.settings;
   if (!settings || settings.length === 0) return [];
   return [
     m(MenuDivider),
@@ -818,9 +816,9 @@ function copyToWorkspace(trace: Trace, node: TrackNode, ws?: Workspace) {
   return ws;
 }
 
-function renderTrackDetailsMenu(node: TrackNode, descriptor?: Track) {
+function renderTrackDetailsMenu(node: TrackNode, wrapper?: TrackWrapper) {
   const fullPath = node.fullPath.join(' \u2023 ');
-  const query = descriptor?.renderer.getDataset?.()?.query();
+  const query = wrapper?.track.getDataset?.()?.query();
 
   return m(
     '.pf-track__track-details-popup',
@@ -859,10 +857,10 @@ function renderTrackDetailsMenu(node: TrackNode, descriptor?: Track) {
         left: 'Workspace',
         right: node.workspace?.title ?? '[no workspace]',
       }),
-      descriptor &&
+      wrapper?.pluginId !== undefined &&
         m(TreeNode, {
           left: 'Plugin ID',
-          right: descriptor.pluginId,
+          right: wrapper.pluginId,
         }),
       query &&
         m(TreeNode, {
@@ -880,15 +878,6 @@ function renderTrackDetailsMenu(node: TrackNode, descriptor?: Track) {
             'Show query',
           ),
         }),
-      descriptor &&
-        m(
-          TreeNode,
-          {left: 'Tags'},
-          descriptor.tags &&
-            Object.entries(descriptor.tags).map(([key, value]) => {
-              return m(TreeNode, {left: key, right: value?.toString()});
-            }),
-        ),
     ),
   );
 }
