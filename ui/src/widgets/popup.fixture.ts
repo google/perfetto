@@ -17,8 +17,13 @@
 
 import m from 'mithril';
 import type {FixtureModule} from '../component_harness/registry';
-import {Button} from './button';
+import {Button, ButtonVariant} from './button';
+import {Intent} from './common';
+import {HelpTooltip} from './help_tooltip';
+import {Icon} from './icon';
 import {Popup, PopupPosition} from './popup';
+import {Stack} from './stack';
+import {TextInput} from './text_input';
 
 const POPUP_CONTENT =
   'Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod ' +
@@ -86,4 +91,164 @@ export default {
         ]),
     };
   },
+
+  // Single-line text popups (without and with descenders).
+  text_single_line: () => ({
+    view: () =>
+      m(
+        '',
+        {style: {padding: '48px 32px', display: 'flex', gap: '260px'}},
+        m(
+          Popup,
+          {
+            trigger: m(Button, {label: 'No descenders'}),
+            isOpen: true,
+            position: PopupPosition.Right,
+          },
+          'Redo the undone action',
+        ),
+        m(
+          Popup,
+          {
+            trigger: m(Button, {label: 'With descenders'}),
+            isOpen: true,
+            position: PopupPosition.Right,
+          },
+          'Copy & paste query (gpqy)',
+        ),
+      ),
+  }),
+
+  // Multiline paragraph popup showing trimmed outer edges and inner leading.
+  text_multiline: () => ({
+    view: () =>
+      m(
+        '',
+        {style: {padding: '64px 32px'}},
+        m(
+          Popup,
+          {
+            trigger: m(Button, {label: 'Multiline'}),
+            isOpen: true,
+            position: PopupPosition.Right,
+          },
+          m('', {style: {maxWidth: '240px'}}, POPUP_CONTENT),
+        ),
+      ),
+  }),
+
+  // Popup containing inline text paired with Material icons.
+  text_with_icons: () => ({
+    view: () =>
+      m(
+        '',
+        {style: {padding: '48px 32px'}},
+        m(
+          Popup,
+          {
+            trigger: m(Button, {label: 'With icons'}),
+            isOpen: true,
+            position: PopupPosition.Right,
+          },
+          [
+            m(Icon, {icon: 'info'}),
+            ' Click ',
+            m(Icon, {icon: 'settings'}),
+            ' settings to configure.',
+          ],
+        ),
+      ),
+  }),
+
+  // Popup holding non-textual block/flex controls (symmetric padding).
+  non_textual: () => ({
+    view: () =>
+      m(
+        '',
+        {style: {padding: '48px 32px'}},
+        m(
+          Popup,
+          {
+            trigger: m(Button, {label: 'Controls'}),
+            isOpen: true,
+            position: PopupPosition.Right,
+          },
+          m(Stack, {spacing: 'small'}, [
+            m(TextInput, {placeholder: 'Track name...'}),
+            m(Stack, {orientation: 'horizontal', spacing: 'small'}, [
+              m(Button, {
+                label: 'Apply',
+                intent: Intent.Primary,
+                variant: ButtonVariant.Filled,
+              }),
+              m(Button, {label: 'Cancel'}),
+            ]),
+          ]),
+        ),
+      ),
+  }),
+
+  // Mixed font sizes, inline icons, buttons, and HelpTooltip sharing a baseline.
+  baseline_alignment: () => ({
+    view: () =>
+      m(
+        '',
+        {
+          style: {
+            padding: '48px 32px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '24px',
+          },
+        },
+        [
+          m(
+            'div',
+            {style: {display: 'flex', alignItems: 'baseline', gap: '10px'}},
+            [
+              m('span', {style: {fontSize: '20px', fontWeight: 500}}, [
+                m(Icon, {icon: 'memory'}),
+                ' Heading',
+              ]),
+              m('span', {style: {fontSize: '14px'}}, [
+                m(Icon, {icon: 'info'}),
+                ' Body text',
+              ]),
+              m(Button, {
+                label: 'Action',
+                icon: 'play_arrow',
+                variant: ButtonVariant.Outlined,
+              }),
+              m(Button, {
+                label: 'Plain',
+                variant: ButtonVariant.Outlined,
+              }),
+              m(Button, {
+                icon: 'settings',
+                variant: ButtonVariant.Outlined,
+              }),
+              m(
+                'span',
+                {
+                  style: {
+                    fontSize: '12px',
+                    color: 'var(--pf-color-text-muted)',
+                  },
+                },
+                ['Caption ', m(HelpTooltip, 'Help text')],
+              ),
+            ],
+          ),
+          m('div', {style: {fontSize: '14px', lineHeight: 1.5}}, [
+            'Inline prose with ',
+            m(Icon, {icon: 'warning'}),
+            ' icons, ',
+            m(Icon, {icon: 'check_circle'}),
+            ' checks, and a ',
+            m(Button, {label: 'compact', icon: 'edit', compact: true}),
+            ' button on one baseline.',
+          ]),
+        ],
+      ),
+  }),
 } satisfies FixtureModule;
