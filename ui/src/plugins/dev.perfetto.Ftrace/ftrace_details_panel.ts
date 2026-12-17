@@ -19,35 +19,39 @@ import {type ArgsDict, parseArgs} from '../../components/sql_utils/args';
 import {Timestamp} from '../../components/widgets/timestamp';
 import type {TrackEventDetailsPanel} from '../../public/details_panel';
 import type {Trace} from '../../public/trace';
-import {NUM_NULL, STR} from '../../trace_processor/query_result';
+import {LONG, NUM, NUM_NULL, STR} from '../../trace_processor/query_result';
 import {DetailsShell} from '../../widgets/details_shell';
 import {GridLayout, GridLayoutColumn} from '../../widgets/grid_layout';
 import {Section} from '../../widgets/section';
 import {Tree, TreeNode} from '../../widgets/tree';
 
+interface FtraceEventRow {
+  readonly id: number;
+  readonly ts: bigint;
+  readonly name: string;
+  readonly cpu: number;
+}
+
 export class FtraceEventDetailsPanel implements TrackEventDetailsPanel {
+  private row?: FtraceEventRow;
   private args?: ArgsDict;
 
   constructor(
     readonly trace: Trace,
-    readonly row: Readonly<{
-      id: number;
-      ts: bigint;
-      name: string;
-      cpu: number;
-    }>,
+    readonly eventId: number,
   ) {}
 
   async load() {
-    await this.loadArgs();
+    await this.loadEvent();
   }
 
   render() {
+    const row = this.row;
     return m(
       DetailsShell,
       {
         title: `Ftrace Event`,
-        description: this.row.name,
+        description: row?.name ?? '',
       },
       m(
         GridLayout,
@@ -56,28 +60,29 @@ export class FtraceEventDetailsPanel implements TrackEventDetailsPanel {
           m(
             Section,
             {title: 'Details'},
-            m(
-              Tree,
-              m(TreeNode, {
-                left: 'ID',
-                right: this.row.id,
-              }),
-              m(TreeNode, {
-                left: 'Name',
-                right: this.row.name,
-              }),
-              m(TreeNode, {
-                left: 'Timestamp',
-                right: m(Timestamp, {
-                  trace: this.trace,
-                  ts: Time.fromRaw(this.row.ts),
+            row &&
+              m(
+                Tree,
+                m(TreeNode, {
+                  left: 'ID',
+                  right: row.id,
                 }),
-              }),
-              m(TreeNode, {
-                left: 'CPU',
-                right: this.row.cpu,
-              }),
-            ),
+                m(TreeNode, {
+                  left: 'Name',
+                  right: row.name,
+                }),
+                m(TreeNode, {
+                  left: 'Timestamp',
+                  right: m(Timestamp, {
+                    trace: this.trace,
+                    ts: Time.fromRaw(row.ts),
+                  }),
+                }),
+                m(TreeNode, {
+                  left: 'CPU',
+                  right: row.cpu,
+                }),
+              ),
           ),
         ),
         m(
@@ -92,22 +97,38 @@ export class FtraceEventDetailsPanel implements TrackEventDetailsPanel {
     );
   }
 
-  private async loadArgs() {
+  private async loadEvent() {
     const res = (
       await this.trace.engine.query(`
       SELECT
+        id,
+        ts,
+        name,
+        cpu,
         arg_set_id,
         __intrinsic_arg_set_to_json(arg_set_id) as args
       FROM ftrace_event
-      WHERE ftrace_event.id = ${this.row.id}
+      WHERE ftrace_event.id = ${this.eventId}
     `)
     ).maybeFirstRow({
+      id: NUM,
+      ts: LONG,
+      name: STR,
+      cpu: NUM,
       arg_set_id: NUM_NULL,
       args: STR,
     });
 
-    if (res !== undefined && res.arg_set_id !== null) {
-      this.args = parseArgs(res.args);
+    if (res !== undefined) {
+      this.row = {
+        id: res.id,
+        ts: res.ts,
+        name: res.name,
+        cpu: res.cpu,
+      };
+      if (res.arg_set_id !== null) {
+        this.args = parseArgs(res.args);
+      }
     }
   }
 }

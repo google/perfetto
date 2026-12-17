@@ -37,6 +37,7 @@ import {
   type GridRow,
 } from '../../widgets/grid';
 import type {FtraceStat} from './common';
+import {FTRACE_TRACK_RENDERER} from './ftrace_track';
 import {Icons} from '../../base/semantic_icons';
 import {ExportButton, type ExportFormat} from '../../widgets/export_button';
 import {
@@ -271,10 +272,17 @@ export class FtraceExplorer implements m.ClassComponent<FtraceExplorerAttrs> {
               label: 'Go to event on timeline',
               icon: Icons.UpdateSelection,
               onclick: () => {
-                this.trace.selection.selectSqlEvent('ftrace_event', id, {
-                  scrollToSelection: true,
-                  switchToCurrentSelectionTab: true,
-                });
+                const trackNode = this.trace.currentWorkspace.allNodes.find(
+                  (node) =>
+                    node.getRendererParams(FTRACE_TRACK_RENDERER)?.ucpu ===
+                    ucpu,
+                );
+                if (trackNode !== undefined) {
+                  this.trace.selection.selectTrackEvent(trackNode.key, id, {
+                    scrollToSelection: true,
+                    switchToCurrentSelectionTab: true,
+                  });
+                }
               },
             }),
           },

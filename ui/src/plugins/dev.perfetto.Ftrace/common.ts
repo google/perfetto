@@ -14,8 +14,6 @@
 
 import {z} from 'zod';
 
-export const FTRACE_RAW_TRACK_KIND = 'FtraceRawTrack';
-
 export const FTRACE_STATE_SCHEMA = z.object({
   version: z.literal(2),
   filter: z.object({

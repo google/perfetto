@@ -17,17 +17,17 @@ import m from 'mithril';
 
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
+import {CPU_FACET} from '../../public/track';
 import {TrackNode} from '../../public/workspace';
 import {NUM, NUM_NULL, STR_NULL} from '../../trace_processor/query_result';
 import {Cpu} from '../../components/cpu';
 import {getMachineCount} from '../../public/utils';
-import {
-  type FtracePluginState,
-  FTRACE_RAW_TRACK_KIND,
-  FTRACE_STATE_SCHEMA,
-} from './common';
+import {type FtracePluginState, FTRACE_STATE_SCHEMA} from './common';
 import {FtraceExplorer, type FtraceExplorerCache} from './ftrace_explorer';
-import {createFtraceTrack} from './ftrace_track';
+import {
+  FTRACE_TRACK_RENDERER,
+  registerFtraceTrackRenderer,
+} from './ftrace_track';
 
 const DEFAULT_STATE: FtracePluginState = {
   version: 2,
@@ -52,6 +52,8 @@ export default class implements PerfettoPlugin {
 
     const numMachines = await getMachineCount(ctx.engine);
     const cpus = await getFtraceCpus(ctx, numMachines);
+
+    registerFtraceTrackRenderer(ctx, storage, cpus);
     const group = new TrackNode({
       name: 'Ftrace Events',
       sortOrder: -5,
@@ -65,22 +67,13 @@ export default class implements PerfettoPlugin {
     });
 
     for (const cpu of cpus) {
-      const uri = `/ftrace/cpu${cpu.ucpu}`;
-
-      ctx.tracks.registerTrack({
-        uri,
-        description: `Ftrace events for CPU ${cpu.toString()}`,
-        tags: {
-          cpu: cpu.cpu,
-          ucpu: cpu.ucpu,
-          kinds: [FTRACE_RAW_TRACK_KIND],
-        },
-        renderer: createFtraceTrack(ctx, uri, cpu.ucpu, storage),
-      });
-
       const track = new TrackNode({
-        uri,
         name: `Ftrace Track for CPU ${cpu.toString()}`,
+        renderer: FTRACE_TRACK_RENDERER.bind({
+          ucpu: cpu.ucpu,
+          cpuLabel: cpu.toString(),
+        }),
+        facets: [CPU_FACET.bind({cpu: cpu.cpu, ucpu: cpu.ucpu})],
       });
       group.addChildInOrder(track);
     }
@@ -151,10 +144,9 @@ export default class implements PerfettoPlugin {
       name: 'Ftrace Events',
       priority: 100,
       render(selection) {
-        const selectedUcpus = selection.tracks
-          .filter((t) => t.tags?.kinds?.includes(FTRACE_RAW_TRACK_KIND))
-          .map((t) => t.tags?.ucpu)
-          .filter((ucpu): ucpu is number => typeof ucpu === 'number');
+        const selectedUcpus = (selection.trackNodes ?? [])
+          .map((node) => node.getRendererParams(FTRACE_TRACK_RENDERER)?.ucpu)
+          .filter((ucpu): ucpu is number => ucpu !== undefined);
         if (selectedUcpus.length === 0) return undefined;
 
         return {
