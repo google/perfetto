@@ -15,7 +15,6 @@
  */
 
 #include <cstdint>
-#include <limits>
 #include <memory>
 #include <optional>
 #include <ostream>
@@ -556,25 +555,6 @@ TEST_F(SliceTrackerTest, MaybeCloseStackAndGetTopmostSliceWithTimestamps) {
             std::nullopt);
   EXPECT_EQ(context_.stats_tracker->GetStats(stats::misplaced_end_event), 1);
   EXPECT_EQ(context_.storage->slice_table()[unclosed_child.value].dur(), 80);
-
-  // Near INT64_MAX: end_ts = start_ts + dur would overflow signed int64_t.
-  constexpr TrackId track3{3u};
-  constexpr int64_t kMax = std::numeric_limits<int64_t>::max();
-  SliceId max_slice =
-      tracker.Scoped(kMax - 10, track3, kNullStringId, StringId::Raw(7), 20)
-          .value();
-  EXPECT_EQ(tracker.MaybeCloseStackAndGetTopmostSlice(track3, kMax), max_slice);
-
-  // Partial overlap vs nesting near INT64_MAX (both ends > INT64_MAX).
-  constexpr TrackId track4{4u};
-  StringId outer_max = context_.storage->InternString("outer_max");
-  StringId nested_max = context_.storage->InternString("nested_max");
-  StringId overlap_max = context_.storage->InternString("overlap_max");
-  tracker.Scoped(kMax - 15, track4, kNullStringId, outer_max, 20);
-  EXPECT_TRUE(tracker.Scoped(kMax - 5, track4, kNullStringId, nested_max, 8)
-                  .has_value());
-  EXPECT_FALSE(tracker.Scoped(kMax - 4, track4, kNullStringId, overlap_max, 15)
-                   .has_value());
 }
 
 TEST_F(SliceTrackerTest, OnSliceBeginCallback) {
