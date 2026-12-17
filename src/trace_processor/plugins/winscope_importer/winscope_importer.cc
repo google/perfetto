@@ -17,11 +17,15 @@
 #include "src/trace_processor/plugins/winscope_importer/winscope_importer.h"
 
 #include <memory>
+#include <vector>
 
 #include "perfetto/base/compiler.h"
 #include "src/trace_processor/core/plugin/plugin.h"
 #include "src/trace_processor/importers/proto/proto_importer_module.h"
+#include "src/trace_processor/plugins/winscope_importer/tables_py.h"
 #include "src/trace_processor/plugins/winscope_importer/winscope_module.h"
+#include "src/trace_processor/storage/trace_storage.h"
+#include "src/trace_processor/types/trace_processor_context.h"
 
 namespace perfetto::trace_processor::winscope_importer {
 
@@ -29,12 +33,30 @@ class WinscopeImporter : public Plugin<WinscopeImporter> {
  public:
   ~WinscopeImporter() override;
 
+  void RegisterDataframes(std::vector<PluginDataframe>& out) override {
+    EnsureTable();
+    out.push_back({&buffer_stats_table_->dataframe(),
+                   tables::WinscopeBufferStatsTable::Name(),
+                   {}});
+  }
+
   void RegisterProtoImporterModules(
       ProtoImporterModuleContext* module_context,
       TraceProcessorContext* trace_context) override {
-    module_context->modules.emplace_back(
-        new WinscopeModule(module_context, trace_context));
+    EnsureTable();
+    module_context->modules.emplace_back(new WinscopeModule(
+        module_context, trace_context, buffer_stats_table_.get()));
   }
+
+ private:
+  void EnsureTable() {
+    if (!buffer_stats_table_) {
+      buffer_stats_table_ = std::make_unique<tables::WinscopeBufferStatsTable>(
+          trace_context_->storage->mutable_string_pool());
+    }
+  }
+
+  std::unique_ptr<tables::WinscopeBufferStatsTable> buffer_stats_table_;
 };
 
 WinscopeImporter::~WinscopeImporter() = default;

@@ -279,6 +279,45 @@ base::Status ProtoTraceReader::ParsePacket(TraceBlobView packet) {
   }
   PERFETTO_DCHECK(is_machine_dispatcher_ || decoder.has_machine_id());
 
+  // Notify modules observing raw (pre-ProtoVM, pre-skip) fields.
+  if (PERFETTO_UNLIKELY(!module_context_.raw_protovms_observers.empty() &&
+                        decoder.has_protovms())) {
+    TracePacketField field = decoder.protovms_field();
+    for (ProtoImporterModule* module : module_context_.raw_protovms_observers) {
+      if (module->OnRawPacketField(field, packet))
+        break;
+    }
+  } else if (!decoder.has_track_event()) {
+    const auto& raw_modules = module_context_.raw_modules_by_field;
+    const auto unknown = decoder.unknown_fields();
+    const bool has_unknown = unknown.begin() != unknown.end();
+    if (has_unknown && !raw_modules.empty()) {
+      bool handled = false;
+      for (const protozero::Field& f : unknown) {
+        if (f.id() >= raw_modules.size() || raw_modules[f.id()].empty())
+          continue;
+        for (ProtoImporterModule* module : raw_modules[f.id()]) {
+          if (module->OnRawPacketField(TracePacketField(f), packet)) {
+            handled = true;
+            break;
+          }
+        }
+        if (handled)
+          break;
+      }
+    } else if (PERFETTO_UNLIKELY(
+                   !has_unknown &&
+                   !module_context_.raw_interned_data_observers.empty() &&
+                   decoder.has_interned_data())) {
+      TracePacketField field = decoder.interned_data_field();
+      for (ProtoImporterModule* module :
+           module_context_.raw_interned_data_observers) {
+        if (module->OnRawPacketField(field, packet))
+          break;
+      }
+    }
+  }
+
   // Execute ProtoVM logic right after the "machine ID fork" as detailed in
   // go/perfetto-proto-vm.
   if (decoder.has_trace_provenance()) {

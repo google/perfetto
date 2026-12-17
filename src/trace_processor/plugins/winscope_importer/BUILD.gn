@@ -14,9 +14,15 @@
 
 import("../../../../gn/perfetto.gni")
 import("../../../../gn/perfetto_cc_proto_descriptor.gni")
+import("../../../../gn/perfetto_tp_tables.gni")
 import("../../../../gn/test.gni")
 
 assert(enable_perfetto_winscope)
+
+perfetto_tp_tables("tables") {
+  sources = [ "tables.py" ]
+  deps = [ "../../tables:tables_python" ]
+}
 
 source_set("winscope_importer") {
   sources = [
@@ -75,6 +81,7 @@ source_set("winscope_importer") {
     "winscope_transform_tracker.h",
   ]
   public_deps = [
+    ":tables",
     "../../storage",
     "../../types",
   ]

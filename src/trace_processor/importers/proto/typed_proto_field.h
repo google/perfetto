@@ -43,6 +43,7 @@ class TypedProtoField {
 
   uint32_t id() const { return field_.id(); }
   bool valid() const { return field_.valid(); }
+  protozero::proto_utils::ProtoWireType type() const { return field_.type(); }
 
   template <const auto& kFieldMetadata>
   auto Cast() const {
