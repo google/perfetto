@@ -758,6 +758,10 @@ export abstract class EngineBase implements Engine, Disposable {
   // Marshals the TraceProcessorRpc request arguments and sends the request
   // to the concrete Engine (Wasm or HTTP).
   private rpcSendRequest(rpc: protos.TraceProcessorRpc) {
+    if (this._failed !== undefined) {
+      this.rejectPendingRequests(new Error(this._failed));
+      return;
+    }
     rpc.seq = this.txSeqId++;
     // Each message is wrapped in a TraceProcessorRpcStream to add the varint
     // preamble with the size, which allows tokenization on the other end.
@@ -782,7 +786,37 @@ export abstract class EngineBase implements Engine, Disposable {
 
   protected fail(reason: string) {
     this._failed = reason;
-    throw new Error(reason);
+    const err = new Error(reason);
+    this.rejectPendingRequests(err);
+    throw err;
+  }
+
+  private rejectPendingRequests(err: Error) {
+    const rejectAll = <T>(queue: Array<Deferred<T>>) => {
+      while (queue.length > 0) {
+        queue.shift()!.reject(err);
+      }
+    };
+    rejectAll(this.pendingParses);
+    rejectAll(this.pendingEOFs);
+    rejectAll(this.pendingResetTraceProcessors);
+    rejectAll(this.pendingRestoreTables);
+    rejectAll(this.pendingComputeMetrics);
+    for (const field of [
+      'pendingReadMetatrace',
+      'pendingRegisterSqlPackage',
+      'pendingTraceSummary',
+      'pendingCreateSummarizer',
+      'pendingUpdateSummarizerSpec',
+      'pendingQuerySummarizer',
+      'pendingDestroySummarizer',
+    ] as const) {
+      const pending = this[field];
+      if (pending !== undefined) {
+        this[field] = undefined;
+        pending.reject(err);
+      }
+    }
   }
 
   get failed(): string | undefined {
