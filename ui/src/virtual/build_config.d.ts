@@ -17,3 +17,4 @@
 // next to this file — the synth plugin would still win, but it'd be confusing.
 
 export const TRACECONV_ENABLED: boolean;
+export const CATAPULT_ENABLED: boolean;

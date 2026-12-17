@@ -191,7 +191,11 @@ export function pluginPerfettoVersion() {
 export function pluginBuildConfig() {
   const generate = () => {
     const traceconvEnabled = process.env.NO_TRACECONV !== 'true';
-    return `export const TRACECONV_ENABLED = ${JSON.stringify(traceconvEnabled)};\n`;
+    const catapultEnabled = process.env.NO_CATAPULT !== 'true';
+    return (
+      `export const TRACECONV_ENABLED = ${JSON.stringify(traceconvEnabled)};\n` +
+      `export const CATAPULT_ENABLED = ${JSON.stringify(catapultEnabled)};\n`
+    );
   };
   return makeSynthModulePlugin({
     name: 'perfetto:build-config',
