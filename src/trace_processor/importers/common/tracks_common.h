@@ -48,6 +48,9 @@ inline constexpr auto kUgpuDimensionBlueprint =
 inline constexpr auto kGpuIdDimensionBlueprint =
     tracks::UintDimensionBlueprint("gpu");
 
+inline constexpr auto kGpuHwQueueDimensionBlueprint =
+    tracks::LongDimensionBlueprint("gpu_hw_queue");
+
 inline constexpr auto kUidDimensionBlueprint =
     tracks::UintDimensionBlueprint("uid");
 
