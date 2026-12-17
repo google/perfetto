@@ -33,6 +33,7 @@ const showStatusBarFlag = featureFlags.register({
   description: 'Enable status bar at the bottom of the window',
   defaultValue: true,
 });
+
 // Read the page title set by index.html. This can be overridden at build time
 // via --title (e.g. to distinguish multiple dev server instances).
 const APP_TITLE = document.title || 'Perfetto UI';
@@ -44,12 +45,13 @@ export class UiMain implements m.ClassComponent {
   constructor() {
     const app = AppImpl.instance;
     const trace = app.trace;
+    const appTitle = app.embedder.branding.appTitle || APP_TITLE;
 
     // Update the title bar to reflect the loaded trace's title
     if (trace) {
-      document.title = `${trace.traceInfo.traceTitle || 'Trace'} - ${APP_TITLE}`;
+      document.title = `${trace.traceInfo.traceTitle || 'Trace'} - ${appTitle}`;
     } else {
-      document.title = APP_TITLE;
+      document.title = appTitle;
     }
   }
 

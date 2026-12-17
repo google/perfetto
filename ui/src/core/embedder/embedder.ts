@@ -65,6 +65,11 @@ export interface Branding {
   readonly homePageLogo?: string;
   /** Page favicon. Default: 'assets/favicon.png'. */
   readonly favicon?: string;
+  /**
+   * Application name used in the browser tab title. Default: the initial
+   * document.title from index.html, or 'Perfetto UI'.
+   */
+  readonly appTitle?: string;
 }
 
 /**
@@ -87,4 +92,13 @@ export interface Embedder {
 
   // Returns the list of plugin IDs that should be enabled by default.
   readonly defaultPlugins: ReadonlyArray<string>;
+
+  // Optional documentation link shown in the support menu.
+  readonly documentationUrl?: string;
+
+  // Optional bug report link overriding the default policy URL.
+  readonly reportBugUrl?: string;
+
+  // Optional default UI color theme. Defaults to 'light'.
+  readonly defaultTheme?: 'light' | 'dark';
 }
