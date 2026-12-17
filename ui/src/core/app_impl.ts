@@ -50,8 +50,11 @@ import type {SerializedAppState} from './state_serialization_schema';
 import type {TraceImpl} from './trace_impl';
 import type {TraceArrayBufferSource, TraceSource} from './trace_source';
 import {TaskTrackerImpl} from '../frontend/task_tracker/task_tracker';
-import type {Embedder} from './embedder/embedder';
 import {createEmbedder} from './embedder/create_embedder';
+import {
+  resolveEmbedder,
+  type ResolvedEmbedder,
+} from './embedder/resolved_embedder';
 import {createBuiltinSkillSource, SkillManagerImpl} from './skill_manager';
 
 // localStorage key for the internal-user answer saved on the previous visit.
@@ -121,7 +124,7 @@ export class AppImpl implements App {
   readonly testingMode: boolean;
   readonly openTraceAsyncLimiter = new AsyncLimiter();
   readonly settings: SettingsManagerImpl;
-  readonly embedder: Embedder;
+  readonly embedder: ResolvedEmbedder;
 
   // The current active trace (if any).
   private _activeTrace: TraceImpl | undefined;
@@ -182,7 +185,7 @@ export class AppImpl implements App {
       disabled: this.embeddedMode,
       hidden: this.initialRouteArgs.hideSidebar,
     });
-    this.embedder = createEmbedder(this.testingMode);
+    this.embedder = resolveEmbedder(createEmbedder(this.testingMode));
     this.plugins = new PluginManagerImpl([
       ...this.embedder.defaultPlugins,
       ...this.policy.defaultPlugins,
