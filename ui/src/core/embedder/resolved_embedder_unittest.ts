@@ -59,4 +59,30 @@ describe('resolveEmbedder', () => {
       faviconUrl: assetSrc('assets/custom-favicon.png'),
     });
   });
+
+  test('passes through inline data URIs and rejects external branding URLs', () => {
+    const svgUri = 'data:image/svg+xml,%3Csvg%3E%3C/svg%3E';
+    const resolved = resolveEmbedder(
+      makeEmbedder({
+        branding: {
+          sidebarLogo: svgUri,
+          homePageLogo: svgUri,
+          favicon: svgUri,
+        },
+      }),
+    );
+    expect(resolved.branding.sidebarLogoUrl).toBe(svgUri);
+    expect(resolved.branding.homePageLogoUrl).toBe(svgUri);
+    expect(resolved.branding.faviconUrl).toBe(svgUri);
+
+    for (const bad of [
+      'https://example.com/logo.png',
+      'http://example.com/logo.png',
+      '//example.com/logo.png',
+    ]) {
+      expect(() =>
+        resolveEmbedder(makeEmbedder({branding: {sidebarLogo: bad}})),
+      ).toThrow(/data: URI/);
+    }
+  });
 });
