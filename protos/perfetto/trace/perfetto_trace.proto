@@ -19038,6 +19038,8 @@ message StateDescriptor {}
 //    TrackDescriptor tracks).
 //  * `gpu_domain`: the domain of the GPU the track belongs to
 //    (`GpuTrackDescriptor.gpu_domain_id` for TrackDescriptor tracks).
+//  * `gpu_hw_queue`: the hardware queue of the GPU the track belongs to
+//    (`GpuTrackDescriptor.hw_queue_id` for TrackDescriptor tracks).
 //  * `cpu`: the CPU the track belongs to.
 //  * `process`: the process the track belongs to.
 //  * `thread`: the thread the track belongs to.
