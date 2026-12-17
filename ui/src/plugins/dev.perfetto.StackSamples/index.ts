@@ -538,7 +538,7 @@ function getScopedTrackUris(
         matchesScope
       );
     })
-    .map((node) => node.key);
+    .map((node) => node.id);
 }
 
 export default class StackSamplesPlugin implements PerfettoPlugin {

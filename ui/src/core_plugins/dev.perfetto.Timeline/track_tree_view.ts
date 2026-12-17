@@ -133,9 +133,22 @@ export interface TrackTreeViewAttrs {
   readonly trace: TraceImpl;
 
   // The root track node for tracks to display in this stack. This node is not
-  // actually displayed, only its children are, but it's used for reordering
-  // purposes if `reorderable` is set to true.
+  // actually displayed, only its children are (unless `tracks` is provided),
+  // and it is passed to canvas overlays for track lookup.
   readonly rootNode: TrackNode;
+
+  // If supplied, render this flat list of tracks (without recursing into their
+  // children) instead of walking `rootNode`'s tree.
+  readonly tracks?: ReadonlyArray<TrackNode>;
+
+  // Custom reorder handler used when dragging tracks in flat list mode (e.g.
+  // pinned tracks). If omitted, reordering mutates the tree via TrackNode
+  // parent/child operations.
+  readonly onReorder?: (
+    sourceId: string,
+    targetId: string,
+    position: 'before' | 'after',
+  ) => void;
 
   // Additional class names to add to the root level element.
   readonly className?: string;
@@ -192,9 +205,12 @@ export class TrackTreeView implements m.ClassComponent<TrackTreeViewAttrs> {
       canRemoveNodes,
       className,
       rootNode,
+      tracks,
+      onReorder,
       trackFilter,
       filtersApplied,
     } = attrs;
+    const isFlatList = tracks !== undefined;
     const showHeadlessTracks = SHOW_HEADLESS_TRACKS.get();
     const renderedTracks = new Array<TrackView>();
     let top = 0;
@@ -206,7 +222,7 @@ export class TrackTreeView implements m.ClassComponent<TrackTreeViewAttrs> {
       if (trackFilter(node)) return true;
 
       // Also show if any of our children match.
-      if (node.children?.some(filterMatches)) return true;
+      if (!isFlatList && node.children?.some(filterMatches)) return true;
 
       return false;
     }
@@ -219,7 +235,7 @@ export class TrackTreeView implements m.ClassComponent<TrackTreeViewAttrs> {
       // Skip nodes that don't match the filter and have no matching children.
       if (!filterMatches(node)) return {vnodes: false, isVisible: false};
 
-      if (node.headless && !showHeadlessTracks) {
+      if (!isFlatList && node.headless && !showHeadlessTracks) {
         // Headless nodes are invisible, just render children.
         const childNodes: m.Children = [];
         let atLeastOneChildVisible = false;
@@ -246,7 +262,7 @@ export class TrackTreeView implements m.ClassComponent<TrackTreeViewAttrs> {
 
       const childNodes: m.Children = [];
       let atLeastOneChildVisible = false;
-      if ((node.expanded || filtersApplied) && node.hasChildren) {
+      if (!isFlatList && (node.expanded || filtersApplied) && node.hasChildren) {
         for (const child of node.children) {
           const {vnodes, isVisible} = renderTrack(
             child,
@@ -279,7 +295,9 @@ export class TrackTreeView implements m.ClassComponent<TrackTreeViewAttrs> {
           removable: canRemoveNodes,
           stickyTop,
           depth,
-          collapsible: !filtersApplied,
+          collapsible: !isFlatList && !filtersApplied,
+          isFlatList,
+          onReorder,
           onTrackMouseOver: () => {
             this.hoveredTrackNode = node;
           },
@@ -293,7 +311,8 @@ export class TrackTreeView implements m.ClassComponent<TrackTreeViewAttrs> {
       return {vnodes, isVisible};
     };
 
-    const trackVnodes = rootNode.children
+    const topLevelNodes = tracks ?? rootNode.children;
+    const trackVnodes = topLevelNodes
       .map((track) => renderTrack(track))
       .map(({vnodes}) => vnodes);
 
@@ -798,7 +817,7 @@ export class TrackTreeView implements m.ClassComponent<TrackTreeViewAttrs> {
               true,
             )
               .filter((t) => t.hasContent)
-              .map((t) => t.key);
+              .map((t) => t.id);
 
             const timeSpan = this.areaDrag
               .timeSpan()

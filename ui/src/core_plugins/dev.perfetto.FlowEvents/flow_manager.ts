@@ -227,7 +227,7 @@ export class FlowManager {
           for (const trackId of facet.trackIds) {
             if (!trackIdToEntry.has(trackId)) {
               trackIdToEntry.set(trackId, {
-                uri: node.key,
+                uri: node.id,
                 trackIds: facet.trackIds,
               });
             }
@@ -526,7 +526,7 @@ export class FlowManager {
 
     if (selection.kind === 'track_event') {
       const tpSliceFacet = this.workspaces?.currentWorkspace
-        .getTrackByKey(selection.trackUri)
+        .getTrackById(selection.trackUri)
         ?.getFacet(TP_SLICE_FACET);
       const isFacetSliceTrack = tpSliceFacet !== undefined;
       if (isFacetSliceTrack) {

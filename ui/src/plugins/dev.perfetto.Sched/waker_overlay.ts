@@ -105,7 +105,7 @@ export class WakerOverlay implements Overlay {
     selection: Selection,
   ): selection is TrackEventSelection {
     if (selection.kind !== 'track_event') return false;
-    const node = this.trace.currentWorkspace.getTrackByKey(selection.trackUri);
+    const node = this.trace.currentWorkspace.getTrackById(selection.trackUri);
     return node?.hasFacet(SCHED_SLICE_FACET) === true;
   }
 
@@ -165,7 +165,7 @@ export class WakerOverlay implements Overlay {
     textColor: string,
   ): void {
     const wakedTrack = renderedTracks.find(
-      (track) => wakedTrackUri === track.node.key,
+      (track) => wakedTrackUri === track.node.id,
     );
 
     if (!wakedTrack) return;

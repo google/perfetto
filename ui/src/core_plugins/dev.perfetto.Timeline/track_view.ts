@@ -96,6 +96,12 @@ export interface TrackViewAttrs {
   readonly depth: number;
   readonly stickyTop: number;
   readonly collapsible: boolean;
+  readonly isFlatList?: boolean;
+  readonly onReorder?: (
+    sourceId: string,
+    targetId: string,
+    position: 'before' | 'after',
+  ) => void;
   onTrackMouseOver(): void;
   onTrackMouseOut(): void;
 }
@@ -171,7 +177,7 @@ export class TrackView {
 
     let scrollIntoView = false;
     const tracks = this.trace.tracks;
-    if (tracks.scrollToTrackNodeId === node.id) {
+    if (!attrs.isFlatList && tracks.scrollToTrackNodeId === node.id) {
       tracks.scrollToTrackNodeId = undefined;
       scrollIntoView = true;
     }
@@ -247,7 +253,7 @@ export class TrackView {
           ) {
             const hit = renderer.hitTestGeometry(pos.x, pos.y, timescale);
             if (hit !== undefined) {
-              this.trace.selection.selectTrackEvent(node.key, hit.eventId);
+              this.trace.selection.selectTrackEvent(node.id, hit.eventId);
               return true;
             }
           }
@@ -264,6 +270,10 @@ export class TrackView {
           );
         },
         onMoveBefore: (nodeId: string) => {
+          if (attrs.onReorder) {
+            attrs.onReorder(nodeId, node.id, 'before');
+            return;
+          }
           // We are the reference node (the one to be moved relative to), nodeId
           // references the target node (the one to be moved)
           const nodeToMove = node.workspace?.getTrackById(nodeId);
@@ -277,6 +287,7 @@ export class TrackView {
           }
         },
         onMoveInside: (nodeId: string) => {
+          if (attrs.onReorder) return;
           // This one moves the node inside this node & expand it if it's not
           // expanded already.
           const nodeToMove = node.workspace?.getTrackById(nodeId);
@@ -290,6 +301,10 @@ export class TrackView {
           }
         },
         onMoveAfter: (nodeId: string) => {
+          if (attrs.onReorder) {
+            attrs.onReorder(nodeId, node.id, 'after');
+            return;
+          }
           // We are the reference node (the one to be moved relative to), nodeId
           // references the target node (the one to be moved)
           const nodeToMove = node.workspace?.getTrackById(nodeId);
@@ -361,7 +376,7 @@ export class TrackView {
     const start = performance.now();
     if (node.hasContent && trackRenderer !== undefined) {
       trackRenderer.render({
-        trackUri: node.key,
+        trackUri: node.id,
         trackNode: node,
         visibleWindow,
         size: trackRect,
@@ -474,7 +489,7 @@ export class TrackView {
       // Highlight if this or any children match the search results
       if (
         uri !== undefined &&
-        (uri === node.key || Boolean(node.getTrackByKey(uri)))
+        (uri === node.id || Boolean(node.getTrackById(uri)))
       ) {
         return true;
       }
@@ -484,7 +499,7 @@ export class TrackView {
     if (
       curSelection.selection.kind === 'track' &&
       node.hasContent &&
-      curSelection.selection.trackUri === node.key
+      curSelection.selection.trackUri === node.id
     ) {
       return true;
     }
@@ -503,16 +518,16 @@ export class TrackView {
       case 'area':
         if (node.isSummary) {
           return selection.trackUris.some((uri) =>
-            Boolean(node.getTrackByKey(uri)),
+            Boolean(node.getTrackById(uri)),
           );
         }
-        return node.hasContent && selection.trackUris.includes(node.key);
+        return node.hasContent && selection.trackUris.includes(node.id);
       case 'track':
       case 'track_event':
         if (node.isSummary) {
-          return Boolean(node.getTrackByKey(selection.trackUri));
+          return Boolean(node.getTrackById(selection.trackUri));
         }
-        return node.hasContent && node.key === selection.trackUri;
+        return node.hasContent && node.id === selection.trackUri;
       default:
         return false;
     }
@@ -528,13 +543,13 @@ export class TrackView {
 
         // Check if any nodes within are selected
         const childTracksInSelection = selectableTracks.map((t) =>
-          selection.trackUris.includes(t.key),
+          selection.trackUris.includes(t.id),
         );
 
         function renderButton(icon: string, title: string) {
           return m(Button, {
             onclick: () => {
-              const keys = selectableTracks.map((t) => t.key);
+              const keys = selectableTracks.map((t) => t.id);
               selectionManager.toggleGroupAreaSelection(keys);
             },
             compact: true,
@@ -563,11 +578,11 @@ export class TrackView {
           );
         }
       } else if (node.hasContent) {
-        const nodeKey = node.key;
-        const inSelection = selection.trackUris.includes(nodeKey);
+        const nodeId = node.id;
+        const inSelection = selection.trackUris.includes(nodeId);
         return m(Button, {
           onclick: () => {
-            selectionManager.toggleTrackAreaSelection(nodeKey);
+            selectionManager.toggleTrackAreaSelection(nodeId);
           },
           compact: true,
           ...(inSelection
@@ -597,12 +612,12 @@ export class TrackView {
       // area selecion, highlight this track as if it were in the area
       // selection too.
       selected = selection.trackUris.some((uri) =>
-        Boolean(this.node.getTrackByKey(uri)),
+        Boolean(this.node.getTrackById(uri)),
       );
     } else if (this.node.hasContent) {
       // For non-summary tracks, simply highlight this track if it's in the area
       // selection.
-      selected = selection.trackUris.includes(this.node.key);
+      selected = selection.trackUris.includes(this.node.id);
     }
 
     if (selected) {
@@ -678,7 +693,7 @@ const TrackPopupMenu = {
         icon: 'select',
         disabled: !attrs.node.hasContent,
         onclick: () => {
-          attrs.trace.selection.selectTrack(attrs.node.key);
+          attrs.trace.selection.selectTrack(attrs.node.id);
         },
         title: attrs.node.hasContent
           ? 'Select track'
@@ -808,7 +823,6 @@ function renderTrackDetailsMenu(node: TrackNode, wrapper?: TrackWrapper) {
     m(
       Tree,
       m(TreeNode, {left: 'Track Node ID', right: node.id}),
-      m(TreeNode, {left: 'Track Key', right: node.key}),
       m(TreeNode, {left: 'Collapsed', right: `${node.collapsed}`}),
       node.renderer !== undefined &&
         m(TreeNode, {left: 'Renderer ID', right: node.renderer.id}),

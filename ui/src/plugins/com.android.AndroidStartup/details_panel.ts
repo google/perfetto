@@ -156,7 +156,7 @@ export class StartupDetailsPanel implements TrackEventDetailsPanel {
 
     scrollToTrackAndSelect(
       this.trace,
-      group.key,
+      group.id,
       tracksToSelect,
       this.selection.ts,
       this.selection.dur ?? 0n,

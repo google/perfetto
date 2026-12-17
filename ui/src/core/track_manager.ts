@@ -168,29 +168,17 @@ export class TrackManagerImpl implements TrackManager, Disposable {
   }
 
   /**
-   * Finds a TrackNode in the active or any workspace by its logical key (`uri`
-   * or `id`).
+   * Finds a TrackNode in the active or any workspace by its `id`.
    */
-  findTrackNodeByKey(key: string): TrackNode | undefined {
-    return this.workspaces?.findTrackByKey(key);
+  findTrackNodeById(id: string): TrackNode | undefined {
+    return this.workspaces?.findTrackById(id);
   }
 
   /**
-   * Returns all unique content TrackNodes in the current workspace (deduped by
-   * `node.key` so pinned twins are only visited once).
+   * Returns all TrackNodes in the current workspace.
    */
   getCurrentWorkspaceNodes(): ReadonlyArray<TrackNode> {
-    const ws = this.workspaces?.currentWorkspace;
-    if (ws === undefined) return [];
-    const seen = new Set<string>();
-    const out: TrackNode[] = [];
-    for (const node of ws.allNodes) {
-      if (!seen.has(node.key)) {
-        seen.add(node.key);
-        out.push(node);
-      }
-    }
-    return out;
+    return this.workspaces?.currentWorkspace.allNodes ?? [];
   }
 
   getEventVerticalBounds(
@@ -200,9 +188,9 @@ export class TrackManagerImpl implements TrackManager, Disposable {
     return this.getWrappedTrack(trackKey)?.getEventVerticalBounds(query);
   }
 
-  // Returns a wrapped track for a logical track key (`uri` or `id`).
-  getWrappedTrack(key: string): TrackWrapper | undefined {
-    const node = this.workspaces?.findTrackByKey(key);
+  // Returns a wrapped track for a track node ID.
+  getWrappedTrack(id: string): TrackWrapper | undefined {
+    const node = this.workspaces?.findTrackById(id);
     if (node !== undefined) {
       return this.getWrappedTrackForNode(node);
     }
@@ -213,7 +201,7 @@ export class TrackManagerImpl implements TrackManager, Disposable {
    * Resolves a TrackWrapper for a TrackNode: validates `node.renderer.params`
    * via the registered TrackComponent's Zod schema (memoized via WeakMap on the
    * frozen params object), lazily mounts a single TrackComponentInstance for
-   * `(renderer.id, node.key)`, and passes updated `params` into all
+   * `(renderer.id, node.id)`, and passes updated `params` into all
    * render/lifecycle calls without recreating the instance.
    */
   getWrappedTrackForNode(node: TrackNode): TrackWrapper | undefined {
@@ -225,7 +213,7 @@ export class TrackManagerImpl implements TrackManager, Disposable {
     const component = this.components.tryGet(binding.id);
     if (component === undefined) {
       return createErrorTrackWrapper(
-        node.key,
+        node.id,
         new Error(
           `Track renderer '${binding.id}' is not registered (its plugin may be disabled).`,
         ),
@@ -235,30 +223,30 @@ export class TrackManagerImpl implements TrackManager, Disposable {
     const parsed = node.parseRendererParams(component.schema);
     if (!parsed.ok) {
       return createErrorTrackWrapper(
-        node.key,
+        node.id,
         parsed.error,
         component.pluginId,
       );
     }
 
-    const instanceKey = `${binding.id}::${node.key}`;
+    const instanceKey = `${binding.id}::${node.id}`;
     let entry = this.mountedInstances.get(instanceKey);
     if (entry === undefined) {
       try {
         const instance = component.createInstance(
-          {trackKey: node.key},
+          {trackKey: node.id},
           parsed.data,
         );
         entry = {
           rendererId: binding.id,
-          trackKey: node.key,
+          trackKey: node.id,
           instance,
         };
       } catch (e) {
         const err = e instanceof Error ? e : new Error(String(e));
         entry = {
           rendererId: binding.id,
-          trackKey: node.key,
+          trackKey: node.id,
           instance: {render: () => {}},
           error: err,
         };
@@ -276,7 +264,7 @@ export class TrackManagerImpl implements TrackManager, Disposable {
     trackKey: string,
     eventId: number,
   ): Promise<TrackEventDetails | undefined> {
-    const node = this.workspaces?.findTrackByKey(trackKey);
+    const node = this.workspaces?.findTrackById(trackKey);
     if (node?.renderer === undefined) return undefined;
     const component = this.components.tryGet(node.renderer.id);
     if (component?.resolveEventBounds === undefined) return undefined;
@@ -296,7 +284,7 @@ export class TrackManagerImpl implements TrackManager, Disposable {
     eventId: number,
     direction: 'next' | 'prev' | 'up' | 'down',
   ): Promise<number | undefined> {
-    const node = this.workspaces?.findTrackByKey(trackKey);
+    const node = this.workspaces?.findTrackById(trackKey);
     if (node === undefined) return undefined;
     const wrapper = this.getWrappedTrackForNode(node);
     const geometry = wrapper?.getGeometry();
@@ -345,7 +333,7 @@ export class TrackManagerImpl implements TrackManager, Disposable {
       for (const ws of this.workspaces.all) {
         for (const node of ws.allNodes) {
           if (node.renderer !== undefined) {
-            activeInstanceKeys.add(`${node.renderer.id}::${node.key}`);
+            activeInstanceKeys.add(`${node.renderer.id}::${node.id}`);
           }
         }
       }
@@ -424,7 +412,7 @@ class ComponentNodeWrapper implements TrackWrapper {
     private readonly entry: MountedComponentEntry,
     private readonly params: unknown,
   ) {
-    this.key = node.key;
+    this.key = node.id;
     this.pluginId = component.pluginId;
     const descFn = component.description;
     this.description =

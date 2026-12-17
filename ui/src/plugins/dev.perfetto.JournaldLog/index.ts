@@ -117,7 +117,7 @@ export default class implements PerfettoPlugin {
             matches.push({
               eventId: it.id,
               ts: Time.fromRaw(it.ts),
-              trackKey: node.key,
+              trackKey: node.id,
             });
           }
         }

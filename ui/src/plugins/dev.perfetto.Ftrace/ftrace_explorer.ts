@@ -278,7 +278,7 @@ export class FtraceExplorer implements m.ClassComponent<FtraceExplorerAttrs> {
                     ucpu,
                 );
                 if (trackNode !== undefined) {
-                  this.trace.selection.selectTrackEvent(trackNode.key, id, {
+                  this.trace.selection.selectTrackEvent(trackNode.id, id, {
                     scrollToSelection: true,
                     switchToCurrentSelectionTab: true,
                   });

@@ -159,7 +159,7 @@ export default class TraceProcessorTrackPlugin implements PerfettoPlugin {
           const facet = node.getFacet(TP_SLICE_FACET);
           if (facet !== undefined) {
             for (const tid of facet.trackIds) {
-              trackKeyByTpTrackId.set(tid, node.key);
+              trackKeyByTpTrackId.set(tid, node.id);
             }
           }
         }
@@ -186,7 +186,7 @@ export default class TraceProcessorTrackPlugin implements PerfettoPlugin {
         for (const node of nodes) {
           const p = node.getRendererParams(TP_STATE_TRACK_RENDERER);
           if (p !== undefined) {
-            trackKeyByTrackId.set(p.trackId, node.key);
+            trackKeyByTrackId.set(p.trackId, node.id);
           }
         }
         if (trackKeyByTrackId.size === 0) return [];
@@ -1055,7 +1055,7 @@ export default class TraceProcessorTrackPlugin implements PerfettoPlugin {
           const facet = node.getFacet(TP_SLICE_FACET);
           if (facet !== undefined) {
             for (const tid of facet.trackIds) {
-              trackKeyByTpTrackId.set(tid, node.key);
+              trackKeyByTpTrackId.set(tid, node.id);
             }
           }
         }

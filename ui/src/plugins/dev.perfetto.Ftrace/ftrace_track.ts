@@ -209,7 +209,7 @@ export function registerFtraceTrackRenderer(
           ucpuMap = new Map<number, string>();
           nodesByFilter.set(filterKey, ucpuMap);
         }
-        ucpuMap.set(params.ucpu, node.key);
+        ucpuMap.set(params.ucpu, node.id);
       }
       if (nodesByFilter.size === 0) return [];
 

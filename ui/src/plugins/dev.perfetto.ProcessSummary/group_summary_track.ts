@@ -326,8 +326,8 @@ export class GroupSummaryTrack
       const sliceFacet = node.getFacet(TP_SLICE_FACET);
       if (sliceFacet !== undefined && sliceFacet.trackIds.length > 0) {
         sliceTracks.push({
-          key: node.key,
-          name: node.name || node.key,
+          key: node.id,
+          name: node.name || node.id,
           dataset: new SourceDataset({
             schema: sliceSchema,
             src: 'slice',

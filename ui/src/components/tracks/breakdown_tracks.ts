@@ -414,7 +414,7 @@ export class BreakdownTracks {
         name: 'Details',
         priority: 10,
         create(_sel, node) {
-          if (!trackKeys.has(node.key)) return undefined;
+          if (!trackKeys.has(node.id)) return undefined;
           return factory(trace);
         },
       });
@@ -463,7 +463,7 @@ export class BreakdownTracks {
     pivotColumns: ReadonlyArray<string>,
   ): Promise<void> {
     const cache: Map<string, Map<string, TrackNode>> = new Map();
-    cache.set(rootNode.key, new Map<string, TrackNode>());
+    cache.set(rootNode.id, new Map<string, TrackNode>());
 
     const iter = queryResult.iter({});
     for (; iter.valid(); iter.next()) {
@@ -515,10 +515,10 @@ export class BreakdownTracks {
     ) => Promise<TrackNode>,
   ): Promise<{currentNode: TrackNode; currentFilters: Filter[]}> {
     for (let colIndex = 0; colIndex < columns.length; colIndex++) {
-      let children = cache.get(currentNode.key);
+      let children = cache.get(currentNode.id);
       if (!children) {
         children = new Map<string, TrackNode>();
-        cache.set(currentNode.key, children);
+        cache.set(currentNode.id, children);
       }
       const colName = columns[colIndex]!;
       const colResRaw = iter.get(colName);
@@ -590,7 +590,7 @@ export class BreakdownTracks {
         });
       },
     );
-    this.sliceTrackKeys.add(node.key);
+    this.sliceTrackKeys.add(node.id);
     return node;
   }
 

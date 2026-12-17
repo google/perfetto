@@ -200,7 +200,7 @@ export function registerQuerySliceTrackRenderer(trace: Trace): void {
           matches.push({
             eventId: it.id,
             ts: Time.fromRaw(it.ts),
-            trackKey: node.key,
+            trackKey: node.id,
           });
         }
       }

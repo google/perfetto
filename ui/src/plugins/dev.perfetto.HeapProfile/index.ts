@@ -424,14 +424,14 @@ export default class HeapProfilePlugin implements PerfettoPlugin {
       profileType === ProfileType.JAVA_HEAP_GRAPH ||
       profileType === ProfileType.OOME_CALLSTACK
     ) {
-      ctx.selection.selectTrackEvent(trackNode.key, iter.id);
+      ctx.selection.selectTrackEvent(trackNode.id, iter.id);
     } else {
       let trackUris: string[] = [];
       if (deeplinkArgs?.type !== undefined) {
         // When a specific profile type was requested (e.g. native vs ART),
         // highlight only that profile's track rather than all heap tracks of
         // the process.
-        trackUris = [trackNode.key];
+        trackUris = [trackNode.id];
       } else {
         // Select every area-selectable heap track for this process so each heap
         // flamegraph tab has its track in the selection and actually renders.
@@ -445,17 +445,17 @@ export default class HeapProfilePlugin implements PerfettoPlugin {
         for (const it = tracksResult.iter({type: STR}); it.valid(); it.next()) {
           const nodeForType = this.trackMap.get(trackUri(iter.upid, it.type));
           if (nodeForType !== undefined) {
-            trackUris.push(nodeForType.key);
+            trackUris.push(nodeForType.id);
           }
         }
       }
       ctx.selection.selectArea({
         start: ctx.traceInfo.start,
         end: ctx.traceInfo.end,
-        trackUris: trackUris.length > 0 ? trackUris : [trackNode.key],
+        trackUris: trackUris.length > 0 ? trackUris : [trackNode.id],
       });
       ctx.scrollTo({
-        track: {uri: trackNode.key, expandGroup: true},
+        track: {uri: trackNode.id, expandGroup: true},
       });
     }
   }

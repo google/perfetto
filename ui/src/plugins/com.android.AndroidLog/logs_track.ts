@@ -299,9 +299,9 @@ export function registerAndroidLogTrackRenderer(trace: Trace): void {
         const facet = node.getFacet(ANDROID_LOG_FACET);
         if (facet !== undefined) {
           if (facet.utid !== undefined) {
-            trackKeyByUtid.set(facet.utid, node.key);
+            trackKeyByUtid.set(facet.utid, node.id);
           } else if (globalLogTrackKey === undefined) {
-            globalLogTrackKey = node.key;
+            globalLogTrackKey = node.id;
           }
         }
       }
@@ -332,7 +332,7 @@ export function registerAndroidLogTrackRenderer(trace: Trace): void {
       for (const node of nodes) {
         const params = node.getRendererParams(ANDROID_LOG_TRACK_RENDERER);
         if (params?.utid !== undefined) {
-          trackKeyByUtid.set(params.utid, node.key);
+          trackKeyByUtid.set(params.utid, node.id);
         }
       }
       if (trackKeyByUtid.size === 0) return [];

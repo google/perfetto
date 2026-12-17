@@ -513,7 +513,7 @@ export class NativeSection implements m.ClassComponent<NativeSectionAttrs> {
                 .getRendererParams(HEAP_PROFILE_TRACK_RENDERER)
                 ?.profileType.startsWith('heap_profile:') === true,
           )
-            ?.key,
+            ?.id,
           data.rangeStart,
           data.rangeEnd,
         ),

@@ -132,9 +132,17 @@ export class TimelinePage implements m.ClassComponent<TimelinePageAttrs> {
         },
         m(TrackTreeView, {
           trace,
-          rootNode: trace.currentWorkspace.pinnedTracksNode,
+          rootNode: trace.currentWorkspace.tracks,
+          tracks: trace.currentWorkspace.pinnedTracks,
           canReorderNodes: true,
           scrollToNewTracks: true,
+          onReorder: (sourceId, targetId, position) => {
+            trace.currentWorkspace.reorderPinnedTrack(
+              sourceId,
+              targetId,
+              position,
+            );
+          },
         }),
       ),
       m(ResizeHandle, {

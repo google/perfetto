@@ -72,7 +72,8 @@ export default class AndroidInputEvents implements PerfettoPlugin {
   async visualizeOverlaps(ctx: Trace): Promise<void> {
     const window = await getTimeSpanOfSelectionOrVisibleWindow(ctx);
     const rootNode = this.createRootTrack(window);
-    ctx.defaultWorkspace.pinnedTracksNode.addChildLast(rootNode);
+    ctx.defaultWorkspace.addChildFirst(rootNode);
+    rootNode.pin();
 
     const processes = await this.getProcesses(ctx, window);
     const processTrackPromises: Promise<TrackNode>[] = [];

@@ -382,7 +382,7 @@ export function registerDebugTrackRenderers(trace: Trace): void {
             matches.push({
               eventId: it.id,
               ts: Time.fromRaw(it.ts),
-              trackKey: node.key,
+              trackKey: node.id,
             });
           }
         }
@@ -490,7 +490,8 @@ export async function addDebugSliceTrack(args: DebugSliceTrackArgs) {
           pivotValue: serializeSqlValue(pivotValue),
         }),
       });
-      args.trace.currentWorkspace.pinnedTracksNode.addChildLast(trackNode);
+      args.trace.currentWorkspace.addChildFirst(trackNode);
+      trackNode.pin();
     }
   } else {
     // Validate the query up front so syntax/column errors surface immediately.
@@ -502,7 +503,8 @@ export async function addDebugSliceTrack(args: DebugSliceTrackArgs) {
       removable: true,
       renderer: DEBUG_SLICE_TRACK_RENDERER.bind(baseParams),
     });
-    args.trace.currentWorkspace.pinnedTracksNode.addChildLast(trackNode);
+    args.trace.currentWorkspace.addChildFirst(trackNode);
+    trackNode.pin();
   }
 }
 
@@ -563,7 +565,8 @@ export async function addDebugCounterTrack(args: DebugCounterTrackArgs) {
           pivotValue: serializeSqlValue(pivotValue),
         }),
       });
-      args.trace.currentWorkspace.pinnedTracksNode.addChildLast(trackNode);
+      args.trace.currentWorkspace.addChildFirst(trackNode);
+      trackNode.pin();
     }
   } else {
     // Validate the query up front so syntax/column errors surface immediately.
@@ -575,6 +578,7 @@ export async function addDebugCounterTrack(args: DebugCounterTrackArgs) {
       removable: true,
       renderer: DEBUG_COUNTER_TRACK_RENDERER.bind(baseParams),
     });
-    args.trace.currentWorkspace.pinnedTracksNode.addChildLast(trackNode);
+    args.trace.currentWorkspace.addChildFirst(trackNode);
+    trackNode.pin();
   }
 }

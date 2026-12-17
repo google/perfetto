@@ -113,7 +113,7 @@ export class ScrollHelper {
   private verticalScrollToTrack(trackUri: string, openGroup: boolean) {
     // Find the actual track node that uses that key, we need various properties
     // from it.
-    const trackNode = this.workspace.currentWorkspace.getTrackByKey(trackUri);
+    const trackNode = this.workspace.currentWorkspace.getTrackById(trackUri);
     if (!trackNode) return;
 
     // Try finding the track directly.

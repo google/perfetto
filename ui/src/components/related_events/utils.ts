@@ -20,7 +20,7 @@ export function getTrackUriForTrackId(trace: Trace, trackId: number): string {
   const node = trace.currentWorkspace.flatTracks.find((n) =>
     n.getFacet(TP_SLICE_FACET)?.trackIds.includes(trackId),
   );
-  return node?.key ?? `/slice_${trackId}`;
+  return node?.id ?? `/slice_${trackId}`;
 }
 
 interface DepthTarget {
@@ -74,7 +74,7 @@ export class TrackPinningManager {
 
   pinTracks(uris: ReadonlyArray<string>) {
     uris.forEach((uri) => {
-      const trackNode = this.trace.currentWorkspace.getTrackByKey(uri);
+      const trackNode = this.trace.currentWorkspace.getTrackById(uri);
       if (trackNode) {
         if (!trackNode.isPinned) {
           trackNode.pin();
@@ -87,7 +87,7 @@ export class TrackPinningManager {
   unpinTracks(uris: ReadonlyArray<string>) {
     uris.forEach((uri) => {
       if (this.managedPinnedTrackUris.has(uri)) {
-        const trackNode = this.trace.currentWorkspace.getTrackByKey(uri);
+        const trackNode = this.trace.currentWorkspace.getTrackById(uri);
         if (trackNode && trackNode.isPinned) {
           trackNode.unpin();
         }
@@ -97,7 +97,7 @@ export class TrackPinningManager {
   }
 
   isTrackPinned(uri: string): boolean {
-    const trackNode = this.trace.currentWorkspace.getTrackByKey(uri);
+    const trackNode = this.trace.currentWorkspace.getTrackById(uri);
     const isTimelinePinned = trackNode?.isPinned ?? false;
 
     // If the track was unpinned manually on the timeline, forget that we managed it.
@@ -113,7 +113,7 @@ export class TrackPinningManager {
     const uris = new Set<string>();
     this.trace.currentWorkspace.flatTracks.forEach((t) => {
       if (t.hasContent && t.isPinned) {
-        uris.add(t.key);
+        uris.add(t.id);
       }
     });
     return uris;

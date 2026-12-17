@@ -147,7 +147,7 @@ export function renderFlows(
       return undefined;
     }
 
-    const track = trackRoot.getTrackByKey(trackUri);
+    const track = trackRoot.getTrackById(trackUri);
     if (!track) {
       return undefined;
     }

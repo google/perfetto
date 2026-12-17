@@ -130,7 +130,6 @@ function parseWithMemo<P>(
 export interface TrackNodeArgs {
   id: string;
   name: string;
-  pinnedSourceId: string;
   headless: boolean;
   sortOrder: number;
   collapsed: boolean;
@@ -156,11 +155,6 @@ export class TrackNode {
 
   // A human readable name for this track - displayed in the track shell.
   public name: string;
-
-  // When this node is a pinned projection created by Workspace.pinTrack(),
-  // holds the `id` of the originating TrackNode so both views share identity
-  // and TrackComponentInstance state.
-  public readonly pinnedSourceId?: string;
 
   // Optional sort order, which workspaces may or may not take advantage of for
   // sorting when displaying the workspace. Lower numbers appear first.
@@ -204,14 +198,6 @@ export class TrackNode {
   }
 
   /**
-   * Logical key identifying this track's content for selection, pinning, and
-   * mounted TrackComponentInstance sharing (`pinnedSourceId ?? id`).
-   */
-  get key(): string {
-    return this.pinnedSourceId ?? this.id;
-  }
-
-  /**
    * True if this node has renderable track content (a bound `renderer`
    * component).
    */
@@ -223,7 +209,6 @@ export class TrackNode {
     const {
       id,
       name = '',
-      pinnedSourceId,
       headless = false,
       sortOrder,
       collapsed = true,
@@ -242,7 +227,6 @@ export class TrackNode {
     } else {
       this.id = createSessionUniqueId();
     }
-    this.pinnedSourceId = pinnedSourceId;
     this.headless = headless;
     this.name = name;
     this.sortOrder = sortOrder;
@@ -280,27 +264,10 @@ export class TrackNode {
 
   /**
    * Binds or updates the renderer on this node without recreating any mounted
-   * TrackComponentInstance. Also syncs any pinned twin sharing `this.key` in
-   * the same workspace.
+   * TrackComponentInstance.
    */
   setRenderer(binding: TrackRendererBinding<unknown> | undefined): void {
-    const frozen = binding !== undefined ? deepFreeze(binding) : undefined;
-    this._setRendererInternal(frozen);
-    const ws = this.workspace;
-    if (ws !== undefined) {
-      const targetKey = this.key;
-      for (const peer of ws.allNodes) {
-        if (peer !== this && peer.key === targetKey) {
-          peer._setRendererInternal(frozen);
-        }
-      }
-    }
-  }
-
-  private _setRendererInternal(
-    binding: TrackRendererBinding<unknown> | undefined,
-  ): void {
-    this._renderer = binding;
+    this._renderer = binding !== undefined ? deepFreeze(binding) : undefined;
   }
 
   /**
@@ -379,34 +346,11 @@ export class TrackNode {
   }
 
   setFacet<T>(descriptor: TrackFacetDescriptor<T>, value: T): void {
-    const frozen = deepFreeze(value);
-    this._setFacetInternal(descriptor.id, frozen);
-    const ws = this.workspace;
-    if (ws !== undefined) {
-      const targetKey = this.key;
-      for (const peer of ws.allNodes) {
-        if (peer !== this && peer.key === targetKey) {
-          peer._setFacetInternal(descriptor.id, frozen);
-        }
-      }
-    }
-  }
-
-  private _setFacetInternal(facetId: string, value: unknown): void {
-    this._facets.set(facetId, value);
+    this._facets.set(descriptor.id, deepFreeze(value));
   }
 
   removeFacet<T>(descriptor: TrackFacetDescriptor<T>): void {
     this._facets.delete(descriptor.id);
-    const ws = this.workspace;
-    if (ws !== undefined) {
-      const targetKey = this.key;
-      for (const peer of ws.allNodes) {
-        if (peer !== this && peer.key === targetKey) {
-          peer._facets.delete(descriptor.id);
-        }
-      }
-    }
   }
 
   get rawFacets(): Readonly<Record<string, unknown>> {
@@ -448,11 +392,11 @@ export class TrackNode {
   }
 
   /**
-   * Returns true if this node is added to a workspace as is in the pinned track
-   * list of that workspace.
+   * Returns true if this node is added to a workspace and is in the pinned
+   * track list of that workspace.
    */
   get isPinned(): boolean {
-    return Boolean(this.workspace?.hasPinnedTrack(this));
+    return this.workspace?.hasPinnedTrack(this) ?? false;
   }
 
   /**
@@ -717,11 +661,19 @@ export class TrackNode {
    * @param child The child node to remove.
    */
   removeChild(child: TrackNode): void {
+    this._detachChild(child, /* prunePins= */ true);
+  }
+
+  private _detachChild(child: TrackNode, prunePins: boolean): void {
     const prevWorkspace = this.workspace;
     this._children = this.children.filter((x) => child !== x);
     child._parent = undefined;
     this.removeFromIndex(child);
     this.propagateRemoval(child);
+    if (prunePins && prevWorkspace !== undefined) {
+      const removedIds = new Set<string>([child.id, ...child.tracksById.keys()]);
+      prevWorkspace._prunePinnedIds(removedIds);
+    }
     prevWorkspace?._notifyNodesRemoved();
   }
 
@@ -756,11 +708,18 @@ export class TrackNode {
    */
   clear(): void {
     const prevWorkspace = this.workspace;
+    const removedIds =
+      prevWorkspace !== undefined
+        ? new Set<string>(this.tracksById.keys())
+        : undefined;
     for (const child of this._children) {
       child._parent = undefined;
     }
     this._children = [];
     this.tracksById.clear();
+    if (removedIds !== undefined && removedIds.size > 0) {
+      prevWorkspace!._prunePinnedIds(removedIds);
+    }
     prevWorkspace?._notifyNodesRemoved();
   }
 
@@ -774,23 +733,6 @@ export class TrackNode {
    */
   getTrackById(id: string): TrackNode | undefined {
     return this.tracksById.get(id);
-  }
-
-  /**
-   * Get a track node via its logical key (`pinnedSourceId ?? id`).
-   *
-   * @param key The logical key (or id) of the track to find.
-   * @returns The node or undefined if no such node exists with this key.
-   */
-  getTrackByKey(key: string): TrackNode | undefined {
-    const byId = this.tracksById.get(key);
-    if (byId !== undefined) return byId;
-    for (const node of this.tracksById.values()) {
-      if (node.key === key) {
-        return node;
-      }
-    }
-    return undefined;
   }
 
   /**
@@ -835,7 +777,9 @@ export class TrackNode {
     }
 
     if (child.parent) {
-      child.parent.removeChild(child);
+      const sameWorkspace =
+        this.workspace !== undefined && child.workspace === this.workspace;
+      child.parent._detachChild(child, !sameWorkspace);
     }
     child._parent = this;
     this.addToIndex(child);
@@ -884,29 +828,37 @@ export class Workspace {
   public readonly id: string;
   public userEditable: boolean = true;
 
-  // Dummy node to contain the pinned tracks
-  public readonly pinnedTracksNode = new TrackNode();
+  private _pinnedTrackIds: string[] = [];
   public readonly tracks = new TrackNode();
   public _onNodesRemoved?: () => void;
 
+  get pinnedTrackIds(): ReadonlyArray<string> {
+    return this._pinnedTrackIds;
+  }
+
   get pinnedTracks(): ReadonlyArray<TrackNode> {
-    return this.pinnedTracksNode.children;
+    const result: TrackNode[] = [];
+    for (const id of this._pinnedTrackIds) {
+      const node = this.getTrackById(id);
+      if (node !== undefined) {
+        result.push(node);
+      }
+    }
+    return result;
   }
 
   /**
-   * Returns all TrackNodes across both the main track tree and pinned area.
+   * Returns all TrackNodes in this workspace.
    */
   get allNodes(): ReadonlyArray<TrackNode> {
-    return [...this.tracks.flatTracks, ...this.pinnedTracksNode.flatTracks];
+    return this.tracks.flatTracks;
   }
 
   constructor(id?: string) {
     this.id = id ?? uuidv4();
-    this.pinnedTracksNode._workspace = this;
     this.tracks._workspace = this;
 
-    // Expanding these nodes makes the logic work
-    this.pinnedTracksNode.expand();
+    // Expanding this node makes the logic work
     this.tracks.expand();
   }
 
@@ -914,64 +866,64 @@ export class Workspace {
     this._onNodesRemoved?.();
   }
 
+  _prunePinnedIds(removedIds: ReadonlySet<string>): void {
+    if (this._pinnedTrackIds.length === 0 || removedIds.size === 0) return;
+    this._pinnedTrackIds = this._pinnedTrackIds.filter(
+      (id) => !removedIds.has(id),
+    );
+  }
+
   /**
    * Reset the entire workspace including the pinned tracks.
    */
   clear(): void {
-    this.pinnedTracksNode.clear();
+    this._pinnedTrackIds = [];
     this.tracks.clear();
   }
 
   /**
-   * Adds a track node to this workspace's pinned area, preserving its logical
-   * `key`, `renderer`, and `facets` so it shares the same mounted
-   * TrackComponentInstance as the tree node.
+   * Pins a track node in this workspace by referencing its `id`. If the track
+   * is not yet attached to this workspace, it is added to `this.tracks` first.
    */
   pinTrack(track: TrackNode): void {
-    if (this.hasPinnedTrack(track)) return;
-    const cloned = new TrackNode({
-      pinnedSourceId: track.pinnedSourceId ?? track.id,
-      name: track.name,
-      subtitle: track.subtitle,
-      removable: track.removable,
-      chips: track.chips,
-      renderer: track.renderer,
-      facets: track.hasFacets ? track.rawFacets : undefined,
-    });
-    this.pinnedTracksNode.addChildLast(cloned);
-  }
-
-  /**
-   * Removes a track node from this workspace's pinned area.
-   */
-  unpinTrack(track: TrackNode): void {
-    const targetKey = track.key;
-    const foundNode = this.pinnedTracksNode.children.find(
-      (t) => t.key === targetKey,
-    );
-    if (foundNode) {
-      this.pinnedTracksNode.removeChild(foundNode);
+    if (track.workspace !== this) {
+      this.tracks.addChildFirst(track);
+    }
+    if (!this._pinnedTrackIds.includes(track.id)) {
+      this._pinnedTrackIds.push(track.id);
     }
   }
 
   /**
-   * Check if this workspace has a pinned track with the same logical key as
-   * |track|.
+   * Removes a track node from this workspace's pinned list.
    */
-  hasPinnedTrack(track: TrackNode): boolean {
-    const targetKey = track.key;
-    return this.pinnedTracksNode.flatTracks.some((p) => p.key === targetKey);
+  unpinTrack(track: TrackNode): void {
+    this._pinnedTrackIds = this._pinnedTrackIds.filter((id) => id !== track.id);
   }
 
   /**
-   * Get a track node via its logical key (`pinnedSourceId ?? id`). Checks the
-   * main track tree first, then falls back to pinned tracks (e.g. standalone
-   * debug tracks or pinned twins).
+   * Check if this workspace has |track| pinned.
    */
-  getTrackByKey(key: string): TrackNode | undefined {
-    return (
-      this.tracks.getTrackByKey(key) ?? this.pinnedTracksNode.getTrackByKey(key)
-    );
+  hasPinnedTrack(track: TrackNode): boolean {
+    return this._pinnedTrackIds.includes(track.id);
+  }
+
+  /**
+   * Reorders a pinned track relative to another pinned track.
+   */
+  reorderPinnedTrack(
+    sourceId: string,
+    targetId: string,
+    position: 'before' | 'after',
+  ): void {
+    if (sourceId === targetId) return;
+    const sourceIdx = this._pinnedTrackIds.indexOf(sourceId);
+    if (sourceIdx === -1) return;
+    if (!this._pinnedTrackIds.includes(targetId)) return;
+    this._pinnedTrackIds.splice(sourceIdx, 1);
+    const targetIdx = this._pinnedTrackIds.indexOf(targetId);
+    const insertIdx = position === 'before' ? targetIdx : targetIdx + 1;
+    this._pinnedTrackIds.splice(insertIdx, 0, sourceId);
   }
 
   /**
@@ -983,9 +935,7 @@ export class Workspace {
    * @returns The node or undefined if no such node exists.
    */
   getTrackById(id: string): TrackNode | undefined {
-    return (
-      this.tracks.getTrackById(id) || this.pinnedTracksNode.getTrackById(id)
-    );
+    return this.tracks.getTrackById(id);
   }
 
   /**

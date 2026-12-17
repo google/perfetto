@@ -141,7 +141,7 @@ export default class implements PerfettoPlugin {
       name: 'Scroll Details',
       priority: 10,
       create(sel, node) {
-        if (!topLevelScrollTrackKeys.has(node.key)) return undefined;
+        if (!topLevelScrollTrackKeys.has(node.id)) return undefined;
         return new TopLevelScrollDetailsPanel(ctx, sel.eventId);
       },
     });
@@ -152,7 +152,7 @@ export default class implements PerfettoPlugin {
       name: 'Slice Details',
       priority: 10,
       create(_sel, node) {
-        if (!scrollUpdateStepTrackKeys.has(node.key)) return undefined;
+        if (!scrollUpdateStepTrackKeys.has(node.id)) return undefined;
         return new ThreadSliceDetailsPanel(ctx);
       },
     });
@@ -195,7 +195,7 @@ export default class implements PerfettoPlugin {
         modules: ['chrome.chrome_scrolls'],
       }),
     });
-    trackKeys.add(track.key);
+    trackKeys.add(track.id);
     group.addChildInOrder(track);
   }
 
@@ -348,7 +348,7 @@ export default class implements PerfettoPlugin {
             hasId: true,
           }),
         });
-        scrollUpdateStepTrackKeys.add(track.key);
+        scrollUpdateStepTrackKeys.add(track.id);
         group.addChildInOrder(track);
       }
     }
@@ -399,7 +399,7 @@ export default class implements PerfettoPlugin {
           }),
         });
         group.addChildInOrder(node);
-        ctx.scrollTo({track: {uri: node.key, expandGroup: true}});
+        ctx.scrollTo({track: {uri: node.id, expandGroup: true}});
       },
     });
   }

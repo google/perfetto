@@ -26,7 +26,7 @@ export function findMainThreadTrackUri(
     const sliceFacet = track.getFacet(TP_SLICE_FACET);
     return sliceFacet?.trackIds.includes(mainThreadTrackId) ?? false;
   });
-  return node?.key;
+  return node?.id;
 }
 
 // Scrolls to a track at a specific time region and selects the area on

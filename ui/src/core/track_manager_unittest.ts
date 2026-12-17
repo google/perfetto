@@ -129,7 +129,7 @@ beforeEach(() => {
 
 describe('TrackManager', () => {
   it('calls render on the track', () => {
-    const entry = ensureExists(trackManager.getWrappedTrack(trackNode.key));
+    const entry = ensureExists(trackManager.getWrappedTrack(trackNode.id));
 
     entry.render(dummyCtx);
     expect(mockTrack.render).toHaveBeenCalledTimes(1);
@@ -137,10 +137,10 @@ describe('TrackManager', () => {
   });
 
   it('reuses mounted instance across render cycles', () => {
-    const first = ensureExists(trackManager.getWrappedTrack(trackNode.key));
+    const first = ensureExists(trackManager.getWrappedTrack(trackNode.id));
     first.render(dummyCtx);
 
-    const second = ensureExists(trackManager.getWrappedTrack(trackNode.key));
+    const second = ensureExists(trackManager.getWrappedTrack(trackNode.id));
     second.render(dummyCtx);
 
     expect(trackManager.mountedInstanceCount).toBe(1);
@@ -148,7 +148,7 @@ describe('TrackManager', () => {
   });
 
   it('contains crash inside render()', () => {
-    const entry = ensureExists(trackManager.getWrappedTrack(trackNode.key));
+    const entry = ensureExists(trackManager.getWrappedTrack(trackNode.id));
     const e = new Error('test error');
 
     // Mock crash inside render
@@ -163,7 +163,7 @@ describe('TrackManager', () => {
   });
 
   it('does not call render after crash', () => {
-    const entry = ensureExists(trackManager.getWrappedTrack(trackNode.key));
+    const entry = ensureExists(trackManager.getWrappedTrack(trackNode.id));
     const e = new Error('test error');
 
     // Mock crash inside render
@@ -180,8 +180,8 @@ describe('TrackManager', () => {
   });
 
   it('exposes track key and pluginId', () => {
-    const entry = ensureExists(trackManager.getWrappedTrack(trackNode.key));
-    expect(entry.key).toBe(trackNode.key);
+    const entry = ensureExists(trackManager.getWrappedTrack(trackNode.id));
+    expect(entry.key).toBe(trackNode.id);
     expect(entry.pluginId).toBe('test.plugin');
   });
 });
@@ -237,7 +237,7 @@ describe('TrackManager ECS TrackComponent lifecycle and TrackGeometry', () => {
     const w1 = ensureExists(tm.getWrappedTrackForNode(node));
     expect(createInstanceSpy).toHaveBeenCalledTimes(1);
     expect(w1.track.getHeight?.()).toBe(40);
-    w1.render({...dummyCtx, trackUri: node.key, trackNode: node});
+    w1.render({...dummyCtx, trackUri: node.id, trackNode: node});
     expect(renderSpy).toHaveBeenLastCalledWith(expect.anything(), {
       query: 'SELECT 1',
       height: 40,
@@ -249,29 +249,29 @@ describe('TrackManager ECS TrackComponent lifecycle and TrackGeometry', () => {
     expect(createInstanceSpy).toHaveBeenCalledTimes(1);
     expect(disposeSpy).not.toHaveBeenCalled();
     expect(w2.track.getHeight?.()).toBe(80);
-    w2.render({...dummyCtx, trackUri: node.key, trackNode: node});
+    w2.render({...dummyCtx, trackUri: node.id, trackNode: node});
     expect(renderSpy).toHaveBeenLastCalledWith(expect.anything(), {
       query: 'SELECT 2',
       height: 80,
     });
 
-    // Pinning creates a twin node with the same logical key; shares the mounted instance
+    // Pinning references the same TrackNode by ID; shares the mounted instance
     node.pin();
-    const pinnedTwin = ensureExists(
-      workspaces.defaultWorkspace.pinnedTracks[0],
-    );
-    const wPinned = ensureExists(tm.getWrappedTrackForNode(pinnedTwin));
+    const pinned = ensureExists(workspaces.defaultWorkspace.pinnedTracks[0]);
+    expect(pinned).toBe(node);
+    const wPinned = ensureExists(tm.getWrappedTrackForNode(pinned));
     expect(createInstanceSpy).toHaveBeenCalledTimes(1);
     expect(wPinned.track.getHeight?.()).toBe(80);
 
-    // Unpinning while the tree node still exists must NOT dispose the shared instance
-    pinnedTwin.unpin();
+    // Unpinning while the node still exists in the tree must NOT dispose the instance
+    pinned.unpin();
     expect(disposeSpy).not.toHaveBeenCalled();
-    expect(onNodesChangedSpy).toHaveBeenCalledTimes(1);
+    expect(onNodesChangedSpy).not.toHaveBeenCalled();
 
-    // Removing the last remaining node disposes the mounted instance
+    // Removing the node disposes the mounted instance and notifies listeners
     node.remove();
     expect(disposeSpy).toHaveBeenCalledTimes(1);
+    expect(onNodesChangedSpy).toHaveBeenCalledTimes(1);
     expect(tm.mountedInstanceCount).toBe(0);
   });
 
@@ -431,14 +431,14 @@ describe('TrackManager ECS TrackComponent lifecycle and TrackGeometry', () => {
 
     wrapper.render({
       ...dummyCtx,
-      trackUri: node.key,
+      trackUri: node.id,
       trackNode: node,
       visibleWindow: windowSpan,
       timescale,
     });
 
     // Vertical bounds by eventId
-    expect(tm.getEventVerticalBounds(node.key, {eventId: 3})).toEqual({
+    expect(tm.getEventVerticalBounds(node.id, {eventId: 3})).toEqual({
       top: 20,
       bottom: 36,
     });
@@ -452,9 +452,9 @@ describe('TrackManager ECS TrackComponent lifecycle and TrackGeometry', () => {
     expect(wrapper.hitTestGeometry(150, 25, timescale)?.eventId).toBe(3);
 
     // 2D & horizontal navigation without getDataset()
-    expect(await tm.findAdjacentEvent(node.key, 1, 'next')).toBe(2);
-    expect(await tm.findAdjacentEvent(node.key, 2, 'prev')).toBe(1);
-    expect(await tm.findAdjacentEvent(node.key, 1, 'down')).toBe(3);
-    expect(await tm.findAdjacentEvent(node.key, 3, 'up')).toBe(1);
+    expect(await tm.findAdjacentEvent(node.id, 1, 'next')).toBe(2);
+    expect(await tm.findAdjacentEvent(node.id, 2, 'prev')).toBe(1);
+    expect(await tm.findAdjacentEvent(node.id, 1, 'down')).toBe(3);
+    expect(await tm.findAdjacentEvent(node.id, 3, 'up')).toBe(1);
   });
 });

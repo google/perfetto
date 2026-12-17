@@ -113,7 +113,7 @@ export async function optimizationsTrack(
     name: 'Optimization Details',
     priority: 10,
     create(sel, node) {
-      if (node.key !== trackNode.key) return undefined;
+      if (node.id !== trackNode.id) return undefined;
       return new DebugSliceTrackDetailsPanel(trace, tableName, sel.eventId);
     },
   });

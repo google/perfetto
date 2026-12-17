@@ -203,7 +203,7 @@ export class ThreadStateSelectionAggregator implements Aggregator {
               title: 'Go to thread state',
               icon: Icons.UpdateSelection,
               onclick: () => {
-                this.trace.selection.selectTrackEvent(track.key, id, {
+                this.trace.selection.selectTrackEvent(track.id, id, {
                   scrollToSelection: true,
                   switchToCurrentSelectionTab: false,
                 });

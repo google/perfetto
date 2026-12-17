@@ -52,7 +52,7 @@ export class ArrowVisualiser {
     const trackBoundsMap = new Map<string, TrackBounds>();
     for (const track of renderedTracks) {
       if (track.node.hasContent) {
-        trackBoundsMap.set(track.node.key, track);
+        trackBoundsMap.set(track.node.id, track);
       }
     }
 

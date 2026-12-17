@@ -203,12 +203,12 @@ export class CurrentSelectionTab implements m.ClassComponent<CurrentSelectionTab
   }
 
   private renderTrackDetailsPanel(trace: TraceImpl, trackUri: string) {
-    const node = trace.tracks.findTrackNodeByKey(trackUri);
+    const node = trace.tracks.findTrackNodeById(trackUri);
     if (node) {
       const wrapper = trace.tracks.getWrappedTrackForNode(node);
       return m(
         DetailsShell,
-        {title: 'Track', description: node.name || node.key},
+        {title: 'Track', description: node.name || node.id},
         m(
           GridLayout,
           m(
@@ -218,7 +218,7 @@ export class CurrentSelectionTab implements m.ClassComponent<CurrentSelectionTab
               {title: 'Details'},
               m(
                 Tree,
-                m(TreeNode, {left: 'Key', right: node.key}),
+                m(TreeNode, {left: 'ID', right: node.id}),
                 node.renderer !== undefined &&
                   m(TreeNode, {left: 'Renderer ID', right: node.renderer.id}),
                 wrapper?.pluginId !== undefined &&

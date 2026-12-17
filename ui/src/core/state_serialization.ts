@@ -31,9 +31,6 @@ export function serializeTrackNode(node: TrackNode): SerializedTrackNode {
     id: node.id,
   };
   if (node.name !== undefined) res.name = node.name;
-  if (node.pinnedSourceId !== undefined) {
-    res.pinnedSourceId = node.pinnedSourceId;
-  }
   if (node.headless) res.headless = node.headless;
   if (node.sortOrder !== undefined) res.sortOrder = node.sortOrder;
   if (node.collapsed !== undefined) res.collapsed = node.collapsed;
@@ -66,7 +63,6 @@ export function deserializeTrackNode(sNode: SerializedTrackNode): TrackNode {
   const node = new TrackNode({
     id: sNode.id,
     name: sNode.name,
-    pinnedSourceId: sNode.pinnedSourceId,
     headless: sNode.headless,
     sortOrder: sNode.sortOrder,
     collapsed: sNode.collapsed,
@@ -160,7 +156,7 @@ export function serializeAppState(trace: TraceImpl): SerializedAppState {
     id: w.id,
     title: w.title,
     userEditable: w.userEditable,
-    pinnedTracks: serializeTrackNodes(w.pinnedTracks),
+    pinnedTracks: Array.from(w.pinnedTrackIds),
     tracks: serializeTrackNodes(w.tracks.children),
   }));
 
@@ -234,10 +230,10 @@ export function deserializeAppStatePhase2(
   }
 
   // Restore workspaces. The serialized state is the source of truth:
-  // for the default workspace, clear its tracks and pinnedTracksNode and
-  // deserialize directly into it; for all other workspaces, remove existing
-  // non-default workspaces (including any created by plugins) and recreate
-  // exactly what was serialized.
+  // for the default workspace, clear it and deserialize directly into it;
+  // for all other workspaces, remove existing non-default workspaces
+  // (including any created by plugins) and recreate exactly what was
+  // serialized.
   const serializedWorkspaces = appState.workspaces;
   if (serializedWorkspaces) {
     // Delete all non-default workspaces
@@ -248,28 +244,20 @@ export function deserializeAppStatePhase2(
     }
 
     for (const ws of serializedWorkspaces) {
+      let workspace;
       if (ws.id === trace.defaultWorkspace.id) {
-        trace.defaultWorkspace.title = ws.title;
-        if (ws.userEditable !== undefined) {
-          trace.defaultWorkspace.userEditable = ws.userEditable;
-        }
-        trace.defaultWorkspace.tracks.clear();
-        trace.defaultWorkspace.pinnedTracksNode.clear();
-        deserializeTrackNodes(ws.tracks, trace.defaultWorkspace.tracks);
-        deserializeTrackNodes(
-          ws.pinnedTracks,
-          trace.defaultWorkspace.pinnedTracksNode,
-        );
+        workspace = trace.defaultWorkspace;
+        workspace.title = ws.title;
+        workspace.clear();
       } else {
-        const workspace = trace.workspaces.createEmptyWorkspace(
-          ws.title,
-          ws.id,
-        );
-        if (ws.userEditable !== undefined) {
-          workspace.userEditable = ws.userEditable;
-        }
-        deserializeTrackNodes(ws.tracks, workspace.tracks);
-        deserializeTrackNodes(ws.pinnedTracks, workspace.pinnedTracksNode);
+        workspace = trace.workspaces.createEmptyWorkspace(ws.title, ws.id);
+      }
+      if (ws.userEditable !== undefined) {
+        workspace.userEditable = ws.userEditable;
+      }
+      deserializeTrackNodes(ws.tracks, workspace.tracks);
+      for (const pinnedId of ws.pinnedTracks) {
+        workspace.getTrackById(pinnedId)?.pin();
       }
     }
   }

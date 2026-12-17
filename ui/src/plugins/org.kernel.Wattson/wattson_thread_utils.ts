@@ -36,7 +36,7 @@ export async function addWattsonThreadTrack(
       existingTrack.pin();
     }
     if (options?.scrollTo ?? !options?.pin) {
-      trace.scrollTo({track: {uri: existingTrack.key, expandGroup: true}});
+      trace.scrollTo({track: {uri: existingTrack.id, expandGroup: true}});
     }
     return;
   }
@@ -74,7 +74,7 @@ export async function addWattsonThreadTrack(
   // Find the thread track and add the new track as a sibling
   let threadNode: TrackNode | undefined;
   if (options?.threadTrackUri) {
-    threadNode = trace.currentWorkspace.getTrackByKey(options.threadTrackUri);
+    threadNode = trace.currentWorkspace.getTrackById(options.threadTrackUri);
   } else {
     threadNode = trace.currentWorkspace.flatTracks.find(
       (t) => t.getFacet(THREAD_STATE_FACET)?.utid === utid,
@@ -102,6 +102,6 @@ export async function addWattsonThreadTrack(
   }
 
   if (options?.scrollTo ?? !options?.pin) {
-    trace.scrollTo({track: {uri: newNode.key, expandGroup: true}});
+    trace.scrollTo({track: {uri: newNode.id, expandGroup: true}});
   }
 }

@@ -137,7 +137,8 @@ export default class MemoryViz implements PerfettoPlugin {
 
         for (const track of createdTracks) {
           if (track) {
-            ctx.defaultWorkspace.pinnedTracksNode.addChildLast(track);
+            ctx.defaultWorkspace.addChildFirst(track);
+            track.pin();
           }
         }
       },
@@ -370,7 +371,7 @@ export default class MemoryViz implements PerfettoPlugin {
         for (; it.valid(); it.next()) {
           const node = nodeByBucket.get(it.oom_bucket);
           if (node !== undefined) {
-            matches.push({trackUri: node.key, eventId: it.id});
+            matches.push({trackUri: node.id, eventId: it.id});
           }
         }
         return matches;

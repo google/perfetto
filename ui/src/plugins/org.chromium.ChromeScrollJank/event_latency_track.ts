@@ -91,7 +91,7 @@ export function registerEventLatencyTrackRenderer(trace: Trace): void {
       `);
       const matches: {trackUri: string; eventId: number}[] = [];
       for (const it = res.iter({id: NUM}); it.valid(); it.next()) {
-        matches.push({trackUri: node.key, eventId: it.id});
+        matches.push({trackUri: node.id, eventId: it.id});
       }
       return matches;
     },

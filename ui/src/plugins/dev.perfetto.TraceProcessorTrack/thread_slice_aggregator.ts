@@ -288,9 +288,9 @@ export class ThreadSliceAggregator implements Aggregator {
               },
               tracks.map((t) =>
                 m(MenuItem, {
-                  label: t.name || t.key,
+                  label: t.name || t.id,
                   onclick: () => {
-                    this.trace.selection.selectTrackEvent(t.key, id, {
+                    this.trace.selection.selectTrackEvent(t.id, id, {
                       scrollToSelection: true,
                       switchToCurrentSelectionTab: false,
                     });
@@ -306,7 +306,7 @@ export class ThreadSliceAggregator implements Aggregator {
                 title: 'Go to slice',
                 icon: Icons.UpdateSelection,
                 onclick: () => {
-                  this.trace.selection.selectTrackEvent(track.key, id, {
+                  this.trace.selection.selectTrackEvent(track.id, id, {
                     scrollToSelection: true,
                     switchToCurrentSelectionTab: false,
                   });

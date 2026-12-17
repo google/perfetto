@@ -626,22 +626,22 @@ describe('timeline_tools', () => {
     )!;
     expect(sfInWs).toBeDefined();
     await reg.call('move_track', {
-      trackUri: sfInWs.key,
+      trackUri: sfInWs.id,
       targetParentId: group.id,
       position: 'first',
     });
     expect(
-      trace.currentWorkspace.getTrackByKey(sfInWs.key)?.parent?.id,
+      trace.currentWorkspace.getTrackById(sfInWs.id)?.parent?.id,
     ).toBe(group.id);
 
     await reg.call('rename_track', {
-      trackUri: sfInWs.key,
+      trackUri: sfInWs.id,
       name: 'SF Renamed',
     });
     expect(sfInWs.name).toBe('SF Renamed');
 
-    await reg.call('remove_tracks', {trackUris: [sfInWs.key]});
-    expect(trace.currentWorkspace.getTrackByKey(sfInWs.key)).toBeUndefined();
+    await reg.call('remove_tracks', {trackUris: [sfInWs.id]});
+    expect(trace.currentWorkspace.getTrackById(sfInWs.id)).toBeUndefined();
 
     await reg.call('switch_workspace', {title: 'Default Workspace'});
     await reg.call('remove_workspace', {workspaceId: ws.id});

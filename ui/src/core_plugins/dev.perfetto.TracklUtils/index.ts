@@ -69,14 +69,14 @@ export default class TrackUtilsPlugin implements PerfettoPlugin {
       name: 'Find track by name',
       callback: async () => {
         const selectableTracks = ctx.currentWorkspace.allNodes.filter(
-          (track) => track.hasContent && track.pinnedSourceId === undefined,
+          (track) => track.hasContent,
         );
         const track = await ctx.omnibox.prompt('Choose a track...', {
           values: selectableTracks,
           getName: (track) => track.fullPath.join(' \u2023 '),
         });
         track &&
-          ctx.selection.selectTrack(track.key, {
+          ctx.selection.selectTrack(track.id, {
             scrollToSelection: true,
           });
       },
@@ -103,14 +103,14 @@ export default class TrackUtilsPlugin implements PerfettoPlugin {
       name: 'Find track by URI',
       callback: async () => {
         const selectableTracks = ctx.currentWorkspace.allNodes.filter(
-          (track) => track.hasContent && track.pinnedSourceId === undefined,
+          (track) => track.hasContent,
         );
         const track = await ctx.omnibox.prompt('Choose a track...', {
           values: selectableTracks,
-          getName: (track) => track.key,
+          getName: (track) => track.id,
         });
         track &&
-          ctx.selection.selectTrack(track.key, {
+          ctx.selection.selectTrack(track.id, {
             scrollToSelection: true,
           });
       },
@@ -693,7 +693,7 @@ async function resolveTracksFromSliceQuery(
   }
   const resolved = await ctx.selection.resolveSqlEvents('slice', sliceIds);
   return resolved
-    .map((event) => ctx.currentWorkspace.getTrackByKey(event.trackUri))
+    .map((event) => ctx.currentWorkspace.getTrackById(event.trackUri))
     .filter((track) => track !== undefined);
 }
 

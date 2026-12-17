@@ -72,10 +72,10 @@ export class WorkspaceManagerImpl implements WorkspaceManager {
     return this._currentWorkspace;
   }
 
-  findTrackByKey(key: string) {
+  findTrackById(id: string) {
     return (
-      this._currentWorkspace.getTrackByKey(key) ??
-      this.all.map((w) => w.getTrackByKey(key)).find((n) => n !== undefined)
+      this._currentWorkspace.getTrackById(id) ??
+      this.all.map((w) => w.getTrackById(id)).find((n) => n !== undefined)
     );
   }
 }

@@ -91,7 +91,7 @@ export default class implements PerfettoPlugin {
       name: 'Chrome Task',
       priority: 10,
       create(sel, node) {
-        if (!trackKeys.has(node.key)) return undefined;
+        if (!trackKeys.has(node.id)) return undefined;
         return new ChromeTasksDetailsPanel(ctx, sel.eventId);
       },
     });
@@ -110,7 +110,7 @@ export default class implements PerfettoPlugin {
         }),
         facets: [THREAD_FACET.bind({utid, upid}), PROCESS_FACET.bind({upid})],
       });
-      trackKeys.add(track.key);
+      trackKeys.add(track.id);
       group.addChildInOrder(track);
       ctx.defaultWorkspace.addChildInOrder(group);
     }

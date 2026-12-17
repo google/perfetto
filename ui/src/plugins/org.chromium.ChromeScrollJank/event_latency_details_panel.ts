@@ -173,7 +173,7 @@ export class EventLatencySliceDetailsPanel implements TrackEventDetailsPanel {
       const sliceFacet = node.getFacet(TP_SLICE_FACET);
       if (sliceFacet !== undefined) {
         for (const trackId of sliceFacet.trackIds) {
-          this.tracksByTrackId.set(trackId, node.key);
+          this.tracksByTrackId.set(trackId, node.id);
         }
       }
     }

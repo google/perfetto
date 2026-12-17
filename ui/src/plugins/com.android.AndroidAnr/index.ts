@@ -265,7 +265,7 @@ export default class AndroidAnr implements PerfettoPlugin {
 
       scrollToTrackAndSelect(
         ctx,
-        group.key,
+        group.id,
         tracksToSelect,
         startTime,
         anrInfo.dur,

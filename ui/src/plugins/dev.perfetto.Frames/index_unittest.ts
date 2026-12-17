@@ -136,7 +136,7 @@ function collectTrackNodes(groups: Map<number, TrackNode>): Map<string, TrackNod
   for (const group of groups.values()) {
     for (const node of group.flatTracksOrdered) {
       if (node.renderer !== undefined) {
-        out.set(node.key, node);
+        out.set(node.id, node);
       }
     }
   }

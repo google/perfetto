@@ -287,7 +287,7 @@ export default class AndroidStartup implements PerfettoPlugin {
 
       scrollToTrackAndSelect(
         ctx,
-        group.key,
+        group.id,
         tracksToSelect,
         startTime,
         startupInfo.dur,

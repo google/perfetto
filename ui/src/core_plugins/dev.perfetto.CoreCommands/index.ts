@@ -845,13 +845,13 @@ export default class CoreCommands implements PerfettoPlugin {
             // to cover all tracks.
             tracksToSelect = ctx.currentWorkspace.flatTracks
               .filter((t) => t.hasContent)
-              .map((t) => t.key);
+              .map((t) => t.id);
           }
         } else {
           // If the current selection is not an area, select all.
           tracksToSelect = ctx.currentWorkspace.flatTracks
             .filter((t) => t.hasContent)
-            .map((t) => t.key);
+            .map((t) => t.id);
         }
         const {start, end} = ctx.traceInfo;
         ctx.selection.selectArea({
@@ -942,7 +942,7 @@ export default class CoreCommands implements PerfettoPlugin {
         if (!workspace) return;
 
         for (const uri of selection.trackUris) {
-          const node = ctx.currentWorkspace.getTrackByKey(uri);
+          const node = ctx.currentWorkspace.getTrackById(uri);
           if (!node) continue;
           const newNode = node.clone();
           workspace.addChildLast(newNode);

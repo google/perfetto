@@ -152,7 +152,7 @@ async function benchmarkUriString(
     if (!dataset.implements(SLICELIKE_SPEC)) continue;
 
     const baseQuery = dataset.query(SLICELIKE_SPEC);
-    queries.push(`SELECT *, '${track.key}' AS track_uri FROM (${baseQuery})`);
+    queries.push(`SELECT *, '${track.id}' AS track_uri FROM (${baseQuery})`);
   }
 
   if (queries.length === 0) {

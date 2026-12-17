@@ -81,28 +81,28 @@ export class SimpleProcessMetricHandler implements MetricHandler {
     // Pin tracks matching prefix matchers in order.
     for (const prefixMatcher of this.trackPrefixMatchers) {
       const tracksToPin = processTracks.filter((track) => {
-        if (pinnedKeys.has(track.key)) {
+        if (pinnedKeys.has(track.id)) {
           return false;
         }
         return track.name.startsWith(prefixMatcher);
       });
       tracksToPin.forEach((track) => {
         track.pin();
-        pinnedKeys.add(track.key);
+        pinnedKeys.add(track.id);
       });
     }
 
     // Pin tracks matching regex matchers in order.
     for (const regexMatcher of this.trackRegexpMatchers) {
       const tracksToPin = processTracks.filter((track) => {
-        if (pinnedKeys.has(track.key)) {
+        if (pinnedKeys.has(track.id)) {
           return false;
         }
         return regexMatcher.test(track.name);
       });
       tracksToPin.forEach((track) => {
         track.pin();
-        pinnedKeys.add(track.key);
+        pinnedKeys.add(track.id);
       });
     }
   }

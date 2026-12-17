@@ -72,7 +72,7 @@ describe('workspace', () => {
     expect(workspace.getTrackById(track.id)).toBe(undefined);
   });
 
-  test('getTrackByKey()', () => {
+  test('getTrackById() with explicit id', () => {
     const workspace = new Workspace();
 
     const group = new TrackNode();
@@ -83,7 +83,7 @@ describe('workspace', () => {
     // Add group to workspace
     workspace.addChildLast(group);
 
-    expect(workspace.getTrackByKey('foo')).toBe(track);
+    expect(workspace.getTrackById('foo')).toBe(track);
   });
 
   test('findClosestVisibleAncestor()', () => {
@@ -444,7 +444,6 @@ describe('TrackNode ECS facets, renderer slot, and URI-less pinning', () => {
     });
 
     expect(node.hasContent).toBe(true);
-    expect(node.key).toBe(node.id);
     expect(node.getRendererParams(TEST_RENDERER)).toEqual({
       sql: 'SELECT * FROM slice',
       options: {scale: 1},
@@ -547,7 +546,7 @@ describe('TrackNode ECS facets, renderer slot, and URI-less pinning', () => {
     expect(safeParseSpy).toHaveBeenCalledTimes(2);
   });
 
-  test('pins, unpins, looks up, and syncs URI-less ECS TrackNodes', () => {
+  test('pins, unpins, and looks up ECS TrackNodes by ID without cloning', () => {
     const ws = new Workspace();
     const node = new TrackNode({
       name: 'Dynamic ECS Track',
@@ -559,48 +558,39 @@ describe('TrackNode ECS facets, renderer slot, and URI-less pinning', () => {
     });
     ws.addChildLast(node);
 
-    expect(ws.getTrackByKey(node.key)).toBe(node);
+    expect(ws.getTrackById(node.id)).toBe(node);
     expect(node.isPinned).toBe(false);
 
     node.pin();
     expect(node.isPinned).toBe(true);
-    expect(ws.pinnedTracks).toHaveLength(1);
+    expect(ws.pinnedTrackIds).toEqual([node.id]);
+    expect(ws.pinnedTracks).toEqual([node]);
+    expect(ws.allNodes).toEqual([node]);
 
-    const pinnedTwin = ensureExists(ws.pinnedTracks[0]);
-    expect(pinnedTwin.id).not.toBe(node.id);
-    expect(pinnedTwin.pinnedSourceId).toBe(node.id);
-    expect(pinnedTwin.key).toBe(node.key);
-    expect(pinnedTwin.isPinned).toBe(true);
+    // Pinning again is a no-op
+    node.pin();
+    expect(ws.pinnedTrackIds).toEqual([node.id]);
 
-    // Updating params or facets on the tree node syncs the pinned twin
+    // Updating params or facets on the node is immediately visible via pinnedTracks
     node.updateRendererParams(TEST_RENDERER, {
       sql: 'SELECT 2',
       options: {scale: 5},
     });
     node.setFacet(PROCESS_FACET, {upid: 99});
 
-    expect(pinnedTwin.getRendererParams(TEST_RENDERER)).toEqual({
+    expect(ws.pinnedTracks[0]!.getRendererParams(TEST_RENDERER)).toEqual({
       sql: 'SELECT 2',
       options: {scale: 5},
     });
-    expect(pinnedTwin.getFacet(PROCESS_FACET)).toEqual({upid: 99});
+    expect(ws.pinnedTracks[0]!.getFacet(PROCESS_FACET)).toEqual({upid: 99});
 
-    // Updating via the pinned twin also syncs back to the tree node
-    pinnedTwin.updateRendererParams(TEST_RENDERER, {
-      sql: 'SELECT 3',
-      options: {scale: 8},
-    });
-    expect(node.getRendererParams(TEST_RENDERER)).toEqual({
-      sql: 'SELECT 3',
-      options: {scale: 8},
-    });
-
-    pinnedTwin.unpin();
+    node.unpin();
     expect(node.isPinned).toBe(false);
-    expect(ws.pinnedTracks).toHaveLength(0);
+    expect(ws.pinnedTrackIds).toEqual([]);
+    expect(ws.pinnedTracks).toEqual([]);
   });
 
-  test('looks up standalone pinned tracks via getTrackByKey(node.key)', () => {
+  test('pinTrack() adds detached tracks to workspace and pins them', () => {
     const ws = new Workspace();
     const debugNode = new TrackNode({
       name: 'Debug Slice',
@@ -610,9 +600,89 @@ describe('TrackNode ECS facets, renderer slot, and URI-less pinning', () => {
         options: {scale: 1},
       }),
     });
-    ws.pinnedTracksNode.addChildLast(debugNode);
+    ws.pinTrack(debugNode);
 
-    expect(ws.getTrackByKey(debugNode.key)).toBe(debugNode);
+    expect(ws.getTrackById(debugNode.id)).toBe(debugNode);
+    expect(debugNode.workspace).toBe(ws);
     expect(debugNode.isPinned).toBe(true);
+    expect(ws.pinnedTracks).toEqual([debugNode]);
+  });
+
+  test('reorderPinnedTrack() reorders pinnedTrackIds', () => {
+    const ws = new Workspace();
+    const a = new TrackNode({id: 'a', name: 'A'});
+    const b = new TrackNode({id: 'b', name: 'B'});
+    const c = new TrackNode({id: 'c', name: 'C'});
+    ws.addChildLast(a);
+    ws.addChildLast(b);
+    ws.addChildLast(c);
+    a.pin();
+    b.pin();
+    c.pin();
+
+    expect(ws.pinnedTrackIds).toEqual(['a', 'b', 'c']);
+
+    ws.reorderPinnedTrack('c', 'a', 'before');
+    expect(ws.pinnedTrackIds).toEqual(['c', 'a', 'b']);
+
+    ws.reorderPinnedTrack('c', 'b', 'after');
+    expect(ws.pinnedTrackIds).toEqual(['a', 'b', 'c']);
+
+    ws.reorderPinnedTrack('a', 'b', 'after');
+    expect(ws.pinnedTrackIds).toEqual(['b', 'a', 'c']);
+
+    // No-ops for same id or unknown ids
+    ws.reorderPinnedTrack('a', 'a', 'before');
+    ws.reorderPinnedTrack('missing', 'a', 'before');
+    ws.reorderPinnedTrack('a', 'missing', 'after');
+    expect(ws.pinnedTrackIds).toEqual(['b', 'a', 'c']);
+  });
+
+  test('removing nodes or groups prunes their IDs from pinnedTrackIds', () => {
+    const ws = new Workspace();
+    const group = new TrackNode({id: 'g', name: 'Group'});
+    const child1 = new TrackNode({id: 'c1', name: 'Child 1'});
+    const child2 = new TrackNode({id: 'c2', name: 'Child 2'});
+    const sibling = new TrackNode({id: 's', name: 'Sibling'});
+    group.addChildLast(child1);
+    group.addChildLast(child2);
+    ws.addChildLast(group);
+    ws.addChildLast(sibling);
+
+    child1.pin();
+    child2.pin();
+    sibling.pin();
+    expect(ws.pinnedTrackIds).toEqual(['c1', 'c2', 's']);
+
+    // Removing a single pinned node
+    child1.remove();
+    expect(ws.pinnedTrackIds).toEqual(['c2', 's']);
+
+    // Removing an ancestor group prunes pinned descendants
+    ws.removeChild(group);
+    expect(ws.pinnedTrackIds).toEqual(['s']);
+
+    // Clearing the workspace prunes remaining pins
+    ws.tracks.clear();
+    expect(ws.pinnedTrackIds).toEqual([]);
+  });
+
+  test('moving a pinned node within the same workspace preserves its pin', () => {
+    const ws = new Workspace();
+    const groupA = new TrackNode({id: 'ga', name: 'Group A'});
+    const groupB = new TrackNode({id: 'gb', name: 'Group B'});
+    const track = new TrackNode({id: 't', name: 'Track'});
+    groupA.addChildLast(track);
+    ws.addChildLast(groupA);
+    ws.addChildLast(groupB);
+
+    track.pin();
+    expect(track.isPinned).toBe(true);
+
+    // Move track from groupA to groupB in the same workspace
+    groupB.addChildLast(track);
+    expect(track.isPinned).toBe(true);
+    expect(ws.pinnedTrackIds).toEqual(['t']);
+    expect(ws.pinnedTracks).toEqual([track]);
   });
 });

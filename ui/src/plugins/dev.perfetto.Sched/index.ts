@@ -128,7 +128,7 @@ export default class SchedPlugin implements PerfettoPlugin {
       for (const node of nodes) {
         const facet = node.getFacet(SCHED_SLICE_FACET);
         if (facet !== undefined) {
-          trackKeyByUcpu.set(facet.ucpu, node.key);
+          trackKeyByUcpu.set(facet.ucpu, node.id);
         }
       }
       if (trackKeyByUcpu.size === 0) return [];
@@ -160,7 +160,7 @@ export default class SchedPlugin implements PerfettoPlugin {
         for (const node of nodes) {
           const facet = node.getFacet(SCHED_SLICE_FACET);
           if (facet !== undefined) {
-            trackKeyByUcpu.set(facet.ucpu, node.key);
+            trackKeyByUcpu.set(facet.ucpu, node.id);
           }
         }
         if (trackKeyByUcpu.size === 0) return [];
@@ -207,7 +207,7 @@ export default class SchedPlugin implements PerfettoPlugin {
         for (const node of nodes) {
           const facet = node.getFacet(THREAD_STATE_FACET);
           if (facet !== undefined) {
-            trackKeyByUtid.set(facet.utid, node.key);
+            trackKeyByUtid.set(facet.utid, node.id);
           }
         }
         if (trackKeyByUtid.size === 0) return [];
@@ -239,7 +239,7 @@ export default class SchedPlugin implements PerfettoPlugin {
           n.hasFacet(THREAD_STATE_FACET),
         );
         ctx.selection.selectArea({
-          trackUris: tracks.map((t) => t.key),
+          trackUris: tracks.map((t) => t.id),
           start: ctx.traceInfo.start,
           end: ctx.traceInfo.end,
         });
@@ -253,7 +253,7 @@ export default class SchedPlugin implements PerfettoPlugin {
         for (const node of nodes) {
           const facet = node.getFacet(SCHED_SLICE_FACET);
           if (facet !== undefined) {
-            trackKeyByUcpu.set(facet.ucpu, node.key);
+            trackKeyByUcpu.set(facet.ucpu, node.id);
           }
         }
         if (trackKeyByUcpu.size === 0) return [];

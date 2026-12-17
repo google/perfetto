@@ -78,7 +78,6 @@ const TRACK_RENDERER_BINDING_SCHEMA = z.object({
 const TRACK_NODE_SCHEMA = z.object({
   id: z.string().optional(),
   name: z.string().optional(),
-  pinnedSourceId: z.string().optional(),
   headless: z.boolean().optional(),
   sortOrder: z.number().optional(),
   collapsed: z.boolean().optional(),
@@ -99,7 +98,7 @@ const WORKSPACE_SCHEMA = z.object({
   id: z.string(),
   title: z.string(),
   userEditable: z.boolean().optional(),
-  pinnedTracks: z.array(TRACK_NODE_SCHEMA).default([]),
+  pinnedTracks: z.array(z.string()).default([]),
   tracks: z.array(TRACK_NODE_SCHEMA).default([]),
 });
 

@@ -40,7 +40,7 @@ export default class implements PerfettoPlugin {
       name: 'Suspend/Resume Details',
       priority: 10,
       create(_sel, node) {
-        if (!trackKeys.has(node.key)) return undefined;
+        if (!trackKeys.has(node.id)) return undefined;
         return new SuspendResumeDetailsPanel(ctx, threads);
       },
     });
@@ -90,7 +90,7 @@ export default class implements PerfettoPlugin {
         renderer: TP_SLICE_TRACK_RENDERER.bind({trackIds, maxDepth}),
         facets: [TP_SLICE_FACET.bind({trackIds})],
       });
-      trackKeys.add(track.key);
+      trackKeys.add(track.id);
       ctx.defaultWorkspace.addChildInOrder(track);
     }
   }

@@ -114,7 +114,7 @@ export class SelectionManagerImpl implements SelectionManager {
     // facets and renderer params directly.
     const trackNodes: TrackNode[] = [];
     for (const uri of area.trackUris) {
-      const node = this.trackManager.findTrackNodeByKey(uri);
+      const node = this.trackManager.findTrackNodeById(uri);
       if (node !== undefined) {
         trackNodes.push(node);
       }
@@ -383,7 +383,7 @@ export class SelectionManagerImpl implements SelectionManager {
     opts?: SelectionOpts,
     serializedDetailsPanel?: unknown,
   ) {
-    const node = this.trackManager.findTrackNodeByKey(trackUri);
+    const node = this.trackManager.findTrackNodeById(trackUri);
     if (!node) {
       throw new Error(
         `Unable to resolve selection details: Track ${trackUri} not found`,

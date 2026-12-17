@@ -134,7 +134,7 @@ async function getUtid(trace: Trace): Promise<Utid | undefined> {
   if (selection.kind !== 'track_event') return undefined;
 
   const trackUri = selection.trackUri;
-  const node = trace.currentWorkspace.getTrackByKey(trackUri);
+  const node = trace.currentWorkspace.getTrackById(trackUri);
   if (node === undefined) return undefined;
 
   const threadState = node.getFacet(THREAD_STATE_FACET);

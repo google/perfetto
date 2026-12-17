@@ -172,7 +172,7 @@ export class CpuSliceSelectionAggregator implements Aggregator {
               title: 'Go to sched slice',
               icon: Icons.UpdateSelection,
               onclick: () => {
-                this.trace.selection.selectTrackEvent(track.key, id, {
+                this.trace.selection.selectTrackEvent(track.id, id, {
                   scrollToSelection: true,
                   switchToCurrentSelectionTab: false,
                 });

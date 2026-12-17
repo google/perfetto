@@ -154,7 +154,7 @@ export class AnrDetailsPanel implements TrackEventDetailsPanel {
 
     // Find main thread track, falling back to the process group track.
     const tracksToSelect: string[] = [];
-    let trackToScroll = group.key;
+    let trackToScroll = group.id;
     if (this.anr.mainThreadTrackId != null) {
       const uri = findMainThreadTrackUri(
         this.trace,

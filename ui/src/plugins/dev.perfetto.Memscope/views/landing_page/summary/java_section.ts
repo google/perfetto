@@ -698,7 +698,7 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
               (t) =>
                 t.getRendererParams(HEAP_PROFILE_TRACK_RENDERER)
                   ?.profileType === 'java_heap_graph',
-            )?.key,
+            )?.id,
             cur.eventId,
           ),
         ],
