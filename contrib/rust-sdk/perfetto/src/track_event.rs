@@ -172,7 +172,7 @@ impl TrackEventCategory {
         // SAFETY: `enabled` points either to `perfetto_atomic_false` or into a
         // category impl, which is never freed while reachable through `&self`.
         // Both have a layout that matches C11 atomic_bool.
-        unsafe { (*(enabled as *const AtomicBool)).load(Ordering::Relaxed) }
+        unsafe { AtomicBool::from_ptr(enabled).load(Ordering::Relaxed) }
     }
 
     /// Registers the category.
@@ -207,7 +207,7 @@ impl TrackEventCategory {
     ///
     /// # Safety
     ///
-    /// Calls to this and `__unregister_static` must not race with each other.
+    /// Calls to this and `__stop_static` must not race with each other.
     #[doc(hidden)]
     pub unsafe fn __register_static(&'static self) {
         assert!(!self.desc.name.is_null());
@@ -226,15 +226,18 @@ impl TrackEventCategory {
 
     /// Stops emission on a category registered with `__register_static`.
     ///
-    /// The impl is intentionally leaked: an emitter may have loaded it just
-    /// before this call, so it stays known to the C SDK (and is reused by the
-    /// next `__register_static`) but is never freed.
+    /// In-flight emissions racing with this call can still finish. The impl is
+    /// intentionally leaked so concurrent emitters never observe freed memory:
+    /// it stays registered in the C SDK (and is reused by the next
+    /// `__register_static`), and the C SDK can still read the original
+    /// descriptor storage after this call, so it is not safe to unload the
+    /// defining library while the registry is live.
     ///
     /// # Safety
     ///
     /// Calls to this and `__register_static` must not race with each other.
     #[doc(hidden)]
-    pub unsafe fn __unregister_static(&'static self) {
+    pub unsafe fn __stop_static(&'static self) {
         self.enabled
             .store(&raw mut perfetto_atomic_false, Ordering::Release);
         let impl_ = self.impl_.load(Ordering::Relaxed);
@@ -432,9 +435,8 @@ macro_rules! track_event_categories {
                     }
                 ),+
             ];
-            static CATEGORIES_REGISTERED: Mutex<bool> = Mutex::new(false);
-            static CATEGORY_CALLBACKS: Mutex<[Option<CategoryCallback>; CATEGORY_COUNT]> =
-                Mutex::new([const { None }; CATEGORY_COUNT]);
+            static CATEGORIES_STATE: Mutex<(bool, [Option<CategoryCallback>; CATEGORY_COUNT])> =
+                Mutex::new((false, [const { None }; CATEGORY_COUNT]));
 
             const fn str_eq(a: &str, b: &str) -> bool {
                 let a_bytes = a.as_bytes();
@@ -454,20 +456,20 @@ macro_rules! track_event_categories {
 
             #[allow(unused)]
             $vis fn register() -> Result<(), TrackEventError> {
-                let mut registered = CATEGORIES_REGISTERED.lock().unwrap();
+                let mut state = CATEGORIES_STATE.lock().unwrap();
+                let (registered, callbacks) = &mut *state;
                 if *registered {
                     return Err(TrackEventError::CategoriesAlreadyRegisteredError);
                 }
                 *registered = true;
                 for c in &CATEGORIES {
-                    // SAFETY: serialized by `CATEGORIES_REGISTERED`.
+                    // SAFETY: serialized by `CATEGORIES_STATE`.
                     unsafe { c.__register_static() };
                 }
-                let mut callbacks = CATEGORY_CALLBACKS.lock().unwrap();
                 for category_index in 0..CATEGORY_COUNT {
                     if let Some(boxed_cb) = callbacks[category_index].as_mut() {
-                        // SAFETY: the callback is kept alive in `CATEGORY_CALLBACKS`
-                        // until replaced or the category is unregistered.
+                        // SAFETY: the callback is kept alive in `CATEGORIES_STATE`
+                        // until replaced or the category is stopped.
                         unsafe { CATEGORIES[category_index].set_callback(boxed_cb) };
                     }
                 }
@@ -475,22 +477,34 @@ macro_rules! track_event_categories {
                 Ok(())
             }
 
-            /// Stops tracing on the categories. Events racing with this call may
-            /// still be emitted. The categories stay known to the C SDK (and keep
-            /// a small allocation each) so that racing emitters stay sound.
+            /// Stops tracing on the categories without removing them from the C
+            /// registry.
+            ///
+            /// In-flight emissions racing with this call can still finish. The
+            /// categories stay known to the C SDK (keeping a small allocation
+            /// each), and the C SDK can still read the original descriptor
+            /// storage after this call, so it is not safe to unload the
+            /// defining library while the registry is live.
             #[allow(unused)]
-            $vis fn unregister() -> Result<(), TrackEventError> {
-                let mut registered = CATEGORIES_REGISTERED.lock().unwrap();
-                if !*registered {
+            $vis fn stop() -> Result<(), TrackEventError> {
+                let mut state = CATEGORIES_STATE.lock().unwrap();
+                if !state.0 {
                     return Err(TrackEventError::CategoriesNotRegisteredError);
                 }
-                *registered = false;
+                state.0 = false;
                 for c in &CATEGORIES {
-                    // SAFETY: serialized by `CATEGORIES_REGISTERED`.
-                    unsafe { c.__unregister_static() };
+                    // SAFETY: serialized by `CATEGORIES_STATE`.
+                    unsafe { c.__stop_static() };
                 }
                 TrackEvent::publish_categories();
                 Ok(())
+            }
+
+            /// Deprecated alias for [`stop`].
+            #[allow(unused)]
+            #[deprecated(note = "use `stop()` instead")]
+            $vis fn unregister() -> Result<(), TrackEventError> {
+                stop()
             }
 
             // allow unused_assignments for last iteration
@@ -517,15 +531,15 @@ macro_rules! track_event_categories {
                 F: FnMut(u32, bool, bool) + Send + Sync + 'static,
             {
                 assert!(category_index < CATEGORY_COUNT);
-                let registered = CATEGORIES_REGISTERED.lock().unwrap();
+                let mut state = CATEGORIES_STATE.lock().unwrap();
+                let (registered, callbacks) = &mut *state;
                 let boxed: Box<CategoryCallback> = Box::new(Box::new(cb));
-                let mut callbacks = CATEGORY_CALLBACKS.lock().unwrap();
                 // Drop old callback after having set a new callback.
                 let _old = callbacks[category_index].replace(boxed);
                 if *registered {
                     if let Some(boxed_cb) = callbacks[category_index].as_mut() {
-                        // SAFETY: the callback is kept alive in `CATEGORY_CALLBACKS`
-                        // until replaced or the category is unregistered.
+                        // SAFETY: the callback is kept alive in `CATEGORIES_STATE`
+                        // until replaced or the category is stopped.
                         unsafe { CATEGORIES[category_index].set_callback(boxed_cb) };
                     }
                 }
@@ -1629,7 +1643,7 @@ mod tests {
 
     impl Drop for TeTestFixture {
         fn drop(&mut self) {
-            test_te_ns::unregister().expect("unregister failed");
+            test_te_ns::stop().expect("stop failed");
         }
     }
 
@@ -2026,7 +2040,7 @@ mod tests {
     }
 
     #[test]
-    fn emit_while_unregistering() -> Result<(), Box<dyn Error>> {
+    fn emit_while_stopping() -> Result<(), Box<dyn Error>> {
         use std::sync::atomic::AtomicBool;
         use test_te_ns as perfetto_te_ns;
         let _fx = TeTestFixture::new();
@@ -2047,7 +2061,7 @@ mod tests {
                 });
             }
             for _ in 0..200 {
-                test_te_ns::unregister().unwrap();
+                test_te_ns::stop().unwrap();
                 assert!(!track_event_category_enabled!("cat1"));
                 test_te_ns::register().unwrap();
             }
@@ -2063,8 +2077,8 @@ mod tests {
             .add_disabled_category("*")
             .build()?;
         session.start_blocking();
-        test_te_ns::unregister()?;
-        track_event_instant!("cat1", "after_unregister");
+        test_te_ns::stop()?;
+        track_event_instant!("cat1", "after_stop");
         test_te_ns::register()?;
         assert!(track_event_category_enabled!("cat1"));
         track_event_instant!("cat1", "after_register");
