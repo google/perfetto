@@ -57,8 +57,8 @@ export class Ratio implements m.ClassComponent<RatioAttrs> {
         ` (${formatDelta(d)})`,
       );
     return m(Inset, {className: 'pf-memscope-ratio'}, [
-      m('.pf-memscope-ratio__label-row', [
-        m('span.pf-memscope-ratio__label', attrs.label),
+      m('.pf-memscope-ratio__label', [
+        attrs.label,
         m(HelpTooltip, attrs.tooltip),
       ]),
       m('.pf-memscope-ratio__headline', [

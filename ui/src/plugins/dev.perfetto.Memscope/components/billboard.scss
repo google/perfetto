@@ -33,7 +33,7 @@
   flex: 1 1 0;
   min-width: 0;
 
-  .pf-memscope-billboard__label-row {
+  .pf-memscope-billboard__label {
     margin-top: 0;
   }
 
@@ -66,18 +66,16 @@
   }
 }
 
-.pf-memscope-billboard__label-row {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  margin-top: 2px;
-}
-
 .pf-memscope-billboard__label {
   font-size: var(--pf-font-size-s);
   font-weight: 600;
   color: var(--pf-color-text);
   text-transform: uppercase;
+  margin-top: 2px;
+
+  .pf-help-tooltip {
+    margin-left: 2px; // 6px net gap (offsets -4px hit-target margin)
+  }
 }
 
 .pf-memscope-billboard__delta {

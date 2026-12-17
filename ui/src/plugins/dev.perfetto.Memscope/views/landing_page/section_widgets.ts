@@ -94,9 +94,9 @@ export function topTable(opts: {
 }): m.Child {
   return m('.pf-memscope-toptable', [
     m('.pf-memscope-toptable__header', [
-      m('.pf-memscope-toptable__title-row', [
-        m('.pf-memscope-toptable__title', opts.title),
-        opts.help !== undefined && m(HelpTooltip, opts.help),
+      m('.pf-memscope-toptable__title', [
+        opts.title,
+        opts.help !== undefined && [' ', m(HelpTooltip, opts.help)],
       ]),
       opts.controls,
     ]),
@@ -111,10 +111,7 @@ export function topTable(opts: {
             m(
               c.num ? 'th.pf-memscope-table__num' : 'th',
               c.help !== undefined
-                ? m('span.pf-memscope-toptable__col-label', [
-                    c.label,
-                    m(HelpTooltip, c.help),
-                  ])
+                ? [c.label, ' ', m(HelpTooltip, c.help)]
                 : c.label,
             ),
           ),

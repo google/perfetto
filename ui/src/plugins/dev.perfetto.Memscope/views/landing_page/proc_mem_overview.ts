@@ -309,8 +309,8 @@ export class ProcessMemDetails implements m.ClassComponent<ProcessMemDetailsAttr
       spanSeconds > 0 ? (total / spanSeconds) * 3600 : undefined;
 
     return m(Inset, {className: 'pf-memscope-growth'}, [
-      m('.pf-memscope-growth__label-row', [
-        m('span.pf-memscope-growth__label', 'Memory delta'),
+      m('.pf-memscope-growth__label', [
+        'Memory delta',
         m(
           HelpTooltip,
           'Net RSS + swap change between the baseline (or first) snapshot ' +
