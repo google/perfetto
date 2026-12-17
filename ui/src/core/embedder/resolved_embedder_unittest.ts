@@ -30,11 +30,20 @@ describe('ResolvedEmbedder', () => {
   test('provides default branding assets when omitted', () => {
     const resolved = new ResolvedEmbedder(makeEmbedder());
     expect(resolved.defaultPlugins).toEqual(['dev.perfetto.Example']);
+    expect(resolved.documentationUrl).toBe('https://perfetto.dev/docs');
+    expect(resolved.defaultTheme).toBe('light');
+    expect(resolved.bugReportUrl(false)).toBe(
+      'https://github.com/google/perfetto/issues/new',
+    );
+    expect(resolved.bugReportUrl(true)).toBe(
+      'https://goto.google.com/perfetto-ui-bug',
+    );
     expect(resolved.branding).toEqual({
       badge: undefined,
       sidebarLogoUrl: assetSrc('assets/brand.png'),
       homePageLogoUrl: assetSrc('assets/logo-3d.png'),
       faviconUrl: assetSrc('assets/favicon.png'),
+      appTitle: undefined,
     });
   });
 
@@ -43,8 +52,12 @@ describe('ResolvedEmbedder', () => {
     const resolved = new ResolvedEmbedder(
       makeEmbedder({
         analyticsId: 'G-TEST',
+        documentationUrl: 'https://example.com/docs',
+        reportBugUrl: 'https://example.com/bugs',
+        defaultTheme: 'dark',
         branding: {
           badge,
+          appTitle: 'Custom Tool',
           sidebarLogo: 'assets/custom-brand.png',
           homePageLogo: 'assets/custom-home.png',
           favicon: 'assets/custom-favicon.png',
@@ -52,8 +65,13 @@ describe('ResolvedEmbedder', () => {
       }),
     );
     expect(resolved.analyticsId).toBe('G-TEST');
+    expect(resolved.documentationUrl).toBe('https://example.com/docs');
+    expect(resolved.bugReportUrl(false)).toBe('https://example.com/bugs');
+    expect(resolved.bugReportUrl(true)).toBe('https://example.com/bugs');
+    expect(resolved.defaultTheme).toBe('dark');
     expect(resolved.branding).toEqual({
       badge,
+      appTitle: 'Custom Tool',
       sidebarLogoUrl: assetSrc('assets/custom-brand.png'),
       homePageLogoUrl: assetSrc('assets/custom-home.png'),
       faviconUrl: assetSrc('assets/custom-favicon.png'),
