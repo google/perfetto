@@ -58,12 +58,6 @@
   display: flex;
   flex-direction: column;
 
-  &.pf-popup {
-    .pf-popup-content {
-      padding: 8px;
-    }
-  }
-
   .tooltip-text-line {
     display: flex;
     cursor: text;
