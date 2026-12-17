@@ -21,13 +21,9 @@ import {DurationWidget} from '../../components/widgets/duration';
 import {Timestamp} from '../../components/widgets/timestamp';
 import type {TrackEventDetailsPanel} from '../../public/details_panel';
 import type {Trace} from '../../public/trace';
-import {
-  defineTrackComponent,
-  defineTrackRendererId,
-  type TrackComponentInstance,
-} from '../../public/track';
+import {defineTrackRendererId} from '../../public/track';
 import {SourceDataset} from '../../trace_processor/dataset';
-import {LONG, NUM, NUM_NULL, STR} from '../../trace_processor/query_result';
+import {LONG, NUM, STR} from '../../trace_processor/query_result';
 import {DetailsShell} from '../../widgets/details_shell';
 import {GridLayout} from '../../widgets/grid_layout';
 import {Section} from '../../widgets/section';
@@ -224,118 +220,36 @@ export function registerLoadLine2BreakdownTrackRenderer(trace: Trace): void {
   }
 
   trace.tracks.registerTrackRenderer(
-    defineTrackComponent<LoadLine2BreakdownTrackParams>({
+    SliceTrack.defineComponent({
       id: LOADLINE2_BREAKDOWN_TRACK_RENDERER.id,
       schema: LOADLINE2_BREAKDOWN_TRACK_PARAMS_SCHEMA,
+      trace,
       description: (params) => params.description,
-      createInstance: ({
-        trackKey,
-      }): TrackComponentInstance<LoadLine2BreakdownTrackParams> => {
-        let currentParams: LoadLine2BreakdownTrackParams | undefined;
-
-        const sliceTrack = SliceTrack.create({
-          trace,
-          uri: trackKey,
-          initialMaxDepth: 4,
-          dataset: () =>
-            new SourceDataset({
-              src: currentParams?.src ?? '',
-              schema: BREAKDOWN_SCHEMA,
-            }),
-          tooltip: (slice) =>
-            renderTooltip(trace, slice, {
-              extras: m('div', slice.row.details.replaceAll('\n', ', ')),
-            }),
-          detailsPanel: (row) =>
-            createBreakdownDetailsPanel(
-              trace,
-              currentParams?.src ?? '',
-              currentParams?.metric ?? 'visual',
-              row.id,
-              row,
-            ),
-        });
-
-        return {
-          render(ctx, params) {
-            currentParams = params;
-            return sliceTrack.render(ctx);
-          },
-          getHeight(_params) {
-            return sliceTrack.getHeight();
-          },
-          getSliceVerticalBounds(depth, _params) {
-            return sliceTrack.getSliceVerticalBounds(depth);
-          },
-          getTrackShellButtons(_params) {
-            return sliceTrack.getTrackShellButtons();
-          },
-          onMouseMove(event, params) {
-            currentParams = params;
-            sliceTrack.onMouseMove(event);
-          },
-          onMouseClick(event, params) {
-            currentParams = params;
-            return sliceTrack.onMouseClick(event);
-          },
-          onMouseDoubleClick(event, params) {
-            currentParams = params;
-            return sliceTrack.onMouseDoubleClick(event);
-          },
-          onMouseOut(params) {
-            currentParams = params;
-            sliceTrack.onMouseOut();
-          },
-          renderTooltip(params) {
-            currentParams = params;
-            return sliceTrack.renderTooltip();
-          },
-          getSnapPoint(targetTime, thresholdPx, timescale, params) {
-            currentParams = params;
-            return sliceTrack.getSnapPoint(targetTime, thresholdPx, timescale);
-          },
-          [Symbol.dispose]() {
-            sliceTrack[Symbol.dispose]();
-          },
-        };
-      },
-      async resolveEventBounds(eventId, params) {
-        const res = await trace.engine.query(`
-          SELECT ts, dur
-          FROM ${params.src}
-          WHERE id = ${eventId}
-        `);
-        const row = res.maybeFirstRow({ts: LONG, dur: LONG});
-        if (row === undefined) return undefined;
-        return {
-          ts: Time.fromRaw(row.ts),
-          dur: Duration.fromRaw(row.dur),
-        };
-      },
-      async findAdjacentEvent(eventId, direction, params) {
-        const windowFunc = direction === 'next' ? 'LEAD' : 'LAG';
-        const res = await trace.engine.query(`
-          WITH cte AS (
-            SELECT
-              id,
-              ${windowFunc}(id) OVER (ORDER BY ts, id) AS adjacentId
-            FROM ${params.src}
-          )
-          SELECT adjacentId FROM cte WHERE id = ${eventId}
-        `);
-        const adjacentId = res.maybeFirstRow({
-          adjacentId: NUM_NULL,
-        })?.adjacentId;
-        return adjacentId ?? undefined;
-      },
-      detailsPanel(sel, params) {
-        return createBreakdownDetailsPanel(
-          trace,
-          params.src,
-          params.metric,
-          sel.eventId,
-        );
-      },
+      initialMaxDepth: 4,
+      dataset: (params) =>
+        new SourceDataset({
+          src: params.src,
+          schema: BREAKDOWN_SCHEMA,
+        }),
+      tooltip: (slice) =>
+        renderTooltip(trace, slice, {
+          extras: m('div', slice.row.details.replaceAll('\n', ', ')),
+        }),
     }),
   );
+
+  trace.selection.registerTrackEventDetailsPanel({
+    id: 'org.chromium.LoadLine2.BreakdownDetails',
+    name: 'Breakdown Details',
+    create(sel, node) {
+      const params = node.getRendererParams(LOADLINE2_BREAKDOWN_TRACK_RENDERER);
+      if (params === undefined) return undefined;
+      return createBreakdownDetailsPanel(
+        trace,
+        params.src,
+        params.metric,
+        sel.eventId,
+      );
+    },
+  });
 }

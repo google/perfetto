@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import m from 'mithril';
+import type {z} from 'zod';
 import {Button} from '../../widgets/button';
 import {Icons} from '../../base/semantic_icons';
 import type {ColorScheme} from '../../base/color_scheme';
@@ -41,12 +42,15 @@ import type {
   TrackEventSelection,
 } from '../../public/selection';
 import type {Trace} from '../../public/trace';
-import type {
-  SnapPoint,
-  TrackGeometry,
-  TrackMouseEvent,
-  TrackRenderContext,
-  TrackRenderer,
+import {
+  defineTrackComponent,
+  type SnapPoint,
+  type TrackComponent,
+  type TrackComponentInstance,
+  type TrackGeometry,
+  type TrackMouseEvent,
+  type TrackParamSetting,
+  type TrackRenderContext,
 } from '../../public/track';
 import {type DatasetSchema, SourceDataset} from '../../trace_processor/dataset';
 import {
@@ -330,6 +334,54 @@ export type RowSchema = {
   readonly layer?: typeof NUM;
 } & DatasetSchema;
 
+export interface SliceTrackComponentConfig<P, T extends RowSchema> {
+  readonly id: string;
+  readonly schema: z.ZodType<P>;
+  readonly trace: Trace;
+  readonly dataset: (params: P) => SourceDataset<T>;
+  readonly description?: string | ((params: P) => m.Children);
+  readonly rootTableName?: string | ((params: P) => string | undefined);
+  readonly settings?: ReadonlyArray<TrackParamSetting<P>>;
+  readonly pluginId?: string;
+  readonly initialMaxDepth?: number | ((params: P) => number | undefined);
+  readonly sliceLayout?: Partial<SliceLayout>;
+  readonly instantStyle?: InstantStyle;
+  readonly getKey?: (params: P) => string;
+  readonly colorizer?: (row: InferRowType<T>, params: P) => ColorScheme;
+  readonly sliceName?: (row: InferRowType<T>, params: P) => string;
+  readonly sliceSubtitle?: (row: InferRowType<T>, params: P) => string;
+  readonly tooltip?: (
+    slice: SliceOrInstant<InferRowType<T>>,
+    params: P,
+  ) => m.Children;
+  readonly fillRatio?: (row: InferRowType<T>, params: P) => number;
+  readonly slicePattern?: (row: InferRowType<T>, params: P) => number;
+  readonly detailsPanel?: (
+    row: InferRowType<T>,
+    params: P,
+  ) => TrackEventDetailsPanel;
+  readonly getTrackShellButtons?: (
+    params: P,
+    updateParams: (updater: P | ((prev: P) => P)) => void,
+  ) => m.Children;
+  readonly prepare?: (params: P) =>
+    | {
+        readonly key: string;
+        readonly compute: () => Promise<void>;
+      }
+    | undefined;
+  readonly resolveEventBounds?: (
+    eventId: number,
+    params: P,
+  ) => Promise<TrackEventDetails | undefined>;
+  readonly findAdjacentEvent?: (
+    eventId: number,
+    direction: 'next' | 'prev',
+    params: P,
+  ) => Promise<number | undefined>;
+  readonly onNodesChanged?: () => void;
+}
+
 function getDataset<T extends DatasetSchema>(
   attrs: SliceTrackAttrs<T>,
 ): SourceDataset<T> {
@@ -337,9 +389,7 @@ function getDataset<T extends DatasetSchema>(
   return typeof dataset === 'function' ? dataset() : dataset;
 }
 
-export class SliceTrack<T extends RowSchema>
-  implements TrackRenderer, Disposable
-{
+export class SliceTrack<T extends RowSchema> implements Disposable {
   readonly rootTableName?: string;
   private readonly trace: Trace;
   private readonly uri: string;
@@ -366,6 +416,207 @@ export class SliceTrack<T extends RowSchema>
    */
   static create<T extends RowSchema>(attrs: SliceTrackAttrs<T>): SliceTrack<T> {
     return new SliceTrack(attrs);
+  }
+
+  /**
+   * Defines a reusable TrackComponent backed by SliceTrack, automatically
+   * forwarding all TrackComponentInstance lifecycle/interaction hooks and
+   * implementing default resolveEventBounds / findAdjacentEvent from dataset.
+   */
+  static defineComponent<P, T extends RowSchema>(
+    config: SliceTrackComponentConfig<P, T>,
+  ): TrackComponent<P> {
+    const queryWithId = (dataset: SourceDataset<T>): string => {
+      if (dataset.implements({id: NUM})) {
+        return dataset.query();
+      }
+      return `
+        SELECT
+          ROW_NUMBER() OVER (ORDER BY ts) AS id,
+          *
+        FROM (${dataset.query()})
+      `;
+    };
+
+    return defineTrackComponent<P>({
+      id: config.id,
+      schema: config.schema,
+      description: config.description,
+      rootTableName: config.rootTableName,
+      settings: config.settings,
+      pluginId: config.pluginId,
+      createInstance: ({trackKey}, initialParams): TrackComponentInstance<P> => {
+        let currentParams = initialParams;
+        const prepareQueue =
+          config.prepare !== undefined ? new AtomicTaskQueue() : undefined;
+        const prepareMemo =
+          prepareQueue !== undefined
+            ? new AsyncMemo<boolean>(prepareQueue)
+            : undefined;
+
+        const initialRootTable =
+          typeof config.rootTableName === 'function'
+            ? config.rootTableName(initialParams)
+            : config.rootTableName;
+        const initialMaxDepth =
+          typeof config.initialMaxDepth === 'function'
+            ? config.initialMaxDepth(initialParams)
+            : config.initialMaxDepth;
+
+        const sliceTrack = SliceTrack.create({
+          trace: config.trace,
+          uri: trackKey,
+          dataset: () => config.dataset(currentParams),
+          initialMaxDepth,
+          rootTableName: initialRootTable,
+          sliceLayout: config.sliceLayout,
+          instantStyle: config.instantStyle,
+          getKey:
+            config.getKey !== undefined
+              ? () => config.getKey!(currentParams)
+              : undefined,
+          colorizer:
+            config.colorizer !== undefined
+              ? (row) => config.colorizer!(row, currentParams)
+              : undefined,
+          sliceName:
+            config.sliceName !== undefined
+              ? (row) => config.sliceName!(row, currentParams)
+              : undefined,
+          sliceSubtitle:
+            config.sliceSubtitle !== undefined
+              ? (row) => config.sliceSubtitle!(row, currentParams)
+              : undefined,
+          tooltip:
+            config.tooltip !== undefined
+              ? (slice) => config.tooltip!(slice, currentParams)
+              : undefined,
+          fillRatio:
+            config.fillRatio !== undefined
+              ? (row) => config.fillRatio!(row, currentParams)
+              : undefined,
+          slicePattern:
+            config.slicePattern !== undefined
+              ? (row) => config.slicePattern!(row, currentParams)
+              : undefined,
+          detailsPanel:
+            config.detailsPanel !== undefined
+              ? (row) => config.detailsPanel!(row, currentParams)
+              : undefined,
+        });
+
+        return {
+          render(ctx, params) {
+            currentParams = params;
+            if (config.prepare !== undefined && prepareMemo !== undefined) {
+              const prep = config.prepare(params);
+              if (prep !== undefined) {
+                const res = prepareMemo.use({
+                  key: {key: prep.key},
+                  compute: async () => {
+                    await prep.compute();
+                    return true;
+                  },
+                });
+                if (res.data === undefined) {
+                  return;
+                }
+              }
+            }
+            return sliceTrack.render(ctx);
+          },
+          getHeight(_params) {
+            return sliceTrack.getHeight();
+          },
+          getSliceVerticalBounds(depth, _params) {
+            return sliceTrack.getSliceVerticalBounds(depth);
+          },
+          getTrackShellButtons(params, updateParams) {
+            if (config.getTrackShellButtons !== undefined) {
+              return config.getTrackShellButtons(params, updateParams);
+            }
+            return sliceTrack.getTrackShellButtons();
+          },
+          onMouseMove(event, params) {
+            currentParams = params;
+            sliceTrack.onMouseMove(event);
+          },
+          onMouseClick(event, params) {
+            currentParams = params;
+            return sliceTrack.onMouseClick(event);
+          },
+          onMouseDoubleClick(event, params) {
+            currentParams = params;
+            return sliceTrack.onMouseDoubleClick(event);
+          },
+          onMouseOut(params) {
+            currentParams = params;
+            sliceTrack.onMouseOut();
+          },
+          renderTooltip(params) {
+            currentParams = params;
+            return sliceTrack.renderTooltip();
+          },
+          getSnapPoint(targetTime, thresholdPx, timescale, params) {
+            currentParams = params;
+            return sliceTrack.getSnapPoint(targetTime, thresholdPx, timescale);
+          },
+          [Symbol.dispose]() {
+            sliceTrack[Symbol.dispose]();
+            prepareMemo?.dispose();
+          },
+        };
+      },
+      async resolveEventBounds(eventId, params) {
+        if (config.resolveEventBounds !== undefined) {
+          return config.resolveEventBounds(eventId, params);
+        }
+        if (config.prepare !== undefined) {
+          await config.prepare(params)?.compute();
+        }
+        const dataset = config.dataset(params);
+        const query = queryWithId(dataset);
+        const result = await config.trace.engine.query(`
+          SELECT *
+          FROM (${query})
+          WHERE id = ${eventId}
+        `);
+        const row = result.iter(dataset.schema);
+        if (!row.valid()) return undefined;
+        const data: Record<string, SqlValue> = {};
+        for (const col of result.columns()) {
+          data[col] = row.get(col);
+        }
+        return {
+          ...data,
+          ts: Time.fromRaw(row.ts),
+        };
+      },
+      async findAdjacentEvent(eventId, direction, params) {
+        if (config.findAdjacentEvent !== undefined) {
+          return config.findAdjacentEvent(eventId, direction, params);
+        }
+        if (config.prepare !== undefined) {
+          await config.prepare(params)?.compute();
+        }
+        const dataset = config.dataset(params);
+        const query = queryWithId(dataset);
+        const windowFunc = direction === 'next' ? 'LEAD' : 'LAG';
+        const res = await config.trace.engine.query(`
+          WITH cte AS (
+            SELECT
+              id,
+              ${windowFunc}(id) OVER (ORDER BY ts, id) AS adjacentId
+            FROM (${query})
+          )
+          SELECT adjacentId FROM cte WHERE id = ${eventId}
+        `);
+        return (
+          res.maybeFirstRow({adjacentId: NUM_NULL})?.adjacentId ?? undefined
+        );
+      },
+      onNodesChanged: config.onNodesChanged,
+    });
   }
 
   /**

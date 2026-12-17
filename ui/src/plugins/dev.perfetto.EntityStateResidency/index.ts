@@ -16,8 +16,7 @@ import {createAggregationTab} from '../../components/aggregation_adapter';
 import {QUERY_COUNTER_TRACK_RENDERER} from '../../components/tracks/query_counter_track';
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
-import {TP_COUNTER_FACET, TRACK_KIND_FACET} from '../../public/track';
-import {COUNTER_TRACK_KIND} from '../../public/track_kinds';
+import {TP_COUNTER_FACET} from '../../public/track';
 import {TrackNode} from '../../public/workspace';
 import {NUM, STR} from '../../trace_processor/query_result';
 import StandardGroupsPlugin from '../dev.perfetto.StandardGroups';
@@ -93,10 +92,6 @@ export default class implements PerfettoPlugin {
             TP_COUNTER_FACET.bind({
               trackId: it.trackId,
               unit: 's',
-              type: 'entity_state',
-            }),
-            TRACK_KIND_FACET.bind({
-              kinds: [COUNTER_TRACK_KIND],
               type: 'entity_state',
             }),
           ],

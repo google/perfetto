@@ -21,7 +21,6 @@ import {
 } from '../../components/aggregation_adapter';
 import type {AreaSelection} from '../../public/selection';
 import {TP_COUNTER_FACET} from '../../public/track';
-import {COUNTER_TRACK_KIND} from '../../public/track_kinds';
 import type {Engine} from '../../trace_processor/engine';
 import {LONG, NUM} from '../../trace_processor/query_result';
 import {createPerfettoTable} from '../../trace_processor/sql_utils';
@@ -29,9 +28,6 @@ import {createPerfettoTable} from '../../trace_processor/sql_utils';
 export class PowerCounterSelectionAggregator implements Aggregator {
   readonly id = 'power_counter_aggregation';
 
-  // This just describes which counters we match, we don't actually use the
-  // resulting datasets, but it's a useful too to show what we actually match.
-  readonly trackKind = COUNTER_TRACK_KIND;
   readonly schema = {
     id: NUM,
     ts: LONG,

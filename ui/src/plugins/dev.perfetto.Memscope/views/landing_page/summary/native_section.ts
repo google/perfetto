@@ -32,6 +32,7 @@ import {Intent} from '../../../../../widgets/common';
 import {deltaText, formatDelta, statCard} from '../mem_format';
 import {Ratio} from '../../../components/ratio';
 import {ProgressBar} from '../../../components/progress_bar';
+import {HEAP_PROFILE_TRACK_RENDERER} from '../../../../dev.perfetto.HeapProfile/heap_profile_track';
 import {findProcessTrack, showAreaInTimelineLink} from '../process_links';
 import {emptyPanel, loadingPanel, topTable} from '../section_widgets';
 import {SMAPS_CATEGORY_CASE_SQL} from '../smaps_categories';
@@ -504,7 +505,14 @@ export class NativeSection implements m.ClassComponent<NativeSectionAttrs> {
           'thread-stack RSS anon + swap from the nearest smaps snapshot.',
         controls: showAreaInTimelineLink(
           trace,
-          findProcessTrack(trace, upid, (k) => k.startsWith('heap_profile:'))
+          findProcessTrack(
+            trace,
+            upid,
+            (t) =>
+              t
+                .getRendererParams(HEAP_PROFILE_TRACK_RENDERER)
+                ?.profileType.startsWith('heap_profile:') === true,
+          )
             ?.key,
           data.rangeStart,
           data.rangeEnd,

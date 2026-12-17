@@ -18,8 +18,7 @@ import type {Transform1D, VerticalBounds} from '../base/geom';
 import type {RowLayout} from '../base/renderer';
 import type {time} from '../base/time';
 import type {TimeScale} from '../base/time_scale';
-import type {TrackEventDetailsPanel} from './details_panel';
-import type {TrackEventDetails, TrackEventSelection} from './selection';
+import type {TrackEventDetails} from './selection';
 import type {
   SnapPoint,
   TrackMouseEvent,
@@ -222,7 +221,10 @@ export interface TrackComponent<P = unknown> {
   readonly settings?: ReadonlyArray<TrackParamSetting<P>>;
   readonly pluginId?: string;
 
-  createInstance(ctx: TrackMountContext): TrackComponentInstance<P>;
+  createInstance(
+    ctx: TrackMountContext,
+    initialParams: P,
+  ): TrackComponentInstance<P>;
 
   /**
    * Optional async hook for resolving an event's timestamp and duration when
@@ -242,15 +244,6 @@ export interface TrackComponent<P = unknown> {
     direction: 'next' | 'prev',
     params: P,
   ): Promise<number | undefined>;
-
-  /**
-   * Optional factory returning a details panel for a selected event on this
-   * track.
-   */
-  detailsPanel?(
-    sel: TrackEventSelection,
-    params: P,
-  ): TrackEventDetailsPanel | undefined;
 
   /**
    * Optional lifecycle hook invoked when TrackNodes are removed from a
@@ -314,37 +307,5 @@ export const CPU_FACET = defineTrackFacet(
   z.object({
     cpu: z.number(),
     ucpu: z.number().optional(),
-  }),
-);
-
-export const SCHED_SLICE_FACET = defineTrackFacet(
-  'dev.perfetto.SchedSlice',
-  z.object({
-    cpu: z.number(),
-    ucpu: z.number().optional(),
-  }),
-);
-
-export const THREAD_STATE_FACET = defineTrackFacet(
-  'dev.perfetto.ThreadState',
-  z.object({
-    utid: z.number(),
-    upid: z.number().optional(),
-  }),
-);
-
-export const ANDROID_LOG_FACET = defineTrackFacet(
-  'dev.perfetto.AndroidLog',
-  z.object({
-    utid: z.number().optional(),
-    machineId: z.number().optional(),
-  }),
-);
-
-export const TRACK_KIND_FACET = defineTrackFacet(
-  'dev.perfetto.TrackKind',
-  z.object({
-    kinds: z.array(z.string()).readonly(),
-    type: z.string().optional(),
   }),
 );

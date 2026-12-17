@@ -16,7 +16,7 @@ import type {TrackNode} from '../../public/workspace';
 import type {App} from '../../public/app';
 import type {Trace} from '../../public/trace';
 import type {PerfettoPlugin} from '../../public/plugin';
-import {THREAD_FACET, TRACK_KIND_FACET} from '../../public/track';
+import {THREAD_FACET} from '../../public/track';
 import {z} from 'zod';
 import {ensureIsInstance} from '../../base/assert';
 import type {RouteArg, RouteArgs} from '../../public/route_schema';
@@ -363,7 +363,8 @@ export default class AutoPinAndExpandTracks implements PerfettoPlugin {
       trackNode.renderer !== undefined
         ? this.ctx.tracks.getTrackRenderer(trackNode.renderer.id)
         : undefined;
-    const kinds = trackNode.getFacet(TRACK_KIND_FACET)?.kinds;
+    const kinds =
+      trackNode.renderer !== undefined ? [trackNode.renderer.id] : undefined;
 
     return {
       groupName: groupName(trackNode),

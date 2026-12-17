@@ -20,8 +20,8 @@ import {
   createAggregationData,
 } from '../../components/aggregation_adapter';
 import type {AreaSelection} from '../../public/selection';
-import {TRACK_KIND_FACET} from '../../public/track';
-import {SLICE_TRACK_KIND} from '../../public/track_kinds';
+import {TP_SLICE_FACET} from '../../public/track';
+import {TP_SLICE_TRACK_RENDERER} from '../dev.perfetto.TraceProcessorTrack/trace_processor_slice_track';
 import type {Engine} from '../../trace_processor/engine';
 import type {SqlValue} from '../../trace_processor/query_result';
 import {createPerfettoTable} from '../../trace_processor/sql_utils';
@@ -209,10 +209,14 @@ export class WattsonGpuPackageSelectionAggregator extends WattsonBasePackageSele
 
   protected doProbe(area: AreaSelection) {
     const hasGpuWorkPeriodTrack = (area.trackNodes ?? []).some((node) => {
-      const trackKind = node.getFacet(TRACK_KIND_FACET);
-      if (trackKind?.type === 'android_gpu_work_period') return true;
+      if (
+        node.getRendererParams(TP_SLICE_TRACK_RENDERER)?.schemaType ===
+        'android_gpu_work_period'
+      ) {
+        return true;
+      }
       return (
-        Boolean(trackKind?.kinds.includes(SLICE_TRACK_KIND)) &&
+        node.hasFacet(TP_SLICE_FACET) &&
         Boolean(node.parent?.name.startsWith('Work Period'))
       );
     });

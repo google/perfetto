@@ -16,7 +16,7 @@ import m from 'mithril';
 import type {Storage, Trace} from '../../public/trace';
 import StandardGroupsPlugin from '../dev.perfetto.StandardGroups';
 import type {PerfettoPlugin} from '../../public/plugin';
-import {defineTrackFacet, TRACK_KIND_FACET} from '../../public/track';
+import {defineTrackFacet} from '../../public/track';
 import {QUERY_COUNTER_TRACK_RENDERER} from '../../components/tracks/query_counter_track';
 import {TrackNode} from '../../public/workspace';
 import {STR, LONG, LONG_NULL, NUM} from '../../trace_processor/query_result';
@@ -35,8 +35,6 @@ import {Memo} from '../../base/memo';
 import {TreeExplorerPanel} from '../../components/tree_explorer_panel';
 import SupportPlugin from '../com.android.AndroidLongBatterySupport';
 import {z} from 'zod';
-
-const DAY_EXPLORER_TRACK_KIND = 'day_explorer_counter_track';
 
 export const DAY_EXPLORER_TRACK_FACET = defineTrackFacet(
   'com.android.DayExplorerTrack',
@@ -127,10 +125,7 @@ export default class DayExplorerPlugin implements PerfettoPlugin {
         sqlSource: query,
         yRangeSharingKey: groupKey,
       }),
-      facets: [
-        DAY_EXPLORER_TRACK_FACET.bind({trackId}),
-        TRACK_KIND_FACET.bind({kinds: [DAY_EXPLORER_TRACK_KIND]}),
-      ],
+      facets: [DAY_EXPLORER_TRACK_FACET.bind({trackId})],
     });
   }
 

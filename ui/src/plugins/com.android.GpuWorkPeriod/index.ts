@@ -21,9 +21,8 @@ import {
 } from '../../trace_processor/query_result';
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
-import {TP_SLICE_FACET, TRACK_KIND_FACET} from '../../public/track';
+import {TP_SLICE_FACET} from '../../public/track';
 import {TrackNode} from '../../public/workspace';
-import {SLICE_TRACK_KIND} from '../../public/track_kinds';
 import {QUERY_SLICE_TRACK_RENDERER} from '../../components/tracks/query_slice_track';
 import GpuPlugin, {SUMMARY_GROUP_SORT_BASE} from '../dev.perfetto.Gpu';
 import StandardGroupsPlugin from '../dev.perfetto.StandardGroups';
@@ -125,10 +124,7 @@ export default class implements PerfettoPlugin {
               where track_id = ${trackId}
             `,
           }),
-          facets: [
-            TP_SLICE_FACET.bind({trackIds: [trackId]}),
-            TRACK_KIND_FACET.bind({kinds: [SLICE_TRACK_KIND]}),
-          ],
+          facets: [TP_SLICE_FACET.bind({trackIds: [trackId]})],
         }),
       );
     }

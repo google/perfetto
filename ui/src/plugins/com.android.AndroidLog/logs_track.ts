@@ -14,13 +14,14 @@
 
 import m from 'mithril';
 import {z} from 'zod';
-import {LONG, NUM, STR_NULL} from '../../trace_processor/query_result';
-import type {Trace} from '../../public/trace';
 import {
-  defineTrackComponent,
-  defineTrackRendererId,
-  type TrackComponentInstance,
-} from '../../public/track';
+  LONG,
+  NUM,
+  NUM_NULL,
+  STR_NULL,
+} from '../../trace_processor/query_result';
+import type {Trace} from '../../public/trace';
+import {defineTrackFacet, defineTrackRendererId} from '../../public/track';
 import {SliceTrack} from '../../components/tracks/slice_track';
 import {SourceDataset} from '../../trace_processor/dataset';
 import {makeColorScheme} from '../../components/colorizer';
@@ -28,7 +29,7 @@ import {HSLColor} from '../../base/color';
 import {Section} from '../../widgets/section';
 import {Tree, TreeNode} from '../../widgets/tree';
 import {Timestamp} from '../../components/widgets/timestamp';
-import {Duration, Time} from '../../base/time';
+import {Time} from '../../base/time';
 import {DetailsShell} from '../../widgets/details_shell';
 import {GridLayout, GridLayoutColumn} from '../../widgets/grid_layout';
 import {Spinner} from '../../widgets/spinner';
@@ -36,6 +37,14 @@ import type {ColorScheme} from '../../base/color_scheme';
 import {Anchor} from '../../widgets/anchor';
 import {Icons} from '../../base/semantic_icons';
 import {escapeSearchQuery} from '../../trace_processor/query_utils';
+
+export const ANDROID_LOG_FACET = defineTrackFacet(
+  'dev.perfetto.AndroidLog',
+  z.object({
+    utid: z.number().optional(),
+    machineId: z.number().optional(),
+  }),
+);
 
 export const ANDROID_LOG_TRACK_PARAMS_SCHEMA = z.object({
   utid: z.number().optional(),
@@ -198,15 +207,15 @@ function makeDetailsPanel(trace: Trace, eventId: number) {
   };
 }
 
-function buildDataset(params?: AndroidLogTrackParams) {
-  if (params?.utid !== undefined) {
+function buildDataset(params: AndroidLogTrackParams) {
+  if (params.utid !== undefined) {
     return new SourceDataset({
       src: LOGS_SQL,
       schema: LOGS_SCHEMA,
       filter: {col: 'utid', eq: params.utid},
     });
   }
-  if (params?.utids !== undefined) {
+  if (params.utids !== undefined) {
     return new SourceDataset({
       src: LOGS_SQL,
       schema: LOGS_SCHEMA,
@@ -239,94 +248,82 @@ export function registerAndroidLogTrackRenderer(trace: Trace): void {
     ]);
 
   trace.tracks.registerTrackRenderer(
-    defineTrackComponent<AndroidLogTrackParams>({
+    SliceTrack.defineComponent({
       id: ANDROID_LOG_TRACK_RENDERER.id,
       schema: ANDROID_LOG_TRACK_PARAMS_SCHEMA,
+      trace,
       rootTableName: (params) =>
         params.utid !== undefined ? 'android_logs' : undefined,
       description: (params) =>
         params.isMachineTrack ? machineDescription() : undefined,
-      createInstance: ({
-        trackKey,
-      }): TrackComponentInstance<AndroidLogTrackParams> => {
-        let currentParams: AndroidLogTrackParams | undefined;
-
-        const sliceTrack = SliceTrack.create({
-          trace,
-          uri: trackKey,
-          dataset: () => buildDataset(currentParams),
-          initialMaxDepth: 4,
-          colorizer: (row) => PRIO_TO_COLOR[row.prio] ?? DEFAULT_PRIO_COLOR,
-          tooltip: (slice) => [
-            m('', m('b', slice.row.tag)),
-            m('', slice.row.msg),
-          ],
-          // All log events are instant events, render them as a little box
-          // rather than the default chevron.
-          instantStyle: {
-            width: EVT_PX,
-            render: (ctx, r) => ctx.fillRect(r.x, r.y, r.width, r.height),
-          },
-          // Make rows a little more compact.
-          sliceLayout: {
-            padding: 2,
-            sliceHeight: 7,
-          },
-          detailsPanel: (row) => makeDetailsPanel(trace, row.id),
-        });
-
-        return {
-          render(ctx, params) {
-            currentParams = params;
-            return sliceTrack.render(ctx);
-          },
-          getHeight: () => sliceTrack.getHeight(),
-          getSliceVerticalBounds: (depth) =>
-            sliceTrack.getSliceVerticalBounds(depth),
-          getTrackShellButtons: () => sliceTrack.getTrackShellButtons(),
-          onMouseMove(event, params) {
-            currentParams = params;
-            sliceTrack.onMouseMove(event);
-          },
-          onMouseClick(event, params) {
-            currentParams = params;
-            return sliceTrack.onMouseClick(event);
-          },
-          onMouseDoubleClick(event, params) {
-            currentParams = params;
-            return sliceTrack.onMouseDoubleClick(event);
-          },
-          onMouseOut(params) {
-            currentParams = params;
-            sliceTrack.onMouseOut();
-          },
-          renderTooltip(params) {
-            currentParams = params;
-            return sliceTrack.renderTooltip();
-          },
-          getSnapPoint(targetTime, thresholdPx, timescale, params) {
-            currentParams = params;
-            return sliceTrack.getSnapPoint(targetTime, thresholdPx, timescale);
-          },
-          [Symbol.dispose]: () => sliceTrack[Symbol.dispose](),
-        };
+      dataset: (params) => buildDataset(params),
+      initialMaxDepth: 4,
+      colorizer: (row) => PRIO_TO_COLOR[row.prio] ?? DEFAULT_PRIO_COLOR,
+      tooltip: (slice) => [
+        m('', m('b', slice.row.tag)),
+        m('', slice.row.msg),
+      ],
+      // All log events are instant events, render them as a little box
+      // rather than the default chevron.
+      instantStyle: {
+        width: EVT_PX,
+        render: (ctx, r) => ctx.fillRect(r.x, r.y, r.width, r.height),
       },
-      async resolveEventBounds(eventId) {
-        const res = await trace.engine.query(`
-          SELECT ts FROM android_logs WHERE id = ${eventId}
-        `);
-        const row = res.maybeFirstRow({ts: LONG});
-        if (row === undefined) return undefined;
-        return {
-          ts: Time.fromRaw(row.ts),
-          dur: Duration.ZERO,
-        };
+      // Make rows a little more compact.
+      sliceLayout: {
+        padding: 2,
+        sliceHeight: 7,
       },
-      detailsPanel(sel) {
-        return makeDetailsPanel(trace, sel.eventId);
-      },
+      detailsPanel: (row) => makeDetailsPanel(trace, row.id),
     }),
   );
+
+  trace.selection.registerTrackEventDetailsPanel({
+    id: 'com.android.AndroidLog.Details',
+    name: 'Android Log',
+    priority: 10,
+    create(sel, node) {
+      if (node.getRendererParams(ANDROID_LOG_TRACK_RENDERER) === undefined) {
+        return undefined;
+      }
+      return makeDetailsPanel(trace, sel.eventId);
+    },
+  });
+
+  trace.selection.registerSqlSelectionResolver({
+    sqlTableName: 'android_logs',
+    resolve: async (ids, nodes) => {
+      const trackKeyByUtid = new Map<number, string>();
+      let globalLogTrackKey: string | undefined;
+      for (const node of nodes) {
+        const facet = node.getFacet(ANDROID_LOG_FACET);
+        if (facet !== undefined) {
+          if (facet.utid !== undefined) {
+            trackKeyByUtid.set(facet.utid, node.key);
+          } else if (globalLogTrackKey === undefined) {
+            globalLogTrackKey = node.key;
+          }
+        }
+      }
+      if (trackKeyByUtid.size === 0 && globalLogTrackKey === undefined) {
+        return [];
+      }
+      const res = await trace.engine.query(
+        `SELECT id, utid FROM android_logs WHERE id IN (${ids.join(',')})`,
+      );
+      const matches = [];
+      const it = res.iter({id: NUM, utid: NUM_NULL});
+      for (; it.valid(); it.next()) {
+        const trackUri =
+          (it.utid !== null ? trackKeyByUtid.get(it.utid) : undefined) ??
+          globalLogTrackKey;
+        if (trackUri !== undefined) {
+          matches.push({eventId: it.id, trackUri});
+        }
+      }
+      return matches;
+    },
+  });
 
   trace.search?.registerNodeSearchProvider({
     name: 'Android logs',

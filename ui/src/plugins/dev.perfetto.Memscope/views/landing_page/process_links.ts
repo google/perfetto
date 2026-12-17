@@ -18,23 +18,23 @@ import m from 'mithril';
 import {Icons} from '../../../../base/semantic_icons';
 import type {time} from '../../../../base/time';
 import type {Trace} from '../../../../public/trace';
-import {PROCESS_FACET, TRACK_KIND_FACET} from '../../../../public/track';
+import {PROCESS_FACET} from '../../../../public/track';
+import type {TrackNode} from '../../../../public/workspace';
 import {Anchor} from '../../../../widgets/anchor';
 
-// Finds the workspace track for `upid` whose kinds satisfy `kindMatch` (e.g.
-// the smaps, java-heap-graph or heapprofd track), or undefined if absent.
+// Finds the workspace track for `upid` matching `predicate` (e.g. the smaps,
+// java-heap-graph or heapprofd track), or undefined if absent.
 export function findProcessTrack(
   trace: Trace,
   upid: number | undefined,
-  kindMatch: (kind: string) => boolean,
+  predicate: (node: TrackNode) => boolean,
 ) {
   if (upid === undefined) return undefined;
   return trace.defaultWorkspace.flatTracks.find((t) => {
     if (!t.hasContent) return false;
     const processFacet = t.getFacet(PROCESS_FACET);
     if (processFacet?.upid !== upid) return false;
-    const kinds = t.getFacet(TRACK_KIND_FACET)?.kinds ?? [];
-    return kinds.some(kindMatch);
+    return predicate(t);
   });
 }
 

@@ -13,14 +13,9 @@
 // limitations under the License.
 
 import {z} from 'zod';
-import {AsyncMemo, AtomicTaskQueue} from '../../base/async_memo';
 import {Time} from '../../base/time';
 import type {Trace} from '../../public/trace';
-import {
-  defineTrackComponent,
-  defineTrackRendererId,
-  type TrackComponentInstance,
-} from '../../public/track';
+import {defineTrackRendererId} from '../../public/track';
 import {SourceDataset, type DatasetSchema} from '../../trace_processor/dataset';
 import type {Engine} from '../../trace_processor/engine';
 import {
@@ -28,8 +23,6 @@ import {
   LONG,
   LONG_NULL,
   NUM,
-  NUM_NULL,
-  type SqlValue,
   STR_NULL,
 } from '../../trace_processor/query_result';
 import {escapeSearchQuery} from '../../trace_processor/query_utils';
@@ -146,143 +139,40 @@ export function registerQuerySliceTrackRenderer(trace: Trace): void {
   }
 
   trace.tracks.registerTrackRenderer(
-    defineTrackComponent<QuerySliceTrackParams>({
+    SliceTrack.defineComponent<QuerySliceTrackParams, QuerySliceRowSchema>({
       id: QUERY_SLICE_TRACK_RENDERER.id,
       schema: QUERY_SLICE_TRACK_PARAMS_SCHEMA,
+      trace,
       description: (params) => params.description,
       rootTableName: (params) => params.rootTableName,
-      createInstance: ({
-        trackKey,
-      }): TrackComponentInstance<QuerySliceTrackParams> => {
-        const queue = new AtomicTaskQueue();
-        const modulesMemo = new AsyncMemo<boolean>(queue);
-        let currentParams: QuerySliceTrackParams | undefined;
-        let sliceTrack: SliceTrack<QuerySliceRowSchema> | undefined;
-
-        const getOrCreateTrack = (
-          params: QuerySliceTrackParams,
-        ): SliceTrack<QuerySliceRowSchema> => {
-          currentParams = params;
-          if (sliceTrack === undefined) {
-            sliceTrack = SliceTrack.create({
-              trace,
-              uri: trackKey,
-              rootTableName: params.rootTableName,
-              initialMaxDepth: params.initialMaxDepth,
-              dataset: () => buildDataset(currentParams ?? params),
-            });
-          }
-          return sliceTrack;
-        };
-
-        return {
-          render(ctx, params) {
-            const track = getOrCreateTrack(params);
-            if (params.modules !== undefined && params.modules.length > 0) {
-              const mods = params.modules;
-              const res = modulesMemo.use({
-                key: {modules: mods},
-                compute: async () => {
-                  await ensureModulesIncluded(trace.engine, mods);
-                  return true;
-                },
-              });
-              if (res.data === undefined) {
-                return;
-              }
+      initialMaxDepth: (params) => params.initialMaxDepth,
+      dataset: (params) => buildDataset(params),
+      prepare: (params) =>
+        params.modules !== undefined && params.modules.length > 0
+          ? {
+              key: params.modules.join(','),
+              compute: () =>
+                ensureModulesIncluded(trace.engine, params.modules!),
             }
-            return track.render(ctx);
-          },
-          getHeight(params) {
-            return getOrCreateTrack(params).getHeight();
-          },
-          getSliceVerticalBounds(depth, params) {
-            return getOrCreateTrack(params).getSliceVerticalBounds(depth);
-          },
-          getTrackShellButtons(params) {
-            return getOrCreateTrack(params).getTrackShellButtons();
-          },
-          onMouseMove(event, params) {
-            getOrCreateTrack(params).onMouseMove(event);
-          },
-          onMouseClick(event, params) {
-            return getOrCreateTrack(params).onMouseClick(event);
-          },
-          onMouseDoubleClick(event, params) {
-            return getOrCreateTrack(params).onMouseDoubleClick(event);
-          },
-          onMouseOut(params) {
-            getOrCreateTrack(params).onMouseOut();
-          },
-          renderTooltip(params) {
-            return getOrCreateTrack(params).renderTooltip();
-          },
-          getSnapPoint(targetTime, thresholdPx, timescale, params) {
-            return getOrCreateTrack(params).getSnapPoint(
-              targetTime,
-              thresholdPx,
-              timescale,
-            );
-          },
-          [Symbol.dispose]() {
-            sliceTrack?.[Symbol.dispose]();
-            modulesMemo.dispose();
-          },
-        };
-      },
-      async resolveEventBounds(eventId, params) {
-        if (params.modules !== undefined && params.modules.length > 0) {
-          await ensureModulesIncluded(trace.engine, params.modules);
-        }
-        const dataset = buildDataset(params);
-        const query = queryWithId(params);
-        const result = await trace.engine.query(`
-          SELECT *
-          FROM (${query})
-          WHERE id = ${eventId}
-        `);
-        const row = result.iter(dataset.schema);
-        if (!row.valid()) return undefined;
-
-        const data: Record<string, SqlValue> = {};
-        for (const col of result.columns()) {
-          data[col] = row.get(col);
-        }
-        return {
-          ...data,
-          ts: Time.fromRaw(row.ts),
-        };
-      },
-      async findAdjacentEvent(eventId, direction, params) {
-        if (params.modules !== undefined && params.modules.length > 0) {
-          await ensureModulesIncluded(trace.engine, params.modules);
-        }
-        const query = queryWithId(params);
-        const windowFunc = direction === 'next' ? 'LEAD' : 'LAG';
-        const res = await trace.engine.query(`
-          WITH cte AS (
-            SELECT
-              id,
-              ${windowFunc}(id) OVER (ORDER BY ts, id) AS adjacentId
-            FROM (${query})
-          )
-          SELECT adjacentId FROM cte WHERE id = ${eventId}
-        `);
-        const adjacentId = res.maybeFirstRow({
-          adjacentId: NUM_NULL,
-        })?.adjacentId;
-        return adjacentId ?? undefined;
-      },
-      detailsPanel(sel, params) {
-        const dataset = buildDataset(params);
-        return new SliceTrackDetailsPanel(
-          trace,
-          dataset,
-          sel as unknown as InferRowType<QuerySliceRowSchema>,
-        );
-      },
+          : undefined,
     }),
   );
+
+  trace.selection.registerTrackEventDetailsPanel({
+    id: 'dev.perfetto.QuerySliceDetails',
+    name: 'Slice Details',
+    priority: 0,
+    create(sel, node) {
+      const params = node.getRendererParams(QUERY_SLICE_TRACK_RENDERER);
+      if (params === undefined) return undefined;
+      const dataset = buildDataset(params);
+      return new SliceTrackDetailsPanel(
+        trace,
+        dataset,
+        sel as unknown as InferRowType<QuerySliceRowSchema>,
+      );
+    },
+  });
 
   trace.search?.registerNodeSearchProvider({
     name: 'Query slice tracks',

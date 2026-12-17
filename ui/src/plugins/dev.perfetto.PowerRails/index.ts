@@ -16,8 +16,7 @@ import {createAggregationTab} from '../../components/aggregation_adapter';
 import {QUERY_COUNTER_TRACK_RENDERER} from '../../components/tracks/query_counter_track';
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
-import {TP_COUNTER_FACET, TRACK_KIND_FACET} from '../../public/track';
-import {COUNTER_TRACK_KIND} from '../../public/track_kinds';
+import {TP_COUNTER_FACET} from '../../public/track';
 import {getMachineCount, getTrackName} from '../../public/utils';
 import {TrackNode} from '../../public/workspace';
 import {NUM, NUM_NULL, STR_NULL} from '../../trace_processor/query_result';
@@ -82,7 +81,7 @@ export default class implements PerfettoPlugin {
       const {trackId, name, subsystem, machineLabelIndex} = it;
       const trackName = getTrackName({
         name,
-        kind: COUNTER_TRACK_KIND,
+        kind: 'CounterTrack',
         machineLabelIndex,
         numMachines,
       });
@@ -105,10 +104,6 @@ export default class implements PerfettoPlugin {
           TP_COUNTER_FACET.bind({
             trackId,
             unit: 'mJ',
-            type: 'power_rails',
-          }),
-          TRACK_KIND_FACET.bind({
-            kinds: [COUNTER_TRACK_KIND],
             type: 'power_rails',
           }),
         ],

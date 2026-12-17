@@ -28,7 +28,7 @@ import {
   createPerfettoView,
 } from '../../trace_processor/sql_utils';
 import ProcessThreadGroupsPlugin from '../dev.perfetto.ProcessThreadGroups';
-import {PROCESS_FACET, TRACK_KIND_FACET} from '../../public/track';
+import {PROCESS_FACET} from '../../public/track';
 import {TREE_EXPLORER_STATE_SCHEMA} from '../../widgets/tree_explorer';
 import type {Storage} from '../../public/trace';
 import {z} from 'zod';
@@ -323,10 +323,7 @@ export default class HeapProfilePlugin implements PerfettoPlugin {
             profileType: heapType.type,
             incomplete,
           }),
-          facets: [
-            PROCESS_FACET.bind({upid}),
-            TRACK_KIND_FACET.bind({kinds: [heapType.type]}),
-          ],
+          facets: [PROCESS_FACET.bind({upid})],
         });
         this.trackMap.set(mapKey, trackNode);
         group.addChildInOrder(trackNode);
@@ -546,16 +543,12 @@ function matchingTracks(
   profileType: ProfileType,
 ): TrackNode[] {
   return (selection.trackNodes ?? []).filter((node) => {
-    const kinds = node.getFacet(TRACK_KIND_FACET)?.kinds ?? [];
-    for (const kind of kinds) {
-      if (
-        isProfileDescriptor(kind) &&
-        profileDescriptor(kind).type === profileType
-      ) {
-        return true;
-      }
-    }
-    return false;
+    const params = node.getRendererParams(HEAP_PROFILE_TRACK_RENDERER);
+    return (
+      params !== undefined &&
+      isProfileDescriptor(params.profileType) &&
+      profileDescriptor(params.profileType).type === profileType
+    );
   });
 }
 

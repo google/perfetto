@@ -15,7 +15,7 @@
 import m from 'mithril';
 import {z} from 'zod';
 import {Memo} from '../../base/memo';
-import {Duration, Time} from '../../base/time';
+import {SliceTrack} from '../../components/tracks/slice_track';
 import {
   metricsFromTableOrSubquery,
   TreeExplorerFetcher,
@@ -30,13 +30,10 @@ import {
 } from '../../public/selection';
 import type {Storage, Trace} from '../../public/trace';
 import {
-  defineTrackComponent,
   defineTrackRendererId,
   PROCESS_FACET,
   THREAD_FACET,
   TP_SLICE_FACET,
-  TRACK_KIND_FACET,
-  type TrackComponentInstance,
   type TrackFacetValue,
 } from '../../public/track';
 import {getThreadUriPrefix} from '../../public/utils';
@@ -57,25 +54,18 @@ import {
   updateTreeExplorerState,
   type TreeExplorerState,
 } from '../../widgets/tree_explorer';
-import {SLICE_TRACK_KIND} from '../../public/track_kinds';
 import ProcessThreadGroupsPlugin from '../dev.perfetto.ProcessThreadGroups';
 import {
   CALLSTACK_FLAMECHART_TRACK_RENDERER,
   registerCallstackFlamechartTrackRenderer,
 } from './callstack_track';
-import {
-  createProfilingTrack,
-  renderProfilingDetailsPanel,
-} from './profiling_track';
+import {renderProfilingDetailsPanel} from './profiling_track';
+import {sampleColorScheme} from './sample_colors';
 import {
   getStackSampleSourceSchema,
   type StackSampleSourceSchema,
 } from './stack_sample_sources';
-import {
-  STACK_SAMPLE_FACET,
-  STACK_SAMPLE_FLAMECHART_TRACK_KIND,
-  STACK_SAMPLE_TRACK_KIND,
-} from './track_kinds';
+import {STACK_SAMPLE_FACET} from './track_kinds';
 
 export {STACK_SAMPLE_FACET, STACK_SAMPLE_TRACK_KIND} from './track_kinds';
 export {CALLSTACK_FLAMECHART_TRACK_RENDERER} from './callstack_track';
@@ -191,9 +181,6 @@ function buildStackSampleFacets(
   config: StackSampleTrackConfig,
   isFlamechart = false,
 ): TrackFacetValue<unknown>[] {
-  const kinds = isFlamechart
-    ? [STACK_SAMPLE_TRACK_KIND, STACK_SAMPLE_FLAMECHART_TRACK_KIND]
-    : [STACK_SAMPLE_TRACK_KIND];
   const facets: TrackFacetValue<unknown>[] = [
     STACK_SAMPLE_FACET.bind({
       source: config.source,
@@ -203,7 +190,6 @@ function buildStackSampleFacets(
       summary: config.summary,
       isFlamechart: isFlamechart || undefined,
     }),
-    TRACK_KIND_FACET.bind({kinds}),
   ];
   if (config.utid !== undefined) {
     facets.push(THREAD_FACET.bind({utid: config.utid, upid: config.upid}));
@@ -213,19 +199,14 @@ function buildStackSampleFacets(
   return facets;
 }
 
-export function createStackSampleSliceTrack(
-  trace: Trace,
-  uri: string,
-  config: StackSampleTrackConfig,
-  detailsPanelState: TreeExplorerState | undefined,
-  onDetailsPanelStateChange: (state: TreeExplorerState) => void,
-) {
-  const trackConstraints = buildStackSampleConstraints(config);
-  return createProfilingTrack(
+export function createStackSampleTrackComponent(trace: Trace) {
+  return SliceTrack.defineComponent({
+    id: STACK_SAMPLE_TRACK_RENDERER.id,
+    schema: STACK_SAMPLE_TRACK_PARAMS_SCHEMA,
     trace,
-    uri,
-    {
-      dataset: new SourceDataset({
+    dataset: (params) => {
+      const trackConstraints = buildStackSampleConstraints(params);
+      return new SourceDataset({
         schema: {
           id: NUM,
           ts: LONG,
@@ -249,22 +230,11 @@ export function createStackSampleSliceTrack(
           where ${trackConstraints}
           order by ss.ts
         `,
-      }),
-      callsiteQuery: (ts) => `
-        select ss.callsite_id
-        from stack_sample ss
-        left join stack_sample_task_context tc on tc.id = ss.task_context_id
-        left join thread t on t.utid = tc.utid
-        where ss.ts = ${ts} and ${trackConstraints}
-      `,
-      sqlModule: 'callstacks.stack_profile',
-      metricName: 'Samples',
-      panelTitle: 'Callstack',
-      sliceName: 'Sample',
+      });
     },
-    detailsPanelState,
-    onDetailsPanelStateChange,
-  );
+    sliceName: () => 'Sample',
+    colorizer: (row) => sampleColorScheme(row.category, row.mappingName),
+  });
 }
 
 function registerStackSampleTrackRenderer(
@@ -292,195 +262,104 @@ function registerStackSampleTrackRenderer(
 
   const fetcherMemo = new Memo<TreeExplorerFetcher>();
 
-  trace.tracks.registerTrackRenderer(
-    defineTrackComponent<StackSampleTrackParams>({
-      id: STACK_SAMPLE_TRACK_RENDERER.id,
-      schema: STACK_SAMPLE_TRACK_PARAMS_SCHEMA,
-      createInstance: ({
-        trackKey,
-      }): TrackComponentInstance<StackSampleTrackParams> => {
-        let sliceTrack: ReturnType<typeof createProfilingTrack> | undefined;
-        let lastKey: string | undefined;
+  trace.tracks.registerTrackRenderer(createStackSampleTrackComponent(trace));
 
-        const getOrCreateTrack = (params: StackSampleTrackParams) => {
-          const key = `${params.source}:${params.upid}:${params.utid}:${params.sessionId}`;
-          if (sliceTrack === undefined || lastKey !== key) {
-            sliceTrack?.[Symbol.dispose]();
-            lastKey = key;
-            sliceTrack = createStackSampleSliceTrack(
-              trace,
-              trackKey,
-              params,
-              getDetailsPanelState(params.source),
-              (state) => setDetailsPanelState(params.source, state),
-            );
-          }
-          return sliceTrack;
-        };
-
-        return {
-          render(ctx, params) {
-            return getOrCreateTrack(params).render(ctx);
-          },
-          getHeight(params) {
-            return getOrCreateTrack(params).getHeight();
-          },
-          getSliceVerticalBounds(depth, params) {
-            return getOrCreateTrack(params).getSliceVerticalBounds(depth);
-          },
-          getTrackShellButtons(params) {
-            return getOrCreateTrack(params).getTrackShellButtons();
-          },
-          onMouseMove(event, params) {
-            getOrCreateTrack(params).onMouseMove(event);
-          },
-          onMouseClick(event, params) {
-            return getOrCreateTrack(params).onMouseClick(event);
-          },
-          onMouseDoubleClick(event, params) {
-            return getOrCreateTrack(params).onMouseDoubleClick(event);
-          },
-          onMouseOut(params) {
-            getOrCreateTrack(params).onMouseOut();
-          },
-          renderTooltip(params) {
-            return getOrCreateTrack(params).renderTooltip();
-          },
-          getSnapPoint(targetTime, thresholdPx, timescale, params) {
-            return getOrCreateTrack(params).getSnapPoint(
-              targetTime,
-              thresholdPx,
-              timescale,
-            );
-          },
-          [Symbol.dispose]() {
-            sliceTrack?.[Symbol.dispose]();
-          },
-        };
-      },
-      async resolveEventBounds(eventId, params) {
-        const trackConstraints = buildStackSampleConstraints(params);
-        const res = await trace.engine.query(`
-          select ss.ts
-          from stack_sample ss
-          left join stack_sample_task_context tc on tc.id = ss.task_context_id
-          left join thread t on t.utid = tc.utid
-          where ss.id = ${eventId} and ${trackConstraints}
-        `);
-        const row = res.maybeFirstRow({ts: LONG});
-        if (row === undefined) return undefined;
-        return {ts: Time.fromRaw(row.ts), dur: Duration.ZERO};
-      },
-      async findAdjacentEvent(eventId, direction, params) {
-        const trackConstraints = buildStackSampleConstraints(params);
-        const windowFunc = direction === 'next' ? 'LEAD' : 'LAG';
-        const res = await trace.engine.query(`
-          with cte as (
-            select
-              ss.id,
-              ${windowFunc}(ss.id) over (order by ss.ts, ss.id) as adjacentId
-            from stack_sample ss
-            left join stack_sample_task_context tc on tc.id = ss.task_context_id
-            left join thread t on t.utid = tc.utid
-            where ${trackConstraints}
-          )
-          select adjacentId from cte where id = ${eventId}
-        `);
-        return (
-          res.maybeFirstRow({adjacentId: NUM_NULL})?.adjacentId ?? undefined
-        );
-      },
-      detailsPanel(sel, params) {
-        const ts = sel.ts;
-        const trackConstraints = buildStackSampleConstraints(params);
-        const callsiteQuery = (sampleTs: bigint) => `
-          select ss.callsite_id
-          from stack_sample ss
-          left join stack_sample_task_context tc on tc.id = ss.task_context_id
-          left join thread t on t.utid = tc.utid
-          where ss.ts = ${sampleTs} and ${trackConstraints}
-        `;
-        const fetcher = fetcherMemo.use({
-          key: {
-            source: params.source,
-            upid: params.upid,
-            utid: params.utid,
-            sessionId: params.sessionId,
-            ts,
-          },
-          compute: () => {
-            const metrics = metricsFromTableOrSubquery({
-              tableOrSubquery: `
-                (
-                  select
-                    id,
-                    parent_id as parentId,
-                    name,
-                    mapping_name,
-                    source_file || ':' || line_number as source_location,
-                    self_count
-                  from _callstacks_for_callsites!((
-                    ${callsiteQuery(ts)}
-                  ))
-                )
-              `,
-              tableMetrics: [
-                {
-                  name: 'Samples',
-                  unit: '',
-                  columnName: 'self_count',
-                },
-              ],
-              dependencySql: 'include perfetto module callstacks.stack_profile',
-              unaggregatableProperties: [
-                {name: 'mapping_name', displayName: 'Mapping'},
-              ],
-              aggregatableProperties: [
-                {
-                  name: 'source_location',
-                  displayName: 'Source Location',
-                  mergeAggregation: 'ONE_OR_SUMMARY',
-                },
-              ],
-              nameColumnLabel: 'Symbol',
-            });
-            return new TreeExplorerFetcher(trace, metrics);
-          },
-        });
-        const existingState = getDetailsPanelState(params.source);
-        let state =
-          existingState ?? createDefaultTreeExplorerState(fetcher.metrics);
-        if (existingState === undefined) {
-          setDetailsPanelState(params.source, state);
-        }
-        return {
-          load: async () => {},
-          render: () =>
-            renderProfilingDetailsPanel(
-              trace,
-              ts,
+  trace.selection.registerTrackEventDetailsPanel({
+    id: 'dev.perfetto.StackSampleDetails',
+    name: 'Callstack',
+    priority: 10,
+    create(sel, node) {
+      const params = node.getRendererParams(STACK_SAMPLE_TRACK_RENDERER);
+      if (params === undefined) return undefined;
+      const ts = sel.ts;
+      const trackConstraints = buildStackSampleConstraints(params);
+      const callsiteQuery = (sampleTs: bigint) => `
+        select ss.callsite_id
+        from stack_sample ss
+        left join stack_sample_task_context tc on tc.id = ss.task_context_id
+        left join thread t on t.utid = tc.utid
+        where ss.ts = ${sampleTs} and ${trackConstraints}
+      `;
+      const fetcher = fetcherMemo.use({
+        key: {
+          source: params.source,
+          upid: params.upid,
+          utid: params.utid,
+          sessionId: params.sessionId,
+          ts,
+        },
+        compute: () => {
+          const metrics = metricsFromTableOrSubquery({
+            tableOrSubquery: `
+              (
+                select
+                  id,
+                  parent_id as parentId,
+                  name,
+                  mapping_name,
+                  source_file || ':' || line_number as source_location,
+                  self_count
+                from _callstacks_for_callsites!((
+                  ${callsiteQuery(ts)}
+                ))
+              )
+            `,
+            tableMetrics: [
               {
-                callsiteQuery,
-                sqlModule: 'callstacks.stack_profile',
-                metricName: 'Samples',
-                panelTitle: 'Callstack',
-                sliceName: 'Sample',
+                name: 'Samples',
+                unit: '',
+                columnName: 'self_count',
               },
-              state,
-              (newState) => {
-                state = newState;
-                setDetailsPanelState(params.source, newState);
+            ],
+            dependencySql: 'include perfetto module callstacks.stack_profile',
+            unaggregatableProperties: [
+              {name: 'mapping_name', displayName: 'Mapping'},
+            ],
+            aggregatableProperties: [
+              {
+                name: 'source_location',
+                displayName: 'Source Location',
+                mergeAggregation: 'ONE_OR_SUMMARY',
               },
-              fetcher,
-            ),
-          serialization: {
-            schema: TREE_EXPLORER_STATE_SCHEMA.optional(),
-            state: undefined as TreeExplorerState | undefined,
-          },
-        };
-      },
-    }),
-  );
+            ],
+            nameColumnLabel: 'Symbol',
+          });
+          return new TreeExplorerFetcher(trace, metrics);
+        },
+      });
+      const existingState = getDetailsPanelState(params.source);
+      let state =
+        existingState ?? createDefaultTreeExplorerState(fetcher.metrics);
+      if (existingState === undefined) {
+        setDetailsPanelState(params.source, state);
+      }
+      return {
+        load: async () => {},
+        render: () =>
+          renderProfilingDetailsPanel(
+            trace,
+            ts,
+            {
+              callsiteQuery,
+              sqlModule: 'callstacks.stack_profile',
+              metricName: 'Samples',
+              panelTitle: 'Callstack',
+              sliceName: 'Sample',
+            },
+            state,
+            (newState) => {
+              state = newState;
+              setDetailsPanelState(params.source, newState);
+            },
+            fetcher,
+          ),
+        serialization: {
+          schema: TREE_EXPLORER_STATE_SCHEMA.optional(),
+          state: undefined as TreeExplorerState | undefined,
+        },
+      };
+    },
+  });
 }
 
 export function createStackSampleAreaSelectionTab(
@@ -949,12 +828,7 @@ export default class StackSamplesPlugin implements PerfettoPlugin {
         for (const node of trace.defaultWorkspace.flatTracks) {
           const threadFacet = node.getFacet(THREAD_FACET);
           if (threadFacet === undefined) continue;
-          const isSliceTrack =
-            node.getFacet(TP_SLICE_FACET) !== undefined ||
-            node
-              .getFacet(TRACK_KIND_FACET)
-              ?.kinds.includes(SLICE_TRACK_KIND) === true;
-          if (isSliceTrack) {
+          if (node.getFacet(TP_SLICE_FACET) !== undefined) {
             utidsWithSlices.add(threadFacet.utid);
           }
         }

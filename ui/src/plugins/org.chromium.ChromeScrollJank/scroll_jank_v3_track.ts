@@ -13,17 +13,12 @@
 // limitations under the License.
 
 import {z} from 'zod';
-import {Duration, Time} from '../../base/time';
 import {getColorForSlice} from '../../components/colorizer';
 import {SliceTrack} from '../../components/tracks/slice_track';
 import type {Trace} from '../../public/trace';
-import {
-  defineTrackComponent,
-  defineTrackRendererId,
-  type TrackComponentInstance,
-} from '../../public/track';
+import {defineTrackRendererId} from '../../public/track';
 import {SourceDataset} from '../../trace_processor/dataset';
-import {LONG, NUM, NUM_NULL, STR} from '../../trace_processor/query_result';
+import {LONG, NUM, STR} from '../../trace_processor/query_result';
 import {JANK_COLOR} from './jank_colors';
 import {ScrollJankV3DetailsPanel} from './scroll_jank_v3_details_panel';
 
@@ -64,115 +59,46 @@ export function registerScrollJankV3TrackRenderer(trace: Trace): void {
   }
 
   trace.tracks.registerTrackRenderer(
-    defineTrackComponent<ScrollJankV3TrackParams>({
+    SliceTrack.defineComponent({
       id: SCROLL_JANK_V3_TRACK_RENDERER.id,
       schema: SCROLL_JANK_V3_TRACK_PARAMS_SCHEMA,
-      createInstance: ({
-        trackKey,
-      }): TrackComponentInstance<ScrollJankV3TrackParams> => {
-        const sliceTrack = SliceTrack.create({
-          trace,
-          uri: trackKey,
-          dataset: new SourceDataset({
-            schema: {
-              id: NUM,
-              ts: LONG,
-              dur: LONG,
-              name: STR,
-            },
-            src: SCROLL_JANK_V3_SQL,
-          }),
-          colorizer: (row) => {
-            let stage = row.name.substring(
-              0,
-              row.name.indexOf(JANK_SLICE_NAME),
-            );
-            // Stage may include substage, in which case we use the substage for
-            // color selection.
-            const separator = '::';
-            if (stage.indexOf(separator) != -1) {
-              stage = stage.substring(
-                stage.indexOf(separator) + separator.length,
-              );
-            }
+      trace,
+      dataset: () =>
+        new SourceDataset({
+          schema: {
+            id: NUM,
+            ts: LONG,
+            dur: LONG,
+            name: STR,
+          },
+          src: SCROLL_JANK_V3_SQL,
+        }),
+      colorizer: (row) => {
+        let stage = row.name.substring(0, row.name.indexOf(JANK_SLICE_NAME));
+        // Stage may include substage, in which case we use the substage for
+        // color selection.
+        const separator = '::';
+        if (stage.indexOf(separator) != -1) {
+          stage = stage.substring(stage.indexOf(separator) + separator.length);
+        }
 
-            if (stage == UNKNOWN_SLICE_NAME) {
-              return JANK_COLOR;
-            } else {
-              return getColorForSlice(stage);
-            }
-          },
-          detailsPanel: (row) => new ScrollJankV3DetailsPanel(trace, row.id),
-        });
-
-        return {
-          render(ctx, _params) {
-            return sliceTrack.render(ctx);
-          },
-          getHeight(_params) {
-            return sliceTrack.getHeight();
-          },
-          getSliceVerticalBounds(depth, _params) {
-            return sliceTrack.getSliceVerticalBounds(depth);
-          },
-          getTrackShellButtons(_params) {
-            return sliceTrack.getTrackShellButtons();
-          },
-          onMouseMove(event, _params) {
-            sliceTrack.onMouseMove(event);
-          },
-          onMouseClick(event, _params) {
-            return sliceTrack.onMouseClick(event);
-          },
-          onMouseDoubleClick(event, _params) {
-            return sliceTrack.onMouseDoubleClick(event);
-          },
-          onMouseOut(_params) {
-            sliceTrack.onMouseOut();
-          },
-          renderTooltip(_params) {
-            return sliceTrack.renderTooltip();
-          },
-          getSnapPoint(targetTime, thresholdPx, timescale, _params) {
-            return sliceTrack.getSnapPoint(targetTime, thresholdPx, timescale);
-          },
-          [Symbol.dispose]() {
-            sliceTrack[Symbol.dispose]();
-          },
-        };
-      },
-      async resolveEventBounds(eventId) {
-        const res = await trace.engine.query(`
-          SELECT ts, dur
-          FROM chrome_janky_frame_presentation_intervals
-          WHERE id = ${eventId}
-        `);
-        const row = res.maybeFirstRow({ts: LONG, dur: LONG});
-        if (row === undefined) return undefined;
-        return {
-          ts: Time.fromRaw(row.ts),
-          dur: Duration.fromRaw(row.dur),
-        };
-      },
-      async findAdjacentEvent(eventId, direction) {
-        const windowFunc = direction === 'next' ? 'LEAD' : 'LAG';
-        const res = await trace.engine.query(`
-          WITH cte AS (
-            SELECT
-              id,
-              ${windowFunc}(id) OVER (ORDER BY ts, id) AS adjacentId
-            FROM chrome_janky_frame_presentation_intervals
-          )
-          SELECT adjacentId FROM cte WHERE id = ${eventId}
-        `);
-        const adjacentId = res.maybeFirstRow({
-          adjacentId: NUM_NULL,
-        })?.adjacentId;
-        return adjacentId ?? undefined;
-      },
-      detailsPanel(sel) {
-        return new ScrollJankV3DetailsPanel(trace, sel.eventId);
+        if (stage == UNKNOWN_SLICE_NAME) {
+          return JANK_COLOR;
+        } else {
+          return getColorForSlice(stage);
+        }
       },
     }),
   );
+
+  trace.selection.registerTrackEventDetailsPanel({
+    id: 'org.chromium.ChromeScrollJank.ScrollJankV3Details',
+    name: 'Scroll Jank Details',
+    create(sel, node) {
+      if (node.getRendererParams(SCROLL_JANK_V3_TRACK_RENDERER) === undefined) {
+        return undefined;
+      }
+      return new ScrollJankV3DetailsPanel(trace, sel.eventId);
+    },
+  });
 }

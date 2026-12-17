@@ -14,14 +14,9 @@
 
 import {z} from 'zod';
 import {HSLColor} from '../../base/color';
-import {Duration, Time} from '../../base/time';
 import {makeColorScheme} from '../../components/colorizer';
 import type {Trace} from '../../public/trace';
-import {
-  defineTrackComponent,
-  defineTrackRendererId,
-  type TrackComponentInstance,
-} from '../../public/track';
+import {defineTrackRendererId} from '../../public/track';
 import {SourceDataset} from '../../trace_processor/dataset';
 import {LONG, NUM, NUM_NULL, STR} from '../../trace_processor/query_result';
 import {SliceTrack} from '../../components/tracks/slice_track';
@@ -53,110 +48,44 @@ export function registerExpectedFramesTrackRenderer(trace: Trace): void {
   }
 
   trace.tracks.registerTrackRenderer(
-    defineTrackComponent<ExpectedFramesTrackParams>({
+    SliceTrack.defineComponent({
       id: EXPECTED_FRAMES_TRACK_RENDERER.id,
       schema: EXPECTED_FRAMES_TRACK_PARAMS_SCHEMA,
+      trace,
       rootTableName: (params) => frameTrackRootTableName(params.layerName),
-      createInstance: ({
-        trackKey,
-      }): TrackComponentInstance<ExpectedFramesTrackParams> => {
-        let track: ReturnType<typeof createExpectedFramesTrack> | undefined;
-
-        const getOrCreateTrack = (params: ExpectedFramesTrackParams) => {
-          if (track === undefined) {
-            track = createExpectedFramesTrack(
-              trace,
-              trackKey,
-              params.maxDepth,
-              params.upid,
-              params.layerName,
-            );
-          }
-          return track;
-        };
-
-        return {
-          render(ctx, params) {
-            return getOrCreateTrack(params).render(ctx);
+      initialMaxDepth: (params) => params.maxDepth,
+      dataset: (params) =>
+        new SourceDataset({
+          src:
+            params.layerName === undefined
+              ? `select * from expected_frame_timeline_slice where upid = ${params.upid}`
+              : expectedFramesForLayer(params.layerName, params.upid),
+          schema: {
+            ts: LONG,
+            dur: LONG,
+            name: STR,
+            id: NUM,
+            track_id: NUM,
+            arg_set_id: NUM_NULL,
           },
-          getHeight(params) {
-            return getOrCreateTrack(params).getHeight();
-          },
-          getSliceVerticalBounds(depth, params) {
-            return getOrCreateTrack(params).getSliceVerticalBounds(depth);
-          },
-          getTrackShellButtons(params) {
-            return getOrCreateTrack(params).getTrackShellButtons();
-          },
-          onMouseMove(event, params) {
-            getOrCreateTrack(params).onMouseMove(event);
-          },
-          onMouseClick(event, params) {
-            return getOrCreateTrack(params).onMouseClick(event);
-          },
-          onMouseDoubleClick(event, params) {
-            return getOrCreateTrack(params).onMouseDoubleClick(event);
-          },
-          onMouseOut(params) {
-            getOrCreateTrack(params).onMouseOut();
-          },
-          renderTooltip(params) {
-            return getOrCreateTrack(params).renderTooltip();
-          },
-          getSnapPoint(targetTime, thresholdPx, timescale, params) {
-            return getOrCreateTrack(params).getSnapPoint(
-              targetTime,
-              thresholdPx,
-              timescale,
-            );
-          },
-          [Symbol.dispose]() {
-            track?.[Symbol.dispose]();
-          },
-        };
-      },
-      async resolveEventBounds(eventId, params) {
-        const src =
-          params.layerName === undefined
-            ? `select id, ts, dur from expected_frame_timeline_slice where upid = ${params.upid}`
-            : expectedFramesForLayer(params.layerName, params.upid);
-        const res = await trace.engine.query(`
-          SELECT ts, dur
-          FROM (${src})
-          WHERE id = ${eventId}
-        `);
-        const row = res.maybeFirstRow({ts: LONG, dur: LONG});
-        if (row === undefined) return undefined;
-        return {
-          ts: Time.fromRaw(row.ts),
-          dur: Duration.fromRaw(row.dur),
-        };
-      },
-      async findAdjacentEvent(eventId, direction, params) {
-        const src =
-          params.layerName === undefined
-            ? `select id, ts from expected_frame_timeline_slice where upid = ${params.upid}`
-            : expectedFramesForLayer(params.layerName, params.upid);
-        const windowFunc = direction === 'next' ? 'LEAD' : 'LAG';
-        const res = await trace.engine.query(`
-          WITH cte AS (
-            SELECT
-              id,
-              ${windowFunc}(id) OVER (ORDER BY ts, id) AS adjacentId
-            FROM (${src})
-          )
-          SELECT adjacentId FROM cte WHERE id = ${eventId}
-        `);
-        const adjacentId = res.maybeFirstRow({
-          adjacentId: NUM_NULL,
-        })?.adjacentId;
-        return adjacentId ?? undefined;
-      },
-      detailsPanel() {
-        return new ThreadSliceDetailsPanel(trace);
-      },
+        }),
+      colorizer: () => GREEN,
     }),
   );
+
+  trace.selection.registerTrackEventDetailsPanel({
+    id: 'dev.perfetto.ExpectedFramesDetails',
+    name: 'Frame Details',
+    priority: 10,
+    create(_sel, node) {
+      if (
+        node.getRendererParams(EXPECTED_FRAMES_TRACK_RENDERER) === undefined
+      ) {
+        return undefined;
+      }
+      return new ThreadSliceDetailsPanel(trace);
+    },
+  });
 }
 
 const GREEN = makeColorScheme(new HSLColor('#4CAF50')); // Green 500

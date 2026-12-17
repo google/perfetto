@@ -21,19 +21,9 @@ import type {
 } from '../public/search';
 import type {Workspace} from '../public/workspace';
 import type {Engine} from '../trace_processor/engine';
-import {featureFlags} from './feature_flags';
 import type {CurrentSearchResults, SearchSource} from './search_data';
-import {executeSqlSearch} from './sql_search';
 import type {TimelineImpl} from './timeline';
 import type {TrackManagerImpl} from './track_manager';
-
-const DATASET_SEARCH = featureFlags.register({
-  id: 'datasetSearch',
-  name: 'Use dataset search',
-  description:
-    '[Experimental] use dataset for search, which allows searching all tracks with a matching dataset. Might be slower than normal search.',
-  defaultValue: true,
-});
 
 interface SearchResults {
   eventIds: Float64Array;
@@ -101,14 +91,13 @@ export class SearchManagerImpl implements SearchManager {
     if (text !== '') {
       this._searchInProgress = true;
       this._limiter.schedule(async () => {
-        const sqlSearchStartTime = performance.now();
-        const searchResults: CurrentSearchResults = DATASET_SEARCH.get()
-          ? await this.executeDatasetSearch(engine, trackManager, text)
-          : await executeSqlSearch(engine, trackManager, text);
-        const sqlSearchDuration = performance.now() - sqlSearchStartTime;
+        const searchStartTime = performance.now();
+        const searchResults: CurrentSearchResults =
+          await this.executeNodeProviderSearch(engine, trackManager, text);
+        const searchDuration = performance.now() - searchStartTime;
 
         console.debug(
-          `${DATASET_SEARCH.get() ? 'Dataset' : 'SQL'} Search: Term: ${text} ${sqlSearchDuration.toFixed(2)}ms, ${searchResults.eventIds.length} results`,
+          `Search: Term: ${text} ${searchDuration.toFixed(2)}ms, ${searchResults.eventIds.length} results`,
         );
 
         if (generation !== this._searchGeneration) {
@@ -141,7 +130,7 @@ export class SearchManagerImpl implements SearchManager {
     }
   }
 
-  private async executeDatasetSearch(
+  private async executeNodeProviderSearch(
     engine: Engine,
     trackManager: TrackManagerImpl,
     searchTerm: string,

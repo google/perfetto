@@ -14,9 +14,7 @@
 
 import {z} from 'zod';
 import {AsyncDisposableStack} from '../../base/disposable_stack';
-import {Time} from '../../base/time';
 import {
-  LONG,
   NUM,
   NUM_NULL,
   STR,
@@ -26,153 +24,18 @@ import type {Engine} from '../../trace_processor/engine';
 import {createPerfettoTable} from '../../trace_processor/sql_utils';
 import type {Trace} from '../../public/trace';
 import type {PerfettoPlugin} from '../../public/plugin';
-import {
-  defineTrackComponent,
-  defineTrackRendererId,
-  PROCESS_FACET,
-  TRACK_KIND_FACET,
-  type TrackComponentInstance,
-} from '../../public/track';
-import {SLICE_TRACK_KIND} from '../../public/track_kinds';
+import {defineTrackFacet, PROCESS_FACET} from '../../public/track';
 import {TrackNode} from '../../public/workspace';
-import {SliceTrack} from '../../components/tracks/slice_track';
-import {SourceDataset} from '../../trace_processor/dataset';
+import {QUERY_SLICE_TRACK_RENDERER} from '../../components/tracks/query_slice_track';
 import {ThreadSliceDetailsPanel} from '../../components/details/thread_slice_details_tab';
 import {Gpu} from '../../components/gpu';
 import {getMachineCount} from '../../public/utils';
 import ProcessThreadGroupsPlugin from '../dev.perfetto.ProcessThreadGroups';
 
-export const GPU_BY_PROCESS_TRACK_PARAMS_SCHEMA = z.object({
-  tableName: z.string(),
-});
-
-export type GpuByProcessTrackParams = z.infer<
-  typeof GPU_BY_PROCESS_TRACK_PARAMS_SCHEMA
->;
-
-export const GPU_BY_PROCESS_TRACK_RENDERER = defineTrackRendererId(
-  'dev.perfetto.GpuByProcessTrack',
-  GPU_BY_PROCESS_TRACK_PARAMS_SCHEMA,
+const GPU_BY_PROCESS_FACET = defineTrackFacet(
+  'dev.perfetto.GpuByProcess',
+  z.object({}),
 );
-
-const GPU_SLICE_SCHEMA = {
-  id: NUM,
-  name: STR,
-  ts: LONG,
-  dur: LONG,
-  depth: NUM,
-};
-
-function registerGpuByProcessTrackRenderer(trace: Trace): void {
-  if (
-    trace.tracks.getTrackRenderer(GPU_BY_PROCESS_TRACK_RENDERER.id) !==
-    undefined
-  ) {
-    return;
-  }
-
-  trace.tracks.registerTrackRenderer(
-    defineTrackComponent<GpuByProcessTrackParams>({
-      id: GPU_BY_PROCESS_TRACK_RENDERER.id,
-      schema: GPU_BY_PROCESS_TRACK_PARAMS_SCHEMA,
-      rootTableName: 'gpu_slice',
-      createInstance: ({
-        trackKey,
-      }): TrackComponentInstance<GpuByProcessTrackParams> => {
-        let currentParams: GpuByProcessTrackParams | undefined;
-        let sliceTrack: SliceTrack<typeof GPU_SLICE_SCHEMA> | undefined;
-
-        const getOrCreateTrack = (
-          params: GpuByProcessTrackParams,
-        ): SliceTrack<typeof GPU_SLICE_SCHEMA> => {
-          currentParams = params;
-          if (sliceTrack === undefined) {
-            sliceTrack = SliceTrack.create({
-              trace,
-              uri: trackKey,
-              rootTableName: 'gpu_slice',
-              dataset: () =>
-                new SourceDataset({
-                  src: (currentParams ?? params).tableName,
-                  schema: GPU_SLICE_SCHEMA,
-                }),
-              detailsPanel: () => new ThreadSliceDetailsPanel(trace),
-            });
-          }
-          return sliceTrack;
-        };
-
-        return {
-          render(ctx, params) {
-            return getOrCreateTrack(params).render(ctx);
-          },
-          getHeight(params) {
-            return getOrCreateTrack(params).getHeight();
-          },
-          getSliceVerticalBounds(depth, params) {
-            return getOrCreateTrack(params).getSliceVerticalBounds(depth);
-          },
-          getTrackShellButtons(params) {
-            return getOrCreateTrack(params).getTrackShellButtons();
-          },
-          onMouseMove(event, params) {
-            getOrCreateTrack(params).onMouseMove(event);
-          },
-          onMouseClick(event, params) {
-            return getOrCreateTrack(params).onMouseClick(event);
-          },
-          onMouseDoubleClick(event, params) {
-            return getOrCreateTrack(params).onMouseDoubleClick(event);
-          },
-          onMouseOut(params) {
-            getOrCreateTrack(params).onMouseOut();
-          },
-          renderTooltip(params) {
-            return getOrCreateTrack(params).renderTooltip();
-          },
-          getSnapPoint(targetTime, thresholdPx, timescale, params) {
-            return getOrCreateTrack(params).getSnapPoint(
-              targetTime,
-              thresholdPx,
-              timescale,
-            );
-          },
-          [Symbol.dispose]() {
-            sliceTrack?.[Symbol.dispose]();
-          },
-        };
-      },
-      async resolveEventBounds(eventId, params) {
-        const res = await trace.engine.query(`
-          SELECT ts, dur
-          FROM ${params.tableName}
-          WHERE id = ${eventId}
-        `);
-        const row = res.maybeFirstRow({ts: LONG, dur: LONG});
-        if (row === undefined) return undefined;
-        return {ts: Time.fromRaw(row.ts), dur: row.dur};
-      },
-      async findAdjacentEvent(eventId, direction, params) {
-        const windowFunc = direction === 'next' ? 'LEAD' : 'LAG';
-        const res = await trace.engine.query(`
-          WITH cte AS (
-            SELECT
-              id,
-              ${windowFunc}(id) OVER (ORDER BY ts, id) AS adjacentId
-            FROM ${params.tableName}
-          )
-          SELECT adjacentId FROM cte WHERE id = ${eventId}
-        `);
-        return (
-          res.maybeFirstRow({adjacentId: NUM_NULL})?.adjacentId ?? undefined
-        );
-      },
-      detailsPanel() {
-        return new ThreadSliceDetailsPanel(trace);
-      },
-    }),
-  );
-}
 
 function getProcessDisplayName(
   name: string | null,
@@ -578,7 +441,15 @@ export default class implements PerfettoPlugin {
   static readonly dependencies = [ProcessThreadGroupsPlugin];
 
   async onTraceLoad(ctx: Trace): Promise<void> {
-    registerGpuByProcessTrackRenderer(ctx);
+    ctx.selection.registerTrackEventDetailsPanel({
+      id: 'dev.perfetto.GpuByProcessDetails',
+      name: 'GPU Slice Details',
+      priority: 10,
+      create(_sel, node) {
+        if (!node.hasFacet(GPU_BY_PROCESS_FACET)) return undefined;
+        return new ThreadSliceDetailsPanel(ctx);
+      },
+    });
 
     // Only needed until every leaf is materialized below.
     await using trash = new AsyncDisposableStack();
@@ -666,10 +537,17 @@ export default class implements PerfettoPlugin {
         new TrackNode({
           name: t.leafName,
           sortOrder: t.leafSortOrder,
-          renderer: GPU_BY_PROCESS_TRACK_RENDERER.bind({tableName}),
+          renderer: QUERY_SLICE_TRACK_RENDERER.bind({
+            sqlSource: tableName,
+            hasId: true,
+            hasDur: true,
+            hasName: true,
+            hasDepth: true,
+            rootTableName: 'gpu_slice',
+          }),
           facets: [
+            GPU_BY_PROCESS_FACET.bind({}),
             PROCESS_FACET.bind({upid: t.upid}),
-            TRACK_KIND_FACET.bind({kinds: [SLICE_TRACK_KIND]}),
           ],
         }),
       );

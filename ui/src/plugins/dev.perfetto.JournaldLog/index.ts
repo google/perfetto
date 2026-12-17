@@ -18,7 +18,6 @@ import {Time} from '../../base/time';
 import {JOURNALD_FILTER_SCHEMA, JournaldLogPanel} from './logs_panel';
 import type {Trace} from '../../public/trace';
 import type {PerfettoPlugin} from '../../public/plugin';
-import {TRACK_KIND_FACET} from '../../public/track';
 import {LONG, NUM} from '../../trace_processor/query_result';
 import {
   JOURNALD_LOG_TRACK_RENDERER,
@@ -26,8 +25,6 @@ import {
 } from './logs_track';
 import {TrackNode} from '../../public/workspace';
 import {escapeSearchQuery} from '../../trace_processor/query_utils';
-
-const JOURNALD_LOGS_TRACK_KIND = 'JournaldLogTrack';
 
 export const JOURNALD_STATE_SCHEMA = z.object({
   version: z.literal(1), // Version number has to be === 1
@@ -64,7 +61,6 @@ export default class implements PerfettoPlugin {
       const track = new TrackNode({
         name: 'Journald logs',
         renderer: JOURNALD_LOG_TRACK_RENDERER.bind({}),
-        facets: [TRACK_KIND_FACET.bind({kinds: [JOURNALD_LOGS_TRACK_KIND]})],
       });
       ctx.defaultWorkspace.addChildInOrder(track);
     }

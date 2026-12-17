@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import m from 'mithril';
+import {z} from 'zod';
 import {valueIfAllEqual} from '../../base/array_utils';
 import {assertUnreachable} from '../../base/assert';
 import {searchSegment} from '../../base/binary_search';
@@ -28,14 +29,19 @@ import {
 import {Icons} from '../../base/semantic_icons';
 import {type duration, type time, Time} from '../../base/time';
 import type {TimeScale} from '../../base/time_scale';
+import type {TrackEventDetails} from '../../public/selection';
 import type {Trace} from '../../public/trace';
-import type {
-  TrackGeometry,
-  TrackMouseEvent,
-  TrackRenderContext,
-  TrackRenderer,
-  TrackSetting,
-  TrackSettingDescriptor,
+import {
+  defineTrackComponent,
+  defineTrackParamSetting,
+  type TrackComponent,
+  type TrackComponentInstance,
+  type TrackGeometry,
+  type TrackMouseEvent,
+  type TrackParamSetting,
+  type TrackRenderContext,
+  type TrackSetting,
+  type TrackSettingDescriptor,
 } from '../../public/track';
 import {NUM} from '../../trace_processor/query_result';
 import {
@@ -254,6 +260,97 @@ export const chartSizeDescriptor: TrackSettingDescriptor<ChartHeightSize> = {
   },
 };
 
+export const COUNTER_CHART_HEIGHT_SCHEMA = z.union([
+  z.literal(1),
+  z.literal(2),
+  z.literal(4),
+  z.literal(8),
+  z.literal(16),
+  z.literal(32),
+]);
+
+export const COUNTER_DISPLAY_PARAMS_SCHEMA = z.object({
+  yMode: z.enum(['value', 'delta', 'rate']).optional(),
+  yRange: z.enum(['all', 'viewport']).optional(),
+  yDisplay: z.enum(['zero', 'minmax', 'log']).optional(),
+  yRangeRounding: z.enum(['strict', 'human_readable']).optional(),
+  chartHeightSize: COUNTER_CHART_HEIGHT_SCHEMA.optional(),
+});
+
+export type CounterDisplayParams = z.infer<
+  typeof COUNTER_DISPLAY_PARAMS_SCHEMA
+>;
+
+export interface CounterOptions {
+  readonly yMode?: YMode;
+  readonly yRange?: YRange;
+  readonly yDisplay?: 'zero' | 'minmax' | 'log';
+  readonly yRangeRounding?: 'strict' | 'human_readable';
+  readonly chartHeightSize?: ChartHeightSize;
+  readonly unit?: string;
+  readonly rateUnit?: string;
+  readonly yOverrideMaximum?: number;
+  readonly yOverrideMinimum?: number;
+  readonly yRangeSharingKey?: string;
+  readonly endTs?: time;
+}
+
+export function counterDisplayParamSettings<P extends CounterDisplayParams>(
+  defaults?: {readonly yMode?: YMode},
+): ReadonlyArray<TrackParamSetting<P>> {
+  const defaultYMode = defaults?.yMode ?? 'value';
+  return [
+    defineTrackParamSetting<P, YMode>({
+      descriptor: yModeDescriptor,
+      getValue: (p) => p.yMode ?? defaultYMode,
+      setValue: (p, yMode) => ({...p, yMode}),
+    }),
+    defineTrackParamSetting<P, YRange>({
+      descriptor: yRangeSettingDescriptor,
+      getValue: (p) => p.yRange ?? 'all',
+      setValue: (p, yRange) => ({...p, yRange}),
+    }),
+    defineTrackParamSetting<P, 'zero' | 'minmax' | 'log'>({
+      descriptor: yDisplayDescriptor,
+      getValue: (p) => p.yDisplay ?? 'zero',
+      setValue: (p, yDisplay) => ({...p, yDisplay}),
+    }),
+    defineTrackParamSetting<P, 'strict' | 'human_readable'>({
+      descriptor: yRangeRoundingDescriptor,
+      getValue: (p) => p.yRangeRounding ?? 'human_readable',
+      setValue: (p, yRangeRounding) => ({...p, yRangeRounding}),
+    }),
+    defineTrackParamSetting<P, ChartHeightSize>({
+      descriptor: chartSizeDescriptor,
+      getValue: (p) => p.chartHeightSize ?? 1,
+      setValue: (p, chartHeightSize) => ({...p, chartHeightSize}),
+    }),
+  ];
+}
+
+export interface CounterTrackComponentConfig<P> {
+  readonly id: string;
+  readonly schema: z.ZodType<P>;
+  readonly trace: Trace;
+  readonly sqlSource: (params: P) => string;
+  readonly options?: (params: P) => CounterOptions;
+  readonly description?: string | ((params: P) => m.Children);
+  readonly settings?: ReadonlyArray<TrackParamSetting<P>>;
+  readonly rootTableName?: string | ((params: P) => string | undefined);
+  readonly pluginId?: string;
+  readonly prepare?: (params: P) =>
+    | {
+        readonly key: string;
+        readonly compute: () => Promise<void>;
+      }
+    | undefined;
+  readonly resolveEventBounds?: (
+    eventId: number,
+    params: P,
+  ) => Promise<TrackEventDetails | undefined>;
+  readonly onNodesChanged?: () => void;
+}
+
 export interface CounterTrackAttrs {
   /** The trace object used to run queries. */
   readonly trace: Trace;
@@ -307,7 +404,7 @@ export interface CounterTrackAttrs {
   onInit?(): Promise<void>;
 }
 
-export class CounterTrack implements TrackRenderer, Disposable {
+export class CounterTrack implements Disposable {
   // QuerySlot infrastructure
   private readonly queue = new AtomicTaskQueue();
   private readonly initSlot = new AsyncMemo<AsyncDisposable | void>(this.queue);
@@ -390,6 +487,92 @@ export class CounterTrack implements TrackRenderer, Disposable {
    */
   static create(attrs: CounterTrackAttrs): CounterTrack {
     return new CounterTrack(attrs);
+  }
+
+  /**
+   * Defines a reusable TrackComponent backed by CounterTrack, automatically
+   * syncing display options and forwarding all TrackComponentInstance hooks.
+   */
+  static defineComponent<P>(
+    config: CounterTrackComponentConfig<P>,
+  ): TrackComponent<P> {
+    return defineTrackComponent<P>({
+      id: config.id,
+      schema: config.schema,
+      description: config.description,
+      rootTableName: config.rootTableName,
+      settings: config.settings,
+      pluginId: config.pluginId,
+      createInstance: ({trackKey}, initialParams): TrackComponentInstance<P> => {
+        let currentParams = initialParams;
+        const prepareQueue =
+          config.prepare !== undefined ? new AtomicTaskQueue() : undefined;
+        const prepareMemo =
+          prepareQueue !== undefined
+            ? new AsyncMemo<boolean>(prepareQueue)
+            : undefined;
+
+        const initialOpts = config.options?.(initialParams);
+        const counterTrack = CounterTrack.create({
+          trace: config.trace,
+          uri: trackKey,
+          sqlSource: () => config.sqlSource(currentParams),
+          ...initialOpts,
+        });
+
+        const syncOptions = (params: P) => {
+          if (config.options !== undefined) {
+            counterTrack.setDisplayOptions(config.options(params));
+          }
+        };
+
+        return {
+          render(ctx, params) {
+            currentParams = params;
+            syncOptions(params);
+            if (config.prepare !== undefined && prepareMemo !== undefined) {
+              const prep = config.prepare(params);
+              if (prep !== undefined) {
+                const res = prepareMemo.use({
+                  key: {key: prep.key},
+                  compute: async () => {
+                    await prep.compute();
+                    return true;
+                  },
+                });
+                if (res.data === undefined) {
+                  return;
+                }
+              }
+            }
+            return counterTrack.render(ctx);
+          },
+          getHeight(params) {
+            currentParams = params;
+            syncOptions(params);
+            return counterTrack.getHeight();
+          },
+          onMouseMove(event, params) {
+            currentParams = params;
+            counterTrack.onMouseMove(event);
+          },
+          onMouseOut(params) {
+            currentParams = params;
+            counterTrack.onMouseOut();
+          },
+          renderTooltip(params) {
+            currentParams = params;
+            return counterTrack.renderTooltip();
+          },
+          [Symbol.dispose]() {
+            counterTrack[Symbol.dispose]();
+            prepareMemo?.dispose();
+          },
+        };
+      },
+      resolveEventBounds: config.resolveEventBounds,
+      onNodesChanged: config.onNodesChanged,
+    });
   }
 
   /**

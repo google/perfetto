@@ -20,18 +20,13 @@ import {
   LOG_FILTERING_CRITERIA_SCHEMA,
   LogPanel,
 } from './logs_panel';
-import {ANDROID_LOGS_TRACK_KIND} from '../../public/track_kinds';
 import type {Trace} from '../../public/trace';
 import type {PerfettoPlugin} from '../../public/plugin';
-import {
-  ANDROID_LOG_FACET,
-  PROCESS_FACET,
-  THREAD_FACET,
-  TRACK_KIND_FACET,
-} from '../../public/track';
+import {PROCESS_FACET, THREAD_FACET} from '../../public/track';
 import type {Engine} from '../../trace_processor/engine';
 import {NUM, NUM_NULL, STR_NULL} from '../../trace_processor/query_result';
 import {
+  ANDROID_LOG_FACET,
   ANDROID_LOG_TRACK_RENDERER,
   registerAndroidLogTrackRenderer,
 } from './logs_track';
@@ -204,7 +199,6 @@ export default class implements PerfettoPlugin {
           renderer: ANDROID_LOG_TRACK_RENDERER.bind({utids: processUtids}),
           facets: [
             ANDROID_LOG_FACET.bind({}),
-            TRACK_KIND_FACET.bind({kinds: [ANDROID_LOGS_TRACK_KIND]}),
             ...(upid !== null ? [PROCESS_FACET.bind({upid})] : []),
           ],
         });
@@ -217,7 +211,6 @@ export default class implements PerfettoPlugin {
             renderer: ANDROID_LOG_TRACK_RENDERER.bind({utid: thread.utid}),
             facets: [
               ANDROID_LOG_FACET.bind({utid: thread.utid}),
-              TRACK_KIND_FACET.bind({kinds: [ANDROID_LOGS_TRACK_KIND]}),
               THREAD_FACET.bind({
                 utid: thread.utid,
                 upid: thread.upid ?? undefined,
@@ -238,9 +231,6 @@ export default class implements PerfettoPlugin {
           }),
         );
         group.node.setFacet(ANDROID_LOG_FACET, {machineId});
-        group.node.setFacet(TRACK_KIND_FACET, {
-          kinds: [ANDROID_LOGS_TRACK_KIND],
-        });
       }
 
       if (machineGroups.size === 1) {

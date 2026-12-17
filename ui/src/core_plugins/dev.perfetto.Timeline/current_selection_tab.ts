@@ -25,7 +25,6 @@ import type {
   NoteSelection,
   Selection,
   SelectionTab,
-  TrackEventSelection,
   TrackSelection,
 } from '../../public/selection';
 import {assertUnreachable} from '../../base/assert';
@@ -136,7 +135,7 @@ export class CurrentSelectionTab implements m.ClassComponent<CurrentSelectionTab
       case 'track':
         return this.renderTrackSelection(trace, selection);
       case 'track_event':
-        return this.renderTrackEventSelection(trace, selection);
+        return this.renderTrackEventSelection(trace);
       case 'area':
         return this.renderAreaSelection(trace, selection);
       case 'note':
@@ -163,50 +162,29 @@ export class CurrentSelectionTab implements m.ClassComponent<CurrentSelectionTab
     };
   }
 
-  private renderTrackEventSelection(
-    trace: TraceImpl,
-    selection: TrackEventSelection,
-  ) {
-    // The selection panel has already loaded the details panel for us... let's
-    // hope it's the right one!
-    const detailsPanel = trace.selection.getDetailsPanelForSelection();
-    const extraTabs = renderTabs(trace.selection.selectionTabs, selection);
-    // The details panel comes from the selected event's track, so it belongs
-    // to the plugin (and optional feature) that registered that track.
-    const detailsTrack = trace.tracks.getWrappedTrack(selection.trackUri);
-    const detailsOwner = detailsTrack?.pluginId;
-    const detailsFeature = detailsTrack?.feature;
+  private renderTrackEventSelection(trace: TraceImpl) {
+    const panels = trace.selection.getDetailsPanelsForSelection();
 
-    if (extraTabs.length === 0) {
-      if (detailsPanel) {
-        return {
-          isLoading: detailsPanel.isLoading,
-          content: withOwner(
-            detailsOwner,
-            detailsPanel.render(),
-            detailsFeature,
-          ),
-        };
-      }
+    if (panels.length === 0) {
+      return this.renderEmptySelection('No details available for selection');
+    }
+
+    if (panels.length === 1) {
+      const panel = panels[0]!;
       return {
-        isLoading: true,
-        content: 'Loading...',
+        isLoading: panel.isLoading,
+        content: withOwner(panel.owner, panel.render(), panel.feature),
       };
     }
 
-    const allTabs: TabEntry[] = [
-      {
-        id: 'overview',
-        name: 'Details',
-        content: detailsPanel
-          ? withOwner(detailsOwner, detailsPanel.render(), detailsFeature)
-          : 'Loading...',
-        isLoading: detailsPanel ? detailsPanel.isLoading : true,
-      },
-      ...extraTabs,
-    ];
+    const tabs: TabEntry[] = panels.map((panel) => ({
+      id: panel.id,
+      name: panel.name,
+      content: withOwner(panel.owner, panel.render(), panel.feature),
+      isLoading: panel.isLoading,
+    }));
 
-    return renderTabbedDetails(trace, 'Selection', allTabs)!;
+    return renderTabbedDetails(trace, 'Selection', tabs)!;
   }
 
   private renderAreaSelection(trace: TraceImpl, selection: AreaSelection) {

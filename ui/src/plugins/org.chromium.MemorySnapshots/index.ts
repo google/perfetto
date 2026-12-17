@@ -14,7 +14,7 @@
 
 import m from 'mithril';
 import {z} from 'zod';
-import {Duration, Time, type time} from '../../base/time';
+import type {time} from '../../base/time';
 import {materialColorScheme} from '../../components/colorizer';
 import {asUpid} from '../../components/sql_utils/core_types';
 import {
@@ -30,15 +30,10 @@ import {Timestamp} from '../../components/widgets/timestamp';
 import type {TrackEventDetailsPanel} from '../../public/details_panel';
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
-import {
-  defineTrackComponent,
-  defineTrackRendererId,
-  PROCESS_FACET,
-  type TrackComponentInstance,
-} from '../../public/track';
+import {defineTrackRendererId, PROCESS_FACET} from '../../public/track';
 import {TrackNode} from '../../public/workspace';
 import {SourceDataset} from '../../trace_processor/dataset';
-import {LONG, NUM, NUM_NULL, STR_NULL} from '../../trace_processor/query_result';
+import {LONG, NUM, STR_NULL} from '../../trace_processor/query_result';
 import {createPerfettoTable} from '../../trace_processor/sql_utils';
 import {DetailsShell} from '../../widgets/details_shell';
 import {Select} from '../../widgets/select';
@@ -303,117 +298,35 @@ function registerMemorySnapshotTrackRenderer(trace: Trace): void {
   }
 
   trace.tracks.registerTrackRenderer(
-    defineTrackComponent<MemorySnapshotTrackParams>({
+    SliceTrack.defineComponent({
       id: MEMORY_SNAPSHOT_TRACK_RENDERER.id,
       schema: MEMORY_SNAPSHOT_TRACK_PARAMS_SCHEMA,
-      createInstance: ({
-        trackKey,
-      }): TrackComponentInstance<MemorySnapshotTrackParams> => {
-        let currentParams: MemorySnapshotTrackParams | undefined;
-
-        const sliceTrack = SliceTrack.create({
-          trace,
-          uri: trackKey,
-          dataset: () =>
-            new SourceDataset({
-              src: SNAPSHOTS_TABLE,
-              schema: {id: NUM, ts: LONG},
-              filter: {col: 'upid', eq: currentParams?.upid ?? -1},
-            }),
-          colorizer: () => materialColorScheme('chart'),
-          tooltip: () => 'Chrome memory snapshot',
-          detailsPanel: (row) =>
-            new MemorySnapshotDetailsPanel(
-              trace,
-              currentParams?.upid ?? -1,
-              row.id,
-              Time.fromRaw(row.ts),
-            ),
-        });
-
-        return {
-          render(ctx, params) {
-            currentParams = params;
-            return sliceTrack.render(ctx);
-          },
-          getHeight(_params) {
-            return sliceTrack.getHeight();
-          },
-          getSliceVerticalBounds(depth, _params) {
-            return sliceTrack.getSliceVerticalBounds(depth);
-          },
-          getTrackShellButtons(_params) {
-            return sliceTrack.getTrackShellButtons();
-          },
-          onMouseMove(event, params) {
-            currentParams = params;
-            sliceTrack.onMouseMove(event);
-          },
-          onMouseClick(event, params) {
-            currentParams = params;
-            return sliceTrack.onMouseClick(event);
-          },
-          onMouseDoubleClick(event, params) {
-            currentParams = params;
-            return sliceTrack.onMouseDoubleClick(event);
-          },
-          onMouseOut(params) {
-            currentParams = params;
-            sliceTrack.onMouseOut();
-          },
-          renderTooltip(params) {
-            currentParams = params;
-            return sliceTrack.renderTooltip();
-          },
-          getSnapPoint(targetTime, thresholdPx, timescale, params) {
-            currentParams = params;
-            return sliceTrack.getSnapPoint(targetTime, thresholdPx, timescale);
-          },
-          [Symbol.dispose]() {
-            sliceTrack[Symbol.dispose]();
-          },
-        };
-      },
-      async resolveEventBounds(eventId, params) {
-        const res = await trace.engine.query(`
-          SELECT ts
-          FROM ${SNAPSHOTS_TABLE}
-          WHERE id = ${eventId} AND upid = ${params.upid}
-        `);
-        const row = res.maybeFirstRow({ts: LONG});
-        if (row === undefined) return undefined;
-        return {
-          ts: Time.fromRaw(row.ts),
-          dur: Duration.ZERO,
-        };
-      },
-      async findAdjacentEvent(eventId, direction, params) {
-        const windowFunc = direction === 'next' ? 'LEAD' : 'LAG';
-        const res = await trace.engine.query(`
-          WITH cte AS (
-            SELECT
-              id,
-              ${windowFunc}(id) OVER (ORDER BY ts, id) AS adjacentId
-            FROM ${SNAPSHOTS_TABLE}
-            WHERE upid = ${params.upid}
-          )
-          SELECT adjacentId FROM cte WHERE id = ${eventId}
-        `);
-        const adjacentId = res.maybeFirstRow({
-          adjacentId: NUM_NULL,
-        })?.adjacentId;
-        return adjacentId ?? undefined;
-      },
-      detailsPanel(sel, params) {
-        return new MemorySnapshotDetailsPanel(
-          trace,
-          params.upid,
-          sel.eventId,
-          sel.ts,
-        );
-      },
+      trace,
+      dataset: (params) =>
+        new SourceDataset({
+          src: SNAPSHOTS_TABLE,
+          schema: {id: NUM, ts: LONG},
+          filter: {col: 'upid', eq: params.upid},
+        }),
+      colorizer: () => materialColorScheme('chart'),
+      tooltip: () => 'Chrome memory snapshot',
     }),
   );
+
+  trace.selection.registerTrackEventDetailsPanel({
+    id: 'org.chromium.MemorySnapshots.Details',
+    name: 'Memory Snapshot Details',
+    create(sel, node) {
+      const params = node.getRendererParams(MEMORY_SNAPSHOT_TRACK_RENDERER);
+      if (params === undefined) return undefined;
+      return new MemorySnapshotDetailsPanel(
+        trace,
+        params.upid,
+        sel.eventId,
+        sel.ts,
+      );
+    },
+  });
 }
 
 function trackUri(upid: number): string {

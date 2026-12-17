@@ -17,12 +17,7 @@ import {getOrCreate} from '../../base/utils';
 import {createAggregationTab} from '../../components/aggregation_adapter';
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
-import {
-  PROCESS_FACET,
-  TP_SLICE_FACET,
-  TRACK_KIND_FACET,
-} from '../../public/track';
-import {SLICE_TRACK_KIND} from '../../public/track_kinds';
+import {PROCESS_FACET, TP_SLICE_FACET} from '../../public/track';
 import {TrackNode} from '../../public/workspace';
 import {NUM, STR} from '../../trace_processor/query_result';
 import type {QueryResult} from '../../trace_processor/query_result';
@@ -38,7 +33,6 @@ import {
   registerExpectedFramesTrackRenderer,
 } from './expected_frames_track';
 import {
-  ACTUAL_FRAMES_SLICE_TRACK_KIND,
   FrameSelectionAggregator,
 } from './frame_selection_aggregator';
 import type {Setting} from '../../public/settings';
@@ -149,7 +143,6 @@ export default class FramesPlugin implements PerfettoPlugin {
         facets: [
           TP_SLICE_FACET.bind({trackIds, rootTable: 'slice'}),
           PROCESS_FACET.bind({upid}),
-          TRACK_KIND_FACET.bind({kinds: [SLICE_TRACK_KIND]}),
         ],
       });
       group?.addChildInOrder(track);
@@ -206,9 +199,6 @@ export default class FramesPlugin implements PerfettoPlugin {
         facets: [
           TP_SLICE_FACET.bind({trackIds, rootTable: 'slice'}),
           PROCESS_FACET.bind({upid}),
-          TRACK_KIND_FACET.bind({
-            kinds: [SLICE_TRACK_KIND, ACTUAL_FRAMES_SLICE_TRACK_KIND],
-          }),
         ],
       });
       group?.addChildInOrder(actualTimeline);
@@ -230,7 +220,6 @@ export default class FramesPlugin implements PerfettoPlugin {
             facets: [
               TP_SLICE_FACET.bind({trackIds, rootTable: 'slice'}),
               PROCESS_FACET.bind({upid}),
-              TRACK_KIND_FACET.bind({kinds: [SLICE_TRACK_KIND]}),
             ],
           }),
         );
@@ -292,10 +281,7 @@ export default class FramesPlugin implements PerfettoPlugin {
           maxDepth: track.maxDepth,
           layerName,
         }),
-        facets: [
-          PROCESS_FACET.bind({upid}),
-          TRACK_KIND_FACET.bind({kinds: [SLICE_TRACK_KIND]}),
-        ],
+        facets: [PROCESS_FACET.bind({upid})],
       }),
     );
   }
@@ -317,12 +303,7 @@ export default class FramesPlugin implements PerfettoPlugin {
           useExperimentalJank: false,
           layerName,
         }),
-        facets: [
-          PROCESS_FACET.bind({upid}),
-          TRACK_KIND_FACET.bind({
-            kinds: [SLICE_TRACK_KIND, ACTUAL_FRAMES_SLICE_TRACK_KIND],
-          }),
-        ],
+        facets: [PROCESS_FACET.bind({upid})],
       }),
     );
 
@@ -344,10 +325,7 @@ export default class FramesPlugin implements PerfettoPlugin {
           useExperimentalJank: true,
           layerName,
         }),
-        facets: [
-          PROCESS_FACET.bind({upid}),
-          TRACK_KIND_FACET.bind({kinds: [SLICE_TRACK_KIND]}),
-        ],
+        facets: [PROCESS_FACET.bind({upid})],
       }),
     );
   }

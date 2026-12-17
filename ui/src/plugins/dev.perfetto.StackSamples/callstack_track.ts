@@ -32,7 +32,6 @@ import {
   type TrackComponentInstance,
   type TrackMouseEvent,
   type TrackRenderContext,
-  type TrackRenderer,
   type TrackSetting,
   type TrackSettingDescriptor,
 } from '../../public/track';
@@ -111,7 +110,9 @@ const ROW_SCHEMA = {
 type FlamechartRow = InferRowType<typeof ROW_SCHEMA>;
 
 // Owns sampled-stack preparation, keeping the shared SliceTrack API unchanged.
-export class CallstackTrack implements TrackRenderer {
+export class CallstackTrack
+  implements TrackComponentInstance<CallstackFlamechartTrackParams>
+{
   private readonly inner: SliceTrack<typeof ROW_SCHEMA>;
   private colorBy: FlamechartColorBy = 'function';
   private readonly initializationSlot = new AsyncMemo<boolean>();
@@ -123,6 +124,7 @@ export class CallstackTrack implements TrackRenderer {
     private readonly trace: Trace,
     uri: string,
     private readonly config: CallstackTrackConfig,
+    private readonly onDispose?: () => void,
   ) {
     this.inner = SliceTrack.create({
       trace,
@@ -186,7 +188,13 @@ export class CallstackTrack implements TrackRenderer {
     }));
   }
 
-  render(ctx: TrackRenderContext): void {
+  render(
+    ctx: TrackRenderContext,
+    params?: CallstackFlamechartTrackParams,
+  ): void {
+    if (params !== undefined) {
+      this.setColorBy(params.colorBy ?? 'function');
+    }
     if (!this.initialized) {
       this.initializationSlot.use({
         key: {},
@@ -299,6 +307,7 @@ export class CallstackTrack implements TrackRenderer {
   [Symbol.dispose](): void {
     this.initializationSlot.dispose();
     this.inner[Symbol.dispose]();
+    this.onDispose?.();
   }
 }
 
@@ -325,12 +334,17 @@ export function registerCallstackFlamechartTrackRenderer(trace: Trace): void {
   ): CallstackTrack => {
     let track = tracksByKey.get(key);
     if (track === undefined) {
-      track = new CallstackTrack(trace, key, {
-        source: params.source,
-        utid: params.utid,
-        upid: params.upid,
-        sessionId: params.sessionId,
-      });
+      track = new CallstackTrack(
+        trace,
+        key,
+        {
+          source: params.source,
+          utid: params.utid,
+          upid: params.upid,
+          sessionId: params.sessionId,
+        },
+        () => tracksByKey.delete(key),
+      );
       tracksByKey.set(key, track);
     }
     track.setColorBy(params.colorBy ?? 'function');
@@ -352,57 +366,11 @@ export function registerCallstackFlamechartTrackRenderer(trace: Trace): void {
           setValue: (p, colorBy) => ({...p, colorBy}),
         }),
       ],
-      createInstance: ({
-        trackKey,
-      }): TrackComponentInstance<CallstackFlamechartTrackParams> => {
-        return {
-          render(ctx, params) {
-            return getOrCreateByParams(trackKey, params).render(ctx);
-          },
-          getHeight(params) {
-            return getOrCreateByParams(trackKey, params).getHeight();
-          },
-          getSliceVerticalBounds(depth, params) {
-            return getOrCreateByParams(trackKey, params).getSliceVerticalBounds(
-              depth,
-            );
-          },
-          getTrackShellButtons(params) {
-            return getOrCreateByParams(trackKey, params).getTrackShellButtons();
-          },
-          onMouseMove(event, params) {
-            getOrCreateByParams(trackKey, params).onMouseMove(event);
-          },
-          onMouseClick(event, params) {
-            return getOrCreateByParams(trackKey, params).onMouseClick(event);
-          },
-          onMouseDoubleClick(event, params) {
-            return getOrCreateByParams(trackKey, params).onMouseDoubleClick(
-              event,
-            );
-          },
-          onMouseOut(params) {
-            getOrCreateByParams(trackKey, params).onMouseOut();
-          },
-          renderTooltip(params) {
-            return getOrCreateByParams(trackKey, params).renderTooltip();
-          },
-          getSnapPoint(targetTime, thresholdPx, timescale, params) {
-            return getOrCreateByParams(trackKey, params).getSnapPoint(
-              targetTime,
-              thresholdPx,
-              timescale,
-            );
-          },
-          [Symbol.dispose]() {
-            const track = tracksByKey.get(trackKey);
-            if (track !== undefined) {
-              track[Symbol.dispose]();
-              tracksByKey.delete(trackKey);
-            }
-          },
-        };
-      },
+      createInstance: (
+        {trackKey},
+        initialParams,
+      ): TrackComponentInstance<CallstackFlamechartTrackParams> =>
+        getOrCreateByParams(trackKey, initialParams),
       async resolveEventBounds(eventId, params) {
         // Find any existing mounted track for this (source, utid, sessionId)
         // or create a temporary one to resolve bounds.
@@ -410,10 +378,20 @@ export function registerCallstackFlamechartTrackRenderer(trace: Trace): void {
         const track = getOrCreateByParams(fallbackKey, params);
         return track.getSelectionDetails(eventId);
       },
-      detailsPanel(sel, params) {
-        const track = getOrCreateByParams(sel.trackUri, params);
-        return track.detailsPanel(sel);
-      },
     }),
   );
+
+  trace.selection.registerTrackEventDetailsPanel({
+    id: 'dev.perfetto.CallstackFlamechartDetails',
+    name: 'Callstack',
+    priority: 10,
+    create(sel, node) {
+      const params = node.getRendererParams(
+        CALLSTACK_FLAMECHART_TRACK_RENDERER,
+      );
+      if (params === undefined) return undefined;
+      const track = getOrCreateByParams(sel.trackUri, params);
+      return track.detailsPanel(sel);
+    },
+  });
 }

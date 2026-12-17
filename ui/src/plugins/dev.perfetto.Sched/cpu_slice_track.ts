@@ -85,63 +85,51 @@ export function registerCpuSliceTrackRenderer(
             'Documentation',
           ),
         ]),
-      createInstance: ({
-        trackKey,
-      }): TrackComponentInstance<CpuSliceTrackParams> => {
-        let track: SliceTrack<CpuSliceRow> | undefined;
-
-        const getOrCreateTrack = (
-          params: CpuSliceTrackParams,
-        ): SliceTrack<CpuSliceRow> => {
-          if (track === undefined) {
-            track = createCpuSliceTrack(
-              trace,
-              trackKey,
-              params.tableName,
-              params.ucpu,
-              threads,
-            );
-          }
-          return track;
-        };
+      createInstance: (
+        {trackKey},
+        initialParams,
+      ): TrackComponentInstance<CpuSliceTrackParams> => {
+        const track = createCpuSliceTrack(
+          trace,
+          trackKey,
+          initialParams.tableName,
+          initialParams.ucpu,
+          threads,
+        );
 
         return {
-          render(ctx, params) {
-            return getOrCreateTrack(params).render(ctx);
+          render(ctx, _params) {
+            return track.render(ctx);
           },
-          getHeight(params) {
-            return getOrCreateTrack(params).getHeight();
+          getHeight(_params) {
+            return track.getHeight();
           },
-          getSliceVerticalBounds(depth, params) {
-            return getOrCreateTrack(params).getSliceVerticalBounds(depth);
+          getSliceVerticalBounds(depth, _params) {
+            return track.getSliceVerticalBounds(depth);
           },
-          getTrackShellButtons(params) {
-            return getOrCreateTrack(params).getTrackShellButtons();
+          getTrackShellButtons(_params) {
+            return track.getTrackShellButtons();
           },
-          onMouseMove(event, params) {
-            getOrCreateTrack(params).onMouseMove(event);
+          onMouseMove(event, _params) {
+            track.onMouseMove(event);
           },
-          onMouseClick(event, params) {
-            return getOrCreateTrack(params).onMouseClick(event);
+          onMouseClick(event, _params) {
+            return track.onMouseClick(event);
           },
-          onMouseDoubleClick(event, params) {
-            return getOrCreateTrack(params).onMouseDoubleClick(event);
+          onMouseDoubleClick(event, _params) {
+            return track.onMouseDoubleClick(event);
           },
-          onMouseOut(params) {
-            getOrCreateTrack(params).onMouseOut();
+          onMouseOut(_params) {
+            track.onMouseOut();
           },
-          renderTooltip(params) {
-            return getOrCreateTrack(params).renderTooltip();
+          renderTooltip(_params) {
+            return track.renderTooltip();
           },
-          getSnapPoint(targetTime, thresholdPx, timescale, params) {
-            return getOrCreateTrack(params).getSnapPoint(
-              targetTime,
-              thresholdPx,
-              timescale,
-            );
+          getSnapPoint(targetTime, thresholdPx, timescale, _params) {
+            return track.getSnapPoint(targetTime, thresholdPx, timescale);
           },
           [Symbol.dispose]() {
-            track?.[Symbol.dispose]();
+            track[Symbol.dispose]();
           },
         };
       },
@@ -175,11 +163,20 @@ export function registerCpuSliceTrackRenderer(
         })?.adjacentId;
         return adjacentId ?? undefined;
       },
-      detailsPanel() {
-        return new SchedSliceDetailsPanel(trace, threads);
-      },
     }),
   );
+
+  trace.selection.registerTrackEventDetailsPanel({
+    id: 'dev.perfetto.SchedSliceDetails',
+    name: 'CPU Slice',
+    priority: 10,
+    create(_sel, node) {
+      if (node.getRendererParams(CPU_SLICE_TRACK_RENDERER) === undefined) {
+        return undefined;
+      }
+      return new SchedSliceDetailsPanel(trace, threads);
+    },
+  });
 }
 
 const MARGIN_TOP = 3;

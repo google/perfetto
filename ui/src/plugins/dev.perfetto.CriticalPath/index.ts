@@ -18,14 +18,11 @@ import {
 } from '../../components/sql_utils/thread';
 import {addDebugSliceTrack} from '../../components/tracks/debug_tracks';
 import type {Trace} from '../../public/trace';
+import {THREAD_FACET, TP_SLICE_FACET} from '../../public/track';
 import {
   SCHED_SLICE_FACET,
-  THREAD_FACET,
   THREAD_STATE_FACET,
-  TP_SLICE_FACET,
-  TRACK_KIND_FACET,
-} from '../../public/track';
-import {THREAD_STATE_TRACK_KIND} from '../../public/track_kinds';
+} from '../dev.perfetto.Sched/facets';
 import type {PerfettoPlugin} from '../../public/plugin';
 import {asUtid, type Utid} from '../../components/sql_utils/core_types';
 import QueryPagePlugin from '../dev.perfetto.QueryPage';
@@ -91,11 +88,6 @@ function getFirstUtidOfSelectionOrVisibleWindow(trace: Trace): number {
       const threadState = node.getFacet(THREAD_STATE_FACET);
       if (threadState !== undefined) {
         return threadState.utid;
-      }
-      const kinds = node.getFacet(TRACK_KIND_FACET)?.kinds;
-      const thread = node.getFacet(THREAD_FACET);
-      if (kinds?.includes(THREAD_STATE_TRACK_KIND) && thread !== undefined) {
-        return thread.utid;
       }
     }
   }

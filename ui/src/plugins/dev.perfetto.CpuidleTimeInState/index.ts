@@ -18,12 +18,7 @@ import {
   QUERY_COUNTER_TRACK_RENDERER,
   type QueryCounterTrackParams,
 } from '../../components/tracks/query_counter_track';
-import {
-  CPU_FACET,
-  TRACK_KIND_FACET,
-  type TrackFacetValue,
-} from '../../public/track';
-import {COUNTER_TRACK_KIND} from '../../public/track_kinds';
+import {CPU_FACET, type TrackFacetValue} from '../../public/track';
 import {TrackNode} from '../../public/workspace';
 import StandardGroupsPlugin from '../dev.perfetto.StandardGroups';
 import {NUM, NUM_NULL, STR, STR_NULL} from '../../trace_processor/query_result';
@@ -50,7 +45,7 @@ export default class implements PerfettoPlugin {
     const node = new TrackNode({
       name,
       renderer: QUERY_COUNTER_TRACK_RENDERER.bind(params),
-      facets: [TRACK_KIND_FACET.bind({kinds: [COUNTER_TRACK_KIND]}), ...facets],
+      facets: [...facets],
     });
     group.addChildInOrder(node);
   }

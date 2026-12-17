@@ -13,44 +13,29 @@
 // limitations under the License.
 
 import {z} from 'zod';
-import {AsyncMemo, AtomicTaskQueue} from '../../base/async_memo';
-import {Duration, Time} from '../../base/time';
+import {Time} from '../../base/time';
 import type {Trace} from '../../public/trace';
-import {
-  defineTrackComponent,
-  defineTrackParamSetting,
-  defineTrackRendererId,
-  type TrackComponentInstance,
-} from '../../public/track';
+import {defineTrackRendererId} from '../../public/track';
 import {TrackNode} from '../../public/workspace';
 import {SourceDataset} from '../../trace_processor/dataset';
 import {
   LONG,
   NUM,
-  NUM_NULL,
   type SqlValue,
   STR,
   UNKNOWN,
 } from '../../trace_processor/query_result';
 import {escapeSearchQuery} from '../../trace_processor/query_utils';
 import {
-  createPerfettoTable,
-  type DisposableSqlEntity,
   sqlValueToReadableString,
   sqlValueToSqliteString,
   stripTrailingSemicolons,
 } from '../../trace_processor/sql_utils';
 import {getColorForSlice} from '../colorizer';
 import {
-  type ChartHeightSize,
-  chartSizeDescriptor,
+  COUNTER_DISPLAY_PARAMS_SCHEMA,
+  counterDisplayParamSettings,
   CounterTrack,
-  yDisplayDescriptor,
-  type YMode,
-  yModeDescriptor,
-  type YRange,
-  yRangeRoundingDescriptor,
-  yRangeSettingDescriptor,
 } from './counter_track';
 import {
   DebugSliceTrackDetailsPanel,
@@ -161,32 +146,19 @@ export const DEBUG_SLICE_TRACK_RENDERER = defineTrackRendererId(
   DEBUG_SLICE_TRACK_PARAMS_SCHEMA,
 );
 
-const CHART_HEIGHT_SIZE_SCHEMA = z.union([
-  z.literal(1),
-  z.literal(2),
-  z.literal(4),
-  z.literal(8),
-  z.literal(16),
-  z.literal(32),
-]);
-
-export const DEBUG_COUNTER_TRACK_PARAMS_SCHEMA = z.object({
-  sqlSource: z.string(),
-  dataColumns: z.array(z.string()).readonly().optional(),
-  columns: z
-    .object({
-      ts: z.string().optional(),
-      value: z.string().optional(),
-    })
-    .optional(),
-  pivotColumn: z.string().optional(),
-  pivotValue: SERIALIZED_SQL_VALUE_SCHEMA.optional(),
-  yMode: z.enum(['value', 'delta', 'rate']).optional(),
-  yRange: z.enum(['all', 'viewport']).optional(),
-  yDisplay: z.enum(['zero', 'minmax', 'log']).optional(),
-  yRangeRounding: z.enum(['strict', 'human_readable']).optional(),
-  chartHeightSize: CHART_HEIGHT_SIZE_SCHEMA.optional(),
-});
+export const DEBUG_COUNTER_TRACK_PARAMS_SCHEMA =
+  COUNTER_DISPLAY_PARAMS_SCHEMA.extend({
+    sqlSource: z.string(),
+    dataColumns: z.array(z.string()).readonly().optional(),
+    columns: z
+      .object({
+        ts: z.string().optional(),
+        value: z.string().optional(),
+      })
+      .optional(),
+    pivotColumn: z.string().optional(),
+    pivotValue: SERIALIZED_SQL_VALUE_SCHEMA.optional(),
+  });
 
 export type DebugCounterTrackParams = z.infer<
   typeof DEBUG_COUNTER_TRACK_PARAMS_SCHEMA
@@ -198,344 +170,9 @@ export const DEBUG_COUNTER_TRACK_RENDERER = defineTrackRendererId(
 );
 
 let debugTrackTitleCounter = 0;
-let debugSqlTableCounter = 0;
 
 function getNextTitleId(): number {
   return debugTrackTitleCounter++;
-}
-
-function getNextSqlTableId(): number {
-  return debugSqlTableCounter++;
-}
-
-function getSliceBaseKeyObject(params: DebugSliceTrackParams) {
-  return {
-    sqlSource: stripTrailingSemicolons(params.sqlSource),
-    dataColumns: params.dataColumns ?? [],
-    ts: params.columns?.ts ?? 'ts',
-    dur: params.columns?.dur ?? 'dur',
-    name: params.columns?.name ?? 'name',
-    rawColumns: params.rawColumns,
-    pivotColumn: params.pivotColumn,
-    argSetIdColumn: params.argSetIdColumn,
-    colorColumn: params.colorColumn,
-  };
-}
-
-function getSliceBaseKeyString(params: DebugSliceTrackParams): string {
-  return JSON.stringify(getSliceBaseKeyObject(params));
-}
-
-function getCounterBaseKeyObject(params: DebugCounterTrackParams) {
-  return {
-    sqlSource: stripTrailingSemicolons(params.sqlSource),
-    dataColumns: params.dataColumns ?? [],
-    ts: params.columns?.ts ?? 'ts',
-    value: params.columns?.value ?? 'value',
-    pivotColumn: params.pivotColumn,
-  };
-}
-
-function getCounterBaseKeyString(params: DebugCounterTrackParams): string {
-  return JSON.stringify(getCounterBaseKeyObject(params));
-}
-
-interface CachedTableEntry {
-  readonly baseKey: string;
-  readonly kind: 'slice' | 'counter';
-  readonly promise: Promise<DisposableSqlEntity>;
-  resolved?: DisposableSqlEntity;
-  activeLeases: number;
-  disposed: boolean;
-}
-
-interface TableLease extends AsyncDisposable {
-  readonly tableName: string;
-}
-
-/**
- * Trace-scoped cache of materialized SQL tables backing Debug Slice and Counter
- * tracks. Deduplicates tables across pivoted tracks sharing the same base SQL
- * query (including when restored from a workspace/permalink!) and drops tables
- * once all referencing TrackNodes and mounted instances are removed.
- */
-class DebugTrackTableCache {
-  private readonly entries = new Map<string, CachedTableEntry>();
-
-  constructor(private readonly trace: Trace) {}
-
-  async getSliceTableName(params: DebugSliceTrackParams): Promise<string> {
-    const entry = this.getOrCreateSliceEntry(params);
-    const table = await entry.promise;
-    return table.name;
-  }
-
-  async acquireSliceLease(params: DebugSliceTrackParams): Promise<TableLease> {
-    const entry = this.getOrCreateSliceEntry(params);
-    entry.activeLeases++;
-    try {
-      const table = await entry.promise;
-      let released = false;
-      return {
-        tableName: table.name,
-        [Symbol.asyncDispose]: async () => {
-          if (released) return;
-          released = true;
-          entry.activeLeases = Math.max(0, entry.activeLeases - 1);
-          await this.maybeReleaseEntry(entry);
-        },
-      };
-    } catch (e) {
-      entry.activeLeases = Math.max(0, entry.activeLeases - 1);
-      throw e;
-    }
-  }
-
-  async getCounterTableName(params: DebugCounterTrackParams): Promise<string> {
-    const entry = this.getOrCreateCounterEntry(params);
-    const table = await entry.promise;
-    return table.name;
-  }
-
-  async acquireCounterLease(
-    params: DebugCounterTrackParams,
-  ): Promise<TableLease> {
-    const entry = this.getOrCreateCounterEntry(params);
-    entry.activeLeases++;
-    try {
-      const table = await entry.promise;
-      let released = false;
-      return {
-        tableName: table.name,
-        [Symbol.asyncDispose]: async () => {
-          if (released) return;
-          released = true;
-          entry.activeLeases = Math.max(0, entry.activeLeases - 1);
-          await this.maybeReleaseEntry(entry);
-        },
-      };
-    } catch (e) {
-      entry.activeLeases = Math.max(0, entry.activeLeases - 1);
-      throw e;
-    }
-  }
-
-  pruneUnused(): void {
-    for (const entry of this.entries.values()) {
-      void this.maybeReleaseEntry(entry);
-    }
-  }
-
-  private getOrCreateSliceEntry(
-    params: DebugSliceTrackParams,
-  ): CachedTableEntry {
-    const baseKey = getSliceBaseKeyString(params);
-    const existing = this.entries.get(baseKey);
-    if (existing !== undefined && !existing.disposed) {
-      return existing;
-    }
-
-    const tableName = `__debug_slice_${getNextSqlTableId()}`;
-    const promise = this.buildSliceTable(tableName, params).then(
-      (entity) => {
-        entry.resolved = entity;
-        return entity;
-      },
-      (err) => {
-        this.entries.delete(baseKey);
-        throw err;
-      },
-    );
-
-    const entry: CachedTableEntry = {
-      baseKey,
-      kind: 'slice',
-      promise,
-      activeLeases: 0,
-      disposed: false,
-    };
-    this.entries.set(baseKey, entry);
-    return entry;
-  }
-
-  private getOrCreateCounterEntry(
-    params: DebugCounterTrackParams,
-  ): CachedTableEntry {
-    const baseKey = getCounterBaseKeyString(params);
-    const existing = this.entries.get(baseKey);
-    if (existing !== undefined && !existing.disposed) {
-      return existing;
-    }
-
-    const tableName = `__debug_counter_${getNextSqlTableId()}`;
-    const promise = this.buildCounterTable(tableName, params).then(
-      (entity) => {
-        entry.resolved = entity;
-        return entity;
-      },
-      (err) => {
-        this.entries.delete(baseKey);
-        throw err;
-      },
-    );
-
-    const entry: CachedTableEntry = {
-      baseKey,
-      kind: 'counter',
-      promise,
-      activeLeases: 0,
-      disposed: false,
-    };
-    this.entries.set(baseKey, entry);
-    return entry;
-  }
-
-  private isReferencedInWorkspaces(
-    baseKey: string,
-    kind: 'slice' | 'counter',
-  ): boolean {
-    const workspaces = this.trace.workspaces?.all;
-    if (workspaces === undefined) return false;
-
-    for (const ws of workspaces) {
-      for (const node of ws.allNodes) {
-        if (kind === 'slice') {
-          const p = node.getRendererParams(DEBUG_SLICE_TRACK_RENDERER);
-          if (p !== undefined && getSliceBaseKeyString(p) === baseKey) {
-            return true;
-          }
-        } else {
-          const p = node.getRendererParams(DEBUG_COUNTER_TRACK_RENDERER);
-          if (p !== undefined && getCounterBaseKeyString(p) === baseKey) {
-            return true;
-          }
-        }
-      }
-    }
-    return false;
-  }
-
-  private async maybeReleaseEntry(entry: CachedTableEntry): Promise<void> {
-    if (entry.disposed || entry.activeLeases > 0) return;
-    if (this.isReferencedInWorkspaces(entry.baseKey, entry.kind)) return;
-
-    entry.disposed = true;
-    this.entries.delete(entry.baseKey);
-    if (entry.resolved !== undefined) {
-      await entry.resolved[Symbol.asyncDispose]();
-    } else {
-      try {
-        const entity = await entry.promise;
-        await entity[Symbol.asyncDispose]();
-      } catch {
-        // Table creation failed; nothing to drop.
-      }
-    }
-  }
-
-  private async buildSliceTable(
-    tableName: string,
-    params: DebugSliceTrackParams,
-  ): Promise<DisposableSqlEntity> {
-    const engine = this.trace.engine;
-    const sqlSource = stripTrailingSemicolons(params.sqlSource);
-    const dataColumnsClause =
-      params.dataColumns !== undefined && params.dataColumns.length > 0
-        ? `(${params.dataColumns.join(', ')})`
-        : '';
-
-    let rawColumns = params.rawColumns;
-    if (rawColumns === undefined) {
-      const limitRes = await engine.query(`
-        WITH data${dataColumnsClause} AS (
-          ${sqlSource}
-        )
-        SELECT *
-        FROM data
-        LIMIT 0
-      `);
-      rawColumns = limitRes.columns();
-    }
-
-    const ts = params.columns?.ts ?? 'ts';
-    const dur = params.columns?.dur ?? 'dur';
-    const name = params.columns?.name ?? 'name';
-
-    const cols = [
-      `${ts} as ts`,
-      `ifnull(cast(${dur} as int), -1) as dur`,
-      `printf('%s', ${name}) as name`,
-      rawColumns.map((c) => `${c} as ${RAW_PREFIX}${c}`),
-      params.pivotColumn && `${params.pivotColumn} as pivot`,
-      params.argSetIdColumn && `${params.argSetIdColumn} as arg_set_id`,
-      params.colorColumn && `${params.colorColumn} as color`,
-    ]
-      .flat()
-      .filter(Boolean)
-      .join(',');
-
-    const query = `
-      with data${dataColumnsClause} as (
-        ${sqlSource}
-      ),
-      prepared_data as (
-        select ${cols}
-        from data
-      )
-      select
-        row_number() over (order by ts) as id,
-        *
-      from prepared_data
-      order by ts
-    `;
-
-    return await createPerfettoTable({engine, name: tableName, as: query});
-  }
-
-  private async buildCounterTable(
-    tableName: string,
-    params: DebugCounterTrackParams,
-  ): Promise<DisposableSqlEntity> {
-    const engine = this.trace.engine;
-    const sqlSource = stripTrailingSemicolons(params.sqlSource);
-    const dataColumnsClause =
-      params.dataColumns !== undefined && params.dataColumns.length > 0
-        ? `(${params.dataColumns.join(', ')})`
-        : '';
-
-    const ts = params.columns?.ts ?? 'ts';
-    const value = params.columns?.value ?? 'value';
-    const cols = [
-      `${ts} as ts`,
-      `${value} as value`,
-      params.pivotColumn && `${params.pivotColumn} as pivot`,
-    ]
-      .flat()
-      .filter(Boolean)
-      .join(',');
-
-    const query = `
-      with data${dataColumnsClause} as (
-        ${sqlSource}
-      )
-      select ${cols}
-      from data
-      order by ts
-    `;
-
-    return await createPerfettoTable({engine, name: tableName, as: query});
-  }
-}
-
-const tableCachesByTrackManager = new WeakMap<object, DebugTrackTableCache>();
-
-function getOrCreateTableCache(trace: Trace): DebugTrackTableCache {
-  let cache = tableCachesByTrackManager.get(trace.tracks);
-  if (cache === undefined) {
-    cache = new DebugTrackTableCache(trace);
-    tableCachesByTrackManager.set(trace.tracks, cache);
-  }
-  return cache;
 }
 
 function buildPivotWhereClause(
@@ -552,233 +189,175 @@ function buildPivotWhereClause(
   return `pivot = ${sqlValueToSqliteString(raw)}`;
 }
 
+function buildDebugSliceQuery(
+  params: DebugSliceTrackParams,
+  rawColumns: ReadonlyArray<string> = params.rawColumns ?? [],
+): string {
+  const sqlSource = stripTrailingSemicolons(params.sqlSource);
+  const dataColumnsClause =
+    params.dataColumns !== undefined && params.dataColumns.length > 0
+      ? `(${params.dataColumns.join(', ')})`
+      : '';
+  const ts = params.columns?.ts ?? 'ts';
+  const dur = params.columns?.dur ?? 'dur';
+  const name = params.columns?.name ?? 'name';
+
+  const cols = [
+    `${ts} as ts`,
+    `ifnull(cast(${dur} as int), -1) as dur`,
+    `printf('%s', ${name}) as name`,
+    rawColumns.map((c) => `${c} as ${RAW_PREFIX}${c}`),
+    params.pivotColumn && `${params.pivotColumn} as pivot`,
+    params.argSetIdColumn && `${params.argSetIdColumn} as arg_set_id`,
+    params.colorColumn && `${params.colorColumn} as color`,
+  ]
+    .flat()
+    .filter(Boolean)
+    .join(',');
+
+  const pivotClause = buildPivotWhereClause(
+    params.pivotColumn,
+    params.pivotValue,
+  );
+  const whereClause = pivotClause ? `where ${pivotClause}` : '';
+
+  return `
+    with data${dataColumnsClause} as (
+      ${sqlSource}
+    ),
+    prepared_data as (
+      select ${cols}
+      from data
+    )
+    select
+      row_number() over (order by ts) as id,
+      *
+    from prepared_data
+    ${whereClause}
+    order by ts
+  `;
+}
+
+function buildDebugCounterQuery(params: DebugCounterTrackParams): string {
+  const sqlSource = stripTrailingSemicolons(params.sqlSource);
+  const dataColumnsClause =
+    params.dataColumns !== undefined && params.dataColumns.length > 0
+      ? `(${params.dataColumns.join(', ')})`
+      : '';
+  const ts = params.columns?.ts ?? 'ts';
+  const value = params.columns?.value ?? 'value';
+  const cols = [
+    `${ts} as ts`,
+    `${value} as value`,
+    params.pivotColumn && `${params.pivotColumn} as pivot`,
+  ]
+    .flat()
+    .filter(Boolean)
+    .join(',');
+
+  const pivotClause = buildPivotWhereClause(
+    params.pivotColumn,
+    params.pivotValue,
+  );
+  const whereClause = pivotClause ? `where ${pivotClause}` : '';
+
+  return `
+    with data${dataColumnsClause} as (
+      ${sqlSource}
+    ),
+    prepared_data as (
+      select ${cols}
+      from data
+    )
+    select ts, value
+    from prepared_data
+    ${whereClause}
+    order by ts
+  `;
+}
+
 /**
  * Registers the reusable `DEBUG_SLICE_TRACK_RENDERER` and
  * `DEBUG_COUNTER_TRACK_RENDERER` TrackComponents (plus search support) on
  * `trace`. Safe to call multiple times on the same trace.
  */
 export function registerDebugTrackRenderers(trace: Trace): void {
-  const tableCache = getOrCreateTableCache(trace);
-
   if (
     trace.tracks.getTrackRenderer(DEBUG_SLICE_TRACK_RENDERER.id) === undefined
   ) {
     trace.tracks.registerTrackRenderer(
-      defineTrackComponent<DebugSliceTrackParams>({
+      SliceTrack.defineComponent({
         id: DEBUG_SLICE_TRACK_RENDERER.id,
         schema: DEBUG_SLICE_TRACK_PARAMS_SCHEMA,
-        createInstance: ({
-          trackKey,
-        }): TrackComponentInstance<DebugSliceTrackParams> => {
-          const queue = new AtomicTaskQueue();
-          const tableMemo = new AsyncMemo<TableLease>(queue);
-          let currentParams: DebugSliceTrackParams | undefined;
-          let currentTableName: string | undefined;
-
-          const sliceTrack = SliceTrack.create({
-            trace,
-            uri: trackKey,
-            dataset: () => {
-              const p = currentParams;
-              const src = currentTableName ?? '__uninitialized_debug_slice';
-              const schema = {
-                id: NUM,
-                ts: LONG,
-                dur: LONG,
-                name: STR,
-                ...(p?.colorColumn !== undefined ? {color: UNKNOWN} : {}),
-              };
-              if (p?.pivotColumn !== undefined && p.pivotValue !== undefined) {
-                return new SourceDataset({
-                  schema,
-                  src,
-                  filter: {
-                    col: 'pivot',
-                    eq: deserializeSqlValue(p.pivotValue),
-                  },
-                });
-              }
-              return new SourceDataset({schema, src});
+        trace,
+        dataset: (params) =>
+          new SourceDataset({
+            schema: {
+              id: NUM,
+              ts: LONG,
+              dur: LONG,
+              name: STR,
+              ...(params.colorColumn !== undefined ? {color: UNKNOWN} : {}),
             },
-            getKey: () =>
-              JSON.stringify({
-                pivotColumn: currentParams?.pivotColumn,
-                pivotValue: currentParams?.pivotValue,
-                colorColumn: currentParams?.colorColumn,
-              }),
-            colorizer: (row) => {
-              const colorVal =
-                currentParams?.colorColumn !== undefined
-                  ? sqlValueToReadableString(
-                      (row as {readonly color?: SqlValue}).color,
-                    )
-                  : undefined;
-              return getColorForSlice(colorVal ?? row.name);
-            },
-            detailsPanel: (row) => {
-              const p = currentParams;
-              return new DebugSliceTrackDetailsPanel(
-                trace,
-                p !== undefined
-                  ? () => tableCache.getSliceTableName(p)
-                  : (currentTableName ?? ''),
-                row.id,
-                p?.argSetIdColumn,
-              );
-            },
-          });
-
-          return {
-            render(ctx, params) {
-              currentParams = params;
-              const leaseRes = tableMemo.use({
-                key: getSliceBaseKeyObject(params),
-                compute: () => tableCache.acquireSliceLease(params),
-                retainOn: [
-                  'sqlSource',
-                  'dataColumns',
-                  'ts',
-                  'dur',
-                  'name',
-                  'rawColumns',
-                  'pivotColumn',
-                  'argSetIdColumn',
-                  'colorColumn',
-                ],
-              });
-              if (leaseRes.data === undefined) {
-                return;
-              }
-              currentTableName = leaseRes.data.tableName;
-              return sliceTrack.render(ctx);
-            },
-            getHeight(_params) {
-              return sliceTrack.getHeight();
-            },
-            getSliceVerticalBounds(depth, _params) {
-              return sliceTrack.getSliceVerticalBounds(depth);
-            },
-            getTrackShellButtons(_params) {
-              return sliceTrack.getTrackShellButtons();
-            },
-            onMouseMove(event, params) {
-              currentParams = params;
-              sliceTrack.onMouseMove(event);
-            },
-            onMouseClick(event, params) {
-              currentParams = params;
-              return sliceTrack.onMouseClick(event);
-            },
-            onMouseDoubleClick(event, params) {
-              currentParams = params;
-              return sliceTrack.onMouseDoubleClick(event);
-            },
-            onMouseOut(params) {
-              currentParams = params;
-              sliceTrack.onMouseOut();
-            },
-            renderTooltip(params) {
-              currentParams = params;
-              return sliceTrack.renderTooltip();
-            },
-            getSnapPoint(targetTime, thresholdPx, timescale, params) {
-              currentParams = params;
-              return sliceTrack.getSnapPoint(
-                targetTime,
-                thresholdPx,
-                timescale,
-              );
-            },
-            [Symbol.dispose]() {
-              sliceTrack[Symbol.dispose]();
-              tableMemo.dispose();
-            },
-          };
-        },
-        async resolveEventBounds(eventId, params) {
-          const tableName = await tableCache.getSliceTableName(params);
-          const pivotClause = buildPivotWhereClause(
-            params.pivotColumn,
-            params.pivotValue,
-          );
-          const where = pivotClause
-            ? `id = ${eventId} AND (${pivotClause})`
-            : `id = ${eventId}`;
-          const res = await trace.engine.query(`
-            SELECT ts, dur
-            FROM ${tableName}
-            WHERE ${where}
-          `);
-          const row = res.maybeFirstRow({ts: LONG, dur: LONG});
-          if (row === undefined) return undefined;
-          return {
-            ts: Time.fromRaw(row.ts),
-            dur: Duration.fromRaw(row.dur),
-          };
-        },
-        async findAdjacentEvent(eventId, direction, params) {
-          const tableName = await tableCache.getSliceTableName(params);
-          const pivotClause = buildPivotWhereClause(
-            params.pivotColumn,
-            params.pivotValue,
-          );
-          const filteredSrc = pivotClause
-            ? `(SELECT id, ts FROM ${tableName} WHERE ${pivotClause})`
-            : tableName;
-          const windowFunc = direction === 'next' ? 'LEAD' : 'LAG';
-          const res = await trace.engine.query(`
-            WITH cte AS (
-              SELECT
-                id,
-                ${windowFunc}(id) OVER (ORDER BY ts) AS adjacentId
-              FROM ${filteredSrc}
-            )
-            SELECT adjacentId FROM cte WHERE id = ${eventId}
-          `);
-          const adjacentId = res.maybeFirstRow({
-            adjacentId: NUM_NULL,
-          })?.adjacentId;
-          return adjacentId ?? undefined;
-        },
-        detailsPanel(sel, params) {
-          return new DebugSliceTrackDetailsPanel(
-            trace,
-            () => tableCache.getSliceTableName(params),
-            sel.eventId,
-            params.argSetIdColumn,
-          );
-        },
-        onNodesChanged() {
-          tableCache.pruneUnused();
+            src: buildDebugSliceQuery(params),
+          }),
+        getKey: (params) =>
+          JSON.stringify({
+            pivotColumn: params.pivotColumn,
+            pivotValue: params.pivotValue,
+            colorColumn: params.colorColumn,
+          }),
+        colorizer: (row, params) => {
+          const colorVal =
+            params.colorColumn !== undefined
+              ? sqlValueToReadableString(
+                  (row as {readonly color?: SqlValue}).color,
+                )
+              : undefined;
+          return getColorForSlice(colorVal ?? row.name);
         },
       }),
     );
 
+    trace.selection.registerTrackEventDetailsPanel({
+      id: 'dev.perfetto.DebugSliceDetails',
+      name: 'Debug Slice Details',
+      priority: 10,
+      create(sel, node) {
+        const params = node.getRendererParams(DEBUG_SLICE_TRACK_RENDERER);
+        if (params === undefined) return undefined;
+        return new DebugSliceTrackDetailsPanel(
+          trace,
+          async () => {
+            let rawColumns = params.rawColumns;
+            if (rawColumns === undefined) {
+              const sqlSource = stripTrailingSemicolons(params.sqlSource);
+              const dataColumnsClause =
+                params.dataColumns !== undefined &&
+                params.dataColumns.length > 0
+                  ? `(${params.dataColumns.join(', ')})`
+                  : '';
+              const limitRes = await trace.engine.query(`
+                WITH data${dataColumnsClause} AS (
+                  ${sqlSource}
+                )
+                SELECT *
+                FROM data
+                LIMIT 0
+              `);
+              rawColumns = limitRes.columns();
+            }
+            return `(${buildDebugSliceQuery(params, rawColumns)})`;
+          },
+          sel.eventId,
+          params.argSetIdColumn,
+        );
+      },
+    });
+
     trace.search?.registerNodeSearchProvider({
       name: 'Debug slice tracks',
       async search(nodes, searchTerm, engine) {
-        const grouped = new Map<
-          string,
-          {
-            params: DebugSliceTrackParams;
-            nodes: Array<{trackKey: string; params: DebugSliceTrackParams}>;
-          }
-        >();
-
-        for (const node of nodes) {
-          const params = node.getRendererParams(DEBUG_SLICE_TRACK_RENDERER);
-          if (params === undefined) continue;
-          const baseKey = getSliceBaseKeyString(params);
-          let group = grouped.get(baseKey);
-          if (group === undefined) {
-            group = {params, nodes: []};
-            grouped.set(baseKey, group);
-          }
-          group.nodes.push({trackKey: node.key, params});
-        }
-
-        if (grouped.size === 0) return [];
-
         const searchLiteral = escapeSearchQuery(searchTerm);
         const parsedId = Number(searchTerm);
         const idClause = Number.isInteger(parsedId)
@@ -786,58 +365,25 @@ export function registerDebugTrackRenderers(trace: Trace): void {
           : '';
         const matches = [];
 
-        for (const group of grouped.values()) {
-          const tableName = await tableCache.getSliceTableName(group.params);
-          const hasPivot = group.params.pivotColumn !== undefined;
+        for (const node of nodes) {
+          const params = node.getRendererParams(DEBUG_SLICE_TRACK_RENDERER);
+          if (params === undefined) continue;
           const res = await engine.query(`
-            SELECT
-              id,
-              ts
-              ${hasPivot ? ', pivot' : ''}
-            FROM ${tableName}
+            SELECT id, ts
+            FROM (${buildDebugSliceQuery(params)})
             WHERE name GLOB ${searchLiteral} ${idClause}
             ORDER BY ts
           `);
-
           for (
-            const it = res.iter({
-              id: NUM,
-              ts: LONG,
-              ...(hasPivot ? {pivot: UNKNOWN} : {}),
-            });
+            const it = res.iter({id: NUM, ts: LONG});
             it.valid();
             it.next()
           ) {
-            for (const target of group.nodes) {
-              if (
-                target.params.pivotColumn !== undefined &&
-                target.params.pivotValue !== undefined
-              ) {
-                const expected = deserializeSqlValue(target.params.pivotValue);
-                const actual = it.get('pivot');
-                if (actual !== expected) {
-                  if (
-                    !(
-                      typeof actual === 'bigint' &&
-                      typeof expected === 'number' &&
-                      actual === BigInt(expected)
-                    ) &&
-                    !(
-                      typeof actual === 'number' &&
-                      typeof expected === 'bigint' &&
-                      BigInt(actual) === expected
-                    )
-                  ) {
-                    continue;
-                  }
-                }
-              }
-              matches.push({
-                eventId: it.id,
-                ts: Time.fromRaw(it.ts),
-                trackKey: target.trackKey,
-              });
-            }
+            matches.push({
+              eventId: it.id,
+              ts: Time.fromRaw(it.ts),
+              trackKey: node.key,
+            });
           }
         }
 
@@ -850,122 +396,19 @@ export function registerDebugTrackRenderers(trace: Trace): void {
     trace.tracks.getTrackRenderer(DEBUG_COUNTER_TRACK_RENDERER.id) === undefined
   ) {
     trace.tracks.registerTrackRenderer(
-      defineTrackComponent<DebugCounterTrackParams>({
+      CounterTrack.defineComponent<DebugCounterTrackParams>({
         id: DEBUG_COUNTER_TRACK_RENDERER.id,
         schema: DEBUG_COUNTER_TRACK_PARAMS_SCHEMA,
-        settings: [
-          defineTrackParamSetting({
-            descriptor: yModeDescriptor,
-            getValue: (p: DebugCounterTrackParams): YMode => p.yMode ?? 'value',
-            setValue: (p, yMode) => ({...p, yMode}),
-          }),
-          defineTrackParamSetting({
-            descriptor: yRangeSettingDescriptor,
-            getValue: (p: DebugCounterTrackParams): YRange => p.yRange ?? 'all',
-            setValue: (p, yRange) => ({...p, yRange}),
-          }),
-          defineTrackParamSetting({
-            descriptor: yDisplayDescriptor,
-            getValue: (p: DebugCounterTrackParams): 'zero' | 'minmax' | 'log' =>
-              p.yDisplay ?? 'zero',
-            setValue: (p, yDisplay) => ({...p, yDisplay}),
-          }),
-          defineTrackParamSetting({
-            descriptor: yRangeRoundingDescriptor,
-            getValue: (
-              p: DebugCounterTrackParams,
-            ): 'strict' | 'human_readable' =>
-              p.yRangeRounding ?? 'human_readable',
-            setValue: (p, yRangeRounding) => ({...p, yRangeRounding}),
-          }),
-          defineTrackParamSetting({
-            descriptor: chartSizeDescriptor,
-            getValue: (p: DebugCounterTrackParams): ChartHeightSize =>
-              p.chartHeightSize ?? 1,
-            setValue: (p, chartHeightSize) => ({...p, chartHeightSize}),
-          }),
-        ],
-        createInstance: ({
-          trackKey,
-        }): TrackComponentInstance<DebugCounterTrackParams> => {
-          const queue = new AtomicTaskQueue();
-          const tableMemo = new AsyncMemo<TableLease>(queue);
-          let currentParams: DebugCounterTrackParams | undefined;
-          let currentTableName: string | undefined;
-
-          const counterTrack = CounterTrack.create({
-            trace,
-            uri: trackKey,
-            sqlSource: () => {
-              const p = currentParams;
-              const src = currentTableName ?? '__uninitialized_debug_counter';
-              const pivotClause = buildPivotWhereClause(
-                p?.pivotColumn,
-                p?.pivotValue,
-              );
-              if (pivotClause) {
-                return `SELECT * FROM ${src} WHERE ${pivotClause}`;
-              }
-              return `SELECT * FROM ${src}`;
-            },
-          });
-
-          const syncDisplayOptions = (params: DebugCounterTrackParams) => {
-            counterTrack.setDisplayOptions({
-              yMode: params.yMode ?? 'value',
-              yRange: params.yRange ?? 'all',
-              yDisplay: params.yDisplay ?? 'zero',
-              yRangeRounding: params.yRangeRounding ?? 'human_readable',
-              chartHeightSize: params.chartHeightSize ?? 1,
-            });
-          };
-
-          return {
-            render(ctx, params) {
-              currentParams = params;
-              syncDisplayOptions(params);
-              const leaseRes = tableMemo.use({
-                key: getCounterBaseKeyObject(params),
-                compute: () => tableCache.acquireCounterLease(params),
-                retainOn: [
-                  'sqlSource',
-                  'dataColumns',
-                  'ts',
-                  'value',
-                  'pivotColumn',
-                ],
-              });
-              if (leaseRes.data === undefined) {
-                return;
-              }
-              currentTableName = leaseRes.data.tableName;
-              return counterTrack.render(ctx);
-            },
-            getHeight(params) {
-              syncDisplayOptions(params);
-              return counterTrack.getHeight();
-            },
-            onMouseMove(event, params) {
-              currentParams = params;
-              counterTrack.onMouseMove(event);
-            },
-            onMouseOut(params) {
-              currentParams = params;
-              counterTrack.onMouseOut();
-            },
-            renderTooltip(params) {
-              currentParams = params;
-              return counterTrack.renderTooltip();
-            },
-            [Symbol.dispose]() {
-              counterTrack[Symbol.dispose]();
-              tableMemo.dispose();
-            },
-          };
-        },
-        onNodesChanged() {
-          tableCache.pruneUnused();
-        },
+        trace,
+        settings: counterDisplayParamSettings<DebugCounterTrackParams>(),
+        sqlSource: (params) => buildDebugCounterQuery(params),
+        options: (params) => ({
+          yMode: params.yMode ?? 'value',
+          yRange: params.yRange ?? 'all',
+          yDisplay: params.yDisplay ?? 'zero',
+          yRangeRounding: params.yRangeRounding ?? 'human_readable',
+          chartHeightSize: params.chartHeightSize ?? 1,
+        }),
       }),
     );
   }
@@ -988,18 +431,17 @@ export interface DebugSliceTrackArgs {
  */
 export async function addDebugSliceTrack(args: DebugSliceTrackArgs) {
   registerDebugTrackRenderers(args.trace);
-  const tableCache = getOrCreateTableCache(args.trace);
 
   const titleId = getNextTitleId();
   const titleBase = args.title?.trim() || `Debug Slice Track ${titleId}`;
   const sqlSource = stripTrailingSemicolons(args.data.sqlSource);
+  const dataColumnsClause =
+    args.data.columns !== undefined && args.data.columns.length > 0
+      ? `(${args.data.columns.join(', ')})`
+      : '';
 
   let rawColumns = args.rawColumns;
   if (rawColumns === undefined) {
-    const dataColumnsClause =
-      args.data.columns !== undefined && args.data.columns.length > 0
-        ? `(${args.data.columns.join(', ')})`
-        : '';
     const limitRes = await args.trace.engine.query(`
       WITH data${dataColumnsClause} AS (
         ${sqlSource}
@@ -1027,14 +469,13 @@ export async function addDebugSliceTrack(args: DebugSliceTrackArgs) {
     colorColumn: args.colorColumn,
   };
 
-  // Materialize the base table up front so query errors surface immediately and
-  // pivot values can be enumerated once.
-  const tableName = await tableCache.getSliceTableName(baseParams);
-
   if (args.pivotOn !== undefined) {
     const result = await args.trace.engine.query(`
-      SELECT DISTINCT pivot
-      FROM ${tableName}
+      WITH data${dataColumnsClause} AS (
+        ${sqlSource}
+      )
+      SELECT DISTINCT ${args.pivotOn} AS pivot
+      FROM data
       ORDER BY pivot
     `);
 
@@ -1051,8 +492,11 @@ export async function addDebugSliceTrack(args: DebugSliceTrackArgs) {
       });
       args.trace.currentWorkspace.pinnedTracksNode.addChildLast(trackNode);
     }
-    tableCache.pruneUnused();
   } else {
+    // Validate the query up front so syntax/column errors surface immediately.
+    await args.trace.engine.query(`
+      SELECT * FROM (${buildDebugSliceQuery(baseParams)}) LIMIT 0
+    `);
     const trackNode = new TrackNode({
       name: titleBase,
       removable: true,
@@ -1077,11 +521,14 @@ export interface DebugCounterTrackArgs {
  */
 export async function addDebugCounterTrack(args: DebugCounterTrackArgs) {
   registerDebugTrackRenderers(args.trace);
-  const tableCache = getOrCreateTableCache(args.trace);
 
   const titleId = getNextTitleId();
   const titleBase = args.title?.trim() || `Debug Counter Track ${titleId}`;
   const sqlSource = stripTrailingSemicolons(args.data.sqlSource);
+  const dataColumnsClause =
+    args.data.columns !== undefined && args.data.columns.length > 0
+      ? `(${args.data.columns.join(', ')})`
+      : '';
 
   const baseParams: DebugCounterTrackParams = {
     sqlSource,
@@ -1095,12 +542,13 @@ export async function addDebugCounterTrack(args: DebugCounterTrackArgs) {
     pivotColumn: args.pivotOn,
   };
 
-  const tableName = await tableCache.getCounterTableName(baseParams);
-
   if (args.pivotOn !== undefined) {
     const result = await args.trace.engine.query(`
-      SELECT DISTINCT pivot
-      FROM ${tableName}
+      WITH data${dataColumnsClause} AS (
+        ${sqlSource}
+      )
+      SELECT DISTINCT ${args.pivotOn} AS pivot
+      FROM data
       ORDER BY pivot
     `);
 
@@ -1117,8 +565,11 @@ export async function addDebugCounterTrack(args: DebugCounterTrackArgs) {
       });
       args.trace.currentWorkspace.pinnedTracksNode.addChildLast(trackNode);
     }
-    tableCache.pruneUnused();
   } else {
+    // Validate the query up front so syntax/column errors surface immediately.
+    await args.trace.engine.query(`
+      SELECT * FROM (${buildDebugCounterQuery(baseParams)}) LIMIT 0
+    `);
     const trackNode = new TrackNode({
       name: titleBase,
       removable: true,

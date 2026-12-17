@@ -133,13 +133,15 @@ export function serializeAppState(trace: TraceImpl): SerializedAppState {
   const selection = new Array<SerializedSelection>();
   const stateSel = trace.selection.selection;
   if (stateSel.kind === 'track_event') {
+    const detailsPanelState = trace.selection
+      .getDetailsPanelsForSelection()
+      .map((p) => p.serializatonState())
+      .find((s) => s !== undefined);
     selection.push({
       kind: 'TRACK_EVENT',
       trackKey: stateSel.trackUri,
       eventId: stateSel.eventId.toString(),
-      detailsPanel: trace.selection
-        .getDetailsPanelForSelection()
-        ?.serializatonState(),
+      detailsPanel: detailsPanelState,
     });
   } else if (stateSel.kind === 'area') {
     selection.push({

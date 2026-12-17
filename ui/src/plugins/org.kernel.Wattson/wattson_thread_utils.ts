@@ -14,14 +14,10 @@
 
 import {QUERY_COUNTER_TRACK_RENDERER} from '../../components/tracks/query_counter_track';
 import type {Trace} from '../../public/trace';
-import {
-  THREAD_FACET,
-  THREAD_STATE_FACET,
-  TRACK_KIND_FACET,
-} from '../../public/track';
-import {THREAD_STATE_TRACK_KIND} from '../../public/track_kinds';
+import {THREAD_FACET} from '../../public/track';
 import {TrackNode} from '../../public/workspace';
-import {WATTSON_THREAD_TRACK_KIND} from './track_kinds';
+import {THREAD_STATE_FACET} from '../dev.perfetto.Sched/facets';
+import {WATTSON_THREAD_FACET} from './track_kinds';
 
 export async function addWattsonThreadTrack(
   trace: Trace,
@@ -33,11 +29,7 @@ export async function addWattsonThreadTrack(
   },
 ): Promise<void> {
   const existingTrack = trace.currentWorkspace.flatTracks.find(
-    (t) =>
-      t
-        .getFacet(TRACK_KIND_FACET)
-        ?.kinds.includes(WATTSON_THREAD_TRACK_KIND) &&
-      t.getFacet(THREAD_FACET)?.utid === utid,
+    (t) => t.getFacet(WATTSON_THREAD_FACET)?.utid === utid,
   );
   if (existingTrack) {
     if (options?.pin && !existingTrack.isPinned) {
@@ -89,12 +81,7 @@ export async function addWattsonThreadTrack(
       );
   } else {
     threadNode = trace.currentWorkspace.flatTracks.find(
-      (t) =>
-        t.getFacet(THREAD_STATE_FACET)?.utid === utid ||
-        (t
-          .getFacet(TRACK_KIND_FACET)
-          ?.kinds.includes(THREAD_STATE_TRACK_KIND) &&
-          t.getFacet(THREAD_FACET)?.utid === utid),
+      (t) => t.getFacet(THREAD_STATE_FACET)?.utid === utid,
     );
   }
 
@@ -105,10 +92,7 @@ export async function addWattsonThreadTrack(
       sqlSource,
       modules: ['wattson.tasks.attribution', 'wattson.tasks.task_slices'],
     }),
-    facets: [
-      TRACK_KIND_FACET.bind({kinds: [WATTSON_THREAD_TRACK_KIND]}),
-      THREAD_FACET.bind({utid}),
-    ],
+    facets: [WATTSON_THREAD_FACET.bind({utid}), THREAD_FACET.bind({utid})],
   });
 
   if (threadNode?.parent) {

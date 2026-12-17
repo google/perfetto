@@ -22,11 +22,7 @@ import {DurationWidget} from '../../components/widgets/duration';
 import {Timestamp} from '../../components/widgets/timestamp';
 import type {TrackEventDetailsPanel} from '../../public/details_panel';
 import type {Trace} from '../../public/trace';
-import {
-  defineTrackComponent,
-  defineTrackRendererId,
-  type TrackComponentInstance,
-} from '../../public/track';
+import {defineTrackRendererId} from '../../public/track';
 import {SourceDataset} from '../../trace_processor/dataset';
 import {
   type InferRowType,
@@ -232,137 +228,55 @@ export function registerJsScriptLifecycleTrackRenderer(trace: Trace): void {
   }
 
   trace.tracks.registerTrackRenderer(
-    defineTrackComponent<LoadLine2JsScriptLifecycleTrackParams>({
+    SliceTrack.defineComponent({
       id: LOADLINE2_JS_SCRIPT_LIFECYCLE_TRACK_RENDERER.id,
       schema: LOADLINE2_JS_SCRIPT_LIFECYCLE_TRACK_PARAMS_SCHEMA,
+      trace,
       description:
         'End-to-end JavaScript request, response, background parse, compile, and execute stages.',
-      createInstance: ({
-        trackKey,
-      }): TrackComponentInstance<LoadLine2JsScriptLifecycleTrackParams> => {
-        let currentParams: LoadLine2JsScriptLifecycleTrackParams | undefined;
-
-        const sliceTrack = SliceTrack.create({
-          trace,
-          uri: trackKey,
-          dataset: () =>
-            new SourceDataset({
-              src: currentParams?.src ?? '',
-              schema: JS_SCRIPT_SCHEMA,
-            }),
-          sliceSubtitle: (row) =>
-            `${row.script_kind} • ${row.milestone_status ?? 'unknown'}`,
-          colorizer: (row) =>
-            getColorForSlice(
-              `${row.page}:${row.script_id}:${row.script_name}`,
-              {
-                stripTrailingDigits: false,
-              },
+      dataset: (params) =>
+        new SourceDataset({
+          src: params.src,
+          schema: JS_SCRIPT_SCHEMA,
+        }),
+      sliceSubtitle: (row) =>
+        `${row.script_kind} • ${row.milestone_status ?? 'unknown'}`,
+      colorizer: (row) =>
+        getColorForSlice(`${row.page}:${row.script_id}:${row.script_name}`, {
+          stripTrailingDigits: false,
+        }),
+      fillRatio: (row) => row.bg_parse_cpu_ratio ?? 1,
+      tooltip: (slice) =>
+        renderTooltip(trace, slice, {
+          extras: [
+            m(
+              'div',
+              `${slice.row.script_kind} • ${slice.row.milestone_status ?? 'unknown'}`,
             ),
-          fillRatio: (row) => row.bg_parse_cpu_ratio ?? 1,
-          tooltip: (slice) =>
-            renderTooltip(trace, slice, {
-              extras: [
-                m(
-                  'div',
-                  `${slice.row.script_kind} • ${slice.row.milestone_status ?? 'unknown'}`,
-                ),
-                slice.row.end_to_end_dur !== null &&
-                  m(
-                    'div',
-                    `End-to-end: ${formatDuration(trace, Duration.fromRaw(slice.row.end_to_end_dur))}`,
-                  ),
-                slice.row.bg_parse_dur !== null &&
-                  m(
-                    'div',
-                    `BG parse: ${formatDuration(trace, Duration.fromRaw(slice.row.bg_parse_dur))}`,
-                  ),
-              ],
-            }),
-          detailsPanel: (row) =>
-            createJsScriptDetailsPanel(
-              trace,
-              currentParams?.src ?? '',
-              row.id,
-              row,
-            ),
-        });
-
-        return {
-          render(ctx, params) {
-            currentParams = params;
-            return sliceTrack.render(ctx);
-          },
-          getHeight(_params) {
-            return sliceTrack.getHeight();
-          },
-          getSliceVerticalBounds(depth, _params) {
-            return sliceTrack.getSliceVerticalBounds(depth);
-          },
-          getTrackShellButtons(_params) {
-            return sliceTrack.getTrackShellButtons();
-          },
-          onMouseMove(event, params) {
-            currentParams = params;
-            sliceTrack.onMouseMove(event);
-          },
-          onMouseClick(event, params) {
-            currentParams = params;
-            return sliceTrack.onMouseClick(event);
-          },
-          onMouseDoubleClick(event, params) {
-            currentParams = params;
-            return sliceTrack.onMouseDoubleClick(event);
-          },
-          onMouseOut(params) {
-            currentParams = params;
-            sliceTrack.onMouseOut();
-          },
-          renderTooltip(params) {
-            currentParams = params;
-            return sliceTrack.renderTooltip();
-          },
-          getSnapPoint(targetTime, thresholdPx, timescale, params) {
-            currentParams = params;
-            return sliceTrack.getSnapPoint(targetTime, thresholdPx, timescale);
-          },
-          [Symbol.dispose]() {
-            sliceTrack[Symbol.dispose]();
-          },
-        };
-      },
-      async resolveEventBounds(eventId, params) {
-        const res = await trace.engine.query(`
-          SELECT ts, dur
-          FROM ${params.src}
-          WHERE id = ${eventId}
-        `);
-        const row = res.maybeFirstRow({ts: LONG, dur: LONG});
-        if (row === undefined) return undefined;
-        return {
-          ts: Time.fromRaw(row.ts),
-          dur: Duration.fromRaw(row.dur),
-        };
-      },
-      async findAdjacentEvent(eventId, direction, params) {
-        const windowFunc = direction === 'next' ? 'LEAD' : 'LAG';
-        const res = await trace.engine.query(`
-          WITH cte AS (
-            SELECT
-              id,
-              ${windowFunc}(id) OVER (ORDER BY ts, id) AS adjacentId
-            FROM ${params.src}
-          )
-          SELECT adjacentId FROM cte WHERE id = ${eventId}
-        `);
-        const adjacentId = res.maybeFirstRow({
-          adjacentId: NUM_NULL,
-        })?.adjacentId;
-        return adjacentId ?? undefined;
-      },
-      detailsPanel(sel, params) {
-        return createJsScriptDetailsPanel(trace, params.src, sel.eventId);
-      },
+            slice.row.end_to_end_dur !== null &&
+              m(
+                'div',
+                `End-to-end: ${formatDuration(trace, Duration.fromRaw(slice.row.end_to_end_dur))}`,
+              ),
+            slice.row.bg_parse_dur !== null &&
+              m(
+                'div',
+                `BG parse: ${formatDuration(trace, Duration.fromRaw(slice.row.bg_parse_dur))}`,
+              ),
+          ],
+        }),
     }),
   );
+
+  trace.selection.registerTrackEventDetailsPanel({
+    id: 'org.chromium.LoadLine2.JsScriptDetails',
+    name: 'JS Script Details',
+    create(sel, node) {
+      const params = node.getRendererParams(
+        LOADLINE2_JS_SCRIPT_LIFECYCLE_TRACK_RENDERER,
+      );
+      if (params === undefined) return undefined;
+      return createJsScriptDetailsPanel(trace, params.src, sel.eventId);
+    },
+  });
 }

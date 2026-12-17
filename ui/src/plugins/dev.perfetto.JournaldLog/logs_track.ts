@@ -18,12 +18,8 @@ import {makeColorScheme} from '../../components/colorizer';
 import {HSLColor} from '../../base/color';
 import type {TrackEventDetailsPanel} from '../../public/details_panel';
 import type {Trace} from '../../public/trace';
-import {
-  defineTrackComponent,
-  defineTrackRendererId,
-  type TrackComponentInstance,
-} from '../../public/track';
-import {Duration, Time} from '../../base/time';
+import {defineTrackRendererId} from '../../public/track';
+import {Time} from '../../base/time';
 import {
   LONG,
   NUM,
@@ -173,102 +169,36 @@ export function registerJournaldLogTrackRenderer(trace: Trace): void {
   }
 
   trace.tracks.registerTrackRenderer(
-    defineTrackComponent<JournaldLogTrackParams>({
+    SliceTrack.defineComponent({
       id: JOURNALD_LOG_TRACK_RENDERER.id,
       schema: JOURNALD_LOG_TRACK_PARAMS_SCHEMA,
+      trace,
       rootTableName: 'linux_systemd_journald_logs',
-      createInstance: ({
-        trackKey,
-      }): TrackComponentInstance<JournaldLogTrackParams> => {
-        const sliceTrack = createJournaldLogTrack(trace, trackKey);
-
-        return {
-          render(ctx) {
-            return sliceTrack.render(ctx);
-          },
-          getHeight() {
-            return sliceTrack.getHeight();
-          },
-          getSliceVerticalBounds(depth) {
-            return sliceTrack.getSliceVerticalBounds(depth);
-          },
-          getTrackShellButtons() {
-            return sliceTrack.getTrackShellButtons();
-          },
-          onMouseMove(event) {
-            sliceTrack.onMouseMove(event);
-          },
-          onMouseClick(event) {
-            return sliceTrack.onMouseClick(event);
-          },
-          onMouseDoubleClick(event) {
-            return sliceTrack.onMouseDoubleClick(event);
-          },
-          onMouseOut() {
-            sliceTrack.onMouseOut();
-          },
-          renderTooltip() {
-            return sliceTrack.renderTooltip();
-          },
-          getSnapPoint(targetTime, thresholdPx, timescale) {
-            return sliceTrack.getSnapPoint(targetTime, thresholdPx, timescale);
-          },
-          [Symbol.dispose]() {
-            sliceTrack[Symbol.dispose]();
-          },
-        };
+      initialMaxDepth: 7,
+      dataset: () =>
+        new SourceDataset({
+          src: LOGS_SQL,
+          schema: LOGS_SCHEMA,
+        }),
+      colorizer: (row) => DEPTH_TO_COLOR[row.depth]!,
+      tooltip: (slice) => [m('', m('b', slice.row.tag)), m('', slice.row.msg)],
+      instantStyle: {
+        width: EVT_PX,
+        render: (ctx, r) => ctx.fillRect(r.x, r.y, r.width, r.height),
       },
-      async resolveEventBounds(eventId) {
-        const res = await trace.engine.query(`
-          SELECT ts
-          FROM linux_systemd_journald_logs
-          WHERE id = ${eventId}
-        `);
-        const row = res.maybeFirstRow({ts: LONG});
-        if (row === undefined) return undefined;
-        return {ts: Time.fromRaw(row.ts), dur: Duration.ZERO};
-      },
-      async findAdjacentEvent(eventId, direction) {
-        const windowFunc = direction === 'next' ? 'LEAD' : 'LAG';
-        const res = await trace.engine.query(`
-          WITH cte AS (
-            SELECT
-              id,
-              ${windowFunc}(id) OVER (ORDER BY ts, id) AS adjacentId
-            FROM linux_systemd_journald_logs
-          )
-          SELECT adjacentId FROM cte WHERE id = ${eventId}
-        `);
-        return (
-          res.maybeFirstRow({adjacentId: NUM_NULL})?.adjacentId ?? undefined
-        );
-      },
-      detailsPanel(sel) {
-        return new JournaldLogDetailsPanel(trace, sel.eventId);
-      },
+      sliceLayout: {padding: 2, sliceHeight: 7},
     }),
   );
-}
 
-export function createJournaldLogTrack(trace: Trace, uri: string) {
-  return SliceTrack.create({
-    trace,
-    uri,
-    rootTableName: 'linux_systemd_journald_logs',
-    dataset: new SourceDataset({
-      src: LOGS_SQL,
-      schema: LOGS_SCHEMA,
-    }),
-    initialMaxDepth: 7,
-    colorizer: (row) => DEPTH_TO_COLOR[row.depth]!,
-    tooltip: (slice) => [m('', m('b', slice.row.tag)), m('', slice.row.msg)],
-    instantStyle: {
-      width: EVT_PX,
-      render: (ctx, r) => ctx.fillRect(r.x, r.y, r.width, r.height),
+  trace.selection.registerTrackEventDetailsPanel({
+    id: 'dev.perfetto.JournaldLogDetails',
+    name: 'Journald Log',
+    priority: 10,
+    create(sel, node) {
+      if (node.getRendererParams(JOURNALD_LOG_TRACK_RENDERER) === undefined) {
+        return undefined;
+      }
+      return new JournaldLogDetailsPanel(trace, sel.eventId);
     },
-    sliceLayout: {padding: 2, sliceHeight: 7},
-    detailsPanel: (row) => ({
-      render: () => renderJournaldLogDetails(trace, row),
-    }),
   });
 }

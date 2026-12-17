@@ -71,89 +71,27 @@ function registerExampleTrackRenderers(trace: Trace): void {
     undefined
   ) {
     trace.tracks.registerTrackRenderer(
-      defineTrackComponent<ExampleCustomColorSliceParams>({
+      SliceTrack.defineComponent({
         id: EXAMPLE_CUSTOM_COLOR_SLICE_RENDERER.id,
         schema: EXAMPLE_CUSTOM_COLOR_SLICE_PARAMS_SCHEMA,
         pluginId: 'com.example.Tracks',
-        createInstance: ({
-          trackKey,
-        }): TrackComponentInstance<ExampleCustomColorSliceParams> => {
-          const exampleSchema = {
-            id: NUM,
-            ts: LONG,
-            dur: LONG,
-            name: STR,
-            arg: STR,
-          };
-          let currentParams: ExampleCustomColorSliceParams | undefined;
-          let sliceTrack: SliceTrack<typeof exampleSchema> | undefined;
-
-          const getTrack = (
-            params: ExampleCustomColorSliceParams,
-          ): SliceTrack<typeof exampleSchema> => {
-            if (
-              sliceTrack === undefined ||
-              currentParams?.mode !== params.mode
-            ) {
-              sliceTrack?.[Symbol.dispose]();
-              currentParams = params;
-              sliceTrack = SliceTrack.create({
-                trace,
-                uri: trackKey,
-                dataset: new SourceDataset({
-                  src: 'example_events',
-                  schema: exampleSchema,
-                }),
-                colorizer:
-                  params.mode === 'arg'
-                    ? (row) => getColorForSlice(row.arg)
-                    : () => makeColorScheme(new HSLColor({h: 0, s: 50, l: 50})),
-              });
-            }
-            return sliceTrack;
-          };
-
-          return {
-            render(ctx, params) {
-              return getTrack(params).render(ctx);
+        trace,
+        getKey: (params) => params.mode,
+        dataset: () =>
+          new SourceDataset({
+            src: 'example_events',
+            schema: {
+              id: NUM,
+              ts: LONG,
+              dur: LONG,
+              name: STR,
+              arg: STR,
             },
-            getHeight(params) {
-              return getTrack(params).getHeight();
-            },
-            getSliceVerticalBounds(depth, params) {
-              return getTrack(params).getSliceVerticalBounds(depth);
-            },
-            getTrackShellButtons(params) {
-              return getTrack(params).getTrackShellButtons();
-            },
-            onMouseMove(event, params) {
-              getTrack(params).onMouseMove(event);
-            },
-            onMouseClick(event, params) {
-              return getTrack(params).onMouseClick(event);
-            },
-            onMouseDoubleClick(event, params) {
-              return getTrack(params).onMouseDoubleClick(event);
-            },
-            onMouseOut(params) {
-              getTrack(params).onMouseOut();
-            },
-            renderTooltip(params) {
-              return getTrack(params).renderTooltip();
-            },
-            getSnapPoint(targetTime, thresholdPx, timescale, params) {
-              return getTrack(params).getSnapPoint(
-                targetTime,
-                thresholdPx,
-                timescale,
-              );
-            },
-            [Symbol.dispose]() {
-              sliceTrack?.[Symbol.dispose]();
-              sliceTrack = undefined;
-            },
-          };
-        },
+          }),
+        colorizer: (row, params) =>
+          params.mode === 'arg'
+            ? getColorForSlice(row.arg)
+            : makeColorScheme(new HSLColor({h: 0, s: 50, l: 50})),
       }),
     );
   }
@@ -163,71 +101,26 @@ function registerExampleTrackRenderers(trace: Trace): void {
     undefined
   ) {
     trace.tracks.registerTrackRenderer(
-      defineTrackComponent<ExampleHelpTextSliceParams>({
+      SliceTrack.defineComponent({
         id: EXAMPLE_HELP_TEXT_SLICE_RENDERER.id,
         schema: EXAMPLE_HELP_TEXT_SLICE_PARAMS_SCHEMA,
         pluginId: 'com.example.Tracks',
+        trace,
         description: () => [
           'This track demonstrates how to add help text.',
           m('br'),
           'Use Mithril vnodes for formatting.',
         ],
-        createInstance: ({
-          trackKey,
-        }): TrackComponentInstance<ExampleHelpTextSliceParams> => {
-          const sliceTrack = SliceTrack.create({
-            trace,
-            uri: trackKey,
-            dataset: new SourceDataset({
-              src: 'example_events',
-              schema: {
-                id: NUM,
-                ts: LONG,
-                dur: LONG,
-                name: STR,
-              },
-            }),
-          });
-          return {
-            render(ctx) {
-              return sliceTrack.render(ctx);
+        dataset: () =>
+          new SourceDataset({
+            src: 'example_events',
+            schema: {
+              id: NUM,
+              ts: LONG,
+              dur: LONG,
+              name: STR,
             },
-            getHeight() {
-              return sliceTrack.getHeight();
-            },
-            getSliceVerticalBounds(depth) {
-              return sliceTrack.getSliceVerticalBounds(depth);
-            },
-            getTrackShellButtons() {
-              return sliceTrack.getTrackShellButtons();
-            },
-            onMouseMove(event) {
-              sliceTrack.onMouseMove(event);
-            },
-            onMouseClick(event) {
-              return sliceTrack.onMouseClick(event);
-            },
-            onMouseDoubleClick(event) {
-              return sliceTrack.onMouseDoubleClick(event);
-            },
-            onMouseOut() {
-              sliceTrack.onMouseOut();
-            },
-            renderTooltip() {
-              return sliceTrack.renderTooltip();
-            },
-            getSnapPoint(targetTime, thresholdPx, timescale) {
-              return sliceTrack.getSnapPoint(
-                targetTime,
-                thresholdPx,
-                timescale,
-              );
-            },
-            [Symbol.dispose]() {
-              sliceTrack[Symbol.dispose]();
-            },
-          };
-        },
+          }),
       }),
     );
   }

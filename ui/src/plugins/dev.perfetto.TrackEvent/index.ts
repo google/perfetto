@@ -19,7 +19,6 @@ import {
   THREAD_FACET,
   TP_COUNTER_FACET,
   TP_SLICE_FACET,
-  TRACK_KIND_FACET,
   type TrackFacetValue,
   type TrackRendererBinding,
 } from '../../public/track';
@@ -34,7 +33,6 @@ import {
 } from '../../trace_processor/query_result';
 import {TrackNode} from '../../public/workspace';
 import {ensureExists, assertTrue} from '../../base/assert';
-import {COUNTER_TRACK_KIND, SLICE_TRACK_KIND} from '../../public/track_kinds';
 import {
   registerTraceProcessorSliceTrackRenderer,
   TP_CALLSTACK_FACET,
@@ -64,7 +62,6 @@ import {
 import {
   GROUP_SUMMARY_TRACK_RENDERER,
   registerGroupSummaryTrackRenderer,
-  SLICE_TRACK_SUMMARY_KIND,
 } from '../dev.perfetto.ProcessSummary/group_summary_track';
 import {TrackEventCallstackFlamegraphTab} from './track_event_callstack_flamegraph';
 
@@ -232,7 +229,7 @@ export default class TrackEventPlugin implements PerfettoPlugin {
         continue;
       }
 
-      const kind = isCounter ? COUNTER_TRACK_KIND : SLICE_TRACK_KIND;
+      const kind = isCounter ? 'CounterTrack' : 'SliceTrack';
       const trackIds = rawTrackIds.split(',').map((v) => Number(v));
       const trackName = getTrackName({
         name,
@@ -288,7 +285,6 @@ export default class TrackEventPlugin implements PerfettoPlugin {
             unit: unit ?? undefined,
             description: description ?? undefined,
           }),
-          TRACK_KIND_FACET.bind({kinds: [kind]}),
         );
       } else if (hasData && isState === 1) {
         const trackId = trackIds[0]!;
@@ -298,7 +294,6 @@ export default class TrackEventPlugin implements PerfettoPlugin {
         });
         facets.push(
           TP_SLICE_FACET.bind({trackIds, rootTable: 'state'}),
-          TRACK_KIND_FACET.bind({kinds: [kind]}),
           ...(hasCallstacks === 1
             ? [TP_CALLSTACK_FACET.bind({hasCallstacks: true})]
             : []),
@@ -319,7 +314,6 @@ export default class TrackEventPlugin implements PerfettoPlugin {
             rootTable: 'slice',
             depthTableName,
           }),
-          TRACK_KIND_FACET.bind({kinds: [kind]}),
           ...(hasCallstacks === 1
             ? [TP_CALLSTACK_FACET.bind({hasCallstacks: true})]
             : []),
@@ -333,9 +327,6 @@ export default class TrackEventPlugin implements PerfettoPlugin {
           cpuCount,
           hasSched: false,
         });
-        facets.push(
-          TRACK_KIND_FACET.bind({kinds: [SLICE_TRACK_SUMMARY_KIND]}),
-        );
       }
       const parent = this.findParentTrackNode(
         ctx,

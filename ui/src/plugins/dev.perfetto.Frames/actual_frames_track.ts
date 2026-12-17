@@ -16,22 +16,11 @@ import './styles.scss';
 import m from 'mithril';
 import {z} from 'zod';
 import {HSLColor} from '../../base/color';
-import {Duration, Time} from '../../base/time';
 import {makeColorScheme} from '../../components/colorizer';
 import type {ColorScheme} from '../../base/color_scheme';
-import {
-  LONG,
-  NUM,
-  NUM_NULL,
-  STR,
-  STR_NULL,
-} from '../../trace_processor/query_result';
+import {LONG, NUM, STR, STR_NULL} from '../../trace_processor/query_result';
 import type {Trace} from '../../public/trace';
-import {
-  defineTrackComponent,
-  defineTrackRendererId,
-  type TrackComponentInstance,
-} from '../../public/track';
+import {defineTrackRendererId} from '../../public/track';
 import {SourceDataset} from '../../trace_processor/dataset';
 import {SliceTrack} from '../../components/tracks/slice_track';
 import {ThreadSliceDetailsPanel} from '../../components/details/thread_slice_details_tab';
@@ -150,114 +139,81 @@ export function registerActualFramesTrackRenderer(trace: Trace): void {
   }
 
   trace.tracks.registerTrackRenderer(
-    defineTrackComponent<ActualFramesTrackParams>({
+    SliceTrack.defineComponent({
       id: ACTUAL_FRAMES_TRACK_RENDERER.id,
       schema: ACTUAL_FRAMES_TRACK_PARAMS_SCHEMA,
+      trace,
       rootTableName: (params) => frameTrackRootTableName(params.layerName),
-      createInstance: ({
-        trackKey,
-      }): TrackComponentInstance<ActualFramesTrackParams> => {
-        let track: ReturnType<typeof createActualFramesTrack> | undefined;
-
-        const getOrCreateTrack = (params: ActualFramesTrackParams) => {
-          if (track === undefined) {
-            track = createActualFramesTrack(
-              trace,
-              trackKey,
-              params.maxDepth,
-              params.upid,
-              params.useExperimentalJank,
-              params.layerName,
-            );
-          }
-          return track;
-        };
-
-        return {
-          render(ctx, params) {
-            return getOrCreateTrack(params).render(ctx);
-          },
-          getHeight(params) {
-            return getOrCreateTrack(params).getHeight();
-          },
-          getSliceVerticalBounds(depth, params) {
-            return getOrCreateTrack(params).getSliceVerticalBounds(depth);
-          },
-          getTrackShellButtons(params) {
-            return getOrCreateTrack(params).getTrackShellButtons();
-          },
-          onMouseMove(event, params) {
-            getOrCreateTrack(params).onMouseMove(event);
-          },
-          onMouseClick(event, params) {
-            return getOrCreateTrack(params).onMouseClick(event);
-          },
-          onMouseDoubleClick(event, params) {
-            return getOrCreateTrack(params).onMouseDoubleClick(event);
-          },
-          onMouseOut(params) {
-            getOrCreateTrack(params).onMouseOut();
-          },
-          renderTooltip(params) {
-            return getOrCreateTrack(params).renderTooltip();
-          },
-          getSnapPoint(targetTime, thresholdPx, timescale, params) {
-            return getOrCreateTrack(params).getSnapPoint(
-              targetTime,
-              thresholdPx,
-              timescale,
-            );
-          },
-          [Symbol.dispose]() {
-            track?.[Symbol.dispose]();
-          },
-        };
-      },
-      async resolveEventBounds(eventId, params) {
-        const layerClause =
-          params.layerName === undefined
-            ? ''
-            : `and layer_name = ${sqlValueToSqliteString(params.layerName)}`;
-        const res = await trace.engine.query(`
-          SELECT ts, dur
-          FROM actual_frame_timeline_slice
-          WHERE id = ${eventId} AND upid = ${params.upid} ${layerClause}
-        `);
-        const row = res.maybeFirstRow({ts: LONG, dur: LONG});
-        if (row === undefined) return undefined;
-        return {
-          ts: Time.fromRaw(row.ts),
-          dur: Duration.fromRaw(row.dur),
-        };
-      },
-      async findAdjacentEvent(eventId, direction, params) {
-        const layerClause =
-          params.layerName === undefined
-            ? ''
-            : `and layer_name = ${sqlValueToSqliteString(params.layerName)}`;
-        const windowFunc = direction === 'next' ? 'LEAD' : 'LAG';
-        const res = await trace.engine.query(`
-          WITH cte AS (
-            SELECT
-              id,
-              ${windowFunc}(id) OVER (ORDER BY ts, id) AS adjacentId
-            FROM actual_frame_timeline_slice
-            WHERE upid = ${params.upid} ${layerClause}
-          )
-          SELECT adjacentId FROM cte WHERE id = ${eventId}
-        `);
-        const adjacentId = res.maybeFirstRow({
-          adjacentId: NUM_NULL,
-        })?.adjacentId;
-        return adjacentId ?? undefined;
-      },
-      detailsPanel() {
-        return new ThreadSliceDetailsPanel(trace, {
-          topSections: [new VideoFrameLinkSection(trace)],
-        });
-      },
+      initialMaxDepth: (params) => params.maxDepth,
+      dataset: (params) =>
+        buildActualFramesDataset(params.upid, params.layerName),
+      tooltip: (slice, params) =>
+        renderActualFrameTooltip(slice.row, params.useExperimentalJank),
+      colorizer: (row, params) =>
+        getColorSchemeForJank(
+          params.useExperimentalJank
+            ? row.jank_tag_experimental
+            : row.jank_tag,
+          row.jank_severity_type,
+        ),
     }),
   );
+
+  trace.selection.registerTrackEventDetailsPanel({
+    id: 'dev.perfetto.ActualFramesDetails',
+    name: 'Frame Details',
+    priority: 10,
+    create(_sel, node) {
+      if (node.getRendererParams(ACTUAL_FRAMES_TRACK_RENDERER) === undefined) {
+        return undefined;
+      }
+      return new ThreadSliceDetailsPanel(trace, {
+        topSections: [new VideoFrameLinkSection(trace)],
+      });
+    },
+  });
+}
+
+function renderActualFrameTooltip(
+  row: {
+    readonly jank_tag: string | null;
+    readonly jank_tag_experimental: string | null;
+    readonly jank_type: string;
+  },
+  useExperimentalJankForClassification: boolean,
+): m.Children {
+  const tag = useExperimentalJankForClassification
+    ? row.jank_tag_experimental
+    : row.jank_tag;
+  const jankType = row.jank_type;
+
+  if (tag && tag !== 'No Jank' && tag !== 'None') {
+    const elements: m.Vnode[] = [];
+    elements.push(m('div', {class: 'pf-actual-frames-tooltip__header'}, tag));
+
+    if (jankType && jankType !== 'None' && jankType !== 'Unspecified') {
+      const reasons = jankType
+        .split(',')
+        .map((r) => r.trim())
+        .filter(Boolean);
+      for (const reason of reasons) {
+        const desc = JANK_TYPE_DESCRIPTIONS[reason];
+        elements.push(
+          m('div', {class: 'pf-actual-frames-tooltip__reason'}, [
+            m(
+              'span',
+              {class: 'pf-actual-frames-tooltip__reason-name'},
+              `${reason}: `,
+            ),
+            m('span', desc || 'Rendering performance delay.'),
+          ]),
+        );
+      }
+    }
+
+    return elements;
+  }
+  return undefined;
 }
 
 /**
@@ -285,80 +241,21 @@ export function createActualFramesTrack(
   useExperimentalJankForClassification: boolean,
   layerName?: string,
 ) {
-  const layerClause =
-    layerName === undefined
-      ? ''
-      : `and layer_name = ${sqlValueToSqliteString(layerName)}`;
   return SliceTrack.create({
     trace,
     uri,
-    dataset: new SourceDataset({
-      src: `
-        select * from actual_frame_timeline_slice
-        where upid = ${upid} ${layerClause}
-      `,
-      schema: {
-        id: NUM,
-        name: STR,
-        ts: LONG,
-        dur: LONG,
-        jank_type: STR,
-        jank_tag: STR_NULL,
-        jank_tag_experimental: STR_NULL,
-        jank_severity_type: STR_NULL,
-        arg_set_id: NUM,
-        track_id: NUM,
-      },
-    }),
-    tooltip: (slice) => {
-      const row = slice.row;
-      const tag = useExperimentalJankForClassification
-        ? row.jank_tag_experimental
-        : row.jank_tag;
-      const jankType = row.jank_type;
-
-      if (tag && tag !== 'No Jank' && tag !== 'None') {
-        const elements: m.Vnode[] = [];
-        elements.push(
-          m('div', {class: 'pf-actual-frames-tooltip__header'}, tag),
-        );
-
-        if (jankType && jankType !== 'None' && jankType !== 'Unspecified') {
-          const reasons = jankType
-            .split(',')
-            .map((r) => r.trim())
-            .filter(Boolean);
-          for (const reason of reasons) {
-            const desc = JANK_TYPE_DESCRIPTIONS[reason];
-            elements.push(
-              m('div', {class: 'pf-actual-frames-tooltip__reason'}, [
-                m(
-                  'span',
-                  {class: 'pf-actual-frames-tooltip__reason-name'},
-                  `${reason}: `,
-                ),
-                m('span', desc || 'Rendering performance delay.'),
-              ]),
-            );
-          }
-        }
-
-        return elements;
-      }
-      return undefined;
-    },
-    colorizer: (row) => {
-      return getColorSchemeForJank(
+    dataset: buildActualFramesDataset(upid, layerName),
+    tooltip: (slice) =>
+      renderActualFrameTooltip(slice.row, useExperimentalJankForClassification),
+    colorizer: (row) =>
+      getColorSchemeForJank(
         useExperimentalJankForClassification
           ? row.jank_tag_experimental
           : row.jank_tag,
         row.jank_severity_type,
-      );
-    },
+      ),
     initialMaxDepth: maxDepth,
     rootTableName: frameTrackRootTableName(layerName),
-    // Link, above the standard details, to the captured display-video frame
-    // this composite produced (self-hides when the trace has no video frames).
     detailsPanel: () =>
       new ThreadSliceDetailsPanel(trace, {
         topSections: [new VideoFrameLinkSection(trace)],

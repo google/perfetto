@@ -13,15 +13,9 @@
 // limitations under the License.
 
 import {type AreaSelection, areaSelectionsEqual} from '../../public/selection';
-import {
-  CPU_FACET,
-  SCHED_SLICE_FACET,
-  THREAD_FACET,
-  TRACK_KIND_FACET,
-} from '../../public/track';
-import {CPU_SLICE_TRACK_KIND} from '../../public/track_kinds';
 import type {Engine} from '../../trace_processor/engine';
-import {WATTSON_THREAD_TRACK_KIND} from './track_kinds';
+import {SCHED_SLICE_FACET} from '../dev.perfetto.Sched/facets';
+import {WATTSON_THREAD_FACET} from './track_kinds';
 
 // The tracks in an area selection that Wattson can attribute CPU power to.
 export interface WattsonTrackSelection {
@@ -36,16 +30,12 @@ export function getWattsonTrackSelection(
   const utids: number[] = [];
   for (const node of area.trackNodes ?? []) {
     const sched = node.getFacet(SCHED_SLICE_FACET);
-    const kinds = node.getFacet(TRACK_KIND_FACET)?.kinds;
     if (sched !== undefined) {
       cpus.push(sched.cpu);
-    } else if (kinds?.includes(CPU_SLICE_TRACK_KIND)) {
-      const cpu = node.getFacet(CPU_FACET)?.cpu;
-      if (cpu !== undefined) cpus.push(cpu);
     }
-    if (kinds?.includes(WATTSON_THREAD_TRACK_KIND)) {
-      const utid = node.getFacet(THREAD_FACET)?.utid;
-      if (utid !== undefined) utids.push(utid);
+    const wattsonThread = node.getFacet(WATTSON_THREAD_FACET);
+    if (wattsonThread !== undefined) {
+      utids.push(wattsonThread.utid);
     }
   }
   return {cpus, utids};

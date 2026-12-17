@@ -14,11 +14,7 @@
 
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
-import {
-  PROCESS_FACET,
-  THREAD_FACET,
-  TRACK_KIND_FACET,
-} from '../../public/track';
+import {PROCESS_FACET, THREAD_FACET} from '../../public/track';
 import {getThreadOrProcUri} from '../../public/utils';
 import {
   LONG_NULL,
@@ -35,7 +31,6 @@ import {
 import {
   GROUP_SUMMARY_TRACK_RENDERER,
   registerGroupSummaryTrackRenderer,
-  SLICE_TRACK_SUMMARY_KIND,
 } from './group_summary_track';
 
 // This plugin is responsible for adding summary tracks for process and thread
@@ -180,9 +175,6 @@ export default class implements PerfettoPlugin {
             hasSched,
           }),
         );
-        trackNode.setFacet(TRACK_KIND_FACET, {
-          kinds: [SLICE_TRACK_SUMMARY_KIND],
-        });
         if (upid !== null) {
           trackNode.setFacet(PROCESS_FACET, {upid});
         }

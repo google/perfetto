@@ -26,7 +26,7 @@ import {
   type FlamegraphChartSegment,
 } from '../../../../../components/widgets/charts/flamegraph_chart';
 import type {Trace} from '../../../../../public/trace';
-import {SMAPS_TRACK_KIND} from '../../../../../public/track_kinds';
+import {SMAPS_TRACK_RENDERER} from '../../../../dev.perfetto.Smaps';
 import {LONG, NUM, STR} from '../../../../../trace_processor/query_result';
 import {Callout} from '../../../../../widgets/callout';
 import {Intent} from '../../../../../widgets/common';
@@ -265,7 +265,7 @@ export class MemoryMap implements m.ClassComponent<MemoryMapAttrs> {
     const smapsTrackNode = findProcessTrack(
       trace,
       upid,
-      (k) => k === SMAPS_TRACK_KIND,
+      (t) => t.renderer?.id === SMAPS_TRACK_RENDERER.id,
     );
 
     return m(

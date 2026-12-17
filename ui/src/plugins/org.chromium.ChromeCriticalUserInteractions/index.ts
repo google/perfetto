@@ -12,20 +12,97 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import {
+  QUERY_SLICE_TRACK_RENDERER,
+  registerQuerySliceTrackRenderer,
+} from '../../components/tracks/query_slice_track';
+import type {TrackEventDetailsPanel} from '../../public/details_panel';
 import type {PerfettoPlugin} from '../../public/plugin';
+import type {TrackEventSelection} from '../../public/selection';
 import type {Trace} from '../../public/trace';
 import {TrackNode} from '../../public/workspace';
-import {
-  CRITICAL_USER_INTERACTION_TRACK_RENDERER,
-  registerCriticalUserInteractionTrackRenderer,
-} from './critical_user_interaction_track';
+import {STR} from '../../trace_processor/query_result';
+import {GenericSliceDetailsTab} from './generic_slice_details_tab';
+import {PageLoadDetailsPanel} from './page_load_details_panel';
+import {StartupDetailsPanel} from './startup_details_panel';
+import {WebContentInteractionPanel} from './web_content_interaction_details_panel';
+
+// The scoped_id is not a unique identifier within the table; generate a unique
+// id from type and scoped_id on the fly to use for slice selection.
+const INTERACTIONS_SQL = `
+  SELECT
+    hash(type, scoped_id) AS id,
+    scoped_id AS scopedId,
+    name,
+    ts,
+    dur,
+    type
+  FROM chrome_interactions
+`;
+
+function createInteractionDetailsPanel(
+  trace: Trace,
+  id: number,
+  type: string,
+): TrackEventDetailsPanel {
+  switch (type) {
+    case 'chrome_page_loads':
+      return new PageLoadDetailsPanel(trace, id);
+    case 'chrome_startups':
+      return new StartupDetailsPanel(trace, id);
+    case 'chrome_web_content_interactions':
+      return new WebContentInteractionPanel(trace, id);
+    default:
+      return new GenericSliceDetailsTab(
+        trace,
+        'chrome_interactions',
+        id,
+        'Chrome Interaction',
+      );
+  }
+}
+
+class CriticalUserInteractionDetailsPanel implements TrackEventDetailsPanel {
+  private inner?: TrackEventDetailsPanel;
+
+  constructor(
+    private readonly trace: Trace,
+    private readonly eventId: number,
+  ) {}
+
+  async load(sel: TrackEventSelection): Promise<void> {
+    const res = await this.trace.engine.query(`
+      SELECT type
+      FROM (${INTERACTIONS_SQL})
+      WHERE id = ${this.eventId}
+    `);
+    const type = res.maybeFirstRow({type: STR})?.type ?? '';
+    this.inner = createInteractionDetailsPanel(this.trace, this.eventId, type);
+    await this.inner.load?.(sel);
+  }
+
+  render() {
+    return this.inner?.render();
+  }
+}
 
 export default class implements PerfettoPlugin {
   static readonly id = 'org.chromium.CriticalUserInteraction';
   async onTraceLoad(ctx: Trace): Promise<void> {
     await ctx.engine.query('include perfetto module chrome.interactions;');
 
-    registerCriticalUserInteractionTrackRenderer(ctx);
+    registerQuerySliceTrackRenderer(ctx);
+
+    const trackKeys = new Set<string>();
+    ctx.selection.registerTrackEventDetailsPanel({
+      id: 'org.chromium.CriticalUserInteraction.Details',
+      name: 'Chrome Interaction',
+      priority: 10,
+      create(sel, node) {
+        if (!trackKeys.has(node.key)) return undefined;
+        return new CriticalUserInteractionDetailsPanel(ctx, sel.eventId);
+      },
+    });
 
     const uri = `/critical_user_interactions`;
 
@@ -36,8 +113,13 @@ export default class implements PerfettoPlugin {
         const track = new TrackNode({
           uri,
           name: 'Chrome Interactions',
-          renderer: CRITICAL_USER_INTERACTION_TRACK_RENDERER.bind({}),
+          renderer: QUERY_SLICE_TRACK_RENDERER.bind({
+            sqlSource: INTERACTIONS_SQL,
+            hasId: true,
+            modules: ['chrome.interactions'],
+          }),
         });
+        trackKeys.add(track.key);
         ctx.currentWorkspace.addChildInOrder(track);
         track.pin();
       },

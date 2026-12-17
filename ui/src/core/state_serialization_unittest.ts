@@ -122,19 +122,26 @@ function registerDetailsPanelTrack(
         }
         return undefined;
       },
-      detailsPanel: () => {
-        const panel: TrackEventDetailsPanel = {
-          render: () => null,
-          serialization: {
-            schema: z.object({tab: z.string()}),
-            state: {tab: 'cpu'},
-          },
-        };
-        latestPanel = panel;
-        return panel;
-      },
     }),
   );
+  trace.selection.registerTrackEventDetailsPanel({
+    id: 'test.DetailsPanel',
+    name: 'Details',
+    create(_sel, node) {
+      if (node.getRendererParams(DETAILS_PANEL_TRACK_RENDERER) === undefined) {
+        return undefined;
+      }
+      const panel: TrackEventDetailsPanel = {
+        render: () => null,
+        serialization: {
+          schema: z.object({tab: z.string()}),
+          state: {tab: 'cpu'},
+        },
+      };
+      latestPanel = panel;
+      return panel;
+    },
+  });
   trace.defaultWorkspace.addChildLast(
     new TrackNode({
       uri,
@@ -213,7 +220,7 @@ describe('state serialization', () => {
 
     await vi.waitFor(() => {
       expect(
-        trace2.selection.getDetailsPanelForSelection()?.serializatonState(),
+        trace2.selection.getDetailsPanelsForSelection()[0]?.serializatonState(),
       ).toEqual({tab: 'mem'});
     });
   });
@@ -253,7 +260,7 @@ describe('state serialization', () => {
         dur: 500n,
       });
     });
-    expect(trace2.selection.getDetailsPanelForSelection()).toBeUndefined();
+    expect(trace2.selection.getDetailsPanelsForSelection()).toEqual([]);
   });
 
   test('serialize and deserialize TrackNode', () => {

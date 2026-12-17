@@ -79,16 +79,24 @@ export function registerProcessStateCountTrackRenderer(trace: Trace): void {
       id: PROCESS_STATE_COUNT_TRACK_RENDERER.id,
       schema: PROCESS_STATE_COUNT_TRACK_PARAMS_SCHEMA,
       description: (params) => params.description,
-      createInstance: ({
-        trackKey,
-      }): TrackComponentInstance<ProcessStateCountTrackParams> => {
-        let track: ProcessStateCountTrack | undefined;
-        let currentKey: string | undefined;
+      createInstance: (
+        {trackKey},
+        initialParams,
+      ): TrackComponentInstance<ProcessStateCountTrackParams> => {
+        const getKey = (params: ProcessStateCountTrackParams) =>
+          `${params.concurrencyTable}|${params.state}|${params.trackKind}`;
+
+        let currentKey = getKey(initialParams);
+        let track = new ProcessStateCountTrack(
+          trace,
+          trackKey,
+          toCountSource(initialParams),
+        );
 
         const ensureTrack = (params: ProcessStateCountTrackParams) => {
-          const key = `${params.concurrencyTable}|${params.state}|${params.trackKind}`;
-          if (track === undefined || currentKey !== key) {
-            track?.[Symbol.dispose]?.();
+          const key = getKey(params);
+          if (currentKey !== key) {
+            track[Symbol.dispose]();
             track = new ProcessStateCountTrack(
               trace,
               trackKey,
@@ -119,7 +127,7 @@ export function registerProcessStateCountTrackRenderer(trace: Trace): void {
             return ensureTrack(params).renderTooltip();
           },
           [Symbol.dispose]() {
-            track?.[Symbol.dispose]?.();
+            track[Symbol.dispose]();
           },
         };
       },
@@ -134,11 +142,19 @@ export function registerProcessStateCountTrackRenderer(trace: Trace): void {
           dur: Duration.fromRaw(row.dur),
         };
       },
-      detailsPanel(_sel, params) {
-        return new ProcessesInStatePanel(trace, toCountSource(params));
-      },
     }),
   );
+
+  trace.selection.registerTrackEventDetailsPanel({
+    id: 'com.android.ProcessState.CountDetails',
+    name: 'Processes in State',
+    priority: 10,
+    create(_sel, node) {
+      const params = node.getRendererParams(PROCESS_STATE_COUNT_TRACK_RENDERER);
+      if (params === undefined) return undefined;
+      return new ProcessesInStatePanel(trace, toCountSource(params));
+    },
+  });
 }
 
 /** What a count track counts. */

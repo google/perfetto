@@ -18,8 +18,7 @@ import type {VerticalBounds} from '../base/geom';
 import {Registry} from '../base/registry';
 import type {time} from '../base/time';
 import type {TimeScale} from '../base/time_scale';
-import type {TrackEventDetailsPanel} from '../public/details_panel';
-import type {TrackEventDetails, TrackEventSelection} from '../public/selection';
+import type {TrackEventDetails} from '../public/selection';
 import type {
   Overlay,
   SnapPoint,
@@ -31,7 +30,6 @@ import type {
   TrackManager,
   TrackMouseEvent,
   TrackRenderContext,
-  TrackRenderer,
   TrackSetting,
 } from '../public/track';
 import type {TrackNode} from '../public/workspace';
@@ -45,12 +43,36 @@ import {
 import type {TraceImpl} from './trace_impl';
 import type {WorkspaceManagerImpl} from './workspace_manager';
 
+/**
+ * Internal params-bound view of a mounted `TrackComponentInstance`, exposed on
+ * `TrackWrapper.track` for the timeline rendering layer.
+ */
+export interface BoundTrackInstance {
+  readonly rootTableName?: string;
+  readonly settings?: ReadonlyArray<TrackSetting<unknown>>;
+  render(ctx: TrackRenderContext): TrackGeometry | void;
+  getSliceVerticalBounds?(depth: number): VerticalBounds | undefined;
+  getHeight?(): number;
+  getTrackShellButtons?(): m.Children;
+  onMouseMove?(event: TrackMouseEvent): void;
+  onMouseClick?(event: TrackMouseEvent): boolean;
+  onMouseDoubleClick?(event: TrackMouseEvent): boolean;
+  onMouseOut?(): void;
+  renderTooltip?(): m.Children;
+  getSelectionDetails?(eventId: number): Promise<TrackEventDetails | undefined>;
+  getSnapPoint?(
+    targetTime: time,
+    thresholdPx: number,
+    timescale: TimeScale,
+  ): SnapPoint | undefined;
+}
+
 export interface TrackWrapper {
   readonly key: string;
   readonly pluginId?: string;
   readonly feature?: FeatureName;
   readonly description?: string | (() => m.Children);
-  readonly track: TrackRenderer;
+  readonly track: BoundTrackInstance;
   render(ctx: TrackRenderContext): void;
   getError(): Error | undefined;
   getGeometry(): TrackGeometry | undefined;
@@ -223,7 +245,10 @@ export class TrackManagerImpl implements TrackManager, Disposable {
     let entry = this.mountedInstances.get(instanceKey);
     if (entry === undefined) {
       try {
-        const instance = component.createInstance({trackKey: node.key});
+        const instance = component.createInstance(
+          {trackKey: node.key},
+          parsed.data,
+        );
         entry = {
           rendererId: binding.id,
           trackKey: node.key,
@@ -307,21 +332,6 @@ export class TrackManagerImpl implements TrackManager, Disposable {
   }
 
   /**
-   * Creates a details panel for a selected track event on a TrackComponent node.
-   */
-  createDetailsPanel(
-    sel: TrackEventSelection,
-  ): TrackEventDetailsPanel | undefined {
-    const node = this.workspaces?.findTrackByKey(sel.trackUri);
-    if (node?.renderer === undefined) return undefined;
-    const component = this.components.tryGet(node.renderer.id);
-    if (component?.detailsPanel === undefined) return undefined;
-    const parsed = node.parseRendererParams(component.schema);
-    if (!parsed.ok) return undefined;
-    return component.detailsPanel(sel, parsed.data);
-  }
-
-  /**
    * Disposes any mounted TrackComponentInstance whose TrackNode is no longer
    * present in any workspace.
    */
@@ -382,7 +392,7 @@ function createErrorTrackWrapper(
   error: Error,
   pluginId?: string,
 ): TrackWrapper {
-  const noopRenderer: TrackRenderer = {
+  const noopRenderer: BoundTrackInstance = {
     render: () => {},
   };
   return {
@@ -406,7 +416,7 @@ class ComponentNodeWrapper implements TrackWrapper {
   readonly key: string;
   readonly pluginId?: string;
   readonly description?: string | (() => m.Children);
-  readonly track: TrackRenderer;
+  readonly track: BoundTrackInstance;
 
   constructor(
     private readonly node: TrackNode,
@@ -479,10 +489,6 @@ class ComponentNodeWrapper implements TrackWrapper {
       getSelectionDetails: component.resolveEventBounds
         ? (eventId: number) =>
             component.resolveEventBounds!(eventId, this.params)
-        : undefined,
-      detailsPanel: component.detailsPanel
-        ? (sel: TrackEventSelection) =>
-            component.detailsPanel!(sel, this.params)
         : undefined,
       getSnapPoint: (
         targetTime: time,

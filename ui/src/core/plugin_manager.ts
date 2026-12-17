@@ -341,9 +341,9 @@ function createTraceProxy(trace: TraceImpl, pluginId: string): TraceImpl {
           setOwner(tab, pluginId);
           trace.selection.registerAreaSelectionTab(tab);
         },
-        registerTrackEventSelectionTab(tab) {
-          setOwner(tab, pluginId);
-          trace.selection.registerTrackEventSelectionTab(tab);
+        registerTrackEventDetailsPanel(provider) {
+          setOwner(provider, pluginId);
+          return trace.selection.registerTrackEventDetailsPanel(provider);
         },
       });
     },

@@ -102,23 +102,30 @@ export default class AndroidInputLifecyclePlugin implements PerfettoPlugin {
       new RelatedEventsOverlay(trace, () => this.getConnections(trace, source)),
     );
 
-    trace.selection.registerTrackEventSelectionTab({
+    trace.selection.registerTrackEventDetailsPanel({
       id: 'android_input_lifecycle',
       name: 'Input Lifecycle',
-      render: () => {
-        const {data: rows, isPending} = this.useRows(trace, source);
-        if (!rows || rows.length === 0) return undefined;
+      create: (_sel, node) => {
+        const sliceFacet = node.getFacet(TP_SLICE_FACET);
+        const isSliceTable =
+          sliceFacet !== undefined &&
+          (sliceFacet.rootTable === undefined ||
+            sliceFacet.rootTable === 'slice');
+        if (!isSliceTable) return undefined;
         return {
-          isLoading: isPending,
-          content: m(AndroidInputLifecycleTab, {
-            trace,
-            rows,
-            visibleRowIds: this.visibleRowIds,
-            pinningManager,
-            onToggleVisibility: (rowId) => this.toggleVisibility(rowId),
-            onToggleAllVisibility: () => this.toggleAllVisibility(rows),
-            activeExtensions,
-          }),
+          render: () => {
+            const {data: rows} = this.useRows(trace, source);
+            if (!rows || rows.length === 0) return undefined;
+            return m(AndroidInputLifecycleTab, {
+              trace,
+              rows,
+              visibleRowIds: this.visibleRowIds,
+              pinningManager,
+              onToggleVisibility: (rowId) => this.toggleVisibility(rowId),
+              onToggleAllVisibility: () => this.toggleAllVisibility(rows),
+              activeExtensions,
+            });
+          },
         };
       },
     });

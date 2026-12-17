@@ -16,20 +16,18 @@ import m from 'mithril';
 import {z} from 'zod';
 import {valueIfAllEqual} from '../../base/array_utils';
 import {Icons} from '../../base/semantic_icons';
-import {Duration, Time} from '../../base/time';
+import {Time} from '../../base/time';
 import {materialColorScheme} from '../../components/colorizer';
 import type {Cpu} from '../../components/cpu';
 import {SliceTrack} from '../../components/tracks/slice_track';
 import type {Storage, Trace} from '../../public/trace';
 import {
-  defineTrackComponent,
   defineTrackParamSetting,
   defineTrackRendererId,
-  type TrackComponentInstance,
   type TrackSettingDescriptor,
 } from '../../public/track';
 import {SourceDataset} from '../../trace_processor/dataset';
-import {LONG, NUM, NUM_NULL, STR} from '../../trace_processor/query_result';
+import {LONG, NUM, STR} from '../../trace_processor/query_result';
 import {escapeGlob, escapeSearchQuery} from '../../trace_processor/query_utils';
 import {sqlValueToSqliteString} from '../../trace_processor/sql_utils';
 import {MenuItem} from '../../widgets/menu';
@@ -124,9 +122,11 @@ export function registerFtraceTrackRenderer(
   };
 
   trace.tracks.registerTrackRenderer(
-    defineTrackComponent<FtraceTrackParams>({
+    SliceTrack.defineComponent({
       id: FTRACE_TRACK_RENDERER.id,
       schema: FTRACE_TRACK_PARAMS_SCHEMA,
+      trace,
+      rootTableName: 'ftrace_event',
       description: (params) =>
         `Ftrace events for CPU ${params.cpuLabel ?? params.ucpu}`,
       settings: [
@@ -148,138 +148,51 @@ export function registerFtraceTrackRenderer(
           }),
         }),
       ],
-      createInstance: ({
-        trackKey,
-      }): TrackComponentInstance<FtraceTrackParams> => {
-        let currentParams: FtraceTrackParams | undefined;
-
-        const sliceTrack = SliceTrack.create({
-          trace,
-          uri: trackKey,
-          rootTableName: 'ftrace_event',
-          dataset: () => {
-            // This dataset can change depending on the filter settings, so we
-            // pass a function in here instead of a static dataset. This
-            // function is called every render cycle by the track to see if the
-            // dataset has changed.
-            const whereParts = buildEventWhereParts(
-              storage.get().filter.excludeList,
-              currentParams?.eventFilter,
-            );
-            const whereClause =
-              whereParts.length > 0 ? `WHERE ${whereParts.join(' AND ')}` : '';
-            return new SourceDataset({
-              src: `
-                SELECT *
-                FROM ftrace_event
-                ${whereClause}
-              `,
-              schema: {
-                id: NUM,
-                ts: LONG,
-                name: STR,
-                cpu: NUM,
-              },
-              filter: {
-                col: 'ucpu',
-                eq: currentParams?.ucpu ?? -1,
-              },
-            });
-          },
-          colorizer: (row) => materialColorScheme(row.name),
-          instantStyle: {
-            width: FTRACE_INSTANT_WIDTH_PX,
-            render: (ctx, r) => ctx.fillRect(r.x, r.y, r.width, r.height),
-          },
-          tooltip: (row) => row.row.name,
-          detailsPanel: (row) => new FtraceEventDetailsPanel(trace, row.id),
-        });
-
-        return {
-          render(ctx, params) {
-            currentParams = params;
-            return sliceTrack.render(ctx);
-          },
-          getHeight(_params) {
-            return sliceTrack.getHeight();
-          },
-          getSliceVerticalBounds(depth, _params) {
-            return sliceTrack.getSliceVerticalBounds(depth);
-          },
-          getTrackShellButtons(_params) {
-            return sliceTrack.getTrackShellButtons();
-          },
-          onMouseMove(event, params) {
-            currentParams = params;
-            sliceTrack.onMouseMove(event);
-          },
-          onMouseClick(event, params) {
-            currentParams = params;
-            return sliceTrack.onMouseClick(event);
-          },
-          onMouseDoubleClick(event, params) {
-            currentParams = params;
-            return sliceTrack.onMouseDoubleClick(event);
-          },
-          onMouseOut(params) {
-            currentParams = params;
-            sliceTrack.onMouseOut();
-          },
-          renderTooltip(params) {
-            currentParams = params;
-            return sliceTrack.renderTooltip();
-          },
-          getSnapPoint(targetTime, thresholdPx, timescale, params) {
-            currentParams = params;
-            return sliceTrack.getSnapPoint(targetTime, thresholdPx, timescale);
-          },
-          [Symbol.dispose]() {
-            sliceTrack[Symbol.dispose]();
-          },
-        };
-      },
-      async resolveEventBounds(eventId, params) {
-        const res = await trace.engine.query(`
-          SELECT ts
-          FROM ftrace_event
-          WHERE id = ${eventId} AND ucpu = ${params.ucpu}
-        `);
-        const row = res.maybeFirstRow({ts: LONG});
-        if (row === undefined) return undefined;
-        return {
-          ts: Time.fromRaw(row.ts),
-          dur: Duration.ZERO,
-        };
-      },
-      async findAdjacentEvent(eventId, direction, params) {
-        const whereParts = [
-          `ucpu = ${params.ucpu}`,
-          ...buildEventWhereParts(
-            storage.get().filter.excludeList,
-            params.eventFilter,
-          ),
-        ];
-        const windowFunc = direction === 'next' ? 'LEAD' : 'LAG';
-        const res = await trace.engine.query(`
-          WITH cte AS (
-            SELECT
-              id,
-              ${windowFunc}(id) OVER (ORDER BY ts, id) AS adjacentId
+      dataset: (params) => {
+        const whereParts = buildEventWhereParts(
+          storage.get().filter.excludeList,
+          params.eventFilter,
+        );
+        const whereClause =
+          whereParts.length > 0 ? `WHERE ${whereParts.join(' AND ')}` : '';
+        return new SourceDataset({
+          src: `
+            SELECT *
             FROM ftrace_event
-            WHERE ${whereParts.join(' AND ')}
-          )
-          SELECT adjacentId FROM cte WHERE id = ${eventId}
-        `);
-        const adjacentId = res.maybeFirstRow({
-          adjacentId: NUM_NULL,
-        })?.adjacentId;
-        return adjacentId ?? undefined;
+            ${whereClause}
+          `,
+          schema: {
+            id: NUM,
+            ts: LONG,
+            name: STR,
+            cpu: NUM,
+          },
+          filter: {
+            col: 'ucpu',
+            eq: params.ucpu,
+          },
+        });
       },
-      detailsPanel(sel) {
-        return new FtraceEventDetailsPanel(trace, sel.eventId);
+      colorizer: (row) => materialColorScheme(row.name),
+      instantStyle: {
+        width: FTRACE_INSTANT_WIDTH_PX,
+        render: (ctx, r) => ctx.fillRect(r.x, r.y, r.width, r.height),
       },
+      tooltip: (row) => row.row.name,
     }),
   );
+
+  trace.selection.registerTrackEventDetailsPanel({
+    id: 'dev.perfetto.FtraceDetails',
+    name: 'Ftrace Event',
+    priority: 10,
+    create(sel, node) {
+      if (node.getRendererParams(FTRACE_TRACK_RENDERER) === undefined) {
+        return undefined;
+      }
+      return new FtraceEventDetailsPanel(trace, sel.eventId);
+    },
+  });
 
   trace.search?.registerNodeSearchProvider({
     name: 'Ftrace tracks',

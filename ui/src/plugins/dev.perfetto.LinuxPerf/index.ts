@@ -17,10 +17,8 @@ import type {Trace} from '../../public/trace';
 import {
   CPU_FACET,
   TP_COUNTER_FACET,
-  TRACK_KIND_FACET,
   type TrackFacetValue,
 } from '../../public/track';
-import {COUNTER_TRACK_KIND} from '../../public/track_kinds';
 import {TrackNode} from '../../public/workspace';
 import {NUM, NUM_NULL, STR_NULL} from '../../trace_processor/query_result';
 import TraceProcessorTrackPlugin from '../dev.perfetto.TraceProcessorTrack';
@@ -57,7 +55,6 @@ export default class LinuxPerfPlugin implements PerfettoPlugin {
           trackId: it.id,
           unit: it.unit ?? undefined,
         }),
-        TRACK_KIND_FACET.bind({kinds: [COUNTER_TRACK_KIND]}),
       ];
       if (it.cpu !== null) {
         facets.push(CPU_FACET.bind({cpu: it.cpu}));

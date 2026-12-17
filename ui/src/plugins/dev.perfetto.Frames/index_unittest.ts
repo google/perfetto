@@ -122,7 +122,10 @@ function fakeTrace(args: FakeTraceArgs) {
           ),
       }),
     },
-    selection: {registerAreaSelectionTab: () => {}},
+    selection: {
+      registerAreaSelectionTab: () => {},
+      registerTrackEventDetailsPanel: () => ({[Symbol.dispose]: () => {}}),
+    },
   } as unknown as Trace;
   return {trace, renderers, groups};
 }

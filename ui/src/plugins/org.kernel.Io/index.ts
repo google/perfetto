@@ -15,8 +15,6 @@
 import {QUERY_COUNTER_TRACK_RENDERER} from '../../components/tracks/query_counter_track';
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
-import {TRACK_KIND_FACET} from '../../public/track';
-import {COUNTER_TRACK_KIND} from '../../public/track_kinds';
 import {TrackNode} from '../../public/workspace';
 import type {Engine} from '../../trace_processor/engine';
 import {NUM} from '../../trace_processor/query_result';
@@ -43,7 +41,6 @@ export default class implements PerfettoPlugin {
           `,
           modules: ['linux.block_io'],
         }),
-        facets: [TRACK_KIND_FACET.bind({kinds: [COUNTER_TRACK_KIND]})],
       });
       group.addChildInOrder(node);
     }

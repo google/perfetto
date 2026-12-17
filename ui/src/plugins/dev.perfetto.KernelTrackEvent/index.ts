@@ -21,9 +21,7 @@ import {
   THREAD_FACET,
   TP_COUNTER_FACET,
   TP_SLICE_FACET,
-  TRACK_KIND_FACET,
 } from '../../public/track';
-import {COUNTER_TRACK_KIND, SLICE_TRACK_KIND} from '../../public/track_kinds';
 import {TrackNode} from '../../public/workspace';
 import {
   LONG_NULL,
@@ -156,11 +154,7 @@ export default class implements PerfettoPlugin {
               trackId,
               trackName: displayTrackName,
             }),
-            facets: [
-              TP_COUNTER_FACET.bind({trackId}),
-              TRACK_KIND_FACET.bind({kinds: [COUNTER_TRACK_KIND]}),
-              ...sharedFacets,
-            ],
+            facets: [TP_COUNTER_FACET.bind({trackId}), ...sharedFacets],
           })
         : new TrackNode({
             name: displayTrackName,
@@ -171,7 +165,6 @@ export default class implements PerfettoPlugin {
             }),
             facets: [
               TP_SLICE_FACET.bind({trackIds: [trackId], rootTable: 'slice'}),
-              TRACK_KIND_FACET.bind({kinds: [SLICE_TRACK_KIND]}),
               ...sharedFacets,
             ],
           });

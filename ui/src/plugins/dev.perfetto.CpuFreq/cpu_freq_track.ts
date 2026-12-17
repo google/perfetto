@@ -40,7 +40,6 @@ import {
   type TrackComponentInstance,
   type TrackMouseEvent,
   type TrackRenderContext,
-  type TrackRenderer,
 } from '../../public/track';
 import {Icons} from '../../base/semantic_icons';
 import {Anchor} from '../../widgets/anchor';
@@ -114,37 +113,11 @@ export function registerCpuFreqTrackRenderer(trace: Trace): void {
             'Documentation',
           ),
         ]),
-      createInstance: (): TrackComponentInstance<CpuFreqTrackParams> => {
-        let track: CpuFreqTrack | undefined;
-
-        const getOrCreateTrack = (params: CpuFreqTrackParams): CpuFreqTrack => {
-          if (track === undefined) {
-            track = new CpuFreqTrack(params, trace);
-          }
-          return track;
-        };
-
-        return {
-          render(ctx, params) {
-            return getOrCreateTrack(params).render(ctx);
-          },
-          getHeight(params) {
-            return getOrCreateTrack(params).getHeight();
-          },
-          onMouseMove(event, params) {
-            getOrCreateTrack(params).onMouseMove(event);
-          },
-          onMouseOut(params) {
-            getOrCreateTrack(params).onMouseOut();
-          },
-          renderTooltip(params) {
-            return getOrCreateTrack(params).renderTooltip();
-          },
-          [Symbol.dispose]() {
-            track?.[Symbol.dispose]();
-          },
-        };
-      },
+      createInstance: (
+        _ctx,
+        initialParams,
+      ): TrackComponentInstance<CpuFreqTrackParams> =>
+        new CpuFreqTrack(initialParams, trace),
     }),
   );
 }
@@ -186,7 +159,9 @@ function computeHover(
   };
 }
 
-export class CpuFreqTrack implements TrackRenderer {
+export class CpuFreqTrack
+  implements TrackComponentInstance<CpuFreqTrackParams>
+{
   private hover?: CpuFreqHover;
 
   // Cached color for this CPU (constant for track lifetime).

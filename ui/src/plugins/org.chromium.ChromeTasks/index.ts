@@ -12,15 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import {
+  QUERY_SLICE_TRACK_RENDERER,
+  registerQuerySliceTrackRenderer,
+} from '../../components/tracks/query_slice_track';
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
 import {PROCESS_FACET, THREAD_FACET} from '../../public/track';
 import {TrackNode} from '../../public/workspace';
 import {LONG_NULL, NUM, STR_NULL} from '../../trace_processor/query_result';
-import {
-  CHROME_TASKS_TRACK_RENDERER,
-  registerChromeTasksTrackRenderer,
-} from './track';
+import {ChromeTasksDetailsPanel} from './details';
 
 export default class implements PerfettoPlugin {
   static readonly id = 'org.chromium.ChromeTasks';
@@ -82,7 +83,18 @@ export default class implements PerfettoPlugin {
       utid: NUM,
     });
 
-    registerChromeTasksTrackRenderer(ctx);
+    registerQuerySliceTrackRenderer(ctx);
+
+    const trackKeys = new Set<string>();
+    ctx.selection.registerTrackEventDetailsPanel({
+      id: 'org.chromium.ChromeTasks.Details',
+      name: 'Chrome Task',
+      priority: 10,
+      create(sel, node) {
+        if (!trackKeys.has(node.key)) return undefined;
+        return new ChromeTasksDetailsPanel(ctx, sel.eventId);
+      },
+    });
 
     const group = new TrackNode({name: 'Chrome Tasks', isSummary: true});
     for (; it.valid(); it.next()) {
@@ -93,9 +105,14 @@ export default class implements PerfettoPlugin {
       const track = new TrackNode({
         uri,
         name,
-        renderer: CHROME_TASKS_TRACK_RENDERER.bind({utid}),
+        renderer: QUERY_SLICE_TRACK_RENDERER.bind({
+          sqlSource: `SELECT id, ts, dur, name FROM chrome_tasks WHERE utid = ${utid}`,
+          hasId: true,
+          modules: ['chrome.tasks'],
+        }),
         facets: [THREAD_FACET.bind({utid, upid}), PROCESS_FACET.bind({upid})],
       });
+      trackKeys.add(track.key);
       group.addChildInOrder(track);
       ctx.defaultWorkspace.addChildInOrder(group);
     }

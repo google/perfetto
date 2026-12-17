@@ -24,15 +24,8 @@ import type {Trace} from '../../public/trace';
 import {
   CPU_FACET,
   PROCESS_FACET,
-  SCHED_SLICE_FACET,
   THREAD_FACET,
-  THREAD_STATE_FACET,
-  TRACK_KIND_FACET,
 } from '../../public/track';
-import {
-  CPU_SLICE_TRACK_KIND,
-  THREAD_STATE_TRACK_KIND,
-} from '../../public/track_kinds';
 import {
   getMachineCount,
   getThreadUriPrefix,
@@ -48,6 +41,9 @@ import {
   STR_NULL,
 } from '../../trace_processor/query_result';
 import {escapeSearchQuery} from '../../trace_processor/query_utils';
+import {SCHED_SLICE_FACET, THREAD_STATE_FACET} from './facets';
+
+export {SCHED_SLICE_FACET, THREAD_STATE_FACET} from './facets';
 import {createPerfettoTable} from '../../trace_processor/sql_utils';
 import ProcessThreadGroupsPlugin from '../dev.perfetto.ProcessThreadGroups';
 import ThreadPlugin from '../dev.perfetto.Thread';
@@ -132,6 +128,122 @@ export default class SchedPlugin implements PerfettoPlugin {
     const threads = ctx.plugins.getPlugin(ThreadPlugin).getThreadMap();
     registerCpuSliceTrackRenderer(ctx, threads);
     registerThreadStateTrackRenderer(ctx);
+
+    const resolveSchedEvents = async (
+      ids: ReadonlyArray<number>,
+      nodes: ReadonlyArray<TrackNode>,
+    ) => {
+      const trackKeyByUcpu = new Map<number, string>();
+      const trackKeyByCpu = new Map<number, string>();
+      for (const node of nodes) {
+        const facet = node.getFacet(SCHED_SLICE_FACET);
+        if (facet !== undefined) {
+          if (facet.ucpu !== undefined) {
+            trackKeyByUcpu.set(facet.ucpu, node.key);
+          }
+          trackKeyByCpu.set(facet.cpu, node.key);
+        }
+      }
+      if (trackKeyByUcpu.size === 0 && trackKeyByCpu.size === 0) return [];
+      const res = await ctx.engine.query(
+        `SELECT id, cpu, ucpu FROM sched WHERE id IN (${ids.join(',')})`,
+      );
+      const matches = [];
+      const it = res.iter({id: NUM, cpu: NUM, ucpu: NUM});
+      for (; it.valid(); it.next()) {
+        const trackUri =
+          trackKeyByUcpu.get(it.ucpu) ?? trackKeyByCpu.get(it.cpu);
+        if (trackUri !== undefined) {
+          matches.push({eventId: it.id, trackUri});
+        }
+      }
+      return matches;
+    };
+    ctx.selection.registerSqlSelectionResolver({
+      sqlTableName: 'sched',
+      resolve: resolveSchedEvents,
+    });
+    ctx.selection.registerSqlSelectionResolver({
+      sqlTableName: 'sched_slice',
+      resolve: resolveSchedEvents,
+    });
+    ctx.search.registerNodeSearchProvider({
+      name: 'CPU sched tracks',
+      async search(nodes, searchTerm, engine) {
+        const trackKeyByUcpu = new Map<number, string>();
+        const trackKeyByCpu = new Map<number, string>();
+        for (const node of nodes) {
+          const facet = node.getFacet(SCHED_SLICE_FACET);
+          if (facet !== undefined) {
+            if (facet.ucpu !== undefined) {
+              trackKeyByUcpu.set(facet.ucpu, node.key);
+            }
+            trackKeyByCpu.set(facet.cpu, node.key);
+          }
+        }
+        if (trackKeyByUcpu.size === 0 && trackKeyByCpu.size === 0) return [];
+
+        const searchLiteral = escapeSearchQuery(searchTerm);
+        const utidRes = await engine.query(`
+          SELECT utid
+          FROM thread
+          JOIN process USING (upid)
+          WHERE thread.name GLOB ${searchLiteral}
+             OR process.name GLOB ${searchLiteral}
+        `);
+        const utids: number[] = [];
+        for (const it = utidRes.iter({utid: NUM}); it.valid(); it.next()) {
+          utids.push(it.utid);
+        }
+        if (utids.length === 0) return [];
+
+        const res = await engine.query(`
+          SELECT id, ts, cpu, ucpu
+          FROM sched
+          WHERE utid IN (${utids.join(',')})
+          ORDER BY ts
+        `);
+        const matches = [];
+        const it = res.iter({id: NUM, ts: LONG, cpu: NUM, ucpu: NUM});
+        for (; it.valid(); it.next()) {
+          const trackKey =
+            trackKeyByUcpu.get(it.ucpu) ?? trackKeyByCpu.get(it.cpu);
+          if (trackKey !== undefined) {
+            matches.push({
+              eventId: it.id,
+              ts: Time.fromRaw(it.ts),
+              trackKey,
+            });
+          }
+        }
+        return matches;
+      },
+    });
+    ctx.selection.registerSqlSelectionResolver({
+      sqlTableName: 'thread_state',
+      resolve: async (ids, nodes) => {
+        const trackKeyByUtid = new Map<number, string>();
+        for (const node of nodes) {
+          const facet = node.getFacet(THREAD_STATE_FACET);
+          if (facet !== undefined) {
+            trackKeyByUtid.set(facet.utid, node.key);
+          }
+        }
+        if (trackKeyByUtid.size === 0) return [];
+        const res = await ctx.engine.query(
+          `SELECT id, utid FROM thread_state WHERE id IN (${ids.join(',')})`,
+        );
+        const matches = [];
+        const it = res.iter({id: NUM, utid: NUM});
+        for (; it.valid(); it.next()) {
+          const trackUri = trackKeyByUtid.get(it.utid);
+          if (trackUri !== undefined) {
+            matches.push({eventId: it.id, trackUri});
+          }
+        }
+        return matches;
+      },
+    });
 
     await this.addCpuSliceTracks(ctx, cpus);
     await this.addThreadStateTracks(ctx);
@@ -255,7 +367,6 @@ export default class SchedPlugin implements PerfettoPlugin {
           facets: [
             SCHED_SLICE_FACET.bind({cpu: cpu.cpu, ucpu: cpu.ucpu}),
             CPU_FACET.bind({cpu: cpu.cpu, ucpu: cpu.ucpu}),
-            TRACK_KIND_FACET.bind({kinds: [CPU_SLICE_TRACK_KIND]}),
           ],
         }),
       );
@@ -346,7 +457,7 @@ export default class SchedPlugin implements PerfettoPlugin {
         utid,
         tid,
         threadName,
-        kind: THREAD_STATE_TRACK_KIND,
+        kind: 'ThreadStateTrack',
       });
 
       const uri = uriForThreadStateTrack(upid, utid);
@@ -373,7 +484,6 @@ export default class SchedPlugin implements PerfettoPlugin {
             isKernelThread: isKernelThread === 1,
           }),
           ...(upid !== null ? [PROCESS_FACET.bind({upid})] : []),
-          TRACK_KIND_FACET.bind({kinds: [THREAD_STATE_TRACK_KIND]}),
         ],
       });
       group?.addChildInOrder(track);

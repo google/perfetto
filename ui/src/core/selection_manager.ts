@@ -13,15 +13,17 @@
 // limitations under the License.
 
 import {assertTrue, assertUnreachable} from '../base/assert';
+import type {FeatureName} from '../base/feature_name';
+import type {TrackEventDetailsPanel} from '../public/details_panel';
 import type {
   Selection,
   Area,
   SelectionOpts,
   SelectionManager,
   SqlSelectionResolver,
+  TrackEventDetailsPanelProvider,
   TrackEventSelection,
   AreaSelectionTab,
-  TrackEventSelectionTab,
   SelectionTab,
 } from '../public/selection';
 import {TimeSpan} from '../base/time';
@@ -30,23 +32,20 @@ import {exists} from '../base/utils';
 import type {TrackManagerImpl} from './track_manager';
 import type {Engine} from '../trace_processor/engine';
 import type {ScrollHelper} from './scroll_helper';
-import {carryOwner} from './ownership';
+import {carryOwner, getOwner} from './ownership';
 import type {NoteManagerImpl} from './note_manager';
 import type {SearchResult} from '../public/search';
 import {AsyncLimiter} from '../base/async_limiter';
 import m from 'mithril';
 import type {SerializedSelection} from './state_serialization_schema';
 import {showModal} from '../widgets/modal';
-import {NUM, NUM_NULL} from '../trace_processor/query_result';
-import {
-  ANDROID_LOG_FACET,
-  SCHED_SLICE_FACET,
-  THREAD_STATE_FACET,
-  TP_SLICE_FACET,
-} from '../public/track';
 import type {TrackNode} from '../public/workspace';
 
-interface SelectionDetailsPanel {
+export interface SelectionDetailsPanelEntry {
+  readonly id: string;
+  readonly name: string;
+  readonly owner?: string;
+  readonly feature?: FeatureName;
   isLoading: boolean;
   render(): m.Children;
   serializatonState(): unknown;
@@ -65,14 +64,16 @@ export class SelectionManagerImpl implements SelectionManager {
   private _selection: Selection = {kind: 'empty'};
   private readonly detailsPanels = new WeakMap<
     Selection,
-    SelectionDetailsPanel
+    SelectionDetailsPanelEntry[]
   >();
   public readonly selectionTabs: SelectionTab[] = [];
+  public readonly trackEventDetailsPanelProviders: TrackEventDetailsPanelProvider[] =
+    [];
   private readonly sqlSelectionResolvers: SqlSelectionResolver[] = [];
   private _currentSelectionSubTab?: string;
 
   constructor(
-    private readonly engine: Engine,
+    _engine: Engine,
     private trackManager: TrackManagerImpl,
     private noteManager: NoteManagerImpl,
     private scrollHelper: ScrollHelper,
@@ -229,8 +230,8 @@ export class SelectionManagerImpl implements SelectionManager {
     return this._selection;
   }
 
-  getDetailsPanelForSelection(): SelectionDetailsPanel | undefined {
-    return this.detailsPanels.get(this._selection);
+  getDetailsPanelsForSelection(): ReadonlyArray<SelectionDetailsPanelEntry> {
+    return this.detailsPanels.get(this._selection) ?? [];
   }
 
   registerSqlSelectionResolver(resolver: SqlSelectionResolver): Disposable {
@@ -264,7 +265,7 @@ export class SelectionManagerImpl implements SelectionManager {
 
     const wsNodes = this.trackManager.getCurrentWorkspaceNodes();
 
-    // 1. Run registered plugin SQL selection resolvers for this table.
+    // Run registered plugin SQL selection resolvers for this table.
     for (const resolver of this.sqlSelectionResolvers) {
       if (resolver.sqlTableName !== sqlTableName) continue;
       const unresolved = ids.filter((id) => !matchedIds.has(id));
@@ -272,107 +273,6 @@ export class SelectionManagerImpl implements SelectionManager {
       const resolved = await resolver.resolve(unresolved, wsNodes);
       for (const match of resolved) {
         addMatch(match);
-      }
-    }
-
-    // 2. Built-in facet-based resolvers for well-known core TraceProcessor
-    //    tables (pure ECS TrackNodes, without requiring getDataset()).
-    const unresolvedForFacets = ids.filter((id) => !matchedIds.has(id));
-    if (unresolvedForFacets.length > 0) {
-      if (sqlTableName === 'slice') {
-        const trackKeyByTpTrackId = new Map<number, string>();
-        for (const node of wsNodes) {
-          const facet = node.getFacet(TP_SLICE_FACET);
-          if (facet !== undefined && (facet.rootTable ?? 'slice') === 'slice') {
-            for (const tid of facet.trackIds) {
-              trackKeyByTpTrackId.set(tid, node.key);
-            }
-          }
-        }
-        if (trackKeyByTpTrackId.size > 0) {
-          const res = await this.engine.query(
-            `SELECT id, track_id AS trackId FROM slice WHERE id IN (${unresolvedForFacets.join(',')})`,
-          );
-          const it = res.iter({id: NUM, trackId: NUM});
-          for (; it.valid(); it.next()) {
-            const trackUri = trackKeyByTpTrackId.get(it.trackId);
-            if (trackUri !== undefined) {
-              addMatch({eventId: it.id, trackUri});
-            }
-          }
-        }
-      } else if (sqlTableName === 'sched_slice' || sqlTableName === 'sched') {
-        const trackKeyByUcpu = new Map<number, string>();
-        const trackKeyByCpu = new Map<number, string>();
-        for (const node of wsNodes) {
-          const facet = node.getFacet(SCHED_SLICE_FACET);
-          if (facet !== undefined) {
-            if (facet.ucpu !== undefined) {
-              trackKeyByUcpu.set(facet.ucpu, node.key);
-            }
-            trackKeyByCpu.set(facet.cpu, node.key);
-          }
-        }
-        if (trackKeyByUcpu.size > 0 || trackKeyByCpu.size > 0) {
-          const res = await this.engine.query(
-            `SELECT id, cpu, ucpu FROM sched WHERE id IN (${unresolvedForFacets.join(',')})`,
-          );
-          const it = res.iter({id: NUM, cpu: NUM, ucpu: NUM});
-          for (; it.valid(); it.next()) {
-            const trackUri =
-              trackKeyByUcpu.get(it.ucpu) ?? trackKeyByCpu.get(it.cpu);
-            if (trackUri !== undefined) {
-              addMatch({eventId: it.id, trackUri});
-            }
-          }
-        }
-      } else if (sqlTableName === 'thread_state') {
-        const trackKeyByUtid = new Map<number, string>();
-        for (const node of wsNodes) {
-          const facet = node.getFacet(THREAD_STATE_FACET);
-          if (facet !== undefined) {
-            trackKeyByUtid.set(facet.utid, node.key);
-          }
-        }
-        if (trackKeyByUtid.size > 0) {
-          const res = await this.engine.query(
-            `SELECT id, utid FROM thread_state WHERE id IN (${unresolvedForFacets.join(',')})`,
-          );
-          const it = res.iter({id: NUM, utid: NUM});
-          for (; it.valid(); it.next()) {
-            const trackUri = trackKeyByUtid.get(it.utid);
-            if (trackUri !== undefined) {
-              addMatch({eventId: it.id, trackUri});
-            }
-          }
-        }
-      } else if (sqlTableName === 'android_logs') {
-        const trackKeyByUtid = new Map<number, string>();
-        let globalLogTrackKey: string | undefined;
-        for (const node of wsNodes) {
-          const facet = node.getFacet(ANDROID_LOG_FACET);
-          if (facet !== undefined) {
-            if (facet.utid !== undefined) {
-              trackKeyByUtid.set(facet.utid, node.key);
-            } else if (globalLogTrackKey === undefined) {
-              globalLogTrackKey = node.key;
-            }
-          }
-        }
-        if (trackKeyByUtid.size > 0 || globalLogTrackKey !== undefined) {
-          const res = await this.engine.query(
-            `SELECT id, utid FROM android_logs WHERE id IN (${unresolvedForFacets.join(',')})`,
-          );
-          const it = res.iter({id: NUM, utid: NUM_NULL});
-          for (; it.valid(); it.next()) {
-            const trackUri =
-              (it.utid !== null ? trackKeyByUtid.get(it.utid) : undefined) ??
-              globalLogTrackKey;
-            if (trackUri !== undefined) {
-              addMatch({eventId: it.id, trackUri});
-            }
-          }
-        }
       }
     }
 
@@ -506,39 +406,75 @@ export class SelectionManagerImpl implements SelectionManager {
       trackUri,
       eventId,
     };
-    this.createTrackEventDetailsPanel(selection, serializedDetailsPanel);
+    this.createTrackEventDetailsPanels(selection, node, serializedDetailsPanel);
     this.setSelection(selection, opts);
   }
 
-  private createTrackEventDetailsPanel(
+  private createTrackEventDetailsPanels(
     selection: TrackEventSelection,
+    node: TrackNode,
     serializedState: unknown,
   ) {
-    const panel = this.trackManager.createDetailsPanel(selection);
-    if (!panel) {
-      return;
-    }
+    const sortedProviders = this.trackEventDetailsPanelProviders
+      .slice()
+      .sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
 
-    if (panel.serialization && serializedState !== undefined) {
-      const res = panel.serialization.schema.safeParse(serializedState);
-      if (res.success) {
-        panel.serialization.state = res.data;
+    const entries: SelectionDetailsPanelEntry[] = [];
+    const toLoad: Array<{
+      panel: TrackEventDetailsPanel;
+      entry: SelectionDetailsPanelEntry;
+    }> = [];
+    let restoredSerializedState = false;
+
+    for (const provider of sortedProviders) {
+      const panel = provider.create(selection, node);
+      if (panel === undefined) continue;
+
+      if (
+        !restoredSerializedState &&
+        panel.serialization &&
+        serializedState !== undefined
+      ) {
+        const res = panel.serialization.schema.safeParse(serializedState);
+        if (res.success) {
+          panel.serialization.state = res.data;
+          restoredSerializedState = true;
+        }
+      }
+
+      const entry: SelectionDetailsPanelEntry = {
+        id: provider.id,
+        name: provider.name,
+        owner: getOwner(provider),
+        feature: provider.feature,
+        isLoading: panel.load !== undefined,
+        render: () => panel.render(),
+        serializatonState: () => panel.serialization?.state,
+      };
+      entries.push(entry);
+      if (panel.load !== undefined) {
+        toLoad.push({panel, entry});
       }
     }
 
-    const detailsPanel: SelectionDetailsPanel = {
-      render: () => panel.render(),
-      serializatonState: () => panel.serialization?.state,
-      isLoading: true,
-    };
-    // Associate this details panel with this selection object
-    this.detailsPanels.set(selection, detailsPanel);
+    if (entries.length === 0) {
+      return;
+    }
 
-    this.detailsPanelLimiter.schedule(async () => {
-      await panel?.load?.(selection);
-      detailsPanel.isLoading = false;
-      raf.scheduleFullRedraw();
-    });
+    // Associate these details panels with this selection object.
+    this.detailsPanels.set(selection, entries);
+
+    if (toLoad.length > 0) {
+      this.detailsPanelLimiter.schedule(async () => {
+        await Promise.all(
+          toLoad.map(async ({panel, entry}) => {
+            await panel.load?.(selection);
+            entry.isLoading = false;
+          }),
+        );
+        raf.scheduleFullRedraw();
+      });
+    }
   }
 
   getTimeSpanOfSelection(): TimeSpan | undefined {
@@ -591,17 +527,18 @@ export class SelectionManagerImpl implements SelectionManager {
     );
   }
 
-  registerTrackEventSelectionTab(tab: TrackEventSelectionTab): void {
-    this.registerSelectionTab(
-      carryOwner<SelectionTab>(tab, {
-        id: tab.id,
-        name: tab.name,
-        priority: tab.priority,
-        feature: tab.feature,
-        render: (selection) =>
-          selection.kind === 'track_event' ? tab.render(selection) : undefined,
-      }),
-    );
+  registerTrackEventDetailsPanel(
+    provider: TrackEventDetailsPanelProvider,
+  ): Disposable {
+    this.trackEventDetailsPanelProviders.push(provider);
+    return {
+      [Symbol.dispose]: () => {
+        const idx = this.trackEventDetailsPanelProviders.indexOf(provider);
+        if (idx !== -1) {
+          this.trackEventDetailsPanelProviders.splice(idx, 1);
+        }
+      },
+    };
   }
 
   get currentSelectionSubTab(): string | undefined {

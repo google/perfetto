@@ -101,55 +101,45 @@ export function registerThreadStateTrackRenderer(trace: Trace): void {
             'Documentation',
           ),
         ]),
-      createInstance: ({
-        trackKey,
-      }): TrackComponentInstance<ThreadStateTrackParams> => {
-        let track: ReturnType<typeof createThreadStateTrack> | undefined;
-
-        const getOrCreateTrack = (params: ThreadStateTrackParams) => {
-          if (track === undefined) {
-            track = createThreadStateTrack(trace, trackKey, params.utid);
-          }
-          return track;
-        };
+      createInstance: (
+        {trackKey},
+        initialParams,
+      ): TrackComponentInstance<ThreadStateTrackParams> => {
+        const track = createThreadStateTrack(trace, trackKey, initialParams.utid);
 
         return {
-          render(ctx, params) {
-            return getOrCreateTrack(params).render(ctx);
+          render(ctx, _params) {
+            return track.render(ctx);
           },
-          getHeight(params) {
-            return getOrCreateTrack(params).getHeight();
+          getHeight(_params) {
+            return track.getHeight();
           },
-          getSliceVerticalBounds(depth, params) {
-            return getOrCreateTrack(params).getSliceVerticalBounds(depth);
+          getSliceVerticalBounds(depth, _params) {
+            return track.getSliceVerticalBounds(depth);
           },
-          getTrackShellButtons(params) {
-            return getOrCreateTrack(params).getTrackShellButtons();
+          getTrackShellButtons(_params) {
+            return track.getTrackShellButtons();
           },
-          onMouseMove(event, params) {
-            getOrCreateTrack(params).onMouseMove(event);
+          onMouseMove(event, _params) {
+            track.onMouseMove(event);
           },
-          onMouseClick(event, params) {
-            return getOrCreateTrack(params).onMouseClick(event);
+          onMouseClick(event, _params) {
+            return track.onMouseClick(event);
           },
-          onMouseDoubleClick(event, params) {
-            return getOrCreateTrack(params).onMouseDoubleClick(event);
+          onMouseDoubleClick(event, _params) {
+            return track.onMouseDoubleClick(event);
           },
-          onMouseOut(params) {
-            getOrCreateTrack(params).onMouseOut();
+          onMouseOut(_params) {
+            track.onMouseOut();
           },
-          renderTooltip(params) {
-            return getOrCreateTrack(params).renderTooltip();
+          renderTooltip(_params) {
+            return track.renderTooltip();
           },
-          getSnapPoint(targetTime, thresholdPx, timescale, params) {
-            return getOrCreateTrack(params).getSnapPoint(
-              targetTime,
-              thresholdPx,
-              timescale,
-            );
+          getSnapPoint(targetTime, thresholdPx, timescale, _params) {
+            return track.getSnapPoint(targetTime, thresholdPx, timescale);
           },
           [Symbol.dispose]() {
-            track?.[Symbol.dispose]();
+            track[Symbol.dispose]();
           },
         };
       },
@@ -183,11 +173,20 @@ export function registerThreadStateTrackRenderer(trace: Trace): void {
         })?.adjacentId;
         return adjacentId ?? undefined;
       },
-      detailsPanel(sel) {
-        return new ThreadStateDetailsPanel(trace, sel.eventId);
-      },
     }),
   );
+
+  trace.selection.registerTrackEventDetailsPanel({
+    id: 'dev.perfetto.ThreadStateDetails',
+    name: 'Thread State',
+    priority: 10,
+    create(sel, node) {
+      if (node.getRendererParams(THREAD_STATE_TRACK_RENDERER) === undefined) {
+        return undefined;
+      }
+      return new ThreadStateDetailsPanel(trace, sel.eventId);
+    },
+  });
 }
 
 const COLOR_TRANSPARENT = new HSLColor([0, 0, 0], 0.0);

@@ -19,28 +19,18 @@ import {Icons} from '../../base/semantic_icons';
 import {Time} from '../../base/time';
 import {Cpu} from '../../components/cpu';
 import {
-  type ChartHeightSize,
-  chartSizeDescriptor,
-  yDisplayDescriptor,
-  type YMode,
-  yModeDescriptor,
-  type YRange,
-  yRangeRoundingDescriptor,
-  yRangeSettingDescriptor,
+  COUNTER_DISPLAY_PARAMS_SCHEMA,
+  counterDisplayParamSettings,
 } from '../../components/tracks/counter_track';
-import {QUERY_COUNTER_CHART_HEIGHT_SCHEMA} from '../../components/tracks/query_counter_track';
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
 import {
   CPU_FACET,
   defineTrackComponent,
-  defineTrackParamSetting,
   defineTrackRendererId,
   TP_COUNTER_FACET,
-  TRACK_KIND_FACET,
   type TrackComponentInstance,
 } from '../../public/track';
-import {COUNTER_TRACK_KIND} from '../../public/track_kinds';
 import {getMachineCount} from '../../public/utils';
 import {TrackNode} from '../../public/workspace';
 import {
@@ -57,16 +47,12 @@ import TraceProcessorTrackPlugin from '../dev.perfetto.TraceProcessorTrack';
 import {CounterDetailsPanel} from '../dev.perfetto.TraceProcessorTrack/counter_details_panel';
 import {TraceProcessorCounterTrack} from '../dev.perfetto.TraceProcessorTrack/trace_processor_counter_track';
 
-export const COARSE_CPU_TRACK_PARAMS_SCHEMA = z.object({
-  trackId: z.number(),
-  trackName: z.string(),
-  metric: z.string(),
-  yMode: z.enum(['value', 'delta', 'rate']).optional(),
-  yRange: z.enum(['all', 'viewport']).optional(),
-  yDisplay: z.enum(['zero', 'minmax', 'log']).optional(),
-  yRangeRounding: z.enum(['strict', 'human_readable']).optional(),
-  chartHeightSize: QUERY_COUNTER_CHART_HEIGHT_SCHEMA.optional(),
-});
+export const COARSE_CPU_TRACK_PARAMS_SCHEMA =
+  COUNTER_DISPLAY_PARAMS_SCHEMA.extend({
+    trackId: z.number(),
+    trackName: z.string(),
+    metric: z.string(),
+  });
 
 export type CoarseCpuTrackParams = z.infer<
   typeof COARSE_CPU_TRACK_PARAMS_SCHEMA
@@ -166,89 +152,58 @@ function registerCoarseCpuTrackRenderer(trace: Trace): void {
         const info = METRICS[params.metric];
         return info !== undefined ? renderDescription(info.blurb) : undefined;
       },
-      settings: [
-        defineTrackParamSetting({
-          descriptor: yModeDescriptor,
-          getValue: (p: CoarseCpuTrackParams): YMode => p.yMode ?? 'delta',
-          setValue: (p, yMode) => ({...p, yMode}),
-        }),
-        defineTrackParamSetting({
-          descriptor: yRangeSettingDescriptor,
-          getValue: (p: CoarseCpuTrackParams): YRange => p.yRange ?? 'all',
-          setValue: (p, yRange) => ({...p, yRange}),
-        }),
-        defineTrackParamSetting({
-          descriptor: yDisplayDescriptor,
-          getValue: (p: CoarseCpuTrackParams): 'zero' | 'minmax' | 'log' =>
-            p.yDisplay ?? 'zero',
-          setValue: (p, yDisplay) => ({...p, yDisplay}),
-        }),
-        defineTrackParamSetting({
-          descriptor: yRangeRoundingDescriptor,
-          getValue: (p: CoarseCpuTrackParams): 'strict' | 'human_readable' =>
-            p.yRangeRounding ?? 'human_readable',
-          setValue: (p, yRangeRounding) => ({...p, yRangeRounding}),
-        }),
-        defineTrackParamSetting({
-          descriptor: chartSizeDescriptor,
-          getValue: (p: CoarseCpuTrackParams): ChartHeightSize =>
-            p.chartHeightSize ?? 1,
-          setValue: (p, chartHeightSize) => ({...p, chartHeightSize}),
-        }),
-      ],
-      createInstance: ({
-        trackKey,
-      }): TrackComponentInstance<CoarseCpuTrackParams> => {
-        let track: TraceProcessorCounterTrack | undefined;
+      settings: counterDisplayParamSettings<CoarseCpuTrackParams>({
+        yMode: 'delta',
+      }),
+      createInstance: (
+        {trackKey},
+        initialParams,
+      ): TrackComponentInstance<CoarseCpuTrackParams> => {
+        const track = new TraceProcessorCounterTrack({
+          trace,
+          uri: trackKey,
+          trackId: initialParams.trackId,
+          trackName: initialParams.trackName,
+          yMode: initialParams.yMode ?? 'delta',
+          yRange: initialParams.yRange,
+          yDisplay: initialParams.yDisplay,
+          yRangeRounding: initialParams.yRangeRounding,
+          chartHeightSize: initialParams.chartHeightSize,
+        });
 
-        const syncTrack = (
-          params: CoarseCpuTrackParams,
-        ): TraceProcessorCounterTrack => {
-          if (track === undefined) {
-            track = new TraceProcessorCounterTrack({
-              trace,
-              uri: trackKey,
-              trackId: params.trackId,
-              trackName: params.trackName,
-              yMode: params.yMode ?? 'delta',
-              yRange: params.yRange,
-              yDisplay: params.yDisplay,
-              yRangeRounding: params.yRangeRounding,
-              chartHeightSize: params.chartHeightSize,
-            });
-          } else {
-            track.setDisplayOptions({
-              yMode: params.yMode ?? 'delta',
-              yRange: params.yRange ?? 'all',
-              yDisplay: params.yDisplay ?? 'zero',
-              yRangeRounding: params.yRangeRounding ?? 'human_readable',
-              chartHeightSize: params.chartHeightSize ?? 1,
-            });
-          }
-          return track;
+        const syncDisplayOptions = (params: CoarseCpuTrackParams) => {
+          track.setDisplayOptions({
+            yMode: params.yMode ?? 'delta',
+            yRange: params.yRange ?? 'all',
+            yDisplay: params.yDisplay ?? 'zero',
+            yRangeRounding: params.yRangeRounding ?? 'human_readable',
+            chartHeightSize: params.chartHeightSize ?? 1,
+          });
         };
 
         return {
           render(ctx, params) {
-            return syncTrack(params).render(ctx);
+            syncDisplayOptions(params);
+            return track.render(ctx);
           },
           getHeight(params) {
-            return syncTrack(params).getHeight();
+            syncDisplayOptions(params);
+            return track.getHeight();
           },
-          onMouseMove(event, params) {
-            syncTrack(params).onMouseMove(event);
+          onMouseMove(event, _params) {
+            track.onMouseMove(event);
           },
-          onMouseClick(event, params) {
-            return syncTrack(params).onMouseClick(event);
+          onMouseClick(event, _params) {
+            return track.onMouseClick(event);
           },
-          onMouseOut(params) {
-            syncTrack(params).onMouseOut();
+          onMouseOut(_params) {
+            track.onMouseOut();
           },
-          renderTooltip(params) {
-            return syncTrack(params).renderTooltip();
+          renderTooltip(_params) {
+            return track.renderTooltip();
           },
           [Symbol.dispose]() {
-            track?.[Symbol.dispose]();
+            track[Symbol.dispose]();
           },
         };
       },
@@ -281,21 +236,29 @@ function registerCoarseCpuTrackRenderer(trace: Trace): void {
             : Time.sub(trace.traceInfo.end, ts);
         return {ts, dur};
       },
-      detailsPanel(_sel, params) {
-        return new CounterDetailsPanel(
-          trace,
-          params.trackName,
-          '',
-          '',
-          `
-            select id, ts, value, arg_set_id
-            from counter
-            where track_id = ${params.trackId}
-          `,
-        );
-      },
     }),
   );
+
+  trace.selection.registerTrackEventDetailsPanel({
+    id: 'dev.perfetto.CoarseCpuDetails',
+    name: 'Counter Details',
+    priority: 10,
+    create(_sel, node) {
+      const params = node.getRendererParams(COARSE_CPU_TRACK_RENDERER);
+      if (params === undefined) return undefined;
+      return new CounterDetailsPanel(
+        trace,
+        params.trackName,
+        '',
+        '',
+        `
+          select id, ts, value, arg_set_id
+          from counter
+          where track_id = ${params.trackId}
+        `,
+      );
+    },
+  });
 }
 
 export default class implements PerfettoPlugin {
@@ -384,10 +347,6 @@ export default class implements PerfettoPlugin {
           facets: [
             TP_COUNTER_FACET.bind({trackId, type: 'cpustat'}),
             CPU_FACET.bind({cpu, ucpu}),
-            TRACK_KIND_FACET.bind({
-              kinds: [COUNTER_TRACK_KIND],
-              type: 'cpustat',
-            }),
           ],
         }),
       );

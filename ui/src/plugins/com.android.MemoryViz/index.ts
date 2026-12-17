@@ -15,13 +15,7 @@
 import {z} from 'zod';
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
-import {
-  defineTrackComponent,
-  defineTrackRendererId,
-  PROCESS_FACET,
-  TRACK_KIND_FACET,
-  type TrackComponentInstance,
-} from '../../public/track';
+import {defineTrackRendererId, PROCESS_FACET} from '../../public/track';
 import {TrackNode} from '../../public/workspace';
 import {QUERY_COUNTER_TRACK_RENDERER} from '../../components/tracks/query_counter_track';
 import {QUERY_SLICE_TRACK_RENDERER} from '../../components/tracks/query_slice_track';
@@ -31,7 +25,7 @@ import {
   BreakdownTracks,
 } from '../../components/tracks/breakdown_tracks';
 import {getTimeSpanOfSelectionOrVisibleWindow} from '../../public/utils';
-import {Duration, Time, type TimeSpan} from '../../base/time';
+import type {TimeSpan} from '../../base/time';
 import {SourceDataset} from '../../trace_processor/dataset';
 import {LONG, NUM, STR} from '../../trace_processor/query_result';
 import {
@@ -44,7 +38,6 @@ import {makeColorScheme} from '../../components/colorizer';
 import StandardGroupsPlugin from '../dev.perfetto.StandardGroups';
 import {
   LMK_TRACK_FACET,
-  LMK_TRACK_KIND,
   LmkSelectionAggregator,
 } from './lmk_selection_aggregator';
 
@@ -67,74 +60,18 @@ function registerKswapdTrackRenderer(trace: Trace): void {
   }
 
   trace.tracks.registerTrackRenderer(
-    defineTrackComponent<KswapdTrackParams>({
+    SliceTrack.defineComponent({
       id: KSWAPD_TRACK_RENDERER.id,
       schema: KSWAPD_TRACK_PARAMS_SCHEMA,
+      trace,
       description:
         'Shows when the background page reclaim daemon (kswapd) is running on a CPU. ',
-      createInstance: ({
-        trackKey,
-      }): TrackComponentInstance<KswapdTrackParams> => {
-        let currentParams: KswapdTrackParams | undefined;
-
-        const sliceTrack = SliceTrack.create({
-          trace,
-          uri: trackKey,
-          dataset: () =>
-            new SourceDataset({
-              src: currentParams?.tableName ?? 'memory_viz_kswapd',
-              schema: {id: NUM, ts: LONG, dur: LONG, name: STR},
-            }),
-          colorizer: () => KSWAPD_COLOR,
-        });
-
-        return {
-          render(ctx, params) {
-            currentParams = params;
-            return sliceTrack.render(ctx);
-          },
-          getHeight: () => sliceTrack.getHeight(),
-          getSliceVerticalBounds: (depth) =>
-            sliceTrack.getSliceVerticalBounds(depth),
-          getTrackShellButtons: () => sliceTrack.getTrackShellButtons(),
-          onMouseMove(event, params) {
-            currentParams = params;
-            sliceTrack.onMouseMove(event);
-          },
-          onMouseClick(event, params) {
-            currentParams = params;
-            return sliceTrack.onMouseClick(event);
-          },
-          onMouseDoubleClick(event, params) {
-            currentParams = params;
-            return sliceTrack.onMouseDoubleClick(event);
-          },
-          onMouseOut(params) {
-            currentParams = params;
-            sliceTrack.onMouseOut();
-          },
-          renderTooltip(params) {
-            currentParams = params;
-            return sliceTrack.renderTooltip();
-          },
-          getSnapPoint(targetTime, thresholdPx, timescale, params) {
-            currentParams = params;
-            return sliceTrack.getSnapPoint(targetTime, thresholdPx, timescale);
-          },
-          [Symbol.dispose]: () => sliceTrack[Symbol.dispose](),
-        };
-      },
-      async resolveEventBounds(eventId, params) {
-        const res = await trace.engine.query(`
-          SELECT ts, dur FROM ${params.tableName} WHERE id = ${eventId}
-        `);
-        const row = res.maybeFirstRow({ts: LONG, dur: LONG});
-        if (row === undefined) return undefined;
-        return {
-          ts: Time.fromRaw(row.ts),
-          dur: Duration.fromRaw(row.dur),
-        };
-      },
+      dataset: (params) =>
+        new SourceDataset({
+          src: params.tableName,
+          schema: {id: NUM, ts: LONG, dur: LONG, name: STR},
+        }),
+      colorizer: () => KSWAPD_COLOR,
     }),
   );
 }
@@ -406,10 +343,7 @@ export default class MemoryViz implements PerfettoPlugin {
             rootTableName: tableName,
             description: `Low Memory Killer events for processes in the '${bucket}' OOM adjustment bucket.`,
           }),
-          facets: [
-            LMK_TRACK_FACET.bind({tableName, bucket}),
-            TRACK_KIND_FACET.bind({kinds: [LMK_TRACK_KIND]}),
-          ],
+          facets: [LMK_TRACK_FACET.bind({tableName, bucket})],
         }),
       );
     }

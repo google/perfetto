@@ -16,6 +16,7 @@ import type m from 'mithril';
 import {arrayEquals} from '../base/array_utils';
 import type {FeatureName} from '../base/feature_name';
 import type {duration, time, TimeSpan} from '../base/time';
+import type {TrackEventDetailsPanel} from './details_panel';
 import type {TrackNode} from './workspace';
 
 export interface ContentWithLoadingFlag {
@@ -66,7 +67,22 @@ export interface SelectionTab<T = Selection> {
 }
 
 export type AreaSelectionTab = SelectionTab<AreaSelection>;
-export type TrackEventSelectionTab = SelectionTab<TrackEventSelection>;
+
+/**
+ * Provider that produces a TrackEventDetailsPanel when a track event is
+ * selected. Matching providers are ordered by descending `priority` (default 0)
+ * and shown together under a tab strip when multiple providers match.
+ */
+export interface TrackEventDetailsPanelProvider {
+  readonly id: string;
+  readonly name: string;
+  readonly priority?: number;
+  readonly feature?: FeatureName;
+  create(
+    selection: TrackEventSelection,
+    node: TrackNode,
+  ): TrackEventDetailsPanel | undefined;
+}
 
 /**
  * Compare two area selections for equality. Returns true if the selections are
@@ -205,9 +221,12 @@ export interface SelectionManager {
   registerAreaSelectionTab(tab: AreaSelectionTab): void;
 
   /**
-   * Register a new tab under the track event selection details panel.
+   * Register a details panel provider for track event selections.
+   * Matching providers are ordered by descending `priority` (default 0).
    */
-  registerTrackEventSelectionTab(tab: TrackEventSelectionTab): void;
+  registerTrackEventDetailsPanel(
+    provider: TrackEventDetailsPanelProvider,
+  ): Disposable;
 }
 
 export type Selection =

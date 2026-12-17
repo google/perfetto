@@ -37,8 +37,10 @@ import {AppImpl} from '../../core/app_impl';
 import {PerfStats, runningStatStr} from '../../core/perf_stats';
 import {raf} from '../../core/raf_scheduler';
 import type {TraceImpl} from '../../core/trace_impl';
-import type {TrackWrapper} from '../../core/track_manager';
-import type {TrackRenderer} from '../../public/track';
+import type {
+  BoundTrackInstance,
+  TrackWrapper,
+} from '../../core/track_manager';
 import type {TrackNode, Workspace} from '../../public/workspace';
 import {Button} from '../../widgets/button';
 import {MenuDivider, MenuItem, MenuTitle, PopupMenu} from '../../widgets/menu';
@@ -48,11 +50,10 @@ import {Tree, TreeNode} from '../../widgets/tree';
 import {COLOR_ACCENT} from '../../frontend/css_constants';
 import {calculateResolution} from '../../base/resolution';
 import type {Trace} from '../../public/trace';
-import {Anchor, linkify} from '../../widgets/anchor';
+import {linkify} from '../../widgets/anchor';
 import {showModal} from '../../widgets/modal';
 import {Popup} from '../../widgets/popup';
 import type {CanvasColors} from '../../public/canvas_colors';
-import {CodeSnippet} from '../../widgets/code_snippet';
 import type {Renderer} from '../../base/renderer';
 
 export const TRACK_MIN_HEIGHT_SETTING = 'dev.perfetto.TrackMinHeightPx';
@@ -61,7 +62,7 @@ export const MINIMUM_TRACK_MIN_HEIGHT_PX = DEFAULT_TRACK_MIN_HEIGHT_PX;
 
 function getTrackHeight(
   node: TrackNode,
-  track?: TrackRenderer,
+  track?: BoundTrackInstance,
   showHeadless = false,
 ) {
   // Headless tracks have an effective height of 0, unless we're explicitly
@@ -818,7 +819,6 @@ function copyToWorkspace(trace: Trace, node: TrackNode, ws?: Workspace) {
 
 function renderTrackDetailsMenu(node: TrackNode, wrapper?: TrackWrapper) {
   const fullPath = node.fullPath.join(' \u2023 ');
-  const query = wrapper?.track.getDataset?.()?.query();
 
   return m(
     '.pf-track__track-details-popup',
@@ -861,22 +861,6 @@ function renderTrackDetailsMenu(node: TrackNode, wrapper?: TrackWrapper) {
         m(TreeNode, {
           left: 'Plugin ID',
           right: wrapper.pluginId,
-        }),
-      query &&
-        m(TreeNode, {
-          left: 'Track Query',
-          right: m(
-            Anchor,
-            {
-              onclick: () => {
-                showModal({
-                  title: 'Query for track',
-                  content: () => m(CodeSnippet, {text: query, language: 'SQL'}),
-                });
-              },
-            },
-            'Show query',
-          ),
         }),
     ),
   );

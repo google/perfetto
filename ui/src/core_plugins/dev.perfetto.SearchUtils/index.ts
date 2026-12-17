@@ -16,21 +16,12 @@ import './styles.scss';
 import m from 'mithril';
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
-import {SearchBenchmarkPage} from './search_benchmark_page';
 import {SearchResultsTab} from './search_results_tab';
-import {featureFlags} from '../../core/feature_flags';
 
-const BENCHMARK_PAGE_FLAG = featureFlags.register({
-  id: 'searchBenchmarkPage',
-  name: 'Enable the Search Benchmark page',
-  description: 'A development tool for benchmarking search algorithms.',
-  defaultValue: false,
-});
-
-export default class SearchBenchmarkPlugin implements PerfettoPlugin {
+export default class SearchUtilsPlugin implements PerfettoPlugin {
   static readonly id = 'dev.perfetto.SearchUtils';
   static readonly description =
-    'Provides experimental search utilities such as a search results tab and a page that helps benchmarking search techniques.';
+    'Provides experimental search utilities such as a search results tab.';
 
   async onTraceLoad(trace: Trace): Promise<void> {
     // Register the Search Results tab.
@@ -44,21 +35,5 @@ export default class SearchBenchmarkPlugin implements PerfettoPlugin {
         render: () => m(SearchResultsTab, {trace}),
       },
     });
-
-    // This benchmarking page is for development purposes only and should be
-    // removed once dataset search is the only search algorithm available.
-    if (BENCHMARK_PAGE_FLAG.get()) {
-      trace.pages.registerPage({
-        route: '/search_benchmark',
-        render: () => m(SearchBenchmarkPage, {trace}),
-      });
-      trace.sidebar.addMenuItem({
-        section: 'current_trace',
-        text: 'Search Benchmark',
-        href: '#!/search_benchmark',
-        icon: 'speed',
-        sortOrder: 100,
-      });
-    }
   }
 }

@@ -14,41 +14,24 @@
 
 import m from 'mithril';
 import {z} from 'zod';
-import {Duration, Time} from '../../base/time';
-import {SliceTrack} from '../../components/tracks/slice_track';
+import {Time} from '../../base/time';
+import {QUERY_SLICE_TRACK_RENDERER} from '../../components/tracks/query_slice_track';
 import {Timestamp} from '../../components/widgets/timestamp';
 import type {TrackEventDetailsPanel} from '../../public/details_panel';
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
-import {
-  defineTrackComponent,
-  defineTrackRendererId,
-  type TrackComponentInstance,
-} from '../../public/track';
+import {defineTrackFacet} from '../../public/track';
 import {TrackNode} from '../../public/workspace';
-import {SourceDataset} from '../../trace_processor/dataset';
-import {
-  LONG,
-  NUM,
-  NUM_NULL,
-  STR,
-  STR_NULL,
-} from '../../trace_processor/query_result';
+import {LONG, NUM, STR_NULL} from '../../trace_processor/query_result';
 import {DetailsShell} from '../../widgets/details_shell';
 import {GridLayout, GridLayoutColumn} from '../../widgets/grid_layout';
 import {Section} from '../../widgets/section';
 import {Tree, TreeNode} from '../../widgets/tree';
 import StandardGroupsPlugin from '../dev.perfetto.StandardGroups';
 
-export const CLOCK_SNAPSHOT_TRACK_PARAMS_SCHEMA = z.object({});
-
-export type ClockSnapshotTrackParams = z.infer<
-  typeof CLOCK_SNAPSHOT_TRACK_PARAMS_SCHEMA
->;
-
-export const CLOCK_SNAPSHOT_TRACK_RENDERER = defineTrackRendererId(
-  'dev.perfetto.ClockSnapshotTrack',
-  CLOCK_SNAPSHOT_TRACK_PARAMS_SCHEMA,
+const CLOCK_SNAPSHOT_FACET = defineTrackFacet(
+  'dev.perfetto.ClockSnapshot',
+  z.object({}),
 );
 
 const CLOCK_SNAPSHOT_SQL = `
@@ -56,26 +39,9 @@ const CLOCK_SNAPSHOT_SQL = `
     id,
     ts,
     'Snapshot' as name,
-    clock_id,
-    clock_name,
-    clock_value,
-    snapshot_id,
-    machine_id,
     0 as dur
   FROM clock_snapshot
 `;
-
-const CLOCK_SNAPSHOT_SCHEMA = {
-  id: NUM,
-  ts: LONG,
-  dur: LONG,
-  name: STR,
-  clock_id: NUM,
-  clock_name: STR_NULL,
-  clock_value: LONG,
-  snapshot_id: NUM,
-  machine_id: NUM,
-};
 
 interface ClockSnapshotRow {
   readonly id: number;
@@ -166,107 +132,20 @@ class ClockSnapshotDetailsPanel implements TrackEventDetailsPanel {
   }
 }
 
-function registerClockSnapshotTrackRenderer(trace: Trace): void {
-  if (
-    trace.tracks.getTrackRenderer(CLOCK_SNAPSHOT_TRACK_RENDERER.id) !==
-    undefined
-  ) {
-    return;
-  }
-
-  trace.tracks.registerTrackRenderer(
-    defineTrackComponent<ClockSnapshotTrackParams>({
-      id: CLOCK_SNAPSHOT_TRACK_RENDERER.id,
-      schema: CLOCK_SNAPSHOT_TRACK_PARAMS_SCHEMA,
-      rootTableName: 'clock_snapshot',
-      createInstance: ({
-        trackKey,
-      }): TrackComponentInstance<ClockSnapshotTrackParams> => {
-        const sliceTrack = SliceTrack.create({
-          trace,
-          uri: trackKey,
-          rootTableName: 'clock_snapshot',
-          dataset: new SourceDataset({
-            src: CLOCK_SNAPSHOT_SQL,
-            schema: CLOCK_SNAPSHOT_SCHEMA,
-          }),
-          detailsPanel: (row) => ({
-            render: () => renderClockSnapshotDetails(trace, row),
-          }),
-        });
-
-        return {
-          render(ctx) {
-            return sliceTrack.render(ctx);
-          },
-          getHeight() {
-            return sliceTrack.getHeight();
-          },
-          getSliceVerticalBounds(depth) {
-            return sliceTrack.getSliceVerticalBounds(depth);
-          },
-          getTrackShellButtons() {
-            return sliceTrack.getTrackShellButtons();
-          },
-          onMouseMove(event) {
-            sliceTrack.onMouseMove(event);
-          },
-          onMouseClick(event) {
-            return sliceTrack.onMouseClick(event);
-          },
-          onMouseDoubleClick(event) {
-            return sliceTrack.onMouseDoubleClick(event);
-          },
-          onMouseOut() {
-            sliceTrack.onMouseOut();
-          },
-          renderTooltip() {
-            return sliceTrack.renderTooltip();
-          },
-          getSnapPoint(targetTime, thresholdPx, timescale) {
-            return sliceTrack.getSnapPoint(targetTime, thresholdPx, timescale);
-          },
-          [Symbol.dispose]() {
-            sliceTrack[Symbol.dispose]();
-          },
-        };
-      },
-      async resolveEventBounds(eventId) {
-        const res = await trace.engine.query(`
-          SELECT ts FROM clock_snapshot WHERE id = ${eventId}
-        `);
-        const row = res.maybeFirstRow({ts: LONG});
-        if (row === undefined) return undefined;
-        return {ts: Time.fromRaw(row.ts), dur: Duration.ZERO};
-      },
-      async findAdjacentEvent(eventId, direction) {
-        const windowFunc = direction === 'next' ? 'LEAD' : 'LAG';
-        const res = await trace.engine.query(`
-          WITH cte AS (
-            SELECT
-              id,
-              ${windowFunc}(id) OVER (ORDER BY ts, id) AS adjacentId
-            FROM clock_snapshot
-          )
-          SELECT adjacentId FROM cte WHERE id = ${eventId}
-        `);
-        return (
-          res.maybeFirstRow({adjacentId: NUM_NULL})?.adjacentId ?? undefined
-        );
-      },
-      detailsPanel(sel) {
-        return new ClockSnapshotDetailsPanel(trace, sel.eventId);
-      },
-    }),
-  );
-}
-
 export default class implements PerfettoPlugin {
   static readonly id = 'dev.perfetto.TraceMetadata';
   static readonly dependencies = [StandardGroupsPlugin];
 
   async onTraceLoad(trace: Trace): Promise<void> {
-    registerClockSnapshotTrackRenderer(trace);
+    trace.selection.registerTrackEventDetailsPanel({
+      id: 'dev.perfetto.ClockSnapshotDetails',
+      name: 'Clock Snapshot',
+      priority: 10,
+      create(sel, node) {
+        if (!node.hasFacet(CLOCK_SNAPSHOT_FACET)) return undefined;
+        return new ClockSnapshotDetailsPanel(trace, sel.eventId);
+      },
+    });
 
     const res = await trace.engine.query(`
       select count() as cnt from (select 1 from clock_snapshot limit 1)
@@ -277,7 +156,14 @@ export default class implements PerfettoPlugin {
     }
     const trackNode = new TrackNode({
       name: 'Clock Snapshots',
-      renderer: CLOCK_SNAPSHOT_TRACK_RENDERER.bind({}),
+      renderer: QUERY_SLICE_TRACK_RENDERER.bind({
+        sqlSource: CLOCK_SNAPSHOT_SQL,
+        hasId: true,
+        hasDur: true,
+        hasName: true,
+        rootTableName: 'clock_snapshot',
+      }),
+      facets: [CLOCK_SNAPSHOT_FACET.bind({})],
     });
     const group = trace.plugins
       .getPlugin(StandardGroupsPlugin)

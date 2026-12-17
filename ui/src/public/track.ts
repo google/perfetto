@@ -17,28 +17,21 @@ import type {duration, time} from '../base/time';
 import type {Size2D, VerticalBounds} from '../base/geom';
 import type {TimeScale} from '../base/time_scale';
 import type {HighPrecisionTimeSpan} from '../base/high_precision_time_span';
-import type {TrackEventDetailsPanel} from './details_panel';
-import type {TrackEventDetails, TrackEventSelection} from './selection';
-import type {SourceDataset} from '../trace_processor/dataset';
 import type {TrackNode} from './workspace';
 import type {CanvasColors} from './canvas_colors';
 import type {Renderer} from '../base/renderer';
-import type {TrackComponent, TrackGeometry} from './track_entity';
+import type {TrackComponent} from './track_entity';
 
 export {
-  ANDROID_LOG_FACET,
   CPU_FACET,
   defineTrackComponent,
   defineTrackFacet,
   defineTrackParamSetting,
   defineTrackRendererId,
   PROCESS_FACET,
-  SCHED_SLICE_FACET,
   THREAD_FACET,
-  THREAD_STATE_FACET,
   TP_COUNTER_FACET,
   TP_SLICE_FACET,
-  TRACK_KIND_FACET,
   type MarkerGeometry,
   type SliceGeometry,
   type StepAreaGeometry,
@@ -246,77 +239,6 @@ export interface TrackSetting<T = unknown> {
   readonly descriptor: TrackSettingDescriptor<T>;
   readonly value: T;
   update(value: T): void;
-}
-
-export interface TrackRenderer {
-  /**
-   * Describes which root table the events on this track come from. This is
-   * mainly for use by flows (before they get refactored to be more generic) and
-   * will be used by the SQL table resolver mechanism along with dataset.
-   * TODO(stevegolton): Maybe move this onto dataset directly?
-   */
-  readonly rootTableName?: string;
-
-  /**
-   * An optional list of settings that can be modified externally to affect how
-   * the track is rendered or behaves.
-   *
-   * These settings are user-editable and are shown in the track settings menu.
-   * They can also be modified in bulk if multiple tracks share the same setting
-   * descriptor.
-   */
-  readonly settings?: ReadonlyArray<TrackSetting<unknown>>;
-
-  /**
-   * Required method used to render the track's content to the canvas, called
-   * synchronously on every render cycle. May optionally return declarative
-   * viewport `TrackGeometry` for hit-testing, snapping, flow anchoring, and
-   * spatial event navigation.
-   */
-  render(ctx: TrackRenderContext): TrackGeometry | void;
-
-  /**
-   * Return the vertical bounds (top & bottom) of a slice were it to be rendered
-   * at a specific depth, given the slice height and padding/spacing that this
-   * track uses.
-   */
-  getSliceVerticalBounds?(depth: number): VerticalBounds | undefined;
-  getHeight?(): number;
-  getTrackShellButtons?(): m.Children;
-  onMouseMove?(event: TrackMouseEvent): void;
-  onMouseClick?(event: TrackMouseEvent): boolean;
-  onMouseDoubleClick?(event: TrackMouseEvent): boolean;
-  onMouseOut?(): void;
-
-  /**
-   * Optional: Returns a dataset that represents the events displayed on this
-   * track.
-   */
-  getDataset?(): SourceDataset | undefined;
-
-  /**
-   * Optional: Get details of a track event given by eventId on this track.
-   */
-  getSelectionDetails?(eventId: number): Promise<TrackEventDetails | undefined>;
-
-  // Optional: A factory that returns a details panel object for a given track
-  // event selection. This is called each time the selection is changed (and the
-  // selection is relevant to this track).
-  detailsPanel?(sel: TrackEventSelection): TrackEventDetailsPanel | undefined;
-
-  // Optional: Returns tooltip content if available. If the return value is
-  // falsy, no tooltip is rendered.
-  renderTooltip?(): m.Children;
-
-  /**
-   * Optional: Find the nearest snap point to the given time.
-   * Returns undefined if no snap point is within threshold.
-   */
-  getSnapPoint?(
-    targetTime: time,
-    thresholdPx: number,
-    timescale: TimeScale,
-  ): SnapPoint | undefined;
 }
 
 /**

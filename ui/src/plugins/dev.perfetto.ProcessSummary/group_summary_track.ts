@@ -42,7 +42,6 @@ import {
   type TrackComponentInstance,
   type TrackMouseEvent,
   type TrackRenderContext,
-  type TrackRenderer,
 } from '../../public/track';
 import type {TrackNode} from '../../public/workspace';
 import {SourceDataset, type Dataset} from '../../trace_processor/dataset';
@@ -88,49 +87,21 @@ export function registerGroupSummaryTrackRenderer(
     defineTrackComponent<GroupSummaryTrackParams>({
       id: GROUP_SUMMARY_TRACK_RENDERER.id,
       schema: GROUP_SUMMARY_TRACK_PARAMS_SCHEMA,
-      createInstance: (): TrackComponentInstance<GroupSummaryTrackParams> => {
-        let track: GroupSummaryTrack | undefined;
-
-        const getOrCreateTrack = (
-          params: GroupSummaryTrackParams,
-        ): GroupSummaryTrack => {
-          if (track === undefined) {
-            track = new GroupSummaryTrack(
-              trace,
-              {
-                pidForColor: BigInt(params.pidForColor),
-                upid: params.upid,
-                utid: params.utid,
-              },
-              params.cpuCount,
-              threads,
-              params.hasSched,
-            );
-          }
-          return track;
-        };
-
-        return {
-          render(ctx, params) {
-            return getOrCreateTrack(params).render(ctx);
+      createInstance: (
+        _ctx,
+        initialParams,
+      ): TrackComponentInstance<GroupSummaryTrackParams> =>
+        new GroupSummaryTrack(
+          trace,
+          {
+            pidForColor: BigInt(initialParams.pidForColor),
+            upid: initialParams.upid,
+            utid: initialParams.utid,
           },
-          getHeight(params) {
-            return getOrCreateTrack(params).getHeight();
-          },
-          onMouseMove(event, params) {
-            getOrCreateTrack(params).onMouseMove(event);
-          },
-          onMouseOut(params) {
-            getOrCreateTrack(params).onMouseOut();
-          },
-          renderTooltip(params) {
-            return getOrCreateTrack(params).renderTooltip();
-          },
-          [Symbol.dispose]() {
-            track?.[Symbol.dispose]();
-          },
-        };
-      },
+          initialParams.cpuCount,
+          threads,
+          initialParams.hasSched,
+        ),
     }),
   );
 }
@@ -212,7 +183,9 @@ interface MipmapTable extends AsyncDisposable {
   sliceTracks: Array<{key: string; name: string; dataset: Dataset}>;
 }
 
-export class GroupSummaryTrack implements TrackRenderer {
+export class GroupSummaryTrack
+  implements TrackComponentInstance<GroupSummaryTrackParams>
+{
   private hover?: GroupSummaryHover;
   private readonly mode: Mode;
   private sliceTracks: Array<{key: string; name: string; dataset: Dataset}> = [];

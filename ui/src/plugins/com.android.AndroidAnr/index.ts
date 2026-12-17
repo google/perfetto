@@ -23,15 +23,11 @@ import {
 } from '../../trace_processor/query_result';
 import type {Trace} from '../../public/trace';
 import type {PerfettoPlugin} from '../../public/plugin';
-import {
-  defineTrackComponent,
-  defineTrackRendererId,
-  type TrackComponentInstance,
-} from '../../public/track';
+import {defineTrackRendererId} from '../../public/track';
 import {SliceTrack} from '../../components/tracks/slice_track';
 import {SourceDataset} from '../../trace_processor/dataset';
 import {TrackNode} from '../../public/workspace';
-import {Duration, Time} from '../../base/time';
+import {Time} from '../../base/time';
 import type {App} from '../../public/app';
 import type {RouteArgs} from '../../public/route_schema';
 import ProcessThreadGroupsPlugin from '../dev.perfetto.ProcessThreadGroups';
@@ -67,75 +63,40 @@ function registerAnrTrackRenderer(trace: Trace): void {
   }
 
   trace.tracks.registerTrackRenderer(
-    defineTrackComponent<AnrTrackParams>({
+    SliceTrack.defineComponent({
       id: ANR_TRACK_RENDERER.id,
       schema: ANR_TRACK_PARAMS_SCHEMA,
-      createInstance: ({trackKey}): TrackComponentInstance<AnrTrackParams> => {
-        const sliceTrack = SliceTrack.create({
-          trace,
-          uri: trackKey,
-          dataset: new SourceDataset({
-            schema: {
-              id: NUM,
-              ts: LONG,
-              dur: LONG_NULL,
-              name: STR,
-              upid: NUM_NULL,
-              process_name: STR,
-              pid: NUM_NULL,
-              anr_type: STR,
-              subject: STR_NULL,
-            },
-            src: ANR_SQL_SOURCE,
-          }),
-          detailsPanel: () => new AnrDetailsPanel(trace),
-        });
-
-        return {
-          render: (ctx) => sliceTrack.render(ctx),
-          getHeight: () => sliceTrack.getHeight(),
-          getSliceVerticalBounds: (depth) =>
-            sliceTrack.getSliceVerticalBounds(depth),
-          getTrackShellButtons: () => sliceTrack.getTrackShellButtons(),
-          onMouseMove: (event) => sliceTrack.onMouseMove(event),
-          onMouseClick: (event) => sliceTrack.onMouseClick(event),
-          onMouseDoubleClick: (event) => sliceTrack.onMouseDoubleClick(event),
-          onMouseOut: () => sliceTrack.onMouseOut(),
-          renderTooltip: () => sliceTrack.renderTooltip(),
-          getSnapPoint: (targetTime, thresholdPx, timescale) =>
-            sliceTrack.getSnapPoint(targetTime, thresholdPx, timescale),
-          [Symbol.dispose]: () => sliceTrack[Symbol.dispose](),
-        };
-      },
-      async resolveEventBounds(eventId) {
-        const res = await trace.engine.query(`
-          SELECT ts, dur, upid, process_name, pid, anr_type, subject
-          FROM (${ANR_SQL_SOURCE})
-          WHERE id = ${eventId}
-        `);
-        const row = res.maybeFirstRow({
-          ts: LONG,
-          dur: LONG_NULL,
-          upid: NUM_NULL,
-          process_name: STR,
-          pid: NUM_NULL,
-          anr_type: STR,
-          subject: STR_NULL,
-        });
-        if (row === undefined) return undefined;
-        return {
-          ts: Time.fromRaw(row.ts),
-          dur: row.dur !== null ? Duration.fromRaw(row.dur) : Duration.ZERO,
-          upid: row.upid,
-          process_name: row.process_name,
-          pid: row.pid,
-          anr_type: row.anr_type,
-          subject: row.subject,
-        };
-      },
+      trace,
+      dataset: () =>
+        new SourceDataset({
+          schema: {
+            id: NUM,
+            ts: LONG,
+            dur: LONG_NULL,
+            name: STR,
+            upid: NUM_NULL,
+            process_name: STR,
+            pid: NUM_NULL,
+            anr_type: STR,
+            subject: STR_NULL,
+          },
+          src: ANR_SQL_SOURCE,
+        }),
       detailsPanel: () => new AnrDetailsPanel(trace),
     }),
   );
+
+  trace.selection.registerTrackEventDetailsPanel({
+    id: 'com.android.AndroidAnr.Details',
+    name: 'Android ANR',
+    priority: 10,
+    create(_sel, node) {
+      if (node.getRendererParams(ANR_TRACK_RENDERER) === undefined) {
+        return undefined;
+      }
+      return new AnrDetailsPanel(trace);
+    },
+  });
 }
 
 interface AnrArgs {

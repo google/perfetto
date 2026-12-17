@@ -14,7 +14,6 @@
 
 import {z} from 'zod';
 import {HSLColor} from '../../base/color';
-import {Duration, Time} from '../../base/time';
 import {getOrCreate} from '../../base/utils';
 import {createAggregationTab} from '../../components/aggregation_adapter';
 import {
@@ -27,10 +26,8 @@ import {SliceTrack, type RowSchema} from '../../components/tracks/slice_track';
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
 import {
-  defineTrackComponent,
   defineTrackRendererId,
   PROCESS_FACET,
-  type TrackComponentInstance,
   type TrackFacetValue,
   type TrackRendererBinding,
 } from '../../public/track';
@@ -208,173 +205,62 @@ function registerProcessStateSliceTrackRenderer(trace: Trace): void {
   }
 
   trace.tracks.registerTrackRenderer(
-    defineTrackComponent<ProcessStateSliceTrackParams>({
+    SliceTrack.defineComponent<ProcessStateSliceTrackParams, RowSchema>({
       id: PROCESS_STATE_SLICE_TRACK_RENDERER.id,
       schema: PROCESS_STATE_SLICE_TRACK_PARAMS_SCHEMA,
+      trace,
       description: (params) => params.description,
       rootTableName: (params) =>
         params.ownerTrackKey === undefined
           ? getRootTableForSliceKind(params.kind)
           : undefined,
-      createInstance: ({
-        trackKey,
-      }): TrackComponentInstance<ProcessStateSliceTrackParams> => {
-        let track: SliceTrack<RowSchema> | undefined;
-        let currentKey: string | undefined;
-
-        const ensureTrack = (params: ProcessStateSliceTrackParams) => {
-          const key = `${params.kind}|${params.upid}|${params.capability ?? ''}|${params.ownerTrackKey ?? ''}`;
-          if (track === undefined || currentKey !== key) {
-            track?.[Symbol.dispose]?.();
-            if (params.kind === 'process_state') {
-              track = SliceTrack.create({
-                trace,
-                uri: trackKey,
-                dataset: new SourceDataset({
-                  schema: PROCESS_STATE_SCHEMA,
-                  src: '_android_process_state_intervals',
-                  filter: {col: 'upid', eq: params.upid},
-                }),
-                sliceLayout: COMPACT_SLICES,
-                sliceName: (row) => row.state,
-                colorizer: (row) => {
-                  if (row.state === 'NONEXISTENT') return SLATE;
-                  if (row.state === 'EXITED') return GRAY;
-                  return getColorForSlice(row.state);
-                },
-                detailsPanel: (row) => {
-                  const schema =
-                    row.state === 'NONEXISTENT'
-                      ? NONEXISTENT_SCHEMA
-                      : row.state === 'EXITED'
-                        ? EXITED_SCHEMA
-                        : BASE_SCHEMA;
-                  return new ProcessStateDetailsPanel(
-                    trace,
-                    schema,
-                    row,
-                    params.ownerTrackKey,
-                  );
-                },
-              }) as unknown as SliceTrack<RowSchema>;
-            } else if (params.kind === 'freezer') {
-              track = SliceTrack.create({
-                trace,
-                uri: trackKey,
-                dataset: new SourceDataset({
-                  schema: FREEZER_SCHEMA,
-                  src: '_android_freezer_intervals',
-                  filter: {col: 'upid', eq: params.upid},
-                }),
-                sliceLayout: COMPACT_SLICES,
-                sliceName: (row) => row.state,
-                colorizer: (row) => getColorForSlice(row.state),
-                detailsPanel: (row) =>
-                  new ProcessStateDetailsPanel(
-                    trace,
-                    FREEZER_SCHEMA,
-                    row,
-                    params.ownerTrackKey,
-                  ),
-              }) as unknown as SliceTrack<RowSchema>;
-            } else {
-              track = SliceTrack.create({
-                trace,
-                uri: trackKey,
-                dataset: new SourceDataset({
-                  schema: CAPABILITY_SCHEMA,
-                  src: `
-                    SELECT *
-                    FROM _android_process_capability_intervals
-                    WHERE upid = ${params.upid}
-                  `,
-                  filter: {col: 'capability', eq: params.capability ?? ''},
-                }),
-                sliceLayout: COMPACT_SLICES,
-                sliceName: (row) => row.capability,
-                colorizer: (row) => getColorForSlice(row.capability),
-                detailsPanel: (row) =>
-                  new ProcessStateDetailsPanel(
-                    trace,
-                    CAPABILITY_SCHEMA,
-                    row,
-                    params.ownerTrackKey,
-                  ),
-              }) as unknown as SliceTrack<RowSchema>;
-            }
-            currentKey = key;
-          }
-          return track;
-        };
-
-        return {
-          render(ctx, params) {
-            return ensureTrack(params).render(ctx);
-          },
-          getHeight(params) {
-            return ensureTrack(params).getHeight();
-          },
-          getSliceVerticalBounds(depth, params) {
-            return ensureTrack(params).getSliceVerticalBounds(depth);
-          },
-          getTrackShellButtons(params) {
-            return ensureTrack(params).getTrackShellButtons();
-          },
-          onMouseMove(event, params) {
-            ensureTrack(params).onMouseMove(event);
-          },
-          onMouseClick(event, params) {
-            return ensureTrack(params).onMouseClick(event);
-          },
-          onMouseDoubleClick(event, params) {
-            return ensureTrack(params).onMouseDoubleClick(event);
-          },
-          onMouseOut(params) {
-            ensureTrack(params).onMouseOut();
-          },
-          renderTooltip(params) {
-            return ensureTrack(params).renderTooltip();
-          },
-          getSnapPoint(targetTime, thresholdPx, timescale, params) {
-            return ensureTrack(params).getSnapPoint(
-              targetTime,
-              thresholdPx,
-              timescale,
-            );
-          },
-          [Symbol.dispose]() {
-            track?.[Symbol.dispose]?.();
-          },
-        };
-      },
-      async resolveEventBounds(eventId, params) {
-        const table = getRootTableForSliceKind(params.kind);
-        const schema =
-          params.kind === 'process_state'
-            ? PROCESS_STATE_SCHEMA
-            : params.kind === 'freezer'
-              ? FREEZER_SCHEMA
-              : CAPABILITY_SCHEMA;
-        const res = await trace.engine.query(
-          `SELECT * FROM ${table} WHERE id = ${eventId}`,
-        );
-        const row = res.maybeFirstRow(schema);
-        if (row === undefined) return undefined;
-        return {
-          ...row,
-          ts: Time.fromRaw(row.ts),
-          dur: Duration.fromRaw(row.dur),
-        };
-      },
-      detailsPanel(sel, params) {
-        const row: ProcessStateRow = {
-          ...(sel as unknown as ProcessStateRow),
-          id: sel.eventId,
-          ts: sel.ts,
-          dur: sel.dur ?? 0n,
-        };
+      getKey: (params) =>
+        `${params.kind}|${params.upid}|${params.capability ?? ''}|${params.ownerTrackKey ?? ''}`,
+      dataset: (params): SourceDataset<RowSchema> => {
         if (params.kind === 'process_state') {
-          const state = row['state'];
+          return new SourceDataset({
+            schema: PROCESS_STATE_SCHEMA,
+            src: '_android_process_state_intervals',
+            filter: {col: 'upid', eq: params.upid},
+          });
+        } else if (params.kind === 'freezer') {
+          return new SourceDataset({
+            schema: FREEZER_SCHEMA,
+            src: '_android_freezer_intervals',
+            filter: {col: 'upid', eq: params.upid},
+          });
+        } else {
+          return new SourceDataset({
+            schema: CAPABILITY_SCHEMA,
+            src: `
+              SELECT *
+              FROM _android_process_capability_intervals
+              WHERE upid = ${params.upid}
+            `,
+            filter: {col: 'capability', eq: params.capability ?? ''},
+          });
+        }
+      },
+      sliceLayout: COMPACT_SLICES,
+      sliceName: (row, params) =>
+        params.kind === 'capability'
+          ? String(row['capability'] ?? '')
+          : String(row['state'] ?? ''),
+      colorizer: (row, params) => {
+        if (params.kind === 'capability') {
+          return getColorForSlice(String(row['capability'] ?? ''));
+        }
+        const state = String(row['state'] ?? '');
+        if (params.kind === 'process_state') {
+          if (state === 'NONEXISTENT') return SLATE;
+          if (state === 'EXITED') return GRAY;
+        }
+        return getColorForSlice(state);
+      },
+      detailsPanel: (row, params) => {
+        const stateRow = row as unknown as ProcessStateRow;
+        if (params.kind === 'process_state') {
+          const state = stateRow['state'];
           const schema =
             state === 'NONEXISTENT'
               ? NONEXISTENT_SCHEMA
@@ -384,7 +270,7 @@ function registerProcessStateSliceTrackRenderer(trace: Trace): void {
           return new ProcessStateDetailsPanel(
             trace,
             schema,
-            row,
+            stateRow,
             params.ownerTrackKey,
           );
         }
@@ -392,19 +278,64 @@ function registerProcessStateSliceTrackRenderer(trace: Trace): void {
           return new ProcessStateDetailsPanel(
             trace,
             FREEZER_SCHEMA,
-            row,
+            stateRow,
             params.ownerTrackKey,
           );
         }
         return new ProcessStateDetailsPanel(
           trace,
           CAPABILITY_SCHEMA,
-          row,
+          stateRow,
           params.ownerTrackKey,
         );
       },
     }),
   );
+
+  trace.selection.registerTrackEventDetailsPanel({
+    id: 'com.android.ProcessState.SliceDetails',
+    name: 'Process State',
+    priority: 10,
+    create(sel, node) {
+      const params = node.getRendererParams(PROCESS_STATE_SLICE_TRACK_RENDERER);
+      if (params === undefined) return undefined;
+      const row: ProcessStateRow = {
+        ...(sel as unknown as ProcessStateRow),
+        id: sel.eventId,
+        ts: sel.ts,
+        dur: sel.dur ?? 0n,
+      };
+      if (params.kind === 'process_state') {
+        const state = row['state'];
+        const schema =
+          state === 'NONEXISTENT'
+            ? NONEXISTENT_SCHEMA
+            : state === 'EXITED'
+              ? EXITED_SCHEMA
+              : BASE_SCHEMA;
+        return new ProcessStateDetailsPanel(
+          trace,
+          schema,
+          row,
+          params.ownerTrackKey,
+        );
+      }
+      if (params.kind === 'freezer') {
+        return new ProcessStateDetailsPanel(
+          trace,
+          FREEZER_SCHEMA,
+          row,
+          params.ownerTrackKey,
+        );
+      }
+      return new ProcessStateDetailsPanel(
+        trace,
+        CAPABILITY_SCHEMA,
+        row,
+        params.ownerTrackKey,
+      );
+    },
+  });
 }
 
 function registerProcessStateGroupTrackRenderer(trace: Trace): void {
@@ -416,79 +347,23 @@ function registerProcessStateGroupTrackRenderer(trace: Trace): void {
   }
 
   trace.tracks.registerTrackRenderer(
-    defineTrackComponent<ProcessStateGroupTrackParams>({
+    SliceTrack.defineComponent({
       id: PROCESS_STATE_GROUP_TRACK_RENDERER.id,
       schema: PROCESS_STATE_GROUP_TRACK_PARAMS_SCHEMA,
+      trace,
       description: (params) => params.description,
-      createInstance: ({
-        trackKey,
-      }): TrackComponentInstance<ProcessStateGroupTrackParams> => {
-        let currentParams: ProcessStateGroupTrackParams | undefined;
-
-        const sliceTrack = SliceTrack.create({
-          trace,
-          uri: trackKey,
-          dataset: () =>
-            new SourceDataset({
-              schema: GROUP_STATE_SCHEMA,
-              src: currentParams?.table ?? '_android_process_state_all_states',
-              filter: {
-                col: 'group_key',
-                eq: currentParams?.groupKey ?? '',
-              },
-            }),
-          sliceLayout: COMPACT_SLICES,
-          sliceName: (row) => row.state,
-          colorizer: (row) => getColorForSlice(row.state),
-        });
-
-        return {
-          render(ctx, params) {
-            currentParams = params;
-            return sliceTrack.render(ctx);
+      dataset: (params) =>
+        new SourceDataset({
+          schema: GROUP_STATE_SCHEMA,
+          src: params.table,
+          filter: {
+            col: 'group_key',
+            eq: params.groupKey,
           },
-          getHeight: () => sliceTrack.getHeight(),
-          getSliceVerticalBounds: (depth) =>
-            sliceTrack.getSliceVerticalBounds(depth),
-          getTrackShellButtons: () => sliceTrack.getTrackShellButtons(),
-          onMouseMove(event, params) {
-            currentParams = params;
-            sliceTrack.onMouseMove(event);
-          },
-          onMouseClick(event, params) {
-            currentParams = params;
-            return sliceTrack.onMouseClick(event);
-          },
-          onMouseDoubleClick(event, params) {
-            currentParams = params;
-            return sliceTrack.onMouseDoubleClick(event);
-          },
-          onMouseOut(params) {
-            currentParams = params;
-            sliceTrack.onMouseOut();
-          },
-          renderTooltip(params) {
-            currentParams = params;
-            return sliceTrack.renderTooltip();
-          },
-          getSnapPoint(targetTime, thresholdPx, timescale, params) {
-            currentParams = params;
-            return sliceTrack.getSnapPoint(targetTime, thresholdPx, timescale);
-          },
-          [Symbol.dispose]: () => sliceTrack[Symbol.dispose](),
-        };
-      },
-      async resolveEventBounds(eventId, params) {
-        const res = await trace.engine.query(`
-          SELECT ts, dur FROM ${params.table} WHERE id = ${eventId}
-        `);
-        const row = res.maybeFirstRow({ts: LONG, dur: LONG});
-        if (row === undefined) return undefined;
-        return {
-          ts: Time.fromRaw(row.ts),
-          dur: Duration.fromRaw(row.dur),
-        };
-      },
+        }),
+      sliceLayout: COMPACT_SLICES,
+      sliceName: (row) => row.state,
+      colorizer: (row) => getColorForSlice(row.state),
     }),
   );
 }

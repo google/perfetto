@@ -18,21 +18,10 @@ import {BigintMath} from '../../base/bigint_math';
 import {clamp} from '../../base/math_utils';
 import {Icons} from '../../base/semantic_icons';
 import {sqliteString} from '../../base/string_utils';
-import {Duration, Time} from '../../base/time';
 import type {Trace} from '../../public/trace';
-import {
-  defineTrackComponent,
-  defineTrackRendererId,
-  type TrackComponentInstance,
-} from '../../public/track';
+import {defineTrackRendererId} from '../../public/track';
 import {SourceDataset} from '../../trace_processor/dataset';
-import {
-  LONG,
-  LONG_NULL,
-  NUM,
-  NUM_NULL,
-  STR,
-} from '../../trace_processor/query_result';
+import {LONG, LONG_NULL, NUM, STR} from '../../trace_processor/query_result';
 import {Button} from '../../widgets/button';
 import {ThreadSliceDetailsPanel} from '../details/thread_slice_details_tab';
 import {SliceTrack} from './slice_track';
@@ -103,117 +92,36 @@ export function registerVisualizedArgsTrackRenderer(trace: Trace): void {
   }
 
   trace.tracks.registerTrackRenderer(
-    defineTrackComponent<VisualizedArgsTrackParams>({
+    SliceTrack.defineComponent({
       id: VISUALIZED_ARGS_TRACK_RENDERER.id,
       schema: VISUALIZED_ARGS_TRACK_PARAMS_SCHEMA,
-      createInstance: ({
-        trackKey,
-      }): TrackComponentInstance<VisualizedArgsTrackParams> => {
-        let currentParams: VisualizedArgsTrackParams | undefined;
-
-        const sliceTrack = SliceTrack.create({
-          trace,
-          uri: trackKey,
-          dataset: () =>
-            buildVisualizedArgsDataset(
-              currentParams ?? {trackId: -1, argName: ''},
-            ),
-          detailsPanel: () => new ThreadSliceDetailsPanel(trace),
-          fillRatio: (row) => {
-            if (row.dur > 0n && row.thread_dur !== null) {
-              return clamp(BigintMath.ratio(row.thread_dur, row.dur), 0, 1);
-            }
-            return 1;
-          },
-        });
-
-        return {
-          render(ctx, params) {
-            currentParams = params;
-            return sliceTrack.render(ctx);
-          },
-          getHeight(_params) {
-            return sliceTrack.getHeight();
-          },
-          getSliceVerticalBounds(depth, _params) {
-            return sliceTrack.getSliceVerticalBounds(depth);
-          },
-          getTrackShellButtons(params) {
-            return m(Button, {
-              onclick: () =>
-                removeVisualizedArgsTracksForArg(trace, params.argName),
-              icon: Icons.Close,
-              title: 'Close all visualised args tracks for this arg',
-              compact: true,
-            });
-          },
-          onMouseMove(event, params) {
-            currentParams = params;
-            sliceTrack.onMouseMove(event);
-          },
-          onMouseClick(event, params) {
-            currentParams = params;
-            return sliceTrack.onMouseClick(event);
-          },
-          onMouseDoubleClick(event, params) {
-            currentParams = params;
-            return sliceTrack.onMouseDoubleClick(event);
-          },
-          onMouseOut(params) {
-            currentParams = params;
-            sliceTrack.onMouseOut();
-          },
-          renderTooltip(params) {
-            currentParams = params;
-            return sliceTrack.renderTooltip();
-          },
-          getSnapPoint(targetTime, thresholdPx, timescale, params) {
-            currentParams = params;
-            return sliceTrack.getSnapPoint(targetTime, thresholdPx, timescale);
-          },
-          [Symbol.dispose]() {
-            sliceTrack[Symbol.dispose]();
-          },
-        };
+      trace,
+      dataset: (params) => buildVisualizedArgsDataset(params),
+      fillRatio: (row) => {
+        if (row.dur > 0n && row.thread_dur !== null) {
+          return clamp(BigintMath.ratio(row.thread_dur, row.dur), 0, 1);
+        }
+        return 1;
       },
-      async resolveEventBounds(eventId, params) {
-        const res = await trace.engine.query(`
-          SELECT s.ts, s.dur
-          FROM slice s
-          JOIN args USING (arg_set_id)
-          WHERE args.key = ${sqliteString(params.argName)}
-            AND s.track_id = ${params.trackId}
-            AND s.id = ${eventId}
-        `);
-        const row = res.maybeFirstRow({ts: LONG, dur: LONG});
-        if (row === undefined) return undefined;
-        return {
-          ts: Time.fromRaw(row.ts),
-          dur: Duration.fromRaw(row.dur),
-        };
-      },
-      async findAdjacentEvent(eventId, direction, params) {
-        const windowFunc = direction === 'next' ? 'LEAD' : 'LAG';
-        const res = await trace.engine.query(`
-          WITH cte AS (
-            SELECT
-              s.id,
-              ${windowFunc}(s.id) OVER (ORDER BY s.ts, s.id) AS adjacentId
-            FROM slice s
-            JOIN args USING (arg_set_id)
-            WHERE args.key = ${sqliteString(params.argName)}
-              AND s.track_id = ${params.trackId}
-          )
-          SELECT adjacentId FROM cte WHERE id = ${eventId}
-        `);
-        const adjacentId = res.maybeFirstRow({
-          adjacentId: NUM_NULL,
-        })?.adjacentId;
-        return adjacentId ?? undefined;
-      },
-      detailsPanel() {
-        return new ThreadSliceDetailsPanel(trace);
-      },
+      getTrackShellButtons: (params) =>
+        m(Button, {
+          onclick: () => removeVisualizedArgsTracksForArg(trace, params.argName),
+          icon: Icons.Close,
+          title: 'Close all visualised args tracks for this arg',
+          compact: true,
+        }),
     }),
   );
+
+  trace.selection.registerTrackEventDetailsPanel({
+    id: 'dev.perfetto.VisualizedArgsDetails',
+    name: 'Slice Details',
+    priority: 10,
+    create(_sel, node) {
+      if (node.getRendererParams(VISUALIZED_ARGS_TRACK_RENDERER) === undefined) {
+        return undefined;
+      }
+      return new ThreadSliceDetailsPanel(trace);
+    },
+  });
 }

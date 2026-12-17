@@ -15,14 +15,16 @@
 import {z} from 'zod';
 import {defineTrackFacet} from '../../public/track';
 
-export const CPUSS_ESTIMATE_TRACK_KIND = 'CpuSubsystemEstimateTrack';
-export const GPUSS_ESTIMATE_TRACK_KIND = 'GpuSubsystemEstimateTrack';
-export const TPUSS_ESTIMATE_TRACK_KIND = 'TpuSubsystemEstimateTrack';
-export const WATTSON_THREAD_TRACK_KIND = 'WattsonThreadTrack';
-
 export const WATTSON_ESTIMATE_FACET = defineTrackFacet(
   'org.kernel.Wattson.Estimate',
   z.object({
     wattson: z.string(),
+  }),
+);
+
+export const WATTSON_THREAD_FACET = defineTrackFacet(
+  'org.kernel.Wattson.Thread',
+  z.object({
+    utid: z.number(),
   }),
 );

@@ -31,6 +31,7 @@ import {
   statCard,
 } from '../mem_format';
 import {Ratio} from '../../../components/ratio';
+import {HEAP_PROFILE_TRACK_RENDERER} from '../../../../dev.perfetto.HeapProfile/heap_profile_track';
 import {findProcessTrack, showInTimelineLink} from '../process_links';
 import {nearestByTs} from '../selection';
 import {
@@ -691,7 +692,13 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
         controls: [
           showInTimelineLink(
             trace,
-            findProcessTrack(trace, upid, (k) => k === 'java_heap_graph')?.key,
+            findProcessTrack(
+              trace,
+              upid,
+              (t) =>
+                t.getRendererParams(HEAP_PROFILE_TRACK_RENDERER)
+                  ?.profileType === 'java_heap_graph',
+            )?.key,
             cur.eventId,
           ),
         ],

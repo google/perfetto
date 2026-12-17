@@ -24,7 +24,7 @@ import {
   CPU_FACET,
   defineTrackComponent,
   defineTrackRendererId,
-  TRACK_KIND_FACET,
+  PROCESS_FACET,
   type TrackComponent,
   type TrackFilterCriteria,
 } from '../../public/track';
@@ -177,7 +177,9 @@ function createFakeTrace() {
       resolveSqlEvents: vi.fn(),
       registerSelectionTab: vi.fn(),
       registerAreaSelectionTab: vi.fn(),
-      registerTrackEventSelectionTab: vi.fn(),
+      registerTrackEventDetailsPanel: vi.fn(() => ({
+        [Symbol.dispose]: vi.fn(),
+      })),
     },
     timeline: {
       get visibleWindow() {
@@ -351,10 +353,7 @@ function setup() {
     name: 'CPU 0',
     uri: 'perfetto.Cpu#0',
     renderer: TEST_TRACK_RENDERER.bind({description: 'CPU 0 scheduling'}),
-    facets: [
-      CPU_FACET.bind({cpu: 0}),
-      TRACK_KIND_FACET.bind({kinds: ['cpu_sched']}),
-    ],
+    facets: [CPU_FACET.bind({cpu: 0})],
   });
   const cpu1 = new TrackNode({name: 'CPU 1', uri: 'perfetto.Cpu#1'});
   cpuGroup.addChildLast(cpu0);
@@ -369,7 +368,7 @@ function setup() {
     renderer: TEST_TRACK_RENDERER.bind({
       description: 'SurfaceFlinger process',
     }),
-    facets: [TRACK_KIND_FACET.bind({kinds: ['process']})],
+    facets: [PROCESS_FACET.bind({upid: 123})],
   });
   headlessContainer.addChildLast(surfaceFlinger);
 
@@ -425,7 +424,6 @@ describe('timeline_tools', () => {
     expect(details.rendererId).toBe(TEST_TRACK_RENDERER.id);
     expect(details.facets).toEqual({
       [CPU_FACET.id]: {cpu: 0},
-      [TRACK_KIND_FACET.id]: {kinds: ['cpu_sched']},
     });
   });
 

@@ -13,17 +13,12 @@
 // limitations under the License.
 
 import {z} from 'zod';
-import {Duration, Time} from '../../base/time';
 import {getColorForSlice} from '../../components/colorizer';
 import {SliceTrack} from '../../components/tracks/slice_track';
 import type {Trace} from '../../public/trace';
-import {
-  defineTrackComponent,
-  defineTrackRendererId,
-  type TrackComponentInstance,
-} from '../../public/track';
+import {defineTrackRendererId} from '../../public/track';
 import {SourceDataset} from '../../trace_processor/dataset';
-import {LONG, NUM, NUM_NULL, STR} from '../../trace_processor/query_result';
+import {LONG, NUM, STR} from '../../trace_processor/query_result';
 import {EventLatencySliceDetailsPanel} from './event_latency_details_panel';
 import {JANKY_LATENCY_NAME} from './event_latency_model';
 import {JANK_COLOR} from './jank_colors';
@@ -48,105 +43,39 @@ export function registerEventLatencyTrackRenderer(trace: Trace): void {
   }
 
   trace.tracks.registerTrackRenderer(
-    defineTrackComponent<EventLatencyTrackParams>({
+    SliceTrack.defineComponent({
       id: EVENT_LATENCY_TRACK_RENDERER.id,
       schema: EVENT_LATENCY_TRACK_PARAMS_SCHEMA,
+      trace,
       rootTableName: EVENT_LATENCY_TRACK.tableName,
-      createInstance: ({
-        trackKey,
-      }): TrackComponentInstance<EventLatencyTrackParams> => {
-        const sliceTrack = SliceTrack.create({
-          trace,
-          uri: trackKey,
-          rootTableName: EVENT_LATENCY_TRACK.tableName,
-          dataset: new SourceDataset({
-            schema: {
-              id: NUM,
-              ts: LONG,
-              dur: LONG,
-              name: STR,
-              depth: NUM,
-            },
-            src: EVENT_LATENCY_TRACK.tableName,
-          }),
-          colorizer: (row) => {
-            return row.name === JANKY_LATENCY_NAME
-              ? JANK_COLOR
-              : getColorForSlice(row.name);
+      dataset: () =>
+        new SourceDataset({
+          schema: {
+            id: NUM,
+            ts: LONG,
+            dur: LONG,
+            name: STR,
+            depth: NUM,
           },
-          detailsPanel: (row) => new EventLatencySliceDetailsPanel(trace, row.id),
-        });
-
-        return {
-          render(ctx, _params) {
-            return sliceTrack.render(ctx);
-          },
-          getHeight(_params) {
-            return sliceTrack.getHeight();
-          },
-          getSliceVerticalBounds(depth, _params) {
-            return sliceTrack.getSliceVerticalBounds(depth);
-          },
-          getTrackShellButtons(_params) {
-            return sliceTrack.getTrackShellButtons();
-          },
-          onMouseMove(event, _params) {
-            sliceTrack.onMouseMove(event);
-          },
-          onMouseClick(event, _params) {
-            return sliceTrack.onMouseClick(event);
-          },
-          onMouseDoubleClick(event, _params) {
-            return sliceTrack.onMouseDoubleClick(event);
-          },
-          onMouseOut(_params) {
-            sliceTrack.onMouseOut();
-          },
-          renderTooltip(_params) {
-            return sliceTrack.renderTooltip();
-          },
-          getSnapPoint(targetTime, thresholdPx, timescale, _params) {
-            return sliceTrack.getSnapPoint(targetTime, thresholdPx, timescale);
-          },
-          [Symbol.dispose]() {
-            sliceTrack[Symbol.dispose]();
-          },
-        };
-      },
-      async resolveEventBounds(eventId) {
-        const res = await trace.engine.query(`
-          SELECT ts, dur
-          FROM ${EVENT_LATENCY_TRACK.tableName}
-          WHERE id = ${eventId}
-        `);
-        const row = res.maybeFirstRow({ts: LONG, dur: LONG});
-        if (row === undefined) return undefined;
-        return {
-          ts: Time.fromRaw(row.ts),
-          dur: Duration.fromRaw(row.dur),
-        };
-      },
-      async findAdjacentEvent(eventId, direction) {
-        const windowFunc = direction === 'next' ? 'LEAD' : 'LAG';
-        const res = await trace.engine.query(`
-          WITH cte AS (
-            SELECT
-              id,
-              ${windowFunc}(id) OVER (ORDER BY ts, id) AS adjacentId
-            FROM ${EVENT_LATENCY_TRACK.tableName}
-          )
-          SELECT adjacentId FROM cte WHERE id = ${eventId}
-        `);
-        const adjacentId = res.maybeFirstRow({
-          adjacentId: NUM_NULL,
-        })?.adjacentId;
-        return adjacentId ?? undefined;
-      },
-      detailsPanel(sel) {
-        return new EventLatencySliceDetailsPanel(trace, sel.eventId);
-      },
+          src: EVENT_LATENCY_TRACK.tableName,
+        }),
+      colorizer: (row) =>
+        row.name === JANKY_LATENCY_NAME
+          ? JANK_COLOR
+          : getColorForSlice(row.name),
     }),
   );
+
+  trace.selection.registerTrackEventDetailsPanel({
+    id: 'org.chromium.ChromeScrollJank.EventLatencyDetails',
+    name: 'Event Latency Details',
+    create(sel, node) {
+      if (node.getRendererParams(EVENT_LATENCY_TRACK_RENDERER) === undefined) {
+        return undefined;
+      }
+      return new EventLatencySliceDetailsPanel(trace, sel.eventId);
+    },
+  });
 
   trace.selection.registerSqlSelectionResolver({
     sqlTableName: EVENT_LATENCY_TRACK.tableName,

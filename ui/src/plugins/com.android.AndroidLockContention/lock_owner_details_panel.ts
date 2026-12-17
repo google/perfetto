@@ -13,15 +13,11 @@
 // limitations under the License.
 
 import m from 'mithril';
-import {AsyncMemo} from '../../base/async_memo';
 import {NUM} from '../../trace_processor/query_result';
 import {DurationWidget} from '../../components/widgets/duration';
+import type {TrackEventDetailsPanel} from '../../public/details_panel';
 import type {Trace} from '../../public/trace';
-import type {
-  ContentWithLoadingFlag,
-  TrackEventSelection,
-  TrackEventSelectionTab,
-} from '../../public/selection';
+import type {TrackEventSelection} from '../../public/selection';
 import {
   AndroidLockContentionEventSource,
   type LockContentionDetails,
@@ -57,57 +53,37 @@ interface ContentionBreakdownData {
   >;
 }
 
-export class LockContentionDetailsTab implements TrackEventSelectionTab {
-  readonly id = 'android_lock_contention';
-  readonly name = 'Lock Contention';
-  readonly priority = 10;
-
-  private readonly memo = new AsyncMemo<ContentionBreakdownData | undefined>();
+export class LockContentionDetailsPanel implements TrackEventDetailsPanel {
+  private data?: ContentionBreakdownData;
+  private isLoading = true;
 
   constructor(
     private readonly trace: Trace,
     private readonly plugin: AndroidLockContentionPlugin,
   ) {}
 
-  render(selection: TrackEventSelection): ContentWithLoadingFlag | undefined {
-    const isOwnerTrack = selection.trackUri.startsWith(
-      'com.android.AndroidLockContention#OwnerEvents',
-    );
-    const isContentionSlice = this.plugin.isContentionSlice(
-      this.trace,
-      selection,
-    );
+  async load(selection: TrackEventSelection): Promise<void> {
+    this.isLoading = true;
+    this.data = await this.loadData(selection);
+    this.isLoading = false;
+  }
 
-    if (!isOwnerTrack && !isContentionSlice) {
+  render(): m.Children {
+    if (this.isLoading) {
+      return m(Spinner, {easing: true});
+    }
+
+    if (!this.data || this.data.rows.length === 0) {
       return undefined;
     }
 
-    const {data, isPending} = this.memo.use({
-      key: {eventId: selection.eventId},
-      compute: () => this.loadData(selection),
+    return m(LockContentionBreakdown, {
+      trace: this.trace,
+      plugin: this.plugin,
+      rows: this.data.rows,
+      monitorThreadStates: this.data.threadStates,
+      monitorBlockedFunctions: this.data.blockedFunctions,
     });
-
-    if (isPending) {
-      return {
-        isLoading: true,
-        content: m(Spinner, {easing: true}),
-      };
-    }
-
-    if (!data || data.rows.length === 0) {
-      return undefined;
-    }
-
-    return {
-      isLoading: false,
-      content: m(LockContentionBreakdown, {
-        trace: this.trace,
-        plugin: this.plugin,
-        rows: data.rows,
-        monitorThreadStates: data.threadStates,
-        monitorBlockedFunctions: data.blockedFunctions,
-      }),
-    };
   }
 
   private async loadData(

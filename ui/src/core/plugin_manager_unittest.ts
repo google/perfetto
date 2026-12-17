@@ -230,18 +230,29 @@ describe('PluginManagerImpl', () => {
             name: 'Area tab',
             render: () => content,
           });
-          trace.selection.registerTrackEventSelectionTab({
-            id: 'test.TrackEventTab',
-            name: 'Track event tab',
-            render: () => content,
-          });
         },
       });
       const tabs = AppImpl.instance.trace!.selection.selectionTabs;
       expect(tabs.map((tab) => [tab.id, getOwner(tab)])).toEqual([
         ['test.SelectionTab', id],
         ['test.AreaTab', id],
-        ['test.TrackEventTab', id],
+      ]);
+    });
+
+    test('records the plugin as the owner of its track event details panels', async () => {
+      const id = await runPlugin({
+        onTraceLoad: (trace) => {
+          trace.selection.registerTrackEventDetailsPanel({
+            id: 'test.TrackEventDetails',
+            name: 'Track event details',
+            create: () => ({render: () => ''}),
+          });
+        },
+      });
+      const providers =
+        AppImpl.instance.trace!.selection.trackEventDetailsPanelProviders;
+      expect(providers.map((p) => [p.id, getOwner(p)])).toEqual([
+        ['test.TrackEventDetails', id],
       ]);
     });
 

@@ -64,25 +64,32 @@ export function registerOomScoreTrackRenderer(trace: Trace): void {
       id: OOM_SCORE_TRACK_RENDERER.id,
       schema: OOM_SCORE_TRACK_PARAMS_SCHEMA,
       description: (params) => params.description,
-      createInstance: ({
-        trackKey,
-      }): TrackComponentInstance<OomScoreTrackParams> => {
-        let track: OomScoreTrack | undefined;
-        let currentKey: string | undefined;
+      createInstance: (
+        {trackKey},
+        initialParams,
+      ): TrackComponentInstance<OomScoreTrackParams> => {
+        const getKey = (params: OomScoreTrackParams) =>
+          `${params.upid}|${params.label}|${params.processEnd ?? ''}`;
+
+        const createTrack = (params: OomScoreTrackParams) =>
+          new OomScoreTrack(
+            trace,
+            trackKey,
+            params.upid,
+            params.label,
+            params.processEnd !== undefined
+              ? Time.fromRaw(BigInt(params.processEnd))
+              : undefined,
+          );
+
+        let currentKey = getKey(initialParams);
+        let track = createTrack(initialParams);
 
         const ensureTrack = (params: OomScoreTrackParams) => {
-          const key = `${params.upid}|${params.label}|${params.processEnd ?? ''}`;
-          if (track === undefined || currentKey !== key) {
-            track?.[Symbol.dispose]?.();
-            track = new OomScoreTrack(
-              trace,
-              trackKey,
-              params.upid,
-              params.label,
-              params.processEnd !== undefined
-                ? Time.fromRaw(BigInt(params.processEnd))
-                : undefined,
-            );
+          const key = getKey(params);
+          if (currentKey !== key) {
+            track[Symbol.dispose]();
+            track = createTrack(params);
             currentKey = key;
           }
           return track;
@@ -108,7 +115,7 @@ export function registerOomScoreTrackRenderer(trace: Trace): void {
             return ensureTrack(params).renderTooltip();
           },
           [Symbol.dispose]() {
-            track?.[Symbol.dispose]?.();
+            track[Symbol.dispose]();
           },
         };
       },
@@ -123,11 +130,19 @@ export function registerOomScoreTrackRenderer(trace: Trace): void {
           dur: Duration.fromRaw(row.dur),
         };
       },
-      detailsPanel(_sel, params) {
-        return new OomScoreDetailsPanel(trace, params.upid, params.label);
-      },
     }),
   );
+
+  trace.selection.registerTrackEventDetailsPanel({
+    id: 'com.android.ProcessState.OomScoreDetails',
+    name: 'OOM Score',
+    priority: 10,
+    create(_sel, node) {
+      const params = node.getRendererParams(OOM_SCORE_TRACK_RENDERER);
+      if (params === undefined) return undefined;
+      return new OomScoreDetailsPanel(trace, params.upid, params.label);
+    },
+  });
 }
 
 /** OOM score of one process; clicking a step shows that score change. */

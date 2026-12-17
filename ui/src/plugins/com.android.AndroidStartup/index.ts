@@ -23,17 +23,13 @@ import {
 } from '../../trace_processor/query_result';
 import type {Trace} from '../../public/trace';
 import type {PerfettoPlugin} from '../../public/plugin';
-import {
-  defineTrackComponent,
-  defineTrackRendererId,
-  type TrackComponentInstance,
-} from '../../public/track';
+import {defineTrackRendererId} from '../../public/track';
 import {SliceTrack} from '../../components/tracks/slice_track';
 import {QUERY_SLICE_TRACK_RENDERER} from '../../components/tracks/query_slice_track';
 import {SourceDataset} from '../../trace_processor/dataset';
 import {TrackNode} from '../../public/workspace';
 import {optimizationsTrack} from './optimizations';
-import {Duration, Time} from '../../base/time';
+import {Time} from '../../base/time';
 import type {App} from '../../public/app';
 import type {RouteArgs} from '../../public/route_schema';
 import ProcessThreadGroupsPlugin from '../dev.perfetto.ProcessThreadGroups';
@@ -71,70 +67,37 @@ function registerStartupTrackRenderer(trace: Trace): void {
   }
 
   trace.tracks.registerTrackRenderer(
-    defineTrackComponent<StartupTrackParams>({
+    SliceTrack.defineComponent({
       id: STARTUP_TRACK_RENDERER.id,
       schema: STARTUP_TRACK_PARAMS_SCHEMA,
-      createInstance: ({
-        trackKey,
-      }): TrackComponentInstance<StartupTrackParams> => {
-        const sliceTrack = SliceTrack.create({
-          trace,
-          uri: trackKey,
-          dataset: new SourceDataset({
-            schema: {
-              id: NUM,
-              ts: LONG,
-              dur: LONG_NULL,
-              name: STR,
-              startup_type: STR_NULL,
-              upid: NUM_NULL,
-            },
-            src: STARTUP_SQL_SOURCE,
-          }),
-          detailsPanel: () => new StartupDetailsPanel(trace),
-        });
-
-        return {
-          render: (ctx) => sliceTrack.render(ctx),
-          getHeight: () => sliceTrack.getHeight(),
-          getSliceVerticalBounds: (depth) =>
-            sliceTrack.getSliceVerticalBounds(depth),
-          getTrackShellButtons: () => sliceTrack.getTrackShellButtons(),
-          onMouseMove: (event) => sliceTrack.onMouseMove(event),
-          onMouseClick: (event) => sliceTrack.onMouseClick(event),
-          onMouseDoubleClick: (event) => sliceTrack.onMouseDoubleClick(event),
-          onMouseOut: () => sliceTrack.onMouseOut(),
-          renderTooltip: () => sliceTrack.renderTooltip(),
-          getSnapPoint: (targetTime, thresholdPx, timescale) =>
-            sliceTrack.getSnapPoint(targetTime, thresholdPx, timescale),
-          [Symbol.dispose]: () => sliceTrack[Symbol.dispose](),
-        };
-      },
-      async resolveEventBounds(eventId) {
-        const res = await trace.engine.query(`
-          SELECT ts, dur, name, startup_type, upid
-          FROM (${STARTUP_SQL_SOURCE})
-          WHERE id = ${eventId}
-        `);
-        const row = res.maybeFirstRow({
-          ts: LONG,
-          dur: LONG_NULL,
-          name: STR,
-          startup_type: STR_NULL,
-          upid: NUM_NULL,
-        });
-        if (row === undefined) return undefined;
-        return {
-          ts: Time.fromRaw(row.ts),
-          dur: row.dur !== null ? Duration.fromRaw(row.dur) : Duration.ZERO,
-          name: row.name,
-          startup_type: row.startup_type,
-          upid: row.upid,
-        };
-      },
+      trace,
+      dataset: () =>
+        new SourceDataset({
+          schema: {
+            id: NUM,
+            ts: LONG,
+            dur: LONG_NULL,
+            name: STR,
+            startup_type: STR_NULL,
+            upid: NUM_NULL,
+          },
+          src: STARTUP_SQL_SOURCE,
+        }),
       detailsPanel: () => new StartupDetailsPanel(trace),
     }),
   );
+
+  trace.selection.registerTrackEventDetailsPanel({
+    id: 'com.android.AndroidStartup.Details',
+    name: 'Android App Startup',
+    priority: 10,
+    create(_sel, node) {
+      if (node.getRendererParams(STARTUP_TRACK_RENDERER) === undefined) {
+        return undefined;
+      }
+      return new StartupDetailsPanel(trace);
+    },
+  });
 }
 
 interface StartupArgs {

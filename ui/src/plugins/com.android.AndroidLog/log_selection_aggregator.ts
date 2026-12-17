@@ -24,7 +24,7 @@ import {
 import {Timestamp} from '../../components/widgets/timestamp';
 import type {AreaSelection} from '../../public/selection';
 import type {Trace} from '../../public/trace';
-import {ANDROID_LOG_FACET} from '../../public/track';
+import {ANDROID_LOG_FACET} from './logs_track';
 import type {Engine} from '../../trace_processor/engine';
 import {createPerfettoTable} from '../../trace_processor/sql_utils';
 import {Anchor} from '../../widgets/anchor';

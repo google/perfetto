@@ -19,17 +19,11 @@ import {
   createAggregationData,
 } from '../../components/aggregation_adapter';
 import type {Area, AreaSelection} from '../../public/selection';
-import {TRACK_KIND_FACET} from '../../public/track';
 import type {Engine} from '../../trace_processor/engine';
 import type {SqlValue} from '../../trace_processor/query_result';
 import {createPerfettoTable} from '../../trace_processor/sql_utils';
 import {RadioGroup} from '../../widgets/radio_group';
-import {
-  CPUSS_ESTIMATE_TRACK_KIND,
-  GPUSS_ESTIMATE_TRACK_KIND,
-  TPUSS_ESTIMATE_TRACK_KIND,
-  WATTSON_ESTIMATE_FACET,
-} from './track_kinds';
+import {WATTSON_ESTIMATE_FACET} from './track_kinds';
 
 export class WattsonEstimateSelectionAggregator implements Aggregator {
   readonly id = 'wattson_plugin_estimate_aggregation';
@@ -38,14 +32,8 @@ export class WattsonEstimateSelectionAggregator implements Aggregator {
   probe(area: AreaSelection) {
     const estimateTracks: string[] = [];
     for (const node of area.trackNodes ?? []) {
-      const kinds = node.getFacet(TRACK_KIND_FACET)?.kinds;
       const estimate = node.getFacet(WATTSON_ESTIMATE_FACET);
-      if (
-        (kinds?.includes(CPUSS_ESTIMATE_TRACK_KIND) ||
-          kinds?.includes(GPUSS_ESTIMATE_TRACK_KIND) ||
-          kinds?.includes(TPUSS_ESTIMATE_TRACK_KIND)) &&
-        estimate !== undefined
-      ) {
+      if (estimate !== undefined) {
         estimateTracks.push(estimate.wattson);
       }
     }

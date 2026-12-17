@@ -107,68 +107,64 @@ export function registerVideoFramesTrackRenderer(trace: Trace): void {
       id: VIDEO_FRAMES_TRACK_RENDERER.id,
       schema: VIDEO_FRAMES_TRACK_PARAMS_SCHEMA,
       rootTableName: '__intrinsic_video_frames',
-      createInstance: ({
-        trackKey,
-      }): TrackComponentInstance<VideoFramesTrackParams> => {
-        let sliceTrack: ReturnType<typeof createVideoFramesTrack> | undefined;
-        let lastDisplayId: number | undefined;
+      createInstance: (
+        {trackKey},
+        initialParams,
+      ): TrackComponentInstance<VideoFramesTrackParams> => {
+        const createTrack = (displayId: number) => {
+          const {player, panel} = getOrCreateState(trackKey, displayId);
+          return createVideoFramesTrack(trace, trackKey, displayId, player, panel);
+        };
 
-        const getOrCreateTrack = (params: VideoFramesTrackParams) => {
-          if (sliceTrack === undefined || lastDisplayId !== params.displayId) {
-            sliceTrack?.[Symbol.dispose]();
+        let lastDisplayId = initialParams.displayId;
+        let sliceTrack = createTrack(initialParams.displayId);
+
+        const ensureTrack = (params: VideoFramesTrackParams) => {
+          if (lastDisplayId !== params.displayId) {
+            sliceTrack[Symbol.dispose]();
             lastDisplayId = params.displayId;
-            const {player, panel} = getOrCreateState(
-              trackKey,
-              params.displayId,
-            );
-            sliceTrack = createVideoFramesTrack(
-              trace,
-              trackKey,
-              params.displayId,
-              player,
-              panel,
-            );
+            sliceTrack = createTrack(params.displayId);
           }
           return sliceTrack;
         };
 
         return {
           render(ctx, params) {
-            return getOrCreateTrack(params).render(ctx);
+            return ensureTrack(params).render(ctx);
           },
           getHeight(params) {
-            return getOrCreateTrack(params).getHeight();
+            return ensureTrack(params).getHeight();
           },
           getSliceVerticalBounds(depth, params) {
-            return getOrCreateTrack(params).getSliceVerticalBounds(depth);
+            return ensureTrack(params).getSliceVerticalBounds(depth);
           },
           getTrackShellButtons(params) {
-            return getOrCreateTrack(params).getTrackShellButtons();
+            return ensureTrack(params).getTrackShellButtons();
           },
           onMouseMove(event, params) {
-            getOrCreateTrack(params).onMouseMove(event);
+            ensureTrack(params).onMouseMove(event);
           },
           onMouseClick(event, params) {
-            return getOrCreateTrack(params).onMouseClick(event);
+            return ensureTrack(params).onMouseClick(event);
           },
           onMouseDoubleClick(event, params) {
-            return getOrCreateTrack(params).onMouseDoubleClick(event);
+            return ensureTrack(params).onMouseDoubleClick(event);
           },
           onMouseOut(params) {
-            getOrCreateTrack(params).onMouseOut();
+            ensureTrack(params).onMouseOut();
           },
           renderTooltip(params) {
-            return getOrCreateTrack(params).renderTooltip();
+            return ensureTrack(params).renderTooltip();
           },
           getSnapPoint(targetTime, thresholdPx, timescale, params) {
-            return getOrCreateTrack(params).getSnapPoint(
+            return ensureTrack(params).getSnapPoint(
               targetTime,
               thresholdPx,
               timescale,
             );
           },
           [Symbol.dispose]() {
-            sliceTrack?.[Symbol.dispose]();
+            sliceTrack[Symbol.dispose]();
             stateByTrackKey.delete(trackKey);
           },
         };
@@ -198,11 +194,19 @@ export function registerVideoFramesTrackRenderer(trace: Trace): void {
           res.maybeFirstRow({adjacentId: NUM_NULL})?.adjacentId ?? undefined
         );
       },
-      detailsPanel(sel, params) {
-        return getOrCreateState(sel.trackUri, params.displayId).panel;
-      },
     }),
   );
+
+  trace.selection.registerTrackEventDetailsPanel({
+    id: 'dev.perfetto.VideoFramesDetails',
+    name: 'Video Frame',
+    priority: 10,
+    create(sel, node) {
+      const params = node.getRendererParams(VIDEO_FRAMES_TRACK_RENDERER);
+      if (params === undefined) return undefined;
+      return getOrCreateState(sel.trackUri, params.displayId).panel;
+    },
+  });
 }
 
 export function createVideoFramesTrack(

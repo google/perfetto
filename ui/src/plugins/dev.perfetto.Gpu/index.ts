@@ -15,12 +15,7 @@
 import {Gpu} from '../../components/gpu';
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
-import {
-  TP_COUNTER_FACET,
-  TP_SLICE_FACET,
-  TRACK_KIND_FACET,
-} from '../../public/track';
-import {COUNTER_TRACK_KIND, SLICE_TRACK_KIND} from '../../public/track_kinds';
+import {TP_COUNTER_FACET, TP_SLICE_FACET} from '../../public/track';
 import {getMachineCount, getTrackName} from '../../public/utils';
 import {TrackNode} from '../../public/workspace';
 import {NUM, NUM_NULL, STR, STR_NULL} from '../../trace_processor/query_result';
@@ -231,10 +226,7 @@ export default class GpuPlugin implements PerfettoPlugin {
               where track_id = ${id}
             `,
           }),
-          facets: [
-            TP_COUNTER_FACET.bind({trackId: id, unit: 'Hz'}),
-            TRACK_KIND_FACET.bind({kinds: [COUNTER_TRACK_KIND]}),
-          ],
+          facets: [TP_COUNTER_FACET.bind({trackId: id, unit: 'Hz'})],
         }),
       );
     }
@@ -391,7 +383,7 @@ export default class GpuPlugin implements PerfettoPlugin {
               this.numMachines,
             )
           : null;
-      let trackName = getTrackName({name, kind: COUNTER_TRACK_KIND});
+      let trackName = getTrackName({name, kind: 'CounterTrack'});
       if (gpu !== null && schema.gpuTrackName !== undefined) {
         trackName = `${gpu.displayName} ${schema.gpuTrackName}${gpu.maybeMachineLabel()}`;
       }
@@ -400,7 +392,7 @@ export default class GpuPlugin implements PerfettoPlugin {
         schema,
         gpu,
         trackName,
-        baseName: getTrackName({name, kind: COUNTER_TRACK_KIND}),
+        baseName: getTrackName({name, kind: 'CounterTrack'}),
         trackId,
         unit: unit ?? undefined,
         description: description ?? undefined,
@@ -494,10 +486,6 @@ export default class GpuPlugin implements PerfettoPlugin {
             unit,
             type: schema.type,
             description,
-          }),
-          TRACK_KIND_FACET.bind({
-            kinds: [COUNTER_TRACK_KIND],
-            type: schema.type,
           }),
         ],
       });
@@ -656,7 +644,7 @@ export default class GpuPlugin implements PerfettoPlugin {
               this.numMachines,
             )
           : null;
-      const trackName = getTrackName({name, kind: SLICE_TRACK_KIND});
+      const trackName = getTrackName({name, kind: 'SliceTrack'});
 
       this.addToGpuGroup(
         ctx,
@@ -672,10 +660,7 @@ export default class GpuPlugin implements PerfettoPlugin {
             trackName,
             description: it.description ?? undefined,
           }),
-          facets: [
-            TP_SLICE_FACET.bind({trackIds, rootTable: 'slice'}),
-            TRACK_KIND_FACET.bind({kinds: [SLICE_TRACK_KIND], type}),
-          ],
+          facets: [TP_SLICE_FACET.bind({trackIds, rootTable: 'slice'})],
         }),
       );
     }

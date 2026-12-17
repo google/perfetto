@@ -15,22 +15,16 @@
 import {z} from 'zod';
 import {HSLColor} from '../../base/color';
 import type {ColorScheme} from '../../base/color_scheme';
-import {Duration, Time} from '../../base/time';
 import {getColorForSlice, makeColorScheme} from '../../components/colorizer';
 import {SliceTrack} from '../../components/tracks/slice_track';
 import {SliceTrackDetailsPanel} from '../../components/tracks/slice_track_details_panel';
 import type {Trace} from '../../public/trace';
-import {
-  defineTrackComponent,
-  defineTrackRendererId,
-  type TrackComponentInstance,
-} from '../../public/track';
+import {defineTrackRendererId} from '../../public/track';
 import {SourceDataset} from '../../trace_processor/dataset';
 import {
   type InferRowType,
   LONG,
   NUM,
-  NUM_NULL,
   STR,
 } from '../../trace_processor/query_result';
 import {FrameTimelineSliceClassification} from './frame_timeline_model';
@@ -97,105 +91,28 @@ export function registerFrameTimelineTrackRenderer(trace: Trace): void {
   }
 
   trace.tracks.registerTrackRenderer(
-    defineTrackComponent<FrameTimelineTrackParams>({
+    SliceTrack.defineComponent({
       id: FRAME_TIMELINE_TRACK_RENDERER.id,
       schema: FRAME_TIMELINE_TRACK_PARAMS_SCHEMA,
+      trace,
       rootTableName: (params) => params.tableName,
-      createInstance: ({
-        trackKey,
-      }): TrackComponentInstance<FrameTimelineTrackParams> => {
-        let currentParams: FrameTimelineTrackParams | undefined;
-
-        const sliceTrack = SliceTrack.create({
-          trace,
-          uri: trackKey,
-          rootTableName: currentParams?.tableName,
-          dataset: () => buildDataset(currentParams?.tableName ?? ''),
-          colorizer: (row) => {
-            return toColorScheme(row.type) ?? getColorForSlice(row.name);
-          },
-        });
-
-        return {
-          render(ctx, params) {
-            currentParams = params;
-            return sliceTrack.render(ctx);
-          },
-          getHeight(_params) {
-            return sliceTrack.getHeight();
-          },
-          getSliceVerticalBounds(depth, _params) {
-            return sliceTrack.getSliceVerticalBounds(depth);
-          },
-          getTrackShellButtons(_params) {
-            return sliceTrack.getTrackShellButtons();
-          },
-          onMouseMove(event, params) {
-            currentParams = params;
-            sliceTrack.onMouseMove(event);
-          },
-          onMouseClick(event, params) {
-            currentParams = params;
-            return sliceTrack.onMouseClick(event);
-          },
-          onMouseDoubleClick(event, params) {
-            currentParams = params;
-            return sliceTrack.onMouseDoubleClick(event);
-          },
-          onMouseOut(params) {
-            currentParams = params;
-            sliceTrack.onMouseOut();
-          },
-          renderTooltip(params) {
-            currentParams = params;
-            return sliceTrack.renderTooltip();
-          },
-          getSnapPoint(targetTime, thresholdPx, timescale, params) {
-            currentParams = params;
-            return sliceTrack.getSnapPoint(targetTime, thresholdPx, timescale);
-          },
-          [Symbol.dispose]() {
-            sliceTrack[Symbol.dispose]();
-          },
-        };
-      },
-      async resolveEventBounds(eventId, params) {
-        const res = await trace.engine.query(`
-          SELECT id, ts, dur, name, type, depth
-          FROM ${params.tableName}
-          WHERE id = ${eventId}
-        `);
-        const row = res.maybeFirstRow(FRAME_TIMELINE_SCHEMA);
-        if (row === undefined) return undefined;
-        return {
-          ...row,
-          ts: Time.fromRaw(row.ts),
-          dur: Duration.fromRaw(row.dur),
-        };
-      },
-      async findAdjacentEvent(eventId, direction, params) {
-        const windowFunc = direction === 'next' ? 'LEAD' : 'LAG';
-        const res = await trace.engine.query(`
-          WITH cte AS (
-            SELECT
-              id,
-              ${windowFunc}(id) OVER (ORDER BY ts, id) AS adjacentId
-            FROM ${params.tableName}
-          )
-          SELECT adjacentId FROM cte WHERE id = ${eventId}
-        `);
-        const adjacentId = res.maybeFirstRow({
-          adjacentId: NUM_NULL,
-        })?.adjacentId;
-        return adjacentId ?? undefined;
-      },
-      detailsPanel(sel, params) {
-        return new SliceTrackDetailsPanel(
-          trace,
-          buildDataset(params.tableName),
-          sel as unknown as InferRowType<typeof FRAME_TIMELINE_SCHEMA>,
-        );
-      },
+      dataset: (params) => buildDataset(params.tableName),
+      colorizer: (row) =>
+        toColorScheme(row.type) ?? getColorForSlice(row.name),
     }),
   );
+
+  trace.selection.registerTrackEventDetailsPanel({
+    id: 'org.chromium.ChromeScrollJank.FrameTimelineDetails',
+    name: 'Frame Timeline Details',
+    create(sel, node) {
+      const params = node.getRendererParams(FRAME_TIMELINE_TRACK_RENDERER);
+      if (params === undefined) return undefined;
+      return new SliceTrackDetailsPanel(
+        trace,
+        buildDataset(params.tableName),
+        sel as unknown as InferRowType<typeof FRAME_TIMELINE_SCHEMA>,
+      );
+    },
+  });
 }
