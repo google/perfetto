@@ -68,9 +68,11 @@ protos::pbzero::TrackEvent::Type EventType(int32_t type) {
 struct EventParams {
   // From the emit call.
   const PerfettoTeCategoryImpl* cat = nullptr;
-  // Name of the event and its size in bytes, without a terminating NUL.
+  // Name of the event and its optional size in bytes, without NUL. Left unset
+  // when PERFETTO_TE_STATIC_NAME() is set and name interning is enabled, so
+  // cache hits skip strlen().
   const char* name = nullptr;
-  size_t name_size = 0;
+  std::optional<size_t> name_size;
   // NULL-terminated extras for EXTRAS events, or nullptr for RAW_PROTO.
   const PerfettoTeHlExtra* const* extra_data = nullptr;
   // Serialized TrackEvent fields for RAW_PROTO events.
@@ -89,6 +91,7 @@ struct EventParams {
       protos::pbzero::TrackEvent::TYPE_UNSPECIFIED;
   bool intern_category = true;
   bool intern_name = true;
+  bool name_is_static = false;
   bool flush = false;
   // Lets WriteTrackEvent() skip its custom proto pass when no
   // PERFETTO_TE_HL_EXTRA_TYPE_PROTO_FIELDS extra is present.
@@ -120,7 +123,7 @@ uint64_t NamedTrackUuid(const PerfettoTeHlExtra* track) {
 EventParams MakeBaseEventParams(const PerfettoTeCategoryImpl* cat,
                                 int32_t type,
                                 const char* name,
-                                size_t name_size) {
+                                std::optional<size_t> name_size) {
   EventParams params;
   params.cat = cat;
   params.type = EventType(type);
@@ -133,7 +136,7 @@ EventParams MakeBaseEventParams(const PerfettoTeCategoryImpl* cat,
 EventParams PrepareExtrasEvent(const PerfettoTeCategoryImpl* cat,
                                int32_t type,
                                const char* name,
-                               size_t name_size,
+                               std::optional<size_t> name_size,
                                const PerfettoTeHlExtra* const* extra_data) {
   EventParams params = MakeBaseEventParams(cat, type, name, name_size);
   params.extra_data = extra_data;
@@ -160,6 +163,9 @@ EventParams PrepareExtrasEvent(const PerfettoTeCategoryImpl* cat,
       case PERFETTO_TE_HL_EXTRA_TYPE_NO_INTERN:
         params.intern_name = false;
         break;
+      case PERFETTO_TE_HL_EXTRA_TYPE_STATIC_NAME:
+        params.name_is_static = true;
+        break;
       case PERFETTO_TE_HL_EXTRA_TYPE_FLUSH:
         params.flush = true;
         break;
@@ -169,6 +175,12 @@ EventParams PrepareExtrasEvent(const PerfettoTeCategoryImpl* cat,
       default:
         break;
     }
+  }
+  if (params.name && !params.name_size.has_value() &&
+      (!params.name_is_static || !params.intern_name) &&
+      params.type != protos::pbzero::TrackEvent::TYPE_SLICE_END &&
+      params.type != protos::pbzero::TrackEvent::TYPE_COUNTER) {
+    params.name_size = strlen(params.name);
   }
   params.named_track_uuid = NamedTrackUuid(params.track);
 
@@ -427,17 +439,37 @@ void WriteTrackEvent(TrackEventIncrementalState* incr,
       params.type != protos::pbzero::TrackEvent::TYPE_SLICE_END &&
       params.type != protos::pbzero::TrackEvent::TYPE_COUNTER) {
     if (params.intern_name) {
-      auto res = incr->iids.FindOrAssign(
-          protos::pbzero::InternedData::kEventNamesFieldNumber, params.name,
-          params.name_size);
-      if (res.newly_assigned) {
-        auto* ser = incr->serialized_interned_data->add_event_names();
-        ser->set_iid(res.iid);
-        ser->set_name(params.name, params.name_size);
+      uint64_t iid = 0;
+      if (params.name_is_static) {
+        const auto key = reinterpret_cast<uintptr_t>(params.name);
+        if (const uint64_t* existing = incr->static_event_name_iids.Find(key)) {
+          iid = *existing;
+        } else {
+          iid = incr->iids.AllocateIid(
+              protos::pbzero::InternedData::kEventNamesFieldNumber);
+          incr->static_event_name_iids.Insert(key, iid);
+          auto* ser = incr->serialized_interned_data->add_event_names();
+          ser->set_iid(iid);
+          if (params.name_size.has_value()) {
+            ser->set_name(params.name, *params.name_size);
+          } else {
+            ser->set_name(params.name);
+          }
+        }
+      } else {
+        auto res = incr->iids.FindOrAssign(
+            protos::pbzero::InternedData::kEventNamesFieldNumber, params.name,
+            *params.name_size);
+        iid = res.iid;
+        if (res.newly_assigned) {
+          auto* ser = incr->serialized_interned_data->add_event_names();
+          ser->set_iid(iid);
+          ser->set_name(params.name, *params.name_size);
+        }
       }
-      event->set_name_iid(res.iid);
+      event->set_name_iid(iid);
     } else {
-      event->set_name(params.name, params.name_size);
+      event->set_name(params.name, params.name_size.value_or(0));
     }
   }
 
@@ -775,7 +807,7 @@ void TeHlEmit(PerfettoTeCategoryImpl* cat,
     return;
   }
   const EventParams params =
-      PrepareExtrasEvent(cat, type, name, name ? strlen(name) : 0, extra_data);
+      PrepareExtrasEvent(cat, type, name, std::nullopt, extra_data);
   for (const auto* ii = instances.current(); ii; ii = instances.Next()) {
     InstanceOp(instances.ds(), ii, params);
   }
