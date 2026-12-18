@@ -55,9 +55,24 @@ interface Limits {
   readonly max: number;
 }
 
+interface MipmapSeriesTable {
+  readonly name: string;
+  readonly tableName: string;
+  readonly color: HSLColor;
+}
+
 interface MipmapTableResult extends AsyncDisposable {
   readonly tableName: string; // The name of the virtual table containing the mipmap data which can be used in SQL queries.
+  readonly seriesTables?: ReadonlyArray<MipmapSeriesTable>;
   readonly globalLimits?: Limits; // Min and max values across all samples, or undefined when there are no finite samples.
+}
+
+interface StackedSeriesFrame {
+  readonly name: string;
+  readonly color: HSLColor;
+  readonly baselines: Float32Array;
+  readonly tops: Float32Array;
+  readonly rawValuesF64: Float64Array;
 }
 
 interface DataFrame {
@@ -80,12 +95,22 @@ interface DataFrame {
   readonly finiteMinDisplayValues: Float32Array;
   readonly finiteMaxDisplayValues: Float32Array;
   readonly finiteLastDisplayValues: Float32Array;
+  // Populated when the track is configured with multiple stacked `series`.
+  readonly stackedSeries?: ReadonlyArray<StackedSeriesFrame>;
+}
+
+interface HoverStackedEntry {
+  readonly name: string;
+  readonly color: HSLColor;
+  readonly value: number;
+  readonly top: number;
 }
 
 interface HoverState {
   readonly lastDisplayValue: number;
   readonly tsRel: number;
   readonly tsEndRel?: number;
+  readonly stackedValues?: ReadonlyArray<HoverStackedEntry>;
 }
 
 const BUCKETS_PER_PIXEL = 2;
@@ -258,6 +283,17 @@ const chartSizeDescriptor: TrackSettingDescriptor<ChartHeightSize> = {
   },
 };
 
+export interface CounterSeries {
+  /** Display name shown in the hover tooltip for this stacked series. */
+  readonly name: string;
+
+  /** SQL source selecting (ts, value) for this series. */
+  readonly sqlSource: string | (() => string);
+
+  /** Optional fill color for this series; defaults to an evenly-spaced hue. */
+  readonly color?: HSLColor;
+}
+
 export interface CounterTrackAttrs {
   /** The trace object used to run queries. */
   readonly trace: Trace;
@@ -267,12 +303,19 @@ export interface CounterTrackAttrs {
 
   /**
    * SQL source selecting the necessary data (must expose ts and value).
+   * Required unless `series` is provided for stacked counter mode.
    *
    * Pass a function if the data changes after the track is created. It is
    * evaluated on every render and returning a different query rebuilds the
    * track's tables.
    */
-  readonly sqlSource: string | (() => string);
+  readonly sqlSource?: string | (() => string);
+
+  /**
+   * Optional list of counter series to render as a stacked area chart.
+   * When provided (non-empty), takes precedence over `sqlSource`.
+   */
+  readonly series?: ReadonlyArray<CounterSeries>;
 
   /** Y-axis display mode: 'value' | 'delta' | 'rate'. Defaults to 'value'. */
   readonly yMode?: YMode;
@@ -324,6 +367,7 @@ export class CounterTrack implements TrackRenderer {
   protected readonly trace: Trace;
   protected readonly uri: string;
   private readonly getSqlSource: () => string;
+  private readonly series?: ReadonlyArray<CounterSeries>;
   private readonly rangeSharer: RangeSharer;
   private readonly onInitFn?: () => Promise<void>;
 
@@ -354,6 +398,7 @@ export class CounterTrack implements TrackRenderer {
       trace,
       uri,
       sqlSource,
+      series,
       yMode = 'value',
       yRange = 'all',
       yDisplay = 'zero',
@@ -370,7 +415,13 @@ export class CounterTrack implements TrackRenderer {
     this.trace = trace;
     this.uri = uri;
     this.getSqlSource =
-      typeof sqlSource === 'string' ? () => sqlSource : sqlSource;
+      sqlSource === undefined
+        ? () => ''
+        : typeof sqlSource === 'string'
+          ? () => sqlSource
+          : sqlSource;
+    this.series =
+      series !== undefined && series.length > 0 ? series : undefined;
     this.yMode = yMode;
     this.yRange = yRange;
     this.yDisplay = yDisplay;
@@ -406,6 +457,9 @@ export class CounterTrack implements TrackRenderer {
     attrs: CounterTrackAttrs,
   ): Promise<CounterTrack> {
     const {sqlSource} = attrs;
+    if (sqlSource === undefined) {
+      return new CounterTrack(attrs);
+    }
     const table = await createPerfettoTable({
       engine: attrs.trace.engine,
       as: typeof sqlSource === 'string' ? sqlSource : sqlSource(),
@@ -559,77 +613,121 @@ export class CounterTrack implements TrackRenderer {
         scaleY: -drawHeight / yRange,
       };
 
-      renderer.drawStepArea(
-        {
-          xs: timestampsRel,
-          ys: finiteLastDisplayValues,
-          minYs: finiteMinDisplayValues,
-          maxYs: finiteMaxDisplayValues,
-          xnext: timestampsRelNext,
-          fillAlpha,
-          count,
-        },
-        transform,
-        fillColor,
-        0,
-        trackHeight,
-      );
+      if (data.stackedSeries !== undefined) {
+        for (const s of data.stackedSeries) {
+          renderer.drawStepArea(
+            {
+              xs: timestampsRel,
+              ys: s.tops,
+              minYs: s.tops,
+              maxYs: s.tops,
+              baselines: s.baselines,
+              xnext: timestampsRelNext,
+              fillAlpha,
+              count,
+            },
+            transform,
+            s.color,
+            0,
+            trackHeight,
+          );
+        }
+      } else {
+        renderer.drawStepArea(
+          {
+            xs: timestampsRel,
+            ys: finiteLastDisplayValues,
+            minYs: finiteMinDisplayValues,
+            maxYs: finiteMaxDisplayValues,
+            xnext: timestampsRelNext,
+            fillAlpha,
+            count,
+          },
+          transform,
+          fillColor,
+          0,
+          trackHeight,
+        );
 
-      if (data.hasNonFinite) {
-        this.drawInfIntervals(ctx, data, trackHeight, endPx, calculateX);
+        if (data.hasNonFinite) {
+          this.drawInfIntervals(ctx, data, trackHeight, endPx, calculateX);
+        }
       }
     }
 
     const hover = this.hover;
     if (hover !== undefined && count >= 1) {
-      const isPosInf = hover.lastDisplayValue === Infinity;
-      const isNegInf = hover.lastDisplayValue === -Infinity;
-      ctx.fillStyle = isPosInf
-        ? '#f59e0b'
-        : isNegInf
-          ? '#8b5cf6'
-          : `hsl(${hue}, 45%, 75%)`;
-      ctx.strokeStyle = isPosInf
-        ? '#b45309'
-        : isNegInf
-          ? '#6d28d9'
-          : `hsl(${hue}, 45%, 45%)`;
-
       // Convert hover timestamps to relative for calculateX
       const rawXStart = calculateX(hover.tsRel);
       const xStart = Math.max(0, rawXStart);
       const xEnd =
         hover.tsEndRel !== undefined ? calculateX(hover.tsEndRel) : endPx;
-      const y = isPosInf
-        ? 2
-        : isNegInf
-          ? trackHeight - 2
-          : Math.round(
-              padTop +
-                drawHeight -
-                ((hover.lastDisplayValue - yMin) / yRange) * drawHeight,
-            );
 
-      // Highlight line.
-      ctx.beginPath();
-      ctx.moveTo(xStart, y);
-      ctx.lineTo(xEnd, y);
-      ctx.lineWidth = 2;
-      ctx.stroke();
-      ctx.lineWidth = 1;
+      if (hover.stackedValues !== undefined) {
+        for (const entry of hover.stackedValues) {
+          if (!Number.isFinite(entry.top)) continue;
+          const y = Math.round(
+            padTop + drawHeight - ((entry.top - yMin) / yRange) * drawHeight,
+          );
+          ctx.fillStyle = entry.color.setAlpha(1).cssString;
+          ctx.strokeStyle = entry.color.setAlpha(1).cssString;
+          ctx.beginPath();
+          ctx.moveTo(xStart, y);
+          ctx.lineTo(xEnd, y);
+          ctx.lineWidth = 2;
+          ctx.stroke();
+          ctx.lineWidth = 1;
+          if (rawXStart >= -6) {
+            ctx.beginPath();
+            ctx.arc(xStart, y, 3, 0, 2 * Math.PI);
+            ctx.fill();
+          }
+        }
+      } else {
+        const isPosInf = hover.lastDisplayValue === Infinity;
+        const isNegInf = hover.lastDisplayValue === -Infinity;
+        ctx.fillStyle = isPosInf
+          ? '#f59e0b'
+          : isNegInf
+            ? '#8b5cf6'
+            : `hsl(${hue}, 45%, 75%)`;
+        ctx.strokeStyle = isPosInf
+          ? '#b45309'
+          : isNegInf
+            ? '#6d28d9'
+            : `hsl(${hue}, 45%, 45%)`;
 
-      // Draw change marker if it would be visible.
-      if (rawXStart >= -6) {
+        const y = isPosInf
+          ? 2
+          : isNegInf
+            ? trackHeight - 2
+            : Math.round(
+                padTop +
+                  drawHeight -
+                  ((hover.lastDisplayValue - yMin) / yRange) * drawHeight,
+              );
+
+        // Highlight line.
         ctx.beginPath();
-        ctx.arc(
-          xStart,
-          y,
-          3 /* r*/,
-          0 /* start angle*/,
-          2 * Math.PI /* end angle*/,
-        );
-        ctx.fill();
+        ctx.moveTo(xStart, y);
+        ctx.lineTo(xEnd, y);
+        ctx.lineWidth = 2;
         ctx.stroke();
+        ctx.lineWidth = 1;
+
+        // Draw change marker if it would be visible.
+        if (rawXStart >= -6) {
+          ctx.beginPath();
+          ctx.arc(
+            xStart,
+            y,
+            3 /* r*/,
+            0 /* start angle*/,
+            2 * Math.PI /* end angle*/,
+          );
+          ctx.fill();
+          ctx.stroke();
+        }
       }
     }
 
@@ -684,6 +782,78 @@ export class CounterTrack implements TrackRenderer {
 
   renderTooltip(): m.Children {
     if (!this.hover) return undefined;
+    if (this.hover.stackedValues !== undefined) {
+      const rows = this.hover.stackedValues
+        .slice()
+        .reverse()
+        .map((entry) =>
+          m(
+            'div',
+            {
+              style: {
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '8px',
+              },
+            },
+            [
+              m(
+                'span',
+                {
+                  style: {
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                  },
+                },
+                [
+                  m('span', {
+                    style: {
+                      width: '8px',
+                      height: '8px',
+                      borderRadius: '2px',
+                      background: entry.color.setAlpha(1).cssString,
+                      display: 'inline-block',
+                    },
+                  }),
+                  entry.name,
+                ],
+              ),
+              m(
+                'strong',
+                Number.isNaN(entry.value)
+                  ? 'NULL'
+                  : this.formatYValue(
+                      entry.value,
+                      (v, unit) => `${v.toLocaleString()}${unit}`,
+                    ),
+              ),
+            ],
+          ),
+        );
+      const totalText = this.formatYValue(
+        this.hover.lastDisplayValue,
+        (v, unit) => `${v.toLocaleString()}${unit}`,
+      );
+      return m('.pf-track__tooltip', [
+        ...rows,
+        m(
+          'div',
+          {
+            style: {
+              display: 'flex',
+              justifyContent: 'space-between',
+              gap: '8px',
+              borderTop: '1px solid currentColor',
+              marginTop: '3px',
+              paddingTop: '3px',
+            },
+          },
+          [m('span', 'Total'), m('strong', totalText)],
+        ),
+      ]);
+    }
     const text = this.formatYValue(
       this.hover.lastDisplayValue,
       (v, unit) => `${v.toLocaleString()}${unit}`,
@@ -720,6 +890,16 @@ export class CounterTrack implements TrackRenderer {
       return undefined;
     }
 
+    const stackedValues =
+      data.stackedSeries !== undefined
+        ? data.stackedSeries.map((s) => ({
+            name: s.name,
+            color: s.color,
+            value: s.rawValuesF64[left] ?? NaN,
+            top: s.tops[left] ?? NaN,
+          }))
+        : undefined;
+
     return {
       tsRel,
       tsEndRel:
@@ -729,6 +909,7 @@ export class CounterTrack implements TrackRenderer {
             : undefined
           : data.timestampsRel[right],
       lastDisplayValue,
+      stackedValues,
     };
   }
 
@@ -753,14 +934,21 @@ export class CounterTrack implements TrackRenderer {
 
     // A sqlSource can change faster than its table builds. Keep rendering the
     // previous table until the new one is ready.
-    const sqlSource = this.sqlSource;
+    const seriesSources = this.series?.map((s) =>
+      typeof s.sqlSource === 'string' ? s.sqlSource : s.sqlSource(),
+    );
+    const sqlSource =
+      seriesSources !== undefined ? seriesSources.join('\0') : this.sqlSource;
     const tableResult = this.tableSlot.use({
       key: {
         sqlSource,
         yMode,
         yDisplay,
       },
-      compute: () => this.createMipmapTable(sqlSource),
+      compute: () =>
+        this.series !== undefined && seriesSources !== undefined
+          ? this.createStackedMipmapTables(this.series, seriesSources)
+          : this.createMipmapTable(sqlSource),
       retainOn: ['sqlSource'],
     });
 
@@ -792,13 +980,22 @@ export class CounterTrack implements TrackRenderer {
       },
       compute: async (signal) => {
         return await this.trace.taskTracker.track(
-          this.fetchCounterData(
-            table,
-            queryStart,
-            queryEnd,
-            bounds.resolution,
-            signal,
-          ),
+          table.seriesTables !== undefined
+            ? this.fetchStackedCounterData(
+                table,
+                table.seriesTables,
+                queryStart,
+                queryEnd,
+                bounds.resolution,
+                signal,
+              )
+            : this.fetchCounterData(
+                table,
+                queryStart,
+                queryEnd,
+                bounds.resolution,
+                signal,
+              ),
           'Loading counters',
         );
       },
@@ -1085,6 +1282,138 @@ export class CounterTrack implements TrackRenderer {
     return BigInt(Math.pow(2, exp)) as duration;
   }
 
+  private async createStackedMipmapTables(
+    series: ReadonlyArray<CounterSeries>,
+    seriesSources: ReadonlyArray<string>,
+  ): Promise<MipmapTableResult> {
+    const created: MipmapTableResult[] = [];
+    const seriesTables: MipmapSeriesTable[] = [];
+    try {
+      for (let i = 0; i < series.length; i++) {
+        const s = series[i]!;
+        const res = await this.createMipmapTable(seriesSources[i]!);
+        created.push(res);
+        const hue = Math.round(
+          ((i * 360) / Math.max(series.length, 1) + 200) % 360,
+        );
+        seriesTables.push({
+          name: s.name,
+          tableName: res.tableName,
+          color: s.color ?? new HSLColor([hue, 55, 50], 0.75),
+        });
+      }
+    } catch (e) {
+      for (const t of created) {
+        await t[Symbol.asyncDispose]();
+      }
+      throw e;
+    }
+
+    // Upper bound on stacked global limits is the sum of per-series extrema.
+    let globalMin = 0;
+    let globalMax = 0;
+    let hasLimits = false;
+    for (const t of created) {
+      if (t.globalLimits === undefined) continue;
+      hasLimits = true;
+      if (t.globalLimits.min < 0) globalMin += t.globalLimits.min;
+      if (t.globalLimits.max > 0) globalMax += t.globalLimits.max;
+    }
+
+    return {
+      tableName: seriesTables.map((t) => t.tableName).join(','),
+      seriesTables,
+      globalLimits: hasLimits ? {min: globalMin, max: globalMax} : undefined,
+      [Symbol.asyncDispose]: async () => {
+        for (const t of created) {
+          await t[Symbol.asyncDispose]();
+        }
+      },
+    };
+  }
+
+  private async fetchStackedCounterData(
+    table: MipmapTableResult,
+    seriesTables: ReadonlyArray<MipmapSeriesTable>,
+    start: time,
+    end: time,
+    resolution: duration,
+    signal: CancellationSignal,
+  ): Promise<DataFrame> {
+    const effectiveEnd =
+      this.endTs !== undefined ? Time.min(end, this.endTs) : end;
+    if (effectiveEnd <= start) {
+      const empty = new Float32Array(0);
+      return {
+        start,
+        end,
+        timestampsRel: empty,
+        timestampsRelNext: empty,
+        minDisplayValues: empty,
+        maxDisplayValues: empty,
+        lastDisplayValues: empty,
+        lastDisplayValuesF64: new Float64Array(0),
+        hasNonFinite: false,
+        finiteMinDisplayValues: empty,
+        finiteMaxDisplayValues: empty,
+        finiteLastDisplayValues: empty,
+        stackedSeries: [],
+        limits: {min: 0, max: 0},
+        globalLimits: table.globalLimits,
+      };
+    }
+
+    const rawSeries: Array<{
+      readonly name: string;
+      readonly color: HSLColor;
+      readonly timestampsRel: Float64Array;
+      readonly valuesF64: Float64Array;
+    }> = [];
+
+    for (const st of seriesTables) {
+      const queryRes = await this.engine.query(`
+        SELECT
+          MAX(0, MIN(last_ts - ${start}, ${effectiveEnd} - ${start})) AS tsRel,
+          last_value AS lastDisplayValue
+        FROM ${st.tableName}(
+          ${start},
+          ${effectiveEnd},
+          ${resolution}
+        );
+      `);
+      if (signal.isCancelled) throw TASK_CANCELLED;
+      const cols = queryRes.decodeColumns(
+        {tsRel: NUM, lastDisplayValue: NUM},
+        {nullAsNaN: true},
+      );
+      rawSeries.push({
+        name: st.name,
+        color: st.color,
+        timestampsRel: cols.tsRel,
+        valuesF64: cols.lastDisplayValue,
+      });
+    }
+
+    const merged = mergeStackedSeries(rawSeries, Number(effectiveEnd - start));
+    return {
+      start,
+      end,
+      timestampsRel: merged.timestampsRel,
+      timestampsRelNext: merged.timestampsRelNext,
+      minDisplayValues: merged.totalsF32,
+      maxDisplayValues: merged.totalsF32,
+      lastDisplayValues: merged.totalsF32,
+      lastDisplayValuesF64: merged.totalsF64,
+      hasNonFinite: false,
+      finiteMinDisplayValues: merged.totalsF32,
+      finiteMaxDisplayValues: merged.totalsF32,
+      finiteLastDisplayValues: merged.totalsF32,
+      stackedSeries: merged.series,
+      limits: merged.limits,
+      globalLimits: table.globalLimits,
+    };
+  }
+
   // Creates the mipmap table - called declaratively from render via QuerySlot
   private async createMipmapTable(
     sqlSource: string,
@@ -1362,6 +1691,124 @@ function roundDown(n: number): number {
   const exp = Math.ceil(Math.log10(Math.abs(n)));
   const step = Math.pow(10, exp) / 20;
   return Math.floor(n / step) * step;
+}
+
+export function mergeStackedSeries(
+  rawSeries: ReadonlyArray<{
+    readonly name: string;
+    readonly color: HSLColor;
+    readonly timestampsRel: Float64Array;
+    readonly valuesF64: Float64Array;
+  }>,
+  endRelNs: number,
+): {
+  readonly timestampsRel: Float32Array;
+  readonly timestampsRelNext: Float32Array;
+  readonly totalsF32: Float32Array;
+  readonly totalsF64: Float64Array;
+  readonly series: ReadonlyArray<StackedSeriesFrame>;
+  readonly limits: Limits;
+} {
+  const numSeries = rawSeries.length;
+  // Collect sorted unique timestamps across all series.
+  const allTs: number[] = [];
+  for (const s of rawSeries) {
+    for (let i = 0; i < s.timestampsRel.length; i++) {
+      allTs.push(s.timestampsRel[i]!);
+    }
+  }
+  allTs.sort((a, b) => a - b);
+
+  const uniqueTs: number[] = [];
+  for (let i = 0; i < allTs.length; i++) {
+    const t = allTs[i]!;
+    if (uniqueTs.length === 0 || uniqueTs[uniqueTs.length - 1] !== t) {
+      uniqueTs.push(t);
+    }
+  }
+
+  const n = uniqueTs.length;
+  const timestampsRel = new Float32Array(uniqueTs);
+  const timestampsRelNext = new Float32Array(n);
+  if (n > 1) {
+    timestampsRelNext.set(timestampsRel.subarray(1));
+  }
+  if (n > 0) {
+    timestampsRelNext[n - 1] = endRelNs;
+  }
+
+  const cursors = new Int32Array(numSeries);
+  const currentVals = new Float64Array(numSeries).fill(NaN);
+  const baselinesArr = rawSeries.map(() => new Float32Array(n));
+  const topsArr = rawSeries.map(() => new Float32Array(n));
+  const rawValsArr = rawSeries.map(() => new Float64Array(n));
+  const totalsF64 = new Float64Array(n);
+  const totalsF32 = new Float32Array(n);
+
+  let min = 0;
+  let max = 0;
+
+  for (let i = 0; i < n; i++) {
+    const t = uniqueTs[i]!;
+    let cumPos = 0;
+    let cumNeg = 0;
+    let total = 0;
+    let anyValid = false;
+
+    for (let s = 0; s < numSeries; s++) {
+      const tsArr = rawSeries[s]!.timestampsRel;
+      const valArr = rawSeries[s]!.valuesF64;
+      let c = cursors[s]!;
+      while (c < tsArr.length && tsArr[c]! <= t) {
+        currentVals[s] = valArr[c]!;
+        c++;
+      }
+      cursors[s] = c;
+
+      const v = currentVals[s]!;
+      rawValsArr[s]![i] = v;
+      if (Number.isFinite(v)) {
+        anyValid = true;
+        total += v;
+        if (v >= 0) {
+          baselinesArr[s]![i] = cumPos;
+          cumPos += v;
+          topsArr[s]![i] = cumPos;
+        } else {
+          baselinesArr[s]![i] = cumNeg;
+          cumNeg += v;
+          topsArr[s]![i] = cumNeg;
+        }
+      } else {
+        baselinesArr[s]![i] = NaN;
+        topsArr[s]![i] = NaN;
+      }
+    }
+
+    totalsF64[i] = anyValid ? total : NaN;
+    totalsF32[i] = anyValid ? total : NaN;
+    if (anyValid) {
+      min = Math.min(min, cumNeg);
+      max = Math.max(max, cumPos);
+    }
+  }
+
+  const series: StackedSeriesFrame[] = rawSeries.map((s, idx) => ({
+    name: s.name,
+    color: s.color,
+    baselines: baselinesArr[idx]!,
+    tops: topsArr[idx]!,
+    rawValuesF64: rawValsArr[idx]!,
+  }));
+
+  return {
+    timestampsRel,
+    timestampsRelNext,
+    totalsF32,
+    totalsF64,
+    series,
+    limits: {min, max},
+  };
 }
 
 const hatchPatternCache = new Map<string, CanvasPattern | null>();

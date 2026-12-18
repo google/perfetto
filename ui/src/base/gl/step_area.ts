@@ -30,6 +30,7 @@ interface StepAreaProgram {
   readonly minYLoc: number;
   readonly maxYLoc: number;
   readonly fillLoc: number;
+  readonly baselineLoc: number;
   readonly resolutionLoc: WebGLUniformLocation;
   readonly dprOffsetLoc: WebGLUniformLocation;
   readonly dprScaleLoc: WebGLUniformLocation;
@@ -59,6 +60,7 @@ function createStepAreaProgram(gl: WebGL2RenderingContext): StepAreaProgram {
     in float a_minY;
     in float a_maxY;
     in float a_fill;
+    in float a_baseline;
 
     out float v_fill;
     out float v_physX;
@@ -102,8 +104,8 @@ function createStepAreaProgram(gl: WebGL2RenderingContext): StepAreaProgram {
       // Apply data transform: raw -> CSS pixels
       float cssX0 = a_x * u_dataScale.x + u_dataOffset.x;
       float cssX1 = a_nextX * u_dataScale.x + u_dataOffset.x;
-      // Baseline is where y=0 maps to (i.e., just the offset)
-      float cssBaseline = u_dataOffset.y;
+      // Baseline is where y=a_baseline maps to (a_baseline defaults to 0.0)
+      float cssBaseline = a_baseline * u_dataScale.y + u_dataOffset.y;
 
       // Apply DPR transform and round for crisp edges.
       // When only a transition range is present (no horizontal step), only the
@@ -242,6 +244,7 @@ function createStepAreaProgram(gl: WebGL2RenderingContext): StepAreaProgram {
     minYLoc: gl.getAttribLocation(program, 'a_minY'),
     maxYLoc: gl.getAttribLocation(program, 'a_maxY'),
     fillLoc: gl.getAttribLocation(program, 'a_fill'),
+    baselineLoc: gl.getAttribLocation(program, 'a_baseline'),
     resolutionLoc: getUniformLocation(gl, program, 'u_resolution'),
     dprOffsetLoc: getUniformLocation(gl, program, 'u_dprOffset'),
     dprScaleLoc: getUniformLocation(gl, program, 'u_dprScale'),
@@ -272,6 +275,7 @@ export class StepAreaBatch {
   private readonly minYBuffer: WebGLBuffer;
   private readonly maxYBuffer: WebGLBuffer;
   private readonly fillBuffer: WebGLBuffer;
+  private readonly baselineBuffer: WebGLBuffer;
 
   constructor(gl: WebGL2RenderingContext) {
     this.gl = gl;
@@ -293,6 +297,7 @@ export class StepAreaBatch {
     this.minYBuffer = gl.createBuffer();
     this.maxYBuffer = gl.createBuffer();
     this.fillBuffer = gl.createBuffer();
+    this.baselineBuffer = gl.createBuffer();
   }
 
   /**
@@ -306,7 +311,7 @@ export class StepAreaBatch {
     bottom: number,
     color: number,
   ): void {
-    const {xs, ys, minYs, maxYs, fillAlpha, xnext, count} = buffers;
+    const {xs, ys, minYs, maxYs, fillAlpha, xnext, baselines, count} = buffers;
     if (count < 1) return;
 
     const gl = this.gl;
@@ -353,6 +358,12 @@ export class StepAreaBatch {
     this.uploadBuffer(prog.minYLoc, this.minYBuffer, minYs);
     this.uploadBuffer(prog.maxYLoc, this.maxYBuffer, maxYs);
     this.uploadBuffer(prog.fillLoc, this.fillBuffer, fillAlpha);
+    if (baselines !== undefined) {
+      this.uploadBuffer(prog.baselineLoc, this.baselineBuffer, baselines);
+    } else {
+      gl.disableVertexAttribArray(prog.baselineLoc);
+      gl.vertexAttrib1f(prog.baselineLoc, 0.0);
+    }
 
     // Draw
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.quadIndexBuffer);
@@ -368,6 +379,9 @@ export class StepAreaBatch {
     gl.vertexAttribDivisor(prog.minYLoc, 0);
     gl.vertexAttribDivisor(prog.maxYLoc, 0);
     gl.vertexAttribDivisor(prog.fillLoc, 0);
+    if (baselines !== undefined) {
+      gl.vertexAttribDivisor(prog.baselineLoc, 0);
+    }
   }
 
   private uploadBuffer(

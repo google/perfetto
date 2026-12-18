@@ -228,12 +228,12 @@ export class Canvas2DRenderer implements Renderer {
     transform: Transform2D,
     color: Color,
   ): void {
-    const {xs, ys, minYs, maxYs, fillAlpha, xnext, count} = buffers;
+    const {xs, ys, minYs, maxYs, fillAlpha, xnext, baselines, count} = buffers;
     if (count < 1) return;
 
     const ctx = this.ctx;
     const clip = this.physicalClipBounds;
-    const baselineY = transform.offsetY;
+    const defaultBaselineY = transform.offsetY;
     const strokeColor = color.setAlpha(1.0);
 
     // Transform functions: screenCoord = raw * scale + offset
@@ -284,8 +284,13 @@ export class Canvas2DRenderer implements Renderer {
 
         // If fillAlpha is close to zero, don't draw anything at all
         if (fill >= 0.01) {
+          const rawBaseline = baselines?.[i];
+          const segBaselineY =
+            rawBaseline !== undefined && !Number.isNaN(rawBaseline)
+              ? ty(rawBaseline)
+              : defaultBaselineY;
           const width = nextX - x;
-          const height = baselineY - y;
+          const height = segBaselineY - y;
           ctx.globalAlpha = fill;
           ctx.fillRect(x, y, width, height);
         }
