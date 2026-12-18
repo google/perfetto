@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <string>
 #include <utility>
@@ -31,6 +32,7 @@
 #include "perfetto/ext/base/string_utils.h"
 #include "perfetto/ext/base/string_view.h"
 #include "perfetto/ext/base/utils.h"
+#include "perfetto/ext/traced/memcg_field_defs.h"
 #include "perfetto/ext/traced/sys_stats_counters.h"
 #include "perfetto/protozero/field.h"
 #include "perfetto/protozero/proto_decoder.h"
@@ -65,6 +67,7 @@
 
 #include "protos/perfetto/common/builtin_clock.pbzero.h"
 #include "protos/perfetto/common/system_info.pbzero.h"
+#include "protos/perfetto/trace/linux/memcg_stats.pbzero.h"
 #include "protos/perfetto/trace/ps/process_stats.pbzero.h"
 #include "protos/perfetto/trace/ps/process_tree.pbzero.h"
 #include "protos/perfetto/trace/sys_stats/sys_stats.pbzero.h"
@@ -264,6 +267,65 @@ base::StringView MaybeTruncateKworkerName(base::StringView comm) {
   return comm;
 }
 
+// Counter tracks for the memcg values of a cgroup, one blueprint per level of
+// the cgroup hierarchy: processes (pid_<pid>), uids (uid_<uid>), and the
+// top-level cgroups (apps, system). |key| names the value, e.g. "current" or
+// "stat.anon".
+//
+// The name of a track only says which value it is, e.g. "memcg.stat.anon", as
+// with the other memory counters. The cgroup is identified by the track type
+// and the dimensions.
+//
+// The process tracks also have the subtree (the top-level cgroup, apps or
+// system, that the cgroup is under) and the uid of the cgroup, i.e. the rest of
+// its path. A pid cgroup stays under one subtree and uid for its whole
+// life, so they don't split the tracks of a process. They do separate a pid
+// reused under another uid, which has the same upid when the trace doesn't
+// say when processes end.
+constexpr auto kMemcgProcessBlueprint = tracks::CounterBlueprint(
+    "memcg_process",
+    tracks::DynamicUnitBlueprint(),
+    tracks::DimensionBlueprints(
+        tracks::StringDimensionBlueprint("memcg_subtree"),
+        tracks::kUidDimensionBlueprint,
+        tracks::kProcessDimensionBlueprint,
+        tracks::StringIdDimensionBlueprint("memcg_key")),
+    tracks::DynamicNameBlueprint());
+
+constexpr auto kMemcgUidBlueprint = tracks::CounterBlueprint(
+    "memcg_uid",
+    tracks::DynamicUnitBlueprint(),
+    tracks::DimensionBlueprints(
+        tracks::StringDimensionBlueprint("memcg_subtree"),
+        tracks::kUidDimensionBlueprint,
+        tracks::StringIdDimensionBlueprint("memcg_key")),
+    tracks::DynamicNameBlueprint());
+
+constexpr auto kMemcgTopBlueprint = tracks::CounterBlueprint(
+    "memcg_top",
+    tracks::DynamicUnitBlueprint(),
+    tracks::DimensionBlueprints(
+        tracks::StringDimensionBlueprint("memcg_subtree"),
+        tracks::StringIdDimensionBlueprint("memcg_key")),
+    tracks::DynamicNameBlueprint());
+
+// A limit set to "max" (kMemcgValueMax in the trace) is recorded as +inf: the
+// limit is unlimited, and +inf compares correctly against sizes (it is above
+// any of them). It isn't skipped, as the track would then hold the previous
+// finite limit.
+constexpr double kMemcgNoLimit = std::numeric_limits<double>::infinity();
+
+// The cgroup directory of a MemcgStats.Group.
+base::StringView MemcgSubtreeName(int32_t group) {
+  switch (group) {
+    case protos::pbzero::MemcgStats::GROUP_APPS:
+      return "apps";
+    case protos::pbzero::MemcgStats::GROUP_SYSTEM:
+      return "system";
+  }
+  return "unknown";
+}
+
 }  // namespace
 
 SystemProbesParser::SystemProbesParser(TraceProcessorContext* context)
@@ -281,6 +343,7 @@ SystemProbesParser::SystemProbesParser(TraceProcessorContext* context)
           context->storage->InternString("cpu_features.raw_bitmap")),
       pages_per_slab_id_(context->storage->InternString("pages_per_slab")),
       num_slabs_id_(context->storage->InternString("num_slabs")),
+      bytes_id_(context->storage->InternString("bytes")),
       meminfo_strs_(BuildMeminfoCounterNames()),
       vmstat_strs_(BuildVmstatCounterNames()) {
   for (size_t i = 0; i < base::ArraySize(base::kCpuInfoFeatures); ++i) {
@@ -923,6 +986,82 @@ void SystemProbesParser::ParseProcessStats(int64_t ts, ConstBytes blob) {
       // No handling for this field, so increment the error counter.
       context_->stats_tracker->IncrementStats(
           stats::proc_stat_unknown_counters);
+    }
+  }
+}
+
+void SystemProbesParser::InternMemcgKeys() {
+  for (const MemcgFieldDef& def : kMemcgFieldDefs) {
+    // MEMCG_UNSPECIFIED, and the _ALL values, which aren't values themselves.
+    if (def.proto_field == 0)
+      continue;
+    // The key is named after the file, e.g. "current" for memory.current and
+    // "stat.anon" for the anon line of memory.stat.
+    const MemcgFileDef& file = kMemcgFileDefs[static_cast<size_t>(def.file)];
+    std::string key = base::StripPrefix(file.name, "memory.");
+    if (file.nested_proto_field != 0)
+      key.append(".").append(def.key);
+    MemcgKey value;
+    value.key = context_->storage->InternString(base::StringView(key));
+    value.name =
+        context_->storage->InternString(base::StringView("memcg." + key));
+    value.unit = def.unit == MemcgFieldUnit::kBytes ? bytes_id_ : kNullStringId;
+    memcg_keys_.Insert({file.nested_proto_field, def.proto_field}, value);
+  }
+}
+
+void SystemProbesParser::ParseMemcgStats(int64_t ts, ConstBytes blob) {
+  if (memcg_keys_.size() == 0)
+    InternMemcgKeys();
+  protos::pbzero::MemcgStats::Decoder stats(blob);
+  for (auto it = stats.cgroup(); it; ++it) {
+    protos::pbzero::MemcgStats::Cgroup::Decoder cgroup(*it);
+    base::StringView subtree = MemcgSubtreeName(cgroup.android_group());
+    // The level is given by which of uid and pid are set (uid 0 is a valid
+    // uid).
+    std::optional<UniquePid> upid;
+    if (cgroup.has_pid())
+      upid = context_->process_tracker->GetOrCreateProcess(cgroup.pid());
+
+    auto push = [&](uint32_t nested_field, const protozero::Field& fld) {
+      const MemcgKey* key = memcg_keys_.Find({nested_field, fld.id()});
+      // The cgroup's identity, or a value unknown to this build.
+      if (!key)
+        return;
+      auto name = tracks::DynamicName(key->name);
+      auto unit = tracks::DynamicUnit(key->unit);
+      TrackId track;
+      if (upid) {
+        track = context_->track_tracker->InternTrack(
+            kMemcgProcessBlueprint,
+            tracks::Dimensions(subtree, cgroup.uid(), *upid, key->key), name,
+            {}, unit);
+      } else if (cgroup.has_uid()) {
+        track = context_->track_tracker->InternTrack(
+            kMemcgUidBlueprint,
+            tracks::Dimensions(subtree, cgroup.uid(), key->key), name, {},
+            unit);
+      } else {
+        track = context_->track_tracker->InternTrack(
+            kMemcgTopBlueprint, tracks::Dimensions(subtree, key->key), name, {},
+            unit);
+      }
+      uint64_t raw = fld.as_uint64();
+      double value =
+          raw == kMemcgValueMax ? kMemcgNoLimit : static_cast<double>(raw);
+      context_->event_tracker->PushCounter(ts, value, track);
+    };
+    protozero::ProtoDecoder fields(*it);
+    for (auto fld = fields.ReadField(); fld.valid(); fld = fields.ReadField()) {
+      // The keyed files are nested messages, e.g. MemcgStats.Stat.
+      if (fld.type() ==
+          protozero::proto_utils::ProtoWireType::kLengthDelimited) {
+        protozero::ProtoDecoder nested(fld.as_bytes());
+        for (auto n = nested.ReadField(); n.valid(); n = nested.ReadField())
+          push(fld.id(), n);
+        continue;
+      }
+      push(0, fld);
     }
   }
 }

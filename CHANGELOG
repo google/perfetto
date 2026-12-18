@@ -62,6 +62,8 @@ Unreleased:
    * Fixed `GLOB` filters on trace processor tables matching one byte, not
      one UTF-8 character, with `?` and `[...]`, so `'é' GLOB '??'` was true.
      They now match SQLite.
+   * Added import of the memcg values recorded by the `linux.cgroup` data
+     source, as counter tracks per cgroup.
   UI:
    * Changed the embedder API for branding: `Embedder.brandingBadge` moved to
      `Embedder.branding.badge`. `Embedder.branding` can also replace the
